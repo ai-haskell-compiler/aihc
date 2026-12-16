@@ -632,6 +632,10 @@ void *aihc_regions_acquire_aligned(size_t count, size_t alignment,
                                    AihcRegionKind kind);
 /* Give a run back. The address is the start of a run that acquire gave. */
 void aihc_regions_release(void *base);
+/* Give the memory of each free region back to the host. A mapping whose
+   regions are all free is unmapped. The other free runs keep their
+   addresses, and the host takes their pages. */
+void aihc_regions_trim(void);
 /* Change the kind of every region of an acquired run. */
 void aihc_regions_set_kind(void *base, AihcRegionKind kind);
 /* Change the kind of an acquired run without the region lock. Only the
@@ -773,6 +777,9 @@ uint8_t *aihc_host_map_regions(size_t count);
 /* Give a mapping back to the host. The result is zero when the memory is
    unmapped, or nonzero when the host keeps it, as linear memory does. */
 int aihc_host_unmap_regions(void *base, size_t count);
+/* Give the memory of a run of free regions back to the host, and keep the
+   address range. A later use of the run reads zeros or the old bytes. */
+void aihc_host_discard_regions(void *base, size_t count);
 /* The resident memory of the process now, and its maximum since the start
    of the process, in bytes. A host that cannot tell gives zero. */
 uint64_t aihc_host_resident_bytes(void);

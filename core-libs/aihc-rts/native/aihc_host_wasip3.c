@@ -140,6 +140,12 @@ uint8_t *aihc_host_map_regions(size_t count) {
   return (uint8_t *)(uintptr_t)(previous << AIHC_REGION_SHIFT);
 }
 
+/* Linear memory has no pages to give back. */
+void aihc_host_discard_regions(void *base, size_t count) {
+  (void)base;
+  (void)count;
+}
+
 int aihc_host_unmap_regions(void *base, size_t count) {
   (void)base;
   (void)count;
