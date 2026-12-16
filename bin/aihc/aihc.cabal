@@ -83,6 +83,10 @@ extra-source-files:
   test/Test/Fixtures/build/source-directories/SocketChecks.hs
   test/Test/Fixtures/build/source-directories/SumChecks.hs
   test/Test/Fixtures/build/source-directories/SumProducer.hs
+  test/Test/Fixtures/build/splice-local-package/quoter/quoter.cabal
+  test/Test/Fixtures/build/splice-local-package/quoter/src/Quoter.hs
+  test/Test/Fixtures/build/splice-local-package/user/app/Main.hs
+  test/Test/Fixtures/build/splice-local-package/user/user.cabal
   test/Test/Fixtures/build/stm-deadlock/app/Main.hs
   test/Test/Fixtures/build/stm-deadlock/stm-deadlock.cabal
   test/Test/Fixtures/build/stm-descriptor-wake/app/Main.hs

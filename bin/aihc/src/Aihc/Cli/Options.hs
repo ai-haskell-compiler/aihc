@@ -300,6 +300,10 @@ data PlanOptions = PlanOptions
     -- | Hackage releases at a version and a revision that the plan takes
     -- with no version list. The Template Haskell build sets them.
     planPins :: !(Map PackageName (Version, Int)),
+    -- | Local packages by name, with the directory of each. The plan takes
+    -- each of them from its directory and not from Hackage. The Template
+    -- Haskell build gives the local packages of the plan of the module.
+    planLocalPackages :: !(Map PackageName FilePath),
     -- | Obey or ignore the version ranges of the dependencies on the core
     -- libraries.
     planCoreLibs :: !CoreLibsMode,
@@ -314,7 +318,7 @@ data PlanOptions = PlanOptions
 -- | Take the lock as it is, or solve and write it. A library caller gets
 -- no project: only the command line looks for @cabal.project@.
 defaultPlanOptions :: PlanOptions
-defaultPlanOptions = PlanOptions [] False False [] ProjectIgnored True False Map.empty CoreLibsFlexible False False
+defaultPlanOptions = PlanOptions [] False False [] ProjectIgnored True False Map.empty Map.empty CoreLibsFlexible False False
 
 -- | Show or collect the shared build cache.
 data CacheOptions = CacheOptions
@@ -883,6 +887,7 @@ planOptionsParser =
     <*> projectOption
     <*> pure True
     <*> offlineOption
+    <*> pure Map.empty
     <*> pure Map.empty
     <*> coreLibsOption
     <*> allowKnownBadOption

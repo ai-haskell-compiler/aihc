@@ -378,7 +378,7 @@ import GHC.IO.Handle.Lock qualified as HandleLock
 import GHC.Profiling.Eras (incrementUserEra)
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
-import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, findExecutablesInDirectories, getFileSize, getXdgDirectory, listDirectory, removeDirectoryRecursive, removeFile, renameDirectory)
+import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, findExecutablesInDirectories, getFileSize, getXdgDirectory, listDirectory, makeAbsolute, removeDirectoryRecursive, removeFile, renameDirectory)
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (dropExtension, dropTrailingPathSeparator, isAbsolute, isPathSeparator, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
@@ -1306,7 +1306,7 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
         requestExecutables = Nothing,
         requestTestSuites = False,
         requestCheckBuildTools = True,
-        requestProjectPackages = Map.empty,
+        requestProjectPackages = planLocalPackages options,
         requestWholePackages = Set.empty,
         requestWorkspaces = workspaces,
         requestHackage = hackage,
@@ -2194,6 +2194,7 @@ prepareExecutable shared graph slot = do
         moduleBuildQuoteLibrary = quoteLibraryOf (executableSlotDependencies slot) closure,
         moduleBuildPlanConstraints = planConstraintsOf closure,
         moduleBuildPlanPins = planPinsOf closure,
+        moduleBuildPlanLocals = planLocalsOf closure,
         moduleBuildPartitioned = const (pure ()),
         moduleBuildFinished = finished
       }
@@ -2295,6 +2296,7 @@ packageModuleBuild shared slot installed build =
       moduleBuildQuoteLibrary = quoteLibraryOf (slotDependencies slot) (slotClosure slot),
       moduleBuildPlanConstraints = planConstraintsOf (slotClosure slot),
       moduleBuildPlanPins = planPinsOf (slotClosure slot),
+      moduleBuildPlanLocals = planLocalsOf (slotClosure slot),
       moduleBuildPartitioned = atomically . putTMVar (slotUnits slot),
       moduleBuildFinished = \compiled -> do
         built <- finishPackageBuild config build compiled
@@ -2310,20 +2312,20 @@ packageModuleBuild shared slot installed build =
     package = Package (installedName installed) (PackageId (buildUnitIdentity build))
     dependencies = buildDependencies build
 
--- | The version and the flags of each Hackage release of a closure, as
--- plan constraints. A splice of a module builds packages in a nested build.
--- With these constraints, the nested build uses the same releases as the
--- build of the module, and does not solve the plan again with newer
--- releases. A core library has one version for each compiler. A local
--- package is not available to the nested build, so a constraint on it
--- would make the nested build look for it on Hackage.
+-- | The version and the flags of each Hackage release and each local
+-- package of a closure, as plan constraints. A splice of a module builds
+-- packages in a nested build. With these constraints, the nested build
+-- uses the same releases and flags as the build of the module, and does
+-- not solve the plan again with newer releases. A core library has one
+-- version for each compiler. The nested build gets the directories of the
+-- local packages from 'planLocalsOf'.
 planConstraintsOf :: [PackageSlot] -> [String]
 planConstraintsOf slots =
   concat
     [ (name <> " ==" <> showVersion (Cabal.packageVersion (planDescription plan)))
         : [name <> (if value then " +" else " -") <> unFlagName flag | (flag, value) <- unFlagAssignment (planFlags plan)]
     | plan <- map slotPlan slots,
-      planOrigin plan == PlanHackage,
+      planOrigin plan `elem` [PlanHackage, PlanLocal],
       let name = unPackageName (planName plan)
     ]
 
@@ -2334,6 +2336,15 @@ planPinsOf slots =
   | plan <- map slotPlan slots,
     planOrigin plan == PlanHackage,
     Just revision <- [planRevision plan]
+  ]
+
+-- | The local packages of the slots, with their directories. A splice
+-- package can depend on a local package, and Hackage does not have it.
+planLocalsOf :: [PackageSlot] -> [(Text, FilePath)]
+planLocalsOf slots =
+  [ (T.pack (unPackageName (planName plan)), planSourcePath plan)
+  | plan <- map slotPlan slots,
+    planOrigin plan == PlanLocal
   ]
 
 -- | A package of the graph as the partition task of a module build above
@@ -3145,6 +3156,9 @@ data ModuleBuild = ModuleBuild
     -- | The Hackage releases below the package in the plan at their cabal
     -- file revisions. See 'planPinsOf'.
     moduleBuildPlanPins :: ![(Text, [Int], Int)],
+    -- | The local packages below the package in the plan, with their
+    -- directories. See 'planLocalsOf'.
+    moduleBuildPlanLocals :: ![(Text, FilePath)],
     -- | Takes the unit of each compiled module, before the partition task ends.
     moduleBuildPartitioned :: !(Map.Map Text UnitRuntime -> IO ()),
     moduleBuildFinished :: !(CompiledPackageModules -> IO ())
@@ -3243,7 +3257,9 @@ moduleSpliceRequest :: InstallShared -> ModuleBuild -> HackageCabal.FileInfo -> 
 moduleSpliceRequest shared build file source modu =
   case compileSplices (moduleBuildConfig build) of
     Just _
-      | any (`elem` sourceModuleExtensions source) [Syntax.TemplateHaskell, Syntax.QuasiQuotes] ->
+      | any (`elem` sourceModuleExtensions source) [Syntax.TemplateHaskell, Syntax.QuasiQuotes] -> do
+          -- The splice builds can run in a different directory.
+          locals <- mapM (traverse makeAbsolute) (moduleBuildPlanLocals build)
           pure $
             if null (moduleSplices modu)
               then Nothing
@@ -3260,6 +3276,7 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestDependencies = packageFileDependencies (packageFile file),
                       spliceRequestPlanConstraints = moduleBuildPlanConstraints build,
                       spliceRequestPlanPins = moduleBuildPlanPins build,
+                      spliceRequestPlanLocals = locals,
                       spliceRequestExtensions = HackageCabal.fileInfoExtensions file,
                       spliceRequestLanguage = HackageCabal.fileInfoLanguage file,
                       spliceRequestPragmas = Syntax.moduleLanguagePragmas modu,

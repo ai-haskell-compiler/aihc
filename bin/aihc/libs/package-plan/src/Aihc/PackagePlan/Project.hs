@@ -395,7 +395,7 @@ projectPackageAt project directory = do
 withProject :: Project -> PlanRequest -> PlanRequest
 withProject project request =
   request
-    { requestProjectPackages = Map.map projectPackageDirectory (projectPackages project),
+    { requestProjectPackages = Map.map projectPackageDirectory (projectPackages project) <> requestProjectPackages request,
       requestConstraints = projectConstraints project <> requestConstraints request,
       requestWholePackages =
         if projectTests project

@@ -748,6 +748,7 @@ spliceModuleTest = do
             spliceRequestDependencies = [("base", [4, 21, 2, 0])],
             spliceRequestPlanConstraints = [],
             spliceRequestPlanPins = [],
+            spliceRequestPlanLocals = [],
             spliceRequestExtensions = [],
             spliceRequestLanguage = Nothing,
             spliceRequestPragmas = [EnableExtension TemplateHaskell],

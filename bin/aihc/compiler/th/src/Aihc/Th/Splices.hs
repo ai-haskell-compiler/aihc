@@ -109,6 +109,10 @@ data SpliceRequest = SpliceRequest
     -- splices take these releases with no version list, so they need no
     -- network when the build of the module needs none.
     spliceRequestPlanPins :: ![(Text, [Int], Int)],
+    -- | The name and the directory of each local package below the module
+    -- in the plan of its build. The builds of the splices take these
+    -- packages from their directories, because Hackage does not have them.
+    spliceRequestPlanLocals :: ![(Text, FilePath)],
     -- | The default extensions and the default language of the component.
     spliceRequestExtensions :: ![String],
     spliceRequestLanguage :: !(Maybe String),
