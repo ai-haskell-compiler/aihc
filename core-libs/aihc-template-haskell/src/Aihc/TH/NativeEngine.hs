@@ -1,4 +1,3 @@
-{-# LANGUAGE MagicHash #-}
 
 -- | The main loop of a native splice program.
 --
@@ -12,16 +11,14 @@
 -- these lines.
 module Aihc.TH.NativeEngine
   ( serveSplices,
-    serveResident,
+    serveResidentWith,
   )
 where
 
 import Control.Exception (ErrorCall (..), SomeException, toException, try)
 import Foreign.C.String (withCStringLen)
 import Foreign.C.Types (CChar)
-import Foreign.Ptr (nullPtr)
-import GHC.Exts (unsafeCoerce#)
-import GHC.Ptr (Ptr (..))
+import Foreign.Ptr (Ptr, nullPtr)
 import System.IO (hFlush, stdout)
 
 -- | Move the protocol away from the standard streams.
@@ -72,9 +69,11 @@ foreign import ccall unsafe "aihc_keep_cafs" keepCafs :: IO ()
 -- A closure can use a CAF that an earlier closure evaluated. The compiler
 -- does not tell the run-time system about the loaded code. Thus the
 -- program tells the run-time system to keep the value of each CAF, before
--- it runs a closure.
-serveResident :: IO ()
-serveResident = keepCafs >> engineStart >> loop
+-- it runs a closure. The function runs the closure at an address. The
+-- guest program gives it, because the lint of the core libraries does not
+-- allow the change of an address into a closure.
+serveResidentWith :: (Ptr () -> IO ()) -> IO ()
+serveResidentWith closureAction = keepCafs >> engineStart >> loop
   where
     loop = do
       closure <- engineNextClosure
@@ -87,8 +86,3 @@ serveResident = keepCafs >> engineStart >> loop
             Left exception -> withCStringLen (show (exception :: SomeException)) (uncurry engineFail)
             Right () -> pure ()
           loop
-
--- | The closure at an address. A static closure does not move, so its
--- address is the value itself.
-closureAction :: Ptr () -> IO ()
-closureAction (Ptr address) = unsafeCoerce# address

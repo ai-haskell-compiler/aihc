@@ -917,7 +917,7 @@ startResident settings withTools target request absolute = do
       ["cabal-version: 3.0", "name: " <> residentGuestName, "version: 0", "build-type: Simple", "", "executable " <> residentGuestName, "  main-is: Main.hs", "  default-language: Haskell2010", "  build-depends:", "    base,"]
         <> dependencies
   writeChangedFile (guestDirectory </> "Main.hs") $
-    TE.encodeUtf8 "module Main (main) where\n\nimport qualified Aihc.TH.NativeEngine\n\nmain :: IO ()\nmain = Aihc.TH.NativeEngine.serveResident\n"
+    TE.encodeUtf8 "{-# LANGUAGE MagicHash #-}\nmodule Main (main) where\n\nimport qualified Aihc.TH.NativeEngine\nimport GHC.Exts (unsafeCoerce#)\nimport GHC.Ptr (Ptr (..))\n\nmain :: IO ()\nmain = Aihc.TH.NativeEngine.serveResidentWith closureAction\n\nclosureAction :: Ptr () -> IO ()\nclosureAction (Ptr address) = unsafeCoerce# address\n"
   packageRoot <- makeAbsolute (spliceRequestPackageRoot request)
   ownResults <- newIORef (Map.fromList (spliceRequestOwnResults absolute))
   let nested =
