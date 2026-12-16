@@ -156,6 +156,7 @@ tests =
                        testCase "builds the modules that an executable imports but does not list" (test_buildUnlistedModules coreStore),
                        testCase "hides the base of an executable that does not name base" (test_buildHiddenBase coreStore),
                        testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
+                       testCase "gives the reexports of a sub-library to the other components of its package" (test_buildSubLibraryReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
                        testCase "removes the literate markup with the unlit program of the component" (test_buildLiterateFilter coreStore),
@@ -2337,6 +2338,23 @@ test_buildOwnReexport getStore =
     assertEqual "own-reexport exit status" ExitSuccess status
     assertEqual "own-reexport stdout" "(7,8)\n" stdout
     assertEqual "own-reexport stderr" "" stderr
+
+-- | A reexport that a sub-library declares is visible to the components
+-- that depend on the sub-library. The package builds its libraries as one
+-- unit, but the main library must still find the alias. @happy-lib@ needs
+-- this: its sub-library @backend-lalr@ imports @Happy.Paths@, which the
+-- sub-library @tabular@ reexports.
+test_buildSubLibraryReexport :: IO SeedStore -> Assertion
+test_buildSubLibraryReexport getStore =
+  withBuildPackageSandbox getStore "aihc-build-sub-library-reexport" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/sub-library-reexport"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot}
+    assertEqual "built executables" [binDirectory </> "sub-library-reexport"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "sub-library-reexport") [] ""
+    assertEqual "sub-library-reexport exit status" ExitSuccess status
+    assertEqual "sub-library-reexport stdout" "8\n" stdout
+    assertEqual "sub-library-reexport stderr" "" stderr
 
 -- | Two dependencies can define one C symbol in their @c-sources@, as
 -- @hourglass@ and @time-hourglass@ both define @hourglass_clock_calendar@.

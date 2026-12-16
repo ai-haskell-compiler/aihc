@@ -93,6 +93,10 @@ extra-source-files:
   test/Test/Fixtures/build/stm-descriptor-wake/stm-descriptor-wake.cabal
   test/Test/Fixtures/build/stm-timer-wake/app/Main.hs
   test/Test/Fixtures/build/stm-timer-wake/stm-timer-wake.cabal
+  test/Test/Fixtures/build/sub-library-reexport/app/Main.hs
+  test/Test/Fixtures/build/sub-library-reexport/numbers/Numbers/Seven.hs
+  test/Test/Fixtures/build/sub-library-reexport/src/Eight.hs
+  test/Test/Fixtures/build/sub-library-reexport/sub-library-reexport.cabal
   test/Test/Fixtures/build/test-suites/cabal.project
   test/Test/Fixtures/build/test-suites/checks/checks.cabal
   test/Test/Fixtures/build/test-suites/checks/data/expected.txt

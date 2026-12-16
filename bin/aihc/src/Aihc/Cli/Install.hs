@@ -285,6 +285,7 @@ import Aihc.Resolve
     moduleExportsWithOrigins,
     moduleTopLevelName,
     modulesInPackage,
+    prepareUnitWithAliases,
     prepareUnitWithBoots,
     preparedBuiltins,
     preparedOwnExports,
@@ -977,6 +978,9 @@ data PackageTaskContext = PackageTaskContext
     taskStorePath :: !FilePath,
     taskResolvePackage :: !Package,
     taskPrimIdentity :: !PackageId,
+    -- | The aliases of local modules that the modules of the package see.
+    -- See 'packageLocalReexports'.
+    taskLocalReexports :: !(Map.Map Text Text),
     -- | Keep the warnings of each unit. This is set for a local package.
     taskWarnings :: !Bool,
     taskPackageRoot :: !FilePath,
@@ -1569,6 +1573,9 @@ data PackageBuild = PackageBuild
     buildExternalIncludeDirs :: ![FilePath],
     buildHeaderHash :: !String,
     buildReexports :: !(Map.Map Text (Text, Text)),
+    -- | The aliases of local modules that the modules of the package see.
+    -- See 'packageLocalReexports'.
+    buildLocalReexports :: !(Map.Map Text Text),
     -- | The dependencies as they are while they build.
     buildDependencies :: ![InstalledPackage],
     -- | The objects of the C sources, from a compile that started with the
@@ -1654,6 +1661,7 @@ newSessionCompiler reporter options adjust plan language = do
               taskStorePath = outputRoot,
               taskResolvePackage = resolvePackage,
               taskPrimIdentity = primIdentity,
+              taskLocalReexports = Map.empty,
               taskWarnings = False,
               taskPackageRoot = planSourcePath plan,
               taskModuleProvider = provider,
@@ -2189,6 +2197,7 @@ prepareExecutable shared graph slot = do
         moduleBuildPackageRoot = componentSourceRoot component,
         moduleBuildPackage = package,
         moduleBuildReexports = Map.empty,
+        moduleBuildLocalReexports = Map.empty,
         moduleBuildItem = componentItem component,
         moduleBuildFiles = files,
         moduleBuildFindModule = fmap (fmap (appendIncludeDirs headerDirs)) . componentFindModule component,
@@ -2289,6 +2298,7 @@ packageModuleBuild shared slot installed build =
       moduleBuildPackageRoot = buildSourceRoot build,
       moduleBuildPackage = package,
       moduleBuildReexports = buildReexports build,
+      moduleBuildLocalReexports = buildLocalReexports build,
       moduleBuildItem = item,
       moduleBuildFiles = buildFiles build,
       -- Cabal does not put a module that a library does not list into the
@@ -2763,6 +2773,7 @@ preparePackageBuild config packageDirectory unitIdentity immutable buildPath pub
   toolDirectories <- tools
   files <- preprocessPackage config dependencyVersions root buildPath (nub [takeDirectory buildPath, takeDirectory publishPath]) (inputConfigureScript inputs) toolDirectories headerHash cCompileInfo sourceFiles
   reexports <- either (ioError . userError) pure (packageReexports unitIdentity inputs dependencies)
+  localReexports <- either (ioError . userError) pure (packageLocalReexports unitIdentity inputs reexports)
   let build =
         PackageBuild
           { buildSourceRoot = root,
@@ -2778,6 +2789,7 @@ preparePackageBuild config packageDirectory unitIdentity immutable buildPath pub
             buildExternalIncludeDirs = externalIncludeDirs root configured configuredCInfo,
             buildHeaderHash = headerHash,
             buildReexports = reexports,
+            buildLocalReexports = localReexports,
             buildDependencies = dependencies,
             buildCObjects = Nothing,
             buildStoreKey = Nothing
@@ -2861,6 +2873,28 @@ packageReexports identity inputs dependencies = do
   where
     context = inputContext inputs
     description = inputDescription inputs
+
+-- | The reexports that the modules of the package see, from the alias to
+-- its original module. The modules of the package do not see a reexport
+-- of the main library, as in GHC. A reexport that a sub-library declares
+-- is different: the other components that depend on the sub-library see
+-- it. For example, the sub-library @tabular@ of @happy-lib@ reexports
+-- @Paths_happy_lib@ as @Happy.Paths@, and the sub-library @backend-lalr@
+-- imports @Happy.Paths@. The package builds all its libraries as one
+-- unit, thus all its modules see these aliases.
+packageLocalReexports :: Text -> PackageInputs -> Map.Map Text (Text, Text) -> Either String (Map.Map Text Text)
+packageLocalReexports identity inputs reexports = do
+  declarations <- HackageCabal.collectLibraryReexportsIn (inputContext inputs) (inputDescription inputs)
+  pure $
+    Map.fromList
+      [ (name, original)
+      | declaration <- declarations,
+        HackageCabal.reexportSubLibrary declaration,
+        let name = HackageCabal.reexportName declaration,
+        Just (origin, original) <- [Map.lookup name reexports],
+        origin == identity,
+        name /= original
+      ]
 
 packageBuildManifest :: ModuleCompileConfig -> PackageBuild -> [Text] -> PackageManifest
 packageBuildManifest config build compiledModules =
@@ -3136,6 +3170,8 @@ data ModuleBuild = ModuleBuild
     moduleBuildPackageRoot :: !FilePath,
     moduleBuildPackage :: !Package,
     moduleBuildReexports :: !(Map.Map Text (Text, Text)),
+    -- | See 'buildLocalReexports'.
+    moduleBuildLocalReexports :: !(Map.Map Text Text),
     -- | What the progress names the package.
     moduleBuildItem :: !ProgressItem,
     moduleBuildFiles :: ![HackageCabal.FileInfo],
@@ -3422,7 +3458,8 @@ partitionParsedModules graph shared build dependencies parsed = do
       -- dependents of the package. As in GHC, the modules of the package do
       -- not see it.
       externalReexports = Map.filter ((/= packageIdText (packageId resolvePackage)) . fst) reexports
-  units <- evaluate (sourceModuleUnits (packageName resolvePackage) parsed)
+      localReexports = moduleBuildLocalReexports build
+  units <- evaluate (sourceModuleUnitsWithReexports (packageName resolvePackage) localReexports parsed)
   -- The graph this task builds is which units there are and which units
   -- each waits on. The modules in them are its input, forced when they
   -- were parsed; forcing them here would only move that work out of the
@@ -3489,6 +3526,7 @@ partitionParsedModules graph shared build dependencies parsed = do
             taskStorePath = moduleBuildOutputRoot build,
             taskResolvePackage = resolvePackage,
             taskPrimIdentity = moduleBuildPrimIdentity build,
+            taskLocalReexports = localReexports,
             -- A splice package holds copies of the modules of its original
             -- package. The original package gives their warnings.
             taskWarnings = moduleBuildWarnings build && isNothing (compileSpliceOrigin config),
@@ -4270,7 +4308,13 @@ unitSourceHashes sources =
 -- | The units of the modules of a package. The argument is the name of
 -- the package.
 sourceModuleUnits :: Text -> [SourceModule] -> [SourceUnit]
-sourceModuleUnits ownName parsedSources = withBelow (zipWith makeUnit [0 ..] orderedComponents)
+sourceModuleUnits ownName = sourceModuleUnitsWithReexports ownName Map.empty
+
+-- | The units of the modules of a package whose modules see the local
+-- aliases in the map. An import of an alias depends on the original
+-- module. See 'packageLocalReexports'.
+sourceModuleUnitsWithReexports :: Text -> Map.Map Text Text -> [SourceModule] -> [SourceUnit]
+sourceModuleUnitsWithReexports ownName reexports parsedSources = withBelow (zipWith makeUnit [0 ..] orderedComponents)
   where
     -- The units come in topological order, thus the units below a unit
     -- have their sets already.
@@ -4286,7 +4330,7 @@ sourceModuleUnits ownName parsedSources = withBelow (zipWith makeUnit [0 ..] ord
     sources = attachImportedBoots parsedSources
     node source = (source, sourceName source, moduleDependencies source)
     moduleDependencies source =
-      nub (filter (/= sourceName source) wiredTypeModules <> sourceLocalDependencyNames ownName source)
+      nub (filter (/= sourceName source) wiredTypeModules <> map (\name -> Map.findWithDefault name name reexports) (sourceLocalDependencyNames ownName source))
     flatten (AcyclicSCC value) = [value]
     flatten (CyclicSCC values) = values
     components = map (sortOn sourceName . flatten) (stronglyConnComp (map node sources))
@@ -4583,11 +4627,55 @@ readDependencyResults :: (UnitRuntime -> TMVar value) -> Map.Map UnitId UnitRunt
 readDependencyResults select runtimes =
   mapM (atomically . readTMVar . select . lookupRuntime runtimes)
 
--- | Prepare a unit of the package against the exports that it can see.
+-- | Add the local module aliases of the package to the exports. The
+-- identities of the entities do not change. See 'packageLocalReexports'.
+localReexportExports :: PackageTaskContext -> ModuleExports -> ModuleExports
+localReexportExports context exports
+  | Map.null (taskLocalReexports context) = exports
+  | otherwise =
+      moduleExportsWithOrigins [(ModuleKey package name, (packageId package, original)) | (name, original) <- Map.toList (taskLocalReexports context)] $
+        moduleExportsFromList
+          [ (ModuleKey package name, scope)
+          | (name, original) <- Map.toList (taskLocalReexports context),
+            Just scope <- [lookupModuleExport (ModuleKey package original) exports]
+          ]
+          <> exports
+  where
+    package = taskResolvePackage context
+
+-- | Add the local module aliases of the package to the facts of each
+-- module. See 'packageLocalReexports'.
+localReexportFacts :: PackageTaskContext -> ByModule value -> ByModule value
+localReexportFacts context facts
+  | Map.null (taskLocalReexports context) = facts
+  | otherwise =
+      byModuleUnions
+        [ byModuleFromList
+            [ (ModuleKey package name, value)
+            | (name, original) <- Map.toList (taskLocalReexports context),
+              Just value <- [lookup package (byModuleLookupName original facts)]
+            ],
+          facts
+        ]
+  where
+    package = taskResolvePackage context
+
+-- | The stamp input of the local module aliases of the package. A package
+-- with no aliases has no input, thus its stamps do not change.
+localReexportInputs :: PackageTaskContext -> [(Text, Text)]
+localReexportInputs context =
+  [("options:reexports", T.pack (show (taskLocalReexports context))) | not (Map.null (taskLocalReexports context))]
+
+-- | Prepare a unit of the package against the exports that it can see. The
+-- local module aliases of the package refer to its modules.
 prepareInstallUnit :: PackageTaskContext -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
 prepareInstallUnit context available boots modules =
   -- Only a unit that keeps its warnings finds the resolver warnings.
-  (if taskWarnings context then withResolveWarnings else id) (prepareUnitWithBoots available boots modules)
+  (if taskWarnings context then withResolveWarnings else id) prepared
+  where
+    prepared
+      | Map.null (taskLocalReexports context) = prepareUnitWithBoots available boots modules
+      | otherwise = prepareUnitWithAliases (localReexportExports context) available boots modules
 
 -- | The builtins of a prepared unit of the package.
 installBuiltins :: PackageTaskContext -> PreparedUnit -> Builtins
@@ -4605,11 +4693,11 @@ runResolveUnit context runtimes runtime = do
   externalResolved <- externalResolvedFacts (taskModuleProvider context) resolvePackage unitNames dependencies
   let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin (taskModuleProvider context) key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
       dependencyScopeHashes = byModuleFromList [(key, resolvedModuleScopeDigest facts) | (key, facts) <- externalResolved]
-      availableExports = mconcat (map resolveUnitExports dependencyResults) <> dependencyExports
-      availableScopeHashes = byModuleUnions (map resolveUnitScopeHashes dependencyResults ++ [dependencyScopeHashes])
+      availableExports = localReexportExports context (mconcat (map resolveUnitExports dependencyResults) <> dependencyExports)
+      availableScopeHashes = localReexportFacts context (byModuleUnions (map resolveUnitScopeHashes dependencyResults ++ [dependencyScopeHashes]))
       scopeInputs = dependencyInputs "scope:" resolvePackage unitNames dependencies availableScopeHashes
       sourceHashes = unitSourceHashes sources
-      inputs = sortOn fst (sourceHashes <> scopeInputs)
+      inputs = sortOn fst (sourceHashes <> scopeInputs <> localReexportInputs context)
       resolvePath source = sourceModuleDirectory source </> "resolve.cbor"
       stampPath = storePath </> unitResolveStampPath unit
       -- The parse diagnostics share the suspended parse with the tree.
@@ -5032,7 +5120,7 @@ importedModuleReaches context resolvePackage unitNames dependencies dependencyFa
     )
   where
     dependencyReach = byModuleFromList [(key, typedModuleReach facts) | (key, facts) <- externalTyped]
-    availableReach = byModuleUnions (map unitFactsReach dependencyFacts ++ [dependencyReach])
+    availableReach = localReexportFacts context (byModuleUnions (map unitFactsReach dependencyFacts ++ [dependencyReach]))
 
 -- | The exports and scope digests of a unit whose resolve artifacts were
 -- built from the same inputs, if the artifacts are the ones the stamp
@@ -5111,9 +5199,9 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
       exactInputs = [("exact:" <> packageIdText (packageId package) <> ":" <> name, typedModuleTypeDigest facts) | (ModuleKey package name, facts) <- exactTyped]
       dependencyTypeHashes = byModuleFromList [(key, typedDigestType digests) | (key, digests) <- externalDigests]
       dependencyFactsDigests = byModuleFromList [(key, typedDigestFacts digests) | (key, digests) <- externalDigests]
-      availableTypeHashes = byModuleUnions (map typeUnitHashes dependencyResults ++ [dependencyTypeHashes])
-      availableExports = mconcat (map resolveUnitExports dependencyResolveResults) <> dependencyExports
-      availableScopeHashes = byModuleUnions (map resolveUnitScopeHashes dependencyResolveResults ++ [dependencyScopeHashes])
+      availableTypeHashes = localReexportFacts context (byModuleUnions (map typeUnitHashes dependencyResults ++ [dependencyTypeHashes]))
+      availableExports = localReexportExports context (mconcat (map resolveUnitExports dependencyResolveResults) <> dependencyExports)
+      availableScopeHashes = localReexportFacts context (byModuleUnions (map resolveUnitScopeHashes dependencyResolveResults ++ [dependencyScopeHashes]))
       sourceHashes = unitSourceHashes sources
       scopeInputs = dependencyInputs "scope:" resolvePackage unitNames dependencies availableScopeHashes
       typeInputs = dependencyInputs "type:" resolvePackage unitNames dependencies availableTypeHashes
@@ -5135,6 +5223,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
             <> factsInputs
             <> packageFactsInputs
             <> exactInputs
+            <> localReexportInputs context
             <> [ ("options:frontend", T.pack (frontendOptionsKey config)),
                  ("options:extensions", T.pack (show (map sourceModuleExtensions sources)))
                ]

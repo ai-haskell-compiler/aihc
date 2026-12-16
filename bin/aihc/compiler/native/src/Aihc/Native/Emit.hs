@@ -26,7 +26,7 @@ import Control.Monad (forM, forM_, replicateM_, when)
 import Control.Monad.ST (RealWorld, ST, runST, stToIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.ByteString.Lazy qualified as BL
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Set qualified as Set
@@ -79,7 +79,8 @@ writeGrinObjectWith backend lint settings dumpPath gcProgram path = do
             dump item
             current <- readIORef state
             next <- compileNativeItemTo native (writeStatement backend object) signatures item current >>= checked
-            writeIORef state next
+            -- The state is evaluated before the store. See 'storeState'.
+            storeState state next
             case item of
               ItemFunction _ -> seal object
               _ -> pure ()
@@ -171,7 +172,7 @@ writeGrinObjectPartsWith backend lint settings threads dumpPath gcProgram path
       when (isJust dumpPath) (modifyIORef' dumped (item :))
       current <- readIORef state
       next <- compileNativeItemTo native (writeStatement backend object) signatures item current >>= checked
-      writeIORef state next
+      storeState state next
       case item of
         ItemFunction _ -> seal object
         _ -> pure ()
@@ -192,6 +193,16 @@ runConcurrently threads actions = do
   replicateM_ (max 1 (min threads (length actions))) (forkIO worker)
   outcomes <- mapM takeMVar results
   mapM (either (\err -> throwIO (err :: SomeException)) pure) outcomes
+
+-- | Store the object state of the next item. The state is evaluated first.
+-- A long compile of a module can find the reference in the shared heap of
+-- the runtime. Then a store of a young thunk into it is an escape that the
+-- runtime cannot copy. It stops all the capabilities for an escape
+-- collection. With one such collection for each function of a large
+-- module, the native stage of a module took minutes instead of seconds
+-- with many capabilities.
+storeState :: IORef ObjectState -> ObjectState -> IO ()
+storeState state next = writeIORef state $! next
 
 writeStatement :: ObjectBackend statement register error -> Object RealWorld -> statement -> IO ()
 {-# INLINEABLE writeStatement #-}
