@@ -5496,23 +5496,6 @@ static void aihc_collect_for(AihcCapability *capability, AihcGcReason reason,
   }
 }
 
-/* Sweep each unswept segment. The caller holds the heap lock, and no gen2
-   cycle is active. */
-static void aihc_sweep_all(AihcCapability *capability) {
-  uint64_t started_ns = aihc_host_monotonic_ns();
-  aihc_gen2_lock_acquire();
-  for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
-    AihcSizeClass *class = &aihc_size_classes[index];
-    while (class->unswept != NULL) {
-      AihcSegment *segment = class->unswept;
-      class->unswept = segment->link;
-      aihc_segment_sweep(capability, class, segment);
-    }
-  }
-  aihc_gen2_lock_release();
-  capability->gc_sweep_time_ns += aihc_host_monotonic_ns() - started_ns;
-}
-
 /* Free the storage of an empty worklist. The next push allocates again. */
 static void aihc_worklist_release(AihcValueWorklist *list) {
   if (list->count == 0) {
@@ -5541,11 +5524,11 @@ static void aihc_worklists_release(AihcMachine *machine) {
 }
 
 /* A program asks for a full collection when it needs the memory of its
-   dead data, as before it starts a large child process. The collection
-   sweeps only one slice of gen2, and the free list keeps the free regions.
-   Thus the step after the collection sweeps all of gen2 and gives the free
-   memory back to the host, as GHC does after a major collection. The
-   empty worklists of the collector give back their storage too. */
+   dead data, as before it starts a large child process. The end of the
+   gen2 cycle swept all of gen2, but the free list keeps the free regions.
+   Thus the step after the collection gives the free memory back to the
+   host, as GHC does after a major collection. The empty worklists of the
+   collector give back their storage too. */
 void aihc_gc_collect_generation(AihcCapability *capability, unsigned generation,
                                 uint64_t root_count, AihcSlot *roots,
                                 const AihcSrt *srt) {
@@ -5558,9 +5541,6 @@ void aihc_gc_collect_generation(AihcCapability *capability, unsigned generation,
   AihcMachine *machine = capability->machine;
   aihc_stop_begin(capability, root_count, roots);
   aihc_heap_lock(machine);
-  if (!machine->gen2_cycle_active) {
-    aihc_sweep_all(capability);
-  }
   aihc_worklists_release(machine);
   aihc_regions_trim();
   aihc_heap_unlock(machine);
