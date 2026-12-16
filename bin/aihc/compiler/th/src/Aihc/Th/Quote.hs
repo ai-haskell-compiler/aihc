@@ -1,6 +1,7 @@
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ViewPatterns #-}
 
 -- | Change an expression quote, a typed expression quote, or a type quote
 -- into an expression that builds the syntax tree of its body, and a name
@@ -50,7 +51,7 @@ import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.Traverse qualified as RWalk
-import Aihc.Resolve.Types (Entity (..), GlobalName (..), PackageId (..), ResolutionNamespace (..))
+import Aihc.Resolve.Types (Entity (..), GlobalName (..), PackageId (..), ResolutionNamespace (..), Resolved (..))
 import Aihc.Tc.Syntax qualified as Tc
 import Aihc.Tc.Syntax.Traverse qualified as TcWalk
 import Aihc.Th.Walk (gmapM, gmapQ)
@@ -232,20 +233,36 @@ renameQuotedPackage from to = runIdentity . go
 -- not export. GHC accepts this. Thus, the backend must give each of these
 -- names a symbol, as it does for an exported name.
 --
+-- A derived @Lift@ instance also names its constructors in this way. Thus,
+-- the function also gives the names of the derived instances.
+--
 -- Only a module with the imports of 'quoteImports' can have a changed
--- quote. The function does not examine the other modules.
+-- quote. In the other modules, the function examines only the derived
+-- instances.
 quotedModuleNames :: Text -> Text -> Tc.Module -> Set (ResolutionNamespace, Text)
 quotedModuleNames package home modu
   | any ((== Just quoteAlias) . Tc.importDeclAs) (Tc.moduleImports modu) =
-      Set.fromList (TcWalk.runCollect (TcWalk.walk TcWalk.idWalk {TcWalk.walkExpr = visit}) modu)
-  | otherwise = Set.empty
+      Set.fromList (collect modu)
+  | otherwise =
+      Set.fromList (concatMap collect (concatMap derivedInstances (Tc.moduleDecls modu)))
   where
+    collect :: (TcWalk.Walkable syntax) => syntax -> [(ResolutionNamespace, Text)]
+    collect = TcWalk.runCollect (TcWalk.walk TcWalk.idWalk {TcWalk.walkExpr = visit})
     visit children expr =
       TcWalk.collected (maybe [] pure (select expr)) *> children expr
+    derivedInstances decl =
+      case decl of
+        Tc.DeclSourceSpan _ inner -> derivedInstances inner
+        Tc.DeclTc _ inner -> derivedInstances inner
+        Tc.DeclError _ inner -> derivedInstances inner
+        Tc.DeclInstance instanceDecl
+          | Just _ <- Tc.instanceDeclDerived instanceDecl -> [instanceDecl]
+        _ -> []
+    -- A derived instance has a span around each application.
     select :: Tc.Expr -> Maybe (ResolutionNamespace, Text)
     select expr =
-      case expr of
-        Tc.EApp (Tc.EApp (Tc.EApp function packageText) homeText) nameText
+      case bare expr of
+        Tc.EApp (bare -> Tc.EApp (bare -> Tc.EApp function packageText) homeText) nameText
           | Just namespace <- boundNameNamespace (bare function),
             Just package' <- stringValue packageText,
             Just home' <- stringValue homeText,
@@ -255,20 +272,33 @@ quotedModuleNames package home modu
               Just (namespace, name)
         _ -> Nothing
     -- The resolver and the type checker can add information to the name.
-    -- Thus, compare only the qualifier and the text of the name.
+    -- Thus, compare only the qualifier and the text of the name. A derived
+    -- instance has no qualifier alias. Its name refers to a module of the
+    -- quote library through its resolution.
     boundNameNamespace function =
       case function of
         Tc.EVar name
-          | Tc.nameQualifier name == Just quoteAlias,
+          | quoteLibraryName name,
             Tc.nameText name `elem` ["mkNameG_v", "mkNameG_d"] ->
               Just ResolutionNamespaceTerm
-          | Tc.nameQualifier name == Just quoteAlias,
+          | quoteLibraryName name,
             Tc.nameText name == "mkNameG_tc" ->
               Just ResolutionNamespaceType
         _ -> Nothing
+    quoteLibraryName name =
+      Tc.nameQualifier name == Just quoteAlias
+        || case resolutionTarget <$> Tc.nameResolved name of
+          Just (EntityGlobal global) -> globalNameModule global `elem` quoteLibraryModules
+          _ -> False
+    -- A derived instance gives each string as a list of characters.
     stringValue expr =
       case bare expr of
         Tc.EString _ _ value _ -> Just value
+        Tc.EList _ _ _ characters -> T.pack <$> mapM charValue characters
+        _ -> Nothing
+    charValue expr =
+      case bare expr of
+        Tc.EChar _ character _ -> Just character
         _ -> Nothing
     bare expr =
       case expr of

@@ -3,6 +3,7 @@
 
 module Main (main) where
 
+import Abstract (choice, lifted, pairSum)
 import Data.Bits (finiteBitSize)
 import Data.String (IsString (..))
 import Language.Haskell.TH.Syntax (lift, runIO)
@@ -24,3 +25,7 @@ main = do
   -- The lift of a String is a string literal, as in GHC. Thus,
   -- OverloadedStrings gives it a type that is not String.
   print ($(lift ("text" :: String)) :: Label)
+  -- A typed splice lifts values of types that "Abstract" exports without
+  -- their constructors.
+  print (pairSum $$lifted)
+  print $$choice
