@@ -1022,6 +1022,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                                 spCse = Map.empty,
                                 spEvaluated = Set.empty,
                                 spDone = Map.empty,
+                                spEarlyMoves = True,
                                 spCredit = credit,
                                 spInside = False,
                                 spCredits = snd (callArityAnalysis credit False body),

@@ -101,7 +101,7 @@ import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -915,7 +915,9 @@ occurrenceViolations env arities candidates rejected self parameter body =
                     -- A value that the body applies at most once: each
                     -- closure that a tail of the right side gives is
                     -- applied at most once.
-                    | (True, asked) <- appliedOnce 1 position binder inner -> (walk aliases Applied rhs (askAll asked acc), aliases)
+                    | positional aliases rhs,
+                      (True, asked) <- appliedOnce 1 position binder inner ->
+                        (walk aliases Applied rhs (askAll asked acc), aliases)
                     | otherwise -> (walk aliases Inner rhs acc, aliases)
              in walk aliases' position inner acc'
           ExRec binds inner ->
@@ -929,7 +931,8 @@ occurrenceViolations env arities candidates rejected self parameter body =
           -- each closure that a tail of the scrutinee gives is applied at
           -- most once.
           ExCase scrutinee (Just binder) (Alt AltDefault [] [] rhs NE.:| [])
-            | (True, asked) <- appliedOnce 1 position (binderName binder) rhs ->
+            | positional aliases scrutinee,
+              (True, asked) <- appliedOnce 1 position (binderName binder) rhs ->
                 walk aliases position rhs (walk aliases Applied scrutinee (askAll asked acc))
           ExCase scrutinee _ alternatives -> walkAll aliases position (map altRhs (NE.toList alternatives)) (walk aliases Inner scrutinee acc)
           ExCast inner _ -> walk aliases position inner acc
@@ -940,6 +943,37 @@ occurrenceViolations env arities candidates rejected self parameter body =
           ExAbsurd scrutinee _ -> walk aliases Inner scrutinee acc
           ExForeignCall _ _ arguments -> walkAll aliases Inner arguments acc
           _ -> acc
+    -- Whether the walk of an expression can find another violation in
+    -- the 'Applied' position than in the 'Inner' position: the expression
+    -- names a candidate or an alias, or it binds a name of its own. Else
+    -- the walk finds the same violations in the two positions, and it
+    -- asks about the same parameters, other than the parameters that a
+    -- let or a case of the expression asks about.
+    --
+    -- The walk asks 'appliedOnce' about the binder of a let only when the
+    -- right-hand side is such an expression. That question walks the body
+    -- of the let, and in a chain of n lets the n walks were quadratic. The
+    -- instance of @Read@ that is derived for a type of n constructors has
+    -- such a chain. A parameter that the question asks about changes no
+    -- result, because each walk that reads the key of a parameter also
+    -- asks about it.
+    positional aliases = go
+      where
+        go expr =
+          case expr of
+            ExVar name -> isJust (candidate aliases name)
+            ExLit {} -> False
+            ExCoercion {} -> False
+            ExApp function argument -> go function || go argument
+            ExTyApp function _ -> go function
+            ExLam _ inner -> go inner
+            ExTyLam _ inner -> go inner
+            ExLet {} -> True
+            ExRec {} -> True
+            ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
+            ExAbsurd scrutinee _ -> go scrutinee
+            ExCast inner _ -> go inner
+            ExForeignCall _ _ arguments -> any go arguments
     -- A local function of the set: its body is in the tail of the
     -- function, and each use of its binder is a use of the function.
     local aliases bind acc

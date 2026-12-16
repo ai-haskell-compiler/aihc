@@ -161,6 +161,7 @@ simplifyProgram primPackage phase siteLimit program =
             spCse = Map.empty,
             spEvaluated = Set.empty,
             spDone = Map.empty,
+            spEarlyMoves = True,
             spCredit = 0,
             spInside = False,
             spCredits = Map.empty,
@@ -612,6 +613,11 @@ data Simpl = Simpl
     -- sites that were decided already, and each walk over it would decide
     -- them again.
     spDone :: !(Map Name Expr),
+    -- | Whether a lifted binding with one use moves to that use before
+    -- its body is simplified. A body that a failed early move simplifies
+    -- again has no early moves, so that each level of a chain of such
+    -- bindings simplifies its body at most two times. See 'simplifyExpr'.
+    spEarlyMoves :: !Bool,
     -- | How many value arguments the expression under simplification
     -- receives from every use, when it is a right-hand side in leading
     -- position: the call arity of its binding, less the lambdas passed.
@@ -824,19 +830,70 @@ simplifyExpr env0 expr =
             | isLiftedBinder (spEnv env') binder,
               onlyCalled (binderName binder) body,
               isPartialWithWork env' rhs' = do
-                bound <- bindPartialArguments env' rhs'
-                maybe (keep env' rhs') (fields env') bound
+                partial <- bindPartialArguments env' rhs'
+                maybe (keep env' rhs') (fields env') partial
             | otherwise = keep env' rhs'
           -- The body decides, because a case that already selected its
           -- field is gone, and the fields would otherwise get lets again
           -- in each round. See 'takesApart'.
           takenApart name = takesApart name body
-          keep env' rhs' = do
+          keep env' rhs'
+            | earlyMove env' rhs' = do
+                before <- get
+                let earlier = MonoidMap.get bound (ssCopied before)
+                    moveEnv = bindingEnv env' binder rhs'
+                body' <- simplifyExpr moveEnv {spDone = Map.insert bound rhs' (spDone moveEnv)} body
+                copies <- gets (subtract earlier . MonoidMap.get bound . ssCopied)
+                if copies <= 1
+                  then pure (if unused bound body' then body' else ExLet (Bind binder rhs') body')
+                  else do
+                    modify' (const before)
+                    late env' {spEarlyMoves = False} rhs'
+            | otherwise = late env' rhs'
+          late env' rhs' = do
             let bodyContext
                   | strict = continuationEnv env' (inlineTailLeaves (spEnv env') rhs') [body]
                   | otherwise = env'
             body' <- simplifyExpr (localCandidateEnv (bindingEnv bodyContext binder rhs') binder rhs' body) body
             mkLet env' (Bind binder rhs') body'
+          -- A lifted lambda whose one use is not under a repeated lambda
+          -- moves to that use before the body is simplified, as GHC's
+          -- simplifier inlines such a binding before it simplifies the
+          -- body. Thus the body is simplified one time. A move after the
+          -- simplification of the body, in 'mkLet', simplifies the body
+          -- again around the use. In a chain of n such bindings above
+          -- their uses, n moves each simplified the expression after the
+          -- chain again. The instance of @Read@ that is derived for a type
+          -- of n constructors has such a chain.
+          --
+          -- Only a lambda moves early. The body of a constructor or of a
+          -- thunk is simplified with the binding in scope, as before: a
+          -- case of case can then give the fields of a known constructor
+          -- to its join point.
+          --
+          -- The simplification of the body can copy the use. Then the
+          -- body is simplified again, with the binding kept, as 'mkLet'
+          -- does after a move with more than one copy.
+          earlyMove env' rhs' =
+            spEarlyMoves env'
+              && not strict
+              && isLiftedBinder (spEnv env') binder
+              && isLambdaHead rhs'
+              && not (ignoresParameter rhs')
+              && oneUse (occurrencesUnder True (spCredit env') (spInside env') bound body)
+              && not (usedInCoercion bound body)
+              && not (letConstructorField bound body)
+          -- A function that ignores its parameter. 'mkLet' gives each of
+          -- its calls a literal argument.
+          ignoresParameter rhs' =
+            case rhs' of
+              ExLam parameter inner -> unused (binderName parameter) inner
+              _ -> False
+          oneUse found =
+            case found of
+              Occurrences 1 False -> True
+              _ -> False
+          bound = binderName binder
           fields env' (binds, value) = do
             let fieldsEnv = List.foldl' (\scope field -> bindingEnv scope (bindBinder field) (bindRhs field)) env' binds
                 keepField field inner
