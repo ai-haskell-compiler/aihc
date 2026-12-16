@@ -621,6 +621,13 @@ static void aihc_copy_table_resize(AihcCopyTable *table, size_t capacity) {
   free(copies);
 }
 
+/* Remove each entry and free the storage. */
+static void aihc_copy_table_free(AihcCopyTable *table) {
+  free(table->originals);
+  free(table->copies);
+  *table = (AihcCopyTable){0};
+}
+
 /* Record the gen2 copy of a young original. A promotion looks up the
    original first, so the original has no entry yet. */
 static void aihc_copy_table_insert(AihcCopyTable *table, AihcValue *original,
@@ -5929,12 +5936,16 @@ static AihcSlot aihc_promote_check_slot(AihcSlot slot, void *opaque) {
     }
   }
   AihcValue *value = aihc_untag(aihc_promote_follow(promotion->machine, slot));
-  if (aihc_promote_is_young(promotion->machine, value) &&
-      aihc_copy_table_find(promotion->promoted, value) == NULL &&
+  if (!aihc_promote_is_young(promotion->machine, value)) {
+    return slot;
+  }
+  /* A collection of the nursery alone does not send a gen1 original to its
+     copy, so an original with a copy in gen1 also needs gen1. */
+  if (!aihc_in_any_nursery(promotion->machine, value)) {
+    promotion->reaches_gen1 = 1;
+  }
+  if (aihc_copy_table_find(promotion->promoted, value) == NULL &&
       aihc_address_set_insert(&promotion->seen, value)) {
-    if (!aihc_in_any_nursery(promotion->machine, value)) {
-      promotion->reaches_gen1 = 1;
-    }
     aihc_value_worklist_push(&promotion->check, value);
   }
   return slot;
@@ -6141,7 +6152,12 @@ static void aihc_promote_restore(AihcPromoteCopy *state) {
       aihc_era_indirection(original, words);
     } else {
       original->header = copy->header;
-      aihc_copy_table_insert(state->promoted, original, copy);
+      /* A thaw gives a frozen byte array a mutable header again, in place.
+         Thus the table records only objects that stay immutable. A byte
+         array has no pointer fields, so its copy is not shared work. */
+      if (aihc_value_kind(original) != AIHC_OBJECT_BYTE_ARRAY) {
+        aihc_copy_table_insert(state->promoted, original, copy);
+      }
     }
   }
   originals->count = 0;
@@ -6470,6 +6486,9 @@ void aihc_heap_reset(AihcCapability *capability, size_t nursery_bytes) {
   aihc_gen2_release(capability);
   for (uint64_t index = 0; index < AIHC_CAPABILITY_MAX; ++index) {
     aihc_gc_works[index].gen2.count = 0;
+    /* The copies and the originals of the table were in the released
+       heap. */
+    aihc_copy_table_free(&aihc_gc_works[index].promoted);
   }
   aihc_mark_stack.count = 0;
   aihc_mark_buffers_clear();

@@ -733,7 +733,7 @@ frozenByteArrayEscapeSource =
       "}"
     ]
 
--- | A promotion by a copy leaves an immutable young original in place. A
+-- | A promotion by a copy leaves an immutable young constructor in place. A
 -- second store of the same original takes the first copy and copies
 -- nothing. The next collection sends each reference to the original to
 -- that copy. The defect was a new copy for each store: a program that
@@ -743,7 +743,8 @@ repeatedPromotionSource :: String
 repeatedPromotionSource =
   unlines
     [ "#include \"aihc_runtime_internal.h\"",
-      "#include <string.h>",
+      "static const uint8_t fields[] = {0};",
+      "static const AihcInfo info = {.field_is_pointer = fields, .field_count = 1, .object_kind = AIHC_OBJECT_NODE};",
       "int main(void) {",
       "  AihcCapability *capability = aihc_machine_new(0);",
       "  aihc_machine_set_capabilities(capability, 2);",
@@ -752,22 +753,23 @@ repeatedPromotionSource =
       "  aihc_gc_collect_generation(capability, 2, 1, &root, NULL);",
       "  aihc_gc_collect_generation(capability, 2, 1, &root, NULL);",
       "  if (aihc_region_kind((void *)(uintptr_t)root) != AIHC_REGION_GEN2) return 1;",
-      "  aihc_ensure_heap(capability, aihc_byte_array_words(16, 0, 1), 1, &root, NULL);",
+      "  aihc_ensure_heap(capability, 2, 1, &root, NULL);",
       "  AihcValue *global = (AihcValue *)(uintptr_t)root;",
-      "  AihcByteArray *frozen = aihc_byte_array_new(capability, 16);",
-      "  memset(aihc_byte_array_payload(frozen), 7, 16);",
-      "  frozen->header = (AihcSlot)(uintptr_t)&aihc_frozen_byte_array_info;",
+      "  AihcValue *node = aihc_gc_allocate(capability, 2);",
+      "  node->header = (AihcSlot)(uintptr_t)&info;",
+      "  node->fields[0] = 7;",
       "  uint64_t copied = capability->gc_copied_bytes[2];",
-      "  AihcSlot first = aihc_write_barrier_store(capability, global, (AihcSlot)(uintptr_t)frozen);",
+      "  AihcSlot first = aihc_write_barrier_store(capability, global, (AihcSlot)(uintptr_t)node);",
       "  if (first == AIHC_ESCAPE_COLLECT) return 2;",
       "  uint64_t once = capability->gc_copied_bytes[2] - copied;",
       "  if (once == 0) return 3;",
-      "  AihcSlot second = aihc_write_barrier_store(capability, global, (AihcSlot)(uintptr_t)frozen);",
+      "  AihcSlot second = aihc_write_barrier_store(capability, global, (AihcSlot)(uintptr_t)node);",
       "  if (second != first) return 4;",
       "  if (capability->gc_copied_bytes[2] - copied != once) return 5;",
-      "  AihcSlot roots[2] = {root, (AihcSlot)(uintptr_t)frozen};",
+      "  AihcSlot roots[2] = {root, (AihcSlot)(uintptr_t)node};",
       "  aihc_gc_collect_generation(capability, 0, 2, roots, NULL);",
       "  if (roots[1] != first) return 6;",
+      "  if (((AihcValue *)(uintptr_t)roots[1])->fields[0] != 7) return 7;",
       "  return 0;",
       "}"
     ]
