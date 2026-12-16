@@ -9,6 +9,7 @@ module FcGolden
     fixtureRoot,
     loadFcCases,
     evaluateFcCase,
+    desugarFixtureModules,
   )
 where
 
@@ -326,36 +327,15 @@ evaluateFcCase tc =
 
 renderFcCase :: FcCase -> Either String String
 renderFcCase tc =
-  let parsedModules = map parseFixtureModule (caseModules tc)
-   in case sequence parsedModules of
-        Left errMsg -> Left ("parse error: " <> errMsg)
-        Right modules ->
-          let prepared = prepareUnit (supportScopes primitiveSupport) (fixtureModules modules)
-              fixtureExports = preparedOwnExports prepared
-           in case resolvePreparedUnit (fixtureBuiltinScope prepared) prepared of
-                Right fixtureAsts ->
-                  let primitiveInterface = supportTcInterface primitiveSupport
-                      (fixtureTcResults, tcInterface) = typecheckModulesWithInterface (primTcConfig (PackageId "aihc-prim")) primitiveInterface fixtureAsts
-                   in if all tcModuleSuccess fixtureTcResults
-                        then do
-                          let availableInterface = mergeTcInterfaces CheckMergedFacts [primitiveInterface, tcInterface]
-                              fixtureResults =
-                                map
-                                  (\checked -> desugarModuleFc (desugarConfig fixturePackage fixtureExports checked) (tcModuleBindings fixtureWiring checked) availableInterface checked)
-                                  fixtureTcResults
-                          if all dsSuccess fixtureResults
-                            then case (null (casePasses tc), caseScope tc) of
-                              (True, _) -> lintAndRenderResults fixtureResults
-                              (False, ProgramScope) -> lintAndRenderOptimized (map dsProgram fixtureResults)
-                              (False, ModuleScope) -> lintAndRenderModules (map dsProgram fixtureResults)
-                            else Left (unlines (concatMap dsErrors fixtureResults))
-                        else Left ("typecheck error: " <> unlines [show d | r <- fixtureTcResults, d <- tcModuleDiagnostics r])
-                Left failure ->
-                  Left ("resolve error: " <> show (failureErrors failure))
+  case desugarFixtureModules (caseExtensions tc) (caseModules tc) of
+    Left details -> Left details
+    Right fixtureResults
+      | not (all dsSuccess fixtureResults) -> Left (unlines (concatMap dsErrors fixtureResults))
+      | otherwise -> case (null (casePasses tc), caseScope tc) of
+          (True, _) -> lintAndRenderResults fixtureResults
+          (False, ProgramScope) -> lintAndRenderOptimized (map dsProgram fixtureResults)
+          (False, ModuleScope) -> lintAndRenderModules (map dsProgram fixtureResults)
   where
-    fixtureModules = modulesInPackage fixturePackage . map withPragmaExtensions
-    parseFixtureModule input =
-      parseModuleText (T.unpack (T.takeWhile (/= '\n') input)) (caseExtensions tc) input
     -- The modules merge into one program, as a whole-program build merges
     -- them, and the passes of the fixture run on it in order with every
     -- public value as a root.
@@ -437,6 +417,29 @@ renderFcCase tc =
               | otherwise -> Right (T.unpack rendered)
               where
                 canonical = renderProgram parsed
+
+-- | Parse, resolve, type check, and desugar the modules of a fixture, in
+-- order, over the primitive modules. The first line of each module text
+-- names it in a parse error.
+desugarFixtureModules :: [Extension] -> [Text] -> Either String [FcDesugarResult]
+desugarFixtureModules extensions sources = do
+  modules <- first ("parse error: " <>) (traverse parseFixtureModule sources)
+  let prepared = prepareUnit (supportScopes primitiveSupport) (modulesInPackage fixturePackage (map withPragmaExtensions modules))
+      fixtureExports = preparedOwnExports prepared
+  fixtureAsts <- first (\failure -> "resolve error: " <> show (failureErrors failure)) (resolvePreparedUnit (fixtureBuiltinScope prepared) prepared)
+  let primitiveInterface = supportTcInterface primitiveSupport
+      (fixtureTcResults, tcInterface) = typecheckModulesWithInterface (primTcConfig (PackageId "aihc-prim")) primitiveInterface fixtureAsts
+  if all tcModuleSuccess fixtureTcResults
+    then do
+      let availableInterface = mergeTcInterfaces CheckMergedFacts [primitiveInterface, tcInterface]
+      pure
+        [ desugarModuleFc (desugarConfig fixturePackage fixtureExports checked) (tcModuleBindings fixtureWiring checked) availableInterface checked
+        | checked <- fixtureTcResults
+        ]
+    else Left ("typecheck error: " <> unlines [show d | r <- fixtureTcResults, d <- tcModuleDiagnostics r])
+  where
+    parseFixtureModule input =
+      parseModuleText (T.unpack (T.takeWhile (/= '\n') input)) extensions input
 
 preparePrimitiveSupport :: [(FilePath, Text)] -> Either String PrimitiveSupport
 preparePrimitiveSupport primitiveModules =
