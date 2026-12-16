@@ -23,6 +23,9 @@ module Aihc.Fc.Pass
     runPass,
     runPasses,
     finishPasses,
+    passCopiesBodies,
+    graftBeforePass,
+    runGraftedPasses,
   )
 where
 
@@ -35,6 +38,7 @@ import Aihc.Fc.Demand (DemandReport (..), DemandRewrites (..), demandProgram)
 import Aihc.Fc.FullLaziness (floatRootLetsProgram, fullLazinessProgram)
 import Aihc.Fc.Imports (pruneImports)
 import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), inlineProgramWith)
+import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, graftMore)
 import Aihc.Fc.ListFusion (listFusionProgram)
 import Aihc.Fc.Name (Home, Name, Origin)
 import Aihc.Fc.Remark (Remark, remarkList)
@@ -549,3 +553,61 @@ runPasses env passes program0 =
     step (state, reports) pass =
       let (state', report) = runPass env pass state
        in (state', report : reports)
+
+-- | Whether a pass can copy the body of a value of another module. Before
+-- such a pass, 'graftBeforePass' adds the offered bodies that the
+-- program reaches now. See 'Aihc.Fc.Interface.graftMore'.
+passCopiesBodies :: Pass -> Bool
+passCopiesBodies pass =
+  case pass of
+    PassInline {} -> True
+    PassTopSpecialise -> True
+    PassSuperSpecialise -> True
+    _ -> False
+
+-- | Add the offered bodies that the program of a state reaches now, when
+-- the next pass can copy them. The environment then names the new public
+-- values as imported, so that the inliner can remove each one that no
+-- call needs.
+--
+-- The graft that the result keeps names its values, but holds no
+-- declaration: the state has the program, and a later pass must not keep
+-- the program of an earlier pass in the heap.
+--
+-- A new value with an @INLINE@ pragma gets its body as its unfolding,
+-- when the passes already took the unfoldings. Its body comes from the
+-- interface, so it is the body of the source, as the unfolding of a value
+-- of the first graft is.
+graftBeforePass :: InterfaceIndex -> Pass -> (PassEnv, Grafted, PassState) -> (PassEnv, Grafted, PassState)
+graftBeforePass index pass current@(env, grafted, state)
+  | not (passCopiesBodies pass) = current
+  | Set.null added = current
+  | otherwise =
+      ( env {envImported = graftedExported grafted'},
+        grafted' {graftedProgram = program' {programDecls = []}},
+        PassState program' unfoldings' Nothing
+      )
+  where
+    program = passProgram state
+    grafted' = graftMore index grafted program
+    program' = graftedProgram grafted'
+    values p = Set.fromList [valName declaration | DeclVal declaration <- programDecls p]
+    added = values program' `Set.difference` values program
+    unfoldings' =
+      case passUnfoldings state of
+        UnfoldingsLater -> UnfoldingsLater
+        Unfoldings bodies -> Unfoldings (Map.union bodies (Map.restrictKeys (captureUnfoldings program') added))
+
+-- | 'runPasses' for one module with the interfaces of the modules below
+-- it: a graft before each pass that can copy an imported body. The
+-- result has the graft of all the passes, for
+-- 'Aihc.Fc.Interface.stripInterfaces'.
+runGraftedPasses :: PassEnv -> InterfaceIndex -> [Pass] -> Grafted -> (Program, Grafted, [PassReport])
+runGraftedPasses env0 index passes grafted0 =
+  let (_, finalGrafted, final, reports) = List.foldl' step (env0 {envImported = graftedExported grafted0}, grafted0, startPasses (graftedProgram grafted0), []) passes
+   in (canonicalForeignCalls (finishPasses passes (passProgram final)), finalGrafted, reverse reports)
+  where
+    step (env, grafted, state, reports) pass =
+      let (env', grafted', state') = graftBeforePass index pass (env, grafted, state)
+          (state'', report) = runPass env' pass state'
+       in (env', grafted', state'', report : reports)

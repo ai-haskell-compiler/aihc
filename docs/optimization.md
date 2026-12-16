@@ -53,6 +53,20 @@ This includes hidden modules of transitive dependencies and reexports.
 It follows only bodies and rules that the consumer reaches.
 Each loaded interface enters the backend stamp, so a changed fact causes a rebuild.
 
+The loader reads all the interfaces that the closure of the offered bodies reaches.
+But the passes do not get this full closure.
+The graft starts from the values of the module and follows the offered bodies for two levels.
+The inliner takes its candidates from the same two levels.
+Before each inliner pass and each specializer pass, the graft adds the next two levels.
+These levels start from the values of the module, and the copies in them.
+Thus a body that no site copies does not bring its own callees.
+In `Data.ListLike.Text.Builder` of ListLike, the full closure was 1129 values for a module of size 910.
+
+Each growing inliner pass has a budget for the module.
+The budget is the size of the values that are not imported, plus 4096 nodes.
+If the allowances of all values are larger than the budget, each allowance gets the same fraction.
+Thus each decision stays local to its value, and the walks of one level stay parallel.
+
 Imported public values stay public during optimization.
 Their source modules keep the original code, so the inliner charges the full copy cost.
 The worker/wrapper pass splits local values and private helpers only.

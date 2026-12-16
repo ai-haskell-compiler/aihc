@@ -12,8 +12,8 @@ module FcGolden
   )
 where
 
-import Aihc.Fc (DemandRewrites (..), DesugarConfig, FcDesugarResult (..), InlinePolicy (..), Pass (..), PassEnv (..), PassReport (..), Program (..), SplitScope (..), declaredHome, decodeProgram, desugarModuleFc, encodeProgram, growPolicy, lintProgram, mergePrograms, moduleDesugarConfig, parseProgram, remarkRecord, renderParseError, renderProgram, renderRecord, runPasses, shrinkPolicy)
-import Aihc.Fc.Interface (Grafted (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftInterfaces, moduleInterface, stripInterfaces)
+import Aihc.Fc (DemandRewrites (..), DesugarConfig, FcDesugarResult (..), InlinePolicy (..), Pass (..), PassEnv (..), PassReport (..), Program (..), SplitScope (..), declaredHome, decodeProgram, desugarModuleFc, encodeProgram, growPolicy, lintProgram, mergePrograms, moduleDesugarConfig, parseProgram, remarkRecord, renderParseError, renderProgram, renderRecord, runGraftedPasses, runPasses, shrinkPolicy)
+import Aihc.Fc.Interface (Grafted (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, interfaceIndex, moduleInterface, stripInterfaces)
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
@@ -385,10 +385,11 @@ renderFcCase tc =
           programs = map (exposeInterfaceHelpers primPackage defaultInterfacePolicy) desugared
           interfaces = map (moduleInterface primPackage defaultInterfacePolicy) programs
           optimize index program =
-            let grafted = graftInterfaces primPackage (take index interfaces) program
+            let interfaceIndexOf = interfaceIndex primPackage (take index interfaces)
+                grafted = graftIndexed interfaceIndexOf program
                 env = PassEnv primPackage (declaredHome program) Nothing (graftedExported grafted) False
-                optimized = fst (runPasses env (casePasses tc) (graftedProgram grafted))
-             in stripInterfaces primPackage grafted optimized
+                (optimized, allGrafted, _) = runGraftedPasses env interfaceIndexOf (casePasses tc) grafted
+             in stripInterfaces primPackage allGrafted optimized
           results = zipWith optimize [0 ..] programs
        in case traverse renderResult results of
             Left renderError -> Left renderError

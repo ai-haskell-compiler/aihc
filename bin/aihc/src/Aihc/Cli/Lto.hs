@@ -96,7 +96,7 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       probed <- getMonotonicTimeNSec
       -- The whole program is known here, so the inliner keeps only the
       -- entry and what it reaches.
-      (optimized, passTimes) <- optimizeFcProgram (Fc.programEnv primPackage roots) config probe verbose "program" (outputRemarksPath paths) merged
+      (optimized, _, passTimes) <- optimizeFcProgram (Fc.programEnv primPackage roots) config probe verbose "program" (outputRemarksPath paths) Nothing merged
       -- Inlining drops the values that its copies made dead, and with them
       -- the last reference to a type or a constructor. Prune again, so that
       -- those constructors emit no info table. No pass comes after this

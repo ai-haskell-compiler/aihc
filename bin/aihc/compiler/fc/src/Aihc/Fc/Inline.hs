@@ -16,12 +16,13 @@
 -- Every decision is local. A site is accepted from the callee, the
 -- arguments at the site, and the value the site sits in; nothing depends
 -- on what the walk did to any other value. The 'InlinePolicy' names the
--- limits, and the program as a whole has no budget: each accepted site
--- adds at most the callee limit, each value grows at most to its own
--- multiple, the sites that are free of that multiple share a second
--- multiple of the value, each cycle retains a loop breaker, and the
--- rounds are counted, so the growth of the program is bounded by
--- construction.
+-- limits: each accepted site adds at most the callee limit, each value
+-- grows at most to its own multiple, the sites that are free of that
+-- multiple share a second multiple of the value, each cycle retains a
+-- loop breaker, and the rounds are counted. The program as a whole has a
+-- budget too, but the pass divides it among the values before the walk.
+-- See 'scaleAllowances'. Thus the growth of the program is bounded by
+-- construction, and each decision stays local.
 --
 -- The desugarer already gives each dictionary method its own top-level
 -- worker, so a dictionary is a small constructor application and a class
@@ -114,7 +115,17 @@ data InlinePolicy = InlinePolicy
     policyExemptGrowth :: !Int,
     -- | Nodes every value may grow by at the free sites in the pass
     -- whatever its size.
-    policyExemptSlack :: !Int
+    policyExemptSlack :: !Int,
+    -- | How far the values of the program may grow together in the pass,
+    -- as a percentage of the size of the values that are not imported.
+    -- The allowances of all values, the measured and the free, share
+    -- this budget. When their sum is larger, each allowance gets the
+    -- same fraction of its size. Thus each decision stays local to its
+    -- value. See 'scaleAllowances'.
+    policyModuleGrowth :: !Int,
+    -- | Nodes the values of the program may grow by together in the pass,
+    -- whatever their size.
+    policyModuleSlack :: !Int
   }
   deriving (Eq, Show)
 
@@ -135,7 +146,9 @@ shrinkPolicy =
       policyRequestedSiteLimit = 0,
       policyReducingSiteLimit = 0,
       policyExemptGrowth = 0,
-      policyExemptSlack = 0
+      policyExemptSlack = 0,
+      policyModuleGrowth = 0,
+      policyModuleSlack = 0
     }
 
 -- | Accept a site that makes the program larger, within the limits.
@@ -175,6 +188,13 @@ shrinkPolicy =
 -- A half of the size and a slack of 256 made the parser benchmark run 2%
 -- more instructions, and a quarter of the size of a large value made
 -- @sha-digest@ allocate 2.7 times as much.
+--
+-- The values of the program share a budget: the size of the values that
+-- are not imported, plus a slack of 4096 nodes. A large module stays
+-- within it. A small module with many values does not: the
+-- @Data.ListLike.Text.Builder@ module of ListLike has about eighty class
+-- methods, and each one took its own copy of the UTF-8 encoder of
+-- @text@ from the slack of its free sites.
 growPolicy :: InlinePolicy
 growPolicy =
   InlinePolicy
@@ -187,7 +207,9 @@ growPolicy =
       policyRequestedSiteLimit = 150,
       policyReducingSiteLimit = 256,
       policyExemptGrowth = 100,
-      policyExemptSlack = 1024
+      policyExemptSlack = 1024,
+      policyModuleGrowth = 100,
+      policyModuleSlack = 4096
     }
 
 data InlineConfig = InlineConfig
@@ -552,8 +574,8 @@ initialInliner config env decls givenUnfoldings supply =
       inKnown = Map.filter isKnownValue bodies,
       inRefs = references,
       inUsers = MonoidMap.fromList [(callee, Set.singleton name) | (name, callees) <- MonoidMap.toList references, callee <- Set.toList callees],
-      inLimits = Map.map (valueLimit (inlinePolicy config) . guidanceSize) guidance,
-      inExemptAllowances = Map.map (exemptLimit (inlinePolicy config) . guidanceSize) guidance,
+      inLimits = Map.map (\size -> size + scale (valueLimit (inlinePolicy config) size - size)) sizes,
+      inExemptAllowances = Map.map (scale . exemptLimit (inlinePolicy config)) sizes,
       inCounts = fold uses,
       inCalls = fold calls,
       inArities = arities,
@@ -600,6 +622,8 @@ initialInliner config env decls givenUnfoldings supply =
     uses = MonoidMap.fromMapWith countTopUses bodies
     calls = MonoidMap.fromMapWith (countTopCalls arities) bodies
     guidance = Map.map (candidateGuidance env arities) bodies
+    sizes = Map.map guidanceSize guidance
+    scale = scaleAllowances (inlinePolicy config) (inlineImported config) sizes
     references = MonoidMap.fromMapWith (valueReferences declarations) bodies
     -- A value a rule names stays, whether or not a body still calls it:
     -- the rule may put it in place later.
@@ -694,6 +718,24 @@ valueLimit policy size = size + size * policyValueGrowth policy `div` 100 + poli
 -- policy.
 exemptLimit :: InlinePolicy -> Int -> Int
 exemptLimit policy size = size * policyExemptGrowth policy `div` 100 + policyExemptSlack policy
+
+-- | Scale an allowance of a value to the budget of the program under a
+-- policy. The sizes are those of all the values of the program at the
+-- start of the pass. The budget is a part of the size of the values that
+-- are not imported, plus the slack of the policy. An imported value is a
+-- copy of a body of another module, and its growth does not stay in the
+-- object of this module. When the sum of the allowances of all the
+-- values is larger than the budget, each allowance gets the same
+-- fraction. Thus the program grows at most by the budget in the pass,
+-- and each decision stays local to its value.
+scaleAllowances :: InlinePolicy -> Set Name -> Map Name Int -> Int -> Int
+scaleAllowances policy imported sizes
+  | wanted <= budget = id
+  | otherwise = \allowance -> allowance * budget `div` wanted
+  where
+    own = sum (Map.elems (Map.withoutKeys sizes imported))
+    budget = own * policyModuleGrowth policy `div` 100 + policyModuleSlack policy
+    wanted = sum [valueLimit policy size - size + exemptLimit policy size | size <- Map.elems sizes]
 
 valueReferences :: Map Name ValDecl -> Expr -> Set Name
 valueReferences declarations body =
