@@ -53,6 +53,7 @@ import System.Directory
     removeFile,
   )
 import System.Exit (ExitCode (..))
+import System.Mem (performMajorGC)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode, readProcessWithExitCode)
@@ -165,6 +166,12 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
             pure [object]
           else pure []
       let objects = programObjects <> otherObjects
+      -- The data of the compilation is dead here, but the heap keeps its
+      -- memory until a full collection. The linker of a large program
+      -- needs gigabytes, and a process of the size of the build next to it
+      -- can exceed the memory of the machine. The full collection gives
+      -- the memory of the dead data back to the host before the link.
+      unless noLink performMajorGC
       linked <- getMonotonicTimeNSec
       if noLink
         then writeLinkBundle target output libraries objects archives

@@ -89,6 +89,7 @@ tests =
       heapProfileTest "-hT gives each object kind a band of live bytes" "-hT",
       heapProfileTest "-hi gives each info table a band of live bytes" "-hi",
       memoryLogTest,
+      runtimeProgramTest "an explicit full collection gives the memory of dead gen2 data back to the host" [] memoryReturnSource,
       heapEraTest,
       heapEraRefusedTest
     ]
@@ -1500,6 +1501,42 @@ memoryLogSource =
       "  aihc_gc_collect_generation(capability, 2, 0, NULL, NULL);",
       "  aihc_runtime_statistics_report();",
       "  return 0;",
+      "}"
+    ]
+
+-- | The defect: after an explicit full collection, the process keeps the
+-- memory of the data that the collection found dead. The collection sweeps
+-- only one slice of gen2, and the free list keeps the free regions with
+-- their pages. The compiler asks for this collection before it starts the
+-- linker, so the build and the linker do not both hold the memory of the
+-- build (issue #4265). The program builds a chain of 2,048 arrays of 16 KiB.
+-- These are below the size of a large object, so they go into gen2 segments.
+-- Then it drops the chain and asks for a full collection. The resident
+-- memory must fall by more than 24 MiB of the 32 MiB. Linux, macOS, and
+-- FreeBSD give the resident memory. The cost is one run of a small C
+-- program, below one second.
+memoryReturnSource :: String
+memoryReturnSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <stdio.h>",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  AihcSlot roots[1] = {0};",
+      "  for (int index = 0; index < 2048; ++index) {",
+      "    aihc_ensure_heap(capability, aihc_array_words(2000), 1, roots, NULL);",
+      "    roots[0] = (AihcSlot)(uintptr_t)aihc_array_new(capability, 2000, roots[0]);",
+      "  }",
+      "  aihc_gc_collect_generation(capability, 2, 1, roots, NULL);",
+      "  uint64_t kept = aihc_host_resident_bytes();",
+      "  roots[0] = 0;",
+      "  aihc_gc_collect_generation(capability, 2, 0, NULL, NULL);",
+      "  uint64_t left = aihc_host_resident_bytes();",
+      "  fprintf(stderr, \"resident with the chain %llu, after the collection %llu\\n\", (unsigned long long)kept, (unsigned long long)left);",
+      "  if (kept == 0) return 1;",
+      "  return kept > left && kept - left > (UINT64_C(24) << 20) ? 0 : 2;",
       "}"
     ]
 
