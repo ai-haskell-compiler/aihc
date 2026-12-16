@@ -1,0 +1,14 @@
+cabal-version: 3.0
+name: user
+version: 0.1.0.0
+build-type: Simple
+
+-- A splice of the executable calls a function of the local package quoter.
+executable answer
+  main-is: Main.hs
+  hs-source-dirs: app
+  build-depends:
+    base,
+    quoter,
+
+  default-language: Haskell2010

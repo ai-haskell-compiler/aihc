@@ -1,0 +1,14 @@
+cabal-version: 3.0
+name: quoter
+version: 0.1.0.0
+build-type: Simple
+
+-- A local package with a function that a splice of the package user calls.
+library
+  exposed-modules: Quoter
+  hs-source-dirs: src
+  build-depends:
+    base,
+    template-haskell,
+
+  default-language: Haskell2010
