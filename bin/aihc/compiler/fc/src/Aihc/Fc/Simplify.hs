@@ -89,6 +89,7 @@ where
 import Aihc.Fc.Demand (Signature (..), Signatures, evaluateSignatures, isStrict, topLevelSignatures)
 import Aihc.Fc.Diverge (Diverging, bottomAt, diverges, divergingValues, exprTypeVariables, floatBottoms)
 import Aihc.Fc.Equivalence (alphaCorrespondence, alphaEquivalent)
+import Aihc.Fc.Facts qualified as Facts
 import Aihc.Fc.Facts (Facts, decideComparison, emptyFacts, factsMention, finiteValues, forgetNames, knownValue, learnAlternative, learnBinding, possibleLiteral)
 import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Imports (addTupleImports)
@@ -1446,10 +1447,10 @@ simplifyCaseOf env scrutinee binder originalAlternatives =
                   -- chain. See 'floatChainWith'.
                   | (_ : _, _) <- peelJoinLets scrutinee ->
                       floatChain env scrutinee $ \env' tailExpr -> do
-                        alternatives' <- mapM (simplifyAlt env' tailExpr binder alternatives) remaining
+                        alternatives' <- mapM (simplifyAlt (altContext env' tailExpr binder alternatives)) remaining
                         pure (mkCase (spEnv env') tailExpr binder alternatives')
                   | otherwise -> do
-                      alternatives' <- mapM (simplifyAlt env scrutinee binder alternatives) remaining
+                      alternatives' <- mapM (simplifyAlt (altContext env scrutinee binder alternatives)) remaining
                       implied <- impliedLiteralAlternatives env scrutinee binder alternatives'
                       pure (mkCase (spEnv env) scrutinee binder (fromMaybe alternatives' (NE.nonEmpty (NE.filter ((`notElem` implied) . altCon) alternatives'))))
   where
@@ -2303,7 +2304,7 @@ inlineScrutinee env caseTail name candidate args binder originalAlternatives = d
   case verdict of
     Left reason -> do
       remarkSite env name reason
-      alternatives' <- mapM (simplifyAlt caseEnv original binder alternatives) remaining
+      alternatives' <- mapM (simplifyAlt (altContext caseEnv original binder alternatives)) remaining
       pure (mkCase (spEnv env) original binder alternatives')
     Right charge -> do
       remarkSite env name (Inlined growth (charge == ChargeExempt))
@@ -2324,7 +2325,7 @@ inlineScrutinee env caseTail name candidate args binder originalAlternatives = d
             Just result -> pure result
             Nothing -> do
               recordSite charge paid callGrowth (siteExtra scrutineeEnv callGrowth (inlinedLeaves - 1))
-              alternatives' <- mapM (simplifyAlt caseEnv inlined binder alternatives) remaining
+              alternatives' <- mapM (simplifyAlt (altContext caseEnv inlined binder alternatives)) remaining
               pure (mkCase (spEnv env) inlined binder alternatives')
 
 -- | What the sites inside a copy took, from the state before the copy:
@@ -3298,15 +3299,45 @@ isValue env expr =
 -- | Simplify an alternative. Inside a constructor alternative, the case
 -- binder and a scrutinee variable are known to be that constructor
 -- applied to the alternative binders.
-simplifyAlt :: Simpl -> Expr -> Maybe Binder -> [Alt] -> Alt -> SimplM Alt
-simplifyAlt env scrutinee binder alternatives alternative = do
+simplifyAlt :: AltContext -> Alt -> SimplM Alt
+simplifyAlt context alternative = do
   let body =
-        case (scrutinee, binder, altCon alternative) of
+        case (altScrutinee context, altCaseBinder context, altCon alternative) of
           (ExVar name, Just named, AltDefault) ->
             substExpr (Map.singleton name (ExVar (binderName named))) (altRhs alternative)
           _ -> altRhs alternative
-  rhs <- simplifyExpr (alternativeEnv env scrutinee binder alternatives alternative) body
+  rhs <- simplifyExpr (alternativeEnvIn context alternative) body
   pure alternative {altRhs = rhs}
+
+-- | What the environments of the alternatives of one case share. A case
+-- computes it one time for all its alternatives with 'altContext'. Each
+-- part examines all the alternatives. Thus a computation for each
+-- alternative makes the cost of a case increase as the square of the
+-- number of its alternatives.
+data AltContext = AltContext
+  { altOuter :: !Simpl,
+    altScrutinee :: !Expr,
+    altCaseBinder :: !(Maybe Binder),
+    -- | The constructors of the alternatives that are not the default
+    -- alternative.
+    altMatched :: Set AltCon,
+    -- | The alternatives as the facts use them.
+    altFacts :: Facts.CaseAlternatives,
+    -- | The weights of the code in an alternative. See 'continuationEnv'.
+    altContinuation :: Simpl
+  }
+
+-- | The shared parts of the environments of the alternatives of a case.
+altContext :: Simpl -> Expr -> Maybe Binder -> [Alt] -> AltContext
+altContext env scrutinee binder alternatives =
+  AltContext
+    { altOuter = env,
+      altScrutinee = scrutinee,
+      altCaseBinder = binder,
+      altMatched = Set.fromList [altCon alt | alt <- alternatives, altCon alt /= AltDefault],
+      altFacts = Facts.caseAlternatives (map altCon alternatives),
+      altContinuation = continuationEnv env (inlineTailLeaves (spEnv env) scrutinee) (map altRhs alternatives)
+    }
 
 -- | The environment inside an alternative: its type binders are in scope,
 -- and in a constructor alternative the case binder is that constructor
@@ -3314,7 +3345,12 @@ simplifyAlt env scrutinee binder alternatives alternative = do
 -- under casts is the same application under the symmetric casts, so a
 -- later case on that variable, cast the same way, selects its fields.
 alternativeEnv :: Simpl -> Expr -> Maybe Binder -> [Alt] -> Alt -> Simpl
-alternativeEnv env0 scrutinee binder alternatives alternative =
+alternativeEnv env scrutinee binder alternatives = alternativeEnvIn (altContext env scrutinee binder alternatives)
+
+-- | 'alternativeEnv' with the shared parts of the case. A walk over all
+-- the alternatives of a case uses it, with one 'AltContext'.
+alternativeEnvIn :: AltContext -> Alt -> Simpl
+alternativeEnvIn context alternative =
   -- One new environment holds every change, in place of one for each
   -- step.
   env
@@ -3330,7 +3366,10 @@ alternativeEnv env0 scrutinee binder alternatives alternative =
       spTailCost = spTailCost continuation
     }
   where
-    continuation = continuationEnv env0 (inlineTailLeaves (spEnv env0) scrutinee) (map altRhs alternatives)
+    env0 = altOuter context
+    scrutinee = altScrutinee context
+    binder = altCaseBinder context
+    continuation = altContinuation context
     allBinders = foldr (:) [] binder <> altTypeBinders alternative <> altBinders alternative
     env = shadowNames (map binderName allBinders) env0
     !types = extendBinders (spEnv env) allBinders
@@ -3347,13 +3386,13 @@ alternativeEnv env0 scrutinee binder alternatives alternative =
     -- no binder of the alternative binds a name of the scrutinee again.
     facts
       | exprMentionsAny (Set.fromList (map binderName (foldr (:) [] binder <> altBinders alternative))) scrutinee = spFacts env
-      | otherwise = learnAlternative scrutinee (binderName <$> binder) (map altCon alternatives) (altCon alternative) (spFacts env)
+      | otherwise = learnAlternative scrutinee (binderName <$> binder) (altFacts context) (altCon alternative) (spFacts env)
     exclusions
       | AltDefault <- altCon alternative,
         Just _ <- scrutineeName =
           let excluded =
                 MonoidMap.get scrutinee (spExcluded env)
-                  <> Set.fromList [altCon alt | alt <- alternatives, altCon alt /= AltDefault]
+                  <> altMatched context
            in maybe id (\named -> MonoidMap.set (ExVar (binderName named)) excluded) binder (MonoidMap.set scrutinee excluded (spExcluded env))
       | otherwise = spExcluded env
     known =
@@ -3642,7 +3681,8 @@ rebuildCall env headExpr' args' = do
         let bound = foldMap (pure . binderName) binder <> concatMap (map binderName . altBinders) (NE.toList alternatives),
         all (either (const True) (\argument -> all (`unused` argument) bound)) args',
         (length alternatives - 1) * sum [exprSize (spEnv env) argument | Right argument <- args'] <= effectCopyLimit -> do
-          alternatives' <- mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> simplifyApp (alternativeEnv env scrutinee binder (NE.toList alternatives) alternative) (altRhs alternative) args') alternatives
+          let caseContext = altContext env scrutinee binder (NE.toList alternatives)
+          alternatives' <- mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> simplifyApp (alternativeEnvIn caseContext alternative) (altRhs alternative) args') alternatives
           pure (mkCase (spEnv env) scrutinee binder alternatives')
     ExLet {}
       | not (null args'),
@@ -3686,7 +3726,8 @@ rebuildCall env headExpr' args' = do
           -- The arguments are trivial, so a copy in each alternative costs
           -- no work. The alternative binders are distinct from every name
           -- in scope, so the copies capture nothing.
-          alternatives' <- mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> simplifyApp (alternativeEnv env scrutinee binder (NE.toList alternatives) alternative) (altRhs alternative) args') alternatives
+          let caseContext = altContext env scrutinee binder (NE.toList alternatives)
+          alternatives' <- mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> simplifyApp (alternativeEnvIn caseContext alternative) (altRhs alternative) args') alternatives
           pure (mkCase (spEnv env) scrutinee binder alternatives')
     ExRec binds body
       | not (null args') ->
@@ -5929,9 +5970,10 @@ expandJoins env joins = go env
           case known of
             Just selected -> go env' selected
             Nothing -> do
+              let caseContext = altContext env' scrutinee binder (NE.toList alternatives)
               alternatives' <-
                 mapM
-                  (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> go (alternativeEnv env' scrutinee binder (NE.toList alternatives) alternative) (altRhs alternative))
+                  (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> go (alternativeEnvIn caseContext alternative) (altRhs alternative))
                   alternatives
               pure (mkCase (spEnv env') scrutinee binder alternatives')
         _ ->
@@ -6125,9 +6167,10 @@ pushSmall env binder small resultType = go [] Set.empty env
         ExLet bind body -> first (ExLet bind) <$> go casts joins (bindingEnv env' (bindBinder bind) (bindRhs bind)) body
         ExRec binds body -> first (ExRec binds) <$> go casts joins env' body
         ExCase scrutinee innerBinder alternatives -> do
+          let caseContext = altContext env' scrutinee innerBinder (NE.toList alternatives)
           alternatives' <-
             mapM
-              (\alternative -> first (\rhs -> alternative {altRhs = rhs}) <$> go casts joins (alternativeEnv env' scrutinee innerBinder (NE.toList alternatives) alternative) (altRhs alternative))
+              (\alternative -> first (\rhs -> alternative {altRhs = rhs}) <$> go casts joins (alternativeEnvIn caseContext alternative) (altRhs alternative))
               alternatives
           pure (mkCase (spEnv env') scrutinee innerBinder (fmap fst alternatives'), sum (fmap snd alternatives'))
         -- A cast of a case moves into the tails of the case, where it
@@ -6248,7 +6291,7 @@ pushIntoCaseRaw :: Simpl -> Expr -> (Expr -> Expr) -> SimplM (Maybe Expr)
 pushIntoCaseRaw env scrutinee context =
   case core of
     ExCase inner innerBinder innerAlternatives -> do
-      innerAlternatives' <- mapM (push inner innerBinder (NE.toList innerAlternatives)) innerAlternatives
+      innerAlternatives' <- mapM (push (altContext floatedEnv inner innerBinder (NE.toList innerAlternatives))) innerAlternatives
       pure (Just (foldr ExLet (mkCase (spEnv env) inner innerBinder innerAlternatives') floated))
     _ -> pure Nothing
   where
@@ -6256,9 +6299,9 @@ pushIntoCaseRaw env scrutinee context =
     -- The floated bindings scope over the pushed copies, so the copies
     -- see them like the body of the let did.
     floatedEnv = List.foldl' (\acc bind -> bindingEnv acc (bindBinder bind) (bindRhs bind)) env floated
-    push inner innerBinder innerAlternatives alternative = do
+    push shared alternative = do
       copy <- freshenExpr (context (altRhs alternative))
-      rhs <- simplifyExpr ((alternativeEnv floatedEnv inner innerBinder innerAlternatives alternative) {spSpeculative = True}) copy
+      rhs <- simplifyExpr ((alternativeEnvIn shared alternative) {spSpeculative = True}) copy
       pure alternative {altRhs = rhs}
     peelLets expr =
       case expr of

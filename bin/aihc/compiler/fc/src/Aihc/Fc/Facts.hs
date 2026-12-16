@@ -21,6 +21,8 @@
 module Aihc.Fc.Facts
   ( Facts,
     emptyFacts,
+    CaseAlternatives,
+    caseAlternatives,
     learnAlternative,
     learnBinding,
     decideComparison,
@@ -154,33 +156,26 @@ comparisonCall expr =
           (,,) kind <$> operand left <*> operand right
     _ -> Nothing
 
--- | The facts inside an alternative of a case. The other alternatives of
--- the case tell which values a default alternative does not get. The
--- case binder holds the value of the scrutinee, so a fact about a
--- variable scrutinee is also a fact about the binder.
-learnAlternative :: Expr -> Maybe Name -> [AltCon] -> AltCon -> Facts -> Facts
-learnAlternative scrutinee binder alternatives alternative facts
-  | Just (kind, left, right) <- comparisonCall scrutinee = byComparison kind left right facts
-  | ExVar name <- scrutinee,
-    any isLiteral alternatives =
-      let defined = maybe id (\(kind, left, right) -> byComparison kind left right) (Map.lookup name (factDefinitions facts))
-       in defined (foldr restrict facts (name : maybe [] pure binder))
-  | otherwise = facts
+-- | The alternatives of one case, as 'learnAlternative' uses them. A
+-- case computes this one time for all its alternatives. A computation
+-- for each alternative examines each alternative again, and the cost of
+-- a case then increases as the square of the number of its alternatives.
+data CaseAlternatives = CaseAlternatives
+  { -- | Whether an alternative matches a literal.
+    caseHasLiteral :: !Bool,
+    -- | The literal values of the alternatives that are not the default
+    -- alternative.
+    caseValues :: !(Set Integer)
+  }
+
+-- | The alternatives of one case. See 'CaseAlternatives'.
+caseAlternatives :: [AltCon] -> CaseAlternatives
+caseAlternatives alternatives =
+  CaseAlternatives
+    { caseHasLiteral = any isLiteral alternatives,
+      caseValues = Set.fromList (mapMaybe altValue [con | con <- alternatives, con /= AltDefault])
+    }
   where
-    byComparison kind left right = constrain left right (Set.filter (selected . result kind) allOrders)
-    others = mapMaybe altValue [con | con <- alternatives, con /= AltDefault]
-    selected value =
-      case alternative of
-        AltLit literal -> Just value == literalValue literal
-        AltDefault -> value `notElem` others
-        AltData _ -> False
-    -- A case on a variable restricts its range directly.
-    restrict variable current =
-      case alternative of
-        AltLit literal
-          | Just value <- literalValue literal -> narrow variable (\range -> range {rangeLow = maxBound' (rangeLow range) value, rangeHigh = minBound' (rangeHigh range) value}) current
-        AltDefault -> narrow variable (\range -> range {rangeExcluded = rangeExcluded range <> Set.fromList others}) current
-        _ -> current
     altValue con =
       case con of
         AltLit literal -> literalValue literal
@@ -189,6 +184,34 @@ learnAlternative scrutinee binder alternatives alternative facts
       case con of
         AltLit _ -> True
         _ -> False
+
+-- | The facts inside an alternative of a case. The other alternatives of
+-- the case tell which values a default alternative does not get. The
+-- case binder holds the value of the scrutinee, so a fact about a
+-- variable scrutinee is also a fact about the binder.
+learnAlternative :: Expr -> Maybe Name -> CaseAlternatives -> AltCon -> Facts -> Facts
+learnAlternative scrutinee binder alternatives alternative facts
+  | Just (kind, left, right) <- comparisonCall scrutinee = byComparison kind left right facts
+  | ExVar name <- scrutinee,
+    caseHasLiteral alternatives =
+      let defined = maybe id (\(kind, left, right) -> byComparison kind left right) (Map.lookup name (factDefinitions facts))
+       in defined (foldr restrict facts (name : maybe [] pure binder))
+  | otherwise = facts
+  where
+    byComparison kind left right = constrain left right (Set.filter (selected . result kind) allOrders)
+    others = caseValues alternatives
+    selected value =
+      case alternative of
+        AltLit literal -> Just value == literalValue literal
+        AltDefault -> value `Set.notMember` others
+        AltData _ -> False
+    -- A case on a variable restricts its range directly.
+    restrict variable current =
+      case alternative of
+        AltLit literal
+          | Just value <- literalValue literal -> narrow variable (\range -> range {rangeLow = maxBound' (rangeLow range) value, rangeHigh = minBound' (rangeHigh range) value}) current
+        AltDefault -> narrow variable (\range -> range {rangeExcluded = rangeExcluded range <> others}) current
+        _ -> current
 
 allOrders :: Set Ordering
 allOrders = Set.fromList [LT, EQ, GT]

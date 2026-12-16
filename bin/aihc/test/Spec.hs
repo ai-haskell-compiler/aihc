@@ -9,6 +9,7 @@ import System.FilePath (takeDirectory, (</>))
 import Test.Aihc.Spec qualified as Aihc
 import Test.Amd64.Spec qualified as Amd64
 import Test.Arm64.Spec qualified as Arm64
+import Test.Fc.Scale (runScaleChildIfAsked)
 import Test.Fc.Spec qualified as Fc
 import Test.Grin.Spec qualified as Grin
 import Test.Lir.Spec qualified as Lir
@@ -28,6 +29,9 @@ main = do
       putStrLn "Cannot find the aihc repository checkout. The aihc spec tests are skipped."
       exitSuccess
     Just directory -> configureTestRoot directory
+  -- A growth test of the optimizer runs this executable again to measure
+  -- one module in a process of its own.
+  runScaleChildIfAsked
   fc <- Fc.tests
   grin <- Grin.tests
   lir <- Lir.tests

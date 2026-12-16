@@ -36,6 +36,7 @@ module Aihc.Native.Load
     loadUndefinedNames,
     LoadLayout (..),
     layoutLoadObject,
+    loadGlobalAddresses,
     LinkedObject (..),
     linkLoadObject,
     loadPageSize,
@@ -235,6 +236,18 @@ alignTo :: Word64 -> Word64 -> Word64
 alignTo alignment value
   | alignment <= 1 = value
   | otherwise = (value + alignment - 1) `div` alignment * alignment
+
+-- | The address of each global symbol that an object defines, for a block
+-- at the address. A group of objects that refer to each other needs these
+-- addresses before the link of each object.
+loadGlobalAddresses :: LoadObject -> LoadLayout -> Word64 -> [(Text, Word64)]
+loadGlobalAddresses object layout base =
+  [ (loadSymbolName symbol, base + start + offset)
+  | symbol <- loadSymbols object,
+    loadSymbolGlobal symbol,
+    Just (section, offset) <- [loadSymbolPlace symbol],
+    Just start <- [IntMap.lookup section (layoutSections layout)]
+  ]
 
 -- | An object at its address in the engine.
 data LinkedObject = LinkedObject

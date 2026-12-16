@@ -74,7 +74,7 @@ import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget)
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Syntax (Decl (..), Extension, LanguageEdition (..), Module (..), effectiveExtensions, parseExtensionSettingName)
 import Aihc.Resolve (ExportEntry (..), ModuleUnit (..), Package (..), PackageId (..), exportsEntries, moduleDeclarationExports)
-import Aihc.Wasm.Engine (Engine, EngineStream (..), engineGuestPath, guestIsRunning, linkSharedModule, loadNativeObject, loadSharedModule, nativeGuestPaths, newNativeLoader, startGuest, tryRunClosure, tryRunNativeClosure, withNativeReplEngine, withOutputEngine)
+import Aihc.Wasm.Engine (Engine, EngineStream (..), engineGuestPath, guestIsRunning, linkSharedModule, loadNativeObject, loadSharedModule, nativeGuestPaths, nativeLoaderPath, newNativeLoader, startGuest, tryRunClosure, tryRunNativeClosure, withNativeReplEngine, withOutputEngine)
 import Control.Exception (IOException, bracket, catch, try)
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
@@ -161,8 +161,11 @@ wasmBackend engine =
       backendRun = \number -> fmap (const ()) <$> tryRunClosure engine noRequest sessionPackageId (moduleName number) (runName number),
       backendIsRunning = guestIsRunning engine
     }
-  where
-    noRequest _ = ioError (userError "the code sent a request, and a session has no requests")
+
+-- | The answer to a request of the code of a session. A session has no
+-- requests.
+noRequest :: ByteString -> IO ByteString
+noRequest _ = ioError (userError "the code sent a request, and a session has no requests")
 
 -- | The backend of the native engine. The engine loads the object of each
 -- module. If the program of the engine stops, the engine cannot run more
@@ -176,7 +179,7 @@ nativeBackend target engine = do
         backendPrepare = \object _ -> pure object,
         backendLoad = loadNativeObject loader,
         backendRun = \number ->
-          (fmap (const ()) <$> tryRunNativeClosure loader sessionPackageId (moduleName number) (runName number))
+          (fmap (const ()) <$> tryRunNativeClosure loader noRequest sessionPackageId (moduleName number) (runName number))
             `catch` \failure -> pure (Left (describeEngineFailure failure)),
         backendIsRunning = guestIsRunning engine `catch` \failure -> const (pure False) (failure :: IOException)
       }
@@ -839,10 +842,12 @@ buildWasmImage reporter adjust options root = do
 buildNativeImage :: ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> ReplOptions -> FilePath -> NativeTarget -> IO FilePath
 buildNativeImage reporter adjust options root target = do
   (guest, engineSource) <- nativeGuestPaths
+  loaderSource <- nativeLoaderPath
   let directory = root </> "guest"
   createDirectoryIfMissing True directory
   copyFile guest (directory </> "Guest.hs")
   copyFile engineSource (directory </> "aihc_repl_engine.c")
+  copyFile loaderSource (directory </> "aihc_native_loader.c")
   writeFile (directory </> nativeGuestName <.> "cabal") (nativeGuestDescription options)
   images <-
     buildWithConfig
@@ -872,7 +877,9 @@ nativeGuestDescription options =
         "",
         "executable " <> nativeGuestName,
         "  main-is: Guest.hs",
-        "  c-sources: aihc_repl_engine.c",
+        "  c-sources:",
+        "    aihc_repl_engine.c",
+        "    aihc_native_loader.c",
         "  default-language: Haskell2010",
         "  build-depends:",
         "    base,"

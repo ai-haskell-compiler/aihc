@@ -39,14 +39,19 @@
 -- * The build has @--th-sandboxing=off-by-default@, and the host can run
 --   the code of the target. This is the default of the command line.
 --
--- 'withSpliceOptions' and 'withNativeSplices' set this. The splice package
--- then also has an executable, which gives the
--- closures of the splices to "Aihc.TH.NativeEngine". The build installs the
--- package and builds the executable for a native target, with the same
--- store as the build of the module. Thus, the packages that the module
--- imports are already in the store, and the build uses them again. The
--- program speaks the protocol of the engine, so the requests of a splice
--- get the same answers.
+-- 'withSpliceOptions' and 'withNativeSplices' set this. The build installs
+-- the splice package for a native target, with the same store as the build
+-- of the module. Thus, the packages that the module imports are already in
+-- the store, and the build uses them again. A native image has these
+-- packages and "Aihc.TH.NativeEngine", and no splice code. The build of the
+-- module links the image of a package one time. For each module, the
+-- compiler starts the image, loads the objects of the splice package into
+-- its memory, and runs the closures of the splices at their addresses. No
+-- linker runs for a module. If the image cannot load the objects
+-- ('loadableObjects'), the splice package also has an executable, which
+-- gives the closures of the splices to "Aihc.TH.NativeEngine". The image
+-- and the executable speak the protocol of the engine, so the requests of
+-- a splice get the same answers.
 module Aihc.Cli.Splice
   ( withSplices,
     withSandboxedSplices,
@@ -56,8 +61,9 @@ module Aihc.Cli.Splice
   )
 where
 
+import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Cli.Build (buildWithConfig)
-import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), installWithConfig)
+import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), capiWrapperObjects, installWithConfig, moduleObjectPaths)
 import Aihc.Cli.ModuleProvider (moduleNameDirectory, readTypeArtifactFile)
 import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), SpliceOptions (..), ThSandboxing (..), defaultPlanOptions)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest)
@@ -72,11 +78,12 @@ import Aihc.Th.Reify (exportedFixity)
 import Aihc.Th.Run (SpliceEnvironment (..), convertResult, describeFailure, docsFromTree, docsTree, renamePackageId, resultTrees, runSpliceClosure, spliceAt)
 import Aihc.Th.Splices (FactsAnswer, PackageFile (..), RunSplice, SpliceRequest (..), spliceClosureName, spliceModuleName, spliceModuleText, splicePackageId, splicePackageName, splicePackageVersion, spliceDocsPath, spliceResultsPath)
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
-import Aihc.Wasm.Engine (engineGuestPath, linkSharedModule, loadSharedModule, runClosure, runIndexedClosure, startGuest, withEngine, withNativeEngine)
+import Aihc.Wasm.Engine (engineGuestPath, linkSharedModule, loadNativeObjects, loadSharedModule, nativeLoaderPath, nativeSpliceImagePath, newNativeLoader, runClosure, runIndexedClosure, startGuest, tryRunNativeClosure, withEngine, withNativeEngine)
 import Control.Exception (catch)
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BS8
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (intercalate, nub)
 import Data.Map.Strict (Map)
@@ -370,9 +377,12 @@ runSplicesFor settings origin withTools given action =
 -- the requests of the splice.
 --
 -- The WebAssembly engine has an image with the packages of the module, and
--- loads the splice package as a shared module. A native engine is the
--- executable of the splice package, which runs in the directory of the
--- original package.
+-- loads the splice package as a shared module. A native engine is also an
+-- image with the packages of the module ('buildNativeImage'). It loads the
+-- objects of the splice package into its memory, so no linker runs for a
+-- module. If the image cannot load these objects ('loadableObjects'), the
+-- native engine is the executable of the splice package. A native engine
+-- runs in the directory of the original package.
 withSpliceEngine ::
   SpliceEngine ->
   SpliceSettings ->
@@ -395,12 +405,99 @@ withSpliceEngine engine settings withTools request packageDirectory packageRoot 
         loadSharedModule running shared
         action (\answer index -> runClosure running answer (splicePackageId request) spliceModuleName (spliceClosureName index))
     NativeEngine target -> do
-      programs <- buildWithConfig (quietProgress stdout) (nativeProgramOptions settings target request packageDirectory) adjust
-      program <- case programs of
-        [built] -> makeAbsolute built
-        _ -> ioError (userError "the build of the splice program gave no executable")
-      withNativeEngine (Just packageRoot) program $ \running ->
-        action (runIndexedClosure running)
+      loadable <- loadableObjects settings target request installed
+      case loadable of
+        Just objects -> do
+          let imageDirectory = nativeImageDirectory request
+          image <- spliceRequestOnce request imageDirectory (buildNativeImage settings target request imageDirectory adjust)
+          withNativeEngine (Just packageRoot) image $ \running -> do
+            loader <- newNativeLoader running
+            loadNativeObjects loader objects
+            action $ \answer index ->
+              tryRunNativeClosure loader answer (splicePackageId request) spliceModuleName (spliceClosureName index)
+                >>= either (ioError . userError . ("the engine failed: " <>)) pure
+        Nothing -> do
+          programs <- buildWithConfig (quietProgress stdout) (nativeProgramOptions settings target request packageDirectory) adjust
+          program <- case programs of
+            [built] -> makeAbsolute built
+            _ -> ioError (userError "the build of the splice program gave no executable")
+          withNativeEngine (Just packageRoot) program $ \running ->
+            action (runIndexedClosure running)
+
+-- | The objects of the splice package that the image of a native engine
+-- loads: the object of each module, in no specific order. The result is
+-- 'Nothing' if the image cannot load the code of the package:
+--
+-- * The loader reads only the objects that the object writers of aihc
+--   make. The 'Llvm' target and the C compiler make other objects, such as
+--   the objects of the @capi@ wrappers.
+-- * With LTO, the modules have no objects. The link compiles their code.
+loadableObjects :: SpliceSettings -> NativeTarget -> SpliceRequest -> InstallResult -> IO (Maybe [FilePath])
+loadableObjects settings target request installed
+  | target == Llvm || snd (settingsNativeLevel settings) = pure Nothing
+  | otherwise = do
+      wrappers <- capiWrapperObjects root
+      if null wrappers
+        then Just <$> moduleObjectPaths True root target (spliceModuleName : map fst (spliceRequestOwnModules request))
+        else pure Nothing
+  where
+    root = installStorePath installed
+
+-- | The directory of the image of a native engine. The components of a
+-- package share the splice directory of the package, and they can depend
+-- on different packages. Thus the directory has a hash of the dependencies.
+nativeImageDirectory :: SpliceRequest -> FilePath
+nativeImageDirectory request =
+  spliceRequestPackageBuildRoot request </> "image" </> take 16 (hashChunks [BS8.pack (show (spliceRequestDependencies request))])
+
+-- | The name of the image of a native engine.
+nativeImageName :: String
+nativeImageName = "aihc-splice-image"
+
+-- | Build the image of a native engine for the splices of a package. The
+-- image has the packages that the splice package depends on, and no
+-- splice code. All the modules of the package use the same image. The
+-- build of the module builds it one time ('spliceRequestOnce'), because
+-- the packages of the image do not change in one build. The level of the
+-- image is the level of the build, so the image uses the store packages of
+-- the build. The function is the change to the compile config of the
+-- nested builds.
+buildNativeImage :: SpliceSettings -> NativeTarget -> SpliceRequest -> FilePath -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO FilePath
+buildNativeImage settings target request directory adjust = do
+  mainSource <- nativeSpliceImagePath
+  loaderSource <- nativeLoaderPath
+  let guest = directory </> "guest"
+      dependencies = spliceRequestDependencies request
+  createDirectoryIfMissing True guest
+  BS.readFile mainSource >>= writeChangedFile (guest </> "Main.hs")
+  BS.readFile loaderSource >>= writeChangedFile (guest </> "aihc_native_loader.c")
+  writeChangedFile (guest </> nativeImageName <.> "cabal") . TE.encodeUtf8 . T.pack . unlines $
+    [ "cabal-version: 3.0",
+      "name: " <> nativeImageName,
+      "version: 0",
+      "build-type: Simple",
+      "",
+      "executable " <> nativeImageName,
+      "  main-is: Main.hs",
+      "  c-sources: aihc_native_loader.c",
+      "  default-language: Haskell2010",
+      "  build-depends:"
+    ]
+      <> ["    " <> T.unpack name <> " ==" <> renderVersion version <> "," | (name, version) <- dependencies]
+      <> ["    " <> T.unpack name <> "," | name <- ["base", "template-haskell"], name `notElem` map fst dependencies]
+  images <-
+    buildWithConfig
+      (quietProgress stdout)
+      (nativeProgramOptions settings target request guest)
+        { buildBuildRoot = Just (directory </> "build"),
+          buildOutput = Just (directory </> "bin"),
+          buildExecutables = [nativeImageName],
+          buildEngineImage = True
+        }
+      adjust
+  case images of
+    [image] -> makeAbsolute image
+    _ -> ioError (userError "the build of the image of the native engine gave no image")
 
 -- | The request with absolute paths for the source files and the include
 -- directories of the package. The Cabal file of the splice package names

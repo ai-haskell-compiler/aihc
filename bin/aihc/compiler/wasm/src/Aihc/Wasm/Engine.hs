@@ -35,6 +35,8 @@ module Aihc.Wasm.Engine
     lineEngine,
     engineGuestPath,
     nativeGuestPaths,
+    nativeLoaderPath,
+    nativeSpliceImagePath,
     engineNodeCommand,
     linkImage,
     linkSharedModule,
@@ -45,6 +47,7 @@ module Aihc.Wasm.Engine
     NativeLoader,
     newNativeLoader,
     loadNativeObject,
+    loadNativeObjects,
     tryRunNativeClosure,
     loadSharedModule,
     callFunction,
@@ -58,16 +61,17 @@ where
 
 import Aihc.DataFiles (getDataFileName)
 import Aihc.Native (readWasmClangProcessWithExitCode, renderLinkedGlobalSymbol, wasmClangCommand, wasmSysroot, wasmSysrootArchives)
-import Aihc.Native.Load (LinkedObject (..), LoadLayout (..), SectionAccess (..), layoutLoadObject, linkLoadObject, loadUndefinedNames, readLoadObject)
+import Aihc.Native.Load (LinkedObject (..), LoadLayout (..), SectionAccess (..), layoutLoadObject, linkLoadObject, loadGlobalAddresses, loadUndefinedNames, readLoadObject)
 import Aihc.Wasm.Engine.Protocol
 import Control.Exception (bracket, onException)
-import Control.Monad (forM_, unless, void)
+import Control.Monad (forM, forM_, unless, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -89,10 +93,22 @@ engineGuestPath :: IO FilePath
 engineGuestPath = getDataFileName "wasm/Guest.hs"
 
 -- | The source files of the native engine of the repl: the main module
--- and the C file of the protocol. Build them as one executable with the
--- image link of a native target.
+-- and the C file of the protocol. Build them and 'nativeLoaderPath' as one
+-- executable with the image link of a native target.
 nativeGuestPaths :: IO (FilePath, FilePath)
 nativeGuestPaths = (,) <$> getDataFileName "native/Guest.hs" <*> getDataFileName "native/aihc_repl_engine.c"
+
+-- | The C file of the commands that load objects into a native engine.
+-- The engine of the repl and the image of native splices have it.
+nativeLoaderPath :: IO FilePath
+nativeLoaderPath = getDataFileName "native/aihc_native_loader.c"
+
+-- | The main module of the image of native splices. Build it and
+-- 'nativeLoaderPath' as one executable with the image link of a native
+-- target. The image runs the closures of loaded objects with the protocol
+-- of @Aihc.TH.NativeEngine@.
+nativeSpliceImagePath :: IO FilePath
+nativeSpliceImagePath = getDataFileName "native/SpliceImage.hs"
 
 -- | The Node.js command. @AIHC_NODE@ replaces the default command.
 engineNodeCommand :: IO FilePath
@@ -195,7 +211,10 @@ withEngineStreams engineStreams readable image action = do
 -- engine is a native program that gives the protocol of the driver to a
 -- list of closures, such as a program that calls
 -- @Aihc.TH.NativeEngine.serveSplices@. Run its closures with
--- 'runIndexedClosure'. If the first argument has a directory, the program
+-- 'runIndexedClosure'. The engine can also be an image that loads objects,
+-- such as a program that calls @Aihc.TH.NativeEngine.serveLoaded@. Load
+-- its objects with 'loadNativeObjects', and run its closures with
+-- 'tryRunNativeClosure'. If the first argument has a directory, the program
 -- runs in that directory.
 --
 -- The program has no sandbox: it has all the access of the user. The
@@ -225,25 +244,42 @@ newNativeLoader engine = NativeLoader engine <$> newIORef Map.empty
 -- undefined symbol of the object is a global symbol of an object that the
 -- engine loaded before, or a symbol of the program of the engine.
 loadNativeObject :: NativeLoader -> FilePath -> IO ()
-loadNativeObject loader path = do
-  object <- either (failWith . T.unpack) pure . readLoadObject =<< BS.readFile path
+loadNativeObject loader path = loadNativeObjects loader [path]
+
+-- | Load the code of a group of objects into the memory of a native
+-- engine. An undefined symbol of an object is a global symbol of an object
+-- of the group, a global symbol of an object that the engine loaded
+-- before, or a symbol of the program of the engine. Thus the objects of the
+-- group can refer to each other, also in a cycle, and their order has no
+-- effect. A global symbol of the group replaces an earlier symbol with the
+-- same name.
+loadNativeObjects :: NativeLoader -> [FilePath] -> IO ()
+loadNativeObjects loader paths = do
+  placed <- forM paths $ \path -> do
+    object <- either (failWith path . T.unpack) pure . readLoadObject =<< BS.readFile path
+    let layout = layoutLoadObject object
+    base <- readAddress =<< engineCommand engine ("allocate " <> BS8.pack (showHex (layoutSize layout) ""))
+    pure (path, object, layout, base)
   known <- readIORef (loaderSymbols loader)
-  let missing = filter (`Map.notMember` known) (loadUndefinedNames object)
-  found <- fmap concat (mapM (lookupSymbols (loaderEngine loader)) (chunks 256 missing))
-  let symbols = Map.union known (Map.fromList [(name, address) | (name, address) <- zip missing found, address /= 0])
-      layout = layoutLoadObject object
-  base <- readAddress =<< engineCommand (loaderEngine loader) ("allocate " <> BS8.pack (showHex (layoutSize layout) ""))
-  linked <- either (failWith . T.unpack) pure (linkLoadObject object layout base (`Map.lookup` symbols))
-  -- A line of the protocol has at most 64 KB of the block, as 128 KB of
-  -- text.
-  forM_ (zip [0 :: Int, 65536 ..] (chunkBytes 65536 (linkedBytes linked))) $ \(offset, bytes) ->
-    unless (BS.all (== 0) bytes) $
-      void (engineCommand (loaderEngine loader) ("write " <> BS8.pack (showHex (base + fromIntegral offset) "") <> " " <> encodeHexadecimal bytes))
-  forM_ (layoutParts layout) $ \(offset, size, access) ->
-    void (engineCommand (loaderEngine loader) (BS8.pack (unwords ["protect", showHex (base + offset) "", showHex size "", accessName access])))
-  modifyIORef' (loaderSymbols loader) (\current -> Map.union (Map.fromList (linkedGlobals linked)) (Map.union current symbols))
+  let defined = Map.fromList [global | (_, object, layout, base) <- placed, global <- loadGlobalAddresses object layout base]
+      visible = Map.union defined known
+      missing = Set.toList (Set.fromList [name | (_, object, _, _) <- placed, name <- loadUndefinedNames object, Map.notMember name visible])
+  found <- fmap concat (mapM (lookupSymbols engine) (chunks 256 missing))
+  let program = Map.fromList [(name, address) | (name, address) <- zip missing found, address /= 0]
+      symbols = Map.union visible program
+  forM_ placed $ \(path, object, layout, base) -> do
+    linked <- either (failWith path . T.unpack) pure (linkLoadObject object layout base (`Map.lookup` symbols))
+    -- A line of the protocol has at most 64 KB of the block, as 128 KB of
+    -- text.
+    forM_ (zip [0 :: Int, 65536 ..] (chunkBytes 65536 (linkedBytes linked))) $ \(offset, bytes) ->
+      unless (BS.all (== 0) bytes) $
+        void (engineCommand engine ("write " <> BS8.pack (showHex (base + fromIntegral offset) "") <> " " <> encodeHexadecimal bytes))
+    forM_ (layoutParts layout) $ \(offset, size, access) ->
+      void (engineCommand engine (BS8.pack (unwords ["protect", showHex (base + offset) "", showHex size "", accessName access])))
+  writeIORef (loaderSymbols loader) symbols
   where
-    failWith message = ioError (userError ("cannot load the object " <> path <> ": " <> message))
+    engine = loaderEngine loader
+    failWith path message = ioError (userError ("cannot load the object " <> path <> ": " <> message))
     accessName access =
       case access of
         AccessCode -> "rx"
@@ -274,13 +310,17 @@ readAddress text =
 
 -- | Run a closure that a loaded object defines. The closure is the static
 -- value of the type @IO ()@ that the package, the module, and the name
--- identify. The result has the text of the exception of the closure.
-tryRunNativeClosure :: NativeLoader -> Text -> Text -> Text -> IO (Either String [ByteString])
-tryRunNativeClosure loader package moduleName name = do
+-- identify. The result has each message of the closure, or the text of
+-- the exception of the closure.
+--
+-- The closure can send a request. The function gets the bytes of each
+-- request and gives the bytes of the reply, as with 'tryRunClosure'.
+tryRunNativeClosure :: NativeLoader -> (ByteString -> IO ByteString) -> Text -> Text -> Text -> IO (Either String [ByteString])
+tryRunNativeClosure loader answer package moduleName name = do
   symbols <- readIORef (loaderSymbols loader)
   let symbol = renderLinkedGlobalSymbol (T.intercalate "\0" [package, moduleName, name])
   case Map.lookup symbol symbols of
-    Just address -> tryRunAddress (loaderEngine loader) address
+    Just address -> tryRunAddress (loaderEngine loader) answer address
     Nothing -> pure (Left ("unknown closure " <> T.unpack symbol))
 
 -- | Start a process that speaks the protocol of the driver, run the

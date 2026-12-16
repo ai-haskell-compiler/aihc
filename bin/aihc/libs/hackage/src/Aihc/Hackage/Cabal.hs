@@ -144,7 +144,7 @@ import Data.ByteString qualified as BS
 import Data.List (isPrefixOf, nub, stripPrefix)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -445,33 +445,39 @@ collectLibraryExposedModulesIn context package =
 data ModuleReexport = ModuleReexport
   { reexportPackage :: Maybe Text,
     reexportOriginal :: Text,
-    reexportName :: Text
+    reexportName :: Text,
+    -- | True when a sub-library declares the reexport. The other
+    -- components of the package that depend on the sub-library see it.
+    reexportSubLibrary :: Bool
   }
   deriving (Eq, Show)
 
 -- | Read the reexports of the active library components.
 collectLibraryReexportsIn :: BuildContext -> Package -> Either String [ModuleReexport]
 collectLibraryReexportsIn context package =
-  nub <$> traverse parseReexport entries
+  nub <$> traverse (uncurry parseReexport) entries
   where
+    evalCond = conditionEvaluatorIn context package
     entries =
-      [ T.strip entry
-      | build <- activeLibraryBuildInfos context package,
+      [ (isJust component, T.strip entry)
+      | (component, tree) <- installedLibraryTrees evalCond (contextSubLibraries context) package,
+        let build = collectMergedBuildInfo evalCond tree,
+        isBuildable build,
         field <- Map.findWithDefault [] (T.pack "reexported-modules") (extraFields build),
         entry <- T.splitOn (T.pack ",") (fieldText field),
         not (T.null (T.strip entry))
       ]
-    parseReexport entry =
+    parseReexport subLibrary entry =
       case T.words entry of
-        [original] -> fromOriginal original Nothing
-        [original, keyword, name] | keyword == T.pack "as" -> fromOriginal original (Just name)
+        [original] -> fromOriginal subLibrary original Nothing
+        [original, keyword, name] | keyword == T.pack "as" -> fromOriginal subLibrary original (Just name)
         _ -> Left ("Invalid Cabal module reexport: " <> T.unpack entry)
-    fromOriginal original renamed =
+    fromOriginal subLibrary original renamed =
       case T.splitOn (T.pack ":") original of
-        [name] -> Right (ModuleReexport Nothing name (fromMaybe name renamed))
+        [name] -> Right (ModuleReexport Nothing name (fromMaybe name renamed) subLibrary)
         [packageName, name]
           | not (T.null packageName || T.null name) ->
-              Right (ModuleReexport (Just packageName) name (fromMaybe name renamed))
+              Right (ModuleReexport (Just packageName) name (fromMaybe name renamed) subLibrary)
         _ -> Left ("Invalid Cabal module reexport: " <> T.unpack original)
 
 -- | The library components that an install builds under the active
