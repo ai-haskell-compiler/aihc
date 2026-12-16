@@ -661,7 +661,7 @@ selectSection role object = do
         Just section -> pure section
         Nothing -> do
           section <- newSection role
-          writeMutVar (objectSections object) (Map.insert role section sections)
+          writeMutVar (objectSections object) $! Map.insert role section sections
           modifyMutVar' (objectOrder object) (role :)
           pure section
       writeMutVar (objectCurrent object) (Just section)
@@ -676,7 +676,10 @@ internSymbol object name = do
       identifier <- readPrimArray (objectSymbolCount object) 0
       writePrimArray (objectSymbolCount object) 0 (identifier + 1)
       writeColumn (objectSymbolSections object) identifier undefinedSection
-      writeMutVar (objectSymbolIds object) (Map.insert name identifier ids)
+      -- The map is evaluated before the store. The object can be in the
+      -- shared heap of the runtime, and a store of a young thunk into it
+      -- stops all the capabilities for an escape collection.
+      writeMutVar (objectSymbolIds object) $! Map.insert name identifier ids
       modifyMutVar' (objectSymbolNames object) (name :)
       pure identifier
 
