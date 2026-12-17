@@ -4682,12 +4682,22 @@ sourceDependencies source =
   where
     booted = Set.fromList (map sourceBootModuleName (sourceModuleImportedBoots source))
     -- A SOURCE import of a module without a boot file stays a dependency.
-    -- The resolver reports the missing boot file.
+    -- The resolver reports the missing boot file. A module can import the
+    -- same module with and without a SOURCE pragma. Then the import without
+    -- the pragma stays a dependency, as in GHC.
     withoutBootImports sourceImports imports =
       [ dependency
       | dependency@(qualifier, name) <- imports,
-        not (isNothing qualifier && name `elem` sourceImports && name `Set.member` booted)
+        not (isNothing qualifier && name `Set.member` onlySourceImports sourceImports imports && name `Set.member` booted)
       ]
+    -- The names that the module imports only with a SOURCE pragma. The
+    -- list of all imports also has each SOURCE import.
+    onlySourceImports sourceImports imports =
+      Map.keysSet . Map.filter (<= 0) $
+        Map.unionWith
+          (+)
+          (Map.fromListWith (+) [(name, 1 :: Int) | (_, name) <- imports])
+          (Map.fromListWith (+) [(name, -1) | name <- sourceImports])
 
 -- | The names of the imports of a module that can name a module of the
 -- package itself. The argument is the name of the package.
