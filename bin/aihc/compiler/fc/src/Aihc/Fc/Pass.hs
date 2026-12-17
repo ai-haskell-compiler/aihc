@@ -77,7 +77,7 @@ data PassEnv = PassEnv
     -- public value.
     envRoots :: !(Maybe [Name]),
     -- | The public values that are copies of the values of other
-    -- modules, from 'Aihc.Fc.Interface.graftInterfaces'. Such a value
+    -- modules, from 'Aihc.Fc.Interface.graftIndexed'. Such a value
     -- keeps the cost of a public value, but the program does not have to
     -- keep it. Thus a pass can remove it when no other value reaches it.
     envImported :: !(Set Name),
