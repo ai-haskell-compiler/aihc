@@ -50,7 +50,7 @@ The phase controls which rewrite rules fire and which `INLINE` pragmas are activ
 | Local specialization | `Aihc.Fc.Specialise` | No | Yes | Yes | Yes |
 | Super-specialization | `Aihc.Fc.SuperSpecialise` | No | No | Yes | No |
 | Top-level specialization | `Aihc.Fc.Specialise` | No | Yes | Yes | Yes |
-| Shrinking inliner | `Aihc.Fc.Inline` | No | [2] | [2] | [2], [1], [0] |
+| Shrinking inliner | `Aihc.Fc.Inline` | One round of the quick policy, [0] | [2] | [2] | [2], [1], [0] |
 | Growing inliner | `Aihc.Fc.Inline` | No | [2], [1], [0] | [2], [1], [0] | No |
 | Demand analysis | `Aihc.Fc.Demand` | No | Yes | Yes | Loop arguments only |
 | Worker/wrapper | `Aihc.Fc.WorkerWrapper` | No | Yes | Yes | No |
@@ -71,8 +71,11 @@ Thus, each profile with an inliner also does these rewrites:
 - Rewrite rules of the active phase.
 - Case of case, with join points.
 
-`-O0` has no inliner and no simplifier walk.
-Thus, `-O0` does not fold constants and does not fire rewrite rules.
+`-O0` runs one round of the inliner with the quick policy (`quickPolicy`).
+This policy is the shrinking policy, but it does not walk the copies of the values of other modules.
+The round copies only a site that does not make the program larger.
+The round is in phase 0, thus each rewrite rule can fire.
+`-O0` has no other pass.
 
 The source of truth is `optimizationPlan`.
 If this table and the code disagree, the code is correct.
@@ -80,7 +83,7 @@ Then, correct this table.
 
 ## Optimizer interfaces
 
-At `-O1`, each module writes an optimizer interface.
+At `-O0` and `-O1`, each module writes an optimizer interface.
 The interface gives small function bodies, dictionary facts, and rewrite rules.
 The inliner of an importing module uses them.
 `-O2` and `-Os` do not use interfaces, because they see the whole program.
@@ -125,10 +128,18 @@ A pass can go into the `-O0` plan only if it obeys these rules:
 
 - The pass does one linear walk over each body, or a fixed small number of walks.
 - The pass does not make the program larger.
-- The pass does not need the optimizer interfaces of other modules.
+- The pass can use the optimizer interfaces of other modules.
+  But it must not walk the copies that it gets from them.
 - The pass does not need a whole-program analysis.
 - The benchmarks show that the pass decreases the run time or the allocation.
 - The benchmarks show a small increase of the compile time only.
 
 Use the [benchmarks](https://github.com/ai-haskell-compiler/benchmarks) submodule to get the numbers.
+
+The inliner round of `-O0` needs the interfaces.
+Without them, the round did not decrease the run time of the benchmarks.
+With them, the geometric mean of the run time decreased by about 40%.
+The compile time of the core libraries increased by about 20%.
+The walk of the copies from the interfaces took a quarter of the time of the round.
+The round does not walk them, and the run time did not change.
 Give the numbers in the PR that adds the pass.

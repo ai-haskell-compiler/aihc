@@ -1,0 +1,21 @@
+reason: runs the -O0 plan, which copies a small function into its caller and folds the constants
+level: "0"
+extensions:
+- MagicHash
+source: |
+  module Target (answer) where
+  import GHC.Prim
+  double :: Int# -> Int#
+  double x = x +# x
+  answer :: Int# -> Int#
+  answer y = double 20# +# y
+expected: |-
+  scope 1 = "" Target
+
+  primitive +# :: IntRep/2
+
+  pub global 1.answer = (P1.$answer$i$i/[[IntRep]])
+
+  pub 1.$answer$i$i (x :: IntRep) -> IntRep =
+    primitive-call @IntRep +# (40 :: IntRep) (x :: IntRep)
+status: pass

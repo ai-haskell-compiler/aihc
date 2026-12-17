@@ -39,7 +39,11 @@ data OptimizationPlan = OptimizationPlan
 
 -- | The plan of a level, under the @--lto@ flag.
 --
--- @-O0@ runs nothing. @-Os@ runs the shrinking inliner, the
+-- @-O0@ runs one round of the quick inliner in the last phase. The round
+-- copies only a site that does not make the program larger. Its walk
+-- also folds constants, selects the methods of known dictionaries, and
+-- fires each rule. One round is one walk of each body, so it costs
+-- little. See 'Fc.quickPolicy'. @-Os@ runs the shrinking inliner, the
 -- specialization of top-level values, and the demand pass for loop
 -- arguments. @-O1@ and @-O2@ share their initial shrinking passes with
 -- @-Os@.
@@ -96,7 +100,7 @@ data OptimizationPlan = OptimizationPlan
 optimizationPlan :: Bool -> OptimizationLevel -> OptimizationPlan
 optimizationPlan lto level =
   withInterfaces $ case level of
-    O0 -> plan {planWholeProgram = lto, planPasses = []}
+    O0 -> plan {planWholeProgram = lto, planPasses = [Fc.PassInline Fc.quickPolicy 1 0]}
     O1 -> plan {planWholeProgram = lto, planPasses = shrink <> specialise <> split <> grow}
     O2 -> plan {planWholeProgram = True, planPasses = superSpecialisation (shrink <> specialise <> split <> grow), planGrinPointsTo = True}
     Os -> plan {planWholeProgram = True, planPasses = shrink <> specialiseSmall <> finish, planGrinPointsTo = True}

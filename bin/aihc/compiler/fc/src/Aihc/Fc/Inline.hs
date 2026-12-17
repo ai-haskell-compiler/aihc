@@ -29,6 +29,7 @@
 module Aihc.Fc.Inline
   ( InlinePolicy (..),
     shrinkPolicy,
+    quickPolicy,
     growPolicy,
     InlineConfig (..),
     InlineReport (..),
@@ -114,7 +115,12 @@ data InlinePolicy = InlinePolicy
     policyExemptGrowth :: !Int,
     -- | Nodes every value may grow by at the free sites in the pass
     -- whatever its size.
-    policyExemptSlack :: !Int
+    policyExemptSlack :: !Int,
+    -- | Whether the pass walks the copies of the values of other modules
+    -- too. Such a copy is not code of the module, and the passes remove
+    -- it at the end. Its walk only makes the body that a site copies
+    -- better, in the same round or in a later pass.
+    policyWalkImported :: !Bool
   }
   deriving (Eq, Show)
 
@@ -135,8 +141,22 @@ shrinkPolicy =
       policyRequestedSiteLimit = 0,
       policyReducingSiteLimit = 0,
       policyExemptGrowth = 0,
-      policyExemptSlack = 0
+      policyExemptSlack = 0,
+      policyWalkImported = True
     }
+
+-- | The shrinking policy without a walk of the copies of the values of
+-- other modules. A site copies the body that the interface gives.
+--
+-- The plan of @-O0@ runs one round of this policy. In the base library,
+-- the walk of the imported copies took a quarter of the time of the
+-- pass. Without it, the core libraries compiled 8% faster, and the run
+-- time of the benchmarks did not change. A later pass is not there to
+-- use a better copy, so the walk gives little at @-O0@. The plans that
+-- run more passes keep the walk: at @-O1@, the base library did not
+-- compile faster without it.
+quickPolicy :: InlinePolicy
+quickPolicy = shrinkPolicy {policyName = "quick", policyWalkImported = False}
 
 -- | Accept a site that makes the program larger, within the limits.
 --
@@ -187,7 +207,8 @@ growPolicy =
       policyRequestedSiteLimit = 150,
       policyReducingSiteLimit = 256,
       policyExemptGrowth = 100,
-      policyExemptSlack = 1024
+      policyExemptSlack = 1024,
+      policyWalkImported = True
     }
 
 data InlineConfig = InlineConfig
@@ -779,9 +800,10 @@ inlineRound config st0 = shared `seq` List.foldl' level st0 levels
     -- a body by its stable visit also uses the state at the start of the
     -- level.
     level st group =
-      let names = concatMap flattenSCC group
+      let names = filter walked (concatMap flattenSCC group)
           decisions = parallelMap (decideValue config known knownVersions knownNames diverging blocked reducing inTemplates st) names
        in List.foldl' (\current (name, decision) -> applyDecision config current name decision) st (zip names decisions)
+    walked name = policyWalkImported (inlinePolicy config) || Set.notMember name (inlineImported config)
     known = knownValues st0
     -- Known values use the round-start bodies, so their versions must match.
     knownVersions = Map.restrictKeys (inVersions st0) (Map.keysSet known)

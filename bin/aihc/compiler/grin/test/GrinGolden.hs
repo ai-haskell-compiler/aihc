@@ -74,8 +74,9 @@ data GrinCase = GrinCase
     caseExtensions :: ![Extension],
     caseModules :: ![Text],
     -- | The optimization level whose System FC passes run before the
-    -- lowering. The default is @-O0@, which runs no pass.
-    caseLevel :: !OptimizationLevel,
+    -- lowering. Without a level, no pass runs, and the lowering gets the
+    -- program of the desugarer.
+    caseLevel :: !(Maybe OptimizationLevel),
     caseExpected :: !String,
     caseStatus :: !ExpectedStatus
   }
@@ -100,7 +101,7 @@ evaluateGrinCase fixture =
 
 renderCase :: GrinCase -> Either String String
 renderCase fixture = do
-  programs <- optimizeFcPrograms (caseLevel fixture) <$> buildFcPrograms (caseExtensions fixture) (caseModules fixture)
+  programs <- maybe id optimizeFcPrograms (caseLevel fixture) <$> buildFcPrograms (caseExtensions fixture) (caseModules fixture)
   lowered <- traverse (lowerProgram (PackageId "aihc-prim")) programs
   case concatMap lintProgram lowered of
     [] -> pure (trim (unlines (map (renderString . layoutPretty defaultLayoutOptions . prettyProgram) lowered)))
@@ -319,14 +320,14 @@ parseFixture root path value = do
               <$> D.fieldOr "extensions" [] (D.list D.text)
               <*> D.optionalField "source" D.text
               <*> D.optionalField "modules" (D.list D.text)
-              <*> D.fieldOr "level" "0" D.text
+              <*> D.optionalField "level" D.text
               <*> D.fieldOr "expected" "" D.text
               <*> D.field "status" D.text
         )
         value
   extensions <- traverse parseExtension extensionNames
   status <- parseStatus statusText
-  level <- either (\problem -> Left ("Invalid GRIN fixture level in " <> path <> ": " <> problem)) Right (parseOptimizationLevel (T.unpack levelText))
+  level <- traverse (\text -> either (\problem -> Left ("Invalid GRIN fixture level in " <> path <> ": " <> problem)) Right (parseOptimizationLevel (T.unpack text))) levelText
   moduleTexts <-
     case (source, modules) of
       (Just one, Nothing) -> Right [one]
