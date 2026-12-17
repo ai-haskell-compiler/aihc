@@ -1,0 +1,53 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (run) where
+
+  import GHC.Prim (Addr#, indexWordOffAddr#, or#)
+  import GHC.Types (Int, Word (..))
+
+  run :: (Word -> Int) -> Addr# -> Int
+  run k a = case indexWordOffAddr# a 0# of
+    w -> k (W# (or# w 1##))
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    indexWordOffAddr# = 2.vindexWordOffAddr# :: FUN @cAddrRep @sLiftedRep tAddr# (FUN @cIntRep @cWordRep tInt# tWord#);
+    or# = 2.vor# :: FUN @cWordRep @sLiftedRep tWord# (FUN @cWordRep @cWordRep tWord# tWord#)
+
+  import headers
+    2.tAddr# :: tTYPE cAddrRep;
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [3.cW#] 3.tWord :: sType;
+    2.tWord# :: tTYPE cWordRep;
+    3.cAddrRep :: tRuntimeRep;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cW# :: FUN @cWordRep @sLiftedRep tWord# tWord;
+    3.cWordRep :: tRuntimeRep
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vrun :: (tWord → tInt) → FUN @cAddrRep @sLiftedRep tAddr# tInt
+    = λ(x : tWord → tInt) (y : tAddr#).
+      let _case : tWord# =
+        prim indexWordOffAddr# y lit (0#cIntRep) :: tInt#;
+      x (cW# (prim or# _case lit (1#cWordRep) :: tWord#))
+status: pass
+reason: The read of memory is not safe to move into the lazy argument of the call. It stays in a strict let before the call, so the argument is a constructor and not a thunk.

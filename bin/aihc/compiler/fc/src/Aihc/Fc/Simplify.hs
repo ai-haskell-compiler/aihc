@@ -2641,6 +2641,38 @@ takesApart name body = scrutinises name body || go body
         OriginTop {} -> True
         _ -> False
 
+-- | Whether a name occurs in a lazy position: under a lambda, in the
+-- right-hand side of a lazy let or of a recursive group, or in a lifted
+-- argument of an application. Lowering makes a thunk of an expression in
+-- such a position, unless the expression is a value.
+lazyOccurrence :: TypeEnv -> Name -> Expr -> Bool
+lazyOccurrence env0 name = go env0 False
+  where
+    go env lazy expr =
+      case expr of
+        ExVar var -> lazy && var == name
+        ExLam binder inner -> go (extendBinder env binder) True inner
+        ExTyLam _ inner -> go env lazy inner
+        ExLet bind inner ->
+          go env (lazy || isLiftedBinder env (bindBinder bind)) (bindRhs bind)
+            || go (extendBinder env (bindBinder bind)) lazy inner
+        ExRec binds inner ->
+          let env' = extendBinders env (map bindBinder binds)
+           in any (go env' True . bindRhs) binds || go env' lazy inner
+        ExCase scrutinee binder alternatives ->
+          go env lazy scrutinee
+            || any (\alternative -> go (extendBinders env (maybe id (:) binder (altBinders alternative))) lazy (altRhs alternative)) alternatives
+        ExApp function argument -> go env lazy function || go env (lazy || liftedArgument env argument) argument
+        ExTyApp function _ -> go env lazy function
+        ExCast inner _ -> go env lazy inner
+        ExForeignCall _ _ arguments -> any (go env lazy) arguments
+        _ -> False
+    -- A variable argument is not a thunk. An argument with no known type
+    -- counts as lazy.
+    liftedArgument env argument
+      | isTrivial argument = False
+      | otherwise = maybe True (isLiftedType env) (exprType env argument)
+
 -- | Whether a name is a field of a constructor application that a let
 -- binds.
 letConstructorField :: Name -> Expr -> Bool
@@ -5090,9 +5122,15 @@ mkLet env bind body
   -- where it is. With a variable field, the lazy let binds a value. With
   -- the work in the field, the lazy let binds a thunk, and the code that
   -- follows gives that thunk to a strict field without an evaluation.
+  --
+  -- A value that is not a safe primitive call, such as a read of memory,
+  -- stays where it is when its use is in a lazy position. In a lazy
+  -- position, the value becomes a thunk. A lazy constructor argument
+  -- that holds the value is then a thunk too, and not a constructor.
   | not lifted,
     Occurrences 1 _ <- uses,
-    not (letConstructorField name body) = do
+    not (letConstructorField name body),
+    isJust (safePrimitiveCall (spEnv env) rhs) || not (lazyOccurrence (spEnv env) name body) = do
       before <- get
       copy <- freshenExpr rhs
       result <- foldSubstitutedPrimitives env (substExpr (Map.singleton name copy) body)
