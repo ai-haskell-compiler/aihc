@@ -1,3 +1,4 @@
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ViewPatterns #-}
 
@@ -34,6 +35,15 @@
 -- position. A loop that is the only member of its recursive group gets at
 -- most one copy, for the positions that pass both tests. The original
 -- stays when a use of it remains.
+--
+-- A local function that does not call itself gets a copy too, when each
+-- of its calls gives the constructor in a position. The worker/wrapper
+-- split leaves the box when the function uses the parameter only in a
+-- lazy position, such as a lambda. The continuations of a parser in
+-- continuation-passing style are such functions: each one takes the value
+-- of one read and gives it to the next continuation. The copy replaces the
+-- function, so the pass makes it only when no other use of the function
+-- remains.
 --
 -- The rewrite of an outer loop can show the constructor in a call of an
 -- inner loop, after the simplifier reduces the cases on the parameter
@@ -168,7 +178,10 @@ walk env lets expr =
       (rhs', a) <- walk env lets rhs
       let bodyLets = maybe lets (\value -> Map.insert (binderName binder) value lets) (letConstructorValue (Bind binder rhs'))
       (body', b) <- walk (extendBinder env binder) bodyLets body
-      pure (ExLet (Bind binder rhs') body', add a b)
+      specialised <- specialiseLoop (Just body) (extendBinder env binder) lets (Bind binder rhs') body'
+      pure $ case specialised of
+        Just (expr', calls) -> (expr', add (add a b) (1, calls))
+        Nothing -> (ExLet (Bind binder rhs') body', add a b)
     ExRec binds body -> do
       let env' = List.foldl' extendBinder env (map bindBinder binds)
       results <- traverse (\bind -> first (\rhs -> bind {bindRhs = rhs}) <$> walk env' lets (bindRhs bind)) binds
@@ -177,7 +190,7 @@ walk env lets expr =
           counts = List.foldl' add b (foldr ((:) . snd) [] results)
       case binds' of
         [bind] -> do
-          specialised <- specialiseLoop env' lets bind body'
+          specialised <- specialiseLoop Nothing env' lets bind body'
           pure $ case specialised of
             Just (expr', calls) -> (expr', add counts (1, calls))
             Nothing -> (ExRec binds' body', counts)
@@ -211,8 +224,14 @@ data Loop = Loop
 
 -- | The copy of a loop, the rewritten body under the group, and the number
 -- of rewritten calls. 'Nothing' when no position passes the tests.
-specialiseLoop :: TypeEnv -> Map Name Expr -> Bind -> Expr -> FreshM (Maybe (Expr, Int))
-specialiseLoop env lets (Bind binder rhs) body =
+--
+-- A function that does not call itself has 'Just' its body before the walk
+-- of this round. It gets a copy only for the positions where every call in
+-- that body gives the constructor. A call that gives the constructor only
+-- after the rewrite of this round is a reducing site, and the simplifying
+-- walk copies the function there.
+specialiseLoop :: Maybe Expr -> TypeEnv -> Map Name Expr -> Bind -> Expr -> FreshM (Maybe (Expr, Int))
+specialiseLoop original env lets (Bind binder rhs) body =
   case shape of
     Nothing -> pure Nothing
     Just (tyBinders, valueBinders, inner, arrows, result, candidates) -> do
@@ -248,7 +267,14 @@ specialiseLoop env lets (Bind binder rhs) body =
           -- position, or the copy never calls itself.
           selfCalling selected =
             any (\call -> all (\index -> givesConstructor env (known selected) selected index call) (Map.keys selected)) (recursiveCalls lets (loopWith selected) inner)
+          -- A function that does not call itself gets a copy only for the
+          -- positions where every call gives the constructor. The copy
+          -- then replaces it.
+          nonRecursive before =
+            let calls = recursiveCalls lets (loopWith (Map.fromList positions)) before
+             in Map.filterWithKey (\index _ -> not (null calls) && all (givesConstructor env Map.empty (Map.fromList positions) index) calls) (Map.fromList positions)
           chosen
+            | Just before <- original = nonRecursive before
             | not (Map.null everyCall) = everyCall
             | not (Map.null someCall), selfCalling someCall = someCall
             | otherwise = Map.empty
@@ -305,7 +331,14 @@ specialiseLoop env lets (Bind binder rhs) body =
                   -- calls it. Its own recursive calls do not count.
                   used = any (mentions name) [body', copyRhs]
                   group = if used then [Bind binder originalRhs, copyBind] else [copyBind]
-              pure (Just (ExRec group body', copyCalls + originalCalls + bodyCalls))
+              pure $
+                if
+                  | Nothing <- original -> Just (ExRec group body', copyCalls + originalCalls + bodyCalls)
+                  -- A use of a function that does not call itself that is
+                  -- not a call keeps the original. A copy beside it only
+                  -- makes the program larger.
+                  | used -> Nothing
+                  | otherwise -> Just (ExLet copyBind body', copyCalls + originalCalls + bodyCalls)
   where
     name = binderName binder
     shape = do
