@@ -174,7 +174,11 @@ data PackageFile = PackageFile
     packageFileIncludeDirs :: ![FilePath],
     -- | The name and the version of each package that the file can import,
     -- apart from its own package.
-    packageFileDependencies :: ![(Text, [Int])]
+    packageFileDependencies :: ![(Text, [Int])],
+    -- | The choice of the component options about assertions:
+    -- @'Just' 'True'@ for @-fignore-asserts@, @'Just' 'False'@ for
+    -- @-fno-ignore-asserts@, and 'Nothing' when the options do not choose.
+    packageFileIgnoreAsserts :: !(Maybe Bool)
   }
   deriving (Eq, Show)
 

@@ -3403,6 +3403,7 @@ moduleSpliceRequest shared build file source modu =
         { packageFileExtensions = HackageCabal.fileInfoExtensions other,
           packageFileCppOptions = HackageCabal.fileInfoCppOptions other,
           packageFileIncludeDirs = HackageCabal.fileInfoIncludeDirs other,
+          packageFileIgnoreAsserts = HackageCabal.fileInfoIgnoreAsserts other,
           -- An executable or a test suite can have the name of its
           -- package, as the executable @ychr@ of the package @ychr@. Its
           -- dependency on the library of the package is then a real
@@ -4238,6 +4239,17 @@ parseSource headerDir root versions fileInfo = do
   sourceImports <- evaluate (force [importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, isJust (importDeclSourcePragma importDecl)])
   boot <- bootFileInfo fileInfo >>= traverse (parseBoot headerDir root versions name)
   bootDiagnostics <- evaluate (force (foldMap snd boot))
+  -- GHC reads the OPTIONS_GHC pragmas before CPP, because CPP can put
+  -- line markers before them. A literate file has its pragmas in code
+  -- lines, thus the text after the unlit pass is the source of its
+  -- pragmas. The choice is forced now, so the module does not keep the
+  -- bytes of the file.
+  ignoreAsserts <-
+    evaluate . force $
+      moduleIgnoreAsserts (HackageCabal.fileInfoIgnoreAsserts fileInfo) $
+        if takeExtension (HackageCabal.fileInfoPath fileInfo) == ".lhs"
+          then sourceText
+          else TE.decodeUtf8With lenientDecode bytes
   load <-
     if examinedEarly
       then do
@@ -4281,7 +4293,7 @@ parseSource headerDir root versions fileInfo = do
           sourceModuleBoot = fst <$> boot,
           sourceModuleImportedBoots = [],
           sourceModuleExtensions = extensions,
-          sourceModuleIgnoreAsserts = moduleIgnoreAsserts (HackageCabal.fileInfoIgnoreAsserts fileInfo) sourceText,
+          sourceModuleIgnoreAsserts = ignoreAsserts,
           sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
           sourceModuleParserWarnings = parserWarnings,
           sourceModuleDocComments =
@@ -8204,4 +8216,4 @@ stableHash :: [BS.ByteString] -> String
 stableHash = hashChunks
 
 packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-71"
+packageArtifactFormatVersion = "aihc-artifacts-72"

@@ -584,12 +584,19 @@ primPackageId packages =
 copyOwnModule :: SpliceRequest -> FilePath -> (Text, FilePath) -> IO ()
 copyOwnModule request directory (name, path) = do
   let target = directory </> moduleNameDirectory name <.> drop 1 (takeExtension path)
-      extensions = maybe [] packageFileExtensions (Map.lookup path (spliceRequestPackageFiles request))
+      file = Map.lookup path (spliceRequestPackageFiles request)
+      extensions = maybe [] packageFileExtensions file
+      -- The choice of the component about assertions comes before the
+      -- pragmas of the module, so a pragma of the module replaces it.
+      assertOptions = case file >>= packageFileIgnoreAsserts of
+        Just True -> ["{-# OPTIONS_GHC -fignore-asserts #-}\n"]
+        Just False -> ["{-# OPTIONS_GHC -fno-ignore-asserts #-}\n"]
+        Nothing -> []
       -- A literate source has its code in marked lines, so it gets no
       -- extra lines.
       pragmas
         | takeExtension path == ".lhs" = ""
-        | otherwise = T.pack (concat ["{-# LANGUAGE " <> extension <> " #-}\n" | extension <- extensions])
+        | otherwise = T.pack (concat (["{-# LANGUAGE " <> extension <> " #-}\n" | extension <- extensions] <> assertOptions))
   createDirectoryIfMissing True (takeDirectory target)
   source <- BS.readFile path
   writeChangedFile target (TE.encodeUtf8 pragmas <> source)
