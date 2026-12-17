@@ -4197,9 +4197,11 @@ desugarAbstractedExpr abstraction inner = do
 -- dsn)@. Each binder has its polytype, and the body applies it to its type
 -- arguments and its evidence.
 --
--- The wrapper of an eta expansion binds no type variable and no
--- dictionary around the expression. Thus the expression is desugared
--- first, outside the wrapper.
+-- An instantiation in the result of a function type is @\x -> e x \@ts
+-- ds@.
+--
+-- These wrappers bind no type variable and no dictionary around the
+-- expression. Thus the expression is desugared first, outside the wrapper.
 desugarWrappedExpr :: TcWrapped -> Syn.Expr -> ValueM Expr
 desugarWrappedExpr wrapped inner = do
   inner' <- desugarExpr inner
@@ -4233,6 +4235,11 @@ applyWrapper = go . steps
         WpEvApp term : rest -> do
           expression <- go rest hole
           ExApp expression <$> desugarEvidence term
+        -- A cast with no proof changes nothing.
+        WpCast (TcCastAnnotation Nothing _) : rest -> go rest hole
+        WpCast (TcCastAnnotation (Just proof) _) : rest -> do
+          expression <- go rest hole
+          withCoercion proof (pure . ExCast expression)
         WpFun binderType argument result : rest -> do
           binder <- freshBinder "eta" binderType
           ExLam binder <$> applyWrapper result (ExApp <$> go rest hole <*> applyWrapper argument (pure (ExVar (binderName binder))))
