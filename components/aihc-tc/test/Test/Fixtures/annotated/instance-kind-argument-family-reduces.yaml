@@ -1,0 +1,21 @@
+extensions: [DataKinds, TypeFamilies, PolyKinds, TypeApplications, AllowAmbiguousTypes, FlexibleInstances]
+modules:
+- |
+  {-# LANGUAGE DataKinds, TypeFamilies, PolyKinds, TypeApplications, AllowAmbiguousTypes, FlexibleInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  data Rat = MkRat
+  data Unit = MkUnit
+  type family K (k :: Type) :: Type
+  type instance K Unit = Rat
+  type family F (a :: k) :: K k
+  type instance F (a :: Unit) = 'MkRat
+  class C (r :: [Rat]) where
+    c :: ()
+  instance C ('[u] :: [Rat]) where
+    c = ()
+  use :: ()
+  use = c @'[F 'MkUnit]
+typechecks: [true]
+status: pass
+reason: The kind argument K Unit of the list constructor reduces to Rat, so the instance matches.
