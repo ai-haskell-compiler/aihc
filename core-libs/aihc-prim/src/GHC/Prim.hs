@@ -795,6 +795,8 @@ coerce = unsafeCoerce# liftedCoerce
 liftedCoerce :: Any -> Any
 liftedCoerce value = value
 
+-- | Evaluate the first argument to weak head normal form, and then return the
+-- second argument. If the first argument is bottom, the result is bottom.
 foreign import prim seq :: forall (r :: RuntimeRep) a (b :: TYPE r). a -> b -> b
 
 -- | Build the constructor of an enumeration type from its tag. The result

@@ -356,6 +356,8 @@ data IOException = IOError
     ioe_filename :: Maybe FilePath
   }
 
+-- | The type of an IO error.
+-- This is another name for 'IOException'.
 type IOError = IOException
 
 instance Exception IOException
@@ -474,13 +476,16 @@ ioException exception =
   let ?callStack = freezeCallStack ?callStack
    in throwIO exception
 
--- | Raise an IO error. As in GHC 9.12, the backtrace shows the call of
--- 'ioError'.
+-- | Raise an IO error in the 'IO' monad.
+-- As in GHC 9.12, the backtrace shows the call of 'ioError'.
 ioError :: (HasCallStack) => IOError -> IO a
 ioError exception =
   let ?callStack = freezeCallStack ?callStack
    in ioException exception
 
+-- | Make an IO error from a description.
+-- The error has the type 'UserError'.
+-- Use 'ioError' to raise it.
 userError :: String -> IOError
 userError description = IOError Nothing UserError "" description Nothing Nothing
 

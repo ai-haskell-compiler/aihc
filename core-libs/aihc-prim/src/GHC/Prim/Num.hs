@@ -25,13 +25,41 @@ import GHC.Prim.Integer
   )
 import GHC.Types (Int (..))
 
+-- | The class of numbers. Integer literals use 'fromInteger'. An instance
+-- must obey these laws:
+--
+-- > (x + y) + z == x + (y + z)
+-- > x + y == y + x
+-- > fromInteger 0 + x == x
+-- > negate x + x == fromInteger 0
+-- > (x * y) * z == x * (y * z)
+-- > fromInteger 1 * x == x
+-- > x * fromInteger 1 == x
+-- > x * (y + z) == (x * y) + (x * z)
+-- > (x + y) * z == (x * z) + (y * z)
+-- > abs x * signum x == x
 class Num a where
+  -- | Add two numbers.
   (+) :: a -> a -> a
+
+  -- | Subtract the second number from the first number. By default,
+  -- @x - y@ is @x + negate y@.
   (-) :: a -> a -> a
+
+  -- | Multiply two numbers.
   (*) :: a -> a -> a
+
+  -- | Change the sign of a number. By default, @negate x@ is @0 - x@.
   negate :: a -> a
+
+  -- | Give the absolute value of a number.
   abs :: a -> a
+
+  -- | Give the sign of a number. The result is -1, 0, or 1 for a type of
+  -- integers.
   signum :: a -> a
+
+  -- | Convert an 'Integer' to the type. Integer literals use this method.
   fromInteger :: Integer -> a
 
   -- The defaults are mutually recursive, as they are in GHC: an

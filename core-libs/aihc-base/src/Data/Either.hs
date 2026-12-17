@@ -14,8 +14,16 @@ where
 import Data.Bool (Bool (..))
 import GHC.Internal.Base (List (..))
 
-data Either a b = Left a | Right b
+-- | A value of one of two types.
+-- By convention, 'Left' holds an error and 'Right' holds a correct result.
+data Either a b
+  = -- | The first alternative. It usually holds an error value.
+    Left a
+  | -- | The second alternative. It usually holds a correct result.
+    Right b
 
+-- | Remove an 'Either' with two functions.
+-- Apply the first function to a 'Left' value and the second function to a 'Right' value.
 either :: (a -> c) -> (b -> c) -> Either a b -> c
 either f g value =
   case value of

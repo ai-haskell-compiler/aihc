@@ -14,11 +14,24 @@ where
 import GHC.Prim.Base (String)
 import GHC.Types (Int (..), List (..))
 
+-- | A function that puts a text in front of a string. Use it to build text
+-- without repeated list append.
 type ShowS = String -> String
 
+-- | Convert a value to text. For a derived instance, the text is a valid
+-- Haskell expression that 'Read' can parse back to the same value.
 class Show a where
+  -- | Convert a value to a 'ShowS' function. The first argument is the
+  -- precedence of the context. Put parentheses around the text if the
+  -- precedence of the value is lower than the context.
   showsPrec :: Int -> a -> ShowS
+
+  -- | Convert a value to a string. By default, this is @showsPrec 0 x ""@.
   show :: a -> String
+
+  -- | Convert a list of values to a 'ShowS' function. Instances use the
+  -- default, which shows the values in square brackets and separates them
+  -- with commas. The instance for 'Char' shows a string literal.
   showList :: [a] -> ShowS
 
   showsPrec _ value = showAppend (show value)

@@ -93,16 +93,33 @@ import GHC.Prim.Real (Fractional (..), Ratio (..), Rational)
 import GHC.Show (ShowS, showChar, showParen)
 import GHC.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
 
+-- | Numbers that map to a ratio of integers.
+-- The type must also have 'Num' and 'Ord'.
 class (Num a, Ord a) => Real a where
+  -- | Give the exact value as a 'Rational'.
   toRational :: a -> Rational
 
+-- | Integer types.
+-- The law is @quot x y * y + rem x y == x@ for a non-zero y.
+-- The law is @div x y * y + mod x y == x@ for a non-zero y.
 class (Real a, Enum a) => Integral a where
+  -- | Integer division. The result is truncated toward zero.
+  -- A zero divisor raises an error.
   quot :: a -> a -> a
+  -- | The remainder of 'quot'. The result has the sign of the dividend.
+  -- A zero divisor raises an error.
   rem :: a -> a -> a
+  -- | Integer division. The result is rounded toward minus infinity.
+  -- A zero divisor raises an error.
   div :: a -> a -> a
+  -- | The remainder of 'div'. The result has the sign of the divisor.
+  -- A zero divisor raises an error.
   mod :: a -> a -> a
+  -- | Give the pair of 'quot' and 'rem'.
   quotRem :: a -> a -> (a, a)
+  -- | Give the pair of 'div' and 'mod'.
   divMod :: a -> a -> (a, a)
+  -- | Convert the value to an 'Integer'.
   toInteger :: a -> Integer
 
   -- The defaults of GHC: an instance must define 'quotRem' and 'toInteger'.
@@ -118,11 +135,18 @@ class (Real a, Enum a) => Integral a where
 
 infixl 7 `quot`, `rem`, `div`, `mod`
 
+-- | Types with a whole part and a fraction part.
 class (Real a, Fractional a) => RealFrac a where
+  -- | Split a value into a whole part and a fraction.
+  -- The fraction has the sign of the argument and its size is less than 1.
   properFraction :: (Integral b) => a -> (b, a)
+  -- | Find the whole part. The result is the nearest integer toward zero.
   truncate :: (Integral b) => a -> b
+  -- | Find the nearest integer. A tie goes to the even integer.
   round :: (Integral b) => a -> b
+  -- | Find the smallest integer that is not less than the argument.
   ceiling :: (Integral b) => a -> b
+  -- | Find the largest integer that is not more than the argument.
   floor :: (Integral b) => a -> b
 
   -- The defaults of GHC: an instance must define 'properFraction'.
@@ -756,6 +780,8 @@ showSigned showPositive precedence value =
     True -> showParen (precedence > 6) (showChar '-' . showPositive (negate value))
     False -> showPositive value
 
+-- | Convert an integer type to any number type.
+-- The result can lose information if the target type is smaller.
 fromIntegral :: (Integral a, Num b) => a -> b
 fromIntegral value = fromInteger (toInteger value)
 
@@ -766,12 +792,16 @@ realToFrac :: (Real a, Fractional b) => a -> b
 realToFrac value = fromRational (toRational value)
 {-# NOINLINE [1] realToFrac #-}
 
+-- | Return 'True' if the argument is divisible by 2.
 even :: (Integral a) => a -> Bool
 even value = rem value 2 == 0
 
+-- | Return 'True' if the argument is not divisible by 2.
 odd :: (Integral a) => a -> Bool
 odd value = not (even value)
 
+-- | The greatest common divisor of two integers.
+-- The result is not negative. @gcd 0 0@ is 0.
 gcd :: (Integral a) => a -> a -> a
 gcd left right = gcdPositive (abs left) (abs right)
 
@@ -781,6 +811,8 @@ gcdPositive left right =
     True -> left
     False -> gcdPositive right (rem left right)
 
+-- | The least common multiple of two integers.
+-- The result is not negative. The result is 0 if one argument is 0.
 lcm :: (Integral a) => a -> a -> a
 lcm _ 0 = 0
 lcm 0 _ = 0
@@ -788,6 +820,8 @@ lcm left right = abs (quot left (gcd left right) * right)
 
 infixr 8 ^, ^^
 
+-- | Raise a number to a non-negative integer power.
+-- A negative exponent raises an error.
 (^) :: (Num a, Integral b) => a -> b -> a
 base ^ exponent =
   case exponent < 0 of
@@ -805,6 +839,8 @@ positivePower base exponent accumulator =
             True -> positivePower (base * base) halfExponent accumulator
             False -> positivePower (base * base) halfExponent (accumulator * base)
 
+-- | Raise a number to an integer power.
+-- A negative exponent gives the reciprocal of the positive power.
 (^^) :: (Fractional a, Integral b) => a -> b -> a
 base ^^ exponent =
   case exponent < 0 of

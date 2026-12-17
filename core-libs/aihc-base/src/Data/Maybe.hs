@@ -16,6 +16,9 @@ import GHC.Err (errorWithoutStackTrace)
 import GHC.Internal.Base (Maybe (..))
 import GHC.Types (Bool (..))
 
+-- | Remove a 'Maybe' with a default value and a function.
+-- Return the default value for 'Nothing'.
+-- Apply the function to the value inside 'Just'.
 maybe :: b -> (a -> b) -> Maybe a -> b
 maybe initial _ Nothing = initial
 maybe _ function (Just value) = function value

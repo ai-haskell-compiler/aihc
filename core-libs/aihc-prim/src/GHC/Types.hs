@@ -176,25 +176,53 @@ where
 
 import GHC.Prim (Addr#, Char#, Double#, Float#, Int#, RealWorld, State#, Word#)
 
-data List a = [] | a : [a]
+-- | The type of linked lists. A list is either empty or one element in
+-- front of another list. The list syntax @[a]@ means @List a@.
+data List a
+  = -- | The empty list.
+    []
+  | -- | Put an element in front of a list. This operator is lazy in both arguments.
+    a : [a]
 
 infixr 5 :
 
+-- | The type of fixed-precision integers. Arithmetic on an @Int@ wraps around
+-- when the result is outside the range of the type.
 data Int = I# Int#
 
+-- | The type of unsigned fixed-precision integers. Arithmetic on a @Word@
+-- wraps around when the result is outside the range of the type.
 data Word = W# Word#
 
+-- | The type of an action that does input and output, and then gives a value
+-- of type @a@. An action runs only when the program runs it, and not when the
+-- program builds it.
 newtype IO a = IO (State# RealWorld -> (# State# RealWorld, a #))
 
+-- | The type of Unicode characters. Each value is a Unicode code point.
 data Char = C# Char#
 
+-- | The type of single-precision floating-point numbers.
 data Float = F# Float#
 
+-- | The type of double-precision floating-point numbers.
 data Double = D# Double#
 
-data Bool = False | True
+-- | The type of truth values. A @Bool@ is either 'False' or 'True'.
+data Bool
+  = -- | The false value.
+    False
+  | -- | The true value.
+    True
 
-data Ordering = LT | EQ | GT
+-- | The result of a comparison of two values.
+data Ordering
+  = -- | The first value is less than the second value.
+    LT
+  | -- | The two values are equal.
+    EQ
+  | -- | The first value is greater than the second value.
+    GT
 
 data SPEC = SPEC | SPEC2
 
@@ -218,7 +246,9 @@ type family Any where
 type Coercible :: forall k. k -> k -> Constraint
 class Coercible (a :: k) (b :: k)
 
--- | The compiler supplies nominal equality evidence for this class.
+-- | The equality constraint. The constraint @a ~ b@ holds when the types @a@
+-- and @b@ are the same type. The compiler supplies nominal equality evidence
+-- for this class.
 type (~) :: forall k. k -> k -> Constraint
 class (a :: k) ~ (b :: k)
 

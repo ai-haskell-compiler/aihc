@@ -30,23 +30,50 @@ import GHC.Internal.Num (Num (..))
 import GHC.Prim (Int#, (+#))
 import GHC.Tuple (Solo (..))
 
+-- | Structures that hold elements and that a fold can reduce.
+-- An instance must define 'foldMap' or 'foldr'.
+-- The law is @foldMap f == foldr (mappend . f) mempty@.
 class Foldable (t :: Type -> Type) where
+  -- | Combine the elements of a structure with '<>'.
   fold :: (Monoid m) => t m -> m
+  -- | Map each element to a monoid and combine the results.
+  -- The combine order is from left to right.
   foldMap :: (Monoid m) => (a -> m) -> t a -> m
+  -- | The strict left-associated version of 'foldMap'.
   foldMap' :: (Monoid m) => (a -> m) -> t a -> m
+  -- | Fold the structure from the right.
+  -- @foldr f z [a, b]@ is @f a (f b z)@.
+  -- The fold is lazy, so it can stop early if @f@ ignores its second argument.
   foldr :: (a -> b -> b) -> b -> t a -> b
+  -- | A strict version of 'foldr'. It evaluates each accumulator before it goes on.
   foldr' :: (a -> b -> b) -> b -> t a -> b
+  -- | Fold the structure from the left.
+  -- @foldl f z [a, b]@ is @f (f z a) b@.
+  -- The accumulator is lazy and can build large thunks.
   foldl :: (b -> a -> b) -> b -> t a -> b
+  -- | A strict version of 'foldl'. It evaluates each accumulator before it goes on.
   foldl' :: (b -> a -> b) -> b -> t a -> b
+  -- | Fold a non-empty structure from the right, with no initial value.
+  -- An empty structure raises an error.
   foldr1 :: (a -> a -> a) -> t a -> a
+  -- | Fold a non-empty structure from the left, with no initial value.
+  -- An empty structure raises an error.
   foldl1 :: (a -> a -> a) -> t a -> a
+  -- | Give the elements of the structure as a list.
   toList :: t a -> [a]
+  -- | Return 'True' if the structure has no elements.
   null :: t a -> Bool
+  -- | Give the number of elements in the structure.
   length :: t a -> Int
+  -- | Return 'True' if the value is an element of the structure.
   elem :: (Eq a) => a -> t a -> Bool
+  -- | Give the largest element. An empty structure raises an error.
   maximum :: (Ord a) => t a -> a
+  -- | Give the smallest element. An empty structure raises an error.
   minimum :: (Ord a) => t a -> a
+  -- | Give the sum of the elements. The sum of an empty structure is 0.
   sum :: (Num a) => t a -> a
+  -- | Give the product of the elements. The product of an empty structure is 1.
   product :: (Num a) => t a -> a
 
   fold = foldMap identityFoldable

@@ -17,13 +17,24 @@ import GHC.Prim.Integer (Integer (..))
 import GHC.Prim.Num (Num (..))
 
 -- | As in @base@, the constructor is @(:%)@.
+-- | A fraction of two values. The first value is the numerator and the
+-- second value is the denominator.
 data Ratio a = a :% a
 
+-- | A fraction of two 'Integer' values.
 type Rational = Ratio Integer
 
+-- | The class of numbers that can be divided. Fractional literals use
+-- 'fromRational'.
 class (Num a) => Fractional a where
+  -- | Divide the first number by the second number. By default, @x / y@ is
+  -- @x * recip y@.
   (/) :: a -> a -> a
+
+  -- | Give the reciprocal of a number. By default, @recip x@ is @1 / x@.
   recip :: a -> a
+
+  -- | Convert a 'Rational' to the type. Fractional literals use this method.
   fromRational :: Rational -> a
 
   -- The defaults are mutually recursive, as they are in GHC: an instance

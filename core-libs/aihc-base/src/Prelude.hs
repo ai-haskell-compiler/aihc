@@ -213,14 +213,19 @@ import GHC.Tuple (Solo (..))
 import GHC.Types (type (~))
 import GHC.Word (Word (..))
 
+-- | Apply a function to the value inside a functor.
+-- This is the infix form of 'fmap'.
 (<$>) :: (Functor f) => (a -> b) -> f a -> f b
 (<$>) = fmap
 
 infixl 4 <$>
 
+-- | Join a structure of lists into one list.
+-- It works on an infinite list of lists if no inner list is empty.
 concat :: (Foldable t) => t [a] -> [a]
 concat = foldr (++) []
 
+-- | Apply a function to each element and join the resulting lists.
 concatMap :: (Foldable t) => (a -> [b]) -> t a -> [b]
 concatMap function = foldr (\value rest -> function value ++ rest) []
 
@@ -236,6 +241,8 @@ concatMap function = foldr (\value rest -> function value ++ rest) []
 "concatMap/build" [1] forall f xs. GHC.Base.build (\c n -> GHC.Base.foldr (\x b -> GHC.Base.foldr c b (f x)) n xs) = concatMap f xs
   #-}
 
+-- | Keep the elements that satisfy the predicate, in the same order.
+-- It works on an infinite list.
 filter :: (a -> Bool) -> [a] -> [a]
 filter _ [] = []
 filter predicate (value : values) =
@@ -256,14 +263,21 @@ filterFB c p x r = if p x then c x r else r
 "filterFB" forall c p q. filterFB (filterFB c p) q = filterFB c (\x -> q x && p x)
   #-}
 
+-- | Return the first element of a list.
+-- It fails with an error if the list is empty.
 head :: [a] -> a
 head [] = error "Prelude.head: empty list"
 head (value : _) = value
 
+-- | Return a list without its first element.
+-- It fails with an error if the list is empty.
 tail :: [a] -> [a]
 tail [] = error "Prelude.tail: empty list"
 tail (_ : values) = values
 
+-- | Return the last element of a list.
+-- It fails with an error if the list is empty.
+-- It does not end on an infinite list.
 last :: [a] -> a
 last [] = error "Prelude.last: empty list"
 last (value : values) = lastWithDefault value values
@@ -272,11 +286,15 @@ lastWithDefault :: a -> [a] -> a
 lastWithDefault value [] = value
 lastWithDefault _ (value : values) = lastWithDefault value values
 
+-- | Return a list without its last element.
+-- It fails with an error if the list is empty.
 init :: [a] -> [a]
 init [] = error "Prelude.init: empty list"
 init [_] = []
 init (value : values) = value : init values
 
+-- | Return the elements of a list in reverse order.
+-- It does not end on an infinite list.
 reverse :: [a] -> [a]
 reverse = reverseOnto []
 
@@ -286,6 +304,8 @@ reverseOnto :: [a] -> [a] -> [a]
 reverseOnto result [] = result
 reverseOnto result (value : values) = reverseOnto (value : result) values
 
+-- | Find the first pair with the given key and return its value.
+-- Return 'Nothing' if no pair has this key.
 lookup :: (Eq a) => a -> [(a, b)] -> Maybe b
 lookup _ [] = Nothing
 lookup key ((candidate, value) : values) =
@@ -293,30 +313,49 @@ lookup key ((candidate, value) : values) =
     then Just value
     else lookup key values
 
+-- | Combine two lists element by element with a function.
+-- The result has the length of the shorter list.
+-- It works on infinite lists.
 zipWith :: (a -> b -> c) -> [a] -> [b] -> [c]
 zipWith _ [] _ = []
 zipWith _ _ [] = []
 zipWith function (left : lefts) (right : rights) = function left right : zipWith function lefts rights
 
+-- | Split a list of pairs into a list of first elements and a list of second elements.
 unzip :: [(a, b)] -> ([a], [b])
 unzip [] = ([], [])
 unzip ((left, right) : values) =
   case unzip values of
     (lefts, rights) -> (left : lefts, right : rights)
 
+-- | Make a list of pairs from two lists.
+-- The result has the length of the shorter list.
+-- It works on infinite lists.
 zip :: [a] -> [b] -> [(a, b)]
 zip (left : lefts) (right : rights) = (left, right) : zip lefts rights
 zip _ _ = []
 
+-- | Return 'True' if all elements are 'True'.
+-- Return 'True' for an empty structure.
+-- It stops at the first 'False' element.
 and :: (Foldable t) => t Bool -> Bool
 and = foldr (&&) True
 
+-- | Return 'True' if the predicate holds for all elements.
+-- Return 'True' for an empty structure.
+-- It stops at the first element that fails.
 all :: (Foldable t) => (a -> Bool) -> t a -> Bool
 all predicate = foldr (\value result -> predicate value && result) True
 
+-- | Return 'True' if the predicate holds for at least one element.
+-- Return 'False' for an empty structure.
+-- It stops at the first element that passes.
 any :: (Foldable t) => (a -> Bool) -> t a -> Bool
 any predicate = foldr (\value result -> predicate value || result) False
 
+-- | Split a list at the first element that satisfies the predicate.
+-- The first part holds the elements before it.
+-- The second part starts with this element.
 break :: (a -> Bool) -> [a] -> ([a], [a])
 break _ [] = ([], [])
 break predicate values@(value : rest) =
@@ -325,6 +364,8 @@ break predicate values@(value : rest) =
     else case break predicate rest of
       (prefix, suffix) -> (value : prefix, suffix)
 
+-- | Remove elements from the start of a list while the predicate holds.
+-- Return the rest of the list.
 dropWhile :: (a -> Bool) -> [a] -> [a]
 dropWhile _ [] = []
 dropWhile predicate values@(value : rest) =
@@ -334,6 +375,10 @@ dropWhile predicate values@(value : rest) =
 
 -- The recursion is in a local function, so that the rule for
 -- 'replicate' does not rewrite the definition itself.
+-- | Make a list that repeats one value a given number of times.
+-- Return an empty list if the number is zero or negative.
+-- >>> replicate 3 'a'
+-- "aaa"
 replicate :: Int -> a -> [a]
 replicate count value = go count
   where
@@ -348,12 +393,17 @@ replicate count value = go count
 "replicate" [~1] forall n x. replicate n x = take n (repeat x)
   #-}
 
+-- | Return the first component of a pair.
 fst :: (a, b) -> a
 fst (left, _) = left
 
+-- | Return the second component of a pair.
 snd :: (a, b) -> b
 snd (_, right) = right
 
+-- | Split a list at the first element that does not satisfy the predicate.
+-- The first part holds the elements before it.
+-- The second part starts with this element.
 span :: (a -> Bool) -> [a] -> ([a], [a])
 span _ [] = ([], [])
 span predicate values@(value : rest) =
@@ -362,6 +412,12 @@ span predicate values@(value : rest) =
       (prefix, suffix) -> (value : prefix, suffix)
     else ([], values)
 
+-- | Return the first n elements of a list.
+-- Return an empty list if n is zero or negative.
+-- Return the whole list if n is more than the length.
+-- It works on an infinite list.
+-- >>> take 3 [1, 2, 3, 4, 5]
+-- [1,2,3]
 take :: Int -> [a] -> [a]
 take count values =
   if count <= 0
@@ -404,6 +460,9 @@ takeWith n count continue = if count <= 0 then n else continue count
 "take/build" [1] forall count xs. GHC.Base.build (\c n -> takeWith n count (GHC.Base.foldr (takeFB c n) (takeEnd n) xs)) = take count xs
   #-}
 
+-- | Remove the first n elements of a list.
+-- Return the whole list if n is zero or negative.
+-- Return an empty list if n is more than the length.
 drop :: Int -> [a] -> [a]
 drop count values =
   if count <= 0
@@ -412,6 +471,8 @@ drop count values =
       [] -> []
       _ : rest -> drop (count - 1) rest
 
+-- | Return the elements from the start of a list while the predicate holds.
+-- It works on an infinite list.
 takeWhile :: (a -> Bool) -> [a] -> [a]
 takeWhile _ [] = []
 takeWhile predicate (value : values) =
@@ -419,15 +480,23 @@ takeWhile predicate (value : values) =
     then value : takeWhile predicate values
     else []
 
+-- | Run an action for each element, in order, and ignore the results.
 mapM_ :: (Foldable t, Monad m) => (a -> m b) -> t a -> m ()
 mapM_ function = foldr (\value rest -> function value >> rest) (return ())
 
+-- | Run the actions of a structure in order and ignore the results.
 sequence_ :: (Foldable t, Monad m) => t (m a) -> m ()
 sequence_ = foldr (>>) (return ())
 
+-- | Parse a value from the start of a string.
+-- Return each possible parse with the rest of the string.
+-- Return an empty list if no parse is possible.
 reads :: (Read a) => ReadS a
 reads = readsPrec minPrec
 
+-- | Parse a value from a whole string.
+-- Spaces around the value are allowed.
+-- It fails with an error if no parse exists or if more than one parse exists.
 read :: (Read a) => String -> a
 read input =
   case completePreludeReads (reads input) of
@@ -442,6 +511,9 @@ completePreludeReads ((value, rest) : results) =
     [([], [])] -> value : completePreludeReads results
     _ -> completePreludeReads results
 
+-- | Make a parser that reads a value in parentheses.
+-- If the flag is 'True', the parentheses are mandatory.
+-- If the flag is 'False', they are optional.
 readParen :: Bool -> ReadS a -> ReadS a
 readParen required parser =
   case required of
@@ -468,6 +540,9 @@ matchPreludeLexeme expected input =
         False -> []
     _ -> []
 
+-- | Read one lexeme from the start of a string, in the Haskell lexical syntax.
+-- Return the lexeme and the rest of the string.
+-- Return an empty list if no lexeme exists.
 lex :: ReadS String
 lex = lexSpelling
 
@@ -1215,46 +1290,70 @@ instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i
       . shows x15
       . showChar ')'
 
+-- | Write one character to standard output.
 putChar :: Char -> IO ()
 putChar character = putStr [character]
 
+-- | Write a string to standard output.
+-- It does not add a newline.
 putStr :: String -> IO ()
 putStr = hPutStr stdout
 
+-- | Write a string to standard output, then write a newline.
 putStrLn :: String -> IO ()
 putStrLn characters = do
   putStr characters
   putChar '\n'
 
+-- | Write the 'show' text of a value to standard output, then write a newline.
 print :: (Show a) => a -> IO ()
 print value = putStrLn (show value)
 
+-- | Read one character from standard input.
+-- It fails with an IO error at the end of the input.
 getChar :: IO Char
 getChar = hGetChar stdin
 
+-- | Read one line from standard input.
+-- The result does not include the newline.
+-- It fails with an IO error at the end of the input.
 getLine :: IO String
 getLine = hGetLine stdin
 
+-- | Read all of standard input as a string.
+-- The string is lazy, so the program reads the input when it needs it.
 getContents :: IO String
 getContents = hGetContents stdin
 
+-- | Give all of standard input to a function and write the result to standard output.
+-- The input is lazy.
 interact :: (String -> String) -> IO ()
 interact function = do
   input <- getContents
   putStr (function input)
 
+-- | Read the contents of a file as a string.
+-- It fails with an IO error if the file cannot be opened.
 readFile :: FilePath -> IO String
 readFile path = openFile path ReadMode >>= hGetContents
 
+-- | Write a string to a file.
+-- This replaces the old contents of the file.
+-- It makes the file if the file does not exist.
 writeFile :: FilePath -> String -> IO ()
 writeFile path text = withFile path WriteMode (`hPutStr` text)
 
+-- | Write a string at the end of a file.
+-- It makes the file if the file does not exist.
 appendFile :: FilePath -> String -> IO ()
 appendFile path text = withFile path AppendMode (`hPutStr` text)
 
+-- | Parse a value from a string with 'read'.
+-- If the string does not parse, the program fails with an error when it uses the value.
 readIO :: (Read a) => String -> IO a
 readIO text = return (read text)
 
+-- | Read one line from standard input and parse a value from it.
 readLn :: (Read a) => IO a
 readLn = getLine >>= readIO
 
@@ -1430,6 +1529,8 @@ instance Applicative (Either e) where
           Left e -> Left e
           Right x -> Right (f x)
 
+-- | Bind with the arguments in reverse order.
+-- This is the same as '(>>=)' with its two arguments exchanged.
 (=<<) :: (Monad m) => (a -> m b) -> m a -> m b
 f =<< mx = mx >>= f
 
@@ -1560,17 +1661,26 @@ thenList :: [a] -> [b] -> [b]
 thenList [] _ = []
 thenList (_ : xs) ys = ys ++ thenList xs ys
 
+-- | Change a function on pairs into a function with two arguments.
 curry :: ((a, b) -> c) -> a -> b -> c
 curry function left right = function (left, right)
 
--- | As in GHC, 'uncurry' does not force the pair before the function needs
--- one of its fields.
+-- | Change a function with two arguments into a function on pairs.
+-- As in GHC, it does not evaluate the pair until the function needs a field.
 uncurry :: (a -> b -> c) -> (a, b) -> c
 uncurry function pair = function (fst pair) (snd pair)
 
+-- | Split a list at a given position.
+-- The first part has the first n elements.
+-- The second part has the rest.
 splitAt :: Int -> [a] -> ([a], [a])
 splitAt count values = (take count values, drop count values)
 
+-- | Split a string at each newline.
+-- The result does not include the newlines.
+-- It works on an infinite string.
+-- >>> lines "a\nb"
+-- ["a","b"]
 lines :: String -> [String]
 lines [] = []
 lines text =
@@ -1582,9 +1692,16 @@ lines text =
               (_ : remaining) -> lines remaining
           )
 
+-- | Join strings and put a newline after each string.
+-- This is the opposite of 'lines'.
 unlines :: [String] -> String
 unlines = concatMap (++ "\n")
 
+-- | Split a string at white space.
+-- The result has no empty words.
+-- It works on an infinite string.
+-- >>> words "a  b c"
+-- ["a","b","c"]
 words :: String -> [String]
 words text =
   case dropWhile isSpaceChar text of
@@ -1610,6 +1727,8 @@ isSpaceChar character =
     || character
     == '\160'
 
+-- | Join strings and put one space between them.
+-- This is the opposite of 'words'.
 unwords :: [String] -> String
 unwords [] = []
 unwords [word] = word
@@ -1617,6 +1736,9 @@ unwords (word : rest) = word ++ (' ' : unwords rest)
 
 -- The recursion is in a local function, so that the rule for 'iterate'
 -- does not rewrite the definition itself.
+-- | Make an infinite list: the start value, then the function applied to it, and so on.
+-- >>> take 3 (iterate (*2) 1)
+-- [1,2,4]
 iterate :: (a -> a) -> a -> [a]
 iterate next = go
   where
@@ -1629,7 +1751,7 @@ iterateFB c next = go
     go value = value `c` go (next value)
 {-# INLINE [1] iterateFB #-}
 
--- | One cell that is its own tail, as in GHC.
+-- | Make an infinite list in which each element is the given value.
 repeat :: a -> [a]
 repeat value = values
   where
@@ -1651,10 +1773,17 @@ repeatFB c value = values
 "repeat/build" [1] forall x. GHC.Base.build (\c _n -> repeatFB c x) = repeat x
   #-}
 
+-- | Make an infinite list that repeats a list again and again.
+-- It fails with an error if the list is empty.
 cycle :: [a] -> [a]
 cycle [] = errorWithoutStackTrace "Prelude.cycle: empty list"
 cycle values = values ++ cycle values
 
+-- | Fold a list from the left and keep each partial result.
+-- The first result is the start value.
+-- It works on an infinite list.
+-- >>> scanl (+) 0 [1,2,3]
+-- [0,1,3,6]
 scanl :: (b -> a -> b) -> b -> [a] -> [b]
 scanl combine initial values =
   initial
@@ -1663,10 +1792,16 @@ scanl combine initial values =
           (value : rest) -> scanl combine (combine initial value) rest
       )
 
+-- | Fold a list from the left without a start value and keep each partial result.
+-- Return an empty list for an empty list.
 scanl1 :: (a -> a -> a) -> [a] -> [a]
 scanl1 _ [] = []
 scanl1 combine (value : values) = scanl combine value values
 
+-- | Fold a list from the right and keep each partial result.
+-- The last result is the start value.
+-- >>> scanr (+) 0 [1,2,3]
+-- [6,5,3,0]
 scanr :: (a -> b -> b) -> b -> [a] -> [b]
 scanr _ initial [] = [initial]
 scanr combine initial (value : values) =
@@ -1674,6 +1809,8 @@ scanr combine initial (value : values) =
     results@(result : _) -> combine value result : results
     [] -> [initial]
 
+-- | Fold a list from the right without a start value and keep each partial result.
+-- Return an empty list for an empty list.
 scanr1 :: (a -> a -> a) -> [a] -> [a]
 scanr1 _ [] = []
 scanr1 _ [value] = [value]
@@ -1682,14 +1819,22 @@ scanr1 combine (value : values) =
     results@(result : _) -> combine value result : results
     [] -> [value]
 
+-- | Return 'True' if the value is not an element of the structure.
+-- This is the opposite of 'elem'.
 notElem :: (Foldable t, Eq a) => a -> t a -> Bool
 notElem value values = not (value `elem` values)
 
 infix 4 `notElem`
 
+-- | Return 'True' if at least one element is 'True'.
+-- Return 'False' for an empty structure.
+-- It stops at the first 'True' element.
 or :: (Foldable t) => t Bool -> Bool
 or = any id
 
+-- | Return the element at a given position in a list.
+-- The first position is zero.
+-- It fails with an error if the position is negative or too large.
 (!!) :: [a] -> Int -> a
 (!!) values index =
   if index < 0
@@ -1705,17 +1850,22 @@ indexList (value : values) index =
 
 infixl 9 !!
 
+-- | Make a list of triples from three lists.
+-- The result has the length of the shortest list.
 zip3 :: [a] -> [b] -> [c] -> [(a, b, c)]
 zip3 = zipWith3 tripleOf
 
 tripleOf :: a -> b -> c -> (a, b, c)
 tripleOf valueOne valueTwo valueThree = (valueOne, valueTwo, valueThree)
 
+-- | Combine three lists element by element with a function.
+-- The result has the length of the shortest list.
 zipWith3 :: (a -> b -> c -> d) -> [a] -> [b] -> [c] -> [d]
 zipWith3 combine (valueOne : onesRest) (valueTwo : twosRest) (valueThree : threesRest) =
   combine valueOne valueTwo valueThree : zipWith3 combine onesRest twosRest threesRest
 zipWith3 _ _ _ _ = []
 
+-- | Split a list of triples into three lists.
 unzip3 :: [(a, b, c)] -> ([a], [b], [c])
 unzip3 = foldr unzip3Step ([], [], [])
 

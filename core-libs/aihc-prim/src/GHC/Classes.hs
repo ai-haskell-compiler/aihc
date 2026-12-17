@@ -416,22 +416,62 @@ class (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c1
 instance (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, c33, c34, c35, c36, c37, c38, c39, c40, c41, c42, c43, c44, c45, c46, c47, c48, c49, c50, c51, c52, c53, c54, c55, c56, c57, c58, c59, c60, c61, c62, c63, c64) => CTuple64 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15 c16 c17 c18 c19 c20 c21 c22 c23 c24 c25 c26 c27 c28 c29 c30 c31 c32 c33 c34 c35 c36 c37 c38 c39 c40 c41 c42 c43 c44 c45 c46 c47 c48 c49 c50 c51 c52 c53 c54 c55 c56 c57 c58 c59 c60 c61 c62 c63 c64
 
 
+-- | The class of types with an equality test.
+--
+-- An instance must obey these laws:
+--
+-- * Reflexivity: @x == x@ is 'True'.
+-- * Symmetry: @x == y@ is the same as @y == x@.
+-- * Transitivity: if @x == y@ and @y == z@ are 'True', then @x == z@ is 'True'.
+-- * Negation: @x /= y@ is the same as @not (x == y)@.
+--
+-- An instance must define at least one of '==' and '/='.
 class Eq a where
+  -- | Test if two values are equal.
   (==) :: a -> a -> Bool
+
+  -- | Test if two values are not equal.
   (/=) :: a -> a -> Bool
+
   left == right = not (left /= right)
   left /= right = not (left == right)
 
 infix 4 ==, /=
 
+-- | The class of types with a total order.
+--
+-- An instance must obey these laws:
+--
+-- * Reflexivity: @x <= x@ is 'True'.
+-- * Transitivity: if @x <= y@ and @y <= z@ are 'True', then @x <= z@ is 'True'.
+-- * Antisymmetry: if @x <= y@ and @y <= x@ are 'True', then @x == y@ is 'True'.
+-- * Totality: at least one of @x <= y@ and @y <= x@ is 'True'.
+-- * The other methods agree with 'compare' and with '<='.
+--
+-- An instance must define at least one of 'compare' and '<='.
 class (Eq a) => Ord a where
+  -- | Compare two values. Give 'LT' if the first value is less than the second value.
+  -- Give 'EQ' if the values are equal. Give 'GT' otherwise.
   compare :: a -> a -> Ordering
+
+  -- | Test if the first value is less than the second value.
   (<) :: a -> a -> Bool
+
+  -- | Test if the first value is less than or equal to the second value.
   (<=) :: a -> a -> Bool
+
+  -- | Test if the first value is greater than the second value.
   (>) :: a -> a -> Bool
+
+  -- | Test if the first value is greater than or equal to the second value.
   (>=) :: a -> a -> Bool
+
+  -- | Give the greater of two values. If the values are equal, give the second value.
   max :: a -> a -> a
+
+  -- | Give the lesser of two values. If the values are equal, give the first value.
   min :: a -> a -> a
+
   compare left right =
     if left == right
       then EQ
