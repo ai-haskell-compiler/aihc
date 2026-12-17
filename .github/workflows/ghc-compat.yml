@@ -1,6 +1,9 @@
 name: GHC Compatibility
 
 # Make sure that the components build with each supported GHC version.
+# Then a smoke test builds and runs a small program with the aihc
+# executable that GHC builds. The released aihc builds aihc in all other
+# tests, so this is the only test of the code that GHC generates.
 # The release workflow calls this workflow. When a GHC build fails, the
 # release workflow does not make the draft release. You can also start
 # this workflow manually. It does not run on pull requests.
@@ -29,6 +32,8 @@ jobs:
           - 9.10.3
           - 9.12.5
           - 9.14.2
+    env:
+      CABAL_FLAGS: --project-file=cabal.project.ghc-compat --disable-tests --disable-benchmarks --disable-optimization
     container:
       image: ghcr.io/${{ github.repository }}/ghc-compat:${{ matrix.ghc }}
       credentials:
@@ -39,4 +44,16 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Build components
-        run: cabal build -v1 all --project-file=cabal.project.ghc-compat --disable-tests --disable-benchmarks --disable-optimization
+        run: cabal build -v1 all $CABAL_FLAGS
+
+      # The test builds the core libraries from source. The build has no
+      # cache and uses no network. Run it from the checkout root: this
+      # build does not embed core-libs, so aihc finds them there.
+      - name: Smoke test with hello-world
+        shell: bash
+        run: |
+          aihc="$(cabal list-bin exe:aihc $CABAL_FLAGS)"
+          "$aihc" --version
+          time AIHC_CACHE=off "$aihc" build examples/hello-world/Main.hs --offline -o "$RUNNER_TEMP/hello"
+          "$RUNNER_TEMP/hello" > "$RUNNER_TEMP/hello.stdout"
+          diff -u examples/hello-world/stdout "$RUNNER_TEMP/hello.stdout"
