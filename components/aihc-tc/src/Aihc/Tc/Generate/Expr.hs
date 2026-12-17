@@ -2781,7 +2781,11 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
               src'' = annotateGeneratorCast srcListTy ev src'
           (rest', body', bodyTy, bodyCts) <- withPatternScope patCheck (go (qual : seen) ambient rest)
           let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
-          if null (pcGivenCts patCheck) && null (pcSkolems patCheck)
+          -- After a transform statement, the desugarer lowers the head
+          -- outside the scope of the pattern. A head cast there cannot use
+          -- the givens of the pattern. Thus such a generator keeps the body
+          -- type.
+          if (null (pcGivenCts patCheck) && null (pcSkolems patCheck)) || any isTransformStmt rest
             then do
               remainingCts <- solvePatternBranch ambient patCheck bodyTy bodyCts
               pure (CompGen tc pat' src'' : rest', body', bodyTy, srcCts ++ [srcListCt] ++ remainingCts)
@@ -2817,6 +2821,14 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
         CompThenBy tc function key -> transform seen ambient qual rest False (Just key) function (\key' function' -> CompThenBy tc function' (fromMaybe key key'))
         CompGroupUsing tc function -> transform seen ambient qual rest True Nothing function (\_ function' -> CompGroupUsing tc function')
         CompGroupByUsing tc key function -> transform seen ambient qual rest True (Just key) function (CompGroupByUsing tc . fromMaybe key)
+
+    isTransformStmt stmt = case stmt of
+      CompSourceSpan _ inner -> isTransformStmt inner
+      CompThen {} -> True
+      CompThenBy {} -> True
+      CompGroupUsing {} -> True
+      CompGroupByUsing {} -> True
+      _ -> False
 
     -- Check a transform statement of TransformListComp. Let @t@ be the
     -- tuple type of the variables of the statements before it. The
