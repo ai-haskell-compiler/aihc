@@ -2762,8 +2762,17 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
             inner' : rest' -> pure (CompSourceSpan ann inner' : rest', body', bodyTy, cts)
             [] -> pure ([], body', bodyTy, cts)
         CompGen tc pat src -> do
-          elemTy <- freshMetaTv
           (src', srcTy, srcCts) <- inferExpr src
+          -- A source with a known list type gives its element type to the
+          -- pattern, as a case scrutinee does. Then a given of the pattern
+          -- relates the types of the enclosing scope, and not a fresh meta
+          -- variable. With the outer given @n ~ 'S m@, the generator
+          -- @There i <- xs@ with @xs :: [Idx n]@ gives @n ~ 'S n1@, thus
+          -- @n1 ~ m@.
+          srcZonked <- zonkType srcTy
+          elemTy <- case srcZonked of
+            TcTyCon tyCon [elementTy] | tyCon == listTyCon' -> pure elementTy
+            _ -> freshMetaTv
           patCheck <- checkPattern ambient pat elemTy
           ev <- freshEvVar
           let srcSp = exprSpan src <|> ambient
@@ -2771,8 +2780,29 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
               srcListCt = mkWantedCt (EqPred srcTy srcListTy) ev (AppOrigin srcSp) srcSp
               src'' = annotateGeneratorCast srcListTy ev src'
           (rest', body', bodyTy, bodyCts) <- withPatternScope patCheck (go (qual : seen) ambient rest)
-          remainingCts <- solvePatternBranch ambient patCheck bodyTy bodyCts
-          pure (CompGen tc (annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)) src'' : rest', body', bodyTy, srcCts ++ [srcListCt] ++ remainingCts)
+          let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
+          -- After a transform statement, the desugarer lowers the head
+          -- outside the scope of the pattern. A head cast there cannot use
+          -- the givens of the pattern. Thus such a generator keeps the body
+          -- type.
+          if (null (pcGivenCts patCheck) && null (pcSkolems patCheck)) || any isTransformStmt rest
+            then do
+              remainingCts <- solvePatternBranch ambient patCheck bodyTy bodyCts
+              pure (CompGen tc pat' src'' : rest', body', bodyTy, srcCts ++ [srcListCt] ++ remainingCts)
+            else do
+              -- As for a case alternative, the type of the body outside
+              -- the pattern is a fresh meta variable, and a wanted
+              -- equality in the branch fixes it. Then the givens can
+              -- replace a skolem of the pattern in that type (see
+              -- 'solvePatternBranch'). In @case xs of (There _ : _) ->
+              -- [i | There i <- xs]@, the outer given gives @i@ a type
+              -- of the enclosing scope.
+              resultTy <- freshMetaTv
+              resultEv <- freshEvVar
+              let bodySp = exprSpan body' <|> ambient
+                  resultCt = mkWantedCt (EqPred bodyTy resultTy) resultEv (AppOrigin bodySp) bodySp
+              remainingCts <- solvePatternBranch ambient patCheck resultTy (bodyCts ++ [resultCt])
+              pure (CompGen tc pat' src'' : rest', annotateBranchCast resultTy resultEv body', resultTy, srcCts ++ [srcListCt] ++ remainingCts)
         CompGuard tc guard -> do
           (guard', guardTy, guardCts) <- inferExpr guard
           ev <- freshEvVar
@@ -2791,6 +2821,14 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
         CompThenBy tc function key -> transform seen ambient qual rest False (Just key) function (\key' function' -> CompThenBy tc function' (fromMaybe key key'))
         CompGroupUsing tc function -> transform seen ambient qual rest True Nothing function (\_ function' -> CompGroupUsing tc function')
         CompGroupByUsing tc key function -> transform seen ambient qual rest True (Just key) function (CompGroupByUsing tc . fromMaybe key)
+
+    isTransformStmt stmt = case stmt of
+      CompSourceSpan _ inner -> isTransformStmt inner
+      CompThen {} -> True
+      CompThenBy {} -> True
+      CompGroupUsing {} -> True
+      CompGroupByUsing {} -> True
+      _ -> False
 
     -- Check a transform statement of TransformListComp. Let @t@ be the
     -- tuple type of the variables of the statements before it. The

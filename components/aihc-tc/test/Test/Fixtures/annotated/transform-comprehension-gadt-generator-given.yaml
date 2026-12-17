@@ -1,0 +1,32 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, TransformListComp #-}
+  module Test where
+  data N = Z
+       │   └─ type: N
+       └─ type: Type
+  data G a where
+       └─ type: Type → Type
+    GI :: G N
+    └─ type: ∀ a. (a ~ N) ⇒ G a
+  keep :: [t] -> [t]
+  keep ys = ys
+  │    └─ type: [t]
+  └─ type: ∀ t. [t] → [t]
+  f :: [G a] -> [a] -> [N]
+  f gs xs = [x | GI <- gs, x <- xs, then keep]
+            └─ error: expression has type [a], but expected [N] from the type signature for f
+extensions: [GADTs, TransformListComp]
+modules:
+- |
+  {-# LANGUAGE GADTs, TransformListComp #-}
+  module Test where
+  data N = Z
+  data G a where
+    GI :: G N
+  keep :: [t] -> [t]
+  keep ys = ys
+  f :: [G a] -> [a] -> [N]
+  f gs xs = [x | GI <- gs, x <- xs, then keep]
+reason: "after a transform statement, the head does not see the givens of an earlier generator pattern, so GHC rejects x :: a where N is expected"
+status: pass

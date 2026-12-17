@@ -1,0 +1,29 @@
+modules:
+  - |
+    {-# LANGUAGE GADTs, DataKinds, KindSignatures #-}
+    module Test where
+
+    data Nat = Z | S Nat
+
+    data Idx (n :: Nat) where
+      Here :: Idx n
+      There :: Idx n -> Idx ('S n)
+
+    size :: Idx n -> Int
+    size Here = 0
+    size (There i) = 1 + size i
+
+    depth :: [Idx n] -> Int
+    depth names = case names of
+      (There _ : _) -> sum (map size inner) + depth inner
+        where
+          inner = [i | There i <- names]
+      _ -> 0
+
+    result :: Bool
+    result = depth [There (There Here), There Here :: Idx ('S ('S 'Z))] == 1
+expression: result
+output: |
+  True
+status: pass
+reason: The pattern of a generator gives an existential type to its variable. The given of the outer case makes that type equal to a type of the enclosing scope, so the list does not leave the branch with the existential. GHC accepts this.
