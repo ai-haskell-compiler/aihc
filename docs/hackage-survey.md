@@ -32,9 +32,9 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 453
-- Packages that compile with aihc: 436
+- Packages that compile with aihc: 429
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 221
+- Packages whose test suites pass with aihc: 218
 - Packages whose test suites fail with aihc: 26
 - Packages whose test suites fail with GHC: 61
 
@@ -101,7 +101,7 @@ compile again the packages that failed with aihc, give the option
 | bifunctors | 5.6.3 | pass | pass |  |
 | binary | 0.8.9.3 | pass | ghc fail |  |
 | binary-orphans | 1.0.6 | pass | pass |  |
-| bitvec | 1.1.6.0 | pass | pass |  |
+| bitvec | 1.1.6.0 | pass | fail | In text-2.1.5: FC lint failed after inline shrink [2] Data.Text.Lazy.Encoding: |
 | blaze-builder | 0.4.4.1 | pass | pass |  |
 | blaze-html | 0.9.2.0 | pass | pass |  |
 | blaze-markup | 0.8.3.0 | pass | pass |  |
@@ -109,7 +109,7 @@ compile again the packages that failed with aihc, give the option
 | brick | 3.1 | pass | fail | timed out after 1800 seconds |
 | bson | 0.4.0.1 | pass | pass |  |
 | bv-sized | 1.0.8 | pass | pass |  |
-| bytes | 0.17.5 | pass | none |  |
+| bytes | 0.17.5 | fail | - | In text-2.1.5: FC lint failed after inline shrink [2] Data.Text.Lazy.Encoding: |
 | bytestring | 0.12.2.0 | pass | pass |  |
 | bytestring-lexing | 0.5.0.16 | pass | pass |  |
 | c2hs | 0.28.8 | pass | ghc fail |  |
@@ -134,13 +134,13 @@ compile again the packages that failed with aihc, give the option
 | cmark | 0.6.1 | pass | pass |  |
 | cmdargs | 0.10.22 | pass | none |  |
 | cndict | 0.10.0 | pass | none |  |
-| cobot-io | 0.1.5.8 | pass | - |  |
+| cobot-io | 0.1.5.8 | fail | - | In text-2.1.5: FC lint failed after inline shrink [2] Data.Text.Lazy.Encoding: |
 | colour | 2.3.7 | pass | pass |  |
 | combinat | 0.2.10.1 | pass | ghc fail |  |
 | commonmark | 0.3.2 | pass | fail | Test suite test-commonmark: FAIL (exit code 1) |
 | commonmark-extensions | 0.2.8 | pass | pass |  |
 | comonad | 5.0.10 | pass | none |  |
-| concurrent-output | 1.10.21 | pass | none |  |
+| concurrent-output | 1.10.21 | fail | - | In text-2.1.5: FC lint failed after inline shrink [2] Data.Text.Lazy.Encoding: |
 | conduit | 1.3.6.1 | pass | pass |  |
 | conduit-combinators | 1.3.0 | pass | none |  |
 | conduit-extra | 1.3.8 | pass | pass |  |
@@ -177,7 +177,7 @@ compile again the packages that failed with aihc, give the option
 | dependent-sum | 0.7.2.0 | pass | none |  |
 | deriving-compat | 0.6.8 | pass | pass |  |
 | dhall | 1.42.3 | pass | ghc fail |  |
-| diagrams-contrib | 1.4.8 | pass | pass |  |
+| diagrams-contrib | 1.4.8 | fail | - | In text-2.1.5: FC lint failed after inline shrink [2] Data.Text.Lazy.Encoding: |
 | diagrams-core | 1.5.1.2 | pass | none |  |
 | diagrams-lib | 1.6.1 | pass | pass |  |
 | diagrams-rasterific | 1.5.0.1 | pass | pass |  |
@@ -223,7 +223,7 @@ compile again the packages that failed with aihc, give the option
 | github | 0.30.0.2 | pass | pass |  |
 | gloss | 1.13.2.2 | pass | none |  |
 | gnuplot | 0.5.7 | pass | none |  |
-| grammatical-parsers | 0.7.2.1 | pass | - |  |
+| grammatical-parsers | 0.7.2.1 | fail | - | In text-2.1.5: FC lint failed after inline shrink [2] Data.Text.Lazy.Encoding: |
 | graphviz | 2999.20.2.1 | pass | ghc fail |  |
 | h-raylib | 6.1.0.0 | pass | none |  |
 | haddock-library | 1.11.0 | pass | pass |  |
@@ -269,7 +269,7 @@ compile again the packages that failed with aihc, give the option
 | http-date | 0.0.13 | pass | pass |  |
 | http-media | 0.8.1.1 | pass | pass |  |
 | http-types | 0.12.6 | pass | ghc fail |  |
-| http2 | 5.4.14 | pass | fail | Test suite spec: FAIL (exit code 1) |
+| http2 | 5.4.14 | fail | - | In text-2.1.5: FC lint failed after inline shrink [2] Data.Text.Lazy.Encoding: |
 | http3 | 0.1.12 | pass | pass |  |
 | hvega | 0.12.0.7 | pass | pass |  |
 | hw-prim | 0.6.3.2 | pass | ghc fail |  |
@@ -287,7 +287,7 @@ compile again the packages that failed with aihc, give the option
 | keiro-dsl | 0.27.0.0 | fail | - | timed out after 1200 seconds |
 | keter | 2.5.0 | pass | pass |  |
 | language-c-quote | 0.13.0.2 | pass | pass |  |
-| language-docker | 16.0.1 | pass | pass |  |
+| language-docker | 16.0.1 | fail | - | In text-2.1.5: FC lint failed after inline shrink [2] Data.Text.Lazy.Encoding: |
 | lens | 5.3.6 | pass | pass |  |
 | libarchive | 3.0.6.0 | pass | - |  |
 | lifted-async | 0.11.0 | pass | pass |  |
