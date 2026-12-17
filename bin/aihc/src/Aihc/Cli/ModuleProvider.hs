@@ -20,6 +20,7 @@ module Aihc.Cli.ModuleProvider
     providerCacheForGraph,
     providerPackagesOf,
     providerModuleOrigin,
+    providerPackageRoot,
     providerInterfacePaths,
     providerOriginInterfacePath,
     providerResolved,
@@ -173,6 +174,11 @@ providerPackagesOf provider name = Map.findWithDefault [] name (providerModules 
 providerModuleOrigin :: ModuleProvider -> ModuleKey -> (PackageId, Text)
 providerModuleOrigin provider key@(ModuleKey package name) =
   Map.findWithDefault (packageId package, name) key (providerReexports provider)
+
+-- | The directory with the artifacts of the modules of a dependency
+-- package, if the provider knows the package.
+providerPackageRoot :: ModuleProvider -> PackageId -> Maybe FilePath
+providerPackageRoot provider package = Map.lookup package (providerRoots provider)
 
 -- | Where the optimizer interface of a module can be, one path for each
 -- selected dependency package that exposes a module of the name. A package that

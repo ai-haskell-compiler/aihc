@@ -50,11 +50,12 @@ module Aihc.Th.Splices
   )
 where
 
+import Aihc.Doc.Table (ModuleDocs)
 import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
 import Aihc.Resolve (OperatorFixity)
-import Aihc.Resolve.Types (GlobalName, ResolutionNamespace (..), knownSourceSpan)
+import Aihc.Resolve.Types (GlobalName, PackageId, ResolutionNamespace (..), knownSourceSpan)
 import Aihc.Tc.Interface (TcInterface)
 import Aihc.Th.Quote (quoteAlias, quoteImports)
 import Aihc.Th.Walk (gmapM, gmapQ)
@@ -159,7 +160,11 @@ data SpliceRequest = SpliceRequest
     -- and give its result. A later call with the same key gives the
     -- result of the first call, and does not run its action. The splices
     -- of the modules of a package build their native image with it.
-    spliceRequestOnce :: !(FilePath -> IO FilePath -> IO FilePath)
+    spliceRequestOnce :: !(FilePath -> IO FilePath -> IO FilePath),
+    -- | The documentation table of a module, from the id of its package
+    -- and its name, for @getDoc@. The result is 'Nothing' for a module
+    -- that the build of the request cannot see.
+    spliceRequestDocs :: !(PackageId -> Text -> IO (Maybe ModuleDocs))
   }
 
 -- | The settings of the component of a source file of a package.

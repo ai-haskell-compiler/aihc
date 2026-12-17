@@ -70,11 +70,14 @@ import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, read
 import Aihc.Cli.Progress (quietProgress)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..))
+import Aihc.Doc.Table (DocNamespace (..), ModuleDocs (..), lookupArgDoc, lookupDeclDoc, lookupInstanceDocWith)
 import Aihc.Hackage.Package (PackageName, Version, mkPackageName, versionFromList)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.Resolve (OperatorFixity)
-import Aihc.Resolve.Types (GlobalName (..), PackageId (..))
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
+import Aihc.Th.Convert (typeResultFromTree)
 import Aihc.Th.Reify (exportedFixity)
+import Aihc.Th.Request (RequestName (..), requestName)
 import Aihc.Th.Run (SpliceEnvironment (..), convertResult, describeFailure, docsFromTree, docsTree, renamePackageId, resultTrees, runSpliceClosure, spliceAt)
 import Aihc.Th.Splices (FactsAnswer, PackageFile (..), RunSplice, SpliceRequest (..), spliceClosureName, spliceModuleName, spliceModuleText, splicePackageId, splicePackageName, splicePackageVersion, spliceDocsPath, spliceResultsPath)
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
@@ -88,7 +91,7 @@ import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeI
 import Data.List (intercalate, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -305,10 +308,17 @@ runSplicesFor settings origin withTools given action =
     -- Keep the documentation at a location. A later entry for the same
     -- location replaces an earlier one, as with GHC.
     putDoc docs place text = modifyIORef' docs (((place, text) :) . filter ((/= place) . fst))
-    -- The documentation from a splice of another module of the package.
-    -- The build ran the splices of that module before, because this module
-    -- imports it.
-    getDoc place =
+    -- The documentation at a location. The documentation that a splice
+    -- added with @putDoc@ comes first: from this module, then from a
+    -- different module of the package. The build ran the splices of that
+    -- module before, because this module imports it. If no splice added
+    -- documentation, the result is the documentation comment of the source
+    -- file.
+    getDoc docs place = do
+      added <- lookup place <$> readIORef docs
+      recorded <- maybe (recordedDoc place) (pure . Just) added
+      maybe (sourceDoc place) (pure . Just) recorded
+    recordedDoc place =
       case docModule place of
         Just (ownerPackage, moduleName)
           | ownerPackage == spliceRequestPackageId request,
@@ -326,6 +336,47 @@ runSplicesFor settings origin withTools given action =
       case place of
         TreeNode _ (TreeNode "Name" [_, TreeNode "NameG" [_, TreeNode "PkgName" [TreeString ownerPackage], TreeNode "ModName" [TreeString moduleName]]] : _) -> Just (ownerPackage, moduleName)
         _ -> Nothing
+    -- The documentation comment of a location, from the documentation
+    -- table of the module of the location.
+    sourceDoc place =
+      case place of
+        TreeNode "ModuleDoc" [] ->
+          (>>= moduleDocsHeader) <$> spliceRequestDocs request (PackageId (spliceRequestPackageId request)) (spliceRequestModule request)
+        TreeNode "DeclDoc" [name]
+          | Just global <- docGlobal name ->
+              (>>= lookupDeclDoc (docNamespace global) (globalNameText global)) <$> globalDocs global
+        TreeNode "ArgDoc" [name, TreeInteger position]
+          | Just global <- docGlobal name ->
+              (>>= lookupArgDoc (docNamespace global) (globalNameText global) (fromInteger position)) <$> globalDocs global
+        TreeNode "InstDoc" [head']
+          | Right instanceHead <- typeResultFromTree head' -> do
+              -- An instance is usually in the module of its class or in
+              -- the module of a type of its head. The compiler searches
+              -- these modules and the module of the splice. Thus it does
+              -- not find an orphan instance of a different module.
+              let own = (PackageId (spliceRequestPackageId request), spliceRequestModule request)
+              tables <- mapM (uncurry (spliceRequestDocs request)) (nub (own : treeModules head'))
+              pure (listToMaybe (mapMaybe (>>= lookupInstanceDocWith plainName instanceHead) tables))
+        _ -> pure Nothing
+    -- The text of a converted global name holds its package and its
+    -- module. The documentation table has the name only.
+    plainName text = maybe text globalNameText (decodeExactText text)
+    globalDocs global = spliceRequestDocs request (globalNamePackage global) (globalNameModule global)
+    docGlobal tree =
+      case tree of
+        TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], flavour]
+          | RequestGlobal global <- requestName occurrence flavour -> Just global
+        _ -> Nothing
+    docNamespace global =
+      case globalNameNamespace global of
+        ResolutionNamespaceType -> DocType
+        _ -> DocTerm
+    -- The package and the module of each global name of a tree.
+    treeModules tree =
+      case tree of
+        TreeNode "NameG" [_, TreeNode "PkgName" [TreeString ownerPackage], TreeNode "ModName" [TreeString moduleName]] -> [(PackageId ownerPackage, moduleName)]
+        TreeNode _ fields -> concatMap treeModules fields
+        _ -> []
     runEngine results docs = do
       engine <- either (ioError . userError) pure chosenEngine
       absolute <- absoluteRequest request
@@ -364,7 +415,7 @@ runSplicesFor settings origin withTools given action =
                 spliceEnvironmentWarn = \message ->
                   hPutStrLn stderr ("warning: Template Haskell in module " <> T.unpack (spliceRequestModule request) <> ": " <> T.unpack message),
                 spliceEnvironmentPutDoc = putDoc docs,
-                spliceEnvironmentGetDoc = getDoc
+                spliceEnvironmentGetDoc = getDoc docs
               }
       withSpliceEngine engine settings withTools request packageDirectory packageRoot installed withOriginalFiles $ \runIndex ->
         action $ \index lookupName localFacts localFixity -> do

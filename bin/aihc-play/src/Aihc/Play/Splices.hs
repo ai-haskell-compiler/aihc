@@ -185,7 +185,8 @@ spliceRequestFor package ownModule modu extensions =
       spliceRequestSpans = [],
       spliceRequestNative = False,
       spliceRequestStagedPackages = Map.empty,
-      spliceRequestOnce = \_ action -> action
+      spliceRequestOnce = \_ action -> action,
+      spliceRequestDocs = \_ _ -> pure Nothing
     }
 
 -- | Compile the splice module of a request to assembly with the

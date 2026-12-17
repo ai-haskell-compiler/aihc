@@ -278,13 +278,14 @@ answerRequest fromGuest lookupName reify fixity putDoc getDoc request location r
     Left message -> ioError (userError (T.unpack message))
   where
     -- The location of documentation with the global name of its
-    -- declaration. The compiler keeps only the documentation of a
-    -- declaration and of an argument, because another module can only ask
-    -- for these.
+    -- declaration. The location of a module and of an instance has no
+    -- name, so it does not change.
     docKey place =
       case place of
         TreeNode "DeclDoc" [name] -> (\global -> TreeNode "DeclDoc" [globalNameTree global]) <$> docName name
         TreeNode "ArgDoc" [name, position] -> (\global -> TreeNode "ArgDoc" [globalNameTree global, position]) <$> docName name
+        TreeNode "ModuleDoc" [] -> Just place
+        TreeNode "InstDoc" [_] -> Just place
         _ -> Nothing
     docName tree =
       case tree of

@@ -1,8 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- |
--- Module      : Aihc.Haddock.Comment
+-- Module      : Aihc.Doc.Comment
 -- Description : Documentation comments and their attachment points
+--
+-- The compiler and @aihc-haddock@ share this module. The compiler makes the
+-- documentation table of a module with it, see "Aihc.Doc.Table".
 --
 -- The parser drops comments, so documentation comments are recovered from the
 -- token stream and attached to syntax by position. Every doc comment records
@@ -14,10 +17,12 @@
 -- enclosing block's indentation closes that block. 'claimPrevWithin' emulates
 -- this with a column check, so a comment at column one after a class body
 -- documents the class rather than the last method.
-module Aihc.Haddock.Comment
+module Aihc.Doc.Comment
   ( DocCommentKind (..),
     DocComment (..),
     collectDocComments,
+    hasDocCommentMarker,
+    docCommentPlainText,
     CommentIndex,
     buildCommentIndex,
     claimNextAt,
@@ -72,6 +77,25 @@ data DocComment = DocComment
     docCommentPrevToken :: Maybe SourceSpan
   }
   deriving (Eq, Show)
+
+-- | True if the text can have a @-- |@ comment or a @-- ^@ comment. A text
+-- without these markers has no documentation of a declaration, so a caller
+-- that needs only such documentation does not lex that text. The text can
+-- have a marker in a string, and then the result is also true.
+hasDocCommentMarker :: Text -> Bool
+hasDocCommentMarker input =
+  any (`T.isInfixOf` input) ["-- |", "-- ^", "{-|", "{- |", "{-^", "{- ^"]
+
+-- | The text of a comment for a reader: without the space that follows the
+-- dashes of each continuation line, and without space at its end.
+-- 'docCommentText' keeps that space, because the markup parser needs it.
+docCommentPlainText :: DocComment -> Text
+docCommentPlainText comment =
+  case T.lines (docCommentText comment) of
+    [] -> ""
+    first : rest -> T.stripEnd (T.intercalate "\n" (first : map dropOneSpace rest))
+  where
+    dropOneSpace line = maybe line id (T.stripPrefix " " line)
 
 -- | Lex the module and return its documentation comments in source order.
 collectDocComments :: FilePath -> [Extension] -> Text -> [DocComment]

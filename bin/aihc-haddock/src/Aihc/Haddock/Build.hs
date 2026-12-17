@@ -5,7 +5,7 @@
 -- Description : Build the documentation model of one module
 --
 -- Walks the parsed module, attaches documentation comments by position (see
--- "Aihc.Haddock.Comment") and renders the declaration heads and signatures.
+-- "Aihc.Doc.Comment") and renders the declaration heads and signatures.
 -- Parents claim @-- |@ comments before their children and @-- ^@ comments
 -- after them, which gives Haddock's outermost-next, innermost-previous rule.
 --
@@ -17,7 +17,7 @@ module Aihc.Haddock.Build
   )
 where
 
-import Aihc.Haddock.Comment
+import Aihc.Doc.Comment
 import Aihc.Haddock.Interface (DocInterface (..))
 import Aihc.Haddock.Markup (parseDocText, parseInline, parseMetaDocText)
 import Aihc.Haddock.Model
