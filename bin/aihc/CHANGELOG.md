@@ -1,5 +1,23 @@
 # Changelog for aihc
 
+## 1.0.2
+
+- Do not increment the heap era when the eras are off.
+  This corrects a crash of a GHC build of `aihc` without profiling.
+- Shift an integer in the other direction for a negative amount.
+- Remove the assertions at `-Os`, `-O1`, and `-O2`, as GHC does with `-O`.
+- Read the assertion pragmas before CPP and give them to the splices.
+- Store the documentation comments of each module.
+  The repl command `:doc` and the Template Haskell function `getDoc` read them.
+- Read an S3 build cache through a public URL without credentials.
+- Give a splice package the library of its own package.
+- Find the modules that a sub-library reexports with a different name.
+- Keep an unsafe unlifted value out of a lazy position.
+- Give fresh names to the lets that float out of a constructor.
+- Give call-pattern copies to local functions that do not call themselves.
+- Decrease the compile time of the FC passes and of the Template Haskell quote search.
+- Use `aihc-resolve` 0.3.9 and `aihc-tc` 0.4.1.
+
 ## 1.0.1
 
 - Give the local packages of the plan to the splice builds.

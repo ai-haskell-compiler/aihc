@@ -1,5 +1,12 @@
 # Changelog for aihc-resolve
 
+## 0.3.9
+
+- Add `prepareUnitWithAliases`.
+  It prepares a unit whose package gives other names to some of its modules.
+- An export item `T(f)` without the constructor of `T` keeps the field `f` as a field of its constructor.
+  Thus, an import item `T(..)` in a different module gets the field.
+
 ## 0.3.8
 
 - The version of `aihc-resolve` is now the same as the version of `aihc`.

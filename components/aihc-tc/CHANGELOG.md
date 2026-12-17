@@ -1,5 +1,12 @@
 # Changelog for aihc-tc
 
+## 0.4.1
+
+- Use `aihc-resolve` 0.3.9.
+- Type `f $ x` as the application `f x`, as GHC does.
+  Thus, the argument can have an unlifted type.
+- Reduce the type families in the kind arguments of a type.
+
 ## 0.4.0
 
 - Use `aihc-resolve` 0.3.8.
