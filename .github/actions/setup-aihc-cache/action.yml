@@ -7,8 +7,8 @@ description: >-
   AIHC_CACHE_ENDPOINT, and set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
   This action does not export the AWS variables, because other tools, such
   as Nix, also read them.
-  Without credentials, such as in a pull request from a fork, aihc shows one
-  warning and builds without the remote store.
+  Without credentials, such as in a pull request from a fork, aihc reads the
+  remote store through its public URL and does not write to it.
 
 inputs:
   write:
@@ -28,6 +28,12 @@ inputs:
     description: The S3 endpoint of the R2 account.
     required: false
     default: https://d4a32894a9531f0a887025623b0bd7ce.r2.cloudflarestorage.com
+  public-url:
+    description: >-
+      The public read-only URL of the R2 bucket. A job without credentials
+      reads the remote store through this URL.
+    required: false
+    default: https://aihc-cache.aihc.app
 
 runs:
   using: composite
@@ -38,6 +44,7 @@ runs:
         WRITE: ${{ inputs.write }}
         URL: ${{ inputs.url }}
         ENDPOINT: ${{ inputs.endpoint }}
+        PUBLIC_URL: ${{ inputs.public-url }}
       run: |
         set -euo pipefail
         case "$WRITE" in
@@ -58,6 +65,7 @@ runs:
         [remote]
         url = "$URL"
         write = $WRITE
+        public-url = "$PUBLIC_URL"
         EOF
         cat "$config/cache.toml"
         echo "AIHC_CACHE_ENDPOINT=$ENDPOINT" >>"$GITHUB_ENV"

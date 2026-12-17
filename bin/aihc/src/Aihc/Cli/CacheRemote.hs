@@ -21,7 +21,8 @@
 -- * @s3://bucket/prefix@: an S3 bucket, or an R2 bucket through
 --   @AWS_ENDPOINT_URL@. The store writes below a prefix for each month and
 --   reads the current and the previous month. A lifecycle rule of the
---   bucket removes the old months.
+--   bucket removes the old months. Without credentials, the store can read
+--   the objects through a public URL of the bucket, and it does not write.
 -- * @ssh://host/path@: the command @aihc cache serve --stdio --dir
 --   PATH/zstd@ on the host, through @ssh@.
 module Aihc.Cli.CacheRemote
@@ -82,12 +83,13 @@ data StoreOperations = StoreOperations
     storePutBlob :: Text -> BS.ByteString -> IO ()
   }
 
--- | Open the remote store of a URL.
-openRemote :: String -> IO Remote
-openRemote url
+-- | Open the remote store of a URL. The first argument is the public URL
+-- of an S3 bucket, if there is one. The other stores do not use it.
+openRemote :: Maybe String -> String -> IO Remote
+openRemote publicUrl url
   | Just path <- stripScheme "file://" url = pure (directoryRemote (dropTrailingSlash path <> "/" <> layoutName))
   | "http://" `isPrefixOf` url || "https://" `isPrefixOf` url = httpRemote url
-  | Just rest <- stripScheme "s3://" url = s3Remote url rest
+  | Just rest <- stripScheme "s3://" url = s3Remote url publicUrl rest
   | Just rest <- stripScheme "ssh://" url = sshRemote url rest
   | otherwise = ioError (userError ("unknown build cache URL: " <> url <> ": use file://, http://, https://, s3://, or ssh://"))
   where
@@ -259,14 +261,22 @@ dropTrailingSlash = reverse . dropWhile (== '/') . reverse
 -- previous month goes into the current month too. Thus a lifecycle rule
 -- that removes the files that are older than 60 days keeps all files that
 -- builds use.
-s3Remote :: String -> String -> IO Remote
-s3Remote url rest = do
+--
+-- Without @AWS_ACCESS_KEY_ID@ or @AWS_SECRET_ACCESS_KEY@, the store uses
+-- the public URL, if there is one. A public URL gives the objects of the
+-- bucket without a signature: @PUBLIC/PREFIX/gen-zstd/YYYY-MM/ac/KEY@ is
+-- the object @PREFIX/gen-zstd/YYYY-MM/ac/KEY@. An R2 bucket with a custom
+-- domain is such a URL. The store then only reads, and it ignores each
+-- put. Thus a job without credentials, such as a pull request from a
+-- fork, reads the units and cannot write.
+s3Remote :: String -> Maybe String -> String -> IO Remote
+s3Remote url publicUrl rest = do
   request <- requireHttp url
   let (bucket, prefixPart) = break (== '/') rest
       prefix = dropTrailingSlash (drop 1 prefixPart)
   when (null bucket) $ ioError (userError ("no bucket in " <> url))
-  accessKey <- requireVariable "AWS_ACCESS_KEY_ID"
-  secretKey <- requireVariable "AWS_SECRET_ACCESS_KEY"
+  accessKey <- nonEmptyVariable "AWS_ACCESS_KEY_ID"
+  secretKey <- nonEmptyVariable "AWS_SECRET_ACCESS_KEY"
   sessionToken <- lookupEnv "AWS_SESSION_TOKEN"
   configuredEndpoint <- lookupEnv "AWS_ENDPOINT_URL"
   configuredRegion <- firstVariable ["AWS_REGION", "AWS_DEFAULT_REGION"]
@@ -278,18 +288,24 @@ s3Remote url rest = do
       (scheme, hostAndPath) = break (== ':') endpoint
       host = takeWhile (/= '/') (drop 3 hostAndPath)
       basePath = dropWhile (/= '/') (drop 3 hostAndPath)
-      signed method objectPath body = do
+      signed access secret method objectPath body = do
         now <- getCurrentTime
         let path = basePath <> "/" <> uriEncodePath (bucket <> "/" <> objectPath)
-            headers = signV4 (BS8.pack accessKey) (BS8.pack secretKey) (BS8.pack <$> sessionToken) region now method host path [] body
+            headers = signV4 (BS8.pack access) (BS8.pack secret) (BS8.pack <$> sessionToken) region now method host path [] body
         request method (scheme <> "://" <> host <> path) headers body
-      generation offset = do
+      unsigned public method objectPath body =
+        request method (dropTrailingSlash public <> "/" <> uriEncodePath objectPath) [] body
+  (send, limit, description) <- case (accessKey, secretKey, publicUrl) of
+    (Just access, Just secret, _) -> pure (signed access secret, id, url)
+    (_, _, Just public) | not (null public) -> pure (unsigned public, readOnlyOperations, url <> " (read only through " <> public <> ")")
+    _ -> ioError (userError ("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set to use " <> url <> ", or give a public URL"))
+  let generation offset = do
         now <- getCurrentTime
         let month = addGregorianMonthsClip offset (utctDay now)
         pure ((if null prefix then "" else prefix <> "/") <> "gen-" <> layoutName <> "/" <> formatTime defaultTimeLocale "%Y-%m" month <> "/")
       inGeneration offset = do
         directory <- generation offset
-        pure (httpOperations [] (const []) (\method path _ body -> signed method (directory <> path) body))
+        pure (limit (httpOperations [] (const []) (\method path _ body -> send method (directory <> path) body)))
       operations =
         StoreOperations
           { storeGetEntry = \key -> readThrough (\store -> storeGetEntry store key) (\store -> storePutEntry store key),
@@ -324,16 +340,22 @@ s3Remote url rest = do
                 _ <- try (putTo current value) :: IO (Either IOException ())
                 pure (Just value)
               Nothing -> pure Nothing
-  pure (Remote url operations (pure ()))
+  pure (Remote description operations (pure ()))
   where
-    requireVariable name = do
+    nonEmptyVariable name = do
       value <- lookupEnv name
-      case value of
-        Just text | not (null text) -> pure text
-        _ -> ioError (userError (name <> " must be set to use " <> url))
+      pure (case value of Just text | not (null text) -> Just text; _ -> Nothing)
     firstVariable names = do
       values <- mapM lookupEnv names
       pure (case [value | Just value <- values, not (null value)] of value : _ -> Just value; [] -> Nothing)
+
+-- | The operations of a store that only reads: each put does nothing.
+readOnlyOperations :: StoreOperations -> StoreOperations
+readOnlyOperations store =
+  store
+    { storePutEntry = \_ _ -> pure (),
+      storePutBlob = \_ _ -> pure ()
+    }
 
 -- | Encode each segment of a path for a URL and a signature: all bytes
 -- except the unreserved characters and the slash.

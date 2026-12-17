@@ -159,6 +159,9 @@ data CacheSettings = CacheSettings
     settingsGracePeriod :: !Integer,
     -- | The URL of the remote store, if there is one.
     settingsRemote :: !(Maybe String),
+    -- | The public URL of an S3 remote store, if there is one. Without
+    -- credentials, the store reads through this URL and does not write.
+    settingsRemotePublicUrl :: !(Maybe String),
     -- | Whether builds put their units in the remote store.
     settingsRemoteWrite :: !Bool,
     -- | Whether the remote store also keeps the store packages, as the
@@ -215,15 +218,23 @@ readCacheSettings storeRoot = do
     Nothing -> pure False
     Just (Bool value) -> pure value
     Just _ -> configError configPath "the write of [remote] must be true or false"
+  configuredPublicUrl <- case Map.lookup "public-url" remoteTable of
+    Nothing -> pure Nothing
+    Just (String text) -> pure (Just (T.unpack text))
+    Just _ -> configError configPath "the public-url of [remote] must be a string"
   storePackages <- case Map.lookup "store-packages" remoteTable of
     Nothing -> pure True
     Just (Bool value) -> pure value
     Just _ -> configError configPath "the store-packages of [remote] must be true or false"
   remoteVariable <- lookupEnv "AIHC_CACHE_REMOTE"
+  publicUrlVariable <- lookupEnv "AIHC_CACHE_PUBLIC_URL"
   readOnly <- fmap (map toLower) <$> lookupEnv "AIHC_CACHE_READONLY"
   let remote = case remoteVariable of
         Just url -> if null url then Nothing else Just url
         Nothing -> configuredRemote
+      publicUrl = case publicUrlVariable of
+        Just url -> if null url then Nothing else Just url
+        Nothing -> configuredPublicUrl
       remoteWrite = configuredWrite && readOnly `notElem` map Just ["1", "true", "yes", "on"]
   switch <- fmap (map toLower) <$> lookupEnv "AIHC_CACHE"
   directory <- lookupEnv "AIHC_CACHE_DIR"
@@ -240,6 +251,7 @@ readCacheSettings storeRoot = do
         settingsMaxSize = maxSize,
         settingsGracePeriod = grace,
         settingsRemote = remote,
+        settingsRemotePublicUrl = publicUrl,
         settingsRemoteWrite = remoteWrite,
         settingsRemoteStorePackages = storePackages
       }
@@ -472,7 +484,7 @@ withRemote :: BuildCache -> (Remote -> IO a) -> IO (Maybe a)
 withRemote cache action = do
   state <- modifyMVar (cacheRemote cache) $ \current -> case current of
     RemoteClosed url -> do
-      opened <- trySync (openRemote url)
+      opened <- trySync (openRemote (settingsRemotePublicUrl (cacheSettings cache)) url)
       case opened of
         Right remote -> pure (RemoteOpen remote, RemoteOpen remote)
         Left (failure :: SomeException) -> do

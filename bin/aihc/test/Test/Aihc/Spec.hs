@@ -1852,6 +1852,7 @@ test_buildCacheRemote getStore =
               settingsMaxSize = 1024 * 1024 * 1024,
               settingsGracePeriod = 3600,
               settingsRemote = Just ("file://" <> remote),
+              settingsRemotePublicUrl = Nothing,
               settingsRemoteWrite = write,
               settingsRemoteStorePackages = True
             }
@@ -1916,6 +1917,7 @@ test_buildCacheStagedDependency getStore =
               settingsMaxSize = 1024 * 1024 * 1024,
               settingsGracePeriod = 3600,
               settingsRemote = Just ("file://" <> (root </> "remote")),
+              settingsRemotePublicUrl = Nothing,
               settingsRemoteWrite = write,
               settingsRemoteStorePackages = storePackages
             }
