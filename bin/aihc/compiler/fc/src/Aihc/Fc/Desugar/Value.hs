@@ -170,6 +170,9 @@ noRuntimeErrorFunctions = RuntimeErrorFunctions Nothing Nothing Nothing
 data ValueState = ValueState
   { vsNextUnique :: !Int,
     vsRuntimeErrors :: !RuntimeErrorFunctions,
+    -- | The @assert@ function whose uses the desugarer removes, when the
+    -- module ignores assertions. See 'desugarIgnoredAssert'.
+    vsIgnoredAssert :: !(Maybe GlobalName),
     -- | The location and the kind of the match that the desugarer starts
     -- next, as @location|detail@. The match takes it, and the matches
     -- inside it do not see it. See 'takeMatchFallback'.
@@ -526,8 +529,8 @@ prepareValueInterface interface =
 
 -- | With a module name for coverage, the desugarer puts tick boxes in the
 -- values, and the result has the boxes. See "Aihc.Fc.Coverage".
-desugarValues :: RuntimeErrorFunctions -> Maybe Text -> ConvertEnv -> TypeOf.TypeEnv -> [TcBindingResult] -> ValueFacts -> (PackageId, Text) -> Syn.Module -> Either String ([Decl], Maybe CoverageModule)
-desugarValues runtimeErrors coverage convertEnv typeEnv bindings interface moduleOrigin checked = do
+desugarValues :: RuntimeErrorFunctions -> Maybe GlobalName -> Maybe Text -> ConvertEnv -> TypeOf.TypeEnv -> [TcBindingResult] -> ValueFacts -> (PackageId, Text) -> Syn.Module -> Either String ([Decl], Maybe CoverageModule)
+desugarValues runtimeErrors ignoredAssert coverage convertEnv typeEnv bindings interface moduleOrigin checked = do
   let -- Bindings carry the key they are registered under, so this indexes
       -- them without reattaching a module of its own.
       localTypes =
@@ -539,6 +542,7 @@ desugarValues runtimeErrors coverage convertEnv typeEnv bindings interface modul
         ValueState
           { vsNextUnique = 1000,
             vsRuntimeErrors = runtimeErrors,
+            vsIgnoredAssert = ignoredAssert,
             vsMatchContext = Nothing,
             vsExprSpan = Nothing,
             vsModuleOrigin = moduleOrigin,
@@ -4821,13 +4825,44 @@ desugarOrdinaryTermReference variable types evidence termArgumentTypes = do
         (package, moduleName') == (primitivePackage, "GHC.Prim") ->
           desugarPrimitiveCoerce variable (GlobalTerm package moduleName' (nameText variable)) types
       | otherwise -> do
+          ignoredAssert <- gets vsIgnoredAssert
           facts <- gets vsFacts
           case foreignImportOf (GlobalTerm package moduleName' (nameText variable)) facts of
+            _
+              | Just global <- ignoredAssert,
+                (globalNamePackage global, globalNameModule global, globalNameText global) == (package, moduleName', nameText variable) ->
+                  desugarIgnoredAssert (GlobalTerm package moduleName' (nameText variable)) types evidence
             Just info -> desugarForeignReference variable (GlobalTerm package moduleName' (nameText variable)) info types evidence
             Nothing -> pure ordinaryReference
     _ -> pure ordinaryReference
   where
     ordinaryReference = foldl ExApp (foldl ExTyApp (ExVar variable) types) evidence
+
+-- | A use of @assert@ in a module that ignores assertions, as GHC does with
+-- @-fignore-asserts@. The use becomes @\\_ x -> x@ at the types of the use.
+-- Thus, the program does not examine the condition, and it does not build
+-- the call stack of the use. A partial use, such as @assert c $ x@, also
+-- gives @x@.
+desugarIgnoredAssert :: Entity -> [Type] -> [Expr] -> ValueM Expr
+desugarIgnoredAssert key types evidence = do
+  assertType <- lookupBindingType key >>= convertCheckedType
+  env <- gets vsTypeEnv
+  let instantiate ty [] = Just ty
+      instantiate ty (argument : rest) = do
+        (binder, body) <- TypeOf.viewForAll env ty
+        instantiate (TypeOf.substType (binderName binder) argument body) rest
+      arguments ty count
+        | count <= (0 :: Int) = Just []
+        | otherwise = do
+            (_, _, argument, result) <- TypeOf.viewFun env ty
+            (argument :) <$> arguments result (count - 1)
+  case instantiate assertType types >>= \ty -> arguments ty (length evidence + 2) of
+    Just argumentTypes
+      | [conditionType, valueType] <- drop (length evidence) argumentTypes -> do
+          condition <- freshBinderFromType "_assert_condition" conditionType
+          value <- freshBinderFromType "assert_value" valueType
+          pure (ExLam condition (ExLam value (ExVar (binderName value))))
+    _ -> failValue "assert needs its evidence, a condition, and a value"
 
 -- | Desugar a use of @GHC.Prim.coerce@. Its argument can have any runtime
 -- representation, and no function can bind such an argument. Thus, as GHC

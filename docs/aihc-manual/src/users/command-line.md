@@ -251,6 +251,23 @@ The commands write the plan to `aihc.lock` in the package directory.
 
 Clang receives the same level for C sources and for LLVM output.
 
+### Assertions
+
+At `-Os`, `-O1`, and `-O2`, the compiler removes each use of `assert`, as GHC does with `-O`.
+A use `assert condition value` then gives `value`, and the program does not examine `condition`.
+At `-O0`, the compiler keeps each assertion.
+
+Two GHC options change this choice:
+
+| Option | Effect |
+| --- | --- |
+| `-fignore-asserts` | Remove each assertion at each level. |
+| `-fno-ignore-asserts` | Keep each assertion at each level. |
+
+Give these options in the `ghc-options` field of a component, or in an `OPTIONS_GHC` pragma of a module.
+The pragma of a module replaces the option of its component.
+If one place has the two options, the last option has the effect.
+
 ## Store and build root
 
 AIHC keeps installed libraries in a store.

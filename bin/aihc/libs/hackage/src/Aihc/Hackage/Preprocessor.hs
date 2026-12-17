@@ -21,6 +21,8 @@ module Aihc.Hackage.Preprocessor
     SourceFilter (..),
     sourceFilter,
     literateFilter,
+    ignoreAssertsOption,
+    moduleIgnoreAsserts,
   )
 where
 
@@ -154,6 +156,29 @@ literateFilter = collect (Nothing, [])
           | Just value <- stripPrefix "-pgmL" option, not (null value) -> collect (Just value, options) rest
           | Just value <- stripPrefix "-optL" option, not (null value) -> collect (program, value : options) rest
           | otherwise -> collect (program, options) rest
+
+-- | The choice of the options about assertions. @-fignore-asserts@ removes
+-- each use of @assert@, and @-fno-ignore-asserts@ keeps it. The last of the
+-- two options decides, as in GHC. 'Nothing' means that the options do not
+-- choose. Then the optimization level decides.
+ignoreAssertsOption :: [String] -> Maybe Bool
+ignoreAssertsOption = foldl choose Nothing
+  where
+    choose current option =
+      case option of
+        "-fignore-asserts" -> Just True
+        "-fno-ignore-asserts" -> Just False
+        _ -> current
+
+-- | The choice of a module about assertions. The @OPTIONS_GHC@ and
+-- @OPTIONS@ pragmas of the module come after the @ghc-options@ of its
+-- component, as in GHC. Thus, a choice of the pragmas replaces the choice
+-- of the component.
+moduleIgnoreAsserts :: Maybe Bool -> Text -> Maybe Bool
+moduleIgnoreAsserts componentChoice source =
+  case ignoreAssertsOption (concat (headerOptions source)) of
+    Just choice -> Just choice
+    Nothing -> componentChoice
 
 -- | The words of each @OPTIONS_GHC@ and @OPTIONS@ pragma before the first
 -- token of the module that is not a comment or a pragma.

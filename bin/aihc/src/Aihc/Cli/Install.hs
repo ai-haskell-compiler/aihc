@@ -204,7 +204,7 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Cpp (cabalMacrosHeader)
 import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName, versionToList)
 import Aihc.Hackage.Package qualified as HackagePackage
-import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
+import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, moduleIgnoreAsserts, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
 import Aihc.Hackage.Source (HackageSource)
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Resolve qualified as Lir
@@ -354,7 +354,7 @@ import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (TMVar, TVar, atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTMVar, readTVar, takeTMVar, tryReadTMVar, tryTakeTMVar, writeTVar)
 import Control.DeepSeq (NFData (..), force)
 import Control.Exception (ErrorCall (..), Handler (..), SomeAsyncException, SomeException, bracket_, catches, evaluate, finally, fromException, throwIO, try, tryJust)
-import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, zipWithM)
+import Control.Monad (filterM, foldM, forM, forM_, join, unless, void, when, zipWithM)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
@@ -452,6 +452,10 @@ data SourceModule = SourceModule
     -- the modules of the package.
     sourceModuleImportedBoots :: ![SourceBoot],
     sourceModuleExtensions :: ![Extension],
+    -- | The choice of the module about assertions, from the @ghc-options@
+    -- of its component and from its own @OPTIONS_GHC@ pragmas. With
+    -- 'Nothing', the optimization level decides. See 'ignoresAsserts'.
+    sourceModuleIgnoreAsserts :: !(Maybe Bool),
     -- | The parse diagnostics of the module and of its boot file.
     sourceModuleParseDiagnostics :: [Diagnostic],
     -- | The warnings of the parser for the module, in source order.
@@ -1764,7 +1768,8 @@ sessionFileInfo compiler path =
       HackageCabal.fileInfoLanguage = sessionCompilerLanguage compiler,
       HackageCabal.fileInfoDependencies = [],
       HackageCabal.fileInfoPreprocessor = Nothing,
-      HackageCabal.fileInfoLiterateFilter = Nothing
+      HackageCabal.fileInfoLiterateFilter = Nothing,
+      HackageCabal.fileInfoIgnoreAsserts = Nothing
     }
 
 -- | The scope of the module in the file, which is in the directory of the
@@ -4003,6 +4008,15 @@ optimizationKeyParts config
   where
     level = compileOptimization config
 
+-- | Whether a module ignores assertions, as GHC does with
+-- @-fignore-asserts@. The choice of the module decides. Without a choice,
+-- each level that optimizes ignores assertions, as GHC does with @-O@.
+-- The level is a part of the key of the backend outputs, and the choice is
+-- a part of the digest of the module. Thus, a change of either compiles the
+-- module again.
+ignoresAsserts :: ModuleCompileConfig -> Maybe Bool -> Bool
+ignoresAsserts config choice = fromMaybe (compileOptimization config /= O0) choice
+
 -- | The name of a level in a manifest flag and a store key.
 optimizationFlagName :: OptimizationLevel -> Text
 optimizationFlagName level = "O" <> T.pack (renderOptimizationLevel level)
@@ -4267,6 +4281,7 @@ parseSource headerDir root versions fileInfo = do
           sourceModuleBoot = fst <$> boot,
           sourceModuleImportedBoots = [],
           sourceModuleExtensions = extensions,
+          sourceModuleIgnoreAsserts = moduleIgnoreAsserts (HackageCabal.fileInfoIgnoreAsserts fileInfo) sourceText,
           sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
           sourceModuleParserWarnings = parserWarnings,
           sourceModuleDocComments =
@@ -5594,12 +5609,19 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                     else do
                       let -- A failed match calls patError of the builtins, when
                           -- the unit can see it.
-                          runtimeErrors = Fc.withBuiltinRuntimeErrors (builtinFunctionScope resolvePackage availableExports)
+                          builtinScope = builtinFunctionScope resolvePackage availableExports
+                          runtimeErrors = Fc.withBuiltinRuntimeErrors builtinScope
                           desugarConfigs =
                             Map.fromList
-                              [ (name, withCoverage name (runtimeErrors (withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput)))))
+                              [ (name, withAsserts name (withCoverage name (runtimeErrors (withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput))))))
                               | name <- unitNames
                               ]
+                          -- A module that ignores assertions removes each
+                          -- use of assert of the builtins.
+                          assertChoices = Map.fromList [(sourceName source, sourceModuleIgnoreAsserts source) | source <- sources]
+                          withAsserts name desugarConfig
+                            | ignoresAsserts config (join (Map.lookup name assertChoices)) = Fc.withIgnoredAsserts builtinScope desugarConfig
+                            | otherwise = desugarConfig
                           withCoverage name desugarConfig
                             | coversModule config name = desugarConfig {desugarCoverage = Just name}
                             | otherwise = desugarConfig

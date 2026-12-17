@@ -135,7 +135,7 @@ import Aihc.Hackage.Package
     versionFromList,
   )
 import Aihc.Hackage.PathsModule (generatePathsModule, pathsModuleName)
-import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter, literateFilter, preprocessorForExtension)
+import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter, ignoreAssertsOption, literateFilter, preprocessorForExtension)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc)
 import Aihc.Hackage.Util (existingPaths, moduleFilesForBuildInfo, moduleNameFilePath, sourceDirs)
 import Control.Exception (bracket)
@@ -182,7 +182,11 @@ data FileInfo = FileInfo
     -- | The program that removes the literate markup of a literate source,
     -- when the @ghc-options@ of the component name one with @-pgmL@.
     -- Without it, aihc removes the markup as the unlit program of GHC does.
-    fileInfoLiterateFilter :: Maybe SourceFilter
+    fileInfoLiterateFilter :: Maybe SourceFilter,
+    -- | The choice of the @ghc-options@ of the component about assertions:
+    -- 'Just' 'True' for @-fignore-asserts@ and 'Just' 'False' for
+    -- @-fno-ignore-asserts@. With 'Nothing', the optimization level decides.
+    fileInfoIgnoreAsserts :: Maybe Bool
   }
   deriving (Show)
 
@@ -720,7 +724,8 @@ sourceFileInfo packageRoot build path =
       fileInfoLanguage = extractLanguage build,
       fileInfoDependencies = extractDependencies build,
       fileInfoPreprocessor = filePreprocessor path,
-      fileInfoLiterateFilter = literateFilter (map T.unpack (ghcOptions build))
+      fileInfoLiterateFilter = literateFilter (map T.unpack (ghcOptions build)),
+      fileInfoIgnoreAsserts = ignoreAssertsOption (map T.unpack (ghcOptions build))
     }
 
 -- | The name of a file of a package in the compiler output: its path
@@ -818,7 +823,8 @@ generatedPathsFileInfo packageRoot path =
       fileInfoLanguage = Nothing,
       fileInfoDependencies = [T.pack "base"],
       fileInfoPreprocessor = Nothing,
-      fileInfoLiterateFilter = Nothing
+      fileInfoLiterateFilter = Nothing,
+      fileInfoIgnoreAsserts = Nothing
     }
 
 -- | Write the @Paths_@ module of a component when the component lists it.

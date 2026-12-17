@@ -736,7 +736,8 @@ test_aliasesImportPackages = do
             fileInfoLanguage = Nothing,
             fileInfoDependencies = [],
             fileInfoPreprocessor = Nothing,
-            fileInfoLiterateFilter = Nothing
+            fileInfoLiterateFilter = Nothing,
+            fileInfoIgnoreAsserts = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
@@ -771,7 +772,8 @@ test_literateSourceKeepsCppLines = do
             fileInfoLanguage = Nothing,
             fileInfoDependencies = [],
             fileInfoPreprocessor = Nothing,
-            fileInfoLiterateFilter = Nothing
+            fileInfoLiterateFilter = Nothing,
+            fileInfoIgnoreAsserts = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
@@ -809,7 +811,8 @@ test_literateSourceCodeBlocks = do
             fileInfoLanguage = Nothing,
             fileInfoDependencies = [],
             fileInfoPreprocessor = Nothing,
-            fileInfoLiterateFilter = Nothing
+            fileInfoLiterateFilter = Nothing,
+            fileInfoIgnoreAsserts = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
@@ -846,7 +849,8 @@ test_cpphsSourceRunsCpp = do
             fileInfoLanguage = Nothing,
             fileInfoDependencies = [],
             fileInfoPreprocessor = Nothing,
-            fileInfoLiterateFilter = Nothing
+            fileInfoLiterateFilter = Nothing,
+            fileInfoIgnoreAsserts = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual

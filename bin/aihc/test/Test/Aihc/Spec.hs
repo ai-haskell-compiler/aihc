@@ -198,7 +198,8 @@ tests =
                          testGroup
                            "lto"
                            [ testCase "compiles the merged program of each executable once" (test_lto ltoStore),
-                             testCase "reads an Integer from memory after the writes before it" (test_ltoIntegerFromAddress ltoStore)
+                             testCase "reads an Integer from memory after the writes before it" (test_ltoIntegerFromAddress ltoStore),
+                             testCase "removes the assertions that the level and the options ignore" (test_ltoIgnoreAsserts ltoStore)
                            ],
                        -- The llvm target links a --lto build through LLVM's own
                        -- link-time optimization, so its store is separate as well.
@@ -507,7 +508,8 @@ test_moduleDepsIncludedHeader =
               HackageCabal.fileInfoLanguage = Just "Haskell2010",
               HackageCabal.fileInfoDependencies = [],
               HackageCabal.fileInfoPreprocessor = Nothing,
-              HackageCabal.fileInfoLiterateFilter = Nothing
+              HackageCabal.fileInfoLiterateFilter = Nothing,
+              HackageCabal.fileInfoIgnoreAsserts = Nothing
             }
         -- The module includes a header of its own, so the compiler headers
         -- are not needed and their directory stays empty.
@@ -1559,6 +1561,25 @@ test_ltoIntegerFromAddress getStore =
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "(1,2)\n" stdout
     assertEqual "stderr" "" stderr
+
+-- | At @-O2@, a module ignores its assertions, as GHC does with
+-- @-fignore-asserts@. The @ghc-options@ of a component replace the choice
+-- of the level, and the @OPTIONS_GHC@ pragma of a module replaces the
+-- choice of its component. Before, each assertion stayed at each level.
+-- Then a library such as bytestring kept the bounds checks of its unsafe
+-- functions, and the inliner did not copy the functions that used them.
+test_ltoIgnoreAsserts :: IO SeedStore -> Assertion
+test_ltoIgnoreAsserts getStore =
+  withBuildPackageSandbox getStore "aihc-lto-ignore-asserts" $ \_sandbox buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/ignore-asserts"
+    let targetRoot = buildRoot </> nativeTargetStoreDirectory (buildTarget options)
+    outputs <- build options {buildInput = fixtureRoot, buildOptimization = O2}
+    assertEqual "built executables" [targetRoot </> "bin" </> "level", targetRoot </> "bin" </> "options"] outputs
+    forM_ [("level", "ignored\n"), ("options", "kept\nignored\n")] $ \(name, expected) -> do
+      (status, stdout, stderr) <- readProcessWithExitCode (targetRoot </> "bin" </> name) [] ""
+      assertEqual (name <> " exit status") ExitSuccess status
+      assertEqual (name <> " stdout") expected stdout
+      assertEqual (name <> " stderr") "" stderr
 
 test_ltoLlvm :: IO SeedStore -> Assertion
 test_ltoLlvm getStore =

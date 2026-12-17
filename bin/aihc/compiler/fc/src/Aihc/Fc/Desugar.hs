@@ -12,6 +12,7 @@ module Aihc.Fc.Desugar
     RuntimeErrorFunctions (..),
     noRuntimeErrorFunctions,
     withBuiltinRuntimeErrors,
+    withIgnoredAsserts,
     moduleDesugarConfig,
     resolvedModuleOrigin,
     allPublicDesugarConfig,
@@ -134,7 +135,11 @@ data DesugarConfig = DesugarConfig
     -- | With a name, the desugarer puts tick boxes in the values of the
     -- module, and the name is the name of the module in the @.tix@ file.
     -- See "Aihc.Fc.Coverage".
-    desugarCoverage :: !(Maybe Text)
+    desugarCoverage :: !(Maybe Text),
+    -- | With a name, the desugarer removes each use of this @assert@
+    -- function, as GHC does with @-fignore-asserts@. A use @assert c x@
+    -- then gives @x@, and the program does not examine @c@.
+    ignoredAssertFunction :: !(Maybe GlobalName)
   }
   deriving (Show)
 
@@ -158,6 +163,16 @@ withBuiltinRuntimeErrors scope config =
           | globalNameModule global == "Control.Exception.Base" -> Just global
         _ -> Nothing
 
+-- | Remove each use of @assert@ of @Control.Exception.Base@ from the
+-- builtins of the unit. A module that cannot see that module cannot use
+-- its @assert@, so the configuration does not change.
+withIgnoredAsserts :: Builtins -> DesugarConfig -> DesugarConfig
+withIgnoredAsserts scope config =
+  case builtinTermName "assert" scope of
+    Just global
+      | globalNameModule global == "Control.Exception.Base" -> config {ignoredAssertFunction = Just global}
+    _ -> config
+
 -- | The desugaring configuration of one module, with the visibility of its
 -- top-level names taken from the resolver export scope. A module that the
 -- scope map does not mention keeps every name public.
@@ -168,14 +183,15 @@ moduleDesugarConfig kinds prim package moduleName' exports =
       desugarKinds = kinds,
       exportedNames = Set.union (compilerVisibleNames moduleName') <$> exportedLocalNames package moduleName' exports,
       runtimeErrorFunctions = noRuntimeErrorFunctions,
-      desugarCoverage = Nothing
+      desugarCoverage = Nothing,
+      ignoredAssertFunction = Nothing
     }
 
 -- | The configuration of a caller that knows of no export list, and so
 -- keeps every top-level name public.
 allPublicDesugarConfig :: TcKinds -> PackageId -> DesugarConfig
 allPublicDesugarConfig kinds prim =
-  DesugarConfig {primPackageId = prim, desugarKinds = kinds, exportedNames = Nothing, runtimeErrorFunctions = noRuntimeErrorFunctions, desugarCoverage = Nothing}
+  DesugarConfig {primPackageId = prim, desugarKinds = kinds, exportedNames = Nothing, runtimeErrorFunctions = noRuntimeErrorFunctions, desugarCoverage = Nothing, ignoredAssertFunction = Nothing}
 
 -- | The names of one module that the compiler builds references to on its
 -- own, from whatever module it is desugaring, and that the export list of
@@ -446,7 +462,7 @@ desugarFromInterface config moduleBindings facts checked = do
         (dsDecl convertEnv packageId currentModule dataTypes tyCons classes typeFamilyInstances bindings)
         (Syn.moduleDecls checked)
   let typeEnv = TypeOf.typeEnvFromProgram (cePrimPackage convertEnv) (Program emptyImports typeDecls Map.empty)
-  (valueDecls, coverage) <- desugarValues (runtimeErrorFunctions config) (desugarCoverage config) convertEnv typeEnv moduleBindings valueFacts moduleOrigin checked
+  (valueDecls, coverage) <- desugarValues (runtimeErrorFunctions config) (ignoredAssertFunction config) (desugarCoverage config) convertEnv typeEnv moduleBindings valueFacts moduleOrigin checked
   let decls = typeDecls <> valueDecls
       baseProgram = Program emptyImports decls Map.empty
   imports <-

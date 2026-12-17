@@ -101,6 +101,7 @@ data ModuleDeps = ModuleDeps
     -- component's default extensions and language edition, and, for a module
     -- that runs CPP, its @cpp-options@ and the names of its dependencies as
     -- well. A module that does not run CPP depends on the extensions alone.
+    -- The choice of the @ghc-options@ about assertions is also a part.
     moduleDepsConfig :: !Text,
     -- | Each resolved package header, with its relative path and content digest.
     -- This includes dependency headers and both CPP include forms.
@@ -198,6 +199,12 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
                     <> [BS8.pack (show (HackageCabal.fileInfoLanguage fileInfo))]
                     <> [ BS8.pack (show (HackageCabal.fileInfoCppOptions fileInfo, sort dependencies))
                        | cppEnabled
+                       ]
+                    -- The choice about assertions changes the System FC
+                    -- of the module. Without a choice, the digest is the
+                    -- same as before the field.
+                    <> [ BS8.pack ("ignore-asserts " <> show choice)
+                       | Just choice <- [HackageCabal.fileInfoIgnoreAsserts fileInfo]
                        ]
                 ),
             moduleDepsIncludes = includes,
