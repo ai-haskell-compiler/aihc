@@ -1,0 +1,33 @@
+extensions: []
+modules:
+  - |
+    module Main where
+    data T = T
+    {-# UnorderedRecords T #-}
+    class C a where
+      method :: a -> a
+      {-# OtherTool method #-}
+    instance C T where
+      method value = value
+      {-# OtherTool method #-}
+annotated:
+  - |
+    module Main where
+    data T = T
+         │   └─ v Main
+         └─ t Main
+    {-# UnorderedRecords T #-}
+    class C a where
+          └─ t Main
+      method :: a -> a
+      └─ v Main
+      {-# OtherTool method #-}
+    instance C T where
+             │ └─ t Main
+             └─ t Main
+      method value = value
+      │      └─ v 0  └─ v 0
+      └─ v Main
+      {-# OtherTool method #-}
+status: pass
+reason: GHC ignores a pragma with an unknown keyword and gives only a warning, so the resolver accepts it at the top level, in a class, and in an instance

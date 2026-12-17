@@ -156,6 +156,7 @@ tests =
                        testCase "builds the modules that an executable imports but does not list" (test_buildUnlistedModules coreStore),
                        testCase "hides the base of an executable that does not name base" (test_buildHiddenBase coreStore),
                        testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
+                       testCase "keeps the dependency of a module that it imports with and without a SOURCE pragma" (test_buildBootAndNormalImport coreStore),
                        testCase "gives the reexports of a sub-library to the other components of its package" (test_buildSubLibraryReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
@@ -2397,6 +2398,21 @@ test_buildOwnReexport getStore =
     assertEqual "own-reexport exit status" ExitSuccess status
     assertEqual "own-reexport stdout" "(7,8)\n" stdout
     assertEqual "own-reexport stderr" "" stderr
+
+-- | A module can import one module with a SOURCE pragma and also without
+-- the pragma, as the hazy compiler does. The import without the pragma
+-- makes the module a dependency, as in GHC.
+test_buildBootAndNormalImport :: IO SeedStore -> Assertion
+test_buildBootAndNormalImport getStore =
+  withBuildPackageSandbox getStore "aihc-build-boot-and-normal-import" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/boot-and-normal-import"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot}
+    assertEqual "built executables" [binDirectory </> "boot-and-normal-import"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "boot-and-normal-import") [] ""
+    assertEqual "boot-and-normal-import exit status" ExitSuccess status
+    assertEqual "boot-and-normal-import stdout" "42\n" stdout
+    assertEqual "boot-and-normal-import stderr" "" stderr
 
 -- | A reexport that a sub-library declares is visible to the components
 -- that depend on the sub-library. The package builds its libraries as one

@@ -1,0 +1,16 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Monad.ST (ST, runST)
+
+    collect :: ST s [Int]
+    collect = pure [1] <> mempty <> pure [2, 3]
+
+    result :: Bool
+    result = runST collect == [1, 2, 3]
+expression: result
+output: |
+  True
+status: pass
+reason: As in base, ST s a is a Semigroup and a Monoid when a is a Monoid. The instance runs the actions in sequence.
