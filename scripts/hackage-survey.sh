@@ -16,7 +16,8 @@ Usage: scripts/hackage-survey.sh [OPTION]... [PACKAGE]...
   --count N       Survey the N most downloaded Hackage packages that are not
                   in the survey (default: 10). PACKAGE arguments replace this
                   list. A PACKAGE is a name or NAME-VERSION.
-  --target TARGET Compile with aihc for TARGET (default: llvm)
+  --target TARGET Compile with aihc for TARGET (default: the native backend
+                  of the host, the default target of aihc)
   -O LEVEL        Compile with aihc at optimization level LEVEL: 0, 1, 2 or s
                   (default: 1, the default level of cabal)
   --store DIR     Use DIR as the aihc package store. The build cache of
@@ -67,7 +68,9 @@ USAGE
 
 output=""
 count="10"
-target="llvm"
+# Without --target, aihc uses its default target: the native backend of the
+# host.
+target_options=()
 # GHC compiles with the default level of cabal, -O1. Use the same level, so
 # that the two compilers get the same work.
 level="1"
@@ -95,7 +98,7 @@ while [ "$#" -gt 0 ]; do
 		shift 2
 		;;
 	--target)
-		target="${2:?--target needs a target}"
+		target_options=(--target "${2:?--target needs a target}")
 		shift 2
 		;;
 	-O)
@@ -563,7 +566,7 @@ test_package() {
 	echo "Running the test suites of $name-$version with aihc"
 	status=0
 	run_with_timeout "${checkout_aihc[@]}" test "$source_directory" --ignore-project \
-		"${store_options[@]}" --lint --target "$target" -O "$level" \
+		"${store_options[@]}" --lint "${target_options[@]}" -O "$level" \
 		>"$aihc_test_log" 2>&1 || status=$?
 	if [ "$status" -eq 0 ]; then
 		echo "  ok"
@@ -637,7 +640,7 @@ survey_package() {
 	# The option --ignore-project keeps aihc from the cabal.project and
 	# aihc.lock of this repository.
 	run_with_timeout "${checkout_aihc[@]}" install "$name-$version" --ignore-project \
-		"${store_options[@]}" --lint --target "$target" -O "$level" \
+		"${store_options[@]}" --lint "${target_options[@]}" -O "$level" \
 		>"$aihc_log" 2>&1 || status=$?
 	if [ "$status" -ne 0 ]; then
 		echo "  failed, last lines of the log:"
