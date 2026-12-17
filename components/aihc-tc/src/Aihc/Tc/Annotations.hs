@@ -29,8 +29,13 @@ module Aihc.Tc.Annotations
     TcRecStmt (..),
     TcOccurrence (..),
     TcAbstraction (..),
-    TcEtaExpansion (..),
-    TcEtaArgument (..),
+    TcWrapped (..),
+    TcWrapper (..),
+    composeWrappers,
+    abstractionWrapper,
+    instantiationWrapper,
+    wrappedAnnotation,
+    withWrappedAnnotation,
     TcComposite (..),
     TcSection (..),
     TcBoundTuple (..),
@@ -67,6 +72,7 @@ import Aihc.Tc.Env (AssociatedTypeInfo, CType, DataTypeInfo, FunDep, TypeFamilyI
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Types (Pred (..), TcType (..), TyCon (..), TyLit (..), TyVarId (..), Unique (..), tyConModuleName, tyConNamespace, pattern KType)
 import Control.DeepSeq (NFData)
+import Control.Monad.Trans.State.Strict (evalState, gets, modify')
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
@@ -399,38 +405,104 @@ data TcAbstraction = TcAbstraction
   }
   deriving (Eq, Show)
 
--- | An expression that has a function type, and stands where a function
--- type with a polytype argument is expected. The desugarer makes a lambda
--- with one binder for each argument. The body applies the expression to
--- each binder, and each binder is instantiated first. Thus @gcast1@ can
--- stand where @(forall d. Data d => c (t d)) -> Maybe (c a)@ is
--- expected. GHC calls this deep subsumption.
-data TcEtaExpansion = TcEtaExpansion
-  { -- | The expected type, with the polytype arguments.
-    tcEtaType :: !TcType,
-    tcEtaArguments :: ![TcEtaArgument]
+-- | An expression that has one type and stands where a different type is
+-- expected. The wrapper changes the expression to the expected type.
+data TcWrapped = TcWrapped
+  { -- | The expected type, which is the type after the change.
+    tcWrappedType :: !TcType,
+    tcWrappedWrapper :: !TcWrapper
   }
   deriving (Eq, Show)
 
--- | One binder of an eta expansion: its type, and the type arguments and
--- the evidence that instantiate it where the body uses it.
+-- | A function from an expression to an expression. The desugarer applies
+-- it. In each description, @e@ is the expression that the wrapper takes.
 --
--- The expression can also take a polytype argument with a different
--- context. In @withC \@ShowOrd@ with @withC :: (forall a. c a => Proxy a
--- -> r) -> r@, the expected argument type is @forall a. (Show a, Ord a) =>
--- Proxy a -> r@. The instantiation of the binder then is under type
--- lambdas and evidence lambdas for the polytype of the expression:
--- @/\a. \(d :: ShowOrd a) -> x \@a (sc1 d) (sc2 d)@.
-data TcEtaArgument = TcEtaArgument
-  { tcEtaBinderType :: !TcType,
-    -- | The type variables that the instantiation is abstracted over.
-    tcEtaTypeBinders :: ![TyVarId],
-    tcEtaTypeArgs :: ![TcType],
-    tcEtaEvidence :: ![EvTerm],
-    -- | The given evidence that the instantiation is abstracted over.
-    tcEtaEvidenceBinders :: ![EvTerm]
-  }
+-- An eta expansion is a sequence of 'WpFun'. With @gcast1 :: c (t a) ->
+-- Maybe (c (t' a))@, the expression @gcast1@ can stand where @(forall d.
+-- Data d => c (t d)) -> Maybe (c a)@ is expected. The wrapper gives @\x ->
+-- gcast1 (x \@d0 dict)@. GHC calls this deep subsumption.
+--
+-- The argument of a 'WpFun' can also be abstracted. In @withC \@ShowOrd@
+-- with @withC :: (forall a. c a => Proxy a -> r) -> r@, the expected
+-- argument type is @forall a. (Show a, Ord a) => Proxy a -> r@. The
+-- argument is then @/\a. \(d :: ShowOrd a) -> x \@a (sc1 d) (sc2 d)@.
+data TcWrapper
+  = -- | @e@
+    WpHole
+  | -- | @WpCompose outer inner@ is @outer (inner e)@.
+    WpCompose !TcWrapper !TcWrapper
+  | -- | @WpFun ty argument result@ is @\(x :: ty) -> result (e (argument
+    -- x))@.
+    WpFun !TcType !TcWrapper !TcWrapper
+  | -- | @/\a. e@
+    WpTyLam !TyVarId
+  | -- | @\d -> e@, where @d@ is a dictionary for the given evidence.
+    WpEvLam !EvTerm
+  | -- | @e \@ty@
+    WpTyApp !TcType
+  | -- | @e d@, where @d@ is the dictionary of the evidence.
+    WpEvApp !EvTerm
   deriving (Eq, Show)
+
+-- | Compose two wrappers. The second wrapper is applied first.
+composeWrappers :: TcWrapper -> TcWrapper -> TcWrapper
+composeWrappers WpHole inner = inner
+composeWrappers outer WpHole = outer
+composeWrappers outer inner = WpCompose outer inner
+
+-- | @/\as. \ds -> e@
+abstractionWrapper :: [TyVarId] -> [EvTerm] -> TcWrapper
+abstractionWrapper binders evidenceBinders =
+  foldr (composeWrappers . WpTyLam) (foldr (composeWrappers . WpEvLam) WpHole evidenceBinders) binders
+
+-- | @e \@ts ds@
+instantiationWrapper :: [TcType] -> [EvTerm] -> TcWrapper
+instantiationWrapper typeArgs evidence =
+  foldl (\inner term -> composeWrappers (WpEvApp term) inner) (foldl (\inner ty -> composeWrappers (WpTyApp ty) inner) WpHole typeArgs) evidence
+
+-- | The general form of a wrapped expression, for a walk. The lists hold
+-- the items of the wrapper in the sequence in which the wrapper applies
+-- them: the inner wrapper of a 'WpCompose' is first, and a 'WpFun' gives
+-- its binder type, its argument wrapper, and then its result wrapper. The
+-- term argument types are the binder types.
+wrappedAnnotation :: TcWrapped -> TcAnnotation
+wrappedAnnotation (TcWrapped ty wrapper) =
+  let (binders, typeArgs, evidence, evidenceBinders, binderTypes) = items wrapper
+   in TcAnnotation ty binders typeArgs evidence evidenceBinders binderTypes 0
+  where
+    items item = case item of
+      WpHole -> mempty
+      WpCompose outer inner -> items inner <> items outer
+      WpFun binderType argument result -> ([], [], [], [], [binderType]) <> items argument <> items result
+      WpTyLam binder -> ([binder], [], [], [], [])
+      WpEvLam term -> ([], [], [], [term], [])
+      WpTyApp typeArg -> ([], [typeArg], [], [], [])
+      WpEvApp term -> ([], [], [term], [], [])
+
+-- | Put the items of a general form back into a wrapped expression. The
+-- general form must come from 'wrappedAnnotation' of the same wrapped
+-- expression, with changes only to the items.
+withWrappedAnnotation :: TcWrapped -> TcAnnotation -> TcWrapped
+withWrappedAnnotation (TcWrapped _ wrapper) annotation =
+  TcWrapped (tcAnnType annotation) (evalState (fill wrapper) annotation)
+  where
+    fill item = case item of
+      WpHole -> pure WpHole
+      WpCompose outer inner -> do
+        inner' <- fill inner
+        outer' <- fill outer
+        pure (WpCompose outer' inner')
+      WpFun _ argument result ->
+        WpFun <$> next tcAnnTermArgTypes (\rest ann -> ann {tcAnnTermArgTypes = rest}) <*> fill argument <*> fill result
+      WpTyLam _ -> WpTyLam <$> next tcAnnTypeBinders (\rest ann -> ann {tcAnnTypeBinders = rest})
+      WpEvLam _ -> WpEvLam <$> next tcAnnEvidenceBinders (\rest ann -> ann {tcAnnEvidenceBinders = rest})
+      WpTyApp _ -> WpTyApp <$> next tcAnnTypeArgs (\rest ann -> ann {tcAnnTypeArgs = rest})
+      WpEvApp _ -> WpEvApp <$> next tcAnnEvidenceTerms (\rest ann -> ann {tcAnnEvidenceTerms = rest})
+    next field setField = do
+      remaining <- gets field
+      case remaining of
+        first : rest -> first <$ modify' (setField rest)
+        [] -> error "withWrappedAnnotation: the general form has too few items"
 
 -- | The type of an expression that has parts, and the types of the parts:
 -- the fields of a tuple, the alternatives of an unboxed sum, or the
@@ -499,10 +571,6 @@ instance TcAnnotated TcOccurrence where
 instance TcAnnotated TcAbstraction where
   toTcAnnotation (TcAbstraction ty binders evidence) = TcAnnotation ty binders [] [] evidence [] 0
   fromTcAnnotation annotation = TcAbstraction (tcAnnType annotation) (tcAnnTypeBinders annotation) (tcAnnEvidenceBinders annotation)
-
-instance TcAnnotated TcEtaArgument where
-  toTcAnnotation (TcEtaArgument ty binders typeArgs evidence evidenceBinders) = TcAnnotation ty binders typeArgs evidence evidenceBinders [] 0
-  fromTcAnnotation annotation = TcEtaArgument (tcAnnType annotation) (tcAnnTypeBinders annotation) (tcAnnTypeArgs annotation) (tcAnnEvidenceTerms annotation) (tcAnnEvidenceBinders annotation)
 
 instance TcAnnotated TcComposite where
   toTcAnnotation (TcComposite ty parts) = TcAnnotation ty [] parts [] [] [] 0

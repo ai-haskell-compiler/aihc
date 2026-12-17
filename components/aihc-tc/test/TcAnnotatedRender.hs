@@ -16,12 +16,11 @@ import Aihc.Tc.Annotations
     TcDerivingContext (..),
     TcDerivingPlan (..),
     TcDerivingStrategy (..),
-    TcEtaArgument (..),
-    TcEtaExpansion (..),
     TcInstanceAnnotation (..),
     TcInstanceMethodAnnotation (..),
     TcRecStmt (..),
     typeAnnotation,
+    wrappedAnnotation,
   )
 import Aihc.Tc.Constraint (CtOrigin (..), EqProvenance (..), TypeOrigin (..), TypeRole (..), TypeTrace (..))
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..), TcSeverity (..))
@@ -458,8 +457,8 @@ peelExpr :: Expr -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, Expr)
 peelExpr (ESourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelExpr (ETc (ExprInst annotation) inner) = Just (Nothing, Just (toTcAnnotation annotation), inner)
 peelExpr (ETc (ExprAbs annotation) inner) = Just (Nothing, Just (toTcAnnotation annotation), inner)
-peelExpr (ETc (ExprEta (TcEtaExpansion ty arguments)) inner) =
-  Just (Nothing, Just (TcAnnotation ty [] (concatMap tcEtaTypeArgs arguments) (concatMap tcEtaEvidence arguments) [] (map tcEtaBinderType arguments) 0), inner)
+peelExpr (ETc (ExprWrap wrapped) inner) =
+  Just (Nothing, Just ((wrappedAnnotation wrapped) {tcAnnTypeBinders = [], tcAnnEvidenceBinders = []}), inner)
 peelExpr (ETc (ExprCast _) inner) = Just (Nothing, Nothing, inner)
 peelExpr _ = Nothing
 

@@ -299,7 +299,7 @@ import Aihc.Tc.Annotations
     TcComposite,
     TcDerivedInstance,
     TcDerivingPlan,
-    TcEtaExpansion,
+    TcWrapped,
     TcForeignImportAnnotation,
     TcInstanceAnnotation,
     TcInstanceMethodAnnotation,
@@ -332,9 +332,10 @@ data ExprTc
     -- the polytype, the type variables, and the evidence that the
     -- expression is abstracted over.
     ExprAbs !TcAbstraction
-  | -- | The expression is eta expanded, and the new binders are
-    -- instantiated where the expression is applied to them.
-    ExprEta !TcEtaExpansion
+  | -- | The expression stands where a different type is expected. The
+    -- annotation gives the expected type and the wrapper that changes the
+    -- expression to it. An eta expansion is such a wrapper.
+    ExprWrap !TcWrapped
   | -- | A cast of the expression to a type that an equality proves.
     ExprCast !TcCastAnnotation
   deriving (Eq, Show)
