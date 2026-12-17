@@ -41,7 +41,7 @@ import Aihc.Resolve
     ownPackageImport,
   )
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), decodeExactText, exactNameText)
-import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, moduleHasQuote, quoteImports, renameQuotedPackage)
+import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, moduleHasQuote, quoteAlias, renameQuotedPackage)
 import Aihc.Th.Splices (Splice (..), expressionHasSplice, moduleSpliceSpans, moduleSplices)
 import Aihc.Th.Walk (gmapT)
 import Data.Data (Data)
@@ -175,7 +175,11 @@ resolveUnitQuotes quotePackage builtinScope parsed =
     prepared = mapPreparedModules (\unit -> unit {moduleUnitAst = maybe id (\(own, original) -> renameExactPackage original own) quotePackage (moduleUnitAst unit)}) parsed
     modules = preparedModules prepared
     unitKey unit = (moduleUnitPackage unit, moduleName (moduleUnitAst unit))
-    hasQuoteImports modu = any ((`elem` map importDeclModule quoteImports) . importDeclModule) (moduleImports modu) && moduleHasQuote modu
+    -- Only a module that got 'quoteImports' has the import with the
+    -- alias of the quote library. Many modules import "Data.Maybe" or
+    -- "GHC.Base" for other reasons, and the search for a quote examines
+    -- the full syntax tree.
+    hasQuoteImports modu = any ((== Just quoteAlias) . importDeclAs) (moduleImports modu) && moduleHasQuote modu
 
 -- | Change the package of each name that a Template Haskell splice binds
 -- to a definition (see 'exactNameText'), from the first package id to the
