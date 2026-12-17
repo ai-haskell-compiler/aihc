@@ -161,14 +161,6 @@ An increment is one foreign call that adds one to a variable.
 It does not allocate, and it does not evaluate data.
 Thus it costs nothing that a measurement can see when the census is off.
 
-Before each increment, the compiler reads the era with `getUserEra`.
-If the era is zero, the compiler does not increment it.
-The GHC runtime uses era zero to mean that the eras are off.
-A GHC build without profiling keeps the era at zero.
-In such a build, an era above zero makes the code that GHC generates write the era into a header word that is not there.
-This write changes the object after the header, and the compiler crashes.
-The aihc runtime starts the era at one, so a compiler that aihc builds increments the era as before.
-
 The compiler imports `incrementUserEra` from `GHC.Profiling.Eras`.
 GHC has this module in the package `ghc-experimental`.
 Thus the compiler depends on `ghc-experimental`.
