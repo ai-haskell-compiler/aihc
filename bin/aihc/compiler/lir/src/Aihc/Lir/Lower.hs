@@ -1302,6 +1302,20 @@ loadSlot region base ty object offset = do
       word <- emitValue base I64 (Load I64 (slotAddress region object offset) (byteAlignment 8))
       emitValue base ty (PtrFromInt (typedOperand word))
 
+-- | Load the field of an object that has the given representation. A
+-- 'Word32Rep' field is a 32-bit load that is zero-extended. The store wrote
+-- the whole slot with zero high bits, so the result is the same as a 64-bit
+-- load. The extension shows the zero high bits to the Lir passes. Then
+-- 'Aihc.Lir.Simplify.simplifyRotations' can replace shifts of the value with
+-- a rotate.
+loadField :: Region -> Text -> GrinRep -> Operand -> Integer -> LowerM Typed
+loadField region base runtimeRep object offset =
+  case runtimeRep of
+    Word32Rep -> do
+      narrow <- loadSlot region base I32 object offset
+      emitValue base I64 (Convert ZExt I32 (typedOperand narrow) I64)
+    _ -> loadSlot region base (repType runtimeRep) object offset
+
 -- | A slot load that orders each later load through its result: the
 -- header and field zero of an object that another capability can update.
 -- See "Memory model" in docs/multi-threaded-rts-design.md.
@@ -3395,7 +3409,7 @@ compileBinding ctx env vars expression =
       -- The fields start where 'initializeFields' writes them.
       let payloadShift = nodePayloadShift (GrinNode tag [])
       fields <- forM (zip [0 :: Int ..] vars) $ \(index, var) -> do
-        typed <- loadSlot (nodeRegion (ctxEnv ctx) (GrinNode tag [])) (varBase var) (repType (grinVarRuntimeRep var)) object (toInteger (8 * (index + 1 + payloadShift)))
+        typed <- loadField (nodeRegion (ctxEnv ctx) (GrinNode tag [])) (varBase var) (grinVarRuntimeRep var) object (toInteger (8 * (index + 1 + payloadShift)))
         pure (var, typed)
       pure (Map.fromList fields `Map.union` env)
     _ -> failWith (LowerUnsupportedExpression "non-direct expression remained in a CPS bind")
@@ -4966,10 +4980,14 @@ compilePrimitive ctx env vars runtimeRep name arguments =
                   tooLong <- emitValue "too_long" I1 (Compare GtU I64 (literal width) (typedOperand remaining))
                   emitValue "invalid" I1 (Binary Or I1 (typedOperand pastEnd) (typedOperand tooLong))
         boundsCheck (typedOperand invalid) "aihc_byte_array_bounds_fail" "byte array access is out of bounds"
+      -- A literal element index gives a literal byte offset, so the address
+      -- needs no multiplication at run time.
       byteOffset <-
-        if indexing == ByteOffset || width == 1
-          then pure offset
-          else typedOperand <$> emitValue "offset" I64 (Binary Mul I64 offset (literal width))
+        case offset of
+          _
+            | indexing == ByteOffset || width == 1 -> pure offset
+          OperandLiteral (LitInt count) -> pure (literal (count * width))
+          _ -> typedOperand <$> emitValue "offset" I64 (Binary Mul I64 offset (literal width))
       contents <- byteArrayPayload "contents" base
       typedOperand <$> emitValue "address" Ptr (PtrAdd (typedOperand contents) byteOffset)
     -- The address of the @count@ bytes at byte @offset@ of a byte array.
@@ -5000,7 +5018,9 @@ compilePrimitive ctx env vars runtimeRep name arguments =
       start <- word index >>= scaleLimbs
       bytes <- word count >>= scaleLimbs
       byteArrayRange' array start bytes
-    scaleLimbs operand = typedOperand <$> emitValue "bytes" I64 (Binary Mul I64 operand (OperandLiteral (LitInt 8)))
+    scaleLimbs operand = case operand of
+      OperandLiteral (LitInt limbs) -> pure (OperandLiteral (LitInt (limbs * 8)))
+      _ -> typedOperand <$> emitValue "bytes" I64 (Binary Mul I64 operand (OperandLiteral (LitInt 8)))
     -- The address of element @index@ of the given width. Every access uses
     -- alignment one, because the source can give an unaligned address.
     addressElement address index scale = do

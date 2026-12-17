@@ -1,0 +1,39 @@
+program: |
+  constructor Box/1 [Word32Rep]
+  primitive orWord32#%1 :: Word32Rep/2
+  primitive uncheckedShiftRLWord32#%2 :: Word32Rep/2
+  primitive uncheckedShiftLWord32#%3 :: Word32Rep/2
+  primitive word32ToWord#%4 :: WordRep/1
+
+  $entry (box%5 :: BoxedRep Unlifted) -> WordRep =
+    (value%6 :: Word32Rep) <- fetch (CBox) (box%5 :: BoxedRep Unlifted)
+    (low%7 :: Word32Rep) <- primitive-call @Word32Rep uncheckedShiftRLWord32# (value%6 :: Word32Rep) (7 :: IntRep)
+    (high%8 :: Word32Rep) <- primitive-call @Word32Rep uncheckedShiftLWord32# (value%6 :: Word32Rep) (25 :: IntRep)
+    (rotated%9 :: Word32Rep) <- primitive-call @Word32Rep orWord32# (low%7 :: Word32Rep) (high%8 :: Word32Rep)
+    primitive-call @WordRep word32ToWord# (rotated%9 :: Word32Rep)
+expected: |
+  extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
+
+  func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %box_3: ptr, %$cps_return_4: ptr) {
+  entry:
+    %value_5 = load i32 [%box_3 + 8] align 8 region heap
+    %result_11_rotate = rotr i32 %value_5, 7
+    %result_11 = zext i32 %result_11_rotate to i64
+    %header_word_12 = load i64 [%$cps_return_4] align 8 region stack
+    %info_word_13 = and i64 %header_word_12, -4
+    %header_14 = ptr.from_int %info_word_13
+    %entry_15 = load.invariant code [%header_14 + 16] align 1 word
+    %forward_18 = eq code %entry_15, null
+    br %forward_18, continue_slow_16, continue_enter_17
+
+  cold continue_slow_16:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_4, %result_11)
+
+  continue_enter_17:
+    tailcall.indirect %entry_15(%hp_0, %$cps_return_4, %base_2, %$cps_return_4, %result_11) : (ptr, ptr, ptr, ptr, i64)
+  }
+status: pass
+reason: |
+  A Word32 field is a 32-bit load that is zero-extended. Thus the Lir passes
+  know that the high bits are zero, and the two shifts and the or become one
+  rotate. A 64-bit load gave no such fact, and the shifts stayed.
