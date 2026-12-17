@@ -6,6 +6,7 @@ It describes the design of the compiler and of its run-time system.
 | Page | Content |
 | --- | --- |
 | [Compiler pipeline](pipeline/index.md) | The components of the compiler and their boundaries. |
+| [Optimization profiles](optimization-profiles.md) | The optimizations of `-O0`, `-O1`, `-O2`, and `-Os`, and the rules for a pass in `-O0`. |
 | [Info tables](info-tables.md) | How the run-time system describes each object in managed memory. |
 | [Era heap census design](heap-eras.md) | The design of the era word of each heap object and of the census of `-he`. |
 | [Info table provenance design](info-table-provenance.md) | The design of a table that gives the source of each info table, and the stages of the work. |

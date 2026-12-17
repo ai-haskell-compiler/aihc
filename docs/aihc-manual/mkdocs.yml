@@ -119,6 +119,7 @@ nav:
           - GRIN: developers/pipeline/grin.md
           - Lir: developers/pipeline/lir.md
           - Examples: developers/pipeline/examples.md
+      - Optimization profiles: developers/optimization-profiles.md
       - Info tables: developers/info-tables.md
       - Era heap census design: developers/heap-eras.md
       - Info table provenance design: developers/info-table-provenance.md
