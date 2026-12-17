@@ -43,6 +43,7 @@ import GHC.Word (Word8)
 import System.IO.Unsafe (unsafePerformIO)
 import Prelude (Bool, Int, Maybe (..), Ord (..), errorWithoutStackTrace, fromIntegral, return, ($), (&&), (>>=))
 
+-- | A signal number.
 type Signal = CInt
 
 -- | The highest signal number the handler table has room for.

@@ -1,3 +1,4 @@
+-- | Re-export of the main foreign function interface modules.
 module Foreign
   ( module Data.Bits,
     module Data.Int,

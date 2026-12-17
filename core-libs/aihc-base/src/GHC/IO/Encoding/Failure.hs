@@ -22,6 +22,7 @@ import GHC.Real (fromIntegral)
 import GHC.Show (Show (..))
 import GHC.Word (Word8)
 
+-- | The choices for input that a codec cannot translate.
 data CodingFailureMode
   = -- | Throw an exception.
     ErrorOnCodingFailure

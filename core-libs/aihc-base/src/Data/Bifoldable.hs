@@ -1,5 +1,6 @@
 {-# LANGUAGE KindSignatures #-}
 
+-- | Folds for structures with two type parameters.
 module Data.Bifoldable
   ( Bifoldable (..),
     bifoldr',

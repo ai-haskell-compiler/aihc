@@ -1,5 +1,6 @@
 {-# LANGUAGE MagicHash #-}
 
+-- | The unsigned integer types of fixed size and their operations.
 module GHC.Word
   ( Word (..),
     Word8 (..),
@@ -125,12 +126,20 @@ import GHC.Prim
   )
 import GHC.Types (Bool, Word (..), isTrue#)
 
+-- | The unsigned 8-bit integer type.
+-- Arithmetic wraps around at the bounds of the type.
 data Word8 = W8# Word8#
 
+-- | The unsigned 16-bit integer type.
+-- Arithmetic wraps around at the bounds of the type.
 data Word16 = W16# Word16#
 
+-- | The unsigned 32-bit integer type.
+-- Arithmetic wraps around at the bounds of the type.
 data Word32 = W32# Word32#
 
+-- | The unsigned 64-bit integer type.
+-- Arithmetic wraps around at the bounds of the type.
 data Word64 = W64# Word64#
 
 -- | Reverse the byte order of a 16-bit word.
@@ -224,6 +233,8 @@ instance Num Word64 where
 -- names @eqWord8@ rather than @==@ because a class method has become the
 -- instance's own method by the time rules fire.
 
+-- | The comparison functions for 'Word'.
+-- They test equal, not equal, greater, greater or equal, less, and less or equal.
 eqWord, neWord, gtWord, geWord, ltWord, leWord :: Word -> Word -> Bool
 eqWord (W# x) (W# y) = isTrue# (eqWord# x y)
 neWord (W# x) (W# y) = isTrue# (neWord# x y)
@@ -232,6 +243,8 @@ geWord (W# x) (W# y) = isTrue# (geWord# x y)
 ltWord (W# x) (W# y) = isTrue# (ltWord# x y)
 leWord (W# x) (W# y) = isTrue# (leWord# x y)
 
+-- | The comparison functions for 'Word8'.
+-- They test equal, not equal, greater, greater or equal, less, and less or equal.
 eqWord8, neWord8, gtWord8, geWord8, ltWord8, leWord8 :: Word8 -> Word8 -> Bool
 eqWord8 (W8# x) (W8# y) = isTrue# (eqWord8# x y)
 neWord8 (W8# x) (W8# y) = isTrue# (neWord8# x y)
@@ -240,6 +253,8 @@ geWord8 (W8# x) (W8# y) = isTrue# (geWord8# x y)
 ltWord8 (W8# x) (W8# y) = isTrue# (ltWord8# x y)
 leWord8 (W8# x) (W8# y) = isTrue# (leWord8# x y)
 
+-- | The comparison functions for 'Word16'.
+-- They test equal, not equal, greater, greater or equal, less, and less or equal.
 eqWord16, neWord16, gtWord16, geWord16, ltWord16, leWord16 :: Word16 -> Word16 -> Bool
 eqWord16 (W16# x) (W16# y) = isTrue# (eqWord16# x y)
 neWord16 (W16# x) (W16# y) = isTrue# (neWord16# x y)
@@ -248,6 +263,8 @@ geWord16 (W16# x) (W16# y) = isTrue# (geWord16# x y)
 ltWord16 (W16# x) (W16# y) = isTrue# (ltWord16# x y)
 leWord16 (W16# x) (W16# y) = isTrue# (leWord16# x y)
 
+-- | The comparison functions for 'Word32'.
+-- They test equal, not equal, greater, greater or equal, less, and less or equal.
 eqWord32, neWord32, gtWord32, geWord32, ltWord32, leWord32 :: Word32 -> Word32 -> Bool
 eqWord32 (W32# x) (W32# y) = isTrue# (eqWord32# x y)
 neWord32 (W32# x) (W32# y) = isTrue# (neWord32# x y)
@@ -256,6 +273,8 @@ geWord32 (W32# x) (W32# y) = isTrue# (geWord32# x y)
 ltWord32 (W32# x) (W32# y) = isTrue# (ltWord32# x y)
 leWord32 (W32# x) (W32# y) = isTrue# (leWord32# x y)
 
+-- | The comparison functions for 'Word64'.
+-- They test equal, not equal, greater, greater or equal, less, and less or equal.
 eqWord64, neWord64, gtWord64, geWord64, ltWord64, leWord64 :: Word64 -> Word64 -> Bool
 eqWord64 (W64# x) (W64# y) = isTrue# (eqWord64# x y)
 neWord64 (W64# x) (W64# y) = isTrue# (neWord64# x y)

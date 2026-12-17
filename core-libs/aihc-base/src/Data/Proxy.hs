@@ -1,5 +1,6 @@
 {-# LANGUAGE PolyKinds #-}
 
+-- | The 'Proxy' type, which has one value and carries a type.
 module Data.Proxy (Proxy (..), asProxyTypeOf, KProxy (..)) where
 
 import GHC.Classes (Eq (..), Ord (..))

@@ -1,6 +1,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 
+-- | Operations on the 'Natural' type.
 module GHC.Num.Natural
   ( Natural (..),
     naturalLog2,
@@ -51,9 +52,11 @@ naturalCheck (NB magnitude) =
 underflow :: a
 underflow = throw Underflow
 
+-- | The natural number 0.
 naturalZero :: Natural
 naturalZero = NS (int2Word# 0#)
 
+-- | The natural number 1.
 naturalOne :: Natural
 naturalOne = NS (int2Word# 1#)
 

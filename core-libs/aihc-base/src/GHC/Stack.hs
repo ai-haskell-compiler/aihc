@@ -1,6 +1,7 @@
 {-# LANGUAGE ImplicitParams #-}
 {-# LANGUAGE RankNTypes #-}
 
+-- | Call stacks and cost-centre stacks.
 module GHC.Stack
   ( SrcLoc (..),
     CallStack,

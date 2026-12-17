@@ -1,3 +1,4 @@
+-- | Stable names. This module re-exports 'GHC.StableName'.
 module System.Mem.StableName
   ( StableName (..),
     eqStableName,

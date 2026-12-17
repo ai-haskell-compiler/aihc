@@ -224,8 +224,10 @@ data Ordering
   | -- | The first value is greater than the second value.
     GT
 
+-- | A marker type for the specialization of a function argument, as in GHC.
 data SPEC = SPEC | SPEC2
 
+-- | The kind of constraints. A class applied to types, such as @Eq a@, has this kind.
 type Constraint :: Type
 data Constraint
 
@@ -257,57 +259,96 @@ class (a :: k1) ~~ (b :: k2)
 
 infix 4 ~
 
+-- | The kind of types that have a given runtime representation.
+-- The argument says how the values of those types are stored.
 data TYPE (rep :: RuntimeRep)
 
+-- | The kind of ordinary types that have values. It is @TYPE LiftedRep@.
 type Type :: Type
 type Type = TYPE LiftedRep
 
+-- | The kind of types with values that are boxed and cannot be a thunk.
+-- It is @TYPE UnliftedRep@.
 type UnliftedType = TYPE UnliftedRep
 
+-- | The runtime representation of a boxed value that can be a thunk.
 type LiftedRep :: RuntimeRep
 type LiftedRep = 'BoxedRep 'Lifted
 
+-- | The runtime representation of a boxed value that cannot be a thunk.
 type UnliftedRep :: RuntimeRep
 type UnliftedRep = 'BoxedRep 'Unlifted
 
+-- | The way a value is stored at run time.
+-- The kind @TYPE r@ uses it to say how the values of a type are stored.
 data RuntimeRep
-  = VecRep VecCount VecElem
-  | TupleRep [RuntimeRep]
-  | SumRep [RuntimeRep]
-  | BoxedRep Levity
-  | IntRep
-  | Int8Rep
-  | Int16Rep
-  | Int32Rep
-  | Int64Rep
-  | WordRep
-  | Word8Rep
-  | Word16Rep
-  | Word32Rep
-  | Word64Rep
-  | AddrRep
-  | FloatRep
-  | DoubleRep
+  = -- | A vector of the given size and element type.
+    VecRep VecCount VecElem
+  | -- | A tuple of values with the given representations.
+    TupleRep [RuntimeRep]
+  | -- | A sum of values with the given representations.
+    SumRep [RuntimeRep]
+  | -- | A boxed value with the given levity.
+    BoxedRep Levity
+  | -- | A signed machine integer.
+    IntRep
+  | -- | A signed 8-bit integer.
+    Int8Rep
+  | -- | A signed 16-bit integer.
+    Int16Rep
+  | -- | A signed 32-bit integer.
+    Int32Rep
+  | -- | A signed 64-bit integer.
+    Int64Rep
+  | -- | An unsigned machine word.
+    WordRep
+  | -- | An unsigned 8-bit word.
+    Word8Rep
+  | -- | An unsigned 16-bit word.
+    Word16Rep
+  | -- | An unsigned 32-bit word.
+    Word32Rep
+  | -- | An unsigned 64-bit word.
+    Word64Rep
+  | -- | A machine address.
+    AddrRep
+  | -- | A single-precision floating-point number.
+    FloatRep
+  | -- | A double-precision floating-point number.
+    DoubleRep
 
+-- | Whether a boxed value can be a thunk. A lifted value can be a thunk.
 data Levity = Lifted | Unlifted
 
 -- | The multiplicity of a function arrow. aihc does not check linear types, but
 -- a type can name a multiplicity.
 data Multiplicity = One | Many
 
+-- | The number of elements of a vector representation.
 data VecCount = Vec2 | Vec4 | Vec8 | Vec16 | Vec32 | Vec64
 
+-- | The type of one element of a vector representation.
 data VecElem
-  = Int8ElemRep
-  | Int16ElemRep
-  | Int32ElemRep
-  | Int64ElemRep
-  | Word8ElemRep
-  | Word16ElemRep
-  | Word32ElemRep
-  | Word64ElemRep
-  | FloatElemRep
-  | DoubleElemRep
+  = -- | A signed 8-bit integer element.
+    Int8ElemRep
+  | -- | A signed 16-bit integer element.
+    Int16ElemRep
+  | -- | A signed 32-bit integer element.
+    Int32ElemRep
+  | -- | A signed 64-bit integer element.
+    Int64ElemRep
+  | -- | An unsigned 8-bit word element.
+    Word8ElemRep
+  | -- | An unsigned 16-bit word element.
+    Word16ElemRep
+  | -- | An unsigned 32-bit word element.
+    Word32ElemRep
+  | -- | An unsigned 64-bit word element.
+    Word64ElemRep
+  | -- | A single-precision floating-point element.
+    FloatElemRep
+  | -- | A double-precision floating-point element.
+    DoubleElemRep
 
 -- | The package and the module that a type constructor was declared in.
 data Module = Module TrName TrName
@@ -333,10 +374,14 @@ data KindRep
   | KindRepTypeLitS TypeLitSort Addr#
   | KindRepTypeLitD TypeLitSort [Char]
 
+-- | The sort of a type-level literal.
 data TypeLitSort
-  = TypeLitSymbol
-  | TypeLitNat
-  | TypeLitChar
+  = -- | A type-level string literal.
+    TypeLitSymbol
+  | -- | A type-level natural number literal.
+    TypeLitNat
+  | -- | A type-level character literal.
+    TypeLitChar
 
 -- | A type constructor, as the compiler builds it for the 'Typeable'
 -- evidence of a type. GHC keeps a fingerprint in the first two fields and

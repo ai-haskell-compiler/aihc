@@ -3,6 +3,7 @@
 -- Control.Monad imports this module, so the Kleisli composition cannot
 -- use its Kleisli operators.
 
+-- | Arrows, a generalization of functions.
 module Control.Arrow
   ( Arrow (..),
     Kleisli (..),
@@ -42,21 +43,32 @@ infixr 1 ^>>, >>^
 
 infixr 1 ^<<, <<^
 
+-- | A class of arrows.
+-- An arrow is a 'Category' with a way to lift a function and to work on the parts of a pair.
 class (Category a) => Arrow (a :: Type -> Type -> Type) where
   {-# MINIMAL arr, (first | (***)) #-}
+  -- | Lift a function to an arrow.
   arr :: (b -> c) -> a b c
 
+  -- | Apply the arrow to the first part of a pair.
+  -- Leave the second part unchanged.
   first :: a b c -> a (b, d) (c, d)
   first = (*** id)
 
+  -- | Apply the arrow to the second part of a pair.
+  -- Leave the first part unchanged.
   second :: a b c -> a (d, b) (d, c)
   second = (id ***)
 
+  -- | Apply the first arrow to the first part of a pair.
+  -- Apply the second arrow to the second part.
   (***) :: a b c -> a b' c' -> a (b, b') (c, c')
   f *** g = first f >>> arr swap >>> first g >>> arr swap
     where
       swap ~(x, y) = (y, x)
 
+  -- | Send the same input to two arrows.
+  -- Return the two results as a pair.
   (&&&) :: a b c -> a b c' -> a b (c, c')
   f &&& g = arr (\b -> (b, b)) >>> f *** g
 
@@ -111,7 +123,10 @@ a <<^ f = a <<< arr f
 (^<<) :: (Arrow a) => (c -> d) -> a b c -> a b d
 f ^<< a = arr f <<< a
 
+-- | A class of arrows that have a zero arrow.
 class (Arrow a) => ArrowZero a where
+  -- | The zero arrow.
+  -- It is the identity of '<+>'.
   zeroArrow :: a b c
 
 -- | A monoid on arrows.
@@ -163,6 +178,7 @@ instance (Monad m) => ArrowChoice (Kleisli m) where
 
 -- | Some arrows allow application of arrow inputs to other inputs.
 class (Arrow a) => ArrowApply a where
+  -- | Apply an arrow from the first part of the input to the second part of the input.
   app :: a (a b c, b) c
 
 instance ArrowApply (->) where
@@ -199,6 +215,7 @@ leftApp f =
 -- | The 'loop' operator expresses computations in which an output value
 --   is fed back as input, although the computation occurs only once.
 class (Arrow a) => ArrowLoop a where
+  -- | Feed the second part of the output back as the second part of the input.
   loop :: a (b, d) (c, d) -> a b c
 
 instance ArrowLoop (->) where

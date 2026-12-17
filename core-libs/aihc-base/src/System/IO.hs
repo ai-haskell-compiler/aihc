@@ -138,6 +138,7 @@ import Prelude (Bool (..), FilePath, IO, Integer, Show (..), String, appendFile,
 openTempFile :: FilePath -> String -> IO (FilePath, Handle)
 openTempFile = openTempFile' "openTempFile" False 0o600
 
+-- | Create a private temporary file in binary mode with a read-write handle.
 openBinaryTempFile :: FilePath -> String -> IO (FilePath, Handle)
 openBinaryTempFile = openTempFile' "openBinaryTempFile" True 0o600
 
@@ -145,6 +146,8 @@ openBinaryTempFile = openTempFile' "openBinaryTempFile" True 0o600
 openTempFileWithDefaultPermissions :: FilePath -> String -> IO (FilePath, Handle)
 openTempFileWithDefaultPermissions = openTempFile' "openTempFileWithDefaultPermissions" False 0o666
 
+-- | Create a temporary file in binary mode with a read-write handle.
+-- The process umask applies to the default file permissions.
 openBinaryTempFileWithDefaultPermissions :: FilePath -> String -> IO (FilePath, Handle)
 openBinaryTempFileWithDefaultPermissions = openTempFile' "openBinaryTempFileWithDefaultPermissions" True 0o666
 
@@ -214,21 +217,31 @@ foreign import capi unsafe "fcntl.h open"
 foreign import capi unsafe "unistd.h close"
   closeTemporaryFile :: CInt -> IO CInt
 
+-- | Check if the handle has input available.
+-- It is 'hWaitForInput' with a wait time of 0.
 hReady :: Handle -> IO Bool
 hReady handle = hWaitForInput handle 0
 
+-- | Write the 'show' text of the value and a newline to the handle.
 hPrint :: (Show a) => Handle -> a -> IO ()
 hPrint handle value = hPutStrLn handle (show value)
 
+-- | Read the contents of 'stdin' as a string with 'hGetContents''.
 getContents' :: IO String
 getContents' = hGetContents' stdin
 
+-- | Open the file for reading and read all of its contents as a string.
+-- It reads the whole file before it returns.
 readFile' :: FilePath -> IO String
 readFile' path = withFile path ReadMode hGetContents'
 
+-- | Run an 'IO' action that receives its own result.
+-- It is 'mfix' for 'IO'.
 fixIO :: (a -> IO a) -> IO a
 fixIO = mfix
 
 -- The runtime only has UTF-8, so the locale encoding is UTF-8.
+-- | The text encoding of the locale.
+-- It is always 'utf8'.
 localeEncoding :: TextEncoding
 localeEncoding = utf8

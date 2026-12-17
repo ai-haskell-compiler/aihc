@@ -1,3 +1,4 @@
+-- | Text encodings. This implementation has only UTF-8 for the handle layer.
 module GHC.IO.Encoding
   ( BufferCodec (..),
     TextEncoding (..),
@@ -49,9 +50,11 @@ import GHC.IO.Encoding.UTF8 (mkUTF8, utf8, utf8_bom)
 import GHC.Internal.Base (Applicative (..), String)
 import GHC.Internal.IO.Encoding.Codec (nameOnlyEncoding)
 
+-- | The encoding that maps each byte to one character. It is 'latin1'.
 char8 :: TextEncoding
 char8 = latin1
 
+-- | Get the locale encoding. The result is always 'utf8'.
 getLocaleEncoding :: IO TextEncoding
 getLocaleEncoding = pure utf8
 
@@ -60,15 +63,19 @@ getLocaleEncoding = pure utf8
 getFileSystemEncoding :: IO TextEncoding
 getFileSystemEncoding = pure (mkUTF8 RoundtripFailure)
 
+-- | Get the encoding for foreign strings. The result is always 'utf8'.
 getForeignEncoding :: IO TextEncoding
 getForeignEncoding = pure utf8
 
+-- | Set the locale encoding. This function does nothing.
 setLocaleEncoding :: TextEncoding -> IO ()
 setLocaleEncoding _ = pure ()
 
+-- | Set the file system encoding. This function does nothing.
 setFileSystemEncoding :: TextEncoding -> IO ()
 setFileSystemEncoding _ = pure ()
 
+-- | Set the encoding for foreign strings. This function does nothing.
 setForeignEncoding :: TextEncoding -> IO ()
 setForeignEncoding _ = pure ()
 

@@ -90,20 +90,39 @@ type family CmpNat a b
 -- The arithmetic families, which the solver computes when both arguments
 -- are literals. Subtraction is partial, as it is in GHC: an application
 -- that would go below zero stays stuck.
+-- | The sum of two type-level naturals.
+-- The compiler computes it for two literals.
 type family (+) (a :: Nat) (b :: Nat) :: Nat
 
+-- | The difference of two type-level naturals.
+-- The compiler computes it for two literals if the first is not less
+-- than the second. Otherwise it is stuck.
 type family (-) (a :: Nat) (b :: Nat) :: Nat
 
+-- | The product of two type-level naturals.
+-- The compiler computes it for two literals.
 type family (*) (a :: Nat) (b :: Nat) :: Nat
 
+-- | The first type-level natural to the power of the second.
+-- The compiler computes it for two literals if the exponent is not
+-- more than 10000. Otherwise it is stuck.
 type family (^) (a :: Nat) (b :: Nat) :: Nat
 
+-- | Integer division of two type-level naturals, rounded down.
+-- The compiler computes it for two literals if the divisor is not zero.
+-- Otherwise it is stuck.
 type Div :: Nat -> Nat -> Nat
 type family Div a b
 
+-- | The remainder of integer division of two type-level naturals.
+-- The compiler computes it for two literals if the divisor is not zero.
+-- Otherwise it is stuck.
 type Mod :: Nat -> Nat -> Nat
 type family Mod a b
 
+-- | The base 2 logarithm of a type-level natural, rounded down.
+-- The compiler computes it for a literal that is more than zero.
+-- Otherwise it is stuck.
 type Log2 :: Nat -> Nat
 type family Log2 a
 

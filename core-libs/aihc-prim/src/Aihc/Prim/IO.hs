@@ -12,6 +12,7 @@ import GHC.Types (UnliftedType)
 type IOHandle# :: UnliftedType
 data IOHandle#
 
+-- | A managed reference to an IO request. The collector traces these values.
 type IORequest# :: UnliftedType
 data IORequest#
 
@@ -19,6 +20,7 @@ data IORequest#
 foreign import prim awaitIO# :: IORequest# -> State# RealWorld -> State# RealWorld
 
 -- The request preserves the continuation while the host waits for a timer.
+-- | Wait for the host timer of an STM wait request. Return the result of the wait as an Int#.
 stmWait# :: State# RealWorld -> (# State# RealWorld, Int# #)
 stmWait# state = case stmWaitRequest# state of
   (# next, request #) -> case awaitIO# request next of

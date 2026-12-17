@@ -97,6 +97,9 @@ withHandle :: String -> Handle -> (Handle__ -> IO (Handle__, a)) -> IO a
 withHandle function handle@(FileHandle _ state) action = withHandle' function handle state action
 withHandle function handle@(DuplexHandle _ state _) action = withHandle' function handle state action
 
+-- | Like 'withHandle', but the state variable is an argument.
+-- The action gives the new state and a result.
+-- If the action raises an exception, it puts the old state back.
 withHandle' :: String -> Handle -> MVar Handle__ -> (Handle__ -> IO (Handle__, a)) -> IO a
 withHandle' function handle state action = do
   old <- takeMVar state
@@ -108,22 +111,29 @@ withHandle' function handle state action = do
   putMVar state new
   return result
 
+-- | Run an action with the state of a handle.
+-- The state does not change.
 withHandle_ :: String -> Handle -> (Handle__ -> IO a) -> IO a
 withHandle_ function handle@(FileHandle _ state) action = withHandle_' function handle state action
 withHandle_ function handle@(DuplexHandle _ state _) action = withHandle_' function handle state action
 
+-- | Like 'withHandle_', but the state variable is an argument.
 withHandle_' :: String -> Handle -> MVar Handle__ -> (Handle__ -> IO a) -> IO a
 withHandle_' function handle state action =
   withHandle' function handle state $ \handle_ -> do
     result <- action handle_
     return (handle_, result)
 
+-- | Change the state of a handle with an action.
+-- A duplex handle has two states. The action runs on the read state first
+-- and then on the write state.
 withAllHandles__ :: String -> Handle -> (Handle__ -> IO Handle__) -> IO ()
 withAllHandles__ function handle@(FileHandle _ state) action = withHandle__' function handle state action
 withAllHandles__ function handle@(DuplexHandle _ readSide writeSide) action = do
   withHandle__' function handle readSide action
   withHandle__' function handle writeSide action
 
+-- | Like 'withAllHandles__' for one state variable that is an argument.
 withHandle__' :: String -> Handle -> MVar Handle__ -> (Handle__ -> IO Handle__) -> IO ()
 withHandle__' function handle state action =
   withHandle' function handle state $ \handle_ -> do
@@ -148,6 +158,9 @@ handlePath (DuplexHandle path _ _) = path
 -- ---------------------------------------------------------------------
 -- Access checks
 
+-- | Run an action with the state of a writable handle.
+-- It raises an error if the handle is closed, semi-closed, or read only.
+-- For a read-write handle, it first changes the buffers to write mode.
 wantWritableHandle :: String -> Handle -> (Handle__ -> IO a) -> IO a
 wantWritableHandle function handle@(FileHandle _ state) action = wantWritableHandle' function handle state action
 wantWritableHandle function handle@(DuplexHandle _ _ state) action = wantWritableHandle' function handle state action
@@ -177,9 +190,17 @@ checkWritableHandle action handle_@Handle__ {haType, haByteBuffer, haCharBuffer,
       action handle_
     _ -> action handle_
 
+-- | Run an action with the state of a readable handle.
+-- The action gives the new state and a result.
+-- It raises an error if the handle is closed, semi-closed, or not readable.
 wantReadableHandle :: String -> Handle -> (Handle__ -> IO (Handle__, a)) -> IO a
 wantReadableHandle function handle action = withHandle function handle (checkReadableHandle action)
 
+-- | Run an action with the state of a readable handle.
+-- The state does not change.
+-- It raises an error if the handle is closed, semi-closed, or not readable.
+-- For a read-write handle, it first writes pending output and changes the
+-- buffers to read mode.
 wantReadableHandle_ :: String -> Handle -> (Handle__ -> IO a) -> IO a
 wantReadableHandle_ function handle@(FileHandle _ state) action = wantReadableHandle' function handle state action
 wantReadableHandle_ function handle@(DuplexHandle _ state _) action = wantReadableHandle' function handle state action
@@ -210,6 +231,9 @@ checkReadableHandle action handle_@Handle__ {haType, haByteBuffer, haCharBuffer}
       action handle_
     _ -> action handle_
 
+-- | Run an action with the state of a seekable handle.
+-- It raises an error if the handle is a duplex handle, closed, semi-closed,
+-- or an append handle. It also raises an error if the device cannot seek.
 wantSeekableHandle :: String -> Handle -> (Handle__ -> IO a) -> IO a
 wantSeekableHandle function handle@DuplexHandle {} _ =
   ioException (IOError (Just handle) IllegalOperation function "handle is not seekable" Nothing Nothing)
@@ -231,6 +255,8 @@ checkSeekableHandle action handle_@Handle__ {haType, haDevice} =
 -- ---------------------------------------------------------------------
 -- Errors
 
+-- | Each of these actions raises an 'IOException' with no handle.
+-- The type is 'EOF' for 'ioe_EOF'. It is 'IllegalOperation' for the others.
 ioe_closedHandle, ioe_semiclosedHandle, ioe_EOF, ioe_notReadable, ioe_notWritable, ioe_notSeekable, ioe_finalizedHandle :: IO a
 ioe_closedHandle = ioException (IOError Nothing IllegalOperation "" "handle is closed" Nothing Nothing)
 ioe_semiclosedHandle = ioException (IOError Nothing IllegalOperation "" "handle is semi-closed" Nothing Nothing)
@@ -240,6 +266,7 @@ ioe_notWritable = ioException (IOError Nothing IllegalOperation "" "handle is no
 ioe_notSeekable = ioException (IOError Nothing IllegalOperation "" "handle is not seekable" Nothing Nothing)
 ioe_finalizedHandle = ioException (IOError Nothing IllegalOperation "" "handle is finalized" Nothing Nothing)
 
+-- | Raise an 'InvalidArgument' error for 'hSetBuffering' that gives the illegal buffer size.
 ioe_bufsiz :: Int -> IO a
 ioe_bufsiz size =
   ioException (IOError Nothing InvalidArgument "hSetBuffering" ("illegal buffer size " ++ show size) Nothing Nothing)
@@ -266,6 +293,8 @@ flushWriteBuffer handle_@Handle__ {haByteBuffer} = do
     True -> flushByteWriteBuffer handle_
     False -> return ()
 
+-- | Write the bytes of the byte buffer to the device.
+-- It does nothing if the buffer is empty.
 flushByteWriteBuffer :: Handle__ -> IO ()
 flushByteWriteBuffer Handle__ {haByteBuffer, haDevice} = do
   byteBuffer <- readIORef haByteBuffer
@@ -367,6 +396,7 @@ flushByteReadBuffer Handle__ {haByteBuffer, haDevice} = do
 -- ---------------------------------------------------------------------
 -- Handle construction
 
+-- | An action for a handle that takes the file path and the state variable.
 type HandleFinalizer = FilePath -> MVar Handle__ -> IO ()
 
 -- | Close the handle. GHC runs this function when the garbage collector
@@ -385,6 +415,13 @@ addHandleFinalizer handle finalizer =
     FileHandle file state -> addMVarFinalizer state (finalizer file state)
     DuplexHandle file _ state -> addMVarFinalizer state (finalizer file state)
 
+-- | Make a handle for the device.
+-- The arguments are the device, the file path, the type of the handle, and
+-- a flag for buffering. Then they are the encoding, the newline mode, a
+-- finalizer, and the state of the other side of a duplex handle.
+-- This runtime ignores the finalizer.
+-- If the flag is 'True', a terminal gets line buffering and other devices
+-- get block buffering. Otherwise the handle has no buffering.
 mkHandle ::
   (RawIO dev, IODevice dev, BufferedIO dev, Typeable dev) =>
   dev ->
@@ -421,6 +458,8 @@ mkHandle device path handleType buffered codec newlines _finalizer otherSide = d
   stateVar <- newMVar handle_
   return (FileHandle path stateVar)
 
+-- | Make a handle for the device that opens with the 'IOMode'.
+-- The handle has buffering and no finalizer.
 mkFileHandle ::
   (RawIO dev, IODevice dev, BufferedIO dev, Typeable dev) =>
   dev ->
@@ -443,6 +482,9 @@ mkFileHandleNoFinalizer ::
   IO Handle
 mkFileHandleNoFinalizer = mkFileHandle
 
+-- | Make a duplex handle for the device.
+-- The read side and the write side have separate states.
+-- Closing the read side does not close the device.
 mkDuplexHandle ::
   (RawIO dev, IODevice dev, BufferedIO dev, Typeable dev) =>
   dev ->
@@ -469,6 +511,8 @@ ioModeToHandleType WriteMode = WriteHandle
 ioModeToHandleType ReadWriteMode = ReadWriteHandle
 ioModeToHandleType AppendMode = AppendHandle
 
+-- | The first buffer state for a type of handle.
+-- A read handle gets 'ReadBuffer' and each other type gets 'WriteBuffer'.
 initBufferState :: HandleType -> BufferState
 initBufferState ReadHandle = ReadBuffer
 initBufferState _ = WriteBuffer
@@ -477,9 +521,13 @@ initBufferState _ = WriteBuffer
 openTextEncoding :: Maybe TextEncoding -> HandleType -> (Maybe TextEncoding -> IO a) -> IO a
 openTextEncoding codec _ action = action codec
 
+-- | Close the text codecs of a handle.
+-- Text codecs have no state in this runtime, so it does nothing.
 closeTextCodecs :: Handle__ -> IO ()
 closeTextCodecs _ = return ()
 
+-- | The default size of the character buffer.
+-- It is 2048 characters.
 dEFAULT_CHAR_BUFFER_SIZE :: Int
 dEFAULT_CHAR_BUFFER_SIZE = 2048
 
@@ -552,9 +600,11 @@ keepException exception = return (Just exception)
 -- ---------------------------------------------------------------------
 -- Debug output
 
+-- | Write a debug message. In this runtime it does nothing.
 debugIO :: String -> IO ()
 debugIO _ = return ()
 
+-- | Write a trace message. In this runtime it does nothing.
 traceIO :: String -> IO ()
 traceIO _ = return ()
 

@@ -5,6 +5,7 @@
 
 -- GHC declares ErrorCall with data, and its evaluation behavior must agree.
 
+-- | The 'Exception' class, 'ErrorCall', and the functions that raise exceptions.
 module GHC.Exception
   ( Exception (..),
     SomeException (..),

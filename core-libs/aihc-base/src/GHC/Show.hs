@@ -58,9 +58,11 @@ showParen condition output =
     False -> output
     True -> showChar '(' . output . showChar ')'
 
+-- | Put a space in front of a string.
 showSpace :: ShowS
 showSpace = showChar ' '
 
+-- | Put a comma and a space in front of a string.
 showCommaSpace :: ShowS
 showCommaSpace = showString ", "
 
@@ -74,12 +76,17 @@ showListTail _ [] = showChar ']'
 showListTail showElement (value : values) =
   showChar ',' . showElement value . showListTail showElement values
 
+-- | Show a list with the given function for each element.
+-- The output has square brackets and commas without spaces.
+-- An empty list gives @[]@.
 showList__ :: (a -> ShowS) -> [a] -> ShowS
 showList__ = showListWith
 
+-- | The precedence of function application. It is 10.
 appPrec :: Int
 appPrec = 10
 
+-- | The precedence that is one more than 'appPrec'. It is 11.
 appPrec1 :: Int
 appPrec1 = 11
 
@@ -88,6 +95,9 @@ appPrec1 = 11
 showMultiLineString :: String -> [String]
 showMultiLineString value = [showChar '"' (value ++ "\"")]
 
+-- | Make a character from a digit value from 0 to 15.
+-- Values 10 to 15 give the lower case letters @a@ to @f@.
+-- Any other value raises an error.
 intToDigit :: Int -> Char
 intToDigit digit =
   case (0 <= digit && digit < 10, 10 <= digit && digit < 16) of
@@ -187,12 +197,20 @@ instance (Show a) => Show (Maybe a) where
   showsPrec precedence (Just value) =
     showParen (precedence > 10) (showString "Just " . showsPrec 11 value)
 
+-- | Put the characters of a string in front of another string, with escapes.
+-- Each character uses 'showLitChar', except that a double quote gets an
+-- escape and a single quote does not.
 showLitString :: String -> ShowS
 showLitString [] = id
 showLitString ('"' : chars) = showString "\\\"" . showLitString chars
 showLitString ('\'' : chars) = showChar '\'' . showLitString chars
 showLitString (char : chars) = showLitChar char . showLitString chars
 
+-- | Put one character in front of a string, with an escape if it needs one.
+-- A control character, a character above 127, a backslash, and a single quote
+-- get an escape. The escape of a code above 127 is a decimal number.
+-- If a digit follows a numeric escape, @\\&@ separates them.
+-- If @H@ follows @\\SO@, @\\&@ separates them.
 showLitChar :: Char -> ShowS
 showLitChar '\a' = showString "\\a"
 showLitChar '\b' = showString "\\b"

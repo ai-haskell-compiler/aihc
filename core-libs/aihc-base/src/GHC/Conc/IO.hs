@@ -2,6 +2,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 
+-- | Delays and waits for file descriptors in green threads.
 module GHC.Conc.IO
   ( ensureIOManagerIsRunning,
     registerDelay,
@@ -28,6 +29,8 @@ import GHC.Types (Bool (..), Int (..))
 import System.Posix.Types (Fd (..))
 import Prelude (Eq (..), Maybe (..), Ord (..), Ordering (..), String, otherwise, return, (>>), (>>=))
 
+-- | Make a transaction variable that holds 'False', and that becomes 'True'
+-- after the given number of microseconds.
 registerDelay :: Int -> IO (TVar Bool)
 registerDelay (I# delay) =
   IO

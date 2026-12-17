@@ -1,3 +1,4 @@
+-- | The 'Show' class and the functions that convert values to strings.
 module Text.Show
   ( Show (..),
     ShowS,

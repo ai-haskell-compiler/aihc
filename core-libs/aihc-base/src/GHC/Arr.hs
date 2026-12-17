@@ -2,6 +2,8 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 
+-- | Boxed arrays that use the 'Ix' class for indices, and their mutable
+-- version in the 'ST' monad.
 module GHC.Arr
   ( Ix (..),
     Array (..),
@@ -104,16 +106,26 @@ arrEleBottom = errorWithoutStackTrace "(Array.!): undefined array element"
 -- 'Base.build'. They are INLINE, thus the fusion rules remove the list
 -- between an array and the code that makes or reads its elements.
 
+-- | Make an array from bounds and a list of index and element pairs.
+-- If the range of the bounds is negative, this function raises an error.
+-- An index that is not in the bounds raises an error.
+-- A slot that no pair gives holds 'arrEleBottom'.
+-- If two pairs have the same index, the later pair wins.
+-- The elements are not evaluated.
 array :: (Ix i) => (i, i) -> [(i, e)] -> Array i e
 array bounds' associations =
   let size = safeRangeSize bounds'
    in unsafeArray' bounds' size (indexAssociations bounds' size associations)
 {-# INLINE array #-}
 
+-- | Like 'array', but each pair has an offset in place of an index.
+-- The offsets are not checked and the range size is not checked.
 unsafeArray :: (Ix i) => (i, i) -> [(Int, e)] -> Array i e
 unsafeArray bounds' = unsafeArray' bounds' (rangeSize bounds')
 {-# INLINE unsafeArray #-}
 
+-- | Like 'unsafeArray', but the caller gives the number of elements.
+-- The offsets are not checked.
 unsafeArray' :: (i, i) -> Int -> [(Int, e)] -> Array i e
 unsafeArray' (lower, upper) size@(I# size#) associations =
   runST
@@ -126,12 +138,16 @@ unsafeArray' (lower, upper) size@(I# size#) associations =
     )
 {-# INLINE unsafeArray' #-}
 
+-- | Write an element at an offset in a mutable array, then run the next step.
+-- The offset is not checked.
 fill :: MutableArray# s e -> (Int, e) -> STRep s a -> STRep s a
 fill mutable# (I# index#, value) next state =
   case writeArray# mutable# index# value state of
     nextState -> next nextState
 {-# INLINE fill #-}
 
+-- | Freeze a mutable array with the given bounds and size, then return it.
+-- This function does not copy the array.
 done :: i -> i -> Int -> MutableArray# s e -> STRep s (Array i e)
 done lower upper size mutable# state =
   case unsafeFreezeArray# mutable# state of
@@ -164,11 +180,16 @@ listArray (lower, upper) values =
     )
 {-# INLINE listArray #-}
 
+-- | Get the element at an index.
+-- The index goes through 'index' of the 'Ix' class.
+-- An index that is not in the bounds raises an error.
 (!) :: (Ix i) => Array i e -> i -> e
 array'@(Array lower upper size _) ! index' =
   unsafeAt array' (safeIndex (lower, upper) size index')
 {-# INLINE (!) #-}
 
+-- | Get the number of elements in the range of the bounds.
+-- If the number is negative, this function raises an error.
 safeRangeSize :: (Ix i) => (i, i) -> Int
 safeRangeSize bounds' =
   case rangeSize bounds' of
@@ -177,9 +198,14 @@ safeRangeSize bounds' =
         True -> negRange
         False -> size
 
+-- | The error value for a negative range size. It has the message
+-- @Negative range size@.
 negRange :: Int
 negRange = errorWithoutStackTrace "Negative range size"
 
+-- | Get the offset of an index, given the bounds and the number of elements.
+-- If the offset is not in the range from zero to the size, this function
+-- calls 'badSafeIndex'.
 safeIndex :: (Ix i) => (i, i) -> Int -> i -> Int
 safeIndex bounds' size index' =
   case index bounds' index' of
@@ -188,6 +214,8 @@ safeIndex bounds' size index' =
         True -> offset
         False -> badSafeIndex offset size
 
+-- | Get the offset of an index with 'index' of the 'Ix' class.
+-- This function does not compare the offset with the size.
 lessSafeIndex :: (Ix i) => (i, i) -> Int -> i -> Int
 lessSafeIndex bounds' _ = index bounds'
 
@@ -198,16 +226,20 @@ badSafeIndex offset size =
   errorWithoutStackTrace
     ("Error in array index; " ++ show offset ++ " not in range [0.." ++ show size ++ ")")
 
+-- | Get the element at an offset. The offset is not checked.
 unsafeAt :: Array i e -> Int -> e
 unsafeAt (Array _ _ _ immutable#) (I# index#) = case indexArray# immutable# index# of (# element #) -> element
 {-# INLINE unsafeAt #-}
 
+-- | Get the lower bound and the upper bound of an array.
 bounds :: Array i e -> (i, i)
 bounds (Array lower upper _ _) = (lower, upper)
 
+-- | Get the number of elements of an array.
 numElements :: Array i e -> Int
 numElements (Array _ _ size _) = size
 
+-- | Get the list of the indices in the bounds of an array.
 indices :: (Ix i) => Array i e -> [i]
 indices (Array lower upper _ _) = range (lower, upper)
 {-# INLINE indices #-}
@@ -227,22 +259,31 @@ elems (Array _ _ (I# size#) immutable#) =
     )
 {-# INLINE elems #-}
 
+-- | Get the list of index and element pairs of an array, in index order.
 assocs :: (Ix i) => Array i e -> [(i, e)]
 assocs array'@(Array lower upper _ _) =
   Base.build (\cons nil -> Base.foldr (\index' rest -> cons (index', array' ! index') rest) nil (range (lower, upper)))
 {-# INLINE assocs #-}
 
+-- | Make an array in which each slot starts with the initial element.
+-- Each pair then combines its value with the element in its slot.
+-- The pairs are used in list order.
+-- If the range of the bounds is negative, this function raises an error.
+-- An index that is not in the bounds raises an error.
 accumArray :: (Ix i) => (e -> a -> e) -> e -> (i, i) -> [(i, a)] -> Array i e
 accumArray combine initial bounds' associations =
   let size = safeRangeSize bounds'
    in unsafeAccumArray' combine initial bounds' size (indexAssociations bounds' size associations)
 {-# INLINE accumArray #-}
 
+-- | Like 'accumArray', but each pair has an offset in place of an index.
+-- The offsets are not checked and the range size is not checked.
 unsafeAccumArray :: (Ix i) => (e -> a -> e) -> e -> (i, i) -> [(Int, a)] -> Array i e
 unsafeAccumArray combine initial bounds' =
   unsafeAccumArray' combine initial bounds' (rangeSize bounds')
 {-# INLINE unsafeAccumArray #-}
 
+-- | Like 'unsafeAccumArray', but the caller gives the number of elements.
 unsafeAccumArray' :: (e -> a -> e) -> e -> (i, i) -> Int -> [(Int, a)] -> Array i e
 unsafeAccumArray' combine initial (lower, upper) size@(I# size#) associations =
   runST
@@ -255,6 +296,9 @@ unsafeAccumArray' combine initial (lower, upper) size@(I# size#) associations =
     )
 {-# INLINE unsafeAccumArray' #-}
 
+-- | Read the element at an offset in a mutable array.
+-- Then write the result of the combining function there, and run the next step.
+-- The offset is not checked. The new element is not evaluated.
 adjust :: (e -> a -> e) -> MutableArray# s e -> (Int, a) -> STRep s b -> STRep s b
 adjust combine mutable# (I# index#, value) next state =
   case readArray# mutable# index# state of
@@ -272,10 +316,15 @@ adjust' combine mutable# (I# index#, value) next state =
             writeState -> next writeState
 {-# INLINE adjust' #-}
 
+-- | Make a copy of an array in which the given pairs replace elements.
+-- An index that is not in the bounds raises an error.
+-- If two pairs have the same index, the later pair wins.
 (//) :: (Ix i) => Array i e -> [(i, e)] -> Array i e
 array'@(Array lower upper size _) // associations =
   unsafeReplace array' (indexedAssociations (lower, upper) size associations)
 
+-- | Like '(//)', but each pair has an offset in place of an index.
+-- The offsets are not checked.
 unsafeReplace :: Array i e -> [(Int, e)] -> Array i e
 unsafeReplace array' associations =
   runST
@@ -285,10 +334,15 @@ unsafeReplace array' associations =
         unsafeFreezeSTArray (STArray lower upper size mutable#)
     )
 
+-- | Make a copy of an array in which each pair combines its value with
+-- the element at its index. The pairs are used in list order.
+-- An index that is not in the bounds raises an error.
 accum :: (Ix i) => (e -> a -> e) -> Array i e -> [(i, a)] -> Array i e
 accum combine array'@(Array lower upper size _) associations =
   unsafeAccum combine array' (indexedAssociations (lower, upper) size associations)
 
+-- | Like 'accum', but each pair has an offset in place of an index.
+-- The offsets are not checked.
 unsafeAccum :: (e -> a -> e) -> Array i e -> [(Int, a)] -> Array i e
 unsafeAccum combine array' associations =
   runST
@@ -298,14 +352,21 @@ unsafeAccum combine array' associations =
         unsafeFreezeSTArray mutable
     )
 
+-- | Apply a function to each element of an array. The bounds do not change.
+-- The function applications are not evaluated.
 amap :: (a -> b) -> Array i a -> Array i b
 amap function array' =
   unsafeArray' (bounds array') (numElements array') (mapElements 0 function array')
 
+-- | Make an array with new bounds.
+-- The element at an index @i@ is the element of the old array at @function i@.
 ixmap :: (Ix i, Ix j) => (i, i) -> (i -> j) -> Array j e -> Array i e
 ixmap bounds' function array' =
   array bounds' (mapIndices function array' (range bounds'))
 
+-- | Test if two arrays are equal.
+-- Two empty arrays are equal. Other arrays are equal if they have the
+-- same bounds and equal elements.
 eqArray :: (Ix i, Eq e) => Array i e -> Array i e -> Bool
 eqArray left@(Array lowerLeft upperLeft sizeLeft _) right@(Array lowerRight upperRight sizeRight _) =
   case sizeLeft == 0 of
@@ -319,6 +380,10 @@ eqArray left@(Array lowerLeft upperLeft sizeLeft _) right@(Array lowerRight uppe
         == sizeRight
         && equalElements 0 sizeLeft left right
 
+-- | Compare two arrays.
+-- An empty array is smaller than an array that is not empty.
+-- Other arrays are compared by the lower bound, then the elements,
+-- then the upper bound.
 cmpArray :: (Ix i, Ord e) => Array i e -> Array i e -> Ordering
 cmpArray left@(Array lowerLeft upperLeft sizeLeft _) right@(Array lowerRight upperRight sizeRight _) =
   case sizeLeft == 0 of
@@ -334,6 +399,7 @@ cmpArray left@(Array lowerLeft upperLeft sizeLeft _) right@(Array lowerRight upp
                 result -> result
             result -> result
 
+-- | 'cmpArray' for arrays with an 'Int' index.
 cmpIntArray :: (Ord e) => Array Int e -> Array Int e -> Ordering
 cmpIntArray = cmpArray
 
@@ -390,6 +456,8 @@ instance (Ix i, Read i, Read e) => Read (Array i e) where
           ]
       )
 
+-- | Make a mutable array in which each slot holds the given element.
+-- If the range of the bounds is negative, this function raises an error.
 newSTArray :: (Ix i) => (i, i) -> e -> ST s (STArray s i e)
 newSTArray bounds' = newRawSTArray bounds' (safeRangeSize bounds')
 
@@ -401,23 +469,33 @@ newRawSTArray (lower, upper) size@(I# size#) initial =
           (# nextState, mutable# #) -> (# nextState, STArray lower upper size mutable# #)
     )
 
+-- | Get the lower bound and the upper bound of a mutable array.
 boundsSTArray :: STArray s i e -> (i, i)
 boundsSTArray (STArray lower upper _ _) = (lower, upper)
 
+-- | Get the number of elements of a mutable array.
 numElementsSTArray :: STArray s i e -> Int
 numElementsSTArray (STArray _ _ size _) = size
 
+-- | Read the element at an index of a mutable array.
+-- An index that is not in the bounds raises an error.
 readSTArray :: (Ix i) => STArray s i e -> i -> ST s e
 readSTArray array'@(STArray lower upper size _) index' =
   unsafeReadSTArray array' (safeIndex (lower, upper) size index')
 
+-- | Read the element at an offset of a mutable array.
+-- The offset is not checked.
 unsafeReadSTArray :: STArray s i e -> Int -> ST s e
 unsafeReadSTArray (STArray _ _ _ mutable#) (I# index#) = ST (readArray# mutable# index#)
 
+-- | Write an element at an index of a mutable array.
+-- An index that is not in the bounds raises an error.
 writeSTArray :: (Ix i) => STArray s i e -> i -> e -> ST s ()
 writeSTArray array'@(STArray lower upper size _) index' =
   unsafeWriteSTArray array' (safeIndex (lower, upper) size index')
 
+-- | Write an element at an offset of a mutable array.
+-- The offset is not checked.
 unsafeWriteSTArray :: STArray s i e -> Int -> e -> ST s ()
 unsafeWriteSTArray (STArray _ _ _ mutable#) (I# index#) value =
   ST
@@ -426,12 +504,15 @@ unsafeWriteSTArray (STArray _ _ _ mutable#) (I# index#) value =
           nextState -> (# nextState, () #)
     )
 
+-- | Make an immutable copy of a mutable array.
 freezeSTArray :: STArray s i e -> ST s (Array i e)
 freezeSTArray source@(STArray lower upper size _) = do
   destination <- newRawSTArray (lower, upper) size arrEleBottom
   copyMutable 0 size source destination
   unsafeFreezeSTArray destination
 
+-- | Make an immutable array from a mutable array without a copy.
+-- Do not write to the mutable array after this call.
 unsafeFreezeSTArray :: STArray s i e -> ST s (Array i e)
 unsafeFreezeSTArray (STArray lower upper size mutable#) =
   ST
@@ -440,12 +521,15 @@ unsafeFreezeSTArray (STArray lower upper size mutable#) =
           (# nextState, immutable# #) -> (# nextState, Array lower upper size immutable# #)
     )
 
+-- | Make a mutable copy of an immutable array.
 thawSTArray :: Array i e -> ST s (STArray s i e)
 thawSTArray source = do
   destination <- newRawSTArray (bounds source) (numElements source) arrEleBottom
   copyImmutable 0 (numElements source) source destination
   return destination
 
+-- | Make a mutable array from an immutable array without a copy.
+-- Do not use the immutable array after this call.
 unsafeThawSTArray :: Array i e -> ST s (STArray s i e)
 unsafeThawSTArray (Array lower upper size immutable#) =
   ST
@@ -454,26 +538,40 @@ unsafeThawSTArray (Array lower upper size immutable#) =
           (# nextState, mutable# #) -> (# nextState, STArray lower upper size mutable# #)
     )
 
+-- | Fold the elements from the first slot to the last slot, with a function
+-- that takes the element and the result for the later elements.
 foldrElems :: (a -> b -> b) -> b -> Array i a -> b
 foldrElems combine initial array' = foldRightFrom 0 (numElements array') combine initial array'
 
+-- | Fold the elements from the first slot to the last slot, with a function
+-- that takes the result for the earlier elements and the element.
 foldlElems :: (b -> a -> b) -> b -> Array i a -> b
 foldlElems combine initial array' = foldLeftFrom 0 (numElements array') combine initial array'
 
+-- | Fold the elements from the last slot to the first slot.
+-- The loop starts at the last slot and keeps an accumulator.
 foldrElems' :: (a -> b -> b) -> b -> Array i a -> b
 foldrElems' combine initial array' =
   strictFoldRightFrom (numElements array' - 1) combine initial array'
 
+-- | Fold the elements from the first slot to the last slot.
+-- The loop keeps an accumulator.
 foldlElems' :: (b -> a -> b) -> b -> Array i a -> b
 foldlElems' combine initial array' =
   strictFoldLeftFrom 0 (numElements array') combine initial array'
 
+-- | Fold the elements from the first slot to the last slot, with no initial
+-- value. For an empty array, this function raises the error
+-- @foldr1: empty Array@.
 foldl1Elems :: (a -> a -> a) -> Array i a -> a
 foldl1Elems combine array' =
   case numElements array' == 0 of
     True -> emptyFold
     False -> foldLeftFrom 1 (numElements array') combine (unsafeAt array' 0) array'
 
+-- | Fold the elements from the first slot to the last slot, with no initial
+-- value. For an empty array, this function raises the error
+-- @foldr1: empty Array@.
 foldr1Elems :: (a -> a -> a) -> Array i a -> a
 foldr1Elems combine array' =
   case numElements array' == 0 of

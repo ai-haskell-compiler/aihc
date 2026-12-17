@@ -15,21 +15,33 @@ where
 
 import GHC.Prim (Addr#, Char#, Int#, and#, chr#, indexWord8OffAddr#, int2Word#, ord#, uncheckedShiftRL#, word2Int#, word8ToWord#, (+#), (-#), (*#), (<#))
 
+-- | Get the general category of a character.
+-- The result is a category number.
 generalCategory# :: Char# -> Int#
 generalCategory# value = andInt# (classificationCode# (ord# value)) 31#
 
+-- | Test the Unicode Uppercase property of a character.
+-- The result is 1 if the property is set. Otherwise, it is 0.
 isUppercase# :: Char# -> Int#
 isUppercase# value = andInt# (shiftRightInt# (classificationCode# (ord# value)) 5#) 1#
 
+-- | Test the Unicode Lowercase property of a character.
+-- The result is 1 if the property is set. Otherwise, it is 0.
 isLowercase# :: Char# -> Int#
 isLowercase# value = andInt# (shiftRightInt# (classificationCode# (ord# value)) 6#) 1#
 
+-- | Convert a character to upper case with the simple Unicode mapping.
+-- A character with no mapping stays the same.
 unicodeToUpper :: Char# -> Char#
 unicodeToUpper value = chr# (applyMapping# 0# (ord# value))
 
+-- | Convert a character to lower case with the simple Unicode mapping.
+-- A character with no mapping stays the same.
 unicodeToLower :: Char# -> Char#
 unicodeToLower value = chr# (applyMapping# 1# (ord# value))
 
+-- | Convert a character to title case with the simple Unicode mapping.
+-- A character with no mapping stays the same.
 unicodeToTitle :: Char# -> Char#
 unicodeToTitle value = chr# (applyTitleMapping# (ord# value))
 

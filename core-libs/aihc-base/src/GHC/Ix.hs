@@ -1,3 +1,4 @@
+-- | The 'Ix' class for the types that index arrays.
 module GHC.Ix
   ( Ix (..),
     indexError,
@@ -9,12 +10,24 @@ import GHC.Tuple (Solo (..))
 import GHC.Word (Word16, Word32, Word64, Word8)
 import Prelude
 
+-- | The class of types that can index an array.
+-- A type has a range of indices between a lower bound and an upper bound.
 class (Ord a) => Ix a where
+  -- | The list of all indices between the bounds, in index order.
   range :: (a, a) -> [a]
+  -- | Find the position of an index in the range of the bounds.
+  -- The first index of the range has position 0.
+  -- If the index is not in the range, it raises an error.
   index :: (a, a) -> a -> Int
+  -- | Like 'index', but it does not check that the index is in the range.
+  -- The result for an index that is not in the range is not specified.
   unsafeIndex :: (a, a) -> a -> Int
+  -- | Return 'True' if the index is between the bounds.
   inRange :: (a, a) -> a -> Bool
+  -- | The number of indices between the bounds.
+  -- The default is 0 if the upper bound is not in the range.
   rangeSize :: (a, a) -> Int
+  -- | Like 'rangeSize', but the bounds must be a valid range.
   unsafeRangeSize :: (a, a) -> Int
 
   index bounds value =

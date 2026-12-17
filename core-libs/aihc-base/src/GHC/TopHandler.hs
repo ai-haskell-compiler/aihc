@@ -2,6 +2,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 
+-- | Top-level handlers that end the program and report an exception.
 module GHC.TopHandler
   ( flushStdHandles,
     runIO,
@@ -110,18 +111,30 @@ shutdownFlush = do
   yield
   flushStdHandles
 
+-- | Run an action. An exception that the action raises goes to 'topHandler'.
 runIO :: IO a -> IO a
 runIO action = catch action topHandler
 
+-- | Run an action. An exception that the action raises goes to
+-- 'topHandlerFastExit'.
 runIOFastExit :: IO a -> IO a
 runIOFastExit action = catch action topHandlerFastExit
 
+-- | Evaluate a value to weak head normal form and return it.
+-- An exception that the evaluation raises goes to 'topHandler'.
 runNonIO :: a -> IO a
 runNonIO value = catch (value `seq` return value) topHandler
 
+-- | Handle an exception that ends the program.
+-- It flushes the standard handles and then ends the process.
+-- 'ExitSuccess' gives status 0 and 'ExitFailure' gives its status.
+-- A broken pipe on the standard output gives status 0.
+-- Another exception goes to the uncaught exception handler and gives status 1.
 topHandler :: SomeException -> IO a
 topHandler exception = catch (handleException safeExit exception) topHandler
 
+-- | Handle an exception that ends the program.
+-- In this implementation it ends the process in the same way as 'topHandler'.
 topHandlerFastExit :: SomeException -> IO a
 topHandlerFastExit exception = catch (handleException fastExit exception) topHandlerFastExit
 
@@ -165,6 +178,7 @@ isStdoutBrokenPipe exception =
       Errno errno == ePIPE && handle == stdout
     _ -> False
 
+-- | Write the line @stack overflow@ to the standard error.
 reportStackOverflow :: IO ()
 reportStackOverflow = writeStderrLine "stack overflow"
 

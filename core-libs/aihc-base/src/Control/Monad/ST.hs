@@ -1,3 +1,4 @@
+-- | The strict state-transformer monad.
 module Control.Monad.ST
   ( ST,
     RealWorld,

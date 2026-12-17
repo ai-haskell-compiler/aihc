@@ -1,5 +1,6 @@
 {-# LANGUAGE MagicHash #-}
 
+-- | The 'Bounded' and 'Enum' classes, their instances, and the errors that they raise.
 module GHC.Enum
   ( Bounded (..),
     Enum (..),
@@ -56,9 +57,15 @@ import GHC.Tuple (Solo (..))
 import GHC.Types (Levity (..), Ordering (..), VecCount (..), VecElem (..), isTrue#)
 import GHC.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
 
+-- | The list of every value from the given value up to 'maxBound'.
+-- It is 'enumFromTo' with 'maxBound' as the last value.
 boundedEnumFrom :: (Enum a, Bounded a) => a -> [a]
 boundedEnumFrom value = enumFromTo value maxBound
 
+-- | The list that starts with the two values and keeps their step.
+-- If the second value is not less than the first, it ends at 'maxBound'.
+-- Otherwise it ends at 'minBound'.
+-- The comparison uses 'fromEnum'.
 boundedEnumFromThen :: (Enum a, Bounded a) => a -> a -> [a]
 boundedEnumFromThen first second =
   case fromEnum second >= fromEnum first of

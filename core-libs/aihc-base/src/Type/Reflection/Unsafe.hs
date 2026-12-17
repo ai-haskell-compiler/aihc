@@ -4,6 +4,7 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE ViewPatterns #-}
 
+-- | Functions that build type representations and type constructors directly.
 module Type.Reflection.Unsafe
   ( TyCon,
     mkTyCon,
@@ -38,6 +39,7 @@ mkTyCon package moduleName name =
 tyConKindArgs :: TyCon -> Int
 tyConKindArgs (TyCon _ _ kindArgs _) = kindArgs
 
+-- | The kind representation of a type constructor.
 tyConKindRep :: TyCon -> KindRep
 tyConKindRep (TyCon _ _ _ kindRep) = kindRep
 

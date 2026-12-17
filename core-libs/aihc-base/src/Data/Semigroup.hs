@@ -2,6 +2,7 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE StandaloneDeriving #-}
 
+-- | Semigroups and the newtype wrappers for them.
 module Data.Semigroup
   ( Semigroup (..),
     stimesMonoid,
@@ -60,22 +61,39 @@ cycle1 xs = xs'
 diff :: (Semigroup m) => m -> Endo m
 diff = Endo . (<>)
 
+-- | A semigroup that keeps the least value.
+-- '<>' is 'min'.
 newtype Min a = Min {getMin :: a}
   deriving newtype (Num)
 
+-- | A semigroup that keeps the greatest value.
+-- '<>' is 'max'.
 newtype Max a = Max {getMax :: a}
   deriving newtype (Num)
 
+-- | A semigroup that keeps the first value.
+-- '<>' returns its left argument.
 newtype First a = First {getFirst :: a}
 
+-- | A semigroup that keeps the last value.
+-- '<>' returns its right argument.
 newtype Last a = Last {getLast :: a}
 
+-- | A wrapper that makes a 'Monoid' into a 'Semigroup'.
+-- '<>' is 'mappend' of the wrapped type.
 newtype WrappedMonoid m = WrapMonoid {unwrapMonoid :: m}
 
+-- | A key and a value.
+-- Comparison uses only the key.
+-- For equal keys, 'min' and 'max' return the left argument.
 data Arg a b = Arg a b
 
+-- | A 'Min' of 'Arg' values.
+-- Use it to find the least key together with its value.
 type ArgMin a b = Min (Arg a b)
 
+-- | A 'Max' of 'Arg' values.
+-- Use it to find the greatest key together with its value.
 type ArgMax a b = Max (Arg a b)
 
 instance (Ord a) => Semigroup (Min a) where

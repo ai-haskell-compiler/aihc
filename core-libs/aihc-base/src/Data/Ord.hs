@@ -1,6 +1,7 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 
+-- | The 'Ord' class, 'Ordering', and helpers for comparison.
 module Data.Ord
   ( Ord (..),
     Ordering (..),
@@ -15,6 +16,8 @@ import GHC.Read.Lex (Lexeme (..))
 import Text.ParserCombinators.ReadPrec (prec, step)
 import Prelude
 
+-- | A wrapper that reverses the order of the type it holds.
+-- Use 'getDown' to get the value.
 newtype Down a = Down {getDown :: a}
   deriving newtype (Eq, Bounded, Enum, Num, Storable)
 
@@ -70,5 +73,6 @@ instance Foldable Down where
 instance Traversable Down where
   traverse f (Down value) = fmap Down (f value)
 
+-- | Compare two values by the results of a projection.
 comparing :: (Ord a) => (b -> a) -> b -> b -> Ordering
 comparing projection x y = compare (projection x) (projection y)

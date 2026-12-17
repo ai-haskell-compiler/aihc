@@ -1,5 +1,6 @@
 {-# LANGUAGE MagicHash #-}
 
+-- | Floating-point types, the classes for them, and the functions that convert and format them.
 module GHC.Float
   ( Double (..),
     Float (..),
@@ -352,21 +353,32 @@ castDoubleToWord64 (D# value) = W64# (castDoubleToWord64# value)
 castWord64ToDouble :: Word64 -> Double
 castWord64ToDouble (W64# value) = D# (castWord64ToDouble# value)
 
+-- | Convert an 'Int' to a 'Double'.
+-- A large value can lose precision.
 int2Double :: Int -> Double
 int2Double (I# value) = D# (int2Double# value)
 
+-- | Convert an 'Int' to a 'Float'.
+-- A large value can lose precision.
 int2Float :: Int -> Float
 int2Float (I# value) = F# (int2Float# value)
 
+-- | Convert a 'Double' to an 'Int' and remove the fraction.
+-- The result is not specified for NaN, infinity, or a value outside the range of 'Int'.
 double2Int :: Double -> Int
 double2Int (D# value) = I# (double2Int# value)
 
+-- | Convert a 'Float' to an 'Int' and remove the fraction.
+-- The result is not specified for NaN, infinity, or a value outside the range of 'Int'.
 float2Int :: Float -> Int
 float2Int (F# value) = I# (float2Int# value)
 
+-- | Convert a 'Double' to a 'Float'.
+-- The result can lose precision.
 double2Float :: Double -> Float
 double2Float (D# value) = F# (double2Float# value)
 
+-- | Convert a 'Float' to a 'Double'.
 float2Double :: Float -> Double
 float2Double (F# value) = D# (float2Double# value)
 

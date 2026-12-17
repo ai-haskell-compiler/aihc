@@ -2,6 +2,7 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE MagicHash #-}
 
+-- | Unique values.
 module Data.Unique
   ( Unique,
     newUnique,

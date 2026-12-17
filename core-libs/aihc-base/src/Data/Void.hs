@@ -1,3 +1,4 @@
+-- | The 'Void' type, which has no values.
 module Data.Void
   ( Void,
     absurd,
@@ -9,9 +10,13 @@ import GHC.Internal.Base (Void)
 import GHC.Internal.Exception.Type (Exception)
 import Prelude (Bool (..), Eq (..), Functor (..), Ord (..), Ordering (..), Read (..), Semigroup (..), Show (..), seq)
 
+-- | Make a value of any type from a 'Void' value.
+-- 'Void' has no values, so no program can call this function with a defined value.
 absurd :: Void -> a
 absurd impossible = impossible `seq` absurd impossible
 
+-- | Change the type of a functor that holds no values.
+-- This is @fmap absurd@.
 vacuous :: (Functor f) => f Void -> f a
 vacuous = fmap absurd
 

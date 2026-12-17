@@ -1,3 +1,4 @@
+-- | Re-export of the marshalling modules.
 module Foreign.Marshal
   ( module Foreign.Marshal.Alloc,
     module Foreign.Marshal.Array,

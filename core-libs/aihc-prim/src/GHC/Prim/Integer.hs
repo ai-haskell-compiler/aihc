@@ -96,10 +96,14 @@ import GHC.Prim
 -- | The type of integers with no limit on size. Arithmetic on an @Integer@
 -- never wraps around.
 data Integer
-  = IS Int#
-  | IP ByteArray#
-  | IN ByteArray#
+  = -- | A small integer. The value fits in an @Int#@.
+    IS Int#
+  | -- | A large positive integer. The array holds its magnitude.
+    IP ByteArray#
+  | -- | A large negative integer. The array holds its magnitude.
+    IN ByteArray#
 
+-- | Add two integers. Two small values add with no array.
 integerAdd :: Integer -> Integer -> Integer
 integerAdd left@(IS leftInt) right@(IS rightInt) =
   case addIntC# leftInt rightInt of
@@ -107,6 +111,7 @@ integerAdd left@(IS leftInt) right@(IS rightInt) =
     _ -> addLargeIntegers left right
 integerAdd left right = addLargeIntegers left right
 
+-- | Subtract the second integer from the first integer. Two small values subtract with no array.
 integerSub :: Integer -> Integer -> Integer
 integerSub left@(IS leftInt) right@(IS rightInt) =
   case subIntC# leftInt rightInt of
@@ -192,6 +197,7 @@ integerFromLimbPair# sign high low =
     1# -> allocateWordInteger# sign low
     _ -> allocateTwoWordInteger# sign high low
 
+-- | Multiply two integers.
 integerMul :: Integer -> Integer -> Integer
 integerMul (IS left) (IS right) = multiplySmall# left right
 integerMul left right = multiplyLarge left right
@@ -260,6 +266,7 @@ foreign import prim aihcLimbsMul# :: MutableByteArray# s -> Int# -> ByteArray# -
 
 foreign import prim aihcLimbsMulAdd# :: MutableByteArray# s -> Int# -> ByteArray# -> Int# -> Int# -> Word# -> State# s -> (# State# s, Word# #)
 
+-- | Negate an integer. The result has the canonical form.
 integerNegate :: Integer -> Integer
 integerNegate (IP magnitude) = negatePositiveMagnitude# magnitude
 integerNegate (IN magnitude) = IP magnitude
@@ -287,6 +294,7 @@ negatedMinimumInt :: Integer
 negatedMinimumInt = allocateWordInteger# 1# (uncheckedShiftL# (int2Word# 1#) 63#)
 {-# NOINLINE negatedMinimumInt #-}
 
+-- | Get the absolute value of an integer.
 integerAbs :: Integer -> Integer
 integerAbs (IN magnitude) = IP magnitude
 integerAbs value@(IS small) =
@@ -295,9 +303,13 @@ integerAbs value@(IS small) =
     _ -> integerNegate value
 integerAbs value = value
 
+-- | Get the sign of an integer as an integer.
+-- The result is -1, 0 or 1.
 integerSignum :: Integer -> Integer
 integerSignum value = IS (signInteger# value)
 
+-- | Do a bitwise AND of two integers.
+-- A negative value acts as an infinite two's complement number.
 integerAnd :: Integer -> Integer -> Integer
 integerAnd (IS 0#) _ = IS 0#
 integerAnd (IS left) (IS right) = IS (word2Int# (and# (int2Word# left) (int2Word# right)))
@@ -318,6 +330,8 @@ integerAndLarge left right =
         0# -> IS 0#
         _ -> negativeFromComplement (positiveBitwise# 1# (integerPredecessorMagnitude left) (integerPredecessorMagnitude right))
 
+-- | Do a bitwise OR of two integers.
+-- A negative value acts as an infinite two's complement number.
 integerOr :: Integer -> Integer -> Integer
 integerOr (IS left) (IS right) = IS (word2Int# (or# (int2Word# left) (int2Word# right)))
 integerOr left right =
@@ -334,6 +348,8 @@ integerOr left right =
         0# -> left
         _ -> negativeFromComplement (positiveBitwise# 0# (integerPredecessorMagnitude left) (integerPredecessorMagnitude right))
 
+-- | Do a bitwise exclusive OR of two integers.
+-- A negative value acts as an infinite two's complement number.
 integerXor :: Integer -> Integer -> Integer
 integerXor (IS left) (IS right) = IS (word2Int# (xor# (int2Word# left) (int2Word# right)))
 integerXor left right =
@@ -350,16 +366,22 @@ integerXor left right =
         0# -> left
         _ -> positiveBitwise# 2# (integerPredecessorMagnitude left) (integerPredecessorMagnitude right)
 
+-- | Do a bitwise complement of an integer.
+-- The result is the negation of the value, minus 1.
 integerComplement :: Integer -> Integer
 integerComplement (IS value) = IS (word2Int# (not# (int2Word# value)))
 integerComplement value = integerSub (integerNegate value) (IS 1#)
 
+-- | Make the integer with only the given bit set.
+-- A negative bit number gives 0.
 integerBit# :: Int# -> Integer
 integerBit# amount =
   case amount <# 0# of
     1# -> IS 0#
     _ -> integerShiftL# (IS 1#) amount
 
+-- | Test one bit of an integer. The result is 1 if the bit is set.
+-- Otherwise, it is 0. A negative bit number gives 0.
 integerTestBit# :: Integer -> Int# -> Int#
 integerTestBit# value amount =
   case amount <# 0# of
@@ -372,6 +394,7 @@ integerTestBit# value amount =
             _ -> 0#
         _ -> testMagnitudeBit# value amount
 
+-- | Shift an integer left by a number of bits.
 integerShiftL# :: Integer -> Int# -> Integer
 integerShiftL# value 0# = value
 integerShiftL# value amount =
@@ -382,6 +405,8 @@ integerShiftL# value amount =
         0# -> IS 0#
         sign -> integerFromMagnitude# sign (shiftMagnitudeL# value amount)
 
+-- | Shift an integer right by a number of bits.
+-- The shift keeps the sign and rounds toward negative infinity.
 integerShiftR# :: Integer -> Int# -> Integer
 integerShiftR# value 0# = value
 integerShiftR# value@(IS small) amount =
@@ -403,6 +428,8 @@ integerShiftR# value amount =
         1# -> integerFromMagnitude# 1# (shiftMagnitudeR# value amount)
         _ -> negativeFromComplement (integerFromMagnitude# 1# (shiftMagnitudeR# (integerPredecessorMagnitude value) amount))
 
+-- | Count the set bits of an integer.
+-- For a negative value, the result is the negated count of the set bits of its magnitude.
 integerPopCount# :: Integer -> Int#
 integerPopCount# (IS small) =
   let count = word2Int# (popCnt# (absoluteIntWord# small))
@@ -567,6 +594,8 @@ popCountMagnitude# magnitude count index total =
     1# -> total
     _ -> popCountMagnitude# magnitude count (index +# 1#) (total +# word2Int# (popCnt# (indexWordArray# magnitude index)))
 
+-- | Convert an integer to an Int#.
+-- A value that is too large keeps only its low 64 bits.
 integerToInt# :: Integer -> Int#
 integerToInt# (IS value) = value
 integerToInt# (IP magnitude) = word2Int# (indexWordArray# magnitude 0#)
@@ -655,6 +684,9 @@ logBaseStep# value power =
                   case integerQuotRem rest power of
                     (quotient, _) -> (# quotient, plusWord# doubled (int2Word# 1#) #)
 
+-- | Divide the first integer by the second integer.
+-- Return the quotient and the remainder. The quotient rounds toward zero.
+-- The remainder has the sign of the numerator.
 integerQuotRem :: Integer -> Integer -> (Integer, Integer)
 integerQuotRem numerator denominator =
   case signInteger# denominator of
@@ -687,8 +719,8 @@ positiveQuotRem dividend divisor =
             (# quotient, remainder #) -> (integerFromMagnitude# 1# quotient, integerFromMagnitude# 1# remainder)
     _ -> (IS 0#, dividend)
 
--- | Divide magnitudes without a quotient array. The remainder has the
--- sign of the numerator.
+-- | Get the remainder of the division of two integers.
+-- The quotient rounds toward zero.
 integerRem :: Integer -> Integer -> Integer
 integerRem (IP magnitude) (IS denominator) =
   case denominator of
@@ -707,6 +739,8 @@ integerRem numerator denominator =
         1# -> signedRemainder (signInteger# numerator) (positiveRemainder numerator denominator)
         _ -> numerator
 
+-- | Divide the magnitudes of two integers without a quotient array.
+-- The result is the remainder of the magnitudes. It is not negative.
 positiveRemainder :: Integer -> Integer -> Integer
 positiveRemainder dividend divisor =
   case magnitudeSize# divisor of
@@ -903,6 +937,9 @@ unnormalizeRemainder# magnitude count shift index state =
 integerDivisionByZero :: a
 integerDivisionByZero = integerDivisionByZero
 
+-- | Divide an integer by a word.
+-- Return the quotient as an integer and the remainder as a word.
+-- The quotient rounds toward zero.
 integerQuotRemWord# :: Integer -> Word# -> (# Integer, Word# #)
 integerQuotRemWord# (IS 0#) _ = (# IS 0#, int2Word# 0# #)
 integerQuotRemWord# value@(IS small) divisor =
@@ -1286,6 +1323,9 @@ freezeTrimmed# mutable usedWords state =
       case unsafeFreezeByteArray# mutable state1 of
         (# _, magnitude #) -> magnitude
 
+-- | Make an integer from a sign and a magnitude array.
+-- The sign 1 is positive, and each other sign is negative.
+-- The result has the canonical form.
 integerFromMagnitude# :: Int# -> ByteArray# -> Integer
 integerFromMagnitude# sign magnitude =
   case wordCount# magnitude of
@@ -1318,6 +1358,9 @@ integerFromLimbs# sign limbs count =
 -- each literal.
 {-# NOINLINE integerFromLimbs# #-}
 
+-- | Make an integer from a sign and two limbs.
+-- The sign 1 is positive, and each other sign is negative.
+-- The first limb is the high limb. The result has the canonical form.
 integerFromTwoWords# :: Int# -> Word# -> Word# -> Integer
 integerFromTwoWords# sign high low =
   case eqWord# high (int2Word# 0#) of

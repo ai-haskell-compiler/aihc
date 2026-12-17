@@ -1,3 +1,4 @@
+-- | Byte order of the target.
 module GHC.ByteOrder
   ( ByteOrder (..),
     targetByteOrder,
@@ -6,6 +7,9 @@ where
 
 import Prelude (Bool (..), Eq (..), Ord (..), Ordering (..), Show (..), showString)
 
+-- | The byte order of a machine.
+-- 'BigEndian' puts the most significant byte first.
+-- 'LittleEndian' puts the least significant byte first.
 data ByteOrder
   = BigEndian
   | LittleEndian

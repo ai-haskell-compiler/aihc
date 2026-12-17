@@ -1,5 +1,6 @@
 {-# LANGUAGE ExistentialQuantification #-}
 
+-- | Exception types and operations to throw, catch, and handle them.
 module Control.Exception
   ( module Control.Exception.Base,
     ExceptionWithContext (..),

@@ -1,5 +1,6 @@
 {-# LANGUAGE MagicHash #-}
 
+-- | The type of fingerprints.
 module GHC.Fingerprint.Type (Fingerprint (..)) where
 
 import Data.Bits (shiftL, shiftR, (.|.))
@@ -22,6 +23,9 @@ import GHC.Prim
 import GHC.Word (Word64 (W64#), Word8)
 import Prelude
 
+-- | A fingerprint of 128 bits, as two 64-bit words.
+-- The 'Show' instance gives 32 lower-case hexadecimal digits,
+-- the first word and then the second word.
 data Fingerprint = Fingerprint {-# UNPACK #-} !Word64 {-# UNPACK #-} !Word64
 
 instance Eq Fingerprint where

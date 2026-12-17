@@ -1,3 +1,4 @@
+-- | The 'Read' class and the functions that read values from strings.
 module Text.Read
   ( Read (..),
     ReadS,

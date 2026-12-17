@@ -56,13 +56,16 @@ type IOError = IOException
 
 -- | The process exit status shared with "System.Exit".
 data ExitCode
+  -- | The program ends with success.
   = ExitSuccess
+  -- | The program ends with failure. The number is the exit status.
   | ExitFailure Int
   deriving stock (Eq, Ord, Read, Show)
 
 instance Exception ExitCode where
   displayException = show
 
+-- | The exception for a thread that blocks on an 'MVar' operation and can never continue.
 data BlockedIndefinitelyOnMVar = BlockedIndefinitelyOnMVar
 
 instance Exception BlockedIndefinitelyOnMVar
@@ -70,9 +73,11 @@ instance Exception BlockedIndefinitelyOnMVar
 instance Show BlockedIndefinitelyOnMVar where
   showsPrec _ BlockedIndefinitelyOnMVar = showString "thread blocked indefinitely in an MVar operation"
 
+-- | 'BlockedIndefinitelyOnMVar' as a 'SomeException'.
 blockedIndefinitelyOnMVar :: SomeException
 blockedIndefinitelyOnMVar = toException BlockedIndefinitelyOnMVar
 
+-- | The exception for a thread that blocks in an STM transaction and can never continue.
 data BlockedIndefinitelyOnSTM = BlockedIndefinitelyOnSTM
 
 instance Exception BlockedIndefinitelyOnSTM
@@ -80,9 +85,11 @@ instance Exception BlockedIndefinitelyOnSTM
 instance Show BlockedIndefinitelyOnSTM where
   showsPrec _ BlockedIndefinitelyOnSTM = showString "thread blocked indefinitely in an STM transaction"
 
+-- | 'BlockedIndefinitelyOnSTM' as a 'SomeException'.
 blockedIndefinitelyOnSTM :: SomeException
 blockedIndefinitelyOnSTM = toException BlockedIndefinitelyOnSTM
 
+-- | The exception that stands for a deadlock between threads.
 data Deadlock = Deadlock
 
 instance Exception Deadlock
@@ -99,6 +106,7 @@ instance Exception FixIOException
 instance Show FixIOException where
   showsPrec _ FixIOException = showString "cyclic evaluation in fixIO"
 
+-- | The asynchronous exception for a thread that goes over its allocation limit.
 data AllocationLimitExceeded = AllocationLimitExceeded
 
 instance Exception AllocationLimitExceeded where
@@ -108,9 +116,12 @@ instance Exception AllocationLimitExceeded where
 instance Show AllocationLimitExceeded where
   showsPrec _ AllocationLimitExceeded = showString "allocation limit exceeded"
 
+-- | 'AllocationLimitExceeded' as a 'SomeException'.
 allocationLimitExceeded :: SomeException
 allocationLimitExceeded = toException AllocationLimitExceeded
 
+-- | The exception for a failed assertion.
+-- The text is the message.
 newtype AssertionFailed = AssertionFailed String
 
 instance Exception AssertionFailed
@@ -134,9 +145,13 @@ instance Show SomeAsyncException where
 
 instance Exception SomeAsyncException
 
+-- | Wrap the exception in 'SomeAsyncException' and convert it to 'SomeException'.
+-- Use it as 'toException' for an asynchronous exception type.
 asyncExceptionToException :: (Exception e) => e -> SomeException
 asyncExceptionToException = toException . SomeAsyncException
 
+-- | Get an exception of type @e@ from a 'SomeException' that holds a 'SomeAsyncException'.
+-- Return 'Nothing' if the value does not hold one or if the type is different.
 asyncExceptionFromException :: (Exception e) => SomeException -> Maybe e
 asyncExceptionFromException exception =
   case fromException exception of
@@ -145,10 +160,15 @@ asyncExceptionFromException exception =
       case wrapped of
         SomeAsyncException inner -> cast inner
 
+-- | An asynchronous exception that the runtime or another thread can raise.
 data AsyncException
+  -- | The stack of the thread is too large.
   = StackOverflow
+  -- | The heap is too large.
   | HeapOverflow
+  -- | Another thread asks this thread to stop.
   | ThreadKilled
+  -- | The user interrupts the program.
   | UserInterrupt
 
 asyncExceptionTag :: AsyncException -> Int
@@ -173,14 +193,20 @@ instance Show AsyncException where
   showsPrec _ ThreadKilled = showString "thread killed"
   showsPrec _ UserInterrupt = showString "user interrupt"
 
+-- | 'StackOverflow' as a 'SomeException'.
 stackOverflow :: SomeException
 stackOverflow = toException StackOverflow
 
+-- | 'HeapOverflow' as a 'SomeException'.
 heapOverflow :: SomeException
 heapOverflow = toException HeapOverflow
 
+-- | An exception for an array operation.
+-- The text of each constructor is a message.
 data ArrayException
+  -- | An index is outside the bounds of the array.
   = IndexOutOfBounds String
+  -- | The array element at the index has no value.
   | UndefinedElement String
 
 instance Eq ArrayException where

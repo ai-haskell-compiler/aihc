@@ -283,6 +283,8 @@ instance TestEquality SChar where
 withKnownChar :: forall c r. SChar c -> ((KnownChar c) => r) -> r
 withKnownChar (UnsafeSChar value) = withDict @(KnownChar c) value
 
+-- | Join two symbols. The compiler computes the result for two literals.
+-- It also reduces if one argument is the empty symbol.
 type AppendSymbol :: Symbol -> Symbol -> Symbol
 type family AppendSymbol a b
 
@@ -306,14 +308,23 @@ type family UnconsSymbolHead s
 type UnconsSymbolTail :: Symbol -> Symbol
 type family UnconsSymbolTail s
 
+-- | Compare two symbols as text. The result is a promoted 'Ordering'.
+-- The compiler computes it for two literals. Otherwise it is stuck.
 type CmpSymbol :: Symbol -> Symbol -> Ordering
 type family CmpSymbol a b
 
+-- | Compare two characters by code point. The result is a promoted 'Ordering'.
+-- The compiler computes it for two literals. Otherwise it is stuck.
 type CmpChar :: Char -> Char -> Ordering
 type family CmpChar a b
 
+-- | The code point of a character literal, as a natural number.
+-- The compiler computes it for a literal. Otherwise it is stuck.
 type CharToNat :: Char -> Nat
 type family CharToNat c
 
+-- | The character with a given code point.
+-- The compiler computes it for a literal that is not more than 0x10FFFF.
+-- Otherwise it is stuck.
 type NatToChar :: Nat -> Char
 type family NatToChar n

@@ -168,6 +168,7 @@ import GHC.Ptr (Ptr, nullPtr)
 import GHC.Real (fromIntegral)
 import GHC.Show (Show (..))
 
+-- | An error number of the C library.
 newtype Errno = Errno CInt
   deriving newtype (Eq)
 
@@ -176,303 +177,405 @@ newtype Errno = Errno CInt
 eOK :: Errno
 eOK = Errno 0
 
+-- | The errno value for an operation that the process may not do.
 ePERM :: Errno
 ePERM = Errno cErrnoPERM
 
+-- | The errno value for a file or directory that does not exist.
 eNOENT :: Errno
 eNOENT = Errno cErrnoNOENT
 
+-- | The errno value for a process that does not exist.
 eSRCH :: Errno
 eSRCH = Errno cErrnoSRCH
 
+-- | The errno value for a call that the system interrupted.
 eINTR :: Errno
 eINTR = Errno cErrnoINTR
 
+-- | The errno value for an input or output error.
 eIO :: Errno
 eIO = Errno cErrnoIO
 
+-- | The errno value for a device or address that does not exist.
 eNXIO :: Errno
 eNXIO = Errno cErrnoNXIO
 
+-- | The errno value for an argument list that is too long.
 e2BIG :: Errno
 e2BIG = Errno cErrno2BIG
 
+-- | The errno value for a file that has a wrong format for execution.
 eNOEXEC :: Errno
 eNOEXEC = Errno cErrnoNOEXEC
 
+-- | The errno value for a file descriptor that is not valid.
 eBADF :: Errno
 eBADF = Errno cErrnoBADF
 
+-- | The errno value for a process that has no child process.
 eCHILD :: Errno
 eCHILD = Errno cErrnoCHILD
 
+-- | The errno value for a call that would cause a resource deadlock.
 eDEADLK :: Errno
 eDEADLK = Errno cErrnoDEADLK
 
+-- | The errno value for a call that has no memory available.
 eNOMEM :: Errno
 eNOMEM = Errno cErrnoNOMEM
 
+-- | The errno value for a call that the file permissions do not allow.
 eACCES :: Errno
 eACCES = Errno cErrnoACCES
 
+-- | The errno value for an address that is not valid.
 eFAULT :: Errno
 eFAULT = Errno cErrnoFAULT
 
+-- | The errno value for a call that needs a block device.
 eNOTBLK :: Errno
 eNOTBLK = Errno cErrnoNOTBLK
 
+-- | The errno value for a resource that is in use.
 eBUSY :: Errno
 eBUSY = Errno cErrnoBUSY
 
+-- | The errno value for a file that already exists.
 eEXIST :: Errno
 eEXIST = Errno cErrnoEXIST
 
+-- | The errno value for a link between two different file systems.
 eXDEV :: Errno
 eXDEV = Errno cErrnoXDEV
 
+-- | The errno value for a device that does not support the operation.
 eNODEV :: Errno
 eNODEV = Errno cErrnoNODEV
 
+-- | The errno value for a path part that is not a directory.
 eNOTDIR :: Errno
 eNOTDIR = Errno cErrnoNOTDIR
 
+-- | The errno value for a path that names a directory when the call needs a file.
 eISDIR :: Errno
 eISDIR = Errno cErrnoISDIR
 
+-- | The errno value for an argument that is not valid.
 eINVAL :: Errno
 eINVAL = Errno cErrnoINVAL
 
+-- | The errno value for a system that has too many open files.
 eNFILE :: Errno
 eNFILE = Errno cErrnoNFILE
 
+-- | The errno value for a process that has too many open files.
 eMFILE :: Errno
 eMFILE = Errno cErrnoMFILE
 
+-- | The errno value for a call that needs a terminal device.
 eNOTTY :: Errno
 eNOTTY = Errno cErrnoNOTTY
 
+-- | The errno value for a program file that is in use.
 eTXTBSY :: Errno
 eTXTBSY = Errno cErrnoTXTBSY
 
+-- | The errno value for a file that is too large.
 eFBIG :: Errno
 eFBIG = Errno cErrnoFBIG
 
+-- | The errno value for a device that has no space left.
 eNOSPC :: Errno
 eNOSPC = Errno cErrnoNOSPC
 
+-- | The errno value for a seek on a pipe or a socket.
 eSPIPE :: Errno
 eSPIPE = Errno cErrnoSPIPE
 
+-- | The errno value for a write to a read-only file system.
 eROFS :: Errno
 eROFS = Errno cErrnoROFS
 
+-- | The errno value for a file that has too many links.
 eMLINK :: Errno
 eMLINK = Errno cErrnoMLINK
 
+-- | The errno value for a write to a pipe that has no reader.
 ePIPE :: Errno
 ePIPE = Errno cErrnoPIPE
 
+-- | The errno value for a numeric argument that is out of the domain of the function.
 eDOM :: Errno
 eDOM = Errno cErrnoDOM
 
+-- | The errno value for a numeric result that is too large.
 eRANGE :: Errno
 eRANGE = Errno cErrnoRANGE
 
+-- | The errno value for a resource that is not available now, so the caller can try again.
 eAGAIN :: Errno
 eAGAIN = Errno cErrnoAGAIN
 
+-- | The errno value for an operation that is in progress now.
 eINPROGRESS :: Errno
 eINPROGRESS = Errno cErrnoINPROGRESS
 
+-- | The errno value for an operation that is already in progress.
 eALREADY :: Errno
 eALREADY = Errno cErrnoALREADY
 
+-- | The errno value for a socket operation on a file that is not a socket.
 eNOTSOCK :: Errno
 eNOTSOCK = Errno cErrnoNOTSOCK
 
+-- | The errno value for a call that needs a destination address.
 eDESTADDRREQ :: Errno
 eDESTADDRREQ = Errno cErrnoDESTADDRREQ
 
+-- | The errno value for a message that is too long.
 eMSGSIZE :: Errno
 eMSGSIZE = Errno cErrnoMSGSIZE
 
+-- | The errno value for a protocol that has the wrong type for the socket.
 ePROTOTYPE :: Errno
 ePROTOTYPE = Errno cErrnoPROTOTYPE
 
+-- | The errno value for a protocol option that is not available.
 eNOPROTOOPT :: Errno
 eNOPROTOOPT = Errno cErrnoNOPROTOOPT
 
+-- | The errno value for a protocol that the system does not support.
 ePROTONOSUPPORT :: Errno
 ePROTONOSUPPORT = Errno cErrnoPROTONOSUPPORT
 
+-- | The errno value for a socket type that the system does not support.
 eSOCKTNOSUPPORT :: Errno
 eSOCKTNOSUPPORT = Errno cErrnoSOCKTNOSUPPORT
 
+-- | The errno value for an operation that the system does not support.
 eNOTSUP :: Errno
 eNOTSUP = Errno cErrnoNOTSUP
 
+-- | The errno value for a protocol family that the system does not support.
 ePFNOSUPPORT :: Errno
 ePFNOSUPPORT = Errno cErrnoPFNOSUPPORT
 
+-- | The errno value for an address family that the system does not support.
 eAFNOSUPPORT :: Errno
 eAFNOSUPPORT = Errno cErrnoAFNOSUPPORT
 
+-- | The errno value for an address that is already in use.
 eADDRINUSE :: Errno
 eADDRINUSE = Errno cErrnoADDRINUSE
 
+-- | The errno value for an address that the system cannot assign.
 eADDRNOTAVAIL :: Errno
 eADDRNOTAVAIL = Errno cErrnoADDRNOTAVAIL
 
+-- | The errno value for a network that is down.
 eNETDOWN :: Errno
 eNETDOWN = Errno cErrnoNETDOWN
 
+-- | The errno value for a network that the system cannot reach.
 eNETUNREACH :: Errno
 eNETUNREACH = Errno cErrnoNETUNREACH
 
+-- | The errno value for a connection that the network reset.
 eNETRESET :: Errno
 eNETRESET = Errno cErrnoNETRESET
 
+-- | The errno value for a connection that the software aborted.
 eCONNABORTED :: Errno
 eCONNABORTED = Errno cErrnoCONNABORTED
 
+-- | The errno value for a connection that the other side reset.
 eCONNRESET :: Errno
 eCONNRESET = Errno cErrnoCONNRESET
 
+-- | The errno value for a call that has no buffer space available.
 eNOBUFS :: Errno
 eNOBUFS = Errno cErrnoNOBUFS
 
+-- | The errno value for a socket that is already connected.
 eISCONN :: Errno
 eISCONN = Errno cErrnoISCONN
 
+-- | The errno value for a socket that is not connected.
 eNOTCONN :: Errno
 eNOTCONN = Errno cErrnoNOTCONN
 
+-- | The errno value for a send on a socket that is shut down.
 eSHUTDOWN :: Errno
 eSHUTDOWN = Errno cErrnoSHUTDOWN
 
+-- | The errno value for a call that has too many references.
 eTOOMANYREFS :: Errno
 eTOOMANYREFS = Errno cErrnoTOOMANYREFS
 
+-- | The errno value for an operation that timed out.
 eTIMEDOUT :: Errno
 eTIMEDOUT = Errno cErrnoTIMEDOUT
 
+-- | The errno value for a connection that the other side refused.
 eCONNREFUSED :: Errno
 eCONNREFUSED = Errno cErrnoCONNREFUSED
 
+-- | The errno value for a path that has too many levels of symbolic links.
 eLOOP :: Errno
 eLOOP = Errno cErrnoLOOP
 
+-- | The errno value for a file name that is too long.
 eNAMETOOLONG :: Errno
 eNAMETOOLONG = Errno cErrnoNAMETOOLONG
 
+-- | The errno value for a host that is down.
 eHOSTDOWN :: Errno
 eHOSTDOWN = Errno cErrnoHOSTDOWN
 
+-- | The errno value for a host that the system cannot reach.
 eHOSTUNREACH :: Errno
 eHOSTUNREACH = Errno cErrnoHOSTUNREACH
 
+-- | The errno value for a directory that is not empty.
 eNOTEMPTY :: Errno
 eNOTEMPTY = Errno cErrnoNOTEMPTY
 
+-- | The errno value for a system that has too many processes.
 ePROCLIM :: Errno
 ePROCLIM = Errno cErrnoPROCLIM
 
+-- | The errno value for a system that has too many users.
 eUSERS :: Errno
 eUSERS = Errno cErrnoUSERS
 
+-- | The errno value for a disk quota that the call exceeded.
 eDQUOT :: Errno
 eDQUOT = Errno cErrnoDQUOT
 
+-- | The errno value for a stale file handle of a network file system.
 eSTALE :: Errno
 eSTALE = Errno cErrnoSTALE
 
+-- | The errno value for a path that has too many levels of remote file systems.
 eREMOTE :: Errno
 eREMOTE = Errno cErrnoREMOTE
 
+-- | The errno value for a remote procedure call structure that is not valid.
 eBADRPC :: Errno
 eBADRPC = Errno cErrnoBADRPC
 
+-- | The errno value for a remote procedure call version that is wrong.
 eRPCMISMATCH :: Errno
 eRPCMISMATCH = Errno cErrnoRPCMISMATCH
 
+-- | The errno value for a remote procedure call program that is not available.
 ePROGUNAVAIL :: Errno
 ePROGUNAVAIL = Errno cErrnoPROGUNAVAIL
 
+-- | The errno value for a remote procedure call program version that is wrong.
 ePROGMISMATCH :: Errno
 ePROGMISMATCH = Errno cErrnoPROGMISMATCH
 
+-- | The errno value for a procedure that the remote program does not have.
 ePROCUNAVAIL :: Errno
 ePROCUNAVAIL = Errno cErrnoPROCUNAVAIL
 
+-- | The errno value for a call that has no locks available.
 eNOLCK :: Errno
 eNOLCK = Errno cErrnoNOLCK
 
+-- | The errno value for a function that the system does not implement.
 eNOSYS :: Errno
 eNOSYS = Errno cErrnoNOSYS
 
+-- | The errno value for a file that has an inappropriate type or format.
 eFTYPE :: Errno
 eFTYPE = Errno cErrnoFTYPE
 
+-- | The errno value for an identifier that the system removed.
 eIDRM :: Errno
 eIDRM = Errno cErrnoIDRM
 
+-- | The errno value for a message of the wanted type that is not available.
 eNOMSG :: Errno
 eNOMSG = Errno cErrnoNOMSG
 
+-- | The errno value for an operation that the socket does not support.
 eOPNOTSUPP :: Errno
 eOPNOTSUPP = Errno cErrnoOPNOTSUPP
 
+-- | The errno value for a byte sequence that is not valid.
 eILSEQ :: Errno
 eILSEQ = Errno cErrnoILSEQ
 
+-- | The errno value for a message that is not valid.
 eBADMSG :: Errno
 eBADMSG = Errno cErrnoBADMSG
 
+-- | The errno value for a multihop attempt.
 eMULTIHOP :: Errno
 eMULTIHOP = Errno cErrnoMULTIHOP
 
+-- | The errno value for a call that has no message available.
 eNODATA :: Errno
 eNODATA = Errno cErrnoNODATA
 
+-- | The errno value for a link that the system severed.
 eNOLINK :: Errno
 eNOLINK = Errno cErrnoNOLINK
 
+-- | The errno value for a call that has no STREAM resources available.
 eNOSR :: Errno
 eNOSR = Errno cErrnoNOSR
 
+-- | The errno value for a file that is not a STREAM.
 eNOSTR :: Errno
 eNOSTR = Errno cErrnoNOSTR
 
+-- | The errno value for a protocol error.
 ePROTO :: Errno
 ePROTO = Errno cErrnoPROTO
 
+-- | The errno value for a STREAM ioctl call that timed out.
 eTIME :: Errno
 eTIME = Errno cErrnoTIME
 
+-- | The errno value for an advertise error.
 eADV :: Errno
 eADV = Errno cErrnoADV
 
+-- | The errno value for a communication error on send.
 eCOMM :: Errno
 eCOMM = Errno cErrnoCOMM
 
+-- | The errno value for a mount of a dirty file system.
 eDIRTY :: Errno
 eDIRTY = Errno cErrnoDIRTY
 
+-- | The errno value for a machine that is not on the network.
 eNONET :: Errno
 eNONET = Errno cErrnoNONET
 
+-- | The errno value for a remote address that changed.
 eREMCHG :: Errno
 eREMCHG = Errno cErrnoREMCHG
 
+-- | The errno value for an object that is remote.
 eRREMOTE :: Errno
 eRREMOTE = Errno cErrnoRREMOTE
 
+-- | The errno value for an srmount error.
 eSRMNT :: Errno
 eSRMNT = Errno cErrnoSRMNT
 
+-- | The errno value for a call that would block.
 eWOULDBLOCK :: Errno
 eWOULDBLOCK = Errno cErrnoWOULDBLOCK
 
+-- | Test if an error number is valid on this platform.
+-- The value -1 stands for an error that the platform does not have.
+-- This function returns 'False' for that value.
 isValidErrno :: Errno -> Bool
 isValidErrno (Errno value) = value /= negate 1
 

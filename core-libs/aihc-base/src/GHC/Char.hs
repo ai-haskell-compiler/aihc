@@ -1,5 +1,6 @@
 {-# LANGUAGE MagicHash #-}
 
+-- | Operations on characters.
 module GHC.Char
   ( chr,
     eqChar,
@@ -12,6 +13,8 @@ import GHC.Internal.Char (Char (C#))
 import GHC.Prim (chr#, ord#, (/=#), (==#))
 import GHC.Types (Bool, isTrue#)
 
+-- | Make a 'Char' from its code point.
+-- This function does not check the range of the code point.
 chr :: Int -> Char
 chr (I# value) = C# (chr# value)
 

@@ -116,8 +116,12 @@ type ModifierParser = String -> FormatParse
 
 -- | A type that @printf@ can render.
 class PrintfArg a where
+  -- | Make the formatter that renders the value.
   formatArg :: a -> FieldFormatter
 
+  -- | Take the modifiers and the conversion character off a format string.
+  -- The default takes the first character as the conversion character.
+  -- It has no modifiers. An empty format string raises an error.
   parseFormat :: a -> ModifierParser
   parseFormat _ format =
     case format of
@@ -126,7 +130,9 @@ class PrintfArg a where
 
 -- | A character-like type, so that a formatter can work on any string.
 class IsChar c where
+  -- | Convert the value to a 'Char'.
   toChar :: c -> Char
+  -- | Convert a 'Char' to the value.
   fromChar :: Char -> c
 
 instance IsChar Char where
@@ -344,18 +350,23 @@ charCount :: String -> Int
 charCount [] = 0
 charCount (_ : rest) = 1 + charCount rest
 
+-- | Raise an error with the text @printf: @ and the message.
 perror :: String -> a
 perror message = errorWithoutStackTrace ("printf: " ++ message)
 
+-- | Raise an error for a conversion character that the argument cannot use.
 errorBadFormat :: Char -> a
 errorBadFormat conversion = perror ("bad formatting char " ++ show conversion)
 
+-- | Raise an error for a format string that ends too early.
 errorShortFormat :: a
 errorShortFormat = perror "formatting string ended prematurely"
 
+-- | Raise an error for a format string that needs more arguments than the call gives.
 errorMissingArgument :: a
 errorMissingArgument = perror "argument list ended prematurely"
 
+-- | Raise an error for an argument that the format cannot use.
 errorBadArgument :: a
 errorBadArgument = perror "bad argument"
 

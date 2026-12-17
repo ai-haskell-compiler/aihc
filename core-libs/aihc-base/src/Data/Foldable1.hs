@@ -2,6 +2,7 @@
 {-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE TypeOperators #-}
 
+-- | Folds for non-empty structures.
 module Data.Foldable1
   ( Foldable1 (..),
     foldr1,

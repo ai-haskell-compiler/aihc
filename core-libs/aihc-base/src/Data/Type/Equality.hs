@@ -6,6 +6,7 @@
 {-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE UndecidableInstances #-}
 
+-- | Propositional equality of types.
 module Data.Type.Equality
   ( (:~:) (..),
     type (~),

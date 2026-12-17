@@ -2,6 +2,7 @@
 {-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE TypeOperators #-}
 
+-- | Contravariant functors and types that use them.
 module Data.Functor.Contravariant
   ( -- * Contravariant Functors
     Contravariant (..),
@@ -42,6 +43,8 @@ import Prelude
 
 -- | The class of contravariant functors.
 class Contravariant (f :: Type -> Type) where
+  -- | Change the input type of the functor.
+  -- The function is applied to the input before the functor uses it.
   contramap :: (a' -> a) -> f a -> f a'
 
   -- | Replace all locations in the output with the same value.
@@ -111,6 +114,10 @@ instance (Contravariant f, Contravariant g) => Contravariant (f :+: g) where
 instance (Functor f, Contravariant g) => Contravariant (f :.: g) where
   contramap f (Comp1 fgp) = Comp1 (fmap (contramap f) fgp)
 
+-- | A predicate on a type.
+-- 'contramap' applies a function to the input first.
+-- '<>' combines two predicates with 'and'.
+-- 'mempty' accepts every value.
 newtype Predicate a = Predicate {getPredicate :: a -> Bool}
 
 instance Contravariant Predicate where
@@ -154,6 +161,8 @@ instance Monoid (Equivalence a) where
 defaultEquivalence :: (Eq a) => Equivalence a
 defaultEquivalence = Equivalence (==)
 
+-- | Make an 'Equivalence' from a 'Comparison'.
+-- Two values are equivalent if the comparison gives 'EQ'.
 comparisonEquivalence :: Comparison a -> Equivalence a
 comparisonEquivalence (Comparison p) = Equivalence (\a b -> p a b == EQ)
 

@@ -1,3 +1,4 @@
+-- | Error handling for marshalling functions.
 module Foreign.Marshal.Error
   ( throwIf,
     throwIf_,
@@ -11,6 +12,9 @@ where
 import Foreign.Ptr (Ptr, nullPtr)
 import Prelude (Bool, Eq (..), IO, Num (..), Ord (..), String, const, ioError, return, userError, (>>), (>>=))
 
+-- | Run an action and test its result.
+-- If the test is true, throw an I/O error with the message that the second function gives.
+-- Otherwise, return the result.
 throwIf :: (a -> Bool) -> (a -> String) -> IO a -> IO a
 throwIf failed describe action =
   action >>= \value ->
@@ -18,12 +22,16 @@ throwIf failed describe action =
       then ioError (userError (describe value))
       else return value
 
+-- | Do the same as 'throwIf' but discard the result.
 throwIf_ :: (a -> Bool) -> (a -> String) -> IO a -> IO ()
 throwIf_ failed describe action = void (throwIf failed describe action)
 
+-- | Run an action and throw an I/O error if its result is less than zero.
+-- The function gives the message of the error.
 throwIfNeg :: (Ord a, Num a) => (a -> String) -> IO a -> IO a
 throwIfNeg = throwIf (< 0)
 
+-- | Do the same as 'throwIfNeg' but discard the result.
 throwIfNeg_ :: (Ord a, Num a) => (a -> String) -> IO a -> IO ()
 throwIfNeg_ = throwIf_ (< 0)
 
@@ -31,5 +39,6 @@ throwIfNeg_ = throwIf_ (< 0)
 throwIfNull :: String -> IO (Ptr a) -> IO (Ptr a)
 throwIfNull message = throwIf (== nullPtr) (const message)
 
+-- | Run an action and discard its result.
 void :: IO a -> IO ()
 void action = action >> return ()

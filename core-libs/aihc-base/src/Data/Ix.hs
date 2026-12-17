@@ -1,3 +1,4 @@
+-- | The 'Ix' class for index types.
 module Data.Ix
   ( Ix (range, index, inRange, rangeSize),
   )

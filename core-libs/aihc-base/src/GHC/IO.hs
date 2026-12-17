@@ -50,15 +50,19 @@ import GHC.Prim.IO
 -- | The name of a file, as a string.
 type FilePath = String
 
+-- | Take the state function out of an 'IO' action.
 unIO :: IO a -> State# RealWorld -> (# State# RealWorld, a #)
 unIO (IO action) = action
 
+-- | Convert an 'IO' action to an 'ST' action in the 'RealWorld' state.
 ioToST :: IO a -> ST RealWorld a
 ioToST (IO action) = ST action
 
 -- The two conversions coerce the state tokens and not the state function.
 -- When one conversion is inside the other, the two coercions of a token
 -- then meet after inlining, and the simplifier removes the pair.
+-- | Convert an 'IO' action to an 'ST' action in any state.
+-- This is not safe. The action can have effects that the state does not show.
 unsafeIOToST :: IO a -> ST s a
 unsafeIOToST (IO action) =
   ST
@@ -66,6 +70,8 @@ unsafeIOToST (IO action) =
         (# next, value #) -> (# unsafeCoerce# next, value #)
     )
 
+-- | Convert an 'ST' action in any state to an 'IO' action.
+-- This is not safe. Use it only if the action does not depend on the state.
 unsafeSTToIO :: ST s a -> IO a
 unsafeSTToIO (ST action) =
   IO
@@ -78,6 +84,8 @@ unsafeSTToIO (ST action) =
 noDuplicate :: IO ()
 noDuplicate = IO (\state -> (# noDuplicate# state, () #))
 
+-- | Run the action. If it raises an exception of type @e@, run the handler.
+-- An exception of a different type continues upward.
 catch :: (Exception e) => IO a -> (e -> IO a) -> IO a
 catch = catchException
 
@@ -107,9 +115,14 @@ mask io = do
     MaskedInterruptible -> io block
     MaskedUninterruptible -> io blockUninterruptible
 
+-- | Run the action with asynchronous exceptions masked.
+-- It is like 'mask', but the action does not get a restore function.
 mask_ :: IO a -> IO a
 mask_ io = mask (\_ -> io)
 
+-- | Run the action with asynchronous exceptions masked.
+-- A blocking operation in the action cannot receive an exception.
+-- The action gets a function that restores the masking state of the caller.
 uninterruptibleMask :: ((forall a. IO a -> IO a) -> IO b) -> IO b
 uninterruptibleMask io = do
   state <- getMaskingState
@@ -118,9 +131,12 @@ uninterruptibleMask io = do
     MaskedInterruptible -> blockUninterruptible (io block)
     MaskedUninterruptible -> io blockUninterruptible
 
+-- | Run the action with asynchronous exceptions masked and not interruptible.
+-- It is like 'uninterruptibleMask', but the action does not get a restore function.
 uninterruptibleMask_ :: IO a -> IO a
 uninterruptibleMask_ io = uninterruptibleMask (\_ -> io)
 
+-- | Return the masking state of the current thread.
 getMaskingState :: IO MaskingState
 getMaskingState =
   IO
@@ -163,6 +179,9 @@ bracket acquire release use =
         return result
     )
 
+-- | Run the first action, then run the second action.
+-- The second action also runs if the first action raises an exception.
+-- In that case the exception continues upward after the second action.
 finally :: IO a -> IO b -> IO a
 finally action cleanup =
   mask
@@ -172,6 +191,8 @@ finally action cleanup =
         return result
     )
 
+-- | Evaluate the value to weak head normal form when the action runs.
+-- Return the value.
 evaluate :: a -> IO a
 evaluate value =
   IO

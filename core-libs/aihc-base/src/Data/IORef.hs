@@ -1,6 +1,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 
+-- | Mutable references in the 'IO' monad.
 module Data.IORef
   ( IORef,
     newIORef,

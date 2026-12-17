@@ -1,5 +1,6 @@
 {-# LANGUAGE MagicHash #-}
 
+-- | Unicode properties of characters.
 module GHC.Unicode
   ( GeneralCategory (..),
     generalCategory,
@@ -44,6 +45,9 @@ import GHC.Prim.Unicode
 import GHC.Types (Char (..))
 import Prelude
 
+-- | The Unicode general category of a character.
+-- The constructors follow the order of the Unicode categories.
+-- The order is letters, marks, numbers, punctuation, symbols, separators, and other categories.
 data GeneralCategory
   = UppercaseLetter
   | LowercaseLetter
@@ -98,6 +102,8 @@ instance Ix GeneralCategory where
       False -> indexError bounds value "GeneralCategory"
   inRange (lower, upper) value = fromEnum lower <= fromEnum value && fromEnum value <= fromEnum upper
 
+-- | Give the Unicode general category of a character.
+-- For a character that has no category, give 'NotAssigned'.
 generalCategory :: Char -> GeneralCategory
 generalCategory (C# value) = fromMaybe NotAssigned (categoryFromNumber (generalCategory# value))
 
@@ -172,28 +178,35 @@ categoryNumber category =
     PrivateUse -> 28#
     NotAssigned -> 29#
 
+-- | Test if the code point of the character is less than 128.
 isAscii :: Char -> Bool
 isAscii value = ord value < 128
 
+-- | Test if the code point of the character is less than or equal to 255.
 isLatin1 :: Char -> Bool
 isLatin1 value = ord value <= 255
 
+-- | Test if the character is one of the letters @a@ to @z@.
 isAsciiLower :: Char -> Bool
 isAsciiLower value =
   let codePoint = ord value
    in codePoint >= 97 && codePoint <= 122
 
+-- | Test if the character is one of the letters @A@ to @Z@.
 isAsciiUpper :: Char -> Bool
 isAsciiUpper value =
   let codePoint = ord value
    in codePoint >= 65 && codePoint <= 90
 
+-- | Test if the general category of the character is 'Control'.
 isControl :: Char -> Bool
 isControl value =
   case generalCategory value of
     Control -> True
     _ -> False
 
+-- | Test if the character is printable.
+-- The general category must not be 'LineSeparator', 'ParagraphSeparator', 'Control', 'Format', 'Surrogate', 'PrivateUse', or 'NotAssigned'.
 isPrint :: Char -> Bool
 isPrint value =
   case generalCategory value of
@@ -206,6 +219,8 @@ isPrint value =
     NotAssigned -> False
     _ -> True
 
+-- | Test if the character is a space.
+-- The code point must be from 9 to 13, or the general category must be 'Space'.
 isSpace :: Char -> Bool
 isSpace value =
   let codePoint = ord value
@@ -214,6 +229,8 @@ isSpace value =
           Space -> True
           _ -> False
 
+-- | Test if the character is an upper case letter.
+-- The general category must be 'UppercaseLetter' or 'TitlecaseLetter'.
 isUpper :: Char -> Bool
 isUpper value =
   case generalCategory value of
@@ -221,31 +238,40 @@ isUpper value =
     TitlecaseLetter -> True
     _ -> False
 
+-- | Test if the character has the Unicode property Uppercase.
 isUpperCase :: Char -> Bool
 isUpperCase (C# value) = intHashToBool (isUppercase# value)
 
+-- | Test if the character is a lower case letter.
+-- The general category must be 'LowercaseLetter'.
 isLower :: Char -> Bool
 isLower value =
   case generalCategory value of
     LowercaseLetter -> True
     _ -> False
 
+-- | Test if the character has the Unicode property Lowercase.
 isLowerCase :: Char -> Bool
 isLowerCase (C# value) = intHashToBool (isLowercase# value)
 
+-- | Test if the character is a letter.
+-- The general category must be a letter category.
 isAlpha :: Char -> Bool
 isAlpha = isLetter
 
+-- | Test if the character is one of the digits @0@ to @9@.
 isDigit :: Char -> Bool
 isDigit value =
   let codePoint = ord value
    in codePoint >= 48 && codePoint <= 57
 
+-- | Test if the character is one of the digits @0@ to @7@.
 isOctDigit :: Char -> Bool
 isOctDigit value =
   let codePoint = ord value
    in codePoint >= 48 && codePoint <= 55
 
+-- | Test if the character is one of the digits @0@ to @9@, the letters @a@ to @f@, or the letters @A@ to @F@.
 isHexDigit :: Char -> Bool
 isHexDigit value =
   let codePoint = ord value
@@ -253,9 +279,13 @@ isHexDigit value =
         || (codePoint >= 65 && codePoint <= 70)
         || (codePoint >= 97 && codePoint <= 102)
 
+-- | Test if the character is a letter or a number.
+-- The general category must be a letter category or a number category.
 isAlphaNum :: Char -> Bool
 isAlphaNum value = isAlpha value || isNumber value
 
+-- | Test if the character is punctuation.
+-- The general category must be a punctuation category.
 isPunctuation :: Char -> Bool
 isPunctuation value =
   case generalCategory value of
@@ -268,6 +298,8 @@ isPunctuation value =
     OtherPunctuation -> True
     _ -> False
 
+-- | Test if the character is a symbol.
+-- The general category must be a symbol category.
 isSymbol :: Char -> Bool
 isSymbol value =
   case generalCategory value of
@@ -277,12 +309,18 @@ isSymbol value =
     OtherSymbol -> True
     _ -> False
 
+-- | Convert a character to upper case with the Unicode mapping.
+-- The result is one character.
 toUpper :: Char -> Char
 toUpper (C# value) = C# (unicodeToUpper value)
 
+-- | Convert a character to lower case with the Unicode mapping.
+-- The result is one character.
 toLower :: Char -> Char
 toLower (C# value) = C# (unicodeToLower value)
 
+-- | Convert a character to title case with the Unicode mapping.
+-- The result is one character.
 toTitle :: Char -> Char
 toTitle (C# value) = C# (unicodeToTitle value)
 

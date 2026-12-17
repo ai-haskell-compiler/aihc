@@ -1,6 +1,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 
+-- | Allocation of memory for marshalling.
 module Foreign.Marshal.Alloc
   ( alloca,
     allocaBytes,
@@ -31,9 +32,14 @@ import Prelude (Eq (..), Ord (..), String, error, fromIntegral, otherwise, undef
 -- allocation be extended past the action with 'touch#'.
 data AllocaBuffer = AllocaBuffer (MutableByteArray# RealWorld)
 
+-- | Run an action with a pointer to a temporary block for one value.
+-- The block has the size and alignment of the type.
+-- The block lives only for the duration of the action.
 alloca :: (Storable a) => (Ptr a -> IO b) -> IO b
 alloca = allocaOf undefined
 
+-- | Run an action with a pointer to a temporary block for one value of the type of the first argument.
+-- The function does not read the first argument.
 allocaOf :: (Storable a) => a -> (Ptr a -> IO b) -> IO b
 allocaOf placeholder = allocaBytesAligned (sizeOf placeholder) (alignment placeholder)
 
@@ -45,6 +51,9 @@ allocaBytes size action = do
   buffer <- newAllocaBuffer size
   withAllocaBuffer buffer action
 
+-- | Run an action with a pointer to a temporary block.
+-- The first argument is the size in bytes and the second argument is the alignment.
+-- The block lives only for the duration of the action.
 allocaBytesAligned :: Int -> Int -> (Ptr a -> IO b) -> IO b
 allocaBytesAligned size align action = do
   buffer <- newAlignedAllocaBuffer size align
@@ -85,33 +94,56 @@ touchAllocaBuffer buffer =
           nextState -> (# nextState, () #)
     )
 
+-- | Allocate a block for one value with the C function malloc.
+-- The caller must free the block with 'free'.
 malloc :: (Storable a) => IO (Ptr a)
 malloc = mallocOf undefined
 
+-- | Allocate a block for one value of the type of the argument.
+-- The function does not read the argument.
 mallocOf :: (Storable a) => a -> IO (Ptr a)
 mallocOf placeholder = mallocBytes (sizeOf placeholder)
 
+-- | Allocate the given number of bytes with the C function malloc.
+-- The caller must free the block with 'free'.
+-- The function reports an error if the allocation fails for a size above zero.
 mallocBytes :: Int -> IO (Ptr a)
 mallocBytes size = c_malloc (fromIntegral size) >>= checkAllocation "mallocBytes" size
 
+-- | Allocate a block for one value with the C function calloc.
+-- The block is set to zero.
+-- The caller must free the block with 'free'.
 calloc :: (Storable a) => IO (Ptr a)
 calloc = callocOf undefined
 
+-- | Allocate a zeroed block for one value of the type of the argument.
+-- The function does not read the argument.
 callocOf :: (Storable a) => a -> IO (Ptr a)
 callocOf placeholder = callocBytes (sizeOf placeholder)
 
+-- | Allocate the given number of bytes with the C function calloc.
+-- The bytes are set to zero.
+-- The caller must free the block with 'free'.
+-- The function reports an error if the allocation fails for a size above zero.
 callocBytes :: Int -> IO (Ptr a)
 callocBytes size = c_calloc 1 (fromIntegral size) >>= checkAllocation "callocBytes" size
 
+-- | Change the size of a block with the C function realloc.
+-- The new size is the size of one value of the result type.
 realloc :: (Storable b) => Ptr a -> IO (Ptr b)
 realloc = reallocOf undefined
 
+-- | Change the size of a block to the size of one value of the type of the first argument.
+-- The function does not read the first argument.
 reallocOf :: (Storable b) => b -> Ptr a -> IO (Ptr b)
 reallocOf placeholder pointer = reallocBytes pointer (sizeOf placeholder)
 
+-- | Change the size of a block to the given number of bytes with the C function realloc.
+-- The function reports an error if the allocation fails for a size above zero.
 reallocBytes :: Ptr a -> Int -> IO (Ptr b)
 reallocBytes pointer size = c_realloc pointer (fromIntegral size) >>= checkAllocation "reallocBytes" size
 
+-- | Free a block with the C function free.
 free :: Ptr a -> IO ()
 free = c_free
 
@@ -130,4 +162,6 @@ foreign import ccall unsafe "stdlib.h realloc" c_realloc :: Ptr a -> CSize -> IO
 
 foreign import ccall unsafe "stdlib.h free" c_free :: Ptr a -> IO ()
 
+-- | A pointer to the C function free.
+-- Use it as a finalizer for a foreign pointer.
 foreign import ccall unsafe "stdlib.h &free" finalizerFree :: FinalizerPtr a

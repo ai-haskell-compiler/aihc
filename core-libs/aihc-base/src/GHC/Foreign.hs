@@ -97,6 +97,8 @@ codecOfBase mode name =
     "UTF-32LE" -> Units 4 (Just LittleEndian)
     _ -> Bytes
 
+-- | Read a string with a terminator of one code unit, with all bytes zero.
+-- Decode the string with the given encoding.
 peekCString :: TextEncoding -> CString -> IO String
 peekCString encoding pointer =
   case codecOf encoding of
@@ -107,6 +109,8 @@ peekCString encoding pointer =
       count <- unitCount size pointer 0
       decodeUnits size order <$> peekArray (count * size) (castPtr pointer)
 
+-- | Read a string of the given length in bytes.
+-- Decode the string with the given encoding.
 peekCStringLen :: TextEncoding -> CStringLen -> IO String
 peekCStringLen encoding (pointer, byteCount) =
   case codecOf encoding of
@@ -115,6 +119,9 @@ peekCStringLen encoding (pointer, byteCount) =
     Bytes -> C.peekCAStringLen (pointer, byteCount)
     Units size order -> decodeUnits size order <$> peekArray byteCount (castPtr pointer)
 
+-- | Encode a string with the given encoding and add a terminator.
+-- Allocate the bytes with 'mallocBytes'.
+-- The caller must free the block with 'free'.
 newCString :: TextEncoding -> String -> IO CString
 newCString encoding string =
   case codecOf encoding of
@@ -127,6 +134,9 @@ newCString encoding string =
       pokeArray pointer bytes
       pure (castPtr pointer)
 
+-- | Encode a string with the given encoding.
+-- Allocate the bytes with 'mallocBytes' and return them with their length in bytes.
+-- The caller must free the block with 'free'.
 newCStringLen :: TextEncoding -> String -> IO CStringLen
 newCStringLen encoding string =
   case codecOf encoding of
@@ -140,6 +150,8 @@ newCStringLen encoding string =
       pokeArray pointer bytes
       pure (castPtr pointer, byteCount)
 
+-- | Encode a string with the given encoding and add a terminator.
+-- Run an action on a temporary copy of the bytes.
 withCString :: TextEncoding -> String -> (CString -> IO a) -> IO a
 withCString encoding string action =
   case codecOf encoding of
@@ -152,6 +164,8 @@ withCString encoding string action =
         pokeArray pointer bytes
         action (castPtr pointer)
 
+-- | Encode a string with the given encoding.
+-- Run an action on a temporary copy of the bytes and their length in bytes.
 withCStringLen :: TextEncoding -> String -> (CStringLen -> IO a) -> IO a
 withCStringLen encoding string action =
   case codecOf encoding of
