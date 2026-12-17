@@ -382,7 +382,7 @@ import Data.Word (Word64)
 import GHC.Generics (Generic)
 import GHC.IO.Exception (IOException (..))
 import GHC.IO.Handle.Lock qualified as HandleLock
-import GHC.Profiling.Eras (incrementUserEra)
+import GHC.Profiling.Eras (getUserEra, incrementUserEra)
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
 import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, findExecutablesInDirectories, getFileSize, getXdgDirectory, listDirectory, makeAbsolute, removeDirectoryRecursive, removeFile, renameDirectory)
@@ -6424,8 +6424,15 @@ optimizeFcProgram env0 config probe verbose name remarksPath graft0 input = do
 -- runtime. It does not allocate and does not evaluate data, so it has no
 -- cost when the census is off. See
 -- docs/aihc-manual/src/developers/heap-eras.md.
+--
+-- Era zero means that the eras are off. The GHC runtime of a build without
+-- profiling keeps the era at zero. Do not increment the era there: code
+-- that GHC generates then writes the era into a header word that is not
+-- there, and the program crashes. The aihc runtime starts the era at one.
 nextHeapEra :: IO ()
-nextHeapEra = void (incrementUserEra 1)
+nextHeapEra = do
+  era <- getUserEra
+  when (era > 0) (void (incrementUserEra 1))
 
 -- | Whether a build measures the time of each FC pass: it prints timings,
 -- or it writes a timing report. The measure reads the clock before and
