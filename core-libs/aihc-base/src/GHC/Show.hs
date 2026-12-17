@@ -37,15 +37,21 @@ import GHC.Prim.Show (Show (..), ShowS)
 import GHC.Types (Char (..))
 import GHC.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
 
+-- | Show a value as a prefix of a string.
+-- This is 'showsPrec' with precedence zero.
 shows :: (Show a) => a -> ShowS
 shows = showsPrec (I# 0#)
 
+-- | Put a character in front of a string.
 showChar :: Char -> ShowS
 showChar char suffix = char : suffix
 
+-- | Put a string in front of another string.
 showString :: String -> ShowS
 showString = (++)
 
+-- | Put parentheses around the output of a function if the flag is 'True'.
+-- Do not change the output if the flag is 'False'.
 showParen :: Bool -> ShowS -> ShowS
 showParen condition output =
   case condition of

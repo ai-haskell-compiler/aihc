@@ -93,6 +93,8 @@ import GHC.Prim
 
 -- Magnitudes use canonical, little-endian 64-bit limbs.  Small values stay
 -- allocation-free in IS; IP and IN never contain a value representable by IS.
+-- | The type of integers with no limit on size. Arithmetic on an @Integer@
+-- never wraps around.
 data Integer
   = IS Int#
   | IP ByteArray#

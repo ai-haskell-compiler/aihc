@@ -14,4 +14,8 @@ import GHC.Prim.Base (Monad, String)
 
 -- | The monads that can report a failed pattern match in @do@ notation.
 class (Monad m) => MonadFail m where
+  -- | Stop the computation and give a message. A failed pattern match in a
+  -- @do@ bind calls this method. An instance must obey this law:
+  --
+  -- > fail s >>= f == fail s
   fail :: String -> m a

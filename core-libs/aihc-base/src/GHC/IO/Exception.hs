@@ -50,6 +50,8 @@ import GHC.Internal.IO.Types
 import GHC.Internal.Read (Read)
 import GHC.Show (Show (..), showString)
 
+-- | The type of an IO error.
+-- This is another name for 'IOException'.
 type IOError = IOException
 
 -- | The process exit status shared with "System.Exit".

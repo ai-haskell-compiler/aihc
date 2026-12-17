@@ -16,14 +16,37 @@ where
 import GHC.Prim (Int#, not#, uncheckedShiftRL#, word2Int#, (+#), (-#), (<#), (>#))
 import GHC.Types (Int (..))
 
+-- | A type with values that have a fixed order and that map to 'Int'
+-- values. Arithmetic sequences such as @[x .. y]@ use this class.
 class Enum a where
+  -- | Give the next value. It can fail with an error for the last value.
   succ :: a -> a
+
+  -- | Give the previous value. It can fail with an error for the first value.
   pred :: a -> a
+
+  -- | Convert an 'Int' to a value. It can fail with an error if the number
+  -- has no matching value.
   toEnum :: Int -> a
+
+  -- | Convert a value to an 'Int'.
   fromEnum :: a -> Int
+
+  -- | Give the values from the first value up to the last value of the type.
+  -- This is the sequence @[x ..]@.
   enumFrom :: a -> [a]
+
+  -- | Give the values from the first value in steps. The step is the
+  -- difference to the second value. This is the sequence @[x, y ..]@.
   enumFromThen :: a -> a -> [a]
+
+  -- | Give the values from the first value up to the second value. This is
+  -- the sequence @[x .. y]@.
   enumFromTo :: a -> a -> [a]
+
+  -- | Give the values from the first value in steps, up to the last value.
+  -- The step is the difference between the first two values. This is the
+  -- sequence @[x, y .. z]@.
   enumFromThenTo :: a -> a -> a -> [a]
 
   succ value = case fromEnum value of
@@ -71,6 +94,10 @@ enumIndices descending (I# value) (I# step) (I# last) =
             1# -> []
             _ -> enumIndices descending (I# next) (I# step) (I# last)
 
+-- | A type with a smallest value and a largest value.
 class Bounded a where
+  -- | The smallest value of the type.
   minBound :: a
+
+  -- | The largest value of the type.
   maxBound :: a

@@ -143,27 +143,51 @@ import GHC.Word (Word32 (..), Word64 (..))
 
 -- | Trigonometric and transcendental operations.
 class (Fractional a) => Floating a where
+  -- | The ratio of the circumference of a circle to its diameter.
   pi :: a
+  -- | The exponential function. @exp x@ is e raised to the power x.
   exp :: a -> a
+  -- | The natural logarithm. For a real type, @log 0@ is minus infinity.
+  -- A negative argument gives NaN.
   log :: a -> a
+  -- | The square root. For a real type, a negative argument gives NaN.
   sqrt :: a -> a
+  -- | Raise the first argument to the power of the second argument.
   (**) :: a -> a -> a
+  -- | @logBase b x@ is the logarithm of x in the base b.
   logBase :: a -> a -> a
+  -- | The sine function. The argument is in radians.
   sin :: a -> a
+  -- | The cosine function. The argument is in radians.
   cos :: a -> a
+  -- | The tangent function. The argument is in radians.
   tan :: a -> a
+  -- | The inverse of 'sin'. The result is in radians.
   asin :: a -> a
+  -- | The inverse of 'cos'. The result is in radians.
   acos :: a -> a
+  -- | The inverse of 'tan'. The result is in radians.
   atan :: a -> a
+  -- | The hyperbolic sine function.
   sinh :: a -> a
+  -- | The hyperbolic cosine function.
   cosh :: a -> a
+  -- | The hyperbolic tangent function.
   tanh :: a -> a
+  -- | The inverse of 'sinh'.
   asinh :: a -> a
+  -- | The inverse of 'cosh'.
   acosh :: a -> a
+  -- | The inverse of 'tanh'.
   atanh :: a -> a
+  -- | @log1p x@ is @log (1 + x)@. It is more exact when x is near 0.
   log1p :: a -> a
+  -- | @expm1 x@ is @exp x - 1@. It is more exact when x is near 0.
   expm1 :: a -> a
+  -- | @log1pexp x@ is @log (1 + exp x)@. It is more exact for a large x.
   log1pexp :: a -> a
+  -- | @log1mexp x@ is @log (1 - exp x)@ for a negative x.
+  -- It is more exact when x is near 0.
   log1mexp :: a -> a
 
   -- The other defaults of GHC: an instance must define 'pi', 'exp', 'log',
@@ -183,19 +207,43 @@ infixr 8 **
 
 -- | Machine-independent decomposition of real floating-point values.
 class (RealFrac a, Floating a) => RealFloat a where
+  -- | The base of the representation. The argument is not evaluated.
+  -- The value is 2 for the IEEE types.
   floatRadix :: a -> Integer
+  -- | The number of base 'floatRadix' digits in the significand.
+  -- The argument is not evaluated.
   floatDigits :: a -> Int
+  -- | The lowest and highest value of the exponent.
+  -- The argument is not evaluated.
   floatRange :: a -> (Int, Int)
+  -- | Split a value into a significand and an exponent.
+  -- @decodeFloat 0@ is @(0, 0)@.
+  -- Use 'encodeFloat' to join the two parts again.
   decodeFloat :: a -> (Integer, Int)
+  -- | Make a value from a significand and an exponent.
+  -- This function is the inverse of 'decodeFloat'.
   encodeFloat :: Integer -> Int -> a
+  -- | The second part of 'decodeFloat'. The result is 0 when the argument is 0.
   exponent :: a -> Int
+  -- | The first part of 'decodeFloat', scaled to a value between 0.5 and 1.
+  -- The result has the sign of the argument.
   significand :: a -> a
+  -- | @scaleFloat n x@ multiplies x by the radix raised to the power n.
+  -- The result is x when x is 0, NaN, or infinite.
   scaleFloat :: Int -> a -> a
+  -- | Return 'True' if the value is NaN (not a number).
   isNaN :: a -> Bool
+  -- | Return 'True' if the value is positive or negative infinity.
   isInfinite :: a -> Bool
+  -- | Return 'True' if the value is too small for the normal form.
   isDenormalized :: a -> Bool
+  -- | Return 'True' if the value is negative zero.
   isNegativeZero :: a -> Bool
+  -- | Return 'True' if the type follows the IEEE 754 standard.
   isIEEE :: a -> Bool
+  -- | @atan2 y x@ is the angle in radians of the point (x, y).
+  -- The result is between minus pi and pi.
+  -- It uses the signs of both arguments to find the quadrant.
   atan2 :: a -> a -> a
 
   -- The defaults of GHC.

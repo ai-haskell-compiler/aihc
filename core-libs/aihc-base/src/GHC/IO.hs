@@ -47,6 +47,7 @@ import GHC.Internal.IO.Throw (annotateIO, catchException, catchNoPropagate, reth
 import GHC.Prim (RealWorld, State#, catch#, getMaskingState#, maskAsyncExceptions#, maskUninterruptible#, noDuplicate#, seq, unmaskAsyncExceptions#, unsafeCoerce#)
 import GHC.Prim.IO
 
+-- | The name of a file, as a string.
 type FilePath = String
 
 unIO :: IO a -> State# RealWorld -> (# State# RealWorld, a #)

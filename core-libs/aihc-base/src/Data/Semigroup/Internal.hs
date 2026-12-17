@@ -26,9 +26,15 @@ import GHC.Real (Integral)
 import GHC.Tuple (Solo (..))
 import GHC.Types (IO)
 
+-- | Types with an associative binary operation.
+-- The law is @(x <> y) <> z == x <> (y <> z)@.
 class Semigroup a where
+  -- | Combine two values. The operation is associative.
   (<>) :: a -> a -> a
+  -- | Combine a non-empty list of values with '<>'.
   sconcat :: NonEmpty a -> a
+  -- | Combine a value with itself a given number of times.
+  -- The number must be positive.
   stimes :: (Integral b) => b -> a -> a
 
   sconcat (value :| values) = sconcatList value values
@@ -36,9 +42,14 @@ class Semigroup a where
 
 infixr 6 <>
 
+-- | Semigroups with an identity element.
+-- The laws are @mempty <> x == x@ and @x <> mempty == x@.
 class (Semigroup a) => Monoid a where
+  -- | The identity of '<>'.
   mempty :: a
+  -- | Combine two values. The default is '<>'. Do not define it in a new instance.
   mappend :: a -> a -> a
+  -- | Combine a list of values with '<>'. An empty list gives 'mempty'.
   mconcat :: [a] -> a
 
   mappend = (<>)

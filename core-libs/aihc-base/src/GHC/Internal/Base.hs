@@ -194,21 +194,31 @@ augment generate = generate (:)
 "augment/nil" forall (g :: forall b. (a -> b -> b) -> b -> b). augment g [] = build g
   #-}
 
+-- | The identity function.
+-- It returns its argument.
 id :: a -> a
 id x = x
 
+-- | Return the first argument and ignore the second argument.
 const :: a -> b -> a
 const value _ = value
 
+-- | Exchange the two arguments of a function.
 flip :: (a -> b -> c) -> b -> a -> c
 flip function right left = function left right
 
+-- | Compose two functions.
+-- The result applies the second function first, then the first function.
 (.) :: (b -> c) -> (a -> b) -> a -> c
 (.) f g value = f (g value)
 {-# INLINE (.) #-}
 
 infixr 9 .
 
+-- | Join two lists.
+-- The first list must be finite.
+-- >>> [1, 2] ++ [3]
+-- [1,2,3]
 (++) :: [a] -> [a] -> [a]
 (++) [] ys = ys
 (++) (x : xs) ys = x : (xs ++ ys)
@@ -227,6 +237,10 @@ infixr 5 ++
 otherwise :: Bool
 otherwise = True
 
+-- | Apply a function to each element of a list.
+-- It works on an infinite list.
+-- >>> map (+1) [1, 2, 3]
+-- [2,3,4]
 map :: (a -> b) -> [a] -> [b]
 map _ [] = []
 map function (value : values) = function value : map function values
@@ -258,26 +272,31 @@ foldr combine initial values = go values
     go (value : rest) = combine value (go rest)
 {-# INLINE [1] foldr #-}
 
+-- | Apply a function to an argument.
+-- It has the lowest precedence and associates to the right.
+-- Use it to remove parentheses.
 ($) :: forall (r :: RuntimeRep) (a :: Type) (b :: TYPE r). (a -> b) -> a -> b
 ($) function = function
 
 infixr 0 $
 
--- | Strict function application. The argument is evaluated before the call.
--- As in GHC, the result can have any runtime representation. @flatparse@
--- gives an unboxed sum result with @Err# st' $! merge e' e@.
+-- | Apply a function to an argument after the argument is evaluated.
+-- As in GHC, the result can have any runtime representation.
 ($!) :: forall (r :: RuntimeRep) (a :: Type) (b :: TYPE r). (a -> b) -> a -> b
 function $! argument = case argument of
   !value -> function value
 
 infixr 0 $!
 
--- | A 'const' with a restricted type. The result has the type of the second
--- argument.
+-- | Return the first argument.
+-- Its type must be the same as the type of the second argument.
+-- Use it to fix a type.
 asTypeOf :: a -> a -> a
 asTypeOf = const
 
--- | Apply the function until the predicate holds.
+-- | Apply a function again and again to a value until the predicate holds.
+-- Return the first value that satisfies the predicate.
+-- It does not end if no value satisfies it.
 until :: (a -> Bool) -> (a -> a) -> a -> a
 until done next value =
   case done value of

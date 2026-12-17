@@ -889,8 +889,17 @@ appendList (value : values) suffix = value : appendList values suffix
 --
 -- Only @readPrec@ has no default, so a derived instance writes that method
 -- alone. The two list defaults must not call each other.
+--
+-- For a type that has a 'Show' instance, the result of 'show' must be
+-- readable. That is, @read (show x) == x@ for a derived instance.
 class Read a where
+  -- | Parse a value from the start of a string. The first argument is the
+  -- precedence of the context. Return each parse as a pair of the value and
+  -- the rest of the string. The result is an empty list if the parse fails.
   readsPrec :: Int -> ReadS a
+
+  -- | Parse a list of values. Instances use the default, except the
+  -- instance for 'Char', which reads a string literal.
   readList :: ReadS [a]
   readPrec :: ReadPrec a
   readListPrec :: ReadPrec [a]
