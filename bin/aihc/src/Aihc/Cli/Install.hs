@@ -3398,10 +3398,14 @@ moduleSpliceRequest shared build file source modu =
         { packageFileExtensions = HackageCabal.fileInfoExtensions other,
           packageFileCppOptions = HackageCabal.fileInfoCppOptions other,
           packageFileIncludeDirs = HackageCabal.fileInfoIncludeDirs other,
+          -- An executable or a test suite can have the name of its
+          -- package, as the executable @ychr@ of the package @ychr@. Its
+          -- dependency on the library of the package is then a real
+          -- dependency. A library is never below itself, thus the
+          -- versions never give its own name.
           packageFileDependencies =
             [ (name, version)
             | name <- nub (HackageCabal.fileInfoDependencies other),
-              name /= ownName,
               Just version <- [Map.lookup name (moduleBuildVersions build)]
             ]
         }

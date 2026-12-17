@@ -187,6 +187,7 @@ tests =
                            [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
                              testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
                              testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore),
+                             testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
                              testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
                              testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
                              testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
@@ -991,6 +992,31 @@ test_buildSpliceSourceFile getStore =
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "located") [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\n" out
+    assertEqual "stderr" "" err
+
+-- | An executable can have the name of its package, as the executable
+-- @ychr@ of the package @ychr@. A splice of the executable can call a
+-- function of the library of the package. Before, the splice package did
+-- not depend on the library, because the library has the name of the
+-- executable. The splice did not find the module of the library.
+test_buildSpliceOwnLibrary :: IO SeedStore -> Assertion
+test_buildSpliceOwnLibrary getStore =
+  withBuildModuleSandbox getStore "aihc-splice-own-library" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-own-library"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "splice-own-library", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "splice-own-library") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "42\n" out
     assertEqual "stderr" "" err
 
 -- | A splice can call a function of a different local package. The
