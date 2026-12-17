@@ -466,10 +466,14 @@ class (Eq a) => Ord a where
   -- | Test if the first value is greater than or equal to the second value.
   (>=) :: a -> a -> Bool
 
-  -- | Give the greater of two values. If the values are equal, give the second value.
+  -- | Give the greater of two values. In the default definition, the result is the
+  -- second value if the values are equal. An instance can use a different rule.
+  -- The instances for 'Float' and 'Double' give the first value.
   max :: a -> a -> a
 
-  -- | Give the lesser of two values. If the values are equal, give the first value.
+  -- | Give the lesser of two values. In the default definition, the result is the
+  -- first value if the values are equal. An instance can use a different rule.
+  -- The instances for 'Float' and 'Double' give the second value.
   min :: a -> a -> a
 
   compare left right =

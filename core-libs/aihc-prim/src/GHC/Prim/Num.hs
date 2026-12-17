@@ -26,7 +26,9 @@ import GHC.Prim.Integer
 import GHC.Types (Int (..))
 
 -- | The class of numbers. Integer literals use 'fromInteger'. An instance
--- must obey these laws:
+-- for an exact type must obey these laws. The instances for floating-point
+-- types can break them, because rounding and values such as NaN change the
+-- result. For example, @(x + y) + z@ can be different from @x + (y + z)@.
 --
 -- > (x + y) + z == x + (y + z)
 -- > x + y == y + x

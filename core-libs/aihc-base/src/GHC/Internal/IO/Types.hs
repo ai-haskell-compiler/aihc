@@ -484,7 +484,7 @@ ioError exception =
    in ioException exception
 
 -- | Make an IO error from a description.
--- The error has the type 'UserError'.
+-- The 'IOErrorType' of the error is 'UserError'.
 -- Use 'ioError' to raise it.
 userError :: String -> IOError
 userError description = IOError Nothing UserError "" description Nothing Nothing

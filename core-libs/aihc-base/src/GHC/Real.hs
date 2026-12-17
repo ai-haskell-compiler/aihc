@@ -801,7 +801,9 @@ odd :: (Integral a) => a -> Bool
 odd value = not (even value)
 
 -- | The greatest common divisor of two integers.
--- The result is not negative. @gcd 0 0@ is 0.
+-- The result is not negative if the program can represent it.
+-- For a bounded type, @gcd minBound 0@ is @minBound@, because the positive value does not fit.
+-- @gcd 0 0@ is 0.
 gcd :: (Integral a) => a -> a -> a
 gcd left right = gcdPositive (abs left) (abs right)
 
@@ -812,7 +814,9 @@ gcdPositive left right =
     False -> gcdPositive right (rem left right)
 
 -- | The least common multiple of two integers.
--- The result is not negative. The result is 0 if one argument is 0.
+-- The result is not negative if the program can represent it.
+-- For a bounded type, @lcm minBound 1@ is @minBound@, because the positive value does not fit.
+-- The result is 0 if one argument is 0.
 lcm :: (Integral a) => a -> a -> a
 lcm _ 0 = 0
 lcm 0 _ = 0
@@ -841,6 +845,9 @@ positivePower base exponent accumulator =
 
 -- | Raise a number to an integer power.
 -- A negative exponent gives the reciprocal of the positive power.
+-- The program must be able to represent the positive value of the exponent.
+-- For example, a bounded exponent of @minBound@ raises the error of a negative exponent.
+-- Use an 'Integer' exponent to avoid this limit.
 (^^) :: (Fractional a, Integral b) => a -> b -> a
 base ^^ exponent =
   case exponent < 0 of

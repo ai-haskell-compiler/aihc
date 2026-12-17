@@ -45,7 +45,9 @@ class Foldable (t :: Type -> Type) where
   -- @foldr f z [a, b]@ is @f a (f b z)@.
   -- The fold is lazy, so it can stop early if @f@ ignores its second argument.
   foldr :: (a -> b -> b) -> b -> t a -> b
-  -- | A strict version of 'foldr'. It evaluates each accumulator before it goes on.
+  -- | A version of 'foldr' for use with strict accumulators.
+  -- The default definition does not evaluate each intermediate result.
+  -- An instance can define a method that does.
   foldr' :: (a -> b -> b) -> b -> t a -> b
   -- | Fold the structure from the left.
   -- @foldl f z [a, b]@ is @f (f z a) b@.

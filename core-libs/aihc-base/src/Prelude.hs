@@ -542,7 +542,8 @@ matchPreludeLexeme expected input =
 
 -- | Read one lexeme from the start of a string, in the Haskell lexical syntax.
 -- Return the lexeme and the rest of the string.
--- Return an empty list if no lexeme exists.
+-- Return an empty list if the string starts with text that is not a lexeme.
+-- If the string is empty or has only white space, return @[("", "")]@.
 lex :: ReadS String
 lex = lexSpelling
 
@@ -1678,7 +1679,7 @@ splitAt count values = (take count values, drop count values)
 
 -- | Split a string at each newline.
 -- The result does not include the newlines.
--- It works on an infinite string.
+-- It works on an infinite string, but each requested line must end with a newline.
 -- >>> lines "a\nb"
 -- ["a","b"]
 lines :: String -> [String]
@@ -1699,7 +1700,7 @@ unlines = concatMap (++ "\n")
 
 -- | Split a string at white space.
 -- The result has no empty words.
--- It works on an infinite string.
+-- It works on an infinite string, but each requested word must end with white space.
 -- >>> words "a  b c"
 -- ["a","b","c"]
 words :: String -> [String]

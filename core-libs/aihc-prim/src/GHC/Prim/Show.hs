@@ -18,8 +18,9 @@ import GHC.Types (Int (..), List (..))
 -- without repeated list append.
 type ShowS = String -> String
 
--- | Convert a value to text. For a derived instance, the text is a valid
--- Haskell expression that 'Read' can parse back to the same value.
+-- | Convert a value to text. For a derived instance, 'Read' can parse the text
+-- back to the same value. The text is not always a Haskell expression that
+-- you can compile. For example, the text of a positive infinity is @Infinity@.
 class Show a where
   -- | Convert a value to a 'ShowS' function. The first argument is the
   -- precedence of the context. Put parentheses around the text if the

@@ -216,7 +216,8 @@ flip function right left = function left right
 infixr 9 .
 
 -- | Join two lists.
--- The first list must be finite.
+-- The result gives each element of the first list before it reads the rest of that list.
+-- If the first list is infinite, the program never reaches the second list.
 -- >>> [1, 2] ++ [3]
 -- [1,2,3]
 (++) :: [a] -> [a] -> [a]

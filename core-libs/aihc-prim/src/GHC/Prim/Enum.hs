@@ -20,9 +20,11 @@ import GHC.Types (Int (..))
 -- values. Arithmetic sequences such as @[x .. y]@ use this class.
 class Enum a where
   -- | Give the next value. It can fail with an error for the last value.
+  -- For a floating-point type, it adds 1 and does not give the next representable value.
   succ :: a -> a
 
   -- | Give the previous value. It can fail with an error for the first value.
+  -- For a floating-point type, it subtracts 1 and does not give the previous representable value.
   pred :: a -> a
 
   -- | Convert an 'Int' to a value. It can fail with an error if the number
@@ -32,8 +34,9 @@ class Enum a where
   -- | Convert a value to an 'Int'.
   fromEnum :: a -> Int
 
-  -- | Give the values from the first value up to the last value of the type.
-  -- This is the sequence @[x ..]@.
+  -- | Give the values from the first value on. This is the sequence @[x ..]@.
+  -- The sequence of a bounded type ends at its last value.
+  -- The sequence of an unbounded type, such as 'Integer', does not end.
   enumFrom :: a -> [a]
 
   -- | Give the values from the first value in steps. The step is the
@@ -41,12 +44,14 @@ class Enum a where
   enumFromThen :: a -> a -> [a]
 
   -- | Give the values from the first value up to the second value. This is
-  -- the sequence @[x .. y]@.
+  -- the sequence @[x .. y]@. For a floating-point type, the last value can be
+  -- up to half a step after the second value.
   enumFromTo :: a -> a -> [a]
 
   -- | Give the values from the first value in steps, up to the last value.
   -- The step is the difference between the first two values. This is the
-  -- sequence @[x, y .. z]@.
+  -- sequence @[x, y .. z]@. For a floating-point type, the last value can be
+  -- up to half a step after the last value that you give.
   enumFromThenTo :: a -> a -> a -> [a]
 
   succ value = case fromEnum value of
