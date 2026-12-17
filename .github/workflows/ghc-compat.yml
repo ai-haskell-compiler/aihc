@@ -27,8 +27,8 @@ jobs:
       matrix:
         ghc:
           - 9.10.3
-          - 9.12.4
-          - 9.14.1
+          - 9.12.5
+          - 9.14.2
     container:
       image: ghcr.io/${{ github.repository }}/ghc-compat:${{ matrix.ghc }}
       credentials:
