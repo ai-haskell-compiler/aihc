@@ -1,0 +1,60 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (run) where
+
+  import GHC.Prim (Int#, Word#, plusWord#)
+  import GHC.Types (Word (..))
+
+  run :: ((Word -> Word) -> r) -> Int# -> Word# -> Word# -> r
+  run use b x y =
+    let k w = use (\(W# v) -> case w of W# u -> W# (plusWord# u v))
+     in case b of
+          0# -> k (W# x)
+          _ -> k (W# y)
+passes:
+- call-patterns
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    plusWord# = 2.vplusWord# :: FUN @cWordRep @sLiftedRep tWord# (FUN @cWordRep @cWordRep tWord# tWord#)
+
+  import headers
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [3.cW#] 3.tWord :: sType;
+    2.tWord# :: tTYPE cWordRep;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cW# :: FUN @cWordRep @sLiftedRep tWord# tWord;
+    3.cWordRep :: tRuntimeRep
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vrun :: ∀(r : sType). ((tWord → tWord) → r) → FUN @cIntRep @sLiftedRep tInt# (FUN @cWordRep @sLiftedRep tWord# (FUN @cWordRep @sLiftedRep tWord# r))
+    = Λ(r : sType). λ(x : (tWord → tWord) → r) (y : tInt#) (z : tWord#) (x1 : tWord#).
+      let $sk : FUN @cWordRep @sLiftedRep tWord# r =
+        λ(x{1} : tWord#).
+          x (λ(x{2} : tWord).
+            let! cW# (v : tWord#) = x{2};
+            cW# (prim plusWord# x{1} v));
+      case y of {
+        0#cIntRep →
+          $sk z;
+        _ →
+          $sk x1
+      }
+status: pass
+reason: The local function 'k' does not call itself. Each call gives the constructor 'W#', and 'k' uses its parameter only in a lambda. Thus 'k' gets a copy that takes the field, and the calls do not allocate the box.
