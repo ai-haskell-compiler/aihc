@@ -44,12 +44,19 @@ reduceTypeFamilies ty =
   -- A part that no equation rewrites stays the same object, so the result
   -- shares every such part of the input.
   case ty of
-    -- A family without arguments can still reduce. Its kind arguments
-    -- select the equation: @(Point :: Nat)@ for @type Point :: a@.
-    TcKindedTyCon {} -> reduceHead ty
+    -- The kind arguments can contain family applications. In @'[F 'True]@
+    -- with @F :: k -> K k@, the kind argument of @':@ is @K Bool@. An
+    -- instance for @'[u] :: [Rat]@ matches only when it reduces to @Rat@.
+    -- A family without visible arguments can still reduce. Its kind
+    -- arguments select the equation: @(Point :: Nat)@ for @type Point :: a@.
     TcTyConApp tyCon kindArguments arguments -> do
+      kindArguments' <- mapMSame reduceTypeFamilies kindArguments
       arguments' <- mapMSame reduceTypeFamilies arguments
-      reduceHead (if sameObject arguments arguments' then ty else TcTyConApp tyCon kindArguments arguments')
+      reduceHead
+        ( if sameObject kindArguments kindArguments' && sameObject arguments arguments'
+            then ty
+            else TcTyConApp tyCon kindArguments' arguments'
+        )
     TcFunTy argument result -> do
       argument' <- reduceTypeFamilies argument
       result' <- reduceTypeFamilies result
