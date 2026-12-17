@@ -13,6 +13,7 @@ module GHC.ST
   )
 where
 
+import Data.Semigroup.Internal (Monoid (..), Semigroup (..))
 import GHC.Err (errorWithoutStackTrace)
 import GHC.IO (ST (..))
 import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..))
@@ -62,6 +63,14 @@ instance Monad (ST s) where
       )
 
   return = pure
+
+-- | As in base, the instance runs both actions in sequence and combines
+-- the two results.
+instance (Semigroup a) => Semigroup (ST s a) where
+  left <> right = liftA2 (<>) left right
+
+instance (Monoid a) => Monoid (ST s a) where
+  mempty = pure mempty
 
 returnSTState :: a -> STRep s a
 returnSTState value state = (# state, value #)
