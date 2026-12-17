@@ -3,9 +3,10 @@ module Main (main) where
 import Aihc.Testing.RuntimeArchive (releaseCachedRuntimeArchives)
 import Control.Exception (finally)
 import System.Directory (doesFileExist, getCurrentDirectory)
-import System.Environment (lookupEnv, setEnv)
+import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (exitSuccess)
 import System.FilePath (takeDirectory, (</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Aihc.Spec qualified as Aihc
 import Test.Amd64.Spec qualified as Amd64
 import Test.Arm64.Spec qualified as Arm64
@@ -20,7 +21,8 @@ import Test.Th.Spec qualified as Th
 import Test.Wasm.Spec qualified as Wasm
 
 main :: IO ()
-main = do
+main = withSystemTempDirectory "aihc-test-config" $ \configDirectory -> do
+  isolateCacheSettings configDirectory
   root <- findTestRoot
   case root of
     Nothing -> do
@@ -76,6 +78,24 @@ findTestRoot = do
           if parent == directory
             then pure Nothing
             else findRoot parent
+
+-- | Make the builds and installs of the tests ignore the cache settings of
+-- the user. Without this, a remote store in @~/.config/aihc/cache.toml@ can
+-- give one install a package that another install builds, and the results
+-- of the tests then change with the machine. The tests use the empty
+-- configuration directory and do not read the variables of the cache.
+-- A test that needs a cache gives its own settings.
+isolateCacheSettings :: FilePath -> IO ()
+isolateCacheSettings configDirectory = do
+  setEnv "XDG_CONFIG_HOME" configDirectory
+  mapM_
+    unsetEnv
+    [ "AIHC_CACHE",
+      "AIHC_CACHE_DIR",
+      "AIHC_CACHE_REMOTE",
+      "AIHC_CACHE_PUBLIC_URL",
+      "AIHC_CACHE_READONLY"
+    ]
 
 configureTestRoot :: FilePath -> IO ()
 configureTestRoot root = do
