@@ -1,0 +1,30 @@
+extensions:
+  - OverloadedRecordDot
+dependencies:
+  - aihc-base
+modules:
+  - |
+    {-# LANGUAGE NoFieldSelectors, OverloadedRecordDot #-}
+    module Lib (Box (value), mkBox) where
+
+    import Prelude
+
+    data Box = Box { value :: Int }
+
+    mkBox :: Int -> Box
+    mkBox = Box
+  - |
+    {-# LANGUAGE NoFieldSelectors, OverloadedRecordDot #-}
+    module Test where
+
+    import Prelude
+    import Lib (Box (..), mkBox)
+
+    result :: Bool
+    result = (mkBox 5).value == 5
+expression: |
+  result
+output: |
+  True
+status: pass
+reason: With NoFieldSelectors, an export item can give the fields of a type without its constructor. Record dot syntax in an importing module finds such a field

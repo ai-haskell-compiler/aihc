@@ -841,7 +841,7 @@ selectTypeWithMembers name scope members =
       { scopeTerms = Map.unions [ownedSelectors, selectorNames, Map.restrictKeys (scopeTerms scope) (memberSet `Set.difference` fieldOnlyLabels)],
         scopeTypes = Map.restrictKeys (scopeTypes scope) (Set.fromList bundledAssociatedTypes),
         scopeConstructors = bundledConstructors,
-        scopeRecordFields = Map.restrictKeys (scopeRecordFields scope) memberSet,
+        scopeRecordFields = Map.restrictKeys (scopeRecordFields scope) memberSet `Map.union` exportedFields,
         scopeMethods = restrictToKey name (scopeMethods scope),
         scopeAssociatedTypes =
           if null bundledAssociatedTypes then Map.empty else Map.singleton name bundledAssociatedTypes,
@@ -850,6 +850,13 @@ selectTypeWithMembers name scope members =
   where
     memberSet = Set.fromList members
     existingConstructors = Map.findWithDefault [] name (scopeConstructors scope)
+    -- An item such as @T(f)@ exports the field @f@ but not the constructor
+    -- of @T@. The field stays a field of the constructor, so that an
+    -- import item @T(..)@ in a different module gives the field.
+    exportedFields =
+      Map.filter
+        (not . null)
+        (Map.map (filter (`Set.member` memberSet)) (Map.restrictKeys (scopeRecordFields scope) (Set.fromList existingConstructors)))
     -- A duplicate field label names the selector of this type, not the
     -- selector of the other type that has the same label.
     fieldSelectors =
