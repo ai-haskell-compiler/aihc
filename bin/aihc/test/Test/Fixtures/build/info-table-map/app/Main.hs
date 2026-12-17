@@ -13,6 +13,10 @@ pieces n =
   let total = sum [1 .. n]
    in (total, \y -> y + total)
 
+-- The pragma keeps the local bindings in this function. Without it, the
+-- inliner copies the function into main, and the names change.
+{-# NOINLINE pieces #-}
+
 describe :: Maybe InfoProv -> String
 describe Nothing = "none"
 describe (Just info) = unwords [ipName info, ipMod info, ipSrcFile info, ipSrcSpan info]
