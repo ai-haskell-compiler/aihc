@@ -315,6 +315,7 @@ grace-period = "1h"
 [remote]
 url = "s3://aihc-cache/team"
 write = false                     # true: builds put their units in the remote store
+public-url = "https://cache.example.com"  # S3 only: read without credentials
 store-packages = true             # false: the remote store keeps only the units of local packages
 ```
 
@@ -327,11 +328,25 @@ Durations take the units `s`, `m`, `h`, and `d`.
 | `AIHC_CACHE_DIR=DIR` | Use `DIR` as the local cache root. |
 | `AIHC_CACHE_REMOTE=URL` | Use `URL` as the remote store. An empty value removes the remote store. |
 | `AIHC_CACHE_READONLY=1` | Do not write to the remote store. |
+| `AIHC_CACHE_PUBLIC_URL=URL` | Use `URL` as the public URL of an S3 remote store. An empty value removes the public URL. |
 | `AIHC_CACHE_SSH_COMMAND=CMD` | Run `CMD` instead of `aihc` on an SSH host. |
 
 For S3, AIHC reads `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN`.
 It reads the endpoint from `AWS_ENDPOINT_URL`, and the region from `AWS_REGION` or `AWS_DEFAULT_REGION`.
 Without a region, AIHC uses `auto` with an endpoint, and `us-east-1` without an endpoint.
+
+### Public read access to an S3 store
+
+An S3 store can also have a public URL.
+The public URL gives each object of the bucket without a signature.
+For example, `https://cache.example.com/team/gen-zstd/2026-12/ac/KEY` gives the object `team/gen-zstd/2026-12/ac/KEY`.
+For R2, connect a custom domain to the bucket.
+R2 then gives `GET` and `HEAD` to all users, and it refuses `PUT`.
+
+If `AWS_ACCESS_KEY_ID` or `AWS_SECRET_ACCESS_KEY` is not set, AIHC reads through the public URL.
+It then does not write to the store, and it ignores `write = true`.
+Thus a job without credentials, such as a pull request from a fork, reads the units and shows no error.
+If the credentials are set, AIHC uses the S3 API and does not use the public URL.
 
 For SSH, AIHC uses the `ssh` command with `BatchMode=yes`.
 Thus it uses your SSH configuration and keys, and it does not ask for a password.

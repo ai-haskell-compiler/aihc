@@ -56,8 +56,8 @@ jobs:
   #
   # Each run writes its new units to the R2 build cache. Thus a second run
   # of a pull request, and the merge queue, use the units of the first run.
-  # A pull request from a fork gets no secrets, so it builds without the R2
-  # cache.
+  # A pull request from a fork gets no secrets. It reads the R2 build cache
+  # through the public URL of the bucket, and it does not write to it.
   #
   # The GitHub cache keeps the Hackage releases and the answers of Hackage
   # for the lock files. Both never change for a release and a revision. The
@@ -85,10 +85,11 @@ jobs:
           r2-access-key: ${{ vars.R2_ACCESS_KEY }}
           read-only: "true"
 
+      # Only a job with the secrets writes to the cache.
       - name: Setup aihc cache
         uses: ./.github/actions/setup-aihc-cache
         with:
-          write: "true"
+          write: ${{ secrets.AIHC_CACHE_SECRET_ACCESS_KEY != '' }}
 
       # The key is the lock files. Without an exact entry, the newest entry
       # of main is used, and the build downloads only the new releases.
