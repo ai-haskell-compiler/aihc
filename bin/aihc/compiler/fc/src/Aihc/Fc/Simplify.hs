@@ -822,10 +822,18 @@ simplifyExpr env0 expr =
             -- front of the constructor move out, and the fields that do
             -- work get lazy lets. See 'floatConstructorLets' and
             -- 'bindLazyFields'.
+            --
+            -- The lets then scope over the body. A tidied program keeps
+            -- only the binders that nest apart, so a binder of the body
+            -- can have the name of a floated binder. After a float, one
+            -- chain can thus bind the same name two times. A field that
+            -- then moves past the second binder names the wrong value.
+            -- Thus the floated lets get fresh binders first, as in
+            -- 'floatValueLets'.
             | isLiftedBinder (spEnv env') binder,
-              Just floated <- floatConstructorLets env' rhs',
+              Just (floated, value) <- floatConstructorLets env' rhs',
               takenApart (binderName binder) =
-                fields env' floated
+                freshenLets floated value >>= fields env'
             | isLiftedBinder (spEnv env') binder,
               hasLazyWorkField env' rhs',
               takenApart (binderName binder) =
