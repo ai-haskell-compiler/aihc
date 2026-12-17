@@ -1,0 +1,109 @@
+---
+extensions:
+- BangPatterns
+- MagicHash
+modules:
+- |
+  module Test (step) where
+
+  import GHC.Prim (Int#, (+#))
+  import GHC.Types (Int (..))
+
+  data W = W# Int#
+
+  class Convert a where
+    convert :: a -> Int
+    other :: a -> a
+
+  instance Convert Int where
+    convert x = x
+    other x = x
+
+  convertInt :: Int -> Int
+  convertInt = convert
+
+  data RS s = RS1 !s {-# UNPACK #-} !W
+
+  wide :: Int -> Int#
+  {-# NOINLINE wide #-}
+  wide (I# x) = x
+
+  shift :: Int -> Int
+  {-# NOINLINE shift #-}
+  shift x = x
+
+  data Step s = Yield Int# !s
+
+  step :: s -> Int -> Step (RS s)
+  step !s n = case wide (convertInt (case shift n of I# x -> I# (x +# 1#))) of
+    l1 -> Yield (wide n) (RS1 s (W# l1))
+passes:
+- inline: shrink
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tW :: sType {
+    pub 1.cW# :: FUN @cIntRep @sLiftedRep tInt# tW
+  }
+
+  type 1.t$Dict$Convert (a : sType) :: sType {
+    1.c$Dict$Convert :: ∀(a : sType). (a → tInt) → (a → a) → t$Dict$Convert a
+  }
+
+  type 1.tRS (s : sType) :: sType {
+    pub strict [0] 1.cRS1 :: ∀(s : sType). s → FUN @cIntRep @sLiftedRep tInt# (tRS s)
+  }
+
+  type 1.tStep (s : sType) :: sType {
+    pub strict [1] 1.cYield :: ∀(s : sType). FUN @cIntRep @sLiftedRep tInt# (s → tStep s)
+  }
+
+  pub val 1.v$fConvertInt :: t$Dict$Convert tInt
+    = c$Dict$Convert @tInt v$fConvertInt$cconvert v$fConvertInt$cother
+
+  val 1.v$fConvertInt$cconvert :: tInt → tInt
+    = λ(x : tInt).
+      x
+
+  val 1.v$fConvertInt$cother :: tInt → tInt
+    = λ(x : tInt).
+      x
+
+  val 1.vwide noinline :: FUN @sLiftedRep @cIntRep tInt tInt#
+    = λ(x : tInt).
+      let! cI# (x{1} : tInt#) = x;
+      x{1}
+
+  val 1.vshift noinline :: tInt → tInt
+    = λ(x : tInt).
+      x
+
+  pub val 1.vstep :: ∀(s : sType). s → tInt → tStep (tRS s)
+    = Λ(s : sType). λ(x : s) (y : tInt).
+      let! _ as (_scrut : s) = x;
+      let! cI# (x{1} : tInt#) = vshift y;
+      cYield @(tRS s) (vwide y) (cRS1 @s _scrut (vwide (cI# (prim +# x{1} lit (1#cIntRep) :: tInt#))))
+status: pass
+reason: A strict field gets a value when an argument before it is not a value. The case binder l1 goes into the unlifted field after the inliner, and its chain moves out of RS1. The chain then moves out of Yield too, after a strict let of the unlifted field before it.

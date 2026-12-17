@@ -3991,6 +3991,22 @@ bindHeadArguments env headExpr args = do
 -- binders, so that they capture no name of the other arguments. The
 -- tail continues in the environment of the chain, where a case of the
 -- chain gives its fields to a case in the tail. See 'floatChain'.
+--
+-- A strict field must not keep the chain. Thus, when the head is a
+-- constructor, a strict let binds each argument before the chain that
+-- the constructor evaluates and that is not a value. The strict lets come
+-- before the chain, in the order of the arguments, so the evaluations keep
+-- their order. An example is a field that is a call of a primitive on a
+-- call, before a strict field that gets a chain:
+--
+-- > Yield (W8# (f x)) (let! I# y = g x; RS1 s y)
+--
+-- is
+--
+-- > let! _ as a = W8# (f x); let! I# y = g x; Yield a (RS1 s y)
+--
+-- A call of a function can keep the chain in its argument: such a call
+-- is correct, and only the rule for the head does not see the tail.
 floatStrictArgument :: Simpl -> Expr -> [Arg] -> SimplM (Maybe Expr)
 floatStrictArgument env headExpr args =
   case headExpr of
@@ -3998,12 +4014,31 @@ floatStrictArgument env headExpr args =
       | any (either (const False) isChain) args,
         Just headType <- exprType (spEnv env) headExpr,
         Just evaluated <- evaluatedArguments name headType,
-        (before, (_, Right argument) : after) <- break (\(strict, arg) -> strict && either (const False) isChain arg) (zip evaluated args),
-        all (\(strict, arg) -> not strict || either (const True) (\value -> isTrivial value || isValue env value) arg) before -> do
-          chain <- freshenExpr argument
-          Just <$> floatChain env chain (\env' tailExpr -> rebuildApp env' headExpr (map snd before <> (Right tailExpr : map snd after)))
+        (before, (_, Right argument) : after) <- break (\(strict, arg) -> strict && either (const False) isChain arg) (zip evaluated args) -> do
+          bound <- mapM (bindEvaluated (isConstructorName name)) before
+          case sequence bound of
+            Nothing -> pure Nothing
+            Just pairs -> do
+              chain <- freshenExpr argument
+              let wrapped = foldr ($) chain [wrap | (Just wrap, _) <- pairs]
+              Just <$> floatChain env wrapped (\env' tailExpr -> rebuildApp env' headExpr (map snd pairs <> (Right tailExpr : map snd after)))
     _ -> pure Nothing
   where
+    -- An argument that keeps its place, or a strict let for an argument
+    -- of a constructor that is not a value. 'Nothing' keeps the chain in
+    -- the argument.
+    bindEvaluated constructor (strict, arg) =
+      case arg of
+        Right value
+          | strict,
+            not (isTrivial value || isValue env value) ->
+              case exprType (spEnv env) value of
+                Just ty | constructor -> do
+                  name <- freshLocal (Name "argument" SortValue (OriginLocal (Unique 0)))
+                  let named = Binder name ty
+                  pure (Just (Just (\rest -> ExCase value (Just named) (Alt AltDefault [] [] rest NE.:| [])), Right (ExVar name)))
+                _ -> pure Nothing
+        _ -> pure (Just (Nothing, arg))
     -- Whether the call evaluates each argument. A type argument
     -- evaluates nothing.
     evaluatedArguments name headType = do
