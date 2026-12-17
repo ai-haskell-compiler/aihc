@@ -70,8 +70,6 @@ import Aihc.Tc.Annotations
     TcCoercedInstance (..),
     TcCoercedMethod (..),
     TcDictBinderAnnotation (..),
-    TcEtaArgument (..),
-    TcEtaExpansion (..),
     TcForeignAbiType (..),
     TcForeignEffect (..),
     TcForeignImportAnnotation (..),
@@ -85,6 +83,8 @@ import Aihc.Tc.Annotations
     TcOccurrence (..),
     TcPatternAnnotation,
     TcRecStmt (..),
+    TcWrapped (..),
+    TcWrapper (..),
     typeAnnotation,
   )
 import Aihc.Fc.Coverage (BoxLabel (..), CondBox (..), CoverageBox (..), CoverageModule, finishCoverage, tickPrimitive)
@@ -4008,7 +4008,7 @@ desugarExpr expression =
         withCoercion proof (pure . ExCast inner')
     Syn.ETc (Syn.ExprInst occurrence) inner -> desugarInstantiatedExpr occurrence inner
     Syn.ETc (Syn.ExprAbs abstraction) inner -> desugarAbstractedExpr abstraction inner
-    Syn.ETc (Syn.ExprEta expansion) inner -> desugarEtaExpandedExpr expansion inner
+    Syn.ETc (Syn.ExprWrap wrapped) inner -> desugarWrappedExpr wrapped inner
     Syn.ETc _ inner -> desugarExpr inner
     Syn.EIf resultType (Just method) condition thenExpression elseExpression
       | Just _ <- syntaxResolved method ->
@@ -4190,37 +4190,73 @@ desugarAbstractedExpr abstraction inner = do
       typeBinders <- convertTypeBinders (tcAbsTypeBinders abstraction)
       pure (foldr ExTyLam (foldr ExLam body evidenceBinders) typeBinders)
 
--- | Desugar an expression that the type checker eta expanded: @\x1 ... xn
--- -> e (x1 \@ts1 ds1) ... (xn \@tsn dsn)@. Each binder has its polytype,
--- and the body applies it to its type arguments and its evidence.
+-- | Desugar an expression that stands where a different type is expected.
+-- The wrapper of the type checker changes it to the expected type.
 --
--- An argument can be abstracted over the type variables and the givens of
--- the polytype that the expression takes: @/\as. \gs -> xi \@tsi dsi@.
--- Then the evidence @dsi@ can use the givens @gs@.
-desugarEtaExpandedExpr :: TcEtaExpansion -> Syn.Expr -> ValueM Expr
-desugarEtaExpandedExpr expansion inner = do
+-- An eta expansion is @\x1 ... xn -> e (x1 \@ts1 ds1) ... (xn \@tsn
+-- dsn)@. Each binder has its polytype, and the body applies it to its type
+-- arguments and its evidence.
+--
+-- The wrapper of an eta expansion binds no type variable and no
+-- dictionary around the expression. Thus the expression is desugared
+-- first, outside the wrapper.
+desugarWrappedExpr :: TcWrapped -> Syn.Expr -> ValueM Expr
+desugarWrappedExpr wrapped inner = do
   inner' <- desugarExpr inner
-  binders <- mapM (freshBinder "eta" . tcEtaBinderType) (tcEtaArguments expansion)
-  arguments <- zipWithM abstracted binders (tcEtaArguments expansion)
-  pure (foldr ExLam (foldl ExApp inner' arguments) binders)
+  applyWrapper (tcWrappedWrapper wrapped) (pure inner')
+
+-- | Apply a wrapper of the type checker to an expression. The action
+-- gives the expression. It runs in the scope of the type variables and
+-- the dictionaries that the wrapper binds around it.
+--
+-- Adjacent type lambdas and evidence lambdas are one abstraction:
+-- @/\as. \gs -> e@. They have one evidence scope, as the abstraction of
+-- an expression that is checked against a polytype has. Then the evidence
+-- in @e@ can use the givens @gs@.
+applyWrapper :: TcWrapper -> ValueM Expr -> ValueM Expr
+applyWrapper = go . steps
   where
-    abstracted binder argument = do
-      let evidencePredicates = [predicate | Ev.EvGiven predicate <- tcEtaEvidenceBinders argument]
-          typeBinders = tcEtaTypeBinders argument
+    -- The parts of a composition, with the part that is applied last
+    -- first.
+    steps wrapper = case wrapper of
+      WpHole -> []
+      WpCompose outer inner -> steps outer <> steps inner
+      _ -> [wrapper]
+    go items hole =
+      case items of
+        [] -> hole
+        WpTyLam {} : _ -> abstraction items hole
+        WpEvLam {} : _ -> abstraction items hole
+        WpTyApp ty : rest -> do
+          expression <- go rest hole
+          ExTyApp expression <$> convertCheckedType ty
+        WpEvApp term : rest -> do
+          expression <- go rest hole
+          ExApp expression <$> desugarEvidence term
+        WpFun binderType argument result : rest -> do
+          binder <- freshBinder "eta" binderType
+          ExLam binder <$> applyWrapper result (ExApp <$> go rest hole <*> applyWrapper argument (pure (ExVar (binderName binder))))
+        -- 'steps' gives no hole and no composition.
+        WpHole : rest -> go rest hole
+        WpCompose outer inner : rest -> go (steps outer <> steps inner <> rest) hole
+    abstraction items hole = do
+      let (typeLambdas, afterTypes) = span isTypeLambda items
+          (evidenceLambdas, rest) = span isEvidenceLambda afterTypes
+          typeBinders = [binder | WpTyLam binder <- typeLambdas]
+          evidencePredicates = [predicate | WpEvLam (Ev.EvGiven predicate) <- evidenceLambdas]
       evidenceBinders <- mapM freshDictionaryBinder evidencePredicates
-      if null typeBinders && null evidenceBinders
-        then instantiate binder argument
-        else do
-          body <-
-            withTypeVariables typeBinders $
-              withAlternativeScope (not (null typeBinders)) (zipWith Dictionary evidencePredicates evidenceBinders) $
-                instantiate binder argument
-          typeBinders' <- convertTypeBinders typeBinders
-          pure (foldr ExTyLam (foldr ExLam body evidenceBinders) typeBinders')
-    instantiate binder argument = do
-      types <- mapM convertCheckedType (tcEtaTypeArgs argument)
-      evidence <- mapM desugarEvidence (tcEtaEvidence argument)
-      pure (foldl ExApp (foldl ExTyApp (ExVar (binderName binder)) types) evidence)
+      body <-
+        withTypeVariables typeBinders $
+          withAlternativeScope (not (null typeBinders)) (zipWith Dictionary evidencePredicates evidenceBinders) $
+            go rest hole
+      typeBinders' <- convertTypeBinders typeBinders
+      pure (foldr ExTyLam (foldr ExLam body evidenceBinders) typeBinders')
+    isTypeLambda item = case item of
+      WpTyLam {} -> True
+      _ -> False
+    isEvidenceLambda item = case item of
+      WpEvLam {} -> True
+      _ -> False
 
 -- | Desugar an expression that the type checker instantiated: a variable,
 -- an application, or an expression with a signature.
@@ -9130,7 +9166,7 @@ infoExprType info =
     Syn.ExprCast (TcCastAnnotation _ target) -> Just target
     Syn.ExprInst annotation -> Just (tcOccType annotation)
     Syn.ExprAbs annotation -> Just (tcAbsType annotation)
-    Syn.ExprEta expansion -> Just (tcEtaType expansion)
+    Syn.ExprWrap wrapped -> Just (tcWrappedType wrapped)
 
 applicationResultType :: TcType -> Maybe TcType
 applicationResultType ty =

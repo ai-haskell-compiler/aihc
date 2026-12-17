@@ -15,7 +15,7 @@ module Aihc.Tc.Generate.Expr
 where
 
 import Aihc.Resolve (RecKnotVariables (..), Resolved (..), displayIdentifier, resolvedOf)
-import Aihc.Tc.Annotations (TcAbstraction (..), TcAnnotated (..), TcAnnotation (..), TcEtaArgument (..), TcEtaExpansion (..), TcOccurrence (..), TcRecStmt (..), pendingAnnotation, pendingTypeLambdaAnnotation)
+import Aihc.Tc.Annotations (TcAbstraction (..), TcAnnotated (..), TcAnnotation (..), TcOccurrence (..), TcRecStmt (..), TcWrapped (..), TcWrapper (..), abstractionWrapper, composeWrappers, instantiationWrapper, pendingAnnotation, pendingTypeLambdaAnnotation)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
@@ -767,7 +767,7 @@ checkExpr expected expression = case expression of
 -- With @gcast1 :: c (t a) -> Maybe (c (t' a))@, the method equation
 -- @dataCast1 = gcast1@ has the expected type @(forall d. Data d => c (t
 -- d)) -> Maybe (c a)@. The expression becomes @\x -> gcast1 (x \@d0)@
--- with a wanted @Data d0@. The 'ExprEta' wrapper holds the binders and
+-- with a wanted @Data d0@. The 'ExprWrap' annotation holds the binders and
 -- their instantiations, and the desugarer makes the lambda.
 --
 -- An argument whose actual type is a meta variable gets no instantiation.
@@ -809,22 +809,22 @@ etaExpandToExpected sp expected result@(expr, actualTy, cts) = do
                   case peelSourceSpan abstracted of
                     ETc (ExprAbs abstraction) inner
                       | isEtaPlaceholder inner ->
-                          pure (actualArg, TcEtaArgument binderTy (tcAbsTypeBinders abstraction) typeArgs (map (EvVarTerm . ctEvVar) predicateCts) (tcAbsEvidenceBinders abstraction), residual)
+                          pure (actualArg, composeWrappers (abstractionWrapper (tcAbsTypeBinders abstraction) (tcAbsEvidenceBinders abstraction)) (instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts)), residual)
                     -- A cast under the givens has no place in an eta
                     -- argument. The equality of the function types then
                     -- relates the argument as before.
-                    _ -> pure (binderTy, TcEtaArgument binderTy [] [] [] [], [])
+                    _ -> pure (binderTy, WpHole, [])
               else
                 if index `elem` positions
                   then do
                     (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
                     predicateCts <- mapM (predToCt sp "<eta>") predicates
-                    pure (instanceTy, TcEtaArgument binderTy [] typeArgs (map (EvVarTerm . ctEvVar) predicateCts) [], predicateCts)
-                  else pure (binderTy, TcEtaArgument binderTy [] [] [] [], [])
+                    pure (instanceTy, instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts), predicateCts)
+                  else pure (binderTy, WpHole, [])
           let targetTy = foldr (\(instanceTy, _, _) rest -> TcFunTy instanceTy rest) restTy arguments
           equality <- wantedDoEq sp targetTy actualTy
-          let expansion = TcEtaExpansion expectedZonked [argument | (_, argument, _) <- arguments]
-              expr' = atSpan sp (ETc (ExprEta expansion) (annotateExprCast targetTy (ctEvVar equality) expr))
+          let wrapper = foldr (\(binderTy, (_, argument, _)) -> WpFun binderTy argument) WpHole (zip binderTys arguments)
+              expr' = atSpan sp (ETc (ExprWrap (TcWrapped expectedZonked wrapper)) (annotateExprCast targetTy (ctEvVar equality) expr))
           pure (expr', expectedZonked, cts <> concat [predicateCts | (_, _, predicateCts) <- arguments] <> [equality])
   where
     arrowArguments ty = case ty of
@@ -2150,7 +2150,7 @@ pendingTypeArgs expr =
       case info of
         ExprInst pending -> drop (tcOccInferredTypeArgs pending) (tcOccTypeArgs pending)
         ExprAbs _ -> []
-        ExprEta _ -> []
+        ExprWrap _ -> []
         ExprCast _ -> pendingTypeArgs inner
     -- The name of a variable holds the annotation of the occurrence.
     EVar name -> maybe [] (\pending -> drop (tcOccInferredTypeArgs pending) (tcOccTypeArgs pending)) (nameTc name)
