@@ -102,6 +102,8 @@ RUN mkdir -p components/aihc-resolve/src components/aihc-tc/src \
 
 FROM ${DEBIAN_IMAGE}
 
+# The smoke test of the GHC Compatibility workflow runs aihc. aihc runs
+# clang to compile and link.
 ENV CABAL_DIR=/opt/cabal \
     DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -111,6 +113,7 @@ ENV CABAL_DIR=/opt/cabal \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates \
+      clang \
       gcc \
       g++ \
       git \
