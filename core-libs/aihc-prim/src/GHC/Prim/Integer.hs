@@ -395,11 +395,12 @@ integerTestBit# value amount =
         _ -> testMagnitudeBit# value amount
 
 -- | Shift an integer left by a number of bits.
+-- A negative amount shifts right by the negated amount.
 integerShiftL# :: Integer -> Int# -> Integer
 integerShiftL# value 0# = value
 integerShiftL# value amount =
   case amount <# 0# of
-    1# -> integerShiftL# value amount
+    1# -> integerShiftR# value (negatedShiftAmount# amount)
     _ ->
       case signInteger# value of
         0# -> IS 0#
@@ -407,11 +408,12 @@ integerShiftL# value amount =
 
 -- | Shift an integer right by a number of bits.
 -- The shift keeps the sign and rounds toward negative infinity.
+-- A negative amount shifts left by the negated amount.
 integerShiftR# :: Integer -> Int# -> Integer
 integerShiftR# value 0# = value
 integerShiftR# value@(IS small) amount =
   case amount <# 0# of
-    1# -> integerShiftR# value amount
+    1# -> integerShiftL# value (negatedShiftAmount# amount)
     _ ->
       case amount <# 64# of
         1# -> IS (uncheckedIShiftRA# small amount)
@@ -421,12 +423,23 @@ integerShiftR# value@(IS small) amount =
             _ -> IS 0#
 integerShiftR# value amount =
   case amount <# 0# of
-    1# -> integerShiftR# value amount
+    1# -> integerShiftL# value (negatedShiftAmount# amount)
     _ ->
       case signInteger# value of
         0# -> IS 0#
         1# -> integerFromMagnitude# 1# (shiftMagnitudeR# value amount)
         _ -> negativeFromComplement (integerFromMagnitude# 1# (shiftMagnitudeR# (integerPredecessorMagnitude value) amount))
+
+-- | Negate a negative shift amount. The negation of the smallest 'Int#' does
+-- not fit, so the result is the largest 'Int#'. A shift right by that amount
+-- gives the same result as a shift right by the negation.
+negatedShiftAmount# :: Int# -> Int#
+negatedShiftAmount# amount =
+  case 0# -# amount of
+    negated ->
+      case negated <# 0# of
+        1# -> 9223372036854775807#
+        _ -> negated
 
 -- | Count the set bits of an integer.
 -- For a negative value, the result is the negated count of the set bits of its magnitude.

@@ -137,7 +137,6 @@ integerMagnitude# value = integerToBigNatClamp# (abs value)
 integerFromWordNeg# :: Word# -> Integer
 integerFromWordNeg# word = negate (integerFromWord# word)
 
--- | Shift an 'Integer' to the left by a number of bits.
 -- | The base-2 logarithm of a positive power of two. The result is empty
 -- for a value that is not a positive power of two.
 integerIsPowerOf2# :: Integer -> (# (# #) | Word# #)
@@ -150,6 +149,7 @@ integerIsPowerOf2# value =
           else (# (# #) | #)
     else (# (# #) | #)
 
+-- | Shift an 'Integer' to the left by a number of bits.
 integerShiftL# :: Integer -> Word# -> Integer
 integerShiftL# value count = Internal.integerShiftL# value (word2Int# count)
 
