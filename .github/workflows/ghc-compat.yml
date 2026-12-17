@@ -49,9 +49,6 @@ jobs:
       # The test builds the core libraries from source. The build has no
       # cache and uses no network. Run it from the checkout root: this
       # build does not embed core-libs, so aihc finds them there.
-      - name: TEMPORARY install clang
-        run: apt-get update && apt-get install -y --no-install-recommends clang
-
       - name: Smoke test with hello-world
         shell: bash
         run: |
