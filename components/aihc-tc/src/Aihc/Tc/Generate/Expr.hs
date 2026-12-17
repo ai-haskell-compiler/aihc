@@ -1907,10 +1907,17 @@ isEqualityGiven predicate =
 -- | Check an already inferred argument against a polytype. The boundary
 -- was taken before the inference: a meta-variable older than it must not
 -- mention the skolems.
+--
+-- The inferred type can be more polymorphic than the body of the
+-- polytype. 'subsumeToExpected' then changes the argument to that body.
+-- With the field @label :: forall t. L t@ of a record @B s@ and the
+-- constructor @Map :: (forall s. v s -> w s) -> Map v w@, the argument of
+-- @Map label@ becomes @\x -> label x \@s@.
 checkInferredHigherRankArgument :: Maybe SourceSpan -> Unique -> TcType -> Expr -> TcType -> [Ct] -> TcM (Expr, [Ct])
 checkInferredHigherRankArgument sp boundary expectedTy arg' actualTy argCts = do
-  skolemized <- skolemizeSigmaType expectedTy
-  finishHigherRankArgument sp boundary expectedTy skolemized arg' actualTy argCts
+  skolemized@(_, _, expectedBody) <- skolemizeSigmaType expectedTy
+  (arg'', actualTy', argCts') <- subsumeToExpected sp expectedBody (arg', actualTy, argCts)
+  finishHigherRankArgument sp boundary expectedTy skolemized arg'' actualTy' argCts'
 
 -- | Tie an argument of a higher-rank application to the skolemized
 -- polytype it was checked or inferred against.
