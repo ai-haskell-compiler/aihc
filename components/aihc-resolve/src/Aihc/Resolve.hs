@@ -901,7 +901,8 @@ ruleLhsHeadIsTopLevel expr =
 resolvedNameTarget :: R.Name -> Maybe Entity
 resolvedNameTarget name = resolutionTarget <$> (resolvedOf =<< R.nameResolution name)
 
--- | Pragmas that only give optimisation or documentation hints.
+-- | Pragmas that only give optimisation or documentation hints, and
+-- pragmas with a keyword that GHC does not know.
 -- The resolver accepts them and does not resolve their contents.
 ignoredPragma :: PragmaType -> Bool
 ignoredPragma pragma =
@@ -924,7 +925,9 @@ ignoredPragma pragma =
     PragmaUnknown rawText ->
       -- A phase such as @INLINE[1]@ is part of the first word.
       case T.words (T.toUpper (T.drop 3 rawText)) of
-        keyword : _ -> T.takeWhile (/= '[') keyword `elem` ignoredPragmaKeywords
+        keyword : _ ->
+          let name = T.takeWhile (/= '[') keyword
+           in name `elem` ignoredPragmaKeywords || name `notElem` ghcPragmaKeywords
         [] -> False
     _ -> False
 
@@ -966,6 +969,27 @@ completePragmaNames pragma =
                 all (maybe False (isUpper . fst) . T.uncons) qualifierParts ->
                   (Just (T.intercalate "." (reverse qualifierParts)), local)
             _ -> (Nothing, name)
+
+-- | The keywords of the pragmas that GHC knows. GHC ignores a pragma with a
+-- different keyword, and gives only the warning -Wunrecognised-pragmas.
+-- Thus, the resolver also ignores such a pragma.
+ghcPragmaKeywords :: [Text]
+ghcPragmaKeywords =
+  ignoredPragmaKeywords
+    <> [ "SOURCE",
+         "SCC",
+         "UNPACK",
+         "NOUNPACK",
+         "OVERLAPPABLE",
+         "OVERLAPPING",
+         "OVERLAPS",
+         "INCOHERENT",
+         "CTYPE",
+         "LINE",
+         "COLUMN",
+         "GENERATED",
+         "CORE"
+       ]
 
 -- | Keywords of hint pragmas that do not change name resolution. The
 -- file-header keywords are here because GHC ignores such a pragma between
