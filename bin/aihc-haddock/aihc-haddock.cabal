@@ -23,7 +23,6 @@ library
   exposed-modules:
     Aihc.Haddock.Build
     Aihc.Haddock.Cli
-    Aihc.Haddock.Comment
     Aihc.Haddock.Compare
     Aihc.Haddock.Hoogle
     Aihc.Haddock.Interface
@@ -43,6 +42,7 @@ library
   build-depends:
     aeson >=2.0 && <2.4,
     aeson-pretty,
+    aihc:doc,
     aihc:hackage,
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,

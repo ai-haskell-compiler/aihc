@@ -20,7 +20,7 @@ import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
-import Lower (Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerDocumented, lowerFile)
+import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerCommented, lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -670,6 +670,23 @@ main = do
   -- A type quote with the built-in type constructors @[]@, @(,)@, and
   -- @(->)@ with no arguments. GHC gives ListT, TupleT 2, and ArrowT.
   runQ builtinQuote >>= print . builtinQuoteForm
+  -- A splice gets the documentation comments of the source files: of a
+  -- declaration, of an argument, of a class, and of an instance of a
+  -- different module, and of a declaration of this module.
+  putStrLn
+    $( do
+         function <- getDoc (DeclDoc 'lowerCommented)
+         argument <- getDoc (ArgDoc 'lowerCommented 0)
+         klass <- getDoc (DeclDoc ''Commented)
+         instanceHead <- [t|Commented Mode|]
+         instance' <- getDoc (InstDoc instanceHead)
+         own <- getDoc (DeclDoc (mkName "mainCommented"))
+         litE (stringL (show [function, argument, klass, instance', own]))
+     )
+
+-- | The comment of a declaration of this module.
+mainCommented :: Int
+mainCommented = 1
 
 -- | A type quote with built-in type constructors that have no arguments.
 builtinQuote :: Q Type

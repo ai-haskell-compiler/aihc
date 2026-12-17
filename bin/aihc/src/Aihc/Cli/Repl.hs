@@ -37,7 +37,9 @@
 --   action, the session runs it and shows its result. The name @it@ gets
 --   the value or the result.
 -- * An import declaration.
--- * A command that starts with a colon. See 'helpText'.
+-- * A command that starts with a colon. See 'helpText'. The command
+--   @:doc@ shows the documentation comment of a name, see
+--   'showDocumentation'.
 --
 -- A new definition of a name hides the earlier definition. The session
 -- puts the name in the @hiding@ list of each import that can supply the
@@ -65,17 +67,18 @@ module Aihc.Cli.Repl
 where
 
 import Aihc.Cli.Build (buildWithConfig)
-import Aihc.Cli.Install (ModuleCompileConfig (..), SessionCompiler, compileSessionModule, newSessionCompiler, planInstall)
+import Aihc.Cli.Install (ModuleCompileConfig (..), SessionCompiler, compileSessionModule, newSessionCompiler, planInstall, sessionModuleDocs, sessionScope)
 import Aihc.Cli.LineEdit (newLineEditor, readEditedLine)
 import Aihc.Cli.ModuleProvider (newProviderCache)
 import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), defaultPlanOptions)
 import Aihc.Cli.Progress (ProgressReporter, quietProgress, withProgress)
+import Aihc.Doc.Table (DocNamespace (..), lookupDeclDoc)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget)
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
-import Aihc.Parser.Syntax (Decl (..), Extension, LanguageEdition (..), Module (..), effectiveExtensions, parseExtensionSettingName)
-import Aihc.Resolve (ExportEntry (..), ModuleUnit (..), Package (..), PackageId (..), exportsEntries, moduleDeclarationExports)
+import Aihc.Parser.Syntax (Decl (..), Extension, LanguageEdition (..), Module (..), effectiveExtensions, nameFromText, parseExtensionSettingName)
+import Aihc.Resolve (ExportEntry (..), GlobalName (..), ModuleUnit (..), Package (..), PackageId (..), ResolutionNamespace (..), exportsEntries, moduleDeclarationExports)
 import Aihc.Wasm.Engine (Engine, EngineStream (..), engineGuestPath, guestIsRunning, linkSharedModule, loadNativeObject, loadSharedModule, nativeGuestPaths, nativeLoaderPath, newNativeLoader, startGuest, tryRunClosure, tryRunNativeClosure, withNativeReplEngine, withOutputEngine)
-import Control.Exception (IOException, bracket, catch, try)
+import Control.Exception (IOException, bracket, catch, finally, try)
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -499,9 +502,48 @@ runCommand session name argument
       checked <- checkSettings session (\imports extensions -> (imports, extensions <> [extension]))
       when checked (modifyIORef' (sessionExtensions session) (<> [extension]))
       pure True
+  | name == "doc" = showDocumentation session argument >> pure True
   | otherwise = do
       writeError session ("The command :" <> T.unpack name <> " is not known or has an argument that is not correct. Use :help for the commands.")
       pure True
+
+-- | Do the command @:doc@. The session finds the name in the scope of the
+-- subsequent input, in the namespace of the terms and in the namespace of
+-- the types. For each entity, it shows the documentation comment from the
+-- documentation table of the module of that entity. An operator can be in
+-- brackets.
+showDocumentation :: Session -> Text -> IO ()
+showDocumentation session argument
+  | T.null requested = writeError session "The command :doc needs a name. An example is :doc map."
+  | otherwise = do
+      outcome <- try $ do
+        compiler <- sessionModuleCompiler session
+        scope <- probeScope compiler
+        let entities = [(namespace, global) | namespace <- [ResolutionNamespaceTerm, ResolutionNamespaceType], Just global <- [scope namespace (nameFromText requested)]]
+        texts <- mapM (documentation compiler) entities
+        pure (entities, [text | Just text <- texts])
+      case outcome of
+        Left failure -> writeError session (describeFailure [] failure)
+        Right ([], _) -> writeError session ("The name " <> T.unpack requested <> " is not in scope.")
+        Right (_, []) -> writeError session ("The name " <> T.unpack requested <> " has no documentation comment.")
+        Right (_, texts) -> writeOutput session (T.intercalate "\n\n" texts)
+  where
+    requested = fromMaybe argument (T.stripPrefix "(" argument >>= T.stripSuffix ")")
+    documentation compiler (namespace, global) = do
+      docs <- sessionModuleDocs compiler (globalNamePackage global) (globalNameModule global)
+      pure (docs >>= lookupDeclDoc (if namespace == ResolutionNamespaceType then DocType else DocTerm) (globalNameText global))
+    -- The scope of a module that has only the imports of the session and
+    -- the imports of the earlier modules.
+    probeScope compiler = do
+      number <- readIORef (sessionNext session)
+      writeIORef (sessionNext session) (number + 1)
+      extensions <- readIORef (sessionExtensions session)
+      imports <- readIORef (sessionImports session)
+      modules <- readIORef (sessionModules session)
+      let source = sessionRoot session </> "session" </> "src" </> T.unpack (moduleName number) <.> "hs"
+      TIO.writeFile source (moduleText extensions imports modules number (Form [] (\_ _ -> "")))
+      -- The scope keeps the tree of the module and not its file.
+      sessionScope compiler source `finally` removePathForcibly source
 
 -- | The text of the command @:help@.
 helpText :: Text
@@ -511,6 +553,7 @@ helpText =
     [ "An input is declarations, a bind statement, an expression, an import, or a command.",
       "  :{                Start an input of more than one line. The line :} is its end.",
       "  :set -XNAME       Set a language extension for the subsequent inputs.",
+      "  :doc NAME         Show the documentation comment of a name.",
       "  :help, :?         Show this text.",
       "  :quit, :q         Stop the session."
     ]

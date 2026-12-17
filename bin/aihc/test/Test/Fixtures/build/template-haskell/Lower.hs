@@ -7,7 +7,7 @@
 
 -- | A module below "Helper". It has a splice of its own, so the splice
 -- package of "Main" compiles a module with a splice.
-module Lower (Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerDocumented, lowerFile, lowerValue) where
+module Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerCommented, lowerDocumented, lowerFile, lowerValue) where
 
 import qualified Data.Kind as Kind
 import Data.Proxy (Proxy)
@@ -15,6 +15,22 @@ import Language.Haskell.TH
 import Language.Haskell.TH.Syntax (addModFinalizer)
 
 data Mode = Fast | Slow
+
+-- A splice of "Main" gets these documentation comments with getDoc. The
+-- comments come from this source file, and not from a splice.
+
+-- | The comment of the class.
+class Commented a
+
+-- | The comment of the instance.
+instance Commented Mode
+
+-- | The comment of the function.
+lowerCommented ::
+  -- | The comment of the first argument.
+  Int ->
+  Int
+lowerCommented value = value
 
 -- | A data family with one instance, for the reify of a splice in "Main".
 data family Fam a

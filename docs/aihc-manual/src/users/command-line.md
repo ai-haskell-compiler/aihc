@@ -101,6 +101,7 @@ The command has two engines:
 | Import | `import Data.List (sort)` | The subsequent inputs can use the names of the module. |
 | `:{` | | Start an input of more than one line. The line `:}` is its end. |
 | `:set -XNAME` | `:set -XLambdaCase` | Set a language extension for the subsequent inputs. |
+| `:doc NAME` | `:doc otherwise` | Show the documentation comment of a name. The name can be from an input or from a package. |
 | `:help` | | Show the commands. |
 | `:quit` | | Stop the session. |
 

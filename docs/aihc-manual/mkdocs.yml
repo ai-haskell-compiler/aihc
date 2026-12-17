@@ -124,4 +124,5 @@ nav:
       - Info table provenance design: developers/info-table-provenance.md
       - Optimization remarks design: developers/optimization-remarks.md
       - Template Haskell design: developers/template-haskell.md
+      - Documentation comments design: developers/documentation.md
       - Weak pointers and finalizers design: developers/weak-pointers.md

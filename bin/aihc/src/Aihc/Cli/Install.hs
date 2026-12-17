@@ -40,6 +40,8 @@ module Aihc.Cli.Install
     SessionCompiler,
     newSessionCompiler,
     compileSessionModule,
+    sessionScope,
+    sessionModuleDocs,
     capiWrapperObjects,
     installTargetRoot,
     TargetRoot (..),
@@ -102,6 +104,9 @@ import Aihc.Cabal (HookedBuildInfo (..), parseHookedBuildInfo, parseValue)
 import Aihc.Cabal qualified as Cabal
 import Aihc.Cbor (decodeCbor)
 import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
+import Aihc.Cli.DocArtifact (docArtifactDigest, docArtifactName, encodeModuleDocs, readModuleDocs)
+import Aihc.Doc.Comment (DocComment, collectDocComments, hasDocCommentMarker)
+import Aihc.Doc.Table (ModuleDocs, moduleDocs)
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity, fileDigest, hashChunks, locateTool, sourceFilesHash, toolchainIdentity)
 import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
 import Aihc.Cli.BuildCache (BuildCache, CacheFile (..), CacheSettings, cacheKey, fetchStorePackage, finishBuild, lookupEntries, openBuildCache, publishEntry, recordHit, recordMiss, remoteStorePackages, restoreEntry, uploadStorePackage)
@@ -150,6 +155,7 @@ import Aihc.Cli.ModuleProvider
     providerInterfacePaths,
     providerModuleOrigin,
     providerOriginInterfacePath,
+    providerPackageRoot,
     providerPackagesOf,
     providerReadInterface,
     providerResolved,
@@ -450,6 +456,11 @@ data SourceModule = SourceModule
     sourceModuleParseDiagnostics :: [Diagnostic],
     -- | The warnings of the parser for the module, in source order.
     sourceModuleParserWarnings :: [ParserWarning],
+    -- | Lex the text of the module and give its documentation comments.
+    -- The source does not keep the comments. The spans of the comments
+    -- and the spans of the tree of 'sourceModuleLoad' are from the same
+    -- text.
+    sourceModuleDocComments :: !(IO [DocComment]),
     -- | The request that runs the splices of the module, with no imports,
     -- pragmas, or splices yet. The resolve task of the unit adds them and
     -- runs the splices. A module with no splice to run has 'Nothing'.
@@ -1693,18 +1704,7 @@ compileSessionModule compiler path = do
       headerDirectory = compileHeaderDirectory config
       versions = sessionCompilerVersions compiler
       resolvePackage = taskResolvePackage base
-      fileInfo =
-        HackageCabal.FileInfo
-          { HackageCabal.fileInfoPath = path,
-            HackageCabal.fileInfoName = makeRelative root path,
-            HackageCabal.fileInfoExtensions = [],
-            HackageCabal.fileInfoCppOptions = [],
-            HackageCabal.fileInfoIncludeDirs = [],
-            HackageCabal.fileInfoLanguage = sessionCompilerLanguage compiler,
-            HackageCabal.fileInfoDependencies = [],
-            HackageCabal.fileInfoPreprocessor = Nothing,
-            HackageCabal.fileInfoLiterateFilter = Nothing
-          }
+      fileInfo = sessionFileInfo compiler path
   (source, _, _) <- parseSource headerDirectory root versions fileInfo
   known <- readIORef (sessionCompilerUnits compiler)
   identifier <- atomicModifyIORef' (sessionCompilerNext compiler) (\current -> (current + 1, current))
@@ -1751,6 +1751,50 @@ compileSessionModule compiler path = do
   runBackendUnit context runtime
   modifyIORef' (sessionCompilerUnits compiler) (Map.insert (UnitId identifier) runtime)
   pure (outputObjectPath (moduleOutputPaths (taskStorePath context) (compileTarget config) (sourceName source)))
+
+-- | The settings of the file of a module of the session.
+sessionFileInfo :: SessionCompiler -> FilePath -> HackageCabal.FileInfo
+sessionFileInfo compiler path =
+  HackageCabal.FileInfo
+    { HackageCabal.fileInfoPath = path,
+      HackageCabal.fileInfoName = makeRelative (taskPackageRoot (sessionCompilerContext compiler)) path,
+      HackageCabal.fileInfoExtensions = [],
+      HackageCabal.fileInfoCppOptions = [],
+      HackageCabal.fileInfoIncludeDirs = [],
+      HackageCabal.fileInfoLanguage = sessionCompilerLanguage compiler,
+      HackageCabal.fileInfoDependencies = [],
+      HackageCabal.fileInfoPreprocessor = Nothing,
+      HackageCabal.fileInfoLiterateFilter = Nothing
+    }
+
+-- | The scope of the module in the file, which is in the directory of the
+-- package of the session: the top-level entity of a name in a namespace.
+-- The module can import the modules that compiled before it. The session
+-- does not compile the module and does not keep it.
+sessionScope :: SessionCompiler -> FilePath -> IO (ResolutionNamespace -> Syntax.Name -> Maybe GlobalName)
+sessionScope compiler path = do
+  let base = sessionCompilerContext compiler
+      config = taskModuleCompileConfig base
+      resolvePackage = taskResolvePackage base
+      provider = taskModuleProvider base
+  (source, _, _) <- parseSource (compileHeaderDirectory config) (taskPackageRoot base) (sessionCompilerVersions compiler) (sessionFileInfo compiler path)
+  known <- readIORef (sessionCompilerUnits compiler)
+  let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
+      below = nub [unitId | name <- sourceLocalDependencyNames (packageName resolvePackage) source, Just unitId <- [Map.lookup name unitOfModule]]
+      dependencies = nub (sourceDependencies source <> map (Nothing,) wiredInterfaceModules)
+  dependencyResults <- readDependencyResults runtimeResolveResult known below
+  externalResolved <- externalResolvedFacts provider resolvePackage [sourceName source] dependencies
+  let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin provider key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
+      availableExports = localReexportExports base (mconcat (map resolveUnitExports dependencyResults) <> dependencyExports)
+  moduleUnits <- takePackageModuleUnits resolvePackage [source]
+  case moduleUnits of
+    [moduleUnit] -> pure (moduleTopLevelName (builtinFunctionScope resolvePackage availableExports) availableExports moduleUnit)
+    _ -> ioError (userError "The session has no tree for the module.")
+
+-- | The documentation table of a module of the package of the session, or
+-- of a package below it.
+sessionModuleDocs :: SessionCompiler -> PackageId -> Text -> IO (Maybe ModuleDocs)
+sessionModuleDocs compiler = taskModuleDocs (sessionCompilerContext compiler)
 
 -- | Install the packages below the executables and compile the modules and
 -- C sources of each executable, all in one task graph. The user named the
@@ -3338,7 +3382,8 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestSpans = [],
                       spliceRequestNative = compileNativeSplices (moduleBuildConfig build),
                       spliceRequestStagedPackages = Map.empty,
-                      spliceRequestOnce = \_ action -> action
+                      spliceRequestOnce = \_ action -> action,
+                      spliceRequestDocs = \_ _ -> pure Nothing
                     }
     _ -> pure Nothing
   where
@@ -4220,6 +4265,10 @@ parseSource headerDir root versions fileInfo = do
           sourceModuleExtensions = extensions,
           sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
           sourceModuleParserWarnings = parserWarnings,
+          sourceModuleDocComments =
+            if hasDocCommentMarker sourceText
+              then evaluate (collectDocComments (HackageCabal.fileInfoName fileInfo) extensions sourceText)
+              else pure [],
           sourceModuleSpliceRequest = Nothing
         }
   pure (source, modu, sourceText)
@@ -4691,14 +4740,16 @@ runResolveUnit context runtimes runtime = do
       unitNames = map sourceName sources
       dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
   externalResolved <- externalResolvedFacts (taskModuleProvider context) resolvePackage unitNames dependencies
+  docsInputs <- unitDocsInputs context unit dependencies
   let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin (taskModuleProvider context) key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
       dependencyScopeHashes = byModuleFromList [(key, resolvedModuleScopeDigest facts) | (key, facts) <- externalResolved]
       availableExports = localReexportExports context (mconcat (map resolveUnitExports dependencyResults) <> dependencyExports)
       availableScopeHashes = localReexportFacts context (byModuleUnions (map resolveUnitScopeHashes dependencyResults ++ [dependencyScopeHashes]))
       scopeInputs = dependencyInputs "scope:" resolvePackage unitNames dependencies availableScopeHashes
       sourceHashes = unitSourceHashes sources
-      inputs = sortOn fst (sourceHashes <> scopeInputs <> localReexportInputs context)
+      inputs = sortOn fst (sourceHashes <> scopeInputs <> docsInputs <> localReexportInputs context)
       resolvePath source = sourceModuleDirectory source </> "resolve.cbor"
+      docsPath source = sourceModuleDirectory source </> docArtifactName
       stampPath = storePath </> unitResolveStampPath unit
       -- The parse diagnostics share the suspended parse with the tree.
       -- Thus this value parses the declarations of each module.
@@ -4754,7 +4805,10 @@ runResolveUnit context runtimes runtime = do
         if success
           then do
             digests <- forM sources $ \source -> writeArtifact verbose unitExports resolvePackage (storePath </> resolvePath source) source
-            files <- stampFiles (taskStampRoots context) (map resolvePath sources)
+            forM_ (zip sources packageModules) $ \(source, moduleUnit) -> do
+              comments <- sourceModuleDocComments source
+              BL.writeFile (storePath </> docsPath source) (encodeModuleDocs (moduleDocs (moduleUnitAst moduleUnit) comments))
+            files <- stampFiles (taskStampRoots context) (map resolvePath sources <> map docsPath sources)
             writeStamp (taskStampRoots context) stampPath ResolveStamp {resolveStampInputs = inputs, resolveStampScopes = Map.fromList digests, resolveStampFiles = files} files
             publishToCache context cacheKeyOfUnit stampPath files
             pure (Map.fromList digests)
@@ -4783,6 +4837,59 @@ runResolveUnit context runtimes runtime = do
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
     unitHasSplices = isJust (compileSplices config) && any (isJust . sourceModuleSpliceRequest) (sourceUnitSources unit)
+
+-- | The stamp inputs of a unit for the documentation of the modules that
+-- it imports. A splice can read that documentation with @getDoc@. Thus a
+-- unit with a splice has one input for each such module, and a change of
+-- a documentation comment in the module runs the splices of the unit
+-- again. A unit without a splice has only the format of the documentation
+-- artifact as an input, so a change of only a comment does not compile
+-- it again.
+--
+-- The caller must have the resolve results of the units below the unit
+-- and of the modules that it imports from other packages. Their
+-- documentation artifacts are then complete.
+unitDocsInputs :: PackageTaskContext -> SourceUnit -> [(Maybe Text, Text)] -> IO [(Text, Text)]
+unitDocsInputs context unit dependencies
+  | not (any (isJust . sourceModuleSpliceRequest) sources) = pure [format]
+  | otherwise = do
+      digests <- forM (nub (ownKeys <> externalKeys)) $ \(package, name) -> do
+        digest <- maybe (pure "") docArtifactDigest (moduleDocsPath context package name)
+        pure ("docs:" <> packageIdText package <> ":" <> name, digest)
+      pure (format : digests)
+  where
+    format = ("docs:format", "1")
+    sources = sourceUnitSources unit
+    unitNames = map sourceName sources
+    own = taskResolvePackage context
+    provider = taskModuleProvider context
+    ownKeys =
+      [ (packageId own, name)
+      | source <- sources,
+        name <- sourceLocalDependencyNames (packageName own) source,
+        name `notElem` unitNames,
+        name `Map.member` taskModuleUnits context
+      ]
+    externalKeys =
+      [ providerModuleOrigin provider key
+      | key <- externalModuleKeys provider own unitNames dependencies
+      ]
+
+-- | The path of the documentation artifact of a module of the package of
+-- the task, or of a package below it. The result is 'Nothing' for a
+-- package that the task does not know.
+moduleDocsPath :: PackageTaskContext -> PackageId -> Text -> Maybe FilePath
+moduleDocsPath context package name
+  | package == packageId (taskResolvePackage context) = Just (taskStorePath context </> relative)
+  | otherwise = (</> relative) <$> providerPackageRoot (taskModuleProvider context) package
+  where
+    relative = moduleNameDirectory name </> docArtifactName
+
+-- | The documentation table of a module of the package of the task, or of
+-- a package below it, from the documentation artifact of the module.
+taskModuleDocs :: PackageTaskContext -> PackageId -> Text -> IO (Maybe ModuleDocs)
+taskModuleDocs context package name =
+  maybe (pure Nothing) readModuleDocs (moduleDocsPath context package name)
 
 -- | Run the splices of the modules of a unit and put their results into
 -- the modules.
@@ -4869,6 +4976,14 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                     spliceRequestUnavailableImports = [importDeclModule importDecl | importDecl <- spliceRequestImports template, importDeclModule importDecl `Set.member` unavailableModules],
                     spliceRequestOwnModules = [(sourceModuleName below, sourceModulePath below) | below <- usedOwnModules],
                     spliceRequestOwnResults = [(sourceModuleName below, spliceResultsPath belowRequest) | below <- usedOwnModules, Just belowRequest <- [sourceModuleSpliceRequest below]],
+                    -- The documentation artifact of the module of the
+                    -- splice is not complete at this time. Thus the table
+                    -- of that module comes from its tree before the
+                    -- splices.
+                    spliceRequestDocs = \package name ->
+                      if package == ownPackage && name == sourceModuleName source
+                        then Just . moduleDocs (moduleUnitAst moduleUnit) <$> sourceModuleDocComments source
+                        else taskModuleDocs context package name,
                     spliceRequestDependencies =
                       importedDependencies
                         (usedReferences <> concatMap sourceDependencies usedOwnModules)
@@ -5178,6 +5293,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
   -- a reused unit are read only when a unit above needs them. Thus a
   -- build with no change reads no facts.
   externalDigests <- externalTypedDigests provider resolvePackage unitNames dependencies
+  docsInputs <- unitDocsInputs context unit dependencies
   -- The result of a splice can name a module that the unit does not
   -- import, with its package. The check needs the facts of that module.
   --
@@ -5223,6 +5339,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
             <> factsInputs
             <> packageFactsInputs
             <> exactInputs
+            <> docsInputs
             <> localReexportInputs context
             <> [ ("options:frontend", T.pack (frontendOptionsKey config)),
                  ("options:extensions", T.pack (show (map sourceModuleExtensions sources)))
