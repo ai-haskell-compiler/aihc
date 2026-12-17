@@ -223,13 +223,18 @@ class (RealFrac a, Floating a) => RealFloat a where
   -- | Make a value from a significand and an exponent.
   -- This function is the inverse of 'decodeFloat'.
   encodeFloat :: Integer -> Int -> a
-  -- | The second part of 'decodeFloat'. The result is 0 when the argument is 0.
+  -- | The exponent of the argument when you write it as 'significand' times
+  -- the radix raised to this exponent. It is the second part of 'decodeFloat'
+  -- plus 'floatDigits'. The result is 0 when the argument is 0.
   exponent :: a -> Int
-  -- | The first part of 'decodeFloat', scaled to a value between 0.5 and 1.
-  -- The result has the sign of the argument.
+  -- | The first part of 'decodeFloat', scaled. A finite value that is not 0
+  -- gives a result with a magnitude of at least 0.5 and less than 1.
+  -- The result has the sign of the argument. The result is 0 when the argument is 0.
   significand :: a -> a
   -- | @scaleFloat n x@ multiplies x by the radix raised to the power n.
-  -- The result is x when x is 0, NaN, or infinite.
+  -- The class default gives x when x is 0, NaN, or infinite.
+  -- The instances for 'Float' and 'Double' compute x times 2 raised to the power n.
+  -- Thus the result can be NaN when that factor overflows to infinity or underflows to 0.
   scaleFloat :: Int -> a -> a
   -- | Return 'True' if the value is NaN (not a number).
   isNaN :: a -> Bool

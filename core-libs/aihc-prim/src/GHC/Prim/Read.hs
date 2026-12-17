@@ -892,6 +892,7 @@ appendList (value : values) suffix = value : appendList values suffix
 --
 -- For a type that has a 'Show' instance, the result of 'show' must be
 -- readable. That is, @read (show x) == x@ for a derived instance.
+-- A value that holds a NaN is an exception, because a NaN is not equal to itself.
 class Read a where
   -- | Parse a value from the start of a string. The first argument is the
   -- precedence of the context. Return each parse as a pair of the value and
