@@ -696,6 +696,13 @@ data Model = Model
     -- from the report, and a later pop can drop the frame. The generator
     -- thus pushes one update frame for each thunk at most.
     mEntered :: Set Id,
+    -- | The thunks of the update frames that a raise unwound while this
+    -- model had no claim on them. A reservation can collect and claim such
+    -- a thunk, which this model learns only from the report. The raise
+    -- then updates the claimed thunk, and a later collection removes it,
+    -- so the driver has no object for its name. The generator thus does
+    -- not name these thunks.
+    mUnwound :: Set Id,
     mStaticThunks :: [StaticThunk],
     mStaticThunkSrts :: [Maybe Int],
     mStaticNodes :: [[Value]],
@@ -763,6 +770,7 @@ emptyModel =
       mBlackholes = Map.empty,
       mProcessed = Set.empty,
       mEntered = Set.empty,
+      mUnwound = Set.empty,
       mStaticThunks = replicate staticThunkCount SThunk,
       mStaticThunkSrts = replicate staticThunkCount Nothing,
       mStaticNodes = replicate staticNodeCount (replicate staticNodeFields VNull),
@@ -1379,7 +1387,9 @@ raise thread exception = go
     -- updates it with a closure that raises the exception again, and its
     -- waiters get the exception. The update stores the closure as a thunk
     -- update stores a value, so the escape rules of an update apply to the
-    -- exception. A thunk that no pause claimed needs nothing.
+    -- exception. A thunk that no pause of this model claimed stays as it
+    -- is here. A collection at a reservation can have claimed it in the
+    -- run, so the model puts it in mUnwound.
     abandon thunk model = case Map.lookup thunk (mHeap model) of
       Just (Object _ _ _ _ (Just owner))
         | owner == thread,
@@ -1389,6 +1399,7 @@ raise thread exception = go
                 updated = escaped {mHeap = Map.insert thunk (Ind (VRaise exception)) (mHeap escaped), mBlackholes = Map.delete thunk (mBlackholes escaped)}
              in foldl' (\m waiter -> enqueue (wThread waiter) (suspend (wThread waiter) (RRaise exception (wFrame waiter)) m)) updated waiters
         | owner == thread -> model {mFailed = True}
+      Just (Object _ _ _ _ Nothing) -> model {mUnwound = Set.insert thunk (mUnwound model)}
       Just Object {} -> model
       other -> error ("abandoned thunk is " <> show other)
 
@@ -2254,7 +2265,7 @@ poolOf model =
   let live = liveness (pause model)
       stale = taintedStatics model
       usableSrts = [index | index <- Map.keys (mSrts model), Set.null (Set.intersection stale (srtClosure model index))]
-      values = [identity | identity <- Set.toList (liveHeap live), isValue (mHeap model Map.! identity), not (Set.member identity (mPromoted model))]
+      values = [identity | identity <- Set.toList (liveHeap live), isValue (mHeap model Map.! identity), not (Set.member identity (mPromoted model)), not (Set.member identity (mUnwound model))]
       isValue Thread {} = False
       isValue _ = True
       thunks = Set.fromList [identity | identity <- values, Object KThunk _ _ _ _ <- [mHeap model Map.! identity]]
