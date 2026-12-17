@@ -6246,9 +6246,15 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
                 live <- probe
                 pure (Just (elapsed, live))
               else pure Nothing
-          (program, passes) <- optimizeFcProgram env config probe verbose name (outputRemarksPath (outputPaths name)) (Fc.graftedProgram grafted)
+          -- The passes keep the names of the graft, and not its program,
+          -- so that no pass keeps the first program in the heap.
+          let graftedNames = grafted {Fc.graftedProgram = (Fc.graftedProgram grafted) {Fc.programDecls = []}}
+          (program, finalGraft, passes) <- optimizeFcProgram env config probe verbose name (outputRemarksPath (outputPaths name)) (Just (index, graftedNames)) (Fc.graftedProgram grafted)
+          let allGrafted = fromMaybe graftedNames finalGraft
+          unless (null interfaces) $
+            verbose ("Graft FC interfaces in all passes: " <> T.unpack name <> ", " <> show (Set.size (Fc.graftedExported allGrafted) + Set.size (Fc.graftedPrivate allGrafted)) <> " values")
           (stripped, stripElapsed) <- measureTimeWhen timed $ do
-            let stripped = Fc.stripInterfaces primPackage grafted program
+            let stripped = Fc.stripInterfaces primPackage allGrafted program
             lintOptimized primPackage config "strip interfaces" name stripped
             evaluate (force stripped)
           stripLive <- probe
@@ -6313,15 +6319,25 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
 -- The times are zero when the build prints no timings and writes no
 -- timing report. The program is forced after each pass, so the work of a
 -- pass is not counted in the pass that comes after it.
-optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> LiveProbe -> (String -> IO ()) -> Text -> FilePath -> Fc.Program -> IO (Fc.Program, [(Text, Word64, Maybe Word64)])
-optimizeFcProgram env config probe verbose name remarksPath input = do
-  (output, reports, times) <- foldM step (Fc.startPasses input, [], []) (compilePasses config)
+optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> LiveProbe -> (String -> IO ()) -> Text -> FilePath -> Maybe (Fc.InterfaceIndex, Fc.Grafted) -> Fc.Program -> IO (Fc.Program, Maybe Fc.Grafted, [(Text, Word64, Maybe Word64)])
+optimizeFcProgram env0 config probe verbose name remarksPath graft0 input = do
+  (output, finalGraft, _, reports, times) <- foldM step (Fc.startPasses input, fmap snd graft0, env0, [], []) (compilePasses config)
   writeRemarks (reverse reports)
-  pure (Fc.canonicalForeignCalls (Fc.finishPasses (compilePasses config) (Fc.passProgram output)), reverse times)
+  pure (Fc.canonicalForeignCalls (Fc.finishPasses (compilePasses config) (Fc.passProgram output)), finalGraft, reverse times)
   where
-    primPackage = Fc.envPrimPackage env
+    primPackage = Fc.envPrimPackage env0
     timed = configTimesPasses config
-    step (state, reports, times) pass = do
+    -- Before a pass that can copy an imported body, the offered bodies
+    -- that the program reaches now come in. See 'Fc.graftMore'. The
+    -- graft is part of the time of the pass.
+    graftFor pass current@(state, grafted, env) =
+      case (graft0, grafted) of
+        (Just (index, _), Just earlier) ->
+          let (env', grafted', state') = Fc.graftBeforePass index pass (env, earlier, state)
+           in (state', Just grafted', env')
+        _ -> current
+    step (state0, grafted0, env1, reports, times) pass = do
+      let (state, grafted, env) = graftFor pass (state0, grafted0, env1)
       -- Each state is evaluated completely before the next pass runs. A
       -- part that is not evaluated keeps the input and the state of its
       -- pass. See 'Fc.forcePassState'.
@@ -6349,7 +6365,7 @@ optimizeFcProgram env config probe verbose name remarksPath input = do
       -- The probe comes after the lint and the remarks, so it sees only
       -- what the next pass gets.
       live <- probe
-      pure (state', records : reports, (label, elapsed, live) : times)
+      pure (state', grafted, env, records : reports, (label, elapsed, live) : times)
     -- With @--remarks@, the remarks of the passes go beside the artifacts
     -- of the unit. Without it, a file of an earlier build goes away: its
     -- remarks are not the decisions of this build.

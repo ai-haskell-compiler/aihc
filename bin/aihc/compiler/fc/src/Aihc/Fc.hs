@@ -27,6 +27,7 @@ module Aihc.Fc
     InterfaceIndex,
     interfaceIndex,
     graftIndexed,
+    graftMore,
     stripInterfaces,
     pruneProgram,
     dropRules,
@@ -59,6 +60,9 @@ module Aihc.Fc
     startPasses,
     runPass,
     runPasses,
+    runGraftedPasses,
+    graftBeforePass,
+    passCopiesBodies,
     programSize,
     desugarModuleFc,
     desugarModuleFcWith,
@@ -86,13 +90,13 @@ import Aihc.Fc.Canonical (canonicalForeignCalls)
 import Aihc.Fc.Demand (DemandReport (..), DemandRewrites (..), demandProgram)
 import Aihc.Fc.Desugar (DesugarConfig (..), DesugarFacts (..), FactIndex, FcDesugarResult (..), RuntimeErrorFunctions (..), allPublicDesugarConfig, desugarModuleFc, desugarModuleFcWith, factIndex, moduleDesugarConfig, resolvedModuleOrigin, withBuiltinRuntimeErrors)
 import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), growPolicy, inlineProgram, shrinkPolicy)
-import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, InterfacePolicy (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, graftInterfaces, interfaceIndex, moduleInterface, stripInterfaces)
+import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, InterfacePolicy (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, graftInterfaces, graftMore, interfaceIndex, moduleInterface, stripInterfaces)
 import Aihc.Fc.Lint (LintError (..), ModuleLoader, lintProgram, loadScopeClosure, storeModuleLoader)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
 import Aihc.Fc.Origins (declaredHome)
 import Aihc.Fc.Parser (FcParseError, parseProgram, renderParseError)
-import Aihc.Fc.Pass (Pass (..), PassEnv (..), PassReport (..), PassState (..), Unfoldings, finishPasses, forcePassState, moduleEnv, passName, programEnv, runPass, runPasses, startPasses)
+import Aihc.Fc.Pass (Pass (..), PassEnv (..), PassReport (..), PassState (..), Unfoldings, finishPasses, forcePassState, graftBeforePass, moduleEnv, passCopiesBodies, passName, programEnv, runGraftedPasses, runPass, runPasses, startPasses)
 import Aihc.Fc.Pretty (renderProgram, renderProgramSections)
 import Aihc.Fc.Remark
 import Aihc.Fc.Prune (dropRules, foreignExportNames, pruneProgram)

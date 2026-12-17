@@ -45,6 +45,7 @@ module Aihc.Fc.Interface
     InterfaceIndex,
     interfaceIndex,
     graftIndexed,
+    graftMore,
     stripInterfaces,
   )
 where
@@ -64,7 +65,9 @@ import Data.IntSet qualified as IntSet
 import Data.List (sortOn)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Set (Set)
+import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 
 -- | What a module offers. Every limit is on the module itself: an
@@ -388,10 +391,14 @@ data Grafted = Grafted
     -- | The values that the modules of the interfaces keep private.
     -- Nothing outside those modules can name one, so a program that still
     -- reaches such a value keeps its own copy of it.
-    graftedPrivate :: !(Set Name)
+    graftedPrivate :: !(Set Name),
+    -- | The heads of the rules that came in. A later graft does not add
+    -- these rules again.
+    graftedHeads :: !(Set Name)
   }
 
--- | Put the values and the rules that a program reaches into it.
+-- | Put the values and the rules that a program reaches into it, with
+-- the full closure of the offered bodies.
 --
 -- Each value keeps its visibility. A public value stays a root during
 -- optimization, so the inliner cannot subtract the original body from its copy cost.
@@ -400,16 +407,18 @@ data Grafted = Grafted
 -- The program keeps its own declaration of a name that an interface also
 -- declares.
 --
--- Only the values that the program reaches come in, and a value that
--- comes in brings the values that its own body reaches. Thus the work of
--- the passes follows the calls of the module, and not the size of the
--- interfaces.
+-- A value that comes in brings the values that its own body reaches, to
+-- any depth. The build uses this closure only to find the interface
+-- files that a unit must read. The passes get the bounded graft of
+-- 'graftIndexed' and 'graftMore'.
 --
 -- A rule comes in when the program names the head of its left-hand side.
 -- A rule of an imported value fires in the program even when the
 -- interface offers no body for that value.
 graftInterfaces :: PackageId -> [Program] -> Program -> Grafted
-graftInterfaces primPackage interfaces = graftIndexed (interfaceIndex primPackage interfaces)
+graftInterfaces primPackage interfaces program = graftWith (interfaceIndex primPackage interfaces) Nothing noGraft program
+  where
+    noGraft = Grafted program Set.empty Set.empty Set.empty
 
 -- | The interfaces that a unit reads, in a form that each module of the
 -- unit can search. A unit builds this index one time. Each graft then
@@ -465,16 +474,60 @@ interfaceIndex primPackage interfaces =
     -- The first interface gives the declaration.
     joinOffers first later = first {offerSources = offerSources first <> offerSources later}
 
--- | 'graftInterfaces' with an index of the interfaces.
+-- | The depth of a graft. A value that the program names has depth one.
+-- A value that the body of a depth-one value names has depth two. The
+-- inliner takes its candidates from the same two levels: the values that
+-- a body names, and the values that their bodies name. Thus a deeper
+-- value is not a candidate of any site yet.
+graftDepth :: Int
+graftDepth = 2
+
+-- | Put into a program the offered bodies that its passes can copy now.
+--
+-- The graft starts from the values of the program that did not come from
+-- an interface, and it follows the offered bodies for 'graftDepth'
+-- levels. A body that no site can copy does not bring its own callees,
+-- so the passes do not walk the code of each module below the program.
+-- After a pass copies a body, 'graftMore' adds the next levels.
+--
+-- A dictionary and the values that its body names get one more level.
+-- Without the dictionary, the simplifier cannot select the method of the
+-- instance, and the call of the method stays unknown.
+--
+-- A private value of an interface always comes in with the body that
+-- names it, whatever its depth. A consumer cannot name such a value as
+-- an import, so a body without it could not stay in the program.
+--
+-- A rule comes in when the program names the head of its left-hand side,
+-- as in 'graftInterfaces'. The values that the right-hand side of a rule
+-- names come in at depth one: a rewrite puts calls of them in the code.
 graftIndexed :: InterfaceIndex -> Program -> Grafted
-graftIndexed index program =
+graftIndexed index program = graftMore index (Grafted program Set.empty Set.empty Set.empty) program
+
+-- | Add to the program of a pass the offered bodies that it can copy now:
+-- those that its own values reach in 'graftDepth' levels, and that are
+-- not in it. The given graft names the values that earlier grafts gave,
+-- and the result names these values and the new ones. A value of an
+-- earlier graft that a pass removed comes in again when the program
+-- names it again.
+graftMore :: InterfaceIndex -> Grafted -> Program -> Grafted
+graftMore index earlier = graftWith index (Just graftDepth) earlier
+
+-- | The graft of 'graftInterfaces', 'graftIndexed' and 'graftMore'. With
+-- no depth, the closure has no limit.
+graftWith :: InterfaceIndex -> Maybe Int -> Grafted -> Program -> Grafted
+graftWith index limit earlier program =
   Grafted
     { graftedProgram = withStrictParameters (mergePrograms (program : map restrict touched)),
-      graftedExported = Set.filter exported wanted,
-      graftedPrivate = Set.filter (not . exported) wanted
+      graftedExported = graftedExported earlier <> Set.filter exported wanted,
+      graftedPrivate = graftedPrivate earlier <> Set.filter (not . exported) wanted,
+      graftedHeads = graftedHeads earlier <> heads
     }
   where
     own = Set.fromList [valName declaration | DeclVal declaration <- programDecls program]
+    -- The values of earlier grafts do not start a graft: only a copy of
+    -- such a body in a value of the program makes its callees reachable.
+    fromInterfaces = graftedExported earlier <> graftedPrivate earlier
     -- The strict parameters of each value of another module that the
     -- program or a grafted value names. An interface that gives the
     -- program no declaration does not come in, and a value that the
@@ -492,7 +545,17 @@ graftIndexed index program =
       | Set.member name own = Nothing
       | otherwise = Map.lookup name (indexOffered index)
     exported name = maybe False ((== Pub) . valVis . offerDecl) (offered name)
-    reached = Set.toList (foldMap declValueNames (programDecls program))
+    reached =
+      Set.toList
+        ( foldMap
+            declValueNames
+            [ decl
+            | decl <- programDecls program,
+              case decl of
+                DeclVal declaration -> Set.notMember (valName declaration) fromInterfaces
+                _ -> True
+            ]
+        )
     -- The values that come in, and the heads that a rule may have. A head
     -- is a name the program itself uses, a value that came in with an
     -- interface, or a name that the body of such a value uses. An example
@@ -507,36 +570,80 @@ graftIndexed index program =
     -- the interface offers no body for it. An example is a NOINLINE value
     -- such as 'vBox' in brick: the rule "baseVbox" rewrites a call of
     -- '<=>' to a call of 'vBox', and then the rule "vboxL" can fire.
-    (wanted, heads, sources) = saturate Set.empty Set.empty IntSet.empty reached reached
-    saturate values headSet numbers pendingHeads pendingValues =
+    --
+    -- Each pending value has its depth. A public value deeper than the
+    -- limit does not come in. A dictionary edge does not add a level, so
+    -- the order of the queue does not give the smallest depth. The walk
+    -- thus keeps the best depth at which it walked each body, and it walks
+    -- a body again when it reaches the value at a better depth. A value
+    -- comes in only one time.
+    (wanted, heads, sources) = saturate Set.empty Map.empty Set.empty IntSet.empty reached (Seq.fromList [(name, 1, False) | name <- reached])
+    -- A dictionary and the values that its body names count as one level
+    -- more than the limit. A call of a method of a known dictionary is a
+    -- call of the method of the instance, and only the body of the
+    -- dictionary shows that method. The values that such a method names
+    -- do not get this extra level.
+    beyond depth viaDictionary declaration =
+      maybe False (\allowed -> depth > allowed + extra) limit
+        && valVis declaration == Pub
+      where
+        extra = if viaDictionary || isDictionaryValue declaration then 1 else 0
+    callee depth declaration name
+      | isDictionaryValue declaration = (name, depth, True)
+      | otherwise = (name, depth + 1, False)
+    -- A walk at a smaller depth, or at the same depth through a
+    -- dictionary, can reach more values. Without a limit, the depth
+    -- does not change which values come in. Thus, the walk goes through
+    -- each body only one time.
+    better (depth, viaDictionary) (walkedDepth, walkedVia) =
+      isJust limit
+        && (depth < walkedDepth || (depth == walkedDepth && viaDictionary && not walkedVia))
+    -- A value that an earlier graft gave is in the program already. A
+    -- copy of its body can make it reachable from a value of the program
+    -- again, so the walk goes through its body as the program has it now.
+    -- It does not come in again.
+    earlierBodies =
+      Map.fromList
+        [ (valName declaration, declaration)
+        | DeclVal declaration <- programDecls program,
+          Set.member (valName declaration) fromInterfaces
+        ]
+    node name =
+      case Map.lookup name earlierBodies of
+        Just declaration -> Just (declaration, Set.toList (exprValueNames (valBody declaration)), Nothing)
+        Nothing -> (\found -> (offerDecl found, Set.toList (offerNames found), Just found)) <$> offered name
+    saturate values walked headSet numbers pendingHeads pendingValues =
       case pendingHeads of
         name : rest
-          | Set.member name headSet -> saturate values headSet numbers rest pendingValues
+          | Set.member name headSet || Set.member name (graftedHeads earlier) -> saturate values walked headSet numbers rest pendingValues
           | otherwise ->
               let fired = Map.findWithDefault [] name (indexRules index)
                   brought = concatMap (Set.toList . ruleNames) fired
                in saturate
                     values
+                    walked
                     (Set.insert name headSet)
                     (foldr (IntSet.insert . ruleSource) numbers fired)
                     (brought <> rest)
-                    (brought <> pendingValues)
+                    (pendingValues <> Seq.fromList [(value, 1, False) | value <- brought])
         [] ->
-          case pendingValues of
-            [] -> (values, headSet, numbers)
-            name : rest
-              | Set.member name values -> saturate values headSet numbers [] rest
+          case Seq.viewl pendingValues of
+            Seq.EmptyL -> (values, headSet, numbers)
+            (name, depth, viaDictionary) Seq.:< rest
+              | maybe False (not . better (depth, viaDictionary)) (Map.lookup name walked) -> saturate values walked headSet numbers [] rest
               | otherwise ->
-                  case offered name of
-                    Nothing -> saturate values headSet numbers [] rest
-                    Just found ->
-                      let names = Set.toList (offerNames found)
-                       in saturate
-                            (Set.insert name values)
+                  case node name of
+                    Nothing -> saturate values walked headSet numbers [] rest
+                    Just (declaration, names, found)
+                      | beyond depth viaDictionary declaration -> saturate values walked headSet numbers [] rest
+                      | otherwise ->
+                          saturate
+                            (maybe values (const (Set.insert name values)) found)
+                            (Map.insert name (depth, viaDictionary) walked)
                             headSet
-                            (foldr IntSet.insert numbers (offerSources found))
+                            (maybe numbers (\offer -> foldr IntSet.insert numbers (offerSources offer)) found)
                             (name : names)
-                            (names <> rest)
+                            (rest <> Seq.fromList (map (callee depth declaration) names))
     -- An interface that gives no declaration is empty after
     -- 'restrictProgramWith', so it does not come in.
     touched = [interface | interface <- indexInterfaces index, IntSet.member (indexedNumber interface) sources]

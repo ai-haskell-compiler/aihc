@@ -1015,6 +1015,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                               { spEnv = inEnv st,
                                 spInline = candidates,
                                 spLocals = Map.empty,
+                                spLocalUsers = MonoidMap.empty,
                                 spLocalArities = Map.empty,
                                 spLocalPartials = Map.empty,
                                 spLocalDictionaries = Map.empty,
