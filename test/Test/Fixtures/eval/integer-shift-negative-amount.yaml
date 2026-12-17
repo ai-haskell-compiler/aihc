@@ -1,0 +1,22 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Bits (unsafeShiftL, unsafeShiftR)
+
+    main :: IO ()
+    main =
+      print
+        ([ unsafeShiftL 8 (-1),
+          unsafeShiftR 4 (-1),
+          unsafeShiftL (-5) (-1),
+          unsafeShiftR (-5) (-1),
+          unsafeShiftL (2 ^ (70 :: Int)) (-70),
+          unsafeShiftR 3 (-70) `div` (2 ^ (70 :: Int))
+        ] :: [Integer])
+stdout: |
+  [4,8,-3,-10,1,3]
+expression: main
+output: |
+  ()
+status: pass
