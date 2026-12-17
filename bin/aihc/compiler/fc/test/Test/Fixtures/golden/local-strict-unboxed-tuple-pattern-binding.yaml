@@ -1,0 +1,64 @@
+---
+extensions:
+- BangPatterns
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  module Test where
+
+  import GHC.Prim (Int#, (+#))
+
+  step :: Int# -> Int# -> (# Int#, Int# #)
+  step a b = (# b, a +# b #)
+
+  twice :: Int# -> Int#
+  twice x =
+    let !(# a, b #) = step x x
+    in a +# b
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [3.cTuple2#] 3.tTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep))));
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    unboxed-tuple 3.cTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). FUN @r1 @sLiftedRep a1 (FUN @r2 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep)))) a2 (tTuple2# r1 r2 a1 a2));
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vstep :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @(cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep cIntRep (c[] tRuntimeRep)))) tInt# (tTuple2# cIntRep cIntRep tInt# tInt#))
+    = λ(x : tInt#) (y : tInt#).
+      cTuple2# @cIntRep @cIntRep @tInt# @tInt# y (prim +# x y)
+
+  pub val 1.vtwice :: FUN @cIntRep @cIntRep tInt# tInt#
+    = λ(x : tInt#).
+      let _pat_rhs : tTuple2# cIntRep cIntRep tInt# tInt# =
+        vstep x x;
+      let a : tInt# =
+        let! cTuple2# (a{1} : tInt#) (unused b : tInt#) = _pat_rhs;
+        a{1};
+      let b : tInt# =
+        let! cTuple2# (unused a{1} : tInt#) (b{1} : tInt#) = _pat_rhs;
+        b{1};
+      prim +# a b
+status: pass
+reason: The selectors of the unlifted binders a and b match the whole pattern when they are bound. Thus the strict pattern binding gets no second match before the body. The second match kept the right-hand side live up to the body. In the 64 rounds of ppad-sha256 Crypto.Hash.SHA256.Internal.update, a continuation frame at -O0 then became larger than a stack chunk.

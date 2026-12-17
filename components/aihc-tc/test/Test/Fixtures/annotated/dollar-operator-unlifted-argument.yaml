@@ -1,0 +1,23 @@
+extensions: [MagicHash, PolyKinds]
+modules:
+- |
+  module GHC.Base where
+  import GHC.Types (RuntimeRep, TYPE)
+  infixr 0 $
+  ($) :: forall (r :: RuntimeRep) a (b :: TYPE r). (a -> b) -> a -> b
+  f $ x = f x
+- |
+  {-# LANGUAGE MagicHash #-}
+  module Test where
+  import GHC.Base (($))
+  import GHC.Prim (Int#, (+#))
+  data Bool = False | True
+  increment :: Int# -> Int#
+  increment n = n +# 1#
+  choose :: Bool -> Int#
+  choose b = increment $ case b of
+    True -> 1#
+    False -> 0#
+typechecks: [true, true]
+status: pass
+reason: GHC types f $ x as the application f x, thus the argument can have an unlifted type. The type of $ permits only a lifted argument. Before the fix, choose failed with a kind mismatch. Reduced from w8_as_w32_at in ppad-sha256 Crypto.Hash.SHA256.Internal.

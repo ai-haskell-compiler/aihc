@@ -7711,8 +7711,19 @@ desugarLocalDecls declarations bodyType body = do
       pure (Bind binder selector)
     forceStrictPattern resultType allocation success =
       case allocation of
-        LocalPatternAllocation pattern' sourceRhs rhsBinder rhsType _ True ->
-          desugarBindingPattern (patternBindingSpan pattern' sourceRhs) resultType rhsBinder rhsType pattern' success
+        LocalPatternAllocation pattern' sourceRhs rhsBinder rhsType binders True -> do
+          -- The selector of an unlifted binder matches the whole pattern
+          -- when it is bound, because a value of an unlifted type is not
+          -- lazy. Then a second match before the body does nothing, but
+          -- it keeps the right-hand side live up to the body. In the 64
+          -- rounds of @let !(R a b c d e f g h) = step# ...@ of
+          -- @ppad-sha256@, each round then kept its 8 words live, and at
+          -- -O0 a continuation frame became larger than a stack chunk.
+          kinds <- valueKinds
+          kindEnv <- gets (ceKindLookup . vsConvertEnv)
+          if any (\(_, _, ty) -> Tc.isUnliftedTypeWith kinds kindEnv ty) binders
+            then success
+            else desugarBindingPattern (patternBindingSpan pattern' sourceRhs) resultType rhsBinder rhsType pattern' success
         LocalNamedAllocation _ binder _ _ (Just force) -> do
           -- Apply the binder to the instance of its signature, then force
           -- the value of that instance.

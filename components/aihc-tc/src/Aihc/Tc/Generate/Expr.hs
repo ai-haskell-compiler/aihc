@@ -1243,8 +1243,14 @@ collectSpine = go []
         ETypeApp fun tyArg -> go (SpineTypeArg sp tyArg : frames) sp fun
         EParen inner -> go (SpineParen : frames) sp inner
         EPragma pragma inner -> go (SpinePragma pragma : frames) sp inner
-        EInfix lhs op rhs ->
-          (SpineHeadOperator sp op, SpineValueArg sp lhs : SpineInfixRhs sp rhs : frames)
+        -- GHC types @f $ x@ as the application @f x@. Thus the argument
+        -- can have an unlifted type, as in @wordToWord32# $ case ...@,
+        -- and the function can have a type of higher rank, as in @runST $
+        -- do ...@. The type of @$@ itself permits only a lifted argument.
+        EInfix lhs op rhs
+          | isDollarOperator op -> go (SpineValueArg sp rhs : frames) sp lhs
+          | otherwise ->
+              (SpineHeadOperator sp op, SpineValueArg sp lhs : SpineInfixRhs sp rhs : frames)
         _ -> (SpineHeadExpr expr, frames)
 
 -- | Whether an argument's type is known without inferring it: the
@@ -1346,11 +1352,11 @@ applicationSpine expected ambient expr = do
       -- kinds @t1 := t2@ without the given, and the branch fails.
       --
       -- An application with @$@ is an application, as in GHC: @Just $
-      -- Left $ CustomEq HRefl@ is @Just (Left (CustomEq HRefl))@.
-      constructorHead = case (spineHead, frames) of
-        (SpineHeadExpr headSyntax, _) -> isConstructorArgument headSyntax
-        (SpineHeadOperator _ op, SpineValueArg _ lhs : _) -> isDollarOperator op && isConstructorArgument lhs
-        _ -> False
+      -- Left $ CustomEq HRefl@ is @Just (Left (CustomEq HRefl))@. The
+      -- spine of @$@ is the spine of an application, see 'collectSpine'.
+      constructorHead = case spineHead of
+        SpineHeadExpr headSyntax -> isConstructorArgument headSyntax
+        SpineHeadOperator {} -> False
   -- Fix the result before a guarded argument can fix it outside the
   -- givens of a later lambda or do block.
   -- An expression is checked against a qualified type under its givens,
