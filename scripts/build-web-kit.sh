@@ -129,7 +129,7 @@ async function copy(directory, relative = "") {
     }
   }
 }
-for (const directory of ["bin/aihc-play/app", "bin/aihc-play/src", "bin/aihc/src", "bin/aihc/prim-wiring", ...["fc", "grin", "lir", "native", "th", "wasm"].map((name) => "bin/aihc/compiler/" + name + "/src")]) {
+for (const directory of ["bin/aihc-play/app", "bin/aihc-play/src", "bin/aihc/src", "bin/aihc/libs/doc/src", "bin/aihc/prim-wiring", ...["fc", "grin", "lir", "native", "th", "wasm"].map((name) => "bin/aihc/compiler/" + name + "/src")]) {
   await copy(join(root, directory));
 }
 JS
