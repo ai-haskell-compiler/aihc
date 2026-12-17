@@ -65,6 +65,7 @@ import Data.IntSet qualified as IntSet
 import Data.List (sortOn)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Set (Set)
 import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
@@ -591,9 +592,12 @@ graftWith index limit earlier program =
       | isDictionaryValue declaration = (name, depth, True)
       | otherwise = (name, depth + 1, False)
     -- A walk at a smaller depth, or at the same depth through a
-    -- dictionary, can reach more values.
+    -- dictionary, can reach more values. Without a limit, the depth
+    -- does not change which values come in. Thus, the walk goes through
+    -- each body only one time.
     better (depth, viaDictionary) (walkedDepth, walkedVia) =
-      depth < walkedDepth || (depth == walkedDepth && viaDictionary && not walkedVia)
+      isJust limit
+        && (depth < walkedDepth || (depth == walkedDepth && viaDictionary && not walkedVia))
     -- A value that an earlier graft gave is in the program already. A
     -- copy of its body can make it reachable from a value of the program
     -- again, so the walk goes through its body as the program has it now.
