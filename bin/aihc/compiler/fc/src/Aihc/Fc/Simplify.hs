@@ -1145,6 +1145,26 @@ constructorFields env con types = do
           | Just _ <- viewForAll env ty -> Nothing
           | otherwise -> Just ([], ty)
 
+-- | The field types and the result type of a constructor at the
+-- arguments of its type constructor. The universal variables of a
+-- constructor can come in an order that is not the order of the
+-- parameters of its type: @HRefl :: forall k1 (a :: k1) k2 (b :: k2)@
+-- builds @(:~~:) k1 k2 a b@. Thus the result type of the constructor maps
+-- each argument to its universal variable. Each argument of the result
+-- type must be a different universal variable, so that no argument is
+-- refined and no type argument is existential.
+constructorFieldsAtType :: TypeEnv -> Name -> [Type] -> Maybe ([Type], Type)
+constructorFieldsAtType env con typeArgs = do
+  conType <- lookupHeaderType env con
+  let (foralls, result) = splitForAlls env conType
+      (_, resultArgs) = typeSpine (reduceType env result)
+      variables = [name | TyVar name <- resultArgs]
+  guard (length variables == length resultArgs && length resultArgs == length typeArgs)
+  guard (length (List.nub variables) == length variables)
+  let values = Map.fromList (zip variables typeArgs)
+  conArgs <- mapM ((`Map.lookup` values) . binderName) foralls
+  constructorFields env con conArgs
+
 -- | A class dictionary that the right-hand sides of a recursive group
 -- take apart, when the dictionary is a local variable from outside the group
 -- that the environment does not know and that is not evaluated yet. The result is the variable,
@@ -1175,7 +1195,7 @@ loopDictionary env binds =
       (TyCon tyCon, typeArgs) <- [typeSpine (reduceType types dictionaryType)],
       "$Dict$" `T.isPrefixOf` nameText tyCon,
       Map.lookup tyCon (teDataCons types) == Just [con],
-      Just (fieldTypes, _) <- [constructorFields types con typeArgs],
+      Just (fieldTypes, _) <- [constructorFieldsAtType types con typeArgs],
       length fieldTypes == length fields
     ]
   where
@@ -2053,7 +2073,7 @@ forcedConstructor env scrutinee named rhs = do
   (TyCon tyCon, typeArgs) <- Just (typeSpine (reduceType types (binderType named)))
   [con] <- Map.lookup tyCon (teDataCons types)
   guard (Map.lookup con (teConRepresentations types) /= Just UnboxedTupleConstructor)
-  (fieldTypes, _) <- constructorFields types con typeArgs
+  (fieldTypes, _) <- constructorFieldsAtType types con typeArgs
   hints <- firstMatch con names rhs
   guard (length hints == length fieldTypes)
   Just (con, fieldTypes, hints)
