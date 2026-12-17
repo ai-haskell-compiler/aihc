@@ -1,3 +1,4 @@
+-- | Foreign pointers and the functions that make them.
 module Foreign.ForeignPtr
   ( ForeignPtr,
     FinalizerPtr,
@@ -38,6 +39,8 @@ import GHC.ForeignPtr
 import GHC.Ptr (Ptr)
 import Prelude (IO, Int, Num (..), return, undefined)
 
+-- | Make a foreign pointer from a pointer.
+-- Add the finalizer to the foreign pointer.
 newForeignPtr :: FinalizerPtr a -> Ptr a -> IO (ForeignPtr a)
 newForeignPtr finalizer pointer = do
   foreignPointer <- newForeignPtr_ pointer
@@ -52,11 +55,15 @@ newForeignPtrEnv finalizer environment pointer = do
   addForeignPtrFinalizerEnv finalizer environment foreignPointer
   return foreignPointer
 
+-- | Allocate a foreign pointer for an array of the given number of elements.
 mallocForeignPtrArray :: (Storable a) => Int -> IO (ForeignPtr a)
 mallocForeignPtrArray = mallocForeignPtrArrayOf undefined
 
+-- | Allocate a foreign pointer for the given number of elements.
+-- The first argument only gives the element type.
 mallocForeignPtrArrayOf :: (Storable a) => a -> Int -> IO (ForeignPtr a)
 mallocForeignPtrArrayOf placeholder count = mallocForeignPtrBytes (count * sizeOf placeholder)
 
+-- | Allocate a foreign pointer for the given number of elements plus one extra element.
 mallocForeignPtrArray0 :: (Storable a) => Int -> IO (ForeignPtr a)
 mallocForeignPtrArray0 count = mallocForeignPtrArray (count + 1)

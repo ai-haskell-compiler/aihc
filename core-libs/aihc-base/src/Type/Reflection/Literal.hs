@@ -2,6 +2,7 @@
 {-# LANGUAGE PolyKinds #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
+-- | Type representations of type-level literals.
 module Type.Reflection.Literal
   ( typeRepNat,
     typeRepSymbol,
@@ -19,9 +20,11 @@ import Prelude (Char, Show (show), String)
 typeRepNat :: forall (n :: Nat). (KnownNat n) => TypeRep n
 typeRepNat = literalTypeRep (show (natVal (Proxy :: Proxy n))) (typeRep :: TypeRep Nat)
 
+-- | Construct a type literal representation for a known symbol.
 typeRepSymbol :: forall (s :: Symbol). (KnownSymbol s) => TypeRep s
 typeRepSymbol = literalTypeRep (show (symbolVal (Proxy :: Proxy s))) (typeRep :: TypeRep Symbol)
 
+-- | Construct a type literal representation for a known character.
 typeRepChar :: forall (c :: Char). (KnownChar c) => TypeRep c
 typeRepChar = literalTypeRep (show (charVal (Proxy :: Proxy c))) (typeRep :: TypeRep Char)
 

@@ -71,11 +71,16 @@ import GHC.Types (Bool (..), Char (..), Int (..))
 -- instance share.
 type ReadS a = String -> [(a, String)]
 
+-- | A precedence level of a reader. A higher number binds more tightly.
 type Prec = Int
 
+-- | The lowest precedence level.
 minPrec :: Prec
 minPrec = 0
 
+-- | A reader that depends on a precedence level.
+-- It takes a precedence level and an input string.
+-- It returns a list of results with the rest of the input.
 newtype ReadPrec a = ReadPrec (Prec -> ReadS a)
 
 instance Functor ReadPrec where
@@ -131,12 +136,16 @@ thenReadResults precedence parser ((_, rest) : results) =
 runReadPrec :: ReadPrec a -> Prec -> ReadS a
 runReadPrec (ReadPrec parser) = parser
 
+-- | Run a reader at a precedence level on an input string.
 readPrec_to_S :: ReadPrec a -> Prec -> ReadS a
 readPrec_to_S = runReadPrec
 
+-- | Make a reader from a function of a precedence level and an input string.
 readS_to_Prec :: (Prec -> ReadS a) -> ReadPrec a
 readS_to_Prec = ReadPrec
 
+-- | Run a reader at the given precedence level.
+-- The reader fails if the current level is higher than the given level.
 prec :: Prec -> ReadPrec a -> ReadPrec a
 prec required parser =
   ReadPrec
@@ -146,12 +155,15 @@ prec required parser =
           False -> []
     )
 
+-- | Run a reader at a precedence level that is one higher than the current level.
 step :: ReadPrec a -> ReadPrec a
 step parser = ReadPrec (\context -> runReadPrec parser (intSucc context))
 
+-- | Run a reader at the lowest precedence level.
 reset :: ReadPrec a -> ReadPrec a
 reset parser = ReadPrec (\_ -> runReadPrec parser minPrec)
 
+-- | Read one character. The reader fails at the end of the input.
 get :: ReadPrec Char
 get =
   ReadPrec
@@ -161,13 +173,16 @@ get =
           char : rest -> [(char, rest)]
     )
 
+-- | Give the rest of the input. The reader does not use any input.
 look :: ReadPrec String
 look = ReadPrec (\_ input -> [(input, input)])
 
+-- | Join two readers. The result has the results of both readers.
 (+++) :: ReadPrec a -> ReadPrec a -> ReadPrec a
 ReadPrec left +++ ReadPrec right =
   ReadPrec (\precedence input -> appendList (left precedence input) (right precedence input))
 
+-- | Join two readers with a bias to the left. If the left reader gives no result, use the right reader.
 (<++) :: ReadPrec a -> ReadPrec a -> ReadPrec a
 ReadPrec left <++ ReadPrec right =
   ReadPrec
@@ -177,9 +192,11 @@ ReadPrec left <++ ReadPrec right =
           results -> results
     )
 
+-- | A reader that always fails.
 pfail :: ReadPrec a
 pfail = ReadPrec (\_ _ -> [])
 
+-- | Join a list of readers. The result has the results of all the readers.
 choice :: [ReadPrec a] -> ReadPrec a
 choice [] = pfail
 choice (parser : parsers) = parser +++ choice parsers
@@ -197,15 +214,24 @@ data Number
 -- | The values of the digits of a number, the most significant first.
 type Digits = [Int]
 
+-- | A lexeme of the Haskell lexical syntax.
 data Lexeme
-  = Char Char
-  | String String
-  | Punc String
-  | Ident String
-  | Symbol String
-  | Number Number
-  | EOF
+  = -- | A character literal.
+    Char Char
+  | -- | A string literal.
+    String String
+  | -- | A punctuation character or a reserved symbol.
+    Punc String
+  | -- | An identifier.
+    Ident String
+  | -- | A symbol that is not reserved.
+    Symbol String
+  | -- | A numeric literal.
+    Number Number
+  | -- | The end of the input.
+    EOF
 
+-- | Read one or more decimal digits. The reader fails if the input has no digit.
 lexDigits :: ReadS String
 lexDigits input =
   case takeDigits input of
@@ -220,6 +246,8 @@ lexLitChar input =
     [] -> []
     (_, spelling, rest) : _ -> [(spelling, skipEmptyEscapes rest)]
 
+-- | Read one character, as in a character literal. The input can have an escape.
+-- As in 'lexLitChar', each empty escape after the character is also read.
 readLitChar :: ReadS Char
 readLitChar input =
   case readLitCharWithSpelling input of
@@ -230,6 +258,8 @@ skipEmptyEscapes :: String -> String
 skipEmptyEscapes ('\\' : '&' : rest) = skipEmptyEscapes rest
 skipEmptyEscapes rest = rest
 
+-- | Skip white space and read one lexeme.
+-- At the end of the input, the lexeme is @EOF@.
 lexP :: ReadPrec Lexeme
 lexP =
   readS_to_Prec
@@ -251,6 +281,7 @@ lexSpelling input =
         [] -> []
         (spelling, _, remaining) : _ -> [(spelling, remaining)]
 
+-- | Read one lexeme. The reader fails if the lexeme is not equal to the given lexeme.
 expectP :: Lexeme -> ReadPrec ()
 expectP expected = do
   actual <- lexP
@@ -573,6 +604,8 @@ takeWhileRead predicate input@(char : rest) =
 takeDigits :: String -> (String, String)
 takeDigits = takeWhileRead isDecimalDigit
 
+-- | Make an integer from the digit characters of a number in a base.
+-- The first character is the most significant digit.
 digitsToInteger :: Integer -> String -> Integer
 digitsToInteger base digits = numberDigitsValue base (digitValues digits)
 
@@ -591,6 +624,7 @@ charEqual (C# left) (C# right) =
     0# -> False
     _ -> True
 
+-- | Test if two strings are equal.
 stringEqual :: String -> String -> Bool
 stringEqual [] [] = True
 stringEqual [] (_ : _) = False
@@ -771,6 +805,8 @@ reverseAppend :: [a] -> [a] -> [a]
 reverseAppend [] suffix = suffix
 reverseAppend (value : values) suffix = reverseAppend values (value : suffix)
 
+-- | Read an integer literal with an optional minus sign.
+-- The literal can be in parentheses. A decimal literal with a fraction or an exponent fails.
 parseSignedInteger :: ReadS Integer
 parseSignedInteger input =
   case lexLexeme input of

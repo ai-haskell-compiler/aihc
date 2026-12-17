@@ -1,3 +1,4 @@
+-- | Mutable references in the 'ST' monad.
 module Data.STRef
   ( STRef,
     newSTRef,

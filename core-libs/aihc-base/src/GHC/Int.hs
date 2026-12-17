@@ -1,5 +1,6 @@
 {-# LANGUAGE MagicHash #-}
 
+-- | The signed integer types of fixed size.
 module GHC.Int
   ( Int (..),
     Int8 (..),
@@ -41,12 +42,20 @@ import GHC.Prim
   )
 import GHC.Types (Int (..))
 
+-- | The signed 8-bit integer type.
+-- Arithmetic wraps around at the bounds of the type.
 data Int8 = I8# Int8#
 
+-- | The signed 16-bit integer type.
+-- Arithmetic wraps around at the bounds of the type.
 data Int16 = I16# Int16#
 
+-- | The signed 32-bit integer type.
+-- Arithmetic wraps around at the bounds of the type.
 data Int32 = I32# Int32#
 
+-- | The signed 64-bit integer type.
+-- Arithmetic wraps around at the bounds of the type.
 data Int64 = I64# Int64#
 
 intAbs :: Int# -> Int#

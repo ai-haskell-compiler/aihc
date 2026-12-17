@@ -1,5 +1,6 @@
 {-# LANGUAGE MagicHash #-}
 
+-- | Pointers to memory and pointers to functions.
 module GHC.Ptr
   ( Ptr (..),
     FunPtr (..),
@@ -28,20 +29,27 @@ import GHC.Types (Bool (..), Ordering (..))
 -- module would not match a @Ptr a@ written in another.
 data Ptr (a :: Type) = Ptr Addr#
 
+-- | A pointer to a function.
 data FunPtr (a :: Type) = FunPtr Addr#
 
+-- | The null pointer.
 nullPtr :: Ptr a
 nullPtr = Ptr nullAddr#
 
+-- | The null function pointer.
 nullFunPtr :: FunPtr a
 nullFunPtr = FunPtr nullAddr#
 
+-- | Change the type of a pointer.
+-- The address does not change.
 castPtr :: Ptr a -> Ptr b
 castPtr (Ptr address) = Ptr address
 
+-- | Move a pointer by a number of bytes.
 plusPtr :: Ptr a -> Int -> Ptr b
 plusPtr (Ptr address) (I# offset) = Ptr (plusAddr# address offset)
 
+-- | Give the difference in bytes between two pointers.
 minusPtr :: Ptr a -> Ptr b -> Int
 minusPtr (Ptr left) (Ptr right) = I# (minusAddr# left right)
 
@@ -52,12 +60,18 @@ alignPtr pointer@(Ptr address) (I# alignment) =
     0# -> pointer
     remainder -> Ptr (plusAddr# address (alignment -# remainder))
 
+-- | Change the type of a function pointer.
+-- The address does not change.
 castFunPtr :: FunPtr a -> FunPtr b
 castFunPtr (FunPtr address) = FunPtr address
 
+-- | Change a function pointer to a pointer.
+-- The address does not change.
 castFunPtrToPtr :: FunPtr a -> Ptr b
 castFunPtrToPtr (FunPtr address) = Ptr address
 
+-- | Change a pointer to a function pointer.
+-- The address does not change.
 castPtrToFunPtr :: Ptr a -> FunPtr b
 castPtrToFunPtr (Ptr address) = FunPtr address
 
@@ -66,12 +80,15 @@ castPtrToFunPtr (Ptr address) = FunPtr address
 instance Eq (Ptr a) where
   Ptr left == Ptr right = addressEquals left right
 
+-- | Pointers compare by the address that they hold.
 instance Ord (Ptr a) where
   compare (Ptr left) (Ptr right) = compareAddress left right
 
+-- | Function pointers are equal when they hold the same address.
 instance Eq (FunPtr a) where
   FunPtr left == FunPtr right = addressEquals left right
 
+-- | Function pointers compare by the address that they hold.
 instance Ord (FunPtr a) where
   compare (FunPtr left) (FunPtr right) = compareAddress left right
 

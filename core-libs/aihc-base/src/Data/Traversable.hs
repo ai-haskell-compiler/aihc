@@ -1,5 +1,6 @@
 {-# LANGUAGE TupleSections #-}
 
+-- | Functions for structures that can be traversed.
 module Data.Traversable
   ( Traversable (..),
     for,
@@ -19,6 +20,7 @@ import Data.Monoid (Monoid)
 import GHC.Internal.Traversable (Traversable (..))
 import Prelude (Applicative (..), Functor (..), Monad (..), (.))
 
+-- | 'traverse' with the arguments in the other order.
 for :: (Traversable t, Applicative f) => t a -> (a -> f b) -> f (t b)
 for structure f = traverse f structure
 
@@ -52,9 +54,13 @@ instance Applicative (StateR s) where
            in (final, f value)
       )
 
+-- | Map a function over a structure and pass a state from left to right.
+-- Return the final state and the new structure.
 mapAccumL :: (Traversable t) => (s -> a -> (s, b)) -> s -> t a -> (s, t b)
 mapAccumL f initial values = runStateL (traverse (\value -> StateL (`f` value)) values) initial
 
+-- | Map a function over a structure and pass a state from right to left.
+-- Return the final state and the new structure.
 mapAccumR :: (Traversable t) => (s -> a -> (s, b)) -> s -> t a -> (s, t b)
 mapAccumR f initial values = runStateR (traverse (\value -> StateR (`f` value)) values) initial
 
@@ -81,9 +87,13 @@ mapAccumM f initial values = runStateM (traverse (\value -> StateM (`f` value)) 
 forAccumM :: (Monad m, Traversable t) => s -> t a -> (s -> a -> m (s, b)) -> m (s, t b)
 forAccumM initial values f = mapAccumM f initial values
 
+-- | Define 'foldMap' with 'traverse'.
+-- Use it to write a 'Foldable' instance from a 'Traversable' instance.
 foldMapDefault :: (Traversable t, Monoid m) => (a -> m) -> t a -> m
 foldMapDefault f values = getConst (traverse (Const . f) values)
 
+-- | Define 'fmap' with 'traverse'.
+-- Use it to write a 'Functor' instance from a 'Traversable' instance.
 fmapDefault :: (Traversable t) => (a -> b) -> t a -> t b
 fmapDefault f values =
   let (_, result) = mapAccumL (\state value -> (state, f value)) () values

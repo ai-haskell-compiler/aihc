@@ -1,3 +1,4 @@
+-- | The 'Semigroup' and 'Monoid' classes and their wrapper types.
 module Data.Semigroup.Internal
   ( Semigroup (..),
     Monoid (..),
@@ -84,12 +85,19 @@ stimesMonoid count value =
     EQ -> mempty
     GT -> stimesPositive count value
 
+-- | Repeat an idempotent semigroup value.
+-- For a positive count, return the value.
+-- For a count of zero or less, raise an error.
 stimesIdempotent :: (Integral b) => b -> a -> a
 stimesIdempotent count value =
   if count <= 0
     then errorWithoutStackTrace "stimesIdempotent: positive multiplier expected"
     else value
 
+-- | Repeat an idempotent monoid value.
+-- For a positive count, return the value.
+-- For a count of zero, return 'mempty'.
+-- For a negative count, raise an error.
 stimesIdempotentMonoid :: (Integral b, Monoid a) => b -> a -> a
 stimesIdempotentMonoid count value =
   case compare count 0 of
@@ -184,12 +192,20 @@ newtype Dual a = Dual {getDual :: a}
 -- composition, and the identity function is the empty value.
 newtype Endo a = Endo {appEndo :: a -> a}
 
+-- | A monoid on 'Bool' under 'and'.
+-- 'mempty' is @All True@.
 newtype All = All {getAll :: Bool}
 
+-- | A monoid on 'Bool' under 'or'.
+-- 'mempty' is @Any False@.
 newtype Any = Any {getAny :: Bool}
 
+-- | A monoid on numbers under addition.
+-- 'mempty' is @Sum 0@.
 newtype Sum a = Sum {getSum :: a}
 
+-- | A monoid on numbers under multiplication.
+-- 'mempty' is @Product 1@.
 newtype Product a = Product {getProduct :: a}
 
 instance (Eq a) => Eq (Dual a) where

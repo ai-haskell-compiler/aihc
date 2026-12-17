@@ -140,6 +140,8 @@ pRun (Result value parser) input = (value, input) : pRun parser input
 pRun (Final results) _ = results
 pRun _ _ = []
 
+-- | A parser that reads a 'String' and gives a result of type @a@.
+-- It can give many results.
 newtype ReadP a = ReadP (forall b. (a -> P b) -> P b)
 
 instance Functor ReadP where

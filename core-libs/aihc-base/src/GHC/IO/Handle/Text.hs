@@ -100,15 +100,26 @@ import GHC.Word (Word8)
 -- ---------------------------------------------------------------------
 -- Text output
 
+-- | Write one character to the handle.
+-- The handle must be writable.
+-- With no buffering, it flushes the output.
+-- With line buffering, it flushes the output after a newline.
 hPutChar :: Handle -> Char -> IO ()
 hPutChar handle character =
   wantWritableHandle "hPutChar" handle $ \handle_ -> do
     writeChars handle_ [character]
     flushForMode handle_ (character == '\n')
 
+-- | Write the string to the handle.
+-- The handle must be writable.
+-- With no buffering, it flushes the output after the string.
+-- With line buffering, it flushes the output if the string has a newline.
 hPutStr :: Handle -> String -> IO ()
 hPutStr handle text = hPutStr' handle text False
 
+-- | Write the string and a newline to the handle.
+-- The handle must be writable.
+-- With no buffering or line buffering, it flushes the output after the newline.
 hPutStrLn :: Handle -> String -> IO ()
 hPutStrLn handle text = hPutStr' handle text True
 
@@ -506,6 +517,11 @@ hWaitForInput handle milliseconds =
 -- ---------------------------------------------------------------------
 -- Block input
 
+-- | Read bytes from the handle into the memory at the pointer.
+-- It reads until it has the given number of bytes or the input ends.
+-- It returns the number of bytes that it read.
+-- A count of zero returns 0.
+-- A negative count raises an 'IOError' of type 'InvalidArgument'.
 hGetBuf :: Handle -> Ptr a -> Int -> IO Int
 hGetBuf handle pointer count
   | count == 0 = return 0
@@ -559,6 +575,11 @@ bufReadEmpty handle_@Handle__ {haByteBuffer, haDevice} buffer pointer soFar coun
           writeIORef haByteBuffer $! buffer'
           bufReadNonEmpty handle_ buffer' pointer soFar count
 
+-- | Read bytes from the handle into the memory at the pointer.
+-- It reads at most the given number of bytes.
+-- If the handle has no input in its buffer, it waits for the device.
+-- It returns the number of bytes that it read, and 0 at the end of the input.
+-- A negative count raises an 'IOError' of type 'InvalidArgument'.
 hGetBufSome :: Handle -> Ptr a -> Int -> IO Int
 hGetBufSome handle pointer count
   | count == 0 = return 0
@@ -607,11 +628,20 @@ copyToRawBuffer raw offset pointer count =
 -- ---------------------------------------------------------------------
 -- Block output
 
+-- | Write the given number of bytes from the memory at the pointer to the handle.
+-- The handle must be writable.
+-- Unless the handle uses block buffering, it flushes the output.
+-- A count of zero writes nothing.
+-- A negative count raises an 'IOError' of type 'InvalidArgument'.
 hPutBuf :: Handle -> Ptr a -> Int -> IO ()
 hPutBuf handle pointer count = do
   _ <- hPutBuf' handle pointer count True
   return ()
 
+-- | Write bytes from the memory at the pointer to the handle.
+-- It returns the number of bytes that it wrote.
+-- In this runtime it writes all the bytes, so the result is the given count.
+-- A negative count raises an 'IOError' of type 'InvalidArgument'.
 hPutBufNonBlocking :: Handle -> Ptr a -> Int -> IO Int
 hPutBufNonBlocking handle pointer count = hPutBuf' handle pointer count False
 

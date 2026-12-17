@@ -1,3 +1,4 @@
+-- | Weak pointers.
 module System.Mem.Weak
   ( Weak,
     mkWeak,
@@ -12,9 +13,13 @@ where
 import GHC.Weak (Weak, deRefWeak, finalize, mkWeak)
 import Prelude
 
+-- | Make a weak pointer in which the key is also the value.
+-- The optional action is the finalizer.
 mkWeakPtr :: k -> Maybe (IO ()) -> IO (Weak k)
 mkWeakPtr key = mkWeak key key
 
+-- | Make a weak pointer in which the value is the pair of the key and the value.
+-- The optional action is the finalizer.
 mkWeakPair :: k -> v -> Maybe (IO ()) -> IO (Weak (k, v))
 mkWeakPair key value = mkWeak key (key, value)
 

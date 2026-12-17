@@ -1,3 +1,4 @@
+-- | Functions for monads and for the classes close to them.
 module Control.Monad
   ( Functor (..),
     Monad (..),
@@ -77,17 +78,23 @@ ap function argument = do
   value <- argument
   return (selected value)
 
+-- | Apply a function to the result of an action.
+-- Use only the 'Monad' methods.
 liftM :: (Monad m) => (a -> b) -> m a -> m b
 liftM function action = do
   value <- action
   return (function value)
 
+-- | Run two actions from left to right.
+-- Apply the function to the two results.
 liftM2 :: (Monad m) => (a -> b -> c) -> m a -> m b -> m c
 liftM2 function left right = do
   leftValue <- left
   rightValue <- right
   return (function leftValue rightValue)
 
+-- | Run three actions from left to right.
+-- Apply the function to the three results.
 liftM3 :: (Monad m) => (a -> b -> c -> d) -> m a -> m b -> m c -> m d
 liftM3 function first second third = do
   firstValue <- first
@@ -95,6 +102,8 @@ liftM3 function first second third = do
   thirdValue <- third
   return (function firstValue secondValue thirdValue)
 
+-- | Run four actions from left to right.
+-- Apply the function to the four results.
 liftM4 :: (Monad m) => (a -> b -> c -> d -> e) -> m a -> m b -> m c -> m d -> m e
 liftM4 function first second third fourth = do
   firstValue <- first
@@ -103,6 +112,8 @@ liftM4 function first second third fourth = do
   fourthValue <- fourth
   return (function firstValue secondValue thirdValue fourthValue)
 
+-- | Run five actions from left to right.
+-- Apply the function to the five results.
 liftM5 :: (Monad m) => (a -> b -> c -> d -> e -> f) -> m a -> m b -> m c -> m d -> m e -> m f
 liftM5 function first second third fourth fifth = do
   firstValue <- first
@@ -130,16 +141,22 @@ instance (MonadPlus m) => Alternative (WrappedMonad m) where
 
 instance (MonadPlus m) => MonadPlus (WrappedMonad m)
 
+-- | Compose two monadic functions from left to right.
+-- Run the first function. Then run the second function on its result.
 (>=>) :: (Monad m) => (a -> m b) -> (b -> m c) -> a -> m c
 (>=>) first second value = first value >>= second
 
 infixr 1 >=>
 
+-- | Compose two monadic functions from right to left.
+-- This is '>=>' with the arguments in the other order.
 (<=<) :: (Monad m) => (b -> m c) -> (a -> m b) -> a -> m c
 (<=<) = flip (>=>)
 
 infixr 1 <=<
 
+-- | Apply a function to the result of an action.
+-- Evaluate the result of the function with 'seq' before it is returned.
 (<$!>) :: (Monad m) => (a -> b) -> m a -> m b
 function <$!> action = do
   value <- action
@@ -148,25 +165,35 @@ function <$!> action = do
 
 infixl 4 <$!>
 
+-- | 'mapM' with the arguments in the other order.
 forM :: (Traversable t, Monad m) => t a -> (a -> m b) -> m (t b)
 forM = flip mapM
 
+-- | 'mapM_' with the arguments in the other order.
 forM_ :: (Foldable t, Monad m) => t a -> (a -> m b) -> m ()
 forM_ = flip mapM_
 
+-- | Run the action if the condition is 'True'.
+-- If the condition is 'False', do nothing.
 when :: (Applicative f) => Bool -> f () -> f ()
 when True action = action
 when False _ = pure ()
 
+-- | Run the action if the condition is 'False'.
+-- If the condition is 'True', do nothing.
 unless :: (Applicative f) => Bool -> f () -> f ()
 unless True _ = pure ()
 unless False action = action
 
+-- | Fold a structure with a monadic function from left to right.
+-- Run the actions in order. Pass the accumulator to the next step.
+-- For an empty structure, return the initial value.
 foldM :: (Foldable t, Monad m) => (b -> a -> m b) -> b -> t a -> m b
 foldM combine initial values = foldr step return values initial
   where
     step value continue accumulator = combine accumulator value >>= continue
 
+-- | Like 'foldM', but discard the final result.
 foldM_ :: (Foldable t, Monad m) => (b -> a -> m b) -> b -> t a -> m ()
 foldM_ combine initial values = void (foldM combine initial values)
 
@@ -176,43 +203,61 @@ forever action = loop
   where
     loop = action *> loop
 
+-- | Remove one level of monadic structure.
+-- This is '>>= id'.
 join :: (Monad m) => m (m a) -> m a
 join action = action >>= id
 
+-- | Run the action a number of times and collect the results in a list.
+-- For a count of zero or less, return the empty list and run nothing.
 replicateM :: (Applicative m) => Int -> m a -> m [a]
 replicateM count action =
   if count <= 0
     then pure []
     else liftA2 (:) action (replicateM (count - 1) action)
 
+-- | Run the action a number of times and discard the results.
+-- For a count of zero or less, run nothing.
 replicateM_ :: (Applicative m) => Int -> m a -> m ()
 replicateM_ count action =
   if count <= 0
     then pure ()
     else action *> replicateM_ (count - 1) action
 
+-- | Apply the function to pairs from the two lists and run the actions from left to right.
+-- Collect the results in a list.
+-- Stop at the end of the shorter list.
 zipWithM :: (Applicative m) => (a -> b -> m c) -> [a] -> [b] -> m [c]
 zipWithM combine (left : lefts) (right : rights) =
   liftA2 (:) (combine left right) (zipWithM combine lefts rights)
 zipWithM _ _ _ = pure []
 
+-- | Like 'zipWithM', but discard the results.
 zipWithM_ :: (Applicative m) => (a -> b -> m c) -> [a] -> [b] -> m ()
 zipWithM_ combine (left : lefts) (right : rights) =
   combine left right *> zipWithM_ combine lefts rights
 zipWithM_ _ _ _ = pure ()
 
+-- | Apply the function to each element and run the actions from left to right.
+-- Split the pairs of results into two lists.
 mapAndUnzipM :: (Applicative m) => (a -> m (b, c)) -> [a] -> m ([b], [c])
 mapAndUnzipM function values = unzip <$> traverse function values
 
+-- | Run the action for each element from left to right.
+-- Keep the elements for which the action gives 'True'.
 filterM :: (Applicative m) => (a -> m Bool) -> [a] -> m [a]
 filterM _ [] = pure []
 filterM keep (value : values) =
   (\selected rest -> if selected then value : rest else rest) <$> keep value <*> filterM keep values
 
+-- | Give 'pure ()' if the condition is 'True'.
+-- Give 'empty' if the condition is 'False'.
 guard :: (Alternative f) => Bool -> f ()
 guard True = pure ()
 guard False = empty
 
+-- | Combine the actions in a structure with 'mplus'.
+-- For an empty structure, give 'mzero'.
 msum :: (Foldable t, MonadPlus m) => t (m a) -> m a
 msum = foldr mplus mzero
 

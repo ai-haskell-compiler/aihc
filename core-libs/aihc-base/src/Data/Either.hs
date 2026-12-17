@@ -1,3 +1,4 @@
+-- | Functions for the 'Either' type.
 module Data.Either
   ( Either (..),
     either,
@@ -30,30 +31,38 @@ either f g value =
     Left x -> f x
     Right y -> g y
 
+-- | Get the value of a 'Left'.
+-- For a 'Right', return the first argument.
 fromLeft :: a -> Either a b -> a
 fromLeft fallback value =
   case value of
     Left x -> x
     Right _ -> fallback
 
+-- | Get the value of a 'Right'.
+-- For a 'Left', return the first argument.
 fromRight :: b -> Either a b -> b
 fromRight fallback value =
   case value of
     Left _ -> fallback
     Right y -> y
 
+-- | Test if the value is a 'Left'.
 isLeft :: Either a b -> Bool
 isLeft value =
   case value of
     Left _ -> True
     Right _ -> False
 
+-- | Test if the value is a 'Right'.
 isRight :: Either a b -> Bool
 isRight value =
   case value of
     Left _ -> False
     Right _ -> True
 
+-- | Get the values of all 'Left' elements in a list.
+-- The result is lazy, so this works on an infinite list.
 lefts :: [Either a b] -> [a]
 lefts values =
   case values of
@@ -63,6 +72,8 @@ lefts values =
         Left x -> x : lefts xs
         Right _ -> lefts xs
 
+-- | Get the values of all 'Right' elements in a list.
+-- The result is lazy, so this works on an infinite list.
 rights :: [Either a b] -> [b]
 rights values =
   case values of
@@ -72,6 +83,8 @@ rights values =
         Left _ -> rights xs
         Right y -> y : rights xs
 
+-- | Split a list into the values of the 'Left' elements and the values of the 'Right' elements.
+-- This function needs the whole list, so it does not end on an infinite list.
 partitionEithers :: [Either a b] -> ([a], [b])
 partitionEithers values =
   case values of

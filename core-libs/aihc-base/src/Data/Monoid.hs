@@ -2,6 +2,7 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE StandaloneDeriving #-}
 
+-- | Monoids and the newtype wrappers for them.
 module Data.Monoid
   ( Monoid (..),
     (<>),
@@ -43,10 +44,16 @@ import GHC.Internal.Read (Read (..))
 import GHC.Internal.Traversable (Traversable (..))
 import GHC.Show (Show (..), showParen, showString, shows)
 
+-- | A monoid on 'Maybe' that returns the first 'Just' value.
+-- 'mempty' is @First Nothing@.
 newtype First a = First {getFirst :: Maybe a}
 
+-- | A monoid on 'Maybe' that returns the last 'Just' value.
+-- 'mempty' is @Last Nothing@.
 newtype Last a = Last {getLast :: Maybe a}
 
+-- | A monoid on an 'Alternative' functor that combines values with '<|>'.
+-- 'mempty' is 'empty'.
 newtype Alt f a = Alt {getAlt :: f a}
 
 -- | This wrapper combines values in an applicative context.

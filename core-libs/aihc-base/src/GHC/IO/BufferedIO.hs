@@ -21,12 +21,17 @@ import GHC.Ptr (plusPtr)
 import GHC.Real (fromIntegral)
 import GHC.Word (Word8)
 
+-- | Read from a device into the free space of a buffer.
+-- Return the number of elements read and the new buffer.
 readBuf :: (RawIO dev) => dev -> Buffer Word8 -> IO (Int, Buffer Word8)
 readBuf device buffer@Buffer {bufR, bufOffset} = do
   let bytes = bufferAvailable buffer
   count <- withBuffer buffer $ \pointer -> read device (pointer `plusPtr` bufR) (bufOffset + fromIntegral bufR) bytes
   return (count, buffer {bufR = bufR + count})
 
+-- | Read from a device into the free space of a buffer without blocking.
+-- The result is 'Nothing' if the device has no data. Otherwise it is the
+-- number of elements read. Return also the new buffer.
 readBufNonBlocking :: (RawIO dev) => dev -> Buffer Word8 -> IO (Maybe Int, Buffer Word8)
 readBufNonBlocking device buffer@Buffer {bufR, bufOffset} = do
   let bytes = bufferAvailable buffer
@@ -35,12 +40,16 @@ readBufNonBlocking device buffer@Buffer {bufR, bufOffset} = do
     Nothing -> return (Nothing, buffer)
     Just count -> return (Just count, buffer {bufR = bufR + count})
 
+-- | Write the live elements of a buffer to a device.
+-- The result is an empty buffer. Its device offset is after the written elements.
 writeBuf :: (RawIO dev) => dev -> Buffer Word8 -> IO (Buffer Word8)
 writeBuf device buffer@Buffer {bufL, bufOffset} = do
   let bytes = bufferElems buffer
   withBuffer buffer $ \pointer -> write device (pointer `plusPtr` bufL) bufOffset bytes
   return buffer {bufL = 0, bufR = 0, bufOffset = bufOffset + fromIntegral bytes}
 
+-- | Write the live elements of a buffer to a device without blocking.
+-- Return the number of elements written and the new buffer.
 writeBufNonBlocking :: (RawIO dev) => dev -> Buffer Word8 -> IO (Int, Buffer Word8)
 writeBufNonBlocking device buffer@Buffer {bufL, bufOffset} = do
   let bytes = bufferElems buffer

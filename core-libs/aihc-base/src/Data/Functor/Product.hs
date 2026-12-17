@@ -1,5 +1,6 @@
 {-# LANGUAGE PolyKinds #-}
 
+-- | The product of two functors.
 module Data.Functor.Product
   ( Product (..),
   )
@@ -17,6 +18,9 @@ import Data.Semigroup (Semigroup (..))
 import Data.Traversable (Traversable (..))
 import Prelude
 
+-- | The product of two functors.
+-- A 'Pair' holds one value of each functor.
+-- Functor operations act on both parts.
 data Product (f :: k -> Type) (g :: k -> Type) (a :: k) = Pair (f a) (g a)
 
 instance (Eq1 f, Eq1 g) => Eq1 (Product f g) where

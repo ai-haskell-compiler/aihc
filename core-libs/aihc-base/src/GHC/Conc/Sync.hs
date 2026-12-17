@@ -3,6 +3,7 @@
 {-# LANGUAGE TupleSections #-}
 {-# LANGUAGE UnboxedTuples #-}
 
+-- | Green threads, software transactional memory, and runtime settings.
 module GHC.Conc.Sync
   ( ThreadId (..),
     forkIO,
@@ -279,8 +280,11 @@ yield =
           nextState -> (# nextState, () #)
     )
 
+-- | An action in a transaction. Run it with 'atomically'.
 newtype STM a = STM (State# RealWorld -> (# State# RealWorld, a #))
 
+-- | A transaction variable. Only a transaction can read or write it,
+-- except for 'newTVarIO' and 'readTVarIO'.
 data TVar a = TVar (TVar# RealWorld a)
 
 instance Eq (TVar a) where
@@ -334,6 +338,7 @@ instance Show Conflict where
 
 instance Exception Conflict
 
+-- | Run an 'IO' action in a transaction. The transaction does not undo its effects.
 unsafeIOToSTM :: IO a -> STM a
 unsafeIOToSTM (IO action) = STM action
 
@@ -366,6 +371,11 @@ transaction action = mask $ \restore -> do
           )
       if valid then raisePrimitive exception else raisePrimitive (toException Conflict)
 
+-- | Run a transaction as one step.
+-- If the reads of the transaction no longer hold at the end, the transaction
+-- runs again. If the transaction calls 'retry', this function waits for
+-- a change and then runs it again. If no change can come, it raises
+-- 'BlockedIndefinitelyOnSTM'. A call inside a transaction raises an error.
 atomically :: STM a -> IO a
 atomically action = do
   active <-
@@ -386,9 +396,13 @@ atomically action = do
           )
       if changed then atomically action else raisePrimitive (toException BlockedIndefinitelyOnSTM)
 
+-- | Give up the transaction and wait until a variable that it read changes.
+-- 'orElse' can catch this.
 retry :: STM a
 retry = unsafeIOToSTM (raisePrimitive (toException Retry))
 
+-- | Run the first transaction. If it calls 'retry', drop its writes
+-- and run the second transaction.
 orElse :: STM a -> STM a -> STM a
 orElse first second =
   unsafeIOToSTM
@@ -398,6 +412,9 @@ orElse first second =
 throwSTM :: (Exception e) => e -> STM a
 throwSTM exception = unsafeIOToSTM (raisePrimitive (toException exception))
 
+-- | Run a transaction and handle the exceptions of one type.
+-- If the handler runs, the writes of the transaction are dropped.
+-- The handler does not catch 'retry'.
 catchSTM :: (Exception e) => STM a -> (e -> STM a) -> STM a
 catchSTM action handler =
   unsafeIOToSTM
@@ -427,20 +444,25 @@ catchPrimitive (IO action) handler = IO (catch# action handler')
 raisePrimitive :: SomeException -> IO a
 raisePrimitive exception = IO (raiseIO# exception)
 
+-- | Make a transaction variable with an initial value.
 newTVar :: a -> STM (TVar a)
 newTVar value = unsafeIOToSTM (newTVarIO value)
 
+-- | Make a transaction variable with an initial value, outside a transaction.
 newTVarIO :: a -> IO (TVar a)
 newTVarIO value = IO $ \state ->
   case newTVar# value state of
     (# next, variable #) -> (# next, TVar variable #)
 
+-- | Read the value of a transaction variable.
 readTVar :: TVar a -> STM a
 readTVar (TVar variable) = STM (readTVar# variable)
 
+-- | Read the value of a transaction variable, outside a transaction.
 readTVarIO :: TVar a -> IO a
 readTVarIO (TVar variable) = IO (readTVarIO# variable)
 
+-- | Write a value to a transaction variable.
 writeTVar :: TVar a -> a -> STM ()
 writeTVar (TVar variable) value = STM $ \state ->
   case writeTVar# variable value state of

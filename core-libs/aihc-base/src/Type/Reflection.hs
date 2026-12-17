@@ -6,6 +6,8 @@
 {-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE ViewPatterns #-}
 
+-- | Type representations at run time. This module re-exports the
+-- type representation functions of the internal module.
 module Type.Reflection
   ( Typeable,
     typeRep,

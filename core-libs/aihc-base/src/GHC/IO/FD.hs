@@ -81,12 +81,15 @@ instance Show FD where
 dEFAULT_BUFFER_SIZE :: Int
 dEFAULT_BUFFER_SIZE = 8192
 
+-- | The 'FD' for standard input, descriptor 0.
 stdin :: FD
 stdin = FD 0 0 (unsafePerformIO stdinHandle)
 
+-- | The 'FD' for standard output, descriptor 1.
 stdout :: FD
 stdout = FD 1 0 (unsafePerformIO stdoutHandle)
 
+-- | The 'FD' for standard error, descriptor 2.
 stderr :: FD
 stderr = FD 2 0 (unsafePerformIO stderrHandle)
 

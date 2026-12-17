@@ -1,5 +1,6 @@
 {-# LANGUAGE PolyKinds #-}
 
+-- | The sum of two functors.
 module Data.Functor.Sum
   ( Sum (..),
   )
@@ -11,6 +12,8 @@ import Data.Kind (Type)
 import Data.Traversable (Traversable (..))
 import Prelude
 
+-- | The sum of two functors.
+-- A value is 'InL' with a value of the first functor or 'InR' with a value of the second functor.
 data Sum (f :: k -> Type) (g :: k -> Type) (a :: k) = InL (f a) | InR (g a)
 
 instance (Eq1 f, Eq1 g) => Eq1 (Sum f g) where

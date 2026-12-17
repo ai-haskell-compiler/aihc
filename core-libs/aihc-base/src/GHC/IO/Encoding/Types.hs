@@ -38,14 +38,20 @@ data BufferCodec from to state = BufferCodec
     setState :: state -> IO ()
   }
 
+-- | A function that translates from an input buffer to an output buffer.
+-- It returns the reason that it stopped and the two new buffers.
 type CodeBuffer from to = Buffer from -> Buffer to -> IO (CodingProgress, Buffer from, Buffer to)
 
+-- | A 'CodeBuffer' from bytes to characters.
 type DecodeBuffer = CodeBuffer Word8 CharBufElem
 
+-- | A 'CodeBuffer' from characters to bytes.
 type EncodeBuffer = CodeBuffer CharBufElem Word8
 
+-- | A codec from bytes to characters.
 type TextDecoder state = BufferCodec Word8 CharBufElem state
 
+-- | A codec from characters to bytes.
 type TextEncoder state = BufferCodec CharBufElem Word8 state
 
 -- | An encoding is a name plus the two codecs that realise it.

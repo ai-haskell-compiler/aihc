@@ -44,12 +44,16 @@ import GHC.Internal.Base (ord)
 import GHC.Internal.Utf8 (decodeUtf8, encodeUtf8)
 import Prelude
 
+-- | A pointer to a C string of char values.
 type CString = Ptr CChar
 
+-- | A pointer to a C string and its length in bytes.
 type CStringLen = (Ptr CChar, Int)
 
+-- | A pointer to a wide C string of wchar_t values.
 type CWString = Ptr CWchar
 
+-- | A pointer to a wide C string and its length in wchar_t units.
 type CWStringLen = (Ptr CWchar, Int)
 
 -- | Read a NUL-terminated UTF-8 string.
@@ -83,21 +87,32 @@ withCStringLen string = withBytes (encodeBytes string)
 charIsRepresentable :: Char -> IO Bool
 charIsRepresentable _ = return True
 
+-- | Change a character to a 'CChar'.
+-- The function keeps only the low 8 bits of the character code.
 castCharToCChar :: Char -> CChar
 castCharToCChar character = CChar (fromIntegral (ord character))
 
+-- | Change a 'CChar' to a character.
+-- The function treats the 'CChar' as an unsigned byte.
 castCCharToChar :: CChar -> Char
 castCCharToChar (CChar value) = chr (fromIntegral (fromIntegral value :: Word8))
 
+-- | Change a character to a 'CUChar'.
+-- The function keeps only the low 8 bits of the character code.
 castCharToCUChar :: Char -> CUChar
 castCharToCUChar character = CUChar (fromIntegral (ord character))
 
+-- | Change a 'CUChar' to a character.
 castCUCharToChar :: CUChar -> Char
 castCUCharToChar (CUChar value) = chr (fromIntegral value)
 
+-- | Change a character to a 'CSChar'.
+-- The function keeps only the low 8 bits of the character code.
 castCharToCSChar :: Char -> CSChar
 castCharToCSChar character = CSChar (fromIntegral (ord character))
 
+-- | Change a 'CSChar' to a character.
+-- The function treats the 'CSChar' as an unsigned byte.
 castCSCharToChar :: CSChar -> Char
 castCSCharToChar (CSChar value) = chr (fromIntegral (fromIntegral value :: Word8))
 

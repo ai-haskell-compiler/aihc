@@ -1,5 +1,6 @@
 {-# LANGUAGE KindSignatures #-}
 
+-- | Traversals of structures with two type parameters.
 module Data.Bitraversable
   ( Bitraversable (..),
     bisequenceA,

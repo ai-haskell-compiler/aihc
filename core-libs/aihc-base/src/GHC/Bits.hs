@@ -1,5 +1,6 @@
 {-# LANGUAGE MagicHash #-}
 
+-- | The 'Bits' and 'FiniteBits' classes and their instances.
 module GHC.Bits
   ( Bits (..),
     FiniteBits (..),
@@ -122,67 +123,107 @@ infixl 6 `xor`
 
 infixl 5 .|.
 
+-- | A class of types that have bits.
+-- The bits are numbered from zero, and bit zero is the least significant bit.
 class (Eq a) => Bits a where
+  -- | Bitwise and.
   (.&.) :: a -> a -> a
+  -- | Bitwise or.
   (.|.) :: a -> a -> a
+  -- | Bitwise exclusive or.
   xor :: a -> a -> a
+  -- | Change each bit to its opposite.
   complement :: a -> a
 
+  -- | Shift left by a positive number of bits.
+  -- Shift right by a negative number of bits.
   shift :: a -> Int -> a
   shift = shiftDefault
 
+  -- | Rotate left by a positive number of bits.
+  -- Rotate right by a negative number of bits.
   rotate :: a -> Int -> a
   rotate = rotateDefault
 
+  -- | A value in which all bits are clear.
   zeroBits :: a
   zeroBits = zeroBitsDefault
 
+  -- | A value in which only the bit at the index is set.
   bit :: Int -> a
 
+  -- | Set the bit at the index.
   setBit :: a -> Int -> a
   setBit = setBitDefault
 
+  -- | Clear the bit at the index.
   clearBit :: a -> Int -> a
   clearBit = clearBitDefault
 
+  -- | Change the bit at the index to its opposite.
   complementBit :: a -> Int -> a
   complementBit = complementBitDefault
 
+  -- | Test if the bit at the index is set.
   testBit :: a -> Int -> Bool
 
+  -- | Give the number of bits in the type.
+  -- Give 'Nothing' if the type has no fixed number of bits.
   bitSizeMaybe :: a -> Maybe Int
 
+  -- | Give the number of bits in the type.
+  -- If the type has no fixed number of bits, the default definition raises an error.
   bitSize :: a -> Int
   bitSize = bitSizeDefault
 
+  -- | Test if the type is signed.
   isSigned :: a -> Bool
 
+  -- | Shift left by a number of bits.
+  -- For 'Int' and 'Integer', a negative count raises an overflow exception.
   shiftL :: a -> Int -> a
   shiftL = shiftLDefault
 
+  -- | Shift left by a number of bits.
+  -- This method does not check the count.
+  -- The result for a count outside the valid range is not specified.
   unsafeShiftL :: a -> Int -> a
   unsafeShiftL = unsafeShiftLDefault
 
+  -- | Shift right by a number of bits.
+  -- For 'Int' and 'Integer', a negative count raises an overflow exception.
   shiftR :: a -> Int -> a
   shiftR = shiftRDefault
 
+  -- | Shift right by a number of bits.
+  -- This method does not check the count.
+  -- The result for a count outside the valid range is not specified.
   unsafeShiftR :: a -> Int -> a
   unsafeShiftR = unsafeShiftRDefault
 
+  -- | Rotate left by a number of bits.
   rotateL :: a -> Int -> a
   rotateL = rotateLDefault
 
+  -- | Rotate right by a number of bits.
   rotateR :: a -> Int -> a
   rotateR = rotateRDefault
 
+  -- | Count the bits that are set.
   popCount :: a -> Int
 
+-- | A class of 'Bits' types that have a fixed number of bits.
 class (Bits a) => FiniteBits a where
+  -- | Give the number of bits in the type.
   finiteBitSize :: a -> Int
 
+  -- | Count the clear bits from the most significant bit to the first bit that is set.
+  -- If no bit is set, give the number of bits in the type.
   countLeadingZeros :: a -> Int
   countLeadingZeros = countLeadingZerosDefault
 
+  -- | Count the clear bits from the least significant bit to the first bit that is set.
+  -- If no bit is set, give the number of bits in the type.
   countTrailingZeros :: a -> Int
   countTrailingZeros = countTrailingZerosDefault
 
@@ -256,15 +297,21 @@ countTrailingZerosDefault value = trailing 0
             True -> index
             False -> trailing (index + 1)
 
+-- | A definition of 'bit' for a type that is also an instance of 'Num'.
+-- It shifts 1 left by the index.
 bitDefault :: (Bits a, Num a) => Int -> a
 bitDefault = shiftL 1
 
+-- | A definition of 'testBit' for a type that is also an instance of 'Num'.
+-- It counts the bits of the value and of the bit at the index.
 testBitDefault :: (Bits a, Num a) => a -> Int -> Bool
 testBitDefault value index =
   case popCount (value .&. bit index) of
     0 -> False
     _ -> True
 
+-- | A definition of 'popCount' for a type that is also an instance of 'Num'.
+-- It tests each bit with 'testBit'.
 popCountDefault :: (Bits a, Num a) => a -> Int
 popCountDefault value =
   case bitSizeMaybe value of
@@ -280,6 +327,9 @@ countBits value index width total =
         True -> countBits value (index + 1) width (total + 1)
         False -> countBits value (index + 1) width total
 
+-- | Convert a value between integral types.
+-- Return 'Just' the converted value if it has the same numeric value.
+-- Return 'Nothing' if the value does not fit in the result type.
 toIntegralSized :: (Integral a, Integral b, Bits a, Bits b) => a -> Maybe b
 toIntegralSized value =
   case fromIntegral value of

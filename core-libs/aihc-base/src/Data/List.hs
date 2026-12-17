@@ -1,3 +1,4 @@
+-- | List functions that the Prelude does not export, and the list functions that it does.
 module Data.List
   ( -- @GHC.List@ is re-exported name by name rather than as a module, so
     -- that its list-only @foldl'@ and @length@ can be left out in favour
@@ -165,6 +166,8 @@ import Prelude
     (&&),
   )
 
+-- | Put the separator between each pair of neighbor elements.
+-- The result of an empty list is an empty list.
 intersperse :: a -> [a] -> [a]
 intersperse _ [] = []
 intersperse separator (value : values) = value : prependSeparators separator values
@@ -173,9 +176,12 @@ prependSeparators :: a -> [a] -> [a]
 prependSeparators _ [] = []
 prependSeparators separator (value : values) = separator : value : prependSeparators separator values
 
+-- | Put the separator list between the lists of the second argument. Then join all the lists.
 intercalate :: [a] -> [[a]] -> [a]
 intercalate separator lists = concat (intersperse separator lists)
 
+-- | Swap the rows and the columns of a list of lists.
+-- Rows can have different lengths. A short row gives no element to the columns after its end.
 transpose :: [[a]] -> [[a]]
 transpose [] = []
 transpose ([] : rows) = transpose rows
@@ -190,6 +196,7 @@ rowTail :: [a] -> [a]
 rowTail [] = []
 rowTail (_ : rest) = rest
 
+-- | Return all subsequences of a list. The first result is the empty list.
 subsequences :: [a] -> [[a]]
 subsequences values = [] : nonEmptySubsequences values
 
@@ -198,6 +205,8 @@ nonEmptySubsequences [] = []
 nonEmptySubsequences (value : values) =
   [value] : foldr (\subsequence rest -> subsequence : (value : subsequence) : rest) [] (nonEmptySubsequences values)
 
+-- | Return all permutations of a list. The first result is the input list.
+-- The result for an empty list is a list that has one empty list.
 permutations :: [a] -> [[a]]
 permutations values = values : permutationsAfter values []
 
@@ -222,12 +231,17 @@ interleaveInto value values prefix (first : others) rest =
   where
     (rebuilt, expanded) = interleaveInto value values (\prefixed -> prefix (first : prefixed)) others rest
 
+-- | Make a list from a seed value.
+-- The step function gives an element and a new seed, or 'Nothing' to end the list.
+-- The result can be infinite.
 unfoldr :: (b -> Maybe (a, b)) -> b -> [a]
 unfoldr step seed =
   case step seed of
     Nothing -> []
     Just (value, next) -> value : unfoldr step next
 
+-- | Remove the first list from the start of the second list.
+-- Return 'Nothing' if the first list is not a prefix of the second list.
 stripPrefix :: (Eq a) => [a] -> [a] -> Maybe [a]
 stripPrefix [] value = Just value
 stripPrefix _ [] = Nothing
@@ -236,15 +250,22 @@ stripPrefix (left : lefts) (right : rights) =
     then stripPrefix lefts rights
     else Nothing
 
+-- | Put each run of equal neighbor elements in one list.
+-- This is 'groupBy' with '(==)'.
 group :: (Eq a) => [a] -> [[a]]
 group = groupBy (==)
 
+-- | Put each run of neighbor elements in one list.
+-- The function compares the first element of a run with each next element.
+-- The result of an empty list is an empty list.
 groupBy :: (a -> a -> Bool) -> [a] -> [[a]]
 groupBy _ [] = []
 groupBy same (value : values) =
   case span (same value) values of
     (matching, rest) -> (value : matching) : groupBy same rest
 
+-- | Return all prefixes of a list, the shortest first.
+-- The first prefix is the empty list.
 inits :: [a] -> [[a]]
 inits values = [] : initsFrom values
 
@@ -252,18 +273,26 @@ initsFrom :: [a] -> [[a]]
 initsFrom [] = []
 initsFrom (value : values) = map (value :) (inits values)
 
+-- | Return all suffixes of a list, the longest first.
+-- The last suffix is the empty list.
 tails :: [a] -> [[a]]
 tails [] = [[]]
 tails values@(_ : rest) = values : tails rest
 
+-- | Return 'True' if the first list is a prefix of the second list.
+-- An empty list is a prefix of each list.
 isPrefixOf :: (Eq a) => [a] -> [a] -> Bool
 isPrefixOf [] _ = True
 isPrefixOf _ [] = False
 isPrefixOf (left : lefts) (right : rights) = left == right && isPrefixOf lefts rights
 
+-- | Return 'True' if the first list is a suffix of the second list.
+-- This function reverses both lists, so they must be finite.
 isSuffixOf :: (Eq a) => [a] -> [a] -> Bool
 isSuffixOf suffix value = reverse suffix `isPrefixOf` reverse value
 
+-- | Return 'True' if the first list occurs in the second list as one block of neighbor elements.
+-- An empty list is an infix of each list.
 isInfixOf :: (Eq a) => [a] -> [a] -> Bool
 isInfixOf needle haystack = any (isPrefixOf needle) (tails haystack)
 
@@ -276,6 +305,9 @@ isSubsequenceOf needle@(value : values) (candidate : candidates)
   | value == candidate = isSubsequenceOf values candidates
   | otherwise = isSubsequenceOf needle candidates
 
+-- | Split a list in two lists. The first list has the elements that satisfy the predicate.
+-- Both lists keep the order of the input.
+-- This function does not work on an infinite list.
 partition :: (a -> Bool) -> [a] -> ([a], [a])
 partition select = foldr (selectPartition select) ([], [])
 
@@ -285,18 +317,24 @@ selectPartition select value (selected, rejected) =
     then (value : selected, rejected)
     else (selected, value : rejected)
 
+-- | Return the index of the first element that is equal to the argument.
+-- Return 'Nothing' if there is no such element.
 elemIndex :: (Eq a) => a -> [a] -> Maybe Int
 elemIndex value = findIndex (== value)
 
+-- | Return the indices of all elements that are equal to the argument, in ascending order.
 elemIndices :: (Eq a) => a -> [a] -> [Int]
 elemIndices value = findIndices (== value)
 
+-- | Return the index of the first element that satisfies the predicate.
+-- Return 'Nothing' if there is no such element.
 findIndex :: (a -> Bool) -> [a] -> Maybe Int
 findIndex matches values =
   case findIndices matches values of
     [] -> Nothing
     (index : _) -> Just index
 
+-- | Return the indices of all elements that satisfy the predicate, in ascending order.
 findIndices :: (a -> Bool) -> [a] -> [Int]
 findIndices matches = findIndicesFrom matches 0
 
@@ -307,33 +345,49 @@ findIndicesFrom matches index (value : values) =
     then index : findIndicesFrom matches (index + 1) values
     else findIndicesFrom matches (index + 1) values
 
+-- | Make a list of 4-tuples from four lists.
+-- The result has the length of the shortest input list.
 zip4 :: [a] -> [b] -> [c] -> [d] -> [(a, b, c, d)]
 zip4 = zipWith4 (\valueOne valueTwo valueThree valueFour -> (valueOne, valueTwo, valueThree, valueFour))
 
+-- | Combine four lists with a function.
+-- The result has the length of the shortest input list.
 zipWith4 :: (a -> b -> c -> d -> e) -> [a] -> [b] -> [c] -> [d] -> [e]
 zipWith4 combine (valueOne : onesRest) (valueTwo : twosRest) (valueThree : threesRest) (valueFour : foursRest) =
   combine valueOne valueTwo valueThree valueFour : zipWith4 combine onesRest twosRest threesRest foursRest
 zipWith4 _ _ _ _ _ = []
 
+-- | Make a list of 5-tuples from five lists.
+-- The result has the length of the shortest input list.
 zip5 :: [a] -> [b] -> [c] -> [d] -> [e] -> [(a, b, c, d, e)]
 zip5 = zipWith5 (,,,,)
 
+-- | Make a list of 6-tuples from six lists.
+-- The result has the length of the shortest input list.
 zip6 :: [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [(a, b, c, d, e, f)]
 zip6 = zipWith6 (,,,,,)
 
+-- | Make a list of 7-tuples from seven lists.
+-- The result has the length of the shortest input list.
 zip7 :: [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [g] -> [(a, b, c, d, e, f, g)]
 zip7 = zipWith7 (,,,,,,)
 
+-- | Combine five lists with a function.
+-- The result has the length of the shortest input list.
 zipWith5 :: (a -> b -> c -> d -> e -> r) -> [a] -> [b] -> [c] -> [d] -> [e] -> [r]
 zipWith5 combine (a : as) (b : bs) (c : cs) (d : ds) (e : es) =
   combine a b c d e : zipWith5 combine as bs cs ds es
 zipWith5 _ _ _ _ _ _ = []
 
+-- | Combine six lists with a function.
+-- The result has the length of the shortest input list.
 zipWith6 :: (a -> b -> c -> d -> e -> f -> r) -> [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [r]
 zipWith6 combine (a : as) (b : bs) (c : cs) (d : ds) (e : es) (f : fs) =
   combine a b c d e f : zipWith6 combine as bs cs ds es fs
 zipWith6 _ _ _ _ _ _ _ = []
 
+-- | Combine seven lists with a function.
+-- The result has the length of the shortest input list.
 zipWith7 :: (a -> b -> c -> d -> e -> f -> g -> r) -> [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [g] -> [r]
 zipWith7 combine (a : as) (b : bs) (c : cs) (d : ds) (e : es) (f : fs) (g : gs) =
   combine a b c d e f g : zipWith7 combine as bs cs ds es fs gs
@@ -342,33 +396,46 @@ zipWith7 _ _ _ _ _ _ _ _ = []
 -- The unzip functions use lazy patterns, as in @base@: each result list
 -- is available before the input list ends.
 
+-- | Split a list of 4-tuples in four lists.
+-- The patterns are lazy, so each result list is available before the input list ends.
 unzip4 :: [(a, b, c, d)] -> ([a], [b], [c], [d])
 unzip4 =
   foldr
     (\(a, b, c, d) ~(as, bs, cs, ds) -> (a : as, b : bs, c : cs, d : ds))
     ([], [], [], [])
 
+-- | Split a list of 5-tuples in five lists.
+-- The patterns are lazy, so each result list is available before the input list ends.
 unzip5 :: [(a, b, c, d, e)] -> ([a], [b], [c], [d], [e])
 unzip5 =
   foldr
     (\(a, b, c, d, e) ~(as, bs, cs, ds, es) -> (a : as, b : bs, c : cs, d : ds, e : es))
     ([], [], [], [], [])
 
+-- | Split a list of 6-tuples in six lists.
+-- The patterns are lazy, so each result list is available before the input list ends.
 unzip6 :: [(a, b, c, d, e, f)] -> ([a], [b], [c], [d], [e], [f])
 unzip6 =
   foldr
     (\(a, b, c, d, e, f) ~(as, bs, cs, ds, es, fs) -> (a : as, b : bs, c : cs, d : ds, e : es, f : fs))
     ([], [], [], [], [], [])
 
+-- | Split a list of 7-tuples in seven lists.
+-- The patterns are lazy, so each result list is available before the input list ends.
 unzip7 :: [(a, b, c, d, e, f, g)] -> ([a], [b], [c], [d], [e], [f], [g])
 unzip7 =
   foldr
     (\(a, b, c, d, e, f, g) ~(as, bs, cs, ds, es, fs, gs) -> (a : as, b : bs, c : cs, d : ds, e : es, f : fs, g : gs))
     ([], [], [], [], [], [], [])
 
+-- | Remove each element that is equal to an earlier element.
+-- The first of the equal elements stays.
+-- This is 'nubBy' with '(==)'.
 nub :: (Eq a) => [a] -> [a]
 nub = nubBy (==)
 
+-- | Remove each element that the function relates to an earlier element that stays.
+-- The first of the related elements stays.
 nubBy :: (a -> a -> Bool) -> [a] -> [a]
 nubBy same = nubByFrom same []
 
@@ -381,9 +448,13 @@ nubByFrom same seen (value : values) =
     then nubByFrom same seen values
     else value : nubByFrom same (value : seen) values
 
+-- | Remove the first element that is equal to the argument.
+-- This is 'deleteBy' with '(==)'.
 delete :: (Eq a) => a -> [a] -> [a]
 delete = deleteBy (==)
 
+-- | Remove the first element that the function relates to the argument.
+-- The function gets the argument first and a list element second.
 deleteBy :: (a -> a -> Bool) -> a -> [a] -> [a]
 deleteBy _ _ [] = []
 deleteBy same target (value : values) =
@@ -395,29 +466,47 @@ deleteBy same target (value : values) =
 deleteFirstsBy :: (a -> a -> Bool) -> [a] -> [a] -> [a]
 deleteFirstsBy same = foldl (flip (deleteBy same))
 
+-- | Remove from the first list the first match of each element of the second list.
+-- The second list must be finite.
 (\\) :: (Eq a) => [a] -> [a] -> [a]
 (\\) = foldl (flip delete)
 
 infix 5 \\
 
+-- | Make the union of two lists.
+-- The first list stays as it is. Then the elements of the second list follow.
+-- The result has no repeated element of the second list, and no element of the first list.
+-- This is 'unionBy' with '(==)'.
 union :: (Eq a) => [a] -> [a] -> [a]
 union = unionBy (==)
 
+-- | Make the union of two lists with a function that compares elements.
+-- The first list stays as it is. Then the elements of the second list follow.
+-- The result has no repeated element of the second list, and no element of the first list.
 unionBy :: (a -> a -> Bool) -> [a] -> [a] -> [a]
 unionBy same left right =
   left ++ foldl (flip (deleteBy same)) (nubBy same right) left
 
+-- | Return the elements of the first list that are also in the second list.
+-- The result keeps the order and the repeated elements of the first list.
+-- This is 'intersectBy' with '(==)'.
 intersect :: (Eq a) => [a] -> [a] -> [a]
 intersect = intersectBy (==)
 
+-- | Return the elements of the first list that the function relates to an element of the second list.
+-- The result is empty if one of the lists is empty.
 intersectBy :: (a -> a -> Bool) -> [a] -> [a] -> [a]
 intersectBy _ [] _ = []
 intersectBy _ _ [] = []
 intersectBy same left right = filter (\value -> any (same value) right) left
 
+-- | Sort a list in ascending order. The sort is stable.
+-- The list must be finite.
 sort :: (Ord a) => [a] -> [a]
 sort = sortGreater (>)
 
+-- | Sort a list in ascending order of a key. The sort is stable.
+-- The function finds the key of each element one time.
 sortOn :: (Ord b) => (a -> b) -> [a] -> [a]
 sortOn project values =
   map snd (sortBy compareKeys (map (\value -> (project value, value)) values))
@@ -425,6 +514,8 @@ sortOn project values =
 compareKeys :: (Ord key) => (key, value) -> (key, value) -> Ordering
 compareKeys (leftKey, _) (rightKey, _) = compare leftKey rightKey
 
+-- | Sort a list with a comparison function. The sort is stable.
+-- The list must be finite.
 sortBy :: (a -> a -> Ordering) -> [a] -> [a]
 sortBy order = sortGreater (\left right -> order left right == GT)
 
@@ -523,9 +614,13 @@ sortGreater greater values =
       | greater x y = y : merge4X x as bs cs ds
       | otherwise = x : merge4Y as bs y cs ds
 
+-- | Put an element in a list before the first element that is not less than it.
+-- If the list is sorted, the result is sorted.
 insert :: (Ord a) => a -> [a] -> [a]
 insert = insertBy compare
 
+-- | Put an element in a list with a comparison function.
+-- The element goes before the first list element that the function does not show as less than it.
 insertBy :: (a -> a -> Ordering) -> a -> [a] -> [a]
 insertBy _ value [] = [value]
 insertBy order value (next : rest) =
@@ -533,6 +628,8 @@ insertBy order value (next : rest) =
     GT -> next : insertBy order value rest
     _ -> value : next : rest
 
+-- | Return the length of a list as any number type.
+-- The list must be finite.
 genericLength :: (Num i) => [a] -> i
 genericLength [] = 0
 genericLength (_ : values) = 1 + genericLength values
@@ -546,6 +643,8 @@ genericIndex (value : rest) count
   | otherwise = errorWithoutStackTrace "List.genericIndex: negative argument."
 genericIndex _ _ = errorWithoutStackTrace "List.genericIndex: index too large."
 
+-- | Take the first elements of a list. The count can have any integral type.
+-- The result is empty if the count is zero or negative.
 genericTake :: (Integral i) => i -> [a] -> [a]
 genericTake count values =
   if count <= 0
@@ -554,6 +653,8 @@ genericTake count values =
       [] -> []
       (value : rest) -> value : genericTake (count - 1) rest
 
+-- | Remove the first elements of a list. The count can have any integral type.
+-- The result is the whole list if the count is zero or negative.
 genericDrop :: (Integral i) => i -> [a] -> [a]
 genericDrop count values =
   if count <= 0
@@ -562,14 +663,20 @@ genericDrop count values =
       [] -> []
       (_ : rest) -> genericDrop (count - 1) rest
 
+-- | Split a list at a position. The position can have any integral type.
+-- This is 'genericTake' and 'genericDrop' with the same count.
 genericSplitAt :: (Integral i) => i -> [a] -> ([a], [a])
 genericSplitAt count values = (genericTake count values, genericDrop count values)
 
+-- | Make a list that repeats one element. The count can have any integral type.
+-- This function converts the count to 'Int' and calls 'replicate'.
 genericReplicate :: (Integral i) => i -> a -> [a]
 genericReplicate count = replicate (fromIntegral count)
 
+-- | Remove the longest suffix of a list in which each element satisfies the predicate.
 dropWhileEnd :: (a -> Bool) -> [a] -> [a]
 dropWhileEnd drops = foldr (\value rest -> if drops value && null rest then [] else value : rest) []
 
+-- | Make a list that has one element.
 singleton :: a -> [a]
 singleton value = [value]

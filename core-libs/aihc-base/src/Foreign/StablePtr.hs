@@ -1,3 +1,4 @@
+-- | Stable pointers.
 module Foreign.StablePtr
   ( StablePtr,
     newStablePtr,

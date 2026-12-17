@@ -1,3 +1,4 @@
+-- | The 'IsString' class and functions on strings.
 module Data.String
   ( String,
     IsString (..),

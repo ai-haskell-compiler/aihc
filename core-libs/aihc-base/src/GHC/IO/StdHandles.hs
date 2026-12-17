@@ -30,10 +30,12 @@ import GHC.MVar (MVar)
 -- The three standard handles are CAFs, so each one owns one MVar. GHC
 -- gives a terminal line buffering. Here, stdout is always line buffered
 -- and stderr is unbuffered.
+-- | The standard input handle. It reads text in UTF-8.
 stdin :: Handle
 stdin = unsafePerformIO (mkHandle FD.stdin "<stdin>" ReadHandle True (Just utf8) nativeNewlineMode Nothing Nothing)
 {-# NOINLINE stdin #-}
 
+-- | The standard output handle. It writes text in UTF-8 and is line buffered.
 stdout :: Handle
 stdout =
   unsafePerformIO
@@ -48,27 +50,40 @@ handleState :: Handle -> MVar Handle__
 handleState (FileHandle _ state) = state
 handleState (DuplexHandle _ _ state) = state
 
+-- | The standard error handle. It writes text in UTF-8 and is not buffered.
 stderr :: Handle
 stderr = unsafePerformIO (mkHandle FD.stderr "<stderr>" WriteHandle False (Just utf8) nativeNewlineMode Nothing Nothing)
 {-# NOINLINE stderr #-}
 
+-- | Open the file in the given mode as a text handle in UTF-8.
+-- If the open fails, the error gets the file path and the name 'openFile'.
 openFile :: FilePath -> IOMode -> IO Handle
 openFile path mode = labelOpenError "openFile" path (openTextFile path mode)
 
+-- | Open the file in the given mode as a binary handle.
+-- The handle has no encoding and no newline translation.
 openBinaryFile :: FilePath -> IOMode -> IO Handle
 openBinaryFile path mode = labelOpenError "openBinaryFile" path (openByteFile path mode)
 
+-- | Open the file as a text handle in UTF-8.
+-- The flag that it gives to the open step has no effect in this runtime.
+-- Thus it behaves like 'openFile', but it names itself in an error.
 openFileBlocking :: FilePath -> IOMode -> IO Handle
 openFileBlocking path mode = labelOpenError "openFileBlocking" path (openBlockingFile path mode)
 
 -- GHC labels an error from the open step with the name of the function
 -- that the program called. An error from the action is not labeled.
+-- | Open the file as a text handle, run the function on it, and close it.
+-- The handle closes also if the function raises an exception.
 withFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
 withFile path mode = bracket (labelOpenError "withFile" path (openTextFile path mode)) closeHandle
 
+-- | Open the file as a binary handle, run the function on it, and close it.
+-- The handle closes also if the function raises an exception.
 withBinaryFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
 withBinaryFile path mode = bracket (labelOpenError "withBinaryFile" path (openByteFile path mode)) closeHandle
 
+-- | Like 'withFile', but it opens the file as 'openFileBlocking' does.
 withFileBlocking :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
 withFileBlocking path mode = bracket (labelOpenError "withFileBlocking" path (openBlockingFile path mode)) closeHandle
 

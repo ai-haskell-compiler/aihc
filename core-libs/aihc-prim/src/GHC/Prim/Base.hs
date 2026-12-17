@@ -129,6 +129,8 @@ instance Monad IO where
   return = returnIO
   {-# INLINE return #-}
 
+-- | Do an IO action. Give its result to the function.
+-- Then do the IO action that the function returns.
 bindIO :: IO a -> (a -> IO b) -> IO b
 bindIO (IO action) next =
   IO
@@ -140,6 +142,8 @@ bindIO (IO action) next =
     )
 {-# INLINE bindIO #-}
 
+-- | Do the first IO action. Then do the second IO action.
+-- The result of the first action is not used.
 thenIO :: IO a -> IO b -> IO b
 thenIO (IO action) (IO nextAction) =
   IO
@@ -149,6 +153,8 @@ thenIO (IO action) (IO nextAction) =
     )
 {-# INLINE thenIO #-}
 
+-- | Make an IO action that returns the given value.
+-- The action has no other effect.
 returnIO :: a -> IO a
 returnIO value = IO (returnIOState value)
 {-# INLINE returnIO #-}

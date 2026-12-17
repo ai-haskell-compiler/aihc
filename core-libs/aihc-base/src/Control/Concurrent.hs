@@ -3,6 +3,7 @@
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE UnboxedTuples #-}
 
+-- | Green threads, bound threads, and the concurrency modules.
 module Control.Concurrent
   ( module Control.Concurrent.MVar,
     module Control.Concurrent.Chan,

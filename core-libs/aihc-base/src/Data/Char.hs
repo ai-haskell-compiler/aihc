@@ -1,3 +1,4 @@
+-- | Functions on characters.
 module Data.Char
   ( Char,
     GeneralCategory (..),
@@ -44,6 +45,9 @@ import GHC.Show (intToDigit, showLitChar)
 import GHC.Unicode
 import Prelude (Bool (..), Char, Int, Num (..), Ord (..), errorWithoutStackTrace, (&&))
 
+-- | Convert a hexadecimal digit character to its value.
+-- The function accepts @0@ to @9@, @a@ to @f@, and @A@ to @F@.
+-- For any other character, it raises an error.
 digitToInt :: Char -> Int
 digitToInt character = digitValue (ord character)
 
@@ -55,6 +59,8 @@ digitValue codePoint =
     (_, _, True) -> codePoint - 55
     _ -> errorWithoutStackTrace "Char.digitToInt: not a digit"
 
+-- | Test if the character is a letter.
+-- The general category must be a letter category, as in 'generalCategory'.
 isLetter :: Char -> Bool
 isLetter value =
   case generalCategory value of
@@ -65,6 +71,8 @@ isLetter value =
     OtherLetter -> True
     _ -> False
 
+-- | Test if the character is a mark.
+-- The general category must be a mark category.
 isMark :: Char -> Bool
 isMark value =
   case generalCategory value of
@@ -73,6 +81,8 @@ isMark value =
     EnclosingMark -> True
     _ -> False
 
+-- | Test if the character is a number.
+-- The general category must be a number category.
 isNumber :: Char -> Bool
 isNumber value =
   case generalCategory value of
@@ -81,6 +91,8 @@ isNumber value =
     OtherNumber -> True
     _ -> False
 
+-- | Test if the character is a separator.
+-- The general category must be a space, line, or paragraph separator.
 isSeparator :: Char -> Bool
 isSeparator value =
   case generalCategory value of

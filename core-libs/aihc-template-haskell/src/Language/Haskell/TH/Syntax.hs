@@ -219,8 +219,10 @@ isProjectRelative fp =
 -- in order to preserve the old export list of 'TH.Syntax'.
 -- They will soon be removed as part of #24782.
 
+-- | The name of the function @addrToByteArray@ in the GHC library.
 addrToByteArrayName :: Name
 addrToByteArrayName = mkNameG_v "ghc-internal" "GHC.Internal.Data.Array.Byte" "addrToByteArray"
 
+-- | Make a byte array from an address. This version is not available. It always raises an error.
 addrToByteArray :: Int -> Addr# -> ByteArray
 addrToByteArray _ _ = error "Template Haskell byte array creation is not available"

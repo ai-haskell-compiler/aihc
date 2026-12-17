@@ -424,9 +424,11 @@ import Prelude hiding (Applicative (..))
 
 -- *   Dec
 
+-- | Build a type synonym declaration.
 tySynD :: (Quote m) => Name -> [TyVarBndr BndrVis] -> m Type -> m Dec
 tySynD tc tvs rhs = do rhs1 <- rhs; return (TySynD tc tvs rhs1)
 
+-- | Build a data declaration.
 dataD ::
   (Quote m) =>
   m Cxt ->
@@ -443,6 +445,7 @@ dataD ctxt tc tvs ksig cons derivs =
     derivs1 <- sequenceA derivs
     return (DataD ctxt1 tc tvs ksig cons1 derivs1)
 
+-- | Build a newtype declaration.
 newtypeD ::
   (Quote m) =>
   m Cxt ->
@@ -459,6 +462,7 @@ newtypeD ctxt tc tvs ksig con derivs =
     derivs1 <- sequenceA derivs
     return (NewtypeD ctxt1 tc tvs ksig con1 derivs1)
 
+-- | Build a type data declaration.
 typeDataD ::
   (Quote m) =>
   Name ->
@@ -471,6 +475,7 @@ typeDataD tc tvs ksig cons =
     cons1 <- sequenceA cons
     return (TypeDataD tc tvs ksig cons1)
 
+-- | Build a class declaration.
 classD :: (Quote m) => m Cxt -> Name -> [TyVarBndr BndrVis] -> [FunDep] -> [m Dec] -> m Dec
 classD ctxt cls tvs fds decs =
   do
@@ -478,6 +483,7 @@ classD ctxt cls tvs fds decs =
     ctxt1 <- ctxt
     return $ ClassD ctxt1 cls tvs fds decs1
 
+-- | Build a rewrite rule pragma declaration. The rule has no type variable binders.
 pragRuleD :: (Quote m) => String -> [m RuleBndr] -> m Exp -> m Exp -> Phases -> m Dec
 pragRuleD n bndrs lhs rhs phases =
   do
@@ -486,6 +492,7 @@ pragRuleD n bndrs lhs rhs phases =
     rhs1 <- rhs
     return $ PragmaD $ RuleP n Nothing bndrs1 lhs1 rhs1 phases
 
+-- | Build a data instance declaration. The instance has no type variable binders.
 dataInstD ::
   (Quote m) =>
   m Cxt ->
@@ -503,6 +510,7 @@ dataInstD ctxt tc tys ksig cons derivs =
     derivs1 <- sequenceA derivs
     return (DataInstD ctxt1 Nothing ty1 ksig cons1 derivs1)
 
+-- | Build a newtype instance declaration. The instance has no type variable binders.
 newtypeInstD ::
   (Quote m) =>
   m Cxt ->
@@ -520,10 +528,12 @@ newtypeInstD ctxt tc tys ksig con derivs =
     derivs1 <- sequenceA derivs
     return (NewtypeInstD ctxt1 Nothing ty1 ksig con1 derivs1)
 
+-- | Build a data family declaration.
 dataFamilyD :: (Quote m) => Name -> [TyVarBndr BndrVis] -> Maybe Kind -> m Dec
 dataFamilyD tc tvs kind =
   pure $ DataFamilyD tc tvs kind
 
+-- | Build an open type family declaration.
 openTypeFamilyD ::
   (Quote m) =>
   Name ->
@@ -534,6 +544,7 @@ openTypeFamilyD ::
 openTypeFamilyD tc tvs res inj =
   pure $ OpenTypeFamilyD (TypeFamilyHead tc tvs res inj)
 
+-- | Build a closed type family declaration with its equations.
 closedTypeFamilyD ::
   (Quote m) =>
   Name ->
@@ -547,6 +558,7 @@ closedTypeFamilyD tc tvs result injectivity eqns =
     eqns1 <- sequenceA eqns
     return (ClosedTypeFamilyD (TypeFamilyHead tc tvs result injectivity) eqns1)
 
+-- | Build one equation of a type family. The arguments are the optional binders, the left side, and the right side.
 tySynEqn :: (Quote m) => (Maybe [TyVarBndr ()]) -> m Type -> m Type -> m TySynEqn
 tySynEqn tvs lhs rhs =
   do
@@ -554,6 +566,7 @@ tySynEqn tvs lhs rhs =
     rhs1 <- rhs
     return (TySynEqn tvs lhs1 rhs1)
 
+-- | Build a constructor with type variable binders and a context.
 forallC :: (Quote m) => [TyVarBndr Specificity] -> m Cxt -> m Con -> m Con
 forallC ns ctxt con = liftA2 (ForallC ns) ctxt con
 
@@ -561,12 +574,14 @@ forallC ns ctxt con = liftA2 (ForallC ns) ctxt con
 
 -- *   Type
 
+-- | Build a @forall@ type with type variable binders and a context.
 forallT :: (Quote m) => [TyVarBndr Specificity] -> m Cxt -> m Type -> m Type
 forallT tvars ctxt ty = do
   ctxt1 <- ctxt
   ty1 <- ty
   return $ ForallT tvars ctxt1 ty1
 
+-- | Build a type with a kind signature.
 sigT :: (Quote m) => m Type -> Kind -> m Type
 sigT t k =
   do
@@ -577,7 +592,12 @@ sigT t k =
 
 -- *   Type variable binders
 
+-- | A class of the flags of a type variable binder.
+-- It gives the flag that 'plainTV' and 'kindedTV' use.
 class DefaultBndrFlag flag where
+  -- | The flag that 'plainTV' and 'kindedTV' use.
+  -- For @()@ it is @()@. For 'Specificity' it is 'SpecifiedSpec'.
+  -- For 'BndrVis' it is 'BndrReq'.
   defaultBndrFlag :: flag
 
 instance DefaultBndrFlag () where
@@ -589,9 +609,11 @@ instance DefaultBndrFlag Specificity where
 instance DefaultBndrFlag BndrVis where
   defaultBndrFlag = BndrReq
 
+-- | Build a type variable binder with no kind. It has the default flag.
 plainTV :: (DefaultBndrFlag flag) => Name -> TyVarBndr flag
 plainTV n = PlainTV n defaultBndrFlag
 
+-- | Build a type variable binder with a kind. It has the default flag.
 kindedTV :: (DefaultBndrFlag flag) => Name -> Kind -> TyVarBndr flag
 kindedTV n k = KindedTV n defaultBndrFlag k
 
@@ -599,9 +621,11 @@ kindedTV n k = KindedTV n defaultBndrFlag k
 
 -- *   Kind
 
+-- | The kind of ordinary types.
 starK :: Kind
 starK = StarT
 
+-- | The kind of constraints.
 constraintK :: Kind
 constraintK = ConstraintT
 
@@ -609,12 +633,15 @@ constraintK = ConstraintT
 
 -- *   Type family result
 
+-- | The result signature of a type family that has no signature.
 noSig :: FamilyResultSig
 noSig = NoSig
 
+-- | Make the result signature of a type family from a kind.
 kindSig :: Kind -> FamilyResultSig
 kindSig = KindSig
 
+-- | Make the result signature of a type family from a type variable binder.
 tyVarSig :: TyVarBndr () -> FamilyResultSig
 tyVarSig = TyVarSig
 
@@ -622,11 +649,13 @@ tyVarSig = TyVarSig
 
 -- * Top Level Declarations
 
+-- | Build a deriving clause with an optional strategy.
 derivClause :: (Quote m) => Maybe DerivStrategy -> [m Pred] -> m DerivClause
 derivClause mds p = do
   p' <- cxt p
   return $ DerivClause mds p'
 
+-- | Build a standalone deriving declaration with an optional strategy.
 standaloneDerivWithStrategyD :: (Quote m) => Maybe DerivStrategy -> m Cxt -> m Type -> m Dec
 standaloneDerivWithStrategyD mds ctxt ty = do
   ctxt' <- ctxt
@@ -655,9 +684,11 @@ mkBytes = Bytes
 
 -- * Tuple expressions
 
+-- | Build a tuple expression.
 tupE :: (Quote m) => [m Exp] -> m Exp
 tupE es = do es1 <- sequenceA es; return (TupE $ map Just es1)
 
+-- | Build an unboxed tuple expression.
 unboxedTupE :: (Quote m) => [m Exp] -> m Exp
 unboxedTupE es = do es1 <- sequenceA es; return (UnboxedTupE $ map Just es1)
 
@@ -665,9 +696,11 @@ unboxedTupE es = do es1 <- sequenceA es; return (UnboxedTupE $ map Just es1)
 
 -- * Do expressions
 
+-- | Build a @do@ expression. It has no module qualifier.
 doE :: (Quote m) => [m Stmt] -> m Exp
 doE = Internal.doE Nothing
 
+-- | Build an @mdo@ expression. It has no module qualifier.
 mdoE :: (Quote m) => [m Stmt] -> m Exp
 mdoE = Internal.mdoE Nothing
 
@@ -675,5 +708,6 @@ mdoE = Internal.mdoE Nothing
 
 -- * Patterns
 
+-- | Build a constructor pattern with no type arguments.
 conP :: (Quote m) => Name -> [m Pat] -> m Pat
 conP n xs = Internal.conP n [] xs

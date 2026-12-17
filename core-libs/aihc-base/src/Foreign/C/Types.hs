@@ -1,6 +1,7 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 
+-- | Haskell types that stand for C types.
 module Foreign.C.Types
   ( CBool (..),
     CChar (..),
@@ -56,20 +57,26 @@ import GHC.Real (Fractional, Integral (..), Real (..), RealFrac, realToFrac)
 import GHC.Show (Show)
 import GHC.Types (Double, Float)
 
+-- | The Haskell type for the C type bool.
 newtype CBool = CBool Word8
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type char.
 newtype CChar = CChar Int8
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type clock_t.
 newtype CClock = CClock Word64
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type double.
 newtype CDouble = CDouble Double
   deriving newtype (Eq, Ord, Show, Read, Enum, Num, Real, Fractional, Floating, RealFrac, RealFloat, Storable)
 
+-- | The Haskell type for the C type FILE.
 data CFile = CFile
 
+-- | The Haskell type for the C type float.
 newtype CFloat = CFloat Float
   deriving newtype (Eq, Ord, Show, Read, Enum, Num, Real, Fractional, Floating, RealFrac, RealFloat, Storable)
 
@@ -91,69 +98,92 @@ newtype CFloat = CFloat Float
 "realToFrac/CFloat->CDouble" realToFrac = \(CFloat value) -> CDouble (float2Double value)
   #-}
 
+-- | The Haskell type for the C type fpos_t.
 data CFpos = CFpos
 
+-- | The Haskell type for the C type int.
 newtype CInt = CInt Int32
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type intmax_t.
 newtype CIntMax = CIntMax Int64
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type intptr_t.
 newtype CIntPtr = CIntPtr CIntPtrRep
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type jmp_buf.
 data CJmpBuf = CJmpBuf
 
+-- | The Haskell type for the C type long long.
 newtype CLLong = CLLong Int64
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type long.
 newtype CLong = CLong CLongRep
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type ptrdiff_t.
 newtype CPtrdiff = CPtrdiff CPtrdiffRep
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type signed char.
 newtype CSChar = CSChar Int8
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type suseconds_t.
 newtype CSUSeconds = CSUSeconds Int32
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type short.
 newtype CShort = CShort Int16
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type sig_atomic_t.
 newtype CSigAtomic = CSigAtomic Int32
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type size_t.
 newtype CSize = CSize CSizeRep
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type time_t.
 newtype CTime = CTime Int64
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type unsigned char.
 newtype CUChar = CUChar Word8
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type unsigned int.
 newtype CUInt = CUInt Word32
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type uintmax_t.
 newtype CUIntMax = CUIntMax Word64
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type uintptr_t.
 newtype CUIntPtr = CUIntPtr CUIntPtrRep
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type unsigned long long.
 newtype CULLong = CULLong Word64
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type unsigned long.
 newtype CULong = CULong CULongRep
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type useconds_t.
 newtype CUSeconds = CUSeconds Word32
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type unsigned short.
 newtype CUShort = CUShort Word16
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)
 
+-- | The Haskell type for the C type wchar_t.
 newtype CWchar = CWchar Int32
   deriving newtype (Eq, Ord, Show, Read, Enum, Bounded, Num, Real, Integral, Bits, FiniteBits, Storable)

@@ -1,3 +1,4 @@
+-- | Complex numbers in rectangular form.
 module Data.Complex
   ( Complex (..),
     realPart,

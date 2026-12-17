@@ -1,3 +1,4 @@
+-- | The 'Natural' type and its safe subtraction.
 module Numeric.Natural
   ( Natural,
     minusNaturalMaybe,

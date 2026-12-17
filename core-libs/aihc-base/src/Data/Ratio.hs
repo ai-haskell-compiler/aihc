@@ -1,3 +1,4 @@
+-- | Rational numbers.
 module Data.Ratio
   ( Ratio,
     Rational,
@@ -11,6 +12,8 @@ where
 import GHC.Real (Ratio, denominator, numerator, (%))
 import Prelude
 
+-- | Find the simplest rational number in the closed interval around a value.
+-- The interval goes from the value minus epsilon to the value plus epsilon.
 approxRational :: (RealFrac a) => a -> a -> Rational
 approxRational value epsilon =
   simplestRational

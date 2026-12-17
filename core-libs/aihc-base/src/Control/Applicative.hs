@@ -2,6 +2,7 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE PolyKinds #-}
 
+-- | Applicative functors and the types that use them.
 module Control.Applicative
   ( Applicative (..),
     Alternative (..),
@@ -37,9 +38,13 @@ asum = foldr (<|>) empty
 liftA :: (Applicative f) => (a -> b) -> f a -> f b
 liftA f a = pure f <*> a
 
+-- | Lift a function of three arguments to actions.
+-- Run the actions from left to right.
 liftA3 :: (Applicative f) => (a -> b -> c -> d) -> f a -> f b -> f c -> f d
 liftA3 f a b c = liftA2 f a b <*> c
 
+-- | Apply the function in the second action to the value in the first action.
+-- Run the effects of the first action first.
 (<**>) :: (Applicative f) => f a -> f (a -> b) -> f b
 (<**>) = liftA2 (\value function -> function value)
 
@@ -49,6 +54,9 @@ infixl 4 <**>
 optional :: (Alternative f) => f a -> f (Maybe a)
 optional action = fmap Just action <|> pure Nothing
 
+-- | A functor that holds a value of the first type and ignores the second type.
+-- 'fmap' does not change the value.
+-- Use 'getConst' to get the value.
 newtype Const a b = Const {getConst :: a}
   deriving newtype (Bounded, Enum, Num, Real, Integral, Fractional, Floating, RealFrac, RealFloat, Bits, Semigroup, Monoid)
 
@@ -119,6 +127,10 @@ instance (ArrowZero a, ArrowPlus a) => Alternative (WrappedArrow a b) where
   empty = WrapArrow zeroArrow
   WrapArrow left <|> WrapArrow right = WrapArrow (left <+> right)
 
+-- | A list with an 'Applicative' instance that combines the elements at the same position.
+-- 'pure' gives an infinite list.
+-- '<*>' stops at the end of the shorter list.
+-- Use 'getZipList' to get the list.
 newtype ZipList a = ZipList {getZipList :: [a]}
   deriving newtype (Eq, Ord, Functor)
 

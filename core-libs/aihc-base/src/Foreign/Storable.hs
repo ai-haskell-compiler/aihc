@@ -1,6 +1,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 
+-- | The class of types that have a fixed layout in memory.
 module Foreign.Storable
   ( Storable (..),
   )
@@ -53,14 +54,25 @@ import GHC.Stable (StablePtr, castPtrToStablePtr, castStablePtrToPtr)
 import GHC.Types (Bool (..), Char (..), Double (..), Float (..))
 import GHC.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
 
+-- | A type that a program can read from and write to memory.
 class Storable a where
+  -- | The size of a value in bytes.
+  -- The argument gives only the type.
   sizeOf :: a -> Int
+  -- | The alignment of a value in bytes.
+  -- The argument gives only the type.
   alignment :: a -> Int
+  -- | Read the element at the given index from an array.
   peekElemOff :: Ptr a -> Int -> IO a
+  -- | Write a value as the element at the given index of an array.
   pokeElemOff :: Ptr a -> Int -> a -> IO ()
+  -- | Read a value at the given offset in bytes from a pointer.
   peekByteOff :: Ptr b -> Int -> IO a
+  -- | Write a value at the given offset in bytes from a pointer.
   pokeByteOff :: Ptr b -> Int -> a -> IO ()
+  -- | Read a value from a pointer.
   peek :: Ptr a -> IO a
+  -- | Write a value to a pointer.
   poke :: Ptr a -> a -> IO ()
 
   -- These defaults are the same as in GHC base. Each cycle of defaults
@@ -293,8 +305,6 @@ instance Storable Char where
             nextState -> (# nextState, () #)
       )
 
--- | A pointer is stored as the machine address it holds, so it round-trips
--- through the address primops rather than through a numeric width.
 -- | A pointer is stored in the width a C structure gives it, which
 -- 'PtrRep' states for the platform.
 instance Storable (Ptr a) where

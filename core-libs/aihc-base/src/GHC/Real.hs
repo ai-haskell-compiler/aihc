@@ -382,12 +382,15 @@ intMod (I# dividend) (I# divisor) =
         _ -> I# (modInt# dividend divisor)
 {-# INLINE intMod #-}
 
+-- | A value that raises the 'DivideByZero' exception when the program evaluates it.
 divZeroError :: a
 divZeroError = raise# divZeroException
 
+-- | A value that raises the 'Overflow' exception when the program evaluates it.
 overflowError :: a
 overflowError = raise# overflowException
 
+-- | A value that raises the 'Underflow' exception when the program evaluates it.
 underflowError :: a
 underflowError = raise# underflowException
 
@@ -738,9 +741,15 @@ instance (Integral a) => Enum (Ratio a) where
 
 infixl 7 %
 
+-- | Make a ratio from a numerator and a denominator.
+-- The result is in lowest terms and its denominator is positive.
+-- A denominator of zero raises the 'RatioZeroDenominator' exception.
 (%) :: (Integral a) => a -> a -> Ratio a
 valueNumerator % valueDenominator = reduce (valueNumerator * signum valueDenominator) (abs valueDenominator)
 
+-- | Divide the numerator and the denominator by their 'gcd'.
+-- It does not change the signs.
+-- A denominator of zero raises the 'RatioZeroDenominator' exception.
 reduce :: (Integral a) => a -> a -> Ratio a
 reduce _ 0 = ratioZeroDenominatorError
 reduce valueNumerator valueDenominator =
@@ -755,12 +764,15 @@ infinity = 1 :% 0
 notANumber :: Rational
 notANumber = 0 :% 0
 
+-- | Get the numerator of a ratio.
 numerator :: Ratio a -> a
 numerator (value :% _) = value
 
+-- | Get the denominator of a ratio.
 denominator :: Ratio a -> a
 denominator (_ :% value) = value
 
+-- | A value that raises the 'RatioZeroDenominator' exception when the program evaluates it.
 ratioZeroDenominatorError :: a
 ratioZeroDenominatorError = raise# ratioZeroDenomException
 
@@ -882,8 +894,8 @@ base ^^ exponent =
 negativeExponentError :: a
 negativeExponentError = errorWithoutStackTrace "Negative exponent"
 
--- | The list of every value from the given value, in steps of one.
 -- | The 'enumFrom' method of an 'Integral' type, through 'Integer'.
+-- The list goes from the given value up to 'maxBound' in steps of one.
 integralEnumFrom :: (Integral a, Bounded a) => a -> [a]
 integralEnumFrom first = integralEnumFromTo first maxBound
 
@@ -902,6 +914,8 @@ integralEnumFromThenTo :: (Integral a) => a -> a -> a -> [a]
 integralEnumFromThenTo first second last =
   [fromInteger value | value <- enumFromThenTo (toInteger first) (toInteger second) (toInteger last)]
 
+-- | The infinite list that starts with the value.
+-- Each next value is the previous value plus one.
 numericEnumFrom :: (Fractional a) => a -> [a]
 numericEnumFrom first = first : numericEnumFrom (first + 1)
 
@@ -910,6 +924,8 @@ numericEnumFrom first = first : numericEnumFrom (first + 1)
 numericEnumFromTo :: (Ord a, Fractional a) => a -> a -> [a]
 numericEnumFromTo first = numericEnumFromThenTo first (first + 1)
 
+-- | The infinite list that starts with the two values.
+-- Each next value is the previous value plus the difference of the first two values.
 numericEnumFromThen :: (Fractional a) => a -> a -> [a]
 numericEnumFromThen first second = first : numericEnumFromThen second (second + (second - first))
 

@@ -1,3 +1,4 @@
+-- | Versions with a branch and tags.
 module Data.Version
   ( Version (..),
     showVersion,
@@ -14,6 +15,9 @@ import Text.ParserCombinators.ReadP
   )
 import Prelude
 
+-- | A version with a branch and tags.
+-- 'Ord' compares only the branch.
+-- 'Eq' compares the branch and the tags, and it ignores the order of the tags.
 data Version = Version {versionBranch :: [Int], versionTags :: [String]}
 
 instance Eq Version where
@@ -104,6 +108,9 @@ bindVersionRead [] _ = []
 bindVersionRead ((value, rest) : results) next =
   next value rest ++ bindVersionRead results next
 
+-- | Show a version as text.
+-- Put a dot between the numbers of the branch.
+-- Put a hyphen before each tag.
 showVersion :: Version -> String
 showVersion (Version branch tags) =
   showBranch branch ++ showTags tags
@@ -120,6 +127,9 @@ showTags :: [String] -> String
 showTags [] = []
 showTags (tag : tags) = '-' : tag ++ showTags tags
 
+-- | A parser for a version.
+-- It reads numbers with dots between them, and then tags with a hyphen before each.
+-- It gives a result for each prefix of the input that is a valid version.
 parseVersion :: ReadP Version
 parseVersion = readS_to_P parseVersionString
 
@@ -169,6 +179,8 @@ appendVersionList :: [a] -> [a] -> [a]
 appendVersionList [] suffix = suffix
 appendVersionList (value : values) suffix = value : appendVersionList values suffix
 
+-- | Make a version from a branch.
+-- The version has no tags.
 makeVersion :: [Int] -> Version
 makeVersion branch = Version branch []
 

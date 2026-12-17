@@ -1,3 +1,4 @@
+-- | The exception types for arithmetic errors and their 'SomeException' values.
 module GHC.Exception.Type
   ( Exception (..),
     SomeException (..),
@@ -18,11 +19,17 @@ import GHC.Types (Bool (..))
 
 -- | The exceptions that arithmetic operations raise.
 data ArithException
+  -- | The result of an operation is too large for its type.
   = Overflow
+  -- | The result of an operation is too small for its type.
   | Underflow
+  -- | An operation loses precision.
   | LossOfPrecision
+  -- | An operation divides by zero.
   | DivideByZero
+  -- | A number is denormal.
   | Denormal
+  -- | A ratio has a denominator of zero.
   | RatioZeroDenominator
 
 -- | The position of a constructor in the declaration order.
@@ -69,14 +76,18 @@ instance Show ArithException where
 instance Exception ArithException where
   displayException = show
 
+-- | 'DivideByZero' as a 'SomeException'.
 divZeroException :: SomeException
 divZeroException = toException DivideByZero
 
+-- | 'Overflow' as a 'SomeException'.
 overflowException :: SomeException
 overflowException = toException Overflow
 
+-- | 'RatioZeroDenominator' as a 'SomeException'.
 ratioZeroDenomException :: SomeException
 ratioZeroDenomException = toException RatioZeroDenominator
 
+-- | 'Underflow' as a 'SomeException'.
 underflowException :: SomeException
 underflowException = toException Underflow

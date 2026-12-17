@@ -1,3 +1,4 @@
+-- | The lexer for Haskell lexemes. Each function is a 'ReadP' parser.
 module Text.Read.Lex
   ( Lexeme (..),
     Number,

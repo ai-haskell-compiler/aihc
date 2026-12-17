@@ -1,3 +1,4 @@
+-- | Monadic fixed points.
 module Control.Monad.Fix
   ( MonadFix (..),
     fix,

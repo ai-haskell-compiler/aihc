@@ -2,6 +2,7 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE KindSignatures #-}
 
+-- | The identity functor.
 module Data.Functor.Identity
   ( Identity (..),
   )
@@ -17,6 +18,8 @@ import Data.Traversable (Traversable (..))
 import Foreign.Storable (Storable)
 import Prelude
 
+-- | A functor that only holds a value.
+-- Use 'runIdentity' to get the value.
 newtype Identity (a :: Type) = Identity {runIdentity :: a}
   deriving newtype (Eq, Ord, Bounded, Enum, Monoid, Storable, Num, Real, Integral, Fractional, Floating, RealFrac, RealFloat, Bits)
 

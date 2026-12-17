@@ -1,5 +1,6 @@
 {-# LANGUAGE KindSignatures #-}
 
+-- | The 'Bifunctor' class for types with two type parameters.
 module Data.Bifunctor
   ( Bifunctor (..),
   )
@@ -9,9 +10,14 @@ import Control.Applicative (Const (..))
 import Data.Kind (Type)
 import Prelude (Either (..), id, (.))
 
+-- | A class of types with two type parameters that can map over both.
 class Bifunctor (p :: Type -> Type -> Type) where
+  -- | Map over both type parameters.
+  -- The first function acts on the first parameter and the second function acts on the second parameter.
   bimap :: (a -> b) -> (c -> d) -> p a c -> p b d
+  -- | Map over the first type parameter only.
   first :: (a -> b) -> p a c -> p b c
+  -- | Map over the second type parameter only.
   second :: (b -> c) -> p a b -> p a c
 
   bimap onFirst onSecond = first onFirst . second onSecond

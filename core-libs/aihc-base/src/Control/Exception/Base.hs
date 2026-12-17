@@ -4,6 +4,7 @@
 -- The export list bundles the ErrorCall pattern with its type. The GHC
 -- parser needs PatternSynonyms for that export form.
 
+-- | The basic exception types and the operations to throw, catch, and clean up after them.
 module Control.Exception.Base
   ( Exception (..),
     SomeException (..),
@@ -106,9 +107,14 @@ assert condition value
   | condition = value
   | otherwise = throw (AssertionFailed "Assertion failed")
 
+-- | Run the action. If it raises an exception of type @e@, run the handler.
+-- It is 'catch' with its arguments in the other order.
 handle :: (Exception e) => (e -> IO a) -> IO a -> IO a
 handle handler action = catch action handler
 
+-- | Run the action. If it raises an exception of type @e@, apply the predicate.
+-- If the result is 'Just', run the handler on its value.
+-- If the result is 'Nothing', the exception continues upward.
 catchJust :: (Exception e) => (e -> Maybe b) -> IO a -> (b -> IO a) -> IO a
 catchJust predicate action handler =
   catchNoPropagate action (selectJust predicate handler)
@@ -122,15 +128,22 @@ selectJust predicate handler caught@(ExceptionWithContext _ exception) =
     Just value -> annotateIO (WhileHandling (toException caught)) (handler value)
     Nothing -> rethrowIO caught
 
+-- | It is 'catchJust' with its arguments in the other order.
 handleJust :: (Exception e) => (e -> Maybe b) -> (b -> IO a) -> IO a -> IO a
 handleJust predicate handler action = catchJust predicate action handler
 
+-- | Run the action. If it raises an exception of type @e@, return it in 'Left'.
+-- Otherwise return the result in 'Right'.
 try :: (Exception e) => IO a -> IO (Either e a)
 try action =
   catch
     (action >>= \value -> pure (Right value))
     (pure . Left)
 
+-- | Run the action. If it raises an exception of type @e@, apply the predicate.
+-- If the result is @Just b@, return @Left b@.
+-- If the result is 'Nothing', the exception continues upward.
+-- If the action succeeds, return its result in 'Right'.
 tryJust :: (Exception e) => (e -> Maybe b) -> IO a -> IO (Either b a)
 tryJust predicate action =
   catchJust
@@ -142,9 +155,15 @@ tryJust predicate action =
 mapException :: (Exception e1, Exception e2) => (e1 -> e2) -> a -> a
 mapException f value = unsafePerformIO (catch (evaluate value) (throwIO . f))
 
+-- | Run the first action, then the third action, then the second action.
+-- It is 'bracket' where the actions do not use the resource.
+-- The second action also runs if the third action raises an exception.
 bracket_ :: IO a -> IO b -> IO c -> IO c
 bracket_ before after use = bracket before (const after) (const use)
 
+-- | Acquire a resource and use it.
+-- The release action runs only if the use action raises an exception.
+-- Then the exception continues upward.
 bracketOnError :: IO a -> (a -> IO b) -> (a -> IO c) -> IO c
 bracketOnError acquire release use = do
   resource <- acquire

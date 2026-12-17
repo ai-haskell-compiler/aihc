@@ -3,6 +3,7 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE PolyKinds #-}
 
+-- | The composition of two functors.
 module Data.Functor.Compose
   ( Compose (..),
   )
@@ -18,6 +19,9 @@ import Data.Traversable (Traversable (..))
 import Data.Type.Equality (TestEquality (..), (:~:) (..))
 import Prelude
 
+-- | The composition of two functors.
+-- 'fmap' maps over both layers.
+-- Use 'getCompose' to get the nested value.
 newtype Compose (f :: k -> Type) (g :: l -> k) (a :: l) = Compose {getCompose :: f (g a)}
   deriving newtype
     ( Eq,

@@ -1,3 +1,4 @@
+-- | Functions that show and read numbers in different bases and notations.
 module Numeric
   ( showSigned,
     showInt,
@@ -35,9 +36,14 @@ import GHC.Show (intToDigit)
 import Text.ParserCombinators.ReadPrec (readPrec_to_S)
 import Prelude (Bool (..), Char, Eq (..), Fractional (..), Int, Integral (..), Maybe, Num (..), Ord (..), Rational, ReadS, Real (..), RealFloat (..), RealFrac (..), Show (..), ShowS, String, dropWhile, errorWithoutStackTrace, fromIntegral, fst, id, negate, otherwise, readParen, showString, span, (&&), (++), (.), (^), (||))
 
+-- | Show a non-negative integral number in decimal.
+-- A negative number raises an error.
 showInt :: (Integral a) => a -> ShowS
 showInt = showIntAtBase 10 intToDigit
 
+-- | Show a non-negative integral number in the given base.
+-- The function from 'Int' to 'Char' gives the character for each digit.
+-- A base of 1 or less raises an error. A negative number raises an error.
 showIntAtBase :: (Integral a) => a -> (Int -> Char) -> a -> ShowS
 showIntAtBase base toDigit value rest =
   case (base <= 1, value < 0) of
@@ -54,12 +60,18 @@ showDigits base toDigit value rest =
             then digits
             else showDigits base toDigit quotient digits
 
+-- | Show a non-negative integral number in hexadecimal with lower case letters.
+-- A negative number raises an error.
 showHex :: (Integral a) => a -> ShowS
 showHex = showIntAtBase 16 intToDigit
 
+-- | Show a non-negative integral number in octal.
+-- A negative number raises an error.
 showOct :: (Integral a) => a -> ShowS
 showOct = showIntAtBase 8 intToDigit
 
+-- | Show a non-negative integral number in binary.
+-- A negative number raises an error.
 showBin :: (Integral a) => a -> ShowS
 showBin = showIntAtBase 2 intToDigit
 

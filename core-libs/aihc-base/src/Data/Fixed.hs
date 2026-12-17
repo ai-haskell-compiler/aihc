@@ -2,6 +2,7 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE PolyKinds #-}
 
+-- | Fixed-point numbers with a resolution that the type gives.
 module Data.Fixed
   ( Fixed (..),
     HasResolution (..),
@@ -68,6 +69,8 @@ fixedDataType = mkDataType "Data.Fixed.Fixed" [fixedConstr]
 
 -- | Types used as a fixed-point parameter supply its scaling factor.
 class HasResolution (a :: k) where
+  -- | Give the number of units in one.
+  -- The argument only gives the type.
   resolution :: p a -> Integer
 
 instance (HasResolution a) => Num (Fixed a) where
@@ -205,51 +208,65 @@ convertFixedAt proxy lexeme =
             Nothing -> pfail
     _ -> pfail
 
+-- | A resolution type with 1 unit in one.
 data E0
 
 instance HasResolution E0 where
   resolution _ = 1
 
+-- | A fixed-point type with no fractional digits.
 type Uni = Fixed E0
 
+-- | A resolution type with 10 units in one.
 data E1
 
 instance HasResolution E1 where
   resolution _ = 10
 
+-- | A fixed-point type with one fractional digit.
 type Deci = Fixed E1
 
+-- | A resolution type with 100 units in one.
 data E2
 
 instance HasResolution E2 where
   resolution _ = 100
 
+-- | A fixed-point type with two fractional digits.
 type Centi = Fixed E2
 
+-- | A resolution type with 1000 units in one.
 data E3
 
 instance HasResolution E3 where
   resolution _ = 1000
 
+-- | A fixed-point type with three fractional digits.
 type Milli = Fixed E3
 
+-- | A resolution type with 1000000 units in one.
 data E6
 
 instance HasResolution E6 where
   resolution _ = 1000000
 
+-- | A fixed-point type with six fractional digits.
 type Micro = Fixed E6
 
+-- | A resolution type with 1000000000 units in one.
 data E9
 
 instance HasResolution E9 where
   resolution _ = 1000000000
 
+-- | A fixed-point type with nine fractional digits.
 type Nano = Fixed E9
 
+-- | A resolution type with 1000000000000 units in one.
 data E12
 
 instance HasResolution E12 where
   resolution _ = 1000000000000
 
+-- | A fixed-point type with twelve fractional digits.
 type Pico = Fixed E12

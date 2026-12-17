@@ -1,5 +1,6 @@
 {-# LANGUAGE KindSignatures #-}
 
+-- | Folds for non-empty structures with two type parameters.
 module Data.Bifoldable1
   ( Bifoldable1 (..),
   )
@@ -11,8 +12,13 @@ import Data.Kind (Type)
 import Data.Semigroup (Arg (..), Semigroup (..))
 import Prelude
 
+-- | A class of non-empty structures with two type parameters that can be folded with a 'Semigroup'.
 class (Bifoldable t) => Bifoldable1 (t :: Type -> Type -> Type) where
+  -- | Combine all elements of the structure with the '<>' operator of the 'Semigroup'.
   bifold1 :: (Semigroup m) => t m m -> m
+  -- | Map each element to a 'Semigroup' with the function for its type parameter.
+  -- Combine the results.
+  -- The default definition raises an error if the structure has no element.
   bifoldMap1 :: (Semigroup m) => (a -> m) -> (b -> m) -> t a b -> m
 
   bifold1 = bifoldMap1 id id
