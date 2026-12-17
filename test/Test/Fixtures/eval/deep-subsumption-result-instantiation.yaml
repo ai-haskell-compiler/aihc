@@ -1,0 +1,22 @@
+extensions:
+  - RankNTypes
+modules:
+  - |
+    module Test where
+
+    import Prelude
+
+    data T s = T {decl :: forall l. Either l s}
+
+    shrink :: T s -> Either l s
+    shrink = decl
+
+    answer :: Bool
+    answer = case (shrink (T (Right 'x')) :: Either () Char) of
+      Right 'x' -> True
+      _ -> False
+expression: answer
+output: |
+  True
+status: pass
+reason: Deep subsumption, as in GHC with Haskell2010. The selector decl has the type T s -> forall l. Either l s. Where T s -> Either l s is expected, the result of the function type is instantiated.
