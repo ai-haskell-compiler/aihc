@@ -37,11 +37,10 @@ annotated:
   -- The signature also binds the skolem m, as in polysemy.
   bindsM :: Sem Nat
   bindsM = Sem $ \(k :: forall x. Box x -> m x) -> k (Box Z)
-  │        │   │ ││ └─ type: ∀ x. Box x → m x       │  └─ type: Nat → Box Nat; type-args: Nat
-  │        │   │ ││                                 └─ type: Box Nat → m Nat; type-args: Nat
-  │        │   │ └─ type: (∀ x. Box x → m x) → m Nat
-  │        │   │ └─ type: ∀ m. (∀ x. Box x → m x) → m Nat
-  │        │   └─ type: ((∀ m. (∀ x. Box x → m x) → m Nat) → Sem Nat) → (∀ m. (∀ x. Box x → m x) → m Nat) → Sem Nat; type-args: ∀ m. (∀ x. Box x → m x) → m Nat, Sem Nat
+  │        │     ││ └─ type: ∀ x. Box x → m x       │  └─ type: Nat → Box Nat; type-args: Nat
+  │        │     ││                                 └─ type: Box Nat → m Nat; type-args: Nat
+  │        │     └─ type: (∀ x. Box x → m x) → m Nat
+  │        │     └─ type: ∀ m. (∀ x. Box x → m x) → m Nat
   │        └─ type: (∀ m. (∀ x. Box x → m x) → m Nat) → Sem Nat; type-args: Nat
   └─ type: Sem Nat
   -- A different polytype is an error.

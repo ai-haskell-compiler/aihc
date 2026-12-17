@@ -1,0 +1,27 @@
+extensions:
+  - BangPatterns
+  - MagicHash
+  - UnboxedTuples
+  - UnliftedNewtypes
+modules:
+  - |
+    module Test where
+
+    import GHC.Int (Int (..))
+    import GHC.Prim
+
+    newtype Pair = Pair (# Int#, Int# #)
+
+    swap :: Pair -> Pair
+    swap !p = case p of
+      Pair (# a, b #) -> Pair (# b, a #)
+
+    result :: Int
+    result = case swap (Pair (# 1#, 2# #)) of
+      Pair (# a, _ #) -> I# a
+output: |
+  I# 2
+expression: |
+  result
+status: pass
+reason: A bang pattern on an unlifted newtype of an unboxed tuple is a case with a default alternative and a case binder. The case binder gets each component of the tuple. Before the fix, the case binder got no values, and the native backend failed with "non-direct expression remained in a CPS bind". Reduced from _hash_blocks in ppad-sha256 Crypto.Hash.SHA256.Pure.

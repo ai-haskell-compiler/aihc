@@ -2189,7 +2189,7 @@ lowerCase env scrutinee binder alternatives = do
   representation <- expressionRuntimeRep env scrutinee
   case representation of
     SumRep representations -> lowerSumCase env representations scrutinee binder alternatives
-    TupleRep _ -> lowerTupleCase env scrutinee binder alternatives
+    TupleRep _ -> lowerTupleCase env representation scrutinee binder alternatives
     _ ->
       bindExpression env "case_value" scrutinee $ \case
         [value] -> do
@@ -2314,16 +2314,24 @@ lowerSumAlt env layout slots alternative = do
           pure (GrinAlt (GrinLitAlt (GrinLitInt IntRep (toInteger index + 1))) [] converted)
     _ -> throwLower "invalid unboxed sum case alternative"
 
-lowerTupleCase :: LowerEnv -> Fc.Expr -> Maybe Fc.Binder -> [Fc.Alt] -> LowerM GrinExpr
-lowerTupleCase env scrutinee binder alternatives = do
+-- | Lower a case on an unboxed tuple. The tuple has one constructor, so
+-- the case has one alternative that is taken. A default alternative has
+-- no field binders, as the @let! _ as p = x@ of a bang pattern on an
+-- unlifted newtype of an unboxed tuple. Then the case binder gets fresh
+-- variables for each component of the tuple.
+lowerTupleCase :: LowerEnv -> GrinRep -> Fc.Expr -> Maybe Fc.Binder -> [Fc.Alt] -> LowerM GrinExpr
+lowerTupleCase env representation scrutinee binder alternatives = do
   alternative <-
-    case alternatives of
+    case filter ((/= Fc.AltDefault) . Fc.altCon) alternatives <> alternatives of
       first : _ -> pure first
       [] -> throwLower "GRIN cannot lower an empty unboxed tuple case"
   let typeEnv = foldl extendTypeBinder env (Fc.altTypeBinders alternative)
   fieldVariables <- mapM (freshVarsForBinder typeEnv) (Fc.altBinders alternative)
-  let values = concat fieldVariables
-      binderEnv = maybe typeEnv (\named -> bindLocal typeEnv named values) binder
+  values <-
+    case Fc.altCon alternative of
+      Fc.AltDefault -> freshVars (maybe "case_value" (Fc.nameText . Fc.binderName) binder) representation
+      _ -> pure (concat fieldVariables)
+  let binderEnv = maybe typeEnv (\named -> bindLocal typeEnv named values) binder
       alternativeEnv = foldl bindPair binderEnv (zip (Fc.altBinders alternative) fieldVariables)
   loweredRhs <- lowerExpr alternativeEnv (Fc.altRhs alternative)
   loweredScrutinee <- lowerExpr env scrutinee

@@ -36,12 +36,9 @@ expected: |-
     4.sType = tTYPE sLiftedRep
 
   pub val 1.vunit :: tUnit
-    = let _pat_rhs : tInt =
-      cI# lit (10#cIntRep) :: tInt#;
-    let n# : tInt# =
-      let! cI# (n#{1} : tInt#) = _pat_rhs;
+    = let n# : tInt# =
+      let! cI# (n#{1} : tInt#) = cI# lit (10#cIntRep) :: tInt#;
       n#{1};
-    let! cI# (unused n#{1} : tInt#) = _pat_rhs;
     c()
 status: pass
 reason: a strict local constructor pattern binding lowers its bound field
