@@ -97,8 +97,10 @@ import Prelude (Bool, Either (..), IO, Maybe (..), String, break, const, otherwi
 -- message of GHC 9.12, and the backtrace of the exception names the call
 -- site of 'assert'. GHC replaces each use of @assert@ with @assertError@ and keeps
 -- the name @assert@ in the call stack. Here the call stack of 'assert'
--- itself gives the same frame. aihc does not remove assertions at a
--- higher optimization level.
+-- itself gives the same frame. As GHC does with @-fignore-asserts@, the
+-- desugarer removes each use of 'assert' in a module that ignores
+-- assertions. Each level that optimizes ignores them, unless the module
+-- gives @-fno-ignore-asserts@.
 assert :: (HasCallStack) => Bool -> a -> a
 assert condition value
   | condition = value

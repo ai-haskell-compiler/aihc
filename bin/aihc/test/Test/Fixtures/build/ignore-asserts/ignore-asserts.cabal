@@ -1,0 +1,18 @@
+cabal-version: 3.0
+name: ignore-asserts
+version: 0.1.0.0
+build-type: Simple
+
+executable level
+  main-is: Main.hs
+  hs-source-dirs: level
+  build-depends: base
+  default-language: Haskell2010
+
+executable options
+  main-is: Main.hs
+  hs-source-dirs: options
+  other-modules: Pragma
+  build-depends: base
+  default-language: Haskell2010
+  ghc-options: -fno-ignore-asserts
