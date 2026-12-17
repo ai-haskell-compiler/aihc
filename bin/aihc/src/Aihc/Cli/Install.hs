@@ -198,7 +198,6 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeA
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
 import Aihc.Fc qualified as Fc
 import Aihc.Fc.Coverage qualified as Coverage
-import Aihc.Fc.Imports (declTopReferences)
 import Aihc.Grin qualified as Grin
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Cpp (cabalMacrosHeader)
@@ -5940,7 +5939,7 @@ runBackendUnit context runtime = do
 readUnitInterfaces :: PackageTaskContext -> UnitRuntime -> [Fc.Program] -> IO [(FilePath, Fc.Program)]
 readUnitInterfaces context runtime programs
   | not (compileModuleInterfaces config) = pure []
-  | otherwise = load Set.empty [] (concatMap candidatePaths (nub (concatMap sourceDependencies (sourceUnitSources unit))))
+  | otherwise = uncurry (load Set.empty [] initialPaths) (Fc.startInterfaceSearch (Fc.mergePrograms programs))
   where
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
@@ -5966,13 +5965,14 @@ readUnitInterfaces context runtime programs
         Nothing -> True
     -- Many values come from one module, so the modules come first, and
     -- each module gives its path one time.
-    referenced inputs =
+    initialPaths = concatMap candidatePaths (nub (concatMap sourceDependencies (sourceUnitSources unit)))
+    referencedPaths references =
       [ path
       | (identity, name) <-
           Set.toList
             ( Set.fromList
                 [ (identity, name)
-                | value <- Set.toList (foldMap (foldMap declTopReferences . Fc.programDecls) inputs),
+                | value <- Set.toList references,
                   Fc.nameSort value == Fc.SortValue,
                   Fc.OriginTop identity name <- [Fc.nameOrigin value]
                 ]
@@ -5982,15 +5982,17 @@ readUnitInterfaces context runtime programs
             then [outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name) | name `notElem` own, localBelow name]
             else maybeToList (providerOriginInterfacePath provider identity name)
       ]
-    -- Follow only bodies and rules that the unit can use.
-    load seen loaded requested = do
-      let grafted = Fc.graftInterfaces (taskPrimIdentity context) (map snd loaded) (Fc.mergePrograms programs)
-          paths = Set.fromList (requested <> referenced [Fc.graftedProgram grafted]) `Set.difference` seen
+    -- Follow only bodies and rules that the unit can use. Each round reads
+    -- the interfaces that the new references name. The search keeps its
+    -- state, so a round does work only for the new declarations.
+    load seen loaded requested search references = do
+      let paths = Set.fromList (requested <> referencedPaths references) `Set.difference` seen
       if Set.null paths
         then pure loaded
         else do
           more <- concat <$> mapM readInterface (Set.toAscList paths)
-          load (seen <> paths) (loaded <> more) []
+          let (search', references') = Fc.extendInterfaceSearch (map snd more) search
+          load (seen <> paths) (loaded <> more) [] search' references'
     readInterface path = do
       exists <- doesFileExist path
       if not exists

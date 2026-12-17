@@ -23,8 +23,10 @@
 --   the desugarer gives. The bodies are thus the bodies of the source,
 --   and not the result of the passes of the module, as the unfolding of
 --   an @INLINE@ value is in GHC.
--- * 'graftInterfaces' adds the values and rules that a program reaches.
---   Each declaration keeps its visibility.
+-- * 'startInterfaceSearch' and 'extendInterfaceSearch' find the
+--   interfaces that a unit must read.
+-- * 'graftIndexed' and 'graftMore' add the values and rules that a
+--   program reaches. Each declaration keeps its visibility.
 -- * 'stripInterfaces' removes them again, after the passes.
 --
 -- The passes read no interface. An imported public value stays public.
@@ -41,7 +43,9 @@ module Aihc.Fc.Interface
     moduleInterface,
     exposeInterfaceHelpers,
     Grafted (..),
-    graftInterfaces,
+    InterfaceSearch,
+    startInterfaceSearch,
+    extendInterfaceSearch,
     InterfaceIndex,
     interfaceIndex,
     graftIndexed,
@@ -51,7 +55,7 @@ module Aihc.Fc.Interface
 where
 
 import Aihc.Fc.Demand (Signature (..), isStrict, topLevelSignatures)
-import Aihc.Fc.Imports (exprReferences, restrictProgram, restrictProgramWith)
+import Aihc.Fc.Imports (declTopReferences, exprReferences, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
 import Aihc.Fc.Rules (ruleHeadName)
@@ -63,9 +67,9 @@ import Aihc.Fc.Views (exprValueNames)
 import Aihc.Resolve (PackageId)
 import Data.IntSet qualified as IntSet
 import Data.List (sortOn)
+import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
 import Data.Set (Set)
 import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
@@ -397,28 +401,107 @@ data Grafted = Grafted
     graftedHeads :: !(Set Name)
   }
 
--- | Put the values and the rules that a program reaches into it, with
--- the full closure of the offered bodies.
+-- | The search for the interfaces that a unit reads.
 --
--- Each value keeps its visibility. A public value stays a root during
--- optimization, so the inliner cannot subtract the original body from its copy cost.
--- 'stripInterfaces' removes these public values after optimization.
+-- A unit reads the interface of each module that a graft can reach, to
+-- any depth. The search gives the references of the declarations that
+-- such a graft would give. The search keeps its state. When more
+-- interfaces come in, it does work only for the new declarations and for
+-- the names that they make reachable. Thus a unit that reads its
+-- interfaces in many rounds does not walk the full closure again in each
+-- round.
 --
--- The program keeps its own declaration of a name that an interface also
--- declares.
+-- The walk follows the rules of 'graftWith' without a depth limit:
 --
--- A value that comes in brings the values that its own body reaches, to
--- any depth. The build uses this closure only to find the interface
--- files that a unit must read. The passes get the bounded graft of
--- 'graftIndexed' and 'graftMore'.
---
--- A rule comes in when the program names the head of its left-hand side.
--- A rule of an imported value fires in the program even when the
--- interface offers no body for that value.
-graftInterfaces :: PackageId -> [Program] -> Program -> Grafted
-graftInterfaces primPackage interfaces program = graftWith (interfaceIndex primPackage interfaces) Nothing noGraft program
+-- * Each value that the program names is pending. A value is also a
+--   head, and each rule of a head fires.
+-- * A value that an interface offers, and that the program does not
+--   declare, comes in. The body of its first declaration gives the next
+--   pending values. Each declaration of the value gives its references.
+-- * A fired rule gives its references, and the values of its right
+--   side are pending.
+data InterfaceSearch = InterfaceSearch
+  { searchOwn :: !(Set Name),
+    -- | The value declarations of the interfaces, in the order the
+    -- interfaces came in.
+    searchOffers :: !(Map.Map Name [ValDecl]),
+    -- | The rules of the interfaces, by the head of the left-hand side.
+    searchRules :: !(Map.Map Name [RuleDecl]),
+    -- | The values that were pending. Each one is a head.
+    searchPending :: !(Set Name),
+    -- | The values that came in.
+    searchWalked :: !(Set Name)
+  }
+
+-- | Start the search from the program of a unit. The result also has the
+-- references of the declarations of the program.
+startInterfaceSearch :: Program -> (InterfaceSearch, Set Name)
+startInterfaceSearch program =
+  searchPush (foldMap declValueNames decls) (search, foldMap declTopReferences decls)
   where
-    noGraft = Grafted program Set.empty Set.empty Set.empty
+    decls = programDecls program
+    search =
+      InterfaceSearch
+        { searchOwn = Set.fromList [valName declaration | DeclVal declaration <- decls],
+          searchOffers = Map.empty,
+          searchRules = Map.empty,
+          searchPending = Set.empty,
+          searchWalked = Set.empty
+        }
+
+-- | Add interfaces to the search, in the order that they come in. The
+-- result also has the references that the new declarations and the new
+-- reachable values give.
+extendInterfaceSearch :: [Program] -> InterfaceSearch -> (InterfaceSearch, Set Name)
+extendInterfaceSearch interfaces search0 =
+  List.foldl' visit (registered, Set.empty) decls
+  where
+    decls = concatMap programDecls interfaces
+    -- All the declarations are known before the walk, so that the first
+    -- declaration of a value is the declaration of the first interface.
+    registered =
+      search0
+        { searchOffers = Map.unionWith (flip (<>)) (searchOffers search0) (Map.fromListWith (flip (<>)) [(valName declaration, [declaration]) | DeclVal declaration <- decls]),
+          searchRules = Map.unionWith (flip (<>)) (searchRules search0) (Map.fromListWith (flip (<>)) [(name, [rule]) | DeclRule rule <- decls, Just name <- [ruleHeadName rule]])
+        }
+    visit state@(search, references) decl =
+      case decl of
+        DeclVal declaration
+          | Set.member name (searchWalked search) -> (search, references <> declTopReferences decl)
+          | Set.member name (searchPending search) -> searchWalk name state
+          where
+            name = valName declaration
+        DeclRule rule
+          | Just name <- ruleHeadName rule,
+            Set.member name (searchPending search) ->
+              searchPush (exprValueNames (ruleRhs rule)) (search, references <> declTopReferences decl)
+        _ -> state
+
+-- | Make values pending. Each new one fires its rules and comes in when an
+-- interface offers it.
+searchPush :: Set Name -> (InterfaceSearch, Set Name) -> (InterfaceSearch, Set Name)
+searchPush names state0 = Set.foldl' push state0 names
+  where
+    push state@(search, references) name
+      | Set.member name (searchPending search) = state
+      | otherwise =
+          let fired = Map.findWithDefault [] name (searchRules search)
+              marked = (search {searchPending = Set.insert name (searchPending search)}, references <> foldMap (declTopReferences . DeclRule) fired)
+              afterRules = searchPush (foldMap (exprValueNames . ruleRhs) fired) marked
+           in searchWalk name afterRules
+
+-- | Bring in a pending value, when an interface offers it and the program
+-- does not declare it.
+searchWalk :: Name -> (InterfaceSearch, Set Name) -> (InterfaceSearch, Set Name)
+searchWalk name state@(search, references) =
+  case Map.lookup name (searchOffers search) of
+    Just declarations@(first : _)
+      | Set.notMember name (searchOwn search),
+        Set.notMember name (searchWalked search) ->
+          searchPush
+            (exprValueNames (valBody first))
+            (search {searchWalked = Set.insert name (searchWalked search)}, references <> foldMap (declTopReferences . DeclVal) declarations)
+    _ -> state
 
 -- | The interfaces that a unit reads, in a form that each module of the
 -- unit can search. A unit builds this index one time. Each graft then
@@ -498,8 +581,8 @@ graftDepth = 2
 -- names it, whatever its depth. A consumer cannot name such a value as
 -- an import, so a body without it could not stay in the program.
 --
--- A rule comes in when the program names the head of its left-hand side,
--- as in 'graftInterfaces'. The values that the right-hand side of a rule
+-- A rule comes in when the program names the head of its left-hand side.
+-- The values that the right-hand side of a rule
 -- names come in at depth one: a rewrite puts calls of them in the code.
 graftIndexed :: InterfaceIndex -> Program -> Grafted
 graftIndexed index program = graftMore index (Grafted program Set.empty Set.empty Set.empty) program
@@ -511,11 +594,10 @@ graftIndexed index program = graftMore index (Grafted program Set.empty Set.empt
 -- earlier graft that a pass removed comes in again when the program
 -- names it again.
 graftMore :: InterfaceIndex -> Grafted -> Program -> Grafted
-graftMore index earlier = graftWith index (Just graftDepth) earlier
+graftMore index earlier = graftWith index graftDepth earlier
 
--- | The graft of 'graftInterfaces', 'graftIndexed' and 'graftMore'. With
--- no depth, the closure has no limit.
-graftWith :: InterfaceIndex -> Maybe Int -> Grafted -> Program -> Grafted
+-- | The graft of 'graftIndexed' and 'graftMore', to the given depth.
+graftWith :: InterfaceIndex -> Int -> Grafted -> Program -> Grafted
 graftWith index limit earlier program =
   Grafted
     { graftedProgram = withStrictParameters (mergePrograms (program : map restrict touched)),
@@ -584,7 +666,7 @@ graftWith index limit earlier program =
     -- dictionary shows that method. The values that such a method names
     -- do not get this extra level.
     beyond depth viaDictionary declaration =
-      maybe False (\allowed -> depth > allowed + extra) limit
+      depth > limit + extra
         && valVis declaration == Pub
       where
         extra = if viaDictionary || isDictionaryValue declaration then 1 else 0
@@ -592,12 +674,9 @@ graftWith index limit earlier program =
       | isDictionaryValue declaration = (name, depth, True)
       | otherwise = (name, depth + 1, False)
     -- A walk at a smaller depth, or at the same depth through a
-    -- dictionary, can reach more values. Without a limit, the depth
-    -- does not change which values come in. Thus, the walk goes through
-    -- each body only one time.
+    -- dictionary, can reach more values.
     better (depth, viaDictionary) (walkedDepth, walkedVia) =
-      isJust limit
-        && (depth < walkedDepth || (depth == walkedDepth && viaDictionary && not walkedVia))
+      depth < walkedDepth || (depth == walkedDepth && viaDictionary && not walkedVia)
     -- A value that an earlier graft gave is in the program already. A
     -- copy of its body can make it reachable from a value of the program
     -- again, so the walk goes through its body as the program has it now.
