@@ -1,0 +1,49 @@
+---
+extensions:
+- BangPatterns
+- GADTs
+- KindSignatures
+- PolyKinds
+- TypeOperators
+modules:
+- |
+  module Test (run) where
+
+  data (a :: k1) :~~: (b :: k2) where
+    HRefl :: a :~~: a
+
+  run :: (c -> a :~~: b) -> c -> b -> b
+  run f z y = case f z of
+    !q -> case q of HRefl -> y
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.t:~~: (k1 : sType) (k2 : sType) (a : k1) (b : k2) :: sType {
+    1.cHRefl :: ∀(k1 : sType) (a : k1) (k2 : sType) (b : k2). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k2 ~ k1) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (t:~~: k1 k2 a b))
+  }
+
+  pub val 1.vrun :: ∀(c : sType) (a : sType) (b : sType). (c → t:~~: sType sType a b) → c → b → b
+    = Λ(c : sType) (a : sType) (b : sType). λ(x : c → t:~~: sType sType a b) (y : c) (z : b).
+      let! cHRefl (unused $co : tTYPE (cBoxedRep cLifted) ~ tTYPE (cBoxedRep cLifted)) (unused $co{1} : b ~ a) = x y;
+      z
+status: pass
+reason: The universal variables of 'HRefl' are 'k1 a k2 b', and the parameters of ':~~:' are 'k1 k2 a b'. The simplifier takes the value of 'f z' apart at once. The two field binders must have the types 'Type ~ Type' and 'b ~ a'.
