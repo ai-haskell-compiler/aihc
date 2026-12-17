@@ -5,8 +5,8 @@
 - Total Extensions: 91
 - Supported: 73
 - In Progress: 18
-- Fixtures (eval): 799
-- Fixtures (fc): 719
+- Fixtures (eval): 800
+- Fixtures (fc): 720
 
 ## Extension Status
 
@@ -53,7 +53,7 @@
 | InterruptibleFFI           |   🟢    | 1/1           |
 | KindSignatures             |   🟢    | 105/105       |
 | LambdaCase                 |   🟢    | 7/7           |
-| MagicHash                  |   🟡    | 393/394       |
+| MagicHash                  |   🟡    | 394/395       |
 | MonadComprehensions        |   🟢    | 3/3           |
 | MonoLocalBinds             |   🟢    | 1/1           |
 | MultiParamTypeClasses      |   🟢    | 51/51         |
@@ -64,7 +64,7 @@
 | OrPatterns                 |   🔴    | 0/1           |
 | OverloadedLabels           |   🟢    | 2/2           |
 | OverloadedLists            |   🟢    | 11/11         |
-| OverloadedRecordDot        |   🟢    | 4/4           |
+| OverloadedRecordDot        |   🟢    | 5/5           |
 | OverloadedStrings          |   🟢    | 4/4           |
 | PackageImports             |   🟢    | 1/1           |
 | ParallelListComp           |   🟢    | 1/1           |
