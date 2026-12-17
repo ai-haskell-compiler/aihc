@@ -36,6 +36,7 @@ module Aihc.Tc.Annotations
     instantiationWrapper,
     wrappedAnnotation,
     withWrappedAnnotation,
+    wrappedCasts,
     TcComposite (..),
     TcSection (..),
     TcBoundTuple (..),
@@ -442,6 +443,8 @@ data TcWrapper
     WpTyApp !TcType
   | -- | @e d@, where @d@ is the dictionary of the evidence.
     WpEvApp !EvTerm
+  | -- | @e |> co@, a cast of @e@ to the type of the annotation.
+    WpCast !TcCastAnnotation
   deriving (Eq, Show)
 
 -- | Compose two wrappers. The second wrapper is applied first.
@@ -460,7 +463,19 @@ instantiationWrapper :: [TcType] -> [EvTerm] -> TcWrapper
 instantiationWrapper typeArgs evidence =
   foldl (\inner term -> composeWrappers (WpEvApp term) inner) (foldl (\inner ty -> composeWrappers (WpTyApp ty) inner) WpHole typeArgs) evidence
 
--- | The general form of a wrapped expression, for a walk. The lists hold
+-- | The casts of a wrapped expression, in the sequence in which the
+-- wrapper applies them.
+wrappedCasts :: TcWrapped -> [TcCastAnnotation]
+wrappedCasts = go . tcWrappedWrapper
+  where
+    go item = case item of
+      WpCast cast -> [cast]
+      WpCompose outer inner -> go inner <> go outer
+      WpFun _ argument result -> go argument <> go result
+      _ -> []
+
+-- | The general form of a wrapped expression, for a walk. A cast is not
+-- in the general form: see 'wrappedCasts'. The lists hold
 -- the items of the wrapper in the sequence in which the wrapper applies
 -- them: the inner wrapper of a 'WpCompose' is first, and a 'WpFun' gives
 -- its binder type, its argument wrapper, and then its result wrapper. The
@@ -478,30 +493,34 @@ wrappedAnnotation (TcWrapped ty wrapper) =
       WpEvLam term -> ([], [], [], [term], [])
       WpTyApp typeArg -> ([], [typeArg], [], [], [])
       WpEvApp term -> ([], [], [term], [], [])
+      WpCast _ -> mempty
 
--- | Put the items of a general form back into a wrapped expression. The
--- general form must come from 'wrappedAnnotation' of the same wrapped
--- expression, with changes only to the items.
-withWrappedAnnotation :: TcWrapped -> TcAnnotation -> TcWrapped
-withWrappedAnnotation (TcWrapped _ wrapper) annotation =
-  TcWrapped (tcAnnType annotation) (evalState (fill wrapper) annotation)
+-- | Put the items of a general form and the casts back into a wrapped
+-- expression. The general form must come from 'wrappedAnnotation' of the
+-- same wrapped expression, with changes only to the items. The casts must
+-- come from 'wrappedCasts'. 'Nothing' removes a cast.
+withWrappedAnnotation :: TcWrapped -> TcAnnotation -> [Maybe TcCastAnnotation] -> TcWrapped
+withWrappedAnnotation (TcWrapped _ wrapper) annotation casts =
+  TcWrapped (tcAnnType annotation) (evalState (fill wrapper) (annotation, casts))
   where
     fill item = case item of
       WpHole -> pure WpHole
-      WpCompose outer inner -> do
-        inner' <- fill inner
-        outer' <- fill outer
-        pure (WpCompose outer' inner')
+      WpCompose outer inner -> flip composeWrappers <$> fill inner <*> fill outer
       WpFun _ argument result ->
         WpFun <$> next tcAnnTermArgTypes (\rest ann -> ann {tcAnnTermArgTypes = rest}) <*> fill argument <*> fill result
       WpTyLam _ -> WpTyLam <$> next tcAnnTypeBinders (\rest ann -> ann {tcAnnTypeBinders = rest})
       WpEvLam _ -> WpEvLam <$> next tcAnnEvidenceBinders (\rest ann -> ann {tcAnnEvidenceBinders = rest})
       WpTyApp _ -> WpTyApp <$> next tcAnnTypeArgs (\rest ann -> ann {tcAnnTypeArgs = rest})
       WpEvApp _ -> WpEvApp <$> next tcAnnEvidenceTerms (\rest ann -> ann {tcAnnEvidenceTerms = rest})
+      WpCast _ -> do
+        remaining <- gets snd
+        case remaining of
+          first : rest -> maybe WpHole WpCast first <$ modify' (\(ann, _) -> (ann, rest))
+          [] -> error "withWrappedAnnotation: too few casts"
     next field setField = do
-      remaining <- gets field
+      remaining <- gets (field . fst)
       case remaining of
-        first : rest -> first <$ modify' (setField rest)
+        first : rest -> first <$ modify' (\(ann, others) -> (setField rest ann, others))
         [] -> error "withWrappedAnnotation: the general form has too few items"
 
 -- | The type of an expression that has parts, and the types of the parts:

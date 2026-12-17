@@ -15,7 +15,7 @@ module Aihc.Tc.Generate.Expr
 where
 
 import Aihc.Resolve (RecKnotVariables (..), Resolved (..), displayIdentifier, resolvedOf)
-import Aihc.Tc.Annotations (TcAbstraction (..), TcAnnotated (..), TcAnnotation (..), TcOccurrence (..), TcRecStmt (..), TcWrapped (..), TcWrapper (..), abstractionWrapper, composeWrappers, instantiationWrapper, pendingAnnotation, pendingTypeLambdaAnnotation)
+import Aihc.Tc.Annotations (TcAbstraction (..), TcAnnotated (..), TcAnnotation (..), TcOccurrence (..), TcRecStmt (..), TcWrapped (..), TcWrapper (..), abstractionWrapper, composeWrappers, instantiationWrapper, pendingAnnotation, pendingCast, CastDirection (..), pendingTypeLambdaAnnotation)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
@@ -718,8 +718,8 @@ checkExpr expected expression = case expression of
     pure (atSpan (exprSpan expression) (EMultiWayIf (Just ty) alternatives'), ty, constraints)
   _
     | Just check <- spannedCheck (exprSpan expression) expression -> check
-    | isAnnotatedApplication expression -> checkApplicationAt Nothing expression >>= etaExpandToExpected (exprSpan expression) expected
-    | otherwise -> inferExpr expression >>= etaExpandToExpected (exprSpan expression) expected
+    | isAnnotatedApplication expression -> checkApplicationAt Nothing expression >>= subsumeToExpected (exprSpan expression) expected
+    | otherwise -> inferExpr expression >>= subsumeToExpected (exprSpan expression) expected
   where
     -- The checks that need the source span of the expression. A record
     -- update and a list comprehension use it as 'inferExprAt' does. The
@@ -730,9 +730,9 @@ checkExpr expected expression = case expression of
     -- selects the data type of the inner record update.
     spannedCheck sp expr = case expr of
       ERecordUpd record fields ->
-        Just (inferRecordUpdateWith (Just expected) sp record fields >>= etaExpandToExpected sp expected)
+        Just (inferRecordUpdateWith (Just expected) sp record fields >>= subsumeToExpected sp expected)
       EListComp _ body quals ->
-        Just (checkListComp expected sp body quals >>= etaExpandToExpected sp expected)
+        Just (checkListComp expected sp body quals >>= subsumeToExpected sp expected)
       _ -> Nothing
     -- The annotations keep their source spans for the spine, as
     -- 'inferExprAt' keeps them.
@@ -760,15 +760,77 @@ checkExpr expected expression = case expression of
       EInfix {} -> True
       _ -> False
 
--- | Make an expression fit an expected function type that has polytype
--- arguments, where the expression takes monotype arguments. This is the
+-- | Make an inferred expression fit its expected type, where the two
+-- types are not equal but the expression is more polymorphic. This is the
 -- deep subsumption of GHC, which Haskell98 and Haskell2010 turn on.
 --
--- With @gcast1 :: c (t a) -> Maybe (c (t' a))@, the method equation
--- @dataCast1 = gcast1@ has the expected type @(forall d. Data d => c (t
--- d)) -> Maybe (c a)@. The expression becomes @\x -> gcast1 (x \@d0)@
--- with a wanted @Data d0@. The 'ExprWrap' annotation holds the binders and
--- their instantiations, and the desugarer makes the lambda.
+-- 'subsume' finds the wrapper. The expression gets a cast to the source
+-- type of the wrapper, and then the wrapper. The 'ExprWrap' annotation
+-- holds the wrapper, and the desugarer applies it.
+--
+-- When the wrapper changes nothing, the expression stays as it is. The
+-- caller then relates the two types by an equality, as before.
+subsumeToExpected :: Maybe SourceSpan -> TcType -> (Expr, TcType, [Ct]) -> TcM (Expr, TcType, [Ct])
+subsumeToExpected sp expected result@(expr, actualTy, cts) = do
+  expectedZonked <- zonkType expected
+  actualZonked <- zonkType actualTy
+  (sourceTy, wrapper, wrapperCts) <- subsume sp actualZonked expectedZonked
+  case wrapper of
+    WpHole -> pure result
+    _ -> do
+      equality <- wantedDoEq sp sourceTy actualTy
+      let expr' = atSpan sp (ETc (ExprWrap (TcWrapped expectedZonked wrapper)) (annotateExprCast sourceTy (ctEvVar equality) expr))
+      pure (expr', expectedZonked, cts <> wrapperCts <> [equality])
+
+-- | Find the wrapper that changes an expression of the actual type to
+-- the expected type. The two types are zonked. The result has the source
+-- type of the wrapper, the wrapper, and its wanted constraints. An
+-- equality must relate the source type to the actual type. The source
+-- type is the expected type where the wrapper changes nothing.
+--
+-- The rules look only at the structure that the two types have now. A
+-- meta variable that gets a function type later has no rule. GHC has the
+-- same limit.
+--
+-- Two function types give an eta expansion. With @gcast1 :: c (t a) ->
+-- Maybe (c (t' a))@, the method equation @dataCast1 = gcast1@ has the
+-- expected type @(forall d. Data d => c (t d)) -> Maybe (c a)@. The
+-- expression becomes @\x -> gcast1 (x \@d0)@ with a wanted @Data d0@.
+--
+-- An actual polytype where a type without a quantifier is expected is
+-- instantiated. This also applies to the result of a function type. With
+-- the field @declaration :: forall l. D l s@ of a record @T s@, the
+-- selector has the type @T s -> forall l. D l s@. Where @T s -> D l0 s@
+-- is expected, the expression becomes @\x -> declaration x \@l0@.
+subsume :: Maybe SourceSpan -> TcType -> TcType -> TcM (TcType, TcWrapper, [Ct])
+subsume sp actual expected =
+  case (actual, expected) of
+    (TcFunTy actualArg actualRes, TcFunTy expectedArg expectedRes) -> do
+      (argSource, argWrapper, argCts) <- subsumeArgument sp expectedArg actualArg
+      (resSource, resWrapper, resCts) <- subsume sp actualRes expectedRes
+      let wrapper = case (argWrapper, resWrapper) of
+            (WpHole, WpHole) -> WpHole
+            _ -> WpFun expectedArg argWrapper resWrapper
+      pure (TcFunTy argSource resSource, wrapper, argCts <> resCts)
+    _
+      | isPolyType actual && not (isPolyType expected) -> do
+          (instanceTy, typeArgs, predicates) <- instantiateSigmaType actual
+          predicateCts <- mapM (predToCt sp "<expression>") predicates
+          (sourceTy, wrapper, cts) <- subsume sp instanceTy expected
+          equality <- wantedDoEq sp sourceTy instanceTy
+          let instantiation = instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts)
+              cast = WpCast (pendingCast CastToLeft sourceTy (ctEvVar equality))
+          pure (actual, wrapper `composeWrappers` cast `composeWrappers` instantiation, predicateCts <> cts <> [equality])
+      | otherwise -> pure (expected, WpHole, [])
+
+-- | Find the wrapper for one binder of an eta expansion. The binder has
+-- the expected argument type, and the expression takes the actual
+-- argument type. The result has the type of the argument that the
+-- expression gets, the wrapper that changes the binder to that type, and
+-- its wanted constraints.
+--
+-- A binder with a polytype is instantiated where the expression takes a
+-- type without a quantifier.
 --
 -- An argument whose actual type is a meta variable gets no instantiation.
 -- The equality of the two function types then relates that argument as
@@ -781,69 +843,39 @@ checkExpr expected expression = case expression of
 -- -> r@. The binder is then instantiated under the skolems and the givens
 -- of the actual polytype, as an argument of a higher-rank application is.
 -- The givens @ShowOrd a@ prove the wanteds @Show a@ and @Ord a@.
-etaExpandToExpected :: Maybe SourceSpan -> TcType -> (Expr, TcType, [Ct]) -> TcM (Expr, TcType, [Ct])
-etaExpandToExpected sp expected result@(expr, actualTy, cts) = do
-  expectedZonked <- zonkType expected
-  let expectedArgs = arrowArguments expectedZonked
-  if not (any isPolyType expectedArgs)
-    then pure result
-    else do
-      actualZonked <- zonkType actualTy
-      let pairs = zip expectedArgs (arrowArguments actualZonked)
-          instantiates (expectedArg, actualArg) = isPolyType expectedArg && not (isPolyType actualArg) && not (isMetaType actualArg)
-          positions = [index | (index, pair) <- zip [1 :: Int ..] pairs, instantiates pair || otherContext pair]
-      case positions of
-        [] -> pure result
-        _ -> do
-          let count = maximum positions
-              binderTys = take count expectedArgs
-              restTy = dropArrows count expectedZonked
-          arguments <- forM (zip3 [1 :: Int ..] binderTys (map snd pairs)) $ \(index, binderTy, actualArg) ->
-            if index `elem` positions && isPolyType actualArg
-              then do
-                  boundary <- getUniqueBoundary
-                  skolemized <- skolemizeSigmaType actualArg
-                  (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
-                  predicateCts <- mapM (predToCt sp "<eta>") predicates
-                  (abstracted, residual) <- finishHigherRankArgument sp boundary actualArg skolemized etaPlaceholder instanceTy predicateCts
-                  case peelSourceSpan abstracted of
-                    ETc (ExprAbs abstraction) inner
-                      | isEtaPlaceholder inner ->
-                          pure (actualArg, composeWrappers (abstractionWrapper (tcAbsTypeBinders abstraction) (tcAbsEvidenceBinders abstraction)) (instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts)), residual)
-                    -- A cast under the givens has no place in an eta
-                    -- argument. The equality of the function types then
-                    -- relates the argument as before.
-                    _ -> pure (binderTy, WpHole, [])
-              else
-                if index `elem` positions
-                  then do
-                    (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
-                    predicateCts <- mapM (predToCt sp "<eta>") predicates
-                    pure (instanceTy, instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts), predicateCts)
-                  else pure (binderTy, WpHole, [])
-          let targetTy = foldr (\(instanceTy, _, _) rest -> TcFunTy instanceTy rest) restTy arguments
-          equality <- wantedDoEq sp targetTy actualTy
-          let wrapper = foldr (\(binderTy, (_, argument, _)) -> WpFun binderTy argument) WpHole (zip binderTys arguments)
-              expr' = atSpan sp (ETc (ExprWrap (TcWrapped expectedZonked wrapper)) (annotateExprCast targetTy (ctEvVar equality) expr))
-          pure (expr', expectedZonked, cts <> concat [predicateCts | (_, _, predicateCts) <- arguments] <> [equality])
+subsumeArgument :: Maybe SourceSpan -> TcType -> TcType -> TcM (TcType, TcWrapper, [Ct])
+subsumeArgument sp binderTy actualArg
+  | otherContext = do
+      boundary <- getUniqueBoundary
+      skolemized <- skolemizeSigmaType actualArg
+      (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
+      predicateCts <- mapM (predToCt sp "<eta>") predicates
+      (abstracted, residual) <- finishHigherRankArgument sp boundary actualArg skolemized etaPlaceholder instanceTy predicateCts
+      case peelSourceSpan abstracted of
+        ETc (ExprAbs abstraction) inner
+          | isEtaPlaceholder inner ->
+              pure (actualArg, composeWrappers (abstractionWrapper (tcAbsTypeBinders abstraction) (tcAbsEvidenceBinders abstraction)) (instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts)), residual)
+        -- A cast under the givens has no place in an eta
+        -- argument. The equality of the function types then
+        -- relates the argument as before.
+        _ -> pure (binderTy, WpHole, [])
+  | isPolyType binderTy && not (isPolyType actualArg) && not (isMetaType actualArg) = do
+      (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
+      predicateCts <- mapM (predToCt sp "<eta>") predicates
+      pure (instanceTy, instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts), predicateCts)
+  | otherwise = pure (binderTy, WpHole, [])
   where
-    arrowArguments ty = case ty of
-      TcFunTy argument rest -> argument : arrowArguments rest
-      _ -> []
-    dropArrows count ty = case ty of
-      TcFunTy _ rest | count > 0 -> dropArrows (count - 1) rest
-      _ -> ty
     isMetaType ty = case ty of
       TcMetaTv {} -> True
       _ -> False
     -- The two polytypes have the same type variables and the same body,
     -- but not the same context.
-    otherContext (expectedArg, actualArg) =
-      case (sigmaParts expectedArg, sigmaParts actualArg) of
+    otherContext =
+      case (sigmaParts binderTy, sigmaParts actualArg) of
         ((expectedBinders, expectedPredicates, expectedBody), (actualBinders, actualPredicates, actualBody)) ->
           let renaming = Map.fromList [(tvUnique actualBinder, TcTyVar expectedBinder) | (expectedBinder, actualBinder) <- zip expectedBinders actualBinders]
               rename = applySubst renaming
-           in isPolyType expectedArg
+           in isPolyType binderTy
                 && isPolyType actualArg
                 && length expectedBinders == length actualBinders
                 && rename actualBody == expectedBody
