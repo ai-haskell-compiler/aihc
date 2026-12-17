@@ -26,7 +26,9 @@ module Aihc.Doc.Table
     lookupDeclDoc,
     lookupArgDoc,
     lookupInstanceDoc,
+    lookupInstanceDocWith,
     instanceHeadKey,
+    instanceHeadKeyWith,
   )
 where
 
@@ -74,7 +76,12 @@ lookupArgDoc namespace name position = Map.lookup (namespace, name, position) . 
 
 -- | The documentation of the instance with the head.
 lookupInstanceDoc :: Type -> ModuleDocs -> Maybe Text
-lookupInstanceDoc head' = Map.lookup (instanceHeadKey head') . moduleDocsInstances
+lookupInstanceDoc = lookupInstanceDocWith id
+
+-- | The documentation of the instance with the head. The function changes
+-- the text of each constructor name before the comparison.
+lookupInstanceDocWith :: (Text -> Text) -> Type -> ModuleDocs -> Maybe Text
+lookupInstanceDocWith rename head' = Map.lookup (instanceHeadKeyWith rename head') . moduleDocsInstances
 
 -- | A key for the head of an instance. Two heads have the same key if they
 -- are the same when you ignore these items: the qualifier of each name, the
@@ -82,19 +89,26 @@ lookupInstanceDoc head' = Map.lookup (instanceHeadKey head') . moduleDocsInstanc
 -- the @forall@. Thus the head from a source file and the head from a
 -- Template Haskell @Type@ value give the same key.
 instanceHeadKey :: Type -> Text
-instanceHeadKey head' = evalState (go head') Map.empty
+instanceHeadKey = instanceHeadKeyWith id
+
+-- | The key of 'instanceHeadKey', with a function that changes the text of
+-- each constructor name. A caller uses the function if the text of a name
+-- holds more than the name, as the text of a Template Haskell global name
+-- does.
+instanceHeadKeyWith :: (Text -> Text) -> Type -> Text
+instanceHeadKeyWith rename head' = evalState (go head') Map.empty
   where
     go :: Type -> State (Map Text Int) Text
     go ty =
       case unwrap ty of
         TVar name -> variable (unqualifiedNameText name)
-        TCon name _ -> pure (nameText name)
+        TCon name _ -> pure (rename (nameText name))
         -- An application is one list of the function and all its
         -- arguments.
         application@(TApp _ _) ->
           let (function, arguments) = spine application []
            in node <$> go function <*> mapM go arguments
-        TInfix left name _ right -> node (nameText name) <$> mapM go [left, right]
+        TInfix left name _ right -> node (rename (nameText name)) <$> mapM go [left, right]
         TFun _ argument result -> node "->" <$> mapM go [argument, result]
         TTuple _ _ fields -> node "(,)" <$> mapM go fields
         TList _ elements -> node "[]" <$> mapM go elements

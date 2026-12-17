@@ -222,8 +222,8 @@ library
     Aihc.Cli.CacheRemote
     Aihc.Cli.CapiStub
     Aihc.Cli.CompilerHeaders
-    Aihc.Cli.DocArtifact
     Aihc.Cli.Coverage
+    Aihc.Cli.DocArtifact
     Aihc.Cli.Hackage
     Aihc.Cli.Install
     Aihc.Cli.LineEdit

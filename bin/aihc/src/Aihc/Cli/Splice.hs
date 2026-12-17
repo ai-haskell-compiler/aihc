@@ -70,11 +70,11 @@ import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, read
 import Aihc.Cli.Progress (quietProgress)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..))
-import Aihc.Doc.Table (DocNamespace (..), ModuleDocs (..), lookupArgDoc, lookupDeclDoc, lookupInstanceDoc)
+import Aihc.Doc.Table (DocNamespace (..), ModuleDocs (..), lookupArgDoc, lookupDeclDoc, lookupInstanceDocWith)
 import Aihc.Hackage.Package (PackageName, Version, mkPackageName, versionFromList)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.Resolve (OperatorFixity)
-import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
 import Aihc.Th.Convert (typeResultFromTree)
 import Aihc.Th.Reify (exportedFixity)
 import Aihc.Th.Request (RequestName (..), requestName)
@@ -356,8 +356,11 @@ runSplicesFor settings origin withTools given action =
               -- not find an orphan instance of a different module.
               let own = (PackageId (spliceRequestPackageId request), spliceRequestModule request)
               tables <- mapM (uncurry (spliceRequestDocs request)) (nub (own : treeModules head'))
-              pure (listToMaybe (mapMaybe (>>= lookupInstanceDoc instanceHead) tables))
+              pure (listToMaybe (mapMaybe (>>= lookupInstanceDocWith plainName instanceHead) tables))
         _ -> pure Nothing
+    -- The text of a converted global name holds its package and its
+    -- module. The documentation table has the name only.
+    plainName text = maybe text globalNameText (decodeExactText text)
     globalDocs global = spliceRequestDocs request (globalNamePackage global) (globalNameModule global)
     docGlobal tree =
       case tree of
