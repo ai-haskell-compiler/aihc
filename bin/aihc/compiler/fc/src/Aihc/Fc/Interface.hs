@@ -571,31 +571,53 @@ graftWith index limit earlier program =
     -- '<=>' to a call of 'vBox', and then the rule "vboxL" can fire.
     --
     -- Each pending value has its depth. A public value deeper than the
-    -- limit does not come in. The walk is breadth first, so a value comes
-    -- in at its smallest depth.
-    (wanted, heads, sources) = saturate Set.empty Set.empty IntSet.empty reached (Seq.fromList [(name, 1, False) | name <- reached])
+    -- limit does not come in. A dictionary edge does not add a level, so
+    -- the order of the queue does not give the smallest depth. The walk
+    -- thus keeps the best depth at which it walked each body, and it walks
+    -- a body again when it reaches the value at a better depth. A value
+    -- comes in only one time.
+    (wanted, heads, sources) = saturate Set.empty Map.empty Set.empty IntSet.empty reached (Seq.fromList [(name, 1, False) | name <- reached])
     -- A dictionary and the values that its body names count as one level
     -- more than the limit. A call of a method of a known dictionary is a
     -- call of the method of the instance, and only the body of the
     -- dictionary shows that method. The values that such a method names
     -- do not get this extra level.
-    beyond depth viaDictionary found =
+    beyond depth viaDictionary declaration =
       maybe False (\allowed -> depth > allowed + extra) limit
-        && valVis (offerDecl found) == Pub
+        && valVis declaration == Pub
       where
-        extra = if viaDictionary || isDictionaryValue (offerDecl found) then 1 else 0
-    callee depth found name
-      | isDictionaryValue (offerDecl found) = (name, depth, True)
+        extra = if viaDictionary || isDictionaryValue declaration then 1 else 0
+    callee depth declaration name
+      | isDictionaryValue declaration = (name, depth, True)
       | otherwise = (name, depth + 1, False)
-    saturate values headSet numbers pendingHeads pendingValues =
+    -- A walk at a smaller depth, or at the same depth through a
+    -- dictionary, can reach more values.
+    better (depth, viaDictionary) (walkedDepth, walkedVia) =
+      depth < walkedDepth || (depth == walkedDepth && viaDictionary && not walkedVia)
+    -- A value that an earlier graft gave is in the program already. A
+    -- copy of its body can make it reachable from a value of the program
+    -- again, so the walk goes through its body as the program has it now.
+    -- It does not come in again.
+    earlierBodies =
+      Map.fromList
+        [ (valName declaration, declaration)
+        | DeclVal declaration <- programDecls program,
+          Set.member (valName declaration) fromInterfaces
+        ]
+    node name =
+      case Map.lookup name earlierBodies of
+        Just declaration -> Just (declaration, Set.toList (exprValueNames (valBody declaration)), Nothing)
+        Nothing -> (\found -> (offerDecl found, Set.toList (offerNames found), Just found)) <$> offered name
+    saturate values walked headSet numbers pendingHeads pendingValues =
       case pendingHeads of
         name : rest
-          | Set.member name headSet || Set.member name (graftedHeads earlier) -> saturate values headSet numbers rest pendingValues
+          | Set.member name headSet || Set.member name (graftedHeads earlier) -> saturate values walked headSet numbers rest pendingValues
           | otherwise ->
               let fired = Map.findWithDefault [] name (indexRules index)
                   brought = concatMap (Set.toList . ruleNames) fired
                in saturate
                     values
+                    walked
                     (Set.insert name headSet)
                     (foldr (IntSet.insert . ruleSource) numbers fired)
                     (brought <> rest)
@@ -604,20 +626,20 @@ graftWith index limit earlier program =
           case Seq.viewl pendingValues of
             Seq.EmptyL -> (values, headSet, numbers)
             (name, depth, viaDictionary) Seq.:< rest
-              | Set.member name values -> saturate values headSet numbers [] rest
+              | maybe False (not . better (depth, viaDictionary)) (Map.lookup name walked) -> saturate values walked headSet numbers [] rest
               | otherwise ->
-                  case offered name of
-                    Nothing -> saturate values headSet numbers [] rest
-                    Just found
-                      | beyond depth viaDictionary found -> saturate values headSet numbers [] rest
+                  case node name of
+                    Nothing -> saturate values walked headSet numbers [] rest
+                    Just (declaration, names, found)
+                      | beyond depth viaDictionary declaration -> saturate values walked headSet numbers [] rest
                       | otherwise ->
-                          let names = Set.toList (offerNames found)
-                           in saturate
-                                (Set.insert name values)
-                                headSet
-                                (foldr IntSet.insert numbers (offerSources found))
-                                (name : names)
-                                (rest <> Seq.fromList (map (callee depth found) names))
+                          saturate
+                            (maybe values (const (Set.insert name values)) found)
+                            (Map.insert name (depth, viaDictionary) walked)
+                            headSet
+                            (maybe numbers (\offer -> foldr IntSet.insert numbers (offerSources offer)) found)
+                            (name : names)
+                            (rest <> Seq.fromList (map (callee depth declaration) names))
     -- An interface that gives no declaration is empty after
     -- 'restrictProgramWith', so it does not come in.
     touched = [interface | interface <- indexInterfaces index, IntSet.member (indexedNumber interface) sources]
