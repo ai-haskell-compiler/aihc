@@ -200,6 +200,12 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
                     <> [ BS8.pack (show (HackageCabal.fileInfoCppOptions fileInfo, sort dependencies))
                        | cppEnabled
                        ]
+                    -- The build tools give MIN_TOOL_VERSION_ macros. Without
+                    -- tools, the digest is the same as before the field.
+                    <> [ BS8.pack ("build-tools " <> show (sort (HackageCabal.fileInfoBuildTools fileInfo)))
+                       | cppEnabled,
+                         not (null (HackageCabal.fileInfoBuildTools fileInfo))
+                       ]
                     -- The choice about assertions changes the System FC
                     -- of the module. Without a choice, the digest is the
                     -- same as before the field.
@@ -254,9 +260,9 @@ preprocessInterfaceSource headerDir packageRoot versions fileInfo source = do
     path = HackageCabal.fileInfoPath fileInfo
     name = HackageCabal.fileInfoName fileInfo
     cppOptions = HackageCabal.fileInfoCppOptions fileInfo
-    injectedSource = injectSyntheticCppMacros name cppOptions versions (HackageCabal.fileInfoDependencies fileInfo) source
+    injectedSource = injectSyntheticCppMacros name cppOptions versions (HackageCabal.fileInfoDependencies fileInfo) (HackageCabal.fileInfoBuildTools fileInfo) source
     cabalMacrosName = "cabal_macros.h"
-    cabalMacros = TE.encodeUtf8 (cabalMacrosHeader cppOptions versions (HackageCabal.fileInfoDependencies fileInfo))
+    cabalMacros = TE.encodeUtf8 (cabalMacrosHeader cppOptions versions (HackageCabal.fileInfoDependencies fileInfo) (HackageCabal.fileInfoBuildTools fileInfo))
     cppConfig =
       Cpp.defaultConfig
         { Cpp.configInputFile = name,
