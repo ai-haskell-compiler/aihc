@@ -1,0 +1,97 @@
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (check, other) where
+
+  import GHC.Prim (raise#, (+#))
+  import GHC.Types (Int (..))
+
+  data Key = First | Second
+
+  data Message = Message !Key Int Int
+
+  failWith :: Message -> a
+  failWith message = raise# message
+
+  plus :: Int -> Int -> Int
+  plus (I# x) (I# y) = I# (x +# y)
+  {-# NOINLINE plus #-}
+
+  check :: Key -> Int -> Int
+  check a b = case a of
+    First -> failWith (Message a b (plus b (plus b b)))
+    Second -> b
+
+  other :: Key -> Int -> Int
+  other u v = case u of
+    Second -> failWith (Message u v (plus v (plus v v)))
+    First -> v
+passes:
+- inline: shrink
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    raise# = 2.vraise# :: ∀(a : tRuntimeRep) (b : sType) (c : tTYPE a). FUN @sLiftedRep @a b c
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tKey :: sType {
+    1.cFirst :: tKey;
+    1.cSecond :: tKey
+  }
+
+  type 1.tMessage :: sType {
+    pub strict [0] 1.cMessage :: tKey → tInt → tInt → tMessage
+  }
+
+  val 1.vplus noinline :: tInt → tInt → tInt
+    = λ(x : tInt) (y : tInt).
+      let! cI# (x{1} : tInt#) = x;
+      let! cI# (y{1} : tInt#) = y;
+      cI# (prim +# x{1} y{1})
+
+  pub val 1.vcheck :: tKey → tInt → tInt
+    = λ(x : tKey) (y : tInt).
+      case x of {
+        cFirst →
+          vcheck$error$0 x y;
+        cSecond →
+          y
+      }
+
+  pub val 1.vother :: tKey → tInt → tInt
+    = λ(x : tKey) (y : tInt).
+      case x of {
+        cSecond →
+          vcheck$error$0 x y;
+        cFirst →
+          y
+      }
+
+  val 1.vcheck$error$0 noinline :: tKey → tInt → tInt
+    = λ(x : tKey) (y : tInt).
+      let! _ = x;
+      prim raise# @sLiftedRep @tMessage @tInt (cMessage x y (vplus y (vplus y y)))
+status: pass
+reason: A diverging call that moves out of line evaluates each parameter that it gives to a strict field.
