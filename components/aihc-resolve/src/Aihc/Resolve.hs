@@ -1310,7 +1310,7 @@ resolveInstanceDeclItem headClass instanceDeclItem =
     InstanceItemDataFamilyInst familyInst -> do
       scope <- currentScope
       let familyScope = associatedTypeInstanceScope headClass scope (dataFamilyInstHead familyInst)
-      R.InstanceItemDataFamilyInst <$> extendScope familyScope (resolveDataFamilyInst familyInst)
+      R.InstanceItemDataFamilyInst <$> resolveDataFamilyInstWithHeadScope familyScope familyInst
     InstanceItemPragma pragma
       | ignoredPragma (pragmaType pragma) -> pure (fromParserInstanceDeclItem instanceDeclItem)
       | otherwise -> R.InstanceItemError <$> unhandledSyntax ResolutionNamespaceTerm "InstanceItemPragma" <*> pure (fromParserInstanceDeclItem instanceDeclItem)
@@ -3278,13 +3278,23 @@ resolveDataFamilyDecl keyword familyDecl = do
   pure (R.DataFamilyDecl head' kind')
 
 resolveDataFamilyInst :: DataFamilyInst -> ResolveM R.DataFamilyInst
-resolveDataFamilyInst familyInst = do
+resolveDataFamilyInst = resolveDataFamilyInstWithHeadScope emptyScope
+
+-- | Resolve a data family instance. The extra scope applies to the head
+-- only. An associated data instance names its family there without the
+-- qualifier of the class. The constructor fields resolve in the scope of
+-- the module: in @instance R.Reflex (SpiderTimeline x) where newtype Event
+-- (SpiderTimeline x) a = SpiderEvent {unSpiderEvent :: Event x a}@ of
+-- @reflex@, the field type is the data type @Event@ of the module, and the
+-- family is only in scope as @R.Event@.
+resolveDataFamilyInstWithHeadScope :: Scope -> DataFamilyInst -> ResolveM R.DataFamilyInst
+resolveDataFamilyInstWithHeadScope headScope familyInst = do
   scope <- currentScope
   (forallScope, forallBinders') <- bindTyVarBinders (dataFamilyInstForall familyInst)
   (head', kind', constructors', deriving') <-
     extendScope forallScope $
       (,,,)
-        <$> resolveType (dataFamilyInstHead familyInst)
+        <$> extendScope headScope (resolveType (dataFamilyInstHead familyInst))
         <*> traverse resolveType (dataFamilyInstKind familyInst)
         <*> (mapM resolveDataConDecl (dataFamilyInstConstructors familyInst) >>= mapM (resolveDataConDefinitions scope (declarationFirstConstructor (dataFamilyInstConstructors familyInst))))
         <*> mapM resolveDerivingClause (dataFamilyInstDeriving familyInst)
