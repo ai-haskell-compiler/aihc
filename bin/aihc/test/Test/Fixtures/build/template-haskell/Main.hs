@@ -297,7 +297,7 @@ $( do
  )
 
 $(quoteOverlappable [t|Weight|])
-
+$(fmap pure (funD_doc (mkName "documented") [clause [] (normalB [|7 :: Int|]) []] (Just "A documented value.") []))
 $(quoteLoud ''Weight)
 
 main :: IO ()
@@ -705,5 +705,3 @@ builtinQuoteForm ty =
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
-
-$(fmap pure (funD_doc (mkName "documented") [clause [] (normalB [|7 :: Int|]) []] (Just "A documented value.") []))
