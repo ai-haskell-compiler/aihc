@@ -1183,8 +1183,8 @@ instanceHeadClass ty =
 -- through the term scope, as GHC does. Thus the method name does not have
 -- to be in scope. For example, the import list can name only the class,
 -- or the class can be in scope only under a qualifier. A method that the
--- export of the class leaves out is also a method if the binder name is
--- in scope as that method. A binder that is not a method of the class is
+-- export of the class leaves out is also a method if an import gives the
+-- binder name as that method. A binder that is not a method of the class is
 -- an error. If the class of the instance head is not known, the term
 -- scope resolves the binder.
 --
@@ -1219,12 +1219,16 @@ instanceMethodDefinition headClass scope name =
     -- resolved method name comes from the resolved class name.
     classMethod classGlobal = globalTerm (globalNamePackage classGlobal) (globalNameModule classGlobal) (unqualifiedNameOccurrence name)
     -- A module can export a class with only some of its methods. Another
-    -- import can give a different method of the class as a plain name.
+    -- import can give a different method of the class without the class.
     -- The binder then names that method, as in GHC (Haskell 2010 4.3.2).
     -- For example, carray imports MArray from Data.Array.MArray and
-    -- unsafeRead from Data.Array.Base.
+    -- unsafeRead from Data.Array.Base. A term of the module of the class
+    -- that is not a method stays an error.
     methodInScope classGlobal =
-      any (\candidate -> lookupTerm rendered candidate == Found (classMethod classGlobal)) (scope : Map.elems (scopeQualifiedModules scope))
+      let method = classMethod classGlobal
+       in any
+            (\candidate -> lookupTerm rendered candidate == Found method && Set.member method (scopeMethodEntities candidate))
+            (scope : Map.elems (scopeQualifiedModules scope))
     classInScope className resolvedClass =
       any (\candidate -> lookupType className candidate == Found resolvedClass) (scope : Map.elems (scopeQualifiedModules scope))
     classMethodLists className resolvedClass =
