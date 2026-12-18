@@ -5,8 +5,8 @@
 - Total Extensions: 91
 - Supported: 73
 - In Progress: 18
-- Fixtures (eval): 800
-- Fixtures (fc): 720
+- Fixtures (eval): 813
+- Fixtures (fc): 724
 
 ## Extension Status
 
@@ -15,10 +15,10 @@
 | AllowAmbiguousTypes        |   🟢    | 13/13         |
 | ApplicativeDo              |   🟢    | 2/2           |
 | Arrows                     |   🟢    | 5/5           |
-| BangPatterns               |   🟢    | 20/20         |
+| BangPatterns               |   🟢    | 23/23         |
 | BlockArguments             |   🟢    | 2/2           |
 | CApiFFI                    |   🟢    | 4/4           |
-| ConstraintKinds            |   🟢    | 33/33         |
+| ConstraintKinds            |   🟢    | 34/34         |
 | DataKinds                  |   🟡    | 107/108       |
 | DefaultSignatures          |   🟢    | 11/11         |
 | DeriveAnyClass             |   🟢    | 7/7           |
@@ -38,11 +38,11 @@
 | ExplicitNamespaces         |   🟢    | 4/4           |
 | ExtendedDefaultRules       |   🟢    | 1/1           |
 | ExtendedLiterals           |   🟢    | 13/13         |
-| FlexibleContexts           |   🟢    | 41/41         |
+| FlexibleContexts           |   🟢    | 42/42         |
 | FlexibleInstances          |   🟡    | 67/68         |
-| ForeignFunctionInterface   |   🟢    | 48/48         |
+| ForeignFunctionInterface   |   🟢    | 49/49         |
 | FunctionalDependencies     |   🟢    | 32/32         |
-| GADTs                      |   🟡    | 169/170       |
+| GADTs                      |   🟡    | 170/171       |
 | GADTSyntax                 |   🟢    | 2/2           |
 | GeneralizedNewtypeDeriving |   🟢    | 23/23         |
 | GHCForeignImportPrim       |   🟢    | 7/7           |
@@ -51,9 +51,9 @@
 | ImpredicativeTypes         |   🔴    | 0/1           |
 | InstanceSigs               |   🟢    | 3/3           |
 | InterruptibleFFI           |   🟢    | 1/1           |
-| KindSignatures             |   🟢    | 105/105       |
+| KindSignatures             |   🟢    | 106/106       |
 | LambdaCase                 |   🟢    | 7/7           |
-| MagicHash                  |   🟡    | 394/395       |
+| MagicHash                  |   🟡    | 401/402       |
 | MonadComprehensions        |   🟢    | 3/3           |
 | MonoLocalBinds             |   🟢    | 1/1           |
 | MultiParamTypeClasses      |   🟢    | 51/51         |
@@ -70,12 +70,12 @@
 | ParallelListComp           |   🟢    | 1/1           |
 | PartialTypeSignatures      |   🟢    | 2/2           |
 | PatternSynonyms            |   🟢    | 35/35         |
-| PolyKinds                  |   🟢    | 124/124       |
+| PolyKinds                  |   🟢    | 125/125       |
 | PostfixOperators           |   🟢    | 1/1           |
 | QualifiedDo                |   🔴    | 0/2           |
 | QuantifiedConstraints      |   🟢    | 6/6           |
 | QuasiQuotes                |   🟢    | 1/1           |
-| RankNTypes                 |   🟡    | 74/75         |
+| RankNTypes                 |   🟡    | 76/77         |
 | RebindableSyntax           |   🟢    | 32/32         |
 | RecordWildCards            |   🟢    | 2/2           |
 | RecursiveDo                |   🟢    | 17/17         |
@@ -94,12 +94,12 @@
 | TypeApplications           |   🟡    | 30/31         |
 | TypeFamilies               |   🟡    | 156/157       |
 | TypeFamilyDependencies     |   🟢    | 2/2           |
-| TypeOperators              |   🟢    | 137/137       |
+| TypeOperators              |   🟢    | 138/138       |
 | UnboxedSums                |   🟢    | 12/12         |
-| UnboxedTuples              |   🟢    | 118/118       |
+| UnboxedTuples              |   🟢    | 120/120       |
 | UndecidableInstances       |   🟢    | 36/36         |
 | UndecidableSuperClasses    |   🟢    | 6/6           |
 | UnliftedDatatypes          |   🟢    | 1/1           |
-| UnliftedFFITypes           |   🟢    | 2/2           |
-| UnliftedNewtypes           |   🟢    | 4/4           |
+| UnliftedFFITypes           |   🟢    | 3/3           |
+| UnliftedNewtypes           |   🟢    | 5/5           |
 | ViewPatterns               |   🟢    | 20/20         |
