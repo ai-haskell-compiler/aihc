@@ -1,0 +1,23 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Applicative (ZipList (..))
+    import Prelude
+
+    main :: IO ()
+    main = do
+      print (ZipList [1 :: Int, 2])
+      print (Just (ZipList "ab"))
+      print (read "ZipList {getZipList = [3,4]}" :: ZipList Int)
+      print (read " ( ZipList { getZipList = \"xy\" } ) " :: ZipList Char)
+expression: main
+stdout: |
+  ZipList {getZipList = [1,2]}
+  Just (ZipList {getZipList = "ab"})
+  ZipList {getZipList = [3,4]}
+  ZipList {getZipList = "xy"}
+output: |
+  ()
+status: pass
+reason: base derives Show and Read for ZipList, and the serialise tests show ZipList values
