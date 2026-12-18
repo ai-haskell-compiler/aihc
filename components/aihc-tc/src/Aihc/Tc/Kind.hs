@@ -35,6 +35,8 @@ module Aihc.Tc.Kind
     prenexKindForalls,
     surfaceContextToPreds,
     takeVisibleArgumentKinds,
+    expandResultKindArrows,
+    hasPendingSynonymResult,
     tyConKindFromParams,
     tyConKindFromParamsWith,
     runtimeRepOrLifted,
@@ -353,6 +355,40 @@ visibleDependentKind tvEnv position ty =
       body <- kindFromSurfaceType tvEnv ty
       let (nestedTyVars, body') = prenexKindForalls body
       pure (nestedTyVars, [], body')
+
+-- | Expand a type synonym in the result of a kind when the expansion is a
+-- kind arrow. The arrows of a kind give the visible arguments of a type
+-- constructor. With @type Fun a b = a -> b -> Type@, the kind @(a -> b) ->
+-- Fun a b@ has three visible arguments. A result synonym that does not
+-- expand to an arrow, as @Type@, stays as it is. A synonym whose body is not
+-- registered yet also stays as it is (see 'hasPendingSynonymResult').
+expandResultKindArrows :: TcType -> TcM TcType
+expandResultKindArrows kind =
+  case kind of
+    TcForAllTy tyVar body -> TcForAllTy tyVar <$> expandResultKindArrows body
+    TcFunTy argument result -> TcFunTy argument <$> expandResultKindArrows result
+    TcTyConApp {} -> do
+      expanded <- expandTcTypeSynonyms Set.empty kind
+      case expanded of
+        TcFunTy {} -> expandResultKindArrows expanded
+        TcForAllTy {} -> expandResultKindArrows expanded
+        _ -> pure kind
+    _ -> pure kind
+
+-- | Whether the result of a kind is a type synonym whose body is not
+-- registered yet. The headers of a declaration group come before the
+-- synonym bodies of the group. Thus, a header cannot expand such a result.
+hasPendingSynonymResult :: TcType -> TcM Bool
+hasPendingSynonymResult kind =
+  case kind of
+    TcForAllTy _ body -> hasPendingSynonymResult body
+    TcFunTy _ result -> hasPendingSynonymResult result
+    TcTyConApp tyCon _ _ -> do
+      maybeInfo <- lookupTyConByIdentity tyCon
+      pure $ case maybeInfo >>= tciTypeSynonym of
+        Just synonym -> isNothing (tsiBody synonym)
+        Nothing -> False
+    _ -> pure False
 
 prenexKindForalls :: TcType -> ([TyVarId], TcType)
 prenexKindForalls kind =
