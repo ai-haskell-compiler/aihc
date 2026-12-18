@@ -521,12 +521,14 @@ quotedTypeName ty =
     _ -> resolvedBuiltinTypeName ty
 
 -- | The Template Haskell name of a built-in type constructor: a boxed
--- tuple type, such as @()@ or @(,)@, or the list type @[]@. The resolver
--- gives these types no package. Thus, the name is in the package
--- @ghc-prim@, as in GHC. A tuple name comes from @tupleTypeName@ of the
--- library. The list name has the text @[]@, because the type facts of the
--- compiler give that text to the list type. The compiler changes the
--- package of these names to the package that has the built-in types.
+-- tuple type, such as @()@ or @(,)@, the list type @[]@, or the function
+-- type @(->)@. The resolver gives these types no package. Thus, the name
+-- is in the package @ghc-prim@, as in GHC. A tuple name comes from
+-- @tupleTypeName@ of the library. The list name has the text @[]@,
+-- because the type facts of the compiler give that text to the list type.
+-- The compiler changes the package of these names to the package that has
+-- the built-in types. GHC gives the function type the name @->@ of
+-- @GHC.Types@. A splice result changes that name to @ArrowT@.
 builtinTypeName :: Type -> Maybe Expr
 builtinTypeName ty =
   case ty of
@@ -534,6 +536,7 @@ builtinTypeName ty =
     TBuiltinCon (BuiltinTuple Boxed size) Unpromoted -> Just (arity (toInteger size))
     TList Unpromoted [] -> Just list
     TBuiltinCon BuiltinList Unpromoted -> Just list
+    TBuiltinCon BuiltinArrow Unpromoted -> Just (call "mkNameG_tc" (map stringLiteral ["ghc-prim", "GHC.Types", "->"]))
     _ -> Nothing
   where
     arity size = call "tupleTypeName" [integer size]

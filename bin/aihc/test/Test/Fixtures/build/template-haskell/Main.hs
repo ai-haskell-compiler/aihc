@@ -367,6 +367,9 @@ main = do
   -- A splice reads the facts of the unit type, a tuple type, and the list
   -- type. The name quote of a tuple type is the name that the library gives.
   putStrLn $(do TyConI (DataD _ _ unit _ _ _) <- reify ''(); TyConI (DataD _ _ pair _ _ _) <- reify ''(,); TyConI (DataD _ _ _ _ list _) <- reify ''[]; litE (stringL (show (length unit, length pair, length list, ''(,) == tupleTypeName 2))))
+  -- The name quote of the function type is the name that GHC gives. A
+  -- splice result with that name is the function type.
+  print ($(sigE [|negate|] (appT (appT (conT ''(->)) [t|Int|]) [t|Int|])) 5, show ''(->))
   -- A type quote in a splice gives the type of a signature.
   print (pairWithText 4)
   runQ forallQuote >>= print . forallQuoteForm

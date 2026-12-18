@@ -173,6 +173,8 @@ fromSplice (splice, original) prim =
 --   an operator chain in the element apart from the application.
 -- * The constructor @(#,#)@ of an unboxed tuple of @GHC.Types@ becomes
 --   @Tuple2#@, the name that the core library gives it.
+-- * The type constructor @->@ of @GHC.Types@, which @''(->)@ gives,
+--   becomes @ArrowT@. The core library does not declare that name.
 builtinNames :: Tree -> Tree
 builtinNames tree =
   case tree of
@@ -181,6 +183,7 @@ builtinNames tree =
         not (T.null commas),
         T.all (== ',') commas ->
           TreeNode "Name" [TreeNode "OccName" [TreeString ("Tuple" <> T.pack (show (T.length commas + 1)) <> "#")], flavour]
+    TreeNode "ConT" [name] | name == primName "TcClsName" "GHC.Types" "->" -> TreeNode "ArrowT" []
     TreeNode "StarT" [] -> TreeNode "ConT" [primName "TcClsName" "GHC.Types" "Type"]
     TreeNode "ConstraintT" [] -> TreeNode "ConT" [primName "TcClsName" "GHC.Types" "Constraint"]
     TreeNode "TupleT" [TreeInteger 1] -> TreeNode "ConT" [primName "TcClsName" "GHC.Tuple" "Solo"]
