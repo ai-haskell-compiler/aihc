@@ -11,7 +11,6 @@ module Control.Exception.Base
     ArithException (..),
     ErrorCall (.., ErrorCall),
     IOException,
-    IOError,
     ioError,
     ArrayException (..),
     AssertionFailed (..),
@@ -56,7 +55,6 @@ module Control.Exception.Base
     uninterruptibleMask_,
     MaskingState (..),
     getMaskingState,
-    interruptible,
     noMethodBindingError,
     patError,
     recConError,
@@ -67,7 +65,7 @@ where
 import GHC.CString (unpackCStringUtf8#)
 import GHC.Conc.Sync (throwTo)
 import GHC.Exception (ArithException (..), ErrorCall (..), Exception (..), SomeException (..), throw)
-import GHC.IO (MaskingState (..), bracket, catch, evaluate, finally, getMaskingState, interruptible, mask, mask_, onException, throwIO, uninterruptibleMask, uninterruptibleMask_)
+import GHC.IO (MaskingState (..), bracket, catch, evaluate, finally, getMaskingState, mask, mask_, onException, throwIO, uninterruptibleMask, uninterruptibleMask_)
 import GHC.IO.Exception
   ( AllocationLimitExceeded (..),
     ArrayException (..),
@@ -78,7 +76,6 @@ import GHC.IO.Exception
     CompactionFailed (..),
     Deadlock (..),
     FixIOException (..),
-    IOError,
     IOException,
     SomeAsyncException (..),
     asyncExceptionFromException,

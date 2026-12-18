@@ -47,13 +47,11 @@ module GHC.IO.Handle
     hGetContents',
     hPutChar,
     hPutStr,
-    hPutStrLn,
     hGetBuf,
     hGetBufNonBlocking,
     hPutBuf,
     hPutBufNonBlocking,
     hShow,
-    hGetBufSome,
     hSetNewlineMode,
     Newline (..),
     NewlineMode (..),
@@ -73,7 +71,7 @@ import GHC.IO.Buffer (Buffer (..), BufferState (..), newCharBuffer)
 import GHC.IO.Encoding.Types (TextEncoding)
 import GHC.IO.Encoding.UTF8 (utf8)
 import GHC.IO.Handle.Internals
-import GHC.IO.Handle.Text (hGetBuf, hGetBufNonBlocking, hGetBufSome, hGetChar, hGetContents, hGetContents', hGetLine, hPutBuf, hPutBufNonBlocking, hPutChar, hPutStr, hPutStrLn, hWaitForInput)
+import GHC.IO.Handle.Text (hGetBuf, hGetBufNonBlocking, hGetChar, hGetContents, hGetContents', hGetLine, hPutBuf, hPutBufNonBlocking, hPutChar, hPutStr, hWaitForInput)
 import GHC.IO.Handle.Types
 import GHC.IO.StdHandles (stdin)
 import GHC.IORef (readIORef, writeIORef)

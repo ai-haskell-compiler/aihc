@@ -15,7 +15,7 @@ where
 
 import Data.Semigroup.Internal (Monoid (..), Semigroup (..))
 import GHC.Err (errorWithoutStackTrace)
-import GHC.IO (ST (..))
+import GHC.Prim.IO (ST (..))
 import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..))
 import GHC.Prim (RealWorld, State#, newMutVar#, noDuplicate#, readMutVar#, realWorld#, writeMutVar#)
 import GHC.Prim.MonadFix (MonadFix (..))

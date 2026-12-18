@@ -17,7 +17,8 @@ module GHC.Prim.Base
   )
 where
 
-import GHC.Prim (RealWorld, State#, divInt#)
+import GHC.Classes (divInt#)
+import GHC.Prim (RealWorld, State#)
 import GHC.Prim.IO (IO (..))
 import GHC.Types (Char, List (..), Type)
 

@@ -24,7 +24,9 @@ module Prelude
     Eq (..),
     Functor (..),
     Fractional (..),
-    Floating (..),
+    -- GHC does not export expm1, log1p, log1pexp, and log1mexp from the
+    -- Prelude. Numeric exports them.
+    Floating (pi, exp, log, sqrt, (**), logBase, sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, asinh, acosh, atanh),
     Float,
     Double,
     IO,
@@ -41,7 +43,7 @@ module Prelude
     Real (..),
     RealFrac (..),
     RealFloat (..),
-    Read (..),
+    Read (readsPrec, readList),
     ReadS,
     Show (..),
     ShowS,

@@ -1049,10 +1049,7 @@ bangType b t = do
   pure (b', t')
 
 varBangType :: (Quote m) => Name -> m BangType -> m VarBangType
-varBangType v bt = addVariableToBangType v <$> bt
-
-addVariableToBangType :: Name -> BangType -> VarBangType
-addVariableToBangType v (b, t) = (v, b, t)
+varBangType v bt = (\(b, t) -> (v, b, t)) <$> bt
 
 strictType :: (Quote m) => m Strict -> m Type -> m StrictType
 strictType = bangType
@@ -1246,13 +1243,6 @@ appsE :: (Quote m) => [m Exp] -> m Exp
 appsE [] = error "appsE []"
 appsE (x : xs) = foldl appE x xs
 
-numbered :: [a] -> [(Int, a)]
-numbered = numberFrom 0
-
-numberFrom :: Int -> [a] -> [(Int, a)]
-numberFrom _ [] = []
-numberFrom i (x : xs) = (i, x) : numberFrom (i + 1) xs
-
 -- | pure the Module at the place of splicing.  Can be used as an
 -- input for 'reifyModule'.
 thisModule :: Q Module
@@ -1326,7 +1316,7 @@ funD_doc ::
   Q Dec
 funD_doc nm cs mfun_doc arg_docs = do
   qAddModFinalizer $
-    sequence_ (argumentDocActions nm (numbered arg_docs))
+    mapM_ (\(i, arg_doc) -> maybe (pure ()) (putDoc (ArgDoc nm i)) arg_doc) (zip [0 ..] arg_docs)
   let dec = funD nm cs
   case mfun_doc of
     Just fun_doc -> withDecDoc fun_doc dec
@@ -1347,7 +1337,7 @@ dataD_doc ::
   Q Dec
 dataD_doc ctxt tc tvs ksig cons_with_docs derivs mdoc = do
   qAddModFinalizer $ mapM_ docCons cons_with_docs
-  let dec = dataD ctxt tc tvs ksig (map documentationConstructor cons_with_docs) derivs
+  let dec = dataD ctxt tc tvs ksig (map (\(con, _, _) -> con) cons_with_docs) derivs
   maybe dec (flip withDecDoc dec) mdoc
 
 -- | Variant of 'newtypeD' that attaches Haddock documentation.
@@ -1381,7 +1371,7 @@ typeDataD_doc ::
   Q Dec
 typeDataD_doc tc tvs ksig cons_with_docs mdoc = do
   qAddModFinalizer $ mapM_ docCons cons_with_docs
-  let dec = typeDataD tc tvs ksig (map documentationConstructor cons_with_docs)
+  let dec = typeDataD tc tvs ksig (map (\(con, _, _) -> con) cons_with_docs)
   maybe dec (flip withDecDoc dec) mdoc
 
 -- | Variant of 'dataInstD' that attaches Haddock documentation.
@@ -1405,7 +1395,7 @@ dataInstD_doc ctxt mb_bndrs ty ksig cons_with_docs derivs mdoc = do
           mb_bndrs
           ty
           ksig
-          (map documentationConstructor cons_with_docs)
+          (map (\(con, _, _) -> con) cons_with_docs)
           derivs
   maybe dec (flip withDecDoc dec) mdoc
 
@@ -1440,7 +1430,7 @@ patSynD_doc ::
   Q Dec
 patSynD_doc name args dir pat mdoc arg_docs = do
   qAddModFinalizer $
-    sequence_ (argumentDocActions name (numbered arg_docs))
+    mapM_ (\(i, arg_doc) -> maybe (pure ()) (putDoc (ArgDoc name i)) arg_doc) (zip [0 ..] arg_docs)
   let dec = patSynD name args dir pat
   maybe dec (flip withDecDoc dec) mdoc
 
@@ -1449,42 +1439,17 @@ docCons :: (Q Con, Maybe String, [Maybe String]) -> Q ()
 docCons (c, md, arg_docs) = do
   c' <- c
   -- Attach docs to the constructors
-  sequence_ (declarationDocActions md (get_cons_names c'))
+  case md of
+    Just doc -> mapM_ (\name -> putDoc (DeclDoc name) doc) (get_cons_names c')
+    Nothing -> pure ()
   -- Attach docs to the arguments
   case c' of
     -- Record selector documentation isn't stored in the argument map,
     -- but in the declaration map instead
     RecC _ var_bang_types ->
-      sequence_ (recordFieldDocActions arg_docs var_bang_types)
+      mapM_
+        (\(arg_doc, (name, _, _)) -> maybe (pure ()) (putDoc (DeclDoc name)) arg_doc)
+        (zip arg_docs var_bang_types)
     _ ->
-      sequence_ (constructorArgumentDocActions (get_cons_names c') (numbered arg_docs))
+      mapM_ (\name -> mapM_ (\(i, arg_doc) -> maybe (pure ()) (putDoc (ArgDoc name i)) arg_doc) (zip [0 ..] arg_docs)) (get_cons_names c')
 
-argumentDocActions :: Name -> [(Int, Maybe String)] -> [Q ()]
-argumentDocActions _ [] = []
-argumentDocActions name ((index, maybeDoc) : rest) =
-  case maybeDoc of
-    Just doc -> putDoc (ArgDoc name index) doc : argumentDocActions name rest
-    Nothing -> argumentDocActions name rest
-
-declarationDocActions :: Maybe String -> [Name] -> [Q ()]
-declarationDocActions Nothing _ = []
-declarationDocActions (Just doc) names = map (putDeclarationDoc doc) names
-
-putDeclarationDoc :: String -> Name -> Q ()
-putDeclarationDoc doc name = putDoc (DeclDoc name) doc
-
-recordFieldDocActions :: [Maybe String] -> [VarBangType] -> [Q ()]
-recordFieldDocActions [] _ = []
-recordFieldDocActions _ [] = []
-recordFieldDocActions (maybeDoc : docs) ((name, _, _) : fields) =
-  case maybeDoc of
-    Just doc -> putDoc (DeclDoc name) doc : recordFieldDocActions docs fields
-    Nothing -> recordFieldDocActions docs fields
-
-constructorArgumentDocActions :: [Name] -> [(Int, Maybe String)] -> [Q ()]
-constructorArgumentDocActions [] _ = []
-constructorArgumentDocActions (name : names) docs =
-  argumentDocActions name docs ++ constructorArgumentDocActions names docs
-
-documentationConstructor :: (Q Con, Maybe String, [Maybe String]) -> Q Con
-documentationConstructor (constructor, _, _) = constructor

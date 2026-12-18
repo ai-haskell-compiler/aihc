@@ -72,11 +72,11 @@ import GHC.Prim
     indexArray#,
     newArray#,
     readArray#,
-    sameMutableArray#,
     unsafeFreezeArray#,
     unsafeThawArray#,
     writeArray#,
   )
+import GHC.Prim.PtrEq (sameMutableArray#)
 import GHC.ST (ST (..), STRep, runST)
 import GHC.Types (Type)
 import Prelude

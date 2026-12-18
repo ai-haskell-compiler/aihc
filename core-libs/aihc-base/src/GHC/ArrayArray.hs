@@ -32,6 +32,8 @@ module GHC.ArrayArray
 where
 
 import GHC.Prim
+import Aihc.Prim.Ops (unsafeCoerce#)
+import GHC.Prim.PtrEq (sameMutableArray#)
 import GHC.Types (Type, UnliftedType)
 
 -- | An immutable array of unlifted arrays.

@@ -98,8 +98,6 @@ module GHC.Prim
     control0#,
     casMutVar#,
     Char#,
-    compareInt#,
-    divInt#,
     copyByteArray#,
     copyAddrToByteArray#,
     Double#,
@@ -167,7 +165,6 @@ module GHC.Prim
     casSmallArray#,
     unsafeFreezeSmallArray#,
     unsafeThawSmallArray#,
-    sameSmallMutableArray#,
     sizeofSmallArray#,
     sizeofSmallMutableArray#,
     getSizeofSmallMutableArray#,
@@ -178,8 +175,6 @@ module GHC.Prim
     freezeSmallArray#,
     thawSmallArray#,
     shrinkSmallMutableArray#,
-    resizeSmallMutableArray#,
-    sameMVar#,
     isEmptyMVar#,
     tryTakeMVar#,
     tryPutMVar#,
@@ -223,7 +218,6 @@ module GHC.Prim
     compactAllocateBlock#,
     compactFixupPointers#,
     anyToAddr#,
-    aihcInfoSource#,
     addrToAny#,
     aihcCompactAdd#,
     aihcCompactAddWithSharing#,
@@ -240,18 +234,12 @@ module GHC.Prim
     readTVar#,
     readTVarIO#,
     writeTVar#,
-    sameTVar#,
-    stmBegin#,
-    stmCommit#,
-    stmAbort#,
-    stmActive#,
     myThreadId#,
     killThread#,
     maskAsyncExceptions#,
     maskUninterruptible#,
     unmaskAsyncExceptions#,
     getMaskingState#,
-    newDelayTVar#,
     newAlignedPinnedByteArray#,
     newArray#,
     newByteArray#,
@@ -287,9 +275,7 @@ module GHC.Prim
     reallyUnsafePtrEquality#,
     Proxy#,
     proxy#,
-    runRW#,
     keepAlive#,
-    seq#,
     spark#,
     readWordArray#,
     realWorld#,
@@ -298,8 +284,6 @@ module GHC.Prim
     readMutVar#,
     resizeMutableByteArray#,
     seq,
-    sameMutVar#,
-    sameMutableArray#,
     shrinkMutableByteArray#,
     sizeofByteArray#,
     subIntC#,
@@ -329,7 +313,6 @@ module GHC.Prim
     uncheckedShiftRLWord32#,
     uncheckedShiftL64#,
     uncheckedShiftRL64#,
-    unsafeCoerce#,
     word2Int#,
     word8ToWord#,
     word32ToWord#,
@@ -384,7 +367,6 @@ module GHC.Prim
     writeWord8OffAddrAsWord64#,
     writeWord8OffAddrAsFloat#,
     writeWord8OffAddrAsDouble#,
-    cstringLength#,
     compareByteArrays#,
     copyMutableByteArray#,
     copyByteArrayToAddr#,
@@ -406,7 +388,6 @@ module GHC.Prim
     (<=#),
     (/=#),
     touch#,
-    sameMutableByteArray#,
     setByteArray#,
     indexAddrArray#,
     indexDoubleArray#,
@@ -817,10 +798,6 @@ infixr 0 `seq`
 
 foreign import prim realWorld# :: State# RealWorld
 
--- | Apply a state transformer to the real world token. The result can have
--- any runtime representation.
-foreign import prim runRW# :: forall (r :: RuntimeRep) (o :: TYPE r). (State# RealWorld -> o) -> o
-
 -- | Run the continuation while the first argument stays reachable. The
 -- collector uses explicit root lists, so keeping the value alive costs no
 -- code and this is the continuation applied to the state token.
@@ -866,11 +843,6 @@ foreign import prim anyToAddr# :: a -> State# RealWorld -> (# State# RealWorld, 
 foreign import prim addrToAny# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). Addr# -> (# a #)
 
 foreign import prim aihcCompactCanCopy# :: Any -> State# RealWorld -> (# State# RealWorld, Int# #)
-
--- | The entry of the info table map for the info table of a value, after
--- its indirections, or the null address. The entry is in static memory, so
--- the address stays valid. The value is not evaluated.
-foreign import prim aihcInfoSource# :: a -> State# RealWorld -> (# State# RealWorld, Addr# #)
 
 foreign import prim aihcCompactNextPointer# :: Any -> Int# -> State# RealWorld -> (# State# RealWorld, Int# #)
 
@@ -971,10 +943,6 @@ compactCopyFields failure region copies source copy start state =
 foreign import prim makeStableName# :: a -> State# RealWorld -> (# State# RealWorld, StableName# a #)
 
 foreign import prim stableNameToInt# :: StableName# a -> Int#
-
-foreign import prim compareInt# :: Int# -> Int# -> Int#
-
-foreign import prim divInt# :: Int# -> Int# -> Int#
 
 foreign import prim quotInt# :: Int# -> Int# -> Int#
 
@@ -1420,8 +1388,6 @@ foreign import prim takeMVar# :: forall {l :: Levity} d (a :: TYPE ('BoxedRep l)
 
 foreign import prim putMVar# :: forall {l :: Levity} d (a :: TYPE ('BoxedRep l)). MVar# d a -> a -> State# d -> State# d
 
-foreign import prim sameMVar# :: forall {l :: Levity} d (a :: TYPE ('BoxedRep l)). MVar# d a -> MVar# d a -> Int#
-
 foreign import prim isEmptyMVar# :: forall {l :: Levity} d (a :: TYPE ('BoxedRep l)). MVar# d a -> State# d -> (# State# d, Int# #)
 
 -- | Take the contents when the variable is full. The flag is @0#@ when the
@@ -1444,8 +1410,6 @@ foreign import prim writeMutVar# :: forall {l :: Levity} d (a :: TYPE ('BoxedRep
 -- fails; the final field is the value left in the mutable variable.
 foreign import prim casMutVar# :: forall {l :: Levity} d (a :: TYPE ('BoxedRep l)). MutVar# d a -> a -> a -> State# d -> (# State# d, Int#, a #)
 
-foreign import prim sameMutVar# :: forall {l :: Levity} d (a :: TYPE ('BoxedRep l)). MutVar# d a -> MutVar# d a -> Int#
-
 foreign import prim newArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)) d. Int# -> a -> State# d -> (# State# d, MutableArray# d a #)
 
 foreign import prim indexArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). Array# a -> Int# -> (# a #)
@@ -1459,8 +1423,6 @@ foreign import prim casArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)) 
 foreign import prim unsafeFreezeArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)) d. MutableArray# d a -> State# d -> (# State# d, Array# a #)
 
 foreign import prim unsafeThawArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)) d. Array# a -> State# d -> (# State# d, MutableArray# d a #)
-
-foreign import prim sameMutableArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)) d. MutableArray# d a -> MutableArray# d a -> Int#
 
 foreign import prim copyArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)) d. Array# a -> Int# -> MutableArray# d a -> Int# -> Int# -> State# d -> State# d
 
@@ -1493,8 +1455,6 @@ foreign import prim unsafeFreezeSmallArray# :: forall {l :: Levity} d (a :: TYPE
 
 foreign import prim unsafeThawSmallArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)) d. SmallArray# a -> State# d -> (# State# d, SmallMutableArray# d a #)
 
-foreign import prim sameSmallMutableArray# :: forall {l :: Levity} d (a :: TYPE ('BoxedRep l)). SmallMutableArray# d a -> SmallMutableArray# d a -> Int#
-
 foreign import prim sizeofSmallArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). SmallArray# a -> Int#
 
 foreign import prim sizeofSmallMutableArray# :: forall {l :: Levity} d (a :: TYPE ('BoxedRep l)). SmallMutableArray# d a -> Int#
@@ -1514,10 +1474,6 @@ foreign import prim freezeSmallArray# :: forall {l :: Levity} d (a :: TYPE ('Box
 foreign import prim thawSmallArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)) d. SmallArray# a -> Int# -> Int# -> State# d -> (# State# d, SmallMutableArray# d a #)
 
 foreign import prim shrinkSmallMutableArray# :: forall {l :: Levity} d (a :: TYPE ('BoxedRep l)). SmallMutableArray# d a -> Int# -> State# d -> State# d
-
-foreign import prim resizeSmallMutableArray# :: forall {l :: Levity} d (a :: TYPE ('BoxedRep l)). SmallMutableArray# d a -> Int# -> a -> State# d -> (# State# d, SmallMutableArray# d a #)
-
-foreign import prim sameMutableByteArray# :: MutableByteArray# d -> MutableByteArray# d -> Int#
 
 foreign import prim newByteArray# :: Int# -> State# d -> (# State# d, MutableByteArray# d #)
 
@@ -1742,8 +1698,6 @@ foreign import prim writeWord8OffAddrAsWord64# :: Addr# -> Int# -> Word64# -> St
 foreign import prim writeWord8OffAddrAsFloat# :: Addr# -> Int# -> Float# -> State# d -> State# d
 
 foreign import prim writeWord8OffAddrAsDouble# :: Addr# -> Int# -> Double# -> State# d -> State# d
-
-foreign import prim cstringLength# :: Addr# -> Int#
 
 foreign import prim compareByteArrays# :: ByteArray# -> Int# -> ByteArray# -> Int# -> Int# -> Int#
 
@@ -2174,19 +2128,6 @@ foreign import prim readTVarIO# :: TVar# d a -> State# d -> (# State# d, a #)
 
 foreign import prim writeTVar# :: TVar# d a -> a -> State# d -> State# d
 
-foreign import prim sameTVar# :: TVar# d a -> TVar# d a -> Int#
-
--- | Begin a transaction or a nested savepoint of the current thread. A
--- commit gives one when it applied the writes and zero when a read no
--- longer holds. An abort gives one when every read still holds.
-foreign import prim stmBegin# :: State# RealWorld -> State# RealWorld
-
-foreign import prim stmCommit# :: State# RealWorld -> (# State# RealWorld, Int# #)
-
-foreign import prim stmAbort# :: State# RealWorld -> (# State# RealWorld, Int# #)
-
-foreign import prim stmActive# :: State# RealWorld -> (# State# RealWorld, Int# #)
-
 -- | Weak pointers retain their value until explicit finalization.
 -- The collector does not schedule automatic finalizers.
 type Weak# :: forall (l :: Levity). TYPE ('BoxedRep l) -> UnliftedType
@@ -2270,8 +2211,6 @@ addWeakCellFinalizer weak action state = case readMutVar# weak state of
        in case writeMutVar# weak (WeakLive value finalizer runAll) next of
             written -> (# written, 1# #)
     WeakDead -> (# next, 0# #)
-
-foreign import prim newDelayTVar# :: Int# -> a -> a -> State# RealWorld -> (# State# RealWorld, TVar# RealWorld a #)
 
 foreign import prim indexWord8ArrayAsChar# :: ByteArray# -> Int# -> Char#
 

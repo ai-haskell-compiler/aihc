@@ -132,3 +132,5 @@ utf8Continue address index offset remaining accumulated =
             (offset +# 1#)
             (remaining -# 1#)
             (accumulated *# 64# +# (continuation -# 128#))
+
+foreign import prim cstringLength# :: Addr# -> Int#

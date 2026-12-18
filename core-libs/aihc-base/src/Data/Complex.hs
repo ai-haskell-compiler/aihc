@@ -16,6 +16,7 @@ import Data.Foldable (Foldable (..))
 import Data.Functor.Classes (Eq1 (..))
 import Foreign.Ptr (castPtr)
 import Foreign.Storable (Storable (..))
+import GHC.Float (Floating (..))
 import Prelude
 
 infix 6 :+

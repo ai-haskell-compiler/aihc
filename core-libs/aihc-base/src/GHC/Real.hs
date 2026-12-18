@@ -57,7 +57,6 @@ import GHC.Internal.Num (Num (..))
 import GHC.Prim
   ( Int#,
     Word#,
-    divInt#,
     int16ToInt#,
     int2Word#,
     int32ToInt#,
@@ -89,6 +88,7 @@ import GHC.Prim
     (<#),
     (==#),
   )
+import GHC.Classes (divInt#)
 import GHC.Prim.Real (Fractional (..), Ratio (..), Rational)
 import GHC.Show (ShowS, showChar, showParen)
 import GHC.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))

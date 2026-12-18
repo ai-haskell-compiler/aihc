@@ -16,7 +16,6 @@ import GHC.Internal.Integer (Integer, compareInteger#, eqInteger#)
 import GHC.Prim
   ( Int#,
     Word#,
-    compareInt#,
     eqWord#,
     eqWord16#,
     eqWord32#,
@@ -53,6 +52,7 @@ import GHC.Prim
     (>#),
     (>=#),
   )
+import GHC.Classes (compareInt#)
 import GHC.Prim.Base (List (..), Maybe (..))
 import GHC.Tuple (Solo (..))
 import GHC.Types (Bool (..), Char (..), Ordering (..), isTrue#)

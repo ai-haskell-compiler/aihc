@@ -47,6 +47,15 @@ module GHC.Base
     shift_mask,
     breakpoint,
     breakpointCond,
+    cstringLength#,
+    runRW#,
+    seq#,
+    sameMVar#,
+    sameMutVar#,
+    sameMutableArray#,
+    sameMutableByteArray#,
+    sameSmallMutableArray#,
+    sameTVar#,
   )
 where
 
@@ -59,10 +68,15 @@ import GHC.Char (eqChar, neChar)
 import GHC.Exception.Type (Exception (toException))
 import GHC.IO (IO (..), unIO)
 import GHC.IO.Exception (userError)
-import GHC.Internal.Base
+-- GHC.Base of GHC does not export dataToTagLarge# and dataToTagSmall#.
+import GHC.Internal.Base hiding (dataToTagLarge#, dataToTagSmall#)
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))
 import GHC.Magic (inline, lazy, noinline, runRW#)
-import GHC.Prim (divInt#, quotInt#, raiseIO#, remInt#, (*#), (-#))
+import GHC.Prim (quotInt#, raiseIO#, remInt#, (*#), (-#))
+import Aihc.Prim.Ops (seq#)
+import GHC.CString (cstringLength#)
+import GHC.Classes (divInt#)
+import GHC.Prim.PtrEq (sameMVar#, sameMutVar#, sameMutableArray#, sameMutableByteArray#, sameSmallMutableArray#, sameTVar#)
 import GHC.Prim.String (eqString)
 
 -- | A value of an unknown type.

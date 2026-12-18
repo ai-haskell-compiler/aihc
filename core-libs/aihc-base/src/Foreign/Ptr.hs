@@ -5,8 +5,8 @@
 
 -- | Pointers, function pointers and integers that have the size of a pointer.
 module Foreign.Ptr
-  ( Ptr (..),
-    FunPtr (..),
+  ( Ptr,
+    FunPtr,
     nullPtr,
     nullFunPtr,
     castPtr,

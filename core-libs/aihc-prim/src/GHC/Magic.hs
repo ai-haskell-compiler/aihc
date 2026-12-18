@@ -16,8 +16,12 @@ module GHC.Magic
   )
 where
 
-import GHC.Prim (runRW#)
+import GHC.Prim (RealWorld, State#)
 import GHC.Types (RuntimeRep, TYPE)
+
+-- | Apply a state transformer to the real world token. The result can have
+-- any runtime representation.
+foreign import prim runRW# :: forall (r :: RuntimeRep) (o :: TYPE r). (State# RealWorld -> o) -> o
 
 -- | The value is returned unchanged. Inlining hints do not apply.
 inline :: a -> a

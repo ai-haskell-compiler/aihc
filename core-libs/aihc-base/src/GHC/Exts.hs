@@ -14,10 +14,6 @@ module GHC.Exts
     IsList (..),
     IsString (..),
     Char (..),
-    Int8 (..),
-    Int16 (..),
-    Int32 (..),
-    Int64 (..),
     FunPtr (..),
     Constraint,
     Any,
@@ -53,18 +49,23 @@ module GHC.Exts
     Float (..),
     Double (..),
     Word (..),
-    Word8 (..),
-    Word16 (..),
-    Word32 (..),
-    Word64 (..),
     isTrue#,
     unpackCString#,
     unpackAppendCString#,
     unpackFoldrCString#,
     unpackCStringUtf8#,
-    unpackAppendCStringUtf8#,
-    unpackFoldrCStringUtf8#,
     unpackNBytes#,
+    cstringLength#,
+    runRW#,
+    seq#,
+    unsafeCoerce#,
+    resizeSmallMutableArray#,
+    sameMVar#,
+    sameMutVar#,
+    sameMutableArray#,
+    sameMutableByteArray#,
+    sameSmallMutableArray#,
+    sameTVar#,
   )
 where
 
@@ -73,20 +74,22 @@ import Data.List (groupBy, sortBy)
 import Data.Ord (Down (..), comparing)
 import Data.String (IsString (..))
 import GHC.ArrayArray
-import GHC.CString (cstringLength#, unpackAppendCString#, unpackAppendCStringUtf8#, unpackCString#, unpackCStringUtf8#, unpackFoldrCString#, unpackFoldrCStringUtf8#, unpackNBytes#)
+import GHC.CString (cstringLength#, unpackAppendCString#, unpackCString#, unpackCStringUtf8#, unpackFoldrCString#, unpackNBytes#)
 import GHC.Exception.Type (Exception (toException))
 import GHC.IO.Exception (CompactionFailed (..))
-import GHC.Int (Int16 (..), Int32 (..), Int64 (..), Int8 (..))
 import GHC.Internal.Base (augment, build, dataToTag#, iShiftL#, iShiftRA#, iShiftRL#, shiftL#, shiftRL#)
 import GHC.Internal.Char (Char (..))
 import GHC.IsList (IsList (..))
-import GHC.Magic (inline, lazy, noinline, oneShot)
+import GHC.Magic (inline, lazy, noinline, oneShot, runRW#)
 import GHC.Magic.Dict (WithDict (withDict))
-import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#)
+-- GHC.Exts of GHC does not export dataToTagLarge# and dataToTagSmall#.
+import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#, dataToTagLarge#, dataToTagSmall#)
+import Aihc.Prim.Ops (resizeSmallMutableArray#, seq#, unsafeCoerce#)
+import GHC.Prim.PtrEq (sameMVar#, sameMutVar#, sameMutableArray#, sameMutableByteArray#, sameSmallMutableArray#, sameTVar#)
 import GHC.Prim qualified as Prim (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#)
 import GHC.Ptr (FunPtr (..), Ptr (..))
 import GHC.Types (Any, Bool (..), Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#)
-import GHC.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
+import GHC.Word (Word (..))
 import Prelude (Eq (..), Ord, all, errorWithoutStackTrace, otherwise)
 
 compactAdd# :: Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)

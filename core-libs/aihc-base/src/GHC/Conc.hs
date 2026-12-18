@@ -12,4 +12,5 @@ where
 
 import GHC.Conc.IO
 import GHC.Conc.Signal (HandlerFun, Signal, runHandlers, setHandler)
-import GHC.Conc.Sync
+-- GHC.Conc of GHC does not export these names of GHC.Conc.Sync.
+import GHC.Conc.Sync hiding (fromThreadId, modifyMVar_, showThreadId, threadLabel)

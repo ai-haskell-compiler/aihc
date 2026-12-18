@@ -1278,33 +1278,33 @@ mkName :: String -> Name
 --
 -- So we parse it from back to front
 mkName str = splitName [] (reverse str)
+  where
+    splitName :: String -> String -> Name
+    splitName occurrence reversedName =
+      case reversedName of
+        [] -> Name (mkOccName occurrence) NameS
+        '.' : remainder ->
+          if not (null occurrence) && isReversedModuleName remainder
+            then Name (mkOccName occurrence) (NameQ (mkModName (reverse remainder)))
+            else splitName ('.' : occurrence) remainder
+        character : remainder -> splitName (character : occurrence) remainder
 
-splitName :: String -> String -> Name
-splitName occurrence reversedName =
-  case reversedName of
-    [] -> Name (mkOccName occurrence) NameS
-    '.' : remainder ->
-      if not (null occurrence) && isReversedModuleName remainder
-        then Name (mkOccName occurrence) (NameQ (mkModName (reverse remainder)))
-        else splitName ('.' : occurrence) remainder
-    character : remainder -> splitName (character : occurrence) remainder
+    isReversedModuleName :: String -> Bool
+    isReversedModuleName reversedModuleName =
+      case break (== '.') reversedModuleName of
+        (component, remainder) ->
+          if null component
+            then False
+            else
+              if isUpper (last component) && all isModuleNameCharacter component
+                then case remainder of
+                  [] -> True
+                  _dot : nextComponent -> isReversedModuleName nextComponent
+                else False
 
-isReversedModuleName :: String -> Bool
-isReversedModuleName reversedModuleName =
-  case break (== '.') reversedModuleName of
-    (component, remainder) ->
-      if null component
-        then False
-        else
-          if isUpper (last component) && all isModuleNameCharacter component
-            then case remainder of
-              [] -> True
-              _dot : nextComponent -> isReversedModuleName nextComponent
-            else False
-
-isModuleNameCharacter :: Char -> Bool
-isModuleNameCharacter character =
-  isAlphaNum character || character == '_' || character == '\''
+    isModuleNameCharacter :: Char -> Bool
+    isModuleNameCharacter character =
+      isAlphaNum character || character == '_' || character == '\''
 
 -- | Only used internally
 mkNameU :: String -> Uniq -> Name
@@ -1376,18 +1376,18 @@ showName' ni nm =
 
     pnam = classifyName nms
 
--- True if we are function style, e.g. f, [], (,)
--- False if we are operator style, e.g. +, :+
-classifyName :: String -> Bool
-classifyName input =
-  case input of
-    [] -> False -- should not happen; the period operator is handled below
-    x : xs ->
-      if isAlpha x || (x `elem` "_[]()")
-        then case dropWhile (/= '.') xs of
-          _ : xs' -> classifyName xs'
-          [] -> True
-        else False
+    -- True if we are function style, e.g. f, [], (,)
+    -- False if we are operator style, e.g. +, :+
+    classifyName :: String -> Bool
+    classifyName input =
+      case input of
+        [] -> False -- should not happen; the period operator is handled below
+        x : xs ->
+          if isAlpha x || (x `elem` "_[]()")
+            then case dropWhile (/= '.') xs of
+              _ : xs' -> classifyName xs'
+              [] -> True
+            else False
 
 instance Show Name where
   show = showName
@@ -1419,42 +1419,17 @@ unboxedTupleTypeName n = mk_tup_name n TcClsName False
 mk_tup_name :: Int -> NameSpace -> Bool -> Name
 mk_tup_name n space boxed =
   Name
-    (mkOccName (tupleOccurrence n space boxed))
+    (mkOccName tupleOccurrence)
     (NameG space (mkPkgName "ghc-prim") (mkModName (if boxed then "GHC.Tuple" else "GHC.Types")))
-
-tupleOccurrence :: Int -> NameSpace -> Bool -> String
-tupleOccurrence n space boxed =
-  if n == 0 && space == TcClsName
-    then boxedString boxed "Unit" "Unit#"
-    else nonUnitTupleOccurrence n space boxed
-
-nonUnitTupleOccurrence :: Int -> NameSpace -> Bool -> String
-nonUnitTupleOccurrence n space boxed =
-  if n == 1
-    then soloOccurrence space boxed
-    else multipleTupleOccurrence n space boxed
-
-soloOccurrence :: NameSpace -> Bool -> String
-soloOccurrence space boxed =
-  if space == DataName
-    then boxedString boxed "MkSolo" "MkSolo#"
-    else boxedString boxed "Solo" "Solo#"
-
-multipleTupleOccurrence :: Int -> NameSpace -> Bool -> String
-multipleTupleOccurrence n space boxed =
-  if space == TcClsName
-    then "Tuple" ++ show n ++ boxedString boxed "" "#"
-    else tupleParens boxed (replicate (n - 1) ',')
-
-boxedString :: Bool -> String -> String -> String
-boxedString boxed boxedValue unboxedValue =
-  case boxed of
-    True -> boxedValue
-    False -> unboxedValue
-
-tupleParens :: Bool -> String -> String
-tupleParens boxed contents =
-  if boxed then "(" ++ contents ++ ")" else "(#" ++ contents ++ "#)"
+  where
+    tupleOccurrence
+      | n == 0 && space == TcClsName = boxedString "Unit" "Unit#"
+      | n == 1 && space == DataName = boxedString "MkSolo" "MkSolo#"
+      | n == 1 = boxedString "Solo" "Solo#"
+      | space == TcClsName = "Tuple" ++ show n ++ boxedString "" "#"
+      | otherwise = boxedString "(" "(#" ++ replicate (n - 1) ',' ++ boxedString ")" "#)"
+    boxedString boxedValue unboxedValue =
+      if boxed then boxedValue else unboxedValue
 
 -- Unboxed sum data and type constructors
 
@@ -1466,24 +1441,24 @@ unboxedSumTypeName :: SumArity -> Name
 
 unboxedSumDataName alt arity =
   if alt > arity
-    then error ("unboxedSumDataName: Index out of bounds." ++ sumDebugInfo alt arity)
+    then error ("unboxedSumDataName: Index out of bounds." ++ sumDebugInfo)
     else
       if alt <= 0
-        then error ("unboxedSumDataName: Alt must be > 0." ++ sumDebugInfo alt arity)
+        then error ("unboxedSumDataName: Alt must be > 0." ++ sumDebugInfo)
         else
           if arity < 2
-            then error ("unboxedSumDataName: Arity must be >= 2." ++ sumDebugInfo alt arity)
+            then error ("unboxedSumDataName: Arity must be >= 2." ++ sumDebugInfo)
             else
               Name
-                (mkOccName (sumDataOccurrence alt arity))
+                (mkOccName sumDataOccurrence)
                 (NameG DataName (mkPkgName "ghc-prim") (mkModName "GHC.Types"))
+  where
+    sumDebugInfo :: String
+    sumDebugInfo = " (alt: " ++ show alt ++ ", arity: " ++ show arity ++ ")"
 
-sumDebugInfo :: SumAlt -> SumArity -> String
-sumDebugInfo alt arity = " (alt: " ++ show alt ++ ", arity: " ++ show arity ++ ")"
-
-sumDataOccurrence :: SumAlt -> SumArity -> String
-sumDataOccurrence alt arity =
-  "(#" ++ replicate (alt - 1) '|' ++ "_" ++ replicate (arity - alt) '|' ++ "#)"
+    sumDataOccurrence :: String
+    sumDataOccurrence =
+      "(#" ++ replicate (alt - 1) '|' ++ "_" ++ replicate (arity - alt) '|' ++ "#)"
 
 unboxedSumTypeName arity =
   if arity < 2
@@ -1775,12 +1750,16 @@ instance Eq Bytes where
 
 instance Ord Bytes where
   compare = compareBytes
-  left < right = isLess (compareBytes left right)
-  left <= right = isLessOrEqual (compareBytes left right)
-  left > right = isGreater (compareBytes left right)
-  left >= right = isGreaterOrEqual (compareBytes left right)
-  max left right = selectMaximum (compareBytes left right) left right
-  min left right = selectMinimum (compareBytes left right) left right
+  left < right = compareBytes left right == LT
+  left <= right = compareBytes left right /= GT
+  left > right = compareBytes left right == GT
+  left >= right = compareBytes left right /= LT
+  max left right = case compareBytes left right of
+    GT -> left
+    _ -> right
+  min left right = case compareBytes left right of
+    GT -> right
+    _ -> left
 
 eqBytes :: Bytes -> Bytes -> Bool
 eqBytes (Bytes _ leftOffset leftSize) (Bytes _ rightOffset rightSize) =
@@ -1791,30 +1770,6 @@ compareBytes (Bytes _ leftOffset leftSize) (Bytes _ rightOffset rightSize) =
   case compare leftOffset rightOffset of
     EQ -> compare leftSize rightSize
     result -> result
-
-isLess :: Ordering -> Bool
-isLess LT = True
-isLess _ = False
-
-isLessOrEqual :: Ordering -> Bool
-isLessOrEqual GT = False
-isLessOrEqual _ = True
-
-isGreater :: Ordering -> Bool
-isGreater GT = True
-isGreater _ = False
-
-isGreaterOrEqual :: Ordering -> Bool
-isGreaterOrEqual LT = False
-isGreaterOrEqual _ = True
-
-selectMaximum :: Ordering -> a -> a -> a
-selectMaximum GT left _ = left
-selectMaximum _ _ right = right
-
-selectMinimum :: Ordering -> a -> a -> a
-selectMinimum GT _ right = right
-selectMinimum _ left _ = left
 
 memcmp :: Ptr a -> Ptr b -> CSize -> IO CInt
 memcmp _ _ _ = error "Template Haskell byte comparison is not available"

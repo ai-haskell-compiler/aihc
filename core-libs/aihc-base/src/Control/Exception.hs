@@ -13,12 +13,16 @@ module Control.Exception
     rethrowIO,
     tryWithContext,
     allowInterrupt,
+    interruptible,
     Handler (..),
     catches,
   )
 where
 
-import Control.Exception.Base hiding (FixIOException (..))
+-- GHC exports the functions that compiled code calls on an error only from
+-- Control.Exception.Base.
+import Control.Exception.Base hiding (FixIOException (..), noMethodBindingError, patError, recConError, recSelError)
+import GHC.IO (interruptible)
 import GHC.Internal.Base (Applicative (..), Functor (..), (.))
 import GHC.Internal.Exception.Type (ExceptionWithContext (..), NoBacktrace (..), WhileHandling (..), addExceptionContext, someExceptionContext)
 import GHC.Internal.IO.Throw (annotateIO, catchNoPropagate, rethrowIO)

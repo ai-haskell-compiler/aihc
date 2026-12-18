@@ -32,7 +32,7 @@ where
 
 import Data.Kind (Type)
 import Data.Maybe (Maybe (..))
-import Foreign.Ptr (FunPtr, Ptr (..))
+import GHC.Ptr (FunPtr, Ptr (..))
 import Foreign.Storable (Storable (..))
 import GHC.Err (error, undefined)
 import GHC.IO (IO (..))

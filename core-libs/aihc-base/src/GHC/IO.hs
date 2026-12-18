@@ -44,8 +44,12 @@ import GHC.IO.Unsafe (unsafeDupableInterleaveIO, unsafeDupablePerformIO, unsafeI
 import GHC.Internal.Base (Monad (..), String)
 import GHC.Internal.Exception.Type (ExceptionWithContext, WhileHandling (..))
 import GHC.Internal.IO.Throw (annotateIO, catchException, catchNoPropagate, rethrowIO, throwIO)
-import GHC.Prim (RealWorld, State#, catch#, getMaskingState#, maskAsyncExceptions#, maskUninterruptible#, noDuplicate#, seq, unmaskAsyncExceptions#, unsafeCoerce#)
-import GHC.Prim.IO
+import GHC.Prim (RealWorld, State#, catch#, getMaskingState#, maskAsyncExceptions#, maskUninterruptible#, noDuplicate#, seq, unmaskAsyncExceptions#)
+import Aihc.Prim.Ops (unsafeCoerce#)
+-- GHC.IO of GHC does not export ST. The qualified import keeps ST out of
+-- the re-export of GHC.Prim.IO.
+import GHC.Prim.IO hiding (ST (..))
+import GHC.Prim.IO qualified as PrimIO (ST (..))
 
 -- | The name of a file, as a string.
 type FilePath = String
@@ -55,25 +59,25 @@ unIO :: IO a -> State# RealWorld -> (# State# RealWorld, a #)
 unIO (IO action) = action
 
 -- | Convert an 'IO' action to an 'ST' action in the 'RealWorld' state.
-ioToST :: IO a -> ST RealWorld a
-ioToST (IO action) = ST action
+ioToST :: IO a -> PrimIO.ST RealWorld a
+ioToST (IO action) = PrimIO.ST action
 
 -- The two conversions coerce the state tokens and not the state function.
 -- When one conversion is inside the other, the two coercions of a token
 -- then meet after inlining, and the simplifier removes the pair.
 -- | Convert an 'IO' action to an 'ST' action in any state.
 -- This is not safe. The action can have effects that the state does not show.
-unsafeIOToST :: IO a -> ST s a
+unsafeIOToST :: IO a -> PrimIO.ST s a
 unsafeIOToST (IO action) =
-  ST
+  PrimIO.ST
     ( \state -> case action (unsafeCoerce# state) of
         (# next, value #) -> (# unsafeCoerce# next, value #)
     )
 
 -- | Convert an 'ST' action in any state to an 'IO' action.
 -- This is not safe. Use it only if the action does not depend on the state.
-unsafeSTToIO :: ST s a -> IO a
-unsafeSTToIO (ST action) =
+unsafeSTToIO :: PrimIO.ST s a -> IO a
+unsafeSTToIO (PrimIO.ST action) =
   IO
     ( \state -> case action (unsafeCoerce# state) of
         (# next, value #) -> (# unsafeCoerce# next, value #)

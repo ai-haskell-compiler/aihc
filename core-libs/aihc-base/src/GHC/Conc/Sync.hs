@@ -64,6 +64,8 @@ import GHC.IO.StdHandles (stderr)
 import GHC.IO.Unsafe (unsafePerformIO)
 import GHC.IORef (IORef, newIORef, readIORef, writeIORef)
 import GHC.Prim
+import Aihc.Prim.Ops (stmAbort#, stmActive#, stmBegin#, stmCommit#)
+import GHC.Prim.PtrEq (sameTVar#)
 import GHC.Types (Int (I#))
 import GHC.Word (Word64 (..))
 import Prelude

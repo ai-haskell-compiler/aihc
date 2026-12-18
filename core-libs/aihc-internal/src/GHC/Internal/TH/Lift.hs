@@ -22,7 +22,7 @@
 -- This is an internal module.
 -- Please import "Language.Haskell.TH" or "Language.Haskell.TH.Syntax" instead!
 module GHC.Internal.TH.Lift
-  ( Lift (..),
+  ( Lift (lift, liftTyped),
 
     -- * Generic Lift implementations
     dataToQa,

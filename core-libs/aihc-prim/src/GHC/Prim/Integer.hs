@@ -40,6 +40,7 @@ module GHC.Prim.Integer
   )
 where
 
+import GHC.Classes (compareInt#)
 import GHC.Prim
   ( Addr#,
     ByteArray#,
@@ -52,7 +53,6 @@ import GHC.Prim
     addWordC#,
     and#,
     clz#,
-    compareInt#,
     copyAddrToByteArray#,
     copyByteArray#,
     eqWord#,

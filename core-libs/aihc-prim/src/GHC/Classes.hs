@@ -3,6 +3,7 @@
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE FunctionalDependencies #-}
 {-# LANGUAGE KindSignatures #-}
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE UndecidableInstances #-}
 {-# LANGUAGE UndecidableSuperClasses #-}
@@ -78,10 +79,17 @@ module GHC.Classes
     (&&),
     (||),
     not,
+    compareInt#,
+    divInt#,
   )
 where
 
+import GHC.Prim (Int#)
 import GHC.Types (Bool (..), Constraint, Ordering (..), Symbol)
+
+foreign import prim compareInt# :: Int# -> Int# -> Int#
+
+foreign import prim divInt# :: Int# -> Int# -> Int#
 
 -- | The class of the implicit parameter @?x :: a@, which is the
 -- constraint @IP "x" a@. The dictionary is the value of the parameter,
