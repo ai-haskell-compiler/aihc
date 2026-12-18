@@ -410,6 +410,7 @@ prettyForeignType foreignType =
     GrinForeignFloat -> "float"
     GrinForeignDouble -> "double"
     GrinForeignAddr -> "addr"
+    GrinForeignHeapObject -> "heap"
     GrinForeignClosure -> "closure"
     GrinForeignVoid -> "void"
 

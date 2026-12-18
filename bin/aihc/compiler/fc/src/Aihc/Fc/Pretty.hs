@@ -501,6 +501,7 @@ prettyCAbiType abiType =
     CAbiFloat -> "Float"
     CAbiDouble -> "Double"
     CAbiAddr -> "Addr"
+    CAbiHeapObject -> "HeapObject"
     CAbiVoid -> "Void"
 
 prettyForeignSafety :: ForeignSafety -> Doc ann

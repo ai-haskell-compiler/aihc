@@ -1,0 +1,25 @@
+modules:
+  - |
+    module Test where
+
+    import GHC.Int
+    import Prelude
+
+    main :: IO ()
+    main = do
+      print (eqInt 3 3, neInt 3 4, gtInt 4 3, geInt 3 3, ltInt (-1) 0, leInt 5 4)
+      print (eqInt8 (-128) 128, neInt8 1 1, gtInt8 127 (-128), geInt8 (-1) 0, ltInt8 (-1) 0, leInt8 7 7)
+      print (eqInt16 32767 32767, neInt16 1 2, gtInt16 (-1) 1, geInt16 2 1, ltInt16 1 (-1), leInt16 (-5) 5)
+      print (eqInt32 (-1) (-1), neInt32 0 0, gtInt32 1 0, geInt32 0 1, ltInt32 (-3) (-2), leInt32 9 8)
+      print (eqInt64 10 11, neInt64 10 11, gtInt64 (-10) (-11), geInt64 (-11) (-10), ltInt64 0 1, leInt64 1 1)
+stdout: |
+  (True,True,True,True,True,False)
+  (True,False,True,False,True,True)
+  (True,True,False,True,False,True)
+  (True,False,True,False,True,False)
+  (False,True,True,False,True,True)
+output: |
+  ()
+expression: main
+status: pass
+reason: GHC.Int exports the comparison functions eqInt to leInt64, as GHC base does. They compare signed values, and a sized literal wraps around at the bounds of its type.

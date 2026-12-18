@@ -114,9 +114,12 @@ sanitizePkgName = T.map sanitizePkgChar
 -- The header is followed by a @#line 1@ directive naming the file, so that
 -- the lines the preprocessor reports are the lines of the original source
 -- rather than the lines of the source plus this header.
-injectSyntheticCppMacros :: FilePath -> [String] -> DependencyVersions -> [Text] -> Text -> Text
-injectSyntheticCppMacros path cppOptions versions dependencies source =
-  let macroLines = syntheticCppMacroLines cppOptions versions dependencies
+--
+-- The tools are the build tools of the component of the file. Cabal also
+-- writes a @MIN_TOOL_VERSION_*@ macro for each of them.
+injectSyntheticCppMacros :: FilePath -> [String] -> DependencyVersions -> [Text] -> [Text] -> Text -> Text
+injectSyntheticCppMacros path cppOptions versions dependencies tools source =
+  let macroLines = syntheticCppMacroLines cppOptions versions dependencies tools
       header =
         if null macroLines
           then ""
@@ -124,11 +127,11 @@ injectSyntheticCppMacros path cppOptions versions dependencies source =
    in if T.null header then source else header <> source
 
 -- | The @#define@ lines for the @MIN_VERSION_*@ and @VERSION_*@ macros of a
--- file's dependencies, skipping any names that are already explicitly
--- @-D@\/@-U@'d.
-syntheticCppMacroLines :: [String] -> DependencyVersions -> [Text] -> [Text]
-syntheticCppMacroLines cppOptions versions dependencies =
-  compilerMacroLines ++ dependencyLines
+-- file's dependencies, and for the @MIN_TOOL_VERSION_*@ macros of its build
+-- tools, skipping any names that are already explicitly @-D@\/@-U@'d.
+syntheticCppMacroLines :: [String] -> DependencyVersions -> [Text] -> [Text] -> [Text]
+syntheticCppMacroLines cppOptions versions dependencies tools =
+  compilerMacroLines ++ dependencyLines ++ toolLines
   where
     existingFromOptions = cppDefinedOrUndefinedFromOptions cppOptions
     shouldDefine name = not (name `S.member` existingFromOptions)
@@ -140,6 +143,24 @@ syntheticCppMacroLines cppOptions versions dependencies =
         ++ [ "#define MIN_VERSION_GLASGOW_HASKELL(ma,mi,pl1,pl2) " <> atLeast ["ma", "mi", "pl1", "pl2"] compilerVersion
            | shouldDefine "MIN_VERSION_GLASGOW_HASKELL"
            ]
+    -- Cabal writes a @MIN_TOOL_VERSION_*@ macro for each program that it
+    -- configures. GHC is always one of them. A different build tool is one
+    -- of them when the component names it. aihc does not know the version
+    -- of a build tool when it preprocesses the file. Thus the version is
+    -- newer than each version that the file can ask for, as for a
+    -- dependency with no known version. Without the macro, an @#if@ on it
+    -- is 0 and selects the branch for an old tool.
+    toolLines =
+      [ minVersionDefine (toolMacroName "ghc") compilerVersion
+      | shouldDefine (toolMacroName "ghc")
+      ]
+        ++ [ "#define " <> name <> "(major1,major2,minor) 1"
+           | tool <- S.toAscList (S.fromList tools),
+             tool /= "ghc",
+             let name = toolMacroName tool,
+             shouldDefine name
+           ]
+    toolMacroName tool = "MIN_TOOL_VERSION_" <> sanitizePkgName tool
     dependencyLines = concatMap dependencyMacros (S.toAscList (S.fromList dependencies)) ++ optionOnlyLines
     -- A @VERSION_@ option of a package that is not a dependency also gives
     -- its @MIN_VERSION_@ macro. The splice package of a module uses this
@@ -184,9 +205,9 @@ syntheticCppMacroLines cppOptions versions dependencies =
 -- hsc2hs has already had to decide which branches exist. The header carries
 -- the same dependency macros plus the @__GLASGOW_HASKELL__@ family, which
 -- aihc's CPP pass instead supplies through 'builtinCppMacros'.
-cabalMacrosHeader :: [String] -> DependencyVersions -> [Text] -> Text
-cabalMacrosHeader cppOptions versions dependencies =
-  T.unlines (compilerVersionLines ++ syntheticCppMacroLines cppOptions versions dependencies)
+cabalMacrosHeader :: [String] -> DependencyVersions -> [Text] -> [Text] -> Text
+cabalMacrosHeader cppOptions versions dependencies tools =
+  T.unlines (compilerVersionLines ++ syntheticCppMacroLines cppOptions versions dependencies tools)
   where
     existingFromOptions = cppDefinedOrUndefinedFromOptions cppOptions
     compilerVersionLines =

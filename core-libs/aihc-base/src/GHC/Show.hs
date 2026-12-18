@@ -20,6 +20,7 @@ module GHC.Show
     intToDigit,
     showLitChar,
     showLitString,
+    asciiTab,
   )
 where
 
@@ -251,6 +252,17 @@ showShiftOutEscape suffix = showString "\\SO" (protectShiftOutEscape suffix)
 protectShiftOutEscape :: String -> String
 protectShiftOutEscape chars@('H' : _) = '\\' : '&' : chars
 protectShiftOutEscape chars = chars
+
+-- | The names of the ASCII control characters 0 to 31 and of the space, in
+-- code order. 'showLitChar' uses the same names.
+asciiTab :: [String]
+asciiTab =
+  [ "NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "BEL",
+    "BS", "HT", "LF", "VT", "FF", "CR", "SO", "SI",
+    "DLE", "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB",
+    "CAN", "EM", "SUB", "ESC", "FS", "GS", "RS", "US",
+    "SP"
+  ]
 
 asciiControlName :: Int# -> String
 asciiControlName code =

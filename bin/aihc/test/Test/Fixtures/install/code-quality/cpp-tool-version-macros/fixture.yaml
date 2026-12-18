@@ -1,0 +1,2 @@
+status: pass
+reason: As in cabal_macros.h, each module gets a MIN_TOOL_VERSION macro for GHC and for each build tool of its component. The alex lexers of yi-language use MIN_TOOL_VERSION_alex to select their code.

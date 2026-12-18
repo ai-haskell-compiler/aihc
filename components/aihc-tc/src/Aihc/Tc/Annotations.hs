@@ -270,6 +270,10 @@ data TcForeignAbiType
   | TcForeignFloat
   | TcForeignDouble
   | TcForeignAddr
+  | -- | The address of an unlifted heap object, such as a @ThreadId#@.  Only
+    -- an argument of an @unsafe@ call can have it, because the collector
+    -- cannot move the object during such a call.
+    TcForeignHeapObject
   | -- | The unit result of a C procedure.
     TcForeignVoid
   deriving (Eq, Show, Read, Generic)

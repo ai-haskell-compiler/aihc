@@ -4,8 +4,10 @@
 module Data.Bifoldable
   ( Bifoldable (..),
     bifoldr',
+    bifoldr1,
     bifoldrM,
     bifoldl',
+    bifoldl1,
     bifoldlM,
     bitraverse_,
     bifor_,
@@ -99,6 +101,14 @@ bifoldr' f g z0 xs = bifoldl f' g' id xs z0
     f' k x z = case f x z of result -> k result
     g' k x z = case g x z of result -> k result
 
+-- | A variant of 'bifoldr' that has no base case. Use it only on a
+-- structure that is not empty.
+bifoldr1 :: (Bifoldable t) => (a -> a -> a) -> t a a -> a
+bifoldr1 f = fromMaybeBifoldable "bifoldr1" (bifoldr step step Nothing)
+  where
+    step x Nothing = Just x
+    step x (Just y) = Just (f x y)
+
 -- | Right associative monadic bifold over a structure.
 bifoldrM :: (Bifoldable t, Monad m) => (a -> c -> m c) -> (b -> c -> m c) -> c -> t a b -> m c
 bifoldrM f g z0 xs = bifoldl f' g' return xs z0
@@ -112,6 +122,14 @@ bifoldl' f g z0 xs = bifoldr f' g' id xs z0
   where
     f' x k z = case f z x of result -> k result
     g' x k z = case g z x of result -> k result
+
+-- | A variant of 'bifoldl' that has no base case. Use it only on a
+-- structure that is not empty.
+bifoldl1 :: (Bifoldable t) => (a -> a -> a) -> t a a -> a
+bifoldl1 f = fromMaybeBifoldable "bifoldl1" (bifoldl step step Nothing)
+  where
+    step Nothing y = Just y
+    step (Just x) y = Just (f x y)
 
 -- | Left associative monadic bifold over a structure.
 bifoldlM :: (Bifoldable t, Monad m) => (a -> b -> m a) -> (a -> c -> m a) -> a -> t b c -> m a
@@ -179,14 +197,14 @@ biconcat = bifold
 
 -- | The largest element of a non-empty structure.
 bimaximum :: (Bifoldable t, Ord a) => t a a -> a
-bimaximum = fromMaybeBifoldable (bifoldr maxStep maxStep Nothing)
+bimaximum = fromMaybeBifoldable "bimaximum" (bifoldr maxStep maxStep Nothing)
   where
     maxStep x Nothing = Just x
     maxStep x (Just y) = Just (max x y)
 
 -- | The least element of a non-empty structure.
 biminimum :: (Bifoldable t, Ord a) => t a a -> a
-biminimum = fromMaybeBifoldable (bifoldr minStep minStep Nothing)
+biminimum = fromMaybeBifoldable "biminimum" (bifoldr minStep minStep Nothing)
   where
     minStep x Nothing = Just x
     minStep x (Just y) = Just (min x y)
@@ -225,7 +243,7 @@ biall p q = bifoldr (\a rest -> p a && rest) (\b rest -> q b && rest) True
 -- | The largest element of a non-empty structure with respect to the given
 -- comparison function.
 bimaximumBy :: (Bifoldable t) => (a -> a -> Ordering) -> t a a -> a
-bimaximumBy cmp = fromMaybeBifoldable (bifoldr step step Nothing)
+bimaximumBy cmp = fromMaybeBifoldable "bimaximumBy" (bifoldr step step Nothing)
   where
     step x Nothing = Just x
     step x (Just y) = Just (case cmp x y of GT -> x; _ -> y)
@@ -233,7 +251,7 @@ bimaximumBy cmp = fromMaybeBifoldable (bifoldr step step Nothing)
 -- | The least element of a non-empty structure with respect to the given
 -- comparison function.
 biminimumBy :: (Bifoldable t) => (a -> a -> Ordering) -> t a a -> a
-biminimumBy cmp = fromMaybeBifoldable (bifoldr step step Nothing)
+biminimumBy cmp = fromMaybeBifoldable "biminimumBy" (bifoldr step step Nothing)
   where
     step x Nothing = Just x
     step x (Just y) = Just (case cmp x y of GT -> y; _ -> x)
@@ -246,11 +264,11 @@ bifind p = bifoldr step step Nothing
   where
     step x rest = if p x then Just x else rest
 
-fromMaybeBifoldable :: (t a a -> Maybe a) -> t a a -> a
-fromMaybeBifoldable f t =
+fromMaybeBifoldable :: String -> (t a a -> Maybe a) -> t a a -> a
+fromMaybeBifoldable name f t =
   case f t of
     Just x -> x
-    Nothing -> errorWithoutStackTrace "bimaximum/biminimum: empty structure"
+    Nothing -> errorWithoutStackTrace (name ++ ": empty structure")
 
 newtype EndoB a = EndoB (a -> a)
 

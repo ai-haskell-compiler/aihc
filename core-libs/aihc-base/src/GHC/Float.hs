@@ -11,6 +11,10 @@ module GHC.Float
     castFloatToWord32,
     castWord32ToFloat,
     castWord64ToDouble,
+    stgDoubleToWord64,
+    stgFloatToWord32,
+    stgWord32ToFloat,
+    stgWord64ToDouble,
     double2Float,
     double2Int,
     float2Double,
@@ -53,6 +57,8 @@ import GHC.Prim
     Float#,
     Int#,
     Word#,
+    Word32#,
+    Word64#,
     acosDouble#,
     acosFloat#,
     acoshDouble#,
@@ -336,6 +342,23 @@ replicateZero count =
   case count <= 0 of
     True -> []
     False -> 0 : replicateZero (count - 1)
+
+-- | The bits of an unboxed 'Double', as an unboxed 'Word64'. GHC gives the
+-- same function under this name.
+stgDoubleToWord64 :: Double# -> Word64#
+stgDoubleToWord64 = castDoubleToWord64#
+
+-- | The unboxed 'Double' that has the given bits.
+stgWord64ToDouble :: Word64# -> Double#
+stgWord64ToDouble = castWord64ToDouble#
+
+-- | The bits of an unboxed 'Float', as an unboxed 'Word32'.
+stgFloatToWord32 :: Float# -> Word32#
+stgFloatToWord32 = castFloatToWord32#
+
+-- | The unboxed 'Float' that has the given bits.
+stgWord32ToFloat :: Word32# -> Float#
+stgWord32ToFloat = castWord32ToFloat#
 
 -- | Give the IEEE 754 bit pattern of a single-precision value.
 castFloatToWord32 :: Float -> Word32

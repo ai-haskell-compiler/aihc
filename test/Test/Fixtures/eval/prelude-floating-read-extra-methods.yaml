@@ -1,0 +1,31 @@
+modules:
+  - |
+    module Test where
+
+    -- GHC's Prelude does not export these class methods, thus a module can
+    -- define top-level functions with the same names.
+    log1p :: Double -> Double
+    log1p value = value + 1
+
+    expm1 :: Double -> Double
+    expm1 value = value - 1
+
+    log1pexp :: Double -> Double
+    log1pexp value = value * 2
+
+    log1mexp :: Double -> Double
+    log1mexp value = value * 3
+
+    readPrec :: Int
+    readPrec = 4
+
+    readListPrec :: Int
+    readListPrec = 5
+
+    result :: Bool
+    result = log1p 1 + expm1 1 + log1pexp 1 + log1mexp 1 + fromIntegral (readPrec + readListPrec) == 16
+expression: result
+output: |
+  True
+status: pass
+reason: GHC's Prelude exports only the Haskell 2010 methods of Floating and Read. Thus log1p, expm1, log1pexp, log1mexp, readPrec, and readListPrec do not clash with a top-level definition.

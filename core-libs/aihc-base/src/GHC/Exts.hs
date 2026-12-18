@@ -10,6 +10,9 @@ module GHC.Exts
     compactAddWithSharing#,
     atomicModifyMutVar#,
     addCFinalizerToWeak#,
+    traceEvent#,
+    traceMarker#,
+    traceBinaryEvent#,
     dataToTag#,
     IsList (..),
     IsString (..),
@@ -55,6 +58,7 @@ module GHC.Exts
     unpackFoldrCString#,
     unpackCStringUtf8#,
     unpackNBytes#,
+    maxTupleSize,
   )
 where
 
@@ -101,6 +105,10 @@ data SpecConstrAnnotation = NoSpecConstr | ForceSpecConstr
 -- 'True' that the optimiser is not told about.
 considerAccessible :: Bool
 considerAccessible = True
+
+-- | The largest arity of a tuple. As in GHC, this is 64.
+maxTupleSize :: Int
+maxTupleSize = 64
 
 -- | Return the element of a list in which all elements are equal.
 -- Call 'errorWithoutStackTrace' when the list is empty or two elements differ.
@@ -160,6 +168,38 @@ runForeignFinalizer (IO action) state = case action state of
 foreign import ccall "dynamic" callCFinalizer :: FunPtr (Ptr () -> IO ()) -> Ptr () -> IO ()
 
 foreign import ccall "dynamic" callCFinalizerEnvironment :: FunPtr (Ptr () -> Ptr () -> IO ()) -> Ptr () -> Ptr () -> IO ()
+
+-- | Write the NUL-terminated UTF-8 message to the eventlog as a user event.
+-- The eventlog records user events when the program runs with @+RTS -l@.
+traceEvent# :: Addr# -> State# d -> State# d
+traceEvent# message = runTrace (eventlogUserMessage (Ptr message) (cstringInt64 message))
+
+-- | Write the NUL-terminated UTF-8 marker to the eventlog.
+traceMarker# :: Addr# -> State# d -> State# d
+traceMarker# marker = runTrace (eventlogUserMarker (Ptr marker) (cstringInt64 marker))
+
+-- | Write the bytes to the eventlog as a binary user event. The arguments
+-- are the address of the bytes and the number of bytes.
+traceBinaryEvent# :: Addr# -> Int# -> State# d -> State# d
+traceBinaryEvent# bytes count = runTrace (eventlogUserBinary (Ptr bytes) (I64# (intToInt64# count)))
+
+cstringInt64 :: Addr# -> Int64
+cstringInt64 text = I64# (intToInt64# (cstringLength# text))
+
+-- An eventlog write has no effect on the Haskell state. Thus, it can run
+-- in any state thread.
+runTrace :: IO () -> State# d -> State# d
+runTrace (IO action) state = case action (unsafeCoerce# state) of
+  (# next, _ #) -> unsafeCoerce# next
+
+foreign import ccall unsafe "aihc_eventlog_user_message"
+  eventlogUserMessage :: Ptr a -> Int64 -> IO ()
+
+foreign import ccall unsafe "aihc_eventlog_user_marker"
+  eventlogUserMarker :: Ptr a -> Int64 -> IO ()
+
+foreign import ccall unsafe "aihc_eventlog_user_binary"
+  eventlogUserBinary :: Ptr a -> Int64 -> IO ()
 
 -- | The runtime representation of a value that has no bits, for example
 -- @(# #)@.

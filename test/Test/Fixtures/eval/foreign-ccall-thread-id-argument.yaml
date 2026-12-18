@@ -1,0 +1,44 @@
+extensions:
+  - ForeignFunctionInterface
+  - MagicHash
+  - UnliftedFFITypes
+modules:
+  - |
+    module Test where
+
+    import Control.Concurrent (forkIO)
+    import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+    import Foreign.C.Types (CULLong (..))
+    import GHC.Conc.Sync (ThreadId (..), fromThreadId, myThreadId)
+    import GHC.Exts (ThreadId#)
+    import Prelude
+
+    -- GHC base and thread-utils-context declare the import in this way.
+    foreign import ccall unsafe "rts_getThreadId"
+      c_getThreadId :: ThreadId# -> CULLong
+
+    numbers :: ThreadId -> (Integer, Integer)
+    numbers thread@(ThreadId thread#) =
+      (toInteger (c_getThreadId thread#), toInteger (fromThreadId thread))
+
+    main :: IO ()
+    main = do
+      self <- myThreadId
+      let (selfC, selfHaskell) = numbers self
+      print (selfC == selfHaskell)
+      result <- newEmptyMVar
+      child <- forkIO (myThreadId >>= putMVar result . numbers)
+      (childC, childHaskell) <- takeMVar result
+      print (childC == childHaskell)
+      print (childC /= selfC)
+      print (fst (numbers child) == childC)
+stdout: |
+  True
+  True
+  True
+  True
+expression: main
+output: |
+  ()
+status: pass
+reason: an unsafe ccall gives the address of a ThreadId# object to C, and rts_getThreadId reads the thread number

@@ -508,6 +508,7 @@ test_moduleDepsIncludedHeader =
               HackageCabal.fileInfoIncludeDirs = [includeDir],
               HackageCabal.fileInfoLanguage = Just "Haskell2010",
               HackageCabal.fileInfoDependencies = [],
+              HackageCabal.fileInfoBuildTools = [],
               HackageCabal.fileInfoPreprocessor = Nothing,
               HackageCabal.fileInfoLiterateFilter = Nothing,
               HackageCabal.fileInfoIgnoreAsserts = Nothing

@@ -77,6 +77,7 @@ enum {
   AIHC_EVENT_GC_GLOBAL_SYNC = 54,
   AIHC_EVENT_USER_MARKER = 58,
   AIHC_EVENT_IPE = 169,
+  AIHC_EVENT_USER_BINARY_MSG = 181,
 };
 
 /* The markers of the file structure. */
@@ -384,6 +385,7 @@ static const AihcEventType aihc_event_types[] = {
     {AIHC_EVENT_GC_GLOBAL_SYNC, 0, "Synchronise stop-the-world GC"},
     {AIHC_EVENT_USER_MARKER, AIHC_EVENT_VARIABLE, "User marker"},
     {AIHC_EVENT_IPE, AIHC_EVENT_VARIABLE, "An IPE entry"},
+    {AIHC_EVENT_USER_BINARY_MSG, AIHC_EVENT_VARIABLE, "User binary message"},
 };
 
 static void aihc_eventlog_write_header(void) {
@@ -584,6 +586,9 @@ void aihc_eventlog_start(AihcMachine *machine) {
   aihc_eventlog_gc_enabled = (aihc_eventlog_classes & AIHC_EVENT_CLASS_GC) != 0;
   aihc_eventlog_user_enabled =
       (aihc_eventlog_classes & AIHC_EVENT_CLASS_USER) != 0;
+  RtsFlags.TraceFlags.scheduler = aihc_eventlog_scheduler_enabled != 0;
+  RtsFlags.TraceFlags.gc = aihc_eventlog_gc_enabled != 0;
+  RtsFlags.TraceFlags.user = aihc_eventlog_user_enabled != 0;
 }
 
 /* Write each buffer and close the file. A worker that still runs finds its
@@ -634,6 +639,7 @@ void aihc_eventlog_finish(void) {
   aihc_eventlog_scheduler_enabled = 0;
   aihc_eventlog_gc_enabled = 0;
   aihc_eventlog_user_enabled = 0;
+  RtsFlags.TraceFlags = (AihcTraceFlags){0};
   aihc_eventlog_flush_all(1);
 }
 
@@ -777,8 +783,9 @@ void aihc_eventlog_gc_end(AihcCapability *capability, unsigned generation,
   aihc_buffer_unlock(buffer);
 }
 
-/* A user message or marker from Debug.Trace. The text is UTF-8. */
-static void aihc_eventlog_user(uint16_t type, const char *text,
+/* A user message, marker or binary message. A message or a marker is UTF-8
+   text. A binary message can hold any bytes. */
+static void aihc_eventlog_user(uint16_t type, const void *text,
                                int64_t length) {
   if (!aihc_eventlog_user_enabled || length < 0) {
     return;
@@ -810,6 +817,10 @@ void aihc_eventlog_user_message(const char *text, int64_t length) {
 
 void aihc_eventlog_user_marker(const char *text, int64_t length) {
   aihc_eventlog_user(AIHC_EVENT_USER_MARKER, text, length);
+}
+
+void aihc_eventlog_user_binary(const void *bytes, int64_t length) {
+  aihc_eventlog_user(AIHC_EVENT_USER_BINARY_MSG, bytes, length);
 }
 
 #else
@@ -867,12 +878,18 @@ void aihc_eventlog_user_marker(const char *text, int64_t length) {
   (void)text;
   (void)length;
 }
+void aihc_eventlog_user_binary(const void *bytes, int64_t length) {
+  (void)bytes;
+  (void)length;
+}
 
 #endif
 
 int64_t aihc_eventlog_user_active(void) {
   return __atomic_load_n(&aihc_eventlog_user_enabled, __ATOMIC_RELAXED);
 }
+
+AihcRtsFlags RtsFlags;
 
 /* The -l option: an optional list of event classes. The option parser
    calls this with the text after -l. */

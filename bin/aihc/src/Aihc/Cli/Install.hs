@@ -1766,6 +1766,7 @@ sessionFileInfo compiler path =
       HackageCabal.fileInfoIncludeDirs = [],
       HackageCabal.fileInfoLanguage = sessionCompilerLanguage compiler,
       HackageCabal.fileInfoDependencies = [],
+      HackageCabal.fileInfoBuildTools = [],
       HackageCabal.fileInfoPreprocessor = Nothing,
       HackageCabal.fileInfoLiterateFilter = Nothing,
       HackageCabal.fileInfoIgnoreAsserts = Nothing
@@ -7317,7 +7318,7 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
               output = stem <.> "hs"
               macrosPath = stem <.> "macros.h"
               stampPath = output <.> "hash"
-              macros = cabalMacrosHeader (HackageCabal.fileInfoCppOptions file) versions (HackageCabal.fileInfoDependencies file)
+              macros = cabalMacrosHeader (HackageCabal.fileInfoCppOptions file) versions (HackageCabal.fileInfoDependencies file) (HackageCabal.fileInfoBuildTools file)
           -- The tool runs in the package root and reads the input by its
           -- relative path, so the LINE pragmas of the module name the
           -- input relative to the root, as the spans of the package do.

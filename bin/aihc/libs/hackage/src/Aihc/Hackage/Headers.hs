@@ -528,6 +528,11 @@ stgHeader =
 -- @Trace.Hpc.Reflect@ module of the @hpc@ package reads the fields of the
 -- tables that @hs_hpc_rootModule@ gives. @aihc_hpc.c@ defines the function,
 -- and its tables have this layout.
+--
+-- The header also has the trace flags of GHC's @rts/Flags.h@, with only the
+-- eventlog classes in them. The @cbits@ of @ghc-trace-events@ read
+-- @RtsFlags.TraceFlags.user@. @aihc_eventlog.c@ defines @RtsFlags@ with
+-- this layout and sets the fields when the eventlog starts.
 rtsHeader :: Text
 rtsHeader =
   headerLines
@@ -549,7 +554,16 @@ rtsHeader =
       "  bool from_file;",
       "  struct _HpcModuleInfo *next;",
       "} HpcModuleInfo;",
-      "HpcModuleInfo *hs_hpc_rootModule(void);"
+      "HpcModuleInfo *hs_hpc_rootModule(void);",
+      "typedef struct _TRACE_FLAGS {",
+      "  bool scheduler;",
+      "  bool gc;",
+      "  bool user;",
+      "} TRACE_FLAGS;",
+      "typedef struct _RTS_FLAGS {",
+      "  TRACE_FLAGS TraceFlags;",
+      "} RTS_FLAGS;",
+      "extern RTS_FLAGS RtsFlags;"
     ]
 
 -- | The @HTYPE_@ macros of GHC's @HsBaseConfig.h@.

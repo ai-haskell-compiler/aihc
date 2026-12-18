@@ -897,6 +897,9 @@ data GrinForeignType
   | GrinForeignFloat
   | GrinForeignDouble
   | GrinForeignAddr
+  | -- | The address of an unlifted heap object, such as a @ThreadId#@. Only
+    -- an argument of an unsafe call can have it.
+    GrinForeignHeapObject
   | GrinForeignClosure
   | -- | The result of a C procedure. It binds no GRIN value.
     GrinForeignVoid
@@ -926,6 +929,7 @@ foreignTypeRuntimeRep foreignType =
     GrinForeignFloat -> FloatRep
     GrinForeignDouble -> DoubleRep
     GrinForeignAddr -> AddrRep
+    GrinForeignHeapObject -> BoxedRep Unlifted
     GrinForeignClosure -> liftedGrinRep
     GrinForeignVoid -> TupleRep []
 

@@ -1,0 +1,25 @@
+extensions:
+  - ConstraintKinds
+  - FlexibleContexts
+modules:
+  - |
+    module Test where
+
+    import GHC.Classes (CSolo, CTuple1, CUnit)
+
+    describe :: (CTuple1 (Show a)) => a -> String
+    describe = show
+
+    increment :: (CSolo (Num a)) => a -> a
+    increment value = value + 1
+
+    constant :: (CUnit) => Int
+    constant = 7
+
+    result :: Bool
+    result = describe (increment (2 :: Int)) == "3" && constant == 7
+expression: result
+output: |
+  True
+status: pass
+reason: As in GHC 9.10 and later, GHC.Classes has CUnit, CSolo, and the synonym CTuple1. A CSolo c constraint gives the dictionary of c. constraint-tuples imports these names.

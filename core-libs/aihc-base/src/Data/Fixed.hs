@@ -28,7 +28,7 @@ module Data.Fixed
 where
 
 import Data.Data (Constr, Data (..), DataType, Fixity (..), Typeable, mkConstr, mkDataType)
-import GHC.Read (readListDefault, readListPrecDefault, readNumber)
+import GHC.Read (Read (..), readListDefault, readListPrecDefault, readNumber)
 import Text.ParserCombinators.ReadPrec (ReadPrec, pfail)
 import Text.Read.Lex (Lexeme (..), numberToFixed)
 import Prelude
