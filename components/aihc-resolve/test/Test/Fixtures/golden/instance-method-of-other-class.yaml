@@ -1,0 +1,43 @@
+extensions: []
+modules:
+- |
+  module Cls where
+  class Shape a where
+    area :: a -> a
+  class Other a where
+    other :: a -> a
+- |
+  module Main where
+  import Cls (Shape, other)
+  data Box = Box
+  instance Shape Box where
+    area value = value
+    other value = value
+annotated:
+- |-
+  module Cls where
+  class Shape a where
+        └─ t Cls
+    area :: a -> a
+    └─ v Cls
+  class Other a where
+        └─ t Cls
+    other :: a -> a
+    └─ v Cls
+- |-
+  module Main where
+  import Cls (Shape, other)
+  data Box = Box
+       │     └─ v Main
+       └─ t Main
+  instance Shape Box where
+           │     └─ t Main
+           └─ t Cls
+    area value = value
+    │    └─ v 0  └─ v 0
+    └─ v Cls
+    other value = value
+    │     └─ v 0  └─ v 0
+    └─ v Error not a method of the class Shape
+status: pass
+reason: An instance binding of a method of a different class is an error, even when the import gives the method

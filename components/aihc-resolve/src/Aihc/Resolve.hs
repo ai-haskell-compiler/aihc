@@ -1207,7 +1207,7 @@ instanceMethodDefinition headClass scope name =
     Just (className, resolvedClass@(EntityGlobal classGlobal))
       | methodLists@(_ : _) <- classMethodLists className resolvedClass ->
           Just
-            ( if any (rendered `elem`) methodLists || methodInScope classGlobal
+            ( if any (rendered `elem`) methodLists || methodInScope resolvedClass
                 then Found (classMethod classGlobal)
                 else NotFound ("not a method of the class " <> T.unpack className)
             )
@@ -1222,13 +1222,15 @@ instanceMethodDefinition headClass scope name =
     -- import can give a different method of the class without the class.
     -- The binder then names that method, as in GHC (Haskell 2010 4.3.2).
     -- For example, carray imports MArray from Data.Array.MArray and
-    -- unsafeRead from Data.Array.Base. A term of the module of the class
-    -- that is not a method stays an error.
-    methodInScope classGlobal =
-      let method = classMethod classGlobal
-       in any
-            (\candidate -> lookupTerm rendered candidate == Found method && Set.member method (scopeMethodEntities candidate))
-            (scope : Map.elems (scopeQualifiedModules scope))
+    -- unsafeRead from Data.Array.Base. A term that is not a method of this
+    -- class stays an error.
+    methodInScope resolvedClass =
+      any
+        ( \candidate -> case lookupTerm rendered candidate of
+            Found method -> Map.lookup method (scopeMethodClasses candidate) == Just resolvedClass
+            NotFound _ -> False
+        )
+        (scope : Map.elems (scopeQualifiedModules scope))
     classInScope className resolvedClass =
       any (\candidate -> lookupType className candidate == Found resolvedClass) (scope : Map.elems (scopeQualifiedModules scope))
     classMethodLists className resolvedClass =

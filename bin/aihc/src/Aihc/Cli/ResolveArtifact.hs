@@ -87,20 +87,21 @@ encodeEntry entry =
     ExportMethods name members -> cborArray 3 <> cborWord 4 <> cborText name <> encodeTextList members
     ExportAssociatedTypes name members -> cborArray 3 <> cborWord 5 <> cborText name <> encodeTextList members
     ExportFixity name fixity -> cborArray 3 <> cborWord 6 <> cborText name <> encodeFixity fixity
+    ExportMethodClass method resolvedClass -> cborArray 3 <> cborWord 7 <> encodeEntity method <> encodeEntity resolvedClass
 
 getEntry :: Get.Get ExportEntry
 getEntry = do
   3 <- getArrayLength
   tag <- getWord
-  name <- getText
   case tag of
-    0 -> ExportTerm name <$!> getEntity
-    1 -> ExportType name <$!> getEntity
-    2 -> ExportConstructors name <$!> getTextList
-    3 -> ExportRecordFields name <$!> getTextList
-    4 -> ExportMethods name <$!> getTextList
-    5 -> ExportAssociatedTypes name <$!> getTextList
-    6 -> ExportFixity name <$!> getFixity
+    0 -> ExportTerm <$!> getText <*> getEntity
+    1 -> ExportType <$!> getText <*> getEntity
+    2 -> ExportConstructors <$!> getText <*> getTextList
+    3 -> ExportRecordFields <$!> getText <*> getTextList
+    4 -> ExportMethods <$!> getText <*> getTextList
+    5 -> ExportAssociatedTypes <$!> getText <*> getTextList
+    6 -> ExportFixity <$!> getText <*> getFixity
+    7 -> ExportMethodClass <$!> getEntity <*> getEntity
     _ -> fail "unsupported export entry"
 
 encodeEntity :: Entity -> Builder.Builder

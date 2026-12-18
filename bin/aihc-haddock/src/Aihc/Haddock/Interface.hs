@@ -62,6 +62,7 @@ instance ToJSON DocInterface where
         ExportMethods name members -> membersJson "methods" name members
         ExportAssociatedTypes name members -> membersJson "associated_types" name members
         ExportFixity name (OperatorFixity assoc precedence) -> named "fixity" name ["associativity" .= assocText assoc, "precedence" .= precedence]
+        ExportMethodClass method resolvedClass -> object ["tag" .= ("method_class" :: Text), "method" .= entityJson method, "class" .= entityJson resolvedClass]
       membersJson tag name members = named tag name ["members" .= members]
       named tag name fields = object (["tag" .= (tag :: Text), "name" .= name] <> fields)
       entityJson entity = case entity of
@@ -74,15 +75,16 @@ instance FromJSON DocInterface where
     where
       parseEntry = withObject "resolver export" $ \obj -> do
         tag <- obj .: "tag" :: Parser Text
-        name <- obj .: "name"
+        let name = obj .: "name"
         case tag of
-          "term" -> ExportTerm name <$> (obj .: "entity" >>= parseEntity)
-          "type" -> ExportType name <$> (obj .: "entity" >>= parseEntity)
-          "constructors" -> ExportConstructors name <$> obj .: "members"
-          "fields" -> ExportRecordFields name <$> obj .: "members"
-          "methods" -> ExportMethods name <$> obj .: "members"
-          "associated_types" -> ExportAssociatedTypes name <$> obj .: "members"
-          "fixity" -> ExportFixity name <$> (OperatorFixity <$> (obj .: "associativity" >>= parseAssoc) <*> obj .: "precedence")
+          "term" -> ExportTerm <$> name <*> (obj .: "entity" >>= parseEntity)
+          "type" -> ExportType <$> name <*> (obj .: "entity" >>= parseEntity)
+          "constructors" -> ExportConstructors <$> name <*> obj .: "members"
+          "fields" -> ExportRecordFields <$> name <*> obj .: "members"
+          "methods" -> ExportMethods <$> name <*> obj .: "members"
+          "associated_types" -> ExportAssociatedTypes <$> name <*> obj .: "members"
+          "fixity" -> ExportFixity <$> name <*> (OperatorFixity <$> (obj .: "associativity" >>= parseAssoc) <*> obj .: "precedence")
+          "method_class" -> ExportMethodClass <$> (obj .: "method" >>= parseEntity) <*> (obj .: "class" >>= parseEntity)
           _ -> fail "Unknown resolver export"
       parseEntity = withObject "resolver entity" $ \obj -> do
         global <- obj .:? "global"

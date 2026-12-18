@@ -548,7 +548,10 @@ test_resolveArtifactRoundTrip = do
           ExportRecordFields "MkBox" ["unBox"],
           ExportMethods "Shown" ["shown"],
           ExportAssociatedTypes "Shown" ["Elem"],
-          ExportFixity "<+>" (OperatorFixity Syntax.InfixL 6)
+          ExportFixity "<+>" (OperatorFixity Syntax.InfixL 6),
+          ExportMethodClass
+            (EntityGlobal (GlobalName "shown" (PackageId "demo") "Demo" ResolutionNamespaceTerm))
+            (EntityGlobal (GlobalName "Shown" (PackageId "demo") "Demo" ResolutionNamespaceType))
         ]
       exports = exportsFromEntries entries
       artifact = ResolveArtifact "Demo" exports
