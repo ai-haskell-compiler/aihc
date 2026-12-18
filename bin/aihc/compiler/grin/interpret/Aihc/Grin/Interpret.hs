@@ -145,10 +145,17 @@ newtype GrinMutVar = GrinMutVar (IORef RuntimeValue)
 data GrinStableName
   = forall a. GrinStableName !(Host.StableName a)
   | GrinLocationName !Int
+  | -- | The stable name of a byte array is the address of its contents.
+    -- Each byte array has its own buffer, and the machine frees the
+    -- buffers only at its end. A host stable name of a field of the
+    -- array is not stable, because the host can make a new box for the
+    -- field at each use.
+    GrinByteArrayName !(Ptr ())
 
 instance Eq GrinStableName where
   GrinStableName left == GrinStableName right = Host.eqStableName left right
   GrinLocationName left == GrinLocationName right = left == right
+  GrinByteArrayName left == GrinByteArrayName right = left == right
   _ == _ = False
 
 instance Show GrinStableName where
@@ -1628,7 +1635,7 @@ evalPrimitive "makeStableName#" [value] = do
   name <- case value of
     RuntimeLocation location -> pure (GrinLocationName location)
     RuntimeArray (GrinArray reference _ _) -> GrinStableName <$> liftEvalIO (Host.makeStableName reference)
-    RuntimeByteArray array -> GrinStableName <$> liftEvalIO (Host.makeStableName (grinByteArraySize array))
+    RuntimeByteArray array -> pure (GrinByteArrayName (grinByteArrayContents array))
     _ -> GrinStableName <$> liftEvalIO (Host.makeStableName value)
   pure [RuntimeStableName name]
 evalPrimitive "getMaskingState#" [] = do
@@ -1676,6 +1683,7 @@ evalPrimitive "stableNameToInt#" [name] = do
   let hash = case stableName of
         GrinLocationName location -> toInteger location
         GrinStableName reference -> negate (1 + toInteger (Host.hashStableName reference))
+        GrinByteArrayName contents -> toInteger (contents `minusPtr` nullPtr)
   pure [intRuntimeValue hash]
 evalPrimitive "eqStableName#" [left, right] = do
   leftName <- expectStableNamePrimitiveArgument "eqStableName#" left
