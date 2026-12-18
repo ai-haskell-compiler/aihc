@@ -49,4 +49,4 @@ modules:
   type Comp :: forall k2 k1. (k2 -> Type) -> (k1 -> k2) -> k1 -> Type
   newtype Comp f g x = Comp (f (g x)) deriving (Generic1)
 status: pass
-reason: The Generic1 field f (g x) becomes f :.: Rec1 g, so g x has kind Type. Thus the derived instance gives Type to the kind variable k2 of the kind signature, as in GHC.
+reason: 'The Generic1 field f (g x) becomes f :.: Rec1 g, so g x has kind Type. Thus the derived instance gives Type to the kind variable k2 of the kind signature, as in GHC.'
