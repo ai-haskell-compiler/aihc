@@ -1916,7 +1916,9 @@ annotateForeignDeclTc foreignDecl = do
           plan <- checkForeignImportType sourceSpan (foreignEntityTarget entity) (foreignEntityName entity) ty
           checked <- checkForeignTarget sourceSpan plan {tcForeignCApi = foreignCApiFor capi entity}
           refineFunctionAddress ty checked
-      registerForeignImport key (TcForeignCCallImport (foreignSafetyMark (foreignSafety foreignDecl)) checkedPlan)
+      let safety = foreignSafetyMark (foreignSafety foreignDecl)
+      checkForeignHeapObjects sourceSpan safety checkedPlan
+      registerForeignImport key (TcForeignCCallImport safety checkedPlan)
       pure (annotatedWith (Just checkedPlan))
     CPrim -> do
       checkPrimitiveImportType sourceSpan key ty
@@ -1930,6 +1932,21 @@ annotateForeignDeclTc foreignDecl = do
       registerForeignImport key (TcForeignPrimImport entity)
       pure annotated
     _ -> pure annotated
+
+-- | Check the unlifted heap objects of a foreign import, such as a
+-- @ThreadId#@.  As in GHC, C gets the address of the object.  Only an
+-- argument of an @unsafe@ call can be one.  The collector can move the
+-- object during a safe call, and C cannot give a heap object back.
+checkForeignHeapObjects :: Maybe SourceSpan -> TcForeignSafety -> TcForeignImportAnnotation -> TcM ()
+checkForeignHeapObjects sourceSpan safety plan = do
+  when (isForeignHeapObject (tcForeignResult plan)) $
+    emitError sourceSpan (OtherError ("a foreign import cannot give a heap object: " <> renderTcType (tcForeignSourceType (tcForeignResult plan))))
+  forM_ (filter isForeignHeapObject (tcForeignArguments plan)) $ \argument ->
+    unless (safety == TcForeignUnsafe) $
+      emitError sourceSpan (OtherError ("only an unsafe foreign import can take a heap object: " <> renderTcType (tcForeignSourceType argument)))
+
+isForeignHeapObject :: TcForeignMarshal -> Bool
+isForeignHeapObject marshal = tcForeignAbiType marshal == TcForeignHeapObject
 
 -- | Check a foreign export. The exported value must have the declared type,
 -- or a type without constraints that the declared type instantiates. The
@@ -1965,6 +1982,8 @@ annotateForeignExportTc foreignDecl = do
       plan <- checkForeignImportType sourceSpan TcForeignCall symbol declared
       when (any (isByteArrayType . tcForeignSourceType) (tcForeignResult plan : tcForeignArguments plan)) $
         emitError sourceSpan (OtherError "a foreign export cannot use a byte array value")
+      when (any isForeignHeapObject (tcForeignResult plan : tcForeignArguments plan)) $
+        emitError sourceSpan (OtherError "a foreign export cannot use a heap object")
       pure (annotatedWith (Just plan))
     _ -> do
       emitError sourceSpan (OtherError "a foreign export must use the ccall calling convention")
@@ -2219,6 +2238,8 @@ checkForeignWrapper sourceSpan symbol ty =
       plan <- checkForeignImportType sourceSpan TcForeignCall symbol callback
       when (any (isByteArray . tcForeignSourceType) (tcForeignResult plan : tcForeignArguments plan)) $
         emitError sourceSpan (OtherError "a callback cannot use a byte array value")
+      when (any isForeignHeapObject (tcForeignResult plan : tcForeignArguments plan)) $
+        emitError sourceSpan (OtherError "a callback cannot use a heap object")
       pure plan {tcForeignTarget = TcForeignWrapper pointerMarshal}
     _ -> do
       emitError sourceSpan (OtherError "a wrapper import must have type f -> IO (FunPtr f)")
@@ -2279,6 +2300,10 @@ resolveForeignValueType sourceType = do
               -- A byte array argument passes the address of its payload.
               | (tyConName tyCon, tyConArity tyCon) `elem` [("ByteArray#", 0), ("MutableByteArray#", 1)] ->
                   pure (Right (byteArrayMarshal ty))
+              -- A thread passes the address of its heap object.  GHC base
+              -- gives a ThreadId# to rts_getThreadId in this way.
+              | (tyConName tyCon, tyConArity tyCon) == ("ThreadId#", 0) ->
+                  pure (Right (heapObjectMarshal ty))
               | otherwise -> do
                   mDataType <- lookupDataType tyCon
                   case mDataType of
@@ -2312,6 +2337,14 @@ resolveForeignValueType sourceType = do
           tcForeignPrimitiveType = ty,
           tcForeignConstructors = [],
           tcForeignAbiType = TcForeignAddr,
+          tcForeignCType = Nothing
+        }
+    heapObjectMarshal ty =
+      TcForeignMarshal
+        { tcForeignSourceType = sourceType,
+          tcForeignPrimitiveType = ty,
+          tcForeignConstructors = [],
+          tcForeignAbiType = TcForeignHeapObject,
           tcForeignCType = Nothing
         }
     voidMarshal constructors =

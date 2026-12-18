@@ -383,6 +383,7 @@ putForeignAbiType abiType =
       TcForeignVoid -> 11
       TcForeignFloat -> 12
       TcForeignDouble -> 13
+      TcForeignHeapObject -> 14
 
 getForeignAbiType :: Get.Get TcForeignAbiType
 getForeignAbiType = do
@@ -402,6 +403,7 @@ getForeignAbiType = do
     11 -> pure TcForeignVoid
     12 -> pure TcForeignFloat
     13 -> pure TcForeignDouble
+    14 -> pure TcForeignHeapObject
     _ -> fail "unsupported foreign ABI type"
 
 putPatSynInfo :: PartIndex -> PatSynInfo -> Builder.Builder

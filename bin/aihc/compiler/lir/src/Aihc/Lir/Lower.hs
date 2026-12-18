@@ -4280,6 +4280,7 @@ foreignType ty =
     GrinForeignFloat -> F32
     GrinForeignDouble -> F64
     GrinForeignAddr -> Ptr
+    GrinForeignHeapObject -> Ptr
     GrinForeignClosure -> Ptr
     GrinForeignVoid -> I32
 

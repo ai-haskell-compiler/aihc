@@ -1420,6 +1420,7 @@ convertCAbiType abiType =
     TcForeignFloat -> CAbiFloat
     TcForeignDouble -> CAbiDouble
     TcForeignAddr -> CAbiAddr
+    TcForeignHeapObject -> CAbiHeapObject
     TcForeignVoid -> CAbiVoid
 
 -- | An omitted safety mark means @safe@, as in the Haskell report. The runtime

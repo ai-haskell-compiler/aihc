@@ -215,6 +215,7 @@ abiCType abiType =
     TcForeignFloat -> "HsFloat"
     TcForeignDouble -> "HsDouble"
     TcForeignAddr -> "HsPtr"
+    TcForeignHeapObject -> "HsPtr"
     TcForeignVoid -> "void"
 
 -- | The files a @-MD@ compile recorded as inputs of its object.

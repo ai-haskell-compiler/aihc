@@ -1,0 +1,44 @@
+annotated:
+- |-
+  module Test where
+
+  data ThreadId#
+       └─ type: Type
+  data Word64#
+       └─ type: Type
+  data Word64 = W64# Word64#
+       │        └─ type: Word64# → Word64
+       └─ type: Type
+  newtype CULLong = CULLong Word64
+          │         └─ type: Word64 → CULLong
+          └─ type: Type
+
+  foreign import ccall safe "rts_getThreadId"
+  └─ type: ThreadId# → CULLong
+    c_safeThreadId :: ThreadId# -> CULLong
+    └─ error: only an unsafe foreign import can take a heap object: ThreadId#
+
+  foreign import ccall unsafe "current_thread"
+  └─ type: CULLong → ThreadId#
+    c_currentThread :: CULLong -> ThreadId#
+    └─ error: a foreign import cannot give a heap object: ThreadId#
+extensions:
+- ForeignFunctionInterface
+- MagicHash
+- UnliftedFFITypes
+modules:
+- |
+  module Test where
+
+  data ThreadId#
+  data Word64#
+  data Word64 = W64# Word64#
+  newtype CULLong = CULLong Word64
+
+  foreign import ccall safe "rts_getThreadId"
+    c_safeThreadId :: ThreadId# -> CULLong
+
+  foreign import ccall unsafe "current_thread"
+    c_currentThread :: CULLong -> ThreadId#
+reason: a safe ccall cannot take a ThreadId#, and a ccall cannot give a ThreadId#
+status: pass
