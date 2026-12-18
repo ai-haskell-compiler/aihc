@@ -1,0 +1,33 @@
+extensions:
+  - MagicHash
+modules:
+  - |
+    module Test where
+
+    import GHC.Exts (Double (..), Float (..))
+    import GHC.Float (stgDoubleToWord64, stgFloatToWord32, stgWord32ToFloat, stgWord64ToDouble)
+    import GHC.Word (Word32 (..), Word64 (..))
+
+    doubleBits :: Double -> Word64
+    doubleBits (D# value) = W64# (stgDoubleToWord64 value)
+
+    floatBits :: Float -> Word32
+    floatBits (F# value) = W32# (stgFloatToWord32 value)
+
+    bitsDouble :: Word64 -> Double
+    bitsDouble (W64# bits) = D# (stgWord64ToDouble bits)
+
+    bitsFloat :: Word32 -> Float
+    bitsFloat (W32# bits) = F# (stgWord32ToFloat bits)
+
+    result :: Bool
+    result =
+      doubleBits (-1.5) == 13832806255468478464
+        && floatBits 1.5 == 1069547520
+        && bitsDouble 4611686018427387904 == 2.0
+        && bitsFloat 1065353216 == 1.0
+expression: result
+output: |
+  True
+status: pass
+reason: As in GHC.Float, the stg functions give the IEEE 754 bits of an unboxed Double or Float, and the value of given bits. RoundingFiasco uses them.
