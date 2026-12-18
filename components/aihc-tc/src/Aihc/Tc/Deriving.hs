@@ -18,6 +18,8 @@ import Aihc.Tc.Annotations
     TcDerivingStrategy (..),
     TcDictBinderAnnotation (..),
   )
+import Aihc.Tc.Deriving.Context (GenericField (..), generic1FieldShapes)
+import Aihc.Tc.Deriving.StockClass (StockMethods (..), stockClassMethodsOf)
 import Aihc.Tc.Deriving.Strategy (checkDerivingStrategy, defaultStockFallback, isAutomaticTypeableClass)
 import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
@@ -295,6 +297,9 @@ checkDerivingPlanFor extensions targetFlavor targetTypeFor dataType params tvEnv
                 fallback <- defaultStockFallback className (ciOrigin classInfo) strategy checkedStrategy
                 kinds <- getKinds
                 methods <- derivingClassMethods classInfo
+                -- A stock Generic1 representation can fix kind metas of the
+                -- parameters. Settle them before the zonk below.
+                settleGeneric1Kinds kinds (mkDerivingPlan kinds classSpan checkedStrategy classInfo (map paramTyVar params) (checkedArguments <> [targetType]) dataType TcDerivingInferContext methods)
                 -- The defaults of the class arguments can set a kind meta of a
                 -- parameter to 'Type', as for @rep@ in @deriving (C (Ops rep))@
                 -- with a poly-kinded @Ops@. Zonk the target and the parameters
@@ -319,6 +324,29 @@ checkDerivingPlanFor extensions targetFlavor targetTypeFor dataType params tvEnv
     zonkParam param = do
       tyVar <- zonkTyVar (paramTyVar param)
       pure param {paramTyVar = tyVar, paramKind = tvKind tyVar}
+
+-- | Give 'Type' to each kind that the representation of a stock @Generic1@
+-- plan needs as 'Type'. The field @f (g x)@ becomes @f :.: Rec1 g@, so @g x@
+-- has kind 'Type'. In @newtype (f :.: g) x = Comp1 (f (g x))@ with
+-- @f :: k2 -> Type@, the instance thus has @k2 = Type@, as in GHC. Other
+-- plans do not change.
+settleGeneric1Kinds :: TcKinds -> TcDerivingPlan -> TcM ()
+settleGeneric1Kinds kinds plan
+  | tcDerivingStrategy plan == TcDerivingStock,
+    stockClassMethodsOf (tcDerivingClassName plan) == Just StockGeneric1Methods,
+    Right shapes <- generic1FieldShapes plan =
+      mapM_ settleField (concat shapes)
+  | otherwise = pure ()
+  where
+    settleField field =
+      case field of
+        GenericComposed outer inner -> do
+          outerKind <- zonkKind =<< tcTypeKind outer
+          case outerKind of
+            TcFunTy argumentKind _ -> unifyKinds (typeKind kinds) argumentKind
+            _ -> pure ()
+          settleField inner
+        _ -> pure ()
 
 -- | The variables a via type mentions that the datatype head does not bind.
 -- A standalone declaration binds its own, but an attached clause has only
