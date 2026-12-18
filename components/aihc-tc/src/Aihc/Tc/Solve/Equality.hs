@@ -6,6 +6,7 @@ module Aihc.Tc.Solve.Equality
   ( solveEquality,
     solveGivenEquality,
     givenRewrites,
+    rewriteByGivens,
     splitStuckEquality,
     EqResult (..),
   )
@@ -218,10 +219,8 @@ solveRewrittenByGivens givens ct = case ctPred ct of
     -- and @OpC rep ~ MemOp inner@, the wanted @OpC (Rep m) ~ MemOp t0@
     -- becomes @OpC (W rep)@, which reduces to @OpC rep@ only through the
     -- family instance. Thus each round reduces the families again.
-    let repeatable = filter (\(source, result) -> not (containsType source result)) substitution
-        rewrite = rewriteRounds (length repeatable) repeatable <=< reduceTypeFamilies . applyGivenSubst substitution
-    rewrittenLeft <- rewrite left'
-    rewrittenRight <- rewrite right'
+    rewrittenLeft <- rewriteByGivens substitution left'
+    rewrittenRight <- rewriteByGivens substitution right'
     if null substitution || (sameType rewrittenLeft left' && sameType rewrittenRight right')
       then solveWithoutGivens ct
       else do
@@ -234,6 +233,15 @@ solveRewrittenByGivens givens ct = case ctPred ct of
           EqStuck _ -> pure (EqStuck ct)
           EqError _ -> pure (EqError ct)
   _ -> solveWithoutGivens ct
+
+-- | Apply the rewrites of 'givenRewrites' to a type, and reduce its
+-- families. The rewrites repeat while the type changes. See
+-- 'solveRewrittenByGivens' for the reasons.
+rewriteByGivens :: [(TcType, TcType)] -> TcType -> TcM TcType
+rewriteByGivens substitution =
+  rewriteRounds (length repeatable) repeatable <=< reduceTypeFamilies . applyGivenSubst substitution
+  where
+    repeatable = filter (\(source, result) -> not (containsType source result)) substitution
 
 -- | Apply the given rewrites and reduce the families again while the type
 -- changes, at most the given number of extra rounds.

@@ -1,0 +1,17 @@
+extensions: [AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, FunctionalDependencies, GADTs, MultiParamTypeClasses, PolyKinds, ScopedTypeVariables, TypeApplications, TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, FunctionalDependencies, GADTs, MultiParamTypeClasses, PolyKinds, ScopedTypeVariables, TypeApplications, TypeFamilies, UndecidableInstances, NoImplicitPrelude #-}
+  module Test where
+  data N = Z | S N
+  data P a = P
+  type family F (r :: k) (a :: [k]) :: N
+  class (i ~ F r a) => C (r :: k) (r' :: k) (a :: [k]) (b :: [k]) (i :: N) | r r' a i -> b where
+    m :: P a -> P b
+  instance (F r (s ': a) ~ 'S i) => C r r' (s ': a) (s ': a) ('S i) where
+    m _ = P
+  g :: forall r r' s a i. (F r (s ': a) ~ 'S i, r ~ r') => P (s ': a) -> ()
+  g x = case m @_ @r @r' x of P -> ()
+typechecks: [true]
+status: pass
+reason: "The given r ~ r' changes the determiner F r (s ': a) to F r' (s ': a). A second rewrite gives 'S i, and the instance head then improves b."
