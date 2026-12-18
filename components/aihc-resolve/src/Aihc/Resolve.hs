@@ -1182,9 +1182,11 @@ instanceHeadClass ty =
 -- of the class. The lookup goes through the methods of the class and not
 -- through the term scope, as GHC does. Thus the method name does not have
 -- to be in scope. For example, the import list can name only the class,
--- or the class can be in scope only under a qualifier. A binder that is
--- not a method of the class is an error. If the class of the instance
--- head is not known, the term scope resolves the binder.
+-- or the class can be in scope only under a qualifier. A method that the
+-- export of the class leaves out is also a method if the binder name is
+-- in scope as that method. A binder that is not a method of the class is
+-- an error. If the class of the instance head is not known, the term
+-- scope resolves the binder.
 --
 -- The result of a Template Haskell splice can name a method with its
 -- package and its module. Such a binder names the method of that module,
@@ -1205,7 +1207,7 @@ instanceMethodDefinition headClass scope name =
     Just (className, resolvedClass@(EntityGlobal classGlobal))
       | methodLists@(_ : _) <- classMethodLists className resolvedClass ->
           Just
-            ( if any (rendered `elem`) methodLists
+            ( if any (rendered `elem`) methodLists || methodInScope classGlobal
                 then Found (classMethod classGlobal)
                 else NotFound ("not a method of the class " <> T.unpack className)
             )
@@ -1216,6 +1218,13 @@ instanceMethodDefinition headClass scope name =
     -- A class and its methods have the same defining module, so the
     -- resolved method name comes from the resolved class name.
     classMethod classGlobal = globalTerm (globalNamePackage classGlobal) (globalNameModule classGlobal) (unqualifiedNameOccurrence name)
+    -- A module can export a class with only some of its methods. Another
+    -- import can give a different method of the class as a plain name.
+    -- The binder then names that method, as in GHC (Haskell 2010 4.3.2).
+    -- For example, carray imports MArray from Data.Array.MArray and
+    -- unsafeRead from Data.Array.Base.
+    methodInScope classGlobal =
+      any (\candidate -> lookupTerm rendered candidate == Found (classMethod classGlobal)) (scope : Map.elems (scopeQualifiedModules scope))
     classInScope className resolvedClass =
       any (\candidate -> lookupType className candidate == Found resolvedClass) (scope : Map.elems (scopeQualifiedModules scope))
     classMethodLists className resolvedClass =
