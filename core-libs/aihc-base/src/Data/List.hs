@@ -3,6 +3,7 @@ module Data.List
   ( -- @GHC.List@ is re-exported name by name rather than as a module, so
     -- that its list-only @foldl'@ and @length@ can be left out in favour
     -- of the 'Foldable' ones, as in @base@.
+    List,
     map,
     (++),
     head,
