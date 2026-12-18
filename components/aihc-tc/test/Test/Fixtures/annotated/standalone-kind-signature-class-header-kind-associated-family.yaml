@@ -1,0 +1,26 @@
+extensions:
+- PolyKinds
+- StandaloneKindSignatures
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE PolyKinds, StandaloneKindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Constraint, Type)
+  type C :: (k -> Type) -> Constraint
+  class C (f :: k -> Type) where
+    type R f :: k -> Type
+    m :: R f p -> f p
+annotated:
+- |-
+  {-# LANGUAGE PolyKinds, StandaloneKindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Constraint, Type)
+  type C :: (k -> Type) -> Constraint
+  class C (f :: k -> Type) where
+  └─ class methods: m ∷ ∀ k f p. (C f) ⇒ R f p → f p
+    type R f :: k -> Type
+         └─ type: (k → Type) → k → Type
+    m :: R f p -> f p
+status: pass
+reason: a class with a standalone kind signature and a kind variable in its header uses the signature kind variables, which its associated family shares, so a method can use the family
