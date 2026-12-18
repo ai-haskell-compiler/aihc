@@ -4,6 +4,7 @@
 #include "aihc_runtime.h"
 
 #include <errno.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -1374,8 +1375,12 @@ void aihc_eventlog_gc_end(AihcCapability *capability, unsigned generation,
 /* Debug.Trace calls these with UTF-8 text. */
 void aihc_eventlog_user_message(const char *text, int64_t length);
 void aihc_eventlog_user_marker(const char *text, int64_t length);
+/* GHC.Exts.traceBinaryEvent# calls this with any bytes. */
+void aihc_eventlog_user_binary(const void *bytes, int64_t length);
 /* Not zero while the eventlog records the user events. */
 int64_t aihc_eventlog_user_active(void);
+/* The GHC RTS name of aihc_eventlog_user_active. */
+bool userTracingEnabled(void);
 
 /* The heap profile. See aihc_heap_profile.c and "Heap profile" in
    docs/native-runtime-objects.md. The mode is not zero when the RTS options
