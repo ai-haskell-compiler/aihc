@@ -47,6 +47,7 @@ module GHC.Base
     shift_mask,
     breakpoint,
     breakpointCond,
+    compareInt#,
   )
 where
 
@@ -59,12 +60,15 @@ import GHC.Char (eqChar, neChar)
 import GHC.Exception.Type (Exception (toException))
 import GHC.IO (IO (..), unIO)
 import GHC.IO.Exception (userError)
+-- GHC.Base of GHC exports a compareInt# that gives an Ordering. Thus this
+-- module hides the primitive compareInt#, which gives an Int#.
 -- GHC.Base of GHC does not export these names. The names after
 -- dataToTagSmall# are primitive operations of aihc only.
-import GHC.Internal.Base hiding (dataToTagLarge#, dataToTagSmall#, aihcInfoSource#, newDelayTVar#, resizeSmallMutableArray#, stmAbort#, stmActive#, stmBegin#, stmCommit#, unsafeCoerce#)
+import GHC.Internal.Base hiding (compareInt#, dataToTagLarge#, dataToTagSmall#, aihcInfoSource#, newDelayTVar#, resizeSmallMutableArray#, stmAbort#, stmActive#, stmBegin#, stmCommit#, unsafeCoerce#)
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))
 import GHC.Magic (inline, lazy, noinline, runRW#)
 import GHC.Prim (divInt#, quotInt#, raiseIO#, remInt#, (*#), (-#))
+import GHC.Prim qualified as Prim (compareInt#)
 import GHC.Prim.String (eqString)
 
 -- | A value of an unknown type.
@@ -118,3 +122,12 @@ breakpoint value = value
 -- this gives the value.
 breakpointCond :: Bool -> a -> a
 breakpointCond _ value = value
+
+-- | Compare two unboxed integers. GHC exports this function from
+-- "GHC.Classes", and "GHC.Base" re-exports it.
+compareInt# :: Int# -> Int# -> Ordering
+compareInt# left right =
+  case Prim.compareInt# left right of
+    0# -> EQ
+    1# -> GT
+    _ -> LT
