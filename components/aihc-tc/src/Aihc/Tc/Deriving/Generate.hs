@@ -78,6 +78,7 @@ import Data.List (nub)
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 
 -- | The instance declarations for every deriving plan of a module. A plan
 -- whose context is unresolved has already reported its error; a plan for a
@@ -2145,7 +2146,7 @@ genericPromoted gen select = TCon (referenceSyntax gen (select . derivingGeneric
 
 -- | A type-level string, spelled as a string literal.
 symbolLiteral :: Text -> Type
-symbolLiteral value = TTypeLit (TypeLitSymbol (T.unpack value) (T.pack (show (T.unpack value))))
+symbolLiteral value = TTypeLit (TypeLitSymbol (TE.encodeUtf8 value) (T.pack (show (T.unpack value))))
 
 -- | A type-level natural number.
 natLiteral :: Integer -> Type

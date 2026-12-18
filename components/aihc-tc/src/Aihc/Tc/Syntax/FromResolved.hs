@@ -13,6 +13,7 @@ where
 import Aihc.Parser.Syntax qualified as P
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc.Syntax
+import Data.ByteString (ByteString)
 import Data.Text (Text)
 
 class FromResolved a where
@@ -157,6 +158,10 @@ instance FromResolved Role where
 
 instance FromResolved RuleActivation where
   type ToTc RuleActivation = RuleActivation
+  fromResolved = id
+
+instance FromResolved ByteString where
+  type ToTc ByteString = ByteString
   fromResolved = id
 
 instance FromResolved Text where

@@ -57,6 +57,7 @@ import Aihc.Tc.Syntax.Traverse qualified as TcWalk
 import Aihc.Th.Walk (gmapM, gmapQ)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT (..), evalState, evalStateT, execState, modify', state)
+import Data.ByteString (ByteString)
 import Data.Data (Data)
 import Data.Functor.Identity (Identity (..))
 import Data.Map.Strict (Map)
@@ -66,6 +67,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Typeable (eqT, (:~:) (Refl))
 import Prettyprinter (layoutCompact, pretty)
 import Prettyprinter.Render.Text (renderStrict)
@@ -218,7 +220,7 @@ renameQuotedPackage from to = runIdentity . go
           case value of
             EApp function (EString identity _)
               | isBoundNameFunction function,
-                T.pack identity == from ->
+                identity == TE.encodeUtf8 from ->
                   pure (EApp function (stringLiteral to))
             _ -> gmapM go value
         Nothing -> gmapM go value
@@ -293,7 +295,7 @@ quotedModuleNames package home modu
     -- A derived instance gives each string as a list of characters.
     stringValue expr =
       case bare expr of
-        Tc.EString _ _ value _ -> Just (T.pack value)
+        Tc.EString _ _ value _ -> Just (T.pack (decodeStringLiteral value))
         Tc.EList _ _ _ characters -> T.pack <$> mapM charValue characters
         _ -> Nothing
     charValue expr =
@@ -1258,12 +1260,13 @@ integer number
   | otherwise = EInt number TInteger (T.pack (show number))
 
 stringLiteral :: Text -> Expr
-stringLiteral = stringValueLiteral . T.unpack
+stringLiteral string = EString (TE.encodeUtf8 string) (T.pack (show (T.unpack string)))
 
--- | A string literal. The value is a 'String', because it can contain a
+-- | A string literal from the value of a source string literal. The value
+-- is in the encoding of 'encodeStringLiteral', because it can contain a
 -- surrogate code point.
-stringValueLiteral :: String -> Expr
-stringValueLiteral string = EString string (T.pack (show string))
+stringValueLiteral :: ByteString -> Expr
+stringValueLiteral string = EString string (T.pack (show (decodeStringLiteral string)))
 
 -- | An application of a function of the Template Haskell library.
 call :: Text -> [Expr] -> Expr

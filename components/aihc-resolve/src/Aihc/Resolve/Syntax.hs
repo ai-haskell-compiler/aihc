@@ -264,6 +264,7 @@ import Aihc.Resolve.Types
 import Aihc.Parser.Instances.Generic ()
 import Aihc.Parser.Instances.NFData ()
 import Control.DeepSeq (NFData)
+import Data.ByteString (ByteString)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Text (Text)
@@ -1366,8 +1367,9 @@ data Expr
   | -- | @'x'#@. The name is the type @Char#@.
     ECharHash Name Char Text
   | -- | @"hello"@. Under @OverloadedStrings@, the name is @fromString@.
-    -- The value is a 'String', because it can contain a surrogate code point.
-    EString (Maybe Name) String Text
+    -- The value is in the encoding of 'encodeStringLiteral', because it can
+    -- contain a surrogate code point.
+    EString (Maybe Name) ByteString Text
   | -- | @"hello"#@. The name is the type @Addr#@.
     EStringHash Name Text Text
   | -- | @#name@ under @OverloadedLabels@. The name is @fromLabel@.
