@@ -5,6 +5,7 @@
 module GHC.Num.Integer
   ( Integer (..),
     integerCheck#,
+    integerCheck,
     integerFromBigNat#,
     integerFromBigNatNeg#,
     integerToBigNatClamp#,
@@ -97,6 +98,13 @@ integerCheck# value =
       case bigNatCheck# magnitude of
         1# | outsideInt -> 1#
         _ -> 0#
+
+-- | Whether an 'Integer' is canonical, as a lifted 'Bool'.
+integerCheck :: Integer -> Bool
+integerCheck value =
+  case integerCheck# value of
+    1# -> True
+    _ -> False
 
 -- | The non-negative 'Integer' with a magnitude.
 integerFromBigNat# :: BigNat# -> Integer
