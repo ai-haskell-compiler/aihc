@@ -42,7 +42,7 @@ import Aihc.Resolve
   )
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), decodeExactText, exactNameText)
 import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, moduleHasQuote, quoteAlias, renameQuotedPackage)
-import Aihc.Th.Splices (Splice (..), expressionHasSplice, moduleSpliceSpans, moduleSplices)
+import Aihc.Th.Splices (Splice (..), expressionHasSplice, moduleSpliceSpans, moduleSplices, quasiQuoteSplices)
 import Aihc.Th.Walk (gmapT)
 import Data.Data (Data)
 import Data.Map.Strict qualified as Map
@@ -104,11 +104,15 @@ prepareSplices builtinScope exports unit imports =
           else bodyImports,
       -- The bodies before the name quotes are bound. A bound name quote is
       -- an expression that makes a name, and it does not use the entity.
-      preparedUses = spliceBodyUses builtinScope exports unit (map spliceBody (moduleSplices original))
+      preparedUses = spliceBodyUses builtinScope exports unit (map (quasiQuoteSplices . spliceBody) (moduleSplices original))
     }
   where
     original = moduleUnitAst unit
-    bodyImports = spliceBodyImports builtinScope exports boundUnit (map spliceBody desugared) imports
+    -- A quasi-quote in a splice body becomes a splice in the splice module,
+    -- and that splice uses the quasi-quoter. Name resolution does not
+    -- resolve the quasi-quoter of a quasi-quote, thus the search for the
+    -- imports gets the splice form.
+    bodyImports = spliceBodyImports builtinScope exports boundUnit (map (quasiQuoteSplices . spliceBody) desugared) imports
     localNames = localBinderNames original
     bound = bindSpliceNameQuotes localNames (moduleTopLevelName builtinScope exports unit) original
     boundUnit = unit {moduleUnitAst = bound}

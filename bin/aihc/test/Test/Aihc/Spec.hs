@@ -1027,6 +1027,10 @@ test_buildSpliceOwnLibrary getStore =
 -- package user is beside the package quoter, so the plan takes quoter
 -- from its directory. Before, the build of the splice package looked for
 -- quoter only on Hackage, and the build failed.
+--
+-- The splice body also has a quasi-quote. Only that quasi-quote uses the
+-- import of its quasi-quoter. Before, the splice module did not get that
+-- import, and its name resolution failed.
 test_buildSpliceLocalPackage :: IO SeedStore -> Assertion
 test_buildSpliceLocalPackage getStore =
   withBuildModuleSandbox getStore "aihc-splice-local-package" $ \sandbox _fixtureRoot _storeRoot options -> do

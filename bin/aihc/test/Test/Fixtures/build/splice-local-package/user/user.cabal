@@ -4,6 +4,7 @@ version: 0.1.0.0
 build-type: Simple
 
 -- A splice of the executable calls a function of the local package quoter.
+-- The splice body has a quasi-quote with a quasi-quoter of that package.
 executable answer
   main-is: Main.hs
   hs-source-dirs: app
