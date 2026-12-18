@@ -1,0 +1,20 @@
+cabal-version: 3.0
+name: rts-stable-ptr-copy
+version: 0.1.0.0
+build-type: Simple
+
+library
+  exposed-modules: Copy
+  hs-source-dirs: src
+  c-sources: cbits/copy.c
+  build-depends: base
+  default-language: Haskell2010
+
+executable copy
+  main-is: Main.hs
+  hs-source-dirs: app
+  build-depends:
+    base,
+    rts-stable-ptr-copy,
+
+  default-language: Haskell2010

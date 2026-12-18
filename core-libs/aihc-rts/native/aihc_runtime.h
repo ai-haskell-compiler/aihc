@@ -758,6 +758,10 @@ AihcBackendEntry aihc_callback_create(AihcCapability *capability,
                                       AihcValue *closure,
                                       AihcCallbackSlot *slots, uint64_t count);
 void aihc_free_haskell_fun_ptr(AihcBackendEntry entry);
+/* Free a function pointer of a foreign import "wrapper", as GHC's HsFFI.h
+   and Rts.h declare it. These are the same as aihc_free_haskell_fun_ptr. */
+void hs_free_fun_ptr(AihcBackendEntry entry);
+void freeHaskellFunctionPtr(void *entry);
 void aihc_callback_enter(AihcCallbackFrame *frame, AihcBackendEntry entry,
                          const AihcInfo *stop_info);
 /* Enter the C function of a foreign export. The closure is the static
@@ -1216,6 +1220,17 @@ void hs_free_stable_ptr(void *stable_ptr);
 /* Give one stable pointer that hs_free_stable_ptr recorded and remove it
    from the record. This gives 0 when the record is empty. */
 int64_t aihc_take_freed_stable_ptr(void);
+/* Copy a stable pointer from C, as getStablePtr (deRefStablePtr (p)) does
+   with GHC's Rts.h. C code cannot read a Haskell value here, so
+   deRefStablePtr gives the stable pointer itself, and only getStablePtr
+   reads it. getStablePtr gives the same stable pointer and counts one more
+   copy of it. A free of a stable pointer with a copy removes one copy. */
+void *deRefStablePtr(void *stable_ptr);
+void *getStablePtr(void *value);
+/* Remove one copy of the stable pointer that getStablePtr made. This gives
+   1 when it removed a copy. Then the caller must keep the entry of the
+   stable pointer. This gives 0 when the stable pointer has no copy. */
+int64_t aihc_stable_ptr_remove_copy(int64_t stable_ptr);
 /* Keep the value of each CAF that a later evaluation updates. An engine
    guest calls it, because the engine loads code that can refer to an old
    CAF. */

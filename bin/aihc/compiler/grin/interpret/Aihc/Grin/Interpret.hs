@@ -3093,6 +3093,11 @@ callForeign foreignCall arguments
   | symbol == "aihc_take_freed_stable_ptr",
     [] <- arguments =
       pure [RuntimeLit (GrinLitInt IntRep 0)]
+  -- No C code of the interpreted program can call getStablePtr. Thus no
+  -- stable pointer has a copy.
+  | symbol == "aihc_stable_ptr_remove_copy",
+    [_] <- arguments =
+      pure [RuntimeLit (GrinLitInt IntRep 0)]
   -- The interpreter runs every thread on one capability.
   | symbol == "aihc_capability_count",
     [] <- arguments =

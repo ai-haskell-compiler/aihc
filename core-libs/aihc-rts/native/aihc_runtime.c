@@ -1752,6 +1752,14 @@ void aihc_free_haskell_fun_ptr(AihcBackendEntry entry) {
   aihc_fail("invalid foreign callback release");
 }
 
+void hs_free_fun_ptr(AihcBackendEntry entry) {
+  aihc_free_haskell_fun_ptr(entry);
+}
+
+void freeHaskellFunctionPtr(void *entry) {
+  aihc_free_haskell_fun_ptr((AihcBackendEntry)entry);
+}
+
 static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
                                       AihcCapability *capability,
                                       AihcValue *closure,
@@ -6907,11 +6915,87 @@ static void aihc_freed_stable_ptr_release(void) {
   __atomic_store_n(&aihc_freed_stable_ptr_lock, 0, __ATOMIC_RELEASE);
 }
 
+/* The copies of stable pointers that getStablePtr made. The stable pointer
+   table is a Haskell value, so C code cannot add an entry to it. Thus a copy
+   is the same stable pointer, and this record counts the copies of each
+   stable pointer that are not free yet. A free of a stable pointer with a
+   copy removes one copy and keeps the entry. */
+typedef struct AihcStablePtrCopies {
+  uintptr_t stable_ptr;
+  uint64_t count;
+} AihcStablePtrCopies;
+
+static AihcStablePtrCopies *aihc_stable_ptr_copies = NULL;
+static size_t aihc_stable_ptr_copy_count = 0;
+static size_t aihc_stable_ptr_copy_capacity = 0;
+
+/* Remove one copy of the stable pointer, if it has one. The caller holds
+   the lock of the freed stable pointers. This gives 1 when it removed a
+   copy, and 0 when the stable pointer has no copy. */
+static int aihc_stable_ptr_copy_remove(uintptr_t stable_ptr) {
+  for (size_t index = 0; index < aihc_stable_ptr_copy_count; index++) {
+    if (aihc_stable_ptr_copies[index].stable_ptr == stable_ptr) {
+      aihc_stable_ptr_copies[index].count--;
+      if (aihc_stable_ptr_copies[index].count == 0) {
+        aihc_stable_ptr_copies[index] =
+            aihc_stable_ptr_copies[--aihc_stable_ptr_copy_count];
+      }
+      return 1;
+    }
+  }
+  return 0;
+}
+
+void *deRefStablePtr(void *stable_ptr) { return stable_ptr; }
+
+void *getStablePtr(void *value) {
+  uintptr_t stable_ptr = (uintptr_t)value;
+  if (stable_ptr == 0) {
+    aihc_fail("getStablePtr: the stable pointer is null");
+  }
+  aihc_freed_stable_ptr_acquire();
+  for (size_t index = 0; index < aihc_stable_ptr_copy_count; index++) {
+    if (aihc_stable_ptr_copies[index].stable_ptr == stable_ptr) {
+      aihc_stable_ptr_copies[index].count++;
+      aihc_freed_stable_ptr_release();
+      return value;
+    }
+  }
+  if (aihc_stable_ptr_copy_count == aihc_stable_ptr_copy_capacity) {
+    size_t capacity = aihc_stable_ptr_copy_capacity == 0
+                          ? 16
+                          : aihc_stable_ptr_copy_capacity * 2;
+    AihcStablePtrCopies *grown =
+        realloc(aihc_stable_ptr_copies, capacity * sizeof(*grown));
+    if (grown == NULL) {
+      aihc_freed_stable_ptr_release();
+      aihc_fail("getStablePtr: out of memory");
+    }
+    aihc_stable_ptr_copies = grown;
+    aihc_stable_ptr_copy_capacity = capacity;
+  }
+  aihc_stable_ptr_copies[aihc_stable_ptr_copy_count++] =
+      (AihcStablePtrCopies){.stable_ptr = stable_ptr, .count = 1};
+  aihc_freed_stable_ptr_release();
+  return value;
+}
+
+int64_t aihc_stable_ptr_remove_copy(int64_t stable_ptr) {
+  aihc_freed_stable_ptr_acquire();
+  int removed = aihc_stable_ptr_copy_remove((uintptr_t)stable_ptr);
+  aihc_freed_stable_ptr_release();
+  return removed;
+}
+
 void hs_free_stable_ptr(void *stable_ptr) {
   if (stable_ptr == NULL) {
     return;
   }
   aihc_freed_stable_ptr_acquire();
+  if (aihc_stable_ptr_copy_remove((uintptr_t)stable_ptr)) {
+    aihc_freed_stable_ptr_release();
+    return;
+  }
   if (aihc_freed_stable_ptr_count == aihc_freed_stable_ptr_capacity) {
     size_t capacity = aihc_freed_stable_ptr_capacity == 0
                           ? 16

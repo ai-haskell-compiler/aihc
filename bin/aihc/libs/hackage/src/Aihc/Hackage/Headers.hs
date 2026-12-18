@@ -411,6 +411,9 @@ hsFfiHeader =
       -- The runtime defines this function. C code calls it to free a
       -- stable pointer that Haskell code gave it.
       "extern void hs_free_stable_ptr(HsStablePtr sp);",
+      -- The runtime defines this function too. C code calls it to free a
+      -- function pointer of a foreign import \"wrapper\".
+      "extern void hs_free_fun_ptr(HsFunPtr fp);",
       ""
     ]
       <> limitMacros
@@ -546,6 +549,16 @@ rtsHeader =
       "void blockUserSignals(void);",
       "void unblockUserSignals(void);",
       "HsBool rtsSupportsBoundThreads(void);",
+      -- The function pointer and stable pointer API of GHC's
+      -- rts/Adjustor.h and rts/Stable.h. The csrc of haskell-gi-base
+      -- frees wrapper function pointers and copies stable pointers with
+      -- getStablePtr (deRefStablePtr (p)). Here, C code cannot read a
+      -- Haskell value, so deRefStablePtr gives the stable pointer itself,
+      -- and only getStablePtr reads it. getStablePtr gives the same stable
+      -- pointer and the runtime counts the copy.
+      "void freeHaskellFunctionPtr(void *ptr);",
+      "StgPtr deRefStablePtr(StgStablePtr sp);",
+      "StgStablePtr getStablePtr(StgPtr p);",
       "typedef struct _HpcModuleInfo {",
       "  char *modName;",
       "  StgWord32 tickCount;",
