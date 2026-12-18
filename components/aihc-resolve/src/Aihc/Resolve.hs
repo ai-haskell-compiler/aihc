@@ -419,7 +419,7 @@ resolveModule findWarnings builtinScope package exports extensions spliceUses gr
       -- its scope. The last group sees all the declarations.
       groupSizes = declarationGroupSizes groupStarts (length (moduleDecls modu))
       groupScopes =
-        zip groupSizes (moduleGroupScopes builtinScope package exports extensions modu (init (drop 1 (scanl (+) 0 groupSizes))) <> [scope])
+        zip groupSizes (moduleGroupScopes builtinScope package exports extensions modu (init (drop 1 (scanl (+) 0 groupSizes))) <> [(scope, topLevelScope)])
       info =
         (moduleInfo builtinScope extensions modu)
           { moduleInfoWarnings = findWarnings,
@@ -1187,9 +1187,11 @@ instanceHeadClass ty =
 -- of the class. The lookup goes through the methods of the class and not
 -- through the term scope, as GHC does. Thus the method name does not have
 -- to be in scope. For example, the import list can name only the class,
--- or the class can be in scope only under a qualifier. A binder that is
--- not a method of the class is an error. If the class of the instance
--- head is not known, the term scope resolves the binder.
+-- or the class can be in scope only under a qualifier. A method that the
+-- export of the class leaves out is also a method if an import gives the
+-- binder name as that method. A binder that is not a method of the class is
+-- an error. If the class of the instance head is not known, the term
+-- scope resolves the binder.
 --
 -- The result of a Template Haskell splice can name a method with its
 -- package and its module. Such a binder names the method of that module,
@@ -1210,7 +1212,7 @@ instanceMethodDefinition headClass scope name =
     Just (className, resolvedClass@(EntityGlobal classGlobal))
       | methodLists@(_ : _) <- classMethodLists className resolvedClass ->
           Just
-            ( if any (rendered `elem`) methodLists
+            ( if any (rendered `elem`) methodLists || methodInScope classGlobal
                 then Found (classMethod classGlobal)
                 else NotFound ("not a method of the class " <> T.unpack className)
             )
@@ -1221,6 +1223,17 @@ instanceMethodDefinition headClass scope name =
     -- A class and its methods have the same defining module, so the
     -- resolved method name comes from the resolved class name.
     classMethod classGlobal = globalTerm (globalNamePackage classGlobal) (globalNameModule classGlobal) (unqualifiedNameOccurrence name)
+    -- A module can export a class with only some of its methods. Another
+    -- import can give a different method of the class without the class.
+    -- The binder then names that method, as in GHC (Haskell 2010 4.3.2).
+    -- For example, carray imports MArray from Data.Array.MArray and
+    -- unsafeRead from Data.Array.Base. A term of the module of the class
+    -- that is not a method stays an error.
+    methodInScope classGlobal =
+      let method = classMethod classGlobal
+       in any
+            (\candidate -> lookupTerm rendered candidate == Found method && Set.member method (scopeMethodEntities candidate))
+            (scope : Map.elems (scopeQualifiedModules scope))
     classInScope className resolvedClass =
       any (\candidate -> lookupType className candidate == Found resolvedClass) (scope : Map.elems (scopeQualifiedModules scope))
     classMethodLists className resolvedClass =
@@ -1636,7 +1649,7 @@ resolveExpr expr =
 -- | Whether the resolver resolves a declaration of a declaration quote:
 -- a value binding, a type signature, an instance, a standalone deriving
 -- declaration, a data declaration, a newtype declaration, a data family,
--- or a data instance.
+-- a data instance, a type instance, or an inline pragma.
 resolvedQuoteDecl :: Decl -> Bool
 resolvedQuoteDecl decl =
   case snd (peelDeclSpan decl) of
@@ -1648,6 +1661,9 @@ resolvedQuoteDecl decl =
     DeclNewtype {} -> True
     DeclDataFamilyDecl {} -> True
     DeclDataFamilyInst {} -> True
+    DeclTypeFamilyInst {} -> True
+    DeclPragma pragma
+      | PragmaInline {} <- pragmaType pragma -> True
     _ -> False
 
 -- | The local binders of the data declarations, the newtype declarations,
@@ -2785,22 +2801,25 @@ resolveArithSeq arithSeq =
 -- two times gets an error at its second definition.
 --
 -- The list gives each declaration group of the module: the number of its
--- declarations and its scope. The declarations of a group resolve in the
+-- declarations, its scope, and its scope without the builtin names. The declarations of a group resolve in the
 -- scope of the group. A binder of a declaration and the check for a value
 -- that the module defines two times use the scope of the full module.
-resolveTopLevelDecls :: Scope -> [(Int, Scope)] -> [Decl] -> ResolveM [R.Decl]
+resolveTopLevelDecls :: Scope -> [(Int, (Scope, Scope))] -> [Decl] -> ResolveM [R.Decl]
 resolveTopLevelDecls scope groups decls = do
   duplicateErrors <- duplicateValueErrors scope decls
   decls' <- concat <$> mapM resolveGroup (splitGroups groups decls)
   pure (zipWith (maybe id R.DeclError) duplicateErrors decls')
   where
-    resolveGroup (groupScope, groupDecls) =
-      withModuleScope groupScope (resolveBindingGroup (topLevelTermDefinition scope) Map.empty groupDecls)
-    splitGroups [] rest = [(scope, rest) | not (null rest)]
-    splitGroups [(_, groupScope)] rest = [(groupScope, rest)]
-    splitGroups ((size, groupScope) : others) rest =
+    resolveGroup (Nothing, groupDecls) =
+      resolveBindingGroup (topLevelTermDefinition scope) Map.empty groupDecls
+    resolveGroup (Just (groupScope, groupTopLevel), groupDecls) =
+      withModuleScope groupScope groupTopLevel (resolveBindingGroup (topLevelTermDefinition scope) Map.empty groupDecls)
+    -- One group resolves in the scope of the module, as before.
+    splitGroups [] rest = [(Nothing, rest) | not (null rest)]
+    splitGroups [_] rest = [(Nothing, rest)]
+    splitGroups ((size, groupScopes) : others) rest =
       let (groupDecls, after) = splitAt size rest
-       in (groupScope, groupDecls) : splitGroups others after
+       in (Just groupScopes, groupDecls) : splitGroups others after
 
 -- | The number of declarations in each declaration group of a module, from
 -- the positions where the groups start and the number of declarations. A

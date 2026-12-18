@@ -61,6 +61,7 @@ primitiveHeapWords name =
       ("newDelayTVar#", 8),
       ("newPromptTag#", 1),
       ("makeStableName#", 4),
+      ("aihcWeakNew#", 7),
       -- Compact blocks charge the heap outside the nursery.
       ("compactNew#", 0),
       ("compactFixupPointers#", 0),
@@ -89,6 +90,7 @@ allocatingPrimitives =
         [ arrayPrimitives,
           byteArrayPrimitives,
           referencePrimitives,
+          weakPrimitives,
           transactionPrimitives,
           concurrencyPrimitives,
           ["compactNew#", "compactResize#", "aihcCompactClone#", "compactFixupPointers#"],
@@ -133,6 +135,21 @@ referencePrimitives :: [Text]
 referencePrimitives =
   [ "newMutVar#",
     "makeStableName#"
+  ]
+
+-- | The weak pointer calls take the machine: a weak object goes on a weak
+-- list of the machine, and a read takes the read barrier of the gen2
+-- cycle. Only aihcWeakNew# allocates. aihcWeakState# reads one field and
+-- does not take the machine.
+weakPrimitives :: [Text]
+weakPrimitives =
+  [ "aihcWeakNew#",
+    "aihcWeakRead#",
+    "aihcWeakKill#",
+    "aihcWeakSetForeignFinalizers#",
+    "aihcWeakSetDispatch#",
+    "aihcWeakPending#",
+    "aihcWeakTake#"
   ]
 
 -- | The transaction log grows as a transaction runs, so every operation

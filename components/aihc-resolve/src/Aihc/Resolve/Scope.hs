@@ -155,7 +155,13 @@ data Scope = Scope
     -- in 'scopeTerms'.
     scopeTermConflicts :: Map.Map Text (Set Entity),
     -- | The same as 'scopeTermConflicts', for type names.
-    scopeTypeConflicts :: Map.Map Text (Set Entity)
+    scopeTypeConflicts :: Map.Map Text (Set Entity),
+    -- | The term entities of the imports that are methods of a class. An
+    -- import list can name a method without its class. The method stays
+    -- a method of its class, and an instance of the class can bind it.
+    -- Only 'filterImportSpec' adds entities, thus the exports do not have
+    -- them.
+    scopeMethodEntities :: Set Entity
   }
   deriving (Eq, Generic)
 
@@ -957,9 +963,19 @@ exportBundledMemberName = nameOccurrence . ieBundledMemberName
 -- constructor. A record wildcard in a top-level pattern binding binds one
 -- name for each such field.
 topLevelScope :: Scope -> Package -> [Extension] -> Module -> Scope
-topLevelScope imported package extensions modu
+topLevelScope imported package extensions modu =
+  topLevelScopeAmong (moduleDecls modu) imported package extensions modu
+
+-- | The names that the declarations of a module bind, as 'topLevelScope'
+-- gives them. The first argument is all the declarations of the module,
+-- and the module can have only a part of them, such as the declarations
+-- up to the end of a declaration group. A record field gets the same
+-- selector as in the full module: a field label that a declaration of a
+-- later group also declares names a selector of its own.
+topLevelScopeAmong :: [Decl] -> Scope -> Package -> [Extension] -> Module -> Scope
+topLevelScopeAmong allDecls imported package extensions modu
   | FieldSelectors `elem` extensions =
-      withUniqueOccurrences (List.foldl' addSelector (List.foldl' addDecl emptyScope (moduleDecls modu)) (duplicateFieldSelectors (moduleDecls modu)))
+      withUniqueOccurrences (List.foldl' addSelector (List.foldl' addDecl emptyScope (moduleDecls modu)) (duplicateFieldSelectorsAmong allDecls (moduleDecls modu)))
   | otherwise =
       withUniqueOccurrences (List.foldl' addFieldOnly (List.foldl' addDecl emptyScope (moduleDecls modu)) (concatMap declRecordFieldOwners (moduleDecls modu)))
   where
@@ -1245,16 +1261,21 @@ isFieldSelectorOf label name =
 -- | The duplicate record fields of a module, each with its selector name.
 -- A label is a duplicate when more than one declaration declares it.
 duplicateFieldSelectors :: [Decl] -> [(Text, Text)]
-duplicateFieldSelectors decls =
+duplicateFieldSelectors decls = duplicateFieldSelectorsAmong decls decls
+
+-- | The duplicate field labels of the second list of declarations, with
+-- their selector names. A label is a duplicate when the declarations of
+-- the first list declare it more than one time.
+duplicateFieldSelectorsAmong :: [Decl] -> [Decl] -> [(Text, Text)]
+duplicateFieldSelectorsAmong allDecls decls =
   [ (label, fieldSelectorName label constructor)
-  | (constructor, labels) <- owners,
+  | (constructor, labels) <- concatMap declRecordFieldOwners decls,
     label <- labels,
     MonoidMap.get label counts > 1
   ]
   where
-    owners = concatMap declRecordFieldOwners decls
     counts :: MonoidMap Text (Sum Int)
-    counts = MonoidMap.fromList [(label, 1) | (_, labels) <- owners, label <- labels]
+    counts = MonoidMap.fromList [(label, 1) | (_, labels) <- concatMap declRecordFieldOwners allDecls, label <- labels]
 
 -- | The first constructor that a declaration names. A duplicate record
 -- field takes its selector name from it.
@@ -1335,19 +1356,20 @@ moduleScopeWithTopLevel wired packageId exports extensions modu =
     (unqualifiedOwnScope, imported) = ownAndImportedScopes packageId exports extensions modu
 
 -- | The names in scope in the declaration groups of a module, as
--- 'moduleScope' gives them. The argument gives the number of declarations
--- of the module up to the end of each group. A group sees the imports and
--- only the declarations of its own group and of the groups above it, as in
--- GHC. Thus, a constructor that a later group declares does not make a
--- name of an earlier group ambiguous.
-moduleGroupScopes :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> [Int] -> [Scope]
+-- 'moduleScopeWithTopLevel' gives them. The argument gives the number of
+-- declarations of the module up to the end of each group. A group sees the
+-- imports and only the declarations of its own group and of the groups
+-- above it, as in GHC. Thus, a constructor that a later group declares
+-- does not make a name of an earlier group ambiguous.
+moduleGroupScopes :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> [Int] -> [(Scope, Scope)]
 moduleGroupScopes wired packageId exports extensions modu ends =
-  [ withSyntaxScopes wired (qualifiedOwnScope modu (own end) `combineScope` imported)
-  | end <- ends
+  [ (withSyntaxScopes wired topLevel, topLevel)
+  | end <- ends,
+    let topLevel = qualifiedOwnScope modu (own end) `combineScope` imported
   ]
   where
     imported = snd (ownAndImportedScopes packageId exports extensions modu)
-    own end = topLevelScope imported packageId extensions modu {moduleDecls = take end (moduleDecls modu)}
+    own end = topLevelScopeAmong (moduleDecls modu) imported packageId extensions modu {moduleDecls = take end (moduleDecls modu)}
 
 -- | A top-level scope with the names that the syntax and the builtins
 -- give.
@@ -1516,7 +1538,7 @@ matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports
       | otherwise = entries
 
 filterImportSpec :: Maybe ImportSpec -> Scope -> Scope
-filterImportSpec maybeSpec scope =
+filterImportSpec maybeSpec exported =
   case maybeSpec of
     Nothing -> scope
     Just ImportSpec {importSpecHiding = False, importSpecItems} ->
@@ -1588,7 +1610,8 @@ filterImportSpec maybeSpec scope =
               scopeQualifiedModules = scopeQualifiedModules scope,
               -- The exported scope of a module has no conflicts.
               scopeTermConflicts = Map.empty,
-              scopeTypeConflicts = Map.empty
+              scopeTypeConflicts = Map.empty,
+              scopeMethodEntities = scopeMethodEntities scope
             }
     Just ImportSpec {importSpecHiding = True, importSpecItems} ->
       let hiddenTypes = Set.fromList (allowedTypeNames scope importSpecItems)
@@ -1611,6 +1634,22 @@ filterImportSpec maybeSpec scope =
               scopeFixities = Map.withoutKeys (scopeFixities scope) hiddenFixities
             }
   where
+    -- The exports of the module give the methods of each exported class.
+    -- Keep these method entities before the import list removes the
+    -- class, so that an import of a method without its class keeps the
+    -- method. For example, carray imports unsafeRead from Data.Array.Base
+    -- and the class MArray from Data.Array.MArray.
+    scope =
+      exported
+        { scopeMethodEntities =
+            scopeMethodEntities exported
+              `Set.union` Set.fromList
+                [ entity
+                | methods <- Map.elems (scopeMethods exported),
+                  method <- methods,
+                  Just entity <- [Map.lookup method (scopeTerms exported)]
+                ]
+        }
     bareHiddenConstructor item =
       case item of
         ImportSourceSpan _ sub -> bareHiddenConstructor sub
@@ -1704,7 +1743,7 @@ moduleKey :: Module -> Text
 moduleKey modu = fromMaybe (T.pack "Main") (moduleName modu)
 
 emptyScope :: Scope
-emptyScope = Scope Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+emptyScope = Scope Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Set.empty
 
 -- | Scope containing fixed Haskell names that are always available.
 --
@@ -1727,7 +1766,8 @@ builtinScope =
       scopeFixities = Map.empty,
       scopeQualifiedModules = Map.empty,
       scopeTermConflicts = Map.empty,
-      scopeTypeConflicts = Map.empty
+      scopeTypeConflicts = Map.empty,
+      scopeMethodEntities = Set.empty
     }
   where
     mkBuiltinType n = (n, EntitySyntax)
@@ -1792,7 +1832,8 @@ mergeScopes conflicts left right =
       -- the names of the module and the names of the import (Haskell 2010
       -- 5.5.1), thus combine the two qualified scopes. A name that the two
       -- give different entities is ambiguous after the qualifier.
-      scopeQualifiedModules = Map.unionWith combineScope (scopeQualifiedModules left) (scopeQualifiedModules right)
+      scopeQualifiedModules = Map.unionWith combineScope (scopeQualifiedModules left) (scopeQualifiedModules right),
+      scopeMethodEntities = scopeMethodEntities left `Set.union` scopeMethodEntities right
     }
   where
     -- Two scopes can have constructors for the same data family, for
@@ -1953,7 +1994,8 @@ filterScopeByNames keep scope =
       scopeFixities = Map.filterWithKey (\name _ -> keep name) (scopeFixities scope),
       scopeQualifiedModules = scopeQualifiedModules scope,
       scopeTermConflicts = Map.filterWithKey (\name _ -> keep name) (scopeTermConflicts scope),
-      scopeTypeConflicts = Map.filterWithKey (\name _ -> keep name) (scopeTypeConflicts scope)
+      scopeTypeConflicts = Map.filterWithKey (\name _ -> keep name) (scopeTypeConflicts scope),
+      scopeMethodEntities = scopeMethodEntities scope
     }
 
 resolveFixityName :: Scope -> Name -> OperatorFixity

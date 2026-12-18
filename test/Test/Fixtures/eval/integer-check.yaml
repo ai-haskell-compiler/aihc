@@ -1,0 +1,16 @@
+modules:
+  - |
+    module Test where
+
+    import GHC.Num.Integer (integerCheck)
+    import Prelude
+
+    main :: IO ()
+    main = print (map integerCheck [0, -7, 18446744073709551616, -18446744073709551616])
+stdout: |
+  [True,True,True,True]
+output: |
+  ()
+expression: main
+status: pass
+reason: GHC.Num.Integer exports the lifted integerCheck that mempack imports

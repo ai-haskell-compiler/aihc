@@ -909,6 +909,17 @@ nativeRuntimePrimitiveCalls =
     procedure "aihcCompactSetPointer#" "aihc_compact_set_pointer" [GrinForeignAddr, GrinForeignWord64, GrinForeignAddr] GrinForeignWord64,
     machineCall "aihcCompactClone#" "aihc_compact_clone" [GrinForeignAddr, GrinForeignAddr] GrinForeignAddr,
     machineCall "makeStableName#" "aihc_stable_name_make" [GrinForeignAddr] GrinForeignAddr,
+    -- The weak pointer calls. See "Weak pointers" in aihc_gc.c. A weak
+    -- object goes on a weak list of the machine, and a read takes the read
+    -- barrier of the gen2 cycle, so these calls take the machine.
+    machineCall "aihcWeakNew#" "aihc_weak_new" [GrinForeignAddr, GrinForeignAddr, GrinForeignAddr, GrinForeignAddr, GrinForeignWord64] GrinForeignAddr,
+    call "aihcWeakState#" "aihc_weak_state" [GrinForeignAddr] GrinForeignInt64,
+    machineCall "aihcWeakRead#" "aihc_weak_read" [GrinForeignAddr, GrinForeignInt64] GrinForeignAddr,
+    machineCall "aihcWeakKill#" "aihc_weak_kill" [GrinForeignAddr, GrinForeignAddr] GrinForeignInt64,
+    machineCall "aihcWeakSetForeignFinalizers#" "aihc_weak_set_foreign_finalizers" [GrinForeignAddr, GrinForeignAddr, GrinForeignAddr] GrinForeignInt64,
+    machineCall "aihcWeakSetDispatch#" "aihc_weak_set_dispatch" [GrinForeignAddr] GrinForeignInt64,
+    machineCall "aihcWeakPending#" "aihc_weak_pending" [] GrinForeignInt64,
+    machineCall "aihcWeakTake#" "aihc_weak_take" [] GrinForeignAddr,
     machineCall "newPromptTag#" "aihc_prompt_tag_new" [] GrinForeignAddr,
     -- The thread that runs now is a field of the machine, so this call takes
     -- the machine. It only reads that field, and it allocates nothing.

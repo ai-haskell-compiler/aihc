@@ -607,6 +607,32 @@ main = do
                      InstanceD Nothing [] _ [DataInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing [NormalC name []] []] -> "instance " <> nameBase family <> " " <> nameBase name
                      _ -> "other"
                lift (unwords (map form decls)))
+  -- A declaration quote gives an associated type instance, a type
+  -- instance, and inline pragmas in an instance and at the top level, as
+  -- GHC does. The class and the family are in this module. The splice
+  -- module does not have them, thus the quote must name them as this
+  -- module does.
+  putStrLn $(do
+               decls <-
+                 [d|
+                   instance Stacked Int where
+                     type Stack Int = Bool
+                     stacked _ = 1
+                     {-# INLINE stacked #-}
+                   type instance Loose Bool = Int
+                   quotedInline :: Int
+                   quotedInline = 1
+                   {-# NOINLINE [~2] quotedInline #-}
+                   |]
+               let form decl = case decl of
+                     InstanceD Nothing [] _ [TySynInstD (TySynEqn Nothing (AppT (ConT family) (ConT _)) (ConT _)), FunD method [_], PragmaD (InlineP inlined Inline FunLike AllPhases)] ->
+                       unwords ["instance", nameBase family, nameBase method, nameBase inlined]
+                     TySynInstD (TySynEqn Nothing (AppT (ConT family) (ConT _)) (ConT _)) -> "family " <> nameBase family
+                     PragmaD (InlineP name NoInline FunLike (BeforePhase 2)) -> "pragma " <> nameBase name
+                     SigD _ _ -> "signature"
+                     ValD _ _ _ -> "value"
+                     _ -> "other"
+               lift (unwords (map form decls)))
   -- The reify of a class gives each method signature with no class
   -- variables and no class constraint, as GHC does. The deriveVia of
   -- deriving-compat uses these signatures in instances. The reify of a
@@ -687,6 +713,16 @@ main = do
   -- A name of a declaration group does not name a declaration of a group
   -- below it.
   print groupAnswer
+
+-- | A class with an associated type family and a method, for a
+-- declaration quote in a splice of this module.
+class Stacked a where
+  type Stack a
+  stacked :: a -> Int
+
+-- | An open type family, for a declaration quote in a splice of this
+-- module.
+type family Loose a
 
 -- | The comment of a declaration of this module.
 mainCommented :: Int

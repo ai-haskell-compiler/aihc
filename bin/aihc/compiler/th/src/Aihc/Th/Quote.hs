@@ -989,7 +989,8 @@ quotedCompStatement dynamic binders statement =
 
 -- | The expression that builds the syntax trees of a resolved declaration
 -- quote body. The subset has value bindings, type signatures, instances
--- with no pragmas, and standalone deriving declarations with no pragmas.
+-- with no pragmas, standalone deriving declarations with no pragmas, type
+-- instances, and inline pragmas.
 -- A binder of a declaration, also of a method of an instance, becomes a
 -- name with no module. Thus, the declarations
 -- of the result bind the names as they are written in the quote.
@@ -1047,7 +1048,54 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
           kind <- traverse (quotedType dynamic binders) (R.dataFamilyDeclKind familyDecl)
           pure [call "dataFamilyD" [name, EList parameters, maybeExpression kind]]
         R.DeclDataFamilyInst dataInstance -> pure <$> dataFamilyInstance dataInstance
+        R.DeclTypeFamilyInst familyInstance -> pure <$> typeFamilyInstance familyInstance
+        R.DeclPragma pragma -> pure <$> inlinePragma pragma
         _ -> lift Nothing
+    -- A type instance, also an associated type instance. An explicit
+    -- forall is outside the subset.
+    typeFamilyInstance familyInstance
+      | null (R.typeFamilyInstForall familyInstance) = do
+          left <- quotedType dynamic binders (R.typeFamilyInstLhs familyInstance)
+          right <- quotedType dynamic binders (R.typeFamilyInstRhs familyInstance)
+          pure (call "tySynInstD" [call "tySynEqn" [maybeConstructor "Nothing", left, right]])
+      | otherwise = lift Nothing
+    -- An INLINE, an INLINABLE, or a NOINLINE pragma for one name, with an
+    -- optional CONLIKE and an optional phase. The name is a name with no
+    -- module, as the binders of the declarations are. Other pragmas are
+    -- outside the subset.
+    inlinePragma pragma =
+      case R.pragmaType pragma of
+        R.PragmaInline kind body
+          | Just inline <- lookup (T.toUpper kind) inlineKinds,
+            (conLike, rest) <- (elem "CONLIKE" (T.words body), filter (/= "CONLIKE") (T.words body)),
+            (activations, [name]) <- span (T.isPrefixOf "[") rest,
+            Just phases <- pragmaPhases activations ->
+              pure
+                ( call
+                    "pragInlD"
+                    [ dynamicName (T.dropAround (`elem` ("()" :: String)) name),
+                      libraryConstructor inline,
+                      libraryConstructor (if conLike then "ConLike" else "FunLike"),
+                      phases
+                    ]
+                )
+        _ -> lift Nothing
+    inlineKinds =
+      [ ("INLINE", "Inline"),
+        ("INLINABLE", "Inlinable"),
+        ("INLINEABLE", "Inlinable"),
+        ("NOINLINE", "NoInline")
+      ]
+    pragmaPhases activations =
+      case activations of
+        [] -> Just (libraryConstructor "AllPhases")
+        [activation]
+          | Just phase <- T.stripPrefix "[~" activation >>= T.stripSuffix "]" >>= number -> Just (EApp (libraryConstructor "BeforePhase") (integer phase))
+          | Just phase <- T.stripPrefix "[" activation >>= T.stripSuffix "]" >>= number -> Just (EApp (libraryConstructor "FromPhase") (integer phase))
+        _ -> Nothing
+    number text
+      | not (T.null text), T.all (`elem` ['0' .. '9']) text = Just (read (T.unpack text))
+      | otherwise = Nothing
     -- A data instance or a newtype instance. An explicit forall or an
     -- inline kind is outside the subset.
     dataFamilyInstance dataInstance
@@ -1168,6 +1216,8 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         R.InstanceItemBind valueDecl -> pure <$> valueDeclaration valueDecl
         R.InstanceItemTypeSig names ty -> signatures names ty
         R.InstanceItemDataFamilyInst dataInstance -> pure <$> dataFamilyInstance dataInstance
+        R.InstanceItemTypeFamilyInst familyInstance -> pure <$> typeFamilyInstance familyInstance
+        R.InstanceItemPragma pragma -> pure <$> inlinePragma pragma
         _ -> lift Nothing
     -- One signature for each name, with the same type.
     signatures names ty = do
