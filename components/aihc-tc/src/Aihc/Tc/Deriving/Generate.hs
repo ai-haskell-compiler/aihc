@@ -70,11 +70,13 @@ import Aihc.Tc.Syntax
     mkUnqualifiedName,
     qualifyName,
   )
+import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Types
 import Control.Monad (foldM, forM, guard, zipWithM)
 import Data.Foldable (find, foldrM)
 import Data.Functor ((<&>))
 import Data.List (nub)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -1823,17 +1825,26 @@ genericKindBinders gen dataType = do
       omittedTyVars = drop (length headArguments) tyVars
       generic1 = stockClassMethodsOf (tcDerivingClassName (genPlan gen)) == Just StockGeneric1Methods
   guard (length headArguments == length tyVars || (generic1 && length omittedTyVars == 1))
-  names <- mapM argumentName headArguments
-  parameterKinds <- mapM (surfaceKind . tvKind) headTyVars
-  let kindVariables = nub (map tvName (datatypeKindVariables dataType {dtiTyVars = headTyVars}))
-      omittedKindVariables = map tvName (datatypeKindVariables dataType {dtiTyVars = omittedTyVars})
+  headArgumentTyVars <- mapM argumentTyVar headArguments
+  let names = map tvName headArgumentTyVars
+      -- The plan can give a closed kind to a kind variable of the
+      -- datatype. A Generic1 field @f (g x)@ gives @f :: Type -> Type@
+      -- for @f :: k2 -> Type@. The binders use that kind and do not bind
+      -- the variable.
+      fixedKinds =
+        Map.filter closedKind (fromMaybe Map.empty (matchTypes (map tvKind headTyVars) (map tvKind headArgumentTyVars)))
+      closedKind kind = null (kindMetas kind) && null (typeTyVars kind)
+      openVariables = filter (\tyVar -> not (Map.member (tvUnique tyVar) fixedKinds))
+  parameterKinds <- mapM (surfaceKind . applySubst fixedKinds . tvKind) headTyVars
+  let kindVariables = nub (map tvName (openVariables (datatypeKindVariables dataType {dtiTyVars = headTyVars})))
+      omittedKindVariables = map tvName (openVariables (datatypeKindVariables dataType {dtiTyVars = omittedTyVars}))
   guard (all (`elem` kindVariables) omittedKindVariables)
   guard (all (`notElem` names) kindVariables)
   pure ([binder name Nothing | name <- kindVariables] <> zipWith (\name kind -> binder name (Just kind)) names parameterKinds)
   where
-    argumentName argument =
+    argumentTyVar argument =
       case argument of
-        TcTyVar tyVar -> Just (tvName tyVar)
+        TcTyVar tyVar -> Just tyVar
         _ -> Nothing
     binder name kind = TyVarBinder noSourceSpan name kind TyVarBSpecified TyVarBVisible
     surfaceKind kind
