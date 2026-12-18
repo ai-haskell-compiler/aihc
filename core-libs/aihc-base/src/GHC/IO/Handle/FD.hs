@@ -4,6 +4,7 @@ module GHC.IO.Handle.FD
   ( fdToHandle,
     fdToHandle',
     mkHandleFromFD,
+    handleToFd,
     stdin,
     stdout,
     stderr,
@@ -18,17 +19,19 @@ where
 
 import Data.Bool (Bool (..))
 import Data.Maybe (Maybe (..), isJust)
+import Data.Typeable.Internal (cast)
 import GHC.IO (FilePath, IO)
 import GHC.IO.Encoding (utf8)
 import GHC.IO.Encoding.Types (TextEncoding)
 import GHC.IO.FD (mkFD)
 import GHC.IO.FD qualified as FD
 import GHC.IO.Handle.Internals (mkDuplexHandle, mkFileHandle)
-import GHC.IO.Handle.Types (Handle (..), nativeNewlineMode, noNewlineTranslation)
+import GHC.IO.Handle.Types (Handle (..), Handle__ (..), nativeNewlineMode, noNewlineTranslation)
 import GHC.IO.IOMode (IOMode (..))
 import GHC.IO.StdHandles (openBinaryFile, openFile, openFileBlocking, stderr, stdin, stdout, withBinaryFile, withFile, withFileBlocking)
 import GHC.Internal.Base (Monad (..), String, (++))
 import GHC.Internal.IO.Types (IODeviceType (..), IOErrorType (..), IOException (..), ioException)
+import GHC.MVar (readMVar)
 import GHC.Show (show)
 import System.Posix.Internals (FD, fdGetMode)
 
@@ -84,6 +87,23 @@ mkHandleFromFD fd deviceType path mode _setNonBlocking codec =
     newlines = case isJust codec of
       True -> nativeNewlineMode
       False -> noNewlineTranslation
+
+-- | The file descriptor of a handle.
+--
+-- The call gives an 'IOError' if the handle is a duplex handle, or if the
+-- device of the handle is not a file descriptor. The handle keeps the
+-- descriptor. Thus, do not close the descriptor while the handle is open.
+handleToFd :: Handle -> IO FD.FD
+handleToFd handle = case handle of
+  FileHandle _ state -> do
+    Handle__ {haDevice = device} <- readMVar state
+    case cast device of
+      Just fd -> return fd
+      Nothing -> notFileDescriptor "handle is not a file descriptor"
+  DuplexHandle {} -> notFileDescriptor "handle is not a file handle"
+  where
+    notFileDescriptor message =
+      ioException (IOError (Just handle) InappropriateType "handleToFd" message Nothing Nothing)
 
 -- | What a handle over a bare descriptor calls itself, as GHC names one.
 descriptorName :: FD -> String

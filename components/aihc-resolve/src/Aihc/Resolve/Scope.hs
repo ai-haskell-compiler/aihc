@@ -1556,8 +1556,11 @@ filterImportSpec maybeSpec scope =
               scopeConstructors = allowedConstructors,
               scopeRecordFields = Map.restrictKeys (scopeRecordFields scope) allowedTerms `Map.union` importedFields,
               scopeMethods = Map.restrictKeys (scopeMethods scope) allowedTypes,
-              scopeAssociatedTypes =
-                Map.map (filter (`Set.member` allowedTypes)) (Map.restrictKeys (scopeAssociatedTypes scope) allowedTypes),
+              -- As with the methods, the associated types of a class
+              -- stay complete. An instance of the class can define an
+              -- associated type that the import list does not name, as
+              -- in GHC.
+              scopeAssociatedTypes = Map.restrictKeys (scopeAssociatedTypes scope) allowedTypes,
               scopeFixities = Map.restrictKeys (scopeFixities scope) (allowedTerms `Set.union` allowedTypes),
               scopeQualifiedModules = scopeQualifiedModules scope,
               -- The exported scope of a module has no conflicts.

@@ -1,0 +1,27 @@
+modules:
+  - |
+    {-# LANGUAGE GADTs #-}
+    {-# LANGUAGE ScopedTypeVariables #-}
+
+    module Test where
+
+    import Unsafe.Coerce (UnsafeEquality (..), unsafeEqualityProof)
+
+    newtype Age = Age Int
+
+    castAge :: Age -> Int
+    castAge age = case unsafeEqualityProof :: UnsafeEquality Age Int of
+      UnsafeRefl -> age
+
+    result :: Int
+    result = castAge (Age 41) + 1
+
+    main :: IO ()
+    main = print result
+expression: main
+stdout: |
+  42
+output: |
+  ()
+status: pass
+reason: As in GHC, Unsafe.Coerce exports UnsafeEquality and unsafeEqualityProof. A match on UnsafeRefl makes the two types equal. linear-generics uses them.

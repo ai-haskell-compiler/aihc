@@ -36,6 +36,8 @@ module GHC.TypeNats
     withKnownNat,
     type (<=),
     type (<=?),
+    OrderingI (..),
+    cmpNat,
     CmpNat,
     type (+),
     type (-),
@@ -49,7 +51,8 @@ where
 
 import Data.Proxy (Proxy (..))
 import Data.Type.Equality (TestEquality (..), (:~:) (..))
-import Data.Type.Ord (type (<=), type (<=?))
+import Data.Type.Ord (OrderingI (..), type (<=), type (<=?))
+import GHC.Internal.OrderingI (unsafeOrderingI)
 import GHC.Magic.Dict (withDict)
 import GHC.Num.Natural (Natural)
 import GHC.Prim (Proxy#)
@@ -173,6 +176,10 @@ instance TestEquality SNat where
     case fromSNat left == fromSNat right of
       True -> Just (unsafeCoerce Refl)
       False -> Nothing
+
+-- | Compare two type-level naturals. The result proves the ordering.
+cmpNat :: forall a b proxy1 proxy2. (KnownNat a, KnownNat b) => proxy1 a -> proxy2 b -> OrderingI a b
+cmpNat left right = unsafeOrderingI (compare (natVal left) (natVal right))
 
 -- | Supply a singleton for a runtime natural number.
 -- Keep the type index private to each call.

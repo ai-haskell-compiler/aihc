@@ -1,0 +1,12 @@
+cabal-version: 3.0
+name: ghc-internal-read-reexports
+version: 0.1.0.0
+
+library
+  exposed-modules: ReadNumber
+  hs-source-dirs: src
+  build-depends:
+    base,
+    ghc-internal,
+
+  default-language: Haskell2010

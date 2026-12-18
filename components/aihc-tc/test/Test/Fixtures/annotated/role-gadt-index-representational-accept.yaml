@@ -1,0 +1,16 @@
+extensions: [GADTs, RoleAnnotations, MagicHash]
+modules:
+- |
+  {-# LANGUAGE GADTs, RoleAnnotations #-}
+  module Test where
+  import GHC.Types (Coercible)
+  data Unit = Unit
+  data Json = Json
+  data Yaml = Yaml
+  type role Codec _ representational representational
+  data Codec context input output where
+    UnitCodec :: (Coercible a Unit, Coercible b Unit) => Codec Json a b
+    NestCodec :: Codec Yaml a b -> Codec Yaml a b
+typechecks: [true]
+status: pass
+reason: A GADT constructor that refines only the first index keeps the other parameters representational.

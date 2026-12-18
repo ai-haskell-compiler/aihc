@@ -389,7 +389,7 @@ import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, cr
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (dropExtension, dropTrailingPathSeparator, isAbsolute, isPathSeparator, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
-import System.IO (IOMode (ReadWriteMode), hClose, hPutStrLn, openBinaryTempFile, openFile, stderr, stdout)
+import System.IO (IOMode (ReadWriteMode), hClose, openBinaryTempFile, openFile, stderr, stdout)
 import System.IO.Error (isAlreadyInUseError)
 import System.Process (CreateProcess (cwd, env), proc, readCreateProcess, readCreateProcessWithExitCode)
 
@@ -1708,7 +1708,7 @@ compileSessionModule compiler path = do
       versions = sessionCompilerVersions compiler
       resolvePackage = taskResolvePackage base
       fileInfo = sessionFileInfo compiler path
-  (source, _, _) <- parseSource headerDirectory root versions fileInfo
+  (source, _, _) <- parseSource (reportLog config) headerDirectory root versions fileInfo
   known <- readIORef (sessionCompilerUnits compiler)
   identifier <- atomicModifyIORef' (sessionCompilerNext compiler) (\current -> (current + 1, current))
   let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
@@ -1782,7 +1782,7 @@ sessionScope compiler path = do
       config = taskModuleCompileConfig base
       resolvePackage = taskResolvePackage base
       provider = taskModuleProvider base
-  (source, _, _) <- parseSource (compileHeaderDirectory config) (taskPackageRoot base) (sessionCompilerVersions compiler) (sessionFileInfo compiler path)
+  (source, _, _) <- parseSource (reportLog config) (compileHeaderDirectory config) (taskPackageRoot base) (sessionCompilerVersions compiler) (sessionFileInfo compiler path)
   known <- readIORef (sessionCompilerUnits compiler)
   let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
       below = nub [unitId | name <- sourceLocalDependencyNames (packageName resolvePackage) source, Just unitId <- [Map.lookup name unitOfModule]]
@@ -2572,7 +2572,7 @@ readPackageInputs config plan = do
       pure (Just script)
     _ -> pure Nothing
   cCompileInfo0 <- either (ioError . userError . ((cabalFile <> ": ") <>)) pure (HackageCabal.collectLibraryCCompileInfoIn context gpd root)
-  (files, cCompileInfo, pkgConfigKey) <- applyPkgConfigDepends (compileTarget config) cabalFile files0 cCompileInfo0
+  (files, cCompileInfo, pkgConfigKey) <- applyPkgConfigDepends (reportLog config) (compileTarget config) cabalFile files0 cCompileInfo0
   -- A core library counts as one also when the plan installs it from its
   -- directory, as @aihc install core-libs/aihc-prim@ does.
   sourceDigest <-
@@ -2607,8 +2607,8 @@ readPackageInputs config plan = do
 -- compiles and links, so a store entry built without them must not serve a
 -- build that has them. The key is empty when pkg-config does not run, thus
 -- the other packages keep their store keys.
-applyPkgConfigDepends :: NativeTarget -> FilePath -> [HackageCabal.FileInfo] -> HackageCabal.CCompileInfo -> IO ([HackageCabal.FileInfo], HackageCabal.CCompileInfo, [Text])
-applyPkgConfigDepends target cabalFile files cInfo
+applyPkgConfigDepends :: (String -> IO ()) -> NativeTarget -> FilePath -> [HackageCabal.FileInfo] -> HackageCabal.CCompileInfo -> IO ([HackageCabal.FileInfo], HackageCabal.CCompileInfo, [Text])
+applyPkgConfigDepends report target cabalFile files cInfo
   | null packages || not (targetRunsOnHost target) = pure (files, cInfo, [])
   | otherwise = do
       cflags <- query "--cflags"
@@ -2628,7 +2628,7 @@ applyPkgConfigDepends target cabalFile files cInfo
         Right (ExitSuccess, output, _) -> Right (words output)
         Right (ExitFailure _, _, errors) -> Left (unwords (lines errors))
     warn problem = do
-      hPutStrLn stderr (cabalFile <> ": warning: pkg-config gave no flags for " <> unwords packages <> ": " <> problem)
+      report (cabalFile <> ": warning: pkg-config gave no flags for " <> unwords packages <> ": " <> problem)
       pure (files, cInfo, [pkgConfigKey Nothing])
     pkgConfigKey result = T.pack (show (packages, result :: Maybe ([String], [String])))
 
@@ -3076,7 +3076,7 @@ sourceFileModuleName config packageRoot dependencies file = do
   let versions =
         dependencyVersionsFromManifests
           [(installedName dependency, installedVersion dependency) | dependency <- dependencies]
-  sourceName . (\(source, _, _) -> source) <$> parseSource (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
+  sourceName . (\(source, _, _) -> source) <$> parseSource (reportLog config) (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
 
 -- | The objects of a set of modules: one for each module when the modules
 -- have objects, and the objects of the capi wrappers of the package.
@@ -3306,7 +3306,7 @@ addModuleBuild graph shared build = do
 -- | Parse one source file of a module build.
 parseBuildFile :: InstallShared -> ModuleBuild -> HackageCabal.FileInfo -> IO SourceModule
 parseBuildFile shared build file = do
-  ((parsedSource, parsedModule, sourceText), parseNs) <- measureTime (parseSource (compileHeaderDirectory (moduleBuildConfig build)) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
+  ((parsedSource, parsedModule, sourceText), parseNs) <- measureTime (parseSource (reportLog (moduleBuildConfig build)) (compileHeaderDirectory (moduleBuildConfig build)) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
   -- The count is not part of the parse time.
   tokens <-
     if isJust (compileTimingReport (moduleBuildConfig build))
@@ -4195,11 +4195,18 @@ externalTypedDigests provider own unitNames dependencies =
   forM (externalModuleKeys provider own unitNames dependencies) $ \key ->
     (,) key <$> providerTypedDigests provider key
 
+-- | Show a line that stays, such as a warning, through the progress
+-- reporter of the build. A direct write to the terminal goes below the
+-- live frame, and the next redraw then does not erase all of the frame.
+reportLog :: ModuleCompileConfig -> String -> IO ()
+reportLog config = progressReport (compileProgress config) . ProgressLog
+
 -- | Parse a module: its header fields, the tree of this parse, and the
 -- text after CPP. The declarations of the tree and their diagnostics are
--- suspended until a caller demands them, see 'sourceModuleLoad'.
-parseSource :: FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO (SourceModule, Module, Text)
-parseSource headerDir root versions fileInfo = do
+-- suspended until a caller demands them, see 'sourceModuleLoad'. The
+-- first argument shows the CPP warnings.
+parseSource :: (String -> IO ()) -> FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO (SourceModule, Module, Text)
+parseSource warn headerDir root versions fileInfo = do
   bytes <- BS.readFile (HackageCabal.fileInfoPath fileInfo)
   ParsedInterfaceFile
     { parsedFilePath = path,
@@ -4213,7 +4220,7 @@ parseSource headerDir root versions fileInfo = do
     } <-
     parseInterfaceBytes headerDir root versions fileInfo bytes
   let (cppWarnings, cppErrors) = partition isCppWarning cppDiagnostics
-  mapM_ (hPutStrLn stderr . renderHumanDiagnostic) cppWarnings
+  mapM_ (warn . renderHumanDiagnostic) cppWarnings
   unless (null cppErrors) $
     ioError (userError ("Preprocess failed:\n" <> concatMap renderHumanDiagnostic cppErrors))
   -- The effective extensions of the module: the cabal default extensions,
@@ -4237,7 +4244,7 @@ parseSource headerDir root versions fileInfo = do
   -- after the resolve task took it.
   imports <- evaluate (force [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu])
   sourceImports <- evaluate (force [importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, isJust (importDeclSourcePragma importDecl)])
-  boot <- bootFileInfo fileInfo >>= traverse (parseBoot headerDir root versions name)
+  boot <- bootFileInfo fileInfo >>= traverse (parseBoot warn headerDir root versions name)
   bootDiagnostics <- evaluate (force (foldMap snd boot))
   -- GHC reads the OPTIONS_GHC pragmas before CPP, because CPP can put
   -- line markers before them. A literate file has its pragmas in code
@@ -4306,9 +4313,9 @@ parseSource headerDir root versions fileInfo = do
 
 -- | Parse the boot file of a module: the boot file record and the parse
 -- diagnostics of the boot file. The last argument is the name of the
--- module.
-parseBoot :: FilePath -> FilePath -> DependencyVersions -> Text -> HackageCabal.FileInfo -> IO (SourceBoot, [Diagnostic])
-parseBoot headerDir root versions name fileInfo = do
+-- module. The first argument shows the CPP warnings.
+parseBoot :: (String -> IO ()) -> FilePath -> FilePath -> DependencyVersions -> Text -> HackageCabal.FileInfo -> IO (SourceBoot, [Diagnostic])
+parseBoot warn headerDir root versions name fileInfo = do
   bytes <- BS.readFile (HackageCabal.fileInfoPath fileInfo)
   ParsedInterfaceFile
     { parsedFileModule = modu,
@@ -4319,7 +4326,7 @@ parseBoot headerDir root versions name fileInfo = do
     } <-
     parseInterfaceBytes headerDir root versions fileInfo bytes
   let (cppWarnings, cppErrors) = partition isCppWarning cppDiagnostics
-  mapM_ (hPutStrLn stderr . renderHumanDiagnostic) cppWarnings
+  mapM_ (warn . renderHumanDiagnostic) cppWarnings
   unless (null cppErrors) $
     ioError (userError ("Preprocess failed:\n" <> concatMap renderHumanDiagnostic cppErrors))
   let imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu]

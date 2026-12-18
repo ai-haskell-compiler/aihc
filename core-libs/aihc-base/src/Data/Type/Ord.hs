@@ -1,4 +1,5 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE PolyKinds #-}
 {-# LANGUAGE StandaloneKindSignatures #-}
 {-# LANGUAGE TypeFamilies #-}
@@ -11,6 +12,7 @@
 -- the kind of its arguments. The solver computes literal comparisons.
 module Data.Type.Ord
   ( Compare,
+    OrderingI (..),
     OrdCond,
     type (<=),
     type (<=?),
@@ -25,13 +27,35 @@ module Data.Type.Ord
   )
 where
 
+import GHC.Classes (Eq (..))
+import GHC.Prim.Show (Show (..))
 import GHC.TypeError (Assert, ErrorMessage (..), TypeError)
-import GHC.Types (Bool (..), Constraint, Ordering (..))
+import GHC.Types (Bool (..), Constraint, Ordering (..), Type, type (~))
 
 -- | The ordering of two type-level literals of the same sort.
 type Compare :: k -> k -> Ordering
 type family Compare a b where
   Compare a a = 'EQ
+
+-- | The ordering of two type-level literals, with a proof of the ordering.
+-- A match on a constructor gives the value of 'Compare' for the two types.
+-- 'EQI' also proves that the two types are equal.
+type OrderingI :: k -> k -> Type
+data OrderingI a b where
+  LTI :: (Compare a b ~ 'LT) => OrderingI a b
+  EQI :: (Compare a a ~ 'EQ) => OrderingI a a
+  GTI :: (Compare a b ~ 'GT) => OrderingI a b
+
+instance Eq (OrderingI a b) where
+  LTI == LTI = True
+  EQI == EQI = True
+  GTI == GTI = True
+  _ == _ = False
+
+instance Show (OrderingI a b) where
+  show LTI = "LTI"
+  show EQI = "EQI"
+  show GTI = "GTI"
 
 -- | Pick a branch by an ordering.
 type OrdCond :: Ordering -> k -> k -> k -> k

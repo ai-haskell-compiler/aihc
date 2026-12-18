@@ -285,6 +285,7 @@ library
     GHC.Internal.IO.Types
     GHC.Internal.Integer
     GHC.Internal.Num
+    GHC.Internal.OrderingI
     GHC.Internal.Read
     GHC.Internal.Stack
     GHC.Internal.Traversable

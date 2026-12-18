@@ -18,7 +18,13 @@ module GHC.Exception
     errorCallException,
     errorCallWithCallStackException,
     throw,
+    CallStack,
+    HasCallStack,
+    getCallStack,
+    prettyCallStack,
     prettyCallStackLines,
+    SrcLoc (..),
+    prettySrcLoc,
   )
 where
 
@@ -35,10 +41,10 @@ import GHC.Internal.Base (String, otherwise, (++))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Exception.Backtrace (Backtraces (..), withBacktrace)
 import GHC.Internal.Exception.Type (addExceptionContext)
-import GHC.Internal.Stack (prettyCallStackLines)
+import GHC.Internal.Stack (prettyCallStack, prettyCallStackLines, prettySrcLoc)
 import GHC.Prim (raise#)
 import GHC.Prim.Show (Show (..), ShowS)
-import GHC.Stack.Types (CallStack, HasCallStack, freezeCallStack)
+import GHC.Stack.Types (CallStack, HasCallStack, SrcLoc (..), freezeCallStack, getCallStack)
 import GHC.Types (List (..), Ordering (..))
 
 -- | Raise an exception in pure code. As in GHC 9.12, the exception gets

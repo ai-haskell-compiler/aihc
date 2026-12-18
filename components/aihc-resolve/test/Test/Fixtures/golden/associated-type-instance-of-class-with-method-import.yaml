@@ -1,0 +1,44 @@
+extensions:
+  - TypeFamilies
+modules:
+  - |
+    module Provider (Container (..)) where
+    class Container c where
+      type Elem c
+      first :: c -> Elem c
+  - |
+    module Consumer where
+    import Provider (Container (first))
+    data Bag = Bag
+    instance Container Bag where
+      type Elem Bag = Bag
+      first Bag = Bag
+annotated:
+  - |-
+    module Consumer where
+    import Provider (Container (first))
+    data Bag = Bag
+         │     └─ v Consumer
+         └─ t Consumer
+    instance Container Bag where
+             │         └─ t Consumer
+             └─ t Provider
+      type Elem Bag = Bag
+           │    │     └─ t Consumer
+           │    └─ t Consumer
+           └─ t Provider
+      first Bag = Bag
+      │     │     └─ v Consumer
+      │     └─ v Consumer
+      └─ v Provider
+  - |-
+    module Provider (Container (..)) where
+    class Container c where
+          └─ t Provider
+      type Elem c
+           └─ t Provider
+      first :: c -> Elem c
+      └─ v Provider └─ t Provider
+status: pass
+reason: an associated type instance names its family through the class of the
+  instance head, even when the import list names only a method of the class
