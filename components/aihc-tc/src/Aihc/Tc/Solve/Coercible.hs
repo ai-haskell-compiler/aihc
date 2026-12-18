@@ -243,9 +243,12 @@ solveCoercibleWith familyRewrites coercibleClass givens solveNested wantedLeft w
     isRigid _ = False
     -- A meta variable can become a newtype of a type constructor later, so
     -- its pair with a type constructor must wait. A unification here can
-    -- bind a wrong type to it.
+    -- bind a wrong type to it. This is also true for an application of a
+    -- meta variable: @m0 (v0 a)@ can become @R m (v a)@, which unwraps to
+    -- @Int -> m (v a)@. A unification of @m0 (v0 a)@ with @Int -> m (v
+    -- a)@ gives @m0 := (->) Int@, which is wrong.
     fallback wait nested left right
-      | isMeta left && hasTyConHead right || isMeta right && hasTyConHead left = pure False
+      | isMetaHeaded left && hasTyConHead right || isMetaHeaded right && hasTyConHead left = pure False
       | wait && (isMeta left || isMeta right) = pure False
       | nested = nominal left right
       -- Equal types have the same representation, so a chain of given
@@ -262,9 +265,13 @@ solveCoercibleWith familyRewrites coercibleClass givens solveNested wantedLeft w
       _ -> False
     isMeta TcMetaTv {} = True
     isMeta _ = False
+    isMetaHeaded ty = case ty of
+      TcAppTy function _ -> isMetaHeaded function
+      _ -> isMeta ty
     hasTyConHead ty = case ty of
       TcMetaTv {} -> False
       TcTyVar {} -> False
+      TcAppTy function _ | isMetaHeaded function -> False
       _ -> True
     -- Any type is correct at a phantom position. A meta variable there
     -- takes the type on the other side, so that it is not ambiguous.
