@@ -1,0 +1,39 @@
+extensions:
+  - DeriveGeneric
+modules:
+  - |
+    {-# LANGUAGE DeriveGeneric #-}
+    module Test where
+
+    import Data.Functor.Classes (compare1, eq1)
+    import GHC.Generics (Generic1, Generically1 (..))
+    import Prelude
+
+    -- The representation has U1, Par1, Rec1, K1, M1, :+:, :*: and :.:.
+    data T a = A a (Maybe a) [Maybe a] Int | B deriving (Generic1)
+
+    eqT :: T Int -> T Int -> Bool
+    eqT x y = eq1 (Generically1 x) (Generically1 y)
+
+    compareT :: T Int -> T Int -> Ordering
+    compareT x y = compare1 (Generically1 x) (Generically1 y)
+
+    result :: ([Bool], [Ordering])
+    result =
+      ( [ eqT (A 1 (Just 2) [Just 3] 4) (A 1 (Just 2) [Just 3] 4),
+          eqT (A 1 (Just 2) [Just 3] 4) (A 1 (Just 2) [Nothing] 4),
+          eqT (A 1 Nothing [] 4) (A 1 Nothing [] 5),
+          eqT B B,
+          eqT B (A 1 Nothing [] 4)
+        ],
+        [ compareT (A 1 Nothing [] 4) B,
+          compareT B (A 1 Nothing [] 4),
+          compareT (A 1 (Just 2) [] 4) (A 1 (Just 3) [] 4),
+          compareT B B
+        ]
+      )
+output: |
+  ([True,False,False,True,False],[LT,GT,LT,EQ])
+expression: |
+  result
+status: pass

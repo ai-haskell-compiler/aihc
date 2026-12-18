@@ -1,0 +1,25 @@
+extensions:
+  - DeriveGeneric
+  - PolyKinds
+modules:
+  - |
+    {-# LANGUAGE DeriveGeneric, PolyKinds #-}
+    module Test where
+
+    import GHC.Generics (Generic1, Generically1 (..))
+    import Prelude
+
+    -- The phantom parameter s has the kind variable k. The head of the
+    -- derived instance is Tagged s, without the last parameter b.
+    newtype Tagged s b = Tagged b deriving (Eq, Generic1)
+
+    bump :: Tagged Int Int -> Tagged Int Int
+    bump t = case fmap (+ 1) (Generically1 t) of Generically1 u -> u
+
+    result :: Bool
+    result = bump (Tagged 1) == Tagged 2
+output: |
+  True
+expression: |
+  result
+status: pass
