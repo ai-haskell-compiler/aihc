@@ -3,7 +3,8 @@
 -- The fusion rules for concat keep the lambda of GHC, as in "Prelude".
 -- | The list-only versions of the list functions, and the strict list folds.
 module GHC.List
-  ( build,
+  ( List,
+    build,
     map,
     (++),
     filter,
@@ -67,6 +68,7 @@ where
 import GHC.Internal.Base (build, foldr)
 import GHC.Internal.Base qualified as GHC.Base
 import GHC.Internal.Foldable (listFoldl', listLength)
+import GHC.Types (List)
 import Prelude hiding (all, and, any, concat, concatMap, elem, foldl', foldr, length, notElem, or)
 
 -- The list-specialised versions GHC's "GHC.List" exports; "Prelude" and

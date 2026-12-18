@@ -1,0 +1,20 @@
+modules:
+  - |
+    module Test where
+
+    import GHC.IO.FD (fdFD)
+    import GHC.IO.Handle.FD (handleToFd)
+    import System.IO (stderr, stdout)
+
+    main :: IO ()
+    main = do
+      output <- handleToFd stdout
+      errors <- handleToFd stderr
+      print (fdFD output, fdFD errors)
+expression: main
+stdout: |
+  (1,2)
+output: |
+  ()
+status: pass
+reason: As in GHC, GHC.IO.Handle.FD exports handleToFd. It gives the file descriptor of a file handle. streamly imports it.

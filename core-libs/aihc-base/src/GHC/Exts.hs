@@ -1,4 +1,5 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 
@@ -23,12 +24,14 @@ module GHC.Exts
     Int64 (..),
     FunPtr (..),
     Constraint,
+    type (~~),
     Any,
     considerAccessible,
     lazy,
     inline,
     noinline,
     SpecConstrAnnotation (..),
+    SPEC (..),
     the,
     sortWith,
     groupWith,
@@ -89,7 +92,7 @@ import GHC.Magic.Dict (WithDict (withDict))
 import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#)
 import GHC.Prim qualified as Prim (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#)
 import GHC.Ptr (FunPtr (..), Ptr (..))
-import GHC.Types (Any, Bool (..), Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#)
+import GHC.Types (Any, Bool (..), Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), SPEC (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#, type (~~))
 import GHC.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
 import Prelude (Eq (..), Ord, all, errorWithoutStackTrace, otherwise)
 

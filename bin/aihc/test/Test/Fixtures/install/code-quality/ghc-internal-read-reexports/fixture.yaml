@@ -1,0 +1,3 @@
+status: pass
+reason: As in GHC, ghc-internal exports the Read class, the ReadPrec parser, and the lexer from GHC.Internal.Read, GHC.Internal.Text.ParserCombinators.ReadPrec, and GHC.Internal.Text.Read.Lex. fixed-generic imports them from these modules.
+needs-base: true
