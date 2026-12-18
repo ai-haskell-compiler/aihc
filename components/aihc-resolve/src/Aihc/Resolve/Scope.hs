@@ -569,13 +569,15 @@ exportedScopeFor package exports extensions modu =
   where
     -- Each exported method keeps its class, also when the exports do not
     -- give the class. For example, @module Grow (grow) where import Cls@
-    -- exports the method grow without its class. The exports keep only the
+    -- exports the method grow without its class. A qualified import, as in
+    -- @module Grow (Q.grow) where import qualified Cls as Q@, gives the
+    -- class of the method too. The exports keep only the
     -- entries that their method lists do not give.
     withExportedMethodClasses scope =
       scope
         { scopeMethodClasses =
             Map.restrictKeys
-              (methodClasses ownScope `Map.union` methodClasses imported)
+              (Map.unions (map methodClasses (ownScope : imported : Map.elems (scopeQualifiedModules imported))))
               (Set.fromList (Map.elems (scopeTerms scope)))
               `Map.difference` listedMethodClasses scope
         }
