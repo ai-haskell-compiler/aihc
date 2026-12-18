@@ -134,6 +134,27 @@ instance (ArrowZero a, ArrowPlus a) => Alternative (WrappedArrow a b) where
 newtype ZipList a = ZipList {getZipList :: [a]}
   deriving newtype (Eq, Ord, Functor)
 
+-- | GHC derives this instance, so the text uses the record syntax.
+instance (Show a) => Show (ZipList a) where
+  showsPrec precedence (ZipList values) =
+    showParen (precedence >= 11) (showString "ZipList {getZipList = " . showsPrec 0 values . showString "}")
+
+-- | GHC derives this instance, so the text uses the record syntax.
+instance (Read a) => Read (ZipList a) where
+  readsPrec precedence =
+    readParen
+      (precedence > 11)
+      ( \input ->
+          [ (ZipList values, rest)
+          | ("ZipList", afterName) <- lex input,
+            ("{", afterOpen) <- lex afterName,
+            ("getZipList", afterField) <- lex afterOpen,
+            ("=", afterEquals) <- lex afterField,
+            (values, afterValues) <- readsPrec 0 afterEquals,
+            ("}", rest) <- lex afterValues
+          ]
+      )
+
 instance Foldable ZipList where
   foldr step initial (ZipList values) = foldr step initial values
   length (ZipList values) = length values
