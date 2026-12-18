@@ -1379,8 +1379,18 @@ void aihc_eventlog_user_marker(const char *text, int64_t length);
 void aihc_eventlog_user_binary(const void *bytes, int64_t length);
 /* Not zero while the eventlog records the user events. */
 int64_t aihc_eventlog_user_active(void);
-/* The GHC RTS name of aihc_eventlog_user_active. */
-bool userTracingEnabled(void);
+/* The trace flags of GHC's RtsFlags, for package C code. The Rts.h header
+   of aihc declares the same layout. Only the eventlog classes are in it.
+   aihc_eventlog_start sets the fields. */
+typedef struct AihcTraceFlags {
+  bool scheduler;
+  bool gc;
+  bool user;
+} AihcTraceFlags;
+typedef struct AihcRtsFlags {
+  AihcTraceFlags TraceFlags;
+} AihcRtsFlags;
+extern AihcRtsFlags RtsFlags;
 
 /* The heap profile. See aihc_heap_profile.c and "Heap profile" in
    docs/native-runtime-objects.md. The mode is not zero when the RTS options

@@ -586,6 +586,9 @@ void aihc_eventlog_start(AihcMachine *machine) {
   aihc_eventlog_gc_enabled = (aihc_eventlog_classes & AIHC_EVENT_CLASS_GC) != 0;
   aihc_eventlog_user_enabled =
       (aihc_eventlog_classes & AIHC_EVENT_CLASS_USER) != 0;
+  RtsFlags.TraceFlags.scheduler = aihc_eventlog_scheduler_enabled != 0;
+  RtsFlags.TraceFlags.gc = aihc_eventlog_gc_enabled != 0;
+  RtsFlags.TraceFlags.user = aihc_eventlog_user_enabled != 0;
 }
 
 /* Write each buffer and close the file. A worker that still runs finds its
@@ -636,6 +639,7 @@ void aihc_eventlog_finish(void) {
   aihc_eventlog_scheduler_enabled = 0;
   aihc_eventlog_gc_enabled = 0;
   aihc_eventlog_user_enabled = 0;
+  RtsFlags.TraceFlags = (AihcTraceFlags){0};
   aihc_eventlog_flush_all(1);
 }
 
@@ -885,9 +889,7 @@ int64_t aihc_eventlog_user_active(void) {
   return __atomic_load_n(&aihc_eventlog_user_enabled, __ATOMIC_RELAXED);
 }
 
-/* The GHC RTS name of aihc_eventlog_user_active. Packages such as
-   ghc-trace-events import it with the C type bool. */
-bool userTracingEnabled(void) { return aihc_eventlog_user_active() != 0; }
+AihcRtsFlags RtsFlags;
 
 /* The -l option: an optional list of event classes. The option parser
    calls this with the text after -l. */
