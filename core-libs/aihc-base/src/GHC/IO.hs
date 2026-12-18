@@ -44,8 +44,7 @@ import GHC.IO.Unsafe (unsafeDupableInterleaveIO, unsafeDupablePerformIO, unsafeI
 import GHC.Internal.Base (Monad (..), String)
 import GHC.Internal.Exception.Type (ExceptionWithContext, WhileHandling (..))
 import GHC.Internal.IO.Throw (annotateIO, catchException, catchNoPropagate, rethrowIO, throwIO)
-import GHC.Prim (RealWorld, State#, catch#, getMaskingState#, maskAsyncExceptions#, maskUninterruptible#, noDuplicate#, seq, unmaskAsyncExceptions#)
-import Aihc.Prim.Ops (unsafeCoerce#)
+import GHC.Prim (RealWorld, State#, catch#, getMaskingState#, maskAsyncExceptions#, maskUninterruptible#, noDuplicate#, seq, unmaskAsyncExceptions#, unsafeCoerce#)
 -- GHC.IO of GHC does not export ST. The qualified import keeps ST out of
 -- the re-export of GHC.Prim.IO.
 import GHC.Prim.IO hiding (ST (..))

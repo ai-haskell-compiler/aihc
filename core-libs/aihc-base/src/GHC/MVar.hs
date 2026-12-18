@@ -18,8 +18,7 @@ where
 
 import GHC.IO (IO (..))
 import GHC.Internal.Classes (Eq (..))
-import GHC.Prim (Int#, MVar#, RealWorld, isEmptyMVar#, mkWeak#, newMVar#, putMVar#, readMVar#, takeMVar#, tryPutMVar#, tryReadMVar#, tryTakeMVar#)
-import GHC.Prim.PtrEq (sameMVar#)
+import GHC.Prim (Int#, MVar#, RealWorld, isEmptyMVar#, mkWeak#, newMVar#, putMVar#, readMVar#, sameMVar#, takeMVar#, tryPutMVar#, tryReadMVar#, tryTakeMVar#)
 import GHC.Prim.Base (Maybe (..))
 import GHC.Types (Bool (..), isTrue#)
 

@@ -55,17 +55,6 @@ module GHC.Exts
     unpackFoldrCString#,
     unpackCStringUtf8#,
     unpackNBytes#,
-    cstringLength#,
-    runRW#,
-    seq#,
-    unsafeCoerce#,
-    resizeSmallMutableArray#,
-    sameMVar#,
-    sameMutVar#,
-    sameMutableArray#,
-    sameMutableByteArray#,
-    sameSmallMutableArray#,
-    sameTVar#,
   )
 where
 
@@ -80,12 +69,11 @@ import GHC.IO.Exception (CompactionFailed (..))
 import GHC.Internal.Base (augment, build, dataToTag#, iShiftL#, iShiftRA#, iShiftRL#, shiftL#, shiftRL#)
 import GHC.Internal.Char (Char (..))
 import GHC.IsList (IsList (..))
-import GHC.Magic (inline, lazy, noinline, oneShot, runRW#)
+import GHC.Magic (inline, lazy, noinline, oneShot)
 import GHC.Magic.Dict (WithDict (withDict))
--- GHC.Exts of GHC does not export dataToTagLarge# and dataToTagSmall#.
-import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#, dataToTagLarge#, dataToTagSmall#)
-import Aihc.Prim.Ops (resizeSmallMutableArray#, seq#, unsafeCoerce#)
-import GHC.Prim.PtrEq (sameMVar#, sameMutVar#, sameMutableArray#, sameMutableByteArray#, sameSmallMutableArray#, sameTVar#)
+-- GHC.Exts of GHC does not export these names. Most of them are
+-- primitive operations of aihc only.
+import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#, aihcInfoSource#, compareInt#, dataToTagLarge#, dataToTagSmall#, divInt#, newDelayTVar#, stmAbort#, stmActive#, stmBegin#, stmCommit#)
 import GHC.Prim qualified as Prim (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#)
 import GHC.Ptr (FunPtr (..), Ptr (..))
 import GHC.Types (Any, Bool (..), Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#)

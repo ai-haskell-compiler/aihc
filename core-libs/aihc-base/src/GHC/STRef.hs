@@ -11,8 +11,7 @@ where
 
 import Data.Bool (Bool (..), not)
 import GHC.Internal.Classes (Eq (..))
-import GHC.Prim (MutVar#, newMutVar#, readMutVar#, writeMutVar#)
-import GHC.Prim.PtrEq (sameMutVar#)
+import GHC.Prim (MutVar#, newMutVar#, readMutVar#, sameMutVar#, writeMutVar#)
 import GHC.ST (ST (..))
 
 -- | A mutable variable in state thread @s@ containing a value of type @a@.

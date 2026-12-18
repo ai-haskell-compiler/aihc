@@ -5,8 +5,7 @@
 -- | Unchecked coercions between types.
 module Unsafe.Coerce (unsafeCoerce, unsafeCoerceUnlifted, unsafeCoerce#) where
 
-import GHC.Prim ()
-import Aihc.Prim.Ops (unsafeCoerce#)
+import GHC.Prim (unsafeCoerce#)
 import GHC.Types (UnliftedType)
 
 -- | Change the type of a value with no check.

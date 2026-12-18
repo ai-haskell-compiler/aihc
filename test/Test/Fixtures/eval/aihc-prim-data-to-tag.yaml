@@ -5,7 +5,8 @@ modules:
   - |
     module Test where
 
-    import GHC.Exts (Int (..), dataToTag#, dataToTagLarge#, dataToTagSmall#)
+    import GHC.Exts (Int (..), dataToTag#)
+    import GHC.Prim (dataToTagLarge#, dataToTagSmall#)
     import Prelude
 
     data Colour = Red | Green | Blue

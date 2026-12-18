@@ -20,8 +20,7 @@ import Foreign.Marshal.Alloc (allocaBytes)
 import GHC.Ptr (Ptr (..), nullPtr)
 import GHC.IO (IO (..))
 import GHC.Internal.ClosureTypes (ClosureType)
-import GHC.Prim ()
-import Aihc.Prim.Ops (aihcInfoSource#)
+import GHC.Prim (aihcInfoSource#)
 import Prelude
 
 -- | The source of an info table.
