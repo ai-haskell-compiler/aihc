@@ -3766,7 +3766,8 @@ static unsigned aihc_weak_generation(const AihcMachine *machine,
   case AIHC_REGION_PINNED:
     return aihc_pinned_generation(aihc_pinned_block_of(value));
   case AIHC_REGION_COMPACT:
-    return aihc_pinned_generation(aihc_pinned_block_of(aihc_compact_owner(value)));
+    return aihc_pinned_generation(
+        aihc_pinned_block_of(aihc_compact_owner(value)));
   case AIHC_REGION_OUTSIDE:
     return aihc_outside_is_pinned(value)
                ? aihc_pinned_generation(aihc_pinned_block_of(value))
@@ -3837,8 +3838,7 @@ static AihcValue *aihc_weak_key_survives(AihcGcContext *context,
     case AIHC_REGION_OUTSIDE:
       if (aihc_outside_is_pinned(key)) {
         AihcPinnedBlock *block = aihc_pinned_block_of(key);
-        return (aihc_pinned_generation(block) >= 2 &&
-                        context->collected < 2) ||
+        return (aihc_pinned_generation(block) >= 2 && context->collected < 2) ||
                        aihc_pinned_live(context, block)
                    ? key
                    : NULL;
@@ -3921,8 +3921,8 @@ static void aihc_weak_enqueue(AihcCapability *capability, AihcWeak *weak,
 
 /* Make a weak object finalized, and clear its fields. */
 static void aihc_weak_clear(AihcWeak *weak, uint64_t state) {
-  weak->state = (weak->state & ~(uint64_t)(AIHC_WEAK_STATE_MASK |
-                                           AIHC_WEAK_ON_OLD_LIST)) |
+  weak->state = (weak->state &
+                 ~(uint64_t)(AIHC_WEAK_STATE_MASK | AIHC_WEAK_ON_OLD_LIST)) |
                 state;
   weak->key = NULL;
   weak->value = 0;
@@ -5222,10 +5222,10 @@ static int aihc_mark_work_pending(const AihcMachine *machine) {
    The pass keeps the weak objects of the young list and of the queue, with
    their fields: the young collections decide about the keys of the young
    list. A young collection finds a gen2 key live, thus the pass also keeps
-   the keys of the young list. It marks each weak object of the old list whose key is marked, with
-   its fields. When no new mark work comes from this, each weak object of
-   the old list whose key is not marked is dead: its finalizers are marked.
-   aihc_weak_cycle_finish then clears it.
+   the keys of the young list. It marks each weak object of the old list whose
+   key is marked, with its fields. When no new mark work comes from this, each
+   weak object of the old list whose key is not marked is dead: its finalizers
+   are marked. aihc_weak_cycle_finish then clears it.
 
    A key that is not marked at the end was not reachable at the snapshot and
    is older than the snapshot, so no mutator can reach it again. deRefWeak#
@@ -5257,8 +5257,8 @@ static int aihc_weak_cycle_step(AihcCapability *capability) {
         aihc_weak_key_marked(capability, weak->key) != NULL) {
       continue;
     }
-    weak->state = (weak->state & ~(uint64_t)AIHC_WEAK_STATE_MASK) |
-                  AIHC_WEAK_DEAD;
+    weak->state =
+        (weak->state & ~(uint64_t)AIHC_WEAK_STATE_MASK) | AIHC_WEAK_DEAD;
     if ((weak->state & AIHC_WEAK_HAS_FINALIZER) != 0) {
       aihc_weak_mark(capability, weak);
     }
@@ -6240,8 +6240,7 @@ void *aihc_weak_new(AihcCapability *capability, void *key, void *value,
       AIHC_WEAK_LIVE | (has_finalizer != 0 ? AIHC_WEAK_HAS_FINALIZER : 0);
   unsigned youngest = AIHC_GENERATION_STATIC;
   const void *fields[] = {value, finalizer, foreign_finalizers};
-  for (size_t index = 0; index < sizeof(fields) / sizeof(fields[0]);
-       ++index) {
+  for (size_t index = 0; index < sizeof(fields) / sizeof(fields[0]); ++index) {
     unsigned generation = aihc_weak_generation(machine, fields[index]);
     if (generation < youngest) {
       youngest = generation;
@@ -6284,8 +6283,8 @@ int64_t aihc_weak_kill(AihcCapability *capability, void *opaque_weak) {
     if ((state & AIHC_WEAK_STATE_MASK) == AIHC_WEAK_FINALIZED) {
       return AIHC_WEAK_FINALIZED;
     }
-    replacement = (state & ~(uint64_t)AIHC_WEAK_STATE_MASK) |
-                  AIHC_WEAK_FINALIZED;
+    replacement =
+        (state & ~(uint64_t)AIHC_WEAK_STATE_MASK) | AIHC_WEAK_FINALIZED;
   } while (!__atomic_compare_exchange_n(&weak->state, &state, replacement, 0,
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
   /* The caller read the finalizers with the read barrier. The weak lists
@@ -6366,8 +6365,7 @@ void *aihc_weak_take(AihcCapability *capability) {
 
 int aihc_weak_batch_waiting(AihcMachine *machine) {
   return __atomic_load_n(&machine->weak_queue_count, __ATOMIC_RELAXED) != 0 &&
-         __atomic_load_n(&machine->weak_batch_running, __ATOMIC_RELAXED) ==
-             0 &&
+         __atomic_load_n(&machine->weak_batch_running, __ATOMIC_RELAXED) == 0 &&
          __atomic_load_n(&machine->weak_dispatch, __ATOMIC_RELAXED) != NULL;
 }
 
