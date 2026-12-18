@@ -23,14 +23,15 @@ module Aihc.Tc.FunDep
 where
 
 import Aihc.Parser.Syntax (SourceSpan)
-import Aihc.Tc.Env (ClassInfo (..), FunDep (..), InstanceInfo (..))
+import Aihc.Tc.Env (ClassInfo (..), FunDep (..), InstanceInfo (..), TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Kind (tcTypeKind, zonkKind)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, emitError, freshUnique, getClassInstances, getUndecidableInstances, lookupClass)
+import Aihc.Tc.Monad (TcM, emitError, freshUnique, getClassInstances, getUndecidableInstances, lookupClass, lookupTyConByIdentity)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (forM_, unless, (>=>))
+import Control.Monad (forM, forM_, unless, when, (>=>))
+import Data.List (nubBy)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -135,14 +136,73 @@ checkConsistency loc classInfo headTypes otherHead dependency = do
   determinerPositions <- dependencyDeterminers classInfo dependency
   let determiners = atPositions determinerPositions
   case unifyOpen Map.empty (determiners headTypes) (determiners otherHead) of
-    Unified substitution ->
-      case unifyOpen substitution (determined headTypes) (determined otherHead) of
-        NotUnified ->
-          emitError loc (funDepConflictError classInfo headTypes otherHead dependency)
-        _ -> pure ()
+    Unified substitution -> do
+      kindsAgree <- substitutionKindsAgree substitution (headTypes <> otherHead)
+      when kindsAgree $
+        case unifyOpen substitution (determined headTypes) (determined otherHead) of
+          NotUnified ->
+            emitError loc (funDepConflictError classInfo headTypes otherHead dependency)
+          _ -> pure ()
     _ -> pure ()
   where
     determined = atPositions (fdDetermined dependency)
+
+-- | 'unifyOpen' does not compare kinds. Thus, it can bind a type variable
+-- to a type of a different kind. A substitution of this type does not
+-- unify the two instance heads.
+--
+-- For @instance C (E a)@ and @instance C (t E)@ with @t :: (Type -> Type)
+-- -> Type@, 'unifyOpen' binds @t@ to @E@ and @a@ to @E@. The kinds of
+-- @a@ and @E@ do not agree, so the heads do not unify.
+substitutionKindsAgree :: Map Unique TcType -> [TcType] -> TcM Bool
+substitutionKindsAgree substitution types = do
+  let bound =
+        [ (tyVar, ty)
+        | tyVar <- nubBy sameTyVar (concatMap headTyVars types),
+          Just ty <- [Map.lookup (tvUnique tyVar) substitution]
+        ]
+  kindPairs <- forM bound $ \(tyVar, ty) -> do
+    variableKind <- zonkKind (tvKind tyVar)
+    boundKind <- tcTypeKind ty >>= zonkKind
+    pure (applySubst substitution variableKind, applySubst substitution boundKind)
+  case unifyOpen substitution (map fst kindPairs) (map snd kindPairs) of
+    NotUnified -> pure False
+    _ -> not . or <$> mapM (uncurry kindsApart) kindPairs
+
+-- | Whether two kinds can never be equal. 'unifyOpen' gives no answer for
+-- an arrow kind and a constructor application such as @Type@, because
+-- @Type@ is @TYPE LiftedRep@. The head of the application tells that the
+-- two kinds are apart, if the head is not a type family.
+kindsApart :: TcType -> TcType -> TcM Bool
+kindsApart left right =
+  case (left, right) of
+    (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
+      (||) <$> kindsApart leftArgument rightArgument <*> kindsApart leftResult rightResult
+    (TcFunTy {}, other) -> generativeHead other
+    (other, TcFunTy {}) -> generativeHead other
+    _ -> pure $ case unifyOpen Map.empty [left] [right] of
+      NotUnified -> True
+      _ -> False
+  where
+    generativeHead ty =
+      case ty of
+        TcTyConApp tyCon _ _ -> generative tyCon
+        TcKindedTyCon tyCon _ -> generative tyCon
+        _ -> pure False
+    generative tyCon =
+      maybe False ((`elem` [ClassTyCon, DataTyCon, NewtypeTyCon, DataFamilyTyCon]) . tciFlavor)
+        <$> lookupTyConByIdentity tyCon
+
+-- | The type variables of an instance head, outside of each quantifier.
+headTyVars :: TcType -> [TyVarId]
+headTyVars ty =
+  case ty of
+    TcTyVar tyVar -> [tyVar]
+    TcKindedTyCon _ kindArguments -> concatMap headTyVars kindArguments
+    TcTyConApp _ kindArguments arguments -> concatMap headTyVars (kindArguments <> arguments)
+    TcFunTy argument result -> headTyVars argument <> headTyVars result
+    TcAppTy function argument -> headTyVars function <> headTyVars argument
+    _ -> []
 
 funDepCoverageError :: ClassInfo -> [TcType] -> FunDep -> TcErrorKind
 funDepCoverageError classInfo headTypes dependency =

@@ -1,0 +1,26 @@
+annotated:
+- |-
+  module Test where
+  data E a = E
+       │     └─ type: ∀ a. E a
+       └─ type: Type → Type
+  data G a = G
+       │     └─ type: ∀ a. G a
+       └─ type: Type → Type
+  class Group e g | e -> g, g -> e
+  └─ class methods:; fundeps: e → g, g → e
+  instance Group (E a) (G a)
+  └─ $fGroupEaGa ∷ ∀ a. () ⇒ Group (E a) (G a)
+  instance Group (t E) (t G)
+  └─ $fGroupTT ∷ ∀ t. () ⇒ Group (t E) (t G)
+extensions: [FlexibleInstances, FunctionalDependencies, MultiParamTypeClasses]
+modules:
+- |
+  module Test where
+  data E a = E
+  data G a = G
+  class Group e g | e -> g, g -> e
+  instance Group (E a) (G a)
+  instance Group (t E) (t G)
+reason: "The kind of a type variable is part of it. The variable t has the kind (Type -> Type) -> Type, so t E does not unify with E a. Thus, the two instances do not conflict under either functional dependency."
+status: pass

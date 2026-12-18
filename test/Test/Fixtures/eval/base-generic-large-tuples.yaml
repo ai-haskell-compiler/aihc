@@ -1,0 +1,25 @@
+modules:
+  - |
+    module Test where
+
+    import GHC.Generics
+    import Prelude
+
+    main :: IO ()
+    main = do
+      let eight = (1 :: Int, 'b', "c", True, (), 6 :: Int, 'g', 'h')
+          fifteen = (1 :: Int, 2 :: Int, 3 :: Int, 4 :: Int, 5 :: Int, 6 :: Int, 7 :: Int, 8 :: Int, 9 :: Int, 10 :: Int, 11 :: Int, 12 :: Int, 13 :: Int, 14 :: Int, 15 :: Int)
+      print (to (from eight) `asTypeOf` eight)
+      print (to (from fifteen) `asTypeOf` fifteen)
+      putStrLn (datatypeName (from eight))
+      putStrLn (datatypeName (from fifteen))
+stdout: |
+  (1,'b',"c",True,(),6,'g','h')
+  (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15)
+  Tuple8
+  Tuple15
+output: |
+  ()
+expression: main
+status: pass
+reason: GHC base gives Generic instances for the tuples with 2 to 15 fields. The package beam-core uses the instance for the tuple with 8 fields.

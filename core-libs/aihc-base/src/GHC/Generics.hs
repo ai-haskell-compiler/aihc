@@ -584,6 +584,54 @@ instance Generic (a, b, c, d, e, f, g) where
   to r = case unM1 (unM1 r) of
     (a :*: (b :*: c)) :*: ((d :*: e) :*: (f :*: g)) -> (unK1 (unM1 a), unK1 (unM1 b), unK1 (unM1 c), unK1 (unM1 d), unK1 (unM1 e), unK1 (unM1 f), unK1 (unM1 g))
 
+instance Generic (a, b, c, d, e, f, g, h) where
+  type Rep (a, b, c, d, e, f, g, h) = D1 (MetaD "Tuple8" "GHC.Tuple" "ghc-prim") (C1 (MetaC "(,,,,,,,)") (((S1 MetaS (Rec0 a) :*: S1 MetaS (Rec0 b)) :*: (S1 MetaS (Rec0 c) :*: S1 MetaS (Rec0 d))) :*: ((S1 MetaS (Rec0 e) :*: S1 MetaS (Rec0 f)) :*: (S1 MetaS (Rec0 g) :*: S1 MetaS (Rec0 h)))))
+  from (a, b, c, d, e, f, g, h) = M1 (M1 (((M1 (K1 a) :*: M1 (K1 b)) :*: (M1 (K1 c) :*: M1 (K1 d))) :*: ((M1 (K1 e) :*: M1 (K1 f)) :*: (M1 (K1 g) :*: M1 (K1 h)))))
+  to r = case unM1 (unM1 r) of
+    ((a :*: b) :*: (c :*: d)) :*: ((e :*: f) :*: (g :*: h)) -> (unK1 (unM1 a), unK1 (unM1 b), unK1 (unM1 c), unK1 (unM1 d), unK1 (unM1 e), unK1 (unM1 f), unK1 (unM1 g), unK1 (unM1 h))
+
+instance Generic (a, b, c, d, e, f, g, h, i) where
+  type Rep (a, b, c, d, e, f, g, h, i) = D1 (MetaD "Tuple9" "GHC.Tuple" "ghc-prim") (C1 (MetaC "(,,,,,,,,)") (((S1 MetaS (Rec0 a) :*: S1 MetaS (Rec0 b)) :*: (S1 MetaS (Rec0 c) :*: S1 MetaS (Rec0 d))) :*: ((S1 MetaS (Rec0 e) :*: S1 MetaS (Rec0 f)) :*: (S1 MetaS (Rec0 g) :*: (S1 MetaS (Rec0 h) :*: S1 MetaS (Rec0 i))))))
+  from (a, b, c, d, e, f, g, h, i) = M1 (M1 (((M1 (K1 a) :*: M1 (K1 b)) :*: (M1 (K1 c) :*: M1 (K1 d))) :*: ((M1 (K1 e) :*: M1 (K1 f)) :*: (M1 (K1 g) :*: (M1 (K1 h) :*: M1 (K1 i))))))
+  to r = case unM1 (unM1 r) of
+    ((a :*: b) :*: (c :*: d)) :*: ((e :*: f) :*: (g :*: (h :*: i))) -> (unK1 (unM1 a), unK1 (unM1 b), unK1 (unM1 c), unK1 (unM1 d), unK1 (unM1 e), unK1 (unM1 f), unK1 (unM1 g), unK1 (unM1 h), unK1 (unM1 i))
+
+instance Generic (a, b, c, d, e, f, g, h, i, j) where
+  type Rep (a, b, c, d, e, f, g, h, i, j) = D1 (MetaD "Tuple10" "GHC.Tuple" "ghc-prim") (C1 (MetaC "(,,,,,,,,,)") (((S1 MetaS (Rec0 a) :*: S1 MetaS (Rec0 b)) :*: (S1 MetaS (Rec0 c) :*: (S1 MetaS (Rec0 d) :*: S1 MetaS (Rec0 e)))) :*: ((S1 MetaS (Rec0 f) :*: S1 MetaS (Rec0 g)) :*: (S1 MetaS (Rec0 h) :*: (S1 MetaS (Rec0 i) :*: S1 MetaS (Rec0 j))))))
+  from (a, b, c, d, e, f, g, h, i, j) = M1 (M1 (((M1 (K1 a) :*: M1 (K1 b)) :*: (M1 (K1 c) :*: (M1 (K1 d) :*: M1 (K1 e)))) :*: ((M1 (K1 f) :*: M1 (K1 g)) :*: (M1 (K1 h) :*: (M1 (K1 i) :*: M1 (K1 j))))))
+  to r = case unM1 (unM1 r) of
+    ((a :*: b) :*: (c :*: (d :*: e))) :*: ((f :*: g) :*: (h :*: (i :*: j))) -> (unK1 (unM1 a), unK1 (unM1 b), unK1 (unM1 c), unK1 (unM1 d), unK1 (unM1 e), unK1 (unM1 f), unK1 (unM1 g), unK1 (unM1 h), unK1 (unM1 i), unK1 (unM1 j))
+
+instance Generic (a, b, c, d, e, f, g, h, i, j, k) where
+  type Rep (a, b, c, d, e, f, g, h, i, j, k) = D1 (MetaD "Tuple11" "GHC.Tuple" "ghc-prim") (C1 (MetaC "(,,,,,,,,,,)") (((S1 MetaS (Rec0 a) :*: S1 MetaS (Rec0 b)) :*: (S1 MetaS (Rec0 c) :*: (S1 MetaS (Rec0 d) :*: S1 MetaS (Rec0 e)))) :*: ((S1 MetaS (Rec0 f) :*: (S1 MetaS (Rec0 g) :*: S1 MetaS (Rec0 h))) :*: (S1 MetaS (Rec0 i) :*: (S1 MetaS (Rec0 j) :*: S1 MetaS (Rec0 k))))))
+  from (a, b, c, d, e, f, g, h, i, j, k) = M1 (M1 (((M1 (K1 a) :*: M1 (K1 b)) :*: (M1 (K1 c) :*: (M1 (K1 d) :*: M1 (K1 e)))) :*: ((M1 (K1 f) :*: (M1 (K1 g) :*: M1 (K1 h))) :*: (M1 (K1 i) :*: (M1 (K1 j) :*: M1 (K1 k))))))
+  to r = case unM1 (unM1 r) of
+    ((a :*: b) :*: (c :*: (d :*: e))) :*: ((f :*: (g :*: h)) :*: (i :*: (j :*: k))) -> (unK1 (unM1 a), unK1 (unM1 b), unK1 (unM1 c), unK1 (unM1 d), unK1 (unM1 e), unK1 (unM1 f), unK1 (unM1 g), unK1 (unM1 h), unK1 (unM1 i), unK1 (unM1 j), unK1 (unM1 k))
+
+instance Generic (a, b, c, d, e, f, g, h, i, j, k, l) where
+  type Rep (a, b, c, d, e, f, g, h, i, j, k, l) = D1 (MetaD "Tuple12" "GHC.Tuple" "ghc-prim") (C1 (MetaC "(,,,,,,,,,,,)") (((S1 MetaS (Rec0 a) :*: (S1 MetaS (Rec0 b) :*: S1 MetaS (Rec0 c))) :*: (S1 MetaS (Rec0 d) :*: (S1 MetaS (Rec0 e) :*: S1 MetaS (Rec0 f)))) :*: ((S1 MetaS (Rec0 g) :*: (S1 MetaS (Rec0 h) :*: S1 MetaS (Rec0 i))) :*: (S1 MetaS (Rec0 j) :*: (S1 MetaS (Rec0 k) :*: S1 MetaS (Rec0 l))))))
+  from (a, b, c, d, e, f, g, h, i, j, k, l) = M1 (M1 (((M1 (K1 a) :*: (M1 (K1 b) :*: M1 (K1 c))) :*: (M1 (K1 d) :*: (M1 (K1 e) :*: M1 (K1 f)))) :*: ((M1 (K1 g) :*: (M1 (K1 h) :*: M1 (K1 i))) :*: (M1 (K1 j) :*: (M1 (K1 k) :*: M1 (K1 l))))))
+  to r = case unM1 (unM1 r) of
+    ((a :*: (b :*: c)) :*: (d :*: (e :*: f))) :*: ((g :*: (h :*: i)) :*: (j :*: (k :*: l))) -> (unK1 (unM1 a), unK1 (unM1 b), unK1 (unM1 c), unK1 (unM1 d), unK1 (unM1 e), unK1 (unM1 f), unK1 (unM1 g), unK1 (unM1 h), unK1 (unM1 i), unK1 (unM1 j), unK1 (unM1 k), unK1 (unM1 l))
+
+instance Generic (a, b, c, d, e, f, g, h, i, j, k, l, m) where
+  type Rep (a, b, c, d, e, f, g, h, i, j, k, l, m) = D1 (MetaD "Tuple13" "GHC.Tuple" "ghc-prim") (C1 (MetaC "(,,,,,,,,,,,,)") (((S1 MetaS (Rec0 a) :*: (S1 MetaS (Rec0 b) :*: S1 MetaS (Rec0 c))) :*: (S1 MetaS (Rec0 d) :*: (S1 MetaS (Rec0 e) :*: S1 MetaS (Rec0 f)))) :*: ((S1 MetaS (Rec0 g) :*: (S1 MetaS (Rec0 h) :*: S1 MetaS (Rec0 i))) :*: ((S1 MetaS (Rec0 j) :*: S1 MetaS (Rec0 k)) :*: (S1 MetaS (Rec0 l) :*: S1 MetaS (Rec0 m))))))
+  from (a, b, c, d, e, f, g, h, i, j, k, l, m) = M1 (M1 (((M1 (K1 a) :*: (M1 (K1 b) :*: M1 (K1 c))) :*: (M1 (K1 d) :*: (M1 (K1 e) :*: M1 (K1 f)))) :*: ((M1 (K1 g) :*: (M1 (K1 h) :*: M1 (K1 i))) :*: ((M1 (K1 j) :*: M1 (K1 k)) :*: (M1 (K1 l) :*: M1 (K1 m))))))
+  to r = case unM1 (unM1 r) of
+    ((a :*: (b :*: c)) :*: (d :*: (e :*: f))) :*: ((g :*: (h :*: i)) :*: ((j :*: k) :*: (l :*: m))) -> (unK1 (unM1 a), unK1 (unM1 b), unK1 (unM1 c), unK1 (unM1 d), unK1 (unM1 e), unK1 (unM1 f), unK1 (unM1 g), unK1 (unM1 h), unK1 (unM1 i), unK1 (unM1 j), unK1 (unM1 k), unK1 (unM1 l), unK1 (unM1 m))
+
+instance Generic (a, b, c, d, e, f, g, h, i, j, k, l, m, n) where
+  type Rep (a, b, c, d, e, f, g, h, i, j, k, l, m, n) = D1 (MetaD "Tuple14" "GHC.Tuple" "ghc-prim") (C1 (MetaC "(,,,,,,,,,,,,,)") (((S1 MetaS (Rec0 a) :*: (S1 MetaS (Rec0 b) :*: S1 MetaS (Rec0 c))) :*: ((S1 MetaS (Rec0 d) :*: S1 MetaS (Rec0 e)) :*: (S1 MetaS (Rec0 f) :*: S1 MetaS (Rec0 g)))) :*: ((S1 MetaS (Rec0 h) :*: (S1 MetaS (Rec0 i) :*: S1 MetaS (Rec0 j))) :*: ((S1 MetaS (Rec0 k) :*: S1 MetaS (Rec0 l)) :*: (S1 MetaS (Rec0 m) :*: S1 MetaS (Rec0 n))))))
+  from (a, b, c, d, e, f, g, h, i, j, k, l, m, n) = M1 (M1 (((M1 (K1 a) :*: (M1 (K1 b) :*: M1 (K1 c))) :*: ((M1 (K1 d) :*: M1 (K1 e)) :*: (M1 (K1 f) :*: M1 (K1 g)))) :*: ((M1 (K1 h) :*: (M1 (K1 i) :*: M1 (K1 j))) :*: ((M1 (K1 k) :*: M1 (K1 l)) :*: (M1 (K1 m) :*: M1 (K1 n))))))
+  to r = case unM1 (unM1 r) of
+    ((a :*: (b :*: c)) :*: ((d :*: e) :*: (f :*: g))) :*: ((h :*: (i :*: j)) :*: ((k :*: l) :*: (m :*: n))) -> (unK1 (unM1 a), unK1 (unM1 b), unK1 (unM1 c), unK1 (unM1 d), unK1 (unM1 e), unK1 (unM1 f), unK1 (unM1 g), unK1 (unM1 h), unK1 (unM1 i), unK1 (unM1 j), unK1 (unM1 k), unK1 (unM1 l), unK1 (unM1 m), unK1 (unM1 n))
+
+instance Generic (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) where
+  type Rep (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) = D1 (MetaD "Tuple15" "GHC.Tuple" "ghc-prim") (C1 (MetaC "(,,,,,,,,,,,,,,)") (((S1 MetaS (Rec0 a) :*: (S1 MetaS (Rec0 b) :*: S1 MetaS (Rec0 c))) :*: ((S1 MetaS (Rec0 d) :*: S1 MetaS (Rec0 e)) :*: (S1 MetaS (Rec0 f) :*: S1 MetaS (Rec0 g)))) :*: (((S1 MetaS (Rec0 h) :*: S1 MetaS (Rec0 i)) :*: (S1 MetaS (Rec0 j) :*: S1 MetaS (Rec0 k))) :*: ((S1 MetaS (Rec0 l) :*: S1 MetaS (Rec0 m)) :*: (S1 MetaS (Rec0 n) :*: S1 MetaS (Rec0 o))))))
+  from (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) = M1 (M1 (((M1 (K1 a) :*: (M1 (K1 b) :*: M1 (K1 c))) :*: ((M1 (K1 d) :*: M1 (K1 e)) :*: (M1 (K1 f) :*: M1 (K1 g)))) :*: (((M1 (K1 h) :*: M1 (K1 i)) :*: (M1 (K1 j) :*: M1 (K1 k))) :*: ((M1 (K1 l) :*: M1 (K1 m)) :*: (M1 (K1 n) :*: M1 (K1 o))))))
+  to r = case unM1 (unM1 r) of
+    ((a :*: (b :*: c)) :*: ((d :*: e) :*: (f :*: g))) :*: (((h :*: i) :*: (j :*: k)) :*: ((l :*: m) :*: (n :*: o))) -> (unK1 (unM1 a), unK1 (unM1 b), unK1 (unM1 c), unK1 (unM1 d), unK1 (unM1 e), unK1 (unM1 f), unK1 (unM1 g), unK1 (unM1 h), unK1 (unM1 i), unK1 (unM1 j), unK1 (unM1 k), unK1 (unM1 l), unK1 (unM1 m), unK1 (unM1 n), unK1 (unM1 o))
+
 instance Generic (NonEmpty a) where
   type
     Rep (NonEmpty a) =
