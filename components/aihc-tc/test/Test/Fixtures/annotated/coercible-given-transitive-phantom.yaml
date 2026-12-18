@@ -1,0 +1,16 @@
+extensions: [MagicHash]
+modules:
+- |
+  {-# LANGUAGE MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data Tag a = Tag
+  data Managed a = Managed (Tag a)
+  toManaged :: Coercible a (Managed ()) => a -> Managed a
+  toManaged = coerce
+typechecks: [true]
+status: pass
+reason: A given Coercible a (Managed ()) and the phantom role of Managed give Coercible a (Managed a).

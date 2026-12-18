@@ -25,6 +25,8 @@ import Aihc.Tc.FunDep (UnifyOpen (..), atPositions, freshenTypes, unifyOpen)
 import Aihc.Tc.Kind (expandTcTypeSynonyms, tcTypeKind, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, emitError, getDataFamilyInstances, getTypeFamilyInstances, getUndecidableInstances, lookupDataType, lookupTyConByIdentity, sameTypeFamilyEquation)
+import Aihc.Tc.Roles (constructorAtParameter, isRepresentationPredicate)
+import Aihc.Tc.Solve.Coercible (solverRoleFacts)
 import Aihc.Tc.Syntax (Role (..))
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
@@ -342,22 +344,21 @@ checkRoleAnnotation typeName dataType roles =
             )
         )
 
--- | The constructors of a data type at its own parameters, each with the
--- substitution from the result type to the parameters. 'Nothing' marks a
--- constructor whose result type fixes an index, as a GADT constructor.
-constructorsAtParameters :: DataTypeInfo -> [(DataConInfo, Maybe (Map Unique TcType))]
-constructorsAtParameters dataType =
-  [ (constructor, matchTypes [dciResTy constructor] [expected])
+-- | The constructors of a data type at its own parameters, for the check
+-- of one parameter, each with the substitution from the result type to the
+-- parameters. 'Nothing' marks a constructor whose result type fixes the
+-- index of the parameter, as a GADT constructor can.
+constructorsAtParameter :: DataTypeInfo -> Int -> [(DataConInfo, Maybe (Map Unique TcType))]
+constructorsAtParameter dataType index =
+  [ (constructor, constructorAtParameter dataType index constructor)
   | constructor <- dtiConstructors dataType
   ]
-  where
-    expected = TcTyCon (dtiTyCon dataType) (map TcTyVar (dtiTyVars dataType))
 
 -- | Whether no constructor uses a parameter, except in phantom positions.
 parameterUnused :: [(TyCon, Int)] -> DataTypeInfo -> Int -> TcM Bool
 parameterUnused visited dataType index
   | index >= length (dtiTyVars dataType) = pure True
-  | otherwise = and <$> mapM unused (constructorsAtParameters dataType)
+  | otherwise = and <$> mapM unused (constructorsAtParameter dataType index)
   where
     parameter = dtiTyVars dataType !! index
     next = (dtiTyCon dataType, index) : visited
@@ -400,15 +401,20 @@ parameterNominal visited dataType index
   | index >= length (dtiTyVars dataType) = pure False
   | (dtiTyCon dataType, index) `elem` visited = pure False
   | or (take 1 (drop index (dtiNominalRoles dataType))) = pure True
-  | otherwise = or <$> mapM nominal (constructorsAtParameters dataType)
+  | otherwise = or <$> mapM nominal (constructorsAtParameter dataType index)
   where
     parameter = dtiTyVars dataType !! index
     next = (dtiTyCon dataType, index) : visited
     nominal (_, Nothing) = pure True
     nominal (constructor, Just substitution)
       | any (mentions parameter . applySubst substitution . tvKind) (dciExTyVars constructor) = pure True
-      | any (mentionsPred parameter . applySubstPred substitution) (dciTheta constructor) = pure True
-      | otherwise = or <$> mapM (forcesNominal next parameter . applySubst substitution . dcfiType) (dciFields constructor)
+      | otherwise = do
+          -- A context as @Coercible a Text@ uses the parameter only in
+          -- representation positions, so it permits a representational role.
+          contextAllows <- and <$> mapM (isRepresentationPredicate solverRoleFacts parameter . applySubstPred substitution) (dciTheta constructor)
+          if contextAllows
+            then or <$> mapM (forcesNominal next parameter . applySubst substitution . dcfiType) (dciFields constructor)
+            else pure True
 
 forcesNominal :: [(TyCon, Int)] -> TyVarId -> TcType -> TcM Bool
 forcesNominal visited parameter ty
