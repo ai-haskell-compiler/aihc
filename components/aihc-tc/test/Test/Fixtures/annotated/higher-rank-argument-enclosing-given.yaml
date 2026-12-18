@@ -23,7 +23,7 @@ annotated:
     │    │    │          │      │└─ type: ∀ b. Program Basic n b → Program Basic n b
     │    │    │          │      └─ type: (∀ b. Program Basic n b → Program Basic n b) → Program Basic n b
     │    │    │          └─ type: ((∀ b. Program Basic n b → Program Basic n b) → Program Basic n b) → (b → Action n) → Action n; type-args: n, b
-    │    │    └─ type: ((b → Action n) → Action n) → Program Basic n b; type-args: Basic, n, b; evidence: refl Basic
+    │    │    └─ type: ((b → Action n) → Action n) → Program pty n b; type-args: pty, n, b; evidence: given pty ~ Basic
     │    └─ type: (∀ a. Program pty n a → Program pty n a) → Program pty n b
     └─ mask ∷ ∀ b. ((∀ a. Program pty n a → Program pty n a) → Program pty n b) → Program pty n b
 extensions: [GADTs, RankNTypes, TypeFamilies, FlexibleInstances, ExistentialQuantification]
