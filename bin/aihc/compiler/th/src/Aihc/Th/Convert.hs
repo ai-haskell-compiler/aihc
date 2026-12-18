@@ -71,6 +71,7 @@ declaration :: Tree -> Either Text Decl
 declaration tree =
   case tree of
     TreeNode "SigD" [name, signature] -> DeclTypeSig . pure <$> binderFromTree name <*> typeFromTree signature
+    TreeNode "KiSigD" [name, kind] -> DeclStandaloneKindSig <$> binderFromTree name <*> typeFromTree kind
     TreeNode "FunD" [name, clauses] -> DeclValue <$> (FunctionBind <$> binderFromTree name <*> (list clauses >>= mapM clause))
     -- A value with a variable pattern is a function with no arguments.
     TreeNode "ValD" [TreeNode "VarP" [name], body, locals] -> do
