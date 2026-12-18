@@ -200,6 +200,7 @@ generatePlan kinds references primPackage unlifted origin sourceDecl plan =
       guard (not (null (datatypeKindVariables dataType)))
       case stockClassMethodsOf (tcDerivingClassName plan) of
         Just StockGenericMethods -> (,[]) <$> genericKindBinders gen dataType
+        Just StockGeneric1Methods -> (,[]) <$> genericKindBinders gen dataType
         Just StockDataMethods
           | TcDerivingExplicitContext context <- tcDerivingContext plan,
             typeableTyCon : _ <- [classTyCon | ClassPred classTyCon _ <- context, tyConName classTyCon == "Typeable"] -> do
@@ -1806,6 +1807,10 @@ genericContainerRep gen field =
 -- | The explicit binders of a derived Generic instance for a poly-kinded
 -- datatype: the kind variables of the datatype, then each parameter with
 -- its kind. @data Unit (f :: k -> Type)@ gives @forall k (f :: k -> *)@.
+-- A @Generic1@ head does not apply the datatype to its last parameter.
+-- Thus @newtype Tagged (s :: k) b@ gives @forall k (s :: k)@ for the head
+-- @Tagged s@. The kind of the last parameter must not have a kind variable
+-- that only it mentions, because no binder can name that variable.
 -- The result is 'Nothing' when a kind has no source syntax.
 genericKindBinders :: Gen -> DataTypeInfo -> Maybe [TyVarBinder]
 genericKindBinders gen dataType = do
@@ -1813,10 +1818,16 @@ genericKindBinders gen dataType = do
     case tcDerivingHeadTypes (genPlan gen) of
       [TcTyCon _ arguments] -> Just arguments
       _ -> Nothing
-  guard (length headArguments == length (dtiTyVars dataType))
+  let tyVars = dtiTyVars dataType
+      headTyVars = take (length headArguments) tyVars
+      omittedTyVars = drop (length headArguments) tyVars
+      generic1 = stockClassMethodsOf (tcDerivingClassName (genPlan gen)) == Just StockGeneric1Methods
+  guard (length headArguments == length tyVars || (generic1 && length omittedTyVars == 1))
   names <- mapM argumentName headArguments
-  parameterKinds <- mapM (surfaceKind . tvKind) (dtiTyVars dataType)
-  let kindVariables = nub (map tvName (datatypeKindVariables dataType))
+  parameterKinds <- mapM (surfaceKind . tvKind) headTyVars
+  let kindVariables = nub (map tvName (datatypeKindVariables dataType {dtiTyVars = headTyVars}))
+      omittedKindVariables = map tvName (datatypeKindVariables dataType {dtiTyVars = omittedTyVars})
+  guard (all (`elem` kindVariables) omittedKindVariables)
   guard (all (`notElem` names) kindVariables)
   pure ([binder name Nothing | name <- kindVariables] <> zipWith (\name kind -> binder name (Just kind)) names parameterKinds)
   where

@@ -5,10 +5,42 @@ extensions:
 - PolyKinds
 modules:
 - |
-  {-# LANGUAGE StarIsType, KindSignatures, NoImplicitPrelude #-}
+  {-# LANGUAGE DataKinds, KindSignatures, NoImplicitPrelude, PolyKinds, TypeFamilies, TypeOperators #-}
   module GHC.Generics where
-  class Generic (a :: *)
-  class Generic1 (f :: * -> *)
+  import GHC.Prim.Base (Maybe)
+  import GHC.Prim.Natural (Natural)
+  import GHC.Types (Bool, Symbol, Type)
+  data V1 (p :: k)
+  data U1 (p :: k) = U1
+  newtype Par1 p = Par1 {unPar1 :: p}
+  newtype Rec1 (f :: k -> Type) (p :: k) = Rec1 {unRec1 :: f p}
+  newtype K1 i c (p :: k) = K1 {unK1 :: c}
+  newtype M1 i (c :: Meta) (f :: k -> Type) (p :: k) = M1 {unM1 :: f p}
+  data (:+:) (f :: k -> Type) (g :: k -> Type) (p :: k) = L1 (f p) | R1 (g p)
+  data (:*:) (f :: k -> Type) (g :: k -> Type) (p :: k) = f p :*: g p
+  newtype (:.:) (f :: k2 -> Type) (g :: k1 -> k2) (p :: k1) = Comp1 {unComp1 :: f (g p)}
+  data R
+  data D
+  data C
+  data S
+  type Rec0 = K1 R
+  type D1 = M1 D
+  type C1 = M1 C
+  type S1 = M1 S
+  data Meta = MetaData Symbol Symbol Symbol Bool | MetaCons Symbol FixityI Bool | MetaSel (Maybe Symbol) SourceUnpackedness SourceStrictness DecidedStrictness
+  data FixityI = PrefixI | InfixI Associativity Natural
+  data Associativity = LeftAssociative | RightAssociative | NotAssociative
+  data SourceUnpackedness = NoSourceUnpackedness | SourceNoUnpack | SourceUnpack
+  data SourceStrictness = NoSourceStrictness | SourceLazy | SourceStrict
+  data DecidedStrictness = DecidedLazy | DecidedStrict | DecidedUnpack
+  class Generic a where
+    type Rep a :: Type -> Type
+    from :: a -> Rep a x
+    to :: Rep a x -> a
+  class Generic1 (f :: k -> Type) where
+    type Rep1 f :: k -> Type
+    from1 :: f a -> Rep1 f a
+    to1 :: Rep1 f a -> f a
 - |
   {-# LANGUAGE StarIsType, DeriveGeneric, NoImplicitPrelude, PolyKinds #-}
   module Test where
@@ -16,4 +48,4 @@ modules:
   newtype Wrapper f a = Wrapper (f a) deriving (Generic1)
   newtype Constant a b = Constant a deriving (Generic1)
 status: pass
-reason: a poly-kinded newtype specializes the kind of its Generic1 head, and Generic1 generates no instance for it yet.
+reason: a poly-kinded newtype specializes the kind of its Generic1 head. Wrapper gets an instance at the head Wrapper f. Constant gets no instance, because only its last parameter has the kind variable.
