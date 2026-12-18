@@ -1827,12 +1827,17 @@ genericKindBinders gen dataType = do
   guard (length headArguments == length tyVars || (generic1 && length omittedTyVars == 1))
   headArgumentTyVars <- mapM argumentTyVar headArguments
   let names = map tvName headArgumentTyVars
-      -- The plan can give a closed kind to a kind variable of the
-      -- datatype. A Generic1 field @f (g x)@ gives @f :: Type -> Type@
-      -- for @f :: k2 -> Type@. The binders use that kind and do not bind
-      -- the variable.
-      fixedKinds =
-        Map.filter closedKind (fromMaybe Map.empty (matchTypes (map tvKind headTyVars) (map tvKind headArgumentTyVars)))
+      -- The plan of an attached clause can give a closed kind to a kind
+      -- variable of the datatype. A Generic1 field @f (g x)@ gives
+      -- @f :: Type -> Type@ for @f :: k2 -> Type@. The binders use that
+      -- kind and do not bind the variable. A standalone declaration keeps
+      -- the header that the user wrote, and the instance checker
+      -- generalizes its kinds again. The plan defaults these kinds to
+      -- 'Type', so they do not apply.
+      fixedKinds
+        | tcDerivingStandalone (genPlan gen) = Map.empty
+        | otherwise =
+            Map.filter closedKind (fromMaybe Map.empty (matchTypes (map tvKind headTyVars) (map tvKind headArgumentTyVars)))
       closedKind kind = null (kindMetas kind) && null (typeTyVars kind)
       openVariables = filter (\tyVar -> not (Map.member (tvUnique tyVar) fixedKinds))
   parameterKinds <- mapM (surfaceKind . applySubst fixedKinds . tvKind) headTyVars
