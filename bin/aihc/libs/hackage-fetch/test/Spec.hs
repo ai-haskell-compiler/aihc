@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Aihc.Hackage.Cache (HackageCache (..), hackageCacheUnder)
 import Aihc.Hackage.Package (Version, parseVersionString, showVersion)
 import Aihc.Hackage.Query
   ( QueryOptions (..),
@@ -8,7 +9,6 @@ import Aihc.Hackage.Query
     defaultHackageUrl,
     defaultQueryOptions,
     getHackageUrl,
-    getQueryCacheDir,
     hackageCabalUrl,
     hackageUrlVariable,
     hackageVersionsUrl,
@@ -93,18 +93,19 @@ test_readsCabalFileRevision = do
 -- Without a cached answer and without the network there is nothing to say,
 -- and the failure must name what was wanted rather than report the package
 -- as one Hackage does not have: a plan that silently drops a package
--- resolves to the wrong thing. That case is here rather than in a test of
--- its own because both set @XDG_CACHE_HOME@, and tasty runs test cases at
--- the same time. An answer that Hackage does not have a package is cached
--- as well, because a plan asks for such packages on each run.
+-- resolves to the wrong thing. An answer that Hackage does not have a
+-- package is cached as well, because a plan asks for such packages on each
+-- run.
 test_answersFromCache :: Assertion
 test_answersFromCache =
-  withIsolatedCache $ \cacheDir -> do
+  withTempDir "aihc-hackage-query" $ \root -> do
+    let cache = hackageCacheUnder root
+        cacheDir = hackageQueryDir cache
     createDirectoryIfMissing True (cacheDir </> "versions")
     createDirectoryIfMissing True (cacheDir </> "cabal")
     BSC.writeFile (cacheDir </> "versions" </> "dep.json") (BSC.pack "{\"1.0\":\"normal\",\"2.0\":\"deprecated\"}")
     BSC.writeFile (cacheDir </> "cabal" </> "dep-1.0-latest.cabal") (BSC.pack "name: dep\nversion: 1.0\nx-revision: 3\n")
-    queries <- newHackageQueries offline
+    queries <- newHackageQueries (offline cache)
     versions <- queryPackageVersions queries "dep"
     assertEqual
       "the cached versions of dep"
@@ -183,20 +184,11 @@ withHackageUrl value action =
     maybe (unsetEnv hackageUrlVariable) (setEnv hackageUrlVariable) value
     action
 
-offline :: QueryOptions
-offline = defaultQueryOptions {queryAllowNetwork = False, queryVerbose = False}
+offline :: HackageCache -> QueryOptions
+offline cache = (defaultQueryOptions cache) {queryAllowNetwork = False, queryVerbose = False}
 
 version :: String -> IO Version
 version text = maybe (assertFailure ("not a version: " <> text)) pure (parseVersionString text)
-
--- | Run with @XDG_CACHE_HOME@ in a temporary directory, so the tests never
--- read or write the cache of the machine they run on.
-withIsolatedCache :: (FilePath -> IO a) -> IO a
-withIsolatedCache action =
-  withTempDir "aihc-hackage-query" $ \root ->
-    bracket (lookupEnv "XDG_CACHE_HOME") (maybe (unsetEnv "XDG_CACHE_HOME") (setEnv "XDG_CACHE_HOME")) $ \_ -> do
-      setEnv "XDG_CACHE_HOME" root
-      getQueryCacheDir >>= action
 
 withTempDir :: String -> (FilePath -> IO a) -> IO a
 withTempDir prefix action = do

@@ -2,7 +2,7 @@ module Main (main) where
 
 import Aihc.Cabal (Package, packageVersion)
 import Aihc.Hackage.Cabal (FileInfo (..))
-import Aihc.Hackage.Cache (getHackageCacheDir)
+import Aihc.Hackage.Cache (HackageCache (..), hackageCacheUnder)
 import Aihc.Hackage.Fetch (hackageSourceFor, newOfflineHackageSource)
 import Aihc.Hackage.Package
   ( Arch (..),
@@ -22,7 +22,7 @@ import Aihc.Hackage.Package
     unFlagName,
     unPackageName,
   )
-import Aihc.Hackage.Query (HackageQueries, QueryOptions (..), defaultQueryOptions, getQueryCacheDir, newHackageQueries)
+import Aihc.Hackage.Query (HackageQueries, QueryOptions (..), defaultQueryOptions, newHackageQueries, queriesCache)
 import Aihc.PackagePlan
 import Aihc.PackagePlan.Incompatibility
 import Aihc.PackagePlan.Lock
@@ -46,7 +46,6 @@ import Hedgehog (Gen, Property, annotate, assert, cover, forAll, property, succe
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
-import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath ((</>))
 import System.IO (hClose, openTempFile)
 import Test.Tasty (defaultMain, testGroup)
@@ -206,10 +205,14 @@ prop_solvesExactlyWhenPlanExists = property $ do
       assert (isRight verified)
 
 -- | Ask nothing of Hackage: the tests answer from a cache they write
--- themselves, so they neither reach the network nor read the cache of the
--- machine they run on.
-offlineQueries :: QueryOptions
-offlineQueries = defaultQueryOptions {queryAllowNetwork = False, queryVerbose = False}
+-- themselves under the directory, so they neither reach the network nor
+-- read the cache of the machine they run on.
+offlineQueries :: FilePath -> QueryOptions
+offlineQueries directory = (defaultQueryOptions (testCache directory)) {queryAllowNetwork = False, queryVerbose = False}
+
+-- | The Hackage cache of a test, under its temporary directory.
+testCache :: FilePath -> HackageCache
+testCache directory = hackageCacheUnder (directory </> "cache")
 
 -- | A pure package universe: every candidate with its cabal file.
 type Universe = Map.Map PackageName [(Candidate, String)]
@@ -1192,7 +1195,7 @@ test_plansBuildTools =
       ( cabalFile "gen" "2.0" [] ["build-depends: base"]
           <> unlines ["executable gen-exe", "  default-language: Haskell2010", "  main-is: Main.hs", "  build-depends: base"]
       )
-    queries <- newHackageQueries offlineQueries
+    queries <- newHackageQueries (offlineQueries directory)
     let request =
           PlanRequest
             { requestRoots = [RootLocal root],
@@ -1263,7 +1266,7 @@ test_plansOwnExecutableTool =
             <> unlines ["test-suite spec", "  type: exitcode-stdio-1.0", "  default-language: Haskell2010", "  main-is: Spec.hs", "  build-depends: base", "  build-tool-depends: root:root-exe"]
     createDirectoryIfMissing True root
     writeFile (root </> "root.cabal") (withTool [])
-    queries <- newHackageQueries offlineQueries
+    queries <- newHackageQueries (offlineQueries directory)
     let request =
           PlanRequest
             { requestRoots = [RootLocal root],
@@ -1317,7 +1320,7 @@ test_plansLocalPackages =
     createDirectoryIfMissing True dep
     writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base >=4.21, dep >=1"])
     writeFile (dep </> "dep.cabal") (cabalFile "dep" "1.0" [] ["build-depends: base"])
-    queries <- newHackageQueries offlineQueries
+    queries <- newHackageQueries (offlineQueries directory)
     let request mode =
           PlanRequest
             { requestRoots = [RootLocal root],
@@ -1377,152 +1380,146 @@ test_plansLocalPackages =
 -- | Use package fixtures in an isolated Hackage cache.
 test_packageLockFixtures :: Assertion
 test_packageLockFixtures =
-  withTempDir "aihc-package-lock" $ \directory ->
-    bracket (lookupEnv "XDG_CACHE_HOME") (maybe (unsetEnv "XDG_CACHE_HOME") (setEnv "XDG_CACHE_HOME")) $ \_ -> do
-      setEnv "XDG_CACHE_HOME" directory
-      let fixtures = "libs/package-plan/test/fixtures/locks"
-      cache <- getHackageCacheDir
-      -- The answers Hackage would give for dep, cached so that the plan
-      -- resolves it without a request.
-      queryDirectory <- getQueryCacheDir
-      createDirectoryIfMissing True (queryDirectory </> "versions")
-      createDirectoryIfMissing True (queryDirectory </> "cabal")
-      writeFile (queryDirectory </> "versions" </> "dep.json") "{\"1.0\":\"normal\"}"
-      depCabal <- readFile (fixtures </> "hackage/dep-1.0.cabal")
-      writeFile (queryDirectory </> "cabal" </> "dep-1.0-latest.cabal") depCabal
-      let packageDirectory = cache </> "dep-1.0"
-      createDirectoryIfMissing True packageDirectory
-      writeFile (packageDirectory </> "dep.cabal") depCabal
-      -- The download marker holds the digest of the release archive.
-      let archiveDigest = replicate 64 'c'
-      writeFile (packageDirectory </> ".complete") archiveDigest
-      queries <- newHackageQueries offlineQueries
-      let lockFile = directory </> lockFileName
-          request root mode =
-            PlanRequest
-              { requestRoots = [root],
-                requestGoals = [],
-                requestExecutables = Nothing,
-                requestTestSuites = False,
-                requestCheckBuildTools = True,
-                requestProjectPackages = Map.empty,
-                requestWholePackages = Set.empty,
-                requestWorkspaces = [],
-                requestHackage = Just (hackageSourceFor queries),
-                requestPlatform = (Linux, X86_64),
-                requestConstraints = [],
-                requestCoreLibs = CoreLibsFlexible,
-                requestPins = Map.empty,
-                requestLockFile = case root of
-                  RootLocal _ -> Just lockFile
-                  RootHackage _ _ -> Nothing,
-                requestLockMode = mode,
-                requestAllowKnownBad = False,
-                requestPkgConfigModules = Nothing,
-                requestVerbose = const (pure ())
-              }
-      forM_ [Nothing, Just (version "1.0")] $ \requestedVersion -> do
-        let hackageRequest = request (RootHackage "dep" requestedVersion) LockNormal
-        planned <- planPackages hackageRequest
-        assertEqual "Hackage root" [PlanHackage] (map planOrigin (plannedRoots planned))
-        exists <- doesFileExist lockFile
-        assertBool "Hackage targets must not create a lock file" (not exists)
-        writeFile lockFile "invalid local lock"
-        forM_ [LockNormal, LockLocked, LockUpdateAll, LockUpdate [mkPackageName "dep"]] $ \mode -> do
-          _ <- planPackages hackageRequest {requestLockMode = mode}
-          contents <- readFile lockFile
-          assertEqual "Hackage targets must preserve the local lock file" "invalid local lock" contents
-        removeFile lockFile
-      let localRequest = request (RootLocal (fixtures </> "local")) LockNormal
-      _ <- planPackages localRequest
-      exists <- doesFileExist lockFile
-      assertBool "local packages with Hackage dependencies need a lock file" exists
-      -- Each entry gives its dependencies, and a Hackage entry gives the
-      -- digests of its archive and of its cabal file. The digest of the
-      -- cabal file is the SHA-256 of the fixture dep-1.0.cabal.
-      let entriesOf file = Map.fromList [(unPackageName (lockName entry), entry) | entry <- lockPlatforms file Map.! platformKey Linux X86_64]
-          readEntries = do
-            contents <- readLockFile lockFile
-            case contents of
-              Just (Right file) -> pure (entriesOf file)
-              other -> assertFailure ("expected a valid lock, got " <> show other)
-          checkEntries entries = do
-            assertEqual "the dependencies of root" (Just ["aihc-prim", "dep"]) (map unPackageName <$> (lockDepends =<< Map.lookup "root" entries))
-            assertEqual "the dependencies of dep" (Just ["aihc-prim"]) (map unPackageName <$> (lockDepends =<< Map.lookup "dep" entries))
-            assertEqual "the archive digest of dep" (Just archiveDigest) (lockArchiveDigest =<< Map.lookup "dep" entries)
-            assertEqual
-              "the cabal file digest of dep"
-              (Just "67a706a0de6e03faa4601be537d83d2c0419b9d08d32225eca495c315b799006")
-              (lockCabalDigest =<< Map.lookup "dep" entries)
-            assertEqual "a local package has no digest" (Nothing, Nothing) (let root = entries Map.! "root" in (lockArchiveDigest root, lockCabalDigest root))
-      readEntries >>= checkEntries
-      -- A lock from an earlier aihc has no digests and no dependencies. A
-      -- plan that takes it writes them.
-      solvedLock <- readLockFile lockFile
-      case solvedLock of
-        Just (Right file) ->
-          writeLockFile lockFile file {lockPlatforms = map (\entry -> entry {lockArchiveDigest = Nothing, lockCabalDigest = Nothing, lockDepends = Nothing}) <$> lockPlatforms file}
-        other -> assertFailure ("expected a valid lock, got " <> show other)
-      _ <- planPackages localRequest
-      readEntries >>= checkEntries
-      -- In offline mode with a marker of an earlier aihc, the archive
-      -- digest is not known. The plan keeps the digest of the lock.
-      writeFile (packageDirectory </> ".complete") ""
-      _ <- planPackages localRequest
-      readEntries >>= checkEntries
-      _ <- planPackages localRequest {requestLockMode = LockLocked}
-      -- A locked plan reads no version list. The list of a package changes
-      -- on Hackage, but its cabal file at the locked revision does not, so
-      -- the cache of a locked plan can be fixed once.
-      -- A new handle has no answers in memory, so it reads the cache.
-      removeFile (queryDirectory </> "versions" </> "dep.json")
-      freshQueries <- newHackageQueries offlineQueries
-      locked <- planPackages localRequest {requestLockMode = LockLocked, requestHackage = Just (hackageSourceFor freshQueries)}
-      -- A pinned release also needs no version list, with no lock file.
-      -- The Template Haskell build plans with pins and with no lock.
-      revision <- case Map.lookup (mkPackageName "dep") (plannedPlans locked) >>= planRevision of
-        Just found -> pure found
-        Nothing -> assertFailure "the locked plan must take dep from Hackage at a revision"
-      pinnedQueries <- newHackageQueries offlineQueries
-      _ <-
-        planPackages
-          localRequest
-            { requestLockFile = Nothing,
-              requestPins = Map.singleton (mkPackageName "dep") (version "1.0", revision),
-              requestHackage = Just (hackageSourceFor pinnedQueries)
+  withTempDir "aihc-package-lock" $ \directory -> do
+    let fixtures = "libs/package-plan/test/fixtures/locks"
+        cache = hackageDownloadDir (testCache directory)
+        -- The answers Hackage would give for dep, cached so that the plan
+        -- resolves it without a request.
+        queryDirectory = hackageQueryDir (testCache directory)
+    createDirectoryIfMissing True (queryDirectory </> "versions")
+    createDirectoryIfMissing True (queryDirectory </> "cabal")
+    writeFile (queryDirectory </> "versions" </> "dep.json") "{\"1.0\":\"normal\"}"
+    depCabal <- readFile (fixtures </> "hackage/dep-1.0.cabal")
+    writeFile (queryDirectory </> "cabal" </> "dep-1.0-latest.cabal") depCabal
+    let packageDirectory = cache </> "dep-1.0"
+    createDirectoryIfMissing True packageDirectory
+    writeFile (packageDirectory </> "dep.cabal") depCabal
+    -- The download marker holds the digest of the release archive.
+    let archiveDigest = replicate 64 'c'
+    writeFile (packageDirectory </> ".complete") archiveDigest
+    queries <- newHackageQueries (offlineQueries directory)
+    let lockFile = directory </> lockFileName
+        request root mode =
+          PlanRequest
+            { requestRoots = [root],
+              requestGoals = [],
+              requestExecutables = Nothing,
+              requestTestSuites = False,
+              requestCheckBuildTools = True,
+              requestProjectPackages = Map.empty,
+              requestWholePackages = Set.empty,
+              requestWorkspaces = [],
+              requestHackage = Just (hackageSourceFor queries),
+              requestPlatform = (Linux, X86_64),
+              requestConstraints = [],
+              requestCoreLibs = CoreLibsFlexible,
+              requestPins = Map.empty,
+              requestLockFile = case root of
+                RootLocal _ -> Just lockFile
+                RootHackage _ _ -> Nothing,
+              requestLockMode = mode,
+              requestAllowKnownBad = False,
+              requestPkgConfigModules = Nothing,
+              requestVerbose = const (pure ())
             }
-      -- Without Hackage, dep has no source. The plan must fail and name
-      -- dep and the package that needs it, also when the lock has dep.
-      withoutHackage <- try (planPackages localRequest {requestHackage = Nothing})
-      case withoutHackage of
-        Right _ -> assertFailure "a plan without Hackage must not take dep from Hackage"
-        Left err -> do
-          let message = show (err :: IOException)
-          assertBool message ("no local package provides:" `isInfixOf` message)
-          assertBool message ("dep, needed by root-1.0 (==1.0)" `isInfixOf` message)
-      hackageRoot <- try (planPackages (request (RootHackage "dep" Nothing) LockNormal) {requestHackage = Nothing})
-      case hackageRoot of
-        Right _ -> assertFailure "a Hackage root must not plan without Hackage"
-        Left err -> do
-          let message = show (err :: IOException)
-          assertBool message ("dep, needed by the root" `isInfixOf` message)
-      checkHackageBootLibraryVersion (directory </> "boot") queries
-      checkSolveWithoutArchives (directory </> "solve")
+    forM_ [Nothing, Just (version "1.0")] $ \requestedVersion -> do
+      let hackageRequest = request (RootHackage "dep" requestedVersion) LockNormal
+      planned <- planPackages hackageRequest
+      assertEqual "Hackage root" [PlanHackage] (map planOrigin (plannedRoots planned))
+      exists <- doesFileExist lockFile
+      assertBool "Hackage targets must not create a lock file" (not exists)
+      writeFile lockFile "invalid local lock"
+      forM_ [LockNormal, LockLocked, LockUpdateAll, LockUpdate [mkPackageName "dep"]] $ \mode -> do
+        _ <- planPackages hackageRequest {requestLockMode = mode}
+        contents <- readFile lockFile
+        assertEqual "Hackage targets must preserve the local lock file" "invalid local lock" contents
+      removeFile lockFile
+    let localRequest = request (RootLocal (fixtures </> "local")) LockNormal
+    _ <- planPackages localRequest
+    exists <- doesFileExist lockFile
+    assertBool "local packages with Hackage dependencies need a lock file" exists
+    -- Each entry gives its dependencies, and a Hackage entry gives the
+    -- digests of its archive and of its cabal file. The digest of the
+    -- cabal file is the SHA-256 of the fixture dep-1.0.cabal.
+    let entriesOf file = Map.fromList [(unPackageName (lockName entry), entry) | entry <- lockPlatforms file Map.! platformKey Linux X86_64]
+        readEntries = do
+          contents <- readLockFile lockFile
+          case contents of
+            Just (Right file) -> pure (entriesOf file)
+            other -> assertFailure ("expected a valid lock, got " <> show other)
+        checkEntries entries = do
+          assertEqual "the dependencies of root" (Just ["aihc-prim", "dep"]) (map unPackageName <$> (lockDepends =<< Map.lookup "root" entries))
+          assertEqual "the dependencies of dep" (Just ["aihc-prim"]) (map unPackageName <$> (lockDepends =<< Map.lookup "dep" entries))
+          assertEqual "the archive digest of dep" (Just archiveDigest) (lockArchiveDigest =<< Map.lookup "dep" entries)
+          assertEqual
+            "the cabal file digest of dep"
+            (Just "67a706a0de6e03faa4601be537d83d2c0419b9d08d32225eca495c315b799006")
+            (lockCabalDigest =<< Map.lookup "dep" entries)
+          assertEqual "a local package has no digest" (Nothing, Nothing) (let root = entries Map.! "root" in (lockArchiveDigest root, lockCabalDigest root))
+    readEntries >>= checkEntries
+    -- A lock from an earlier aihc has no digests and no dependencies. A
+    -- plan that takes it writes them.
+    solvedLock <- readLockFile lockFile
+    case solvedLock of
+      Just (Right file) ->
+        writeLockFile lockFile file {lockPlatforms = map (\entry -> entry {lockArchiveDigest = Nothing, lockCabalDigest = Nothing, lockDepends = Nothing}) <$> lockPlatforms file}
+      other -> assertFailure ("expected a valid lock, got " <> show other)
+    _ <- planPackages localRequest
+    readEntries >>= checkEntries
+    -- In offline mode with a marker of an earlier aihc, the archive
+    -- digest is not known. The plan keeps the digest of the lock.
+    writeFile (packageDirectory </> ".complete") ""
+    _ <- planPackages localRequest
+    readEntries >>= checkEntries
+    _ <- planPackages localRequest {requestLockMode = LockLocked}
+    -- A locked plan reads no version list. The list of a package changes
+    -- on Hackage, but its cabal file at the locked revision does not, so
+    -- the cache of a locked plan can be fixed once.
+    -- A new handle has no answers in memory, so it reads the cache.
+    removeFile (queryDirectory </> "versions" </> "dep.json")
+    freshQueries <- newHackageQueries (offlineQueries directory)
+    locked <- planPackages localRequest {requestLockMode = LockLocked, requestHackage = Just (hackageSourceFor freshQueries)}
+    -- A pinned release also needs no version list, with no lock file.
+    -- The Template Haskell build plans with pins and with no lock.
+    revision <- case Map.lookup (mkPackageName "dep") (plannedPlans locked) >>= planRevision of
+      Just found -> pure found
+      Nothing -> assertFailure "the locked plan must take dep from Hackage at a revision"
+    pinnedQueries <- newHackageQueries (offlineQueries directory)
+    _ <-
+      planPackages
+        localRequest
+          { requestLockFile = Nothing,
+            requestPins = Map.singleton (mkPackageName "dep") (version "1.0", revision),
+            requestHackage = Just (hackageSourceFor pinnedQueries)
+          }
+    -- Without Hackage, dep has no source. The plan must fail and name
+    -- dep and the package that needs it, also when the lock has dep.
+    withoutHackage <- try (planPackages localRequest {requestHackage = Nothing})
+    case withoutHackage of
+      Right _ -> assertFailure "a plan without Hackage must not take dep from Hackage"
+      Left err -> do
+        let message = show (err :: IOException)
+        assertBool message ("no local package provides:" `isInfixOf` message)
+        assertBool message ("dep, needed by root-1.0 (==1.0)" `isInfixOf` message)
+    hackageRoot <- try (planPackages (request (RootHackage "dep" Nothing) LockNormal) {requestHackage = Nothing})
+    case hackageRoot of
+      Right _ -> assertFailure "a Hackage root must not plan without Hackage"
+      Left err -> do
+        let message = show (err :: IOException)
+        assertBool message ("dep, needed by the root" `isInfixOf` message)
+    checkHackageBootLibraryVersion (directory </> "boot") queries
+    checkSolveWithoutArchives (testCache directory) (directory </> "solve")
 
 -- The newest ghc-boot-th needs the Template Haskell AST of a newer
 -- ghc-internal, but its bounds accept the emulated one. The plan must take
 -- the version of the emulated release.
---
--- The check uses the Hackage cache of 'test_packageLockFixtures'. If two tests
--- set @XDG_CACHE_HOME@, they can run at the same time and see the cache
--- of the other test.
 checkHackageBootLibraryVersion :: FilePath -> HackageQueries -> IO ()
 checkHackageBootLibraryVersion directory queries = do
-  queryDirectory <- getQueryCacheDir
+  let queryDirectory = hackageQueryDir (queriesCache queries)
+      cache = hackageDownloadDir (queriesCache queries)
   createDirectoryIfMissing True (queryDirectory </> "versions")
   createDirectoryIfMissing True (queryDirectory </> "cabal")
   writeFile (queryDirectory </> "versions" </> "ghc-boot-th.json") "{\"9.12.4\":\"normal\",\"9.14.1\":\"normal\"}"
-  cache <- getHackageCacheDir
   forM_ ["9.12.4", "9.14.1"] $ \versionText -> do
     let contents = cabalFile "ghc-boot-th" versionText [] ["build-depends: base"]
         packageDirectory = cache </> ("ghc-boot-th-" <> versionText)
@@ -1565,12 +1562,9 @@ checkHackageBootLibraryVersion directory queries = do
 -- when the cache has the Hackage answers but not the archives. Thus
 -- 'solvePackages' must not download a release. The source is offline, so
 -- a download fails at once and the check does not use the network.
---
--- The check uses the Hackage cache of 'test_packageLockFixtures', for the
--- reason that 'checkHackageBootLibraryVersion' gives.
-checkSolveWithoutArchives :: FilePath -> IO ()
-checkSolveWithoutArchives directory = do
-  queryDirectory <- getQueryCacheDir
+checkSolveWithoutArchives :: HackageCache -> FilePath -> IO ()
+checkSolveWithoutArchives cache directory = do
+  let queryDirectory = hackageQueryDir cache
   createDirectoryIfMissing True (queryDirectory </> "versions")
   createDirectoryIfMissing True (queryDirectory </> "cabal")
   writeFile (queryDirectory </> "versions" </> "solo.json") "{\"1.0\":\"normal\"}"
@@ -1578,7 +1572,7 @@ checkSolveWithoutArchives directory = do
   let root = directory </> "root"
   createDirectoryIfMissing True root
   writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base, solo"])
-  source <- newOfflineHackageSource (const (pure ()))
+  source <- newOfflineHackageSource cache (const (pure ()))
   solution <-
     solvePackages
       PlanRequest

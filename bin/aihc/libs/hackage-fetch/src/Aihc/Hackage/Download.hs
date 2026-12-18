@@ -1,4 +1,4 @@
--- | Download Hackage packages into the local XDG cache.
+-- | Download Hackage packages into the local cache.
 --
 -- The marker file @.complete@ in the directory of an unpacked release
 -- holds the SHA-256 digest of the release archive, in hexadecimal. A lock
@@ -12,7 +12,7 @@ module Aihc.Hackage.Download
   )
 where
 
-import Aihc.Hackage.Cache (getHackageCacheDir)
+import Aihc.Hackage.Cache (HackageCache (..))
 import Aihc.Hackage.Types (PackageSpec (..), formatPackage)
 import Aihc.Http (httpGet)
 import Codec.Archive.Tar qualified as Tar
@@ -35,18 +35,21 @@ import System.IO (hPutStrLn, stderr)
 
 -- | Options for downloading a package.
 data DownloadOptions = DownloadOptions
-  { downloadVerbose :: !Bool,
+  { -- | The cache that holds the unpacked releases.
+    downloadCache :: !HackageCache,
+    downloadVerbose :: !Bool,
     downloadAllowNetwork :: !Bool,
     -- | Show a progress message. A caller with a live progress display
     -- gives a function that writes above it.
     downloadMessage :: String -> IO ()
   }
 
--- | Default download options: verbose, network allowed.
-defaultDownloadOptions :: DownloadOptions
-defaultDownloadOptions =
+-- | Default download options into the cache: verbose, network allowed.
+defaultDownloadOptions :: HackageCache -> DownloadOptions
+defaultDownloadOptions cache =
   DownloadOptions
-    { downloadVerbose = True,
+    { downloadCache = cache,
+      downloadVerbose = True,
       downloadAllowNetwork = True,
       downloadMessage = hPutStrLn stderr
     }
@@ -54,8 +57,8 @@ defaultDownloadOptions =
 -- | Download a package with the given options.
 downloadPackageWithOptions :: DownloadOptions -> PackageSpec -> IO FilePath
 downloadPackageWithOptions opts pkg = do
-  cacheDir <- getHackageCacheDir
-  let pkgDir = cacheDir </> formatPackage pkg
+  let cacheDir = hackageDownloadDir (downloadCache opts)
+      pkgDir = cacheDir </> formatPackage pkg
       markerFile = pkgDir </> ".complete"
   markerExists <- doesFileExist markerFile
   if markerExists
