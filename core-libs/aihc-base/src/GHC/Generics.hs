@@ -977,6 +977,33 @@ instance Generic1 (Monoid.Alt f) where
   from1 (Monoid.Alt x) = M1 (M1 (M1 (Rec1 x)))
   to1 r = Monoid.Alt (unRec1 (unM1 (unM1 (unM1 r))))
 
+instance Generic (Monoid.Ap f a) where
+  type
+    Rep (Monoid.Ap f a) =
+      D1
+        ('MetaData "Ap" "GHC.Internal.Data.Monoid" "ghc-internal" 'True :: Meta)
+        (C1 ('MetaCons "Ap" 'PrefixI 'True :: Meta) (S1 (MetaField "getAp") (Rec0 (f a))))
+  from (Monoid.Ap x) = M1 (M1 (M1 (K1 x)))
+  to r = Monoid.Ap (unK1 (unM1 (unM1 (unM1 r))))
+
+instance Generic1 (Monoid.Ap f) where
+  type
+    Rep1 (Monoid.Ap f) =
+      D1
+        ('MetaData "Ap" "GHC.Internal.Data.Monoid" "ghc-internal" 'True :: Meta)
+        (C1 ('MetaCons "Ap" 'PrefixI 'True :: Meta) (S1 (MetaField "getAp") (Rec1 f)))
+  from1 (Monoid.Ap x) = M1 (M1 (M1 (Rec1 x)))
+  to1 r = Monoid.Ap (unRec1 (unM1 (unM1 (unM1 r))))
+
+instance Generic (Monoid.Endo a) where
+  type
+    Rep (Monoid.Endo a) =
+      D1
+        ('MetaData "Endo" "GHC.Internal.Data.Semigroup.Internal" "ghc-internal" 'True :: Meta)
+        (C1 ('MetaCons "Endo" 'PrefixI 'True :: Meta) (S1 (MetaField "appEndo") (Rec0 (a -> a))))
+  from (Monoid.Endo x) = M1 (M1 (M1 (K1 x)))
+  to r = Monoid.Endo (unK1 (unM1 (unM1 (unM1 r))))
+
 instance Generic (WrappedMonad m a) where
   type
     Rep (WrappedMonad m a) =
