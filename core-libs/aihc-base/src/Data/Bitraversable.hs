@@ -10,6 +10,8 @@ module Data.Bitraversable
     firstA,
     secondA,
     biforM,
+    bimapAccumL,
+    bimapAccumR,
     bimapDefault,
     bifoldMapDefault,
   )
@@ -22,6 +24,7 @@ import Data.Functor.Identity (Identity (..))
 import Data.Kind (Type)
 import Data.Monoid (Monoid (..))
 import Data.Semigroup (Arg (..))
+import GHC.Internal.Data.Functor.Utils (StateL (..), StateR (..))
 import Prelude
 
 -- | 'Bitraversable' identifies bifunctorial data structures whose elements
@@ -62,6 +65,18 @@ firstA f = bitraverse f pure
 -- | Traverse only the second argument.
 secondA :: (Bitraversable t, Applicative f) => (b -> f c) -> t a b -> f (t a c)
 secondA f = bitraverse pure f
+
+-- | Map two functions over a structure and pass a state from left to right.
+-- Return the final state and the new structure.
+bimapAccumL :: (Bitraversable t) => (a -> b -> (a, c)) -> (a -> d -> (a, e)) -> a -> t b d -> (a, t c e)
+bimapAccumL f g initial structure =
+  runStateL (bitraverse (\b -> StateL (`f` b)) (\d -> StateL (`g` d)) structure) initial
+
+-- | Map two functions over a structure and pass a state from right to left.
+-- Return the final state and the new structure.
+bimapAccumR :: (Bitraversable t) => (a -> b -> (a, c)) -> (a -> d -> (a, e)) -> a -> t b d -> (a, t c e)
+bimapAccumR f g initial structure =
+  runStateR (bitraverse (\b -> StateR (`f` b)) (\d -> StateR (`g` d)) structure) initial
 
 -- | A default definition of 'bimap' in terms of the 'Bitraversable' operations.
 bimapDefault :: (Bitraversable t) => (a -> b) -> (c -> d) -> t a c -> t b d

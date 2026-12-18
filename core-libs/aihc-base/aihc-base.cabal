@@ -270,6 +270,7 @@ library
     GHC.Internal.Base
     GHC.Internal.Char
     GHC.Internal.Classes
+    GHC.Internal.Data.Functor.Utils
     GHC.Internal.Data.NonEmpty
     GHC.Internal.Environment
     GHC.Internal.Environment.Host

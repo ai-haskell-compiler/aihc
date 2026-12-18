@@ -1,5 +1,3 @@
-{-# LANGUAGE TupleSections #-}
-
 -- | Functions for structures that can be traversed.
 module Data.Traversable
   ( Traversable (..),
@@ -17,42 +15,13 @@ where
 import Control.Applicative (Const (..))
 import Control.Monad (forM)
 import Data.Monoid (Monoid)
+import GHC.Internal.Data.Functor.Utils (StateL (..), StateR (..))
 import GHC.Internal.Traversable (Traversable (..))
 import Prelude (Applicative (..), Functor (..), Monad (..), (.))
 
 -- | 'traverse' with the arguments in the other order.
 for :: (Traversable t, Applicative f) => t a -> (a -> f b) -> f (t b)
 for structure f = traverse f structure
-
-newtype StateL s a = StateL {runStateL :: s -> (s, a)}
-
-instance Functor (StateL s) where
-  fmap f (StateL action) = StateL (\s -> let ~(next, value) = action s in (next, f value))
-
-instance Applicative (StateL s) where
-  pure value = StateL (,value)
-  StateL function <*> StateL argument =
-    StateL
-      ( \s ->
-          let ~(next, f) = function s
-              ~(final, value) = argument next
-           in (final, f value)
-      )
-
-newtype StateR s a = StateR {runStateR :: s -> (s, a)}
-
-instance Functor (StateR s) where
-  fmap f (StateR action) = StateR (\s -> let ~(next, value) = action s in (next, f value))
-
-instance Applicative (StateR s) where
-  pure value = StateR (,value)
-  StateR function <*> StateR argument =
-    StateR
-      ( \s ->
-          let ~(next, value) = argument s
-              ~(final, f) = function next
-           in (final, f value)
-      )
 
 -- | Map a function over a structure and pass a state from left to right.
 -- Return the final state and the new structure.

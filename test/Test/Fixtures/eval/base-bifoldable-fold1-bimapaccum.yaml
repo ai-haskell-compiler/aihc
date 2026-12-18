@@ -1,0 +1,26 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Bifoldable (bifoldl1, bifoldr1)
+    import Data.Bitraversable (bimapAccumL, bimapAccumR)
+    import Prelude
+
+    main :: IO ()
+    main = do
+      print (bifoldr1 (-) (10, 3), bifoldl1 (-) (10, 3))
+      print (bifoldr1 (++) ("ab", "cd"), bifoldl1 (++) ("ab", "cd"))
+      print (bifoldr1 (-) (Left 7 :: Either Int Int), bifoldl1 (-) (Right 8 :: Either Int Int))
+      print (bimapAccumL (\s b -> (s ++ b, length s)) (\s d -> (s ++ d, s)) "x" ("yy", "z"))
+      print (bimapAccumR (\s b -> (s ++ b, length s)) (\s d -> (s ++ d, s)) "x" ("yy", "z"))
+stdout: |
+  (7,7)
+  ("abcd","abcd")
+  (7,8)
+  ("xyyz",(1,"xyy"))
+  ("xzyy",(2,"x"))
+output: |
+  ()
+expression: main
+status: pass
+reason: Data.Bifoldable exports bifoldr1 and bifoldl1, and Data.Bitraversable exports bimapAccumL and bimapAccumR, as GHC base does. The rio package re-exports these names.
