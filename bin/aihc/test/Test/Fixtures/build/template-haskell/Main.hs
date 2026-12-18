@@ -17,7 +17,7 @@ import Data.Proxy (Proxy (..))
 import Data.Tuple (Solo (..))
 import Data.Word (Word8)
 import GHC.Generics (datatypeName, from)
-import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
+import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteInlined, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
 import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerCommented, lowerDocumented, lowerFile)
@@ -682,6 +682,13 @@ main = do
          instance' <- getDoc (InstDoc instanceHead)
          own <- getDoc (DeclDoc (mkName "mainCommented"))
          litE (stringL (show [function, argument, klass, instance', own]))
+     )
+  -- The inline pragmas of a declaration quote.
+  putStrLn
+    $( do
+         decs <- quoteInlined [t|Int|]
+         let pragmas = [pragma | pragma@(PragmaD _) <- decs] ++ [item | InstanceD _ _ _ items <- decs, item@(PragmaD _) <- items]
+         stringE (show pragmas)
      )
 
 -- | The comment of a declaration of this module.
