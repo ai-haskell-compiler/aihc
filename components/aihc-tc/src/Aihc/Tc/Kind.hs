@@ -600,7 +600,7 @@ convertTypeLiteral :: TypeLiteral -> TyLit
 convertTypeLiteral literal =
   case literal of
     TypeLitInteger value _ -> TyLitNat value
-    TypeLitSymbol value _ -> TyLitSymbol value
+    TypeLitSymbol value _ -> TyLitSymbol (T.pack value)
     TypeLitChar value _ -> TyLitChar value
 
 -- | The resolution of the syntax name of a promoted tuple or list type,

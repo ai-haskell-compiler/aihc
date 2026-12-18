@@ -5982,7 +5982,7 @@ sourceTypeKey home ty =
     TTypeLit literal ->
       case literal of
         TypeLitInteger value _ -> "Nat" <> T.pack (show value)
-        TypeLitSymbol value _ -> "Symbol" <> T.concat ["$" <> T.pack (show (ord character)) | character <- T.unpack value]
+        TypeLitSymbol value _ -> "Symbol" <> T.concat ["$" <> T.pack (show (ord character)) | character <- value]
         TypeLitChar value _ -> "Char" <> T.pack (show (ord value))
     TKindSig inner kind -> sourceTypeKey home inner <> "$Kind$" <> sourceTypeKey home kind
     _ -> "T"

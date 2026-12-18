@@ -1366,7 +1366,8 @@ data Expr
   | -- | @'x'#@. The name is the type @Char#@.
     ECharHash Name Char Text
   | -- | @"hello"@. Under @OverloadedStrings@, the name is @fromString@.
-    EString (Maybe Name) Text Text
+    -- The value is a 'String', because it can contain a surrogate code point.
+    EString (Maybe Name) String Text
   | -- | @"hello"#@. The name is the type @Addr#@.
     EStringHash Name Text Text
   | -- | @#name@ under @OverloadedLabels@. The name is @fromLabel@.

@@ -218,7 +218,7 @@ renameQuotedPackage from to = runIdentity . go
           case value of
             EApp function (EString identity _)
               | isBoundNameFunction function,
-                identity == from ->
+                T.pack identity == from ->
                   pure (EApp function (stringLiteral to))
             _ -> gmapM go value
         Nothing -> gmapM go value
@@ -293,7 +293,7 @@ quotedModuleNames package home modu
     -- A derived instance gives each string as a list of characters.
     stringValue expr =
       case bare expr of
-        Tc.EString _ _ value _ -> Just value
+        Tc.EString _ _ value _ -> Just (T.pack value)
         Tc.EList _ _ _ characters -> T.pack <$> mapM charValue characters
         _ -> Nothing
     charValue expr =
@@ -623,7 +623,7 @@ quotedTypeWith fresh dynamic binders = go Map.empty
         R.TTypeApp function argument -> (\function' argument' -> call "appKindT" [function', argument']) <$> go scope function <*> go scope argument
         R.TKindSig inner kind -> (\inner' kind' -> call "sigT" [inner', kind']) <$> go scope inner <*> go scope kind
         R.TTypeLit (TypeLitInteger number _) -> pure (call "litT" [call "numTyLit" [integer number]])
-        R.TTypeLit (TypeLitSymbol string _) -> pure (call "litT" [call "strTyLit" [stringLiteral string]])
+        R.TTypeLit (TypeLitSymbol string _) -> pure (call "litT" [call "strTyLit" [stringValueLiteral string]])
         R.TContext constraints inner -> quantified scope [] constraints inner
         R.TForall (R.ForallTelescope ForallInvisible binders') inner ->
           case withoutTypeAnnotations inner of
@@ -750,7 +750,7 @@ quoted dynamic binders = go
         R.ENegate _ inner
           | R.EInt _ number TInteger _ <- withoutAnnotations inner -> pure (literal "integerL" (integer (negate number)))
         R.EChar char source -> pure (literal "charL" (EChar char source))
-        R.EString _ string _ -> pure (literal "stringL" (stringLiteral string))
+        R.EString _ string _ -> pure (literal "stringL" (stringValueLiteral string))
         R.EApp function argument -> call "appE" <$> mapM go [function, argument]
         -- A visible type application. The type can have splices too.
         R.ETypeApp function argument -> do
@@ -1202,7 +1202,7 @@ patternLiteral literal' =
     LitSourceSpan _ inner -> patternLiteral inner
     LitInt number TInteger _ -> Just (pattern' "integerL" (integer number))
     LitChar char source -> Just (pattern' "charL" (EChar char source))
-    LitString string _ -> Just (pattern' "stringL" (stringLiteral string))
+    LitString string _ -> Just (pattern' "stringL" (stringValueLiteral string))
     _ -> Nothing
   where
     pattern' constructor value = call "litP" [call constructor [value]]
@@ -1258,7 +1258,12 @@ integer number
   | otherwise = EInt number TInteger (T.pack (show number))
 
 stringLiteral :: Text -> Expr
-stringLiteral string = EString string (T.pack (show (T.unpack string)))
+stringLiteral = stringValueLiteral . T.unpack
+
+-- | A string literal. The value is a 'String', because it can contain a
+-- surrogate code point.
+stringValueLiteral :: String -> Expr
+stringValueLiteral string = EString string (T.pack (show string))
 
 -- | An application of a function of the Template Haskell library.
 call :: Text -> [Expr] -> Expr

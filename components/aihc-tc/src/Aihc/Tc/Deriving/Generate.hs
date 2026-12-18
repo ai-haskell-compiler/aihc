@@ -2145,7 +2145,7 @@ genericPromoted gen select = TCon (referenceSyntax gen (select . derivingGeneric
 
 -- | A type-level string, spelled as a string literal.
 symbolLiteral :: Text -> Type
-symbolLiteral value = TTypeLit (TypeLitSymbol value (T.pack (show (T.unpack value))))
+symbolLiteral value = TTypeLit (TypeLitSymbol (T.unpack value) (T.pack (show (T.unpack value))))
 
 -- | A type-level natural number.
 natLiteral :: Integer -> Type

@@ -375,8 +375,9 @@ data Literal
     LitChar Char Text
   | -- | @'x'#@
     LitCharHash Char Text
-  | -- | @"hello"@
-    LitString Text Text
+  | -- | @"hello"@.
+    -- The value is a 'String', because it can contain a surrogate code point.
+    LitString String Text
   | -- | @"hello"#@
     LitStringHash Text Text
   deriving (Eq, Show)
@@ -1585,7 +1586,8 @@ data Expr
   | -- | @'x'#@. The name is the type @Char#@.
     ECharHash (Maybe TcOccurrence) Name Char Text
   | -- | @"hello"@. Under @OverloadedStrings@, the name is @fromString@.
-    EString (Maybe TcOccurrence) (Maybe Name) Text Text
+    -- The value is a 'String', because it can contain a surrogate code point.
+    EString (Maybe TcOccurrence) (Maybe Name) String Text
   | -- | @"hello"#@. The name is the type @Addr#@.
     EStringHash (Maybe TcOccurrence) Name Text Text
   | -- | @#name@ under @OverloadedLabels@. The name is @fromLabel@.
