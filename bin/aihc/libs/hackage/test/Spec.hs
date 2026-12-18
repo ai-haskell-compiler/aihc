@@ -32,6 +32,7 @@ main =
       testCase "evaluates impl(ghc) conditions against the emulated compiler" test_evaluatesImplConditions,
       testCase "defines MIN_VERSION macros from resolved dependency versions" test_minVersionMacros,
       testCase "writes the same macros into a cabal_macros.h header" test_cabalMacrosHeader,
+      testCase "defines MIN_TOOL_VERSION macros for the build tools" test_toolVersionMacros,
       testCase "defines MIN_VERSION macros from VERSION options of packages that are not dependencies" test_versionOptionMacros,
       testCase "reports source lines unshifted by the synthetic macro header" test_diagnosticsUseSourceLineNumbers,
       testCase "uses target byte order through ghcconfig.h" test_ghcconfigByteOrder,
@@ -150,7 +151,7 @@ test_evaluatesImplConditions = do
 test_minVersionMacros :: Assertion
 test_minVersionMacros = do
   let versions = Map.fromList [(T.pack "base", [4, 21, 2, 0])]
-      injected = injectSyntheticCppMacros "Demo.hs" [] versions (map T.pack ["base", "unknown-pkg"]) (T.pack "body\n")
+      injected = injectSyntheticCppMacros "Demo.hs" [] versions (map T.pack ["base", "unknown-pkg"]) [] (T.pack "body\n")
       macroLines = T.lines injected
       hasLine expected = assertBool expected (T.pack expected `elem` macroLines)
   hasLine "#define VERSION_base \"4.21.2.0\""
@@ -173,11 +174,31 @@ test_minVersionMacros = do
 -- macros must be defined, or an #if on them selects the wrong branch.
 test_versionOptionMacros :: Assertion
 test_versionOptionMacros = do
-  let injected = injectSyntheticCppMacros "Demo.hs" ["-DVERSION_monad_logger=\"0.3.42\""] Map.empty [] (T.pack "body\n")
+  let injected = injectSyntheticCppMacros "Demo.hs" ["-DVERSION_monad_logger=\"0.3.42\""] Map.empty [] [] (T.pack "body\n")
       macroLines = T.lines injected
   assertBool
     "MIN_VERSION_monad_logger is defined"
     (T.pack "#define MIN_VERSION_monad_logger(major1,major2,minor) ((major1) < 0 || (major1) == 0 && (major2) < 3 || (major1) == 0 && (major2) == 3 && (minor) <= 42)" `elem` macroLines)
+
+-- Cabal defines a MIN_TOOL_VERSION_ macro for GHC and for each build tool.
+-- The alex lexers of yi-language select their code with
+-- @#if MIN_TOOL_VERSION_alex(3,2,0)@. Without the macro, the @#if@ is 0 and
+-- selects the code for an old alex, which does not type check.
+test_toolVersionMacros :: Assertion
+test_toolVersionMacros = do
+  let injected = injectSyntheticCppMacros "Demo.hs" [] Map.empty [] (map T.pack ["alex", "hspec-discover", "ghc"]) (T.pack "body\n")
+      macroLines = T.lines injected
+      hasLine expected = assertBool expected (T.pack expected `elem` macroLines)
+  hasLine "#define MIN_TOOL_VERSION_alex(major1,major2,minor) 1"
+  hasLine "#define MIN_TOOL_VERSION_hspec_discover(major1,major2,minor) 1"
+  assertBool
+    "MIN_TOOL_VERSION_ghc is a comparison"
+    (any (T.pack "#define MIN_TOOL_VERSION_ghc(major1,major2,minor) ((major1) < " `T.isPrefixOf`) macroLines)
+  assertEqual "one MIN_TOOL_VERSION_ghc macro" 1 (length (filter (T.pack "#define MIN_TOOL_VERSION_ghc" `T.isPrefixOf`) macroLines))
+  let header = T.lines (cabalMacrosHeader [] Map.empty [] [T.pack "alex"])
+  assertBool "the cabal_macros.h header has the tool macro" (T.pack "#define MIN_TOOL_VERSION_alex(major1,major2,minor) 1" `elem` header)
+  let overridden = T.lines (injectSyntheticCppMacros "Demo.hs" ["-UMIN_TOOL_VERSION_alex"] Map.empty [] [T.pack "alex"] (T.pack "body\n"))
+  assertBool "an explicit -U wins" (not (any (T.pack "#define MIN_TOOL_VERSION_alex" `T.isPrefixOf`) overridden))
 
 -- The header a C-compiler-driven preprocessor is given carries the same
 -- dependency macros, plus the @__GLASGOW_HASKELL__@ family that aihc's own
@@ -186,7 +207,7 @@ test_versionOptionMacros = do
 test_cabalMacrosHeader :: Assertion
 test_cabalMacrosHeader = do
   let versions = Map.fromList [(T.pack "base", [4, 21, 2, 0])]
-      headerLines = T.lines (cabalMacrosHeader [] versions [T.pack "base"])
+      headerLines = T.lines (cabalMacrosHeader [] versions [T.pack "base"] [])
       hasLine expected = assertBool expected (T.pack expected `elem` headerLines)
   hasLine "#define MIN_VERSION_base(major1,major2,minor) ((major1) < 4 || (major1) == 4 && (major2) < 21 || (major1) == 4 && (major2) == 21 && (minor) <= 2)"
   hasLine "#define VERSION_base \"4.21.2.0\""
@@ -194,7 +215,7 @@ test_cabalMacrosHeader = do
   assertBool "the word macros stay out, the C headers define those" (not (any (T.pack "WORD_SIZE_IN_BITS" `T.isInfixOf`) headerLines))
   assertBool "no #line directive" (not (any (T.pack "#line" `T.isPrefixOf`) headerLines))
   -- A name the package settles itself is left alone, as in the source pass.
-  let overridden = T.lines (cabalMacrosHeader ["-UMIN_VERSION_base", "-U__GLASGOW_HASKELL__"] versions [T.pack "base"])
+  let overridden = T.lines (cabalMacrosHeader ["-UMIN_VERSION_base", "-U__GLASGOW_HASKELL__"] versions [T.pack "base"] [])
   assertBool "an explicit -U wins" (not (any (T.pack "#define MIN_VERSION_base" `T.isPrefixOf`) overridden))
   assertBool "an explicit -U wins for the compiler macros" (not (any (T.pack "#define __GLASGOW_HASKELL__ " `T.isPrefixOf`) overridden))
 
@@ -206,7 +227,7 @@ test_diagnosticsUseSourceLineNumbers = do
   let path = "Demo.hs"
       versions = Map.fromList [(T.pack "base", [4, 21, 2, 0])]
       source = T.pack "module Demo where\n#warning demo warning\ndata Flag = Flag\n"
-      injected = injectSyntheticCppMacros path [] versions [T.pack "base"] source
+      injected = injectSyntheticCppMacros path [] versions [T.pack "base"] [] source
       config =
         Cpp.defaultConfig
           { Cpp.configInputFile = path,
@@ -412,7 +433,7 @@ test_configureBuildInfo = do
   hooked <- case parseValue (parseHookedBuildInfo (BSC.pack "cc-options: -DHOOKED\ncpp-options: -DHOOKED_HS\ninclude-dirs: generated\n")) of
     Right parsed -> pure parsed
     Left errs -> assertFailure ("failed to parse test buildinfo: " <> show errs)
-  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] ["-DFROM_CABAL"] ["/pkg/include"] Nothing [T.pack "base"] Nothing Nothing Nothing
+  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] ["-DFROM_CABAL"] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing
   cInfo <- expectRight (HC.collectLibraryCCompileInfo gpd "/pkg")
   (files, cInfo') <- expectRight (HC.applyHookedBuildInfo (cabalVersion gpd) "/build" hooked [HC.prependIncludeDirs ["/build/include"] file] cInfo)
   assertEqual "cpp options" [["-DFROM_CABAL", "-DHOOKED_HS"]] (map HC.fileInfoCppOptions files)
@@ -431,7 +452,7 @@ test_pkgconfigDepends = do
   gpd <- parseTestCabal pkgconfigDependsCabal
   cInfo <- expectRight (HC.collectLibraryCCompileInfo gpd "/pkg")
   assertEqual "pkg-config packages" ["libusb-1.0", "zlib"] (HC.cCompilePkgconfigDepends cInfo)
-  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] [] ["/pkg/include"] Nothing [T.pack "base"] Nothing Nothing Nothing
+  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] [] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing
       (files, cInfo') =
         HC.applyPkgConfigFlags
           ["-I/usr/include/libusb-1.0", "-DUSB"]

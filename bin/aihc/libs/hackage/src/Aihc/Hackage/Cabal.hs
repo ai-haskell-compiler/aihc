@@ -175,6 +175,10 @@ data FileInfo = FileInfo
     -- | Build dependency package names. For a file of a build context,
     -- the package itself comes first, as in @cabal_macros.h@.
     fileInfoDependencies :: [Text],
+    -- | The names of the build tools of the component, from its
+    -- @build-tools@ and @build-tool-depends@ fields. Each one gets a
+    -- @MIN_TOOL_VERSION_@ macro, as in @cabal_macros.h@.
+    fileInfoBuildTools :: [Text],
     -- | The tool that turns the file into Haskell, when its suffix names one.
     -- The file at 'fileInfoPath' is that tool's input; a plain Haskell
     -- source has none.
@@ -723,6 +727,7 @@ sourceFileInfo packageRoot build path =
       fileInfoIncludeDirs = extractIncludeDirs packageRoot build,
       fileInfoLanguage = extractLanguage build,
       fileInfoDependencies = extractDependencies build,
+      fileInfoBuildTools = nub [toolName tool | tool <- buildTools build],
       fileInfoPreprocessor = filePreprocessor path,
       fileInfoLiterateFilter = literateFilter (map T.unpack (ghcOptions build)),
       fileInfoIgnoreAsserts = ignoreAssertsOption (map T.unpack (ghcOptions build))
@@ -822,6 +827,7 @@ generatedPathsFileInfo packageRoot path =
       fileInfoIncludeDirs = [],
       fileInfoLanguage = Nothing,
       fileInfoDependencies = [T.pack "base"],
+      fileInfoBuildTools = [],
       fileInfoPreprocessor = Nothing,
       fileInfoLiterateFilter = Nothing,
       fileInfoIgnoreAsserts = Nothing

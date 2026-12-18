@@ -264,6 +264,7 @@ sourceFileInfo dependencyNames path name =
       HackageCabal.fileInfoIncludeDirs = [],
       HackageCabal.fileInfoLanguage = Nothing,
       HackageCabal.fileInfoDependencies = dependencyNames,
+      HackageCabal.fileInfoBuildTools = [],
       HackageCabal.fileInfoPreprocessor = Nothing,
       HackageCabal.fileInfoLiterateFilter = Nothing,
       HackageCabal.fileInfoIgnoreAsserts = Nothing
