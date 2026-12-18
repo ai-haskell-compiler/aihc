@@ -19,7 +19,6 @@ module GHC.Exception
     errorCallWithCallStackException,
     throw,
     CallStack,
-    HasCallStack,
     getCallStack,
     prettyCallStack,
     prettyCallStackLines,

@@ -15,7 +15,6 @@ module Type.Reflection.Unsafe
     tyConKindArgs,
     tyConKindRep,
     KindRep (..),
-    KindBndr,
     TypeLitSort (..),
     pattern KindRepTypeLit,
   )
@@ -24,7 +23,7 @@ where
 import Data.Maybe (Maybe (..))
 import GHC.Fingerprint (Fingerprint, fingerprintFingerprints, fingerprintString)
 import GHC.Internal.Base (List (..), String, map, unpackCString#, (++))
-import GHC.Types (Int, KindBndr, KindRep (..), Module (..), TrName (..), TyCon (..), TypeLitSort (..))
+import GHC.Types (Int, KindRep (..), Module (..), TrName (..), TyCon (..), TypeLitSort (..))
 import Type.Reflection.Internal (SomeTypeRep (..), TypeRep, mkTrApp, mkTrCon, splitApps, tyConModule, tyConName, tyConPackage, typeRepKindArguments)
 
 -- | Build a type constructor. The compiler builds the constructors that

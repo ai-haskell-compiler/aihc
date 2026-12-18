@@ -2,7 +2,54 @@
 
 -- | Exception types and operations to throw, catch, and handle them.
 module Control.Exception
-  ( module Control.Exception.Base,
+  ( AllocationLimitExceeded (..),
+    ArithException (..),
+    ArrayException (..),
+    AssertionFailed (..),
+    AsyncException (..),
+    BlockedIndefinitelyOnMVar (..),
+    BlockedIndefinitelyOnSTM (..),
+    CompactionFailed (..),
+    Deadlock (..),
+    ErrorCall (..),
+    Exception (..),
+    IOException,
+    MaskingState (..),
+    NestedAtomically (..),
+    NoMethodError (..),
+    NonTermination (..),
+    PatternMatchFail (..),
+    RecConError (..),
+    RecSelError (..),
+    RecUpdError (..),
+    SomeAsyncException (..),
+    SomeException (..),
+    TypeError (..),
+    assert,
+    asyncExceptionFromException,
+    asyncExceptionToException,
+    bracket,
+    bracket_,
+    bracketOnError,
+    catch,
+    catchJust,
+    evaluate,
+    finally,
+    getMaskingState,
+    handle,
+    handleJust,
+    ioError,
+    mapException,
+    mask,
+    mask_,
+    onException,
+    throw,
+    throwIO,
+    throwTo,
+    try,
+    tryJust,
+    uninterruptibleMask,
+    uninterruptibleMask_,
     ExceptionWithContext (..),
     NoBacktrace (..),
     WhileHandling (..),
@@ -13,12 +60,14 @@ module Control.Exception
     rethrowIO,
     tryWithContext,
     allowInterrupt,
+    interruptible,
     Handler (..),
     catches,
   )
 where
 
-import Control.Exception.Base hiding (FixIOException (..))
+import Control.Exception.Base
+import GHC.IO (interruptible)
 import GHC.Internal.Base (Applicative (..), Functor (..), (.))
 import GHC.Internal.Exception.Type (ExceptionWithContext (..), NoBacktrace (..), WhileHandling (..), addExceptionContext, someExceptionContext)
 import GHC.Internal.IO.Throw (annotateIO, catchNoPropagate, rethrowIO)

@@ -59,7 +59,9 @@ import GHC.Char (eqChar, neChar)
 import GHC.Exception.Type (Exception (toException))
 import GHC.IO (IO (..), unIO)
 import GHC.IO.Exception (userError)
-import GHC.Internal.Base
+-- GHC.Base of GHC does not export these names. The names after
+-- dataToTagSmall# are primitive operations of aihc only.
+import GHC.Internal.Base hiding (dataToTagLarge#, dataToTagSmall#, aihcInfoSource#, newDelayTVar#, resizeSmallMutableArray#, stmAbort#, stmActive#, stmBegin#, stmCommit#, unsafeCoerce#)
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))
 import GHC.Magic (inline, lazy, noinline, runRW#)
 import GHC.Prim (divInt#, quotInt#, raiseIO#, remInt#, (*#), (-#))

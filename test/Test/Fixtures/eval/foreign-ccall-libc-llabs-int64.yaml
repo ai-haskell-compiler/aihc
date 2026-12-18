@@ -6,7 +6,7 @@ modules:
   - |
     module Test where
 
-    import Data.Int (Int64 (..))
+    import GHC.Int (Int64 (..))
     import Foreign.C.Types (CLLong (..))
 
     foreign import ccall unsafe "llabs" c_llabs :: CLLong -> CLLong

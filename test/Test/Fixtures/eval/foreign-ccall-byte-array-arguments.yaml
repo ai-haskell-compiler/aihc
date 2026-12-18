@@ -8,9 +8,10 @@ modules:
   - |
     module Test where
 
-    import Data.Int (Int32 (..))
+    import GHC.Int (Int32 (..))
     import Foreign.C.Types (CInt (..), CSize (..))
-    import GHC.Exts (Addr#, Ptr, RealWorld, Word64 (..))
+    import GHC.Exts (Addr#, Ptr, RealWorld)
+    import GHC.Word (Word64 (..))
     import GHC.IO (IO (..))
     import GHC.Prim
       ( ByteArray#,

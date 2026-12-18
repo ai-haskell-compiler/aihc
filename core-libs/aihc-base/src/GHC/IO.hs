@@ -10,7 +10,9 @@
 -- builds on. The mask operations are those of GHC. See "Asynchronous
 -- exceptions" in docs/exceptions.md.
 module GHC.IO
-  ( module GHC.Prim.IO,
+  ( IO (..),
+    MaskingState (..),
+    stToIO,
     unIO,
     ioToST,
     unsafeIOToST,

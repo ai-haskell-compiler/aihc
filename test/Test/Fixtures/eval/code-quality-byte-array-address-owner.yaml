@@ -6,7 +6,7 @@ modules:
   - |
     module Test where
 
-    import GHC.Exts (Word64 (..))
+    import GHC.Word (Word64 (..))
     import GHC.IO (IO (..))
     import GHC.Prim
       ( copyAddrToByteArray#,

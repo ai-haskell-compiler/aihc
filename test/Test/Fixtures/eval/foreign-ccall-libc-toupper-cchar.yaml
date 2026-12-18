@@ -6,7 +6,7 @@ modules:
   - |
     module Test where
 
-    import Data.Int (Int8 (..))
+    import GHC.Int (Int8 (..))
     import Foreign.C.Types (CChar (..))
 
     foreign import ccall unsafe "toupper" c_toupper :: CChar -> CChar

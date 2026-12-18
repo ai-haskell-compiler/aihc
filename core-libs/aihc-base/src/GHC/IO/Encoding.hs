@@ -4,12 +4,8 @@ module GHC.IO.Encoding
     TextEncoding (..),
     TextEncoder,
     TextDecoder,
-    CodeBuffer,
-    EncodeBuffer,
-    DecodeBuffer,
     CodingProgress (..),
     latin1,
-    latin1_checked,
     utf8,
     utf8_bom,
     utf16,
@@ -32,13 +28,10 @@ module GHC.IO.Encoding
 where
 
 import GHC.IO (IO)
-import GHC.IO.Encoding.Latin1 (latin1, latin1_checked)
+import GHC.IO.Encoding.Latin1 (latin1)
 import GHC.IO.Encoding.Types
   ( BufferCodec (..),
-    CodeBuffer,
     CodingProgress (..),
-    DecodeBuffer,
-    EncodeBuffer,
     TextDecoder,
     TextEncoder,
     TextEncoding (..),

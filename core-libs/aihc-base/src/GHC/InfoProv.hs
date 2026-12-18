@@ -17,7 +17,7 @@ where
 import Data.Int (Int64)
 import Foreign.C.String (CString, peekCString)
 import Foreign.Marshal.Alloc (allocaBytes)
-import Foreign.Ptr (Ptr (..), nullPtr)
+import GHC.Ptr (Ptr (..), nullPtr)
 import GHC.IO (IO (..))
 import GHC.Internal.ClosureTypes (ClosureType)
 import GHC.Prim (aihcInfoSource#)

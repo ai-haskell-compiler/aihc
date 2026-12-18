@@ -166,6 +166,19 @@ import Prelude
     (&&),
   )
 
+-- GHC.List of GHC does not export this function. Thus, it is here.
+-- | Compare the length of a list with a number.
+-- It examines at most @n@ elements, thus it is safe on an infinite list.
+compareLength :: [a] -> Int -> Ordering
+compareLength values target
+  | target < 0 = GT
+  | otherwise =
+      foldr
+        (\_ rest remaining -> if remaining > 0 then rest (remaining - 1) else GT)
+        (\remaining -> if remaining > 0 then LT else EQ)
+        values
+        target
+
 -- | Put the separator between each pair of neighbor elements.
 -- The result of an empty list is an empty list.
 intersperse :: a -> [a] -> [a]
