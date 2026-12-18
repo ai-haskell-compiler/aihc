@@ -36,7 +36,6 @@ module GHC.TypeNats
     withKnownNat,
     type (<=),
     type (<=?),
-    OrderingI (..),
     cmpNat,
     CmpNat,
     type (+),
