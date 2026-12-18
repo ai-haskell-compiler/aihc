@@ -33,8 +33,8 @@ import Aihc.Tc.FunDep (atPositions, classDependencyArguments, dependencyDetermin
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, lookupClass, useFunDepFuel)
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
-import Aihc.Tc.Solve.Equality (givenRewrites)
-import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
+import Aihc.Tc.Solve.Equality (givenRewrites, rewriteByGivens)
+import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
@@ -326,12 +326,18 @@ improveFromInstances givens siblings depth info dependency constraint = do
       -- @instance HasId (ReqMsg m) (Id m)@ only after @TMessage \@'Req
       -- 'MA@ reduces to @ReqMsg 'MA@. Thus a changed determiner is reduced
       -- again.
+      --
+      -- One rewrite can make another rewrite apply. The rewrites repeat
+      -- until the determiner stays the same. In the method @rgetC :: (r ~
+      -- r') => ...@ of the @vinyl@ instance above, the given @r ~ r'@
+      -- rewrites @RIndex r (s ': rs)@ to @RIndex r' (s ': rs)@. Only the
+      -- next round rewrites that type to @'S i@.
       rewrites <- givenRewrites givens
       familyRewrites <- filterM (isTypeFamilyApplication . fst) rewrites
       let determiners = atPositions determinerPositions
-          rewriteDeterminer determiner =
-            let rewritten = applyGivenSubst rewrites determiner
-             in if sameType rewritten determiner then pure rewritten else reduceTypeFamilies rewritten
+          rewriteDeterminer determiner
+            | sameType (applyGivenSubst rewrites determiner) determiner = pure determiner
+            | otherwise = rewriteByGivens rewrites determiner
       rewrittenDeterminers <- mapM rewriteDeterminer (determiners arguments')
       candidates <- fmap catMaybes . forM instances $ \instanceInfo -> do
         instanceHead <- classDependencyArguments info (iiHead instanceInfo)
