@@ -95,8 +95,36 @@ tests =
           testCase "copies a young thunk into the value of a global thunk without a collection" (checkScript getDriver globalUpdateScript),
           testCase "drops the stable name of a thunk that raised when its raise closure dies" (checkScript getDriver deadRaiseStableScript),
           testCase "scans the frames below a raise that collects" (checkScript getDriver raiseCollectionFramesScript),
-          testCase "promotes a thunk that a raise updated" (checkScript getDriver raisedPromotionScript)
+          testCase "promotes a thunk that a raise updated" (checkScript getDriver raisedPromotionScript),
+          testCase "skips the table of an evaluated thunk when the value of a static thunk dies" (checkScript getDriver evaluatedTableScript)
         ]
+
+-- | Thunk 4 has a table that names static thunk 7, and static thunk 7
+-- gets thunk 7 as its value. A bridge collection moves thunk 4 into gen2,
+-- and then the update frame evaluates thunk 4. Thus no live code names the
+-- table, and the gen2 cycle frees the value of static thunk 7. The code
+-- of an evaluated thunk is dead, so the verifier must not follow its
+-- table to the stale value.
+evaluatedTableScript :: [Command]
+evaluatedTableScript =
+  [CMachine 7 0 128 0, CCapabilities 3, CSrt 0 [7] [], CSrt 1 [] []]
+    <> [CSSrt slot Nothing | slot <- [0 .. 11]]
+    <> [CCurrentSrt Nothing, CPush 1 FSStop, CFill 0, CReserve 0, CCollect, CFill 8, CReserve 8]
+    <> [ CNew 2 KNode [] Nothing,
+         CNew 3 KNode [] Nothing,
+         CNew 4 KThunk [] (Just 0),
+         CNew 5 KNode [] Nothing,
+         CNew 6 KNode [] Nothing,
+         CNew 7 KThunk [] Nothing
+       ]
+    <> [CGlobal index (VHeap 4) | index <- [0 .. 3]]
+    <> [CGlobal 6 (VHeap 7), CPush 2 (FSForward [] Nothing []), CCurrentSrt Nothing]
+    <> replicate 7 (CSSet 8 0 VNull)
+    <> [CSUpdate 7 (VHeap 7), CPush 3 (FSUpdate 4), CSUpdate 0 (VHeap 4), CSUpdate 1 (VStatic 0), CCollect]
+    <> [CFill 1, CReserve 7, CNew 8 KNode [] Nothing]
+    <> [CGlobal index (VHeap 8) | index <- [0, 1, 2, 4, 5, 6]]
+    <> [CSSet 8 0 VNull, CSUpdate 2 (VHeap 8), CSUpdate 3 (VStatic 0), CSUpdate 4 (VStatic 0)]
+    <> [CEnter 3 (Just (VStatic 0)), CCycle]
 
 -- | A yield claims thunk 3, and then the thread raises with a full
 -- nursery. The raise updates the claimed thunk, and the update collects.

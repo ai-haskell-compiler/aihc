@@ -7822,7 +7822,14 @@ static void aihc_verify_scan(AihcValue *object) {
     return;
   }
   const AihcInfo *info = aihc_value_info_table(object);
-  aihc_verify_srt(aihc_object_srt(info, object));
+  /* The code of an evaluated thunk is dead, as aihc_mark_plain_object and
+     aihc_scan_one find it. Thus its table keeps no static object. A gen2
+     cycle can free the value of a static thunk that only this table
+     names, and the static thunk then keeps a stale address. */
+  if (aihc_value_kind(object) != AIHC_OBJECT_BLACKHOLE ||
+      !aihc_thunk_is_evaluated(object)) {
+    aihc_verify_srt(aihc_object_srt(info, object));
+  }
   aihc_visit_plain_fields(object, aihc_verify_slot, NULL);
   if (aihc_region_kind(object) == AIHC_REGION_STACK && info->field_count != 0) {
     /* A frame pointer carries no tag, so the parent link is read as it
