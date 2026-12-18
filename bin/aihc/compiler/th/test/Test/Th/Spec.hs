@@ -152,6 +152,12 @@ typeTest = do
     "a pair constructor and an arrow with one argument"
     (Right "Either ((,) a) ((->) a)")
     (render <$> typeResultFromTree (apply (apply (constructor "Either") (apply (TreeNode "TupleT" [TreeInteger 2]) (variableType "a"))) (apply (TreeNode "ArrowT" []) (variableType "a"))))
+  -- The package linear-generics gives @Applicative (f :.: g)@ as an
+  -- infix type.
+  assertEqual
+    "an infix type"
+    (Right "Applicative (f :.: g)")
+    (render <$> typeResultFromTree (apply (constructor "Applicative") (TreeNode "InfixT" [variableType "f", name ":.:", variableType "g"])))
 
 -- | As in GHC, @mkName "()"@, @mkName "(,)"@, and @mkName "[]"@ are the
 -- built-in constructors. The library haskell-src-meta makes these names.
