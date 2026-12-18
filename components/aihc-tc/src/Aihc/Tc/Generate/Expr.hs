@@ -1363,7 +1363,7 @@ checkApplicationSpine expected = applicationSpine (Just expected)
 applicationSpine :: Maybe TcType -> Maybe SourceSpan -> Expr -> TcM (Expr, TcType, [Ct])
 applicationSpine expected ambient expr = do
   let (spineHead, frames) = collectSpine ambient expr
-  (headExpr, headTy, headCts, headTypeArgs) <-
+  (headExpr, headTy, headCts, headTypeArgs, headInstantiationArgs) <-
     case spineHead of
       SpineHeadExpr headSyntax -> do
         (headExpr, headTy, headCts) <- inferExprAt ambient headSyntax
@@ -1371,11 +1371,18 @@ applicationSpine expected ambient expr = do
           if any isTypeArgFrame frames
             then visibleTypeArgs headExpr
             else pure (pendingTypeArgs headExpr)
-        pure (headExpr, headTy, headCts, typeArgs)
+        pure (headExpr, headTy, headCts, typeArgs, instantiatedTypeArgs headExpr)
       SpineHeadOperator sp op -> do
         (op', opTy, opCts) <- inferOperator sp op
-        pure (EVar op', opTy, opCts, nameTypeArgs op')
-  let instantiationVariables = IntSet.fromList (map uniqueKey (concatMap typeMetaVariables headTypeArgs))
+        pure (EVar op', opTy, opCts, nameTypeArgs op', nameTypeArgs op')
+  -- Each type argument of the instantiation is an instantiation variable,
+  -- also an inferred one, as in GHC. A visible type application cannot
+  -- give an inferred argument, but the quick look can. The GADT
+  -- constructor @HCons :: e -> HList l -> HList (e ': l)@ has the inferred
+  -- result index @l0@ with the given @l0 ~ (e ': l)@. The quick look of
+  -- the result type must bind @l0@. Then the look at the equality fixes
+  -- the field types before an argument is checked.
+  let instantiationVariables = IntSet.fromList (map uniqueKey (concatMap typeMetaVariables headInstantiationArgs))
       -- A data constructor gets its result type from the expected type
       -- before its arguments are checked, as in GHC. In @Just (CustomEq
       -- HRefl)@ under the givens of a GADT match, the expected @Maybe
@@ -2182,21 +2189,31 @@ visibleTypeArgs expr =
       _ -> Nothing
 
 pendingTypeArgs :: Expr -> [TcType]
-pendingTypeArgs expr =
-  case expr of
-    ESourceSpan _ inner -> pendingTypeArgs inner
-    ETc info inner ->
-      case info of
-        ExprInst pending -> drop (tcOccInferredTypeArgs pending) (tcOccTypeArgs pending)
-        ExprAbs _ -> []
-        ExprWrap _ -> []
-        ExprCast _ -> pendingTypeArgs inner
-    -- The name of a variable holds the annotation of the occurrence.
-    EVar name -> maybe [] (\pending -> drop (tcOccInferredTypeArgs pending) (tcOccTypeArgs pending)) (nameTc name)
-    ETypeApp fun _ -> pendingTypeArgs fun
-    EParen inner -> pendingTypeArgs inner
-    EPragma _ inner -> pendingTypeArgs inner
-    _ -> []
+pendingTypeArgs = occurrenceTypeArgs (\pending -> drop (tcOccInferredTypeArgs pending) (tcOccTypeArgs pending))
+
+-- | All the type arguments of the instantiation of an expression, with the
+-- inferred arguments.
+instantiatedTypeArgs :: Expr -> [TcType]
+instantiatedTypeArgs = occurrenceTypeArgs tcOccTypeArgs
+
+occurrenceTypeArgs :: (TcOccurrence -> [TcType]) -> Expr -> [TcType]
+occurrenceTypeArgs select = go
+  where
+    go expr =
+      case expr of
+        ESourceSpan _ inner -> go inner
+        ETc info inner ->
+          case info of
+            ExprInst pending -> select pending
+            ExprAbs _ -> []
+            ExprWrap _ -> []
+            ExprCast _ -> go inner
+        -- The name of a variable holds the annotation of the occurrence.
+        EVar name -> maybe [] select (nameTc name)
+        ETypeApp fun _ -> go fun
+        EParen inner -> go inner
+        EPragma _ inner -> go inner
+        _ -> []
 
 -- | Without PostfixOperators, the left section @(e op)@ is the function
 -- @\\y -> op e y@. Its annotation records the type of @y@.

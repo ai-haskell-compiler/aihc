@@ -1,0 +1,40 @@
+modules:
+  - |
+    {-# LANGUAGE DataKinds, GADTs, KindSignatures, PolyKinds, TypeOperators #-}
+    module Test where
+
+    import Data.Kind (Type)
+
+    data HList (l :: [Type]) where
+      HNil :: HList '[]
+      HCons :: e -> HList l -> HList (e ': l)
+
+    data Ptr l a where
+      HeadPtr :: Ptr (h ': t) h
+      TailPtr :: Ptr t a -> Ptr (h ': t) a
+
+    data Entry k where
+      (:=>) :: k a -> a -> Entry k
+
+    class Rebuild l where
+      rebuild :: [Entry (Ptr l)] -> HList l
+
+    instance Rebuild '[] where
+      rebuild _ = HNil
+
+    instance Rebuild t => Rebuild (h ': t) where
+      rebuild entries = case entries of
+        ((HeadPtr :=> h) : rest) -> HCons h . rebuild . map (\(TailPtr p :=> v) -> p :=> v) $ rest
+        _ -> error "rebuild: no head entry"
+
+    size :: HList l -> Int
+    size HNil = 0
+    size (HCons _ rest) = 1 + size rest
+
+    result :: Bool
+    result = size (rebuild [HeadPtr :=> 'x', TailPtr HeadPtr :=> True] :: HList '[Char, Bool]) == 2
+expression: result
+output: |
+  True
+status: pass
+reason: "The GADT constructor HCons has an inferred result index with the given l0 ~ (e ': l). The quick look of the expected result type binds that index, so the lambda pattern TailPtr in the argument gets a known scrutinee type. GHC accepts this. The shape comes from Reflex.Dynamic in reflex."
