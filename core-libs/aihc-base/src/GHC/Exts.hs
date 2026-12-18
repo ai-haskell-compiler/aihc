@@ -15,6 +15,12 @@ module GHC.Exts
     traceMarker#,
     traceBinaryEvent#,
     dataToTag#,
+    reallyUnsafePtrEquality,
+    unsafePtrEquality#,
+    eqStableName#,
+    sameArray#,
+    sameSmallArray#,
+    sameByteArray#,
     IsList (..),
     IsString (..),
     Char (..),
@@ -83,6 +89,7 @@ import GHC.Magic.Dict (WithDict (withDict))
 -- primitive operations of aihc only.
 import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#, aihcInfoSource#, compareInt#, dataToTagLarge#, dataToTagSmall#, divInt#, newDelayTVar#, stmAbort#, stmActive#, stmBegin#, stmCommit#)
 import GHC.Prim qualified as Prim (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#)
+import GHC.Prim.PtrEq (eqStableName#, reallyUnsafePtrEquality, sameArray#, sameByteArray#, sameSmallArray#, unsafePtrEquality#)
 import GHC.Ptr (FunPtr (..), Ptr (..))
 import GHC.Types (Any, Bool (..), Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), SPEC (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#, type (~~))
 import GHC.Word (Word (..))

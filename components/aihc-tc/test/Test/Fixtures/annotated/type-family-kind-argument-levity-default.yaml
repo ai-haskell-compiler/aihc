@@ -1,0 +1,33 @@
+annotated:
+- |-
+  {-# LANGUAGE MagicHash, PolyKinds #-}
+  module Test where
+
+  import GHC.Prim (MutVar#, RealWorld)
+  import GHC.Types (Any)
+
+  data Entry = Entry (MutVar# RealWorld Any)
+       │       └─ type: GHC.Prim.MutVar# GHC.Prim.RealWorld GHC.Types.Any → Entry
+       └─ type: Type
+
+  entry :: MutVar# RealWorld Any -> Entry
+  entry reference = Entry reference
+  │     └─ type: GHC.Prim.MutVar# GHC.Prim.RealWorld GHC.Types.Any
+  └─ type: GHC.Prim.MutVar# GHC.Prim.RealWorld GHC.Types.Any → Entry
+extensions:
+- MagicHash
+- PolyKinds
+modules:
+- |
+  {-# LANGUAGE MagicHash, PolyKinds #-}
+  module Test where
+
+  import GHC.Prim (MutVar#, RealWorld)
+  import GHC.Types (Any)
+
+  data Entry = Entry (MutVar# RealWorld Any)
+
+  entry :: MutVar# RealWorld Any -> Entry
+  entry reference = Entry reference
+reason: GHC defaults the levity in the kind argument of Any to Lifted. Thus each MutVar# RealWorld Any is the same type.
+status: pass
