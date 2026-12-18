@@ -158,6 +158,10 @@ typeTest = do
     "an infix type"
     (Right "Applicative (f :.: g)")
     (render <$> typeResultFromTree (apply (constructor "Applicative") (TreeNode "InfixT" [variableType "f", name ":.:", variableType "g"])))
+  assertEqual
+    "an infix type with a variable operator"
+    (Right "C (f a b)")
+    (render <$> typeResultFromTree (apply (constructor "C") (TreeNode "InfixT" [variableType "a", name "f", variableType "b"])))
 
 -- | As in GHC, @mkName "()"@, @mkName "(,)"@, and @mkName "[]"@ are the
 -- built-in constructors. The library haskell-src-meta makes these names.

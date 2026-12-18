@@ -403,8 +403,16 @@ typeFromTree tree =
   where
     equality = mkName Nothing NameVarSym "~"
     cons = mkName Nothing NameConSym ":"
-    infixType promotion left operator right =
-      (\left' operator' right' -> TInfix left' operator' promotion right') <$> typeFromTree left <*> nameFromTree operator <*> typeFromTree right
+    -- An operator with a variable name, as @a `f` b@, is a type variable.
+    -- It becomes the prefix application @f a b@, so that it refers to its
+    -- binder as each other type variable does.
+    infixType promotion left operator right = do
+      left' <- typeFromTree left
+      right' <- typeFromTree right
+      operator' <- nameFromTree operator
+      case nameType operator' of
+        NameVarId -> (\variable -> TApp (TApp (TVar variable) left') right') <$> binderFromTree operator
+        _ -> Right (TInfix left' operator' promotion right')
     -- The head of a chain of type applications, and its arguments.
     typeApplication applied arguments =
       case applied of
