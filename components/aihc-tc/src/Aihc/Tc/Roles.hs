@@ -10,6 +10,8 @@ module Aihc.Tc.Roles
     tyConRoles,
     isPhantomParameter,
     isRepresentationParameter,
+    isRepresentationPredicate,
+    constructorAtParameter,
     typeVariables,
   )
 where
@@ -19,6 +21,8 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Types
 import Control.Monad (zipWithM)
 import Data.List (nub)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 
 -- | The role of a parameter of a type constructor.
 data Role
@@ -57,24 +61,73 @@ tyConRoles facts dataType =
 
 -- | Whether one parameter of a data type is phantom: no field, context,
 -- or constructor result type uses it, and no role annotation makes it
--- nominal.
+-- nominal. A field that gives the parameter only to phantom parameters of
+-- other data types does not use it, as in GHC. Thus the parameter of
+-- @data Managed a = Managed (ForeignPtr a)@ is phantom.
 isPhantomParameter :: (Monad m) => RoleFacts m -> TyCon -> Int -> m Bool
-isPhantomParameter facts constructor index = do
-  info <- roleFactsDataType facts constructor
-  pure $ case info of
-    Just dataType
-      | index < length (dtiTyVars dataType),
-        not (or (take 1 (drop index (dtiNominalRoles dataType)))) ->
-          let parameter = dtiTyVars dataType !! index
-              expected = TcTyCon constructor (map TcTyVar (dtiTyVars dataType))
-              unused con = case matchTypes [dciResTy con] [expected] of
-                Just substitution ->
-                  not (any (mentions parameter . applySubst substitution . tvKind) (dciExTyVars con))
-                    && not (any (mentionsPred parameter . applySubstPred substitution) (dciTheta con))
-                    && not (any (mentions parameter . applySubst substitution . dcfiType) (dciFields con))
-                Nothing -> False
-           in all unused (dtiConstructors dataType)
-    _ -> False
+isPhantomParameter facts = phantomParameter facts []
+
+-- | A recursive data type uses the same parameter check at each
+-- occurrence, so an occurrence that the check already visits is phantom.
+phantomParameter :: (Monad m) => RoleFacts m -> [(TyCon, Int)] -> TyCon -> Int -> m Bool
+phantomParameter facts visited constructor index
+  | (constructor, index) `elem` visited = pure True
+  | otherwise = do
+      info <- roleFactsDataType facts constructor
+      case info of
+        Just dataType
+          | index < length (dtiTyVars dataType),
+            not (or (take 1 (drop index (dtiNominalRoles dataType)))) ->
+              and <$> mapM (unused (dtiTyVars dataType !! index) dataType) (dtiConstructors dataType)
+        _ -> pure False
+  where
+    next = (constructor, index) : visited
+    unused parameter dataType con = case constructorAtParameter dataType index con of
+      Just substitution
+        | not (any (mentions parameter . applySubst substitution . tvKind) (dciExTyVars con)),
+          not (any (mentionsPred parameter . applySubstPred substitution) (dciTheta con)) ->
+            not . or <$> mapM (phantomUse facts next parameter . applySubst substitution . dcfiType) (dciFields con)
+      _ -> pure False
+
+-- | Whether a type uses a variable at a position that is not phantom.
+phantomUse :: (Monad m) => RoleFacts m -> [(TyCon, Int)] -> TyVarId -> TcType -> m Bool
+phantomUse facts visited variable ty
+  | not (mentions variable ty) = pure False
+  | otherwise = case ty of
+      TcTyConApp constructor kindArguments arguments
+        | not (any (mentions variable) kindArguments) ->
+            or <$> zipWithM argumentUse [0 ..] arguments
+        where
+          argumentUse index argument
+            | not (mentions variable argument) = pure False
+            | otherwise = do
+                phantom <- phantomParameter facts visited constructor index
+                if phantom then pure False else phantomUse facts visited variable argument
+      _ -> pure True
+
+-- | The substitution from the variables of a constructor to the
+-- parameters of its data type, for the check of one parameter.
+--
+-- A GADT constructor can fix an index, as @Codec Json a b@ does. The fixed
+-- index is an equality, so it makes only its own parameter nominal, as in
+-- GHC. Each other parameter that the result type gives as a variable gets
+-- that variable. The variable must not occur in another result argument,
+-- because then an equality mentions the parameter.
+constructorAtParameter :: DataTypeInfo -> Int -> DataConInfo -> Maybe (Map Unique TcType)
+constructorAtParameter dataType index con =
+  case matchTypes [dciResTy con] [expected] of
+    Just substitution -> Just substitution
+    Nothing -> case dciResTy con of
+      TcTyCon _ arguments
+        | index < length arguments,
+          length arguments == length parameters,
+          TcTyVar variable <- arguments !! index,
+          length (filter (elem (tvUnique variable) . typeVariables) arguments) == 1 ->
+            Just (Map.singleton (tvUnique variable) (TcTyVar (parameters !! index)))
+      _ -> Nothing
+  where
+    parameters = dtiTyVars dataType
+    expected = TcTyCon (dtiTyCon dataType) (map TcTyVar parameters)
 
 -- | Whether one parameter of a type constructor holds its representation
 -- role. Newtype deriving lifts coercions through such parameters.
@@ -94,8 +147,7 @@ representationParameter facts visited constructor index
           | index < length (dtiTyVars dataType),
             not (or (take 1 (drop index (dtiNominalRoles dataType)))) -> do
               let parameter = dtiTyVars dataType !! index
-                  expected = TcTyCon constructor (map TcTyVar (dtiTyVars dataType))
-              and <$> mapM (checkConstructor parameter expected) (dtiConstructors dataType)
+              and <$> mapM (checkConstructor parameter dataType) (dtiConstructors dataType)
           | otherwise -> pure False
         Nothing -> pure False
   where
@@ -103,14 +155,19 @@ representationParameter facts visited constructor index
     -- An existential variable is not a parameter, so the fields decide
     -- the role as they do in a constructor without one. An existential
     -- whose kind mentions the parameter makes it nominal.
-    checkConstructor parameter expected con
-      | Just substitution <- matchTypes [dciResTy con] [expected],
+    checkConstructor parameter dataType con
+      | Just substitution <- constructorAtParameter dataType index con,
         not (any (mentions parameter . applySubst substitution . tvKind) (dciExTyVars con)) = do
           contextAllows <- and <$> mapM (contextPosition parameter . applySubstPred substitution) (dciTheta con)
           fieldsAllow <- and <$> mapM (representationPosition facts next parameter . applySubst substitution . dcfiType) (dciFields con)
           pure (contextAllows && fieldsAllow)
       | otherwise = pure False
     contextPosition parameter = predicatePosition facts next parameter
+
+-- | Whether a constructor context uses a variable only in representation
+-- positions, so that the context permits a representational role.
+isRepresentationPredicate :: (Monad m) => RoleFacts m -> TyVarId -> Pred -> m Bool
+isRepresentationPredicate facts = predicatePosition facts []
 
 -- | Whether a predicate uses a variable only in representation positions.
 --
@@ -155,8 +212,12 @@ representationPosition facts visited variable ty = case ty of
       checkArgument index argument
         | not (mentions variable argument) = pure True
         | otherwise = do
-            allowed <- representationParameter facts visited constructor index
-            if allowed then representationPosition facts visited variable argument else pure False
+            phantom <- phantomParameter facts [] constructor index
+            if phantom
+              then pure True
+              else do
+                allowed <- representationParameter facts visited constructor index
+                if allowed then representationPosition facts visited variable argument else pure False
   TcAppTy function argument
     | mentions variable argument -> pure False
     | otherwise -> representationPosition facts visited variable function
