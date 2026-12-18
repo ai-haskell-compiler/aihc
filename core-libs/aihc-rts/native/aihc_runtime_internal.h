@@ -282,6 +282,13 @@ enum {
   AIHC_WEAK_ON_OLD_LIST = 8,
 };
 
+/* The results of aihc_weak_kill and aihc_weak_set_foreign_finalizers when
+   another thread changed the foreign finalizers. */
+enum {
+  AIHC_WEAK_KILL_AGAIN = 3,
+  AIHC_WEAK_SET_AGAIN = 3,
+};
+
 struct AihcIoHandle {
   AihcSlot header;
   int64_t error;

@@ -1635,7 +1635,9 @@ evalPrimitive "makeStableName#" [value] = do
 -- A weak object is an array of four elements: the state, the value, the
 -- finalizer, and the foreign finalizers. The states agree with the
 -- AIHC_WEAK_ states of the native runtime. Only finalizeWeak# changes the
--- state, and the finalizer queue is always empty.
+-- state, and the finalizer queue is always empty. The interpreter has one
+-- thread, thus no other thread changes the foreign finalizers, and the
+-- expected foreign finalizers of a kill or a change are not compared.
 evalPrimitive "aihcWeakNew#" [_key, value, finalizer, foreignFinalizers, _hasFinalizer] = do
   weak <- newGrinArray False Nothing [weakStateValue 0, value, finalizer, foreignFinalizers]
   pure [RuntimeArray weak]
@@ -1648,12 +1650,12 @@ evalPrimitive "aihcWeakRead#" [weak, field] = do
   index <- expectIntPrimitiveArgument "aihcWeakRead#" field
   value <- readArrayElement "aihcWeakRead#" array (index + 1)
   pure [value]
-evalPrimitive "aihcWeakKill#" [weak] = do
+evalPrimitive "aihcWeakKill#" [weak, _foreignFinalizers] = do
   array <- expectArrayPrimitiveArgument "aihcWeakKill#" weak
   state <- readArrayElement "aihcWeakKill#" array 0
   writeArrayElement "aihcWeakKill#" array 0 (weakStateValue 2)
   pure [state]
-evalPrimitive "aihcWeakSetForeignFinalizers#" [weak, foreignFinalizers] = do
+evalPrimitive "aihcWeakSetForeignFinalizers#" [weak, _expected, foreignFinalizers] = do
   array <- expectArrayPrimitiveArgument "aihcWeakSetForeignFinalizers#" weak
   state <- readArrayElement "aihcWeakSetForeignFinalizers#" array 0
   if state == weakStateValue 0

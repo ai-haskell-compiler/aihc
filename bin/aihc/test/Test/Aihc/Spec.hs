@@ -3244,7 +3244,7 @@ test_buildWeakPointers getStore = do
           assertEqual "weak-pointers exit status" ExitSuccess status
           assertEqual
             "weak-pointers stdout"
-            "young\ndead\nfinalizer key 2\nalive\n5\n4\nalive\nold\ndead\n"
+            "young\ndead\nfinalizer key 2\ninner dead\nalive\n5\n4\nalive\nold\ndead\n"
             stdout
 
 -- | A build compiles a store package in a staging directory, and the

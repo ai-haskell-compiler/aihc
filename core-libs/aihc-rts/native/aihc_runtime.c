@@ -6233,8 +6233,9 @@ static void aihc_weak_start_finalizers(AihcCapability *capability) {
   /* The collection asked for a switch only to start this thread. Without
      this clear, the new thread stops at its first heap check, before its
      finalizers run. A returned safe call keeps its switch. */
-  if (__atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) == 0) {
-    __atomic_store_n(&capability->context_switch, 0, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&capability->context_switch, 0, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0) {
+    __atomic_store_n(&capability->context_switch, 1, __ATOMIC_SEQ_CST);
   }
 }
 

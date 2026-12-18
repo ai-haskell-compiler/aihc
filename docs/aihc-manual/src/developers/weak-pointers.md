@@ -275,7 +275,15 @@ The runtime has these differences from the design:
 - The finalizer queue is a root of the machine.
   One finalizer thread takes the dead weak objects from the queue one at a time.
   The scheduler starts the thread at the front of the run queue.
-  Thus a thread that calls `performGC` continues after the finalizers ran.
+  Thus the finalizers usually start before a thread that calls `performGC` continues.
+  A finalizer that blocks or yields lets that thread continue before the finalizer completes.
+  If a program must know that a finalizer completed, it must use a separate synchronization, for example an `MVar`.
+- A foreign finalizer that raises an exception stops the finalizers of its weak object.
+  The finalizers of the other weak objects run.
+- A lock orders `finalizeWeak#` and `addCFinalizerToWeak#`.
+  When another thread adds a foreign finalizer during `finalizeWeak#`, `finalizeWeak#` reads the finalizers again.
+- `deRefWeak#` reads the value before the state.
+  A kill clears the value after it changes the state, thus `deRefWeak#` never gives a cleared value.
 - The GRIN interpreter has no collector.
   Its weak pointers die only when the program calls `finalizeWeak#`.
 

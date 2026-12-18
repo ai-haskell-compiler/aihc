@@ -29,6 +29,18 @@ newFinalizerKey done = do
   return ()
 {-# NOINLINE newFinalizerKey #-}
 
+-- Only the finalizer of the outer weak pointer reaches the inner weak
+-- pointer. Both keys die in one collection, thus both weak pointers are
+-- dead when the finalizer runs.
+newPair :: MVar String -> IO ()
+newPair done = do
+  inner <- newIORef 6
+  innerWeak <- mkWeak inner inner Nothing
+  outer <- newIORef (7 :: Int)
+  _ <- mkWeakIORef outer (deRefWeak innerWeak >>= putMVar done . ("inner " <>) . state)
+  return ()
+{-# NOINLINE newPair #-}
+
 -- The key of the second weak pointer is only in the value of the first
 -- weak pointer. The first key is alive, so the second weak pointer is
 -- alive too.
@@ -65,6 +77,10 @@ main = do
   deRefWeak node >>= putStrLn . state
   -- The finalizer can read its key.
   newFinalizerKey done
+  youngGC
+  takeMVar done >>= putStrLn
+  -- A finalizer cannot make a dead weak pointer alive again.
+  newPair done
   youngGC
   takeMVar done >>= putStrLn
   -- A key that is alive keeps its weak pointer and the chain behind it.

@@ -1103,11 +1103,15 @@ void *aihc_weak_new(AihcCapability *capability, void *key, void *value,
                     uint64_t has_finalizer);
 int64_t aihc_weak_state(void *weak);
 void *aihc_weak_read(AihcCapability *capability, void *weak, int64_t field);
-int64_t aihc_weak_kill(AihcCapability *capability, void *weak);
-/* One on success, zero when the weak object is not live, and two when the
-   caller must collect and call again. */
+/* The previous state, or three when the foreign finalizers are not
+   `foreign_finalizers`: the caller then reads them again. */
+int64_t aihc_weak_kill(AihcCapability *capability, void *weak,
+                       void *foreign_finalizers);
+/* One on success, zero when the weak object is not live, two when the
+   caller must collect and call again, and three when the foreign
+   finalizers are not `expected`: the caller then reads them again. */
 int64_t aihc_weak_set_foreign_finalizers(AihcCapability *capability, void *weak,
-                                         void *finalizers);
+                                         void *expected, void *finalizers);
 int64_t aihc_weak_set_dispatch(AihcCapability *capability, void *action);
 int64_t aihc_weak_pending(AihcCapability *capability);
 void *aihc_weak_take(AihcCapability *capability);
