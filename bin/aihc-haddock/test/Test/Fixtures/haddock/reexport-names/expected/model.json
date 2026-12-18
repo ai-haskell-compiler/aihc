@@ -217,6 +217,25 @@
           "name": "<+>",
           "precedence": 4,
           "tag": "fixity"
+        },
+        {
+          "class": {
+            "global": {
+              "module": "Internal",
+              "name": "Choice",
+              "namespace": "type",
+              "package": "reexport-names-0.1.0.0"
+            }
+          },
+          "method": {
+            "global": {
+              "module": "Internal",
+              "name": "choose",
+              "namespace": "value",
+              "package": "reexport-names-0.1.0.0"
+            }
+          },
+          "tag": "method_class"
         }
       ],
       "name": "Public",

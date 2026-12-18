@@ -158,9 +158,9 @@ data Scope = Scope
     -- | The class of each method entity that the scope knows. An import
     -- list or an export list can give a method without its class. The
     -- method stays a method of its class, and an instance of the class
-    -- can bind it. The exports keep the entry of each exported method,
-    -- and the store keeps the exports, thus the entries do not depend on
-    -- the store.
+    -- can bind it. The exports keep the entry of each exported method that
+    -- their method lists do not give. The store keeps the exports, thus
+    -- the entries do not depend on the store.
     scopeMethodClasses :: Map.Map Entity Entity
   }
   deriving (Eq, Generic)
@@ -569,13 +569,15 @@ exportedScopeFor package exports extensions modu =
   where
     -- Each exported method keeps its class, also when the exports do not
     -- give the class. For example, @module Grow (grow) where import Cls@
-    -- exports the method grow without its class.
+    -- exports the method grow without its class. The exports keep only the
+    -- entries that their method lists do not give.
     withExportedMethodClasses scope =
       scope
         { scopeMethodClasses =
             Map.restrictKeys
               (methodClasses ownScope `Map.union` methodClasses imported)
               (Set.fromList (Map.elems (scopeTerms scope)))
+              `Map.difference` listedMethodClasses scope
         }
     (ownScope, imported) = ownAndImportedScopes package exports extensions modu
     availableScope = ownScope `combineScope` imported
@@ -1517,15 +1519,18 @@ matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports
 -- | The class of each method entity that a scope knows: the entries of the
 -- scope and the methods of each class that the scope gives.
 methodClasses :: Scope -> Map.Map Entity Entity
-methodClasses scope =
-  scopeMethodClasses scope
-    `Map.union` Map.fromList
-      [ (method, resolvedClass)
-      | (className, methods) <- Map.toList (scopeMethods scope),
-        Just resolvedClass <- [Map.lookup className (scopeTypes scope)],
-        methodName <- methods,
-        Just method <- [Map.lookup methodName (scopeTerms scope)]
-      ]
+methodClasses scope = scopeMethodClasses scope `Map.union` listedMethodClasses scope
+
+-- | The class of each method that a method list of the scope gives.
+listedMethodClasses :: Scope -> Map.Map Entity Entity
+listedMethodClasses scope =
+  Map.fromList
+    [ (method, resolvedClass)
+    | (className, methods) <- Map.toList (scopeMethods scope),
+      Just resolvedClass <- [Map.lookup className (scopeTypes scope)],
+      methodName <- methods,
+      Just method <- [Map.lookup methodName (scopeTerms scope)]
+    ]
 
 filterImportSpec :: Maybe ImportSpec -> Scope -> Scope
 filterImportSpec maybeSpec exported =
