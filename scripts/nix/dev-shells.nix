@@ -70,8 +70,26 @@
       nativeBuildInputs = [pkgs.pkg-config];
       packages = tools ++ [pkgs.haskellPackages.cabal-gild];
     });
+  # The system C libraries that Stackage packages need.
+  stackageLibraries = import ./stackage-libraries.nix pkgs;
 in {
   inherit default;
+  # The shell to build Stackage packages with aihc. It adds the system C
+  # libraries of the packages to the default shell. aihc reads the
+  # pkgconfig-depends flags from pkg-config, and the C compiler finds the
+  # extra-libraries through CPATH and LIBRARY_PATH.
+  stackage = pkgs.mkShell (environment
+    // {
+      nativeBuildInputs = [pkgs.pkg-config];
+      buildInputs = stackageLibraries;
+      packages = tools;
+      shellHook =
+        environment.shellHook
+        + ''
+          export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" stackageLibraries}:$CPATH"
+          export LIBRARY_PATH="${pkgs.lib.makeLibraryPath stackageLibraries}:$LIBRARY_PATH"
+        '';
+    });
   # The shell of scripts/ci-aihc-tests.sh.
   ci = pkgs.mkShell (environment
     // {
