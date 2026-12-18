@@ -65,6 +65,7 @@ module GHC.Exts
     unpackAppendCStringUtf8#,
     unpackFoldrCStringUtf8#,
     unpackNBytes#,
+    maxTupleSize,
   )
 where
 
@@ -110,6 +111,10 @@ data SpecConstrAnnotation = NoSpecConstr | ForceSpecConstr
 -- 'True' that the optimiser is not told about.
 considerAccessible :: Bool
 considerAccessible = True
+
+-- | The largest arity of a tuple. As in GHC, this is 64.
+maxTupleSize :: Int
+maxTupleSize = 64
 
 -- | Return the element of a list in which all elements are equal.
 -- Call 'errorWithoutStackTrace' when the list is empty or two elements differ.
