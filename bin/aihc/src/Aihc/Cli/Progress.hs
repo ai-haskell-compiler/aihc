@@ -124,11 +124,12 @@ progressTaskObserver reporter =
 
 data ItemState
   = ItemWaiting
-  | ItemPreparing
+  | -- | The time the item started to configure.
+    ItemPreparing !Word64
   | ItemInStore
-  | -- | Module count, modules compiled, the time the build started, the
-    -- time the first unit type checked, and the time of the last progress.
-    ItemBuilding !Int !Int !Word64 !(Maybe Word64) !Word64
+  | -- | Module count, modules compiled, the time the build started, and
+    -- the time the first unit type checked.
+    ItemBuilding !Int !Int !Word64 !(Maybe Word64)
   | -- | Module count and start time.
     ItemLinking !Int !Word64
   | -- | Module count and elapsed time.
@@ -155,9 +156,9 @@ applyEvent :: Word64 -> ProgressEvent -> ProgressState -> ProgressState
 applyEvent now event state =
   case event of
     ProgressPlan items -> foldl' (\acc item -> setItem item ItemWaiting acc) state items
-    ProgressPrepare item -> transition item (const ItemPreparing)
+    ProgressPrepare item -> transition item (const (ItemPreparing now))
     ProgressStore item -> transition item (const ItemInStore)
-    ProgressBuild item total -> transition item (const (ItemBuilding total 0 now Nothing now))
+    ProgressBuild item total -> transition item (const (ItemBuilding total 0 now Nothing))
     ProgressCompile item -> transition item compiles
     ProgressModules item count -> transition item (compiled count)
     ProgressLink item -> transition item links
@@ -169,19 +170,19 @@ applyEvent now event state =
   where
     compiles current =
       case current of
-        ItemBuilding total count start Nothing _ -> ItemBuilding total count start (Just now) now
+        ItemBuilding total count start Nothing -> ItemBuilding total count start (Just now)
         other -> other
     compiled count current =
       case current of
-        ItemBuilding total before start compiling _ -> ItemBuilding total (min total (before + count)) start compiling now
+        ItemBuilding total before start compiling -> ItemBuilding total (min total (before + count)) start compiling
         other -> other
     links current =
       case current of
-        ItemBuilding total _ start compiling _ -> ItemLinking total (fromMaybe start compiling)
+        ItemBuilding total _ start compiling -> ItemLinking total (fromMaybe start compiling)
         other -> other
     done current =
       case current of
-        ItemBuilding total _ start compiling _ -> ItemDone total (now - fromMaybe start compiling)
+        ItemBuilding total _ start compiling -> ItemDone total (now - fromMaybe start compiling)
         ItemLinking total start -> ItemDone total (now - start)
         _ -> ItemDone 0 0
     transition item step =
@@ -340,7 +341,7 @@ withLiveProgress handle color action = do
           (width, height) <- terminalSize handle
           let pending = reverse (livePending live)
               frame = if failed then renderFrame color width height now' (liveTick live) (liveProgress live) else []
-          hPutStr handle (eraseFrame (liveFrameLines live) <> concatMap (<> "\n") (pending <> frame) <> showCursor)
+          hPutStr handle (drawFrame (liveFrameLines live) (pending <> frame) <> showCursor)
           hFlush handle
           pure live {livePending = [], liveFrameLines = 0}
         hSetBuffering handle buffering
@@ -360,18 +361,35 @@ redrawLive handle color liveVar =
     (width, height) <- terminalSize handle
     let pending = reverse (livePending live)
         frame = renderFrame color width height now (liveTick live) (liveProgress live)
-    hPutStr handle (eraseFrame (liveFrameLines live) <> concatMap (<> "\n") (pending <> frame))
+    hPutStr handle (drawFrame (liveFrameLines live) (pending <> frame))
     hFlush handle
     pure live {livePending = [], liveFrameLines = length frame, liveTick = liveTick live + 1}
 
 terminalWidth :: Handle -> IO Int
 terminalWidth handle = fst <$> terminalSize handle
 
--- | Move up over the frame and clear from there to the end of the screen.
-eraseFrame :: Int -> String
-eraseFrame count
-  | count <= 0 = ""
-  | otherwise = "\ESC[" <> show count <> "A\r\ESC[J"
+-- | Replace the old frame of the given height with the new lines. The
+-- output moves up over the old frame and writes each new line over the
+-- old line, then clears the rest of that line. Then it clears the lines
+-- below. The output does not clear the old frame first: the terminal can
+-- show the screen between two writes, and an empty frame then flickers.
+-- A terminal that supports synchronized output shows the change as one
+-- update. Other terminals ignore the two mode sequences.
+drawFrame :: Int -> [String] -> String
+drawFrame count newLines =
+  beginUpdate
+    <> moveUp
+    <> concatMap (<> "\ESC[K\n") newLines
+    <> "\ESC[J"
+    <> endUpdate
+  where
+    moveUp
+      | count <= 0 = ""
+      | otherwise = "\ESC[" <> show count <> "A\r"
+
+beginUpdate, endUpdate :: String
+beginUpdate = "\ESC[?2026h"
+endUpdate = "\ESC[?2026l"
 
 hideCursor, showCursor :: String
 hideCursor = "\ESC[?25l"
@@ -445,18 +463,20 @@ renderFrame color width height now tick state
         <> show (stateWorkers state)
         <> " threads · "
         <> renderClock (now - stateStart state)
-    -- The items with work under way, the most recent first. An item whose
-    -- units have not type checked yet is parsed and waits for the units
-    -- it imports; it is counted, not listed.
+    -- The items with work under way, in the order that their work
+    -- started. This order does not change while an item works, so an entry
+    -- does not move from one frame to the next. An item whose units have
+    -- not type checked yet is parsed and waits for the units it imports;
+    -- it is counted, not listed.
     working =
       map
         snd
         ( sortOn
-            (negate . fst)
-            [ (activity, (item, value))
+            fst
+            [ (started, (item, value))
             | item <- stateOrder state,
               let value = itemState state item,
-              Just activity <- [itemActivity value]
+              Just started <- [itemStarted value]
             ]
         )
     waiting = length (filter isWaiting values)
@@ -473,9 +493,13 @@ renderFrame color width height now tick state
       renderProgressItem item
         <> " "
         <> case value of
-          ItemPreparing -> sgr color dim "configuring"
-          ItemBuilding 0 _ _ _ _ -> sgr color dim "no modules"
-          ItemBuilding modules done _ _ _ -> sgr color dim (show done <> "/" <> show modules)
+          ItemPreparing _ -> sgr color dim "configuring"
+          ItemBuilding 0 _ _ _ -> sgr color dim "no modules"
+          -- The count has the width of the total, so that the entry keeps
+          -- its width and the entries after it do not move.
+          ItemBuilding modules done _ _ ->
+            let totalText = show modules
+             in sgr color dim (padLeftWith ' ' (length totalText) (show done) <> "/" <> totalText)
           ItemLinking _ _ -> sgr color dim "linking"
           _ -> ""
 
@@ -483,26 +507,26 @@ renderFrame color width height now tick state
 itemModules, itemModulesDone :: ItemState -> Int
 itemModules value =
   case value of
-    ItemBuilding modules _ _ _ _ -> modules
+    ItemBuilding modules _ _ _ -> modules
     ItemLinking modules _ -> modules
     ItemDone modules _ -> modules
     _ -> 0
 itemModulesDone value =
   case value of
-    ItemBuilding _ done _ _ _ -> done
+    ItemBuilding _ done _ _ -> done
     ItemLinking modules _ -> modules
     ItemDone modules _ -> modules
     _ -> 0
 
--- | When an item last received work: its last compiled unit, or the time
--- it started to configure or link. Nothing for an item that waits, that
--- the store holds, that is complete, or whose units have not type
--- checked yet.
-itemActivity :: ItemState -> Maybe Word64
-itemActivity value =
+-- | When the work of an item started: the time it started to configure,
+-- or the time its first unit type checked. A link keeps the time of the
+-- type check. Nothing for an item that waits, that the store holds, that
+-- is complete, or whose units have not type checked yet.
+itemStarted :: ItemState -> Maybe Word64
+itemStarted value =
   case value of
-    ItemPreparing -> Just 0
-    ItemBuilding _ _ _ (Just _) activity -> Just activity
+    ItemPreparing start -> Just start
+    ItemBuilding _ _ _ (Just start) -> Just start
     ItemLinking _ start -> Just start
     _ -> Nothing
 
