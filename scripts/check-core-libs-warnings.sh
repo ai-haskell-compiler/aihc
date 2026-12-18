@@ -16,6 +16,12 @@ if [ "$#" -eq 0 ]; then
   set -- --store "$root/store" --build-root "$root/build"
 fi
 
+# The released aihc has its own copy of each core library. Without this
+# variable, the check of aihc-base uses the aihc-prim of the release and
+# not the aihc-prim of this checkout. Then a change that moves a name from
+# one core library to another fails the check.
+export AIHC_CORE_LIBS_ROOT="${AIHC_CORE_LIBS_ROOT:-$PWD}"
+
 status=0
 for directory in core-libs/*/; do
   library="$(basename "$directory")"

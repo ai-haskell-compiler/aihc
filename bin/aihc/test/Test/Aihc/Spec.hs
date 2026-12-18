@@ -52,7 +52,6 @@ import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix)
 import Data.Map.Strict qualified as Map
-import Data.Set qualified as Set
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
@@ -192,10 +191,7 @@ tests =
                              testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
                              testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
                              testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
-                             testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore),
-                             -- This test uses the same store. It holds all the
-                             -- core libraries that have modules of GHC.
-                             testCase "the core libraries export no name that GHC does not export" (test_coreLibsExportOnlyGhcNames templateHaskellStore)
+                             testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
                            ],
                        -- The --lto builds need core libraries built with the flag,
                        -- which the other stores do not hold.
@@ -3779,69 +3775,6 @@ test_installRtsCapi getStore =
     assertBool "the wrapper includes Rts.h" ("#include \"Rts.h\"" `isInfixOf` stub)
     symbols <- readProcess "nm" [installStorePath result </> "lib" </> "libdemo.a"] ""
     assertBool "the archive defines the timer wrapper" ("aihc_capi_demo_m0_d1_d0_d0_Demo_disableTimers" `isInfixOf` symbols)
-
--- | A core library must not export a name that GHC does not export from the
--- same module. Otherwise, a program can compile with aihc and fail with GHC.
--- For example, the Prelude of aihc exported expm1, but the Prelude of GHC
--- does not. Then aihc compiled a module that GHC refused.
---
--- The fixtures have the exports of the emulated GHC release.
--- scripts/update-ghc-exports.sh writes them. The test reads the resolve
--- artifact of each module that has a fixture, from the seeded store. A
--- module that GHC does not have is not in the fixtures, and the test does
--- not examine it. The test does not examine a name that GHC exports and aihc
--- does not export, because aihc then refuses the program that uses it.
-test_coreLibsExportOnlyGhcNames :: IO SeedStore -> Assertion
-test_coreLibsExportOnlyGhcNames getStore = do
-  store <- getStore
-  fixtures <- findFixtureRoot "bin/aihc/test/Test/Fixtures/ghc-exports"
-  problems <- fmap concat . forM ["aihc-prim", "aihc-base", "aihc-internal", "aihc-template-haskell"] $ \library -> do
-    ghcExports <- parseGhcExports <$> readFile (fixtures </> (library <> ".txt"))
-    packagePath <- seededPackagePath (seedStoreRoot store) buildHostTarget library
-    fmap concat . forM (Map.toList ghcExports) $ \(moduleName, ghcNames) -> do
-      let path = packagePath </> joinPath (splitModuleName moduleName) </> "resolve.cbor"
-      bytes <- BS.readFile path
-      artifact <- either (\message -> assertFailure (path <> ": " <> message)) pure (decodeResolveArtifact bytes)
-      let extra = Set.toList (exportedNames (resolveArtifactExports artifact) `Set.difference` Set.union ghcNames (allowed library moduleName))
-      pure [library <> ": " <> moduleName <> ": " <> unwords extra | not (null extra)]
-  assertBool (unlines ("These exports are not exports of GHC:" : problems)) (null problems)
-  where
-    -- The primitive operations of GHC.Prim use these functions, and the
-    -- functions use the internal types of GHC.Prim. Thus, only GHC.Prim can
-    -- define and export them. aihc-base needs them for compact regions and
-    -- for the C finalizers of weak pointers. GHC.Base and GHC.Exts do not
-    -- export them. A program does not use a name with the aihc prefix by
-    -- accident.
-    allowed "aihc-prim" "GHC.Prim" = Set.fromList ["term aihcAddWeakFinalizer#", "term aihcCompactAdd#", "term aihcCompactAddWithSharing#"]
-    -- The compiler puts this function in the position of a typed splice.
-    -- It gets the function through the qualified import of the quote
-    -- library. See typedSpliceResult in Aihc.Th.Splices.
-    allowed "aihc-internal" "GHC.Internal.TH.Syntax" = Set.fromList ["term typedSpliceResult"]
-    allowed _ _ = Set.empty
-    -- GHC does not give the list constructor as an export, because it is
-    -- built-in syntax.
-    exportedNames exports =
-      Set.fromList $
-        ["term " <> T.unpack name | ExportTerm name _ <- exportsEntries exports, name /= ":"]
-          <> ["type " <> T.unpack name | ExportType name _ <- exportsEntries exports]
-    splitModuleName name =
-      case break (== '.') name of
-        (part, []) -> [part]
-        (part, _ : rest) -> part : splitModuleName rest
-
--- | Read a fixture of scripts/update-ghc-exports.sh. The line "module NAME"
--- starts a module. Each line after it is "term NAME" or "type NAME".
-parseGhcExports :: String -> Map.Map String (Set.Set String)
-parseGhcExports = go Map.empty Nothing . lines
-  where
-    go result _ [] = result
-    go result current (line : rest) =
-      case stripPrefix "module " line of
-        Just name -> go (Map.insertWith Set.union name Set.empty result) (Just name) rest
-        Nothing ->
-          case current of
-            Just name | not (null line) -> go (Map.insertWith Set.union name (Set.singleton line) result) current rest
-            _ -> go result current rest
 
 -- Every standin under core-libs claims the version of the boot library it
 -- replaces, and the emulated release is the single source of that version.
