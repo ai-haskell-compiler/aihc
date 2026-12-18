@@ -49,7 +49,7 @@ import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMis
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath ((</>))
 import System.IO (hClose, openTempFile)
-import Test.Tasty (defaultMain, testGroup)
+import Test.Tasty (DependencyType (..), after, defaultMain, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.Hedgehog (testProperty)
 
@@ -88,7 +88,10 @@ main =
       testCase "plans the build tools of a library for the host" test_plansBuildTools,
       testCase "plans an executable of a local root as a tool of its test suite" test_plansOwnExecutableTool,
       testCase "refuses a plan with a package that has known defects" test_refusesKnownBadPackage,
-      testCase "package lock fixtures" test_packageLockFixtures,
+      -- This test sets XDG_CACHE_HOME for the whole process. Tasty runs the
+      -- other tests in parallel. Thus, this test starts only after all the
+      -- other tests finish.
+      after AllFinish "!/package lock fixtures/" (testCase "package lock fixtures" test_packageLockFixtures),
       testCase "parses a project file" test_parsesProjectFile,
       testCase "plans the packages and targets of a project" test_plansProject,
       testCase "plans each component of a project package with tests: True" test_plansWholeProjectPackages,
