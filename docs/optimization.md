@@ -65,6 +65,28 @@ A call of a method of a known dictionary becomes a call of the method of the ins
 Without the dictionary body, the simplifier cannot resolve this call.
 In `Data.ListLike.Text.Builder` of ListLike, the full closure was 1129 values for a module of size 910.
 
+The graft does not limit the depth of a chain of copies.
+A copy of an offered body can name a value that the program does not declare.
+The inliner then gets the offered body of that value from the interfaces, in the same walk.
+It gets a known dictionary and the rules of a head in the same way.
+`Aihc.Fc.Offers` gives these bodies by name.
+The program does not declare them, and no pass walks them.
+Only a walk of a value of the module gets them.
+A value that came from an interface is not code of the module, so its walk gets only the bodies of the graft.
+Thus an offered body that no site of the module copies costs one lookup.
+
+The site policy decides such a copy as it decides each other copy.
+A site of an `INLINE` value is a requested site.
+A site of another value is a measured site, and the callee limit applies.
+A recursive value and a dictionary function give no copy.
+The body of such a copy is the body of the source, as the unfolding of an `INLINE` value is.
+After the pass, the program gets an import for each name that the copies brought.
+It also gets its own declaration of each private value that the copies name, as it does from a graft.
+
+The `vector` package has chains of `INLINE` values that are deeper than two levels.
+Its `stream` and `unstream` rules fire only at the end of such a chain.
+With only the graft, `V.minIndex (V.map f v)` made an intermediate vector, and its loop was 4.8 times slower.
+
 Imported public values stay public during optimization.
 Their source modules keep the original code, so the inliner charges the full copy cost.
 The worker/wrapper pass splits local values and private helpers only.
@@ -1404,6 +1426,18 @@ and a change that breaks one needs a reason in its pull request.
   program it is given. The DAG mode is a second source of candidates: the
   small bodies that the System FC of an import exports, under the callee
   limit. Nothing else in the plan changes.
+- **Offered bodies from the passes of a module.** An interface has the
+  bodies of the source. Thus each consumer optimizes each copy of an
+  offered body again, and the estimate of a site uses the size of the
+  source body. The shrinking policy then rejects a copy that is small
+  only after a rule fires in it. A module can publish the bodies that
+  its own inliner uses, with their guidance. The optimizer of a consumer
+  must then wait for the optimizer of each module below it.
+- **Facts of offered values in the simplifier.** The inliner does not
+  copy a large offered value that diverges. But the simplifier does not
+  know the divergence or the strict parameters of an offered value that
+  the program does not declare. It gets them when a later graft makes
+  the value a declaration.
 - **The dictionary field rule.** A method whose one use is its dictionary
   field is treated as used once and copied unconditionally, which the
   case-of-known rule then selects at every site. The rule should count only

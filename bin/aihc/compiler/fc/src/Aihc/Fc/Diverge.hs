@@ -24,6 +24,7 @@
 module Aihc.Fc.Diverge
   ( Diverging,
     divergingValues,
+    divergingArityWith,
     diverges,
     bottomAt,
     floatBottoms,
@@ -74,7 +75,14 @@ divergingValues env bodies = go Map.empty
 -- | The number of value lambdas before the body of a value that diverges,
 -- or 'Nothing' when the body does not diverge.
 divergingArity :: TypeEnv -> Diverging -> Expr -> Maybe Int
-divergingArity env0 known = go 0 env0
+divergingArity env known = divergingArityWith env (`Map.lookup` known)
+
+-- | 'divergingArity' with a function that gives the diverging values. The
+-- function is called only for the heads of the calls that decide the
+-- result. Thus a caller can calculate the answer for a head when the
+-- walk asks for it.
+divergingArityWith :: TypeEnv -> (Name -> Maybe Int) -> Expr -> Maybe Int
+divergingArityWith env0 known = go 0 env0
   where
     go count env expr =
       case expr of
@@ -82,31 +90,35 @@ divergingArity env0 known = go 0 env0
         ExTyLam binder body -> go count (extendBinder env binder) body
         ExCast body _ -> go count env body
         _
-          | diverges env known expr -> Just count
+          | divergesWith env known expr -> Just count
           | otherwise -> Nothing
 
 -- | Whether each evaluation of an expression raises an exception.
 diverges :: TypeEnv -> Diverging -> Expr -> Bool
-diverges env known expr =
+diverges env known = divergesWith env (`Map.lookup` known)
+
+-- | 'diverges' with a function that gives the diverging values.
+divergesWith :: TypeEnv -> (Name -> Maybe Int) -> Expr -> Bool
+divergesWith env known expr =
   case expr of
     ExForeignCall call _ _ -> isRaise call
     ExAbsurd {} -> True
     ExCase scrutinee binder alternatives ->
-      diverges env known scrutinee
+      divergesWith env known scrutinee
         || all
-          (\alternative -> diverges (List.foldl' extendBinder env (foldr (:) [] binder <> altTypeBinders alternative <> altBinders alternative)) known (altRhs alternative))
+          (\alternative -> divergesWith (List.foldl' extendBinder env (foldr (:) [] binder <> altTypeBinders alternative <> altBinders alternative)) known (altRhs alternative))
           (NE.toList alternatives)
     ExLet bind body ->
-      (isStrictBinder env (bindBinder bind) && diverges env known (bindRhs bind))
-        || diverges (extendBinder env (bindBinder bind)) known body
-    ExRec binds body -> diverges (List.foldl' extendBinder env (map bindBinder binds)) known body
-    ExCast body _ -> diverges env known body
-    ExTyLam binder body -> diverges (extendBinder env binder) known body
+      (isStrictBinder env (bindBinder bind) && divergesWith env known (bindRhs bind))
+        || divergesWith (extendBinder env (bindBinder bind)) known body
+    ExRec binds body -> divergesWith (List.foldl' extendBinder env (map bindBinder binds)) known body
+    ExCast body _ -> divergesWith env known body
+    ExTyLam binder body -> divergesWith (extendBinder env binder) known body
     ExLam {} -> False
     _ ->
       case castedSpine expr of
         (ExVar name, args)
-          | Just arity <- Map.lookup name known -> length (rights args) >= arity
+          | Just arity <- known name -> length (rights args) >= arity
         _ -> False
 
 -- | Whether a call is a primitive that raises an exception.

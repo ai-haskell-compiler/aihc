@@ -41,6 +41,8 @@ module Aihc.Fc.Simplify
     SimplM,
     Candidate (..),
     CandidateSites (..),
+    OfferLookup (..),
+    noOffers,
     Guidance (..),
     candidateGuidance,
     forceGuidance,
@@ -176,7 +178,9 @@ simplifyProgram primPackage phase siteLimit program =
             spCandidateUsers = MonoidMap.empty,
             spFacts = emptyFacts,
             spEscapes = True,
-            spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False}
+            spOfferSites = False,
+            spOfferPath = Set.empty,
+            spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False, spOffers = noOffers}
           }
       diverging = divergingValues env (Map.toList bodies)
       ruleNames = ruleValueNames (programDecls program)
@@ -574,8 +578,64 @@ data SimplFixed = SimplFixed
     spListBuild :: !(Maybe Name),
     -- | Whether the walk records a remark for each site that it decides.
     -- See "Aihc.Fc.Remark".
-    spRemarks :: !Bool
+    spRemarks :: !Bool,
+    -- | The offered bodies of the modules below the program, for the
+    -- names that the program does not declare. See 'OfferLookup'.
+    spOffers :: !OfferLookup
   }
+
+-- | The offered bodies of the interfaces that a walk can use for a
+-- top-level name that the program does not declare.
+--
+-- The graft gives a program only the offered bodies near its own values.
+-- A copy of such a body can name a value that the graft did not give.
+-- The walk then asks here, and it continues in the same walk. Thus the
+-- depth of a chain of copies has no fixed limit. The limits of the site
+-- policy bound the growth, as they do for each other copy.
+--
+-- Each function gives nothing for a name that the program declares.
+data OfferLookup = OfferLookup
+  { -- | The candidate of a value, when the policy and the phase of the
+    -- pass permit a copy of its offered body.
+    offerCandidate :: Name -> Maybe Candidate,
+    -- | The offered body of a value that is a known constructor
+    -- application, such as a dictionary.
+    offerKnown :: Name -> Maybe Expr,
+    -- | The offered rules of a head that are active in the phase of the
+    -- pass.
+    offerRules :: Name -> [RuleDecl],
+    -- | Whether the left-hand side of such a rule names a value.
+    offerRuleNames :: Name -> Bool
+  }
+
+-- | No offered bodies.
+noOffers :: OfferLookup
+noOffers = OfferLookup (const Nothing) (const Nothing) (const []) (const False)
+
+-- | The candidate of a name at a site: a candidate of the walk, or else
+-- an offered body. See 'OfferLookup'.
+candidateAt :: Simpl -> Name -> Maybe Candidate
+candidateAt env name =
+  case Map.lookup name (spInline env) of
+    Just candidate -> Just candidate
+    Nothing
+      | spOfferSites env, OriginTop {} <- nameOrigin name, Set.notMember name (spOfferPath env) -> offerCandidate (spOffers (spFixed env)) name
+      | otherwise -> Nothing
+
+-- | The body of a top-level value that is a known constructor
+-- application: a known value of the program, or else an offered body.
+knownTop :: Simpl -> Name -> Maybe Expr
+knownTop env name =
+  case Map.lookup name (spKnown (spFixed env)) of
+    Just body -> Just body
+    Nothing
+      | OriginTop {} <- nameOrigin name -> offerKnown (spOffers (spFixed env)) name
+      | otherwise -> Nothing
+
+-- | Whether the left-hand side of an active rule names a value.
+namedByRule :: Simpl -> Name -> Bool
+namedByRule env name =
+  Set.member name (spRuleNames (spFixed env)) || offerRuleNames (spOffers (spFixed env)) name
 
 data Simpl = Simpl
   { spEnv :: !TypeEnv,
@@ -704,6 +764,14 @@ data Simpl = Simpl
     -- See 'readFieldsInside'. 'simplifyExpr' sets it again for every
     -- expression that is not a lambda, a type lambda or a cast.
     spEscapes :: !Bool,
+    -- | Whether a site of the walk can copy an offered body that the
+    -- program does not declare. See 'OfferLookup'. A trial copy that the
+    -- walk can throw away does not.
+    spOfferSites :: !Bool,
+    -- | The values whose copy the expression under simplification is in.
+    -- A site in the copy of a value takes no offered body of that value
+    -- again. Thus a cycle of offered values ends.
+    spOfferPath :: !(Set Name),
     spFixed :: !SimplFixed
   }
 
@@ -971,7 +1039,7 @@ simplifyExpr env0 expr =
           simplifyExpr env0 (ExLet (Bind binder scrutinee) (altRhs alternative))
     ExCase scrutinee binder alternatives
       | (ExVar name, args) <- collectSpine (fromMaybe scrutinee (pushHeadCasts scrutinee)),
-        Just candidate <- Map.lookup name (spInline env),
+        Just candidate <- candidateAt env name,
         takesArgument env name candidate args ->
           inlineScrutinee (noOneShot env) (spTailCost env) name candidate args binder alternatives
       | otherwise -> do
@@ -1594,7 +1662,7 @@ impliedLiteralAlternatives env scrutinee binder alternatives
   where
     (defaults, others) = List.partition ((== AltDefault) . altCon) (NE.toList alternatives)
     literals = [(literal, rhs) | Alt (AltLit literal) [] [] rhs <- others]
-    trialEnv = env {spSpeculative = True, spInline = Map.empty, spLocalCandidates = Map.empty, spCandidateUsers = MonoidMap.empty}
+    trialEnv = env {spSpeculative = True, spInline = Map.empty, spOfferSites = False, spLocalCandidates = Map.empty, spCandidateUsers = MonoidMap.empty}
     covered name scrutineeType defaultRhs (literal, rhs) = do
       let value = ExLit literal scrutineeType
           withValue = substExpr (Map.fromList ((name, value) : [(binderName named, value) | named <- foldr (:) [] binder]))
@@ -2188,7 +2256,7 @@ unboxedFieldCase env scrutinee binder alternatives
               Just argument
           | null args,
             Set.notMember name bound,
-            Just body <- Map.lookup name (spLocals env) <|> Map.lookup name (spKnown (spFixed env)),
+            Just body <- Map.lookup name (spLocals env) <|> knownTop env name,
             (ExVar bodyCon, bodyArgs) <- collectSpine body,
             bodyCon == con,
             [argument] <- rights bodyArgs,
@@ -2576,7 +2644,7 @@ argumentKnown env = go (4 :: Int)
       case fst (peelCasts argument) of
         ExVar name
           | isConstructorName name -> Just (Known (AltData name) [])
-          | depth > 0, Just body <- Map.lookup name (spKnown (spFixed env)), functionArity body == 0, isKnownConstructor (spArity (spFixed env)) body -> go (depth - 1) body
+          | depth > 0, Just body <- knownTop env name, functionArity body == 0, isKnownConstructor (spArity (spFixed env)) body -> go (depth - 1) body
           | depth > 0, Just rhs <- Map.lookup name (spLocals env) -> go (depth - 1) rhs
           | otherwise -> Nothing
         core ->
@@ -2589,7 +2657,7 @@ argumentKnown env = go (4 :: Int)
               -- selects that alternative once the call is copied, and
               -- the call is copied there, because the case gives its
               -- copy the result discount. See 'resultDiscount'.
-              | Just candidate <- Map.lookup con (spInline env),
+              | Just candidate <- candidateAt env con,
                 takesArgument env con candidate args,
                 Just con' <- resultConstructor env candidate ->
                   Just (Known con' [])
@@ -2774,7 +2842,7 @@ keepsLoop env name candidate args reduction =
 requestedAtInterestingSite :: Simpl -> Name -> Candidate -> [Arg] -> Bool
 requestedAtInterestingSite env name candidate args =
   candidateRequested candidate
-    && Set.notMember name (spRuleNames (spFixed env))
+    && not (namedByRule env name)
     && any (interestingArgument env) (rights args)
 
 -- | Whether a call gives a function to a parameter that the callee
@@ -2949,7 +3017,7 @@ knownArgument env argument =
   case fst (peelCasts argument) of
     ExVar name
       | isConstructorName name -> StrongReduction
-      | Just body <- Map.lookup name (spKnown (spFixed env)), isKnownConstructor (spArity (spFixed env)) body -> StrongReduction
+      | Just body <- knownTop env name, isKnownConstructor (spArity (spFixed env)) body -> StrongReduction
       | Map.member name (spLocals env) || MonoidMap.nonNullKey argument (spExcluded env) -> WeakReduction
       | otherwise -> NoReduction
     core
@@ -3022,7 +3090,7 @@ takesArgument env name candidate args =
   not (isCastedFunction (candidateBody candidate))
     && ( count >= functionArity (candidateBody candidate)
            || (count > 0 && any interesting valueArgs)
-           || (count > 0 && copySize <= callSize + 1 && Set.notMember name (spRuleNames (spFixed env)))
+           || (count > 0 && copySize <= callSize + 1 && not (namedByRule env name))
        )
   where
     valueArgs = rights args
@@ -3049,7 +3117,7 @@ interestingArgument env argument =
 inlineCandidate :: Simpl -> Name -> Candidate -> [Arg] -> SimplM Expr
 inlineCandidate env name candidate args = do
   copy <- freshenExpr (candidateBody candidate)
-  betaReduce env {spInline = Map.delete name (spInline env)} copy args
+  betaReduce env {spInline = Map.delete name (spInline env), spOfferPath = Set.insert name (spOfferPath env)} copy args
 
 -- | The environment of the body of a binding. A known constructor
 -- application is recorded for the case of a known constructor, and a
@@ -3106,7 +3174,7 @@ bindingEnvOf env0 binder rhs
   | isKnownConstructor (spArity (spFixed env)) rhs = withLocal (binderName binder) rhs evaluatedEnv
   | isDictionaryType (binderType binder),
     (ExVar function, _ : _) <- collectSpine rhs,
-    Map.member function (spKnown (spFixed env)) =
+    isJust (knownTop env function) =
       evaluatedEnv {spLocalDictionaries = Map.insert (binderName binder) rhs (spLocalDictionaries env)}
   | isStrictBinder (spEnv env) binder,
     isPurePrimitiveCall (spEnv env) rhs || isStateToken rhs,
@@ -3735,7 +3803,7 @@ rebuildCall env headExpr' args' = do
     _ | Just rewritten <- fired -> simplifyExpr env rewritten
     _ | Just reduced <- specialised -> pure reduced
     ExVar name
-      | Just candidate <- Map.lookup name (spInline env),
+      | Just candidate <- candidateAt env name,
         takesArgument env name candidate args' ->
           inlineSite env name candidate (rebuildSpine headExpr' args') args'
     -- A local partial application under casts is the application of its
@@ -3752,7 +3820,7 @@ rebuildCall env headExpr' args' = do
     ExCast castHead coercion
       | not (null args'),
         (ExVar name, prefixArgs) <- collectSpine castHead,
-        Just candidate <- Map.lookup name (spInline env),
+        Just candidate <- candidateAt env name,
         Just function <- castedFunction (spEnv env) prefixArgs coercion (candidateBody candidate),
         let candidate' = candidate {candidateBody = function, candidateGuidanceOf = candidateGuidance (spEnv env) (spArity (spFixed env)) function},
         let combinedArgs = filter isRight prefixArgs <> args',
@@ -4464,7 +4532,7 @@ fireRule :: Simpl -> Expr -> [Arg] -> SimplM (Maybe Expr)
 fireRule env headExpr args =
   case headExpr of
     ExVar name
-      | Just rules <- Map.lookup name (spRules (spFixed env)) -> do
+      | rules@(_ : _) <- rulesAt name -> do
           fuel <- gets ssRuleFuel
           let firstMatch current = listToMaybe [(rule, match) | fuel > 0, rule <- rules, Just match <- [matchRule (spEnv env) rule current]]
           case firstMatch args of
@@ -4480,6 +4548,14 @@ fireRule env headExpr args =
               | otherwise -> pure Nothing
     _ -> pure Nothing
   where
+    -- The rules of the program for a head, or else the offered rules. A
+    -- graft gives all the rules of a head together.
+    rulesAt name =
+      case Map.lookup name (spRules (spFixed env)) of
+        Just rules -> rules
+        Nothing
+          | OriginTop {} <- nameOrigin name -> offerRules (spOffers (spFixed env)) name
+          | otherwise -> []
     fire rule match = do
       rhs <- freshenExpr (ruleRhs rule)
       modify' (\st -> st {ssRulesFired = ssRulesFired st + 1, ssRuleFuel = ssRuleFuel st - 1})
@@ -4699,6 +4775,7 @@ constantCallPattern env headExpr' args' =
           inner =
             env
               { spInline = Map.empty,
+                spOfferSites = False,
                 spLocals = Map.empty,
                 spLocalUsers = MonoidMap.empty,
                 spLocalArities = Map.empty,
@@ -6563,11 +6640,11 @@ knownConstructor env expr = do
       (ExVar name, args)
         | isConstructorName name -> pure (Just ([], name, lefts args, rights args, []))
         | Just body <- Map.lookup name (spLocals env) -> unfold body args
-        | Just body <- Map.lookup name (spKnown (spFixed env)) -> unfoldShared body args >>= countKnown
+        | Just body <- knownTop env name -> unfoldShared body args >>= countKnown
         | null args,
           Just rhs <- Map.lookup name (spLocalDictionaries env),
           (ExVar function, callArgs) <- collectSpine rhs,
-          Just body <- Map.lookup function (spKnown (spFixed env)) ->
+          Just body <- knownTop env function ->
             unfoldShared body callArgs >>= countKnown
       _ -> pure Nothing
   pure $ do
@@ -6662,11 +6739,11 @@ knownNewtypeDictionary env expr coercion =
   where
     known name args
       | Just body <- Map.lookup name (spLocals env) = Just (body, args)
-      | Just body <- Map.lookup name (spKnown (spFixed env)) = Just (body, args)
+      | Just body <- knownTop env name = Just (body, args)
       | null args,
         Just rhs <- Map.lookup name (spLocalDictionaries env),
         (ExVar function, callArgs) <- collectSpine rhs,
-        Just body <- Map.lookup function (spKnown (spFixed env)) =
+        Just body <- knownTop env function =
           Just (body, callArgs)
       | otherwise = Nothing
     -- The copy keeps the cast of the body, and the cast of the selection

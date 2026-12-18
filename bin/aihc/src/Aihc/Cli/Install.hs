@@ -6394,7 +6394,10 @@ optimizeFcProgram env0 config probe verbose name remarksPath graft0 input = do
       -- pass. See 'Fc.forcePassState'.
       -- Each pass starts an era of the heap census by era.
       nextHeapEra
-      let run = evaluate (Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state) >>= \result@(next, _) -> result <$ evaluate (Fc.forcePassState next)
+      -- With the interfaces of the modules below, an inliner pass can
+      -- also copy an offered body that the graft did not give.
+      let runPass = maybe Fc.runPass (Fc.runGraftedPass . fst) graft0
+          run = evaluate (runPass env {Fc.envRemarks = compileRemarks config} pass state) >>= \result@(next, _) -> result <$ evaluate (Fc.forcePassState next)
       ((state', report), elapsed) <- if timed then measureTime run else (,0) <$> run
       verbose (renderPassReport name report)
       -- The passes keep the imports that the program no longer reaches,
