@@ -32,10 +32,10 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 484
+- Packages that compile with aihc: 486
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 231
-- Packages whose test suites fail with aihc: 34
+- Packages whose test suites pass with aihc: 237
+- Packages whose test suites fail with aihc: 28
 - Packages whose test suites fail with GHC: 65
 
 ## Packages that compile with GHC
@@ -130,7 +130,7 @@ compile again the packages that failed with aihc, give the option
 | cereal | 0.5.8.3 | pass | pass |  |
 | cgrep | 9.2.3 | pass | none |  |
 | charset | 0.3.12 | pass | none |  |
-| chessIO | 0.9.5.0 | fail | - | src/Time/Series.hs:170:10: error: unsolved constraint SeriesF (': ('::% 1209600 1) (': ('::% 604800 1) (': ('::% 86400 1) (': ('::% 3600 1) (': ('::% 60 1) (': |
+| chessIO | 0.9.5.0 | pass | - |  |
 | chronos | 1.1.7.0 | pass | - |  |
 | citeproc | 0.14.2 | pass | pass |  |
 | classy-prelude | 1.5.0.3 | pass | pass |  |
@@ -203,11 +203,11 @@ compile again the packages that failed with aihc, give the option
 | distributed-process | 0.7.10 | pass | none |  |
 | distributive | 0.6.3 | pass | pass |  |
 | dlist | 1.0 | pass | ghc fail |  |
-| dns | 4.2.1 | pass | fail | Test suite network-tests: FAIL (exit code 1) |
+| dns | 4.2.1 | pass | pass |  |
 | dobutokO2 | 0.45.3.0 | pass | - |  |
 | doclayout | 0.6.1 | pass | pass |  |
 | dotenv | 0.12.0.0 | pass | pass |  |
-| double-conversion | 2.0.5.0 | pass | fail | Test suite tests: FAIL (exit code 1) |
+| double-conversion | 2.0.5.0 | pass | pass |  |
 | easy-file | 0.2.6 | pass | pass |  |
 | ech-config | 0.0.2 | pass | none |  |
 | either | 5.0.3 | pass | pass |  |
@@ -284,7 +284,7 @@ compile again the packages that failed with aihc, give the option
 | hspec-expectations | 0.8.4 | pass | pass |  |
 | hspec-meta | 2.11.18 | pass | none |  |
 | http-api-data | 0.7 | pass | pass |  |
-| http-client | 0.7.19 | pass | fail | Test suite spec-nonet: FAIL (exit code 1) |
+| http-client | 0.7.19 | pass | pass |  |
 | http-client-tls | 0.4.0 | pass | pass |  |
 | http-conduit | 2.3.9.1 | pass | ghc fail |  |
 | http-date | 0.0.13 | pass | pass |  |
@@ -302,7 +302,7 @@ compile again the packages that failed with aihc, give the option
 | indexed-traversable-instances | 0.1.2.1 | pass | pass |  |
 | inline-c | 0.9.1.10 | pass | fail | src/AihcSplice.hs:18:100: error: unbound term name ‘r’ |
 | insert-ordered-containers | 0.4 | pass | fail | Test suite ins-ord-containers-tests: FAIL (exit code 1) |
-| integer-conversion | 0.1.1 | pass | fail | In terminal-size-0.3.4: The installed package has no digests: /Users/lemmih/.cache/aihc/store/llvm/aihc-prim-0.13.0-3f6ceb08c27c80cc) |
+| integer-conversion | 0.1.1 | pass | pass |  |
 | integer-logarithms | 1.0.5 | pass | pass |  |
 | invariant | 0.6.5 | pass | pass |  |
 | io-streams | 1.5.2.2 | pass | pass |  |
@@ -329,7 +329,7 @@ compile again the packages that failed with aihc, give the option
 | lsp-types | 2.4.0.0 | pass | - |  |
 | lucid | 2.11.20260427 | pass | pass |  |
 | mainland-pretty | 0.7.1.1 | pass | none |  |
-| math-functions | 0.3.4.4 | pass | fail | Test suite math-function-tests: FAIL (exit code 1) |
+| math-functions | 0.3.4.4 | pass | pass |  |
 | megaparsec | 9.8.3 | pass | none |  |
 | memory | 0.18.0 | pass | pass |  |
 | microlens | 0.5.0.0 | pass | none |  |
@@ -367,7 +367,7 @@ compile again the packages that failed with aihc, give the option
 | pandoc-types | 1.23.1.2 | pass | pass |  |
 | pantry | 0.11.5 | fail | - | src/RIO/Prelude.hs:282:5: error: unbound term name ‘Data.Bifoldable.bifoldr1’ |
 | parallel | 3.3.0.0 | pass | none |  |
-| parsec | 3.1.18.0 | pass | fail | Test suite parsec-issue171: FAIL (exit code 1) |
+| parsec | 3.1.18.0 | pass | pass |  |
 | parser-combinators | 1.4.0 | pass | pass |  |
 | parsers | 0.12.12 | pass | pass |  |
 | patat | 0.15.2.0 | pass | - |  |
@@ -414,7 +414,7 @@ compile again the packages that failed with aihc, give the option
 | retry | 0.9.3.1 | pass | pass |  |
 | safe | 0.3.21 | pass | pass |  |
 | safe-exceptions | 0.1.7.4 | pass | ghc fail |  |
-| safecopy | 0.10.4.3 | fail | - | In ghc-boot-th-9.12.4: FC lint failed after inline shrink [2] GHC.Boot.TH.Ppr: |
+| safecopy | 0.10.4.3 | pass | - |  |
 | sbp | 6.5.2 | fail | - | timed out after 1800 seconds |
 | sbv | 14.9 | fail | - | In sbv-14.9: FC lint failed after simplify [1] Data.SBV.Compilers.C.Tuple: |
 | scientific | 0.3.10.0 | pass | pass |  |
