@@ -586,14 +586,15 @@ struct AihcMachine {
      outside the heap, and its elements are roots. The object lock guards
      it. */
   AihcWeak **weak_queue;
+  /* The action of a finalizer thread, or null before the first
+     aihc_weak_set_dispatch. It is a root. The pointers are in pairs, so a
+     32-bit target adds no padding. */
+  AihcValue *weak_dispatch;
   uint64_t weak_queue_count;
   uint64_t weak_queue_capacity;
-  /* The action of a finalizer thread, or null before the first
-     aihc_weak_set_dispatch. It is a root. */
-  AihcValue *weak_dispatch;
   /* Not zero while a finalizer thread runs or waits to run. The object
      lock guards it. */
-  uint8_t weak_batch_running;
+  uint64_t weak_batch_running;
   /* The number of the next new thread. The counter starts at one, it gives the
      main thread the number one, and it does not give a number again. */
   uint64_t next_thread_id;
