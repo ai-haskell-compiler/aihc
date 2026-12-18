@@ -49,7 +49,7 @@ import Foreign.Ptr (FunPtr, IntPtr (..), Ptr, alignPtr, castFunPtrToPtr, castPtr
 import Foreign.Storable (peekByteOff, pokeByteOff)
 import GHC.Clock qualified as Host
 import GHC.Exts (Double (D#), Float (F#), fmaddDouble#, fmaddFloat#)
-import GHC.Float (castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble, double2Float, float2Double)
+import GHC.Float (castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble, double2Float, expm1, float2Double, log1p)
 import GHC.IO.FD qualified as HostFD
 import GHC.IO.Handle.FD qualified as HandleFD
 import GHC.IO.Handle.Internals qualified as HostHandle
