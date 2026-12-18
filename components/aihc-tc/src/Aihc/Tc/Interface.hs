@@ -40,6 +40,7 @@ module Aihc.Tc.Interface
     factEnvTyCon,
     factEnvTypeFamily,
     factEnvTypeSynonym,
+    factEnvKindPolymorphicTyCon,
     factEnvDataType,
     factEnvClass,
     factEnvPatSyn,
@@ -322,7 +323,15 @@ data FactEnv = FactEnv
     -- constructor of the kind whether it is. A key that is not in this
     -- set is not a type synonym, and the question needs no lookup in the
     -- interfaces. The field is lazy, as 'factEnvFamilies' is.
-    factEnvSynonyms :: Set.Set GlobalName
+    factEnvSynonyms :: Set.Set GlobalName,
+    -- | The key of each type constructor in the facts with a kind scheme
+    -- that has kind variables. Most type constructors have a kind with no
+    -- variables, and the finalization asks for each type constructor of
+    -- each annotation whether its result kind is open. A key that is not
+    -- in this set does not have an open result kind, and the question
+    -- needs no lookup in the interfaces. The field is lazy, as
+    -- 'factEnvFamilies' is.
+    factEnvKindPolymorphic :: Set.Set GlobalName
   }
   deriving (Show)
 
@@ -334,13 +343,17 @@ mkFactEnv modules extra bound =
       factEnvExtra = extra,
       factEnvUniqueBound = bound,
       factEnvFamilies = Set.unions (map families (extra : Map.elems modules)),
-      factEnvSynonyms = Set.unions (map synonyms (extra : Map.elems modules))
+      factEnvSynonyms = Set.unions (map synonyms (extra : Map.elems modules)),
+      factEnvKindPolymorphic = Set.unions (map kindPolymorphic (extra : Map.elems modules))
     }
   where
     synonyms interface =
       Map.keysSet (Map.filter (isJust . tciTypeSynonym) (tcInterfaceTyConMap interface))
     families interface =
       Map.keysSet (Map.filter ((== TypeFamilyTyCon) . tciFlavor) (tcInterfaceTyConMap interface))
+    kindPolymorphic interface =
+      Map.keysSet (Map.filter (hasKindVariables . tciKindScheme) (tcInterfaceTyConMap interface))
+    hasKindVariables (ForAll variables _ _) = not (null variables)
 
 emptyFactEnv :: FactEnv
 emptyFactEnv = mkFactEnv Map.empty emptyTcInterface 0
@@ -422,6 +435,15 @@ factEnvTypeFamily key env
 factEnvTypeSynonym :: GlobalName -> FactEnv -> Maybe TyConInfo
 factEnvTypeSynonym key env
   | Set.member key (factEnvSynonyms env) = factEnvTyCon key env
+  | otherwise = Nothing
+
+-- | The type constructor with the given key, when a fact gives the key a
+-- kind scheme with kind variables. Then the result is the result of
+-- 'factEnvTyCon'. For each other key, the result is 'Nothing', and the
+-- interfaces get no lookup.
+factEnvKindPolymorphicTyCon :: GlobalName -> FactEnv -> Maybe TyConInfo
+factEnvKindPolymorphicTyCon key env
+  | Set.member key (factEnvKindPolymorphic env) = factEnvTyCon key env
   | otherwise = Nothing
 
 factEnvDataType :: GlobalName -> FactEnv -> Maybe DataTypeInfo

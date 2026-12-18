@@ -399,16 +399,23 @@ recordKindArguments expected ty
           pure result
   | otherwise = record
   where
+    -- A type constructor with no kind variables does not have an open
+    -- result kind. Thus the check looks up only the type constructors
+    -- with kind variables.
     record = do
-      globals <- lift (gets (flip stateTyCon))
-      if typeHasOpenResultKind globals ty
+      polymorphic <- lift (gets (flip stateKindPolymorphicTyCon))
+      if typeHasOpenResultKind polymorphic ty
         then do
+          globals <- lift (gets (flip stateTyCon))
           kinds <- getKinds
-          recordKindArgumentsIn kinds globals expected ty
+          recordKindArgumentsIn kinds globals polymorphic expected ty
         else pure ty
 
-recordKindArgumentsIn :: TcKinds -> (GlobalName -> Maybe TyConInfo) -> Maybe TcType -> TcType -> TcM TcType
-recordKindArgumentsIn kinds globals = go
+-- | The first lookup finds each type constructor. The second lookup finds
+-- only the type constructors with kind variables. See
+-- 'stateKindPolymorphicTyCon'.
+recordKindArgumentsIn :: TcKinds -> (GlobalName -> Maybe TyConInfo) -> (GlobalName -> Maybe TyConInfo) -> Maybe TcType -> TcType -> TcM TcType
+recordKindArgumentsIn kinds globals polymorphic = go
   where
     kindEnv = fmap tciKindScheme . globals
     go expected ty =
@@ -423,7 +430,7 @@ recordKindArgumentsIn kinds globals = go
                 | otherwise = []
           arguments' <- zipWithM go (argumentKinds <> repeat Nothing) arguments
           let application = TcTyConApp tyCon headKinds arguments'
-          case openResultKindScheme globals tyCon (length arguments') of
+          case openResultKindScheme polymorphic tyCon (length arguments') of
             Just variables
               -- The type checker kept the kind arguments of this application.
               | null headKinds,
@@ -455,7 +462,7 @@ recordKindArgumentsIn kinds globals = go
         -- @Type@ for @Param n a@ in @f (Param n a)@ when @f :: Type -> Type@.
         TcAppTy function argument -> do
           let argumentKind
-                | typeHasOpenResultKind globals argument,
+                | typeHasOpenResultKind polymorphic argument,
                   Just (KFun kind _) <- kindOf function =
                     Just kind
                 | otherwise = Nothing
