@@ -9,6 +9,9 @@
 
 module GHC.Classes
   ( CTuple0,
+    CTuple1,
+    CUnit,
+    CSolo,
     CTuple2,
     CTuple3,
     CTuple4,
@@ -98,6 +101,22 @@ class IP (x :: Symbol) a | x -> a where
 class CTuple0
 
 instance CTuple0
+
+-- | A class with no superclasses and one instance. GHC has this class
+-- beside 'CTuple0', which is the same empty constraint.
+class CUnit
+
+instance CUnit
+
+-- | The constraint tuple with one component. Unlike a bare constraint,
+-- it can be partially applied.
+type CSolo :: Constraint -> Constraint
+class (c) => CSolo c
+
+instance (c) => CSolo c
+
+-- | The name that GHC gives to 'CSolo' among the constraint tuples.
+type CTuple1 = CSolo
 
 -- | A constraint tuple contains the dictionaries of its components.
 type CTuple2 :: Constraint -> Constraint -> Constraint

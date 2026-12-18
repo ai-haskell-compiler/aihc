@@ -14,10 +14,12 @@ module GHC.Integer
     quotInteger,
     quotRemInteger,
     remInteger,
+    shiftLInteger,
+    shiftRInteger,
   )
 where
 
-import GHC.Internal.Integer (Integer (..), integerToInt#)
+import GHC.Internal.Integer (Integer (..), integerShiftL#, integerShiftR#, integerToInt#)
 import GHC.Prim (Int#, Word#, int2Word#)
 import GHC.Real (div, divMod, mod, quot, quotRem, rem)
 
@@ -60,3 +62,13 @@ divModInteger :: Integer -> Integer -> (# Integer, Integer #)
 divModInteger numerator denominator =
   case divMod numerator denominator of
     (quotient, modulus) -> (# quotient, modulus #)
+
+-- | Shift an 'Integer' to the left by a number of bits. This multiplies the
+-- value by a power of two.
+shiftLInteger :: Integer -> Int# -> Integer
+shiftLInteger = integerShiftL#
+
+-- | Shift an 'Integer' to the right by a number of bits. This divides the
+-- value by a power of two and rounds towards negative infinity.
+shiftRInteger :: Integer -> Int# -> Integer
+shiftRInteger = integerShiftR#
