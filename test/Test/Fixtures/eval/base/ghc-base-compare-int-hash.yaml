@@ -1,0 +1,23 @@
+extensions: [MagicHash]
+modules:
+  - |
+    module Sign where
+    import GHC.Base (compareInt#)
+    import GHC.Exts (Int (I#))
+
+    sign :: Int -> Ordering
+    sign (I# value) = case compareInt# value 0# of
+      LT -> LT
+      EQ -> EQ
+      GT -> GT
+  - |
+    module Test where
+    import Sign (sign)
+
+    main = print (map sign [-3, 0, 5, minBound, maxBound])
+expression: main
+stdout: |
+  [LT,EQ,GT,LT,GT]
+output: ()
+status: pass
+reason: compareInt# of GHC.Base gives an Ordering, as in GHC. AvlTree uses this function.
