@@ -1,0 +1,24 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Bifunctor (Bifunctor)
+    import Prelude
+
+    mapSecond :: (Bifunctor p) => (b -> c) -> p a b -> p a c
+    mapSecond = fmap
+
+    main :: IO ()
+    main = do
+      print (mapSecond (+ 1) (Left 'x' :: Either Char Int))
+      print (mapSecond (+ 1) ('a', 2 :: Int))
+      print (fmap not ('a', 'b', 'c', 'd', True))
+expression: main
+stdout: |
+  Left 'x'
+  ('a',3)
+  ('a','b','c','d',False)
+output: |
+  ()
+status: pass
+reason: base 4.18 gives Bifunctor the superclass forall a. Functor (p a), and bowtie uses fmap with only a Bifunctor constraint
