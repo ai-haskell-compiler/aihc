@@ -1,0 +1,37 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DerivingVia, StandaloneDeriving, KindSignatures, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type)
+  class C t where
+    h :: t -> t
+  newtype V a = V a
+  instance C (V a) where
+    h x = x
+  newtype W a = W a
+  deriving via forall (a :: Type). V a instance C (W a)
+annotated:
+- |-
+  {-# LANGUAGE DerivingVia, StandaloneDeriving, KindSignatures, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type)
+  class C t where
+  └─ class methods: h ∷ ∀ t. (C t) ⇒ t → t
+    h :: t -> t
+  newtype V a = V a
+          │     └─ type: ∀ a. a → V a
+          └─ type: Type → Type
+  instance C (V a) where
+  └─ $fCVa ∷ ∀ a. () ⇒ C (V a)
+    h x = x
+    │ └─ type: V a
+    └─ h ∷ V a → V a
+  newtype W a = W a
+          │     └─ type: ∀ a. a → W a
+          └─ type: Type → Type
+  deriving via forall (a :: Type). V a instance C (W a)
+  │                                             └─ $fCWa ∷ ∀ a. () ⇒ C (W a)
+  └─ deriving plans: via V a C (W a) [context: ()] [methods: h]
+reason: a forall in the via type of a standalone deriving declaration binds variables of the instance head
+status: pass

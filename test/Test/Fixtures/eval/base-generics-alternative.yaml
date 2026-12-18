@@ -1,0 +1,23 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Applicative (Alternative (..))
+    import GHC.Generics
+    import Prelude
+
+    main :: IO ()
+    main = do
+      print (unComp1 (Comp1 Nothing <|> Comp1 (Just [1 :: Int])))
+      print (unComp1 (empty :: ([] :.: Maybe) Int))
+      case (Nothing :*: [1 :: Int]) <|> (Just 2 :*: [3]) of
+        left :*: right -> print (left, right)
+stdout: |
+  Just [1]
+  []
+  (Just 2,[1,3])
+output: |
+  ()
+expression: main
+status: pass
+reason: The GHC.Generics types have the Alternative instances of GHC base. The package linear-generics derives Alternative for its composition through the composition of GHC.Generics.

@@ -383,6 +383,10 @@ typeFromTree tree =
     -- The resolver gives @~@ its built-in meaning.
     (TreeNode "EqualityT" [], [left, right]) -> (\left' right' -> TParen (TInfix left' equality Unpromoted right')) <$> typeFromTree left <*> typeFromTree right
     (TreeNode "EqualityT" [], arguments) -> foldl TApp (TCon equality Unpromoted) <$> mapM typeFromTree arguments
+    -- An infix type, as @f :.: g@. Template Haskell has resolved the
+    -- operator fixity, so the parentheses keep the grouping.
+    (TreeNode "InfixT" [left, operator, right], arguments) -> foldl TApp . TParen <$> infixType Unpromoted left operator right <*> mapM typeFromTree arguments
+    (TreeNode "PromotedInfixT" [left, operator, right], arguments) -> foldl TApp . TParen <$> infixType Promoted left operator right <*> mapM typeFromTree arguments
     (TreeNode "ForallVisT" [binders, body], []) -> TForall . ForallTelescope ForallVisible <$> (list binders >>= mapM typeVariableBinder) <*> typeFromTree body
     -- A promoted list. A cons onto a promoted list literal becomes one
     -- literal, as in the source text @'[a, b]@.
@@ -399,6 +403,16 @@ typeFromTree tree =
   where
     equality = mkName Nothing NameVarSym "~"
     cons = mkName Nothing NameConSym ":"
+    -- An operator with a variable name, as @a `f` b@, is a type variable.
+    -- It becomes the prefix application @f a b@, so that it refers to its
+    -- binder as each other type variable does.
+    infixType promotion left operator right = do
+      left' <- typeFromTree left
+      right' <- typeFromTree right
+      operator' <- nameFromTree operator
+      case nameType operator' of
+        NameVarId -> (\variable -> TApp (TApp (TVar variable) left') right') <$> binderFromTree operator
+        _ -> Right (TInfix left' operator' promotion right')
     -- The head of a chain of type applications, and its arguments.
     typeApplication applied arguments =
       case applied of

@@ -69,7 +69,7 @@ module GHC.Generics
   )
 where
 
-import Control.Applicative (Const (..), WrappedMonad (..), ZipList (..))
+import Control.Applicative (Alternative (..), Const (..), WrappedMonad (..), ZipList (..))
 import Data.Complex (Complex (..))
 import Data.Functor.Compose (Compose (..))
 import Data.Functor.Identity (Identity (..))
@@ -1466,6 +1466,27 @@ instance (Monad f, Monad g) => Monad (f :*: g) where
     where
       leftFactor (value :*: _) = value
       rightFactor (_ :*: value) = value
+
+instance Alternative U1 where
+  empty = U1
+  _ <|> _ = U1
+
+instance (Alternative f) => Alternative (Rec1 f) where
+  empty = Rec1 empty
+  Rec1 left <|> Rec1 right = Rec1 (left <|> right)
+
+instance (Alternative f) => Alternative (M1 i c f) where
+  empty = M1 empty
+  M1 left <|> M1 right = M1 (left <|> right)
+
+instance (Alternative f, Alternative g) => Alternative (f :*: g) where
+  empty = empty :*: empty
+  (leftFirst :*: rightFirst) <|> (leftSecond :*: rightSecond) =
+    (leftFirst <|> leftSecond) :*: (rightFirst <|> rightSecond)
+
+instance (Alternative f, Applicative g) => Alternative (f :.: g) where
+  empty = Comp1 empty
+  Comp1 left <|> Comp1 right = Comp1 (left <|> right)
 
 instance Semigroup (U1 p) where
   _ <> _ = U1

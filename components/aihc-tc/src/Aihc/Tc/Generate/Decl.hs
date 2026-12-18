@@ -5220,13 +5220,23 @@ registerClassDecl origin classDecl = do
   let classBinder = binderHeadName (classDeclHead classDecl)
       className = unqualifiedNameText classBinder
       params = binderHeadParams (classDeclHead classDecl)
+  classTyCon <- mkDeclaredTyCon classBinder className (length params)
   -- A kind variable that only a binder annotation mentions, as @r@ in
   -- @class IsCode q (a :: TYPE r) c@, is a kind parameter of the class,
   -- the same as for a data declaration ('dataDeclParamInfos').
-  kindParams <- implicitBinderKindParams params
-  let kindEnv = Map.fromList [(paramName param, (paramTyVar param, paramKind param)) | param <- kindParams]
-  paramInfos <- makeParamEnvWith kindEnv params
-  let paramTyVars = map paramTyVar paramInfos
+  --
+  -- A standalone kind signature can bind a kind variable of the same name.
+  -- The header registration gave the associated families the parameter
+  -- kinds of the signature, so the class uses the variable of the
+  -- signature. In @type C :: (k -> Type) -> Constraint@ and @class C (f ::
+  -- k -> Type) where type R f :: k -> Type@, the @k@ of @f@ is the @k@ of
+  -- the signature. A provisional kind with binders is the scheme of the
+  -- signature (see 'convertStandaloneKindSignatures').
+  signatureBinders <- signatureKindBinders <$> lookupTyConByIdentity classTyCon
+  kindParams <- map (signatureKindParam signatureBinders) <$> implicitBinderKindParams params
+  paramInfos <- makeParamEnvWith (paramKindEnv kindParams) params
+  let kindEnv = paramKindEnv kindParams
+      paramTyVars = map paramTyVar paramInfos
       allClassTyVars = map paramTyVar kindParams <> paramTyVars
       paramKinds = map paramKind paramInfos
       paramTvEnv = kindEnv <> Map.fromList [(paramName param, (paramTyVar param, paramKind param)) | param <- paramInfos]
@@ -5237,7 +5247,6 @@ registerClassDecl origin classDecl = do
   checkedSuperClassTypes <- mapM (\ty -> checkSurfaceType paramTvEnv ty (constraintKind kinds)) (flattenSurfaceContext (fromMaybe [] (classDeclContext classDecl)))
   let superClassTypes = concatMap (flattenConstraintType kinds) checkedSuperClassTypes
   let classKind = foldr KFun (constraintKind kinds) paramKinds
-  classTyCon <- mkDeclaredTyCon classBinder className (length params)
   let classPred = ClassPred classTyCon (map TcTyVar paramTyVars)
   storeTyConInfo
     TyConInfo
@@ -5288,6 +5297,15 @@ registerClassDecl origin classDecl = do
   checkSuperClassCycle (unqualifiedNameSpan classBinder) className classTyCon superClassTypes
   pure (methodResults <> catMaybes defaultResults)
   where
+    signatureKindBinders provisional =
+      case tciKindScheme <$> provisional of
+        Just (ForAll binders _ _) -> Map.fromList [(tvName binder, binder) | binder <- binders]
+        Nothing -> Map.empty
+    signatureKindParam binders param =
+      case Map.lookup (paramName param) binders of
+        Just binder -> ParamInfo (tvName binder) binder (tvKind binder)
+        Nothing -> param
+
     registeredMethod classTyCon methodName = do
       binder <- lookupTermKey (tyConMemberTermKey classTyCon methodName)
       case binder of
