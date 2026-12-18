@@ -1382,6 +1382,15 @@ instance Functor ((,,) a b) where
 instance Functor ((,,,) a b c) where
   fmap f (first, second, third, fourth) = (first, second, third, f fourth)
 
+instance Functor ((,,,,) a b c d) where
+  fmap f (first, second, third, fourth, fifth) = (first, second, third, fourth, f fifth)
+
+instance Functor ((,,,,,) a b c d e) where
+  fmap f (first, second, third, fourth, fifth, sixth) = (first, second, third, fourth, fifth, f sixth)
+
+instance Functor ((,,,,,,) a b c d e g) where
+  fmap f (first, second, third, fourth, fifth, sixth, seventh) = (first, second, third, fourth, fifth, sixth, f seventh)
+
 instance Functor Solo where
   fmap f (MkSolo value) = MkSolo (f value)
 
