@@ -255,7 +255,7 @@ resolveUnit findWarnings (Builtins builtinScope) exports bootUnits packageModule
         packageModules
         spliceChecks
     step warnings currentNextLocal unit =
-      resolveModule warnings builtinScope (moduleUnitPackage unit) exports (moduleUnitExtensions unit) (moduleUnitSpliceUses unit) currentNextLocal (moduleUnitAst unit)
+      resolveModule warnings builtinScope (moduleUnitPackage unit) exports (moduleUnitExtensions unit) (moduleUnitSpliceUses unit) (moduleUnitGroupStarts unit) currentNextLocal (moduleUnitAst unit)
     (nextLocal, resolved) = mapAccumL (step findWarnings) 0 packageModules
     (_, resolvedBootUnits) = mapAccumL (step False) nextLocal (map withoutBootBodies bootUnits)
     errors =
@@ -411,10 +411,15 @@ ownPackageImport exports unit importDecl =
         <> [entry | isSourceImport importDecl, entry <- matchingBootEntries (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports]
     )
 
-resolveModule :: Bool -> Scope -> Package -> ModuleExports -> [Extension] -> Set.Set GlobalName -> Int -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning]))
-resolveModule findWarnings builtinScope package exports extensions spliceUses nextLocal modu =
+resolveModule :: Bool -> Scope -> Package -> ModuleExports -> [Extension] -> Set.Set GlobalName -> [Int] -> Int -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning]))
+resolveModule findWarnings builtinScope package exports extensions spliceUses groupStarts nextLocal modu =
   let (imports', importErrors) = resolveModuleImports package exports (moduleImports modu)
       (scope, topLevelScope) = moduleScopeWithTopLevel builtinScope package exports extensions modu
+      -- Each declaration group, with the number of its declarations and
+      -- its scope. The last group sees all the declarations.
+      groupSizes = declarationGroupSizes groupStarts (length (moduleDecls modu))
+      groupScopes =
+        zip groupSizes (moduleGroupScopes builtinScope package exports extensions modu (init (drop 1 (scanl (+) 0 groupSizes))) <> [scope])
       info =
         (moduleInfo builtinScope extensions modu)
           { moduleInfoWarnings = findWarnings,
@@ -426,13 +431,13 @@ resolveModule findWarnings builtinScope package exports extensions spliceUses ne
           scope
           info
           nextLocal
-          (resolveTopLevelDecls scope (moduleDecls modu))
+          (resolveTopLevelDecls scope groupScopes (moduleDecls modu))
       visibleTerms =
         [ global
         | visibleScope <- scope : Map.elems (scopeQualifiedModules scope),
           EntityGlobal global <- Map.elems (scopeTerms visibleScope)
         ]
-      resolvedExports = resolveExportList exports (ModuleUnit package extensions modu spliceUses)
+      resolvedExports = resolveExportList exports (ModuleUnit package extensions modu spliceUses groupStarts)
       exportErrors = maybe [] (concatMap resolvedExportErrors) resolvedExports
       resolvedTree = resolveModuleHeadMembers resolvedExports (resolvedModuleTree modu imports' decls')
       warnings
@@ -2778,11 +2783,33 @@ resolveArithSeq arithSeq =
 
 -- | Resolve the declarations of a module. A value that the module defines
 -- two times gets an error at its second definition.
-resolveTopLevelDecls :: Scope -> [Decl] -> ResolveM [R.Decl]
-resolveTopLevelDecls scope decls = do
+--
+-- The list gives each declaration group of the module: the number of its
+-- declarations and its scope. The declarations of a group resolve in the
+-- scope of the group. A binder of a declaration and the check for a value
+-- that the module defines two times use the scope of the full module.
+resolveTopLevelDecls :: Scope -> [(Int, Scope)] -> [Decl] -> ResolveM [R.Decl]
+resolveTopLevelDecls scope groups decls = do
   duplicateErrors <- duplicateValueErrors scope decls
-  decls' <- resolveBindingGroup (topLevelTermDefinition scope) Map.empty decls
+  decls' <- concat <$> mapM resolveGroup (splitGroups groups decls)
   pure (zipWith (maybe id R.DeclError) duplicateErrors decls')
+  where
+    resolveGroup (groupScope, groupDecls) =
+      withModuleScope groupScope (resolveBindingGroup (topLevelTermDefinition scope) Map.empty groupDecls)
+    splitGroups [] rest = [(scope, rest) | not (null rest)]
+    splitGroups [(_, groupScope)] rest = [(groupScope, rest)]
+    splitGroups ((size, groupScope) : others) rest =
+      let (groupDecls, after) = splitAt size rest
+       in (groupScope, groupDecls) : splitGroups others after
+
+-- | The number of declarations in each declaration group of a module, from
+-- the positions where the groups start and the number of declarations. A
+-- position at the start, at the end, or out of order starts no group.
+declarationGroupSizes :: [Int] -> Int -> [Int]
+declarationGroupSizes starts total =
+  zipWith (-) (inner <> [total]) (0 : inner)
+  where
+    inner = Set.toAscList (Set.fromList [start | start <- starts, start > 0, start < total])
 
 resolveBoundDecls :: Map.Map Text Entity -> Map.Map Text Scope -> [Decl] -> ResolveM [R.Decl]
 resolveBoundDecls binderTargets signatureScopes decls = do

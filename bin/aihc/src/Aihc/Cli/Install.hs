@@ -801,7 +801,7 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- order and gives the module with their results. It gets the
     -- configuration of the build that runs the splices. "Aihc.Cli.Splice"
     -- supplies it. Without it, the build does not run splices.
-    compileSplices :: !(Maybe (ModuleCompileConfig -> SpliceRequest -> (RunSplice -> IO Module) -> IO Module)),
+    compileSplices :: !(Maybe (ModuleCompileConfig -> SpliceRequest -> (RunSplice -> IO (Module, [Int])) -> IO (Module, [Int]))),
     -- | The packages whose splices run in a native program with no
     -- sandbox (@--unsafe-disable-th-sandbox@). A package without a version
     -- names each version.
@@ -4374,7 +4374,7 @@ attachImportedBoots sources = map attach sources
 takeUnitBootUnits :: Package -> [SourceModule] -> IO [ModuleUnit]
 takeUnitBootUnits package sources =
   forM (unitBoots sources) $ \boot ->
-    (\modu -> ModuleUnit package (sourceBootExtensions boot) modu mempty) <$> sourceBootLoad boot
+    (\modu -> ModuleUnit package (sourceBootExtensions boot) modu mempty []) <$> sourceBootLoad boot
 
 -- | The boot files that the modules of a unit import with a SOURCE pragma,
 -- and the boot files of the modules of the unit, each one time. The unit
@@ -5038,25 +5038,25 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                         (nub (spliceRequestDependencies template <> concat [packageFileDependencies file | below <- usedOwnModules, Just file <- [Map.lookup (sourceModulePath below) (spliceRequestPackageFiles template)]]))
                   }
           prefixFacts <- newIORef Map.empty
-          let prefixInterface prefix = do
+          let prefixInterface (prefix, starts) = do
                 known <- Map.lookup (length prefix) <$> readIORef prefixFacts
                 case known of
                   Just result -> pure result
                   Nothing -> do
                     exactTyped <- unitExactTypedFacts context runtimes (exactModuleKeys resolvePackage [sourceModuleName source] (parsedExactNames prefix))
                     let types = mergeTcInterfaces TrustMergedFacts (importedTypes : map (typedModuleInterface . snd) exactTyped)
-                    result <- evaluate (checkPrefix types moduleUnit bound prefix)
+                    result <- evaluate (checkPrefix types moduleUnit bound prefix starts)
                     modifyIORef' prefixFacts (Map.insert (length prefix) result)
                     pure result
-              facts prefix answer global
+              facts (prefix, starts) answer global
                 | globalNamePackage global == ownPackage && globalNameModule global == sourceModuleName source = do
-                    checked <- prefixInterface prefix
+                    checked <- prefixInterface (prefix, starts)
                     pure (Just (checked >>= \interface -> answer interface global))
                 -- As in GHC, the instances of a class include the instances
                 -- that the declarations above the splice declare.
                 | Map.member global (tcInterfaceClassMap importedTypes),
                   declaresInstances prefix = do
-                    checked <- prefixInterface prefix
+                    checked <- prefixInterface (prefix, starts)
                     pure (Just (checked >>= \interface -> answer (mergeTcInterfaces TrustMergedFacts [importedTypes, interface]) global))
                 | otherwise =
                     pure $ case answer importedTypes global of
@@ -5067,9 +5067,9 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
               -- The fixity of a name of this module comes from the
               -- declarations above the splice. The fixity of a name of a
               -- different module comes from the exports of that module.
-              fixities prefix global
+              fixities (prefix, starts) global
                 | globalNamePackage global == ownPackage && globalNameModule global == sourceModuleName source =
-                    let prefixExports = preparedOwnExports (prepareInstallUnit context availableExports bootUnits [prefixModuleUnit moduleUnit bound prefix])
+                    let prefixExports = preparedOwnExports (prepareInstallUnit context availableExports bootUnits [prefixModuleUnit moduleUnit bound prefix starts])
                      in Just (lookupModuleExport (ModuleKey resolvePackage (sourceModuleName source)) prefixExports >>= (`exportedFixity` global))
                 | otherwise =
                     case [ key
@@ -5085,9 +5085,9 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
               expandWith runSplice =
                 expandSplices
                   (length splices)
-                  ( \index prefix modu ->
+                  ( \index prefix starts modu ->
                       let topLevel = moduleTopLevelName (builtinFunctionScope resolvePackage availableExports) availableExports moduleUnit {moduleUnitAst = modu}
-                       in runSplice index (spliceNameLookup topLevel modu) (facts prefix) (pure . fixities prefix)
+                       in runSplice index (spliceNameLookup topLevel modu) (facts (prefix, starts)) (pure . fixities (prefix, starts))
                   )
                   bound
           -- The request gets the store packages that are complete when the
@@ -5095,7 +5095,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           expanded <- withMVar (taskSpliceLock context) $ \() -> do
             staged <- readIORef (taskFinishedStaged context)
             run config request {spliceRequestStagedPackages = staged, spliceRequestOnce = taskSpliceOnce context} expandWith
-          pure moduleUnit {moduleUnitAst = expanded, moduleUnitSpliceUses = preparedUses prepared}
+          pure moduleUnit {moduleUnitAst = fst expanded, moduleUnitSpliceUses = preparedUses prepared, moduleUnitGroupStarts = snd expanded}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
     -- deriving clause.
@@ -5111,11 +5111,12 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
       | isJust (eqT @value @Syntax.Expr) = False
       | otherwise = or (gmapQ instanceSyntax value)
     -- The declarations above a splice as a module of their own, with no
-    -- export list: the export list can name a declaration below.
-    prefixModuleUnit moduleUnit modu prefix =
-      moduleUnit {moduleUnitAst = modu {Syntax.moduleHead = fmap (\header -> header {Syntax.moduleHeadExports = Nothing}) (Syntax.moduleHead modu), Syntax.moduleDecls = prefix}}
-    checkPrefix importedTypes moduleUnit modu prefix =
-      let prefixUnit = prefixModuleUnit moduleUnit modu prefix
+    -- export list: the export list can name a declaration below. The
+    -- module keeps the declaration groups of these declarations.
+    prefixModuleUnit moduleUnit modu prefix starts =
+      moduleUnit {moduleUnitAst = modu {Syntax.moduleHead = fmap (\header -> header {Syntax.moduleHeadExports = Nothing}) (Syntax.moduleHead modu), Syntax.moduleDecls = prefix}, moduleUnitGroupStarts = starts}
+    checkPrefix importedTypes moduleUnit modu prefix starts =
+      let prefixUnit = prefixModuleUnit moduleUnit modu prefix starts
           prepared = prepareInstallUnit context availableExports bootUnits [prefixUnit]
        in case resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared of
             Left failure -> Left (T.pack ("The compiler cannot resolve the declarations above the splice. " <> renderResolveErrors mempty (failureErrors failure)))

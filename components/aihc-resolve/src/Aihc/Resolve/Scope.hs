@@ -32,6 +32,7 @@ module Aihc.Resolve.Scope
     exportedLocalNames,
     moduleScope,
     moduleScopeWithTopLevel,
+    moduleGroupScopes,
     moduleKey,
     matchingModuleScopes,
     matchingModuleEntries,
@@ -410,7 +411,7 @@ exportedScope package exports extensions modu =
 -- | The identities and relationships of declarations in this module.
 -- Imports supply facts for record wildcard patterns, but do not become declarations.
 moduleDeclarationExports :: ModuleExports -> ModuleUnit -> Exports
-moduleDeclarationExports exports (ModuleUnit package extensions modu _) =
+moduleDeclarationExports exports (ModuleUnit package extensions modu _ _) =
   Exports (exportedScopeFor package exports extensions modu Nothing)
 
 -- | One export item, its entities, any complete module exports, and its
@@ -434,7 +435,7 @@ data ResolvedExport = ResolvedExport
 -- Give the final exports of the unit. The errors are only correct when the
 -- scopes of all the modules of the unit are complete.
 resolveExportList :: ModuleExports -> ModuleUnit -> Maybe [ResolvedExport]
-resolveExportList exports (ModuleUnit package extensions modu _) =
+resolveExportList exports (ModuleUnit package extensions modu _ _) =
   map resolve <$> moduleExports modu
   where
     select = exportedScopeFor package exports extensions modu
@@ -1328,17 +1329,39 @@ moduleScope wired packageId exports extensions modu =
 -- second scope does not have the builtin names.
 moduleScopeWithTopLevel :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> (Scope, Scope)
 moduleScopeWithTopLevel wired packageId exports extensions modu =
-  ( topLevel
-      `unionScope` implicitSyntaxScope wired
-      `unionScope` builtinScope,
-    topLevel
-  )
+  (withSyntaxScopes wired topLevel, topLevel)
   where
-    topLevel = ownScope `combineScope` imported
+    topLevel = qualifiedOwnScope modu unqualifiedOwnScope `combineScope` imported
     (unqualifiedOwnScope, imported) = ownAndImportedScopes packageId exports extensions modu
-    -- A module's own top-level names are also in scope qualified by the
-    -- module name, so @M.x@ inside module @M@ names the local @x@.
-    ownScope = insertQualifiedModule (moduleKey modu) unqualifiedOwnScope unqualifiedOwnScope
+
+-- | The names in scope in the declaration groups of a module, as
+-- 'moduleScope' gives them. The argument gives the number of declarations
+-- of the module up to the end of each group. A group sees the imports and
+-- only the declarations of its own group and of the groups above it, as in
+-- GHC. Thus, a constructor that a later group declares does not make a
+-- name of an earlier group ambiguous.
+moduleGroupScopes :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> [Int] -> [Scope]
+moduleGroupScopes wired packageId exports extensions modu ends =
+  [ withSyntaxScopes wired (qualifiedOwnScope modu (own end) `combineScope` imported)
+  | end <- ends
+  ]
+  where
+    imported = snd (ownAndImportedScopes packageId exports extensions modu)
+    own end = topLevelScope imported packageId extensions modu {moduleDecls = take end (moduleDecls modu)}
+
+-- | A top-level scope with the names that the syntax and the builtins
+-- give.
+withSyntaxScopes :: Scope -> Scope -> Scope
+withSyntaxScopes wired topLevel =
+  topLevel
+    `unionScope` implicitSyntaxScope wired
+    `unionScope` builtinScope
+
+-- | The own top-level names of a module. They are also in scope qualified
+-- by the module name, so @M.x@ inside module @M@ names the local @x@.
+qualifiedOwnScope :: Module -> Scope -> Scope
+qualifiedOwnScope modu unqualifiedOwnScope =
+  insertQualifiedModule (moduleKey modu) unqualifiedOwnScope unqualifiedOwnScope
 
 -- | The names from the builtin scope that the syntax reaches without an
 -- import.
