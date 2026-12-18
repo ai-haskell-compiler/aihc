@@ -1,0 +1,58 @@
+annotated:
+- |-
+  {-# LANGUAGE MagicHash, RankNTypes #-}
+  module Test where
+  import GHC.Types (Coercible, Int)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  │        └─ type: a → b; type-args: 'BoxedRep 'Lifted, 'BoxedRep 'Lifted, a, b
+  └─ type: ∀ a b. (GHC.Types.Coercible a b) ⇒ a → b
+  (.) :: (b -> c) -> (a -> b) -> a -> c
+  (f . g) x = f (g x)
+  ││   │  └─ type: a
+  ││   └─ type: a → b
+  │└─ type: b → c
+  └─ type: ∀ b c a. (b → c) → (a → b) → a → c
+  newtype R m a = R (Int -> m a)
+          │       └─ type: ∀ m a. (GHC.Types.Int → m a) → R m a
+          └─ type: (Type → Type) → Type → Type
+  newtype W m a = W (R m a)
+          │       └─ type: ∀ m a. R m a → W m a
+          └─ type: (Type → Type) → Type → Type
+  class Adj m where
+  └─ class methods: trav ∷ ∀ m k v v' b. (Adj m) ⇒ (∀ a. k a → v a → m (v' a)) → k b → v b → m (v' b)
+    trav :: (forall a. k a -> v a -> m (v' a)) -> k b -> v b -> m (v' b)
+  g :: Adj (R m) => (forall a. k a -> v a -> W m (v' a)) -> k b -> v b -> W m (v' b)
+  g f k v = W (trav (coerce . f) k v)
+  │ │ │ │   │  ││     │      │ └─ type: k a → v a → W m (v' a); type-args: a
+  │ │ │ │   │  ││     │      └─ type: ((v a → W m (v' a)) → v a → R m (v' a)) → (k a → v a → W m (v' a)) → k a → v a → R m (v' a); type-args: v a → W m (v' a), v a → R m (v' a), k a
+  │ │ │ │   │  ││     └─ type: (v a → W m (v' a)) → v a → R m (v' a); type-args: v a → W m (v' a), v a → R m (v' a); evidence: coercible @v a → W m (v' a) @v a → R m (v' a)
+  │ │ │ │   │  └─ type: ∀ a. k a → v a → R m (v' a)
+  │ │ │ │   │  └─ type: (∀ a. k a → v a → R m (v' a)) → k b → v b → R m (v' b); type-args: R m, k, v, v', b; evidence: given Adj R m
+  │ │ │ │   └─ type: R m (v' b) → W m (v' b); type-args: m, v' b
+  │ │ │ └─ type: v b
+  │ │ └─ type: k b
+  │ └─ type: ∀ a. k a → v a → W m (v' a)
+  └─ type: ∀ m k v v' b. (Adj (R m)) ⇒ (∀ a. k a → v a → W m (v' a)) → k b → v b → W m (v' b)
+extensions:
+- MagicHash
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE MagicHash, RankNTypes #-}
+  module Test where
+  import GHC.Types (Coercible, Int)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  (.) :: (b -> c) -> (a -> b) -> a -> c
+  (f . g) x = f (g x)
+  newtype R m a = R (Int -> m a)
+  newtype W m a = W (R m a)
+  class Adj m where
+    trav :: (forall a. k a -> v a -> m (v' a)) -> k b -> v b -> m (v' b)
+  g :: Adj (R m) => (forall a. k a -> v a -> W m (v' a)) -> k b -> v b -> W m (v' b)
+  g f k v = W (trav (coerce . f) k v)
+reason: a Coercible pair of a newtype and an application of a meta variable waits until the variable has a type; reduced from reflex Reflex.TriggerEvent.Base
+status: pass
