@@ -34,6 +34,7 @@ where
 import Aihc.Fc.Equivalence (alphaCorrespondence)
 import Aihc.Fc.Name
 import Aihc.Fc.Size (exprSize, isLiftedType, isStrictBinder)
+import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, repOf, substTypes, viewForAll, viewFun)
 import Aihc.Fc.Views (castedSpine, collectSpine)
@@ -447,9 +448,16 @@ floatedFunction env scope expr = do
           needed = closeTypeVariables typeBinders direct
           typeParameters = [binder | binder <- typeBinders, Set.member (binderName binder) needed]
           functionEnv = List.foldl' extendBinder env extraBinders
+          -- At the site of the call, code can know that a parameter has a
+          -- value. In the new function, a parameter is not known to have a
+          -- value. Thus, the function evaluates each parameter that it
+          -- gives to a strict field. The site had the value, so this
+          -- evaluation does not change the result.
+          parameterNames = Set.fromList (map binderName parameters)
+          evaluatedBody = evaluateStrictFieldNames functionEnv (`Set.member` parameterNames) body0
       functionType <- foldM (\inner parameter -> arrow functionEnv (binderType parameter) inner) result (reverse parameters)
       let ty = foldr TyForAll functionType (typeParameters <> extraBinders)
-          body = foldr ExTyLam (foldr ExLam body0 parameters) (typeParameters <> extraBinders)
+          body = foldr ExTyLam (foldr ExLam evaluatedBody parameters) (typeParameters <> extraBinders)
       -- A call with no parameter becomes a top-level value, and a
       -- top-level value is lifted. Thus, the result of such a call must
       -- be lifted. See 'lowerValueDecl' in "Aihc.Grin.Lower".

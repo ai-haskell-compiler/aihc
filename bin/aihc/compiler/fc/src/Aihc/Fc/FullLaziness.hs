@@ -5,7 +5,8 @@ module Aihc.Fc.FullLaziness (fullLazinessProgram, floatRootLetsProgram, sharedAt
 
 import Aihc.Fc.Imports (exprReferences, typeReferences)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, evaluateStrictFieldNames, isConstructorName, isTrivial, maxLocalUnique, substExpr)
+import Aihc.Fc.Simplify (collectSpine, isConstructorName, isTrivial, maxLocalUnique, substExpr)
+import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
