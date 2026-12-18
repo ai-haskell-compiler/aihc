@@ -3083,6 +3083,24 @@ static void aihc_visit_plain_fields(AihcValue *object, AihcRootVisitor visitor,
   }
 }
 
+/* The floor of the generations of the referents of a heap object of
+   generation g. The copy applies promotion by reference, thus the floor is
+   g. A mutable object is the exception, as in GHC: its referents age as other
+   survivors do, and the object stays in the remembered set while a referent
+   is younger. Without this exception, a store into an old mutable variable
+   puts each new value into the old generation at the next collection. A
+   network of reactive-banana is in old variables, thus each new node goes
+   to gen2, and only a gen2 cycle frees it. With several capabilities, gen2
+   is global and names no object of a local heap, thus the floor stays 2. */
+static unsigned aihc_mutable_floor(const AihcGcContext *context,
+                                   AihcObjectKind kind, unsigned generation) {
+  if ((kind == AIHC_OBJECT_ARRAY || kind == AIHC_OBJECT_MVAR) &&
+      (generation < 2 || context->capability->machine->capability_count == 1)) {
+    return 0;
+  }
+  return generation;
+}
+
 /* Scan a large boxed array card by card. With dirty_only, only the cards
    that stores touched are scanned: the array is in the remembered set, and
    its clean cards point at objects of its generation or above. A card stays
@@ -3098,7 +3116,9 @@ static void aihc_visit_plain_fields(AihcValue *object, AihcRootVisitor visitor,
    array. A group stays dirty when one of its cards stays dirty. */
 static void aihc_scan_large_array(AihcGcContext *context, AihcValue *array,
                                   unsigned generation, int dirty_only) {
-  AihcScanContext scan = {.gc = context, .target = generation};
+  AihcScanContext scan = {
+      .gc = context,
+      .target = aihc_mutable_floor(context, AIHC_OBJECT_ARRAY, generation)};
   uint8_t *cards = aihc_array_cards(array);
   uint8_t *groups = aihc_array_card_groups(array);
   uint64_t length = aihc_array_length(array);
@@ -3147,7 +3167,8 @@ static void aihc_scan_large_array(AihcGcContext *context, AihcValue *array,
 
 /* Scan one object wherever it lives. generation is where the object lives
    now, or AIHC_GENERATION_STATIC for a frame or a static object. A referent
-   lands in that generation at least. When a referent still ends younger,
+   lands in that generation at least, except for a mutable object. See
+   aihc_mutable_floor. When a referent still ends younger,
    because an earlier reference copied it there, the object goes back to the
    remembered set. In a full collection the info table of the object also
    names the static objects its code reaches. For a frame, parent receives
@@ -3169,17 +3190,18 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
      collection this way. When gen2 is global and the collection keeps its
      survivors local, an escape of each new cell had the same cause. */
   unsigned static_target = is_frame ? 0 : 2;
+  AihcObjectKind kind = aihc_value_kind(object);
   AihcScanContext scan = {
       .gc = context,
-      .target =
-          generation == AIHC_GENERATION_STATIC ? static_target : generation,
+      .target = generation == AIHC_GENERATION_STATIC
+                    ? static_target
+                    : aihc_mutable_floor(context, kind, generation),
       .youngest = AIHC_GENERATION_STATIC,
       .from_frame = is_frame,
       .frame = is_frame ? object : NULL,
       .parent = NULL,
   };
   const AihcInfo *info = aihc_value_info_table(object);
-  AihcObjectKind kind = aihc_value_kind(object);
   /* The kinds that compiled code allocates are the most frequent. Their
      pointer fields are scanned here, with no indirect call for each field.
      The other kinds go through the general visitors. */
@@ -6137,6 +6159,19 @@ static void aihc_worklists_release(AihcMachine *machine) {
     free(aihc_mark_stack.items);
     aihc_mark_stack = (AihcMarkStack){0};
   }
+}
+
+/* A program asks for a minor collection with performMinorGC. GHC then
+   collects all of generation 0, and that includes the survivors that age
+   there. Thus this collection uses the policy of an automatic minor
+   collection, and it also copies gen1 when gen1 has aged. If it copied the
+   nursery alone, a value that survives one request would stay in gen1
+   until an automatic collection occurs. */
+void aihc_gc_collect_minor(AihcCapability *capability, uint64_t root_count,
+                           AihcSlot *roots, const AihcSrt *srt) {
+  aihc_collect(capability, AIHC_GC_REASON_REQUEST,
+               aihc_choose_generation(capability, 0), 0, 0, 0, root_count,
+               roots, srt);
 }
 
 /* A program asks for a full collection when it needs the memory of its

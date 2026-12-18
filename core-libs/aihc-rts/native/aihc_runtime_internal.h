@@ -850,6 +850,10 @@ void aihc_machine_set_capabilities(AihcCapability *capability, uint64_t count);
    and the remembered set, and give the capability an empty nursery of the
    given bytes. The caller holds no pointer into the old heap afterwards. */
 void aihc_heap_reset(AihcCapability *capability, size_t nursery_bytes);
+/* Run one minor collection that performMinorGC asks for. The -B policy
+   selects the generations that it collects. */
+void aihc_gc_collect_minor(AihcCapability *capability, uint64_t root_count,
+                           AihcSlot *roots, const AihcSrt *srt);
 /* Run one collection of the generations up to the given one. */
 void aihc_gc_collect_generation(AihcCapability *capability, unsigned generation,
                                 uint64_t root_count, AihcSlot *roots,
