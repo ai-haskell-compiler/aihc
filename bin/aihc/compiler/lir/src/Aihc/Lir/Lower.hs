@@ -5380,6 +5380,8 @@ escapingRuntimeSentinels :: [(Text, Operand)]
 escapingRuntimeSentinels =
   [ ("tryPutMVar#", OperandLiteral (LitInt 2)),
     ("makeStableName#", OperandLiteral LitNull),
+    ("aihcWeakNew#", OperandLiteral LitNull),
+    ("aihcWeakSetForeignFinalizers#", OperandLiteral (LitInt 2)),
     ("copyArray#", OperandLiteral (LitInt 1)),
     ("copyMutableArray#", OperandLiteral (LitInt 1)),
     ("copySmallArray#", OperandLiteral (LitInt 1)),

@@ -2187,70 +2187,135 @@ foreign import prim stmAbort# :: State# RealWorld -> (# State# RealWorld, Int# #
 
 foreign import prim stmActive# :: State# RealWorld -> (# State# RealWorld, Int# #)
 
--- | Weak pointers retain their value until explicit finalization.
--- The collector does not schedule automatic finalizers.
+-- | A weak pointer. The collector does not keep its key alive. While the key
+-- is alive, the weak pointer keeps its value and its finalizers alive. When
+-- the collector finds that the key is dead, it makes the weak pointer dead,
+-- and the runtime starts a thread that runs the finalizers. See
+-- docs/aihc-manual/src/developers/weak-pointers.md.
 type Weak# :: forall (l :: Levity). TYPE ('BoxedRep l) -> UnliftedType
 data Weak# a
 
 -- | The run-time object of a 'Weak#'. The value has the type 'Any', thus a
--- lifted value and an unlifted value use the same cell. The functions below
--- change the type between 'Weak#' and this cell with 'unsafeCoerce#'.
+-- lifted value and an unlifted value use the same object. The functions
+-- below change the type between 'Weak#' and this object with
+-- 'unsafeCoerce#'.
 type WeakCell# :: UnliftedType
-type WeakCell# = MutVar# RealWorld WeakState
+type WeakCell# = Weak# Any
 
 type WeakUnit :: Type
 data WeakUnit = WeakUnit
 
--- | A live weak pointer keeps its value, its Haskell finalizer, and the
--- foreign finalizers. 'finalizeWeak#' runs the foreign finalizers.
-type WeakState :: Type
-data WeakState
-  = WeakLive Any WeakFinalizer (State# RealWorld -> State# RealWorld)
-  | WeakDead
-
+-- | The Haskell finalizer of a weak pointer. The runtime keeps it in the
+-- weak object and does not read it.
 type WeakFinalizer :: Type
 data WeakFinalizer
   = WeakFinalizer (State# RealWorld -> (# State# RealWorld, Any #))
   | NoWeakFinalizer
 
+-- | Make a weak object from the key, the value, the Haskell finalizer, the
+-- foreign finalizers, and a flag. The flag is @1#@ when a finalizer exists.
+foreign import prim aihcWeakNew# :: Any -> Any -> WeakFinalizer -> (State# RealWorld -> State# RealWorld) -> Int# -> State# RealWorld -> (# State# RealWorld, WeakCell# #)
+
+-- | The state of a weak object: @0#@ when it is live, @1#@ when the
+-- collector found its key dead and its finalizers did not run yet, and
+-- @2#@ when it is finalized.
+foreign import prim aihcWeakState# :: WeakCell# -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+-- | A field of a weak object that is not finalized: @0#@ is the value, @1#@
+-- is the Haskell finalizer, and @2#@ is the foreign finalizers. Read the
+-- value only when the state is @0#@.
+foreign import prim aihcWeakRead# :: WeakCell# -> Int# -> State# RealWorld -> (# State# RealWorld, Any #)
+
+-- | Make a weak object finalized. The result is the state before the call.
+foreign import prim aihcWeakKill# :: WeakCell# -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+-- | Replace the foreign finalizers of a live weak object. The result is
+-- @1#@ on success and @0#@ when the weak object is not live.
+foreign import prim aihcWeakSetForeignFinalizers# :: WeakCell# -> (State# RealWorld -> State# RealWorld) -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+-- | Give the finalizer action to the runtime. The runtime keeps only the
+-- action of the first call.
+foreign import prim aihcWeakSetDispatch# :: (State# RealWorld -> (# State# RealWorld, WeakUnit #)) -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+-- | The number of dead weak objects that wait for their finalizers. When the
+-- number is zero, the finalizer thread that calls this function stops.
+foreign import prim aihcWeakPending# :: State# RealWorld -> (# State# RealWorld, Int# #)
+
+-- | Take one dead weak object from the runtime. Call it only after
+-- 'aihcWeakPending#' gave a number that is not zero.
+foreign import prim aihcWeakTake# :: State# RealWorld -> (# State# RealWorld, WeakCell# #)
+
 mkWeak# :: forall {l :: Levity} {m :: Levity} (k :: TYPE ('BoxedRep l)) (a :: TYPE ('BoxedRep m)) b. k -> a -> (State# RealWorld -> (# State# RealWorld, b #)) -> State# RealWorld -> (# State# RealWorld, Weak# a #)
 mkWeak# = unsafeCoerce# mkWeakCell
 
 mkWeakCell :: Any -> Any -> (State# RealWorld -> (# State# RealWorld, Any #)) -> State# RealWorld -> (# State# RealWorld, WeakCell# #)
-mkWeakCell _ value finalizer = newMutVar# (WeakLive value (WeakFinalizer finalizer) noForeignFinalizers)
+mkWeakCell key value finalizer state = case registerFinalizerBatch state of
+  registered -> aihcWeakNew# key value (WeakFinalizer finalizer) noForeignFinalizers 1# registered
 
 mkWeakNoFinalizer# :: forall {l :: Levity} {m :: Levity} (k :: TYPE ('BoxedRep l)) (a :: TYPE ('BoxedRep m)). k -> a -> State# RealWorld -> (# State# RealWorld, Weak# a #)
 mkWeakNoFinalizer# = unsafeCoerce# mkWeakNoFinalizerCell
 
 mkWeakNoFinalizerCell :: Any -> Any -> State# RealWorld -> (# State# RealWorld, WeakCell# #)
-mkWeakNoFinalizerCell _ value = newMutVar# (WeakLive value NoWeakFinalizer noForeignFinalizers)
+mkWeakNoFinalizerCell key value = aihcWeakNew# key value NoWeakFinalizer noForeignFinalizers 0#
 
 noForeignFinalizers :: State# RealWorld -> State# RealWorld
 noForeignFinalizers state = state
+
+-- | Give 'runFinalizerBatch' to the runtime. The runtime applies the action
+-- and does not evaluate it, thus the action is evaluated first.
+registerFinalizerBatch :: State# RealWorld -> State# RealWorld
+registerFinalizerBatch state = case seq# runFinalizerBatch state of
+  (# evaluatedState, evaluated #) -> case aihcWeakSetDispatch# evaluated evaluatedState of
+    (# next, _ #) -> next
+
+-- | The action of each finalizer thread that the runtime starts. It takes
+-- the dead weak objects one at a time and runs their finalizers. An
+-- exception in one finalizer does not stop the other finalizers.
+runFinalizerBatch :: State# RealWorld -> (# State# RealWorld, WeakUnit #)
+runFinalizerBatch state = case aihcWeakPending# state of
+  (# next, count #) -> case count of
+    0# -> (# next, WeakUnit #)
+    _ -> case aihcWeakTake# next of
+      (# taken, weak #) -> case finalizeWeakCell weak taken of
+        (# finalized, flag, action #) -> case flag of
+          0# -> runFinalizerBatch finalized
+          _ -> case catch# action ignoreFinalizerException finalized of
+            (# done, _ #) -> runFinalizerBatch done
+
+ignoreFinalizerException :: Any -> State# RealWorld -> (# State# RealWorld, Any #)
+ignoreFinalizerException _ state = (# state, unsafeCoerce# WeakUnit #)
 
 deRefWeak# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). Weak# a -> State# RealWorld -> (# State# RealWorld, Int#, a #)
 deRefWeak# = unsafeCoerce# deRefWeakCell
 
 deRefWeakCell :: WeakCell# -> State# RealWorld -> (# State# RealWorld, Int#, Any #)
-deRefWeakCell weak state = case readMutVar# weak state of
-  (# next, content #) -> case content of
-    WeakLive value _ _ -> (# next, 1#, value #)
-    WeakDead -> (# next, 0#, unsafeCoerce# WeakUnit #)
+deRefWeakCell weak state = case aihcWeakState# weak state of
+  (# next, current #) -> case current of
+    0# -> case aihcWeakRead# weak 0# next of
+      (# read, value #) -> (# read, 1#, value #)
+    _ -> (# next, 0#, unsafeCoerce# WeakUnit #)
 
 -- | Make the weak pointer dead and run its foreign finalizers. The flag is
 -- @1#@ when the result is the Haskell finalizer. The caller must run it.
 finalizeWeak# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)) b. Weak# a -> State# RealWorld -> (# State# RealWorld, Int#, State# RealWorld -> (# State# RealWorld, b #) #)
 finalizeWeak# = unsafeCoerce# finalizeWeakCell
 
+-- The fields are read before the kill, because the kill clears them. When
+-- two threads finalize one weak object at the same time, only the thread
+-- whose kill finds the object not finalized runs the finalizers.
 finalizeWeakCell :: WeakCell# -> State# RealWorld -> (# State# RealWorld, Int#, State# RealWorld -> (# State# RealWorld, Any #) #)
-finalizeWeakCell weak state = case readMutVar# weak state of
-  (# next, content #) -> case writeMutVar# weak WeakDead next of
-    written -> case content of
-      WeakLive _ finalizer foreignFinalizers -> case foreignFinalizers written of
-        finalized -> case finalizer of
-          WeakFinalizer action -> (# finalized, 1#, action #)
-          NoWeakFinalizer -> (# finalized, 0#, noHaskellFinalizer #)
-      WeakDead -> (# written, 0#, noHaskellFinalizer #)
+finalizeWeakCell weak state = case aihcWeakState# weak state of
+  (# next, current #) -> case current of
+    2# -> (# next, 0#, noHaskellFinalizer #)
+    _ -> case aihcWeakRead# weak 1# next of
+      (# readFinalizer, finalizer #) -> case aihcWeakRead# weak 2# readFinalizer of
+        (# readForeign, foreignFinalizers #) -> case aihcWeakKill# weak readForeign of
+          (# killed, previous #) -> case previous of
+            2# -> (# killed, 0#, noHaskellFinalizer #)
+            _ -> case (unsafeCoerce# foreignFinalizers :: State# RealWorld -> State# RealWorld) killed of
+              finalized -> case (unsafeCoerce# finalizer :: WeakFinalizer) of
+                WeakFinalizer action -> (# finalized, 1#, action #)
+                NoWeakFinalizer -> (# finalized, 0#, noHaskellFinalizer #)
 
 noHaskellFinalizer :: State# RealWorld -> (# State# RealWorld, Any #)
 noHaskellFinalizer state = (# state, unsafeCoerce# WeakUnit #)
@@ -2263,13 +2328,14 @@ aihcAddWeakFinalizer# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). Weak# a
 aihcAddWeakFinalizer# = unsafeCoerce# addWeakCellFinalizer
 
 addWeakCellFinalizer :: WeakCell# -> (State# RealWorld -> State# RealWorld) -> State# RealWorld -> (# State# RealWorld, Int# #)
-addWeakCellFinalizer weak action state = case readMutVar# weak state of
-  (# next, content #) -> case content of
-    WeakLive value finalizer foreignFinalizers ->
-      let runAll current = foreignFinalizers (action current)
-       in case writeMutVar# weak (WeakLive value finalizer runAll) next of
-            written -> (# written, 1# #)
-    WeakDead -> (# next, 0# #)
+addWeakCellFinalizer weak action state = case registerFinalizerBatch state of
+  registered -> case aihcWeakState# weak registered of
+    (# next, current #) -> case current of
+      0# -> case aihcWeakRead# weak 2# next of
+        (# read, foreignFinalizers #) ->
+          let runAll current' = (unsafeCoerce# foreignFinalizers :: State# RealWorld -> State# RealWorld) (action current')
+           in aihcWeakSetForeignFinalizers# weak runAll read
+      _ -> (# next, 0# #)
 
 foreign import prim newDelayTVar# :: Int# -> a -> a -> State# RealWorld -> (# State# RealWorld, TVar# RealWorld a #)
 

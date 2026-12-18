@@ -243,6 +243,45 @@ struct AihcStableName {
   AihcStableName *next;
 };
 
+/* A weak pointer. The collector does not trace the key. It traces the
+   value and the finalizers of a live weak object only through the weak
+   lists. It traces the finalizers of a dead weak object through the object
+   too, because the finalizer queue names the object. Compiled code reads no
+   field: the runtime calls of aihc_gc.c read and write them. The record
+   takes at most AIHC_WEAK_WORDS slots on every target. */
+struct AihcWeak {
+  AihcSlot header;
+  /* The key, without a pointer tag. Null when the weak object is not live. */
+  AihcValue *key;
+  /* The value. Zero when the weak object is not live. */
+  AihcSlot value;
+  /* The Haskell finalizer, a WeakFinalizer value of GHC.Prim. */
+  AihcSlot finalizer;
+  /* The foreign finalizers, a function from the state to the state. */
+  AihcSlot foreign_finalizers;
+  /* The link of the weak list. The collector rebuilds the lists. */
+  AihcWeak *link;
+  /* AIHC_WEAK_LIVE, AIHC_WEAK_DEAD, or AIHC_WEAK_FINALIZED, and the flags. */
+  uint64_t state;
+};
+
+#define AIHC_WEAK_WORDS 7
+_Static_assert(sizeof(AihcWeak) <= AIHC_WEAK_WORDS * sizeof(AihcSlot),
+               "weak object exceeds the GRIN reservation");
+
+/* The states of a weak object. A dead weak object waits for its finalizers.
+   A finalized weak object has no fields. */
+enum {
+  AIHC_WEAK_LIVE = 0,
+  AIHC_WEAK_DEAD = 1,
+  AIHC_WEAK_FINALIZED = 2,
+  AIHC_WEAK_STATE_MASK = 3,
+  /* The weak object has a Haskell finalizer or foreign finalizers. */
+  AIHC_WEAK_HAS_FINALIZER = 4,
+  /* The weak object is on the old list. */
+  AIHC_WEAK_ON_OLD_LIST = 8,
+};
+
 struct AihcIoHandle {
   AihcSlot header;
   int64_t error;
@@ -967,6 +1006,12 @@ AihcSlot aihc_escape_in_operation(AihcCapability *capability,
    several capabilities, and the value is young. */
 int64_t aihc_stable_name_escapes(AihcCapability *capability,
                                  const AihcValue *value);
+/* Whether dead weak objects wait for a finalizer thread that did not
+   start. The check does not change the machine. */
+int aihc_weak_batch_waiting(AihcMachine *machine);
+/* Whether the scheduler must start a finalizer thread now. When the result
+   is one, the caller starts the thread. */
+int aihc_weak_batch_wanted(AihcMachine *machine);
 /* The copy of a run into a global array with several capabilities: zero when
    the copy is not an escape, one when this function copied, and two when a
    promotion needs a collection and nothing was stored. */

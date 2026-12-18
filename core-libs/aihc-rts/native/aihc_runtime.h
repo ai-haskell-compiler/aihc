@@ -63,6 +63,7 @@ enum {
   AIHC_OBJECT_BYTE_ARRAY,
   AIHC_OBJECT_IO_REQUEST,
   AIHC_OBJECT_IO_HANDLE,
+  AIHC_OBJECT_WEAK,
 };
 typedef uint8_t AihcObjectKind;
 
@@ -89,6 +90,7 @@ typedef struct AihcIoRequest AihcIoRequest;
 typedef struct AihcIoBackend AihcIoBackend;
 typedef struct AihcMVar AihcMVar;
 typedef struct AihcStableName AihcStableName;
+typedef struct AihcWeak AihcWeak;
 typedef uint64_t AihcSlot;
 /* The portable entry of an info table. Reserved: Lir stores null until the
    runtime moves to Lir. The exit code of a capability has this type. */
@@ -573,6 +575,25 @@ struct AihcMachine {
   uint8_t program_started;
   AihcStableName *stable_names;
   uint64_t next_stable_name;
+  /* The weak objects. A weak object is on the old list when the object,
+     its key, and its fields are in gen2 or static. Only the gen2 cycle
+     reads that list. Each other weak object is on the young list, and each
+     collection with a stop reads that list. The lists are not roots. See
+     "Weak pointers" in aihc_gc.c. */
+  AihcWeak *weak_young;
+  AihcWeak *weak_old;
+  /* The dead weak objects whose finalizers did not run yet. The array is
+     outside the heap, and its elements are roots. The object lock guards
+     it. */
+  AihcWeak **weak_queue;
+  uint64_t weak_queue_count;
+  uint64_t weak_queue_capacity;
+  /* The action of a finalizer thread, or null before the first
+     aihc_weak_set_dispatch. It is a root. */
+  AihcValue *weak_dispatch;
+  /* Not zero while a finalizer thread runs or waits to run. The object
+     lock guards it. */
+  uint8_t weak_batch_running;
   /* The number of the next new thread. The counter starts at one, it gives the
      main thread the number one, and it does not give a number again. */
   uint64_t next_thread_id;
@@ -1072,6 +1093,23 @@ AihcValue *aihc_mutvar_new(AihcCapability *capability, AihcSlot initial);
 /* Stable names are managed records with weak referents and lookup links.
    Consume at most four reserved slots without collection. */
 void *aihc_stable_name_make(AihcCapability *capability, AihcValue *value);
+/* The runtime calls of weak pointers. See "Weak pointers" in aihc_gc.c.
+   aihc_weak_new gives null when the machine has several capabilities and
+   an argument is young: the caller collects and calls again. Consume at
+   most AIHC_WEAK_WORDS reserved slots without collection. */
+void *aihc_weak_new(AihcCapability *capability, void *key, void *value,
+                    void *finalizer, void *foreign_finalizers,
+                    uint64_t has_finalizer);
+int64_t aihc_weak_state(void *weak);
+void *aihc_weak_read(AihcCapability *capability, void *weak, int64_t field);
+int64_t aihc_weak_kill(AihcCapability *capability, void *weak);
+/* One on success, zero when the weak object is not live, and two when the
+   caller must collect and call again. */
+int64_t aihc_weak_set_foreign_finalizers(AihcCapability *capability,
+                                         void *weak, void *finalizers);
+int64_t aihc_weak_set_dispatch(AihcCapability *capability, void *action);
+int64_t aihc_weak_pending(AihcCapability *capability);
+void *aihc_weak_take(AihcCapability *capability);
 /* State and allocation helpers used by native code. None of these functions
    transfers control to a generated user function. */
 /* Apply `stages` argument groups with `count` slots in total. The function
