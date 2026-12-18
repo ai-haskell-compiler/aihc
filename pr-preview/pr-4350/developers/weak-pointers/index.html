@@ -2113,7 +2113,15 @@ It must learn rules 3 and 4 of the <a href="#semantics">semantics</a>.
 <li>The finalizer queue is a root of the machine.
   One finalizer thread takes the dead weak objects from the queue one at a time.
   The scheduler starts the thread at the front of the run queue.
-  Thus a thread that calls <code>performGC</code> continues after the finalizers ran.</li>
+  Thus the finalizers usually start before a thread that calls <code>performGC</code> continues.
+  A finalizer that blocks or yields lets that thread continue before the finalizer completes.
+  If a program must know that a finalizer completed, it must use a separate synchronization, for example an <code>MVar</code>.</li>
+<li>A foreign finalizer that raises an exception stops the finalizers of its weak object.
+  The finalizers of the other weak objects run.</li>
+<li>A lock orders <code>finalizeWeak#</code> and <code>addCFinalizerToWeak#</code>.
+  When another thread adds a foreign finalizer during <code>finalizeWeak#</code>, <code>finalizeWeak#</code> reads the finalizers again.</li>
+<li><code>deRefWeak#</code> reads the value before the state.
+  A kill clears the value after it changes the state, thus <code>deRefWeak#</code> never gives a cleared value.</li>
 <li>The GRIN interpreter has no collector.
   Its weak pointers die only when the program calls <code>finalizeWeak#</code>.</li>
 </ul>
