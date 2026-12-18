@@ -156,7 +156,8 @@ atomicModifyMutVar# reference modify state =
 -- the weak pointer. When the flag is @1#@, the function gets the environment
 -- and then the argument. When the flag is @0#@, it gets only the argument.
 -- The result is @1#@ on success and @0#@ when the weak pointer is dead.
--- 'finalizeWeak#' calls the function. The collector does not call it.
+-- 'finalizeWeak#' calls the function. After the key dies, the finalizer
+-- thread calls it.
 addCFinalizerToWeak# :: forall {l :: Levity} (b :: TYPE ('BoxedRep l)). Addr# -> Addr# -> Int# -> Addr# -> Weak# b -> State# RealWorld -> (# State# RealWorld, Int# #)
 addCFinalizerToWeak# function argument withEnvironment environment weak =
   Prim.aihcAddWeakFinalizer# weak finalize

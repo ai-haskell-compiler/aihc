@@ -1631,6 +1631,42 @@ evalPrimitive "makeStableName#" [value] = do
     RuntimeByteArray array -> GrinStableName <$> liftEvalIO (Host.makeStableName (grinByteArraySize array))
     _ -> GrinStableName <$> liftEvalIO (Host.makeStableName value)
   pure [RuntimeStableName name]
+-- The interpreter has no collector, so a weak object never dies on its own.
+-- A weak object is an array of four elements: the state, the value, the
+-- finalizer, and the foreign finalizers. The states agree with the
+-- AIHC_WEAK_ states of the native runtime. Only finalizeWeak# changes the
+-- state, and the finalizer queue is always empty. The interpreter has one
+-- thread, thus no other thread changes the foreign finalizers, and the
+-- expected foreign finalizers of a kill or a change are not compared.
+evalPrimitive "aihcWeakNew#" [_key, value, finalizer, foreignFinalizers, _hasFinalizer] = do
+  weak <- newGrinArray False Nothing [weakStateValue 0, value, finalizer, foreignFinalizers]
+  pure [RuntimeArray weak]
+evalPrimitive "aihcWeakState#" [weak] = do
+  array <- expectArrayPrimitiveArgument "aihcWeakState#" weak
+  state <- readArrayElement "aihcWeakState#" array 0
+  pure [state]
+evalPrimitive "aihcWeakRead#" [weak, field] = do
+  array <- expectArrayPrimitiveArgument "aihcWeakRead#" weak
+  index <- expectIntPrimitiveArgument "aihcWeakRead#" field
+  value <- readArrayElement "aihcWeakRead#" array (index + 1)
+  pure [value]
+evalPrimitive "aihcWeakKill#" [weak, _foreignFinalizers] = do
+  array <- expectArrayPrimitiveArgument "aihcWeakKill#" weak
+  state <- readArrayElement "aihcWeakKill#" array 0
+  writeArrayElement "aihcWeakKill#" array 0 (weakStateValue 2)
+  pure [state]
+evalPrimitive "aihcWeakSetForeignFinalizers#" [weak, _expected, foreignFinalizers] = do
+  array <- expectArrayPrimitiveArgument "aihcWeakSetForeignFinalizers#" weak
+  state <- readArrayElement "aihcWeakSetForeignFinalizers#" array 0
+  if state == weakStateValue 0
+    then do
+      writeArrayElement "aihcWeakSetForeignFinalizers#" array 3 foreignFinalizers
+      pure [RuntimeLit (GrinLitInt IntRep 1)]
+    else pure [RuntimeLit (GrinLitInt IntRep 0)]
+evalPrimitive "aihcWeakSetDispatch#" [_] =
+  pure [RuntimeLit (GrinLitInt IntRep 1)]
+evalPrimitive "aihcWeakPending#" [] =
+  pure [RuntimeLit (GrinLitInt IntRep 0)]
 evalPrimitive "getMaskingState#" [] = do
   state <- currentMaskState
   pure [RuntimeLit (GrinLitInt IntRep state)]
@@ -2547,6 +2583,9 @@ boxedArraySlice name arrayValue offsetValue lengthValue = do
   if offset < 0 || count < 0 || offset + count > available
     then throwInterpret (InterpretInvalidArrayIndex name (offset + count) (length elements))
     else pure (take (fromInteger count) (drop (fromInteger offset) elements))
+
+weakStateValue :: Integer -> RuntimeValue
+weakStateValue state = RuntimeLit (GrinLitInt IntRep state)
 
 expectArrayPrimitiveArgument :: Text -> RuntimeValue -> EvalM GrinArray
 expectArrayPrimitiveArgument name value =

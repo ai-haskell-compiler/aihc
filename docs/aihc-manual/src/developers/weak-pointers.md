@@ -1,7 +1,8 @@
 # Weak pointers and finalizers design
 
 This page gives the design of weak pointers, finalizers, and the GC requests of `System.Mem` in the native runtime.
-None of it is in the compiler yet.
+Stages 1 to 4 are in the compiler. Stage 5 is not.
+The [implementation](#implementation) gives the differences from this design.
 The [stages](#stages) give the order of the work.
 
 ## Problem
@@ -10,13 +11,13 @@ A weak pointer in GHC has a key, a value, and an optional finalizer.
 The weak pointer does not keep its key alive.
 When the key becomes unreachable, the collector makes the weak pointer dead, and a new thread runs the finalizer.
 
-AIHC does not have these semantics.
-`mkWeak#` in `core-libs/aihc-prim/src/GHC/Prim.hs` makes a `MutVar#` that holds the value and the finalizer.
-The cell ignores the key, and the cell keeps the value alive.
-A weak pointer dies only when the program calls `finalizeWeak#`.
-The operations `performGC`, `performMajorGC`, `performBlockingMajorGC`, and `performMinorGC` in `System.Mem` do nothing.
+Before stage 2, AIHC did not have these semantics.
+`mkWeak#` in `core-libs/aihc-prim/src/GHC/Prim.hs` made a `MutVar#` that held the value and the finalizer.
+The cell ignored the key, and the cell kept the value alive.
+A weak pointer died only when the program called `finalizeWeak#`.
+The operations `performGC`, `performMajorGC`, `performBlockingMajorGC`, and `performMinorGC` in `System.Mem` did nothing.
 
-These packages show the problem:
+These packages showed the problem:
 
 | Package | Result |
 | --- | --- |
@@ -259,6 +260,32 @@ Each stage leaves the compiler shippable and is one PR or a short series.
    Weak pointers with old keys now die.
 5. **`ForeignPtr`.** Attach a weak pointer to each `ForeignPtr` that has finalizers.
    Run the C finalizers at exit.
+
+## Implementation
+
+The runtime has these differences from the design:
+
+- The machine has one young weak list and one gen2 weak list.
+  The capabilities do not have their own lists.
+  A collection with a stop reads the young list, and the end of a gen2 cycle reads the gen2 list.
+- A weak object goes on the gen2 list only when the weak object, its key, and its referents are in gen2.
+- With two or more capabilities, a weak object is global.
+  `mkWeak#` promotes its key, value, and finalizer, as a store into a global object does.
+- A local collection does not run concurrently while the young list holds a weak object.
+- The finalizer queue is a root of the machine.
+  One finalizer thread takes the dead weak objects from the queue one at a time.
+  The scheduler starts the thread at the front of the run queue.
+  Thus the finalizers usually start before a thread that calls `performGC` continues.
+  A finalizer that blocks or yields lets that thread continue before the finalizer completes.
+  If a program must know that a finalizer completed, it must use a separate synchronization, for example an `MVar`.
+- A foreign finalizer that raises an exception stops the finalizers of its weak object.
+  The finalizers of the other weak objects run.
+- A lock orders `finalizeWeak#` and `addCFinalizerToWeak#`.
+  When another thread adds a foreign finalizer during `finalizeWeak#`, `finalizeWeak#` reads the finalizers again.
+- `deRefWeak#` reads the value before the state.
+  A kill clears the value after it changes the state, thus `deRefWeak#` never gives a cleared value.
+- The GRIN interpreter has no collector.
+  Its weak pointers die only when the program calls `finalizeWeak#`.
 
 ## Open points
 

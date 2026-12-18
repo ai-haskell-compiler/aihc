@@ -174,6 +174,7 @@ tests =
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
                        testCase "ends an STM descriptor wait when the descriptor becomes ready" (test_buildStmDescriptorWake coreStore),
                        testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
+                       testCase "runs the finalizer of a weak pointer after its key dies" (test_buildWeakPointers coreStore),
                        testCase "ends an STM wait at a commit of a variable that the transaction read" (test_buildStmSelectiveWake coreStore),
                        testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
@@ -3237,6 +3238,69 @@ test_buildStmDeadlock getStore = do
           assertEqual
             "stm-deadlock stdout"
             "Left thread blocked indefinitely in an MVar operation\n[\"blocked\",\"blocked\"]\n"
+            stdout
+
+-- A collection finds the weak pointers whose keys died, and a finalizer
+-- thread runs their finalizers. The fixture makes keys in the nursery and
+-- in gen2, a value that refers to its key, a finalizer that refers to its
+-- key, and a key that only the value of a live weak pointer reaches.
+-- Before, no weak pointer died, and no finalizer ran.
+test_buildWeakPointers :: IO SeedStore -> Assertion
+test_buildWeakPointers getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/weak-pointers"
+  withSandbox getStore "aihc-build-weak-pointers" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildCoverage = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildEngineImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "weak-pointers"
+    assertEqual "built executables" [executable] outputs
+    forM_ [[], ["+RTS", "-N2", "-RTS"]] $ \arguments -> do
+      result <- timeout (30 * 1000000) (readProcessWithExitCode executable arguments "")
+      case result of
+        Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
+        Just (status, stdout, stderr) -> do
+          assertEqual "weak-pointers stderr" "" stderr
+          assertEqual "weak-pointers exit status" ExitSuccess status
+          assertEqual
+            "weak-pointers stdout"
+            "young\ndead\nfinalizer key 2\ninner dead\nalive\n5\n4\nalive\nold\ndead\n"
             stdout
 
 -- | A build compiles a store package in a staging directory, and the
