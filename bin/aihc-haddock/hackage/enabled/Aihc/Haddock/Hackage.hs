@@ -9,6 +9,7 @@ module Aihc.Haddock.Hackage
   )
 where
 
+import Aihc.Hackage.Cache (getHackageCache)
 import Aihc.Hackage.Fetch (newHackageSource)
 import Aihc.Hackage.Source (HackageSource)
 import System.IO (hPutStrLn, stderr)
@@ -16,4 +17,6 @@ import System.IO (hPutStrLn, stderr)
 -- | Query Hackage for the packages a plan resolves and download the
 -- releases it chooses.
 defaultHackageSource :: IO (Maybe HackageSource)
-defaultHackageSource = Just <$> newHackageSource (hPutStrLn stderr)
+defaultHackageSource = do
+  cache <- getHackageCache
+  Just <$> newHackageSource cache (hPutStrLn stderr)

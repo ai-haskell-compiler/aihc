@@ -9,6 +9,7 @@ module Aihc.Cli.Hackage
   )
 where
 
+import Aihc.Hackage.Cache (getHackageCache)
 import Aihc.Hackage.Fetch (newHackageSource, newOfflineHackageSource)
 import Aihc.Hackage.Source (HackageSource)
 
@@ -17,6 +18,6 @@ import Aihc.Hackage.Source (HackageSource)
 -- warnings. When the first argument is 'True', the source does not use the
 -- network, and it answers from the cache only.
 defaultHackageSource :: Bool -> (String -> IO ()) -> IO (Maybe HackageSource)
-defaultHackageSource offline message
-  | offline = Just <$> newOfflineHackageSource message
-  | otherwise = Just <$> newHackageSource message
+defaultHackageSource offline message = do
+  cache <- getHackageCache
+  Just <$> if offline then newOfflineHackageSource cache message else newHackageSource cache message

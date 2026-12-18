@@ -20,7 +20,8 @@
 --     one cabal file, and @\/package\/NAME-VERSION\/revision\/N.cabal@
 --     gives revision @N@ of it.
 --
--- Each answer is kept under @~\/.cache\/aihc\/hackage-query@. A cabal file
+-- Each answer is kept in the query directory of the 'HackageCache' of the
+-- options, for example @~\/.cache\/aihc\/hackage-query@. A cabal file
 -- at a numbered revision never changes, so it is cached for good. A version
 -- list and the newest revision of a cabal file do change, so they are
 -- refetched once they reach 'queryMaxAge'.
@@ -37,10 +38,10 @@ module Aihc.Hackage.Query
     defaultQueryOptions,
     newHackageQueries,
     queryShowMessage,
+    queriesCache,
     QueryVersion (..),
     queryPackageVersions,
     queryCabalFile,
-    getQueryCacheDir,
 
     -- * The endpoints
     defaultHackageUrl,
@@ -55,7 +56,7 @@ module Aihc.Hackage.Query
   )
 where
 
-import Aihc.Hackage.Cache (getHackageCacheDir)
+import Aihc.Hackage.Cache (HackageCache (..))
 import Aihc.Hackage.Package (Version, parseVersionString, showVersion)
 import Aihc.Http (httpGet)
 import Aihc.Json.Decode qualified as Decode
@@ -121,7 +122,9 @@ hackageCabalUrl base name version revision =
 
 -- | How the queries may be made.
 data QueryOptions = QueryOptions
-  { -- | Reask for an answer that can change once the cached copy is older
+  { -- | The cache that holds the answers.
+    queryCache :: !HackageCache,
+    -- | Reask for an answer that can change once the cached copy is older
     -- than this.
     queryMaxAge :: !NominalDiffTime,
     -- | Allow asking Hackage. A cached answer is still read when this is
@@ -133,11 +136,13 @@ data QueryOptions = QueryOptions
     queryMessage :: String -> IO ()
   }
 
--- | Reask for a day-old answer, over the network, with progress on stderr.
-defaultQueryOptions :: QueryOptions
-defaultQueryOptions =
+-- | Keep the answers in the cache. Reask for a day-old answer, over the
+-- network, with progress on stderr.
+defaultQueryOptions :: HackageCache -> QueryOptions
+defaultQueryOptions cache =
   QueryOptions
-    { queryMaxAge = 24 * 60 * 60,
+    { queryCache = cache,
+      queryMaxAge = 24 * 60 * 60,
       queryAllowNetwork = True,
       queryVerbose = True,
       queryMessage = hPutStrLn stderr
@@ -166,6 +171,10 @@ type Memo k v = IORef (Map k (MVar (Either SomeException v)))
 queryShowMessage :: HackageQueries -> String -> IO ()
 queryShowMessage = queryMessage . queryOptions
 
+-- | The cache that the handle keeps its answers in.
+queriesCache :: HackageQueries -> HackageCache
+queriesCache = queryCache . queryOptions
+
 -- | One version of a package as Hackage lists it.
 data QueryVersion = QueryVersion
   { queryVersionVersion :: !Version,
@@ -184,21 +193,13 @@ newHackageQueries opts = do
   let message text = withMVar lock (\() -> queryMessage opts text)
   HackageQueries opts {queryMessage = message} <$> getHackageUrl <*> newIORef Map.empty <*> newIORef Map.empty
 
--- | XDG cache directory holding the answers.
---
--- @~\/.cache\/aihc\/hackage-query@
-getQueryCacheDir :: IO FilePath
-getQueryCacheDir = do
-  cacheBase <- getHackageCacheDir
-  pure (cacheBase <> "-query")
-
 -- | The versions of a package, newest first, or 'Nothing' for a package
 -- Hackage does not have.
 queryPackageVersions :: HackageQueries -> String -> IO (Maybe [QueryVersion])
 queryPackageVersions queries name =
   shared (queryVersionMemo queries) name $ do
-    cacheDir <- getQueryCacheDir
-    let path = cacheDir </> "versions" </> (name <> ".json")
+    let cacheDir = hackageQueryDir (queriesCache queries)
+        path = cacheDir </> "versions" </> (name <> ".json")
     body <- fetchCached queries path (hackageVersionsUrl (queryBaseUrl queries) name) ("the versions of " <> name) Mutable
     case body of
       NotFound -> pure Nothing
@@ -212,8 +213,8 @@ queryPackageVersions queries name =
 queryCabalFile :: HackageQueries -> String -> Version -> Maybe Int -> IO (Either String (Int, BS.ByteString))
 queryCabalFile queries name version wantedRevision =
   shared (queryCabalMemo queries) (name, version, wantedRevision) $ do
-    cacheDir <- getQueryCacheDir
-    let path = cacheDir </> "cabal" </> cabalFileName name version wantedRevision
+    let cacheDir = hackageQueryDir (queriesCache queries)
+        path = cacheDir </> "cabal" </> cabalFileName name version wantedRevision
         -- A numbered revision of a cabal file never changes, so it is
         -- cached for good. The newest revision changes when the
         -- maintainer revises the release.
