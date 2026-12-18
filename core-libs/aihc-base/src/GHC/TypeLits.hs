@@ -67,6 +67,10 @@ module GHC.TypeLits
     ErrorMessage (..),
     type (<=),
     type (<=?),
+    OrderingI (..),
+    cmpNat,
+    cmpSymbol,
+    cmpChar,
     CmpNat,
     type (+),
     type (-),
@@ -80,7 +84,8 @@ where
 
 import Data.Proxy (Proxy (..))
 import Data.Type.Equality (TestEquality (..), (:~:) (..))
-import Data.Type.Ord (type (<=), type (<=?))
+import Data.Type.Ord (OrderingI (..), type (<=), type (<=?))
+import GHC.Internal.OrderingI (unsafeOrderingI)
 import GHC.Magic.Dict (withDict)
 import GHC.Num.Integer (Integer)
 import GHC.Num.Natural (Natural)
@@ -88,7 +93,7 @@ import GHC.Prim (Proxy#)
 import GHC.Prim.Natural (naturalFromInteger#)
 import GHC.Real (toInteger)
 import GHC.TypeError (ErrorMessage (..), TypeError)
-import GHC.TypeNats (CmpNat, Div, KnownNat, Log2, Mod, Nat, SNat, SomeNat (..), fromSNat, natSing, sameNat, withKnownNat, withSomeSNat, pattern SNat, type (*), type (+), type (-), type (^))
+import GHC.TypeNats (CmpNat, Div, KnownNat, cmpNat, Log2, Mod, Nat, SNat, SomeNat (..), fromSNat, natSing, sameNat, withKnownNat, withSomeSNat, pattern SNat, type (*), type (+), type (-), type (^))
 import GHC.TypeNats qualified as Nats
 import GHC.Types (Any, Char, Constraint, Ordering, Symbol, Type)
 import Unsafe.Coerce (unsafeCoerce)
@@ -129,6 +134,10 @@ sameSymbol left right =
   case symbolVal left == symbolVal right of
     True -> Just (unsafeCoerce (Refl :: a :~: a))
     False -> Nothing
+
+-- | Compare two type-level symbols. The result proves the ordering.
+cmpSymbol :: forall a b proxy1 proxy2. (KnownSymbol a, KnownSymbol b) => proxy1 a -> proxy2 b -> OrderingI a b
+cmpSymbol left right = unsafeOrderingI (compare (symbolVal left) (symbolVal right))
 
 -- | A singleton for a known type-level symbol.
 type SSymbol :: Symbol -> Type
@@ -230,6 +239,10 @@ sameChar left right =
   case charVal left == charVal right of
     True -> Just (unsafeCoerce (Refl :: a :~: a))
     False -> Nothing
+
+-- | Compare two type-level characters. The result proves the ordering.
+cmpChar :: forall a b proxy1 proxy2. (KnownChar a, KnownChar b) => proxy1 a -> proxy2 b -> OrderingI a b
+cmpChar left right = unsafeOrderingI (compare (charVal left) (charVal right))
 
 -- | A singleton for a known type-level character.
 type SChar :: Char -> Type

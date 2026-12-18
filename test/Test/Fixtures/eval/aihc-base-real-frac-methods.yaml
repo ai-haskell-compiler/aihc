@@ -1,0 +1,24 @@
+modules:
+  - |
+    module Test where
+
+    import GHC.Float.RealFracMethods (ceilingFloatInt, floorDoubleInt, properFractionDoubleInteger, roundDoubleInteger, truncateFloatInteger)
+
+    result :: ([Integer], Int, Int, (Integer, Double), Integer)
+    result =
+      ( map roundDoubleInteger [2.5, 3.5, -2.5, 1.0e20],
+        floorDoubleInt (-0.5),
+        ceilingFloatInt 1.25,
+        properFractionDoubleInteger (-3.75),
+        truncateFloatInteger (-7.9)
+      )
+
+    main :: IO ()
+    main = print result
+expression: main
+stdout: |
+  ([2,4,-2,100000000000000000000],-1,2,(-3,-0.75),-7)
+output: |
+  ()
+status: pass
+reason: As in GHC, GHC.Float.RealFracMethods exports the RealFrac methods of Double and Float at Integer and Int. A half rounds to the even integer. byte-count-reader imports roundDoubleInteger.

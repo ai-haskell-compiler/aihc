@@ -1,0 +1,31 @@
+modules:
+  - |
+    {-# LANGUAGE DataKinds #-}
+    {-# LANGUAGE PolyKinds #-}
+
+    module Test where
+
+    import Data.Proxy (Proxy (..))
+    import GHC.TypeLits (OrderingI (..), cmpChar, cmpNat, cmpSymbol)
+
+    sameName :: OrderingI a b -> String
+    sameName EQI = "equal"
+    sameName ordering = show ordering
+
+    result :: [String]
+    result =
+      [ sameName (cmpSymbol (Proxy :: Proxy "apple") (Proxy :: Proxy "banana")),
+        sameName (cmpSymbol (Proxy :: Proxy "pear") (Proxy :: Proxy "pear")),
+        sameName (cmpNat (Proxy :: Proxy 7) (Proxy :: Proxy 3)),
+        sameName (cmpChar (Proxy :: Proxy 'a') (Proxy :: Proxy 'b'))
+      ]
+
+    main :: IO ()
+    main = print result
+expression: main
+stdout: |
+  ["LTI","equal","GTI","LTI"]
+output: |
+  ()
+status: pass
+reason: As in GHC, GHC.TypeLits exports OrderingI, cmpNat, cmpSymbol, and cmpChar. The result gives the ordering of the values. bowtie uses OrderingI and cmpSymbol.
