@@ -1,0 +1,19 @@
+extensions:
+  - MagicHash
+modules:
+  - |
+    module Test where
+
+    import GHC.Integer (shiftLInteger, shiftRInteger)
+
+    result :: Bool
+    result =
+      shiftLInteger 3 4# == 48
+        && shiftLInteger 1180591620717411303424 2# == 4722366482869645213696
+        && shiftRInteger 100 3# == 12
+        && shiftRInteger (-9) 1# == -5
+expression: result
+output: |
+  True
+status: pass
+reason: The integer-gmp interface in GHC.Integer has shiftLInteger and shiftRInteger. A right shift of a negative value rounds towards negative infinity. floatshow uses the two functions.
