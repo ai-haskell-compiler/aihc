@@ -578,15 +578,14 @@
     src = hackage.fetchPackage pkgs package;
     dependencies = package.dependencies or [];
     # Reuse registered dependencies with the same source and version.
-    reusableDependencies =
-      builtins.filter (entry:
-        builtins.any (dependency:
-          entry.name
-          == dependency.name
-          && entry.version == dependency.version
-          && entry.hash == dependency.hash)
-        dependencies)
-      hackage.packages;
+    reusableDependencies = builtins.filter (entry:
+      builtins.any (dependency:
+        entry.name
+        == dependency.name
+        && entry.version == dependency.version
+        && entry.hash == dependency.hash)
+      dependencies)
+    hackage.packages;
     lintFlag = pkgs.lib.optionalString (package.lint or true) "--lint";
     linkWorkspaceEntry = entry: ''
       ln -sfn ${hackage.fetchPackage pkgs entry} "$workspace/${entry.name}"
@@ -660,13 +659,12 @@
 
   hackageStoreAllFor = hackageStoreAllWith "";
 
-  hackageInstallCases =
-    pkgs.lib.concatMap (package:
-      map (target: {
-        name = "${package.name}-${package.version}-${target}";
-        path = hackageStoreFor target package;
-      }) (package.targets or hackageInstallTargets))
-    hackage.packages;
+  hackageInstallCases = pkgs.lib.concatMap (package:
+    map (target: {
+      name = "${package.name}-${package.version}-${target}";
+      path = hackageStoreFor target package;
+    }) (package.targets or hackageInstallTargets))
+  hackage.packages;
 
   # Each package and target has an independent installation check.
   hackageInstallTests = assert hackage.packages != [];
@@ -775,14 +773,13 @@
       touch "$out"
     '';
 
-  exampleCases =
-    pkgs.lib.concatMap (exampleName:
-      map (target: {
-        name = "${exampleName}-${target}";
-        path = mkExampleTest exampleName target;
-      })
-      backends)
-    coreExampleNames;
+  exampleCases = pkgs.lib.concatMap (exampleName:
+    map (target: {
+      name = "${exampleName}-${target}";
+      path = mkExampleTest exampleName target;
+    })
+    backends)
+  coreExampleNames;
 
   editorGrammars = mkEditorGrammars pkgs;
 
