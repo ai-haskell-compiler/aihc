@@ -6,7 +6,7 @@ modules:
   - |
     module Test where
 
-    import Data.Word (Word16 (..))
+    import GHC.Word (Word16 (..))
     import Foreign.C.Types (CUShort (..))
 
     foreign import ccall unsafe "htons" c_htons :: CUShort -> CUShort

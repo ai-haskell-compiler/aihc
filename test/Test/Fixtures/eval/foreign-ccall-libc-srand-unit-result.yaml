@@ -6,7 +6,7 @@ modules:
   - |
     module Test where
 
-    import Data.Word (Word32 (..))
+    import GHC.Word (Word32 (..))
     import Foreign.C.Types (CUInt (..))
 
     foreign import ccall unsafe "srand" c_srand :: CUInt -> IO ()

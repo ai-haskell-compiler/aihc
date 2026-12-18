@@ -6,7 +6,7 @@ modules:
   - |
     module Test where
 
-    import GHC.Exts (Word64 (..))
+    import GHC.Word (Word64 (..))
     import GHC.Prim (raise#)
 
     foreign import ccall unsafe strchr :: Addr# -> Int32# -> Addr#
