@@ -122,9 +122,9 @@ data InlinePolicy = InlinePolicy
     -- it at the end. Its walk only makes the body that a site copies
     -- better, in the same round or in a later pass.
     policyWalkImported :: !Bool,
-    -- | Whether a walk of a value of the module can copy an offered body
-    -- that the program does not declare. See "Aihc.Fc.Offers". Without
-    -- it, a site copies only the bodies that the graft gave.
+    -- | Whether a walk can copy an offered body that the program does
+    -- not declare. See "Aihc.Fc.Offers". Without it, a site copies only
+    -- the bodies that the graft gave.
     policyOfferedBodies :: !Bool
   }
   deriving (Eq, Show)
@@ -267,8 +267,8 @@ inlineProgram primPackage config program =
 -- expansions as the bodies.
 --
 -- The offers are the offered bodies of the modules below the program. A
--- walk of a value of the module can copy such a body when a site names
--- it, also when the program does not declare it. See "Aihc.Fc.Offers".
+-- walk can copy such a body when a site names it, also when the program
+-- does not declare it. See "Aihc.Fc.Offers".
 -- The result has each declaration and each import that these copies
 -- need.
 inlineProgramWith :: PackageId -> InlineConfig -> Offers -> Map Name Expr -> Program -> (Program, Map Name Expr, InlineReport)
@@ -1076,12 +1076,13 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
     policy = inlinePolicy config
     arities = inBodyArities st
     offers = inOffers st
-    -- Only a walk of a value of the module takes an offered body that
-    -- the program does not declare. A value that came from an interface
-    -- is not code of the module. Thus its walk gets only the bodies that
-    -- the graft gave, and an offered body that no site of the module
-    -- copies costs nothing.
-    takesOffers = policyOfferedBodies policy && not (offersNull offers) && Set.notMember name (inlineImported config)
+    -- The walk of a value that came from an interface takes offered
+    -- bodies too. Such a value is not code of the module, but its sites
+    -- copy its body. With the offered bodies, its walk makes that body
+    -- ready one time. Without them, each site of the module did the same
+    -- work again in its copy. On the packages that ListLike needs, the
+    -- optimizer then took 7% more time.
+    takesOffers = policyOfferedBodies policy && not (offersNull offers)
     offered used = Map.member used (offersValues offers) || Map.member used (offersRules offers)
     -- A removable value whose every use is a call that inlining takes
     -- goes away once every site holds a copy. When the copies together

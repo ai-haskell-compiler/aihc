@@ -71,9 +71,10 @@ The inliner then gets the offered body of that value from the interfaces, in the
 It gets a known dictionary and the rules of a head in the same way.
 `Aihc.Fc.Offers` gives these bodies by name.
 The program does not declare them, and no pass walks them.
-Only a walk of a value of the module gets them.
-A value that came from an interface is not code of the module, so its walk gets only the bodies of the graft.
-Thus an offered body that no site of the module copies costs one lookup.
+Thus an offered body that no site copies costs one lookup.
+The walk of a value that came from the graft gets them too.
+Its sites copy its body, so its walk makes that body ready one time.
+Without them, each site did the same work again in its copy, and the optimizer took 7% more time on the packages that ListLike needs.
 
 The site policy decides such a copy as it decides each other copy.
 A site of an `INLINE` value is a requested site.
