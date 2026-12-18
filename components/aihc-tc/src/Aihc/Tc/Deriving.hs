@@ -31,6 +31,8 @@ import Aihc.Tc.Syntax
     DerivingClause (..),
     DerivingStrategy (..),
     Extension,
+    ForallTelescope (..),
+    ForallVis (..),
     Name (..),
     SourceSpan,
     StandaloneDerivingDecl (..),
@@ -376,7 +378,7 @@ annotateStandaloneDerivingTc extensions derivingDecl = do
   pure (DeclStandaloneDeriving derivingDecl {standaloneDerivingPlan = plan})
 
 checkStandaloneDerivingPlan :: [Extension] -> StandaloneDerivingDecl -> TcM (Maybe TcDerivingPlan)
-checkStandaloneDerivingPlan extensions derivingDecl =
+checkStandaloneDerivingPlan extensions writtenDecl =
   case instanceHeadName (standaloneDerivingHead derivingDecl) of
     Nothing -> do
       emitError (typeSpan (standaloneDerivingHead derivingDecl)) (OtherError "invalid standalone deriving instance head")
@@ -429,11 +431,35 @@ checkStandaloneDerivingPlan extensions derivingDecl =
                 Nothing -> standaloneTargetDataType headTypes
               pure (Just ((mkDerivingPlan kinds classSpan strategy classInfo tyVars headTypes dataType (TcDerivingExplicitContext context) methods) {tcDerivingStockFallback = fallback, tcDerivingStandalone = True}))
   where
+    derivingDecl = bindViaForall writtenDecl
     implicitParam name = do
       rawTyVar <- freshSkolemTv name
       kind <- freshKindMeta
       let tyVar = setTyVarKind kind rawTyVar
       pure ParamInfo {paramName = name, paramTyVar = tyVar, paramKind = kind}
+
+-- | The via type of a standalone declaration can bind variables with a
+-- @forall@, as in @deriving via forall f g. f G.:.: g instance Applicative
+-- (f :.: g)@. As in GHC, these variables are also the variables of the
+-- instance head. Thus they become variables of the declaration, and the
+-- via type is the body of the @forall@.
+bindViaForall :: StandaloneDerivingDecl -> StandaloneDerivingDecl
+bindViaForall derivingDecl =
+  case standaloneDerivingStrategy derivingDecl of
+    Just (DerivingVia viaType)
+      | Just (binders, body) <- viaForall viaType ->
+          derivingDecl
+            { standaloneDerivingForall = standaloneDerivingForall derivingDecl <> binders,
+              standaloneDerivingStrategy = Just (DerivingVia body)
+            }
+    _ -> derivingDecl
+  where
+    viaForall ty =
+      case ty of
+        TSourceSpan _ inner -> viaForall inner
+        TParen inner -> viaForall inner
+        TForall (ForallTelescope ForallInvisible binders) body -> Just (binders, body)
+        _ -> Nothing
 
 mkDerivingPlan :: TcKinds -> Maybe SourceSpan -> TcDerivingStrategy -> ClassInfo -> [TyVarId] -> [TcType] -> Maybe DataTypeInfo -> TcDerivingContext -> [TcClassMethodAnnotation] -> TcDerivingPlan
 mkDerivingPlan kinds sourceSpan strategy classInfo tyVars headTypes dataType context methods =

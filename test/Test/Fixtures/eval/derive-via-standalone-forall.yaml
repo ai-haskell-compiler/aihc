@@ -43,5 +43,5 @@ stdout: |
   Const (Const 'c')
 output: |
   ()
-status: xfail
-reason: an explicit forall on a standalone deriving via declaration binds via-type variables that the instance head does not mention
+status: pass
+reason: an explicit forall on a standalone deriving via declaration binds via-type variables, and the instance head can also use them
