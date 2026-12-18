@@ -21,6 +21,7 @@ module Aihc.Fc.Pass
     Unfoldings,
     startPasses,
     runPass,
+    runGraftedPass,
     runPasses,
     finishPasses,
     passCopiesBodies,
@@ -38,9 +39,10 @@ import Aihc.Fc.Demand (DemandReport (..), DemandRewrites (..), demandProgram)
 import Aihc.Fc.FullLaziness (floatRootLetsProgram, fullLazinessProgram)
 import Aihc.Fc.Imports (pruneImports)
 import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), inlineProgramWith)
-import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, graftMore)
+import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, graftMore, indexOffers)
 import Aihc.Fc.ListFusion (listFusionProgram)
 import Aihc.Fc.Name (Home, Name, Origin)
+import Aihc.Fc.Offers (Offers, emptyOffers)
 import Aihc.Fc.Remark (Remark, remarkList)
 import Aihc.Fc.Simplify (SimplifyReport (..), simplifyProgram)
 import Aihc.Fc.Size (inlineSize, programSize)
@@ -280,22 +282,36 @@ captureUnfoldings program =
 -- value of the program that it measures, so a state keeps no program of
 -- an earlier pass.
 runPass :: PassEnv -> Pass -> PassState -> (PassState, PassReport)
-runPass env pass state@(PassState program UnfoldingsLater known) =
+runPass env = runPassWith (emptyOffers (envPrimPackage env)) env
+
+-- | 'runPass' for one module with the interfaces of the modules below
+-- it. An inliner pass can then copy an offered body that the graft did
+-- not give, when a site names it. See "Aihc.Fc.Offers".
+runGraftedPass :: InterfaceIndex -> PassEnv -> Pass -> PassState -> (PassState, PassReport)
+runGraftedPass index = runPassWith (indexOffers index)
+
+runPassWith :: Offers -> PassEnv -> Pass -> PassState -> (PassState, PassReport)
+runPassWith offers env pass state@(PassState program UnfoldingsLater known) =
   case pass of
     PassInline policy _ _
       | policySiteLimit policy > 0 ->
-          runPass env pass state {passUnfoldings = Unfoldings (captureUnfoldings program)}
+          runPassWith offers env pass state {passUnfoldings = Unfoldings (captureUnfoldings program)}
+    PassInline policy rounds phase ->
+      let config = InlineConfig {inlinePolicy = policy, inlineRoots = envRoots env, inlineImported = envImported env, inlineRounds = rounds, inlinePhase = phase, inlineRemarks = envRemarks env}
+          (inlined, _, report) = inlineProgramWith (envPrimPackage env) config offers Map.empty program
+          after = programSize (envPrimPackage env) inlined
+       in (PassState inlined UnfoldingsLater (Just after), inlineReport pass before after report)
     _ ->
       let (program', report) = runProgramPass env pass before after program
           after = programSize (envPrimPackage env) program'
        in (PassState program' UnfoldingsLater (Just after), report)
   where
     before = fromMaybe (programSize (envPrimPackage env) program) known
-runPass env pass (PassState program (Unfoldings unfoldings) known) =
+runPassWith offers env pass (PassState program (Unfoldings unfoldings) known) =
   case pass of
     PassInline policy rounds phase ->
       let config = InlineConfig {inlinePolicy = policy, inlineRoots = envRoots env, inlineImported = envImported env, inlineRounds = rounds, inlinePhase = phase, inlineRemarks = envRemarks env}
-          (inlined, unfoldings', report) = inlineProgramWith (envPrimPackage env) config unfoldings program
+          (inlined, unfoldings', report) = inlineProgramWith (envPrimPackage env) config offers unfoldings program
           after = programSize (envPrimPackage env) inlined
        in ( PassState inlined (refreshUnfoldings (envPrimPackage env) inlined (keepUnfoldings program inlined unfoldings')) (Just after),
             inlineReport pass before after report
@@ -515,7 +531,7 @@ runProgramPass env pass before after program =
           )
     PassInline policy rounds phase ->
       let config = InlineConfig {inlinePolicy = policy, inlineRoots = roots, inlineImported = envImported env, inlineRounds = rounds, inlinePhase = phase, inlineRemarks = envRemarks env}
-          (inlined, _, report) = inlineProgramWith primPackage config Map.empty program
+          (inlined, _, report) = inlineProgramWith primPackage config (emptyOffers primPackage) Map.empty program
        in (inlined, inlineReport pass before after report)
     PassSimplify phase ->
       let (simplified, report) = simplifyProgram primPackage phase 0 program
@@ -609,5 +625,5 @@ runGraftedPasses env0 index passes grafted0 =
   where
     step (env, grafted, state, reports) pass =
       let (env', grafted', state') = graftBeforePass index pass (env, grafted, state)
-          (state'', report) = runPass env' pass state'
+          (state'', report) = runGraftedPass index env' pass state'
        in (env', grafted', state'', report : reports)

@@ -44,17 +44,18 @@ import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
+import Aihc.Fc.Offers (OfferedValue (..), Offers (..), completeProgram, emptyOffers, expandWrappersWith, isDictionaryApplication, isDictionaryFunction, offeredDiverging)
 import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks)
 import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, typeEnvFromProgram)
+import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, typeEnvFromProgram, unionTypeEnv)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
 import Aihc.Util.Parallel (parallelMap)
 import Control.DeepSeq (NFData (..))
-import Control.Monad.Trans.State.Strict (State, runState, state)
+import Control.Monad.Trans.State.Strict (State, runState)
 import Data.Foldable (fold)
 import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
 import Data.List qualified as List
@@ -120,7 +121,11 @@ data InlinePolicy = InlinePolicy
     -- too. Such a copy is not code of the module, and the passes remove
     -- it at the end. Its walk only makes the body that a site copies
     -- better, in the same round or in a later pass.
-    policyWalkImported :: !Bool
+    policyWalkImported :: !Bool,
+    -- | Whether a walk can copy an offered body that the program does
+    -- not declare. See "Aihc.Fc.Offers". Without it, a site copies only
+    -- the bodies that the graft gave.
+    policyOfferedBodies :: !Bool
   }
   deriving (Eq, Show)
 
@@ -142,11 +147,13 @@ shrinkPolicy =
       policyReducingSiteLimit = 0,
       policyExemptGrowth = 0,
       policyExemptSlack = 0,
-      policyWalkImported = True
+      policyWalkImported = True,
+      policyOfferedBodies = True
     }
 
 -- | The shrinking policy without a walk of the copies of the values of
--- other modules. A site copies the body that the interface gives.
+-- other modules. A site copies the body that the interface gives, and
+-- only a body that the graft gave.
 --
 -- The plan of @-O0@ runs one round of this policy. In the base library,
 -- the walk of the imported copies took a quarter of the time of the
@@ -156,7 +163,7 @@ shrinkPolicy =
 -- run more passes keep the walk: at @-O1@, the base library did not
 -- compile faster without it.
 quickPolicy :: InlinePolicy
-quickPolicy = shrinkPolicy {policyName = "quick", policyWalkImported = False}
+quickPolicy = shrinkPolicy {policyName = "quick", policyWalkImported = False, policyOfferedBodies = False}
 
 -- | Accept a site that makes the program larger, within the limits.
 --
@@ -208,7 +215,8 @@ growPolicy =
       policyReducingSiteLimit = 256,
       policyExemptGrowth = 100,
       policyExemptSlack = 1024,
-      policyWalkImported = True
+      policyWalkImported = True,
+      policyOfferedBodies = True
     }
 
 data InlineConfig = InlineConfig
@@ -243,7 +251,7 @@ data InlineReport = InlineReport
 -- | Inline the values of a program under the given configuration.
 inlineProgram :: PackageId -> InlineConfig -> Program -> (Program, InlineReport)
 inlineProgram primPackage config program =
-  let (result, _, report) = inlineProgramWith primPackage config Map.empty program
+  let (result, _, report) = inlineProgramWith primPackage config (emptyOffers primPackage) Map.empty program
    in (result, report)
 
 -- | Inline the values of a program, with the stable unfoldings of the
@@ -257,20 +265,32 @@ inlineProgram primPackage config program =
 --
 -- The result has the unfoldings of the values that stay, with the same
 -- expansions as the bodies.
-inlineProgramWith :: PackageId -> InlineConfig -> Map Name Expr -> Program -> (Program, Map Name Expr, InlineReport)
-inlineProgramWith primPackage config unfoldings program =
+--
+-- The offers are the offered bodies of the modules below the program. A
+-- walk can copy such a body when a site names it, also when the program
+-- does not declare it. See "Aihc.Fc.Offers".
+-- The result has each declaration and each import that these copies
+-- need.
+inlineProgramWith :: PackageId -> InlineConfig -> Offers -> Map Name Expr -> Program -> (Program, Map Name Expr, InlineReport)
+inlineProgramWith primPackage config offers unfoldings program =
   let env = typeEnvFromProgram primPackage program
       dictionaryExpanded = expandDictionaries (programDecls program)
       (lifted, supply1) = expandConstructorWrappers (maxLocalUnique program + 1) dictionaryExpanded
       (expandedUnfoldings, supply0) = runState (traverse (expandWrappersIn lifted . expandDictionariesIn (programDecls program)) unfoldings) supply1
-      state0 = initialInliner config env lifted expandedUnfoldings supply0
+      state0 = initialInliner config env offers lifted expandedUnfoldings supply0
       final = runRounds config (inlineRounds config) state0
       decls = rebuildDecls lifted final
       result =
-        tidyProgram
-          ( addTupleImports
-              program {programDecls = decls}
+        complete
+          ( tidyProgram
+              ( addTupleImports
+                  program {programDecls = decls}
+              )
           )
+      -- Only a pass that takes offered bodies can bring a new name.
+      complete
+        | policyOfferedBodies (inlinePolicy config) = completeProgram offers
+        | otherwise = id
       report =
         InlineReport
           { reportInlinedSites = inSites final,
@@ -315,28 +335,9 @@ constructorWrappers decls =
 -- | Put a fresh copy of the body of each constructor wrapper of the
 -- declarations at its uses in an expression.
 expandWrappersIn :: [Decl] -> Expr -> State Int Expr
-expandWrappersIn decls = substitute
+expandWrappersIn decls = expandWrappersWith (`Map.lookup` wrappers)
   where
     wrappers = constructorWrappers decls
-    substitute expression =
-      case expression of
-        ExVar name
-          | Just body <- Map.lookup name wrappers -> state (`freshenExprFrom` body)
-          | otherwise -> pure expression
-        ExApp function argument -> ExApp <$> substitute function <*> substitute argument
-        ExTyApp function ty -> (`ExTyApp` ty) <$> substitute function
-        ExLam binder body -> ExLam binder <$> substitute body
-        ExTyLam binder body -> ExTyLam binder <$> substitute body
-        ExLet binding body -> ExLet <$> substituteBind binding <*> substitute body
-        ExRec bindings body -> ExRec <$> mapM substituteBind bindings <*> substitute body
-        ExCase scrutinee binder alternatives -> ExCase <$> substitute scrutinee <*> pure binder <*> mapM substituteAlt alternatives
-        ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> substitute scrutinee
-        ExCast body coercion -> (`ExCast` coercion) <$> substitute body
-        ExForeignCall call types arguments -> ExForeignCall call types <$> mapM substitute arguments
-        ExLit {} -> pure expression
-        ExCoercion {} -> pure expression
-    substituteBind binding = (\rhs -> binding {bindRhs = rhs}) <$> substitute (bindRhs binding)
-    substituteAlt alternative = (\rhs -> alternative {altRhs = rhs}) <$> substitute (altRhs alternative)
 
 -- | Put the body of each @INLINE@ dictionary application value at its uses.
 --
@@ -368,15 +369,11 @@ expandDictionaries decls
 -- 'expandDictionaries'.
 dictionaryValues :: [Decl] -> Map Name Expr
 dictionaryValues decls =
-      Map.fromList
-        [ (valName declaration, valBody declaration)
-        | DeclVal declaration <- decls,
-          isDictionaryType (valType declaration),
-          InlineAlways _ <- [valInline declaration],
-          (ExVar function, _ : _) <- [collectSpine (valBody declaration)],
-          not (isConstructorName function),
-          closedApplication (valBody declaration)
-        ]
+  Map.fromList
+    [ (valName declaration, valBody declaration)
+    | DeclVal declaration <- decls,
+      isDictionaryApplication declaration
+    ]
 
 -- | Put the application of each @INLINE@ dictionary application value of
 -- the declarations at its uses in an expression.
@@ -404,19 +401,6 @@ expandDictionariesIn decls = substitute
         ExCoercion {} -> expression
     substituteBind binding = binding {bindRhs = substitute (bindRhs binding)}
     substituteAlt alternative = alternative {altRhs = substitute (altRhs alternative)}
-
--- | Whether an expression applies top-level values to types and to other
--- top-level values only.
-closedApplication :: Expr -> Bool
-closedApplication expression =
-  case expression of
-    ExVar name ->
-      case nameOrigin name of
-        OriginTop {} -> True
-        OriginLocal {} -> False
-    ExTyApp function _ -> closedApplication function
-    ExApp function argument -> closedApplication function && closedApplication argument
-    _ -> False
 
 -- * Driver
 
@@ -449,6 +433,12 @@ data StableVisit = StableVisit
 
 data Inliner = Inliner
   { inEnv :: !TypeEnv,
+    -- | The offered bodies of the modules below the program.
+    inOffers :: !Offers,
+    -- | The environment of a walk that can copy an offered body: the
+    -- environment of the program, with the facts of the interfaces for
+    -- the names that such a copy brings.
+    inOfferEnv :: TypeEnv,
     inDecls :: !(Map Name ValDecl),
     inBodies :: !(Map Name Expr),
     inVersions :: !(Map Name Int),
@@ -557,10 +547,12 @@ data Inliner = Inliner
     inUnfoldingNames :: !(Set Name)
   }
 
-initialInliner :: InlineConfig -> TypeEnv -> [Decl] -> Map Name Expr -> Int -> Inliner
-initialInliner config env decls givenUnfoldings supply =
+initialInliner :: InlineConfig -> TypeEnv -> Offers -> [Decl] -> Map Name Expr -> Int -> Inliner
+initialInliner config env offers decls givenUnfoldings supply =
   Inliner
     { inEnv = env,
+      inOffers = offers,
+      inOfferEnv = if offersNull offers then env else unionTypeEnv env (offersEnv offers),
       inDecls = declarations,
       inBodies = bodies,
       inVersions = Map.map (const 0) bodies,
@@ -593,7 +585,7 @@ initialInliner config env decls givenUnfoldings supply =
       inRuleNames = lhsNames <> Set.unions [exprValueNames (ruleRhs rule) | entries <- Map.elems rules, rule <- entries],
       inSignatures = topLevelSignatures env decls,
       inSpecs = Map.union (Map.map snd aliases) (Map.map valInline declarations),
-      inDictionaryFunctions = Map.keysSet (Map.filter dictionaryFunction declarations),
+      inDictionaryFunctions = Map.keysSet (Map.filter (\declaration -> isDictionaryFunction (valType declaration) (valBody declaration)) declarations),
       inAliases = Map.map fst aliases,
       inRulesFired = 0,
       inKnownUsed = 0,
@@ -633,15 +625,6 @@ initialInliner config env decls givenUnfoldings supply =
       Set.unions [exprValueNames (ruleLhs rule) <> exprValueNames (ruleRhs rule) | DeclRule rule <- decls]
     escaping = roots <> Map.keysSet (Map.filter ((== Pub) . valVis) declarations)
     aliases = templateAliases (Map.withoutKeys declarations escaping) declarations
-    dictionaryFunction declaration =
-      functionArity (valBody declaration) > 0
-        && isDictionaryValueBody (valBody declaration)
-        && isDictionaryType (typeResult (valType declaration))
-    typeResult ty =
-      case ty of
-        TyForAll _ body -> typeResult body
-        TyFun _ _ _ result -> typeResult result
-        _ -> ty
 
 -- | The values without a pragma whose body only calls an @INLINE@ value
 -- with their own parameters, the template each one calls, and the pragma
@@ -767,7 +750,7 @@ inlineRound config st0 = shared `seq` List.foldl' level st0 levels
   where
     -- The walks of a level share the facts of the round. They are
     -- evaluated first, so that no two threads evaluate the same fact.
-    shared = evaluateTypeEnv (inEnv st0) `seq` evaluateSignatures (inSignatures st0) `seq` known `seq` knownVersions `seq` knownNames `seq` diverging `seq` blocked `seq` reducing `seq` inTemplates `seq` levelOf
+    shared = evaluateTypeEnv (inEnv st0) `seq` offerEnv `seq` evaluateSignatures (inSignatures st0) `seq` known `seq` knownVersions `seq` knownNames `seq` diverging `seq` blocked `seq` reducing `seq` inTemplates `seq` levelOf
     -- Here we want to include all bodies as nodes, even those that don't
     -- reference any other values.
     -- A value calls the values its unfolding names too, at each copy of
@@ -801,8 +784,19 @@ inlineRound config st0 = shared `seq` List.foldl' level st0 levels
     -- level.
     level st group =
       let names = filter walked (concatMap flattenSCC group)
-          decisions = parallelMap (decideValue config known knownVersions knownNames diverging blocked reducing inTemplates st) names
+          -- The arities for a walk that can copy an offered body. The
+          -- arities of the program change in each level. The union does
+          -- work only for the values of the program.
+          offerArities
+            | usesOffers = Map.union (inBodyArities st) (offersArities (inOffers st))
+            | otherwise = inBodyArities st
+          decisions = offerArities `seq` parallelMap (decideValue config known knownVersions knownNames diverging blocked reducing inTemplates offerArities st) names
        in List.foldl' (\current (name, decision) -> applyDecision config current name decision) st (zip names decisions)
+    -- The walks of a level share this environment too.
+    offerEnv
+      | usesOffers = evaluateTypeEnv (inOfferEnv st0) `seq` ()
+      | otherwise = ()
+    usesOffers = policyOfferedBodies (inlinePolicy config) && not (offersNull (inOffers st0))
     walked name = policyWalkImported (inlinePolicy config) || Set.notMember name (inlineImported config)
     known = knownValues st0
     -- Known values use the round-start bodies, so their versions must match.
@@ -896,8 +890,8 @@ copiedReferences st name
 -- that it references. The decision holds the walk and the facts of the
 -- new body, so that the thread that decides also does the work. See
 -- 'applyDecision'.
-decideValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Inliner -> Name -> Decision
-decideValue config known knownVersions knownNames diverging blocked reducing inTemplates st name
+decideValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Map Name Int -> Inliner -> Name -> Decision
+decideValue config known knownVersions knownNames diverging blocked reducing inTemplates offerArities st name
   | name `Set.member` inDead st = DecisionNone
   | otherwise =
       case Map.lookup name (inBodies st) of
@@ -1023,6 +1017,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
               skip =
                 Map.null candidates
                   && Map.null known
+                  && not (takesOffers && any offered (MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))))
                   && not (hasLocalCandidate body)
                   && not (hasLiteralPrimitiveCall body)
                   && not (any (`Map.member` inRules st) (Set.toList (exprValueNames body)))
@@ -1034,7 +1029,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                     else
                       let simpl =
                             Simpl
-                              { spEnv = inEnv st,
+                              { spEnv = if takesOffers then inOfferEnv st else inEnv st,
                                 spInline = candidates,
                                 spLocals = Map.empty,
                                 spLocalUsers = MonoidMap.empty,
@@ -1059,7 +1054,9 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                                 spCandidateUsers = MonoidMap.empty,
                                 spFacts = emptyFacts,
                                 spEscapes = True,
-                                spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
+                                spOfferSites = takesOffers,
+                                spOfferPath = Set.empty,
+                                spFixed = SimplFixed {spKnown = known, spArity = if takesOffers then offerArities else arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config, spOffers = if takesOffers then offerLookup config st else noOffers}
                               }
                           (walked, simplState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance exemptAllowance)
                           changed = walked /= body
@@ -1078,6 +1075,15 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
   where
     policy = inlinePolicy config
     arities = inBodyArities st
+    offers = inOffers st
+    -- The walk of a value that came from an interface takes offered
+    -- bodies too. Such a value is not code of the module, but its sites
+    -- copy its body. With the offered bodies, its walk makes that body
+    -- ready one time. Without them, each site of the module did the same
+    -- work again in its copy. On the packages that ListLike needs, the
+    -- optimizer then took 7% more time.
+    takesOffers = policyOfferedBodies policy && not (offersNull offers)
+    offered used = Map.member used (offersValues offers) || Map.member used (offersRules offers)
     -- A removable value whose every use is a call that inlining takes
     -- goes away once every site holds a copy. When the copies together
     -- are no larger than the value, every site takes it. A use that is
@@ -1093,6 +1099,44 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                calls = MonoidMap.get callee (inCalls st)
             in calls >= uses && uses * (size - 1) - (size + 1) <= 0
     removable callee = callee `Set.notMember` inRoots st
+
+-- | The offered bodies that a walk can use, under the policy and the
+-- phase of the pass. A name that the program declared when the pass
+-- began gets nothing here: the program has its body, and the candidates
+-- and the known values of the walk decide it.
+--
+-- A site of an offered body is decided as a requested site or a measured
+-- site. The body is the body of the source, as the unfolding of an
+-- @INLINE@ value is.
+offerLookup :: InlineConfig -> Inliner -> OfferLookup
+offerLookup config st =
+  OfferLookup
+    { offerCandidate = \callee -> do
+        value <- undeclared callee
+        let spec = valInline (offeredDecl value)
+            requested = inliningRequested phase spec
+            guidance = offeredGuidance value
+            size = guidanceSize guidance
+        if inliningAllowed phase spec
+          && offeredCopies value
+          && (requested || size <= policyCalleeLimit (inlinePolicy config))
+          -- A copy of a large value that diverges only brings the code
+          -- of its error into the caller.
+          && (size <= divergingCopyLimit || null (offeredDiverging value))
+          then Just (Candidate (offeredBody value) (if requested then SitesRequested else SitesMeasured) requested guidance)
+          else Nothing,
+      offerKnown = \callee -> do
+        value <- undeclared callee
+        if offeredKnown value then Just (offeredBody value) else Nothing,
+      offerRules = \ruleHead -> filter (ruleActiveIn phase . ruleActivation) (Map.findWithDefault [] ruleHead (offersRules offers)),
+      offerRuleNames = \callee -> any (ruleActiveIn phase) (Map.findWithDefault [] callee (offersRuleNames offers))
+    }
+  where
+    phase = inlinePhase config
+    offers = inOffers st
+    undeclared callee
+      | Map.member callee (inDecls st) = Nothing
+      | otherwise = Map.lookup callee (offersValues offers)
 
 -- | What the visit of a value decided. See 'decideValue'.
 data Decision

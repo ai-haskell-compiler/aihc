@@ -29,7 +29,11 @@
 --   program reaches. Each declaration keeps its visibility.
 -- * 'stripInterfaces' removes them again, after the passes.
 --
--- The passes read no interface. An imported public value stays public.
+-- The graft gives only the bodies near the values of a program. The
+-- inliner gets each other offered body by its name, when a site names
+-- it. See 'indexOffers' and "Aihc.Fc.Offers".
+--
+-- No other pass reads an interface. An imported public value stays public.
 -- Its source module keeps the original code, so its copy has the full cost.
 -- A pass can make a specialized copy in the consumer module.
 -- See 'Aihc.Fc.Name.derivedTopName'.
@@ -48,6 +52,7 @@ module Aihc.Fc.Interface
     extendInterfaceSearch,
     InterfaceIndex,
     interfaceIndex,
+    indexOffers,
     graftIndexed,
     graftMore,
     stripInterfaces,
@@ -58,6 +63,7 @@ import Aihc.Fc.Demand (Signature (..), isStrict, topLevelSignatures)
 import Aihc.Fc.Imports (declTopReferences, exprReferences, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
+import Aihc.Fc.Offers (Offers, unitOffers)
 import Aihc.Fc.Rules (ruleHeadName)
 import Aihc.Fc.Simplify (isDictionaryType, isDictionaryValueBody, isInlinable, isTrivial)
 import Aihc.Fc.Size (exprSize)
@@ -519,7 +525,11 @@ data InterfaceIndex = InterfaceIndex
     -- rule without a head does not come in.
     indexRules :: !(Map.Map Name [IndexedRule]),
     -- | The strict parameters of the values of the interfaces.
-    indexStrictParameters :: !(Map.Map Name [Bool])
+    indexStrictParameters :: !(Map.Map Name [Bool]),
+    -- | The offered bodies of the interfaces as an environment, for the
+    -- bodies that the graft does not give. See "Aihc.Fc.Offers". The
+    -- field is lazy: only a pass that copies bodies reads it.
+    indexOffers :: Offers
   }
 
 data IndexedInterface = IndexedInterface
@@ -547,21 +557,26 @@ interfaceIndex :: PackageId -> [Program] -> InterfaceIndex
 interfaceIndex primPackage interfaces =
   InterfaceIndex
     { indexInterfaces = [IndexedInterface number interface (typeEnvFromProgram primPackage interface) | (number, interface) <- numbered],
-      indexOffered = Map.unionsWith joinOffers [Map.fromList [(valName declaration, offer number declaration) | DeclVal declaration <- programDecls interface] | (number, interface) <- numbered],
+      indexOffered = offeredValues,
       indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (exprValueNames (ruleRhs rule))]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
-      indexStrictParameters = Map.unions [importStrictParameters (programImports interface) | interface <- interfaces]
+      indexStrictParameters = Map.unions [importStrictParameters (programImports interface) | interface <- interfaces],
+      indexOffers = unitOffers primPackage interfaces (Map.map (\found -> (offerDecl found, offerNames found)) offeredValues)
     }
   where
     numbered = zip [0 ..] interfaces
+    offeredValues = Map.unionsWith joinOffers [Map.fromList [(valName declaration, offer number declaration) | DeclVal declaration <- programDecls interface] | (number, interface) <- numbered]
     offer number declaration = Offer declaration (exprValueNames (valBody declaration)) [number]
     -- The first interface gives the declaration.
     joinOffers first later = first {offerSources = offerSources first <> offerSources later}
 
 -- | The depth of a graft. A value that the program names has depth one.
 -- A value that the body of a depth-one value names has depth two. The
--- inliner takes its candidates from the same two levels: the values that
--- a body names, and the values that their bodies name. Thus a deeper
--- value is not a candidate of any site yet.
+-- inliner takes the candidates of a walk from the same two levels: the
+-- values that a body names, and the values that their bodies name.
+--
+-- The depth limits the declarations that the passes walk. It does not
+-- limit the depth of a chain of copies: a site that names a deeper value
+-- gets its offered body from 'indexOffers'.
 graftDepth :: Int
 graftDepth = 2
 

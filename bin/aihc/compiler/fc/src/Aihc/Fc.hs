@@ -62,6 +62,7 @@ module Aihc.Fc
     Unfoldings,
     startPasses,
     runPass,
+    runGraftedPass,
     runPasses,
     runGraftedPasses,
     graftBeforePass,
@@ -100,7 +101,7 @@ import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
 import Aihc.Fc.Origins (declaredHome)
 import Aihc.Fc.Parser (FcParseError, parseProgram, renderParseError)
-import Aihc.Fc.Pass (Pass (..), PassEnv (..), PassReport (..), PassState (..), Unfoldings, finishPasses, forcePassState, graftBeforePass, moduleEnv, passCopiesBodies, passName, programEnv, runGraftedPasses, runPass, runPasses, startPasses)
+import Aihc.Fc.Pass (Pass (..), PassEnv (..), PassReport (..), PassState (..), Unfoldings, finishPasses, forcePassState, graftBeforePass, moduleEnv, passCopiesBodies, passName, programEnv, runGraftedPass, runGraftedPasses, runPass, runPasses, startPasses)
 import Aihc.Fc.Pretty (renderProgram, renderProgramSections)
 import Aihc.Fc.Remark
 import Aihc.Fc.Prune (dropRules, foreignExportNames, pruneProgram)
