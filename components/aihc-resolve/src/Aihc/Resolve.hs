@@ -1644,7 +1644,7 @@ resolveExpr expr =
 -- | Whether the resolver resolves a declaration of a declaration quote:
 -- a value binding, a type signature, an instance, a standalone deriving
 -- declaration, a data declaration, a newtype declaration, a data family,
--- or a data instance.
+-- a data instance, or an inline pragma.
 resolvedQuoteDecl :: Decl -> Bool
 resolvedQuoteDecl decl =
   case snd (peelDeclSpan decl) of
@@ -1656,6 +1656,7 @@ resolvedQuoteDecl decl =
     DeclNewtype {} -> True
     DeclDataFamilyDecl {} -> True
     DeclDataFamilyInst {} -> True
+    DeclPragma Pragma {pragmaType = PragmaInline {}} -> True
     _ -> False
 
 -- | The local binders of the data declarations, the newtype declarations,
