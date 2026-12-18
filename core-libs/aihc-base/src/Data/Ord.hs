@@ -11,7 +11,7 @@ module Data.Ord
 where
 
 import Foreign.Storable (Storable)
-import GHC.Read (expectP, parens, readListDefault, readListPrecDefault)
+import GHC.Read (Read (..), expectP, parens, readListDefault, readListPrecDefault)
 import GHC.Read.Lex (Lexeme (..))
 import Text.ParserCombinators.ReadPrec (prec, step)
 import Prelude
