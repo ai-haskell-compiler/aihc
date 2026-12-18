@@ -470,8 +470,25 @@ solveImplication impl = do
   -- new@ solve @t0@.
   unless (null equalityWanteds) $
     withGivenPredicates givenPredicates (improveImplicationWanteds givenPredicates dictionaryWanteds)
-  deferredDictionaries <- concat <$> mapM (solveWantedWithGivens skolems givenPredicates givenEqs) dictionaryWanteds
-  pure (deferredEqualities <> deferredDictionaries)
+  -- The name of an implicit parameter determines its type, so a solved
+  -- implicit parameter wanted can solve a meta variable of a class wanted.
+  -- Thus the implicit parameters come first, and the improvement runs
+  -- again after them. In @haskell-gi-base@, the match on @Bind@ gives
+  -- @?_haskell_gi_modelProxy :: ModelProxy model@ and @PathFieldAccess
+  -- components model outType@. The wanted @?_haskell_gi_modelProxy ::
+  -- ModelProxy t1@ solves @t1 := model@. Only then does the dependency
+  -- @path model -> val@ of the given solve @t0@ in the wanted
+  -- @PathFieldAccess components t1 t0@.
+  let (implicitWanteds, otherWanteds) = partition isImplicitParameter dictionaryWanteds
+  deferredImplicits <- concat <$> mapM (solveWantedWithGivens skolems givenPredicates givenEqs) implicitWanteds
+  unless (null implicitWanteds) $
+    withGivenPredicates givenPredicates (improveImplicationWanteds givenPredicates otherWanteds)
+  deferredDictionaries <- concat <$> mapM (solveWantedWithGivens skolems givenPredicates givenEqs) otherWanteds
+  pure (deferredEqualities <> deferredImplicits <> deferredDictionaries)
+  where
+    isImplicitParameter ct = case ctPred ct of
+      IParamPred {} -> True
+      _ -> False
 
 -- | A wanted that leaves an implication keeps the givens of it.
 withBranchGivens :: Implication -> Ct -> Ct

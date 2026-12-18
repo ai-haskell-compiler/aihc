@@ -1,0 +1,17 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE FunctionalDependencies, GADTs, ImplicitParams #-}
+  module Test where
+  class C a b | a -> b where
+    get :: a -> b
+  class D b where
+    use :: b -> ()
+  newtype MP a = MP a
+  data Op where
+    Bind :: (?mp :: MP a, C a b, D b) => Op
+  construct :: Op -> ()
+  construct Bind = case ?mp of MP m -> use (get m)
+typechecks: [true]
+status: pass
+reason: The given implicit parameter of a GADT match solves the type of the wanted one. The functional dependency of the given class constraint then solves the result type of get, as in GHC (see haskell-gi-base Data.GI.Base.GObject).
