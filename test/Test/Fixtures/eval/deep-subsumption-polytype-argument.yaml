@@ -1,0 +1,24 @@
+extensions:
+  - RankNTypes
+modules:
+  - |
+    module Test where
+
+    import Prelude
+
+    newtype Map v w = Map (forall s. v s -> w s)
+
+    data B s = B {label :: forall t. Maybe t}
+
+    apply :: Map v w -> v s -> w s
+    apply (Map f) = f
+
+    answer :: Bool
+    answer = case apply (Map label) (B Nothing :: B Int) of
+      Nothing -> True
+      Just n -> n == (0 :: Int)
+expression: answer
+output: |
+  True
+status: pass
+reason: Deep subsumption, as in GHC with Haskell2010. The argument label of Map has the type B s -> forall t. Maybe t. The expected type is forall s. v s -> w s, thus the result of the function type is instantiated under the skolem s.
