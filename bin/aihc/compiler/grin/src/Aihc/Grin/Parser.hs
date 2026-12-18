@@ -734,6 +734,7 @@ foreignType =
       GrinForeignFloat <$ keyword "float",
       GrinForeignDouble <$ keyword "double",
       GrinForeignAddr <$ keyword "addr",
+      GrinForeignHeapObject <$ keyword "heap",
       GrinForeignClosure <$ keyword "closure",
       GrinForeignVoid <$ keyword "void"
     ]

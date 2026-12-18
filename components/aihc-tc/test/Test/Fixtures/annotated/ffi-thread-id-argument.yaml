@@ -1,0 +1,35 @@
+annotated:
+- |-
+  module Test where
+
+  data ThreadId#
+       └─ type: Type
+  data Word64#
+       └─ type: Type
+  data Word64 = W64# Word64#
+       │        └─ type: Word64# → Word64
+       └─ type: Type
+  newtype CULLong = CULLong Word64
+          │         └─ type: Word64 → CULLong
+          └─ type: Type
+
+  foreign import ccall unsafe "rts_getThreadId"
+  └─ type: ThreadId# → CULLong
+    c_getThreadId :: ThreadId# -> CULLong
+extensions:
+- ForeignFunctionInterface
+- MagicHash
+- UnliftedFFITypes
+modules:
+- |
+  module Test where
+
+  data ThreadId#
+  data Word64#
+  data Word64 = W64# Word64#
+  newtype CULLong = CULLong Word64
+
+  foreign import ccall unsafe "rts_getThreadId"
+    c_getThreadId :: ThreadId# -> CULLong
+reason: an unsafe ccall accepts a ThreadId# argument, as GHC base uses for rts_getThreadId
+status: pass

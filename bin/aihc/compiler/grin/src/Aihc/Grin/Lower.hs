@@ -865,13 +865,13 @@ adaptForeignOperands env axioms constructors operands continuation = go [] opera
   where
     go values [] = extract [] (reverse values)
     go values (((sourceType, value), expectedRep) : rest)
-      | grinValueRuntimeRep value == expectedRep = go (value : values) rest
+      | grinValueRuntimeRep value == expectedRep = go ((value, False) : values) rest
       -- Defer payload addresses until all other operands are ready.
-      | isByteArrayOperand value expectedRep = go (value : values) rest
+      | isByteArrayOperand value expectedRep = go ((value, True) : values) rest
       -- An unboxed argument that C takes at another width, such as a Char#.
       | isJust (widthAdapter (grinValueRuntimeRep value) expectedRep) =
           adaptForeignWidth (grinValueRuntimeRep value) expectedRep value $ \converted ->
-            go (converted : values) rest
+            go ((converted, False) : values) rest
       -- A Bool argument is the index of its constructor: False is 0 and
       -- True is 1.
       | isLiftedRuntimeRep (grinValueRuntimeRep value),
@@ -881,7 +881,7 @@ adaptForeignOperands env axioms constructors operands continuation = go [] opera
           evaluated <- freshVar "foreign_box" liftedGrinRep
           caseBinder <- freshVar "foreign_box_case" liftedGrinRep
           index <- freshVar "foreign_index" expectedRep
-          body <- go (GrinVarValue index : values) rest
+          body <- go ((GrinVarValue index, False) : values) rest
           let literal = GrinConstant . pure . GrinLitValue . GrinLitInt expectedRep
           pure
             ( GrinBind
@@ -904,7 +904,7 @@ adaptForeignOperands env axioms constructors operands continuation = go [] opera
           caseBinder <- freshVar "foreign_box_case" liftedGrinRep
           field <- freshVar "foreign_field" fieldRep
           body <- adaptForeignWidth fieldRep expectedRep (GrinVarValue field) $ \converted ->
-            go (converted : values) rest
+            go ((converted, False) : values) rest
           pure
             ( GrinBind
                 [evaluated]
@@ -917,8 +917,10 @@ adaptForeignOperands env axioms constructors operands continuation = go [] opera
             )
       | otherwise = throwLower ("GRIN cannot adapt a foreign argument representation: " <> show sourceType)
     extract addresses [] = continuation (reverse addresses)
-    extract addresses (value : rest)
-      | grinValueRuntimeRep value == BoxedRep Unlifted = do
+    -- A byte array gives the address of its payload. Another unlifted heap
+    -- object, such as a ThreadId#, is already the value that C takes.
+    extract addresses ((value, payload) : rest)
+      | payload = do
           declarePrimitive (GrinVar byteArrayContentsPrimitive (-2000000000 + 1) AddrRep, 1)
           contents <- freshVar "foreign_contents" AddrRep
           body <- extract (GrinVarValue contents : addresses) rest
@@ -2798,6 +2800,7 @@ lowerForeignType foreignType =
     Fc.CAbiFloat -> GrinForeignFloat
     Fc.CAbiDouble -> GrinForeignDouble
     Fc.CAbiAddr -> GrinForeignAddr
+    Fc.CAbiHeapObject -> GrinForeignHeapObject
     Fc.CAbiVoid -> GrinForeignVoid
 
 splitFunctionType :: Fc.Type -> Either String ([Fc.Type], Fc.Type)

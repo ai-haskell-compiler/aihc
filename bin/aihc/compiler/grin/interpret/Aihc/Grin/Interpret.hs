@@ -100,6 +100,10 @@ data InterpretError
   | -- | The control stack did not hold the entry a return expected.
     InterpretControlStack !Text
   | InterpretForeignCallbackUnsupported
+  | -- | A foreign call takes or gives an unlifted heap object, such as a
+    -- ThreadId#. The interpreter keeps heap objects in Haskell, so C cannot
+    -- read them.
+    InterpretForeignHeapObjectUnsupported !Text
   | InterpretCpsExpression !GrinExpr
   | InterpretProcessExit !Integer
   | InterpretRaisedException !Text
@@ -3060,6 +3064,13 @@ callForeign foreignCall arguments
       throwInterpret InterpretForeignCallbackUnsupported
   | isAddressTarget (grinForeignCallTarget foreignCall) =
       (: []) . RuntimeAddress . castFunPtrToPtr <$> lookupForeignFunction foreignCall
+  -- The interpreter keeps a thread in Haskell, so it reads the number of
+  -- the thread as the C runtime does.
+  | symbol == "rts_getThreadId",
+    [thread] <- arguments = do
+      threadId <- expectThreadPrimitiveArgument symbol thread
+      let resultRep = foreignTypeRuntimeRep (grinForeignResultType (grinForeignCallSignature foreignCall))
+      pure [RuntimeLit (GrinLitInt resultRep (toInteger threadId))]
   | symbol == "aihc_io_stdin",
     [] <- arguments =
       (: []) . RuntimeIOHandle . GrinIOHandle 0 . programStdin <$> getsMachine machineStreams
@@ -3222,6 +3233,7 @@ callForeign foreignCall arguments
         GrinForeignAddr ->
           (: []) . RuntimeAddress <$> liftEvalIO (callFFI functionPointer retPtr marshalledArguments)
         GrinForeignClosure -> throwInterpret InterpretForeignCallbackUnsupported
+        GrinForeignHeapObject -> throwInterpret (InterpretForeignHeapObjectUnsupported symbol)
         GrinForeignVoid -> do
           liftEvalIO (callFFI functionPointer retVoid marshalledArguments)
           pure []
@@ -3569,6 +3581,7 @@ marshalForeignArgument symbol foreignType argument =
         RuntimeAddress pointer -> pure (argPtr pointer)
         other -> throwInterpret (InterpretForeignTypeError symbol other)
     GrinForeignClosure -> throwInterpret (InterpretForeignTypeError symbol argument)
+    GrinForeignHeapObject -> throwInterpret (InterpretForeignHeapObjectUnsupported symbol)
     GrinForeignVoid -> throwInterpret (InterpretForeignTypeError symbol argument)
   where
     integerArgument make = make <$> expectForeignLiteral symbol (foreignTypeRuntimeRep foreignType) argument

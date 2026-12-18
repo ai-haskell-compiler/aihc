@@ -325,6 +325,7 @@ cAbiType =
       keyword "Float" $> CAbiFloat,
       keyword "Double" $> CAbiDouble,
       keyword "Addr" $> CAbiAddr,
+      keyword "HeapObject" $> CAbiHeapObject,
       keyword "Void" $> CAbiVoid
     ]
 

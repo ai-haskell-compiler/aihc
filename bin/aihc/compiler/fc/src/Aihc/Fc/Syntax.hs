@@ -559,6 +559,9 @@ data CAbiType
   | CAbiFloat
   | CAbiDouble
   | CAbiAddr
+  | -- | The address of an unlifted heap object, such as a @ThreadId#@. Only
+    -- an argument of an unsafe call can have it.
+    CAbiHeapObject
   | -- | The result of a C procedure, which has no value.
     CAbiVoid
   deriving stock (Eq, Ord, Show, Read, Enum, Bounded, Generic)
