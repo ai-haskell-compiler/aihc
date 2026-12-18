@@ -1,0 +1,102 @@
+extensions:
+- MagicHash
+- KindSignatures
+- ExplicitForAll
+modules:
+- |
+  module Test (check, verify) where
+
+  import GHC.Prim (raise#, (+#))
+  import GHC.Types (Int (..), RuntimeRep, TYPE)
+
+  data Box a = Box !a
+
+  data Message a = Message (Box a) Int Int Int
+
+  failWith :: forall (r :: RuntimeRep) (a :: TYPE r) b. Message b -> a
+  failWith message = raise# message
+
+  plus :: Int -> Int -> Int
+  plus (I# x) (I# y) = I# (x +# y)
+  {-# NOINLINE plus #-}
+
+  check :: Box a -> Int -> Int
+  check (Box value) n = case n of
+    I# 0# -> failWith (Message (Box value) (plus n n) (plus n (plus n n)) n)
+    _ -> n
+
+  verify :: Box a -> Int -> Int
+  verify (Box value) n = case n of
+    I# 1# -> failWith (Message (Box value) (plus n n) (plus n (plus n n)) n)
+    _ -> n
+passes:
+- inline: shrink
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    raise# = 2.vraise# :: ∀(a : tRuntimeRep) (b : sType) (c : tTYPE a). FUN @sLiftedRep @a b c
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tBox (a : sType) :: sType {
+    pub strict [0] 1.cBox :: ∀(a : sType). a → tBox a
+  }
+
+  type 1.tMessage (a : sType) :: sType {
+    pub 1.cMessage :: ∀(a : sType). tBox a → tInt → tInt → tInt → tMessage a
+  }
+
+  val 1.vplus noinline :: tInt → tInt → tInt
+    = λ(x : tInt) (y : tInt).
+      let! cI# (x{1} : tInt#) = x;
+      let! cI# (y{1} : tInt#) = y;
+      cI# (prim +# x{1} y{1})
+
+  pub val 1.vcheck :: ∀(a : sType). tBox a → tInt → tInt
+    = Λ(a : sType). λ(x : tBox a) (y : tInt).
+      let! cBox (value : a) = x;
+      let! cI# (_pat : tInt#) = y;
+      case _pat of {
+        0#cIntRep →
+          vcheck$error$0 @a y value;
+        _ →
+          y
+      }
+
+  pub val 1.vverify :: ∀(a : sType). tBox a → tInt → tInt
+    = Λ(a : sType). λ(x : tBox a) (y : tInt).
+      let! cBox (value : a) = x;
+      let! cI# (_pat : tInt#) = y;
+      case _pat of {
+        1#cIntRep →
+          vcheck$error$0 @a y value;
+        _ →
+          y
+      }
+
+  val 1.vcheck$error$0 noinline :: ∀(a : sType). tInt → a → tInt
+    = Λ(a : sType). λ(y : tInt) (value : a).
+      let! _ = value;
+      prim raise# @sLiftedRep @(tMessage a) @tInt (cMessage @a (cBox @a value) (vplus y y) (vplus y (vplus y y)) y)
+status: pass
+reason: A diverging call can give to a strict field a variable that the code evaluated before the call. 'floatBottoms' moved such a call into a new function, and the variable became a parameter of that function. The parameter was not known to have a value, so the System FC lint failed with UnevaluatedStrictField. Now the new function evaluates the parameter first.

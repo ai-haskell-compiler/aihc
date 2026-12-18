@@ -296,6 +296,7 @@ library
     Aihc.Fc.Size
     Aihc.Fc.Specialise
     Aihc.Fc.StateToken
+    Aihc.Fc.StrictField
     Aihc.Fc.SuperSpecialise
     Aihc.Fc.Syntax
     Aihc.Fc.Tidy

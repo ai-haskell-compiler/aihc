@@ -10,6 +10,7 @@ module Aihc.Fc.Views
     exprMentionsAny,
     exprMentions,
     maxLocalUnique,
+    functionArity,
   )
 where
 
@@ -190,3 +191,12 @@ maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
       CoRight inner -> coercion acc inner
       CoTyConApp name arguments -> many coercion (nameUnique acc name) arguments
       CoAxiom name arguments -> many (ty False) (nameUnique acc name) arguments
+
+-- | The number of value lambdas at the start of an expression. A type
+-- lambda does not count.
+functionArity :: Expr -> Int
+functionArity expr =
+  case expr of
+    ExLam _ body -> 1 + functionArity body
+    ExTyLam _ body -> functionArity body
+    _ -> 0
