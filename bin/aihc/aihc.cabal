@@ -89,6 +89,7 @@ extra-source-files:
   test/Test/Fixtures/build/source-directories/SumProducer.hs
   test/Test/Fixtures/build/splice-local-package/quoter/quoter.cabal
   test/Test/Fixtures/build/splice-local-package/quoter/src/Quoter.hs
+  test/Test/Fixtures/build/splice-local-package/quoter/src/Quoter/Number.hs
   test/Test/Fixtures/build/splice-local-package/user/app/Main.hs
   test/Test/Fixtures/build/splice-local-package/user/user.cabal
   test/Test/Fixtures/build/splice-own-library/app/Main.hs

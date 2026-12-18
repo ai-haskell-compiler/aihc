@@ -27,6 +27,7 @@ module Aihc.Th.Splices
     SpliceResult (..),
     moduleSplices,
     expressionHasSplice,
+    quasiQuoteSplices,
     moduleHasTypedSplice,
     moduleSpliceSpans,
     replaceModuleSplices,
@@ -237,6 +238,23 @@ expressionHasSplice body = getAny (execState (traverseSplicesAt expression typeS
     declaration _ decl _ = found [decl]
     found :: a -> State Any a
     found value = value <$ put (Any True)
+
+-- | Change each quasi-quote in an expression into its splice: the
+-- splice that 'moduleSplices' gives for it. The function also changes the
+-- quasi-quotes in the bodies of the splices. Name resolution does not
+-- resolve the quasi-quoter of a quasi-quote. In the splice form, the
+-- quasi-quoter is a variable, and name resolution finds its import.
+-- A declaration splice does not change.
+quasiQuoteSplices :: Expr -> Expr
+quasiQuoteSplices = runIdentity . traverseSplicesAt expression typeSplice patternSplice declaration
+  where
+    expression _ typed body =
+      pure $ case typed of
+        Just original -> ETHTypedSplice (quasiQuoteSplices original)
+        Nothing -> ETHSplice (quasiQuoteSplices body)
+    typeSplice _ body = pure (TSplice (quasiQuoteSplices body))
+    patternSplice _ body = pure (PSplice (quasiQuoteSplices body))
+    declaration _ decl _ = pure [decl]
 
 -- | Put one result in the position of each splice, in the order of
 -- 'moduleSplices'. An expression gets parentheses, because it takes the

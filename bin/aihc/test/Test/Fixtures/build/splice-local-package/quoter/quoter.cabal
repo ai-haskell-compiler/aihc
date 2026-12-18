@@ -5,7 +5,10 @@ build-type: Simple
 
 -- A local package with a function that a splice of the package user calls.
 library
-  exposed-modules: Quoter
+  exposed-modules:
+    Quoter
+    Quoter.Number
+
   hs-source-dirs: src
   build-depends:
     base,
