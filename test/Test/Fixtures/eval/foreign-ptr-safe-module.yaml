@@ -1,0 +1,22 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Word (Word8)
+    import Foreign.ForeignPtr.Safe
+    import Foreign.Marshal.Safe (free)
+    import Foreign.Ptr (nullPtr)
+
+    main :: IO ()
+    main = do
+      pointer <- newForeignPtr_ nullPtr :: IO (ForeignPtr Word8)
+      withForeignPtr pointer print
+      touchForeignPtr pointer
+      free nullPtr
+expression: main
+stdout: |
+  0x0000000000000000
+output: |
+  ()
+status: pass
+reason: base gives the old Foreign.ForeignPtr.Safe and Foreign.Marshal.Safe modules, which re-export the safe foreign pointer and marshalling functions
