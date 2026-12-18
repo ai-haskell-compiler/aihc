@@ -1,0 +1,20 @@
+modules:
+  - |
+    module Test where
+
+    import Data.List (List)
+    import Prelude
+
+    -- Since base-4.20, Data.List exports the type List.
+    pairs :: List Int
+    pairs = [1, 2, 3]
+
+    main :: IO ()
+    main = print pairs
+stdout: |
+  [1,2,3]
+output: |
+  ()
+expression: main
+status: pass
+reason: Data.List exports the type List, as in base-4.20 and later
