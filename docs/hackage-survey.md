@@ -32,11 +32,11 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 488
+- Packages that compile with aihc: 484
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 232
+- Packages whose test suites pass with aihc: 231
 - Packages whose test suites fail with aihc: 34
-- Packages whose test suites fail with GHC: 66
+- Packages whose test suites fail with GHC: 65
 
 ## Packages that compile with GHC
 
@@ -49,7 +49,7 @@ compile again the packages that failed with aihc, give the option
 | Chart | 1.9.5 | pass | none |  |
 | Chart-diagrams | 1.9.5.1 | pass | none |  |
 | Diff | 2.0.1 | pass | pass |  |
-| GLFW-b | 3.3.9.1 | pass | ghc fail |  |
+| GLFW-b | 3.3.9.1 | fail | - | error: In file included from GLFW.hsc:9: |
 | GLUT | 2.7.0.16 | pass | none |  |
 | Glob | 0.10.2 | pass | pass |  |
 | HTF | 0.15.0.2 | pass | ghc fail |  |
@@ -163,7 +163,7 @@ compile again the packages that failed with aihc, give the option
 | copilot-language | 4.8.2 | fail | - | In copilot-interpreter-4.8.2: FC lint failed after inline grow [1] Copilot.Interpret.Render: |
 | copilot-libraries | 4.8.2 | fail | - | In parameterized-utils-2.1.11.0: FC lint failed after specialise top Data.Parameterized.Vector: |
 | cpphs | 1.20.10 | pass | none |  |
-| cql-io | 2.0.0 | pass | - |  |
+| cql-io | 2.0.0 | fail | - | In cql-io-2.0.0: FC lint failed after simplify [1] Database.CQL.IO.Connection: |
 | criterion | 1.6.5.0 | pass | fail | Test suite sanity: FAIL (exit code 1) |
 | crypto-api | 0.13.3 | pass | none |  |
 | cryptol | 3.6.0 | fail | - | error: Types.hsc:1:10: fatal error: 'ghc-gmp.h' file not found |
@@ -192,7 +192,7 @@ compile again the packages that failed with aihc, give the option
 | dhall | 1.42.3 | pass | ghc fail |  |
 | diagrams-contrib | 1.4.8 | pass | pass |  |
 | diagrams-core | 1.5.1.2 | pass | none |  |
-| diagrams-lib | 1.6.1 | pass | pass |  |
+| diagrams-lib | 1.6.1 | fail | - | timed out after 1800 seconds |
 | diagrams-postscript | 1.5.3 | pass | none |  |
 | diagrams-rasterific | 1.5.0.1 | pass | pass |  |
 | digest | 0.0.2.1 | pass | none |  |
@@ -423,7 +423,7 @@ compile again the packages that failed with aihc, give the option
 | semigroups | 0.20.1 | pass | none |  |
 | serialise | 0.3.0.0 | pass | fail | tests/Tests/Serialise.hs:243:9: error: unsolved constraint Show (ZipList Int) |
 | servant | 0.20.3.0 | pass | pass |  |
-| servant-auth-server | 0.4.10.0 | pass | - |  |
+| servant-auth-server | 0.4.10.0 | fail | - | In http2-5.4.14: FC lint failed after simplify [0] Network.HTTP2.H2.Receiver: |
 | servant-blaze | 0.9.1 | pass | pass |  |
 | servant-client | 0.20.3.0 | pass | pass |  |
 | servant-client-core | 0.20.3.0 | pass | pass |  |
