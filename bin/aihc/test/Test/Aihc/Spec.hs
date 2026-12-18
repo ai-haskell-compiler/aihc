@@ -166,6 +166,7 @@ tests =
                        testCase "compiles cxx-sources and links the C++ standard library" (test_buildCxxSources coreStore),
                        testCase "assembles asm-sources and links their objects" (test_buildAsmSources coreStore),
                        testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
+                       testCase "copies a stable pointer and frees function pointers from C code" (test_buildStablePtrCopy coreStore),
                        testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                        testCase "gives the source of a value to whereFrom with --info-table-map" (test_buildInfoTableMap coreStore),
                        testCase "counts the tick boxes of a program with --coverage" (test_buildCoverage coreStore),
@@ -2681,6 +2682,61 @@ test_buildForeignExport getStore = do
     assertEqual "callback exit status" ExitSuccess status
     assertEqual "callback stdout" "142\n(500000500000,5050)\n" stdout
     assertEqual "callback stderr" "" stderr
+
+-- The C code of a package copies a stable pointer with @getStablePtr
+-- (deRefStablePtr p)@ and frees wrapper function pointers with
+-- @hs_free_fun_ptr@ and @freeHaskellFunctionPtr@, as the csrc of
+-- haskell-gi-base does. The copy keeps the value after a free of the
+-- original, and the free of the copy then frees the entry.
+test_buildStablePtrCopy :: IO SeedStore -> Assertion
+test_buildStablePtrCopy getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/rts-stable-ptr-copy"
+  withSandbox getStore "aihc-build-rts-stable-ptr-copy" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildCoverage = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildEngineImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    assertEqual "built executables" [targetRoot </> "bin" </> "copy"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (targetRoot </> "bin" </> "copy") [] ""
+    assertEqual "copy exit status" ExitSuccess status
+    assertEqual "copy stdout" "kept\nTrue\n" stdout
+    assertEqual "copy stderr" "" stderr
 
 -- The table of info table sources gives whereFrom the binding, the module,
 -- the file, and the span of a top-level function and of a constructor. The

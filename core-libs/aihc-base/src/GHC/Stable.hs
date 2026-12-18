@@ -15,6 +15,8 @@
 -- code can carry one of these pointers and give it back, but it cannot
 -- dereference one itself. C code can free one with @hs_free_stable_ptr@.
 -- The runtime records that pointer, and the next 'newStablePtr' frees it.
+-- C code can copy one with @getStablePtr (deRefStablePtr p)@. The copy is
+-- the same pointer, and the runtime counts the copies (see 'freeStablePtr').
 module GHC.Stable
   ( StablePtr (..),
     newStablePtr,
@@ -114,6 +116,10 @@ deRefStablePtr pointer =
 -- Freeing a pointer twice is what GHC calls undefined behaviour; here the
 -- second free puts the slot on the free list a second time, which the next
 -- allocation reports rather than handing the slot out twice.
+--
+-- C code can copy a stable pointer with @getStablePtr@. The copy is the
+-- same stable pointer, and the runtime counts the copies. If the stable
+-- pointer has a copy, the free removes one copy and keeps the entry.
 freeStablePtr :: StablePtr a -> IO ()
 freeStablePtr pointer =
   mask_
@@ -123,8 +129,12 @@ freeStablePtr pointer =
           StableTable slots free capacity -> do
             let index = indexOfStablePtr pointer
             _ <- onException (readValidEntry slots capacity index) (putMVar stableTable table)
-            writeEntry slots index (StableFree free)
-            putMVar stableTable (StableTable slots index capacity)
+            copyRemoved <- removeStablePtrCopy (index + 1)
+            case copyRemoved == 0 of
+              False -> putMVar stableTable table
+              True -> do
+                writeEntry slots index (StableFree free)
+                putMVar stableTable (StableTable slots index capacity)
     )
 
 -- | The address a foreign call carries the stable pointer as.
@@ -160,6 +170,11 @@ freeForeignStablePtrs table = do
 
 foreign import ccall unsafe "aihc_take_freed_stable_ptr"
   takeFreedStablePtr :: IO Int
+
+-- | Remove one copy of the stable pointer at the address, if C code made
+-- one with @getStablePtr@. The result is 1 when the runtime removed a copy.
+foreign import ccall unsafe "aihc_stable_ptr_remove_copy"
+  removeStablePtrCopy :: Int -> IO Int
 
 -- | A table with at least one free slot, growing the table when it has none.
 --
