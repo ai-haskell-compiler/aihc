@@ -31,17 +31,18 @@ compile again the packages that failed with aihc, give the option
 
 ## Summary
 
-- Packages that compile with GHC: 453
-- Packages that compile with aihc: 436
-- Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 221
-- Packages whose test suites fail with aihc: 26
-- Packages whose test suites fail with GHC: 61
+- Packages that compile with GHC: 515
+- Packages that compile with aihc: 488
+- Packages that do not compile with GHC: 411
+- Packages whose test suites pass with aihc: 232
+- Packages whose test suites fail with aihc: 34
+- Packages whose test suites fail with GHC: 66
 
 ## Packages that compile with GHC
 
 | Package | Version | AIHC | Tests | Error |
 | ------- | ------- | ---- | ----- | ----- |
+| Agda | 2.9.0 | pass | - |  |
 | BNFC | 2.9.6.3 | pass | pass |  |
 | Cabal | 3.18.2.0 | pass | none |  |
 | Cabal-syntax | 3.18.2.0 | pass | none |  |
@@ -81,8 +82,10 @@ compile again the packages that failed with aihc, give the option
 | ansi-wl-pprint | 1.1.1 | pass | none |  |
 | appar | 0.1.8 | pass | none |  |
 | arbtt | 0.12.0.3 | pass | pass |  |
+| asn1-types | 0.3.4 | pass | none |  |
 | assoc | 1.1.1 | pass | none |  |
 | async | 2.2.6 | pass | fail | timed out after 1800 seconds |
+| atomic-primops | 0.8.8 | pass | none |  |
 | attoparsec | 0.14.4 | pass | pass |  |
 | authenticate | 1.3.5.2 | pass | none |  |
 | auto-update | 0.2.8 | pass | pass |  |
@@ -106,6 +109,7 @@ compile again the packages that failed with aihc, give the option
 | blaze-html | 0.9.2.0 | pass | pass |  |
 | blaze-markup | 0.8.3.0 | pass | pass |  |
 | bloodhound | 1.0.0.0 | pass | ghc fail |  |
+| boring | 0.2.2.1 | pass | none |  |
 | brick | 3.1 | pass | fail | timed out after 1800 seconds |
 | bson | 0.4.0.1 | pass | pass |  |
 | bv-sized | 1.0.8 | pass | pass |  |
@@ -115,6 +119,7 @@ compile again the packages that failed with aihc, give the option
 | c2hs | 0.28.8 | pass | ghc fail |  |
 | cabal-debian | 5.5.1 | pass | - |  |
 | cabal-doctest | 1.0.13 | pass | none |  |
+| cabal-gild | 1.8.4.2 | pass | fail | In hspec-core-2.11.18: FC lint failed after simplify [0] Test.Hspec.Core.Extension.Item: |
 | cabal-rpm | 2.3.2 | pass | none |  |
 | cabal2nix | 2.21.3 | pass | - |  |
 | call-alloy | 0.6.0.3 | pass | ghc fail |  |
@@ -125,6 +130,7 @@ compile again the packages that failed with aihc, give the option
 | cereal | 0.5.8.3 | pass | pass |  |
 | cgrep | 9.2.3 | pass | none |  |
 | charset | 0.3.12 | pass | none |  |
+| chessIO | 0.9.5.0 | fail | - | src/Time/Series.hs:170:10: error: unsolved constraint SeriesF (': ('::% 1209600 1) (': ('::% 604800 1) (': ('::% 86400 1) (': ('::% 3600 1) (': ('::% 60 1) (': |
 | chronos | 1.1.7.0 | pass | - |  |
 | citeproc | 0.14.2 | pass | pass |  |
 | classy-prelude | 1.5.0.3 | pass | pass |  |
@@ -140,10 +146,12 @@ compile again the packages that failed with aihc, give the option
 | commonmark | 0.3.2 | pass | fail | Test suite test-commonmark: FAIL (exit code 1) |
 | commonmark-extensions | 0.2.8 | pass | pass |  |
 | comonad | 5.0.10 | pass | none |  |
+| composition-prelude | 3.0.1.0 | pass | none |  |
 | concurrent-output | 1.10.21 | pass | none |  |
 | conduit | 1.3.6.1 | pass | pass |  |
 | conduit-combinators | 1.3.0 | pass | none |  |
 | conduit-extra | 1.3.8 | pass | pass |  |
+| connection | 0.3.1 | fail | - | The plan has packages with known defects: |
 | constraints | 0.14.4 | pass | pass |  |
 | constraints-extras | 0.4.0.2 | pass | none |  |
 | containers | 0.8.1 | pass | none |  |
@@ -152,24 +160,29 @@ compile again the packages that failed with aihc, give the option
 | copilot | 4.8.2 | pass | - |  |
 | copilot-c99 | 4.8.2 | pass | pass |  |
 | copilot-core | 4.8.2 | pass | pass |  |
+| copilot-language | 4.8.2 | fail | - | In copilot-interpreter-4.8.2: FC lint failed after inline grow [1] Copilot.Interpret.Render: |
+| copilot-libraries | 4.8.2 | fail | - | In parameterized-utils-2.1.11.0: FC lint failed after specialise top Data.Parameterized.Vector: |
 | cpphs | 1.20.10 | pass | none |  |
 | cql-io | 2.0.0 | pass | - |  |
 | criterion | 1.6.5.0 | pass | fail | Test suite sanity: FAIL (exit code 1) |
 | crypto-api | 0.13.3 | pass | none |  |
 | cryptol | 3.6.0 | fail | - | error: Types.hsc:1:10: fatal error: 'ghc-gmp.h' file not found |
 | crypton | 2.3.1 | pass | fail | timed out after 900 seconds |
+| crypton-asn1-encoding | 0.11.0 | pass | pass |  |
 | crypton-connection | 0.4.6 | pass | none |  |
 | crypton-x509 | 1.11.1 | pass | pass |  |
 | crypton-x509-store | 1.10.2 | pass | pass |  |
 | crypton-x509-system | 1.10.2 | pass | none |  |
 | crypton-x509-validation | 1.11.0 | pass | pass |  |
 | cryptonite | 0.30 | pass | fail | Test suite test-cryptonite: FAIL (exit code 1) |
+| csound-expression | 5.4.4.1 | fail | - | In ghc-boot-th-9.12.4: FC lint failed after inline grow [1] GHC.Boot.TH.Ppr: |
 | csound-expression-typed | 0.2.9.0 | pass | none |  |
 | data-accessor | 0.2.3.1 | pass | none |  |
 | data-default | 0.8.0.2 | pass | pass |  |
 | data-default-class | 0.2.0.0 | pass | none |  |
 | data-fix | 0.3.4 | pass | none |  |
 | dataframe | 3.8.0.0 | pass | - |  |
+| dbus | 1.4.3 | pass | ghc fail |  |
 | debian | 4.1.2 | pass | pass |  |
 | deepseq | 1.5.2.0 | pass | pass |  |
 | deferred-folds | 0.9.18.10 | pass | pass |  |
@@ -180,6 +193,7 @@ compile again the packages that failed with aihc, give the option
 | diagrams-contrib | 1.4.8 | pass | pass |  |
 | diagrams-core | 1.5.1.2 | pass | none |  |
 | diagrams-lib | 1.6.1 | pass | pass |  |
+| diagrams-postscript | 1.5.3 | pass | none |  |
 | diagrams-rasterific | 1.5.0.1 | pass | pass |  |
 | digest | 0.0.2.1 | pass | none |  |
 | digit | 0.15 | pass | ghc fail |  |
@@ -191,9 +205,11 @@ compile again the packages that failed with aihc, give the option
 | dlist | 1.0 | pass | ghc fail |  |
 | dns | 4.2.1 | pass | fail | Test suite network-tests: FAIL (exit code 1) |
 | dobutokO2 | 0.45.3.0 | pass | - |  |
+| doclayout | 0.6.1 | pass | pass |  |
 | dotenv | 0.12.0.0 | pass | pass |  |
 | double-conversion | 2.0.5.0 | pass | fail | Test suite tests: FAIL (exit code 1) |
 | easy-file | 0.2.6 | pass | pass |  |
+| ech-config | 0.0.2 | pass | none |  |
 | either | 5.0.3 | pass | pass |  |
 | entropy | 0.4.1.11 | pass | none |  |
 | ersatz | 0.6 | pass | ghc fail |  |
@@ -201,11 +217,13 @@ compile again the packages that failed with aihc, give the option
 | exception-transformers | 0.4.0.12 | pass | pass |  |
 | exceptions | 0.10.12 | pass | pass |  |
 | extra | 1.8.1 | pass | pass |  |
+| fast-arithmetic | 0.6.7.0 | fail | - | error: Types.hsc:1:10: fatal error: 'ghc-gmp.h' file not found |
 | fast-logger | 3.3.0 | pass | ghc fail |  |
 | fb | 2.1.1.2 | fail | - | The plan has packages with known defects: |
 | fgl | 5.8.3.1 | pass | pass |  |
 | file-embed | 0.0.16.0 | pass | pass |  |
 | filepath | 1.5.5.0 | pass | pass |  |
+| filestore | 0.6.5.1 | pass | ghc fail |  |
 | fingertree | 0.1.6.3 | pass | pass |  |
 | flatparse | 0.5.6.1 | pass | pass |  |
 | foldl | 1.4.18 | pass | ghc fail |  |
@@ -253,8 +271,11 @@ compile again the packages that failed with aihc, give the option
 | hledger-web | 2.0 | fail | - | timed out after 1200 seconds |
 | hmatrix | 0.20.2 | pass | none |  |
 | hoauth2 | 2.15.2 | fail | - | The plan has packages with known defects: |
+| hourglass | 0.2.12 | pass | pass |  |
 | hpack | 0.39.6 | pass | pass |  |
+| hpke | 0.4.0 | pass | pass |  |
 | hsc2hs | 0.68.10 | pass | pass |  |
+| hsexif | 0.6.1.10 | pass | ghc fail |  |
 | hslogger | 1.3.2.0 | pass | pass |  |
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
@@ -268,8 +289,10 @@ compile again the packages that failed with aihc, give the option
 | http-conduit | 2.3.9.1 | pass | ghc fail |  |
 | http-date | 0.0.13 | pass | pass |  |
 | http-media | 0.8.1.1 | pass | pass |  |
+| http-semantics | 0.5.0 | pass | none |  |
 | http-types | 0.12.6 | pass | ghc fail |  |
 | http2 | 5.4.14 | pass | fail | Test suite spec: FAIL (exit code 1) |
+| http2-tls | 0.6.0 | pass | none |  |
 | http3 | 0.1.12 | pass | pass |  |
 | hvega | 0.12.0.7 | pass | pass |  |
 | hw-prim | 0.6.3.2 | pass | ghc fail |  |
@@ -277,37 +300,46 @@ compile again the packages that failed with aihc, give the option
 | hyphenation | 0.8.3 | pass | none |  |
 | indexed-traversable | 0.1.5 | pass | none |  |
 | indexed-traversable-instances | 0.1.2.1 | pass | pass |  |
+| inline-c | 0.9.1.10 | pass | fail | src/AihcSplice.hs:18:100: error: unbound term name ‘r’ |
 | insert-ordered-containers | 0.4 | pass | fail | Test suite ins-ord-containers-tests: FAIL (exit code 1) |
+| integer-conversion | 0.1.1 | pass | fail | In terminal-size-0.3.4: The installed package has no digests: /Users/lemmih/.cache/aihc/store/llvm/aihc-prim-0.13.0-3f6ceb08c27c80cc) |
 | integer-logarithms | 1.0.5 | pass | pass |  |
 | invariant | 0.6.5 | pass | pass |  |
 | io-streams | 1.5.2.2 | pass | pass |  |
 | iproute | 1.8.0 | pass | pass |  |
+| jukebox | 0.5.15 | pass | none |  |
 | kan-extensions | 5.2.8 | pass | none |  |
 | katip | 0.8.8.4 | pass | pass |  |
 | keiro-dsl | 0.27.0.0 | fail | - | timed out after 1200 seconds |
 | keter | 2.5.0 | pass | pass |  |
 | language-c-quote | 0.13.0.2 | pass | pass |  |
 | language-docker | 16.0.1 | pass | pass |  |
+| language-javascript | 0.7.1.0 | pass | pass |  |
 | lens | 5.3.6 | pass | pass |  |
+| lentil | 1.5.10.0 | pass | pass |  |
 | libarchive | 3.0.6.0 | pass | - |  |
 | lifted-async | 0.11.0 | pass | pass |  |
 | lifted-base | 0.2.3.12 | pass | ghc fail |  |
 | linear | 1.23.3 | pass | pass |  |
 | liquid-fixpoint | 0.9.6.3.8 | pass | - |  |
+| list-t | 1.0.5.7 | pass | ghc fail |  |
 | logict | 0.8.2.0 | pass | pass |  |
 | lsp | 2.8.0.0 | pass | - |  |
 | lsp-test | 0.18.0.0 | pass | ghc fail |  |
 | lsp-types | 2.4.0.0 | pass | - |  |
 | lucid | 2.11.20260427 | pass | pass |  |
+| mainland-pretty | 0.7.1.1 | pass | none |  |
 | math-functions | 0.3.4.4 | pass | fail | Test suite math-function-tests: FAIL (exit code 1) |
 | megaparsec | 9.8.3 | pass | none |  |
 | memory | 0.18.0 | pass | pass |  |
 | microlens | 0.5.0.0 | pass | none |  |
+| microlens-ghc | 0.4.15.2 | pass | none |  |
 | microlens-mtl | 0.2.1.1 | pass | none |  |
 | microlens-platform | 0.4.4.2 | pass | none |  |
 | microlens-th | 0.4.3.18 | pass | pass |  |
 | mighttpd2 | 4.0.12 | fail | - | The plan has packages with known defects: |
 | mime-types | 0.1.2.2 | pass | none |  |
+| miso | 1.15.0.0 | pass | none |  |
 | mmorph | 1.2.2 | pass | none |  |
 | monad-control | 1.0.3.1 | pass | none |  |
 | monad-logger | 0.3.42 | pass | none |  |
@@ -323,6 +355,7 @@ compile again the packages that failed with aihc, give the option
 | network-byte-order | 0.1.10 | pass | none |  |
 | network-uri | 2.6.4.2 | pass | pass |  |
 | ngx-export | 1.7.11.1 | pass | none |  |
+| old-locale | 1.0.0.7 | pass | none |  |
 | old-time | 1.1.1.0 | pass | pass |  |
 | opaleye | 0.10.8.0 | pass | ghc fail |  |
 | optparse-applicative | 0.19.0.0 | pass | pass |  |
@@ -332,6 +365,7 @@ compile again the packages that failed with aihc, give the option
 | pandoc-crossref | 0.3.26 | pass | - |  |
 | pandoc-plot | 1.9.2 | pass | - |  |
 | pandoc-types | 1.23.1.2 | pass | pass |  |
+| pantry | 0.11.5 | fail | - | src/RIO/Prelude.hs:282:5: error: unbound term name ‘Data.Bifoldable.bifoldr1’ |
 | parallel | 3.3.0.0 | pass | none |  |
 | parsec | 3.1.18.0 | pass | fail | Test suite parsec-issue171: FAIL (exit code 1) |
 | parser-combinators | 1.4.0 | pass | pass |  |
@@ -343,6 +377,7 @@ compile again the packages that failed with aihc, give the option
 | persistent-sqlite | 2.13.3.1 | pass | pass |  |
 | persistent-template | 2.12.0.0 | pass | none |  |
 | phino | 0.0.173 | pass | ghc fail |  |
+| pipes | 4.3.16 | pass | pass |  |
 | pointed | 5.0.5 | pass | none |  |
 | pontarius-xmpp | 0.5.7.2 | fail | - | The plan has packages with known defects: |
 | postgresql-binary | 0.15.0.1 | pass | ghc fail |  |
@@ -368,6 +403,7 @@ compile again the packages that failed with aihc, give the option
 | reactive-banana | 1.3.2.0 | pass | fail | Test suite unit: FAIL (exit code 1) |
 | rebase | 1.23 | pass | none |  |
 | recursion-schemes | 5.2.3 | pass | pass |  |
+| recv | 0.1.3 | pass | pass |  |
 | reducers | 3.12.5 | pass | none |  |
 | reflection | 2.1.9 | pass | pass |  |
 | regex-base | 0.94.0.3 | pass | none |  |
@@ -378,12 +414,14 @@ compile again the packages that failed with aihc, give the option
 | retry | 0.9.3.1 | pass | pass |  |
 | safe | 0.3.21 | pass | pass |  |
 | safe-exceptions | 0.1.7.4 | pass | ghc fail |  |
+| safecopy | 0.10.4.3 | fail | - | In ghc-boot-th-9.12.4: FC lint failed after inline shrink [2] GHC.Boot.TH.Ppr: |
 | sbp | 6.5.2 | fail | - | timed out after 1800 seconds |
 | sbv | 14.9 | fail | - | In sbv-14.9: FC lint failed after simplify [1] Data.SBV.Compilers.C.Tuple: |
 | scientific | 0.3.10.0 | pass | pass |  |
 | semialign | 1.4 | pass | none |  |
 | semigroupoids | 6.0.2 | pass | none |  |
 | semigroups | 0.20.1 | pass | none |  |
+| serialise | 0.3.0.0 | pass | fail | tests/Tests/Serialise.hs:243:9: error: unsolved constraint Show (ZipList Int) |
 | servant | 0.20.3.0 | pass | pass |  |
 | servant-auth-server | 0.4.10.0 | pass | - |  |
 | servant-blaze | 0.9.1 | pass | pass |  |
@@ -393,22 +431,29 @@ compile again the packages that failed with aihc, give the option
 | servant-lucid | 0.9.0.6 | pass | pass |  |
 | servant-server | 0.20.3.0 | pass | fail | test/Servant/Server/Internal/ContextSpec.hs:28:15: error: unsolved constraint HasContextEntry (': Char '[]) Bool |
 | servant-swagger | 1.2.3 | pass | ghc fail |  |
+| servant-swagger-ui | 0.3.5.5.0.1 | fail | - | iproute-1.8.2/iproute.cabal: withBinaryFile: does not exist (In iproute-1.8.2: No such file or directory) |
 | shake | 0.19.9 | pass | ghc fail |  |
+| shake-ext | 3.1.1.0 | pass | none |  |
+| shakers | 0.0.50 | pass | none |  |
 | shakespeare | 2.2.0 | pass | pass |  |
 | shelly | 1.12.1.1 | pass | pass |  |
 | simple-sendfile | 0.2.34 | pass | fail | timed out after 1800 seconds |
+| singleton-bool | 0.1.8 | pass | none |  |
 | singletons | 3.0.4 | pass | pass |  |
 | skylighting | 0.15.0.1 | pass | none |  |
 | skylighting-core | 0.15.0.1 | pass | pass |  |
+| smallcheck | 1.2.2 | pass | none |  |
 | snap | 1.1.3.3 | fail | - | The plan has packages with known defects: |
 | snap-core | 1.0.5.1 | pass | pass |  |
 | snap-server | 1.1.2.1 | pass | pass |  |
+| socks | 0.6.1 | pass | none |  |
 | some | 1.1 | pass | pass |  |
 | split | 0.2.5.1 | pass | pass |  |
 | splitmix | 0.1.3.2 | pass | pass |  |
 | sqlite-simple | 0.4.19.0 | pass | pass |  |
 | statistics | 0.16.5.0 | pass | ghc fail |  |
 | stm | 2.5.3.1 | pass | none |  |
+| stm-chans | 3.0.0.11 | pass | none |  |
 | stm-containers | 1.2.2 | pass | pass |  |
 | stratosphere | 1.0.1 | pass | ghc fail |  |
 | streaming | 0.2.4.0 | pass | pass |  |
@@ -416,18 +461,22 @@ compile again the packages that failed with aihc, give the option
 | streaming-commons | 0.2.3.1 | pass | pass |  |
 | streamly | 0.11.1 | pass | none |  |
 | strict | 0.5.1 | pass | none |  |
+| svg-icons | 3.10 | pass | none |  |
 | swagger2 | 2.9.2 | pass | ghc fail |  |
 | swish | 0.10.11.0 | pass | pass |  |
 | syb | 0.7.4 | pass | pass |  |
 | syntactic | 3.8.5 | pass | pass |  |
 | system-filepath | 0.4.14.1 | pass | fail | Test suite filesystem_path_tests: FAIL (exit code 1) |
 | tagged | 0.9 | pass | none |  |
+| tagsoup | 0.14.8 | pass | fail | Test suite test-tagsoup: FAIL (exit code -9) |
 | tar | 0.7.2.0 | pass | pass |  |
 | tasty | 1.5.5 | pass | none |  |
 | tasty-golden | 2.3.6 | pass | pass |  |
 | tasty-hunit | 0.10.2 | pass | none |  |
 | tasty-quickcheck | 0.11.1 | pass | pass |  |
+| tasty-silver | 3.3.2.1 | pass | pass |  |
 | temporary | 1.3 | pass | pass |  |
+| terminal-size | 0.3.4 | pass | none |  |
 | texmath | 0.13.3.5 | pass | pass |  |
 | text | 2.1.5 | pass | ghc fail |  |
 | text-builder | 1.0.0.6 | pass | pass |  |
@@ -441,12 +490,14 @@ compile again the packages that failed with aihc, give the option
 | th-lift | 0.8.7 | pass | pass |  |
 | th-lift-instances | 0.1.20 | pass | pass |  |
 | th-orphans | 0.13.17 | pass | pass |  |
+| th-reify-many | 0.1.10 | pass | pass |  |
 | these | 1.2.1 | pass | none |  |
 | tidal | 1.10.3 | pass | pass |  |
 | time | 1.16.0.1 | pass | pass |  |
 | time-compat | 1.9.9 | pass | pass |  |
 | time-manager | 0.5.2 | pass | pass |  |
 | tls | 2.6.5 | pass | pass |  |
+| tmp-postgres | 1.34.1.0 | pass | ghc fail |  |
 | toysolver | 0.10.0 | pass | pass |  |
 | transformers | 0.6.3.0 | pass | none |  |
 | transformers-base | 0.4.6.1 | pass | none |  |
@@ -455,7 +506,11 @@ compile again the packages that failed with aihc, give the option
 | turtle | 1.6.2 | pass | ghc fail |  |
 | typed-process | 0.2.13.0 | pass | pass |  |
 | typst | 0.12.1 | pass | pass |  |
+| typst-symbols | 0.3 | pass | none |  |
+| tzdata | 0.2.20260911.0 | pass | pass |  |
 | unicode-collation | 0.1.3.7 | pass | pass |  |
+| unicode-data | 0.9.0 | pass | fail | In hspec-core-2.11.18: FC lint failed after simplify [0] Test.Hspec.Core.Extension.Item: |
+| uniplate | 1.6.13 | pass | none |  |
 | unix | 2.8.8.0 | pass | ghc fail |  |
 | unix-compat | 0.7.4.1 | pass | pass |  |
 | unix-time | 0.6.0 | pass | pass |  |
@@ -470,6 +525,8 @@ compile again the packages that failed with aihc, give the option
 | vector | 0.13.2.0 | pass | ghc fail |  |
 | vector-algorithms | 0.9.1.1 | pass | fail | timed out after 1800 seconds |
 | vector-binary-instances | 0.2.5.2 | pass | pass |  |
+| vector-space | 0.19 | pass | none |  |
+| vector-stream | 0.1.0.1 | pass | none |  |
 | versions | 6.0.9 | pass | pass |  |
 | void | 0.7.4 | pass | none |  |
 | vty | 6.7 | pass | none |  |
@@ -487,12 +544,17 @@ compile again the packages that failed with aihc, give the option
 | witherable | 0.5 | pass | pass |  |
 | word8 | 0.1.4 | pass | pass |  |
 | x509 | 1.7.7 | pass | pass |  |
+| x509-validation | 1.6.12 | fail | - | The plan has packages with known defects: |
 | xcffib | 1.14.0 | pass | pass |  |
+| xlsx | 1.3.0 | pass | fail | In smallcheck-1.2.2: FC lint failed after inline grow [2] Test.SmallCheck.Property.Result: |
 | xml-conduit | 1.10.1.0 | pass | ghc fail |  |
 | xmlhtml | 0.2.5.4 | pass | pass |  |
+| xss-sanitize | 0.3.7.2 | pass | fail | In hspec-core-2.11.18: FC lint failed after simplify [0] Test.Hspec.Core.Extension.Item: |
 | yaml | 0.11.11.2 | pass | ghc fail |  |
 | yesod-auth-oauth2 | 0.8.0.0 | fail | - | The plan has packages with known defects: |
 | yesod-test | 1.7.0.3 | pass | pass |  |
+| yi | 0.19.3 | pass | none |  |
+| yst | 0.7.2 | pass | none |  |
 | zip-archive | 0.5 | pass | pass |  |
 | zlib | 0.7.1.1 | pass | pass |  |
 
@@ -500,7 +562,6 @@ compile again the packages that failed with aihc, give the option
 
 | Package | Version | Error |
 | ------- | ------- | ----- |
-| Agda | 2.8.0.2 | src/Data/Set/NonEmpty/Internal.hs:471:37: error: [GHC-83865] • Couldn't match type: Set a |
 | Allure | 0.11.0.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: pkg-config package SDL2_ttf>=2.0.12, not found in the pkg-config database) |
 | AspectAG | 0.8.0.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: AspectAG => base>=4.20.0.0 && <4.21) |
 | BlogLiterately | 0.8.8.2 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: BlogLiterately => base>=4.0 && <4.18) |
@@ -609,6 +670,7 @@ compile again the packages that failed with aihc, give the option
 | blockfrost-client | 0.13.0.0 | src/Blockfrost/Types/Shared/ValidationPurpose.hs:15:20: error: [GHC-76037] Not in scope: type constructor or class ‘ConstructorTagModifier’ |
 | boomerang | 1.4.9.4 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: boomerang => template-haskell<2.23) |
 | buildbox | 2.2.1.2 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: buildbox => base>=4.4 && <4.13) |
+| cabal-bounds | 2.7.0 | lib/CabalLenses/Traversals/Internal.hs:17:20: error: [GHC-83865] • Expected kind ‘k0 -> k1’, |
 | cabal-cache | 1.2.0.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: effectful-zoo => base>=4.17.2.1 && <4.20) |
 | cabal-helper | 1.1.0.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: cabal-helper => template-haskell<2.17 && >=2.11.1.0) |
 | cabal-install | 3.18.2.0 | configure: error: required <resolv.h> header not found |
@@ -816,9 +878,11 @@ compile again the packages that failed with aihc, give the option
 | nova-cache | 0.12.0.1 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: nova-cache => base>=4.22 && <5) |
 | octane | 0.20.3 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: octane => base>=4.9 && <4.11) |
 | opencascade-hs | 0.8.0.0 | Error: [Cabal-4345] Missing dependencies on foreign libraries: |
+| ormolu | 0.9.0.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: hpc => containers>=0.4.1 && <0.8) |
 | pandoc-citeproc | 0.17.0.2 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: pandoc-citeproc => pandoc-types>=1.20 && <1.22) |
 | pandora | 0.5.6 | Pandora/Pattern/Operation/Sum.hs:7:1: error: [GHC-87110] Could not find module ‘Pandora.Pattern.Operation.Unit’. |
 | pango | 0.13.12.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: pkg-config package pango>=0 && <1.26.0 \|\| >1.26.2, not found in the pkg-config database) |
+| parconc-examples | 0.4.8 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: parconc-examples => base>=4.5 && <4.14) |
 | persistent-mysql | 2.13.1.6 | Error: [Cabal-7125] Failed to build mysql-0.2.1 (which is required by persistent-mysql-2.13.1.6). The failure occurred during the configure step. The exception |
 | peyotls | 0.1.6.10 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: peyotls => x509-validation>=1.5 && <1.6) |
 | phonetic-languages-simplified-examples-array | 0.21.0.0 | Phonetic/Languages/Simplified/DataG/Base.hs:107:30: error: [GHC-39999] • Could not deduce ‘Eq b’ |
@@ -841,6 +905,7 @@ compile again the packages that failed with aihc, give the option
 | representable-functors | 3.2.0.2 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: representable-functors => transformers>=0.2 && <0.4) |
 | rest-core | 0.39.0.2 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: rest-core => base>=4.5 && <4.12) |
 | rest-gen | 0.20.0.3 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: rest-gen => base>=4.5 && <4.12) |
+| rhine | 1.8 | src/FRP/Rhine/Clock/Realtime/Millisecond.hs:61:57: error: [GHC-87543] Ambiguous occurrence ‘Seconds’. |
 | scion-browser | 0.5.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: scion-browser => zlib>=0.5 && <0.6) |
 | sdl2 | 2.5.6.1 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: pkg-config package sdl2>=2.0.14, not found in the pkg-config database) |
 | secp256k1 | 1.1.2 | src/Crypto/Secp256k1.hs:201:12: error: [GHC-87543] Ambiguous occurrence ‘isSuccess’. |
@@ -881,6 +946,7 @@ compile again the packages that failed with aihc, give the option
 | wai-routes | 0.10.4 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: wai-routes => wai-extra>=3.0 && <3.1) |
 | waterfall-cad | 0.8.0.0 | Error: [Cabal-4345] Missing dependencies on foreign libraries: |
 | waterfall-cad-examples | 0.8.0.0 | Error: [Cabal-4345] Missing dependencies on foreign libraries: |
+| webdriver | 0.15.0.0 | src/lib/Data/String/Interpolate/Conversion/TextSink.hs:69:20: error: [GHC-87543] Ambiguous occurrence ‘LT.fromString’. |
 | webkit | 0.14.2.1 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: pkg-config package webkit-1.0>=1.8, not found in the pkg-config database) |
 | weeder | 2.11.0 | Error: [Cabal-7107] Could not resolve dependencies: |
 | werewolf | 1.5.2.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: werewolf => optparse-applicative>=0.11 && <0.14) |
