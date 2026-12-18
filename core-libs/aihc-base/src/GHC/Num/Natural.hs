@@ -29,7 +29,7 @@ import GHC.Num.BigNat (BigNat#, bigNatCheck#, bigNatFromWord#, bigNatSize#)
 import GHC.Prim (Word#, addWordC#, eqWord#, indexWordArray#, int2Word#, ltWord#, minusWord#, not#, timesWord2#, (<#), (>=#))
 import GHC.Prim.Integer (Integer (..), integerFromMagnitude#, integerFromWord#, wordToInteger)
 import GHC.Prim.Natural (Natural (..), naturalFromInteger#)
-import GHC.Read ()
+import GHC.Read (Read (..))
 import GHC.Types (Word (..), isTrue#)
 import Text.ParserCombinators.ReadPrec (ReadPrec, pfail)
 import Prelude
