@@ -20,6 +20,7 @@ import Control.Monad.Trans.Reader (ReaderT)
 import Control.Monad.Trans.State.Strict (StateT, get, put)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 
 isCoercibleClass :: TyCon -> TcM Bool
 isCoercibleClass constructor = do
@@ -41,12 +42,25 @@ isCoercibleClass constructor = do
 -- and @SubstArg t ~ t@, the wanted @Coercible Term (SubstArg t)@ becomes
 -- the given. The evidence of a @Coercible@ constraint has no proof term,
 -- thus the rewrite needs no cast.
+--
+-- A given whose head is a type family, as @Dom (WrapMono mono) a@, can
+-- reduce to an equality such as @a ~ Element mono@. The solver then uses
+-- the reduced predicates as givens too.
 solveCoercible :: TyCon -> [Pred] -> (TcType -> TcType -> TcM Bool) -> TcType -> TcType -> TcM Bool
-solveCoercible coercibleClass givens solveNested wantedLeft wantedRight = do
+solveCoercible coercibleClass rawGivens solveNested wantedLeft wantedRight = do
   family <- isTypeFamilyTyCon
+  reduced <- concat <$> mapM reducedGiven rawGivens
+  let givens = rawGivens <> reduced
   familyRewrites <- mapM normalizeRewrite (givenFamilyRewrites family givens)
   solveCoercibleWith familyRewrites coercibleClass givens solveNested wantedLeft wantedRight
   where
+    reducedGiven predicate =
+      case predicate of
+        IrredPred constraint -> do
+          kinds <- getKinds
+          constraint' <- reduceTypeFamilies =<< zonkType constraint
+          pure (fromMaybe [] (constraintTypeToPreds kinds constraint'))
+        _ -> pure []
     normalizeRewrite (from, to) = (,) <$> (reduceTypeFamilies =<< zonkType from) <*> (reduceTypeFamilies =<< zonkType to)
 
 -- | The given equalities that rewrite a type family application. The

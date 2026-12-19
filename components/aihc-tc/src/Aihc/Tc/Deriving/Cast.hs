@@ -100,6 +100,16 @@ checkCoercedInstance origin solve methodScheme selectorTypes original info conte
               left <- nominalCoercionBetween (tcInstanceAssociatedTypes annotation) targetLeft sourceLeft
               right <- nominalCoercionBetween (tcInstanceAssociatedTypes annotation) targetRight sourceRight
               pure (Nothing <$ (left *> right))
+            -- A context such as @Dom f a@, with a constraint family of the
+            -- head, gives a predicate that the family keeps whole. The two
+            -- constraints reduce to the same constraint. Then a nominal
+            -- proof between them casts the dictionary.
+            (IrredPred targetConstraint, IrredPred sourceConstraint) ->
+              fmap Just
+                <$> nominalCoercionBetween
+                  (tcInstanceAssociatedTypes annotation)
+                  targetConstraint
+                  sourceConstraint
             _ -> pure Nothing
     -- Whether the evidence is the instance being derived, without a
     -- dictionary function of a different instance between them. Such a
