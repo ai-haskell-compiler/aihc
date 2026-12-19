@@ -39,12 +39,14 @@ library
     Data.Bifunctor
     Data.Bitraversable
     Data.Bits
+    Data.Bool
     Data.Bounded
     Data.Char
     Data.Coerce
     Data.Complex
     Data.Data
     Data.Dynamic
+    Data.Either
     Data.Enum
     Data.Eq
     Data.Fixed
@@ -65,6 +67,7 @@ library
     Data.Kind
     Data.List
     Data.List.NonEmpty
+    Data.Maybe
     Data.Monoid
     Data.Ord
     Data.Ratio
@@ -123,8 +126,11 @@ library
     GHC.Encoding.UTF8
     GHC.Enum
     GHC.Environment
+    GHC.Err
     GHC.Event
     GHC.Event.TimeOut
+    GHC.Exception
+    GHC.Exception.Type
     GHC.ExecutionStack
     GHC.ExecutionStack.Internal
     GHC.Exts
@@ -167,6 +173,7 @@ library
     GHC.IOPort
     GHC.IORef
     GHC.InfoProv
+    GHC.Int
     GHC.Integer
     GHC.Integer.Logarithms
     GHC.Internal.ClosureTypes
@@ -200,6 +207,7 @@ library
     GHC.Stack
     GHC.Stack.CCS
     GHC.Stack.CloneStack
+    GHC.Stack.Types
     GHC.StaticPtr
     GHC.StaticPtr.Internal
     GHC.Stats
@@ -213,6 +221,7 @@ library
     GHC.Unicode
     GHC.Weak
     GHC.Weak.Finalize
+    GHC.Word
     Numeric
     Numeric.Natural
     Prelude
@@ -238,8 +247,10 @@ library
     Text.Read.Lex
     Text.Show
     Text.Show.Functions
+    Type.Reflection
     Type.Reflection.Literal
     Type.Reflection.Unsafe
+    Unsafe.Coerce
 
   other-modules:
     Foreign.C.Error.Repr
@@ -252,19 +263,25 @@ library
     GHC.IO.Handle.Lock.Descriptor
     GHC.IO.Runtime
     GHC.IO.Runtime.Open
+    GHC.Internal.Base
     GHC.Internal.Char
+    GHC.Internal.Classes
     GHC.Internal.Data.Functor.Utils
     GHC.Internal.Data.NonEmpty
     GHC.Internal.Environment
     GHC.Internal.Environment.Host
+    GHC.Internal.Exception.Backtrace
     GHC.Internal.Foldable
     GHC.Internal.IO.Encoding.Codec
     GHC.Internal.IO.Encoding.FailureMode
     GHC.Internal.IO.Handle.Read
     GHC.Internal.IO.Throw
     GHC.Internal.IO.Types
+    GHC.Internal.Integer
+    GHC.Internal.Num
     GHC.Internal.OrderingI
     GHC.Internal.Read
+    GHC.Internal.Stack
     GHC.Internal.Traversable
     GHC.Internal.Utf8
     GHC.Read.Lex
@@ -277,22 +294,12 @@ library
     System.Posix.Internals.Types
     System.Posix.Types.Repr
 
-  -- aihc-prim defines these modules. GHC.Prim uses the exception core.
+  -- aihc-prim defines these modules, because "GHC.Prim" raises exceptions
+  -- and an exception needs 'Typeable'. This package exports them as before.
   reexported-modules:
-    Data.Bool,
-    Data.Either,
-    Data.Maybe,
     Data.Proxy,
     Data.Type.Bool,
     Data.Type.Equality,
-    GHC.Err,
-    GHC.Exception,
-    GHC.Exception.Type,
-    GHC.Int,
-    GHC.Stack.Types,
-    GHC.Word,
-    Type.Reflection,
-    Unsafe.Coerce,
 
   -- The POSIX types have a different width on every platform, so the module
   -- that states those widths has one copy per platform and shadows nothing

@@ -1309,10 +1309,9 @@ test_buildModuleSourceDirectories getStore =
     manifestResult <- readPackageManifest (packageManifestPath basePackage)
     manifest <- either assertFailure pure manifestResult
     assertBool "package manifest contains Prelude" ("Prelude" `elem` packageManifestModules manifest)
-    let unusedResolve = basePackage </> "Data" </> "Semigroup" </> "Internal" </> "resolve.cbor"
+    let unusedResolve = basePackage </> "Data" </> "Bool" </> "resolve.cbor"
         -- A build reads the type facts of each module below its imports,
-        -- and Data.Semigroup.Internal is below Prelude. No import reaches
-        -- Text.Printf.
+        -- and Data.Bool is below Prelude. No import reaches Text.Printf.
         unusedType = basePackage </> "Text" </> "Printf" </> "type.cbor"
     resolveBytes <- BS.readFile unusedResolve
     BS.writeFile unusedResolve "invalid unused resolve interface"

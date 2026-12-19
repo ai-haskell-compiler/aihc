@@ -1,6 +1,7 @@
 {-# LANGUAGE ConstraintKinds #-}
 {-# LANGUAGE ExistentialQuantification #-}
 {-# LANGUAGE ImplicitParams #-}
+{-# LANGUAGE MagicHash #-}
 
 module GHC.Internal.Exception.Type
   ( Exception (..),
@@ -16,10 +17,11 @@ module GHC.Internal.Exception.Type
 where
 
 import Data.Typeable.Internal (Typeable, cast)
-import GHC.Classes (Ord (..))
-import GHC.Internal.Base (Bool (..), Maybe (..), String, otherwise, (++))
 import GHC.Internal.Exception.Context (ExceptionAnnotation (..), ExceptionContext, addExceptionAnnotation, emptyExceptionContext)
+import GHC.Prim ((>=#))
+import GHC.Prim.Base (Maybe (..), String)
 import GHC.Prim.Show (Show (..))
+import GHC.Types (Bool (..), Int (..), isTrue#)
 
 class (Typeable e, Show e) => Exception e where
   toException :: e -> SomeException
@@ -80,10 +82,10 @@ newtype NoBacktrace e = NoBacktrace e
 
 instance (Show e) => Show (NoBacktrace e) where
   showsPrec precedence (NoBacktrace exception) suffix
-    | precedence >= 11 = '(' : body (')' : suffix)
-    | otherwise = body suffix
+    | needsParentheses precedence = '(' : body (')' : suffix)
+    | True = body suffix
     where
-      body rest = "NoBacktrace " ++ showsPrec 11 exception rest
+      body rest = "NoBacktrace " ++ showsPrec (I# 11#) exception rest
 
 instance (Exception e) => Exception (NoBacktrace e) where
   toException (NoBacktrace exception) = toException exception
@@ -99,10 +101,10 @@ newtype WhileHandling = WhileHandling SomeException
 
 instance Show WhileHandling where
   showsPrec precedence (WhileHandling exception) suffix
-    | precedence >= 11 = '(' : body (')' : suffix)
-    | otherwise = body suffix
+    | needsParentheses precedence = '(' : body (')' : suffix)
+    | True = body suffix
     where
-      body rest = "WhileHandling " ++ showsPrec 11 exception rest
+      body rest = "WhileHandling " ++ showsPrec (I# 11#) exception rest
 
 -- | As in GHC 9.12, each line after the first gets a @  |@ prefix, and
 -- each line ends with a newline.
@@ -148,3 +150,16 @@ instance Exception SomeException where
   fromException = Just
   displayException (SomeException exception) = displayException exception
   backtraceDesired (SomeException exception) = backtraceDesired exception
+
+-- | Whether a constructor application needs parentheses at this
+-- precedence. aihc-prim has no 'Ord' instance for 'Int'.
+needsParentheses :: Int -> Bool
+needsParentheses (I# precedence) = isTrue# (precedence >=# 11#)
+
+-- | List append. "GHC.Internal.Base" of aihc-base defines the exported
+-- operator, but this module is in aihc-prim, below that module.
+(++) :: [a] -> [a] -> [a]
+(++) [] right = right
+(++) (value : rest) right = value : (rest ++ right)
+
+infixr 5 ++

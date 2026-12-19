@@ -8,15 +8,17 @@ description:
   The Template Haskell modules under GHC.Internal.TH carry the real
   implementation that aihc-template-haskell re-exports, as in GHC 9.12.
   Every other module is an empty placeholder that only reserves the name.
-  Modules that aihc-prim or aihc-base define for real, GHC.Tuple, the
+  This package re-exports the modules that aihc-prim defines under a
+  GHC.Internal name. Other modules that aihc-prim or aihc-base define for
+  real, GHC.Tuple, the
   GHC.Num modules, and GHC.Internal.ClosureTypes among them, are left out: an empty module of the same
-  name would shadow the real one. This package re-exports the modules
-  that aihc-prim defines under a GHC.Internal name.
+  name would shadow the real one.
 
 library
   exposed-modules:
     GHC.Internal.Arr
     GHC.Internal.ArrayArray
+    GHC.Internal.Base
     GHC.Internal.Bits
     GHC.Internal.ByteOrder
     GHC.Internal.Clock
@@ -83,6 +85,7 @@ library
     GHC.Internal.Event
     GHC.Internal.Event.TimeOut
     GHC.Internal.Exception
+    GHC.Internal.Exception.Backtrace
     GHC.Internal.ExecutionStack
     GHC.Internal.ExecutionStack.Internal
     GHC.Internal.Exts
@@ -156,6 +159,7 @@ library
     GHC.Internal.MVar
     GHC.Internal.Maybe
     GHC.Internal.Natural
+    GHC.Internal.Num
     GHC.Internal.Numeric
     GHC.Internal.Numeric.Natural
     GHC.Internal.OverloadedLabels
@@ -212,17 +216,14 @@ library
     GHC.Internal.Word
 
   hs-source-dirs: src
+  -- aihc-prim defines these modules for real.
   reexported-modules:
-    GHC.Internal.Base,
-    GHC.Internal.Exception.Backtrace,
     GHC.Internal.Exception.Context,
     GHC.Internal.Exception.Type,
-    GHC.Internal.Num,
 
   build-depends:
     aihc-prim ==0.13.0,
     base >=4.21 && <4.22,
-
   default-extensions:
     NoGeneralizedNewtypeDeriving
     NoImplicitPrelude

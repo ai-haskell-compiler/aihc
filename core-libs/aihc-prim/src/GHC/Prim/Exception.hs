@@ -8,22 +8,26 @@ module GHC.Prim.Exception
   )
 where
 
-import GHC.Internal.Base ((++))
 import GHC.Internal.Exception.Type (Exception (..))
 import GHC.Prim (unsafeCoerce#)
 import GHC.Prim.Base (String)
 import GHC.Prim.Show (Show (..))
 import GHC.Types (Any)
 
--- | A compact region operation failed. The text gives the reason.
+-- | The exception that 'GHC.Prim.compactAdd#' raises for an object that it
+-- cannot copy into a compact region.
 newtype CompactionFailed = CompactionFailed String
 
 instance Exception CompactionFailed
 
 instance Show CompactionFailed where
-  showsPrec _ (CompactionFailed why) suffix = "compaction failed: " ++ why ++ suffix
+  showsPrec _ (CompactionFailed why) suffix = append "compaction failed: " (append why suffix)
 
--- | The exception that 'GHC.Prim.compactAdd#' raises for an object that
--- it cannot copy, such as a mutable array or a function.
+-- | The 'SomeException' value that 'GHC.Prim.compactAdd#' raises.
 compactionFailed :: Any
 compactionFailed = unsafeCoerce# (toException (CompactionFailed "The compact region requires immutable data."))
+
+-- | List append. "GHC.Internal.Base" of aihc-base is above this module.
+append :: [a] -> [a] -> [a]
+append [] right = right
+append (x : xs) right = x : append xs right

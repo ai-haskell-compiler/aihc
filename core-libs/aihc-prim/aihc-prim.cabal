@@ -9,9 +9,6 @@ extra-source-files: LICENSE.unicode
 library
   exposed-modules:
     Aihc.Prim.IO
-    Data.Bool
-    Data.Either
-    Data.Maybe
     Data.Proxy
     Data.Type.Bool
     Data.Type.Equality
@@ -19,18 +16,8 @@ library
     GHC.CString
     GHC.Classes
     GHC.Debug
-    GHC.Err
-    GHC.Exception
-    GHC.Exception.Type
-    GHC.Int
-    GHC.Internal.Base
-    GHC.Internal.Classes
-    GHC.Internal.Exception.Backtrace
     GHC.Internal.Exception.Context
     GHC.Internal.Exception.Type
-    GHC.Internal.Integer
-    GHC.Internal.Num
-    GHC.Internal.Stack
     GHC.Magic
     GHC.Magic.Dict
     GHC.Prim
@@ -52,13 +39,9 @@ library
     GHC.Prim.String
     GHC.Prim.Unicode
     GHC.PrimopWrappers
-    GHC.Stack.Types
     GHC.Tuple
     GHC.Types
-    GHC.Word
-    Type.Reflection
     Type.Reflection.Internal
-    Unsafe.Coerce
 
   hs-source-dirs: src
   build-depends: aihc-rts ==1.0.2
