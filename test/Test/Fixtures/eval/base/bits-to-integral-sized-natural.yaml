@@ -1,0 +1,36 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Bits (toIntegralSized)
+    import Data.Int (Int8)
+    import Data.Word (Word8)
+    import Numeric.Natural (Natural)
+    import Prelude
+
+    -- A value that does not fit gives Nothing. The conversion to Natural
+    -- of a negative value must not run.
+    main :: IO ()
+    main = do
+      print (toIntegralSized (-1 :: Int) :: Maybe Natural)
+      print (toIntegralSized (5 :: Int) :: Maybe Natural)
+      print (toIntegralSized (-1 :: Integer) :: Maybe Natural)
+      print (toIntegralSized (18446744073709551616 :: Natural) :: Maybe Int)
+      print (toIntegralSized (9223372036854775807 :: Natural) :: Maybe Int)
+      print (toIntegralSized (-128 :: Int) :: Maybe Int8, toIntegralSized (-129 :: Int) :: Maybe Int8)
+      print (toIntegralSized (255 :: Int) :: Maybe Word8, toIntegralSized (256 :: Int) :: Maybe Word8)
+      print (toIntegralSized (-1 :: Int8) :: Maybe Word8, toIntegralSized (200 :: Word8) :: Maybe Int8)
+stdout: |
+  Nothing
+  Just 5
+  Nothing
+  Nothing
+  Just 9223372036854775807
+  (Just (-128),Nothing)
+  (Just 255,Nothing)
+  (Nothing,Nothing)
+output: |
+  ()
+expression: main
+status: pass
+reason: toIntegralSized compares the value with the bounds of the target type before the conversion, as in GHC. The conversion of a negative value to Natural throws an underflow.
