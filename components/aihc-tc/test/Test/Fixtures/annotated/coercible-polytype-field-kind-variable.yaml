@@ -1,0 +1,15 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE RankNTypes, ImpredicativeTypes, PolyKinds, DataKinds, TypeApplications, ScopedTypeVariables, KindSignatures, MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  newtype W (f :: k -> Type) (t :: k) = W (f t)
+  newtype A (f :: k -> Type) = A (forall (t :: k). f t)
+  from :: forall k (f :: k -> Type). (forall t. W f t) -> A f
+  from = coerce @(forall t. W f t)
+status: pass
+reason: The unwrapped field of A f gives its forall binder the kind of the argument of f. Then the binder kinds of the two polytypes agree. Reduced from kind-apply.

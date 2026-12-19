@@ -5,6 +5,7 @@ module Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercible
 
 import Aihc.Resolve (ResolutionNamespace (..))
 import Aihc.Tc.Env
+import Aihc.Tc.Kind (tcTypeKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Roles (RoleFacts (..), isPhantomParameter)
@@ -51,8 +52,8 @@ solveCoercible coercibleClass rawGivens solveNested wantedLeft wantedRight = do
   family <- isTypeFamilyTyCon
   reduced <- concat <$> mapM reducedGiven rawGivens
   let givens = rawGivens <> reduced
-  familyRewrites <- mapM normalizeRewrite (givenFamilyRewrites family givens)
-  solveCoercibleWith familyRewrites coercibleClass givens solveNested wantedLeft wantedRight
+  rewrites <- mapM normalizeRewrite (givenRewrites family givens)
+  solveCoercibleWith rewrites coercibleClass givens solveNested wantedLeft wantedRight
   where
     reducedGiven predicate =
       case predicate of
@@ -63,19 +64,52 @@ solveCoercible coercibleClass rawGivens solveNested wantedLeft wantedRight = do
         _ -> pure []
     normalizeRewrite (from, to) = (,) <$> (reduceTypeFamilies =<< zonkType from) <*> (reduceTypeFamilies =<< zonkType to)
 
--- | The given equalities that rewrite a type family application. The
--- other side must not be a family application too, so that each rewrite
--- goes in one direction.
-givenFamilyRewrites :: (TyCon -> Bool) -> [Pred] -> [(TcType, TcType)]
-givenFamilyRewrites family givens =
-  [ rewrite
-  | EqPred left right <- givens,
-    rewrite <- case (familyApplication left, familyApplication right) of
-      (True, False) -> [(left, right)]
-      (False, True) -> [(right, left)]
-      _ -> []
-  ]
+-- | The given equalities that rewrite a type family application or a rigid
+-- type variable. For a family application, the other side must not be a
+-- family application too, so that each rewrite goes in one direction.
+--
+-- A given equality with a rigid type variable side rewrites that variable
+-- too, as in GHC. In @instance (b ~ f c, w ~ K f a c) => C f w (a -> b)@
+-- with @class Coercible w x => C f w x@, the superclass wanted @Coercible
+-- w (a -> b)@ becomes @Coercible (K f a c) (a -> f c)@, and the newtype
+-- @K@ then unwraps. The other side must not mention the variable, so that
+-- the rewrite ends. A family rewrite applies first, because its family
+-- application can name the variable.
+givenRewrites :: (TyCon -> Bool) -> [Pred] -> [(TcType, TcType)]
+givenRewrites family givens =
+  -- 'applyGivenSubst' applies the last rewrite of the list first.
+  variableRewrites <> familyRewrites
   where
+    familyRewrites =
+      [ rewrite
+      | EqPred left right <- givens,
+        rewrite <- case (familyApplication left, familyApplication right) of
+          (True, False) -> [(left, right)]
+          (False, True) -> [(right, left)]
+          _ -> []
+      ]
+    variableRewrites =
+      [ rewrite
+      | EqPred left right <- givens,
+        not (familyApplication left || familyApplication right),
+        rewrite <- case (left, right) of
+          (TcTyVar variable, _) | not (mentionsVariable variable right) -> [(left, right)]
+          (_, TcTyVar variable) | not (mentionsVariable variable left) -> [(right, left)]
+          _ -> []
+      ]
+    -- A qualified type can name the variable in a predicate. Such a type
+    -- gives no rewrite.
+    mentionsVariable variable ty =
+      case ty of
+        TcTyVar other -> tvUnique other == tvUnique variable
+        TcMetaTv {} -> False
+        TcTyConApp _ kindArguments arguments -> any (mentionsVariable variable) (kindArguments <> arguments)
+        TcArrowTy -> False
+        TcFunTy argument result -> mentionsVariable variable argument || mentionsVariable variable result
+        TcForAllTy binder body -> tvUnique binder /= tvUnique variable && mentionsVariable variable body
+        TcQualTy {} -> True
+        TcAppTy function argument -> mentionsVariable variable function || mentionsVariable variable argument
+        TcTyLit {} -> False
     familyApplication ty =
       case ty of
         TcTyConApp tyCon _ _ -> family tyCon
@@ -83,7 +117,7 @@ givenFamilyRewrites family givens =
         _ -> False
 
 solveCoercibleWith :: [(TcType, TcType)] -> TyCon -> [Pred] -> (TcType -> TcType -> TcM Bool) -> TcType -> TcType -> TcM Bool
-solveCoercibleWith familyRewrites coercibleClass givens solveNested wantedLeft wantedRight = do
+solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft wantedRight = do
   edges <- mapM normalizeEdge [(left, right) | ClassPred className [left, right] <- givens, className == coercibleClass]
   -- The first pass does not unify a meta variable at a representational
   -- position. A nominal position can then give the variable its type, as
@@ -93,7 +127,7 @@ solveCoercibleWith familyRewrites coercibleClass givens solveNested wantedLeft w
   if waited then pure True else go False edges [] False wantedLeft wantedRight
   where
     normalizeEdge (left, right) = (,) <$> normalize left <*> normalize right
-    normalize = reduceTypeFamilies . applyGivenSubst familyRewrites <=< reduceTypeFamilies <=< zonkType
+    normalize = reduceTypeFamilies . applyGivenSubst givenRewriteList <=< reduceTypeFamilies <=< zonkType
     go wait edges visited nested rawLeft rawRight = do
       left <- normalize rawLeft
       right <- normalize rawRight
@@ -356,13 +390,34 @@ solveCoercibleWith familyRewrites coercibleClass givens solveNested wantedLeft w
             Just body <- etaReduce (drop (length arguments) (dtiTyVars dataType)) (dcfiType field) -> do
               let (package, moduleName') = dciOrigin con
               visible <- isTermVisible (GlobalTerm package moduleName' (dciName con))
-              pure
-                ( if visible
-                    then Just (applySubst (Map.fromList (zip (map tvUnique (dtiTyVars dataType)) arguments)) body)
-                    else Nothing
-                )
+              if visible
+                then do
+                  kindSubstitution <- fieldKindSubstitution (dtiTyVars dataType) arguments body
+                  let substitution = Map.fromList (zip (map tvUnique (dtiTyVars dataType)) arguments) `Map.union` kindSubstitution
+                  pure (Just (applySubst substitution body))
+                else pure Nothing
         _ -> familyInstanceRepresentation constructor arguments
     representation _ = pure Nothing
+    -- The substitution of the arguments replaces each free parameter of the
+    -- field, with its kind. A binder of a polytype field keeps the kind of
+    -- the declaration. In @newtype A (f :: k -> Type) = A (forall (t ::
+    -- k). f t)@, the binder @t@ of @A g@ must have the kind of the argument
+    -- of @g@, as the binder of the other side has. Thus the kind variables
+    -- of the declaration get the kinds of the arguments, as in the axiom.
+    -- Only a polytype field needs this.
+    fieldKindSubstitution parameters arguments body
+      | hasForAll body = do
+          argumentKinds <- mapM tcTypeKind arguments
+          pure (fromMaybe Map.empty (matchTypes (map tvKind (take (length arguments) parameters)) argumentKinds))
+      | otherwise = pure Map.empty
+    hasForAll ty =
+      case ty of
+        TcForAllTy {} -> True
+        TcTyConApp _ kindArguments typeArguments -> any hasForAll (kindArguments <> typeArguments)
+        TcFunTy argument result -> hasForAll argument || hasForAll result
+        TcAppTy function argument -> hasForAll function || hasForAll argument
+        TcQualTy _ inner -> hasForAll inner
+        _ -> False
     -- A newtype that is not fully applied has a representation when GHC
     -- can eta-reduce its axiom. For @newtype Graph a = UG (G.Graph a)@,
     -- the unapplied @Graph@ has the representation @G.Graph@. Each missing
