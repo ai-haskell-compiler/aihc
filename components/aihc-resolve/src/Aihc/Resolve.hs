@@ -1127,7 +1127,11 @@ resolveClassDeclItem classDeclItem =
     ClassItemDefaultSig name ty -> R.ClassItemDefaultSig (fromParserUnqualifiedName name) <$> resolveType ty
     ClassItemDefault valueDecl -> do
       scope <- currentScope
-      R.ClassItemDefault <$> withResetLocalSupply (resolveValueDecl (topLevelTermDefinition scope) valueDecl)
+      -- In a quote, a default method must not use the numbers of the
+      -- local binders around the quote again, as for an instance method.
+      inQuote <- inExpressionQuote
+      let localSupply = if inQuote then id else withResetLocalSupply
+      R.ClassItemDefault <$> localSupply (resolveValueDecl (topLevelTermDefinition scope) valueDecl)
     ClassItemFixity {} -> pure (fromParserClassDeclItem classDeclItem)
     ClassItemPragma pragma
       | ignoredPragma (pragmaType pragma) -> pure (fromParserClassDeclItem classDeclItem)
@@ -1672,8 +1676,10 @@ resolvedQuoteDecl decl =
 
 -- | The local binders of the data declarations, the newtype declarations,
 -- the data families, the data instances, and the classes of a declaration
--- quote: each type, each constructor, each record field, and each method. A data instance in an
--- instance also gives local binders. The declarations of the quote can use them.
+-- quote: each type, each constructor, each record field, and each method.
+-- A data instance in an instance also gives local binders. The fixities
+-- that a class gives its methods are also in the scope.
+-- The declarations of the quote can use them.
 allocateQuoteTypeBinders :: [Decl] -> ResolveM Scope
 allocateQuoteTypeBinders decls = do
   fieldScope <- currentScope
@@ -1701,7 +1707,8 @@ allocateQuoteTypeBinders decls = do
       pure
         scope''
           { scopeConstructors = declaredConstructors declared `Map.union` scopeConstructors scope'',
-            scopeRecordFields = declaredRecordFields declared `Map.union` scopeRecordFields scope''
+            scopeRecordFields = declaredRecordFields declared `Map.union` scopeRecordFields scope'',
+            scopeFixities = declaredFixities declared `Map.union` scopeFixities scope''
           }
 
 -- | Resolve the splices in the unresolved body of a quote.

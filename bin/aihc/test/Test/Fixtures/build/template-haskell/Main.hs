@@ -644,6 +644,30 @@ main = do
                      ValD _ _ _ -> "value"
                      _ -> "other"
                lift (unwords (map form decls)))
+  -- A default method of a quoted class uses the fixity that the class
+  -- gives a method. It also keeps a value that the splice binds around
+  -- the quote, as GHC does.
+  putStrLn $(do
+               let captured = 7 :: Int
+               [ClassD _ _ _ _ items] <-
+                 [d|
+                   class Chained a where
+                     (%%) :: a -> a -> a
+                     infixr 5 %%
+                     chained :: a -> a
+                     chained x = x %% x %% x
+                     kept :: a -> Int
+                     kept y = captured
+                   |]
+               let form item = case item of
+                     FunD _ [Clause _ (NormalB (InfixE (Just (VarE _)) (VarE _) (Just (InfixE {})))) []] -> "right"
+                     FunD _ [Clause _ (NormalB (InfixE (Just (InfixE {})) (VarE _) (Just (VarE _)))) []] -> "left"
+                     FunD _ [Clause _ (NormalB (LitE (IntegerL 7))) []] -> "kept"
+                     FunD _ [Clause _ (NormalB (VarE name)) []] -> "free " <> nameBase name
+                     SigD {} -> "signature"
+                     InfixD {} -> "fixity"
+                     _ -> "other"
+               lift (unwords (map form items)))
   -- The reify of a class gives each method signature with no class
   -- variables and no class constraint, as GHC does. The deriveVia of
   -- deriving-compat uses these signatures in instances. The reify of a
