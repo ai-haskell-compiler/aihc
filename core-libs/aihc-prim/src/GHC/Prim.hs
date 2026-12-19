@@ -225,8 +225,9 @@ module GHC.Prim
     anyToAddr#,
     aihcInfoSource#,
     addrToAny#,
-    aihcCompactAdd#,
-    aihcCompactAddWithSharing#,
+    compactAdd#,
+    compactAddWithSharing#,
+    aihcSetCompactFailure#,
     MutVar#,
     TVar#,
     Weak#,
@@ -926,17 +927,47 @@ compactInsert name key source copy shift copies =
             0# -> branch copies CompactEmpty
             _ -> branch CompactEmpty copies
 
--- | The caller supplies the exception from base.
-aihcCompactAdd# :: Any -> Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
-aihcCompactAdd# = compactAddWith CompactNoSharing
+compactAdd# :: Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
+compactAdd# = compactAddWith CompactNoSharing
 
-aihcCompactAddWithSharing# :: Any -> Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
-aihcCompactAddWithSharing# = compactAddWith CompactEmpty
+compactAddWithSharing# :: Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
+compactAddWithSharing# = compactAddWith CompactEmpty
 
-compactAddWith :: CompactCopies -> Any -> Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
-compactAddWith initial failure region value state =
-  case compactCopyValue failure region initial (unsafeCoerce# value) state of
-    (# next, _, copy #) -> (# next, unsafeCoerce# copy #)
+-- | The cell that keeps the exception that 'compactAdd#' raises for a
+-- mutable object. The exception type is in base, and this package cannot
+-- refer to base. Thus the top handler of base writes the exception into
+-- the cell before main starts. See 'aihcSetCompactFailure#'.
+data CompactFailureCell = CompactFailureCell (MutVar# RealWorld Any)
+
+compactFailureCell :: CompactFailureCell
+compactFailureCell =
+  runRW#
+    ( \state -> case newMutVar# compactFailureMissing (noDuplicate# state) of
+        (# _, cell #) -> CompactFailureCell cell
+    )
+{-# NOINLINE compactFailureCell #-}
+
+-- | The cell keeps this value until base writes the exception. Each
+-- program starts in the top handler of base, thus a program cannot raise
+-- this value. A program that does so stops with exit status 1.
+compactFailureMissing :: Any
+compactFailureMissing = case runRW# (aihcExit# 1#) of
+  (# _, value #) -> value
+
+foreign import prim aihcExit# :: Int# -> State# RealWorld -> (# State# RealWorld, a #)
+
+-- | Set the exception that 'compactAdd#' raises for a mutable object.
+-- The top handler of base gives the 'CompactionFailed' exception here.
+aihcSetCompactFailure# :: Any -> State# RealWorld -> State# RealWorld
+aihcSetCompactFailure# failure state = case compactFailureCell of
+  CompactFailureCell cell -> writeMutVar# cell failure state
+
+compactAddWith :: CompactCopies -> Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
+compactAddWith initial region value state = case compactFailureCell of
+  CompactFailureCell cell -> case readMutVar# cell state of
+    (# readState, failure #) ->
+      case compactCopyValue failure region initial (unsafeCoerce# value) readState of
+        (# next, _, copy #) -> (# next, unsafeCoerce# copy #)
 
 compactCopyValue :: Any -> Compact# -> CompactCopies -> Any -> State# RealWorld -> (# State# RealWorld, CompactCopies, Any #)
 compactCopyValue failure region copies value state =

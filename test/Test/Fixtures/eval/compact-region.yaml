@@ -7,6 +7,7 @@ modules:
 
     import Control.Exception (CompactionFailed, catch)
     import GHC.Exts
+    import GHC.Prim (compactAdd#, compactAddWithSharing#)
     import GHC.IO (IO (..))
     import GHC.StableName (makeStableName)
 
