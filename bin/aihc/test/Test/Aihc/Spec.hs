@@ -6,6 +6,7 @@ import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.ArtifactCache (locateTool, toolchainIdentity)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
 import Aihc.Cli.BuildTool (withBuildTools)
+import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
 import Aihc.Cli.Coverage (findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
@@ -133,6 +134,7 @@ tests =
                        testCase "writes a link bundle that link-exe turns into the executable" (test_buildModuleLinkBundle coreStore),
                        testCase "parses the optimization level" test_buildModuleOptimizationOption,
                        testCase "parses --check-prim-bounds" test_checkPrimBoundsOption,
+                       testCase "parses --hsc2hs" test_hsc2hsOption,
                        testCase "--version prints the name and a version number" test_versionOption,
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
                        testCase "evaluates the inputs of a session in one native engine" (test_replNativeSession coreStore),
@@ -1364,7 +1366,7 @@ test_buildModuleOptimizationOption = do
   let arguments extra = ["build", "Main.hs", "--target", "apple-arm64"] <> extra
       levelOf parsed =
         case parsed of
-          Right (CmdBuild _ _ options) -> pure (buildOptimization options)
+          Right (CmdBuild _ _ _ options) -> pure (buildOptimization options)
           Right other -> assertFailure ("unexpected command: " <> show other)
           Left err -> assertFailure ("parse error: " <> err)
   assertEqual "default level" O0 =<< levelOf (parseCommandPure (arguments []))
@@ -1378,7 +1380,7 @@ test_buildModuleOptimizationOption = do
     Right command -> assertFailure ("accepted -O3: " <> show command)
   installLevel <-
     case parseCommandPure ["install", "demo", "--target", "apple-arm64", "-O0"] of
-      Right (CmdInstall _ _ options) -> pure (installOptimization options)
+      Right (CmdInstall _ _ _ options) -> pure (installOptimization options)
       other -> assertFailure ("install parse: " <> show other)
   assertEqual "install -O0" O0 installLevel
   help <- either pure (assertFailure . ("help is not a failure: " <>) . show) (parseCommandPure ["build", "--help"])
@@ -1392,17 +1394,40 @@ test_versionOption =
     Right CmdVersion -> pure ()
     other -> assertFailure ("--version parse: " <> show other)
 
+-- | @--hsc2hs@ selects the hsc2hs of aihc with @builtin@, the hsc2hs of
+-- the search path with @system@, and the hsc2hs at a path with any other
+-- value. Each command that builds has the option. Without the option, the
+-- command gives 'Nothing', so that @AIHC_HSC2HS@ can apply. An empty value
+-- is an error.
+test_hsc2hsOption :: Assertion
+test_hsc2hsOption = do
+  let sourceOf arguments =
+        case parseCommandPure arguments of
+          Right (CmdBuild _ _ source _) -> pure source
+          Right (CmdInstall _ _ source _) -> pure source
+          Right (CmdRun _ _ source _) -> pure source
+          Right (CmdTest _ _ source _) -> pure source
+          other -> assertFailure ("parse: " <> show other)
+  assertEqual "build default" Nothing =<< sourceOf ["build", "Main.hs"]
+  assertEqual "build system" (Just Hsc2hsSystem) =<< sourceOf ["build", "Main.hs", "--hsc2hs=system"]
+  assertEqual "install builtin" (Just Hsc2hsBuiltin) =<< sourceOf ["install", "demo", "--hsc2hs", "builtin"]
+  assertEqual "run path" (Just (Hsc2hsPath "/opt/hsc2hs/bin/hsc2hs")) =<< sourceOf ["run", "Main.hs", "--hsc2hs=/opt/hsc2hs/bin/hsc2hs"]
+  assertEqual "test system" (Just Hsc2hsSystem) =<< sourceOf ["test", "demo", "--hsc2hs=system"]
+  case parseCommandPure ["build", "Main.hs", "--hsc2hs="] of
+    Left err -> assertBool ("rejects an empty value: " <> err) ("expected builtin, system, or the path of an hsc2hs" `isInfixOf` err)
+    Right command -> assertFailure ("accepted --hsc2hs=: " <> show command)
+
 -- | @--check-prim-bounds@ is off by default on @build@ and @install@, as
 -- GHC leaves the array primitives unchecked, and the flag turns it on.
 test_checkPrimBoundsOption :: Assertion
 test_checkPrimBoundsOption = do
   let buildFlag extra =
         case parseCommandPure (["build", "Main.hs", "--target", "apple-arm64"] <> extra) of
-          Right (CmdBuild _ _ options) -> pure (buildCheckPrimBounds options)
+          Right (CmdBuild _ _ _ options) -> pure (buildCheckPrimBounds options)
           other -> assertFailure ("build parse: " <> show other)
       installFlag extra =
         case parseCommandPure (["install", "demo", "--target", "apple-arm64"] <> extra) of
-          Right (CmdInstall _ _ options) -> pure (installCheckPrimBounds options)
+          Right (CmdInstall _ _ _ options) -> pure (installCheckPrimBounds options)
           other -> assertFailure ("install parse: " <> show other)
   assertEqual "build default" False =<< buildFlag []
   assertEqual "build flag" True =<< buildFlag ["--check-prim-bounds"]
@@ -1453,12 +1478,12 @@ test_lto getStore =
   withBuildPackageSandbox getStore "aihc-lto" $ \sandbox buildRoot options -> do
     ltoFlag <-
       case parseCommandPure ["build", "Main.hs", "--target", "apple-arm64", "--lto"] of
-        Right (CmdBuild _ _ parsed) -> pure (buildLto parsed)
+        Right (CmdBuild _ _ _ parsed) -> pure (buildLto parsed)
         other -> assertFailure ("build parse: " <> show other)
     assertBool "build parses --lto" ltoFlag
     installFlag <-
       case parseCommandPure ["install", "demo", "--target", "apple-arm64", "--lto"] of
-        Right (CmdInstall _ _ parsed) -> pure (installLto parsed)
+        Right (CmdInstall _ _ _ parsed) -> pure (installLto parsed)
         other -> assertFailure ("install parse: " <> show other)
     assertBool "install parses --lto" installFlag
     let root = sandboxRoot sandbox
@@ -2260,7 +2285,7 @@ relativeToCurrentDirectory path = do
 test_testCommandOptions :: Assertion
 test_testCommandOptions =
   case parseCommandPure ["test", "all", "--target", "apple-arm64", "--test-suite", "spec", "--test-option", "--hide-successes", "--test-option=-j4"] of
-    Right (CmdTest _ _ options) -> do
+    Right (CmdTest _ _ _ options) -> do
       assertEqual "input" "all" (testInput options)
       assertEqual "test suites" ["spec"] (testSuites options)
       assertEqual "arguments" ["--hide-successes", "-j4"] (testArguments options)
@@ -2273,13 +2298,13 @@ test_testCommandOptions =
 test_runCommandOptions :: Assertion
 test_runCommandOptions = do
   case parseCommandPure ["run", "Main.hs", "--target", "apple-arm64", "--", "first", "--verbose", "-O2"] of
-    Right (CmdRun _ _ options) -> do
+    Right (CmdRun _ _ _ options) -> do
       assertEqual "default level" O1 (buildOptimization (runBuildOptions options))
       assertEqual "verbose" False (buildVerbose (runBuildOptions options))
       assertEqual "arguments" ["first", "--verbose", "-O2"] (runArguments options)
     other -> assertFailure ("the run command parses: " <> show other)
   case parseCommandPure ["run", "Main.hs", "--target", "apple-arm64", "-O0"] of
-    Right (CmdRun _ _ options) -> do
+    Right (CmdRun _ _ _ options) -> do
       assertEqual "-O0" O0 (buildOptimization (runBuildOptions options))
       assertEqual "no arguments" [] (runArguments options)
     other -> assertFailure ("the run command parses -O0: " <> show other)

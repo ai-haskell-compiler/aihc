@@ -26,6 +26,7 @@ module Aihc.Cli.Options
 where
 
 import Aihc.Cli.BuildCache (parseSize)
+import Aihc.Cli.BuiltinTool (Hsc2hsSource, parseHsc2hsSource)
 import Aihc.Cli.Warning (WarningOptions (..), parseWarningSetting)
 import Aihc.Hackage.Package (PackageName, Version, parsePackageIdentifier)
 import Aihc.Native (NativeTarget, OptimizationLevel (..), defaultOptimizationLevel, hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderNativeTarget, renderOptimizationLevel)
@@ -36,15 +37,15 @@ import Data.Map.Strict qualified as Map
 import Options.Applicative qualified as OA
 
 data Command
-  = CmdBuild !SpliceOptions !WarningOptions !BuildOptions
+  = CmdBuild !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !BuildOptions
   | CmdCache !CacheOptions
   | CmdCoverage !CoverageOptions
-  | CmdInstall !SpliceOptions !WarningOptions !InstallOptions
+  | CmdInstall !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !InstallOptions
   | CmdLinkExe !LinkExeOptions
   | CmdPlan !PlanCommandOptions
   | CmdRepl !ReplOptions
-  | CmdRun !SpliceOptions !WarningOptions !RunOptions
-  | CmdTest !SpliceOptions !WarningOptions !TestOptions
+  | CmdRun !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !RunOptions
+  | CmdTest !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !TestOptions
   | CmdVersion
   deriving (Eq, Show)
 
@@ -418,7 +419,7 @@ commandParser =
     ( OA.command
         "build"
         ( OA.info
-            (CmdBuild <$> spliceOptionsParser <*> warningOptionsParser <*> buildOptionsParser defaultOptimizationLevel OA.<**> OA.helper)
+            (CmdBuild <$> spliceOptionsParser <*> warningOptionsParser <*> hsc2hsOption <*> buildOptionsParser defaultOptimizationLevel OA.<**> OA.helper)
             (OA.progDesc "Build one Haskell executable from a main module, or every executable of a Cabal package from a local directory or Hackage")
         )
         <> OA.command
@@ -436,7 +437,7 @@ commandParser =
         <> OA.command
           "install"
           ( OA.info
-              (CmdInstall <$> spliceOptionsParser <*> warningOptionsParser <*> installOptionsParser OA.<**> OA.helper)
+              (CmdInstall <$> spliceOptionsParser <*> warningOptionsParser <*> hsc2hsOption <*> installOptionsParser OA.<**> OA.helper)
               (OA.progDesc "Build and install one Cabal library from a local directory or Hackage")
           )
         <> OA.command
@@ -460,14 +461,14 @@ commandParser =
         <> OA.command
           "run"
           ( OA.info
-              (CmdRun <$> spliceOptionsParser <*> warningOptionsParser <*> runOptionsParser OA.<**> OA.helper)
+              (CmdRun <$> spliceOptionsParser <*> warningOptionsParser <*> hsc2hsOption <*> runOptionsParser OA.<**> OA.helper)
               ( OA.progDesc "Build one Haskell executable at optimization level 1 by default, and then run it. Put the arguments of the executable after --. The exit code of aihc is the exit code of the executable"
               )
           )
         <> OA.command
           "test"
           ( OA.info
-              (CmdTest <$> spliceOptionsParser <*> warningOptionsParser <*> testOptionsParser OA.<**> OA.helper)
+              (CmdTest <$> spliceOptionsParser <*> warningOptionsParser <*> hsc2hsOption <*> testOptionsParser OA.<**> OA.helper)
               (OA.progDesc "Build the test suites of a Cabal package, or of every package of the project with all, at optimization level 1 by default, and run each of them")
           )
     )
@@ -812,6 +813,19 @@ warningOptionsParser =
                 <> OA.help "Hide all warnings. This is the same as -Wno-everything"
             )
       )
+
+-- | The @--hsc2hs@ option of the commands that build. 'Nothing' means
+-- that the command line does not give it. See "Aihc.Cli.BuiltinTool".
+hsc2hsOption :: OA.Parser (Maybe Hsc2hsSource)
+hsc2hsOption =
+  OA.optional
+    ( OA.option
+        (OA.eitherReader parseHsc2hsSource)
+        ( OA.long "hsc2hs"
+            <> OA.metavar "builtin|system|PATH"
+            <> OA.help "Select the hsc2hs for the .hsc files of the packages. With builtin, the default, aihc uses its own hsc2hs, and downloads it from aihc-bootstrap when a package first needs it. With system, aihc uses the hsc2hs on the PATH. Any other value is the path of an hsc2hs. Without this option, the variable AIHC_HSC2HS can give the path"
+        )
+    )
 
 spliceOptionsParser :: OA.Parser SpliceOptions
 spliceOptionsParser = SpliceOptions <$> thSandboxingOption <*> nativeSplicePackagesOption

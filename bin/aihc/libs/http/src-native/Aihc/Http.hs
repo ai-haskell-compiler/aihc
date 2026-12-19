@@ -8,6 +8,7 @@
 -- not fail a plan of a few hundred requests.
 module Aihc.Http
   ( httpGet,
+    httpGetRelease,
     httpGetToFile,
     httpRequest,
     retryCount,
@@ -24,17 +25,19 @@ import Data.Maybe (fromMaybe)
 import Data.String (fromString)
 import Network.HTTP.Client
   ( HttpException (InvalidUrlException),
+    Manager,
     Request (method, requestBody, requestHeaders, responseTimeout),
     RequestBody (RequestBodyBS),
     brRead,
     httpLbs,
+    managerSetMaxHeaderLength,
     parseRequest,
     responseBody,
     responseStatus,
     responseTimeoutMicro,
     withResponse,
   )
-import Network.HTTP.Client.TLS (getGlobalManager)
+import Network.HTTP.Client.TLS (getGlobalManager, newTlsManagerWith, tlsManagerSettings)
 import Network.HTTP.Types.Status (Status, statusCode)
 import System.IO (IOMode (WriteMode), withBinaryFile)
 
@@ -52,8 +55,24 @@ retryDelays = take retryCount (iterate (* 2) 1000000)
 -- error, as is any failure of the connection.
 httpGet :: String -> IO (Either String LBS.ByteString)
 httpGet url = do
+  manager <- getGlobalManager
+  httpGetWith manager url
+
+-- | Get a release file, such as an asset of a GitHub release, as 'httpGet'
+-- does. GitHub answers with a @Content-Security-Policy@ header that is
+-- longer than 4096 bytes, the default limit of http-client for one header
+-- line. Thus this call makes a new connection manager that accepts header
+-- lines of up to 64 KiB. The manager uses TLS and the proxy of the
+-- environment, as the global manager of http-client-tls does.
+httpGetRelease :: String -> IO (Either String LBS.ByteString)
+httpGetRelease url = do
+  manager <- newTlsManagerWith (managerSetMaxHeaderLength 65536 tlsManagerSettings)
+  httpGetWith manager url
+
+-- | 'httpGet' with a connection manager.
+httpGetWith :: Manager -> String -> IO (Either String LBS.ByteString)
+httpGetWith manager url = do
   result <- trySync $ do
-    manager <- getGlobalManager
     request <- parseRequest url
     withRetries url $ do
       response <- httpLbs request manager
