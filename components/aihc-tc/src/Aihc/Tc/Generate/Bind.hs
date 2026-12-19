@@ -553,17 +553,17 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
 -- a solution too. The group does not abstract over them. A given such as
 -- @b ~ Int@, with the meta variable @b@, does not yet rewrite a wanted
 -- @Num b@ to @Num Int@. Thus the group with such a wanted stays
--- monomorphic, as before.
+-- monomorphic, as before. The solve of these constraints has the same
+-- check of the outer meta variables. A functional dependency or a
+-- constraint family with a given of the branch can also fix one.
 proveBranchEqualities :: [Ct] -> [Ct] -> TcM Bool
 proveBranchEqualities otherCts branchEqualities = do
   before <- saveTcSnapshot
   _ <- solveConstraints [ct | ct <- otherCts, isPlainEquality ct]
-  equalitiesProved <- allM solveKeepingOuterMetas branchEqualities
+  equalitiesProved <- allM (solveKeepingOuterMetas . pure) branchEqualities
   proved <-
     if equalitiesProved
-      then do
-        result <- solveConstraints [ct | ct <- otherCts, not (null (ctBranchGivens ct))]
-        pure (null (srResidual result) && null (inertDicts (srInerts result)))
+      then solveKeepingOuterMetas [ct | ct <- otherCts, not (null (ctBranchGivens ct))]
       else pure False
   unless proved (restoreTcSnapshot before)
   pure proved
@@ -571,14 +571,16 @@ proveBranchEqualities otherCts branchEqualities = do
     isPlainEquality ct = case ctPred ct of
       EqPred {} -> null (ctBranchGivens ct)
       _ -> False
-    solveKeepingOuterMetas ct = do
-      branchGivens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
+    -- Solve the constraints completely, and keep each outer meta variable
+    -- a distinct meta variable.
+    solveKeepingOuterMetas cts = do
+      branchGivens <- mapM (zonkPred . ctPred) (concatMap ctBranchGivens cts)
       if any isUnknownConstraint branchGivens
         then pure False
         else do
           environment <- environmentMetaVars Set.empty
-          outerMetas <- nubOrd . concatMap collectMetaVars <$> mapM (zonkType . TcMetaTv) (ctBranchOuterMetas ct <> environment)
-          result <- solveConstraints [ct]
+          outerMetas <- nubOrd . concatMap collectMetaVars <$> mapM (zonkType . TcMetaTv) (concatMap ctBranchOuterMetas cts <> environment)
+          result <- solveConstraints cts
           solutions <- mapM (zonkType . TcMetaTv) outerMetas
           let bareMetas = [unique | TcMetaTv unique <- solutions]
           pure $
