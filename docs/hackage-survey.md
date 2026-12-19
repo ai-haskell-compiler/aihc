@@ -32,7 +32,7 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 486
+- Packages that compile with aihc: 485
 - Packages that do not compile with GHC: 411
 - Packages whose test suites pass with aihc: 237
 - Packages whose test suites fail with aihc: 28
@@ -199,7 +199,7 @@ compile again the packages that failed with aihc, give the option
 | digit | 0.15 | pass | ghc fail |  |
 | direct-sqlite | 2.3.29 | pass | pass |  |
 | directory | 1.3.11.0 | pass | pass |  |
-| discord-haskell | 1.20.0 | pass | none |  |
+| discord-haskell | 1.20.0 | fail | - | In discord-haskell-1.20.0: FC lint failed after inline grow [2] Discord.Internal.Types.Channel: |
 | distributed-process | 0.7.10 | pass | none |  |
 | distributive | 0.6.3 | pass | pass |  |
 | dlist | 1.0 | pass | ghc fail |  |
@@ -257,7 +257,7 @@ compile again the packages that failed with aihc, give the option
 | haskell-lexer | 1.2.1 | pass | none |  |
 | haskell-src-exts | 1.24.0 | pass | pass |  |
 | haskell-src-meta | 0.8.16 | pass | pass |  |
-| haskoin-core | 3.0.1 | pass | fail | Test suite spec: FAIL (exit code 1) |
+| haskoin-core | 3.0.1 | pass | fail | timed out after 1800 seconds |
 | haskoin-store-data | 4.0.0 | pass | - |  |
 | hasql | 2.2.0.0 | pass | ghc fail |  |
 | hasql-pool | 1.7.0.0 | pass | ghc fail |  |
