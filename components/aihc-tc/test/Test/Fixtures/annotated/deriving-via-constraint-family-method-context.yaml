@@ -1,0 +1,23 @@
+extensions: [ConstraintKinds, DerivingVia, KindSignatures, StandaloneDeriving, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE ConstraintKinds, DerivingVia, KindSignatures, StandaloneDeriving, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Constraint, Type)
+  class Constrained (f :: Type -> Type) where
+    type Dom f (a :: Type) :: Constraint
+    type Dom f a = ()
+  class Constrained f => Same f where
+    same :: Dom f a => f a -> f a
+  newtype Wrap f a = Wrap (f a)
+  instance Constrained (Wrap f)
+  instance Same (Wrap f) where
+    same x = x
+  data Box a = Box a
+  deriving via Wrap Box instance Constrained Box
+  deriving via Wrap Box instance Same Box
+typechecks: [true]
+status: pass
+reason: The method context Dom Box a of the derived instance and the context
+  Dom (Wrap Box) a of the via instance reduce to the same constraint. Thus
+  the dictionary of the method context has a nominal cast, as in GHC.

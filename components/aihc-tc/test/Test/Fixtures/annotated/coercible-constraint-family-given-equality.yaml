@@ -1,0 +1,20 @@
+extensions: [ConstraintKinds, FlexibleContexts, KindSignatures, MagicHash, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE ConstraintKinds, FlexibleContexts, KindSignatures, MagicHash, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Coercible, Constraint, Type)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  type family Element m
+  type family Dom (f :: Type -> Type) (a :: Type) :: Constraint
+  newtype WrapMono m b = WrapMono m
+  type instance Dom (WrapMono m) b = b ~ Element m
+  wrapCons :: Dom (WrapMono m) a => (Element m -> m -> m) -> a -> WrapMono m a -> WrapMono m a
+  wrapCons f = coerce f
+typechecks: [true]
+status: pass
+reason: The given Dom (WrapMono m) a reduces to the equality a ~ Element m.
+  The Coercible solver uses this equality, as GHC does, and the subcategories
+  package needs it.
