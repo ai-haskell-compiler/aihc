@@ -117,13 +117,34 @@ isDeclaredOrImported program = known
 --
 -- The environment can be much larger than the program, so the walk does
 -- work only for the names that it adds.
+--
+-- A case on an added constructor needs all constructors of its data
+-- type. The program can import that type without its constructors. An
+-- example is a type that comes from the interface of a module that has
+-- the type only from a boot file. The type is then known, and the walk
+-- does not add it again. Thus each added constructor also adds the
+-- constructors of its type.
 addImportsOf :: TypeEnv -> Set Name -> Program -> Program
 addImportsOf available names program
   | Set.null names = program
-  | otherwise = program {programImports = mergeImports (programImports program) (importsForNames available needed)}
+  | otherwise = program {programImports = added {importDataCons = Map.union (importDataCons added) typeConstructors}}
   where
+    added = mergeImports (programImports program) (importsForNames available needed)
     known = isDeclaredOrImported program
     needed = close Set.empty (Set.toList names)
+    -- The constructors of each type that has an added constructor. A
+    -- type that the program declares declares its constructors too, so
+    -- the program cannot add a constructor of such a type.
+    typeConstructors =
+      Map.fromList
+        [ (typeName', constructors)
+        | name <- Set.toList needed,
+          nameSort name == SortDataConstructor,
+          Just header <- [Map.lookup name (teHeaders available)],
+          typeName' <- Set.toList (typeReferences header),
+          Just constructors <- [Map.lookup typeName' (teDataCons available)],
+          name `elem` constructors
+        ]
     close done pending =
       case pending of
         [] -> done
