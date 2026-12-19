@@ -1,0 +1,11 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE FlexibleInstances, MultiParamTypeClasses, TypeFamilies, UndecidableInstances, MagicHash, KindSignatures #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  newtype K f a b = K (a -> f b)
+  class Coercible w a => CK (f :: Type -> Type) w a
+  instance (b2 ~ f c, w ~ K f b1 c) => CK f w (b1 -> b2)
+status: pass
+reason: The given equalities of an instance context rewrite the Coercible superclass wanted. Then the newtype K unwraps. Reduced from generic-functor.
