@@ -1,0 +1,11 @@
+status: pass
+reason: >-
+  The interface of Lib.Class imports R without its constructors, because the
+  boot file gives R as an abstract type. Use gets R only from that interface.
+  At -O1, the inliner of Use copies the offered body of step3 on demand, and
+  the copy has a case on the constructors of R. The imports of the copy must
+  give the constructors of R, else the GRIN generation of Use fails.
+no-code: false
+optimization: 1
+expect-grin:
+  - [Use, "data 1.R (y"]

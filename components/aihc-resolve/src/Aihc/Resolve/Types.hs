@@ -86,7 +86,13 @@ data ModuleUnit = ModuleUnit
     -- module used before the compiler expanded them. The expanded module
     -- does not have the splice bodies, thus the warnings count these
     -- entities as used.
-    moduleUnitSpliceUses :: !(Set.Set GlobalName)
+    moduleUnitSpliceUses :: !(Set.Set GlobalName),
+    -- | The positions in the declarations of the module where a
+    -- declaration group starts. A top-level declaration splice starts a
+    -- group, and its results are the first declarations of that group. As
+    -- in GHC, a declaration sees only the declarations of its own group
+    -- and of the groups above it. An empty list gives one group.
+    moduleUnitGroupStarts :: ![Int]
   }
   deriving (Show)
 
@@ -94,7 +100,7 @@ data ModuleUnit = ModuleUnit
 modulesInPackage :: Package -> [(Module, [Extension])] -> [ModuleUnit]
 modulesInPackage package = map unitInPackage
   where
-    unitInPackage (modu, extensions) = ModuleUnit package extensions modu mempty
+    unitInPackage (modu, extensions) = ModuleUnit package extensions modu mempty []
 
 -- | The identity of one top-level entity: the package and the module that
 -- define it, its name there, and the namespace it lives in. Every phase

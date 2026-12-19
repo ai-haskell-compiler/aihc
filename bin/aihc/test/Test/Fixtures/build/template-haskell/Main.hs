@@ -20,6 +20,7 @@ import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
+import Groups (groupAnswer)
 import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerCommented, lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
@@ -296,7 +297,7 @@ $( do
  )
 
 $(quoteOverlappable [t|Weight|])
-
+$(fmap pure (funD_doc (mkName "documented") [clause [] (normalB [|7 :: Int|]) []] (Just "A documented value.") []))
 $(quoteLoud ''Weight)
 
 main :: IO ()
@@ -712,6 +713,9 @@ main = do
          own <- getDoc (DeclDoc (mkName "mainCommented"))
          litE (stringL (show [function, argument, klass, instance', own]))
      )
+  -- A name of a declaration group does not name a declaration of a group
+  -- below it.
+  print groupAnswer
 
 -- | A class with an associated type family and a method, for a
 -- declaration quote in a splice of this module.
@@ -740,5 +744,3 @@ builtinQuoteForm ty =
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
-
-$(fmap pure (funD_doc (mkName "documented") [clause [] (normalB [|7 :: Int|]) []] (Just "A documented value.") []))

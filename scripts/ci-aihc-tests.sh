@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build aihc with the released aihc and run the checks that need the
 # compiler that the release builds: the aihc, aihc-dev, and aihc-play test
-# suites, the install of the other core libraries, and the manual. GHC and
-# Cabal are not used.
+# suites, the install of the other core libraries, the warnings of the core
+# libraries, and the manual. GHC and Cabal are not used.
 #
 # CI runs this script in the `ci` dev shell:
 #
@@ -296,6 +296,11 @@ shard() {
     step "Run the aihc $library tests" run_suite "$bundle" "aihc:test:$library-spec" bin/aihc || status=1
   done
   step "Install the other core libraries" install_core_libraries "$bundle/aihc-exe-aihc" "$work/store" || status=1
+  # The aihc of this build compiles each core library with -Wall -Werror.
+  # The released aihc does not, because the core libraries work only with
+  # the aihc of the same checkout.
+  step "Check the warnings of the core libraries" scripts/check-core-libs-warnings.sh "$bundle/aihc-exe-aihc" \
+    --target "$target" --store "$work/warnings-store" --build-root "$work/warnings-build" || status=1
   # The aihc-play tests read the bundle of a store with aihc-base.
   export AIHC_PLAY_STORE="$work/store"
   step "Run the aihc-play tests" run_suite "$bundle" aihc-play:test:spec bin/aihc-play || status=1

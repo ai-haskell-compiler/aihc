@@ -15,6 +15,7 @@ module Aihc.Resolve.Monad
     currentScope,
     currentSpan,
     withScope,
+    withModuleScope,
     extendScope,
     withAmbientSpan,
     withEffectiveSpan,
@@ -297,6 +298,25 @@ isCommandLocal name localId = asks (any hidden . envArrowTails)
 
 withScope :: Scope -> ResolveM a -> ResolveM a
 withScope scope = local (\env -> env {envScope = scope})
+
+-- | Resolve with a different scope of the module, such as the scope of
+-- one declaration group. The first scope must not have local binders. The
+-- second scope has only the declarations and the imports of the module.
+-- It gives the top-level names that a local binder can hide.
+withModuleScope :: Scope -> Scope -> ResolveM a -> ResolveM a
+withModuleScope scope topLevel =
+  local
+    ( \env ->
+        env
+          { envScope = scope,
+            envModuleScope = scope,
+            envModuleInfo =
+              (envModuleInfo env)
+                { moduleInfoTopLevelTerms = scopeTerms topLevel,
+                  moduleInfoFieldNames = Set.fromList (concat (Map.elems (scopeRecordFields topLevel)))
+                }
+          }
+    )
 
 extendScope :: Scope -> ResolveM a -> ResolveM a
 extendScope localScope = local (\env -> env {envScope = localScope `unionScope` envScope env})

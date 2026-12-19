@@ -1,0 +1,37 @@
+annotated:
+- |-
+  {-# LANGUAGE FlexibleContexts, MagicHash, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  │        └─ type: a → b; type-args: 'BoxedRep 'Lifted, 'BoxedRep 'Lifted, a, b
+  └─ type: ∀ a b. (GHC.Types.Coercible a b) ⇒ a → b
+  newtype Identity a = Identity a
+          │            └─ type: ∀ a. a → Identity a
+          └─ type: Type → Type
+  type family Response (m :: Type -> Type) :: Type -> Type
+              └─ type: (Type → Type) → Type → Type
+  unwrap :: (Response m ~ Identity) => Response m a -> a
+  unwrap = coerce
+  │        └─ type: Identity a → a; type-args: Identity a, a; evidence: coercible @Identity a @a
+  └─ type: ∀ m a. ((Response m) ~ Identity) ⇒ Response m a → a
+extensions:
+- FlexibleContexts
+- MagicHash
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, MagicHash, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  newtype Identity a = Identity a
+  type family Response (m :: Type -> Type) :: Type -> Type
+  unwrap :: (Response m ~ Identity) => Response m a -> a
+  unwrap = coerce
+reason: the given Response m ~ Identity rewrites the over-applied family application Response m a to Identity a; reduced from reflex Reflex.Requester.Class
+status: pass

@@ -40,6 +40,8 @@ tests =
       testCase "converts a data and a newtype declaration" dataDeclarationTest,
       testCase "converts a type synonym" typeSynonymTest,
       testCase "converts a standalone kind signature" standaloneKindSignatureTest,
+      testCase "converts a fixity declaration" fixityTest,
+      testCase "converts a closed, an open, and an associated type family" typeFamilyTest,
       testCase "converts a data and a newtype family instance" dataInstanceTest,
       testCase "converts a foreign import and a foreign export" foreignTest,
       testCase "converts a do expression, a comprehension, and an operator chain" statementsTest,
@@ -153,6 +155,16 @@ typeTest = do
     "a pair constructor and an arrow with one argument"
     (Right "Either ((,) a) ((->) a)")
     (render <$> typeResultFromTree (apply (apply (constructor "Either") (apply (TreeNode "TupleT" [TreeInteger 2]) (variableType "a"))) (apply (TreeNode "ArrowT" []) (variableType "a"))))
+  -- The defunctionalization splices of singletons-th give visible kind
+  -- applications. A kind that is not known is a wildcard.
+  assertEqual
+    "a visible kind application with a variable and with a wildcard"
+    (Right "Apply @a @_ Sym x")
+    (render <$> typeResultFromTree (apply (apply (TreeNode "AppKindT" [TreeNode "AppKindT" [constructor "Apply", variableType "a"], TreeNode "WildCardT" []]) (constructor "Sym")) (variableType "x")))
+  assertEqual
+    "a promoted cons and a promoted pair constructor with fewer arguments than the arity"
+    (Right "Either ('(:) a) '(,)")
+    (render <$> typeResultFromTree (apply (apply (constructor "Either") (apply (TreeNode "PromotedConsT" []) (variableType "a"))) (TreeNode "PromotedTupleT" [TreeInteger 2])))
   -- The package linear-generics gives @Applicative (f :.: g)@ as an
   -- infix type.
   assertEqual
@@ -531,6 +543,115 @@ typeSynonymTest = do
     "a type synonym"
     (Right "type Pair a = (a, a)")
     (T.unwords . map render <$> declarationsFromTree tree)
+
+-- | A closed type family, an open type family with an injectivity
+-- annotation, and a class with an associated type family and its default
+-- instance. The promotion splices of @singletons-th@ give these forms.
+typeFamilyTest :: IO ()
+typeFamilyTest = do
+  let apply function argument = TreeNode "AppT" [function, argument]
+      plain binder = TreeNode "PlainTV" [name binder, TreeNode "()" []]
+      kinded binder kind = TreeNode "KindedTV" [name binder, TreeNode "()" [], kind]
+      star = TreeNode "ConT" [name "Type"]
+      familyHead family binders result injectivity = TreeNode "TypeFamilyHead" [name family, list binders, result, injectivity]
+      equation left right = TreeNode "TySynEqn" [TreeNode "Nothing" [], left, right]
+      tree =
+        list
+          [ TreeNode
+              "ClosedTypeFamilyD"
+              [ familyHead "Not" [plain "a"] (TreeNode "KindSig" [TreeNode "ConT" [name "Bool"]]) (TreeNode "Nothing" []),
+                list
+                  [ equation (apply (TreeNode "ConT" [name "Not"]) (TreeNode "PromotedT" [name "True"])) (TreeNode "PromotedT" [name "False"]),
+                    equation (apply (TreeNode "ConT" [name "Not"]) (TreeNode "VarT" [name "a"])) (TreeNode "PromotedT" [name "True"])
+                  ]
+              ],
+            TreeNode "ClosedTypeFamilyD" [familyHead "Empty" [] (TreeNode "NoSig" []) (TreeNode "Nothing" []), list []],
+            TreeNode
+              "OpenTypeFamilyD"
+              [ familyHead
+                  "Wrap"
+                  [kinded "a" star]
+                  (TreeNode "TyVarSig" [plain "r"])
+                  (TreeNode "Just" [TreeNode "InjectivityAnn" [name "r", list [name "a"]]])
+              ],
+            TreeNode
+              "ClassD"
+              [ list [],
+                name "PEq",
+                list [plain "a"],
+                list [],
+                list
+                  [ TreeNode "OpenTypeFamilyD" [familyHead "Same" [plain "x"] (TreeNode "KindSig" [TreeNode "ConT" [name "Bool"]]) (TreeNode "Nothing" [])],
+                    TreeNode "TySynInstD" [equation (apply (TreeNode "ConT" [name "Same"]) (TreeNode "VarT" [name "x"])) (TreeNode "PromotedT" [name "True"])]
+                  ]
+              ]
+          ]
+  assertEqual
+    "type family declarations"
+    ( Right
+        [ "type family Not a :: Bool where Not 'True = 'False Not a = 'True",
+          "type family Empty where { }",
+          "type family Wrap (a :: Type) = r | r -> a",
+          "class PEq a where type family Same x :: Bool type instance Same x = 'True"
+        ]
+    )
+    (map render <$> declarationsFromTree tree)
+  -- The binders of a family head can have unique names, and a reference to
+  -- them can have a plain name. As for the other declaration heads, a
+  -- unique binder captures the plain references in the result signature
+  -- and in the injectivity annotation. A unique variable of the left side
+  -- of an equation captures the plain references in the equation.
+  let unique occurrence = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameU" [TreeInteger 0]]
+      uniqueTree =
+        list
+          [ TreeNode
+              "OpenTypeFamilyD"
+              [ TreeNode
+                  "TypeFamilyHead"
+                  [ name "Pick",
+                    list [TreeNode "KindedTV" [unique "k", TreeNode "()" [], TreeNode "ConT" [name "Type"]]],
+                    TreeNode "TyVarSig" [TreeNode "KindedTV" [unique "r", TreeNode "()" [], TreeNode "VarT" [name "k"]]],
+                    TreeNode "Just" [TreeNode "InjectivityAnn" [name "r", list [name "k"]]]
+                  ]
+              ],
+            TreeNode
+              "DataFamilyD"
+              [ name "Box",
+                list [TreeNode "KindedTV" [unique "k", TreeNode "()" [], TreeNode "ConT" [name "Type"]]],
+                TreeNode "Just" [TreeNode "AppT" [TreeNode "AppT" [TreeNode "ArrowT" [], TreeNode "VarT" [name "k"]], TreeNode "ConT" [name "Type"]]]
+              ],
+            TreeNode
+              "ClosedTypeFamilyD"
+              [ TreeNode "TypeFamilyHead" [name "Id", list [], TreeNode "NoSig" [], TreeNode "Nothing" []],
+                list [TreeNode "TySynEqn" [TreeNode "Nothing" [], TreeNode "AppT" [TreeNode "ConT" [name "Id"], TreeNode "VarT" [unique "a"]], TreeNode "VarT" [name "a"]]]
+              ]
+          ]
+  assertEqual
+    "a type family head, a data family head, and an equation with unique binders"
+    ( Right
+        [ "type family Pick (k#u0 :: Type) = (r#u0 :: k#u0) | r#u0 -> k#u0",
+          "data family Box (k#u0 :: Type) :: k#u0 -> Type",
+          "type family Id where Id a#u0 = a#u0"
+        ]
+    )
+    (map render <$> declarationsFromTree uniqueTree)
+
+-- | Fixity declarations at the top level and in a class, as the
+-- promotion splices of @singletons-th@ give them for promoted operators.
+fixityTest :: IO ()
+fixityTest = do
+  let fixity precedence direction namespace operator = TreeNode "InfixD" [TreeNode "Fixity" [TreeInteger precedence, TreeNode direction []], TreeNode namespace [], name operator]
+      tree =
+        list
+          [ fixity 4 "InfixN" "NoNamespaceSpecifier" "==",
+            fixity 6 "InfixL" "TypeNamespaceSpecifier" "+",
+            fixity 5 "InfixR" "DataNamespaceSpecifier" ":|",
+            TreeNode "ClassD" [list [], name "PEq", list [TreeNode "PlainTV" [name "a", TreeNode "()" []]], list [], list [fixity 4 "InfixN" "NoNamespaceSpecifier" "=="]]
+          ]
+  assertEqual
+    "fixity declarations"
+    (Right ["infix 4 ==", "infixl 6 type +", "infixr 5 data :|", "class PEq a where infix 4 =="])
+    (map render <$> declarationsFromTree tree)
 
 -- | A standalone kind signature, as the @genDefunSymbols@ splice of
 -- @singletons-th@ gives it.

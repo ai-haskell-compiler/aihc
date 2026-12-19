@@ -1099,6 +1099,16 @@ applyGivenSubst givens ty = foldr applyOne ty givens
   where
     applyOne (lhs, rhs) t
       | t == lhs = rhs
+      -- An over-applied family application is one application with more
+      -- arguments than the left side. The given @Response m ~ Identity@
+      -- makes @Response m a@ equal to @Identity a@, as in GHC.
+      | TcTyConApp tc kindArgs args <- t,
+        TcTyConApp lhsTc lhsKindArgs lhsArgs@(_ : _) <- lhs,
+        tc == lhsTc,
+        kindArgs == lhsKindArgs,
+        length lhsArgs < length args,
+        take (length lhsArgs) args == lhsArgs =
+          foldl mkAppTy rhs (map (applyOne (lhs, rhs)) (drop (length lhsArgs) args))
       | otherwise =
           case t of
             TcKindedTyCon {} -> t

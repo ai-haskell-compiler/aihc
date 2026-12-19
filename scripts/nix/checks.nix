@@ -920,27 +920,24 @@
     planSource = sources.projectPlanSrc pkgs;
     testSource = directories: sources.projectTestSrc directories pkgs;
   };
-  # The released aihc compiles each core library with -Wall -Werror and
-  # generates no code. The result changes only when the core libraries or
-  # the release change. Thus the Nix cache keeps the result, and a CI run
-  # does the check again only after such a change. The set is empty on a
-  # system without a release.
-  aihcRelease = mkAihcRelease pkgs;
-  coreLibsWarnings = pkgs.lib.optionalAttrs (aihcRelease != null) {
-    core-libs-warnings = mkSourceCheck "aihc-core-libs-warnings" coreLibrariesSource ([aihcRelease] ++ exampleTestInputs) ''
-      export HOME="$TMPDIR/home"
-      export XDG_CACHE_HOME="$TMPDIR/cache"
-      export XDG_CONFIG_HOME="$TMPDIR/config"
-      bash ${../check-core-libs-warnings.sh} \
-        --target ${hostBackendTarget} \
-        --store "$TMPDIR/store" \
-        --build-root "$TMPDIR/build"
-    '';
-  };
+  # The aihc of this checkout compiles each core library with -Wall -Werror
+  # and generates no code. The released aihc does not do this check, because
+  # the core libraries work only with the aihc of the same checkout. CI does
+  # this check in the aihc-tests job. See scripts/ci-aihc-tests.sh.
+  coreLibsWarnings = mkSourceCheck "aihc-core-libs-warnings" coreLibrariesSource exampleTestInputs ''
+    export HOME="$TMPDIR/home"
+    export XDG_CACHE_HOME="$TMPDIR/cache"
+    export XDG_CONFIG_HOME="$TMPDIR/config"
+    bash ${../check-core-libs-warnings.sh} ${aihcExe} \
+      --target ${hostBackendTarget} \
+      --store "$TMPDIR/store" \
+      --build-root "$TMPDIR/build"
+  '';
 in {
   # GHC does not build aihc in Nix. The aihc-tests job of the CI workflow
   # builds aihc incrementally with the released aihc, and it does the work
-  # of core-libraries-install and the manual. See scripts/ci-aihc-tests.sh.
+  # of core-libraries-install, core-libs-warnings, and the manual. See
+  # scripts/ci-aihc-tests.sh.
   # These derivations stay packages. They do not exist on a system without
   # a release of aihc.
   checks =
@@ -957,11 +954,11 @@ in {
     }
     // pkgs.lib.optionalAttrs (aihcTestSuites ? aihc-test-suites) {
       inherit (aihcTestSuites) aihc-test-suites aihc-haddock;
-    }
-    // coreLibsWarnings;
+    };
   packages =
     pkgs.lib.optionalAttrs (aihcCompiler != null) {
       core-libraries-install = coreLibrariesInstall;
+      core-libs-warnings = coreLibsWarnings;
       hackage-checks = hackageChecks;
       examples-tests = examplesTests;
       wasip3-example-test = wasip3ExampleTest;

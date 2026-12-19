@@ -32,6 +32,7 @@ module Aihc.Resolve.Scope
     exportedLocalNames,
     moduleScope,
     moduleScopeWithTopLevel,
+    moduleGroupScopes,
     moduleKey,
     matchingModuleScopes,
     matchingModuleEntries,
@@ -422,7 +423,7 @@ exportedScope package exports extensions modu =
 -- | The identities and relationships of declarations in this module.
 -- Imports supply facts for record wildcard patterns, but do not become declarations.
 moduleDeclarationExports :: ModuleExports -> ModuleUnit -> Exports
-moduleDeclarationExports exports (ModuleUnit package extensions modu _) =
+moduleDeclarationExports exports (ModuleUnit package extensions modu _ _) =
   Exports (exportedScopeFor package exports extensions modu Nothing)
 
 -- | One export item, its entities, any complete module exports, and its
@@ -446,7 +447,7 @@ data ResolvedExport = ResolvedExport
 -- Give the final exports of the unit. The errors are only correct when the
 -- scopes of all the modules of the unit are complete.
 resolveExportList :: ModuleExports -> ModuleUnit -> Maybe [ResolvedExport]
-resolveExportList exports (ModuleUnit package extensions modu _) =
+resolveExportList exports (ModuleUnit package extensions modu _ _) =
   map resolve <$> moduleExports modu
   where
     select = exportedScopeFor package exports extensions modu
@@ -982,9 +983,19 @@ exportBundledMemberName = nameOccurrence . ieBundledMemberName
 -- constructor. A record wildcard in a top-level pattern binding binds one
 -- name for each such field.
 topLevelScope :: Scope -> Package -> [Extension] -> Module -> Scope
-topLevelScope imported package extensions modu
+topLevelScope imported package extensions modu =
+  topLevelScopeAmong (moduleDecls modu) imported package extensions modu
+
+-- | The names that the declarations of a module bind, as 'topLevelScope'
+-- gives them. The first argument is all the declarations of the module,
+-- and the module can have only a part of them, such as the declarations
+-- up to the end of a declaration group. A record field gets the same
+-- selector as in the full module: a field label that a declaration of a
+-- later group also declares names a selector of its own.
+topLevelScopeAmong :: [Decl] -> Scope -> Package -> [Extension] -> Module -> Scope
+topLevelScopeAmong allDecls imported package extensions modu
   | FieldSelectors `elem` extensions =
-      withUniqueOccurrences (List.foldl' addSelector (List.foldl' addDecl emptyScope (moduleDecls modu)) (duplicateFieldSelectors (moduleDecls modu)))
+      withUniqueOccurrences (List.foldl' addSelector (List.foldl' addDecl emptyScope (moduleDecls modu)) (duplicateFieldSelectorsAmong allDecls (moduleDecls modu)))
   | otherwise =
       withUniqueOccurrences (List.foldl' addFieldOnly (List.foldl' addDecl emptyScope (moduleDecls modu)) (concatMap declRecordFieldOwners (moduleDecls modu)))
   where
@@ -1270,16 +1281,21 @@ isFieldSelectorOf label name =
 -- | The duplicate record fields of a module, each with its selector name.
 -- A label is a duplicate when more than one declaration declares it.
 duplicateFieldSelectors :: [Decl] -> [(Text, Text)]
-duplicateFieldSelectors decls =
+duplicateFieldSelectors decls = duplicateFieldSelectorsAmong decls decls
+
+-- | The duplicate field labels of the second list of declarations, with
+-- their selector names. A label is a duplicate when the declarations of
+-- the first list declare it more than one time.
+duplicateFieldSelectorsAmong :: [Decl] -> [Decl] -> [(Text, Text)]
+duplicateFieldSelectorsAmong allDecls decls =
   [ (label, fieldSelectorName label constructor)
-  | (constructor, labels) <- owners,
+  | (constructor, labels) <- concatMap declRecordFieldOwners decls,
     label <- labels,
     MonoidMap.get label counts > 1
   ]
   where
-    owners = concatMap declRecordFieldOwners decls
     counts :: MonoidMap Text (Sum Int)
-    counts = MonoidMap.fromList [(label, 1) | (_, labels) <- owners, label <- labels]
+    counts = MonoidMap.fromList [(label, 1) | (_, labels) <- concatMap declRecordFieldOwners allDecls, label <- labels]
 
 -- | The first constructor that a declaration names. A duplicate record
 -- field takes its selector name from it.
@@ -1354,17 +1370,40 @@ moduleScope wired packageId exports extensions modu =
 -- second scope does not have the builtin names.
 moduleScopeWithTopLevel :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> (Scope, Scope)
 moduleScopeWithTopLevel wired packageId exports extensions modu =
-  ( topLevel
-      `unionScope` implicitSyntaxScope wired
-      `unionScope` builtinScope,
-    topLevel
-  )
+  (withSyntaxScopes wired topLevel, topLevel)
   where
-    topLevel = ownScope `combineScope` imported
+    topLevel = qualifiedOwnScope modu unqualifiedOwnScope `combineScope` imported
     (unqualifiedOwnScope, imported) = ownAndImportedScopes packageId exports extensions modu
-    -- A module's own top-level names are also in scope qualified by the
-    -- module name, so @M.x@ inside module @M@ names the local @x@.
-    ownScope = insertQualifiedModule (moduleKey modu) unqualifiedOwnScope unqualifiedOwnScope
+
+-- | The names in scope in the declaration groups of a module, as
+-- 'moduleScopeWithTopLevel' gives them. The argument gives the number of
+-- declarations of the module up to the end of each group. A group sees the
+-- imports and only the declarations of its own group and of the groups
+-- above it, as in GHC. Thus, a constructor that a later group declares
+-- does not make a name of an earlier group ambiguous.
+moduleGroupScopes :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> [Int] -> [(Scope, Scope)]
+moduleGroupScopes wired packageId exports extensions modu ends =
+  [ (withSyntaxScopes wired topLevel, topLevel)
+  | end <- ends,
+    let topLevel = qualifiedOwnScope modu (own end) `combineScope` imported
+  ]
+  where
+    imported = snd (ownAndImportedScopes packageId exports extensions modu)
+    own end = topLevelScopeAmong (moduleDecls modu) imported packageId extensions modu {moduleDecls = take end (moduleDecls modu)}
+
+-- | A top-level scope with the names that the syntax and the builtins
+-- give.
+withSyntaxScopes :: Scope -> Scope -> Scope
+withSyntaxScopes wired topLevel =
+  topLevel
+    `unionScope` implicitSyntaxScope wired
+    `unionScope` builtinScope
+
+-- | The own top-level names of a module. They are also in scope qualified
+-- by the module name, so @M.x@ inside module @M@ names the local @x@.
+qualifiedOwnScope :: Module -> Scope -> Scope
+qualifiedOwnScope modu unqualifiedOwnScope =
+  insertQualifiedModule (moduleKey modu) unqualifiedOwnScope unqualifiedOwnScope
 
 -- | The names from the builtin scope that the syntax reaches without an
 -- import.
