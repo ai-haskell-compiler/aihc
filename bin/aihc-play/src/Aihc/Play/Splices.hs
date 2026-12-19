@@ -88,7 +88,7 @@ expandUserSplices session host package modu extensions
             Right expanded -> Right expanded
             Left failure -> Left [Problem "splice" Nothing (T.pack (describeFailure (failure :: IOException)))]
   where
-    unit = ModuleUnit package extensions modu mempty
+    unit = ModuleUnit package extensions modu mempty []
     preparedUnit = prepareUnit (sessionExports session) [unit]
     visible = preparedVisibleExports preparedUnit
     scope = preparedBuiltins package builtinFunctionModules preparedUnit
@@ -139,7 +139,9 @@ expandUserSplices session host package modu extensions
                 let prefixExports = preparedOwnExports (prepareUnit visible [prefixUnit package bound extensions prefix])
                  in pure (Just (lookupModuleExport (ModuleKey package ownModule) prefixExports >>= (`exportedFixity` global)))
             | otherwise = pure Nothing
-          runAt index prefix current =
+          -- The playground checks the declarations above a splice as one
+          -- declaration group.
+          runAt index prefix _ current =
             snd
               <$> runSpliceClosure
                 (\answer -> runClosure engine answer (splicePackageId request) spliceModuleName (spliceClosureName index))
@@ -148,7 +150,7 @@ expandUserSplices session host package modu extensions
                 (spliceNameLookup (moduleTopLevelName scope visible unit {moduleUnitAst = current}) current)
                 (facts prefix)
                 (fixities prefix)
-      expandSplices (length (preparedSplices prepared)) runAt bound
+      fst <$> expandSplices (length (preparedSplices prepared)) runAt bound
     -- The fixity of a name of a module of the bundle.
     importedFixity global =
       case [key | key@(ModuleKey owner name) <- moduleExportKeys visible, packageId owner == globalNamePackage global, name == globalNameModule global] of
@@ -217,7 +219,7 @@ prefixModule modu prefix =
     }
 
 prefixUnit :: Package -> Module -> [Extension] -> [Decl] -> ModuleUnit
-prefixUnit package modu extensions prefix = ModuleUnit package extensions (prefixModule modu prefix) mempty
+prefixUnit package modu extensions prefix = ModuleUnit package extensions (prefixModule modu prefix) mempty []
 
 -- | The type facts of the declarations above a splice, with the facts of
 -- the session.

@@ -310,27 +310,35 @@ firstSplicePosition modu =
 -- the results of the function. The first argument is the number of
 -- splices that the function can run. The function gets the position of
 -- the splice in 'moduleSplices', the declarations above the splice that
--- the splice can get the facts of, and the module with the results of
+-- the splice can get the facts of, the positions in these declarations
+-- where a declaration group starts, and the module with the results of
 -- the splices above the splice.
 --
 -- A top-level declaration splice ends a declaration group. A splice gets
 -- the declarations of the groups above it. A top-level declaration
 -- splice gets all the declarations above it.
-expandSplices :: (Monad m) => Int -> (Int -> [Decl] -> Module -> m SpliceResult) -> Module -> m Module
-expandSplices count runAt = go 0 0
+--
+-- The result is the expanded module and the positions in its
+-- declarations where a declaration group starts. A group starts at the
+-- first result of each top-level declaration splice. Name resolution
+-- uses these positions, because a declaration does not see the
+-- declarations of the groups below it.
+expandSplices :: (Monad m) => Int -> (Int -> [Decl] -> [Int] -> Module -> m SpliceResult) -> Module -> m (Module, [Int])
+expandSplices count runAt = go 0 0 []
   where
-    go index boundary modu
-      | index >= count = pure modu
+    go index boundary starts modu
+      | index >= count = pure (modu, reverse starts)
       | otherwise =
           case firstSplicePosition modu of
-            Nothing -> pure modu
+            Nothing -> pure (modu, reverse starts)
             Just (position, isDeclaration) -> do
-              let prefix = take (if isDeclaration then position else boundary) (moduleDecls modu)
-              result <- runAt index prefix modu
-              let boundary'
-                    | isDeclaration = position + resultLength result
-                    | otherwise = boundary
-              go (index + 1) boundary' (replaceFirstSplice result modu)
+              let end = if isDeclaration then position else boundary
+                  prefix = take end (moduleDecls modu)
+              result <- runAt index prefix (filter (< end) (reverse starts)) modu
+              let (boundary', starts')
+                    | isDeclaration = (position + resultLength result, position : starts)
+                    | otherwise = (boundary, starts)
+              go (index + 1) boundary' starts' (replaceFirstSplice result modu)
     resultLength result =
       case result of
         DeclarationResult decls -> length decls

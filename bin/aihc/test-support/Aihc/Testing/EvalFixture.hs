@@ -337,7 +337,7 @@ loadCapiWrappers options wrappers =
 compileEvalCaseWithWrappers :: EvalEnvironment -> EvalCase -> Either String (Fc.Program, [CapiWrapper])
 compileEvalCaseWithWrappers env tc = do
   (modules, expr) <- parseInputs tc
-  let packageModules = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition modu) modu mempty | modu <- combineModules modules expr]
+  let packageModules = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition modu) modu mempty [] | modu <- combineModules modules expr]
   let prepared = prepareUnit (envExports env) packageModules
       fixtureExports = preparedOwnExports prepared
   -- The fixture modules read the builtins of the core libraries, which the
@@ -483,7 +483,7 @@ ownTopLevelNames modu =
   where
     name = moduleKeyOf modu
     withoutExportList = modu {moduleHead = fmap (\header -> header {moduleHeadExports = Nothing}) (moduleHead modu)}
-    exports = collectModuleExports [ModuleUnit unnamedPackage [] withoutExportList mempty]
+    exports = collectModuleExports [ModuleUnit unnamedPackage [] withoutExportList mempty []]
 
 emptyEvalModule :: Expr -> Module
 emptyEvalModule expr =
@@ -676,7 +676,7 @@ loadPackageModules package root = do
       -- The cabal files of the core libraries give NoImplicitPrelude as a
       -- default extension. A module of them does not import Prelude unless
       -- it says so.
-      Right modu -> pure (ModuleUnit package (filter (/= ImplicitPrelude) (fixtureExtensions fixtureLanguageEdition modu)) modu mempty)
+      Right modu -> pure (ModuleUnit package (filter (/= ImplicitPrelude) (fixtureExtensions fixtureLanguageEdition modu)) modu mempty [])
 
 -- | The source directories of a core library: the ones that belong to this
 -- platform, where the library has them, and the shared @src@.
