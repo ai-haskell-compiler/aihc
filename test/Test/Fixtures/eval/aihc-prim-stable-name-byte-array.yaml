@@ -1,0 +1,30 @@
+extensions:
+  - MagicHash
+  - UnboxedTuples
+modules:
+  - |
+    module Test where
+
+    import GHC.Exts (ByteArray#, Int (I#), isTrue#, makeStableName#, newByteArray#, realWorld#, sameByteArray#, stableNameToInt#, unsafeFreezeByteArray#)
+
+    -- Make a stable name for an unlifted ByteArray#, as the symbolize
+    -- package does. Two stable names of the same array are equal.
+    hash :: ByteArray# -> Int
+    hash array = case makeStableName# array realWorld# of
+      (# _, name #) -> I# (stableNameToInt# name)
+
+    test :: Bool
+    test = case newByteArray# 4# realWorld# of
+      (# s1, first #) -> case unsafeFreezeByteArray# first s1 of
+        (# s2, one #) -> case newByteArray# 4# s2 of
+          (# s3, second #) -> case unsafeFreezeByteArray# second s3 of
+            (# _, two #) ->
+              hash one == hash one
+                && isTrue# (sameByteArray# one one)
+                && not (isTrue# (sameByteArray# one two))
+expression: |
+  test
+output: |
+  True
+status: pass
+reason: GHC.Exts exports sameByteArray#, and makeStableName# accepts an unlifted value such as a ByteArray#. The symbolize package uses both.

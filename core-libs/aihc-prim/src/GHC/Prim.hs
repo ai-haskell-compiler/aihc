@@ -746,7 +746,7 @@ data TVar# d a
 type ThreadId# :: UnliftedType
 data ThreadId#
 
-type StableName# :: Type -> UnliftedType
+type StableName# :: forall (l :: Levity). TYPE ('BoxedRep l) -> UnliftedType
 data StableName# a
 
 type PromptTag# :: Type -> UnliftedType
@@ -890,11 +890,11 @@ data CompactCopies
 
 data CompactEntries
   = CompactEnd
-  | CompactEntry (StableName# Any) Any Any CompactEntries
+  | CompactEntry (StableName# (Any :: Type)) Any Any CompactEntries
 
-foreign import prim eqStableName# :: StableName# a -> StableName# b -> Int#
+foreign import prim eqStableName# :: forall {l :: Levity} {k :: Levity} (a :: TYPE ('BoxedRep l)) (b :: TYPE ('BoxedRep k)). StableName# a -> StableName# b -> Int#
 
-compactLookup :: StableName# Any -> Int# -> Int# -> CompactCopies -> CompactEntries
+compactLookup :: StableName# (Any :: Type) -> Int# -> Int# -> CompactCopies -> CompactEntries
 compactLookup name key shift copies = case copies of
   CompactCopies old entries -> case key ==# old of
     1# -> compactLookupEntry name entries
@@ -904,14 +904,14 @@ compactLookup name key shift copies = case copies of
     _ -> compactLookup name key (shift +# 1#) right
   _ -> CompactEnd
 
-compactLookupEntry :: StableName# Any -> CompactEntries -> CompactEntries
+compactLookupEntry :: StableName# (Any :: Type) -> CompactEntries -> CompactEntries
 compactLookupEntry name entries = case entries of
   CompactEntry old _ _ rest -> case eqStableName# name old of
     1# -> entries
     _ -> compactLookupEntry name rest
   CompactEnd -> CompactEnd
 
-compactInsert :: StableName# Any -> Int# -> Any -> Any -> Int# -> CompactCopies -> CompactCopies
+compactInsert :: StableName# (Any :: Type) -> Int# -> Any -> Any -> Int# -> CompactCopies -> CompactCopies
 compactInsert name key source copy shift copies =
   let branch left right = case andI# (uncheckedIShiftRL# key shift) 1# of
         0# -> CompactBranch (compactInsert name key source copy (shift +# 1#) left) right
@@ -968,9 +968,9 @@ compactCopyFields failure region copies source copy start state =
           (# copied, updated, childCopy #) -> case aihcCompactSetPointer# copy field childCopy copied of
             written -> compactCopyFields failure region updated source copy (field +# 1#) written
 
-foreign import prim makeStableName# :: a -> State# RealWorld -> (# State# RealWorld, StableName# a #)
+foreign import prim makeStableName# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). a -> State# RealWorld -> (# State# RealWorld, StableName# a #)
 
-foreign import prim stableNameToInt# :: StableName# a -> Int#
+foreign import prim stableNameToInt# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). StableName# a -> Int#
 
 foreign import prim compareInt# :: Int# -> Int# -> Int#
 
