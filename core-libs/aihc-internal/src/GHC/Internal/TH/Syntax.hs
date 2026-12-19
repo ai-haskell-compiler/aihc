@@ -485,6 +485,26 @@ typedSpliceResult :: Code Q a -> a -> a
 typedSpliceResult _ result = result
 {-# INLINE typedSpliceResult #-}
 
+-- | The result of a typed quote @[|| e ||]@. aihc changes the quote into
+-- @typedQuoteResult code (\\quote -> e)@, with @code@ the syntax tree of
+-- @e@. Thus, the type checker gives the quote the type @Code m a@, with
+-- @a@ the type of @e@, as GHC does. The program does not evaluate @e@.
+-- This function is not in GHC.
+typedQuoteResult ::
+  forall m (r :: RuntimeRep) (a :: TYPE r).
+  Code m a -> (Code m a -> a) -> Code m a
+typedQuoteResult code _ = code
+{-# INLINE typedQuoteResult #-}
+
+-- | A typed splice @$$s@ in the body of a typed quote. aihc changes it
+-- into @typedQuoteSplice quote s@, with @quote@ the typed quote. Thus, the
+-- splice has the monad of the quote, as GHC does. The program does not
+-- evaluate it. This function is not in GHC.
+typedQuoteSplice ::
+  forall m (r1 :: RuntimeRep) (a :: TYPE r1) (r2 :: RuntimeRep) (b :: TYPE r2).
+  Code m a -> Code m b -> b
+typedQuoteSplice _ _ = error "typedQuoteSplice: the program evaluated the body of a typed quote"
+
 -- | Modify the ambient monad used during code generation. For example, you
 -- can use `hoistCode` to handle a state effect:
 -- @

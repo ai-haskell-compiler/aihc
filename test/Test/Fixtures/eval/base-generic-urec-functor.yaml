@@ -1,0 +1,29 @@
+modules:
+  - |
+    {-# LANGUAGE MagicHash #-}
+    module Test where
+
+    import GHC.Exts (Char (..), Int (..))
+    import GHC.Generics
+    import Prelude
+
+    char :: URec Char p -> Char
+    char (UChar value) = C# value
+
+    int :: URec Int p -> Int
+    int (UInt value) = I# value
+
+    result :: (Char, Int, Int, Maybe Int)
+    result =
+      ( char (fmap not (UChar 'x'# :: URec Char Bool)),
+        length (UChar 'y'# :: URec Char Int),
+        sum (UInt 3# :: URec Int Int),
+        fmap int (traverse (\x -> Just (x + 1)) (UInt 9# :: URec Int Int))
+      )
+stdout: |
+  ('x',0,0,Just 9)
+output: |
+  ()
+expression: print result
+status: pass
+reason: aihc-base has the Functor, Foldable, and Traversable instances of URec, as GHC base has. The package subcategories uses them.

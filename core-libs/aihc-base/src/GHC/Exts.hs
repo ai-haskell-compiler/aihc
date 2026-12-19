@@ -1,7 +1,6 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE MagicHash #-}
-{-# LANGUAGE PolyKinds #-}
 {-# LANGUAGE UnboxedTuples #-}
 
 module GHC.Exts
@@ -24,6 +23,7 @@ module GHC.Exts
     IsString (..),
     Char (..),
     FunPtr (..),
+    Coercible,
     Constraint,
     type (~~),
     Any,
@@ -86,35 +86,11 @@ import GHC.Magic.Dict (WithDict (withDict))
 -- primitive operations of aihc only.
 import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcInfoSource#, compareInt#, dataToTagLarge#, dataToTagSmall#, divInt#, newDelayTVar#, stmAbort#, stmActive#, stmBegin#, stmCommit#)
 import GHC.Prim qualified as Prim (aihcAddWeakFinalizer#)
-import GHC.Prim.PtrEq (eqStableName#)
+import GHC.Prim.PtrEq (eqStableName#, reallyUnsafePtrEquality, sameArray#, sameByteArray#, sameSmallArray#, unsafePtrEquality#)
 import GHC.Ptr (FunPtr (..), Ptr (..))
-import GHC.Types (Any, Bool (..), Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), SPEC (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#, type (~~))
+import GHC.Types (Any, Bool (..), Coercible, Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), SPEC (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#, type (~~))
 import GHC.Word (Word (..))
 import Prelude (Eq (..), Ord, all, errorWithoutStackTrace, otherwise)
-
--- | Compare the pointers of two lifted values of the same type.
---
--- GHC defines this function and the four functions after it in
--- GHC.Prim.PtrEq. Here, they are in this module, because the core
--- libraries of the released compiler must also compile this module.
-reallyUnsafePtrEquality :: a -> a -> Int#
-reallyUnsafePtrEquality = reallyUnsafePtrEquality#
-
--- | Compare the pointers of two unlifted values.
-unsafePtrEquality# :: forall (a :: UnliftedType) (b :: UnliftedType). a -> b -> Int#
-unsafePtrEquality# = reallyUnsafePtrEquality#
-
--- | Return 1# when the two arrays are the same object.
-sameArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). Array# a -> Array# a -> Int#
-sameArray# = unsafePtrEquality#
-
--- | Return 1# when the two small arrays are the same object.
-sameSmallArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). SmallArray# a -> SmallArray# a -> Int#
-sameSmallArray# = unsafePtrEquality#
-
--- | Return 1# when the two byte arrays are the same object.
-sameByteArray# :: ByteArray# -> ByteArray# -> Int#
-sameByteArray# = unsafePtrEquality#
 
 -- | An annotation for the SpecConstr optimization of GHC. aihc has no
 -- SpecConstr pass, so the annotation has no effect.
