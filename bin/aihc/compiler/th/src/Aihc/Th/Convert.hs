@@ -950,6 +950,15 @@ capture scope value
   | Just Refl <- eqT @syntax @NewtypeDecl = withHead (newtypeDeclHead value)
   | Just Refl <- eqT @syntax @ClassDecl = withHead (classDeclHead value)
   | Just Refl <- eqT @syntax @TypeSynDecl = withHead (typeSynHead value)
+  -- The binders of a type family head bind over its result signature.
+  -- The equations of a closed family bind their own variables.
+  | Just Refl <- eqT @syntax @TypeFamilyDecl =
+      let inner = bindTypeVariables (map tyVarBinderName (typeFamilyDeclParams value) <> resultBinder (typeFamilyDeclResultSig value)) scope
+       in value
+            { typeFamilyDeclParams = capture inner (typeFamilyDeclParams value),
+              typeFamilyDeclResultSig = captureResult inner <$> typeFamilyDeclResultSig value,
+              typeFamilyDeclEquations = capture scope (typeFamilyDeclEquations value)
+            }
   | otherwise = descend scope
   where
     descend :: Map Text Text -> syntax
@@ -960,6 +969,24 @@ capture scope value
       case head' of
         PrefixBinderHead _ binders -> binders
         InfixBinderHead left _ right rest -> left : right : rest
+    resultBinder result =
+      case result of
+        Just (TypeFamilyTyVarSig binder) -> [tyVarBinderName binder]
+        Just (TypeFamilyInjectiveSig binder _) -> [tyVarBinderName binder]
+        _ -> []
+    -- The variables of an injectivity annotation are texts, not types.
+    -- They get the text of the binder that captures them.
+    captureResult inner result =
+      case result of
+        TypeFamilyInjectiveSig binder annotation ->
+          TypeFamilyInjectiveSig
+            (capture inner binder)
+            annotation
+              { typeFamilyInjectivityResult = captured inner (typeFamilyInjectivityResult annotation),
+                typeFamilyInjectivityDetermined = map (captured inner) (typeFamilyInjectivityDetermined annotation)
+              }
+        _ -> capture inner result
+    captured inner name = Map.findWithDefault name name inner
 
 -- | The scope after one group of binders with these texts.
 --

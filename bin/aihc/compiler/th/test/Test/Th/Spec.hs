@@ -596,6 +596,28 @@ typeFamilyTest = do
         ]
     )
     (map render <$> declarationsFromTree tree)
+  -- The binders of a family head can have unique names, and a reference to
+  -- them can have a plain name. As for the other declaration heads, a
+  -- unique binder captures the plain references in the result signature
+  -- and in the injectivity annotation.
+  let unique occurrence = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameU" [TreeInteger 0]]
+      uniqueTree =
+        list
+          [ TreeNode
+              "OpenTypeFamilyD"
+              [ TreeNode
+                  "TypeFamilyHead"
+                  [ name "Pick",
+                    list [TreeNode "KindedTV" [unique "k", TreeNode "()" [], TreeNode "ConT" [name "Type"]]],
+                    TreeNode "TyVarSig" [TreeNode "KindedTV" [unique "r", TreeNode "()" [], TreeNode "VarT" [name "k"]]],
+                    TreeNode "Just" [TreeNode "InjectivityAnn" [name "r", list [name "k"]]]
+                  ]
+              ]
+          ]
+  assertEqual
+    "a type family head with unique binders"
+    (Right ["type family Pick (k#u0 :: Type) = (r#u0 :: k#u0) | r#u0 -> k#u0"])
+    (map render <$> declarationsFromTree uniqueTree)
 
 -- | Fixity declarations at the top level and in a class, as the
 -- promotion splices of @singletons-th@ give them for promoted operators.
