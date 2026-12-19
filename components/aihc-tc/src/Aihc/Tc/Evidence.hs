@@ -52,8 +52,11 @@ data EvTerm
     EvCast !EvTerm !Coercion
   | -- | Compiler-synthesized structural runtime type representation.
     EvTypeable !(Maybe (Text, Text)) !TcType !TypeableTyCon ![(TcType, EvTerm)] ![EvTerm]
-  | -- | A runtime type literal representation from its checked singleton dictionary.
-    EvTypeableLiteral !(Maybe (Text, Text)) !TcType !Text !EvTerm
+  | -- | A runtime type literal representation from its checked singleton
+    -- dictionary: the class origin, the literal type, the package and the
+    -- module of the helper, the helper name, and the singleton evidence.
+    -- The helper can be in a package other than the class.
+    EvTypeableLiteral !(Maybe (Text, Text)) !TcType !(Maybe (Text, Text)) !Text !EvTerm
   | -- | The representation of an application @f x@ whose head is not a
     -- type constructor: the class origin, @f@, @x@, and the evidence for
     -- @Typeable f@ and @Typeable x@.

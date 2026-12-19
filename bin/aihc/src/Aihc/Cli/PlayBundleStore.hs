@@ -65,7 +65,9 @@ storeBundle store = do
   modules <- fmap concat . forM ordered $ \(identity, manifest) -> do
     let package = Package (packageManifestName manifest) (PackageId (packageManifestUnitId manifest))
         directory = platform </> identity
-    forM (packageManifestModules manifest) $ \name -> do
+    -- A re-exported module has its artifacts in the package that defines
+    -- it, and that package is also in the bundle.
+    forM (filter (`Map.notMember` packageManifestReexports manifest) (packageManifestModules manifest)) $ \name -> do
       resolve <- BS.readFile (directory </> moduleNameDirectory name </> "resolve.cbor")
       pure (BundleModule package name resolve)
   interfaces <- fmap concat . forM ordered $ \(identity, manifest) -> do

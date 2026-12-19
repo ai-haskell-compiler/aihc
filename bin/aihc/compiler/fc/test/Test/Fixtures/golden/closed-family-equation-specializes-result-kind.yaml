@@ -31,8 +31,8 @@ expected: |-
 
   pub type 1.tFst (k : sType) (k' : sType) (t : k) :: k' @N @N @N {}
 
-  axiom 1.$ax$Fst$0 (k' : sType) (k0 : sType) (x : k') (y : k0) : tFst (tTuple2 k' k0) k' (c(,) k' k0 x y) ~N x
+  axiom 1.$ax$Fst$17 (k' : sType) (k0 : sType) (x : k') (y : k0) : tFst (tTuple2 k' k0) k' (c(,) k' k0 x y) ~N x
 
-  axiom 1.$ax$Fst$1 (x : sType) (y : sType) : tFst sType sType (tTuple2 x y) ~N x
+  axiom 1.$ax$Fst$18 (x : sType) (y : sType) : tFst sType sType (tTuple2 x y) ~N x
 status: pass
 reason: Fst has the result kind k', which no argument determines. Each equation instantiates k' at the kind of its right-hand side, as GHC does. Before the fix, each equation bound k' as a new variable, and the FC lint found a kind mismatch between the two sides of the axiom.

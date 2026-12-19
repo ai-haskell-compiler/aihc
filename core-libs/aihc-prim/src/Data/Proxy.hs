@@ -4,7 +4,7 @@
 module Data.Proxy (Proxy (..), asProxyTypeOf, KProxy (..)) where
 
 import GHC.Classes (Eq (..), Ord (..))
-import GHC.Internal.Base (Functor (..))
+import GHC.Prim.Base (Functor (..))
 import GHC.Types (Bool (..), Ordering (..))
 
 -- | Written as GHC writes it, with the kind of @t@ left to inference: the

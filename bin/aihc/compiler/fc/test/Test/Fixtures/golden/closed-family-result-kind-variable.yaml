@@ -29,6 +29,6 @@ expected: |-
 
   pub type 1.tNoInstance (k0 : sType) (k1 : sType) (t : k0) :: k1 @N @N @N {}
 
-  axiom 1.$ax$NoInstance$0 (k0 : sType) (k1 : sType) (t : k0) : tNoInstance k0 k1 t ~N tStuck k0 k1 t
+  axiom 1.$ax$NoInstance$17 (k0 : sType) (k1 : sType) (t : k0) : tNoInstance k0 k1 t ~N tStuck k0 k1 t
 status: pass
 reason: NoInstance has no result signature, so its result kind k1 is a kind variable that no argument determines. Each equation binds k1, as GHC does. Before the fix, the equation did not bind k1, and the desugarer could not infer the kind argument of NoInstance.

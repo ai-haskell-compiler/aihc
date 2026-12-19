@@ -36,14 +36,14 @@ expected: |-
 
   pub type 1.tFromRight (b : sType) (a : sType) (def : b) (e : tEither a b) :: b @N @N @N @N {}
 
-  axiom 1.$ax$FromRight$0 (k0 : sType) (k0{1} : sType) (b : k0) (_ : k0) : tFromRight k0 k0{1} _ (cRight k0{1} k0 b) ~N b
+  axiom 1.$ax$FromRight$17 (k0 : sType) (k0{1} : sType) (b : k0) (_ : k0) : tFromRight k0 k0{1} _ (cRight k0{1} k0 b) ~N b
 
-  axiom 1.$ax$FromRight$1 (k0 : sType) (k1 : sType) (def : k0) (_ : k1) : tFromRight k0 k1 def (cLeft k1 k0 _) ~N def
+  axiom 1.$ax$FromRight$18 (k0 : sType) (k1 : sType) (def : k0) (_ : k1) : tFromRight k0 k1 def (cLeft k1 k0 _) ~N def
 
   pub type 1.tFirstRight (e : sType) (a : sType) (m1 : tEither e a) (m2 : tEither e a) :: tEither e a @N @N @N @N {}
 
-  axiom 1.$ax$FirstRight$2 (k0 : sType) (k1 : sType) (a : k0) (_ : tEither k1 k0) : tFirstRight k1 k0 (cRight k1 k0 a) _ ~N cRight k1 k0 a
+  axiom 1.$ax$FirstRight$19 (k0 : sType) (k1 : sType) (a : k0) (_ : tEither k1 k0) : tFirstRight k1 k0 (cRight k1 k0 a) _ ~N cRight k1 k0 a
 
-  axiom 1.$ax$FirstRight$3 (k0 : sType) (k1 : sType) (b : tEither k0 k1) (_ : tEither k0 k1) : tFirstRight k0 k1 _ b ~N b
+  axiom 1.$ax$FirstRight$20 (k0 : sType) (k1 : sType) (b : tEither k0 k1) (_ : tEither k0 k1) : tFirstRight k0 k1 _ b ~N b
 status: pass
 reason: The first equation of FromRight does not determine the kind a of 'Right. The axiom binds a as an extra kind variable, as GHC does. In the first equation of FirstRight, the second argument determines the kind that 'Right leaves open. Before the fix, the desugarer stopped with an unbound runtime-representation variable and a kind mismatch.

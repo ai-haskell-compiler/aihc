@@ -42,6 +42,6 @@ expected: |-
 
   pub type 1.tParams (f : tD) (m : tMethod f) :: sType @N @N {}
 
-  axiom 1.$ax$Params$0 : tParams cD1 cMethodA ~N tUnit
+  axiom 1.$ax$Params$17 : tParams cD1 cMethodA ~N tUnit
 status: pass
 reason: The promoted GADT constructor MethodA has the kind Method D1, as in GHC. A context equality that gives a universal variable its value goes into the kind. Before the fix, the System FC lint used the type of the term constructor as the kind, with the binder f and the equality f ~ D1, and rejected the equation with a kind mismatch.

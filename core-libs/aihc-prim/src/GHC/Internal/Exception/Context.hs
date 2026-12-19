@@ -17,7 +17,7 @@ module GHC.Internal.Exception.Context
 where
 
 import Data.Typeable.Internal (Typeable, cast)
-import GHC.Internal.Base (Maybe (..), String, (++))
+import GHC.Prim.Base (Maybe (..), String)
 import GHC.Prim.Show (Show (..))
 
 data ExceptionContext = ExceptionContext [SomeExceptionAnnotation]
@@ -67,3 +67,11 @@ displayAnnotations (annotation : rest) =
 
 displayAnnotation :: SomeExceptionAnnotation -> String
 displayAnnotation (SomeExceptionAnnotation annotation) = displayExceptionAnnotation annotation
+
+-- | List append. "GHC.Internal.Base" of aihc-base defines the exported
+-- operator, but this module is in aihc-prim, below that module.
+(++) :: [a] -> [a] -> [a]
+(++) [] right = right
+(++) (value : rest) right = value : (rest ++ right)
+
+infixr 5 ++

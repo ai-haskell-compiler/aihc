@@ -60,7 +60,7 @@ expected: |-
 
   pub type 1.tCtxt (b : tBool) :: sType → sType @N {}
 
-  axiom 1.$ax$Ctxt$0 (b : tBool) : tCtxt b ~N t$Dict$Truthy
+  axiom 1.$ax$Ctxt$17 (b : tBool) : tCtxt b ~N t$Dict$Truthy
 
   pub val 1.vtruthy :: ∀(a : sType). t$Dict$Truthy a → a → tBool
     = Λ(a : sType). λ($dTruthy : t$Dict$Truthy a).

@@ -39,6 +39,6 @@ expected: |-
 
   pub type 1.tParams (f : tD) (m : tMethod f) :: sType @N @N {}
 
-  axiom 1.$ax$Params$0 (s : tSymbol) (k0 : tD) : tParams k0 (cCustom k0 s) ~N tUnit
+  axiom 1.$ax$Params$17 (s : tSymbol) (k0 : tD) : tParams k0 (cCustom k0 s) ~N tUnit
 status: pass
 reason: The kind argument of the promoted constructor Custom on the left side is a variable of the equation, as in GHC. Before the fix, the equation did not bind the kind meta of kind D, and FC failed because the kind argument still had a meta variable.
