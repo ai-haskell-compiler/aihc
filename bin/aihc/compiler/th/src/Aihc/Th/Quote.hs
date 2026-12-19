@@ -62,7 +62,7 @@ import Data.Data (Data)
 import Data.Functor.Identity (Identity (..))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isNothing)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -1158,7 +1158,50 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         R.DeclDataFamilyInst dataInstance -> pure <$> dataFamilyInstance dataInstance
         R.DeclTypeFamilyInst familyInstance -> pure <$> typeFamilyInstance familyInstance
         R.DeclPragma pragma -> pure <$> inlinePragma pragma
+        R.DeclFixity assoc namespace precedence operators -> fixity assoc namespace precedence operators
+        R.DeclClass classDecl -> do
+          context <- mapM (quotedType dynamic binders) (fromMaybe [] (R.classDeclContext classDecl))
+          (name, parameters) <- typeHead (R.classDeclHead classDecl)
+          items <- concat <$> mapM classItem (R.classDeclItems classDecl)
+          pure [call "classD" [call "cxt" [EList context], name, EList parameters, EList (map functionalDependency (R.classDeclFundeps classDecl)), EList items]]
         _ -> lift Nothing
+    -- A functional dependency. Its variables are the parameters of the
+    -- class, thus they are names with no module.
+    functionalDependency dependency =
+      EApp
+        (EApp (libraryConstructor "FunDep") (EList (map dynamicName (functionalDependencyDeterminers dependency))))
+        (EList (map dynamicName (functionalDependencyDetermined dependency)))
+    -- A method signature, a default signature, a fixity, a default
+    -- method, or an inline pragma. An associated family and other pragmas
+    -- are outside the subset.
+    classItem item =
+      case item of
+        R.ClassItemSourceSpan _ inner -> classItem inner
+        R.ClassItemError _ inner -> classItem inner
+        R.ClassItemTypeSig names ty -> signatures names ty
+        R.ClassItemDefaultSig name ty -> (\ty' -> [call "defaultSigD" [binderName name, ty']]) <$> quotedType dynamic binders ty
+        R.ClassItemFixity assoc namespace precedence operators -> fixity assoc namespace precedence operators
+        R.ClassItemDefault valueDecl -> pure <$> valueDeclaration valueDecl
+        R.ClassItemPragma pragma -> pure <$> inlinePragma pragma
+        _ -> lift Nothing
+    -- One fixity declaration for each operator, with the same fixity. A
+    -- fixity with no precedence has the precedence 9, as in GHC. The
+    -- @pattern@ namespace is outside the subset.
+    fixity assoc namespace precedence operators = do
+      specifier <- case namespace of
+        Nothing -> pure "NoNamespaceSpecifier"
+        Just IEEntityNamespaceType -> pure "TypeNamespaceSpecifier"
+        Just IEEntityNamespaceData -> pure "DataNamespaceSpecifier"
+        Just IEEntityNamespacePattern -> lift Nothing
+      let function =
+            case assoc of
+              InfixL -> "infixLWithSpecD"
+              InfixR -> "infixRWithSpecD"
+              Infix -> "infixNWithSpecD"
+      pure
+        [ call function [integer (maybe 9 toInteger precedence), libraryConstructor specifier, binderName operator]
+        | operator <- operators
+        ]
     -- A type instance, also an associated type instance. An explicit
     -- forall is outside the subset.
     typeFamilyInstance familyInstance
