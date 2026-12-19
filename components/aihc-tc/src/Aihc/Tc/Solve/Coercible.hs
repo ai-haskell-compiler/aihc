@@ -117,7 +117,7 @@ givenRewrites family givens =
         _ -> False
 
 solveCoercibleWith :: [(TcType, TcType)] -> TyCon -> [Pred] -> (TcType -> TcType -> TcM Bool) -> TcType -> TcType -> TcM Bool
-solveCoercibleWith rewrites coercibleClass givens solveNested wantedLeft wantedRight = do
+solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft wantedRight = do
   edges <- mapM normalizeEdge [(left, right) | ClassPred className [left, right] <- givens, className == coercibleClass]
   -- The first pass does not unify a meta variable at a representational
   -- position. A nominal position can then give the variable its type, as
@@ -127,7 +127,7 @@ solveCoercibleWith rewrites coercibleClass givens solveNested wantedLeft wantedR
   if waited then pure True else go False edges [] False wantedLeft wantedRight
   where
     normalizeEdge (left, right) = (,) <$> normalize left <*> normalize right
-    normalize = reduceTypeFamilies . applyGivenSubst rewrites <=< reduceTypeFamilies <=< zonkType
+    normalize = reduceTypeFamilies . applyGivenSubst givenRewriteList <=< reduceTypeFamilies <=< zonkType
     go wait edges visited nested rawLeft rawRight = do
       left <- normalize rawLeft
       right <- normalize rawRight
