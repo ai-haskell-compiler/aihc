@@ -55,6 +55,7 @@ import Aihc.Resolve.Types (Entity (..), GlobalName (..), PackageId (..), Resolut
 import Aihc.Tc.Syntax qualified as Tc
 import Aihc.Tc.Syntax.Traverse qualified as TcWalk
 import Aihc.Th.Walk (gmapM, gmapQ)
+import Control.Applicative ((<|>))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT (..), evalState, evalStateT, execState, modify', state)
 import Data.Data (Data)
@@ -175,8 +176,15 @@ desugarModuleQuotes = desugarQuotes Set.empty Set.empty
 -- set of names, which a local binder of the module binds, becomes a name
 -- with no module. The result of the splice then resolves that name at the
 -- splice, where a binder around the splice can bind it.
-desugarSpliceBody :: Set Text -> Expr -> R.Expr -> Expr
-desugarSpliceBody dynamic = desugarQuotes dynamic Set.empty
+--
+-- A top-level declaration splice can declare a name, and a splice below it
+-- can quote that name. The compiler resolves the body before the splices
+-- run, thus the name does not resolve. For a splice below a top-level
+-- declaration splice, the optional function then binds a name with no
+-- qualifier to the module itself, as GHC does. The function makes the
+-- top-level name of the module from its text.
+desugarSpliceBody :: Set Text -> Maybe (ResolutionNamespace -> Text -> GlobalName) -> Expr -> R.Expr -> Expr
+desugarSpliceBody dynamic ownName = desugarQuotesWith ownName dynamic Set.empty
 
 -- | The names that a local binder of a module binds: a variable of a
 -- pattern (function arguments, lambdas, case alternatives, do statements,
@@ -313,7 +321,12 @@ quotedModuleNames package home modu
 -- use a variable that the outer quote binds. Such a variable becomes a
 -- name with no module, as in the outer quote.
 desugarQuotes :: (Data parsed, RWalk.Walkable resolved) => Set Text -> Set Entity -> parsed -> resolved -> parsed
-desugarQuotes dynamic outerBinders parsed resolved
+desugarQuotes = desugarQuotesWith Nothing
+
+-- | Change each quote as 'desugarQuotes' does. The optional function binds
+-- a name quote that does not resolve, as 'desugarSpliceBody' tells.
+desugarQuotesWith :: (Data parsed, RWalk.Walkable resolved) => Maybe (ResolutionNamespace -> Text -> GlobalName) -> Set Text -> Set Entity -> parsed -> resolved -> parsed
+desugarQuotesWith ownName dynamic outerBinders parsed resolved
   | length parsedQuotes == length resolvedQuotes = evalState (traverseQuotes replace parsed) replacements
   | otherwise = parsed
   where
@@ -325,8 +338,8 @@ desugarQuotes dynamic outerBinders parsed resolved
         <$> case (parsedQuote, resolvedQuote) of
           (ExpressionQuote parsedBody, ResolvedExpressionQuote resolvedBody) ->
             evalStateT (quoted dynamic (outerBinders <> localBinders resolvedBody) resolvedBody) (quoteSplices parsedBody)
-          (_, ResolvedNameQuote expr) -> quotedName dynamic expr
-          (_, ResolvedTypeNameQuote ty) -> quotedTypeName ty
+          (_, ResolvedNameQuote expr) -> quotedName dynamic expr <|> (ownName >>= (`ownQuotedName` expr))
+          (_, ResolvedTypeNameQuote ty) -> quotedTypeName ty <|> (ownName >>= (`ownQuotedTypeName` ty))
           (TypeQuote parsedBody, ResolvedTypeQuote resolvedBody) ->
             evalStateT (quotedTypeQuote dynamic outerBinders resolvedBody) (quoteSplices parsedBody)
           (PatternQuote parsedBody, ResolvedPatternQuote resolvedBody) ->
@@ -492,6 +505,33 @@ quotedName dynamic expr =
         _ -> Nothing
     R.EList _ _ [] -> builtinDataName (EList [])
     R.ETuple _ Boxed fields | all isNothing fields -> builtinDataName (ETuple Boxed (map (const Nothing) fields))
+    _ -> Nothing
+
+-- | The Template Haskell name of a name quote whose name does not resolve
+-- and has no qualifier. The function makes the top-level name of the
+-- module, as 'desugarSpliceBody' tells.
+ownQuotedName :: (ResolutionNamespace -> Text -> GlobalName) -> R.Expr -> Maybe Expr
+ownQuotedName ownName expr =
+  case expr of
+    R.ESourceSpan _ inner -> ownQuotedName ownName inner
+    R.EParen inner -> ownQuotedName ownName inner
+    R.EVar name
+      | isNothing (R.resolvedNameEntity name),
+        isNothing (R.nameQualifier name) ->
+          Just (resolvedGlobalName name (ownName ResolutionNamespaceTerm (R.nameText name)))
+    _ -> Nothing
+
+-- | The Template Haskell name of a type name quote whose name does not
+-- resolve, as 'ownQuotedName' gives it.
+ownQuotedTypeName :: (ResolutionNamespace -> Text -> GlobalName) -> R.Type -> Maybe Expr
+ownQuotedTypeName ownName ty =
+  case ty of
+    R.TSourceSpan _ inner -> ownQuotedTypeName ownName inner
+    R.TParen inner -> ownQuotedTypeName ownName inner
+    R.TCon name _
+      | isNothing (R.resolvedNameEntity name),
+        isNothing (R.nameQualifier name) ->
+          Just (call "mkNameG_tc" (globalNameParts (ownName ResolutionNamespaceType (R.nameText name))))
     _ -> Nothing
 
 -- | The Template Haskell name of a built-in data constructor: the unit
