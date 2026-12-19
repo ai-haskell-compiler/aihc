@@ -1,0 +1,45 @@
+extensions:
+- TypeData
+- TypeOperators
+- ExplicitNamespaces
+modules:
+- |
+  {-# LANGUAGE TypeData, TypeOperators, ExplicitNamespaces #-}
+  module Lib (Subst, type (:\), Within, Mood (..)) where
+  type data Subst = Subst :\ Subst | Within Subst
+  type data Mood = Calm
+  type T = Within Subst
+- |
+  {-# LANGUAGE TypeData, TypeOperators #-}
+  module Main where
+  import Lib (Subst, (:\), Within, Mood (..))
+  type U = Within Subst
+  type M = Calm
+annotated:
+- |-
+  {-# LANGUAGE TypeData, TypeOperators, ExplicitNamespaces #-}
+  module Lib (Subst, type (:\), Within, Mood (..)) where
+  type data Subst = Subst :\ Subst | Within Subst
+            └─ t Lib│     │  └─ t Lib│      └─ t Lib
+                    │     └─ v Lib   └─ v Lib
+                    └─ t Lib
+  type data Mood = Calm
+            │      └─ v Lib
+            └─ t Lib
+  type T = Within Subst
+       │   │      └─ t Lib
+       │   └─ v Lib
+       └─ t Lib
+- |-
+  {-# LANGUAGE TypeData, TypeOperators #-}
+  module Main where
+  import Lib (Subst, (:\), Within, Mood (..))
+  type U = Within Subst
+       │   │      └─ t Lib
+       │   └─ v Lib
+       └─ t Main
+  type M = Calm
+       │   └─ v Lib
+       └─ t Main
+status: pass
+reason: A constructor of a type data declaration is a type name. An export item and an import item can name it, and a type can use it without DataKinds.
