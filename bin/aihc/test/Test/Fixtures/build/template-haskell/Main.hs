@@ -21,7 +21,7 @@ import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinC
 import Language.Haskell.TH
 import Hidden (hiddenValue)
 import Groups (groupAnswer, made, madeName)
-import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerCommented, lowerDocumented, lowerFile)
+import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -750,6 +750,11 @@ main = do
   print groupAnswer
   -- A splice quotes a type that a declaration splice above it declares.
   putStrLn (madeName <> seq made "")
+  -- The instances of a type family that unify with the types of
+  -- reifyInstances, as the package data-dword asks for them.
+  putStrLn $(do
+               instances <- reifyInstances ''SignedOf [ConT ''Int]
+               lift (show [nameBase result | TySynInstD (TySynEqn _ _ (ConT result)) <- instances]))
 
 -- | A class with an associated type family and a method, for a
 -- declaration quote in a splice of this module.

@@ -7,7 +7,7 @@
 
 -- | A module below "Helper". It has a splice of its own, so the splice
 -- package of "Main" compiles a module with a splice.
-module Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerCommented, lowerDocumented, lowerFile, lowerValue) where
+module Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile, lowerValue) where
 
 import qualified Data.Kind as Kind
 import Data.Proxy (Proxy)
@@ -93,3 +93,15 @@ $( do
      addModFinalizer (putDoc (DeclDoc name) "Documentation from Lower.")
      pure [SigD name (ConT ''Int), ValD (VarP name) (NormalB (LitE (IntegerL 4))) []]
  )
+
+-- | A class with an associated type family, as the package data-bword
+-- has. A splice of "Main" gives the instances of the family with
+-- reifyInstances.
+class Signed a where
+  type SignedOf a
+
+instance Signed Int where
+  type SignedOf Int = Bool
+
+instance Signed Char where
+  type SignedOf Char = ()

@@ -78,7 +78,7 @@ import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Marshal.Array (peekArray, withArrayLen)
 import Foreign.Ptr (Ptr, plusPtr)
 import Language.Haskell.TH.Quote (QuasiQuoter (..))
-import Language.Haskell.TH.Syntax (Bytes (..), Dec (..), DecidedStrictness, DocLoc, Exp, Extension, Fixity, Info (..), Loc (..), Name, Pat, Q, Quasi (..), Role, Type (..), mkName, nameBase, nameModule, runIO, runQ, unTypeCode)
+import Language.Haskell.TH.Syntax (Bytes (..), Dec (..), DecidedStrictness, DocLoc, Exp, Extension, Fixity, Info (..), Loc (..), Name, Pat, Q, Quasi (..), Role, TySynEqn (..), Type (..), mkName, nameBase, nameModule, runIO, runQ, unTypeCode)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Read (readMaybe)
 
@@ -324,8 +324,11 @@ instance Quasi Splice where
       info <- askFacts "reifyInstances" (Reify name)
       case info of
         ClassI _ instances -> pure (filter (instanceUnifies types) instances)
+        -- The facts of an open family have its instances. A closed type
+        -- family has no instances, as in GHC.
+        FamilyI _ instances -> pure (filter (instanceUnifies types) instances)
         _ -> do
-          report (Report True ("The compiler can only give the instances of a class, and " ++ nameBase name ++ " is not a class."))
+          report (Report True ("The compiler can only give the instances of a class or a family, and " ++ nameBase name ++ " is not a class or a family."))
           fail "Template Haskell failure"
   qReifyRoles name = Splice (askFacts "reifyRoles" (ReifyRoles name) :: IO [Role])
   qReifyAnnotations _ = unsupported "reifyAnnotations"
@@ -379,7 +382,8 @@ instance Quasi Splice where
               fail "Template Haskell failure"
 
 -- | True when the head of an instance unifies with the types of a
--- 'qReifyInstances' request, as with GHC. The facts of a class from
+-- 'qReifyInstances' request, as with GHC. The instance is a class
+-- instance or a family instance. The facts of a class or a family from
 -- @reify@ have the instances that the module of the splice can see, so
 -- this function only selects from them. The variables of the request and
 -- the variables of the instance are different variables, also when they
@@ -387,12 +391,16 @@ instance Quasi Splice where
 instanceUnifies :: [Type] -> Dec -> Bool
 instanceUnifies types declaration =
   case declaration of
-    InstanceD _ _ instanceHead _
-      | arguments <- headArguments instanceHead [],
-        length arguments == length types ->
-          unify [] (zip (map (term True) types) (map (term False) arguments))
+    InstanceD _ _ instanceHead _ -> unifiesWith instanceHead
+    TySynInstD (TySynEqn _ instanceHead _) -> unifiesWith instanceHead
+    DataInstD _ _ instanceHead _ _ _ -> unifiesWith instanceHead
+    NewtypeInstD _ _ instanceHead _ _ _ -> unifiesWith instanceHead
     _ -> False
   where
+    unifiesWith instanceHead =
+      let arguments = headArguments instanceHead []
+       in length arguments == length types
+            && unify [] (zip (map (term True) types) (map (term False) arguments))
     headArguments ty arguments =
       case ty of
         AppT function argument -> headArguments function (argument : arguments)
