@@ -90,10 +90,13 @@ each archive). aihc downloads the archive when a package first needs hsc2hs,
 checks its digest, and unpacks it to `$XDG_CACHE_HOME/aihc/tools/`. With
 `--offline`, aihc does not download it.
 
-`--hsc2hs=system` uses the hsc2hs on the `PATH` instead. A host without a
-release also uses the `PATH`. `AIHC_HSC2HS` names an hsc2hs and overrides
-the option. The Nix shells and checks set it to the hsc2hs of nixpkgs, as
-the sandbox has no network. The standalone Hackage `hsc2hs` is preferred
+`--hsc2hs=system` uses the hsc2hs on the `PATH` instead, and
+`--hsc2hs=PATH` uses the hsc2hs at `PATH`. A host without a release also
+uses the `PATH`. Without the option, `AIHC_HSC2HS` can name an hsc2hs. The
+Nix shells and checks set it to the hsc2hs of nixpkgs, as the sandbox has
+no network. A command makes one locator for hsc2hs and gives it to each of
+its builds in `ModuleCompileConfig`, so that hsc2hs is found and downloaded
+one time. The standalone Hackage `hsc2hs` is preferred
 over the wrapper that ships with GHC, which adds GHC's own C flags and
 include directory.
 

@@ -11,25 +11,30 @@
 --
 -- The option @--hsc2hs@ selects the hsc2hs. With @builtin@, the default,
 -- aihc uses its own hsc2hs. With @system@, aihc uses the hsc2hs on the
--- search path. The variable @AIHC_HSC2HS@ names an hsc2hs, and it applies
--- with each value of the option.
+-- search path. Any other value is the path of an hsc2hs. Without the
+-- option, the variable @AIHC_HSC2HS@ can give the path.
+--
+-- A command makes one 'Hsc2hsLocator' and gives it to each build. The
+-- locator finds hsc2hs only when a package needs it, and only one time.
 module Aihc.Cli.BuiltinTool
   ( Hsc2hsSource (..),
     parseHsc2hsSource,
     renderHsc2hsSource,
-    builtinHsc2hs,
+    hsc2hsSourceWithEnvironment,
+    Hsc2hsLocator,
+    newHsc2hsLocator,
+    defaultHsc2hsLocator,
     builtinHsc2hsVersion,
     builtinHsc2hsUrl,
   )
 where
 
 import Aihc.Cli.Hackage (toolArchiveFetch)
+import Aihc.Cli.Memo (newMemo)
 import Aihc.Native (NativeTarget (..), hostNativeTarget, renderNativeTarget)
-import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
-import Control.Exception (displayException, try)
-import System.Directory (XdgDirectory (XdgCache), doesFileExist, getXdgDirectory)
+import System.Directory (XdgDirectory (XdgCache), doesFileExist, findExecutable, getXdgDirectory, makeAbsolute)
+import System.Environment (lookupEnv)
 import System.FilePath ((</>))
-import System.IO.Unsafe (unsafePerformIO)
 
 -- | Where hsc2hs comes from.
 data Hsc2hsSource
@@ -37,20 +42,100 @@ data Hsc2hsSource
     Hsc2hsBuiltin
   | -- | The hsc2hs on the search path.
     Hsc2hsSystem
+  | -- | The hsc2hs at this path.
+    Hsc2hsPath FilePath
   deriving (Eq, Show)
 
+-- | Read a value of @--hsc2hs@. A value that is not @builtin@ or @system@
+-- is the path of an hsc2hs.
 parseHsc2hsSource :: String -> Either String Hsc2hsSource
 parseHsc2hsSource value =
   case value of
     "builtin" -> Right Hsc2hsBuiltin
     "system" -> Right Hsc2hsSystem
-    _ -> Left ("unknown hsc2hs source " <> show value <> ", expected builtin or system")
+    "" -> Left "expected builtin, system, or the path of an hsc2hs"
+    path -> Right (Hsc2hsPath path)
 
 renderHsc2hsSource :: Hsc2hsSource -> String
 renderHsc2hsSource source =
   case source of
     Hsc2hsBuiltin -> "builtin"
     Hsc2hsSystem -> "system"
+    Hsc2hsPath path -> path
+
+-- | The source that the command line selects. Without @--hsc2hs@, a
+-- value of @AIHC_HSC2HS@ is the path of an hsc2hs. Otherwise the source is
+-- the hsc2hs of aihc.
+hsc2hsSourceWithEnvironment :: Maybe Hsc2hsSource -> IO Hsc2hsSource
+hsc2hsSourceWithEnvironment (Just source) = pure source
+hsc2hsSourceWithEnvironment Nothing = do
+  variable <- lookupEnv hsc2hsVariable
+  pure $ case variable of
+    Just path | not (null path) -> Hsc2hsPath path
+    _ -> Hsc2hsBuiltin
+
+-- | The variable that names an hsc2hs when the command line does not.
+hsc2hsVariable :: String
+hsc2hsVariable = "AIHC_HSC2HS"
+
+-- | Find the path of hsc2hs. The argument shows a progress message, for
+-- example the message of a download. The first call does the work, and
+-- each later call gets its result or its error.
+type Hsc2hsLocator = (String -> IO ()) -> IO FilePath
+
+-- | A locator for a source. When the second argument is 'True', the
+-- locator does not use the network: the hsc2hs of aihc must then be in the
+-- cache.
+newHsc2hsLocator :: Hsc2hsSource -> Bool -> IO Hsc2hsLocator
+newHsc2hsLocator source offline = do
+  memo <- newMemo
+  pure (\message -> memo () (locate message))
+  where
+    locate message =
+      case source of
+        Hsc2hsPath path -> makeAbsolute path
+        Hsc2hsSystem -> searchPath
+        Hsc2hsBuiltin ->
+          case hostNativeTarget of
+            Just host | Just digest <- builtinHsc2hsDigest host -> builtin message host digest
+            -- aihc has no hsc2hs for this host.
+            _ -> searchPath
+    searchPath = do
+      found <- findExecutable "hsc2hs"
+      maybe
+        (failWith "The package has a source that needs hsc2hs, which is not on the PATH. Install it, or give its path with --hsc2hs=PATH.")
+        pure
+        found
+    builtin message host digest = do
+      cache <- getXdgDirectory XdgCache "aihc"
+      let directory = cache </> "tools" </> builtinHsc2hsName host
+          executable = directory </> "bin" </> "hsc2hs"
+      present <- doesFileExist executable
+      if present
+        then pure executable
+        else case toolArchiveFetch of
+          Nothing -> cannotGet "This aihc has no network code, so it cannot download its hsc2hs."
+          Just _
+            | offline -> cannotGet ("The cache of aihc does not have hsc2hs " <> builtinHsc2hsVersion <> ", and --offline does not let aihc download it.")
+          Just download -> do
+            message ("Downloading hsc2hs " <> builtinHsc2hsVersion <> " from aihc-bootstrap...")
+            download (builtinHsc2hsUrl host) digest directory
+            pure executable
+    cannotGet reason =
+      failWith
+        ( "The package has a source that needs hsc2hs, and aihc cannot get its own hsc2hs. "
+            <> reason
+            <> " To use the hsc2hs on the PATH, give --hsc2hs=system. To use a different hsc2hs, give --hsc2hs=PATH."
+        )
+    failWith = ioError . userError
+
+-- | The locator of a build that has no @--hsc2hs@ option, such as the
+-- build of a Template Haskell splice package: the source that
+-- 'hsc2hsSourceWithEnvironment' gives, with the network.
+defaultHsc2hsLocator :: IO Hsc2hsLocator
+defaultHsc2hsLocator = do
+  source <- hsc2hsSourceWithEnvironment Nothing
+  newHsc2hsLocator source False
 
 -- | The version of hsc2hs in the release.
 builtinHsc2hsVersion :: String
@@ -82,49 +167,3 @@ builtinHsc2hsUrl host =
     <> "/"
     <> builtinHsc2hsName host
     <> ".tar.gz"
-
--- | The path of the hsc2hs of aihc. If the cache does not have it, the
--- function downloads it, unless the first argument is 'True'. The second
--- argument shows a progress message.
---
--- The result is 'Nothing' when aihc has no hsc2hs for this host. Then the
--- caller uses the hsc2hs on the search path. The result is a 'Left' when
--- the download is not possible or fails.
---
--- One process tries the download one time. Each later call gets the
--- result of the first call, also when the first call failed.
-builtinHsc2hs :: Bool -> (String -> IO ()) -> IO (Maybe (Either String FilePath))
-builtinHsc2hs offline message =
-  case hostNativeTarget of
-    Nothing -> pure Nothing
-    Just host
-      | Just digest <- builtinHsc2hsDigest host -> Just <$> modifyMVar builtinHsc2hsResult (fetch host digest)
-      | otherwise -> pure Nothing
-  where
-    fetch _ _ (Just known) = pure (Just known, known)
-    fetch host digest _ = do
-      cache <- getXdgDirectory XdgCache "aihc"
-      let directory = cache </> "tools" </> builtinHsc2hsName host
-          executable = directory </> "bin" </> "hsc2hs"
-      present <- doesFileExist executable
-      result <-
-        if present
-          then pure (Right executable)
-          else case toolArchiveFetch of
-            Nothing -> pure (Left "This aihc has no network code, so it cannot download its hsc2hs.")
-            Just _
-              | offline -> pure (Left ("The cache of aihc does not have hsc2hs " <> builtinHsc2hsVersion <> ", and --offline does not let aihc download it."))
-            Just download -> do
-              message ("Downloading hsc2hs " <> builtinHsc2hsVersion <> " from aihc-bootstrap...")
-              outcome <- try (download (builtinHsc2hsUrl host) digest directory)
-              pure $ case outcome of
-                Left err -> Left (displayException (err :: IOError))
-                Right () -> Right executable
-      pure (Just result, result)
-
--- | The result of the first call of 'builtinHsc2hs' in this process. One
--- lock covers the download, so that the workers of a build that need
--- hsc2hs at the same time download it one time.
-builtinHsc2hsResult :: MVar (Maybe (Either String FilePath))
-builtinHsc2hsResult = unsafePerformIO (newMVar Nothing)
-{-# NOINLINE builtinHsc2hsResult #-}

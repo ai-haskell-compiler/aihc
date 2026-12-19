@@ -1394,9 +1394,11 @@ test_versionOption =
     Right CmdVersion -> pure ()
     other -> assertFailure ("--version parse: " <> show other)
 
--- | @--hsc2hs@ selects the hsc2hs of aihc by default, and the hsc2hs of
--- the search path with @system@. Each command that builds has the option.
--- A different value is an error.
+-- | @--hsc2hs@ selects the hsc2hs of aihc with @builtin@, the hsc2hs of
+-- the search path with @system@, and the hsc2hs at a path with any other
+-- value. Each command that builds has the option. Without the option, the
+-- command gives 'Nothing', so that @AIHC_HSC2HS@ can apply. An empty value
+-- is an error.
 test_hsc2hsOption :: Assertion
 test_hsc2hsOption = do
   let sourceOf arguments =
@@ -1406,14 +1408,14 @@ test_hsc2hsOption = do
           Right (CmdRun _ _ source _) -> pure source
           Right (CmdTest _ _ source _) -> pure source
           other -> assertFailure ("parse: " <> show other)
-  assertEqual "build default" Hsc2hsBuiltin =<< sourceOf ["build", "Main.hs"]
-  assertEqual "build system" Hsc2hsSystem =<< sourceOf ["build", "Main.hs", "--hsc2hs=system"]
-  assertEqual "install builtin" Hsc2hsBuiltin =<< sourceOf ["install", "demo", "--hsc2hs", "builtin"]
-  assertEqual "run system" Hsc2hsSystem =<< sourceOf ["run", "Main.hs", "--hsc2hs=system"]
-  assertEqual "test system" Hsc2hsSystem =<< sourceOf ["test", "demo", "--hsc2hs=system"]
-  case parseCommandPure ["build", "Main.hs", "--hsc2hs=ghc"] of
-    Left err -> assertBool ("rejects ghc: " <> err) ("expected builtin or system" `isInfixOf` err)
-    Right command -> assertFailure ("accepted --hsc2hs=ghc: " <> show command)
+  assertEqual "build default" Nothing =<< sourceOf ["build", "Main.hs"]
+  assertEqual "build system" (Just Hsc2hsSystem) =<< sourceOf ["build", "Main.hs", "--hsc2hs=system"]
+  assertEqual "install builtin" (Just Hsc2hsBuiltin) =<< sourceOf ["install", "demo", "--hsc2hs", "builtin"]
+  assertEqual "run path" (Just (Hsc2hsPath "/opt/hsc2hs/bin/hsc2hs")) =<< sourceOf ["run", "Main.hs", "--hsc2hs=/opt/hsc2hs/bin/hsc2hs"]
+  assertEqual "test system" (Just Hsc2hsSystem) =<< sourceOf ["test", "demo", "--hsc2hs=system"]
+  case parseCommandPure ["build", "Main.hs", "--hsc2hs="] of
+    Left err -> assertBool ("rejects an empty value: " <> err) ("expected builtin, system, or the path of an hsc2hs" `isInfixOf` err)
+    Right command -> assertFailure ("accepted --hsc2hs=: " <> show command)
 
 -- | @--check-prim-bounds@ is off by default on @build@ and @install@, as
 -- GHC leaves the array primitives unchecked, and the flag turns it on.

@@ -8,6 +8,7 @@
 -- not fail a plan of a few hundred requests.
 module Aihc.Http
   ( httpGet,
+    httpGetRelease,
     httpGetToFile,
     httpRequest,
     retryCount,
@@ -36,19 +37,9 @@ import Network.HTTP.Client
     responseTimeoutMicro,
     withResponse,
   )
-import Network.HTTP.Client.TLS (newTlsManagerWith, tlsManagerSettings)
+import Network.HTTP.Client.TLS (getGlobalManager, newTlsManagerWith, tlsManagerSettings)
 import Network.HTTP.Types.Status (Status, statusCode)
 import System.IO (IOMode (WriteMode), withBinaryFile)
-import System.IO.Unsafe (unsafePerformIO)
-
--- | The connection manager of all requests. It uses TLS and the proxy of
--- the environment, as the global manager of http-client-tls does. The
--- default limit of http-client for one header line is 4096 bytes. GitHub
--- answers a release download with a @Content-Security-Policy@ header that
--- is longer, so this manager accepts header lines of up to 64 KiB.
-sharedManager :: Manager
-sharedManager = unsafePerformIO (newTlsManagerWith (managerSetMaxHeaderLength 65536 tlsManagerSettings))
-{-# NOINLINE sharedManager #-}
 
 -- | How many times a request is made again after a failure that can pass.
 retryCount :: Int
@@ -64,8 +55,24 @@ retryDelays = take retryCount (iterate (* 2) 1000000)
 -- error, as is any failure of the connection.
 httpGet :: String -> IO (Either String LBS.ByteString)
 httpGet url = do
+  manager <- getGlobalManager
+  httpGetWith manager url
+
+-- | Get a release file, such as an asset of a GitHub release, as 'httpGet'
+-- does. GitHub answers with a @Content-Security-Policy@ header that is
+-- longer than 4096 bytes, the default limit of http-client for one header
+-- line. Thus this call makes a new connection manager that accepts header
+-- lines of up to 64 KiB. The manager uses TLS and the proxy of the
+-- environment, as the global manager of http-client-tls does.
+httpGetRelease :: String -> IO (Either String LBS.ByteString)
+httpGetRelease url = do
+  manager <- newTlsManagerWith (managerSetMaxHeaderLength 65536 tlsManagerSettings)
+  httpGetWith manager url
+
+-- | 'httpGet' with a connection manager.
+httpGetWith :: Manager -> String -> IO (Either String LBS.ByteString)
+httpGetWith manager url = do
   result <- trySync $ do
-    let manager = sharedManager
     request <- parseRequest url
     withRetries url $ do
       response <- httpLbs request manager
@@ -81,7 +88,7 @@ httpGet url = do
 httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, LBS.ByteString))
 httpRequest requestMethod url headers body = do
   result <- trySync $ do
-    let manager = sharedManager
+    manager <- getGlobalManager
     request <- parseRequest url
     let full =
           request
@@ -102,7 +109,7 @@ httpRequest requestMethod url headers body = do
 -- the file in an unspecified state.
 httpGetToFile :: String -> FilePath -> IO ()
 httpGetToFile url path = do
-  let manager = sharedManager
+  manager <- getGlobalManager
   request <- parseRequest url
   let patient = request {responseTimeout = responseTimeoutMicro (300 * 1000 * 1000)}
   answer <- withRetries url $

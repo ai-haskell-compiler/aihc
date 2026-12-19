@@ -249,6 +249,7 @@ A package can have `.hsc` files.
 | --- | --- |
 | `--hsc2hs=builtin` | Use the hsc2hs of AIHC. This is the default. |
 | `--hsc2hs=system` | Use the hsc2hs on the `PATH`. |
+| `--hsc2hs=PATH` | Use the hsc2hs at `PATH`. |
 
 The hsc2hs of AIHC comes from a release of [aihc-bootstrap](https://github.com/ai-haskell-compiler/aihc-bootstrap).
 AIHC downloads it when a package first needs it.
@@ -260,8 +261,8 @@ With `--offline`, AIHC does not download hsc2hs.
 If the cache does not have it, the build stops.
 On a host that does not have a release, AIHC uses the hsc2hs on the `PATH`.
 
-Set `AIHC_HSC2HS` to the path of an hsc2hs to use that hsc2hs.
-This variable overrides `--hsc2hs`.
+If you do not give `--hsc2hs`, you can set `AIHC_HSC2HS` to the path of an hsc2hs.
+The option `--hsc2hs` overrides this variable.
 
 ## Optimization levels
 

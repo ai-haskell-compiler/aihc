@@ -14,7 +14,7 @@ module Aihc.Hackage.ToolArchive
   )
 where
 
-import Aihc.Http (httpGet)
+import Aihc.Http (httpGetRelease)
 import Codec.Archive.Tar qualified as Tar
 import Codec.Compression.GZip qualified as GZip
 import Control.Exception (throwIO, try)
@@ -42,7 +42,7 @@ fetchToolArchive url digest destination = do
   if present
     then pure ()
     else do
-      answer <- httpGet url
+      answer <- httpGetRelease url
       bytes <- either (\err -> ioError (userError ("Failed to download " <> url <> ": " <> err))) pure answer
       let actual = hexDigest bytes
       if actual /= digest

@@ -19,7 +19,7 @@ module Aihc.Dev.Frontend
 where
 
 import Aihc.Cabal qualified as Cabal
-import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
+import Aihc.Cli.BuiltinTool (defaultHsc2hsLocator)
 import Aihc.Cli.CompilerHeaders (ensureCompilerHeaders)
 import Aihc.Cli.Hackage (defaultHackageSource)
 import Aihc.Cli.Install
@@ -195,6 +195,7 @@ runFrontend options = do
   storeRoot <- defaultStoreRoot
   headerDirectory <- ensureCompilerHeaders target (storeRoot </> nativeTargetStoreDirectory target)
   buildIdentity <- buildEnvironmentIdentity target
+  hsc2hs <- defaultHsc2hsLocator
   let config =
         ModuleCompileConfig
           { compileBuildIdentity = buildIdentity,
@@ -219,8 +220,7 @@ runFrontend options = do
             compileTarget = target,
             compileCodeModel = Wasm.Static,
             compileHeaderDirectory = headerDirectory,
-            compileHsc2hs = Hsc2hsBuiltin,
-            compileOffline = False,
+            compileHsc2hs = hsc2hs,
             compileVerbose = when (frontendVerbose options) . hPutStrLn stderr,
             compilePrintTimings = Nothing,
             compileTimingReport = Nothing,

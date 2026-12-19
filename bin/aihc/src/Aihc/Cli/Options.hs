@@ -26,7 +26,7 @@ module Aihc.Cli.Options
 where
 
 import Aihc.Cli.BuildCache (parseSize)
-import Aihc.Cli.BuiltinTool (Hsc2hsSource (..), parseHsc2hsSource, renderHsc2hsSource)
+import Aihc.Cli.BuiltinTool (Hsc2hsSource, parseHsc2hsSource)
 import Aihc.Cli.Warning (WarningOptions (..), parseWarningSetting)
 import Aihc.Hackage.Package (PackageName, Version, parsePackageIdentifier)
 import Aihc.Native (NativeTarget, OptimizationLevel (..), defaultOptimizationLevel, hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderNativeTarget, renderOptimizationLevel)
@@ -37,15 +37,15 @@ import Data.Map.Strict qualified as Map
 import Options.Applicative qualified as OA
 
 data Command
-  = CmdBuild !SpliceOptions !WarningOptions !Hsc2hsSource !BuildOptions
+  = CmdBuild !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !BuildOptions
   | CmdCache !CacheOptions
   | CmdCoverage !CoverageOptions
-  | CmdInstall !SpliceOptions !WarningOptions !Hsc2hsSource !InstallOptions
+  | CmdInstall !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !InstallOptions
   | CmdLinkExe !LinkExeOptions
   | CmdPlan !PlanCommandOptions
   | CmdRepl !ReplOptions
-  | CmdRun !SpliceOptions !WarningOptions !Hsc2hsSource !RunOptions
-  | CmdTest !SpliceOptions !WarningOptions !Hsc2hsSource !TestOptions
+  | CmdRun !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !RunOptions
+  | CmdTest !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !TestOptions
   | CmdVersion
   deriving (Eq, Show)
 
@@ -814,17 +814,17 @@ warningOptionsParser =
             )
       )
 
--- | The @--hsc2hs@ option of the commands that build. See
--- "Aihc.Cli.BuiltinTool".
-hsc2hsOption :: OA.Parser Hsc2hsSource
+-- | The @--hsc2hs@ option of the commands that build. 'Nothing' means
+-- that the command line does not give it. See "Aihc.Cli.BuiltinTool".
+hsc2hsOption :: OA.Parser (Maybe Hsc2hsSource)
 hsc2hsOption =
-  OA.option
-    (OA.eitherReader parseHsc2hsSource)
-    ( OA.long "hsc2hs"
-        <> OA.metavar "builtin|system"
-        <> OA.value Hsc2hsBuiltin
-        <> OA.showDefaultWith renderHsc2hsSource
-        <> OA.help "Select the hsc2hs for the .hsc files of the packages. With builtin, aihc uses its own hsc2hs, and downloads it from aihc-bootstrap when a package first needs it. With system, aihc uses the hsc2hs on the PATH. The variable AIHC_HSC2HS names an hsc2hs and overrides this option"
+  OA.optional
+    ( OA.option
+        (OA.eitherReader parseHsc2hsSource)
+        ( OA.long "hsc2hs"
+            <> OA.metavar "builtin|system|PATH"
+            <> OA.help "Select the hsc2hs for the .hsc files of the packages. With builtin, the default, aihc uses its own hsc2hs, and downloads it from aihc-bootstrap when a package first needs it. With system, aihc uses the hsc2hs on the PATH. Any other value is the path of an hsc2hs. Without this option, the variable AIHC_HSC2HS can give the path"
+        )
     )
 
 spliceOptionsParser :: OA.Parser SpliceOptions
