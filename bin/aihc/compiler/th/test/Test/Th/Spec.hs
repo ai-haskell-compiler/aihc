@@ -161,6 +161,10 @@ typeTest = do
     "a visible kind application with a variable and with a wildcard"
     (Right "Apply @a @_ Sym x")
     (render <$> typeResultFromTree (apply (apply (TreeNode "AppKindT" [TreeNode "AppKindT" [constructor "Apply", variableType "a"], TreeNode "WildCardT" []]) (constructor "Sym")) (variableType "x")))
+  assertEqual
+    "a promoted cons and a promoted pair constructor with fewer arguments than the arity"
+    (Right "Either ('(:) a) '(,)")
+    (render <$> typeResultFromTree (apply (apply (constructor "Either") (apply (TreeNode "PromotedConsT" []) (variableType "a"))) (TreeNode "PromotedTupleT" [TreeInteger 2])))
   -- The package linear-generics gives @Applicative (f :.: g)@ as an
   -- infix type.
   assertEqual

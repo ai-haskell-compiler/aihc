@@ -466,6 +466,12 @@ typeFromTree tree =
       pure $ case rest' of
         TList Promoted items -> TList Promoted (first' : items)
         _ -> TParen (TInfix first' cons Promoted rest')
+    -- A promoted cons or tuple constructor with fewer arguments than its
+    -- arity is a prefix constructor, as in @'(:) x@. The defunctionalization
+    -- splices of singletons-th give these forms.
+    (TreeNode "PromotedConsT" [], arguments) -> foldl TApp (TBuiltinCon BuiltinCons Promoted) <$> mapM typeFromTree arguments
+    (TreeNode "PromotedTupleT" [TreeInteger size], arguments)
+      | size >= 2 -> foldl TApp (TBuiltinCon (BuiltinTuple Boxed (fromInteger size)) Promoted) <$> mapM typeFromTree arguments
     (other, _) -> unsupported "type" other
   where
     equality = mkName Nothing NameVarSym "~"
