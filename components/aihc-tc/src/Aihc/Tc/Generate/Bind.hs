@@ -24,7 +24,7 @@ import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), pendingAnnotati
 import Aihc.Tc.Constraint
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..))
-import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeGroupAndCommitIgnoring, predMetaVars, quantifiableEquality)
+import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeGroupAndCommitIgnoring, predMetaVars, quantifiableEquality, substMetasPred)
 import {-# SOURCE #-} Aihc.Tc.Generate.Expr (checkRhs)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (patternSkolemSubstitution, solvePatternBranch)
@@ -573,6 +573,17 @@ proveBranchEqualities otherCts branchEqualities = do
       _ -> False
     -- Solve the constraints completely, and keep each outer meta variable
     -- a distinct meta variable.
+    --
+    -- The solver can solve an equality with an outer meta variable by a
+    -- unification, and not with the givens. GHC uses the given. In @cheat
+    -- p = case p of PAssign _ _ -> empty; _ -> dflt p@ with @PAssign ::
+    -- ... -> Prompt (Map R Nat)@, the branch equality is @Map k v ~ a@
+    -- with the given @a ~ Map R Nat@. The solver would fix @a := Map k
+    -- v@. Thus, if the first solve fixes an outer meta variable, solve
+    -- again. Each given that fixes an outer meta variable first rewrites
+    -- the equality, here to @Map k v ~ Map R Nat@. That solve fixes only
+    -- the meta variables of the branch. The given then proves the
+    -- equality as written.
     solveKeepingOuterMetas cts = do
       branchGivens <- mapM (zonkPred . ctPred) (concatMap ctBranchGivens cts)
       if any isUnknownConstraint branchGivens
@@ -580,14 +591,46 @@ proveBranchEqualities otherCts branchEqualities = do
         else do
           environment <- environmentMetaVars Set.empty
           outerMetas <- nubOrd . concatMap collectMetaVars <$> mapM (zonkType . TcMetaTv) (concatMap ctBranchOuterMetas cts <> environment)
+          let keepsOuterMetas = do
+                solutions <- mapM (zonkType . TcMetaTv) outerMetas
+                let bareMetas = [unique | TcMetaTv unique <- solutions]
+                pure (length bareMetas == length outerMetas && length (nubOrd bareMetas) == length bareMetas)
+              solved result = null (srResidual result) && null (inertDicts (srInerts result))
+          attempt <- saveTcSnapshot
           result <- solveConstraints cts
-          solutions <- mapM (zonkType . TcMetaTv) outerMetas
-          let bareMetas = [unique | TcMetaTv unique <- solutions]
-          pure $
-            null (srResidual result)
-              && null (inertDicts (srInerts result))
-              && length bareMetas == length outerMetas
-              && length (nubOrd bareMetas) == length bareMetas
+          kept <- keepsOuterMetas
+          if solved result && kept
+            then pure True
+            else do
+              restoreTcSnapshot attempt
+              rewritten <- concat <$> mapM (rewrittenByGivens (Set.fromList outerMetas)) cts
+              if null rewritten
+                then pure False
+                else do
+                  rewrittenResult <- solveConstraints rewritten
+                  result' <- solveConstraints cts
+                  kept' <- keepsOuterMetas
+                  pure (solved rewrittenResult && solved result' && kept')
+    -- An equality with each outer meta variable that a given of its
+    -- branch fixes replaced by the type of that given. The new wanted has
+    -- no givens and fresh evidence: it only fixes meta variables.
+    rewrittenByGivens outerMetas ct = case ctPred ct of
+      EqPred {} -> do
+        givens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
+        let substitution =
+              [ (unique, ty)
+              | EqPred left right <- givens,
+                (TcMetaTv unique, ty) <- [(left, right), (right, left)],
+                Set.member unique outerMetas,
+                unique `notElem` collectMetaVars ty
+              ]
+        if null substitution
+          then pure []
+          else do
+            predicate <- zonkPred (ctPred ct)
+            evidence <- freshEvVar
+            pure [mkWantedCt (substMetasPred substitution predicate) evidence (ctOrigin ct) (ctLoc ct)]
+      _ -> pure []
 
 isImplicitParamDecl :: Decl -> Bool
 isImplicitParamDecl decl =

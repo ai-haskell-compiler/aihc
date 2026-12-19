@@ -14,6 +14,7 @@ module Aihc.Tc.Generalize
     environmentMetaVars,
     collectMetaVars,
     predMetaVars,
+    substMetasPred,
     quantifiableEquality,
     nubOrd,
   )
