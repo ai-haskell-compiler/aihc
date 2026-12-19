@@ -25,6 +25,7 @@ module GHC.Exts
     IsString (..),
     Char (..),
     FunPtr (..),
+    Coercible,
     Constraint,
     type (~~),
     Any,
@@ -91,7 +92,7 @@ import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWi
 import GHC.Prim qualified as Prim (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#)
 import GHC.Prim.PtrEq (eqStableName#, reallyUnsafePtrEquality, sameArray#, sameByteArray#, sameSmallArray#, unsafePtrEquality#)
 import GHC.Ptr (FunPtr (..), Ptr (..))
-import GHC.Types (Any, Bool (..), Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), SPEC (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#, type (~~))
+import GHC.Types (Any, Bool (..), Coercible, Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), SPEC (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#, type (~~))
 import GHC.Word (Word (..))
 import Prelude (Eq (..), Ord, all, errorWithoutStackTrace, otherwise)
 
