@@ -3,10 +3,10 @@
 ## Summary
 
 - Total Extensions: 91
-- Supported: 73
-- In Progress: 18
-- Fixtures (eval): 813
-- Fixtures (fc): 724
+- Supported: 75
+- In Progress: 16
+- Fixtures (eval): 832
+- Fixtures (fc): 728
 
 ## Extension Status
 
@@ -25,21 +25,21 @@
 | DeriveDataTypeable         |   🟢    | 9/9           |
 | DeriveFoldable             |   🟢    | 3/3           |
 | DeriveFunctor              |   🟢    | 5/5           |
-| DeriveGeneric              |   🟢    | 11/11         |
+| DeriveGeneric              |   🟢    | 13/13         |
 | DeriveTraversable          |   🟢    | 2/2           |
-| DerivingStrategies         |   🟡    | 49/51         |
-| DerivingVia                |   🟡    | 22/24         |
+| DerivingStrategies         |   🟡    | 50/51         |
+| DerivingVia                |   🟡    | 23/24         |
 | DuplicateRecordFields      |   🟢    | 1/1           |
 | EmptyCase                  |   🟢    | 7/7           |
 | EmptyDataDecls             |   🟢    | 4/4           |
 | EmptyDataDeriving          |   🟢    | 1/1           |
 | ExistentialQuantification  |   🟢    | 16/16         |
-| ExplicitForAll             |   🔴    | 17/19         |
+| ExplicitForAll             |   🟡    | 18/20         |
 | ExplicitNamespaces         |   🟢    | 4/4           |
 | ExtendedDefaultRules       |   🟢    | 1/1           |
 | ExtendedLiterals           |   🟢    | 13/13         |
 | FlexibleContexts           |   🟢    | 42/42         |
-| FlexibleInstances          |   🟡    | 67/68         |
+| FlexibleInstances          |   🟢    | 68/68         |
 | ForeignFunctionInterface   |   🟢    | 49/49         |
 | FunctionalDependencies     |   🟢    | 32/32         |
 | GADTs                      |   🟡    | 170/171       |
@@ -51,9 +51,9 @@
 | ImpredicativeTypes         |   🔴    | 0/1           |
 | InstanceSigs               |   🟢    | 3/3           |
 | InterruptibleFFI           |   🟢    | 1/1           |
-| KindSignatures             |   🟢    | 106/106       |
+| KindSignatures             |   🟢    | 107/107       |
 | LambdaCase                 |   🟢    | 7/7           |
-| MagicHash                  |   🟡    | 401/402       |
+| MagicHash                  |   🟡    | 404/405       |
 | MonadComprehensions        |   🟢    | 3/3           |
 | MonoLocalBinds             |   🟢    | 1/1           |
 | MultiParamTypeClasses      |   🟢    | 51/51         |
@@ -70,7 +70,7 @@
 | ParallelListComp           |   🟢    | 1/1           |
 | PartialTypeSignatures      |   🟢    | 2/2           |
 | PatternSynonyms            |   🟢    | 35/35         |
-| PolyKinds                  |   🟢    | 125/125       |
+| PolyKinds                  |   🟢    | 126/126       |
 | PostfixOperators           |   🟢    | 1/1           |
 | QualifiedDo                |   🔴    | 0/2           |
 | QuantifiedConstraints      |   🟢    | 6/6           |
@@ -81,8 +81,8 @@
 | RecursiveDo                |   🟢    | 17/17         |
 | RequiredTypeArguments      |   🔴    | 0/1           |
 | RoleAnnotations            |   🟢    | 5/5           |
-| ScopedTypeVariables        |   🟡    | 69/72         |
-| StandaloneDeriving         |   🟡    | 17/18         |
+| ScopedTypeVariables        |   🟡    | 70/72         |
+| StandaloneDeriving         |   🟢    | 18/18         |
 | StandaloneKindSignatures   |   🟢    | 14/14         |
 | StarIsType                 |   🟢    | 4/4           |
 | StaticPointers             |   🟢    | 1/1           |
@@ -96,7 +96,7 @@
 | TypeFamilyDependencies     |   🟢    | 2/2           |
 | TypeOperators              |   🟢    | 138/138       |
 | UnboxedSums                |   🟢    | 12/12         |
-| UnboxedTuples              |   🟢    | 120/120       |
+| UnboxedTuples              |   🟢    | 121/121       |
 | UndecidableInstances       |   🟢    | 36/36         |
 | UndecidableSuperClasses    |   🟢    | 6/6           |
 | UnliftedDatatypes          |   🟢    | 1/1           |
