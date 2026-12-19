@@ -1,0 +1,13 @@
+extensions:
+- RequiredTypeArguments
+modules:
+- |
+  {-# LANGUAGE RequiredTypeArguments #-}
+  module Main where
+  data Box a = Box a
+  box :: forall a -> a -> Box a
+  box _ value = Box value
+typechecks: [true]
+reason: the wildcard pattern binds the visible binder a of the signature. It
+  does not bind the argument of type a.
+status: pass

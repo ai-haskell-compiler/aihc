@@ -933,12 +933,23 @@ checkLambda expected sp patterns body = do
           lambda = atSpan sp (ELambdaPats (Just functionType) patterns' body'')
       pure (lambda, functionType, constraints)
   where
-    splitExpected ty [] = pure (Just ([], ty))
-    splitExpected ty (_ : rest) = do
+    splitExpected ty patterns' = splitExpectedFrom (0 :: Int) ty patterns'
+    splitExpectedFrom _ ty [] = pure (Just ([], ty))
+    splitExpectedFrom count ty (_ : rest) = do
       zonked <- zonkType ty
       case zonked of
         TcFunTy argument result -> do
-          remaining <- splitExpected result rest
+          remaining <- splitExpectedFrom (count + 1) result rest
+          pure (fmap (Bifunctor.first (argument :)) remaining)
+        -- The expected type gives the first arrows, and an unknown type
+        -- follows them, as @(forall t. Maybe t) -> r@ for @\_ a -> e@. The
+        -- unknown type must be a function type. If the check infers the
+        -- lambda, the first parameter does not get its polytype.
+        TcMetaTv meta | count > 0 -> do
+          argument <- freshMetaTv
+          result <- freshMetaTv
+          writeMetaTv meta (TcFunTy argument result)
+          remaining <- splitExpectedFrom (count + 1) result rest
           pure (fmap (Bifunctor.first (argument :)) remaining)
         _ -> pure Nothing
     -- The number of arrows before a polytype, when that polytype comes
