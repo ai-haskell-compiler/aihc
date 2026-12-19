@@ -1605,8 +1605,8 @@ resolveExpr expr =
       R.ETHTypedQuote <$> withExpressionQuote True (resolveExpr inner)
     -- The names of a declaration quote with only value bindings, type
     -- signatures, instances, standalone deriving declarations, data
-    -- declarations, newtype declarations, data families, and data
-    -- instances have the
+    -- declarations, newtype declarations, data families, data instances,
+    -- classes, and fixity declarations have the
     -- scope of the quote, as the names of an expression quote. The binders
     -- of the quote are local to the quote, as the binders of a let. The
     -- change of the quote reads the resolutions. The body of a different
@@ -1664,13 +1664,15 @@ resolvedQuoteDecl decl =
     DeclDataFamilyDecl {} -> True
     DeclDataFamilyInst {} -> True
     DeclTypeFamilyInst {} -> True
+    DeclClass {} -> True
+    DeclFixity {} -> True
     DeclPragma pragma
       | PragmaInline {} <- pragmaType pragma -> True
     _ -> False
 
 -- | The local binders of the data declarations, the newtype declarations,
--- the data families, and the data instances of a declaration quote: each
--- type, each constructor, and each record field. A data instance in an
+-- the data families, the data instances, and the classes of a declaration
+-- quote: each type, each constructor, each record field, and each method. A data instance in an
 -- instance also gives local binders. The declarations of the quote can use them.
 allocateQuoteTypeBinders :: [Decl] -> ResolveM Scope
 allocateQuoteTypeBinders decls = do
@@ -1683,6 +1685,7 @@ allocateQuoteTypeBinders decls = do
         inner@DeclNewtype {} -> binders fieldScope scope inner
         inner@DeclDataFamilyDecl {} -> binders fieldScope scope inner
         inner@DeclDataFamilyInst {} -> binders fieldScope scope inner
+        inner@DeclClass {} -> binders fieldScope scope inner
         DeclInstance instanceDecl ->
           foldM (binders fieldScope) scope (concatMap itemDataInstances (instanceDeclItems instanceDecl))
         _ -> pure scope

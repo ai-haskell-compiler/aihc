@@ -611,8 +611,8 @@ main = do
                      _ -> "other"
                lift (unwords (map form decls)))
   -- A declaration quote gives an associated type instance, a type
-  -- instance, and inline pragmas in an instance and at the top level, as
-  -- GHC does. The class and the family are in this module. The splice
+  -- instance, inline pragmas in an instance and at the top level, a
+  -- fixity declaration, and a class, as GHC does. The class and the family are in this module. The splice
   -- module does not have them, thus the quote must name them as this
   -- module does.
   putStrLn $(do
@@ -626,12 +626,20 @@ main = do
                    quotedInline :: Int
                    quotedInline = 1
                    {-# NOINLINE [~2] quotedInline #-}
+                   infixr 5 `quotedInline`
+                   class QuotedClass a where
+                     quotedMethod :: a -> Bool
+                     quotedMethod _ = True
+                     {-# INLINE quotedMethod #-}
+                     infixl `quotedMethod`
                    |]
                let form decl = case decl of
                      InstanceD Nothing [] _ [TySynInstD (TySynEqn Nothing (AppT (ConT family) (ConT _)) (ConT _)), FunD method [_], PragmaD (InlineP inlined Inline FunLike AllPhases)] ->
                        unwords ["instance", nameBase family, nameBase method, nameBase inlined]
                      TySynInstD (TySynEqn Nothing (AppT (ConT family) (ConT _)) (ConT _)) -> "family " <> nameBase family
                      PragmaD (InlineP name NoInline FunLike (BeforePhase 2)) -> "pragma " <> nameBase name
+                     InfixD (Fixity 5 InfixR) NoNamespaceSpecifier name -> "fixity " <> nameBase name
+                     ClassD [] name [PlainTV _ BndrReq] [] [SigD _ _, FunD _ [_], PragmaD (InlineP _ Inline FunLike AllPhases), InfixD (Fixity 9 InfixL) NoNamespaceSpecifier _] -> "class " <> nameBase name
                      SigD _ _ -> "signature"
                      ValD _ _ _ -> "value"
                      _ -> "other"
