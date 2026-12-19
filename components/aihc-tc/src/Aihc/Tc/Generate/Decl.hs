@@ -2948,16 +2948,28 @@ instanceMethodScope instanceScope signatures name givens (ForAll _ predicates ex
         pure (mkWantedCt predicate ev origin span')
       solveBodyConstraintsWithGivens (givens <> predicates) (equality : constraints) []
       arguments <- mapM zonkType (instTypeArgs instantiated)
+      -- A variable that the signature type and context do not mention
+      -- cannot become another type. The type of an arrow does not keep its
+      -- multiplicity, so the @m@ of @op :: forall a m. f a %m-> f a@ is
+      -- such a variable. Its argument stays an unsolved meta, and the
+      -- variable is still polymorphic.
+      let unmentioned variable =
+            not (typeMentionsTyVar variable signatureType || any (predicateMentionsTyVar variable) signaturePredicates)
+          explicit variable = tvName variable `elem` explicitForallNames signature
       forM_ (zip variables arguments) $ \(variable, argument) ->
-        when (tvName variable `elem` explicitForallNames signature) $
+        when (explicit variable && not (unmentioned variable)) $
           case argument of
             TcTyVar _ -> pure ()
             _ -> emitError span' (OtherError "an explicit instance signature variable must remain polymorphic")
       pure
         ( Map.fromList
             [ (tvName variable, (scoped, tvKind scoped))
-            | (variable, TcTyVar scoped) <- zip variables arguments,
-              tvName variable `elem` explicitForallNames signature
+            | (variable, argument) <- zip variables arguments,
+              explicit variable,
+              scoped <- case argument of
+                TcTyVar tyVar -> [tyVar]
+                _ | unmentioned variable -> [variable]
+                _ -> []
             ]
         )
 

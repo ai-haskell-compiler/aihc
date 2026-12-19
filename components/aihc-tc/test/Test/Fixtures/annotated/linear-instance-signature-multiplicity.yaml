@@ -1,0 +1,13 @@
+extensions: [LinearTypes]
+modules:
+- |
+  {-# LANGUAGE InstanceSigs, LinearTypes, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  class C f where
+    op :: forall a m. f a %m-> f a
+  newtype W a = W a
+  instance C W where
+    op :: forall a m. W a %m-> W a
+    op x = x
+status: pass
+reason: 'The multiplicity variable m of an instance signature stays polymorphic, as the m of the class method.'
