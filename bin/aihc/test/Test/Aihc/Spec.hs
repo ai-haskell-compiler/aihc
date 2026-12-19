@@ -6,6 +6,7 @@ import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.ArtifactCache (locateTool, toolchainIdentity)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
 import Aihc.Cli.BuildTool (withBuildTools)
+import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
 import Aihc.Cli.Coverage (findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
@@ -133,6 +134,7 @@ tests =
                        testCase "writes a link bundle that link-exe turns into the executable" (test_buildModuleLinkBundle coreStore),
                        testCase "parses the optimization level" test_buildModuleOptimizationOption,
                        testCase "parses --check-prim-bounds" test_checkPrimBoundsOption,
+                       testCase "parses --hsc2hs" test_hsc2hsOption,
                        testCase "--version prints the name and a version number" test_versionOption,
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
                        testCase "evaluates the inputs of a session in one native engine" (test_replNativeSession coreStore),
@@ -906,7 +908,7 @@ test_buildSplices getStore getEngineStore = do
           withSandboxedSplices
       (status, out, err) <- readProcessWithExitCode output [] ""
       assertEqual "exit status" ExitSuccess status
-      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (413,12) (413,177)\nMain (416,28) (416,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n" out
+      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (413,12) (413,177)\nMain (416,28) (416,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n" out
       assertEqual "stderr" "" err
 
 -- | The test command runs the splices of the packages of a test suite, as
@@ -1364,7 +1366,7 @@ test_buildModuleOptimizationOption = do
   let arguments extra = ["build", "Main.hs", "--target", "apple-arm64"] <> extra
       levelOf parsed =
         case parsed of
-          Right (CmdBuild _ _ options) -> pure (buildOptimization options)
+          Right (CmdBuild _ _ _ options) -> pure (buildOptimization options)
           Right other -> assertFailure ("unexpected command: " <> show other)
           Left err -> assertFailure ("parse error: " <> err)
   assertEqual "default level" O0 =<< levelOf (parseCommandPure (arguments []))
@@ -1378,7 +1380,7 @@ test_buildModuleOptimizationOption = do
     Right command -> assertFailure ("accepted -O3: " <> show command)
   installLevel <-
     case parseCommandPure ["install", "demo", "--target", "apple-arm64", "-O0"] of
-      Right (CmdInstall _ _ options) -> pure (installOptimization options)
+      Right (CmdInstall _ _ _ options) -> pure (installOptimization options)
       other -> assertFailure ("install parse: " <> show other)
   assertEqual "install -O0" O0 installLevel
   help <- either pure (assertFailure . ("help is not a failure: " <>) . show) (parseCommandPure ["build", "--help"])
@@ -1392,17 +1394,40 @@ test_versionOption =
     Right CmdVersion -> pure ()
     other -> assertFailure ("--version parse: " <> show other)
 
+-- | @--hsc2hs@ selects the hsc2hs of aihc with @builtin@, the hsc2hs of
+-- the search path with @system@, and the hsc2hs at a path with any other
+-- value. Each command that builds has the option. Without the option, the
+-- command gives 'Nothing', so that @AIHC_HSC2HS@ can apply. An empty value
+-- is an error.
+test_hsc2hsOption :: Assertion
+test_hsc2hsOption = do
+  let sourceOf arguments =
+        case parseCommandPure arguments of
+          Right (CmdBuild _ _ source _) -> pure source
+          Right (CmdInstall _ _ source _) -> pure source
+          Right (CmdRun _ _ source _) -> pure source
+          Right (CmdTest _ _ source _) -> pure source
+          other -> assertFailure ("parse: " <> show other)
+  assertEqual "build default" Nothing =<< sourceOf ["build", "Main.hs"]
+  assertEqual "build system" (Just Hsc2hsSystem) =<< sourceOf ["build", "Main.hs", "--hsc2hs=system"]
+  assertEqual "install builtin" (Just Hsc2hsBuiltin) =<< sourceOf ["install", "demo", "--hsc2hs", "builtin"]
+  assertEqual "run path" (Just (Hsc2hsPath "/opt/hsc2hs/bin/hsc2hs")) =<< sourceOf ["run", "Main.hs", "--hsc2hs=/opt/hsc2hs/bin/hsc2hs"]
+  assertEqual "test system" (Just Hsc2hsSystem) =<< sourceOf ["test", "demo", "--hsc2hs=system"]
+  case parseCommandPure ["build", "Main.hs", "--hsc2hs="] of
+    Left err -> assertBool ("rejects an empty value: " <> err) ("expected builtin, system, or the path of an hsc2hs" `isInfixOf` err)
+    Right command -> assertFailure ("accepted --hsc2hs=: " <> show command)
+
 -- | @--check-prim-bounds@ is off by default on @build@ and @install@, as
 -- GHC leaves the array primitives unchecked, and the flag turns it on.
 test_checkPrimBoundsOption :: Assertion
 test_checkPrimBoundsOption = do
   let buildFlag extra =
         case parseCommandPure (["build", "Main.hs", "--target", "apple-arm64"] <> extra) of
-          Right (CmdBuild _ _ options) -> pure (buildCheckPrimBounds options)
+          Right (CmdBuild _ _ _ options) -> pure (buildCheckPrimBounds options)
           other -> assertFailure ("build parse: " <> show other)
       installFlag extra =
         case parseCommandPure (["install", "demo", "--target", "apple-arm64"] <> extra) of
-          Right (CmdInstall _ _ options) -> pure (installCheckPrimBounds options)
+          Right (CmdInstall _ _ _ options) -> pure (installCheckPrimBounds options)
           other -> assertFailure ("install parse: " <> show other)
   assertEqual "build default" False =<< buildFlag []
   assertEqual "build flag" True =<< buildFlag ["--check-prim-bounds"]
@@ -1453,12 +1478,12 @@ test_lto getStore =
   withBuildPackageSandbox getStore "aihc-lto" $ \sandbox buildRoot options -> do
     ltoFlag <-
       case parseCommandPure ["build", "Main.hs", "--target", "apple-arm64", "--lto"] of
-        Right (CmdBuild _ _ parsed) -> pure (buildLto parsed)
+        Right (CmdBuild _ _ _ parsed) -> pure (buildLto parsed)
         other -> assertFailure ("build parse: " <> show other)
     assertBool "build parses --lto" ltoFlag
     installFlag <-
       case parseCommandPure ["install", "demo", "--target", "apple-arm64", "--lto"] of
-        Right (CmdInstall _ _ parsed) -> pure (installLto parsed)
+        Right (CmdInstall _ _ _ parsed) -> pure (installLto parsed)
         other -> assertFailure ("install parse: " <> show other)
     assertBool "install parses --lto" installFlag
     let root = sandboxRoot sandbox
@@ -2260,7 +2285,7 @@ relativeToCurrentDirectory path = do
 test_testCommandOptions :: Assertion
 test_testCommandOptions =
   case parseCommandPure ["test", "all", "--target", "apple-arm64", "--test-suite", "spec", "--test-option", "--hide-successes", "--test-option=-j4"] of
-    Right (CmdTest _ _ options) -> do
+    Right (CmdTest _ _ _ options) -> do
       assertEqual "input" "all" (testInput options)
       assertEqual "test suites" ["spec"] (testSuites options)
       assertEqual "arguments" ["--hide-successes", "-j4"] (testArguments options)
@@ -2273,13 +2298,13 @@ test_testCommandOptions =
 test_runCommandOptions :: Assertion
 test_runCommandOptions = do
   case parseCommandPure ["run", "Main.hs", "--target", "apple-arm64", "--", "first", "--verbose", "-O2"] of
-    Right (CmdRun _ _ options) -> do
+    Right (CmdRun _ _ _ options) -> do
       assertEqual "default level" O1 (buildOptimization (runBuildOptions options))
       assertEqual "verbose" False (buildVerbose (runBuildOptions options))
       assertEqual "arguments" ["first", "--verbose", "-O2"] (runArguments options)
     other -> assertFailure ("the run command parses: " <> show other)
   case parseCommandPure ["run", "Main.hs", "--target", "apple-arm64", "-O0"] of
-    Right (CmdRun _ _ options) -> do
+    Right (CmdRun _ _ _ options) -> do
       assertEqual "-O0" O0 (buildOptimization (runBuildOptions options))
       assertEqual "no arguments" [] (runArguments options)
     other -> assertFailure ("the run command parses -O0: " <> show other)

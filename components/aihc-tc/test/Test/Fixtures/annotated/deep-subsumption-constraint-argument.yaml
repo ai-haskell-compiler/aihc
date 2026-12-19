@@ -1,0 +1,15 @@
+extensions: [FlexibleContexts, RankNTypes]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, RankNTypes #-}
+  module Test where
+  class C a
+  data T = T
+  instance C T
+  identity :: a -> a
+  identity x = x
+  withC :: (C T => r) -> r
+  withC = identity
+typechecks: [true]
+status: pass
+reason: "deep subsumption: the binder of the expected argument type C T => r is instantiated, and the instance solves C T. Then identity takes r. GHC with Haskell2010 accepts this module. Reduced from withMonoCoercible = id of subcategories Control.Subcategory.Wrapper.Internal."
