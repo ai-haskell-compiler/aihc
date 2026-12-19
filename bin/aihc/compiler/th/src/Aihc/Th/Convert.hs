@@ -950,6 +950,15 @@ capture scope value
   | Just Refl <- eqT @syntax @NewtypeDecl = withHead (newtypeDeclHead value)
   | Just Refl <- eqT @syntax @ClassDecl = withHead (classDeclHead value)
   | Just Refl <- eqT @syntax @TypeSynDecl = withHead (typeSynHead value)
+  | Just Refl <- eqT @syntax @DataFamilyDecl = withHead (dataFamilyDeclHead value)
+  -- The explicit binders and the unique variables of the left side of a
+  -- type family equation bind over the equation. A plain variable of the
+  -- left side does not hide an outer binder, because it can be a
+  -- reference to a binder of the instance or class head.
+  | Just Refl <- eqT @syntax @TypeFamilyEq =
+      withEquation (typeFamilyEqForall value) (typeFamilyEqLhs value)
+  | Just Refl <- eqT @syntax @TypeFamilyInst =
+      withEquation (typeFamilyInstForall value) (typeFamilyInstLhs value)
   -- The binders of a type family head bind over its result signature.
   -- The equations of a closed family bind their own variables.
   | Just Refl <- eqT @syntax @TypeFamilyDecl =
@@ -965,6 +974,9 @@ capture scope value
     descend scope' = gmapT (capture scope') value
     withHead :: BinderHead UnqualifiedName -> syntax
     withHead head' = descend (bindTypeVariables (map tyVarBinderName (headBinders head')) scope)
+    withEquation binders left =
+      let uniques = filter (isJust . uniqueOccurrence) (typeVariableNames left)
+       in descend (bindTypeVariables (map tyVarBinderName binders <> uniques) scope)
     headBinders head' =
       case head' of
         PrefixBinderHead _ binders -> binders

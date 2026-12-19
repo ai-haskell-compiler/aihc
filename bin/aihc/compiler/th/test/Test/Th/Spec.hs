@@ -599,7 +599,8 @@ typeFamilyTest = do
   -- The binders of a family head can have unique names, and a reference to
   -- them can have a plain name. As for the other declaration heads, a
   -- unique binder captures the plain references in the result signature
-  -- and in the injectivity annotation.
+  -- and in the injectivity annotation. A unique variable of the left side
+  -- of an equation captures the plain references in the equation.
   let unique occurrence = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameU" [TreeInteger 0]]
       uniqueTree =
         list
@@ -612,11 +613,27 @@ typeFamilyTest = do
                     TreeNode "TyVarSig" [TreeNode "KindedTV" [unique "r", TreeNode "()" [], TreeNode "VarT" [name "k"]]],
                     TreeNode "Just" [TreeNode "InjectivityAnn" [name "r", list [name "k"]]]
                   ]
+              ],
+            TreeNode
+              "DataFamilyD"
+              [ name "Box",
+                list [TreeNode "KindedTV" [unique "k", TreeNode "()" [], TreeNode "ConT" [name "Type"]]],
+                TreeNode "Just" [TreeNode "AppT" [TreeNode "AppT" [TreeNode "ArrowT" [], TreeNode "VarT" [name "k"]], TreeNode "ConT" [name "Type"]]]
+              ],
+            TreeNode
+              "ClosedTypeFamilyD"
+              [ TreeNode "TypeFamilyHead" [name "Id", list [], TreeNode "NoSig" [], TreeNode "Nothing" []],
+                list [TreeNode "TySynEqn" [TreeNode "Nothing" [], TreeNode "AppT" [TreeNode "ConT" [name "Id"], TreeNode "VarT" [unique "a"]], TreeNode "VarT" [name "a"]]]
               ]
           ]
   assertEqual
-    "a type family head with unique binders"
-    (Right ["type family Pick (k#u0 :: Type) = (r#u0 :: k#u0) | r#u0 -> k#u0"])
+    "a type family head, a data family head, and an equation with unique binders"
+    ( Right
+        [ "type family Pick (k#u0 :: Type) = (r#u0 :: k#u0) | r#u0 -> k#u0",
+          "data family Box (k#u0 :: Type) :: k#u0 -> Type",
+          "type family Id where Id a#u0 = a#u0"
+        ]
+    )
     (map render <$> declarationsFromTree uniqueTree)
 
 -- | Fixity declarations at the top level and in a class, as the
