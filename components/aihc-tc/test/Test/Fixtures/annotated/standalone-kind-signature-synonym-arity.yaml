@@ -1,0 +1,14 @@
+extensions:
+- KindSignatures
+- PolyKinds
+- StandaloneKindSignatures
+modules:
+- |
+  module Test where
+  import GHC.Types (Type)
+  type Fun a b = a -> b -> Type
+  type Con :: (a -> b) -> Fun a b
+  data Con con arg
+typechecks: [true]
+status: pass
+reason: A type synonym in the result kind of a standalone kind signature can give more visible arguments.

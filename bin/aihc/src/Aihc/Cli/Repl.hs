@@ -413,6 +413,7 @@ definedNames declarations =
         ExportMethods _ members -> members
         ExportAssociatedTypes _ members -> members
         ExportFixity _ _ -> []
+        ExportMethodClass _ _ -> []
 
 -- | Do one input. The result is 'False' when the session must stop.
 runInput :: Session -> Input -> IO Bool

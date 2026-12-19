@@ -3471,8 +3471,12 @@ static void aihc_serve_collection_request(AihcCapability *capability) {
   if (requested == 0) {
     return;
   }
-  aihc_gc_collect_generation(capability, (unsigned)(requested - 1), 0, NULL,
-                             NULL);
+  if (requested == 1) {
+    aihc_gc_collect_minor(capability, 0, NULL, NULL);
+  } else {
+    aihc_gc_collect_generation(capability, (unsigned)(requested - 1), 0, NULL,
+                               NULL);
+  }
   uint64_t done =
       __atomic_load_n(&machine->gc_request_served, __ATOMIC_RELAXED);
   while (done < served && !__atomic_compare_exchange_n(

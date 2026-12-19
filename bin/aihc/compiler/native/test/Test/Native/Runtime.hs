@@ -78,6 +78,7 @@ tests =
       runtimeProgramTest "a store of a local value into a global object counts an escape" [] escapeCountSource,
       runtimeProgramTest "a frozen byte array escapes by a copy and without a collection" [] frozenByteArrayEscapeSource,
       runtimeProgramTest "a second promotion of a young original takes its first copy" [] repeatedPromotionSource,
+      runtimeProgramTest "a minor collection keeps the young value of an old mutable variable out of gen2" [] mutableAgingSource,
       runtimeProgramTest "barrier work that reaches the -R budget makes the next reservation collect" ["+RTS", "-R64", "-RTS"] barrierBudgetSource,
       runtimeProgramTest "-T enables the statistics that GHC.Stats reads" ["+RTS", "-T", "-RTS"] (statisticAccessSource True),
       runtimeProgramTest "the statistics of GHC.Stats are off without -T" [] (statisticAccessSource False),
@@ -729,6 +730,39 @@ frozenByteArrayEscapeSource =
       "    if (aihc_byte_array_payload(copy)[index] != 7) return 6;",
       "  }",
       "  if (aihc_write_barrier_store(capability, global, (AihcSlot)(uintptr_t)mutable) != AIHC_ESCAPE_COLLECT) return 7;",
+      "  return 0;",
+      "}"
+    ]
+
+-- | A minor collection copies the young value of an old mutable variable
+-- into gen1, as it copies other survivors. The variable stays in the
+-- remembered set. The defect was promotion by reference: the value went to
+-- gen2, and only a gen2 cycle freed it after the next store. A network of
+-- reactive-banana in old variables thus grew until a gen2 cycle.
+mutableAgingSource :: String
+mutableAgingSource =
+  unlines
+    [ "#include \"aihc_runtime_internal.h\"",
+      "static const uint8_t fields[] = {0};",
+      "static const AihcInfo info = {.field_is_pointer = fields, .field_count = 1, .object_kind = AIHC_OBJECT_NODE};",
+      "int main(void) {",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  aihc_ensure_heap(capability, 8, 0, NULL, NULL);",
+      "  AihcSlot root = (AihcSlot)(uintptr_t)aihc_mutvar_new(capability, 0);",
+      "  aihc_gc_collect_generation(capability, 2, 1, &root, NULL);",
+      "  aihc_gc_collect_generation(capability, 2, 1, &root, NULL);",
+      "  if (aihc_region_kind((void *)(uintptr_t)root) != AIHC_REGION_GEN2) return 1;",
+      "  aihc_ensure_heap(capability, 2, 1, &root, NULL);",
+      "  AihcValue *variable = (AihcValue *)(uintptr_t)root;",
+      "  AihcValue *node = aihc_gc_allocate(capability, 2);",
+      "  node->header = (AihcSlot)(uintptr_t)&info;",
+      "  node->fields[0] = 7;",
+      "  aihc_array_elements(variable)[0] = aihc_write_barrier_store(capability, variable, (AihcSlot)(uintptr_t)node);",
+      "  aihc_gc_collect_generation(capability, 0, 1, &root, NULL);",
+      "  variable = (AihcValue *)(uintptr_t)root;",
+      "  AihcValue *value = (AihcValue *)(uintptr_t)aihc_array_elements(variable)[0];",
+      "  if (aihc_region_kind(value) != AIHC_REGION_GEN1) return 2;",
+      "  if (value->fields[0] != 7) return 3;",
       "  return 0;",
       "}"
     ]

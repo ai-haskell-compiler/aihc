@@ -1,0 +1,36 @@
+extensions:
+  - TypeFamilies
+modules:
+  - |
+    module Class (Reflex (..)) where
+    class Reflex t where
+      data Event t a
+  - |
+    module Test where
+    import qualified Class as R
+    data Event x a = Never
+    data Spider x
+    instance R.Reflex (Spider x) where
+      newtype Event (Spider x) a = SpiderEvent (Event x a)
+annotated:
+  - |-
+    module Class (Reflex (..)) where
+    class Reflex t where
+          └─ t Class
+      data Event t a
+           └─ t Class
+  - |-
+    module Test where
+    import qualified Class as R
+    data Event x a = Never
+         └─ t Test   └─ v Test
+    data Spider x
+         └─ t Test
+    instance R.Reflex (Spider x) where
+             │         └─ t Test
+             └─ t Class
+      newtype Event (Spider x) a = SpiderEvent (Event x a)
+              │      └─ t Test     └─ v Test    └─ t Test
+              └─ t Class
+status: pass
+reason: the constructor fields of an associated data instance resolve in the scope of the module, where the unqualified Event names the data type, and the family is in scope only qualified; reduced from reflex Reflex.Spider.Internal

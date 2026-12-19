@@ -56,7 +56,7 @@ import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, classPredicateArgKinds, convertSurfaceTypeWithKinds, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, closedDataKind, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, classPredicateArgKinds, convertSurfaceTypeWithKinds, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, closedDataKind, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWithImpls)
@@ -6506,15 +6506,26 @@ typeDeclParamInfos maybeKindScheme params =
               | (position, binder) <- visibleDependentBinders scheme,
                 param <- take 1 (drop position paramInfos)
               ]
-          expectedKinds = map (applySubst dependent) (takeVisibleArgumentKinds (length params) (typeSchemeBody scheme))
+      body <- expandResultKindArrows (typeSchemeBody scheme)
+      let expectedKinds = map (applySubst dependent) (takeVisibleArgumentKinds (length params) body)
+      pending <- hasPendingSynonymResult body
       if length expectedKinds == length params
         then do
           zipWithM_ (unifyKinds . paramKind) paramInfos expectedKinds
           let checkedParams = zipWith setParamKind expectedKinds paramInfos
           pure (kindParams, checkedParams)
-        else do
-          emitError Nothing (OtherError "standalone kind signature arity does not match its type declaration")
-          pure (kindParams, paramInfos)
+        else
+          if pending
+            then do
+              -- The result kind is a synonym of the same group, and its body
+              -- is not registered yet. The structural check of the
+              -- declaration does this check again after the synonym body.
+              zipWithM_ (unifyKinds . paramKind) paramInfos expectedKinds
+              let checkedParams = zipWith setParamKind expectedKinds paramInfos <> drop (length expectedKinds) paramInfos
+              pure (kindParams, checkedParams)
+            else do
+              emitError Nothing (OtherError "standalone kind signature arity does not match its type declaration")
+              pure (kindParams, paramInfos)
   where
     kindParam tyVar = ParamInfo (tvName tyVar) tyVar (tvKind tyVar)
     setParamKind kind param =
@@ -6712,7 +6723,7 @@ registerDataConstructors typeData origin dataDecl = do
                   | (position, binder) <- visibleDependentBinders scheme,
                     tyVar <- take 1 (drop position writtenTyVars)
                   ]
-           in applySubst dependent . snd . splitKindArrows (length writtenTyVars) <$> zonkKind body
+           in applySubst dependent . snd . splitKindArrows (length writtenTyVars) <$> (zonkKind body >>= expandResultKindArrows)
       (implicitTyVars, resultKind) <- implicitDataParameters declaredResultKind
       -- The constructors get the parameters that only the kind gives, so a
       -- GADT result such as @T Bool@ refines the index of @data T :: Type -> Type@.
@@ -6814,7 +6825,7 @@ registerNewtypeConstructor origin newtypeDecl = do
                   | (position, binder) <- visibleDependentBinders scheme,
                     tyVar <- take 1 (drop position writtenTyVars)
                   ]
-           in applySubst dependent . snd . splitKindArrows (length writtenTyVars) <$> zonkKind body
+           in applySubst dependent . snd . splitKindArrows (length writtenTyVars) <$> (zonkKind body >>= expandResultKindArrows)
       (implicitTyVars, resultKind) <- implicitDataParameters declaredResultKind
       let paramInfos = writtenParamInfos <> [ParamInfo (tvName tyVar) tyVar (tvKind tyVar) | tyVar <- implicitTyVars]
       registered <- mapM (registerDataCon (tciTyCon info) kindParams paramInfos) (newtypeDeclConstructor newtypeDecl)

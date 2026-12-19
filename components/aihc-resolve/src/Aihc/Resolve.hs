@@ -1212,7 +1212,7 @@ instanceMethodDefinition headClass scope name =
     Just (className, resolvedClass@(EntityGlobal classGlobal))
       | methodLists@(_ : _) <- classMethodLists className resolvedClass ->
           Just
-            ( if any (rendered `elem`) methodLists || methodInScope classGlobal
+            ( if any (rendered `elem`) methodLists || methodInScope resolvedClass
                 then Found (classMethod classGlobal)
                 else NotFound ("not a method of the class " <> T.unpack className)
             )
@@ -1227,13 +1227,15 @@ instanceMethodDefinition headClass scope name =
     -- import can give a different method of the class without the class.
     -- The binder then names that method, as in GHC (Haskell 2010 4.3.2).
     -- For example, carray imports MArray from Data.Array.MArray and
-    -- unsafeRead from Data.Array.Base. A term of the module of the class
-    -- that is not a method stays an error.
-    methodInScope classGlobal =
-      let method = classMethod classGlobal
-       in any
-            (\candidate -> lookupTerm rendered candidate == Found method && Set.member method (scopeMethodEntities candidate))
-            (scope : Map.elems (scopeQualifiedModules scope))
+    -- unsafeRead from Data.Array.Base. A term that is not a method of this
+    -- class stays an error.
+    methodInScope resolvedClass =
+      any
+        ( \candidate -> case lookupTerm rendered candidate of
+            Found method -> Map.lookup method (scopeMethodClasses candidate) == Just resolvedClass
+            NotFound _ -> False
+        )
+        (scope : Map.elems (scopeQualifiedModules scope))
     classInScope className resolvedClass =
       any (\candidate -> lookupType className candidate == Found resolvedClass) (scope : Map.elems (scopeQualifiedModules scope))
     classMethodLists className resolvedClass =
@@ -1315,7 +1317,7 @@ resolveInstanceDeclItem headClass instanceDeclItem =
     InstanceItemDataFamilyInst familyInst -> do
       scope <- currentScope
       let familyScope = associatedTypeInstanceScope headClass scope (dataFamilyInstHead familyInst)
-      R.InstanceItemDataFamilyInst <$> extendScope familyScope (resolveDataFamilyInst familyInst)
+      R.InstanceItemDataFamilyInst <$> resolveDataFamilyInstWithHeadScope familyScope familyInst
     InstanceItemPragma pragma
       | ignoredPragma (pragmaType pragma) -> pure (fromParserInstanceDeclItem instanceDeclItem)
       | otherwise -> R.InstanceItemError <$> unhandledSyntax ResolutionNamespaceTerm "InstanceItemPragma" <*> pure (fromParserInstanceDeclItem instanceDeclItem)
@@ -3311,13 +3313,23 @@ resolveDataFamilyDecl keyword familyDecl = do
   pure (R.DataFamilyDecl head' kind')
 
 resolveDataFamilyInst :: DataFamilyInst -> ResolveM R.DataFamilyInst
-resolveDataFamilyInst familyInst = do
+resolveDataFamilyInst = resolveDataFamilyInstWithHeadScope emptyScope
+
+-- | Resolve a data family instance. The extra scope applies to the head
+-- only. An associated data instance names its family there without the
+-- qualifier of the class. The constructor fields resolve in the scope of
+-- the module: in @instance R.Reflex (SpiderTimeline x) where newtype Event
+-- (SpiderTimeline x) a = SpiderEvent {unSpiderEvent :: Event x a}@ of
+-- @reflex@, the field type is the data type @Event@ of the module, and the
+-- family is only in scope as @R.Event@.
+resolveDataFamilyInstWithHeadScope :: Scope -> DataFamilyInst -> ResolveM R.DataFamilyInst
+resolveDataFamilyInstWithHeadScope headScope familyInst = do
   scope <- currentScope
   (forallScope, forallBinders') <- bindTyVarBinders (dataFamilyInstForall familyInst)
   (head', kind', constructors', deriving') <-
     extendScope forallScope $
       (,,,)
-        <$> resolveType (dataFamilyInstHead familyInst)
+        <$> extendScope headScope (resolveType (dataFamilyInstHead familyInst))
         <*> traverse resolveType (dataFamilyInstKind familyInst)
         <*> (mapM resolveDataConDecl (dataFamilyInstConstructors familyInst) >>= mapM (resolveDataConDefinitions scope (declarationFirstConstructor (dataFamilyInstConstructors familyInst))))
         <*> mapM resolveDerivingClause (dataFamilyInstDeriving familyInst)
