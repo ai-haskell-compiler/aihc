@@ -832,9 +832,12 @@ subsume sp actual expected =
 -- A binder with a polytype is instantiated where the expression takes a
 -- type without a quantifier.
 --
--- An argument whose actual type is a meta variable gets no instantiation.
--- The equality of the two function types then relates that argument as
--- before. So does an actual polytype that is the expected polytype.
+-- An argument whose actual type is a meta variable is also instantiated,
+-- as GHC does. In @withC = id@ with @withC :: (C T => r) -> r@, the binder
+-- gets the type @r@ and a wanted @C T@. Then the meta variable of @id@ takes
+-- @r@. An actual polytype that is the expected polytype gets no
+-- instantiation. The equality of the two function types then relates that
+-- argument as before.
 --
 -- An actual polytype can have a different context, with the same type
 -- variables and the same body. In @withC \@ShowOrd@ with @withC :: (forall
@@ -859,15 +862,12 @@ subsumeArgument sp binderTy actualArg
         -- argument. The equality of the function types then
         -- relates the argument as before.
         _ -> pure (binderTy, WpHole, [])
-  | isPolyType binderTy && not (isPolyType actualArg) && not (isMetaType actualArg) = do
+  | isPolyType binderTy && not (isPolyType actualArg) = do
       (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
       predicateCts <- mapM (predToCt sp "<eta>") predicates
       pure (instanceTy, instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts), predicateCts)
   | otherwise = pure (binderTy, WpHole, [])
   where
-    isMetaType ty = case ty of
-      TcMetaTv {} -> True
-      _ -> False
     -- The two polytypes have the same type variables and the same body,
     -- but not the same context.
     otherContext =
