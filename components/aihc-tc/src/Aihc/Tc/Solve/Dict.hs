@@ -31,7 +31,7 @@ import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, TcState (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getWiring, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTyConByIdentity, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
+import Aihc.Tc.Monad (TcM, TcState (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getWiring, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
@@ -1142,7 +1142,13 @@ solveNormalizedDictWith kindContext visited givens ct
           case evidence of
             Just singleton -> do
               origin <- maybe Nothing ciOrigin <$> lookupClassByName "Typeable"
-              bindEvidence (ctEvVar ct) (EvTypeableLiteral origin ty helper singleton)
+              -- "Type.Reflection.Literal" defines the helper. It can be in a
+              -- package other than the class.
+              helperPackages <- lookupTermPackages "Type.Reflection.Literal" helper
+              let helperOrigin = case helperPackages of
+                    package : _ -> Just (packageIdText package, "Type.Reflection.Literal")
+                    [] -> Nothing
+              bindEvidence (ctEvVar ct) (EvTypeableLiteral origin ty helperOrigin helper singleton)
               pure DictSolved
             Nothing -> pure (DictStuck ct)
         [] -> tryStructuralTypeable typeableTyCon ty
@@ -1378,7 +1384,7 @@ mentionsGiven predicate evidence =
     EvSuperClass inner _ _ _ _ -> mentionsGiven predicate inner
     EvCast inner _ -> mentionsGiven predicate inner
     EvTypeable _ _ _ kindArguments arguments -> any (mentionsGiven predicate . snd) kindArguments || any (mentionsGiven predicate) arguments
-    EvTypeableLiteral _ _ _ inner -> mentionsGiven predicate inner
+    EvTypeableLiteral _ _ _ _ inner -> mentionsGiven predicate inner
     EvTypeableApp _ _ _ functionEvidence argumentEvidence -> mentionsGiven predicate functionEvidence || mentionsGiven predicate argumentEvidence
     EvTypeLam _ body -> mentionsGiven predicate body
     EvDictLam _ _ body -> mentionsGiven predicate body
@@ -1410,7 +1416,7 @@ containsRecursiveDictionary evidence =
     EvSuperClass inner _ _ _ _ -> containsRecursiveDictionary inner
     EvCast inner _ -> containsRecursiveDictionary inner
     EvTypeable _ _ _ kindArguments arguments -> any (containsRecursiveDictionary . snd) kindArguments || any containsRecursiveDictionary arguments
-    EvTypeableLiteral _ _ _ inner -> containsRecursiveDictionary inner
+    EvTypeableLiteral _ _ _ _ inner -> containsRecursiveDictionary inner
     EvTypeableApp _ _ _ functionEvidence argumentEvidence -> containsRecursiveDictionary functionEvidence || containsRecursiveDictionary argumentEvidence
     EvTypeLam _ body -> containsRecursiveDictionary body
     EvDictLam _ _ body -> containsRecursiveDictionary body
@@ -1438,7 +1444,7 @@ mentionsEvidenceVariable evidence =
     EvSuperClass inner _ _ _ _ -> mentionsEvidenceVariable inner
     EvCast inner _ -> mentionsEvidenceVariable inner
     EvTypeable _ _ _ kindArguments arguments -> any (mentionsEvidenceVariable . snd) kindArguments || any mentionsEvidenceVariable arguments
-    EvTypeableLiteral _ _ _ inner -> mentionsEvidenceVariable inner
+    EvTypeableLiteral _ _ _ _ inner -> mentionsEvidenceVariable inner
     EvTypeableApp _ _ _ functionEvidence argumentEvidence -> mentionsEvidenceVariable functionEvidence || mentionsEvidenceVariable argumentEvidence
     EvTypeLam _ body -> mentionsEvidenceVariable body
     EvDictLam _ _ body -> mentionsEvidenceVariable body

@@ -733,7 +733,7 @@ renderEvTerm ev =
     EvCast evidence coercion -> "cast(" <> renderEvTerm evidence <> ", " <> renderCoercion coercion <> ")"
     EvTypeable _ ty _ _ arguments ->
       "typeable @" <> renderTcType ty <> renderEvidenceArgs arguments
-    EvTypeableLiteral _ ty _ evidence ->
+    EvTypeableLiteral _ ty _ _ evidence ->
       "typeable @" <> renderTcType ty <> renderEvidenceArgs [evidence]
     EvTypeableApp _ function argument functionEvidence argumentEvidence ->
       "typeable @(" <> renderTcType function <> " " <> renderTcType argument <> ")" <> renderEvidenceArgs [functionEvidence, argumentEvidence]
