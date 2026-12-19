@@ -555,30 +555,25 @@ moduleGroupBindings :: [TcSyntax.Module] -> [TcBindingResult]
 moduleGroupBindings =
   concatMap (tcModuleBindings evalWiring)
 
--- | Typecheck the core library modules. The wired-in modules are checked
--- first as one group. Then each import cycle is checked as one group, in
--- dependency order.
+-- | Typecheck the core library modules. Each import cycle is checked as one
+-- group, in dependency order. As in the install driver, each module also
+-- depends on the wired-in modules. Thus the group of the wired-in modules
+-- also has each module that they import, such as "GHC.Prim.Exception".
 typecheckCoreModules :: ResolvedUnit -> ([TcSyntax.Module], TcInterface)
 typecheckCoreModules resolvedUnit =
-  let (checkedPrim, primInterface) =
-        typecheckModuleSccWithInterface evalTcConfig emptyTcInterface (select (sortOn moduleOrder primModules))
-      (checkedOther, localInterface) =
-        foldl checkComponent ([], primInterface) otherComponents
-   in (checkedPrim <> checkedOther, localInterface)
+  foldl checkComponent ([], emptyTcInterface) components
   where
     units = resolvedModules resolvedUnit
     select = (`selectResolvedModules` resolvedUnit) . map resolvedModuleKey
-    primModules = filter (isWired . resolvedAst) units
-    otherModules = filter (not . isWired . resolvedAst) units
-    -- The install driver checks each import cycle as one group. Do the same
-    -- here: a cycle has no order in which each module follows its imports.
-    otherComponents =
+    components =
       [ modules
-      | component <- stronglyConnComp [(unit, moduleKey (resolvedAst unit), map R.importDeclModule (R.moduleImports (resolvedAst unit))) | unit <- otherModules],
+      | component <- stronglyConnComp [(unit, moduleKey (resolvedAst unit), dependencies unit) | unit <- units],
         let modules = case component of
               AcyclicSCC unit -> [unit]
-              CyclicSCC cycleUnits -> sortOn (moduleKey . resolvedAst) cycleUnits
+              CyclicSCC cycleUnits -> sortOn moduleOrder cycleUnits
       ]
+    dependencies unit =
+      filter (/= moduleKey (resolvedAst unit)) wiredTypeModules <> map R.importDeclModule (R.moduleImports (resolvedAst unit))
     checkComponent (checked, interface) component
       | [unit] <- component =
           let (checkedUnit, unitInterface) = typecheckModulesWithInterface evalTcConfig interface (select [unit])
@@ -587,7 +582,6 @@ typecheckCoreModules resolvedUnit =
           let (checkedUnits, unitInterface) = typecheckModuleSccWithInterface evalTcConfig interface (select component)
            in (checked <> checkedUnits, mergeTcInterfaces CheckMergedFacts [interface, unitInterface])
     resolvedAst = resolvedModuleSyntax
-    isWired = (`elem` wiredTypeModules) . moduleKey
     moduleOrder unit =
       case moduleKey (resolvedAst unit) of
         "GHC.Types" -> (0 :: Int, "GHC.Types")

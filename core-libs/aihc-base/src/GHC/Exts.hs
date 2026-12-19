@@ -84,7 +84,7 @@ import GHC.Magic (inline, lazy, noinline, oneShot)
 import GHC.Magic.Dict (WithDict (withDict))
 -- GHC.Exts of GHC does not export these names. Most of them are
 -- primitive operations of aihc only.
-import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcInfoSource#, aihcSetCompactFailure#, compareInt#, dataToTagLarge#, dataToTagSmall#, divInt#, newDelayTVar#, stmAbort#, stmActive#, stmBegin#, stmCommit#)
+import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcInfoSource#, compareInt#, dataToTagLarge#, dataToTagSmall#, divInt#, newDelayTVar#, stmAbort#, stmActive#, stmBegin#, stmCommit#)
 import GHC.Prim qualified as Prim (aihcAddWeakFinalizer#)
 import GHC.Prim.PtrEq (eqStableName#)
 import GHC.Ptr (FunPtr (..), Ptr (..))

@@ -298,10 +298,10 @@ genericReferences =
     tyOperator = reference NameConSym ResolutionNamespaceType
 
 -- | The names of @Data.Data@ and @Data.Typeable@ that a derived @Data@
--- instance is built from. They sit beside the class, so the table cannot
--- name their package. Each reference names the module that defines the
--- name: 'gcast1' and 'gcast2' come from @Data.Typeable.Internal@, which
--- @Data.Typeable@ re-exports.
+-- instance is built from. The names of @Data.Data@ sit beside the class, so
+-- the table cannot name their package. Each reference names the module that
+-- defines the name: 'gcast1' and 'gcast2' come from @Data.Typeable.Internal@
+-- of the primitive package, which @Data.Typeable@ re-exports.
 dataReferences :: DataReferences
 dataReferences =
   DataReferences
@@ -311,12 +311,13 @@ dataReferences =
       dataConstrIndex = value dataModule "constrIndex",
       dataPrefix = constructor dataModule "Prefix",
       dataInfix = constructor dataModule "Infix",
-      dataGcast1 = value typeableModule "gcast1",
-      dataGcast2 = value typeableModule "gcast2"
+      dataGcast1 = typeableValue "gcast1",
+      dataGcast2 = typeableValue "gcast2"
     }
   where
     dataModule = "Data.Data"
-    typeableModule = "Data.Typeable.Internal"
+    typeableValue name =
+      DerivingReference ReferencePrimPackage "Data.Typeable.Internal" name NameVarId ResolutionNamespaceTerm
     reference nameType moduleName name =
       DerivingReference ReferenceClassPackage moduleName name nameType ResolutionNamespaceTerm
     constructor = reference NameConId

@@ -28,9 +28,9 @@ import Foreign.C.Types (CInt (..))
 import GHC.Conc.Signal (setHandler)
 import GHC.Conc.Sync (myThreadId, reportError, setUncaughtExceptionHandler, throwTo, yield)
 import GHC.IO (IO (..))
-import GHC.IO.Exception (CompactionFailed (..), IOErrorType (ResourceVanished), IOException (..), blockedIndefinitelyOnMVar)
+import GHC.IO.Exception (IOErrorType (ResourceVanished), IOException (..), blockedIndefinitelyOnMVar)
 import GHC.Int (Int (..), Int64)
-import GHC.Prim (Int#, RealWorld, State#, aihcSetCompactFailure#, seq#, unsafeCoerce#)
+import GHC.Prim (Int#, RealWorld, State#, seq#)
 import GHC.Ptr (Ptr, nullPtr)
 import GHC.Weak (deRefWeak)
 import System.Environment (getProgName)
@@ -45,7 +45,6 @@ runMainIO :: IO a -> IO a
 runMainIO action = do
   setUncaughtExceptionHandler defaultHandler
   registerDeadlockException
-  registerCompactFailure
   mainThread <- myThreadId
   weakMainThread <- mkWeakThreadId mainThread
   installInterruptHandler $ do
@@ -90,20 +89,6 @@ registerDeadlockException =
         (# evaluatedState, evaluated #) -> case aihcSetDeadlockException# evaluated evaluatedState of
           (# next, _ #) -> (# next, () #)
     )
-
--- | Give the 'CompactionFailed' exception to 'compactAdd#' and
--- 'compactAddWithSharing#' of "GHC.Prim". The runtime of GHC raises this
--- exception itself. The package of "GHC.Prim" cannot refer to base, thus
--- base gives the exception here.
-registerCompactFailure :: IO ()
-registerCompactFailure =
-  IO
-    ( \state ->
-        (# aihcSetCompactFailure# (unsafeCoerce# compactFailure) state, () #)
-    )
-
-compactFailure :: SomeException
-compactFailure = toException (CompactionFailed "The compact region requires immutable data.")
 
 foreign import prim aihcSetDeadlockException# :: SomeException -> State# RealWorld -> (# State# RealWorld, Int# #)
 

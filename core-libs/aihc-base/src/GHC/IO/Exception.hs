@@ -48,6 +48,7 @@ import GHC.Internal.IO.Types
     userError,
   )
 import GHC.Internal.Read (Read)
+import GHC.Prim.Exception (CompactionFailed (..))
 import GHC.Show (Show (..), showString)
 
 -- | The type of an IO error.
@@ -128,14 +129,6 @@ instance Exception AssertionFailed
 
 instance Show AssertionFailed where
   showsPrec _ (AssertionFailed message) = showString message
-
--- | A compact region operation failed. The text gives the reason.
-newtype CompactionFailed = CompactionFailed String
-
-instance Exception CompactionFailed
-
-instance Show CompactionFailed where
-  showsPrec _ (CompactionFailed why) = showString "compaction failed: " . showString why
 
 -- | The parent of every asynchronous exception.
 data SomeAsyncException = forall e. (Exception e) => SomeAsyncException e
