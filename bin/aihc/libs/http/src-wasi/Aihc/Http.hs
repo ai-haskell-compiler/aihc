@@ -6,6 +6,7 @@
 -- same interface over http-client.
 module Aihc.Http
   ( httpGet,
+    httpGetRelease,
     httpGetToFile,
     httpRequest,
   )
@@ -31,6 +32,11 @@ httpGet url = do
   pure $ case result of
     Left err -> Left (describe url err)
     Right body -> Right body
+
+-- | Get a release file, as 'httpGet' does. The host has no limit on the
+-- length of a header line, so this is 'httpGet'.
+httpGetRelease :: String -> IO (Either String LBS.ByteString)
+httpGetRelease = httpGet
 
 -- | Get a URL and stream the body to a file, replacing the file. The body
 -- is never held in memory, so this is the call for a large download. A

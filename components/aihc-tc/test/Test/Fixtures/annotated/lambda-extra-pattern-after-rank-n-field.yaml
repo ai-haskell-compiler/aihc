@@ -1,0 +1,15 @@
+extensions:
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE RankNTypes #-}
+  module Main where
+  data Box t = Box
+  data Args a = Args {runArgs :: (forall t. Box t) -> a}
+  args :: Args (b -> b)
+  args = Args {runArgs = \_ x -> x}
+typechecks: [true]
+reason: a lambda with two patterns checks against (forall t. Box t) -> r,
+  where r is not known. The first pattern gets the polytype, and r becomes
+  a function type, as in GHC.
+status: pass

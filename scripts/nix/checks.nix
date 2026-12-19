@@ -612,6 +612,8 @@
       export LC_ALL=C.UTF-8
       export AIHC_WASM_CLANG=${pkgs.llvmPackages.clang-unwrapped}/bin/clang
       export AIHC_WASM_SYSROOT=${wasmSysroot}
+      # The sandbox has no network, so aihc cannot download its own hsc2hs.
+      export AIHC_HSC2HS=${pkgs.haskellPackages.hsc2hs}/bin/hsc2hs
       ${extraSetup}
       coreLibsRoot="$TMPDIR/aihc-core-libs-root"
       mkdir -p "$coreLibsRoot"

@@ -240,6 +240,30 @@ The commands write the plan to `aihc.lock` in the package directory.
 | `--update` | Ignore `aihc.lock`, solve the plan again, and rewrite the lock. |
 | `--update-package NAME` | Ignore what the lock says about `NAME` and the packages that depend on it. |
 
+## hsc2hs
+
+A package can have `.hsc` files.
+`aihc build`, `aihc install`, `aihc run`, and `aihc test` give each `.hsc` file to `hsc2hs`.
+
+| Option | Meaning |
+| --- | --- |
+| `--hsc2hs=builtin` | Use the hsc2hs of AIHC. This is the default. |
+| `--hsc2hs=system` | Use the hsc2hs on the `PATH`. |
+| `--hsc2hs=PATH` | Use the hsc2hs at `PATH`. |
+
+The hsc2hs of AIHC comes from a release of [aihc-bootstrap](https://github.com/ai-haskell-compiler/aihc-bootstrap).
+AIHC downloads it when a package first needs it.
+AIHC checks the SHA-256 digest of the download.
+Then AIHC keeps it in `$XDG_CACHE_HOME/aihc/tools/`.
+Thus, you do not have to install hsc2hs.
+
+With `--offline`, AIHC does not download hsc2hs.
+If the cache does not have it, the build stops.
+On a host that does not have a release, AIHC uses the hsc2hs on the `PATH`.
+
+If you do not give `--hsc2hs`, you can set `AIHC_HSC2HS` to the path of an hsc2hs.
+The option `--hsc2hs` overrides this variable.
+
 ## Optimization levels
 
 | Level | Meaning |

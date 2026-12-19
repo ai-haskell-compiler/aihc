@@ -7,14 +7,14 @@
 {-# LANGUAGE TemplateHaskell #-}
 
 -- | A module of the program that the splices of "Main" use.
-module Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, fraction, helperValue, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, unsupportedSpliceMonad, warmType) where
+module Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, fraction, helperValue, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedParsed, typedSteps, typedWrap, unsupportedSpliceMonad, warmType) where
 
 import Data.Proxy (Proxy)
 import Data.Ratio ((%))
 import Data.Word (Word8)
 import Language.Haskell.TH
 import Language.Haskell.TH.Quote (QuasiQuoter (..))
-import Language.Haskell.TH.Syntax (lift)
+import Language.Haskell.TH.Syntax (Lift, lift)
 import System.Environment (lookupEnv)
 import Lower (Mode, lowerValue)
 import Tone (Label (..), Loud (..), Tone (..))
@@ -91,6 +91,20 @@ typedOffset :: Int -> Code Q Int
 typedOffset k = [||(1 +) $$(unsafeCodeCoerce offset)||]
   where
     offset = litE (integerL (fromIntegral k))
+
+-- | A class with a method whose result type only the caller fixes.
+class Parsed a where
+  parsed :: String -> Maybe a
+
+instance Parsed Int where
+  parsed = Just . length
+
+-- | A typed quote of a variable that only the quote uses. Only the type
+-- of the quote fixes the type of the variable, as in @valid@ of @ttc@.
+typedParsed :: (Parsed a, Lift a) => String -> Code Q a
+typedParsed text = case parsed text of
+  Just value -> [||value||]
+  Nothing -> error "typedParsed: no value"
 
 -- | A declaration quote with a class declaration. The quote change does
 -- not support a class declaration, thus the quote stays as a stub. The

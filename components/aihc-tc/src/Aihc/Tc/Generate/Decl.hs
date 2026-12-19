@@ -87,6 +87,7 @@ import Aihc.Tc.Syntax
     Extension (..),
     FieldDecl (..),
     ForallTelescope (..),
+    ForallVis (..),
     ForeignDecl (..),
     ForeignDirection (..),
     ForeignEntitySpec (..),
@@ -241,7 +242,11 @@ data CheckedSig = CheckedSig
     -- | Whether the context of the signature has the extra-constraints
     -- wildcard, as in @_ => a@. Then the binding is inferred, with the
     -- signature as the shape of its type.
-    checkedSigExtraConstraints :: !Bool
+    checkedSigExtraConstraints :: !Bool,
+    -- | The argument positions of the visible binders of the signature, as
+    -- position 0 of @forall a -> a -> Int@. An equation binds each of
+    -- these arguments with a wildcard pattern.
+    checkedSigRequiredPositions :: ![Int]
   }
   deriving (Show)
 
@@ -3380,8 +3385,27 @@ checkUserSig userSig = do
         checkedSigSpan = userSigSpan userSig,
         checkedSigScopedNames = explicitForallNames (userSigType userSig),
         checkedSigPartial = hasWildcardType (userSigType userSig),
-        checkedSigExtraConstraints = hasExtraConstraintsWildcard (userSigType userSig)
+        checkedSigExtraConstraints = hasExtraConstraintsWildcard (userSigType userSig),
+        checkedSigRequiredPositions = requiredTypeArgumentPositions (userSigType userSig)
       }
+
+-- | The argument positions of the visible binders of a signature. A
+-- visible binder, as @bean@ in @forall bean -> Typeable bean => r bean ->
+-- C@, takes one argument position, as an arrow does.
+requiredTypeArgumentPositions :: Type -> [Int]
+requiredTypeArgumentPositions = go 0
+  where
+    go position ty =
+      case ty of
+        TSourceSpan _ inner -> go position inner
+        TParen inner -> go position inner
+        TContext _ inner -> go position inner
+        TForall (ForallTelescope ForallVisible binders) inner ->
+          let count = length binders
+           in [position .. position + count - 1] <> go (position + count) inner
+        TForall _ inner -> go position inner
+        TFun _ _ result -> go (position + 1) result
+        _ -> []
 
 -- | Order type variables so that a variable comes after every variable its
 -- kind mentions: @instance C (TypeRep (a :: k))@ quantifies @k@ before
@@ -3895,7 +3919,7 @@ tcPatSynDecl sigs groupId decl patSyn = do
         Just layout -> do
           let scheme = patSynLayoutScheme layout
           when (Map.notMember key sigs) $
-            registerCheckedSig key (CheckedSig name scheme nameSpan [] False False)
+            registerCheckedSig key (CheckedSig name scheme nameSpan [] False False [])
           matcherSig <- patSynMatcherSig matcherName nameSpan layout
           registerCheckedSig matcherKey matcherSig
           (maybeMatcherMatches, matcherResults) <- tcFunctionWithSig matcherKey matcherName matcherSig [matcherMatch]
@@ -3917,7 +3941,7 @@ tcPatSynDecl sigs groupId decl patSyn = do
                     let Scheme inferred specified predicates body = patSynLayoutBuilderScheme layout
                     pure (Scheme inferred specified predicates (TcFunTy (TcTyCon unitTyCon []) body))
                   else pure (patSynLayoutBuilderScheme layout)
-              let builderSig = CheckedSig builderName builderScheme nameSpan [] False False
+              let builderSig = CheckedSig builderName builderScheme nameSpan [] False False []
                   withVoidArgument matches
                     | voidBuilder = [match {matchPats = PWildcard : matchPats match} | match <- matches]
                     | otherwise = matches
@@ -4185,7 +4209,7 @@ patSynMatcherSig matcherName sp layout = do
       continuation = foldr TcForAllTy qualifiedContinuation (patSynLayoutExistentials layout)
       failure = TcFunTy unitTy resultTy
       matcherTy = TcFunTy (patSynLayoutResultType layout) (TcFunTy continuation (TcFunTy failure resultTy))
-  pure (CheckedSig matcherName (specifiedScheme (patSynLayoutUniversals layout <> [representation, result]) (patSynLayoutRequired layout) matcherTy) sp [] False False)
+  pure (CheckedSig matcherName (specifiedScheme (patSynLayoutUniversals layout <> [representation, result]) (patSynLayoutRequired layout) matcherTy) sp [] False False [])
 
 -- | Give a checked matcher or builder the type of its checked body. The
 -- signature check closes the body over fresh skolems, and the desugarer
@@ -4277,7 +4301,7 @@ tcPatSynRecordSelectors sigs package moduleName' nameSpan layout args pat argBin
           sig <- case Map.lookup key sigs of
             Just userSig -> pure userSig
             Nothing -> do
-              let sig = CheckedSig field scheme nameSpan [] False False
+              let sig = CheckedSig field scheme nameSpan [] False False []
               registerCheckedSig key sig
               pure sig
           (maybeMatches, results) <- tcFunctionWithSig key field sig [patSynSelectorMatch pat argBinder]
@@ -4615,8 +4639,12 @@ generalizePartialSigBinding key (TcBindingResult resultKey displayName ty) = do
 -- the body is checked against them. GADT patterns generate implication
 -- constraints using the signature's skolems as given equalities.
 tcFunctionWithSig :: Entity -> Text -> CheckedSig -> [Match] -> TcM (Maybe [Match], [TcBindingResult])
-tcFunctionWithSig key displayName sig matches = do
+tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
   let scheme = checkedSigScheme sig
+  -- The type checker opens the visible binders of the signature with the
+  -- other binders. Thus the equations do not bind them, and their
+  -- patterns go away. Only a wildcard can bind a visible binder here.
+  matches <- mapM (dropRequiredTypeArguments (checkedSigRequiredPositions sig)) matchesWithTypeArguments
   ((skolems, sigPreds, sigTy, matches'), failed) <-
     withErrorTracking $ do
       -- Open the scheme with skolems (not metas) for checking.
@@ -4644,6 +4672,30 @@ tcFunctionWithSig key displayName sig matches = do
           checkedTy = foldr TcForAllTy qualifiedTy skolems
       zonkedTy <- zonkType checkedTy
       pure (Just matches', [TcBindingResult key displayName zonkedTy])
+
+-- | Remove the patterns at the positions of the visible binders of a
+-- signature. A pattern other than a wildcard gives an error.
+dropRequiredTypeArguments :: [Int] -> Match -> TcM Match
+dropRequiredTypeArguments [] match = pure match
+dropRequiredTypeArguments positions match = do
+  let indexed = zip [0 ..] (matchPats match)
+  forM_ indexed $ \(position, pattern') ->
+    when (position `elem` positions && not (isWildcardPattern pattern')) $
+      emitError
+        (patternSpan pattern' <|> knownSourceSpan (matchSourceSpan match))
+        (OtherError "unsupported: a required type argument can only have a wildcard pattern")
+  pure
+    match
+      { matchPats = [pattern' | (position, pattern') <- indexed, position `notElem` positions],
+        matchHeadForm = MatchHeadPrefix
+      }
+  where
+    isWildcardPattern pattern' =
+      case pattern' of
+        PSourceSpan _ inner -> isWildcardPattern inner
+        PParen inner -> isWildcardPattern inner
+        PWildcard -> True
+        _ -> False
 
 -- | Type-check a function without a type signature (infer).
 tcFunctionInfer :: Entity -> Text -> [Match] -> TcM (Maybe [Match], [TcBindingResult])

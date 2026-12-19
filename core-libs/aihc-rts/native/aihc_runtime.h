@@ -944,6 +944,15 @@ static inline const AihcSlot *aihc_value_fields_const(const AihcValue *value) {
 const AihcResume *aihc_heap_collect(AihcCapability *capability, uint64_t words,
                                     uint64_t root_count, AihcSlot *roots,
                                     const AihcSrt *srt);
+/* The failed heap check of a function that can run again from its entry.
+   The roots are the arguments of the function. The result is one when the
+   thread stops: the runtime then reserved the words of a replay closure.
+   The result is zero when the function runs again from its entry. Then
+   the function makes its reservation again, and that reservation
+   succeeds. */
+int64_t aihc_heap_collect_replay(AihcCapability *capability, uint64_t words,
+                                 uint64_t root_count, AihcSlot *roots,
+                                 const AihcSrt *srt, uint64_t closure_words);
 /* The failed heap check at the entry of an evaluation. The roots are the
    value and the continuation. The result is as for aihc_heap_collect. */
 const AihcResume *aihc_eval_collect(AihcCapability *capability, uint64_t words,
