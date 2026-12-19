@@ -225,8 +225,8 @@ module GHC.Prim
     anyToAddr#,
     aihcInfoSource#,
     addrToAny#,
-    aihcCompactAdd#,
-    aihcCompactAddWithSharing#,
+    compactAdd#,
+    compactAddWithSharing#,
     MutVar#,
     TVar#,
     Weak#,
@@ -666,6 +666,7 @@ module GHC.Prim
   )
 where
 
+import GHC.Prim.Exception (compactionFailed)
 import GHC.Types (Any, Coercible, Levity (..), RuntimeRep (..), TYPE, Type, UnliftedType)
 
 type Int# :: TYPE 'IntRep
@@ -926,16 +927,17 @@ compactInsert name key source copy shift copies =
             0# -> branch copies CompactEmpty
             _ -> branch CompactEmpty copies
 
--- | The caller supplies the exception from base.
-aihcCompactAdd# :: Any -> Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
-aihcCompactAdd# = compactAddWith CompactNoSharing
+compactAdd# :: Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
+compactAdd# = compactAddWith CompactNoSharing
 
-aihcCompactAddWithSharing# :: Any -> Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
-aihcCompactAddWithSharing# = compactAddWith CompactEmpty
+compactAddWithSharing# :: Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
+compactAddWithSharing# = compactAddWith CompactEmpty
 
-compactAddWith :: CompactCopies -> Any -> Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
-compactAddWith initial failure region value state =
-  case compactCopyValue failure region initial (unsafeCoerce# value) state of
+-- | The copy raises 'compactionFailed' for an object that it cannot copy.
+-- "GHC.Prim.Exception" defines it, and that module imports this module.
+compactAddWith :: CompactCopies -> Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
+compactAddWith initial region value state =
+  case compactCopyValue compactionFailed region initial (unsafeCoerce# value) state of
     (# next, _, copy #) -> (# next, unsafeCoerce# copy #)
 
 compactCopyValue :: Any -> Compact# -> CompactCopies -> Any -> State# RealWorld -> (# State# RealWorld, CompactCopies, Any #)

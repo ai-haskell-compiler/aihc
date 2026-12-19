@@ -43,19 +43,15 @@ module Type.Reflection.Internal
   )
 where
 
-import Data.Bool (Bool (..), (&&), (||))
 import Data.Type.Equality (TestEquality (..), (:~:) (..), (:~~:) (..))
-import GHC.Classes qualified
-import GHC.Internal.Base (List (..), Maybe (..), String, foldr, unpackCString#, (++), (.))
-import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
-import GHC.Internal.Num qualified
+import GHC.CString (unpackCString#)
+import GHC.Classes (Eq (..), Ord (..), (&&), (||))
 import GHC.Magic.Dict (withDict)
-import GHC.Prim (Addr#, Int#, eqAddr#, indexWord8OffAddr#, ord#, seq, word2Int#, word8ToWord#, (+#), (/=#), (==#))
+import GHC.Prim (Addr#, Int#, eqAddr#, eqChar#, gtChar#, indexWord8OffAddr#, ord#, seq, unsafeCoerce#, word2Int#, word8ToWord#, (*#), (+#), (-#), (/=#), (==#), (>#))
+import GHC.Prim.Base (List (..), Maybe (..), String)
 import GHC.Prim.Show (Show (..), ShowS)
 import GHC.Prim.String (eqString)
-import GHC.Types (Char (..), KindRep (..), Levity (..), Module (..), RuntimeRep (..), TYPE, TrName (..), TyCon (..), Type, VecCount (..), VecElem (..), isTrue#, type (~~))
-import GHC.Types qualified
-import Unsafe.Coerce (unsafeCoerce)
+import GHC.Types (Bool (..), Char (..), Int (..), KindRep (..), Levity (..), Module (..), Ordering (..), RuntimeRep (..), TYPE, TrName (..), TyCon (..), Type, VecCount (..), VecElem (..), isTrue#, type (~~))
 
 type role TypeRep nominal
 
@@ -116,7 +112,7 @@ tyConName (TyCon _ name _ _) = trNameString name
 eqTypeRep :: forall k1 k2 (a :: k1) (b :: k2). TypeRep a -> TypeRep b -> Maybe (a :~~: b)
 eqTypeRep left right =
   if eqSomeTypeRep (SomeTypeRep left) (SomeTypeRep right)
-    then Just (unsafeCoerce (HRefl :: () :~~: ()))
+    then Just (unsafeCoerce# (HRefl :: () :~~: ()))
     else Nothing
 
 eqSomeTypeRep :: SomeTypeRep -> SomeTypeRep -> Bool
@@ -213,7 +209,7 @@ splitApp (TypeRep con kinds []) = IsCon con kinds
 splitApp (TypeRep con kinds args) = splitLast [] args
   where
     splitLast prefix [SomeTypeRep x] =
-      unsafeCoerce (IsApp (TypeRep con kinds prefix :: TypeRep Application) (unsafeCoerce x :: TypeRep ()))
+      unsafeCoerce# (IsApp (TypeRep con kinds prefix :: TypeRep Application) (unsafeCoerce# x :: TypeRep ()))
     splitLast prefix (x : xs) = splitLast (append prefix x) xs
 
 pattern Con :: forall k (a :: k). TyCon -> TypeRep a
@@ -234,7 +230,7 @@ data FunView (a :: k) where
 splitFun :: forall k (a :: k). TypeRep a -> FunView a
 splitFun (TypeRep con _ [SomeTypeRep a, SomeTypeRep b]) =
   if eqString (tyConModule con) "GHC.Types" && eqString (tyConName con) "(->)"
-    then unsafeCoerce (IsFun (unsafeCoerce a :: TypeRep ()) (unsafeCoerce b :: TypeRep ()))
+    then unsafeCoerce# (IsFun (unsafeCoerce# a :: TypeRep ()) (unsafeCoerce# b :: TypeRep ()))
     else NotFun
 splitFun _ = NotFun
 
@@ -246,7 +242,7 @@ pattern Fun a b <- (splitFun -> IsFun a b)
 typeRepKind :: forall k (a :: k). TypeRep a -> TypeRep k
 typeRepKind (TypeRep (TyCon _ _ _ kind) kinds args) =
   case applyKinds (kindRep kinds kind) args of
-    SomeTypeRep rep -> unsafeCoerce rep
+    SomeTypeRep rep -> unsafeCoerce# rep
 
 applyKinds :: SomeTypeRep -> [SomeTypeRep] -> SomeTypeRep
 applyKinds rep [] = rep
@@ -270,8 +266,8 @@ mapKinds :: [SomeTypeRep] -> [KindRep] -> [SomeTypeRep]
 mapKinds _ [] = []
 mapKinds kinds (x : xs) = kindRep kinds x : mapKinds kinds xs
 
-indexKind :: [SomeTypeRep] -> GHC.Types.Int -> SomeTypeRep
-indexKind (x : xs) index = if index GHC.Classes.== 0 then x else indexKind xs (index GHC.Internal.Num.- 1)
+indexKind :: [SomeTypeRep] -> Int -> SomeTypeRep
+indexKind (x : xs) index = if eqInt index (I# 0#) then x else indexKind xs (subInt index (I# 1#))
 
 -- | The type constructor of a function type. The compiler makes it, thus it
 -- has the same package name as the 'TypeRep' of each other function type.
@@ -289,9 +285,9 @@ instance Eq TyCon where
 
 instance Ord TyCon where
   compare left right =
-    case compareList (tyConPackage left) (tyConPackage right) of
-      EQ -> case compareList (tyConModule left) (tyConModule right) of
-        EQ -> compareList (tyConName left) (tyConName right)
+    case compareString (tyConPackage left) (tyConPackage right) of
+      EQ -> case compareString (tyConModule left) (tyConModule right) of
+        EQ -> compareString (tyConName left) (tyConName right)
         order -> order
       order -> order
 
@@ -325,25 +321,25 @@ instance Show SomeTypeRep where
 instance forall k (a :: k). Show (TypeRep a) where
   showsPrec precedence (TypeRep con _ args) =
     case (isListTyCon con, tupleTyConArity con, isArrowTyCon con, args) of
-      (True, _, _, [argument]) -> showChar '[' . showsPrec 0 argument . showChar ']'
+      (True, _, _, [argument]) -> showChar '[' . showsPrec (I# 0#) argument . showChar ']'
       (_, Just arity, _, _)
         | lengthIs arity args -> showChar '(' . showTupleArguments args . showChar ')'
-        | null args -> showChar '(' . showString (replicateComma (arity GHC.Internal.Num.- 1)) . showChar ')'
+        | null args -> showChar '(' . showString (replicateComma (subInt arity (I# 1#))) . showChar ')'
       (_, _, True, [argument, result]) ->
-        showParen (precedence > 8) (showsPrec 9 argument . showString " -> " . showsPrec 8 result)
+        showParen (gtInt precedence (I# 8#)) (showsPrec (I# 9#) argument . showString " -> " . showsPrec (I# 8#) result)
       (_, _, _, []) -> showTyCon con
-      _ -> showParen (precedence > 9) (showTyCon con . showArguments args)
+      _ -> showParen (gtInt precedence (I# 9#)) (showTyCon con . showArguments args)
 
 showArguments :: [SomeTypeRep] -> ShowS
 showArguments [] = showString ""
-showArguments (x : xs) = showChar ' ' . showsPrec 10 x . showArguments xs
+showArguments (x : xs) = showChar ' ' . showsPrec (I# 10#) x . showArguments xs
 
 -- | The elements of a tuple type, with a comma between each two. GHC
 -- shows each element at precedence 10.
 showTupleArguments :: [SomeTypeRep] -> ShowS
 showTupleArguments [] = showString ""
-showTupleArguments [x] = showsPrec 10 x
-showTupleArguments (x : xs) = showsPrec 10 x . showChar ',' . showTupleArguments xs
+showTupleArguments [x] = showsPrec (I# 10#) x
+showTupleArguments (x : xs) = showsPrec (I# 10#) x . showChar ',' . showTupleArguments xs
 
 -- | The name of a type constructor, in parentheses if it is an operator.
 showTyCon :: TyCon -> ShowS
@@ -357,7 +353,7 @@ isOperatorName (symbol : _) = elemChar symbol "!#$%&*+./<=>?@\\^|-~:"
 
 elemChar :: Char -> String -> Bool
 elemChar _ [] = False
-elemChar char (x : xs) = char == x || elemChar char xs
+elemChar char (x : xs) = eqChar char x || elemChar char xs
 
 isListTyCon :: TyCon -> Bool
 isListTyCon con = eqString (tyConModule con) "GHC.Types" && eqString (tyConName con) "[]"
@@ -367,38 +363,38 @@ isArrowTyCon con = eqString (tyConModule con) "GHC.Types" && eqString (tyConName
 
 -- | The arity of a boxed tuple type constructor: 0 for @Unit@ and the
 -- number in the name for @Tuple2@ to @Tuple64@.
-tupleTyConArity :: TyCon -> Maybe GHC.Types.Int
+tupleTyConArity :: TyCon -> Maybe Int
 tupleTyConArity con =
   if eqString (tyConModule con) "GHC.Tuple"
     then case tyConName con of
-      "Unit" -> Just 0
-      'T' : 'u' : 'p' : 'l' : 'e' : digits@(_ : _) -> readDigits 0 digits
+      "Unit" -> Just (I# 0#)
+      'T' : 'u' : 'p' : 'l' : 'e' : digits@(_ : _) -> readDigits (I# 0#) digits
       _ -> Nothing
     else Nothing
 
-readDigits :: GHC.Types.Int -> String -> Maybe GHC.Types.Int
+readDigits :: Int -> String -> Maybe Int
 readDigits value [] = Just value
 readDigits value (char : rest) =
   case digitValue char of
-    Just digit -> readDigits (value GHC.Internal.Num.* 10 GHC.Internal.Num.+ digit) rest
+    Just digit -> readDigits (addInt (mulInt value (I# 10#)) digit) rest
     Nothing -> Nothing
 
-digitValue :: Char -> Maybe GHC.Types.Int
-digitValue char = findDigit 0 "0123456789"
+digitValue :: Char -> Maybe Int
+digitValue char = findDigit (I# 0#) "0123456789"
   where
     findDigit _ [] = Nothing
-    findDigit index (x : xs) = if char == x then Just index else findDigit (index GHC.Internal.Num.+ 1) xs
+    findDigit index (x : xs) = if eqChar char x then Just index else findDigit (addInt index (I# 1#)) xs
 
-lengthIs :: GHC.Types.Int -> [a] -> Bool
-lengthIs count [] = count == 0
-lengthIs count (_ : xs) = count > 0 && lengthIs (count GHC.Internal.Num.- 1) xs
+lengthIs :: Int -> [a] -> Bool
+lengthIs count [] = eqInt count (I# 0#)
+lengthIs count (_ : xs) = gtInt count (I# 0#) && lengthIs (subInt count (I# 1#)) xs
 
 null :: [a] -> Bool
 null [] = True
 null (_ : _) = False
 
-replicateComma :: GHC.Types.Int -> String
-replicateComma count = if count > 0 then ',' : replicateComma (count GHC.Internal.Num.- 1) else []
+replicateComma :: Int -> String
+replicateComma count = if gtInt count (I# 0#) then ',' : replicateComma (subInt count (I# 1#)) else []
 
 -- | The rendering helpers of "GHC.Show". They are repeated here because
 -- that module sits above this one: it uses 'GHC.Err.error', which raises an
@@ -424,13 +420,13 @@ compareList (x : xs) (y : ys) =
     EQ -> compareList xs ys
     order -> order
 
-splitKindArguments :: GHC.Types.Int -> [a] -> ([a], [a])
+splitKindArguments :: Int -> [a] -> ([a], [a])
 splitKindArguments count values =
-  if count == 0
+  if eqInt count (I# 0#)
     then ([], values)
     else case values of
       [] -> ([], [])
-      x : xs -> case splitKindArguments (count GHC.Internal.Num.- 1) xs of
+      x : xs -> case splitKindArguments (subInt count (I# 1#)) xs of
         (prefix, suffix) -> (x : prefix, suffix)
 
 representationNode :: forall k (a :: k). TypeRep a -> [SomeTypeRep] -> SomeTypeRep
@@ -480,11 +476,60 @@ runtimeRepresentationList :: [RuntimeRep] -> SomeTypeRep
 runtimeRepresentationList values =
   let list = typeRepTyCon (typeRep :: TypeRep [RuntimeRep])
       element = SomeTypeRep (typeRep :: TypeRep RuntimeRep)
-      listKind = KindRepTyConApp list [KindRepVar 0]
-      constructor name = TyCon (Module (TrNameD (tyConPackage list)) (TrNameD (tyConModule list))) (TrNameD name) 1
+      listKind = KindRepTyConApp list [KindRepVar (I# 0#)]
+      constructor name = TyCon (Module (TrNameD (tyConPackage list)) (TrNameD (tyConModule list))) (TrNameD name) (I# 1#)
    in case values of
         [] -> SomeTypeRep (TypeRep (constructor "[]" listKind) [element] [] :: TypeRep ())
-        x : xs -> SomeTypeRep (TypeRep (constructor ":" (KindRepFun (KindRepVar 0) (KindRepFun listKind listKind))) [element] [runtimeRepresentation x, runtimeRepresentationList xs] :: TypeRep ())
+        x : xs -> SomeTypeRep (TypeRep (constructor ":" (KindRepFun (KindRepVar (I# 0#)) (KindRepFun listKind listKind))) [element] [runtimeRepresentation x, runtimeRepresentationList xs] :: TypeRep ())
+
+-- | The 'String' order. The 'Ord' instance of 'Char' is in "GHC.Internal.Classes"
+-- of aihc-base, above this module.
+compareString :: String -> String -> Ordering
+compareString [] [] = EQ
+compareString [] (_ : _) = LT
+compareString (_ : _) [] = GT
+compareString (C# x : xs) (C# y : ys) =
+  if isTrue# (eqChar# x y)
+    then compareString xs ys
+    else if isTrue# (gtChar# x y) then GT else LT
+
+-- | The operations on 'Int' and 'Char' that this module uses. The 'Eq',
+-- 'Ord', and 'Num' instances of these types are in aihc-base, above this
+-- module. Thus, the functions use primitive operations.
+eqInt :: Int -> Int -> Bool
+eqInt (I# left) (I# right) = isTrue# (left ==# right)
+
+gtInt :: Int -> Int -> Bool
+gtInt (I# left) (I# right) = isTrue# (left ># right)
+
+addInt :: Int -> Int -> Int
+addInt (I# left) (I# right) = I# (left +# right)
+
+subInt :: Int -> Int -> Int
+subInt (I# left) (I# right) = I# (left -# right)
+
+mulInt :: Int -> Int -> Int
+mulInt (I# left) (I# right) = I# (left *# right)
+
+eqChar :: Char -> Char -> Bool
+eqChar (C# left) (C# right) = isTrue# (eqChar# left right)
+
+-- | The list functions of "GHC.Internal.Base". That module is in aihc-base,
+-- above this module.
+foldr :: (a -> b -> b) -> b -> [a] -> b
+foldr _ initial [] = initial
+foldr combine initial (x : xs) = combine x (foldr combine initial xs)
+
+(++) :: [a] -> [a] -> [a]
+(++) [] right = right
+(++) (x : xs) right = x : (xs ++ right)
+
+infixr 5 ++
+
+(.) :: (b -> c) -> (a -> b) -> a -> c
+(.) f g x = f (g x)
+
+infixr 9 .
 
 -- | Supply class evidence from a type representation.
 withTypeable :: forall k (a :: k) r. TypeRep a -> ((Typeable a) => r) -> r

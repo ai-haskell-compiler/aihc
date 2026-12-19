@@ -9,9 +9,15 @@ extra-source-files: LICENSE.unicode
 library
   exposed-modules:
     Aihc.Prim.IO
+    Data.Proxy
+    Data.Type.Bool
+    Data.Type.Equality
+    Data.Typeable.Internal
     GHC.CString
     GHC.Classes
     GHC.Debug
+    GHC.Internal.Exception.Context
+    GHC.Internal.Exception.Type
     GHC.Magic
     GHC.Magic.Dict
     GHC.Prim
@@ -35,6 +41,7 @@ library
     GHC.PrimopWrappers
     GHC.Tuple
     GHC.Types
+    Type.Reflection.Internal
 
   hs-source-dirs: src
   build-depends: aihc-rts ==1.0.2

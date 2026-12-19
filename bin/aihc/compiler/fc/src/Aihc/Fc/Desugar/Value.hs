@@ -8037,7 +8037,7 @@ desugarEvidence evidence =
       expression <- desugarEvidence inner
       withCoercion coercion (pure . ExCast expression)
     Ev.EvTypeable origin ty constructor kindArguments arguments -> desugarTypeableEvidence origin ty constructor kindArguments arguments
-    Ev.EvTypeableLiteral origin ty helper singleton -> desugarTypeableLiteral origin ty helper singleton
+    Ev.EvTypeableLiteral origin ty helperOrigin helper singleton -> desugarTypeableLiteral origin ty helperOrigin helper singleton
     Ev.EvTypeableApp origin function argument functionEvidence argumentEvidence -> desugarTypeableApp origin function argument functionEvidence argumentEvidence
     Ev.EvTypeLit origin ty literal -> desugarTypeLitEvidence origin ty literal
     Ev.EvTypeLam variable body ->
@@ -8376,10 +8376,12 @@ desugarTypeLitEvidence origin ty literal = do
   typeArguments <- convertTyConApplicationArguments classTyCon [ty]
   buildDictionary classTyCon typeArguments [value]
 
-desugarTypeableLiteral :: Maybe (Text, Text) -> TcType -> Text -> Ev.EvTerm -> ValueM Expr
-desugarTypeableLiteral origin ty helper evidence = do
+desugarTypeableLiteral :: Maybe (Text, Text) -> TcType -> Maybe (Text, Text) -> Text -> Ev.EvTerm -> ValueM Expr
+desugarTypeableLiteral origin ty helperOrigin helper evidence = do
   singleton <- desugarEvidence evidence
-  function <- typeableName origin "Type.Reflection.Literal" helper SortValue
+  function <- case helperOrigin of
+    Just (packageName, moduleName') -> pure (Name helper SortValue (OriginTop (PackageId packageName) moduleName'))
+    Nothing -> typeableName origin "Type.Reflection.Literal" helper SortValue
   argument <- convertCheckedType ty
   className <- typeableName origin "Type.Reflection" "Typeable" SortTypeConstructor
   typeArguments <- typeableTypeArguments className ty

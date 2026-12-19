@@ -67,6 +67,7 @@ module Aihc.Tc.Monad
     implicitParamType,
     lookupResolvedTerm,
     lookupTermKey,
+    lookupTermPackages,
     resolvedTermKey,
     resolvedTargetTermKey,
     resolvedTermTarget,
@@ -230,7 +231,7 @@ import Aihc.Tc.Deriving.References (DerivingReferences)
 import Aihc.Tc.Env (ClassInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvList, instanceInfoKey, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, emptyFactEnv, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
@@ -1116,6 +1117,17 @@ lookupTermKey key =
           Just binder -> Just binder
           Nothing -> (`TcIdBinder` Closed) <$> factEnvTerm key (tcsFacts s)
     EntitySyntax -> pure Nothing
+
+-- | The packages whose module of the given name defines a term of the
+-- given name, in the current group and in the facts.
+lookupTermPackages :: Text -> Text -> TcM [PackageId]
+lookupTermPackages moduleName' name =
+  lift $ gets $ \s ->
+    [ package
+    | EntityGlobal (GlobalName _ package termModule _) <- termKeysNamed name (tcsGlobalTerms s),
+      termModule == moduleName'
+    ]
+      <> factEnvTermPackages moduleName' name (tcsFacts s)
 
 resolvedTermKey :: Name -> TcM Entity
 resolvedTermKey name =
