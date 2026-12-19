@@ -79,6 +79,7 @@ tests =
       runtimeProgramTest "a frozen byte array escapes by a copy and without a collection" [] frozenByteArrayEscapeSource,
       runtimeProgramTest "a second promotion of a young original takes its first copy" [] repeatedPromotionSource,
       runtimeProgramTest "a minor collection keeps the young value of an old mutable variable out of gen2" [] mutableAgingSource,
+      runtimeProgramTest "a replay heap check with a waiting tick and no frame among its roots continues" [] replayTickSource,
       runtimeProgramTest "barrier work that reaches the -R budget makes the next reservation collect" ["+RTS", "-R64", "-RTS"] barrierBudgetSource,
       runtimeProgramTest "-T enables the statistics that GHC.Stats reads" ["+RTS", "-T", "-RTS"] (statisticAccessSource True),
       runtimeProgramTest "the statistics of GHC.Stats are off without -T" [] (statisticAccessSource False),
@@ -739,6 +740,32 @@ frozenByteArrayEscapeSource =
 -- remembered set. The defect was promotion by reference: the value went to
 -- gen2, and only a gen2 cycle freed it after the next store. A network of
 -- reactive-banana in old variables thus grew until a gen2 cycle.
+-- | A tick waits, and the roots of a replay heap check name no frame. Then
+-- the thread cannot stop, and the runtime gives zero. The replay helper
+-- then calls the function again, and the function makes its reservation
+-- again. That reservation must succeed, and the tick must stay for a later
+-- heap check. Before, the heap limit stayed zero, and the thread looped.
+replayTickSource :: String
+replayTickSource =
+  unlines
+    [ "#include \"aihc_runtime_internal.h\"",
+      "int main(void) {",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  aihc_ensure_heap(capability, 8, 0, NULL, NULL);",
+      "  const uint64_t words = 4;",
+      "  __atomic_store_n(&capability->context_switch, 1, __ATOMIC_SEQ_CST);",
+      "  __atomic_store_n(&capability->heap_limit, (uint8_t *)NULL, __ATOMIC_SEQ_CST);",
+      "  for (int tries = 0; tries < 1000; ++tries) {",
+      "    uint8_t *limit = __atomic_load_n(&capability->heap_limit, __ATOMIC_SEQ_CST);",
+      "    if (limit != NULL && capability->heap_next + 8 * words <= limit) {",
+      "      return __atomic_load_n(&capability->context_switch, __ATOMIC_SEQ_CST) == 1 ? 0 : 3;",
+      "    }",
+      "    if (aihc_heap_collect_replay(capability, words, 0, NULL, NULL, 6) != 0) return 1;",
+      "  }",
+      "  return 2;",
+      "}"
+    ]
+
 mutableAgingSource :: String
 mutableAgingSource =
   unlines

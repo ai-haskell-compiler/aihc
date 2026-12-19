@@ -5157,9 +5157,19 @@ int64_t aihc_heap_collect_replay(AihcCapability *capability, uint64_t words,
       return 1;
     }
     /* No root names a frame. A later heap check takes the message. */
-    if (capability->current_thread->pending_head != NULL) {
+    if (capability->current_thread != NULL &&
+        capability->current_thread->pending_head != NULL) {
       __atomic_store_n(&capability->interrupt, 1, __ATOMIC_SEQ_CST);
     }
+    /* The function makes its reservation again from its entry. A zero heap
+       limit makes that reservation fail again, and the thread then loops
+       without end. Thus this reservation gets the limit of the nursery. The
+       flags stay set, so the next refill sets the limit to zero again, and
+       a later heap check takes the tick or the message. */
+    aihc_busy_check(capability, root_count, roots, srt);
+    aihc_gc_refill(capability, words, root_count, roots, srt);
+    aihc_heap_limit_open(capability);
+    return 0;
   }
   aihc_busy_check(capability, root_count, roots, srt);
   aihc_gc_refill(capability, words, root_count, roots, srt);
