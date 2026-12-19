@@ -332,6 +332,16 @@ library
   -- The include directory has the struct stat accessors of
   -- System.Posix.Internals. Each capi import there calls one of them.
   include-dirs: include
+  -- The out-of-line functions of the HsBase.h header of GHC. Hackage
+  -- packages call them with ccall imports.
+  c-sources: cbits/aihc_hsbase.c
+  cc-options:
+    -O2
+    -std=c11
+    -Wall
+    -Wextra
+    -Werror
+
   build-depends: aihc-prim ==0.13.0
   default-extensions: NoImplicitPrelude
   ghc-options: -Wall

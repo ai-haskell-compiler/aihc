@@ -166,6 +166,7 @@ tests =
                        testCase "compiles cxx-sources and links the C++ standard library" (test_buildCxxSources coreStore),
                        testCase "assembles asm-sources and links their objects" (test_buildAsmSources coreStore),
                        testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
+                       testCase "links the HsBase.h open flag functions that packages import" (test_buildHsBaseOpenFlags coreStore),
                        testCase "copies a stable pointer and frees function pointers from C code" (test_buildStablePtrCopy coreStore),
                        testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                        testCase "gives the source of a value to whereFrom with --info-table-map" (test_buildInfoTableMap coreStore),
@@ -2686,6 +2687,60 @@ test_buildForeignExport getStore = do
     assertEqual "callback exit status" ExitSuccess status
     assertEqual "callback stdout" "142\n(500000500000,5050)\n" stdout
     assertEqual "callback stderr" "" stderr
+
+-- Hackage packages import the open flags of GHC with ccall imports of
+-- @HsBase.h@ functions, as unliftio does. GHC compiles these functions out
+-- of line in base, so the link fails if base does not define them. Each
+-- value must be the same as the flag of "System.Posix.Internals".
+test_buildHsBaseOpenFlags :: IO SeedStore -> Assertion
+test_buildHsBaseOpenFlags getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/hsbase-open-flags"
+  withSandbox getStore "aihc-build-hsbase-open-flags" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildCoverage = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildEngineImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    assertEqual "built executables" [targetRoot </> "bin" </> "flags"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (targetRoot </> "bin" </> "flags") [] ""
+    assertEqual "flags exit status" ExitSuccess status
+    assertEqual "flags stdout" "[True,True,True,True,True,True,True,True,True]\n" stdout
+    assertEqual "flags stderr" "" stderr
 
 -- The C code of a package copies a stable pointer with @getStablePtr
 -- (deRefStablePtr p)@ and frees wrapper function pointers with
