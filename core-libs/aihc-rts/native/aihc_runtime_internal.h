@@ -1075,6 +1075,9 @@ AihcValue *aihc_safe_call_top_frame(AihcCapability *capability, uint64_t count,
 /* Store zero to the heap limit again when the capability has an interrupt
    to take. Each writer of the heap limit calls it after the write. */
 void aihc_heap_limit_rearm(AihcCapability *capability);
+/* Set the heap limit to the end of the taken nursery blocks. See
+   aihc_heap_collect_replay. */
+void aihc_heap_limit_open(AihcCapability *capability);
 /* Set the stack limit of the capability from its stack pointer. */
 void aihc_stack_set_limit(AihcCapability *capability);
 /* Set the stack pointer to the first byte after a frame. The frame must be
