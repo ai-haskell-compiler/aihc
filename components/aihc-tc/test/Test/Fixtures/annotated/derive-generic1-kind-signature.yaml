@@ -1,0 +1,52 @@
+extensions:
+- StarIsType
+- DeriveGeneric
+- KindSignatures
+- PolyKinds
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, NoImplicitPrelude, PolyKinds, TypeFamilies, TypeOperators #-}
+  module GHC.Generics where
+  import GHC.Prim.Base (Maybe)
+  import GHC.Prim.Natural (Natural)
+  import GHC.Types (Bool, Symbol, Type)
+  data V1 (p :: k)
+  data U1 (p :: k) = U1
+  newtype Par1 p = Par1 {unPar1 :: p}
+  newtype Rec1 (f :: k -> Type) (p :: k) = Rec1 {unRec1 :: f p}
+  newtype K1 i c (p :: k) = K1 {unK1 :: c}
+  newtype M1 i (c :: Meta) (f :: k -> Type) (p :: k) = M1 {unM1 :: f p}
+  data (:+:) (f :: k -> Type) (g :: k -> Type) (p :: k) = L1 (f p) | R1 (g p)
+  data (:*:) (f :: k -> Type) (g :: k -> Type) (p :: k) = f p :*: g p
+  newtype (:.:) (f :: k2 -> Type) (g :: k1 -> k2) (p :: k1) = Comp1 {unComp1 :: f (g p)}
+  data R
+  data D
+  data C
+  data S
+  type Rec0 = K1 R
+  type D1 = M1 D
+  type C1 = M1 C
+  type S1 = M1 S
+  data Meta = MetaData Symbol Symbol Symbol Bool | MetaCons Symbol FixityI Bool | MetaSel (Maybe Symbol) SourceUnpackedness SourceStrictness DecidedStrictness
+  data FixityI = PrefixI | InfixI Associativity Natural
+  data Associativity = LeftAssociative | RightAssociative | NotAssociative
+  data SourceUnpackedness = NoSourceUnpackedness | SourceNoUnpack | SourceUnpack
+  data SourceStrictness = NoSourceStrictness | SourceLazy | SourceStrict
+  data DecidedStrictness = DecidedLazy | DecidedStrict | DecidedUnpack
+  class Generic a where
+    type Rep a :: Type -> Type
+    from :: a -> Rep a x
+    to :: Rep a x -> a
+  class Generic1 (f :: k -> Type) where
+    type Rep1 f :: k -> Type
+    from1 :: f a -> Rep1 f a
+    to1 :: Rep1 f a -> f a
+- |
+  {-# LANGUAGE StarIsType, DeriveGeneric, NoImplicitPrelude, PolyKinds, StandaloneKindSignatures, TypeOperators #-}
+  module Test where
+  import GHC.Generics (Generic1)
+  import GHC.Types (Type)
+  type Comp :: forall k2 k1. (k2 -> Type) -> (k1 -> k2) -> k1 -> Type
+  newtype Comp f g x = Comp (f (g x)) deriving (Generic1)
+status: pass
+reason: 'The Generic1 field f (g x) becomes f :.: Rec1 g, so g x has kind Type. Thus the derived instance gives Type to the kind variable k2 of the kind signature, as in GHC.'

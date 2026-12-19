@@ -3083,6 +3083,24 @@ static void aihc_visit_plain_fields(AihcValue *object, AihcRootVisitor visitor,
   }
 }
 
+/* The floor of the generations of the referents of a heap object of
+   generation g. The copy applies promotion by reference, thus the floor is
+   g. A mutable object is the exception, as in GHC: its referents age as other
+   survivors do, and the object stays in the remembered set while a referent
+   is younger. Without this exception, a store into an old mutable variable
+   puts each new value into the old generation at the next collection. A
+   network of reactive-banana is in old variables, thus each new node goes
+   to gen2, and only a gen2 cycle frees it. With several capabilities, gen2
+   is global and names no object of a local heap, thus the floor stays 2. */
+static unsigned aihc_mutable_floor(const AihcGcContext *context,
+                                   AihcObjectKind kind, unsigned generation) {
+  if ((kind == AIHC_OBJECT_ARRAY || kind == AIHC_OBJECT_MVAR) &&
+      (generation < 2 || context->capability->machine->capability_count == 1)) {
+    return 0;
+  }
+  return generation;
+}
+
 /* Scan a large boxed array card by card. With dirty_only, only the cards
    that stores touched are scanned: the array is in the remembered set, and
    its clean cards point at objects of its generation or above. A card stays
@@ -3098,7 +3116,9 @@ static void aihc_visit_plain_fields(AihcValue *object, AihcRootVisitor visitor,
    array. A group stays dirty when one of its cards stays dirty. */
 static void aihc_scan_large_array(AihcGcContext *context, AihcValue *array,
                                   unsigned generation, int dirty_only) {
-  AihcScanContext scan = {.gc = context, .target = generation};
+  AihcScanContext scan = {
+      .gc = context,
+      .target = aihc_mutable_floor(context, AIHC_OBJECT_ARRAY, generation)};
   uint8_t *cards = aihc_array_cards(array);
   uint8_t *groups = aihc_array_card_groups(array);
   uint64_t length = aihc_array_length(array);
@@ -3147,7 +3167,8 @@ static void aihc_scan_large_array(AihcGcContext *context, AihcValue *array,
 
 /* Scan one object wherever it lives. generation is where the object lives
    now, or AIHC_GENERATION_STATIC for a frame or a static object. A referent
-   lands in that generation at least. When a referent still ends younger,
+   lands in that generation at least, except for a mutable object. See
+   aihc_mutable_floor. When a referent still ends younger,
    because an earlier reference copied it there, the object goes back to the
    remembered set. In a full collection the info table of the object also
    names the static objects its code reaches. For a frame, parent receives
@@ -3169,17 +3190,18 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
      collection this way. When gen2 is global and the collection keeps its
      survivors local, an escape of each new cell had the same cause. */
   unsigned static_target = is_frame ? 0 : 2;
+  AihcObjectKind kind = aihc_value_kind(object);
   AihcScanContext scan = {
       .gc = context,
-      .target =
-          generation == AIHC_GENERATION_STATIC ? static_target : generation,
+      .target = generation == AIHC_GENERATION_STATIC
+                    ? static_target
+                    : aihc_mutable_floor(context, kind, generation),
       .youngest = AIHC_GENERATION_STATIC,
       .from_frame = is_frame,
       .frame = is_frame ? object : NULL,
       .parent = NULL,
   };
   const AihcInfo *info = aihc_value_info_table(object);
-  AihcObjectKind kind = aihc_value_kind(object);
   /* The kinds that compiled code allocates are the most frequent. Their
      pointer fields are scanned here, with no indirect call for each field.
      The other kinds go through the general visitors. */
@@ -3720,6 +3742,304 @@ static void aihc_update_stable_names(AihcGcContext *context) {
     }
     old = next;
   }
+}
+
+/* Weak pointers.
+
+   A weak object does not keep its key alive. While the key is alive, the
+   weak object, its value, and its finalizers stay alive, also when no other
+   object names the weak object. When the key dies, the weak object becomes
+   dead: the collector clears the key and the value, keeps the finalizers,
+   and puts the weak object on the finalizer queue of the machine. A weak
+   object without finalizers becomes finalized at once.
+
+   The weak lists hold each weak object that is live. A collection with a
+   stop reads the young list. It copies each weak object whose key it found
+   live, with the value and the finalizers, and traces again, until it finds
+   no more live keys. The keys of the other weak objects are dead. A key in
+   gen2 and a static key are live for this step, because only the gen2 cycle
+   knows if they are dead. A full collection is different: it reads the old
+   list too, and its marks decide each gen2 key. A weak object goes to the
+   old list when it, its key, and its fields are in gen2 or static.
+
+   The gen2 cycle reads the old list when its mark work is done. See
+   aihc_weak_cycle_step. See also
+   docs/aihc-manual/src/developers/weak-pointers.md. */
+
+/* The generation of an object that the collector does not move now: zero
+   for the nursery, one for gen1, two for gen2, and AIHC_GENERATION_STATIC
+   for a static object or a frame. A pinned block has its own generation. */
+static unsigned aihc_weak_generation(const AihcMachine *machine,
+                                     const void *address) {
+  const AihcValue *value = aihc_untag_pointer(address);
+  if (value == NULL) {
+    return AIHC_GENERATION_STATIC;
+  }
+  if (aihc_in_any_nursery(machine, value)) {
+    return 0;
+  }
+  switch (aihc_region_kind(value)) {
+  case AIHC_REGION_GEN1:
+  case AIHC_REGION_FROM1:
+    return 1;
+  case AIHC_REGION_GEN2:
+    return 2;
+  case AIHC_REGION_LARGE:
+  case AIHC_REGION_PINNED:
+    return aihc_pinned_generation(aihc_pinned_block_of(value));
+  case AIHC_REGION_COMPACT:
+    return aihc_pinned_generation(
+        aihc_pinned_block_of(aihc_compact_owner(value)));
+  case AIHC_REGION_OUTSIDE:
+    return aihc_outside_is_pinned(value)
+               ? aihc_pinned_generation(aihc_pinned_block_of(value))
+               : AIHC_GENERATION_STATIC;
+  default:
+    return AIHC_GENERATION_STATIC;
+  }
+}
+
+/* The copy of a weak object that this collection copied, or the object. */
+static AihcWeak *aihc_weak_resolve(AihcWeak *weak) {
+  AihcSlot header = weak->header;
+  return aihc_header_is_forward(header)
+             ? (AihcWeak *)aihc_header_forward(header)
+             : weak;
+}
+
+/* The key after the trace of a collection, or null when the trace did not
+   reach the key. A key that the collection does not free is live. A full
+   collection decides a gen2 key by its mark. A key that is an evaluated
+   thunk becomes its value. */
+static AihcValue *aihc_weak_key_survives(AihcGcContext *context,
+                                         AihcValue *key) {
+  AihcMachine *machine = context->capability->machine;
+  while (key != NULL) {
+    AihcCapability *owner = aihc_nursery_owner(machine, key);
+    AihcRegionKind kind =
+        owner != NULL ? AIHC_REGION_NURSERY : aihc_region_kind(key);
+    switch (kind) {
+    case AIHC_REGION_NURSERY:
+      if (context->local != NULL && owner != context->local) {
+        return key;
+      }
+      /* The nursery of the collection: as a from-space object. */
+      __attribute__((fallthrough));
+    case AIHC_REGION_FROM1: {
+      AihcSlot header = key->header;
+      if (aihc_header_is_forward(header)) {
+        return aihc_header_forward(header);
+      }
+      if (!aihc_follows_to_field_zero(key)) {
+        return NULL;
+      }
+      key = aihc_untag(key->fields[0]);
+      continue;
+    }
+    case AIHC_REGION_LARGE:
+    case AIHC_REGION_PINNED: {
+      AihcPinnedBlock *block = aihc_pinned_block_of(key);
+      return (aihc_pinned_generation(block) >= 2 && context->collected < 2) ||
+                     aihc_pinned_live(context, block)
+                 ? key
+                 : NULL;
+    }
+    case AIHC_REGION_COMPACT: {
+      AihcPinnedBlock *block = aihc_pinned_block_of(aihc_compact_owner(key));
+      return (aihc_pinned_generation(block) >= 2 && context->collected < 2) ||
+                     aihc_pinned_live(context, block)
+                 ? key
+                 : NULL;
+    }
+    case AIHC_REGION_OUTSIDE:
+      if (aihc_outside_is_pinned(key)) {
+        AihcPinnedBlock *block = aihc_pinned_block_of(key);
+        return (aihc_pinned_generation(block) >= 2 && context->collected < 2) ||
+                       aihc_pinned_live(context, block)
+                   ? key
+                   : NULL;
+      }
+      return key;
+    case AIHC_REGION_GEN2:
+      /* A full collection marks the gen2 objects that it reaches. */
+      return context->collected == 2 ? aihc_live_value(context, key) : key;
+    default:
+      /* Gen1 that the collection does not copy, and frames. */
+      return key;
+    }
+  }
+  return NULL;
+}
+
+/* Scan the fields of a weak object that the collection keeps. The weak
+   object is the floor of the generations of its referents, as for other
+   objects. The result is the youngest generation of the referents. */
+static unsigned aihc_weak_scan_fields(AihcGcContext *context, AihcWeak *weak) {
+  unsigned generation =
+      aihc_weak_generation(context->capability->machine, weak);
+  AihcScanContext scan = {
+      .gc = context,
+      .target = generation > 2 ? 2 : generation,
+      .youngest = AIHC_GENERATION_STATIC,
+      .from_frame = 0,
+      .frame = NULL,
+      .parent = NULL,
+  };
+  if ((weak->state & AIHC_WEAK_STATE_MASK) == AIHC_WEAK_LIVE &&
+      weak->value != 0) {
+    aihc_visit_slot(&weak->value, aihc_scan_slot, &scan);
+  }
+  if (weak->finalizer != 0) {
+    aihc_visit_slot(&weak->finalizer, aihc_scan_slot, &scan);
+  }
+  if (weak->foreign_finalizers != 0) {
+    aihc_visit_slot(&weak->foreign_finalizers, aihc_scan_slot, &scan);
+  }
+  return scan.youngest;
+}
+
+/* Put a live weak object on its list. */
+static void aihc_weak_place(AihcMachine *machine, AihcWeak *weak,
+                            unsigned youngest) {
+  if (youngest >= 2 && aihc_weak_generation(machine, weak) >= 2 &&
+      aihc_weak_generation(machine, weak->key) >= 2) {
+    weak->state |= AIHC_WEAK_ON_OLD_LIST;
+    weak->link = machine->weak_old;
+    machine->weak_old = weak;
+  } else {
+    weak->state &= ~(uint64_t)AIHC_WEAK_ON_OLD_LIST;
+    weak->link = machine->weak_young;
+    machine->weak_young = weak;
+  }
+}
+
+/* Put a dead weak object on the finalizer queue, and ask the capability for
+   a switch, so that its scheduler starts a finalizer thread. During a
+   cycle, the queue is a root that the snapshot did not see, so the weak
+   object and its finalizers are marked. The caller stopped the machine. */
+static void aihc_weak_enqueue(AihcCapability *capability, AihcWeak *weak,
+                              int shade) {
+  AihcMachine *machine = capability->machine;
+  if (machine->weak_queue_count == machine->weak_queue_capacity) {
+    size_t capacity = machine->weak_queue_capacity;
+    machine->weak_queue = aihc_worklist_grow(machine->weak_queue, &capacity,
+                                             sizeof(*machine->weak_queue));
+    machine->weak_queue_capacity = capacity;
+  }
+  machine->weak_queue[machine->weak_queue_count++] = weak;
+  if (shade && machine->gen2_cycle_active) {
+    aihc_mark_old(capability, (AihcValue *)weak);
+    aihc_mark_old(capability, aihc_untag(weak->finalizer));
+    aihc_mark_old(capability, aihc_untag(weak->foreign_finalizers));
+  }
+  __atomic_store_n(&capability->context_switch, 1, __ATOMIC_SEQ_CST);
+}
+
+/* Make a weak object finalized, and clear its fields. */
+static void aihc_weak_clear(AihcWeak *weak, uint64_t state) {
+  weak->state = (weak->state &
+                 ~(uint64_t)(AIHC_WEAK_STATE_MASK | AIHC_WEAK_ON_OLD_LIST)) |
+                state;
+  weak->key = NULL;
+  weak->value = 0;
+  if (state == AIHC_WEAK_FINALIZED) {
+    weak->finalizer = 0;
+    weak->foreign_finalizers = 0;
+  }
+}
+
+/* The weak work of a collection with a stop, after the strong trace: the
+   ephemeron loop over the young list, and then the dead weak objects. The
+   loop reads each weak object one time in its first pass. A chain of weak
+   objects where each value is the key of the next one makes the loop
+   quadratic in the young weak objects, as in GHC. The nursery size bounds
+   their number. */
+static void aihc_weak_trace_young(AihcGcContext *context) {
+  AihcMachine *machine = context->capability->machine;
+  /* A full collection reads the old list as well. Its copy phase does not
+     update a gen2 object that it does not reach, so the end of its cycle
+     must not mark such an object. The copy phase thus decides each key. */
+  int full = context->collected == 2;
+  if (machine->weak_young == NULL && (!full || machine->weak_old == NULL)) {
+    return;
+  }
+  AihcValueWorklist pending = {0};
+  for (AihcWeak *weak = machine->weak_young; weak != NULL;) {
+    AihcWeak *current = aihc_weak_resolve(weak);
+    aihc_value_worklist_push(&pending, (AihcValue *)weak);
+    weak = current->link;
+  }
+  machine->weak_young = NULL;
+  if (full) {
+    for (AihcWeak *weak = machine->weak_old; weak != NULL; weak = weak->link) {
+      aihc_value_worklist_push(&pending, (AihcValue *)weak);
+    }
+    machine->weak_old = NULL;
+  }
+  int found;
+  do {
+    found = 0;
+    size_t kept = 0;
+    for (size_t index = 0; index < pending.count; ++index) {
+      AihcWeak *weak = aihc_weak_resolve((AihcWeak *)pending.items[index]);
+      uint64_t state = weak->state & AIHC_WEAK_STATE_MASK;
+      if (state == AIHC_WEAK_DEAD) {
+        /* A step of an interrupted cycle made this weak object of the old
+           list dead. Its finalizers still wait for the queue. */
+        pending.items[kept++] = pending.items[index];
+        continue;
+      }
+      if (state != AIHC_WEAK_LIVE) {
+        continue;
+      }
+      AihcValue *key = aihc_weak_key_survives(context, weak->key);
+      if (key == NULL) {
+        pending.items[kept++] = pending.items[index];
+        continue;
+      }
+      AihcWeak *copy = (AihcWeak *)(uintptr_t)aihc_evacuate_root(
+          (AihcSlot)(uintptr_t)weak, context);
+      copy->key = key;
+      aihc_weak_place(machine, copy, aihc_weak_scan_fields(context, copy));
+      found = 1;
+    }
+    pending.count = kept;
+    if (found) {
+      aihc_trace(context);
+      aihc_trace_kept_stacks(context);
+    }
+  } while (found);
+  /* The keys of the weak objects that stay are dead. A key that only a
+     finalizer reaches stays alive for the finalizer, but its weak object is
+     dead, as in GHC. */
+  int copied = 0;
+  for (size_t index = 0; index < pending.count; ++index) {
+    AihcWeak *original = (AihcWeak *)pending.items[index];
+    AihcWeak *weak = aihc_weak_resolve(original);
+    if ((weak->state & AIHC_WEAK_HAS_FINALIZER) != 0) {
+      AihcWeak *copy = (AihcWeak *)(uintptr_t)aihc_evacuate_root(
+          (AihcSlot)(uintptr_t)weak, context);
+      aihc_weak_clear(copy, AIHC_WEAK_DEAD);
+      /* The queue does not scan the fields of an old weak object, thus an
+         old weak object with a young finalizer goes into the remembered
+         set. */
+      unsigned youngest = aihc_weak_scan_fields(context, copy);
+      if (youngest < aihc_weak_generation(machine, copy)) {
+        aihc_gc_keep(context, (AihcValue *)copy);
+      }
+      aihc_weak_enqueue(context->capability, copy, 1);
+      copied = 1;
+    } else {
+      /* The trace of a finalizer can still copy a weak object that is not
+         copied now. Its copy must then be finalized too. */
+      aihc_weak_clear(weak, AIHC_WEAK_FINALIZED);
+    }
+  }
+  if (copied) {
+    aihc_trace(context);
+    aihc_trace_kept_stacks(context);
+  }
+  free(pending.items);
 }
 
 /* The start of the allocation of a block. See aihc_pinned_offset. */
@@ -4883,6 +5203,133 @@ static void aihc_remembered_purge(AihcCapability *capability) {
   capability->remembered_count = kept;
 }
 
+/* The key of a weak object of the old list at the end of a cycle, or null
+   when the cycle did not mark it. A young key and a static key are live: the
+   young collections decide about a young key. */
+static AihcValue *aihc_weak_key_marked(AihcCapability *capability,
+                                       AihcValue *key) {
+  if (key == NULL) {
+    return NULL;
+  }
+  if (aihc_weak_generation(capability->machine, key) != 2) {
+    return key;
+  }
+  AihcGcContext context = {.capability = capability,
+                           .collected = 2,
+                           .finishing = 1,
+                           .work = &aihc_gc_works[capability->index]};
+  return aihc_live_value(&context, key);
+}
+
+/* Mark a weak object and its fields. */
+static void aihc_weak_mark(AihcCapability *capability, AihcWeak *weak) {
+  aihc_mark_old(capability, (AihcValue *)weak);
+  if ((weak->state & AIHC_WEAK_STATE_MASK) == AIHC_WEAK_LIVE) {
+    aihc_mark_old(capability, aihc_untag(weak->value));
+  }
+  aihc_mark_old(capability, aihc_untag(weak->finalizer));
+  aihc_mark_old(capability, aihc_untag(weak->foreign_finalizers));
+}
+
+/* Whether the marker has work. */
+static int aihc_mark_work_pending(const AihcMachine *machine) {
+  if (aihc_mark_stack.count != 0 || aihc_srt_worklist.count != 0) {
+    return 1;
+  }
+  for (const AihcStack *stack = machine->stacks; stack != NULL;
+       stack = stack->next) {
+    if (stack->pending_count != 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* One pass of the weak work of a cycle, when the other mark work is done.
+   The result is not zero when the pass gave more mark work or made a weak
+   object dead, and the caller then marks again.
+
+   The pass keeps the weak objects of the young list and of the queue, with
+   their fields: the young collections decide about the keys of the young
+   list. A young collection finds a gen2 key live, thus the pass also keeps
+   the keys of the young list. It marks each weak object of the old list whose
+   key is marked, with its fields. When no new mark work comes from this, each
+   weak object of the old list whose key is not marked is dead: its finalizers
+   are marked. aihc_weak_cycle_finish then clears it.
+
+   A key that is not marked at the end was not reachable at the snapshot and
+   is older than the snapshot, so no mutator can reach it again. deRefWeak#
+   and finalizeWeak# shade what they give to the mutator during a cycle,
+   because a store into a young object takes no deletion barrier. */
+static int aihc_weak_cycle_step(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  for (AihcWeak *weak = machine->weak_young; weak != NULL; weak = weak->link) {
+    aihc_weak_mark(capability, weak);
+    if ((weak->state & AIHC_WEAK_STATE_MASK) == AIHC_WEAK_LIVE) {
+      aihc_mark_old(capability, weak->key);
+    }
+  }
+  for (uint64_t index = 0; index < machine->weak_queue_count; ++index) {
+    aihc_weak_mark(capability, machine->weak_queue[index]);
+  }
+  for (AihcWeak *weak = machine->weak_old; weak != NULL; weak = weak->link) {
+    if ((weak->state & AIHC_WEAK_STATE_MASK) == AIHC_WEAK_LIVE &&
+        aihc_weak_key_marked(capability, weak->key) != NULL) {
+      aihc_weak_mark(capability, weak);
+    }
+  }
+  if (aihc_mark_work_pending(machine)) {
+    return 1;
+  }
+  int dead = 0;
+  for (AihcWeak *weak = machine->weak_old; weak != NULL; weak = weak->link) {
+    if ((weak->state & AIHC_WEAK_STATE_MASK) != AIHC_WEAK_LIVE ||
+        aihc_weak_key_marked(capability, weak->key) != NULL) {
+      continue;
+    }
+    weak->state =
+        (weak->state & ~(uint64_t)AIHC_WEAK_STATE_MASK) | AIHC_WEAK_DEAD;
+    if ((weak->state & AIHC_WEAK_HAS_FINALIZER) != 0) {
+      aihc_weak_mark(capability, weak);
+    }
+    dead = 1;
+  }
+  return dead;
+}
+
+/* The end of the weak work of a cycle: rebuild the old list, and put the
+   dead weak objects with finalizers on the queue. A dead weak object
+   without finalizers becomes finalized. */
+static void aihc_weak_cycle_finish(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  AihcWeak *weak = machine->weak_old;
+  machine->weak_old = NULL;
+  AihcWeak **tail = &machine->weak_old;
+  while (weak != NULL) {
+    AihcWeak *next = weak->link;
+    switch (weak->state & AIHC_WEAK_STATE_MASK) {
+    case AIHC_WEAK_LIVE:
+      weak->key = aihc_weak_key_marked(capability, weak->key);
+      weak->link = NULL;
+      *tail = weak;
+      tail = &weak->link;
+      break;
+    case AIHC_WEAK_DEAD:
+      if ((weak->state & AIHC_WEAK_HAS_FINALIZER) != 0) {
+        aihc_weak_clear(weak, AIHC_WEAK_DEAD);
+        aihc_weak_enqueue(capability, weak, 0);
+      } else {
+        aihc_weak_clear(weak, AIHC_WEAK_FINALIZED);
+      }
+      break;
+    default:
+      weak->state &= ~(uint64_t)AIHC_WEAK_ON_OLD_LIST;
+      break;
+    }
+    weak = next;
+  }
+}
+
 /* End the cycle: drop the weak references to unmarked objects, free the
    unmarked gen2 blocks, and hand the segments to the lazy sweep. */
 static void aihc_cycle_finish(AihcCapability *capability) {
@@ -4896,6 +5343,7 @@ static void aihc_cycle_finish(AihcCapability *capability) {
        ++index) {
     aihc_remembered_purge(capability->machine->capabilities[index]);
   }
+  aihc_weak_cycle_finish(capability);
   aihc_update_stable_names(&context);
   aihc_sweep_stacks(&context);
   aihc_sweep_pinned_cycle(capability);
@@ -4985,6 +5433,9 @@ static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
       continue;
     }
     if (aihc_mark_buffers_mark(capability)) {
+      continue;
+    }
+    if (aihc_weak_cycle_step(capability)) {
       continue;
     }
     aihc_cycle_finish(capability);
@@ -5188,9 +5639,11 @@ static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
   /* A local collection with workers runs without a stop. The stamps of the
      stack chunks wrap near UINT32_MAX collections, and the clear of the
      stamps walks every stack, so that collection stops. The verifier
-     walks every heap, so it stops too. */
+     walks every heap, so it stops too. Only a collection with a stop reads
+     the young weak list, so a machine with young weak objects stops too. */
   if (local && collected < 2 && machine->capability_count > 1 &&
       machine->stop_lock != NULL && capability->stop_depth == 0 &&
+      __atomic_load_n(&machine->weak_young, __ATOMIC_ACQUIRE) == NULL &&
       (uint32_t)(__atomic_load_n(&machine->gc_count, __ATOMIC_RELAXED) + 64) >
           64) {
     aihc_heap_lock(machine);
@@ -5540,6 +5993,11 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   }
   aihc_trace(&context);
   aihc_trace_kept_stacks(&context);
+  /* A collection without a stop reads no weak list: the machine then has
+     no young weak object. See aihc_collect_marked. */
+  if (!context.concurrent) {
+    aihc_weak_trace_young(&context);
+  }
   aihc_gen2_account(machine, context.gen2_slot_bytes);
   if (context.promoted_lookup) {
     for (uint64_t index = 0; index < capability_count; ++index) {
@@ -5703,6 +6161,19 @@ static void aihc_worklists_release(AihcMachine *machine) {
   }
 }
 
+/* A program asks for a minor collection with performMinorGC. GHC then
+   collects all of generation 0, and that includes the survivors that age
+   there. Thus this collection uses the policy of an automatic minor
+   collection, and it also copies gen1 when gen1 has aged. If it copied the
+   nursery alone, a value that survives one request would stay in gen1
+   until an automatic collection occurs. */
+void aihc_gc_collect_minor(AihcCapability *capability, uint64_t root_count,
+                           AihcSlot *roots, const AihcSrt *srt) {
+  aihc_collect(capability, AIHC_GC_REASON_REQUEST,
+               aihc_choose_generation(capability, 0), 0, 0, 0, root_count,
+               roots, srt);
+}
+
 /* A program asks for a full collection when it needs the memory of its
    dead data, as before it starts a large child process. The collection
    sweeps only one slice of gen2, and the free list keeps the free regions.
@@ -5775,6 +6246,209 @@ AihcValue *aihc_record_allocate(AihcCapability *capability,
     return aihc_gc_allocate_global(capability, words);
   }
   return aihc_gc_allocate(capability, words);
+}
+
+static const AihcInfo aihc_weak_info = {.object_kind = AIHC_OBJECT_WEAK};
+
+/* Whether a value is in a local heap. With several capabilities, a global
+   object must not name such a value. */
+static int aihc_weak_is_local(const AihcMachine *machine, const void *value) {
+  return aihc_promote_is_young(machine, aihc_untag_pointer(value));
+}
+
+void *aihc_weak_new(AihcCapability *capability, void *key, void *value,
+                    void *finalizer, void *foreign_finalizers,
+                    uint64_t has_finalizer) {
+  AihcMachine *machine = capability->machine;
+  capability->pause_top = NULL;
+  /* The weak object is global with several capabilities, so its key and
+     its fields must be global too. The caller collects, which promotes
+     them, and calls again. */
+  if (machine->capability_count > 1 &&
+      (aihc_weak_is_local(machine, key) || aihc_weak_is_local(machine, value) ||
+       aihc_weak_is_local(machine, finalizer) ||
+       aihc_weak_is_local(machine, foreign_finalizers))) {
+    return NULL;
+  }
+  AihcWeak *weak =
+      (AihcWeak *)aihc_record_allocate(capability, NULL, AIHC_WEAK_WORDS);
+  weak->header = (AihcSlot)(uintptr_t)&aihc_weak_info;
+  weak->key = aihc_untag_pointer(key);
+  weak->value = (AihcSlot)(uintptr_t)value;
+  weak->finalizer = (AihcSlot)(uintptr_t)finalizer;
+  weak->foreign_finalizers = (AihcSlot)(uintptr_t)foreign_finalizers;
+  weak->state =
+      AIHC_WEAK_LIVE | (has_finalizer != 0 ? AIHC_WEAK_HAS_FINALIZER : 0);
+  unsigned youngest = AIHC_GENERATION_STATIC;
+  const void *fields[] = {value, finalizer, foreign_finalizers};
+  for (size_t index = 0; index < sizeof(fields) / sizeof(fields[0]); ++index) {
+    unsigned generation = aihc_weak_generation(machine, fields[index]);
+    if (generation < youngest) {
+      youngest = generation;
+    }
+  }
+  aihc_object_lock(machine);
+  aihc_weak_place(machine, weak, youngest);
+  aihc_object_unlock(machine);
+  return weak;
+}
+
+int64_t aihc_weak_state(void *opaque_weak) {
+  AihcWeak *weak = (AihcWeak *)aihc_untag_pointer(opaque_weak);
+  return (int64_t)(__atomic_load_n(&weak->state, __ATOMIC_ACQUIRE) &
+                   AIHC_WEAK_STATE_MASK);
+}
+
+/* The read barrier of a weak object. During a cycle, the mutator can store
+   the result into a young object, where a store takes no deletion barrier.
+   Thus the result is shaded, as GHC shades it in its non-moving collector. */
+void *aihc_weak_read(AihcCapability *capability, void *opaque_weak,
+                     int64_t field) {
+  AihcWeak *weak = (AihcWeak *)aihc_untag_pointer(opaque_weak);
+  /* deRefWeak# reads the value before the state. A kill clears the value
+     after it changes the state, thus a value of zero has a dead state. */
+  AihcSlot slot = field == 0   ? __atomic_load_n(&weak->value, __ATOMIC_ACQUIRE)
+                  : field == 1 ? weak->finalizer
+                               : weak->foreign_finalizers;
+  if (slot != 0 && capability->machine->gen2_cycle_active) {
+    aihc_shade_old(capability, aihc_untag(slot));
+    aihc_barrier_finish(capability);
+  }
+  return (void *)(uintptr_t)slot;
+}
+
+int64_t aihc_weak_kill(AihcCapability *capability, void *opaque_weak,
+                       void *foreign_finalizers) {
+  AihcMachine *machine = capability->machine;
+  AihcWeak *weak = (AihcWeak *)aihc_untag_pointer(opaque_weak);
+  /* The lock orders the kill and aihc_weak_set_foreign_finalizers. */
+  aihc_object_lock(machine);
+  uint64_t state = weak->state;
+  if ((state & AIHC_WEAK_STATE_MASK) == AIHC_WEAK_FINALIZED) {
+    aihc_object_unlock(machine);
+    return AIHC_WEAK_FINALIZED;
+  }
+  /* The caller read the finalizers before the kill. When another thread
+     added a foreign finalizer since then, the caller reads again. */
+  if (aihc_untag(weak->foreign_finalizers) !=
+      aihc_untag_pointer(foreign_finalizers)) {
+    aihc_object_unlock(machine);
+    return AIHC_WEAK_KILL_AGAIN;
+  }
+  __atomic_store_n(&weak->state,
+                   (state & ~(uint64_t)AIHC_WEAK_STATE_MASK) |
+                       AIHC_WEAK_FINALIZED,
+                   __ATOMIC_SEQ_CST);
+  /* The caller read the finalizers with the read barrier. The weak lists
+     drop the object at their next pass. */
+  weak->key = NULL;
+  __atomic_store_n(&weak->value, 0, __ATOMIC_RELEASE);
+  weak->finalizer = 0;
+  weak->foreign_finalizers = 0;
+  aihc_object_unlock(machine);
+  return (int64_t)(state & AIHC_WEAK_STATE_MASK);
+}
+
+int64_t aihc_weak_set_foreign_finalizers(AihcCapability *capability,
+                                         void *opaque_weak, void *expected,
+                                         void *finalizers) {
+  AihcMachine *machine = capability->machine;
+  capability->pause_top = NULL;
+  AihcWeak *weak = (AihcWeak *)aihc_untag_pointer(opaque_weak);
+  aihc_object_lock(machine);
+  uint64_t state = weak->state;
+  if ((state & AIHC_WEAK_STATE_MASK) != AIHC_WEAK_LIVE) {
+    aihc_object_unlock(machine);
+    return 0;
+  }
+  /* The new finalizers contain the finalizers that the caller read. When
+     another thread changed them since then, the caller reads again. */
+  if (aihc_untag(weak->foreign_finalizers) != aihc_untag_pointer(expected)) {
+    aihc_object_unlock(machine);
+    return AIHC_WEAK_SET_AGAIN;
+  }
+  /* A weak object of the old list names only old objects, and a global
+     weak object names only global objects. The collection of the caller
+     promotes the finalizers. */
+  if (((state & AIHC_WEAK_ON_OLD_LIST) != 0 &&
+       aihc_weak_generation(machine, finalizers) < 2) ||
+      (machine->capability_count > 1 && !aihc_weak_is_local(machine, weak) &&
+       aihc_weak_is_local(machine, finalizers))) {
+    aihc_object_unlock(machine);
+    return 2;
+  }
+  if (machine->gen2_cycle_active) {
+    aihc_shade_old(capability, aihc_untag(weak->foreign_finalizers));
+  }
+  weak->foreign_finalizers = (AihcSlot)(uintptr_t)finalizers;
+  __atomic_store_n(&weak->state, state | AIHC_WEAK_HAS_FINALIZER,
+                   __ATOMIC_SEQ_CST);
+  aihc_object_unlock(machine);
+  if (machine->gen2_cycle_active) {
+    aihc_barrier_finish(capability);
+  }
+  return 1;
+}
+
+int64_t aihc_weak_set_dispatch(AihcCapability *capability, void *action) {
+  AihcMachine *machine = capability->machine;
+  aihc_object_lock(machine);
+  if (machine->weak_dispatch == NULL) {
+    machine->weak_dispatch = (AihcValue *)action;
+    if (machine->gen2_cycle_active) {
+      aihc_shade_old(capability, aihc_untag_pointer(action));
+    }
+  }
+  aihc_object_unlock(machine);
+  if (machine->gen2_cycle_active) {
+    aihc_barrier_finish(capability);
+  }
+  return 1;
+}
+
+int64_t aihc_weak_pending(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  aihc_object_lock(machine);
+  uint64_t count = machine->weak_queue_count;
+  if (count == 0) {
+    /* The finalizer thread stops. The next collection that finds a dead
+       weak object starts another one. */
+    machine->weak_batch_running = 0;
+  }
+  aihc_object_unlock(machine);
+  return (int64_t)count;
+}
+
+void *aihc_weak_take(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  aihc_object_lock(machine);
+  if (machine->weak_queue_count == 0) {
+    aihc_object_unlock(machine);
+    aihc_fail("the finalizer queue is empty");
+  }
+  AihcWeak *weak = machine->weak_queue[--machine->weak_queue_count];
+  aihc_object_unlock(machine);
+  return weak;
+}
+
+int aihc_weak_batch_waiting(AihcMachine *machine) {
+  return __atomic_load_n(&machine->weak_queue_count, __ATOMIC_RELAXED) != 0 &&
+         __atomic_load_n(&machine->weak_batch_running, __ATOMIC_RELAXED) == 0 &&
+         __atomic_load_n(&machine->weak_dispatch, __ATOMIC_RELAXED) != NULL;
+}
+
+int aihc_weak_batch_wanted(AihcMachine *machine) {
+  if (__atomic_load_n(&machine->weak_queue_count, __ATOMIC_RELAXED) == 0) {
+    return 0;
+  }
+  aihc_object_lock(machine);
+  int wanted = machine->weak_dispatch != NULL &&
+               machine->weak_queue_count != 0 && !machine->weak_batch_running;
+  if (wanted) {
+    machine->weak_batch_running = 1;
+  }
+  aihc_object_unlock(machine);
+  return wanted;
 }
 
 int64_t aihc_stable_name_escapes(AihcCapability *capability,
@@ -7780,7 +8454,7 @@ static void aihc_verify_value(AihcValue *value) {
   }
   const AihcInfo *info = aihc_value_info_table(value);
   AihcObjectKind kind = info->object_kind;
-  if (kind > AIHC_OBJECT_IO_HANDLE || kind == AIHC_OBJECT_RUNTIME) {
+  if (kind > AIHC_OBJECT_WEAK || kind == AIHC_OBJECT_RUNTIME) {
     aihc_fail("verifier: a reachable object has an invalid kind");
   }
   if (aihc_region_kind(value) == AIHC_REGION_STACK &&
@@ -7818,6 +8492,21 @@ static void aihc_verify_scan(AihcValue *object) {
   aihc_verify_parent_owner = aihc_verify_machine->machine->capability_count > 1
                                  ? aihc_verify_owner(object)
                                  : -1;
+  if (aihc_value_kind(object) == AIHC_OBJECT_WEAK) {
+    /* The collector does not trace a live weak object strongly, but each
+       field of a live weak object must still be valid. */
+    AihcWeak *weak = (AihcWeak *)object;
+    if ((weak->state & AIHC_WEAK_STATE_MASK) == AIHC_WEAK_LIVE) {
+      if (weak->key == NULL) {
+        aihc_fail("verifier: a live weak object has no key");
+      }
+      aihc_verify_value(weak->key);
+      aihc_verify_value(aihc_untag(weak->value));
+      aihc_verify_value(aihc_untag(weak->finalizer));
+      aihc_verify_value(aihc_untag(weak->foreign_finalizers));
+      aihc_verify_parent = object;
+    }
+  }
   if (aihc_visit_runtime_object(object, aihc_verify_slot, NULL)) {
     return;
   }
@@ -7868,7 +8557,7 @@ static void aihc_verify_remembered(const AihcValue *object) {
   if (aihc_header_is_forward(object->header)) {
     aihc_fail("verifier: the remembered set holds a forwarded object");
   }
-  if (aihc_value_info_table(object)->object_kind > AIHC_OBJECT_IO_HANDLE) {
+  if (aihc_value_info_table(object)->object_kind > AIHC_OBJECT_WEAK) {
     aihc_fail("verifier: the remembered set holds an invalid object kind");
   }
 }
@@ -7982,6 +8671,19 @@ static void aihc_gc_verify(AihcCapability *capability, uint64_t root_count,
        name = name->next) {
     aihc_verify_value((AihcValue *)name);
     aihc_verify_value(aihc_untag_pointer(name->value));
+  }
+  /* Each weak object of a list is live, and aihc_verify_scan checks its
+     fields. */
+  for (int list = 0; list < 2; ++list) {
+    for (AihcWeak *weak = list == 0 ? capability->machine->weak_young
+                                    : capability->machine->weak_old;
+         weak != NULL; weak = weak->link) {
+      if ((weak->state & AIHC_WEAK_STATE_MASK) == AIHC_WEAK_LIVE &&
+          ((weak->state & AIHC_WEAK_ON_OLD_LIST) != 0) != (list == 1)) {
+        aihc_fail("verifier: a weak object is on the wrong weak list");
+      }
+      aihc_verify_value((AihcValue *)weak);
+    }
   }
   for (;;) {
     if (aihc_verify_srt_work.count != 0) {

@@ -12,6 +12,7 @@ module Aihc.Tc.Solve.Equality
   )
 where
 
+import Aihc.Parser.Syntax (SourceSpan)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Evidence
@@ -430,8 +431,9 @@ solveEq ct rawLeft rawRight = do
   leftIsFamily <- isTypeFamilyApplication t1
   rightIsFamily <- isTypeFamilyApplication t2
   if (leftIsFamily || rightIsFamily) && not (isMetaTv t1) && not (isMetaTv t2)
-    then
-      if sameType t1 t2
+    then do
+      aligned <- alignFamilyKindArguments (ctLoc ct) t1 t2
+      if aligned
         then do
           bindEvidence (ctEvVar ct) (EvCoercion (Refl t1))
           pure EqSolved
@@ -439,6 +441,37 @@ solveEq ct rawLeft rawRight = do
         -- its arguments to become known.
           pure (EqStuck ct)
     else solveEqShapes ct t1 t2
+
+-- | Whether two applications of a type family are the same type. When
+-- they differ only in open kind arguments, unify these kind arguments
+-- first.
+--
+-- The two sides of an equality have one kind. The kind of @Any \@k@ is
+-- @k@, thus @Any \@k1 ~ Any \@k2@ gives @k1 ~ k2@, as in GHC. Without
+-- this step, two signatures that each write @MutVar# RealWorld Any@ give
+-- two applications of @Any@ with different open levities in their kinds.
+-- Nothing else relates these levities before the module boundary
+-- defaults them, thus the equality of the two types stays unsolved.
+--
+-- The step applies only when the visible arguments are the same. A rigid
+-- kind argument that differs from the other side does not unify.
+alignFamilyKindArguments :: Maybe SourceSpan -> TcType -> TcType -> TcM Bool
+alignFamilyKindArguments loc left right
+  | sameType left right = pure True
+  | otherwise = case (left, right) of
+      (TcTyConApp leftCon leftKinds leftArguments, TcTyConApp rightCon rightKinds rightArguments)
+        | leftCon == rightCon,
+          length leftArguments == length rightArguments,
+          and (zipWith sameType leftArguments rightArguments),
+          all openOrSame pairs -> do
+            mapM_ (uncurry (unifyKindsAt loc)) [(leftKind, rightKind) | (leftKind, rightKind) <- pairs, not (sameType leftKind rightKind)]
+            sameType <$> zonkType left <*> zonkType right
+        where
+          pairs = pairedKindArguments leftKinds rightKinds
+      _ -> pure False
+  where
+    openOrSame (leftKind, rightKind) =
+      sameType leftKind rightKind || typeMentionsMeta leftKind || typeMentionsMeta rightKind
 
 isMetaTv :: TcType -> Bool
 isMetaTv ty =

@@ -7,7 +7,7 @@
 {-# LANGUAGE TemplateHaskell #-}
 
 -- | A module of the program that the splices of "Main" use.
-module Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, fraction, helperValue, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteInlined, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, unsupportedSpliceMonad, warmType) where
+module Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, fraction, helperValue, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, unsupportedSpliceMonad, warmType) where
 
 import Data.Proxy (Proxy)
 import Data.Ratio ((%))
@@ -148,20 +148,6 @@ quoteOverlappable target =
   [d|
     instance {-# OVERLAPPABLE #-} Describe $target where
       describe _ = "overlappable"
-    |]
-
--- | Inline pragmas with phases in a declaration quote: one for a method
--- of an instance, and one with CONLIKE for an operator.
-quoteInlined :: Q Type -> Q [Dec]
-quoteInlined target =
-  [d|
-    instance Describe $target where
-      describe _ = "inlined"
-      {-# INLINE [~1] describe #-}
-
-    (|>) :: a -> (a -> b) -> b
-    x |> f = f x
-    {-# INLINE CONLIKE [2] (|>) #-}
     |]
 
 -- | A standalone deriving declaration with a via strategy and a context

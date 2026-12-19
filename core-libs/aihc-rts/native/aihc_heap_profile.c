@@ -148,6 +148,8 @@ static const char *aihc_heap_profile_kind_name(unsigned kind) {
     return "IO_REQUEST";
   case AIHC_OBJECT_IO_HANDLE:
     return "IO_HANDLE";
+  case AIHC_OBJECT_WEAK:
+    return "WEAK";
   default:
     return "UNKNOWN";
   }

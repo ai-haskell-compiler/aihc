@@ -17,7 +17,7 @@ import Data.Proxy (Proxy (..))
 import Data.Tuple (Solo (..))
 import Data.Word (Word8)
 import GHC.Generics (datatypeName, from)
-import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteInlined, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
+import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
 import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerCommented, lowerDocumented, lowerFile)
@@ -367,6 +367,9 @@ main = do
   -- A splice reads the facts of the unit type, a tuple type, and the list
   -- type. The name quote of a tuple type is the name that the library gives.
   putStrLn $(do TyConI (DataD _ _ unit _ _ _) <- reify ''(); TyConI (DataD _ _ pair _ _ _) <- reify ''(,); TyConI (DataD _ _ _ _ list _) <- reify ''[]; litE (stringL (show (length unit, length pair, length list, ''(,) == tupleTypeName 2))))
+  -- The name quote of the function type is the name that GHC gives. A
+  -- splice result with that name is the function type.
+  print ($(sigE [|negate|] (appT (appT (conT ''(->)) [t|Int|]) [t|Int|])) 5, show ''(->))
   -- A type quote in a splice gives the type of a signature.
   print (pairWithText 4)
   runQ forallQuote >>= print . forallQuoteForm
@@ -606,6 +609,32 @@ main = do
                      InstanceD Nothing [] _ [DataInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing [NormalC name []] []] -> "instance " <> nameBase family <> " " <> nameBase name
                      _ -> "other"
                lift (unwords (map form decls)))
+  -- A declaration quote gives an associated type instance, a type
+  -- instance, and inline pragmas in an instance and at the top level, as
+  -- GHC does. The class and the family are in this module. The splice
+  -- module does not have them, thus the quote must name them as this
+  -- module does.
+  putStrLn $(do
+               decls <-
+                 [d|
+                   instance Stacked Int where
+                     type Stack Int = Bool
+                     stacked _ = 1
+                     {-# INLINE stacked #-}
+                   type instance Loose Bool = Int
+                   quotedInline :: Int
+                   quotedInline = 1
+                   {-# NOINLINE [~2] quotedInline #-}
+                   |]
+               let form decl = case decl of
+                     InstanceD Nothing [] _ [TySynInstD (TySynEqn Nothing (AppT (ConT family) (ConT _)) (ConT _)), FunD method [_], PragmaD (InlineP inlined Inline FunLike AllPhases)] ->
+                       unwords ["instance", nameBase family, nameBase method, nameBase inlined]
+                     TySynInstD (TySynEqn Nothing (AppT (ConT family) (ConT _)) (ConT _)) -> "family " <> nameBase family
+                     PragmaD (InlineP name NoInline FunLike (BeforePhase 2)) -> "pragma " <> nameBase name
+                     SigD _ _ -> "signature"
+                     ValD _ _ _ -> "value"
+                     _ -> "other"
+               lift (unwords (map form decls)))
   -- The reify of a class gives each method signature with no class
   -- variables and no class constraint, as GHC does. The deriveVia of
   -- deriving-compat uses these signatures in instances. The reify of a
@@ -683,13 +712,16 @@ main = do
          own <- getDoc (DeclDoc (mkName "mainCommented"))
          litE (stringL (show [function, argument, klass, instance', own]))
      )
-  -- The inline pragmas of a declaration quote.
-  putStrLn
-    $( do
-         decs <- quoteInlined [t|Int|]
-         let pragmas = [pragma | pragma@(PragmaD _) <- decs] ++ [item | InstanceD _ _ _ items <- decs, item@(PragmaD _) <- items]
-         stringE (show pragmas)
-     )
+
+-- | A class with an associated type family and a method, for a
+-- declaration quote in a splice of this module.
+class Stacked a where
+  type Stack a
+  stacked :: a -> Int
+
+-- | An open type family, for a declaration quote in a splice of this
+-- module.
+type family Loose a
 
 -- | The comment of a declaration of this module.
 mainCommented :: Int

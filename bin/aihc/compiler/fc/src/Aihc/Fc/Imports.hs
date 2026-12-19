@@ -1,12 +1,14 @@
 -- | Select and check the facts that a System FC program imports.
 module Aihc.Fc.Imports
-  ( addTupleImports,
+  ( addImportsOf,
+    addTupleImports,
     axiomReferences,
     declReferences,
     declTopReferences,
     exprReferences,
     emptyImports,
     importsForProgramLookup,
+    missingImports,
     pruneImports,
     referencesFromImports,
     restrictProgram,
@@ -81,6 +83,61 @@ restrictProgramWith available keep program =
     roots = foldl' (declRefs walks) Set.empty kept `Set.difference` declared
     needed = closeReferences available declared roots
     imports = mergeImports (programImports program) (importsForNames available needed)
+
+-- | The top-level names that the declarations of a program name, and
+-- that the program does not declare or import.
+--
+-- A program of the passes has an import for each name that it uses. A
+-- pass that copies a body from the interface of another module can bring
+-- a name that the program did not use before. This function finds such
+-- names.
+missingImports :: PackageId -> Program -> Set Name
+missingImports primPackage program = Set.filter (not . known) roots
+  where
+    known = isDeclaredOrImported program
+    walks = topWalksWithEquality (equalityRepNames primPackage)
+    roots = foldl' (declRefs walks) Set.empty (programDecls program)
+
+-- | Whether a program declares a name or has an import for it.
+isDeclaredOrImported :: Program -> Name -> Bool
+isDeclaredOrImported program = known
+  where
+    imports = programImports program
+    declared = Set.fromList (concatMap declaredNames (programDecls program))
+    known name =
+      Set.member name declared
+        || Map.member name (importHeaders imports)
+        || Map.member name (importSynonyms imports)
+        || Map.member name (importAxioms imports)
+        || Map.member name (importBinders imports)
+
+-- | Add the imports of the given names to a program, from an environment
+-- that has their facts. The facts of a name reach types and axioms. Each
+-- of these that the program does not have becomes an import too.
+--
+-- The environment can be much larger than the program, so the walk does
+-- work only for the names that it adds.
+addImportsOf :: TypeEnv -> Set Name -> Program -> Program
+addImportsOf available names program
+  | Set.null names = program
+  | otherwise = program {programImports = mergeImports (programImports program) (importsForNames available needed)}
+  where
+    known = isDeclaredOrImported program
+    needed = close Set.empty (Set.toList names)
+    close done pending =
+      case pending of
+        [] -> done
+        name : rest
+          | Set.member name done || known name -> close done rest
+          | otherwise -> close (Set.insert name done) (Set.toList (references name) <> rest)
+    -- The equations of a family come from the index of the environment,
+    -- and not from a walk of all its axioms.
+    references name =
+      foldMap typeReferences (Map.lookup name (teHeaders available))
+        <> foldMap typeReferences (Map.lookup name (teSynonyms available))
+        <> foldMap axiomReferences (Map.lookup name (teAxioms available))
+        <> foldMap typeReferences (Map.lookup name (teBinders available))
+        <> Set.fromList (map axiomName (Map.findWithDefault [] name (teFamilyAxioms available)))
 
 -- | The names that the roots reach, without the names the program
 -- declares. The type of an import reaches the types and the axioms that

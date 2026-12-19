@@ -39,6 +39,7 @@ tests =
       testCase "converts an equality and a type instance" equalityAndTypeInstanceTest,
       testCase "converts a data and a newtype declaration" dataDeclarationTest,
       testCase "converts a type synonym" typeSynonymTest,
+      testCase "converts a standalone kind signature" standaloneKindSignatureTest,
       testCase "converts a data and a newtype family instance" dataInstanceTest,
       testCase "converts a foreign import and a foreign export" foreignTest,
       testCase "converts a do expression, a comprehension, and an operator chain" statementsTest,
@@ -530,6 +531,17 @@ typeSynonymTest = do
     "a type synonym"
     (Right "type Pair a = (a, a)")
     (T.unwords . map render <$> declarationsFromTree tree)
+
+-- | A standalone kind signature, as the @genDefunSymbols@ splice of
+-- @singletons-th@ gives it.
+standaloneKindSignatureTest :: IO ()
+standaloneKindSignatureTest = do
+  let arrow argument result = TreeNode "AppT" [TreeNode "AppT" [TreeNode "ArrowT" [], argument], result]
+      tree = list [TreeNode "KiSigD" [name "Pair", arrow (TreeNode "VarT" [name "k"]) (TreeNode "VarT" [name "k"])]]
+  assertEqual
+    "a standalone kind signature"
+    (Right ["type Pair :: k -> k"])
+    (map render <$> declarationsFromTree tree)
 
 -- | A foreign import with a header and a C name in its entity, as the
 -- @genNative@ splice of @h-raylib@ gives it, and a foreign export.

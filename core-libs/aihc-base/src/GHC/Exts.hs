@@ -1,6 +1,7 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE PolyKinds #-}
 {-# LANGUAGE UnboxedTuples #-}
 
 module GHC.Exts
@@ -15,6 +16,12 @@ module GHC.Exts
     traceMarker#,
     traceBinaryEvent#,
     dataToTag#,
+    reallyUnsafePtrEquality,
+    unsafePtrEquality#,
+    eqStableName#,
+    sameArray#,
+    sameSmallArray#,
+    sameByteArray#,
     IsList (..),
     IsString (..),
     Char (..),
@@ -83,6 +90,7 @@ import GHC.Magic.Dict (WithDict (withDict))
 -- primitive operations of aihc only.
 import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#, aihcInfoSource#, compareInt#, dataToTagLarge#, dataToTagSmall#, divInt#, newDelayTVar#, stmAbort#, stmActive#, stmBegin#, stmCommit#)
 import GHC.Prim qualified as Prim (aihcAddWeakFinalizer#, aihcCompactAdd#, aihcCompactAddWithSharing#)
+import GHC.Prim.PtrEq (eqStableName#)
 import GHC.Ptr (FunPtr (..), Ptr (..))
 import GHC.Types (Any, Bool (..), Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), SPEC (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#, type (~~))
 import GHC.Word (Word (..))
@@ -96,6 +104,30 @@ compactAddWithSharing# = Prim.aihcCompactAddWithSharing# compactFailure
 
 compactFailure :: Any
 compactFailure = unsafeCoerce# (toException (CompactionFailed "The compact region requires immutable data."))
+
+-- | Compare the pointers of two lifted values of the same type.
+--
+-- GHC defines this function and the four functions after it in
+-- GHC.Prim.PtrEq. Here, they are in this module, because the core
+-- libraries of the released compiler must also compile this module.
+reallyUnsafePtrEquality :: a -> a -> Int#
+reallyUnsafePtrEquality = reallyUnsafePtrEquality#
+
+-- | Compare the pointers of two unlifted values.
+unsafePtrEquality# :: forall (a :: UnliftedType) (b :: UnliftedType). a -> b -> Int#
+unsafePtrEquality# = reallyUnsafePtrEquality#
+
+-- | Return 1# when the two arrays are the same object.
+sameArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). Array# a -> Array# a -> Int#
+sameArray# = unsafePtrEquality#
+
+-- | Return 1# when the two small arrays are the same object.
+sameSmallArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). SmallArray# a -> SmallArray# a -> Int#
+sameSmallArray# = unsafePtrEquality#
+
+-- | Return 1# when the two byte arrays are the same object.
+sameByteArray# :: ByteArray# -> ByteArray# -> Int#
+sameByteArray# = unsafePtrEquality#
 
 -- | An annotation for the SpecConstr optimization of GHC. aihc has no
 -- SpecConstr pass, so the annotation has no effect.
@@ -156,7 +188,8 @@ atomicModifyMutVar# reference modify state =
 -- the weak pointer. When the flag is @1#@, the function gets the environment
 -- and then the argument. When the flag is @0#@, it gets only the argument.
 -- The result is @1#@ on success and @0#@ when the weak pointer is dead.
--- 'finalizeWeak#' calls the function. The collector does not call it.
+-- 'finalizeWeak#' calls the function. After the key dies, the finalizer
+-- thread calls it.
 addCFinalizerToWeak# :: forall {l :: Levity} (b :: TYPE ('BoxedRep l)). Addr# -> Addr# -> Int# -> Addr# -> Weak# b -> State# RealWorld -> (# State# RealWorld, Int# #)
 addCFinalizerToWeak# function argument withEnvironment environment weak =
   Prim.aihcAddWeakFinalizer# weak finalize

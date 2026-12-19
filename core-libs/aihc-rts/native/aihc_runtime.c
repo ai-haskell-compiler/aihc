@@ -293,6 +293,8 @@ static uint64_t aihc_value_base_words(const AihcValue *value) {
     return aihc_byte_array_object_words(((const AihcByteArray *)value)->size);
   case AIHC_OBJECT_STABLE_NAME:
     return aihc_record_words(sizeof(AihcStableName));
+  case AIHC_OBJECT_WEAK:
+    return AIHC_WEAK_WORDS;
   case AIHC_OBJECT_THREAD:
     return aihc_record_words(sizeof(AihcThread));
   case AIHC_OBJECT_BLACKHOLE_WAITER:
@@ -919,6 +921,21 @@ int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
   case AIHC_OBJECT_STABLE_NAME:
     /* The collector processes the referent and lookup link as weak pointers. */
     return 1;
+  case AIHC_OBJECT_WEAK: {
+    /* The collector does not trace the key. It traces the value and the
+       finalizers of a live weak object through the weak lists. The
+       finalizers of a dead weak object stay alive until they run. */
+    AihcWeak *weak = (AihcWeak *)object;
+    if ((weak->state & AIHC_WEAK_STATE_MASK) == AIHC_WEAK_DEAD) {
+      if (weak->finalizer != 0) {
+        aihc_visit_slot(&weak->finalizer, visitor, context);
+      }
+      if (weak->foreign_finalizers != 0) {
+        aihc_visit_slot(&weak->foreign_finalizers, visitor, context);
+      }
+    }
+    return 1;
+  }
   case AIHC_OBJECT_THREAD: {
     /* The resumption and the transaction are roots of the capability, which
        aihc_visit_roots visits. The link of the run queue names another
@@ -2050,6 +2067,13 @@ void aihc_visit_machine_roots(AihcMachine *machine, uint64_t root_count,
   for (uint64_t index = 0; index < machine->transaction_timer_count; ++index) {
     machine->transaction_timers[index] = aihc_visit_pointer(
         machine->transaction_timers[index], visitor, context);
+  }
+  /* The dead weak objects keep their finalizers until a finalizer thread
+     runs them. */
+  aihc_visit_value(&machine->weak_dispatch, visitor, context);
+  for (uint64_t index = 0; index < machine->weak_queue_count; ++index) {
+    machine->weak_queue[index] =
+        aihc_visit_pointer(machine->weak_queue[index], visitor, context);
   }
   for (uint64_t index = 0; index < 3; ++index) {
     aihc_rts_set_root(
@@ -3424,6 +3448,7 @@ void aihc_stop_end(AihcCapability *capability) {
 }
 
 static void aihc_signal_start_handlers(AihcCapability *capability);
+static void aihc_weak_start_finalizers(AihcCapability *capability);
 
 /* Do the collection that a program asked for. The schedule calls this
    function at its safepoint. The roots of the capability are in its
@@ -3446,8 +3471,12 @@ static void aihc_serve_collection_request(AihcCapability *capability) {
   if (requested == 0) {
     return;
   }
-  aihc_gc_collect_generation(capability, (unsigned)(requested - 1), 0, NULL,
-                             NULL);
+  if (requested == 1) {
+    aihc_gc_collect_minor(capability, 0, NULL, NULL);
+  } else {
+    aihc_gc_collect_generation(capability, (unsigned)(requested - 1), 0, NULL,
+                               NULL);
+  }
   uint64_t done =
       __atomic_load_n(&machine->gc_request_served, __ATOMIC_RELAXED);
   while (done < served && !__atomic_compare_exchange_n(
@@ -3524,6 +3553,7 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
       (void)aihc_take_interrupt(capability, NULL);
     }
     aihc_signal_start_handlers(capability);
+    aihc_weak_start_finalizers(capability);
     (void)machine->io_backend->poll(capability, 0);
     if (capability->run_queue_head != NULL) {
       if (machine->workers_active) {
@@ -5191,9 +5221,12 @@ const AihcResume *aihc_replay_suspend(AihcCapability *capability,
     (void)capability->machine->io_backend->poll(capability, 0);
     aihc_take_inbox(capability);
     /* A returned safe call waits for the capability in the schedule. A
-       callback cannot suspend, so its thread continues. */
+       callback cannot suspend, so its thread continues. A collection that
+       found dead weak objects asks for this switch, and the schedule
+       starts the finalizer thread. */
     if ((capability->run_queue_head != NULL ||
-         __atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0) &&
+         __atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0 ||
+         aihc_weak_batch_waiting(capability->machine)) &&
         capability->callback_frames == NULL) {
       aihc_enqueue_thread(capability, current);
       return aihc_schedule(capability);
@@ -5231,9 +5264,12 @@ const AihcResume *aihc_eval_collect(AihcCapability *capability, uint64_t words,
     (void)capability->machine->io_backend->poll(capability, 0);
     aihc_take_inbox(capability);
     /* A returned safe call waits for the capability in the schedule. A
-       callback cannot suspend, so its thread continues. */
+       callback cannot suspend, so its thread continues. A collection that
+       found dead weak objects asks for this switch, and the schedule
+       starts the finalizer thread. */
     if ((capability->run_queue_head != NULL ||
-         __atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0) &&
+         __atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0 ||
+         aihc_weak_batch_waiting(capability->machine)) &&
         capability->callback_frames == NULL) {
       aihc_enqueue_thread(capability, current);
       return aihc_schedule(capability);
@@ -6034,8 +6070,9 @@ const AihcResume *aihc_continuation_resume(AihcCapability *capability,
 
 /* Start a thread that applies the action, with the given masking state.
    The caller reserved the words of the thread record. */
-static AihcThread *aihc_fork_masked(AihcCapability *capability,
-                                    AihcValue *action, uint8_t mask) {
+/* Make a thread that runs an action. The caller puts it on a queue. */
+static AihcThread *aihc_thread_start(AihcCapability *capability,
+                                     AihcValue *action, uint8_t mask) {
   if (capability->machine->thread_done_info == NULL) {
     aihc_fail("thread completion continuation is not initialized");
   }
@@ -6055,6 +6092,12 @@ static AihcThread *aihc_fork_masked(AihcCapability *capability,
   AihcValue *done = (AihcValue *)aihc_stack_base(stack);
   done->header = (AihcSlot)(uintptr_t)capability->machine->thread_done_info;
   aihc_suspend_apply(child, action, done);
+  return child;
+}
+
+static AihcThread *aihc_fork_masked(AihcCapability *capability,
+                                    AihcValue *action, uint8_t mask) {
+  AihcThread *child = aihc_thread_start(capability, action, mask);
   aihc_enqueue_thread(capability, child);
   return child;
 }
@@ -6174,6 +6217,37 @@ static void aihc_signal_start_handlers(AihcCapability *capability) {
                      NULL);
     (void)aihc_fork_masked(capability, capability->signal_dispatch,
                            AIHC_MASK_UNMASKED);
+  }
+}
+
+/* Start a finalizer thread when dead weak objects wait for their
+   finalizers and no finalizer thread runs. The thread takes the dead weak
+   objects one at a time, so one thread is sufficient. As in GHC, the thread
+   starts unmasked. */
+static void aihc_weak_start_finalizers(AihcCapability *capability) {
+  if (!aihc_weak_batch_wanted(capability->machine)) {
+    return;
+  }
+  /* The scheduler is a safepoint, thus the reservation can collect. The
+     collection moves the action, so the start reads it again. */
+  aihc_ensure_heap(capability, aihc_record_words(sizeof(AihcThread)), 0, NULL,
+                   NULL);
+  /* The thread goes to the front of the run queue. Thus a thread that
+     called performGC continues after the finalizers ran. As in
+     aihc_queue_append, a link between threads needs no barrier. */
+  AihcThread *child = aihc_thread_start(
+      capability, capability->machine->weak_dispatch, AIHC_MASK_UNMASKED);
+  child->next = capability->run_queue_head;
+  __atomic_store_n(&capability->run_queue_head, child, __ATOMIC_SEQ_CST);
+  if (capability->run_queue_tail == NULL) {
+    capability->run_queue_tail = child;
+  }
+  /* The collection asked for a switch only to start this thread. Without
+     this clear, the new thread stops at its first heap check, before its
+     finalizers run. A returned safe call keeps its switch. */
+  __atomic_store_n(&capability->context_switch, 0, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0) {
+    __atomic_store_n(&capability->context_switch, 1, __ATOMIC_SEQ_CST);
   }
 }
 

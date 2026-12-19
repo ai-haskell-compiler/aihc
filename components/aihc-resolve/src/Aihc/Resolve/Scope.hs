@@ -155,12 +155,13 @@ data Scope = Scope
     scopeTermConflicts :: Map.Map Text (Set Entity),
     -- | The same as 'scopeTermConflicts', for type names.
     scopeTypeConflicts :: Map.Map Text (Set Entity),
-    -- | The term entities of the imports that are methods of a class. An
-    -- import list can name a method without its class. The method stays
-    -- a method of its class, and an instance of the class can bind it.
-    -- Only 'filterImportSpec' adds entities, thus the exports do not have
-    -- them.
-    scopeMethodEntities :: Set Entity
+    -- | The class of each method entity that the scope knows. An import
+    -- list or an export list can give a method without its class. The
+    -- method stays a method of its class, and an instance of the class
+    -- can bind it. The exports keep the entry of each exported method that
+    -- their method lists do not give. The store keeps the exports, thus
+    -- the entries do not depend on the store.
+    scopeMethodClasses :: Map.Map Entity Entity
   }
   deriving (Eq, Generic)
 
@@ -227,6 +228,9 @@ data ExportEntry
   | -- | The associated type families of a class.
     ExportAssociatedTypes !Text ![Text]
   | ExportFixity !Text !OperatorFixity
+  | -- | The class of an exported method: the method entity, then the
+    -- class entity.
+    ExportMethodClass !Entity !Entity
   deriving (Eq, Show, Generic)
 
 instance NFData ExportEntry
@@ -241,7 +245,8 @@ exportsEntries (Exports scope) =
       [ExportRecordFields name members | (name, members) <- Map.toAscList (scopeRecordFields scope)],
       [ExportMethods name members | (name, members) <- Map.toAscList (scopeMethods scope)],
       [ExportAssociatedTypes name members | (name, members) <- Map.toAscList (scopeAssociatedTypes scope)],
-      [ExportFixity name fixity | (name, fixity) <- Map.toAscList (scopeFixities scope)]
+      [ExportFixity name fixity | (name, fixity) <- Map.toAscList (scopeFixities scope)],
+      [ExportMethodClass method resolvedClass | (method, resolvedClass) <- Map.toAscList (scopeMethodClasses scope)]
     ]
 
 -- | The exports that some facts describe.
@@ -257,6 +262,7 @@ exportsFromEntries = Exports . List.foldl' add emptyScope
         ExportMethods name members -> scope {scopeMethods = Map.insert name members (scopeMethods scope)}
         ExportAssociatedTypes name members -> scope {scopeAssociatedTypes = Map.insert name members (scopeAssociatedTypes scope)}
         ExportFixity name fixity -> scope {scopeFixities = Map.insert name fixity (scopeFixities scope)}
+        ExportMethodClass method resolvedClass -> scope {scopeMethodClasses = Map.insert method resolvedClass (scopeMethodClasses scope)}
 
 -- | The terms a module exports, by name.
 exportedTerms :: Exports -> Map.Map Text Entity
@@ -557,10 +563,24 @@ resolvedExportTerm export name =
 
 exportedScopeFor :: Package -> ModuleExports -> [Extension] -> Module -> Maybe [ExportSpec] -> Scope
 exportedScopeFor package exports extensions modu =
-  withoutConflicts . \case
+  withExportedMethodClasses . withoutConflicts . \case
     Nothing -> withInstanceFamilies ownScope
     Just specs -> withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (List.foldl' unionScope emptyScope (map exportSpecScope specs))))
   where
+    -- Each exported method keeps its class, also when the exports do not
+    -- give the class. For example, @module Grow (grow) where import Cls@
+    -- exports the method grow without its class. A qualified import, as in
+    -- @module Grow (Q.grow) where import qualified Cls as Q@, gives the
+    -- class of the method too. The exports keep only the
+    -- entries that their method lists do not give.
+    withExportedMethodClasses scope =
+      scope
+        { scopeMethodClasses =
+            Map.restrictKeys
+              (Map.unions (map methodClasses (ownScope : imported : Map.elems (scopeQualifiedModules imported))))
+              (Set.fromList (Map.elems (scopeTerms scope)))
+              `Map.difference` listedMethodClasses scope
+        }
     (ownScope, imported) = ownAndImportedScopes package exports extensions modu
     availableScope = ownScope `combineScope` imported
 
@@ -1498,6 +1518,22 @@ matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports
           current
       | otherwise = entries
 
+-- | The class of each method entity that a scope knows: the entries of the
+-- scope and the methods of each class that the scope gives.
+methodClasses :: Scope -> Map.Map Entity Entity
+methodClasses scope = scopeMethodClasses scope `Map.union` listedMethodClasses scope
+
+-- | The class of each method that a method list of the scope gives.
+listedMethodClasses :: Scope -> Map.Map Entity Entity
+listedMethodClasses scope =
+  Map.fromList
+    [ (method, resolvedClass)
+    | (className, methods) <- Map.toList (scopeMethods scope),
+      Just resolvedClass <- [Map.lookup className (scopeTypes scope)],
+      methodName <- methods,
+      Just method <- [Map.lookup methodName (scopeTerms scope)]
+    ]
+
 filterImportSpec :: Maybe ImportSpec -> Scope -> Scope
 filterImportSpec maybeSpec exported =
   case maybeSpec of
@@ -1572,7 +1608,7 @@ filterImportSpec maybeSpec exported =
               -- The exported scope of a module has no conflicts.
               scopeTermConflicts = Map.empty,
               scopeTypeConflicts = Map.empty,
-              scopeMethodEntities = scopeMethodEntities scope
+              scopeMethodClasses = scopeMethodClasses scope
             }
     Just ImportSpec {importSpecHiding = True, importSpecItems} ->
       let hiddenTypes = Set.fromList (allowedTypeNames scope importSpecItems)
@@ -1595,22 +1631,11 @@ filterImportSpec maybeSpec exported =
               scopeFixities = Map.withoutKeys (scopeFixities scope) hiddenFixities
             }
   where
-    -- The exports of the module give the methods of each exported class.
-    -- Keep these method entities before the import list removes the
+    -- Keep the class of each method before the import list removes the
     -- class, so that an import of a method without its class keeps the
     -- method. For example, carray imports unsafeRead from Data.Array.Base
     -- and the class MArray from Data.Array.MArray.
-    scope =
-      exported
-        { scopeMethodEntities =
-            scopeMethodEntities exported
-              `Set.union` Set.fromList
-                [ entity
-                | methods <- Map.elems (scopeMethods exported),
-                  method <- methods,
-                  Just entity <- [Map.lookup method (scopeTerms exported)]
-                ]
-        }
+    scope = exported {scopeMethodClasses = methodClasses exported}
     bareHiddenConstructor item =
       case item of
         ImportSourceSpan _ sub -> bareHiddenConstructor sub
@@ -1704,7 +1729,7 @@ moduleKey :: Module -> Text
 moduleKey modu = fromMaybe (T.pack "Main") (moduleName modu)
 
 emptyScope :: Scope
-emptyScope = Scope Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Set.empty
+emptyScope = Scope Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
 
 -- | Scope containing fixed Haskell names that are always available.
 --
@@ -1728,7 +1753,7 @@ builtinScope =
       scopeQualifiedModules = Map.empty,
       scopeTermConflicts = Map.empty,
       scopeTypeConflicts = Map.empty,
-      scopeMethodEntities = Set.empty
+      scopeMethodClasses = Map.empty
     }
   where
     mkBuiltinType n = (n, EntitySyntax)
@@ -1794,7 +1819,7 @@ mergeScopes conflicts left right =
       -- 5.5.1), thus combine the two qualified scopes. A name that the two
       -- give different entities is ambiguous after the qualifier.
       scopeQualifiedModules = Map.unionWith combineScope (scopeQualifiedModules left) (scopeQualifiedModules right),
-      scopeMethodEntities = scopeMethodEntities left `Set.union` scopeMethodEntities right
+      scopeMethodClasses = scopeMethodClasses left `Map.union` scopeMethodClasses right
     }
   where
     -- Two scopes can have constructors for the same data family, for
@@ -1956,7 +1981,7 @@ filterScopeByNames keep scope =
       scopeQualifiedModules = scopeQualifiedModules scope,
       scopeTermConflicts = Map.filterWithKey (\name _ -> keep name) (scopeTermConflicts scope),
       scopeTypeConflicts = Map.filterWithKey (\name _ -> keep name) (scopeTypeConflicts scope),
-      scopeMethodEntities = scopeMethodEntities scope
+      scopeMethodClasses = scopeMethodClasses scope
     }
 
 resolveFixityName :: Scope -> Name -> OperatorFixity
