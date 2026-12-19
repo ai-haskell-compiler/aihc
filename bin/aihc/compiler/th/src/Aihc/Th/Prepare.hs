@@ -21,11 +21,12 @@ module Aihc.Th.Prepare
 where
 
 import Aihc.Parser.Instances.Data ()
-import Aihc.Parser.Syntax (Expr, ImportDecl (..), Module (..), Name (..), SourceSpan, UnqualifiedName (..), moduleName)
+import Aihc.Parser.Syntax (Decl (..), Expr, ImportDecl (..), Module (..), Name (..), SourceSpan, UnqualifiedName (..), moduleName)
 import Aihc.Resolve
   ( Builtins,
     ModuleExports,
     ModuleUnit (..),
+    Package (..),
     PreparedUnit,
     ResolveFailure,
     ResolvedModule (..),
@@ -40,12 +41,13 @@ import Aihc.Resolve
     spliceBodyUses,
     ownPackageImport,
   )
-import Aihc.Resolve.Types (GlobalName (..), PackageId (..), decodeExactText, exactNameText)
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace, decodeExactText, exactNameText)
 import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, moduleHasQuote, quoteAlias, renameQuotedPackage)
 import Aihc.Th.Splices (Splice (..), expressionHasSplice, moduleSpliceSpans, moduleSplices, quasiQuoteSplices)
 import Aihc.Th.Walk (gmapT)
 import Data.Data (Data)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Text (Text)
 import Data.Typeable (eqT, (:~:) (Refl))
@@ -122,10 +124,37 @@ prepareSplices builtinScope exports unit imports =
     -- their quotes before the splice module gets them.
     resolvedBodies = resolveSpliceBodies builtinScope exports boundUnit (map spliceBody splices)
     desugared =
-      zipWith
-        (\splice resolved -> withBody splice (desugarSpliceBody localNames (spliceBody splice) resolved))
+      zipWith3
+        (\splice below resolved -> withBody splice (desugarSpliceBody localNames (if below then Just ownName else Nothing) (spliceBody splice) resolved))
         splices
+        (belowDeclarationSplice bound)
         resolvedBodies
+    -- A name that a declaration splice above declares is a top-level name
+    -- of the module.
+    ownName :: ResolutionNamespace -> Text -> GlobalName
+    ownName namespace text =
+      GlobalName
+        { globalNameText = text,
+          globalNamePackage = packageId (moduleUnitPackage unit),
+          globalNameModule = fromMaybe "Main" (moduleName original),
+          globalNameNamespace = namespace
+        }
+
+-- | For each splice of 'moduleSplices', whether a top-level declaration
+-- splice is above the top-level declaration of the splice.
+belowDeclarationSplice :: Module -> [Bool]
+belowDeclarationSplice modu =
+  concat
+    [ replicate (length (moduleSplices modu {moduleDecls = [decl]})) below
+    | (below, decl) <- zip (scanl (||) False (map isDeclarationSplice decls)) decls
+    ]
+  where
+    decls = moduleDecls modu
+    isDeclarationSplice decl =
+      case decl of
+        DeclSourceSpan _ inner -> isDeclarationSplice inner
+        DeclSplice _ -> True
+        _ -> False
 
 spliceBody :: Splice -> Expr
 spliceBody splice =

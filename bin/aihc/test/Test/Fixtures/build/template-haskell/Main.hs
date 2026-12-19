@@ -20,7 +20,7 @@ import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedParsed, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
-import Groups (groupAnswer)
+import Groups (groupAnswer, made, madeName)
 import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerCommented, lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
@@ -748,6 +748,8 @@ main = do
   -- A name of a declaration group does not name a declaration of a group
   -- below it.
   print groupAnswer
+  -- A splice quotes a type that a declaration splice above it declares.
+  putStrLn (madeName <> seq made "")
 
 -- | A class with an associated type family and a method, for a
 -- declaration quote in a splice of this module.
