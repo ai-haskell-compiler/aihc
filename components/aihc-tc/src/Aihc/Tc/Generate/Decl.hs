@@ -2913,6 +2913,15 @@ tcInstanceDeclBodies decl =
 tyVarScope :: [TyVarId] -> Map Text (TyVarId, TcType)
 tyVarScope tyVars = Map.fromList [(tvName tyVar, (tyVar, tvKind tyVar)) | tyVar <- tyVars]
 
+-- | Zonk the kinds of the binders of a type scheme.
+zonkSchemeKinds :: TypeScheme -> TcM TypeScheme
+zonkSchemeKinds (Scheme inferred specified predicates body) =
+  Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> pure predicates <*> pure body
+  where
+    zonkBinder tyVar = do
+      kind <- zonkKind (tvKind tyVar)
+      pure (setTyVarKind kind tyVar)
+
 instanceMethodSignatures :: [InstanceDeclItem] -> Map Text Type
 instanceMethodSignatures = Map.fromList . concatMap collect
   where
@@ -2938,7 +2947,12 @@ instanceMethodScope instanceScope signatures name givens (ForAll _ predicates ex
         (arguments, result, arityMatches, arityCts) <- splitMatchType signatureType matches
         checked <- withGivenPredicates (givens <> signaturePredicates) (mapM (tcMatchEquation Nothing arguments result) arityMatches)
         solveInstanceBodyConstraints (givens <> signaturePredicates) ((arityCts, []) : [(cts, impls) | (_, cts, impls) <- checked])
-      instantiated <- instantiateWithArgs scheme
+      -- The kind of a binder without a kind annotation is a meta variable,
+      -- which the kind check of the signature can solve to a kind with
+      -- another binder. In @forall z (k :: z -> Type) q. D k q -> Maybe
+      -- ()@, the kind of @q@ is then @z -> Type@. The instantiation must
+      -- replace that @z@ too, thus it needs the zonked kinds.
+      instantiated <- instantiateWithArgs =<< zonkSchemeKinds scheme
       evidence <- freshEvVar
       let span' = surfaceTypeSpan signature
           origin = SigOrigin span'

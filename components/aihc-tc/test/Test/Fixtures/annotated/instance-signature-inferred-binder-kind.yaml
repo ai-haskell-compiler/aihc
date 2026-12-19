@@ -1,0 +1,40 @@
+annotated:
+- |-
+  {-# LANGUAGE InstanceSigs, KindSignatures, PolyKinds, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Types (Type)
+  data D (k :: z -> Type) (q :: z -> Type) = D
+       │                                     └─ type: ∀ z k q. D k q
+       └─ type: (z → Type) → (z → Type) → Type
+  data P a = P
+       │     └─ type: ∀ k0 a. P a
+       └─ type: k0 → Type
+  class C t where
+  └─ class methods: m ∷ ∀ k0 t k q. (C t) ⇒ D k q → t ()
+    m :: D k q -> t ()
+  instance C P where
+  └─ $fCP ∷ () ⇒ C P
+    m :: forall z (k :: z -> Type) q. D k q -> P ()
+    m _ = P
+    │ │   └─ type: P (); type-args: Type, ()
+    │ └─ type: D k q
+    └─ m ∷ ∀ k0 k q. D k q → P ()
+extensions:
+- InstanceSigs
+- KindSignatures
+- PolyKinds
+- ScopedTypeVariables
+modules:
+- |
+  {-# LANGUAGE InstanceSigs, KindSignatures, PolyKinds, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Types (Type)
+  data D (k :: z -> Type) (q :: z -> Type) = D
+  data P a = P
+  class C t where
+    m :: D k q -> t ()
+  instance C P where
+    m :: forall z (k :: z -> Type) q. D k q -> P ()
+    m _ = P
+reason: an instance signature binder without a kind annotation gets its kind from another binder, as q gets z -> Type from k; the check of the signature must instantiate z in that kind too; reduced from reflex Reflex.Profiled
+status: pass
