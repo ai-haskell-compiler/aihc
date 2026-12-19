@@ -129,6 +129,7 @@ import Aihc.Cli.BuildStamp
     writeRecord,
     writeStamp,
   )
+import Aihc.Cli.BuiltinTool (Hsc2hsSource (..), builtinHsc2hs)
 import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments, noCapiStubOptions)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget, compilerHeaderIdentity, ensureCompilerHeaders, hostPlatformMacros)
 import Aihc.Cli.Hackage (defaultHackageSource)
@@ -770,6 +771,12 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- package: its @c-sources@, the wrappers of its @capi@ imports and
     -- @hsc2hs@.
     compileHeaderDirectory :: !FilePath,
+    -- | Where hsc2hs comes from, as @--hsc2hs@ asks. The variable
+    -- @AIHC_HSC2HS@ applies with each value.
+    compileHsc2hs :: !Hsc2hsSource,
+    -- | Do not use the network, as @--offline@ asks. Then aihc does not
+    -- download its hsc2hs.
+    compileOffline :: !Bool,
     compileVerbose :: String -> IO (),
     -- | Where the timing lines of @--print-timings@ go. Nothing when the
     -- build prints no timings: then no step is forced only to time it.
@@ -1156,6 +1163,8 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileTarget = target,
         compileCodeModel = Wasm.Static,
         compileHeaderDirectory = headerDirectory,
+        compileHsc2hs = Hsc2hsBuiltin,
+        compileOffline = False,
         compileVerbose = const (pure ()),
         compilePrintTimings = Nothing,
         compileTimingReport = Nothing,
@@ -7614,7 +7623,7 @@ hscDriverSource mains =
 -- of the generated trees that hold the @.chi@ files of its imports.
 preprocessorCommand :: ModuleCompileConfig -> Preprocessor -> HackageCabal.CCompileInfo -> HackageCabal.FileInfo -> FilePath -> FilePath -> [FilePath] -> IO (FilePath, [String])
 preprocessorCommand config preprocessor cInfo file output macrosPath importRoots = do
-  executable <- preprocessorExecutable preprocessor
+  executable <- preprocessorExecutable config preprocessor
   arguments <-
     case preprocessor of
       C2hs -> c2hsArguments config cInfo file output macrosPath importRoots
@@ -7734,14 +7743,37 @@ targetRunsOnHost target = target == Llvm || Just target == hostNativeTarget
 
 -- | Where a preprocessor's executable is: the environment variable named
 -- for it, or else the search path.
-preprocessorExecutable :: Preprocessor -> IO FilePath
-preprocessorExecutable preprocessor = do
+--
+-- hsc2hs is different. Without the variable, and with @--hsc2hs=builtin@,
+-- aihc uses its own hsc2hs and downloads it the first time. A host that
+-- has no hsc2hs of aihc uses the search path. See "Aihc.Cli.BuiltinTool".
+preprocessorExecutable :: ModuleCompileConfig -> Preprocessor -> IO FilePath
+preprocessorExecutable config preprocessor = do
   let name = preprocessorToolName preprocessor
       variable = preprocessorEnvironmentVariable preprocessor
   override <- lookupEnv variable
   case override of
     Just path | not (null path) -> pure path
-    _ -> do
+    _
+      | preprocessor == Hsc2hs,
+        compileHsc2hs config == Hsc2hsBuiltin -> do
+          builtin <- builtinHsc2hs (compileOffline config) (progressReport (compileProgress config) . ProgressLog)
+          case builtin of
+            Just (Right path) -> pure path
+            Just (Left reason) ->
+              ioError
+                ( userError
+                    ( "The package has a source that needs hsc2hs, and aihc cannot get its own hsc2hs. "
+                        <> reason
+                        <> " To use the hsc2hs on the PATH, give --hsc2hs=system, or name an hsc2hs with "
+                        <> variable
+                        <> "."
+                    )
+                )
+            Nothing -> searchPath name variable
+      | otherwise -> searchPath name variable
+  where
+    searchPath name variable = do
       found <- findExecutable name
       case found of
         Just path -> pure path

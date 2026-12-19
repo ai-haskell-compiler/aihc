@@ -24,19 +24,31 @@ import Data.Maybe (fromMaybe)
 import Data.String (fromString)
 import Network.HTTP.Client
   ( HttpException (InvalidUrlException),
+    Manager,
     Request (method, requestBody, requestHeaders, responseTimeout),
     RequestBody (RequestBodyBS),
     brRead,
     httpLbs,
+    managerSetMaxHeaderLength,
     parseRequest,
     responseBody,
     responseStatus,
     responseTimeoutMicro,
     withResponse,
   )
-import Network.HTTP.Client.TLS (getGlobalManager)
+import Network.HTTP.Client.TLS (newTlsManagerWith, tlsManagerSettings)
 import Network.HTTP.Types.Status (Status, statusCode)
 import System.IO (IOMode (WriteMode), withBinaryFile)
+import System.IO.Unsafe (unsafePerformIO)
+
+-- | The connection manager of all requests. It uses TLS and the proxy of
+-- the environment, as the global manager of http-client-tls does. The
+-- default limit of http-client for one header line is 4096 bytes. GitHub
+-- answers a release download with a @Content-Security-Policy@ header that
+-- is longer, so this manager accepts header lines of up to 64 KiB.
+sharedManager :: Manager
+sharedManager = unsafePerformIO (newTlsManagerWith (managerSetMaxHeaderLength 65536 tlsManagerSettings))
+{-# NOINLINE sharedManager #-}
 
 -- | How many times a request is made again after a failure that can pass.
 retryCount :: Int
@@ -53,7 +65,7 @@ retryDelays = take retryCount (iterate (* 2) 1000000)
 httpGet :: String -> IO (Either String LBS.ByteString)
 httpGet url = do
   result <- trySync $ do
-    manager <- getGlobalManager
+    let manager = sharedManager
     request <- parseRequest url
     withRetries url $ do
       response <- httpLbs request manager
@@ -69,7 +81,7 @@ httpGet url = do
 httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, LBS.ByteString))
 httpRequest requestMethod url headers body = do
   result <- trySync $ do
-    manager <- getGlobalManager
+    let manager = sharedManager
     request <- parseRequest url
     let full =
           request
@@ -90,7 +102,7 @@ httpRequest requestMethod url headers body = do
 -- the file in an unspecified state.
 httpGetToFile :: String -> FilePath -> IO ()
 httpGetToFile url path = do
-  manager <- getGlobalManager
+  let manager = sharedManager
   request <- parseRequest url
   let patient = request {responseTimeout = responseTimeoutMicro (300 * 1000 * 1000)}
   answer <- withRetries url $

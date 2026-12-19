@@ -7,11 +7,12 @@ where
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity)
 import Aihc.Cli.Build (runBuildWith)
 import Aihc.Cli.BuildTool (withBuildTools)
+import Aihc.Cli.BuiltinTool (Hsc2hsSource)
 import Aihc.Cli.Cache (runCache)
 import Aihc.Cli.Coverage (runCoverage)
 import Aihc.Cli.Install (ModuleCompileConfig (..), runInstallWith)
 import Aihc.Cli.Link (runLinkExe)
-import Aihc.Cli.Options (Command (..), NativeSplicePackage, SpliceOptions (..), parseCommandIO)
+import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), NativeSplicePackage, PlanOptions (..), RunOptions (..), SpliceOptions (..), TestOptions (..), parseCommandIO)
 import Aihc.Cli.Plan (runPlan)
 import Aihc.Cli.Repl (runReplWith)
 import Aihc.Cli.Run (runRun)
@@ -59,23 +60,28 @@ instance Exception Terminated where
   fromException = asyncExceptionFromException
 
 runCommand :: Command -> IO ()
-runCommand (CmdBuild splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runBuildWith (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
+runCommand (CmdBuild splices warnings hsc2hs opts) = warnNativeSplices (spliceNativePackages splices) >> runBuildWith (withBuildTools (withHsc2hs hsc2hs (planOffline (buildPlanOptions opts)) . withWarningOptions warnings . withSpliceOptions splices)) opts
 runCommand (CmdCache opts) = runCache opts
 runCommand (CmdCoverage opts) = runCoverage opts
-runCommand (CmdInstall splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runInstallWith (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
+runCommand (CmdInstall splices warnings hsc2hs opts) = warnNativeSplices (spliceNativePackages splices) >> runInstallWith (withBuildTools (withHsc2hs hsc2hs (planOffline (installPlanOptions opts)) . withWarningOptions warnings . withSpliceOptions splices)) opts
 runCommand (CmdLinkExe opts) = runLinkExe opts
 runCommand (CmdPlan opts) = runPlan opts
 runCommand (CmdRepl opts) = runReplWith (withBuildTools withSandboxedSplices) opts
-runCommand (CmdRun splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runRun (show splices <> show warnings) (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
+runCommand (CmdRun splices warnings hsc2hs opts) = warnNativeSplices (spliceNativePackages splices) >> runRun (show splices <> show warnings <> show hsc2hs) (withBuildTools (withHsc2hs hsc2hs (planOffline (buildPlanOptions (runBuildOptions opts))) . withWarningOptions warnings . withSpliceOptions splices)) opts
 runCommand CmdVersion = do
   identity <- compilerBuildIdentity
   putStrLn ("aihc " <> aihcVersion)
   putStrLn ("compiler identity: " <> identity)
-runCommand (CmdTest splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runTest (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
+runCommand (CmdTest splices warnings hsc2hs opts) = warnNativeSplices (spliceNativePackages splices) >> runTest (withBuildTools (withHsc2hs hsc2hs (planOffline (testPlanOptions opts)) . withWarningOptions warnings . withSpliceOptions splices)) opts
 
 -- | Give the warning flags of the command line to the build.
 withWarningOptions :: WarningOptions -> ModuleCompileConfig -> ModuleCompileConfig
 withWarningOptions warnings config = config {compileWarningOptions = warnings}
+
+-- | Give the choice of the hsc2hs to the build, and tell it whether it can
+-- use the network to download its own hsc2hs.
+withHsc2hs :: Hsc2hsSource -> Bool -> ModuleCompileConfig -> ModuleCompileConfig
+withHsc2hs source offline config = config {compileHsc2hs = source, compileOffline = offline}
 
 -- | Tell the user that the splices of the packages have no sandbox.
 warnNativeSplices :: [NativeSplicePackage] -> IO ()
