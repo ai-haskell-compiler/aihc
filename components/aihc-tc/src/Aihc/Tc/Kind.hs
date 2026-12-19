@@ -64,7 +64,8 @@ import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reduceTypeFamilies)
 import Aihc.Tc.Syntax
-  ( BuiltinCon (..),
+  ( ArrowKind (..),
+    BuiltinCon (..),
     ForallTelescope (..),
     ForallVis (..),
     Name (..),
@@ -501,7 +502,15 @@ convertNonSynonymTypeWithKinds tvEnv ty = do
           Just variable -> inferTypeVariable tvEnv variable
           Nothing -> inferTypeConstructor name
       applySurfaceTypeArguments tvEnv operator [lhs, rhs]
-    TFun _ a b -> do
+    TFun arrow a b -> do
+      -- The multiplicity of @a %m -> b@ has the kind 'Multiplicity'. The
+      -- type of the arrow does not keep it, but its kind can fix the kind
+      -- of a variable, as @p@ in @forall p. a %p -> b@.
+      case arrow of
+        ArrowExplicit multiplicity -> do
+          (_, multiplicityKind) <- convertSurfaceTypeWithKinds tvEnv multiplicity
+          unifyKindsAt (surfaceTypeSpan multiplicity) (TcTyCon (kindsTyCon kinds "Multiplicity" 0) []) multiplicityKind
+        _ -> pure ()
       -- Convert both sides before an open kind becomes 'Type'. The result
       -- can fix the kind of a variable in the argument: in
       -- @b -> EitherVoid# a b@, the kind of @b@ is the unlifted kind that
@@ -2285,7 +2294,7 @@ freeTypeVars = nub . go
     go (TTypeApp f a) = go f ++ go a
     go (TInfix lhs name promotion rhs) =
       go lhs ++ maybe [] (pure . unqualifiedNameText) (typeVariableOperator name promotion) ++ go rhs
-    go (TFun _ a b) = go a ++ go b
+    go (TFun arrow a b) = arrowVars arrow ++ go a ++ go b
     go (TTuple _ _ _ args) = concatMap go args
     go (TUnboxedSum args) = concatMap go args
     go (TList _ _ args) = concatMap go args
@@ -2305,6 +2314,11 @@ freeTypeVars = nub . go
         boundNames = Set.fromList (map tyVarBinderName binders)
     go _ = []
     binderKindVars binder = maybe [] go (tyVarBinderKind binder)
+    -- The multiplicity of @a %m -> b@ can be the only use of @m@.
+    arrowVars arrow =
+      case arrow of
+        ArrowExplicit multiplicity -> go multiplicity
+        _ -> []
 
 splitContext :: Type -> ([Type], Type)
 splitContext (TSourceSpan _ inner) = splitContext inner

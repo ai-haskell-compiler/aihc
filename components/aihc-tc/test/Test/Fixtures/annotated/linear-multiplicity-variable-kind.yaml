@@ -1,0 +1,14 @@
+extensions: [LinearTypes]
+modules:
+- |
+  {-# LANGUAGE GADTs, KindSignatures, LinearTypes, PolyKinds, RankNTypes, ScopedTypeVariables, TypeApplications #-}
+  module Test where
+  data Same (a :: k) (b :: k) where
+    Same :: Same a a
+  same :: forall a b. Same a b
+  same = same
+  cast :: forall a b p q. (a %p-> b) %1-> (a %q-> b)
+  cast f = case same @p @q of
+    Same -> f
+status: pass
+reason: 'A variable that occurs only as the multiplicity of an arrow has the kind Multiplicity. Thus p and q have the same kind, and same @p @q is correct.'
