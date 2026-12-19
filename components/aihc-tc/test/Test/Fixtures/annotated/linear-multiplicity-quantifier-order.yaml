@@ -1,0 +1,13 @@
+extensions: [LinearTypes]
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, LinearTypes, PolyKinds, TypeApplications #-}
+  module Test where
+  import GHC.Types (Int, Multiplicity (One))
+  data Proxy (t :: k) = Proxy
+  f :: a %m -> Proxy m -> a
+  f x _ = x
+  g :: Int -> Int
+  g y = f @Int @'One y Proxy
+status: pass
+reason: 'The implicit quantifiers of f are a and then m, as in GHC. The argument of an arrow comes before its multiplicity.'

@@ -1,0 +1,10 @@
+extensions: [LinearTypes, PartialTypeSignatures]
+modules:
+- |
+  {-# LANGUAGE LinearTypes, PartialTypeSignatures #-}
+  module Test where
+  import GHC.Types (Int)
+  f :: Int %_ -> Int
+  f x = x
+status: pass
+reason: 'A wildcard multiplicity has the kind Multiplicity.'
