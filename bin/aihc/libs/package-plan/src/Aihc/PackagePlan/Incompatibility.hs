@@ -39,7 +39,11 @@ knownIncompatibilities =
   [ known "recaptcha ==0.1.*" "xhtml <3000.3",
     -- hledger 2.0 uses the MonadThrow forms of mkQueryKey and
     -- mkQueryValue. modern-uri 1.0 removed these forms.
-    known "hledger ==2.0" "modern-uri <1"
+    known "hledger ==2.0" "modern-uri <1",
+    -- semialign 1.4 made Unzip a superclass of Semialign. subcategories
+    -- derives Semialign for CZippy without Unzip, and it uses Unzip f
+    -- as if it gives Zip f.
+    known "subcategories <=0.2.1.2" "semialign <1.4"
   ]
   where
     known package dependency =
