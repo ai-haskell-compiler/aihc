@@ -1,0 +1,24 @@
+extensions: [GADTs, RankNTypes]
+modules:
+- |
+  {-# LANGUAGE GADTs, RankNTypes #-}
+  module Test where
+  data Int = I
+  data Bool = True | False
+  data Prompt r where
+    PInt :: Prompt Int
+    PBool :: Prompt Bool
+  dflt :: Prompt r -> r
+  dflt PInt = I
+  dflt PBool = False
+  fight :: (forall r. Prompt r -> r) -> Int
+  fight f = f PInt
+  t :: Int
+  t = fight cheat
+    where
+      cheat p = case p of
+        PInt -> I
+        _ -> dflt p
+typechecks: [true]
+status: pass
+reason: The branch PInt leaves the equality b ~ Int for the result type b of cheat. The last branch fixes b to the index a of p. The given a ~ Int of PInt then proves the equality. Thus cheat is generalized to forall a. Prompt a -> a, as in GHC.

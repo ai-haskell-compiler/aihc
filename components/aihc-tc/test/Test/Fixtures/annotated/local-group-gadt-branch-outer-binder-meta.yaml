@@ -1,0 +1,29 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Int = I
+  data Str = S
+  data Tag = T
+  data Run a = Run
+  data Prompt r where
+    PInt :: Prompt Int
+    PStr :: Prompt Str
+  failRun :: Tag -> Run a
+  failRun _ = Run
+  pureRun :: a -> Run a
+  pureRun _ = Run
+  pick :: x -> x -> x
+  pick x _ = x
+  answer :: Tag -> Prompt r -> Run r
+  answer tag p =
+    let unscheduled o = failRun (pick tag o)
+     in case p of
+          PStr ->
+            let announce = pick (pureRun S) (unscheduled tag)
+             in announce
+          _ -> unscheduled tag
+typechecks: [true]
+status: pass
+reason: The group of announce is in the branch PStr, which gives r ~ Str. That group must not fix the result type of the monomorphic binder unscheduled to Str. The last branch fixes it to r, and the given then proves the use in PStr, as in GHC.

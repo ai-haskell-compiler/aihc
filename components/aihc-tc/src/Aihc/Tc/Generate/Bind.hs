@@ -85,6 +85,7 @@ import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (defaultTypeSchemeKinds, zonkImplicitParamPred, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, (<=<))
+import Data.Containers.ListUtils (nubOrd)
 import Data.Either (isRight)
 import Data.Graph qualified as Graph
 import Data.List (mapAccumL, partition)
@@ -461,11 +462,23 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
         -- use @showText v@ with @v :: a@ fixes @t := a@, and the given
         -- @a ~ Text@ then proves the equality. Thus the group stays
         -- monomorphic.
-        leftBranchEquality = any branchEquality bindingCts
+        (branchEqualities, otherBindingCts) = partition branchEquality bindingCts
         branchEquality ct = case ctPred ct of
           EqPred {} -> not (null (ctBranchGivens ct))
           _ -> False
-    if shouldGen && not leftBranchEquality
+    -- A branch equality can get its proof from its own givens after the
+    -- equalities without givens of the group. Then it fixes no meta
+    -- variable, and the group is generalized, as in GHC. In @cheat p =
+    -- case p of PInt -> 1; _ -> dflt p@ with @dflt :: Prompt r -> r@, the
+    -- last branch fixes the result type @b@ to the index @a@ of @p@. The
+    -- branch equality @b ~ Int@ is then @a ~ Int@, and the given @a ~ Int@
+    -- of the first branch proves it. Thus @cheat :: forall a. Prompt a ->
+    -- a@.
+    branchEqualitiesProved <-
+      if not shouldGen || null branchEqualities
+        then pure (null branchEqualities)
+        else proveBranchEqualities otherBindingCts branchEqualities
+    if shouldGen && branchEqualitiesProved
       then do
         solveResult <- solveConstraints bindingCts
         residuals <- partitionLocalResiduals (Map.keysSet shapes) binderSet placeholderMap groups binders solveResult
@@ -496,10 +509,23 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
             -- <- isA t = withHead x where withHead h = keep value@, the
             -- given @s ~ A@ would otherwise fix the result of @withHead@
             -- to @A@, not to @s@.
-            let (groupEqualities, otherGroupCts) = partition plainEquality bindingCts
-                plainEquality ct = case ctPred ct of
-                  EqPred {} -> null (ctBranchGivens ct)
+            --
+            -- An equality that mentions a meta variable of an enclosing
+            -- monomorphic local binder waits. The group can be in a GADT
+            -- branch, and such a branch does not fix that meta variable
+            -- (see 'solvePatternBranch'). In @let u o = failWith (k o) in
+            -- case p of PStr -> let a = ... Nothing -> u [] ... in a; _ ->
+            -- u []@, the group of @a@ would otherwise fix the result type
+            -- of @u@ to @String@ under the given @r ~ String@. The last
+            -- branch fixes it to @r@.
+            outerTypes <- monoLocalBinderTypes >>= mapM zonkType
+            let outerMetas = Set.fromList (concatMap collectMetaVars outerTypes)
+            taggedCts <- mapM (\ct -> (ct,) <$> zonkPred (ctPred ct)) bindingCts
+            let (groupEqualities, otherGroupCts) = partitionTagged plainEquality taggedCts
+                plainEquality ct predicate = case predicate of
+                  EqPred {} -> null (ctBranchGivens ct) && not (any (`Set.member` outerMetas) (predMetaVars predicate))
                   _ -> False
+                partitionTagged keep tagged = ([ct | (ct, predicate) <- tagged, keep ct predicate], [ct | (ct, predicate) <- tagged, not (keep ct predicate)])
             solvedGroup <- solveConstraints groupEqualities
             let groupCts = srResidual solvedGroup <> inertDicts (srInerts solvedGroup) <> otherGroupCts
             monoBinders <- traverse (monomorphicBinder binderSchemes placeholderMap) binders
@@ -510,6 +536,56 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
             withReboundLocalBinders polymorphicPatternBinders . withMonoLocalBinderTypes monoTypes $ do
               (bodyResult, bodyTy, bodyCts) <- body
               pure (decls', bodyResult, bodyTy, groupCts ++ bodyCts)
+
+-- | Solve the equalities without givens of a local group, then solve each
+-- branch equality. As in GHC, a branch does not fix a meta variable of the
+-- enclosing scope. These are the meta variables of the result type of the
+-- branch (see 'ctBranchOuterMetas'), and the meta variables that the
+-- environment and the binders of the group mention. Thus the solve of a
+-- branch equality must keep each such meta variable a distinct meta
+-- variable. It can fix a meta variable of the branch only, as the type of
+-- a method in the branch. In @showText x = case ... of Just Refl -> x@,
+-- the solve would fix the type of @x@, which the binder mentions. If a
+-- solve fails, or fixes an outer meta variable, go back to the state
+-- before the solve, and give 'False'.
+--
+-- The other constraints that left a branch with its givens must then have
+-- a solution too. The group does not abstract over them. A given such as
+-- @b ~ Int@, with the meta variable @b@, does not yet rewrite a wanted
+-- @Num b@ to @Num Int@. Thus the group with such a wanted stays
+-- monomorphic, as before.
+proveBranchEqualities :: [Ct] -> [Ct] -> TcM Bool
+proveBranchEqualities otherCts branchEqualities = do
+  before <- saveTcSnapshot
+  _ <- solveConstraints [ct | ct <- otherCts, isPlainEquality ct]
+  equalitiesProved <- allM solveKeepingOuterMetas branchEqualities
+  proved <-
+    if equalitiesProved
+      then do
+        result <- solveConstraints [ct | ct <- otherCts, not (null (ctBranchGivens ct))]
+        pure (null (srResidual result) && null (inertDicts (srInerts result)))
+      else pure False
+  unless proved (restoreTcSnapshot before)
+  pure proved
+  where
+    isPlainEquality ct = case ctPred ct of
+      EqPred {} -> null (ctBranchGivens ct)
+      _ -> False
+    solveKeepingOuterMetas ct = do
+      branchGivens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
+      if any isUnknownConstraint branchGivens
+        then pure False
+        else do
+          environment <- environmentMetaVars Set.empty
+          outerMetas <- nubOrd . concatMap collectMetaVars <$> mapM (zonkType . TcMetaTv) (ctBranchOuterMetas ct <> environment)
+          result <- solveConstraints [ct]
+          solutions <- mapM (zonkType . TcMetaTv) outerMetas
+          let bareMetas = [unique | TcMetaTv unique <- solutions]
+          pure $
+            null (srResidual result)
+              && null (inertDicts (srInerts result))
+              && length bareMetas == length outerMetas
+              && length (nubOrd bareMetas) == length bareMetas
 
 isImplicitParamDecl :: Decl -> Bool
 isImplicitParamDecl decl =
