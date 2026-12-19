@@ -71,9 +71,9 @@ expected: |-
 
   pub type 1.tIndexed (k : sType) (t : k) (i : tN) :: k @N @N @N {}
 
-  axiom 1.$ax$Indexed$0 (k0 : sType) (k1 : sType) (i : tN) (t : k0 → k1) (a : k0) : tIndexed k1 (t a) i ~N tIndexed (k0 → k1) t (cS i) (tParam k0 i a)
+  axiom 1.$ax$Indexed$17 (k0 : sType) (k1 : sType) (i : tN) (t : k0 → k1) (a : k0) : tIndexed k1 (t a) i ~N tIndexed (k0 → k1) t (cS i) (tParam k0 i a)
 
-  axiom 1.$ax$Indexed$1 (k0 : sType) (_ : tN) (t : k0) : tIndexed k0 t _ ~N t
+  axiom 1.$ax$Indexed$18 (k0 : sType) (_ : tN) (t : k0) : tIndexed k0 t _ ~N t
 
   pub type 1.tInt :: sType {
     pub 1.cInt :: tInt

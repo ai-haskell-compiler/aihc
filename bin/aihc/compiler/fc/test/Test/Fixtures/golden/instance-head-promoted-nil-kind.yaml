@@ -43,7 +43,7 @@ expected: |-
 
   pub type 1.tProducts (as{0} : t[] sType) :: sType @N {}
 
-  axiom 1.$ax$Products$0 : tProducts (c[] sType) ~N tUnit
+  axiom 1.$ax$Products$17 : tProducts (c[] sType) ~N tUnit
 
   pub type 1.t$Dict$Currying (as{0} : t[] sType) :: sType {}
 
