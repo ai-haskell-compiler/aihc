@@ -97,6 +97,23 @@ declaration tree =
       constructor'' <- dataConstructor constructor'
       clauses' <- list clauses >>= mapM derivingClause
       pure (DeclNewtype (NewtypeDecl Nothing head' context' kind' (Just constructor'') clauses'))
+    TreeNode "InfixD" [TreeNode "Fixity" [TreeInteger precedence, direction], namespace, name] -> do
+      assoc <- case direction of
+        TreeNode "InfixL" [] -> Right InfixL
+        TreeNode "InfixR" [] -> Right InfixR
+        TreeNode "InfixN" [] -> Right Infix
+        _ -> unsupported "fixity direction" direction
+      namespace' <- case namespace of
+        TreeNode "NoNamespaceSpecifier" [] -> Right Nothing
+        TreeNode "TypeNamespaceSpecifier" [] -> Right (Just IEEntityNamespaceType)
+        TreeNode "DataNamespaceSpecifier" [] -> Right (Just IEEntityNamespaceData)
+        _ -> unsupported "namespace specifier" namespace
+      operator <- binderFromTree name
+      pure (DeclFixity assoc namespace' (Just (fromInteger precedence)) [operator])
+    TreeNode "OpenTypeFamilyD" [familyHead] -> DeclTypeFamilyDecl <$> typeFamilyDeclaration familyHead Nothing
+    TreeNode "ClosedTypeFamilyD" [familyHead, equations] -> do
+      equations' <- list equations >>= mapM typeFamilyEquation
+      DeclTypeFamilyDecl <$> typeFamilyDeclaration familyHead (Just equations')
     TreeNode "DataFamilyD" [name, binders, kind] -> do
       head' <- PrefixBinderHead <$> binderFromTree name <*> (list binders >>= mapM typeVariableBinder)
       DeclDataFamilyDecl . DataFamilyDecl head' <$> optional typeFromTree kind
@@ -166,6 +183,12 @@ declaration tree =
           member <- declaration item
           case member of
             DeclValue binding -> Right [ClassItemDefault binding]
+            DeclFixity assoc namespace precedence operators -> Right [ClassItemFixity assoc namespace precedence operators]
+            -- An associated type family, an associated data family, and
+            -- a default instance of an associated type family.
+            DeclTypeFamilyDecl familyDecl -> Right [ClassItemTypeFamilyDecl familyDecl]
+            DeclDataFamilyDecl familyDecl -> Right [ClassItemDataFamilyDecl familyDecl]
+            DeclTypeFamilyInst familyInst -> Right [ClassItemDefaultTypeInst familyInst]
             _ -> unsupported "class member" item
     functionalDependency dependency =
       case dependency of
@@ -175,6 +198,45 @@ declaration tree =
           pure (FunctionalDependency noSourceSpan determiners' determined')
         _ -> unsupported "functional dependency" dependency
     variableText = fmap unqualifiedNameText . binderFromTree
+    -- The head of a type family declaration. The result can have a kind,
+    -- or a variable with an optional injectivity annotation. An open
+    -- family has no equations.
+    typeFamilyDeclaration familyHead equations =
+      case familyHead of
+        TreeNode "TypeFamilyHead" [name, binders, result, injectivity] -> do
+          familyName <- binderFromTree name
+          binders' <- list binders >>= mapM typeVariableBinder
+          injectivity' <- optional familyInjectivity injectivity
+          result' <- familyResult result injectivity'
+          pure
+            TypeFamilyDecl
+              { typeFamilyDeclHeadForm = TypeHeadPrefix,
+                typeFamilyDeclExplicitFamilyKeyword = True,
+                typeFamilyDeclHead = TCon (qualifyName Nothing familyName) Unpromoted,
+                typeFamilyDeclParams = binders',
+                typeFamilyDeclResultSig = result',
+                typeFamilyDeclEquations = equations
+              }
+        _ -> unsupported "type family head" familyHead
+    familyResult result injectivity =
+      case (result, injectivity) of
+        (TreeNode "NoSig" [], Nothing) -> Right Nothing
+        (TreeNode "KindSig" [kind], Nothing) -> Just . TypeFamilyKindSig <$> typeFromTree kind
+        (TreeNode "TyVarSig" [variable], Nothing) -> Just . TypeFamilyTyVarSig <$> typeVariableBinder variable
+        (TreeNode "TyVarSig" [variable], Just annotation) -> Just . (`TypeFamilyInjectiveSig` annotation) <$> typeVariableBinder variable
+        _ -> unsupported "type family result" result
+    familyInjectivity annotation =
+      case annotation of
+        TreeNode "InjectivityAnn" [result, determined] -> do
+          result' <- variableText result
+          determined' <- list determined >>= mapM variableText
+          pure (TypeFamilyInjectivity noSourceSpan result' determined')
+        _ -> unsupported "injectivity annotation" annotation
+    -- An equation of a closed type family has the same form as a type
+    -- family instance.
+    typeFamilyEquation equation = do
+      TypeFamilyInst binders headForm left right <- typeFamilyInstance equation
+      pure (TypeFamilyEq noSourceSpan binders headForm left right)
     -- The left side of an equation is the family applied to its arguments.
     -- The binders of an explicit @forall@ come first.
     typeFamilyInstance equation =
@@ -373,6 +435,10 @@ typeFromTree tree =
     (TreeNode "PromotedT" [name], arguments) -> foldl TApp . (`TCon` Promoted) <$> nameFromTree name <*> mapM typeFromTree arguments
     (TreeNode "ParensT" [inner], arguments) -> foldl TApp . TParen <$> typeFromTree inner <*> mapM typeFromTree arguments
     (TreeNode "SigT" [inner, kind], arguments) -> foldl TApp . TParen <$> (TKindSig <$> typeFromTree inner <*> typeFromTree kind) <*> mapM typeFromTree arguments
+    -- A visible kind application @t \@k@, as the defunctionalization
+    -- splices of @singletons-th@ give it. The kind can be a wildcard.
+    (TreeNode "AppKindT" [inner, kind], arguments) -> foldl TApp <$> (TTypeApp <$> typeFromTree inner <*> typeFromTree kind) <*> mapM typeFromTree arguments
+    (TreeNode "WildCardT" [], []) -> Right TWildcard
     (TreeNode "LitT" [value], []) -> TTypeLit <$> typeLiteral value
     (TreeNode "ForallT" [binders, context, body], []) -> do
       binders' <- list binders >>= mapM typeVariableBinder
@@ -400,6 +466,12 @@ typeFromTree tree =
       pure $ case rest' of
         TList Promoted items -> TList Promoted (first' : items)
         _ -> TParen (TInfix first' cons Promoted rest')
+    -- A promoted cons or tuple constructor with fewer arguments than its
+    -- arity is a prefix constructor, as in @'(:) x@. The defunctionalization
+    -- splices of singletons-th give these forms.
+    (TreeNode "PromotedConsT" [], arguments) -> foldl TApp (TBuiltinCon BuiltinCons Promoted) <$> mapM typeFromTree arguments
+    (TreeNode "PromotedTupleT" [TreeInteger size], arguments)
+      | size >= 2 -> foldl TApp (TBuiltinCon (BuiltinTuple Boxed (fromInteger size)) Promoted) <$> mapM typeFromTree arguments
     (other, _) -> unsupported "type" other
   where
     equality = mkName Nothing NameVarSym "~"
@@ -878,16 +950,55 @@ capture scope value
   | Just Refl <- eqT @syntax @NewtypeDecl = withHead (newtypeDeclHead value)
   | Just Refl <- eqT @syntax @ClassDecl = withHead (classDeclHead value)
   | Just Refl <- eqT @syntax @TypeSynDecl = withHead (typeSynHead value)
+  | Just Refl <- eqT @syntax @DataFamilyDecl = withHead (dataFamilyDeclHead value)
+  -- The explicit binders and the unique variables of the left side of a
+  -- type family equation bind over the equation. A plain variable of the
+  -- left side does not hide an outer binder, because it can be a
+  -- reference to a binder of the instance or class head.
+  | Just Refl <- eqT @syntax @TypeFamilyEq =
+      withEquation (typeFamilyEqForall value) (typeFamilyEqLhs value)
+  | Just Refl <- eqT @syntax @TypeFamilyInst =
+      withEquation (typeFamilyInstForall value) (typeFamilyInstLhs value)
+  -- The binders of a type family head bind over its result signature.
+  -- The equations of a closed family bind their own variables.
+  | Just Refl <- eqT @syntax @TypeFamilyDecl =
+      let inner = bindTypeVariables (map tyVarBinderName (typeFamilyDeclParams value) <> resultBinder (typeFamilyDeclResultSig value)) scope
+       in value
+            { typeFamilyDeclParams = capture inner (typeFamilyDeclParams value),
+              typeFamilyDeclResultSig = captureResult inner <$> typeFamilyDeclResultSig value,
+              typeFamilyDeclEquations = capture scope (typeFamilyDeclEquations value)
+            }
   | otherwise = descend scope
   where
     descend :: Map Text Text -> syntax
     descend scope' = gmapT (capture scope') value
     withHead :: BinderHead UnqualifiedName -> syntax
     withHead head' = descend (bindTypeVariables (map tyVarBinderName (headBinders head')) scope)
+    withEquation binders left =
+      let uniques = filter (isJust . uniqueOccurrence) (typeVariableNames left)
+       in descend (bindTypeVariables (map tyVarBinderName binders <> uniques) scope)
     headBinders head' =
       case head' of
         PrefixBinderHead _ binders -> binders
         InfixBinderHead left _ right rest -> left : right : rest
+    resultBinder result =
+      case result of
+        Just (TypeFamilyTyVarSig binder) -> [tyVarBinderName binder]
+        Just (TypeFamilyInjectiveSig binder _) -> [tyVarBinderName binder]
+        _ -> []
+    -- The variables of an injectivity annotation are texts, not types.
+    -- They get the text of the binder that captures them.
+    captureResult inner result =
+      case result of
+        TypeFamilyInjectiveSig binder annotation ->
+          TypeFamilyInjectiveSig
+            (capture inner binder)
+            annotation
+              { typeFamilyInjectivityResult = captured inner (typeFamilyInjectivityResult annotation),
+                typeFamilyInjectivityDetermined = map (captured inner) (typeFamilyInjectivityDetermined annotation)
+              }
+        _ -> capture inner result
+    captured inner name = Map.findWithDefault name name inner
 
 -- | The scope after one group of binders with these texts.
 --
