@@ -543,9 +543,10 @@ convertNonSynonymTypeWithKinds tvEnv ty = do
       -- type of the arrow does not keep it, but its kind can fix the kind
       -- of a variable, as @p@ in @forall p. a %p -> b@.
       case arrow of
-        ArrowExplicit multiplicity -> do
-          (_, multiplicityKind) <- convertSurfaceTypeWithKinds tvEnv multiplicity
-          unifyKindsAt (surfaceTypeSpan multiplicity) (TcTyCon (kindsTyCon kinds "Multiplicity" 0) []) multiplicityKind
+        -- 'checkSurfaceType' gives a wildcard, as in @a %_ -> b@, the
+        -- expected kind.
+        ArrowExplicit multiplicity ->
+          () <$ checkSurfaceType tvEnv multiplicity (TcTyCon (kindsTyCon kinds "Multiplicity" 0) [])
         _ -> pure ()
       -- Convert both sides before an open kind becomes 'Type'. The result
       -- can fix the kind of a variable in the argument: in
@@ -2330,7 +2331,10 @@ freeTypeVars = nub . go
     go (TTypeApp f a) = go f ++ go a
     go (TInfix lhs name promotion rhs) =
       go lhs ++ maybe [] (pure . unqualifiedNameText) (typeVariableOperator name promotion) ++ go rhs
-    go (TFun arrow a b) = arrowVars arrow ++ go a ++ go b
+    -- As in GHC, the argument comes before the multiplicity, and the
+    -- multiplicity before the result. This order is the order of the
+    -- implicit quantifiers for a visible type application.
+    go (TFun arrow a b) = go a ++ arrowVars arrow ++ go b
     go (TTuple _ _ _ args) = concatMap go args
     go (TUnboxedSum args) = concatMap go args
     go (TList _ _ args) = concatMap go args
