@@ -42,6 +42,7 @@ import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, foldM, forM, forM_, void, when, zipWithM_)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
+import Data.Set qualified as Set
 
 -- | Improve the given dictionary constraints against each other, the givens
 -- in scope, and the instances of their classes.
@@ -373,10 +374,11 @@ improveFromInstances givens siblings depth info dependency constraint = do
             -- => D a b@. The fuel of the declaration stops such a chain.
             fuel <- if recursive then pure False else useFunDepFuel
             when fuel $ do
-              fresh <- forM open $ \tyVar -> do
-                meta <- freshMetaTvOfKind (applySubst substitution (tvKind tyVar))
-                pure (tvUnique tyVar, meta)
-              improveEqualities givens (map (applySubst (Map.fromList fresh)) instanceDetermined) (determined dependency arguments')
+              -- The kind of an open variable can mention a variable that
+              -- the match binds, so the kinds use the match substitution.
+              instantiation <- freshenInstanceVariables substitution open
+              let fresh = Map.restrictKeys instantiation (Set.fromList (map tvUnique open))
+              improveEqualities givens (map (applySubst fresh) instanceDetermined) (determined dependency arguments')
             case candidates of
               [_] -> do
                 -- The context sees the parameters through the same family
@@ -448,11 +450,7 @@ improveThroughContext givens siblings depth instanceInfo arguments
         Just substitution -> do
           let bound tyVar = Map.member (tvUnique tyVar) substitution
               unbound = filter (not . bound) (iiTyVars instanceInfo)
-          fresh <-
-            forM unbound $ \tyVar -> do
-              meta <- freshMetaTvOfKind (applySubst substitution (tvKind tyVar))
-              pure (tvUnique tyVar, meta)
-          let instantiation = substitution <> Map.fromList fresh
+          instantiation <- freshenInstanceVariables substitution unbound
           -- The context can apply a type family to the parameters, as
           -- @instance Idx' (n - 1) xs r => Idx' n (xs '::> x) r@ of
           -- @parameterized-utils@ does. An instance head matches only a
@@ -466,6 +464,25 @@ improveThroughContext givens siblings depth instanceInfo arguments
                 after <- mapM zonkPred context
                 when (before /= after && passes > 1) (improveContext (passes - 1))
           improveContext contextPassLimit
+
+-- | Give each instance variable a fresh meta variable, and add it to the
+-- substitution.
+--
+-- The kind of a variable can mention another variable of the instance.
+-- In @instance MonadSample t m => MonadSample t (R m)@ with PolyKinds,
+-- @t@ has the kind variable @k@ of the instance. The meta variable of @t@
+-- must then have the meta variable of @k@ as its kind, and not the rigid
+-- @k@ of the instance. Thus a variable that is in the kind of another
+-- variable gets its meta variable first, and each kind uses the
+-- substitution that has the meta variables so far.
+freshenInstanceVariables :: Map.Map Unique TcType -> [TyVarId] -> TcM (Map.Map Unique TcType)
+freshenInstanceVariables substitution tyVars = foldM freshen substitution ordered
+  where
+    inKind tyVar = any (\other -> not (sameTyVar other tyVar) && kindMentionsUnique (tvUnique tyVar) (tvKind other)) tyVars
+    ordered = filter inKind tyVars <> filter (not . inKind) tyVars
+    freshen current tyVar = do
+      meta <- freshMetaTvOfKind (applySubst current (tvKind tyVar))
+      pure (Map.insert (tvUnique tyVar) meta current)
 
 -- | The most passes over an instance context that one improvement makes.
 contextPassLimit :: Int

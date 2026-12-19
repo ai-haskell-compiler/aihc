@@ -1,0 +1,46 @@
+annotated:
+- |-
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, FunctionalDependencies, PolyKinds, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  data family Behavior (t :: k) :: Type -> Type
+              └─ type: k → Type → Type
+  class MonadSample t m | m -> t where
+  └─ class methods: sample ∷ ∀ k0 t m a. (MonadSample t m) ⇒ Behavior t a → m a; fundeps: m → t
+    sample :: Behavior t a -> m a
+  newtype R m a = R (m a)
+          │       └─ type: ∀ k0 m a. m a → R m a
+          └─ type: (k0 → Type) → k0 → Type
+  instance MonadSample t m => MonadSample t (R m) where
+  └─ $fMonadSampletRm ∷ ∀ k0 m t. (MonadSample t m) ⇒ MonadSample t (R m)
+    sample b = R (sample b)
+    │      │   │  └─ type: Behavior t a → m a; type-args: k0, t, m, a; evidence: given MonadSample t m
+    │      │   └─ type: m a → R m a; type-args: Type, m, a
+    │      └─ type: Behavior t a
+    └─ sample ∷ ∀ a. Behavior t a → R m a
+  f :: MonadSample t m => Behavior t a -> R (R m) a
+  f = sample
+  │   └─ type: Behavior t a → R (R m) a; type-args: k0, t, R (R m), a; evidence: $fMonadSampletRm @k0 @R m @t ($fMonadSampletRm @k0 @m @t (given MonadSample t m))
+  └─ type: ∀ k0 t m a. (MonadSample t m) ⇒ Behavior t a → R (R m) a
+extensions:
+- FlexibleContexts
+- FlexibleInstances
+- FunctionalDependencies
+- PolyKinds
+- TypeFamilies
+- UndecidableInstances
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, FunctionalDependencies, PolyKinds, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  data family Behavior (t :: k) :: Type -> Type
+  class MonadSample t m | m -> t where
+    sample :: Behavior t a -> m a
+  newtype R m a = R (m a)
+  instance MonadSample t m => MonadSample t (R m) where
+    sample b = R (sample b)
+  f :: MonadSample t m => Behavior t a -> R (R m) a
+  f = sample
+reason: the improvement from an instance gives the determined parameter a meta variable whose kind is a meta variable, not the rigid kind variable of the instance; reduced from reflex Reflex.Query.Base
+status: pass
