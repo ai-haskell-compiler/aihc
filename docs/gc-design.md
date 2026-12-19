@@ -87,6 +87,12 @@ reaches the non-moving heap. This one aging step limits floating garbage in
 gen2, which only a full cycle frees. A count of zero copies live nursery
 objects into gen2 directly.
 
+A program can ask for a minor collection with `performMinorGC`. This
+collection uses the same `-B` rule as an automatic minor collection. Thus it
+also copies gen1 when gen1 has aged. GHC also collects its aged young
+objects in `performMinorGC`. If the request copied only the nursery, a value
+that survives one request stays in gen1 until an automatic collection.
+
 Gen1 has no byte maximum. A copying generation cannot copy only its oldest
 part, because younger gen1 objects name older gen1 objects without a barrier
 record. Thus a byte maximum is one pause term, and the count rule bounds that
@@ -119,10 +125,18 @@ A minor collection is a Cheney copy. Its roots are:
 - The dirty cards of large pointer arrays.
 
 The copy applies promotion by reference. When the collector scans an object
-or a frame of generation g, it evacuates each referent into a generation that
-is not below g. Thus an old object points only at old objects after one scan,
-and its remembered-set entry is dropped. The entry is not kept across
-collections.
+of generation g, it evacuates each referent into a generation that is not
+below g. Thus an old object points only at old objects after one scan, and
+its remembered-set entry is dropped.
+
+A mutable object is the exception, as in GHC. The referents of a mutable
+array, a mutable variable, or an MVar age as other survivors do. While a
+referent is younger than the object, the object stays in the remembered set.
+Without this exception, each value that a program stores into an old
+variable goes into gen2 at the next collection, and only a gen2 cycle frees
+it after the next store. With several capabilities, gen2 is global and names
+no object of a local heap, thus a mutable object of gen2 keeps the floor g.
+A frame makes no demand either. See the next section.
 
 Heap indirections are followed and not copied, as today. An indirection in
 gen2 stays until its sweep, because gen2 does not move objects.

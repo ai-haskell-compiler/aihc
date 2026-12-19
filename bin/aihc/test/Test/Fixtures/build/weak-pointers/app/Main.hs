@@ -59,6 +59,14 @@ newOld done = do
   return (key, weak)
 {-# NOINLINE newOld #-}
 
+-- The key survives one minor collection, thus it goes to gen1.
+newSurvivor :: IO (IORef Int, Weak (IORef Int))
+newSurvivor = do
+  key <- newIORef 8
+  weak <- mkWeak key key Nothing
+  return (key, weak)
+{-# NOINLINE newSurvivor #-}
+
 state :: Maybe a -> String
 state = maybe "dead" (const "alive")
 
@@ -99,3 +107,9 @@ main = do
   performMajorGC
   takeMVar done >>= putStrLn
   deRefWeak old >>= putStrLn . state
+  -- A key in gen1 dies in a later minor collection, as in GHC.
+  (survivor, survivorWeak) <- newSurvivor
+  youngGC
+  readIORef survivor >>= print
+  youngGC
+  deRefWeak survivorWeak >>= putStrLn . state
