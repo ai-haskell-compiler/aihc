@@ -292,7 +292,7 @@ library
     GHC.Stack.Types,
     GHC.Word,
     Type.Reflection,
-    Unsafe.Coerce
+    Unsafe.Coerce,
 
   -- The POSIX types have a different width on every platform, so the module
   -- that states those widths has one copy per platform and shadows nothing
