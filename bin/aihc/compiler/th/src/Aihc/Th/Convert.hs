@@ -97,6 +97,19 @@ declaration tree =
       constructor'' <- dataConstructor constructor'
       clauses' <- list clauses >>= mapM derivingClause
       pure (DeclNewtype (NewtypeDecl Nothing head' context' kind' (Just constructor'') clauses'))
+    TreeNode "InfixD" [TreeNode "Fixity" [TreeInteger precedence, direction], namespace, name] -> do
+      assoc <- case direction of
+        TreeNode "InfixL" [] -> Right InfixL
+        TreeNode "InfixR" [] -> Right InfixR
+        TreeNode "InfixN" [] -> Right Infix
+        _ -> unsupported "fixity direction" direction
+      namespace' <- case namespace of
+        TreeNode "NoNamespaceSpecifier" [] -> Right Nothing
+        TreeNode "TypeNamespaceSpecifier" [] -> Right (Just IEEntityNamespaceType)
+        TreeNode "DataNamespaceSpecifier" [] -> Right (Just IEEntityNamespaceData)
+        _ -> unsupported "namespace specifier" namespace
+      operator <- binderFromTree name
+      pure (DeclFixity assoc namespace' (Just (fromInteger precedence)) [operator])
     TreeNode "OpenTypeFamilyD" [familyHead] -> DeclTypeFamilyDecl <$> typeFamilyDeclaration familyHead Nothing
     TreeNode "ClosedTypeFamilyD" [familyHead, equations] -> do
       equations' <- list equations >>= mapM typeFamilyEquation
@@ -170,6 +183,7 @@ declaration tree =
           member <- declaration item
           case member of
             DeclValue binding -> Right [ClassItemDefault binding]
+            DeclFixity assoc namespace precedence operators -> Right [ClassItemFixity assoc namespace precedence operators]
             -- An associated type family, an associated data family, and
             -- a default instance of an associated type family.
             DeclTypeFamilyDecl familyDecl -> Right [ClassItemTypeFamilyDecl familyDecl]

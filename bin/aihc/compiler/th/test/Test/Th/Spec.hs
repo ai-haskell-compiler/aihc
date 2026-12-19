@@ -40,6 +40,7 @@ tests =
       testCase "converts a data and a newtype declaration" dataDeclarationTest,
       testCase "converts a type synonym" typeSynonymTest,
       testCase "converts a standalone kind signature" standaloneKindSignatureTest,
+      testCase "converts a fixity declaration" fixityTest,
       testCase "converts a closed, an open, and an associated type family" typeFamilyTest,
       testCase "converts a data and a newtype family instance" dataInstanceTest,
       testCase "converts a foreign import and a foreign export" foreignTest,
@@ -590,6 +591,23 @@ typeFamilyTest = do
           "class PEq a where type family Same x :: Bool type instance Same x = 'True"
         ]
     )
+    (map render <$> declarationsFromTree tree)
+
+-- | Fixity declarations at the top level and in a class, as the
+-- promotion splices of @singletons-th@ give them for promoted operators.
+fixityTest :: IO ()
+fixityTest = do
+  let fixity precedence direction namespace operator = TreeNode "InfixD" [TreeNode "Fixity" [TreeInteger precedence, TreeNode direction []], TreeNode namespace [], name operator]
+      tree =
+        list
+          [ fixity 4 "InfixN" "NoNamespaceSpecifier" "==",
+            fixity 6 "InfixL" "TypeNamespaceSpecifier" "+",
+            fixity 5 "InfixR" "DataNamespaceSpecifier" ":|",
+            TreeNode "ClassD" [list [], name "PEq", list [TreeNode "PlainTV" [name "a", TreeNode "()" []]], list [], list [fixity 4 "InfixN" "NoNamespaceSpecifier" "=="]]
+          ]
+  assertEqual
+    "fixity declarations"
+    (Right ["infix 4 ==", "infixl 6 type +", "infixr 5 data :|", "class PEq a where infix 4 =="])
     (map render <$> declarationsFromTree tree)
 
 -- | A standalone kind signature, as the @genDefunSymbols@ splice of
