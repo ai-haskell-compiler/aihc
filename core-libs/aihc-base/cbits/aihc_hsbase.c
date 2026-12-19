@@ -20,6 +20,8 @@
 #define O_BINARY 0
 #endif
 
+/* GHC gives these reserved names, and packages link against them. */
+// NOLINTBEGIN(bugprone-reserved-identifier)
 int __hscore_o_rdonly(void);
 int __hscore_o_wronly(void);
 int __hscore_o_rdwr(void);
@@ -41,3 +43,4 @@ int __hscore_o_trunc(void) { return O_TRUNC; }
 int __hscore_o_noctty(void) { return O_NOCTTY; }
 int __hscore_o_nonblock(void) { return O_NONBLOCK; }
 int __hscore_o_binary(void) { return O_BINARY; }
+// NOLINTEND(bugprone-reserved-identifier)
