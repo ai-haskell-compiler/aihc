@@ -17,7 +17,7 @@ import Data.Proxy (Proxy (..))
 import Data.Tuple (Solo (..))
 import Data.Word (Word8)
 import GHC.Generics (datatypeName, from)
-import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
+import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedParsed, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
 import Groups (groupAnswer)
@@ -445,7 +445,7 @@ main = do
   print ($(lift (Nothing :: Maybe Int, Just 'j', Left 3 :: Either Int Bool)) :: (Maybe Int, Maybe Char, Either Int Bool))
   mapM_ putStrLn quasiLines
   -- Typed splices of typed quotes.
-  print ($$(typedSteps 3) 5, $$(typedOffset 41))
+  print ($$(typedSteps 3) 5, $$(typedOffset 41), $$(typedParsed "four" :: Code Q Int))
   -- The result of a typed splice has the type of the body of the splice.
   -- Without that type, the result has the type Integer, and gives 256.
   print (toInteger ($$typedWrap 255))
@@ -612,9 +612,9 @@ main = do
                lift (unwords (map form decls)))
   -- A declaration quote gives an associated type instance, a type
   -- instance, inline pragmas in an instance and at the top level, a
-  -- fixity declaration, and a class, as GHC does. The class and the family are in this module. The splice
-  -- module does not have them, thus the quote must name them as this
-  -- module does.
+  -- fixity declaration, and a class, as GHC does. The class and the
+  -- family are in this module. The splice module does not have them,
+  -- thus the quote must name them as this module does.
   putStrLn $(do
                decls <-
                  [d|

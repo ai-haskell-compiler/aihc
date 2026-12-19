@@ -7365,6 +7365,16 @@ static int aihc_nursery_refill(AihcCapability *capability, size_t bytes) {
   return 1;
 }
 
+/* Set the heap limit to the end of the taken nursery blocks, also when a
+   tick or a message waits. The caller made a reservation with
+   aihc_gc_refill and cannot stop the thread at this heap check. */
+void aihc_heap_limit_open(AihcCapability *capability) {
+  __atomic_store_n(&capability->heap_limit,
+                   capability->heap_start +
+                       (capability->nursery_taken - capability->fixed_since_gc),
+                   __ATOMIC_SEQ_CST);
+}
+
 /* Whether the nursery of another capability holds objects. */
 static int aihc_other_nurseries_used(const AihcCapability *capability) {
   const AihcMachine *machine = capability->machine;

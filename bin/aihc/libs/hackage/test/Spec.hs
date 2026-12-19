@@ -267,14 +267,16 @@ test_ghcconfigByteOrder = mapM_ check [False, True]
 
 -- lens uses the HTYPE_ macros as the types that the newtypes of
 -- Foreign.C.Types unwrap to. A long and a size_t are narrower on wasm32.
+-- data-endian uses HTYPE_SSIZE_T. A mode_t is narrower on darwin.
 test_hsBaseConfigTypes :: Assertion
 test_hsBaseConfigTypes = do
-  check (HeaderTarget 8 8 False (T.pack "linux") (T.pack "x86_64")) "Int64 Word64 Int32"
-  check (HeaderTarget 4 4 False (T.pack "wasi") (T.pack "wasm32")) "Int32 Word32 Int32"
+  check (HeaderTarget 8 8 False (T.pack "linux") (T.pack "x86_64")) "Int64 Word64 Int32 Int64 Word32"
+  check (HeaderTarget 8 8 False (T.pack "darwin") (T.pack "aarch64")) "Int64 Word64 Int32 Int64 Word16"
+  check (HeaderTarget 4 4 False (T.pack "wasi") (T.pack "wasm32")) "Int32 Word32 Int32 Int32 Word32"
   where
     check target expected = do
       let headers = compilerHeaderTexts target
-          source = BSC.pack "#include \"HsBaseConfig.h\"\nHTYPE_LONG HTYPE_SIZE_T HTYPE_INT\n"
+          source = BSC.pack "#include \"HsBaseConfig.h\"\nHTYPE_LONG HTYPE_SIZE_T HTYPE_INT HTYPE_SSIZE_T HTYPE_MODE_T\n"
           drive step = case step of
             Cpp.Done result -> pure result
             Cpp.NeedInclude request resume ->

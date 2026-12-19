@@ -612,13 +612,80 @@ baseTypeMacros target =
     ("HTYPE_UINTPTR_T", unsigned pointer),
     ("HTYPE_INTMAX_T", "Int64"),
     ("HTYPE_UINTMAX_T", "Word64"),
-    ("HTYPE_BOOL", "Word8")
+    ("HTYPE_BOOL", "Word8"),
+    ("HTYPE_SSIZE_T", signed pointer)
   ]
+    <> posixTypeMacros target
   where
     long = headerLongBytes target
     pointer = headerPointerBytes target
     signed bytes = "Int" <> tshow (bytes * 8)
     unsigned bytes = "Word" <> tshow (bytes * 8)
+
+-- | The @HTYPE_@ macros of GHC's @HsBaseConfig.h@ for the newtypes of
+-- @System.Posix.Types@.
+--
+-- Each value must agree with @System.Posix.Types.Repr@ of @aihc-base@ for
+-- the operating system of the target.  For an unknown operating system,
+-- the header does not define these macros.
+posixTypeMacros :: HeaderTarget -> [(Text, Text)]
+posixTypeMacros target =
+  case headerOs target of
+    "darwin" ->
+      common
+        <> [ ("HTYPE_BLKSIZE_T", "Int32"),
+             ("HTYPE_CLOCKID_T", "Word32"),
+             ("HTYPE_DEV_T", "Int32"),
+             ("HTYPE_FSBLKCNT_T", "Word32"),
+             ("HTYPE_FSFILCNT_T", "Word32"),
+             ("HTYPE_MODE_T", "Word16"),
+             ("HTYPE_NFDS_T", "Word32"),
+             ("HTYPE_NLINK_T", "Word16"),
+             ("HTYPE_SPEED_T", "Word64"),
+             ("HTYPE_TCFLAG_T", "Word64")
+           ]
+    "linux" ->
+      common
+        <> [ ("HTYPE_BLKSIZE_T", "Int64"),
+             ("HTYPE_CLOCKID_T", "Int32"),
+             ("HTYPE_DEV_T", "Word64"),
+             ("HTYPE_FSBLKCNT_T", "Word64"),
+             ("HTYPE_FSFILCNT_T", "Word64"),
+             ("HTYPE_MODE_T", "Word32"),
+             ("HTYPE_NFDS_T", "Word64"),
+             ("HTYPE_NLINK_T", "Word64"),
+             ("HTYPE_SPEED_T", "Word32"),
+             ("HTYPE_TCFLAG_T", "Word32")
+           ]
+    "wasi" ->
+      common
+        <> [ ("HTYPE_BLKSIZE_T", "Int32"),
+             ("HTYPE_CLOCKID_T", "Word32"),
+             ("HTYPE_DEV_T", "Word64"),
+             ("HTYPE_FSBLKCNT_T", "Word64"),
+             ("HTYPE_FSFILCNT_T", "Word64"),
+             ("HTYPE_MODE_T", "Word32"),
+             ("HTYPE_NFDS_T", "Word32"),
+             ("HTYPE_NLINK_T", "Word64"),
+             ("HTYPE_SPEED_T", "Word32"),
+             ("HTYPE_TCFLAG_T", "Word32")
+           ]
+    _ -> []
+  where
+    -- These types have the same width on each supported operating system.
+    common =
+      [ ("HTYPE_BLKCNT_T", "Int64"),
+        ("HTYPE_CC_T", "Word8"),
+        ("HTYPE_GID_T", "Word32"),
+        ("HTYPE_ID_T", "Word32"),
+        ("HTYPE_INO_T", "Word64"),
+        ("HTYPE_KEY_T", "Int32"),
+        ("HTYPE_OFF_T", "Int64"),
+        ("HTYPE_PID_T", "Int32"),
+        ("HTYPE_RLIM_T", "Word64"),
+        ("HTYPE_SOCKLEN_T", "Word32"),
+        ("HTYPE_UID_T", "Word32")
+      ]
 
 sizeAndAlignment :: (Text, Int) -> [(Text, Text)]
 sizeAndAlignment (name, bytes) =
