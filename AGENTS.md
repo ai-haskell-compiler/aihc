@@ -107,8 +107,6 @@ Then, open a PR to merge the branch into `main`.
 
 ## Important Test Information
 
-- Do not run two `aihc test` commands at the same time.
-- Run each `aihc test` command separately.
 - CI checks the PR merge commit at `pull/<n>/merge`.
 - CI does not only check the branch `HEAD`.
 - If local checks pass and CI fails, merge or rebase `origin/main` into the branch.
