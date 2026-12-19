@@ -37,6 +37,8 @@ module Aihc.Tc.Interface
     entityOrigin,
     globalNameOrigin,
     factEnvTerm,
+    factEnvTermPackages,
+    termKeysNamed,
     factEnvTyCon,
     factEnvTypeFamily,
     factEnvTypeSynonym,
@@ -415,6 +417,29 @@ lookupFact select origin key env =
 
 factEnvTerm :: Entity -> FactEnv -> Maybe TypeScheme
 factEnvTerm key = lookupFact tcInterfaceTermMap (entityOrigin key) key
+
+-- | The packages whose module of the given name defines a term of the
+-- given name. The caller knows the module and the term, but not the
+-- package that has them.
+factEnvTermPackages :: Text -> Text -> FactEnv -> [PackageId]
+factEnvTermPackages moduleName' name env =
+  [ package
+  | EntityGlobal (GlobalName _ package termModule _) <-
+      termKeysNamed name (tcInterfaceTermMap (factEnvExtra env))
+        <> concatMap (termKeysNamed name . tcInterfaceTermMap) (Map.elems (factEnvModules env)),
+    termModule == moduleName'
+  ]
+
+-- | The global term keys with the given name. A global key orders first
+-- by its name, thus the keys with one name are next to each other.
+termKeysNamed :: Text -> Map.Map Entity value -> [Entity]
+termKeysNamed name =
+  Map.keys . Map.takeWhileAntitone named . Map.dropWhileAntitone before
+  where
+    before (EntityGlobal global) = globalNameText global < name
+    before _ = False
+    named (EntityGlobal global) = globalNameText global == name
+    named _ = False
 
 factEnvTyCon :: GlobalName -> FactEnv -> Maybe TyConInfo
 factEnvTyCon key = lookupFact tcInterfaceTyConMap (Just (globalNameOrigin key)) key

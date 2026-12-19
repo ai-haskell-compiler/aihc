@@ -72,9 +72,9 @@ expected: |-
 
   pub type 1.tCap (f : tF) (t : tT) (m : tMethod f t) :: sType @N @N @N {}
 
-  axiom 1.$ax$Cap$0 : tCap cFC cTN cMA ~N tBool
+  axiom 1.$ax$Cap$17 : tCap cFC cTN cMA ~N tBool
 
-  axiom 1.$ax$Cap$1 : tCap cFS cTR cMB ~N tUnit
+  axiom 1.$ax$Cap$18 : tCap cFS cTR cMB ~N tUnit
 
   pub type 1.tBool :: sType {
     pub 1.cFalse :: tBool;

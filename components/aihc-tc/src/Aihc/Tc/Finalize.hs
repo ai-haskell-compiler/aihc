@@ -320,8 +320,8 @@ zonkEvTerm evTerm =
       EvCast <$> zonkEvTerm evidence <*> zonkCoercion coercion
     EvTypeable origin ty constructor kindArguments arguments ->
       EvTypeable origin <$> finalizeType ty <*> pure constructor <*> mapM (\(kind, evidence) -> (,) <$> finalizeType kind <*> zonkEvTerm evidence) kindArguments <*> mapM zonkEvTerm arguments
-    EvTypeableLiteral origin ty helper evidence ->
-      EvTypeableLiteral origin <$> finalizeType ty <*> pure helper <*> zonkEvTerm evidence
+    EvTypeableLiteral origin ty helperOrigin helper evidence ->
+      EvTypeableLiteral origin <$> finalizeType ty <*> pure helperOrigin <*> pure helper <*> zonkEvTerm evidence
     EvTypeableApp origin function argument functionEvidence argumentEvidence ->
       EvTypeableApp origin <$> finalizeType function <*> finalizeType argument <*> zonkEvTerm functionEvidence <*> zonkEvTerm argumentEvidence
     EvTypeLit origin ty literal ->
@@ -702,7 +702,7 @@ firstMetaEvTerm evTerm =
       firstMetaEvTerm evidence <|> firstMetaCoercion coercion
     EvTypeable _ ty _ kindArguments arguments ->
       firstMetaType ty <|> firstJusts [firstMetaType kind <|> firstMetaEvTerm evidence | (kind, evidence) <- kindArguments] <|> firstJusts (map firstMetaEvTerm arguments)
-    EvTypeableLiteral _ ty _ evidence ->
+    EvTypeableLiteral _ ty _ _ evidence ->
       firstMetaType ty <|> firstMetaEvTerm evidence
     EvTypeableApp _ function argument functionEvidence argumentEvidence ->
       firstMetaType function <|> firstMetaType argument <|> firstMetaEvTerm functionEvidence <|> firstMetaEvTerm argumentEvidence

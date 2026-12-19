@@ -304,6 +304,7 @@ import Aihc.Resolve.Syntax.Traverse qualified as RWalk
 import Aihc.Resolve.Types (exactTerm, exactType)
 import Aihc.Tc
   ( ClassInfo (..),
+    termKeysNamed,
     DataConInfo (..),
     DataFamilyInstanceInfo (..),
     DataTypeInfo (..),
@@ -8207,14 +8208,20 @@ addReferencedFacts extraRoots extraTerms complete = go
         -- an application with a variable head to a call of @mkTrApp@. The
         -- class reaches a module as the superclass of one it names, so the
         -- module may hold the class without ever importing the selector.
+        -- The literal helpers are in "Type.Reflection.Literal". That module
+        -- can be in a package other than the class, thus the keys come from
+        -- the complete interface by module and name.
         typeableSupportTerms =
           [ (key, scheme)
           | tyCon <- Set.toList ordinaryReachable,
             tyConName tyCon == "Typeable",
             tyConModuleName tyCon `elem` ["Type.Reflection", "Type.Reflection.Internal"],
-            name <- ["typeRep#", "mkTrApp", "typeRepNat", "typeRepSymbol", "typeRepChar"],
-            let moduleName' = if name `elem` ["typeRep#", "mkTrApp"] then tyConModuleName tyCon else "Type.Reflection.Literal",
-            let key = GlobalTerm (tyConPackageId tyCon) moduleName' name,
+            key <-
+              [GlobalTerm (tyConPackageId tyCon) (tyConModuleName tyCon) name | name <- ["typeRep#", "mkTrApp"]]
+                <> [ key
+                   | name <- ["typeRepNat", "typeRepSymbol", "typeRepChar"],
+                     key@(GlobalTerm _ "Type.Reflection.Literal" _) <- termKeysNamed name (tcInterfaceTermMap complete)
+                   ],
             key `Map.notMember` tcInterfaceTermMap interface,
             Just scheme <- [Map.lookup key (tcInterfaceTermMap complete)]
           ]

@@ -24,9 +24,9 @@ module Data.Type.Equality
   )
 where
 
-import Data.Maybe (Maybe (..))
 import Data.Type.Bool (type (&&))
 import GHC.Classes (Eq (..), Ord (..))
+import GHC.Prim.Base (Maybe (..))
 import GHC.Prim.Show (Show (..))
 import GHC.Types (Bool (..), Ordering (..), Type, type (~), type (~~))
 

@@ -39,6 +39,7 @@ module Aihc.Tc
     defaultMethodName,
     Entity (..),
     TcInterface (..),
+    termKeysNamed,
     InstanceKey,
     tcInterfaceTerms,
     tcInterfaceTyCons,

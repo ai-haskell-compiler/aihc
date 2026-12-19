@@ -203,8 +203,30 @@ findPrimitiveSourceRoot = do
             then fail "Cannot find the aihc-prim source modules."
             else findUp parent
 
+-- | "GHC.Prim" and the modules that it imports, directly or through other
+-- modules. "GHC.Prim" imports "GHC.Prim.Exception" for 'compactAdd#'.
 primitiveModulePaths :: [FilePath]
-primitiveModulePaths = ["GHC/Types.hs", "GHC/Prim.hs", "Aihc/Prim/IO.hs", "GHC/Tuple.hs", "GHC/CString.hs"]
+primitiveModulePaths =
+  [ "GHC/Types.hs",
+    "GHC/Prim.hs",
+    "Aihc/Prim/IO.hs",
+    "GHC/Tuple.hs",
+    "GHC/CString.hs",
+    "GHC/Classes.hs",
+    "GHC/Prim/Base.hs",
+    "GHC/Prim/IO.hs",
+    "GHC/Prim/Show.hs",
+    "GHC/Prim/String.hs",
+    "Data/Proxy.hs",
+    "Data/Type/Bool.hs",
+    "Data/Type/Equality.hs",
+    "Data/Typeable/Internal.hs",
+    "GHC/Internal/Exception/Context.hs",
+    "GHC/Internal/Exception/Type.hs",
+    "GHC/Magic/Dict.hs",
+    "GHC/Prim/Exception.hs",
+    "Type/Reflection/Internal.hs"
+  ]
 
 preparePrimitiveSupport :: [(FilePath, Text)] -> Either String PrimitiveSupport
 preparePrimitiveSupport sources = do

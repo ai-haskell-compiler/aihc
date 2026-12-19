@@ -46,9 +46,9 @@ expected: |-
 
   pub type 1.tSameShapeAs (xs : t[] sType) (ys : t[] sType) :: sType @N @N {}
 
-  axiom 1.$ax$SameShapeAs$0 (ys : t[] sType) : tSameShapeAs (c[] sType) ys ~N t$Dict$~ (t[] sType) ys (c[] sType)
+  axiom 1.$ax$SameShapeAs$17 (ys : t[] sType) : tSameShapeAs (c[] sType) ys ~N t$Dict$~ (t[] sType) ys (c[] sType)
 
-  axiom 1.$ax$SameShapeAs$1 (x : sType) (xs : t[] sType) (ys : t[] sType) : tSameShapeAs (c: sType x xs) ys ~N t$Dict$~ (t[] sType) ys (c[] sType)
+  axiom 1.$ax$SameShapeAs$18 (x : sType) (xs : t[] sType) (ys : t[] sType) : tSameShapeAs (c: sType x xs) ys ~N t$Dict$~ (t[] sType) ys (c[] sType)
 
   pub val 1.vnil :: ∀(xs : t[] sType) (ys : t[] sType). tSameShapeAs xs ys → tL xs → tL ys
     = Λ(xs : t[] sType) (ys : t[] sType). λ($d : tSameShapeAs xs ys) (x : tL xs).

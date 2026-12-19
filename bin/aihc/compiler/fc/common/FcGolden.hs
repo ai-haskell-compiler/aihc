@@ -505,7 +505,16 @@ primitiveModulePaths =
     "GHC/Prim/Show.hs",
     "GHC/Prim/String.hs",
     "GHC/Tuple.hs",
-    "GHC/Types.hs"
+    "GHC/Types.hs",
+    "Data/Proxy.hs",
+    "Data/Type/Bool.hs",
+    "Data/Type/Equality.hs",
+    "Data/Typeable/Internal.hs",
+    "GHC/Internal/Exception/Context.hs",
+    "GHC/Internal/Exception/Type.hs",
+    "GHC/Magic/Dict.hs",
+    "GHC/Prim/Exception.hs",
+    "Type/Reflection/Internal.hs"
   ]
 
 fixtureBuiltinScope :: PreparedUnit -> Builtins

@@ -70,7 +70,6 @@ library
     Data.Maybe
     Data.Monoid
     Data.Ord
-    Data.Proxy
     Data.Ratio
     Data.STRef
     Data.STRef.Lazy
@@ -80,9 +79,7 @@ library
     Data.String
     Data.Traversable
     Data.Tuple
-    Data.Type.Bool
     Data.Type.Coercion
-    Data.Type.Equality
     Data.Type.Ord
     Data.Typeable
     Data.Unique
@@ -256,7 +253,6 @@ library
     Unsafe.Coerce
 
   other-modules:
-    Data.Typeable.Internal
     Foreign.C.Error.Repr
     Foreign.C.Types.Repr
     Foreign.Storable.Repr
@@ -275,8 +271,6 @@ library
     GHC.Internal.Environment
     GHC.Internal.Environment.Host
     GHC.Internal.Exception.Backtrace
-    GHC.Internal.Exception.Context
-    GHC.Internal.Exception.Type
     GHC.Internal.Foldable
     GHC.Internal.IO.Encoding.Codec
     GHC.Internal.IO.Encoding.FailureMode
@@ -299,7 +293,13 @@ library
     System.Posix.Internals.Syscalls
     System.Posix.Internals.Types
     System.Posix.Types.Repr
-    Type.Reflection.Internal
+
+  -- aihc-prim defines these modules, because "GHC.Prim" raises exceptions
+  -- and an exception needs 'Typeable'. This package exports them as before.
+  reexported-modules:
+    Data.Proxy,
+    Data.Type.Bool,
+    Data.Type.Equality,
 
   -- The POSIX types have a different width on every platform, so the module
   -- that states those widths has one copy per platform and shadows nothing
