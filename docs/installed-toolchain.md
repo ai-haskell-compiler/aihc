@@ -80,9 +80,25 @@ and compiles it to `entry.o` beside the module objects of the executable.
 
 A module that a package ships as a `.hsc` file goes through `hsc2hs` before
 aihc reads it, as it does under Cabal. The suffix selects the tool; the cabal
-file does not have to name it. The tool is found on the `PATH`, or named with
-`AIHC_HSC2HS`; the standalone Hackage `hsc2hs` is preferred over the wrapper
-that ships with GHC, which adds GHC's own C flags and include directory.
+file does not have to name it.
+
+hsc2hs needs hsc2hs to build: `unix` has `.hsc` files, and hsc2hs needs
+`unix` through `process`. Thus, aihc does not build hsc2hs. It uses the
+hsc2hs that aihc-bootstrap builds with aihc and releases for each supported
+host (`Aihc.Cli.BuiltinTool` pins the release and the SHA-256 digest of
+each archive). aihc downloads the archive when a package first needs hsc2hs,
+checks its digest, and unpacks it to `$XDG_CACHE_HOME/aihc/tools/`. With
+`--offline`, aihc does not download it.
+
+`--hsc2hs=system` uses the hsc2hs on the `PATH` instead, and
+`--hsc2hs=PATH` uses the hsc2hs at `PATH`. A host without a release also
+uses the `PATH`. Without the option, `AIHC_HSC2HS` can name an hsc2hs. The
+Nix shells and checks set it to the hsc2hs of nixpkgs, as the sandbox has
+no network. A command makes one locator for hsc2hs and gives it to each of
+its builds in `ModuleCompileConfig`, so that hsc2hs is found and downloaded
+one time. The standalone Hackage `hsc2hs` is preferred
+over the wrapper that ships with GHC, which adds GHC's own C flags and
+include directory.
 
 hsc2hs always runs in its cross-compilation mode, with the C compiler and
 flags of the target, so the constants it reads are the target's and no

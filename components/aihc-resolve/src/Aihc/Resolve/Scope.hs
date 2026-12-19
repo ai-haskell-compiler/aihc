@@ -866,7 +866,7 @@ selectTypeWithMembers name scope members =
   selectType name scope
     `unionScope` emptyScope
       { scopeTerms = Map.unions [ownedSelectors, selectorNames, Map.restrictKeys (scopeTerms scope) (memberSet `Set.difference` fieldOnlyLabels)],
-        scopeTypes = Map.restrictKeys (scopeTypes scope) (Set.fromList bundledAssociatedTypes),
+        scopeTypes = Map.restrictKeys (scopeTypes scope) (Set.fromList bundledAssociatedTypes) `Map.union` typeDataConstructorTypes memberSet scope,
         scopeConstructors = bundledConstructors,
         scopeRecordFields = Map.restrictKeys (scopeRecordFields scope) memberSet `Map.union` exportedFields,
         scopeMethods = restrictToKey name (scopeMethods scope),
@@ -925,6 +925,17 @@ selectTypeWithMembers name scope members =
       | Map.member name (scopeConstructors scope) || not (null bundledPatternSynonyms) =
           Map.singleton name (existingConstructors <> bundledPatternSynonyms)
       | otherwise = Map.empty
+
+-- | The type names of the given names that are constructors of a type data
+-- declaration. An item @T(..)@ gives such a constructor as a term. The
+-- constructor is also a type name, with the same entity.
+typeDataConstructorTypes :: Set Text -> Scope -> Map.Map Text Entity
+typeDataConstructorTypes names scope =
+  Map.filterWithKey isTypeDataConstructor (Map.restrictKeys (scopeTypes scope) names)
+  where
+    isTypeDataConstructor name entity@(EntityGlobal global) =
+      globalNameNamespace global == ResolutionNamespaceTerm && Map.lookup name (scopeTerms scope) == Just entity
+    isTypeDataConstructor _ _ = False
 
 allTypeMembers :: Text -> Scope -> [Text]
 allTypeMembers name scope =
@@ -1037,7 +1048,11 @@ topLevelScopeAmong allDecls imported package extensions modu
     addDecl scope decl =
       let declared = declExportedNames visibleFields decl
           scope' = List.foldl' (\acc name -> insertTerm (unqualifiedNameOccurrence name) (qualify ResolutionNamespaceTerm name) acc) scope [name | name <- declaredTerms declared, unqualifiedNameOccurrence name `notElem` selectorLabels decl]
-          scope'' = List.foldl' (\acc name -> insertType (unqualifiedNameOccurrence name) (qualify ResolutionNamespaceType name) acc) scope' (declaredTypes declared)
+          -- A constructor of a type data declaration is a type name. It
+          -- keeps the entity of the term namespace: the type checker knows
+          -- it as a promoted constructor.
+          typeDataScope = List.foldl' (\acc name -> insertType (unqualifiedNameOccurrence name) (qualify ResolutionNamespaceTerm name) acc) scope' (declaredTypeDataConstructors declared)
+          scope'' = List.foldl' (\acc name -> insertType (unqualifiedNameOccurrence name) (qualify ResolutionNamespaceType name) acc) typeDataScope (declaredTypes declared)
           -- Each data instance of a data family adds constructors to the
           -- entry of the family, so keep the constructors of all instances.
           scope''' = scope'' {scopeConstructors = Map.unionWith (<>) (scopeConstructors scope'') (declaredConstructors declared)}
@@ -1052,6 +1067,9 @@ topLevelScopeAmong allDecls imported package extensions modu
 data DeclExports = DeclExports
   { declaredTerms :: [UnqualifiedName],
     declaredTypes :: [UnqualifiedName],
+    -- | The constructors of a type data declaration. They are also in
+    -- 'declaredTerms'.
+    declaredTypeDataConstructors :: [UnqualifiedName],
     -- | The constructors of each type.
     declaredConstructors :: Map.Map Text [Text],
     -- | The record fields of each constructor.
@@ -1096,7 +1114,9 @@ declExportedNames fieldScope decl =
               declaredFixities = classDeclFixities (classDeclItems classDecl)
             }
     DeclTypeData dataDecl ->
-      dataDeclExports (dataDeclHead dataDecl) (dataDeclConstructors dataDecl)
+      (dataDeclExports (dataDeclHead dataDecl) (dataDeclConstructors dataDecl))
+        { declaredTypeDataConstructors = concatMap dataConDeclConstructors (dataDeclConstructors dataDecl)
+        }
     DeclData dataDecl ->
       dataDeclExports (dataDeclHead dataDecl) (dataDeclConstructors dataDecl)
     DeclNewtype newtypeDecl ->
@@ -1132,6 +1152,7 @@ noDeclExports =
   DeclExports
     { declaredTerms = [],
       declaredTypes = [],
+      declaredTypeDataConstructors = [],
       declaredConstructors = Map.empty,
       declaredRecordFields = Map.empty,
       declaredMethods = Map.empty,
@@ -1144,6 +1165,7 @@ unionDeclExports left right =
   DeclExports
     { declaredTerms = declaredTerms left <> declaredTerms right,
       declaredTypes = declaredTypes left <> declaredTypes right,
+      declaredTypeDataConstructors = declaredTypeDataConstructors left <> declaredTypeDataConstructors right,
       declaredConstructors = Map.unionWith (<>) (declaredConstructors left) (declaredConstructors right),
       declaredRecordFields = Map.union (declaredRecordFields left) (declaredRecordFields right),
       declaredMethods = Map.union (declaredMethods left) (declaredMethods right),
@@ -1633,7 +1655,7 @@ filterImportSpec maybeSpec exported =
             ]
        in Scope
             { scopeTerms = Map.unions [ownedSelectors, selectorNames, Map.restrictKeys (scopeTerms scope) allowedTerms],
-              scopeTypes = Map.restrictKeys (scopeTypes scope) allowedTypes,
+              scopeTypes = Map.restrictKeys (scopeTypes scope) allowedTypes `Map.union` typeDataConstructorTypes allowedTerms scope,
               scopeConstructors = allowedConstructors,
               scopeRecordFields = Map.restrictKeys (scopeRecordFields scope) allowedTerms `Map.union` importedFields,
               scopeMethods = Map.restrictKeys (scopeMethods scope) allowedTypes,

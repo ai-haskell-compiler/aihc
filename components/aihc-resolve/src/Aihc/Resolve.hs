@@ -1677,8 +1677,9 @@ resolvedQuoteDecl decl =
 -- | The local binders of the data declarations, the newtype declarations,
 -- the data families, the data instances, and the classes of a declaration
 -- quote: each type, each constructor, each record field, and each method.
--- The fixities that a class gives its methods are also in the scope. A data instance in an
--- instance also gives local binders. The declarations of the quote can use them.
+-- A data instance in an instance also gives local binders. The fixities
+-- that a class gives its methods are also in the scope.
+-- The declarations of the quote can use them.
 allocateQuoteTypeBinders :: [Decl] -> ResolveM Scope
 allocateQuoteTypeBinders decls = do
   fieldScope <- currentScope
@@ -3872,6 +3873,11 @@ resolveTypeConstructorUse promotion name =
               case termUseResolution scope name of
                 NotFound _ -> resolveNameTo sp ResolutionNamespaceType unresolved name
                 resolved -> resolveNameTo sp ResolutionNamespaceTerm resolved name
+        -- A constructor of a type data declaration is a type name with an
+        -- entity of the term namespace. Its use is a promoted constructor.
+        resolved@(Found (EntityGlobal global))
+          | globalNameNamespace global == ResolutionNamespaceTerm ->
+              resolveNameTo sp ResolutionNamespaceTerm resolved name
         resolved -> resolveNameTo sp ResolutionNamespaceType resolved name
     -- A promoted constructor of a splice result has an 'ExactTerm' mark.
     Promoted -> do

@@ -7,6 +7,7 @@
 -- depend on the @hackage-fetch@ library, so it has no network code.
 module Aihc.Cli.Hackage
   ( defaultHackageSource,
+    toolArchiveFetch,
   )
 where
 
@@ -16,3 +17,7 @@ import Aihc.Hackage.Source (HackageSource)
 -- This build never uses the network, so the first argument changes nothing.
 defaultHackageSource :: Bool -> (String -> IO ()) -> IO (Maybe HackageSource)
 defaultHackageSource _ _ = pure Nothing
+
+-- | No download of a tool archive: this build has no network code.
+toolArchiveFetch :: Maybe (String -> String -> FilePath -> IO ())
+toolArchiveFetch = Nothing

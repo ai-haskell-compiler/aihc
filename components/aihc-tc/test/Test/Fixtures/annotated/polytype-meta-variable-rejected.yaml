@@ -17,8 +17,7 @@ annotated:
   └─ type: Nat → (∀ s. Box s → Nat) → Nat
   partial :: (forall s. Box s -> Nat) -> Nat
   partial = (\f g -> f g) (create Z)
-            └─ error: couldn't match t0 with ∀ s. Box s → Nat
-            └─ error: expression has type t0 → Nat, but expected (∀ s. Box s → Nat) → Nat from the type signature for partial
+            └─ error: couldn't match Box t0 → Nat with ∀ s. Box s → Nat
 extensions:
 - RankNTypes
 modules:

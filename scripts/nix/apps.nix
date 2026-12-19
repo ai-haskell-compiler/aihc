@@ -146,6 +146,8 @@
     export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" (selfCompileCLibraries ++ [staticZlib])}''${CPATH:+:$CPATH}"
     export LIBRARY_PATH="${staticZlib.static}/lib:${pkgs.lib.makeLibraryPath selfCompileCLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
     export SSL_CERT_FILE="''${SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
+    # The pinned hsc2hs of nixpkgs, and not the hsc2hs that aihc downloads.
+    export AIHC_HSC2HS=${pkgs.haskellPackages.hsc2hs}/bin/hsc2hs
     ${wasmSpliceEnvironment}
   '';
 
@@ -416,6 +418,7 @@ in {
       export LANG=C.UTF-8
       export LC_ALL=C.UTF-8
       export AIHC=${aihcExe}
+      export AIHC_HSC2HS=${pkgs.haskellPackages.hsc2hs}/bin/hsc2hs
       export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" selfHostingCLibraries}''${CPATH:+:$CPATH}"
       export LIBRARY_PATH="${pkgs.lib.makeLibraryPath selfHostingCLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
       export PKG_CONFIG_PATH="${pkgConfigPath selfHostingCLibraries}''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -465,6 +468,7 @@ in {
     export LANG=C.UTF-8
     export LC_ALL=C.UTF-8
     export AIHC="''${AIHC:-${aihcReleaseExe}}"
+    export AIHC_HSC2HS=${pkgs.haskellPackages.hsc2hs}/bin/hsc2hs
     export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" surveyCLibraries}''${CPATH:+:$CPATH}"
     export LIBRARY_PATH="${pkgs.lib.makeLibraryPath surveyCLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
     export PKG_CONFIG_PATH="${pkgConfigPath surveyCLibraries}''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -503,6 +507,7 @@ in {
     export LANG=C.UTF-8
     export LC_ALL=C.UTF-8
     export AIHC="''${AIHC:-${aihcReleaseExe}}"
+    export AIHC_HSC2HS=${pkgs.haskellPackages.hsc2hs}/bin/hsc2hs
     export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" surveyCLibraries}''${CPATH:+:$CPATH}"
     export LIBRARY_PATH="${pkgs.lib.makeLibraryPath surveyCLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
     export PKG_CONFIG_PATH="${pkgConfigPath surveyCLibraries}''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"

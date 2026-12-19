@@ -55,8 +55,6 @@ The released `aihc` builds and tests the project.
 | `just hedgehog` | Run 10,000 Hedgehog tests in a continuous cycle until a test fails. |
 | `nix flake check` | Run the slow check in an isolated sandbox. |
 
-Do not run two `aihc test` commands at the same time.
-
 ## Make a change
 
 1. Make a feature branch from `main`.

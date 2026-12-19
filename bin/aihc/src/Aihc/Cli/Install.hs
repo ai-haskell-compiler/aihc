@@ -129,6 +129,7 @@ import Aihc.Cli.BuildStamp
     writeRecord,
     writeStamp,
   )
+import Aihc.Cli.BuiltinTool (Hsc2hsLocator, defaultHsc2hsLocator)
 import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments, noCapiStubOptions)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget, compilerHeaderIdentity, ensureCompilerHeaders, hostPlatformMacros)
 import Aihc.Cli.Hackage (defaultHackageSource)
@@ -770,6 +771,10 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- package: its @c-sources@, the wrappers of its @capi@ imports and
     -- @hsc2hs@.
     compileHeaderDirectory :: !FilePath,
+    -- | Finds hsc2hs when a package needs it, as @--hsc2hs@ asks. The
+    -- builds of one command share one locator, so that hsc2hs is found
+    -- and downloaded one time. See "Aihc.Cli.BuiltinTool".
+    compileHsc2hs :: Hsc2hsLocator,
     compileVerbose :: String -> IO (),
     -- | Where the timing lines of @--print-timings@ go. Nothing when the
     -- build prints no timings: then no step is forced only to time it.
@@ -1131,6 +1136,7 @@ newModuleCompileConfig :: NativeTarget -> FilePath -> Bool -> OptimizationLevel 
 newModuleCompileConfig target storeTargetRoot lto level = do
   buildIdentity <- buildEnvironmentIdentity target
   headerDirectory <- ensureCompilerHeaders target storeTargetRoot
+  hsc2hs <- defaultHsc2hsLocator
   let plan = optimizationPlan lto level
   pure
     ModuleCompileConfig
@@ -1156,6 +1162,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileTarget = target,
         compileCodeModel = Wasm.Static,
         compileHeaderDirectory = headerDirectory,
+        compileHsc2hs = hsc2hs,
         compileVerbose = const (pure ()),
         compilePrintTimings = Nothing,
         compileTimingReport = Nothing,
@@ -7614,7 +7621,7 @@ hscDriverSource mains =
 -- of the generated trees that hold the @.chi@ files of its imports.
 preprocessorCommand :: ModuleCompileConfig -> Preprocessor -> HackageCabal.CCompileInfo -> HackageCabal.FileInfo -> FilePath -> FilePath -> [FilePath] -> IO (FilePath, [String])
 preprocessorCommand config preprocessor cInfo file output macrosPath importRoots = do
-  executable <- preprocessorExecutable preprocessor
+  executable <- preprocessorExecutable config preprocessor
   arguments <-
     case preprocessor of
       C2hs -> c2hsArguments config cInfo file output macrosPath importRoots
@@ -7733,9 +7740,11 @@ targetRunsOnHost :: NativeTarget -> Bool
 targetRunsOnHost target = target == Llvm || Just target == hostNativeTarget
 
 -- | Where a preprocessor's executable is: the environment variable named
--- for it, or else the search path.
-preprocessorExecutable :: Preprocessor -> IO FilePath
-preprocessorExecutable preprocessor = do
+-- for it, or else the search path. hsc2hs comes from the locator of the
+-- build. See "Aihc.Cli.BuiltinTool".
+preprocessorExecutable :: ModuleCompileConfig -> Preprocessor -> IO FilePath
+preprocessorExecutable config Hsc2hs = compileHsc2hs config (progressReport (compileProgress config) . ProgressLog)
+preprocessorExecutable _ preprocessor = do
   let name = preprocessorToolName preprocessor
       variable = preprocessorEnvironmentVariable preprocessor
   override <- lookupEnv variable
