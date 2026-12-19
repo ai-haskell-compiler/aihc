@@ -40,7 +40,7 @@
 | StaticPointers            |   🟢    | 1/1           |
 | TemplateHaskell           |   🟢    | 1/1           |
 | TemplateHaskellQuotes     |   🟢    | 3/3           |
-| TypeFamilies              |   🟢    | 12/12         |
+| TypeFamilies              |   🟢    | 14/14         |
 | TypeOperators             |   🟢    | 11/11         |
 | UnboxedSums               |   🟢    | 1/1           |
 | UnboxedTuples             |   🟢    | 1/1           |
