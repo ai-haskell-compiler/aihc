@@ -154,6 +154,12 @@ typeTest = do
     "a pair constructor and an arrow with one argument"
     (Right "Either ((,) a) ((->) a)")
     (render <$> typeResultFromTree (apply (apply (constructor "Either") (apply (TreeNode "TupleT" [TreeInteger 2]) (variableType "a"))) (apply (TreeNode "ArrowT" []) (variableType "a"))))
+  -- The defunctionalization splices of singletons-th give visible kind
+  -- applications. A kind that is not known is a wildcard.
+  assertEqual
+    "a visible kind application with a variable and with a wildcard"
+    (Right "Apply @a @_ Sym x")
+    (render <$> typeResultFromTree (apply (apply (TreeNode "AppKindT" [TreeNode "AppKindT" [constructor "Apply", variableType "a"], TreeNode "WildCardT" []]) (constructor "Sym")) (variableType "x")))
   -- The package linear-generics gives @Applicative (f :.: g)@ as an
   -- infix type.
   assertEqual

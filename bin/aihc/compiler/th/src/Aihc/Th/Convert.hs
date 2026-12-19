@@ -421,6 +421,10 @@ typeFromTree tree =
     (TreeNode "PromotedT" [name], arguments) -> foldl TApp . (`TCon` Promoted) <$> nameFromTree name <*> mapM typeFromTree arguments
     (TreeNode "ParensT" [inner], arguments) -> foldl TApp . TParen <$> typeFromTree inner <*> mapM typeFromTree arguments
     (TreeNode "SigT" [inner, kind], arguments) -> foldl TApp . TParen <$> (TKindSig <$> typeFromTree inner <*> typeFromTree kind) <*> mapM typeFromTree arguments
+    -- A visible kind application @t \@k@, as the defunctionalization
+    -- splices of @singletons-th@ give it. The kind can be a wildcard.
+    (TreeNode "AppKindT" [inner, kind], arguments) -> foldl TApp <$> (TTypeApp <$> typeFromTree inner <*> typeFromTree kind) <*> mapM typeFromTree arguments
+    (TreeNode "WildCardT" [], []) -> Right TWildcard
     (TreeNode "LitT" [value], []) -> TTypeLit <$> typeLiteral value
     (TreeNode "ForallT" [binders, context, body], []) -> do
       binders' <- list binders >>= mapM typeVariableBinder
