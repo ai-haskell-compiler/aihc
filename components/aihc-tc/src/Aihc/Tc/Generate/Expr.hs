@@ -719,8 +719,23 @@ checkExpr expected expression = case expression of
   _
     | Just check <- spannedCheck (exprSpan expression) expression -> check
     | isAnnotatedApplication expression -> checkApplicationAt Nothing expression >>= subsumeToExpected (exprSpan expression) expected
+    | isBareVariable expression -> inferExpr expression >>= quickLookBareVariable >>= subsumeToExpected (exprSpan expression) expected
     | otherwise -> inferExpr expression >>= subsumeToExpected (exprSpan expression) expected
   where
+    -- A variable without arguments is an application with no arguments,
+    -- as in GHC. Where the expected type has a polytype in it, the quick
+    -- look of the result type can bind an instantiation variable to that
+    -- polytype. In @axes = V0@ with the expected type @V0 (forall f.
+    -- Functor f => (a -> f a) -> V0 a -> f (V0 a))@, it binds the
+    -- parameter of @V0@. The equality cannot give a polytype to a
+    -- variable. Other expected types get no look, and the equality
+    -- relates the types as before.
+    quickLookBareVariable result@(expr, actualTy, _) = do
+      expectedBody <- qualifiedBody <$> zonkType expected
+      when (not (isPolyType expectedBody) && mentionsPolyType expectedBody) $ do
+        let variables = IntSet.fromList (map uniqueKey (concatMap typeMetaVariables (instantiatedTypeArgs expr)))
+        quickLookUnify variables expectedBody actualTy
+      pure result
     -- The checks that need the source span of the expression. A record
     -- update and a list comprehension use it as 'inferExprAt' does. The
     -- expected type can select the data type of a record update, as in GHC
