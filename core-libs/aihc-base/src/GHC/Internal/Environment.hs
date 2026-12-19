@@ -9,6 +9,7 @@
 module GHC.Internal.Environment
   ( getFullArgs,
     getFullEnvironment,
+    lookupFullEnvironment,
     modifyFullEnvironment,
     setFullArgs,
     setFullEnvironment,
@@ -24,7 +25,7 @@ import GHC.IO.Runtime (readMemoryByte, writeMemoryByte)
 import GHC.Int (Int (..))
 import GHC.Internal.Environment.Host (hostSetEnv, hostUnsetEnv)
 import GHC.Internal.Utf8 (decodeUtf8, encodeUtf8)
-import GHC.Prim (Addr#, ByteArray#, Int#, MutableByteArray#, RealWorld, State#, keepAlive#, mutableByteArrayContents#, newPinnedByteArray#, unsafeFreezeByteArray#)
+import GHC.Prim (Addr#, ByteArray#, Int#, MutableByteArray#, RealWorld, State#, keepAlive#, mutableByteArrayContents#, newPinnedByteArray#, readWord8OffAddr#, unsafeFreezeByteArray#, word2Int#, word8ToWord#)
 import System.IO.Error (mkIOError)
 import System.IO.Unsafe (unsafePerformIO)
 import Prelude
@@ -59,6 +60,88 @@ getFullEnvironment :: IO [String]
 getFullEnvironment = do
   required <- environmentSize
   readSnapshot copyEnvironment required
+
+-- | The value of one environment entry, or 'Nothing' when no entry has the
+-- name. The search compares the UTF-8 bytes of the name with the copy of the
+-- environment, and it decodes only the value that it finds. A name with an
+-- equals sign or a NUL character names no entry.
+--
+-- 'getFullEnvironment' decodes each entry. With a large environment, a
+-- program that reads many variables then allocates megabytes for each
+-- variable. The test frameworks read one variable for each option.
+lookupFullEnvironment :: String -> IO (Maybe String)
+lookupFullEnvironment name =
+  case any (\character -> character == '=' || character == '\NUL') name of
+    True -> return Nothing
+    False -> do
+      required <- environmentSize
+      lookupSnapshot (encodeUtf8 name) required
+
+-- | Copy the environment and search the copy. A short copy starts over with
+-- the size that it needed, as in 'readSnapshot'.
+lookupSnapshot :: [Int] -> Int -> IO (Maybe String)
+lookupSnapshot key requested = do
+  buffer <- newArgumentBuffer (atLeastOne requested)
+  actual <- copyBuffer copyEnvironment buffer requested
+  case actual > requested of
+    True -> lookupSnapshot key actual
+    False -> findEntry key buffer actual
+
+-- | Find the entry whose name has the given bytes. Each entry is
+-- @NAME=VALUE@ and a zero byte ends it.
+findEntry :: [Int] -> ArgumentBuffer -> Int -> IO (Maybe String)
+findEntry key (ArgumentBuffer buffer) size = withArgumentBuffer buffer (search 0)
+  where
+    search start =
+      case start >= size of
+        True -> return Nothing
+        False -> do
+          found <- matchName key start
+          case found of
+            Just valueStart -> do
+              value <- valueBytes valueStart
+              return (Just (decodeUtf8 value))
+            Nothing -> nextEntry start >>= search
+    matchName [] offset =
+      case offset >= size of
+        True -> return Nothing
+        False -> do
+          byte <- bufferByte buffer offset
+          return (if byte == 61 then Just (offset + 1) else Nothing)
+    matchName (expected : rest) offset =
+      case offset >= size of
+        True -> return Nothing
+        False -> do
+          byte <- bufferByte buffer offset
+          case byte == expected of
+            True -> matchName rest (offset + 1)
+            False -> return Nothing
+    nextEntry offset =
+      case offset >= size of
+        True -> return size
+        False -> do
+          byte <- bufferByte buffer offset
+          case byte == 0 of
+            True -> return (offset + 1)
+            False -> nextEntry (offset + 1)
+    valueBytes offset =
+      case offset >= size of
+        True -> return []
+        False -> do
+          byte <- bufferByte buffer offset
+          case byte == 0 of
+            True -> return []
+            False -> do
+              rest <- valueBytes (offset + 1)
+              return (byte : rest)
+
+-- | One byte of a pinned buffer. The caller keeps the buffer alive.
+bufferByte :: MutableByteArray# RealWorld -> Int -> IO Int
+bufferByte buffer (I# offset) =
+  IO
+    ( \state -> case readWord8OffAddr# (mutableByteArrayContents# buffer) offset state of
+        (# next, byte #) -> (# next, I# (word2Int# (word8ToWord# byte)) #)
+    )
 
 -- | Read the runtime's string buffer. The store may grow between the size
 -- query and the copy, so a short copy reports the size it needed and the read
