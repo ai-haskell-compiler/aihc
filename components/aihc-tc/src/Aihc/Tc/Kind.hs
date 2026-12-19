@@ -89,6 +89,7 @@ import Aihc.Tc.Syntax
     tyVarBinderKind,
     tyVarBinderName,
     unqualifiedNameText,
+    decodeStringLiteral,
   )
 import Aihc.Tc.Types
 import Control.Applicative ((<|>))
@@ -645,7 +646,7 @@ convertTypeLiteral :: TypeLiteral -> TyLit
 convertTypeLiteral literal =
   case literal of
     TypeLitInteger value _ -> TyLitNat value
-    TypeLitSymbol value _ -> TyLitSymbol value
+    TypeLitSymbol value _ -> TyLitSymbol (T.pack (decodeStringLiteral value))
     TypeLitChar value _ -> TyLitChar value
 
 -- | The resolution of the syntax name of a promoted tuple or list type,

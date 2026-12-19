@@ -1,0 +1,28 @@
+evaluators:
+  - fc
+  - grin
+  - grin-points-to
+modules:
+  - |
+    module Test where
+
+    import Data.Char (ord)
+
+    data Results = Results [Int] Bool Bool
+
+    -- A surrogate code point is a valid Char. GHC uses them to keep the
+    -- bytes of a file name that are not valid UTF-8.
+    surrogates :: String
+    surrogates = "a\xDCA1\55296z"
+
+    -- A string literal pattern of two or more characters compares with
+    -- eqString.
+    isEscaped :: String -> Bool
+    isEscaped "a\xDCA1" = True
+    isEscaped _ = False
+output: |
+  Results (: (I# 97) (: (I# 56481) (: (I# 55296) (: (I# 122) [])))) True False
+expression: |
+  Results (map ord surrogates) (isEscaped ['a', '\xDCA1']) (isEscaped "a\xFFFD")
+status: pass
+reason: string literals keep surrogate code points, and do not replace them with U+FFFD

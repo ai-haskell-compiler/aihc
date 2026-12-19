@@ -840,7 +840,7 @@ test_engineSplice getStore =
     text <- splice "text"
     assertEqual
       "a tuple with text that is not ASCII"
-      (Right (Syntax.ETuple Syntax.Boxed [Just (Syntax.EString "h\233llo" "\"h\\233llo\""), Just (Syntax.EChar 'x' "'x'"), Just (Syntax.EVar (Syntax.mkName (Just "Data.Maybe") Syntax.NameConId "Nothing"))]))
+      (Right (Syntax.ETuple Syntax.Boxed [Just (Syntax.EString (Syntax.encodeStringLiteral "h\233llo") "\"h\\233llo\""), Just (Syntax.EChar 'x' "'x'"), Just (Syntax.EVar (Syntax.mkName (Just "Data.Maybe") Syntax.NameConId "Nothing"))]))
       text
     -- The splice reports a warning, and the compiler gets the report as a
     -- request. The binder and the use of the new name are the same name,

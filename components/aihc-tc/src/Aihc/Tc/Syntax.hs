@@ -229,6 +229,8 @@ module Aihc.Tc.Syntax
     TypeLiteral (..),
     TypePromotion (..),
     TypeSyntaxForm (..),
+    decodeStringLiteral,
+    encodeStringLiteral,
   )
 where
 
@@ -268,6 +270,8 @@ import Aihc.Parser.Syntax
     TypeLiteral (..),
     TypePromotion (..),
     TypeSyntaxForm (..),
+    decodeStringLiteral,
+    encodeStringLiteral,
     noSourceSpan,
     sourceSpanEndCol,
     sourceSpanEndLine,
@@ -316,6 +320,7 @@ import Aihc.Tc.Error (TcDiagnostic)
 import Aihc.Tc.Evidence (EvVar)
 import Aihc.Tc.Types (TcType, TyCon)
 import Control.Applicative ((<|>))
+import Data.ByteString (ByteString)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Text (Text)
@@ -375,8 +380,10 @@ data Literal
     LitChar Char Text
   | -- | @'x'#@
     LitCharHash Char Text
-  | -- | @"hello"@
-    LitString Text Text
+  | -- | @"hello"@.
+    -- The value is in the encoding of 'encodeStringLiteral', because it can
+    -- contain a surrogate code point.
+    LitString ByteString Text
   | -- | @"hello"#@
     LitStringHash Text Text
   deriving (Eq, Show)
@@ -1585,7 +1592,9 @@ data Expr
   | -- | @'x'#@. The name is the type @Char#@.
     ECharHash (Maybe TcOccurrence) Name Char Text
   | -- | @"hello"@. Under @OverloadedStrings@, the name is @fromString@.
-    EString (Maybe TcOccurrence) (Maybe Name) Text Text
+    -- The value is in the encoding of 'encodeStringLiteral', because it can
+    -- contain a surrogate code point.
+    EString (Maybe TcOccurrence) (Maybe Name) ByteString Text
   | -- | @"hello"#@. The name is the type @Addr#@.
     EStringHash (Maybe TcOccurrence) Name Text Text
   | -- | @#name@ under @OverloadedLabels@. The name is @fromLabel@.

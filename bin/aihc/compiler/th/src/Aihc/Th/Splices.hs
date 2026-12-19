@@ -74,6 +74,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Typeable (eqT, (:~:) (Refl))
 import Prettyprinter (LayoutOptions (..), PageWidth (..), hardline, indent, layoutPretty, pretty, vsep)
 import Prettyprinter.Render.Text (renderStrict)
@@ -540,7 +541,7 @@ data QuoteField
 -- @Aihc.TH.Splice@, which exports the fields.
 quasiQuoteBody :: QuoteField -> Text -> Text -> Expr
 quasiQuoteBody field quoter text =
-  EApp (EApp (EVar (mkName (Just "Aihc.TH.Splice") NameVarId fieldName)) (EVar quoterName)) (EString text (T.pack (show (T.unpack text))))
+  EApp (EApp (EVar (mkName (Just "Aihc.TH.Splice") NameVarId fieldName)) (EVar quoterName)) (EString (TE.encodeUtf8 text) (T.pack (show (T.unpack text))))
   where
     fieldName =
       case field of
@@ -584,7 +585,7 @@ locateNestedSplices request = runIdentity . traverseSplicesAt expression typeSpl
                 <> [EParen body]
             )
         _ -> body
-    text value = EString value (T.pack (show (T.unpack value)))
+    text value = EString (TE.encodeUtf8 value) (T.pack (show (T.unpack value)))
     number value = EInt (toInteger value) TInteger (T.pack (show value))
 
 -- | The name of the splice package. All the modules of a package use one

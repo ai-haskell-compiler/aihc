@@ -57,6 +57,7 @@ import Aihc.Tc.Syntax.Traverse qualified as TcWalk
 import Aihc.Th.Walk (gmapM, gmapQ)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT (..), evalState, evalStateT, execState, modify', state)
+import Data.ByteString (ByteString)
 import Data.Data (Data)
 import Data.Functor.Identity (Identity (..))
 import Data.Map.Strict (Map)
@@ -66,6 +67,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Typeable (eqT, (:~:) (Refl))
 import Prettyprinter (layoutCompact, pretty)
 import Prettyprinter.Render.Text (renderStrict)
@@ -218,7 +220,7 @@ renameQuotedPackage from to = runIdentity . go
           case value of
             EApp function (EString identity _)
               | isBoundNameFunction function,
-                identity == from ->
+                identity == TE.encodeUtf8 from ->
                   pure (EApp function (stringLiteral to))
             _ -> gmapM go value
         Nothing -> gmapM go value
@@ -293,7 +295,7 @@ quotedModuleNames package home modu
     -- A derived instance gives each string as a list of characters.
     stringValue expr =
       case bare expr of
-        Tc.EString _ _ value _ -> Just value
+        Tc.EString _ _ value _ -> Just (T.pack (decodeStringLiteral value))
         Tc.EList _ _ _ characters -> T.pack <$> mapM charValue characters
         _ -> Nothing
     charValue expr =
@@ -626,7 +628,7 @@ quotedTypeWith fresh dynamic binders = go Map.empty
         R.TTypeApp function argument -> (\function' argument' -> call "appKindT" [function', argument']) <$> go scope function <*> go scope argument
         R.TKindSig inner kind -> (\inner' kind' -> call "sigT" [inner', kind']) <$> go scope inner <*> go scope kind
         R.TTypeLit (TypeLitInteger number _) -> pure (call "litT" [call "numTyLit" [integer number]])
-        R.TTypeLit (TypeLitSymbol string _) -> pure (call "litT" [call "strTyLit" [stringLiteral string]])
+        R.TTypeLit (TypeLitSymbol string _) -> pure (call "litT" [call "strTyLit" [stringValueLiteral string]])
         R.TContext constraints inner -> quantified scope [] constraints inner
         R.TForall (R.ForallTelescope ForallInvisible binders') inner ->
           case withoutTypeAnnotations inner of
@@ -753,7 +755,7 @@ quoted dynamic binders = go
         R.ENegate _ inner
           | R.EInt _ number TInteger _ <- withoutAnnotations inner -> pure (literal "integerL" (integer (negate number)))
         R.EChar char source -> pure (literal "charL" (EChar char source))
-        R.EString _ string _ -> pure (literal "stringL" (stringLiteral string))
+        R.EString _ string _ -> pure (literal "stringL" (stringValueLiteral string))
         R.EApp function argument -> call "appE" <$> mapM go [function, argument]
         -- A visible type application. The type can have splices too.
         R.ETypeApp function argument -> do
@@ -1255,7 +1257,7 @@ patternLiteral literal' =
     LitSourceSpan _ inner -> patternLiteral inner
     LitInt number TInteger _ -> Just (pattern' "integerL" (integer number))
     LitChar char source -> Just (pattern' "charL" (EChar char source))
-    LitString string _ -> Just (pattern' "stringL" (stringLiteral string))
+    LitString string _ -> Just (pattern' "stringL" (stringValueLiteral string))
     _ -> Nothing
   where
     pattern' constructor value = call "litP" [call constructor [value]]
@@ -1311,7 +1313,13 @@ integer number
   | otherwise = EInt number TInteger (T.pack (show number))
 
 stringLiteral :: Text -> Expr
-stringLiteral string = EString string (T.pack (show (T.unpack string)))
+stringLiteral string = EString (TE.encodeUtf8 string) (T.pack (show (T.unpack string)))
+
+-- | A string literal from the value of a source string literal. The value
+-- is in the encoding of 'encodeStringLiteral', because it can contain a
+-- surrogate code point.
+stringValueLiteral :: ByteString -> Expr
+stringValueLiteral string = EString string (T.pack (show (decodeStringLiteral string)))
 
 -- | An application of a function of the Template Haskell library.
 call :: Text -> [Expr] -> Expr

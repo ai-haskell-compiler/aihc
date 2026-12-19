@@ -164,6 +164,7 @@ import Aihc.Tc.Syntax
     tyVarBinderName,
     typeResolved,
     unqualifiedNameSourceSpan,
+    decodeStringLiteral,
   )
 import Aihc.Tc.Syntax.FromResolved (fromResolved)
 import Aihc.Tc.Syntax.Traverse (collectResolutions, collectTcTypes)
@@ -6000,7 +6001,7 @@ sourceTypeKey home ty =
     TTypeLit literal ->
       case literal of
         TypeLitInteger value _ -> "Nat" <> T.pack (show value)
-        TypeLitSymbol value _ -> "Symbol" <> T.concat ["$" <> T.pack (show (ord character)) | character <- T.unpack value]
+        TypeLitSymbol value _ -> "Symbol" <> T.concat ["$" <> T.pack (show (ord character)) | character <- decodeStringLiteral value]
         TypeLitChar value _ -> "Char" <> T.pack (show (ord value))
     TKindSig inner kind -> sourceTypeKey home inner <> "$Kind$" <> sourceTypeKey home kind
     _ -> "T"

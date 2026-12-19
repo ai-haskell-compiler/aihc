@@ -107,7 +107,7 @@ convertTest = do
     (expressionFromTree (TreeNode "LamE" [list [TreeNode "VarP" [name "x"], TreeNode "WildP" []], variable "x"]))
   assertEqual
     "a tuple with a string, a character, and a qualified constructor"
-    (Right (ETuple Boxed [Just (EString "h\233llo" "\"h\\233llo\""), Just (EChar 'x' "'x'"), Just (EVar (mkName (Just "Data.Maybe") NameConId "Nothing"))]))
+    (Right (ETuple Boxed [Just (EString (encodeStringLiteral "h\233llo") "\"h\\233llo\""), Just (EChar 'x' "'x'"), Just (EVar (mkName (Just "Data.Maybe") NameConId "Nothing"))]))
     ( expressionFromTree
         ( TreeNode
             "TupE"

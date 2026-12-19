@@ -39,6 +39,7 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Ratio (denominator, numerator, (%))
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Typeable (eqT, (:~:) (Refl))
 
 -- | The expression of an @Exp@ tree.
@@ -422,7 +423,7 @@ typeFromTree tree =
     typeLiteral value =
       case value of
         TreeNode "NumTyLit" [TreeInteger number] -> Right (TypeLitInteger number (T.pack (show number)))
-        TreeNode "StrTyLit" [TreeString string] -> Right (TypeLitSymbol string (T.pack (show (T.unpack string))))
+        TreeNode "StrTyLit" [TreeString string] -> Right (TypeLitSymbol (TE.encodeUtf8 string) (T.pack (show (T.unpack string))))
         TreeNode "CharTyLit" [TreeChar char] -> Right (TypeLitChar char (T.pack (show char)))
         _ -> unsupported "type literal" value
 
@@ -569,7 +570,7 @@ literal tree =
         if value < 0
           then EParen (ENegate (fractionalLiteral (negate value)))
           else fractionalLiteral value
-    TreeNode "StringL" [TreeString string] -> Right (EString string (T.pack (show (T.unpack string))))
+    TreeNode "StringL" [TreeString string] -> Right (EString (TE.encodeUtf8 string) (T.pack (show (T.unpack string))))
     -- A primitive literal has its sign in the literal, as @-1#@ has.
     TreeNode "IntPrimL" [TreeInteger number] -> Right (EInt number TIntHash (T.pack (show number) <> "#"))
     -- The string of a bytes literal has one character for each byte, as
@@ -661,7 +662,7 @@ patternFromTree tree =
     TreeNode "LitP" [TreeNode "WordPrimL" [TreeInteger number]]
       | number >= 0 -> Right (PLit (LitInt number TWordHash (T.pack (show number) <> "##")))
     TreeNode "LitP" [TreeNode "CharPrimL" [TreeChar char]] -> Right (PLit (LitCharHash char (T.pack (show char) <> "#")))
-    TreeNode "LitP" [TreeNode "StringL" [TreeString string]] -> Right (PLit (LitString string (T.pack (show (T.unpack string)))))
+    TreeNode "LitP" [TreeNode "StringL" [TreeString string]] -> Right (PLit (LitString (TE.encodeUtf8 string) (T.pack (show (T.unpack string)))))
     _ -> unsupported "pattern" tree
   where
     field fieldTree =
