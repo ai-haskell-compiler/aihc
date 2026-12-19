@@ -40,6 +40,7 @@ tests =
       testCase "converts a data and a newtype declaration" dataDeclarationTest,
       testCase "converts a type synonym" typeSynonymTest,
       testCase "converts a standalone kind signature" standaloneKindSignatureTest,
+      testCase "converts a closed, an open, and an associated type family" typeFamilyTest,
       testCase "converts a data and a newtype family instance" dataInstanceTest,
       testCase "converts a foreign import and a foreign export" foreignTest,
       testCase "converts a do expression, a comprehension, and an operator chain" statementsTest,
@@ -531,6 +532,59 @@ typeSynonymTest = do
     "a type synonym"
     (Right "type Pair a = (a, a)")
     (T.unwords . map render <$> declarationsFromTree tree)
+
+-- | A closed type family, an open type family with an injectivity
+-- annotation, and a class with an associated type family and its default
+-- instance. The promotion splices of @singletons-th@ give these forms.
+typeFamilyTest :: IO ()
+typeFamilyTest = do
+  let apply function argument = TreeNode "AppT" [function, argument]
+      plain binder = TreeNode "PlainTV" [name binder, TreeNode "()" []]
+      kinded binder kind = TreeNode "KindedTV" [name binder, TreeNode "()" [], kind]
+      star = TreeNode "ConT" [name "Type"]
+      familyHead family binders result injectivity = TreeNode "TypeFamilyHead" [name family, list binders, result, injectivity]
+      equation left right = TreeNode "TySynEqn" [TreeNode "Nothing" [], left, right]
+      tree =
+        list
+          [ TreeNode
+              "ClosedTypeFamilyD"
+              [ familyHead "Not" [plain "a"] (TreeNode "KindSig" [TreeNode "ConT" [name "Bool"]]) (TreeNode "Nothing" []),
+                list
+                  [ equation (apply (TreeNode "ConT" [name "Not"]) (TreeNode "PromotedT" [name "True"])) (TreeNode "PromotedT" [name "False"]),
+                    equation (apply (TreeNode "ConT" [name "Not"]) (TreeNode "VarT" [name "a"])) (TreeNode "PromotedT" [name "True"])
+                  ]
+              ],
+            TreeNode "ClosedTypeFamilyD" [familyHead "Empty" [] (TreeNode "NoSig" []) (TreeNode "Nothing" []), list []],
+            TreeNode
+              "OpenTypeFamilyD"
+              [ familyHead
+                  "Wrap"
+                  [kinded "a" star]
+                  (TreeNode "TyVarSig" [plain "r"])
+                  (TreeNode "Just" [TreeNode "InjectivityAnn" [name "r", list [name "a"]]])
+              ],
+            TreeNode
+              "ClassD"
+              [ list [],
+                name "PEq",
+                list [plain "a"],
+                list [],
+                list
+                  [ TreeNode "OpenTypeFamilyD" [familyHead "Same" [plain "x"] (TreeNode "KindSig" [TreeNode "ConT" [name "Bool"]]) (TreeNode "Nothing" [])],
+                    TreeNode "TySynInstD" [equation (apply (TreeNode "ConT" [name "Same"]) (TreeNode "VarT" [name "x"])) (TreeNode "PromotedT" [name "True"])]
+                  ]
+              ]
+          ]
+  assertEqual
+    "type family declarations"
+    ( Right
+        [ "type family Not a :: Bool where Not 'True = 'False Not a = 'True",
+          "type family Empty where { }",
+          "type family Wrap (a :: Type) = r | r -> a",
+          "class PEq a where type family Same x :: Bool type instance Same x = 'True"
+        ]
+    )
+    (map render <$> declarationsFromTree tree)
 
 -- | A standalone kind signature, as the @genDefunSymbols@ splice of
 -- @singletons-th@ gives it.

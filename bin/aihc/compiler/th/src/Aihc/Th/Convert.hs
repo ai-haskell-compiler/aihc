@@ -97,6 +97,10 @@ declaration tree =
       constructor'' <- dataConstructor constructor'
       clauses' <- list clauses >>= mapM derivingClause
       pure (DeclNewtype (NewtypeDecl Nothing head' context' kind' (Just constructor'') clauses'))
+    TreeNode "OpenTypeFamilyD" [familyHead] -> DeclTypeFamilyDecl <$> typeFamilyDeclaration familyHead Nothing
+    TreeNode "ClosedTypeFamilyD" [familyHead, equations] -> do
+      equations' <- list equations >>= mapM typeFamilyEquation
+      DeclTypeFamilyDecl <$> typeFamilyDeclaration familyHead (Just equations')
     TreeNode "DataFamilyD" [name, binders, kind] -> do
       head' <- PrefixBinderHead <$> binderFromTree name <*> (list binders >>= mapM typeVariableBinder)
       DeclDataFamilyDecl . DataFamilyDecl head' <$> optional typeFromTree kind
@@ -166,6 +170,11 @@ declaration tree =
           member <- declaration item
           case member of
             DeclValue binding -> Right [ClassItemDefault binding]
+            -- An associated type family, an associated data family, and
+            -- a default instance of an associated type family.
+            DeclTypeFamilyDecl familyDecl -> Right [ClassItemTypeFamilyDecl familyDecl]
+            DeclDataFamilyDecl familyDecl -> Right [ClassItemDataFamilyDecl familyDecl]
+            DeclTypeFamilyInst familyInst -> Right [ClassItemDefaultTypeInst familyInst]
             _ -> unsupported "class member" item
     functionalDependency dependency =
       case dependency of
@@ -175,6 +184,45 @@ declaration tree =
           pure (FunctionalDependency noSourceSpan determiners' determined')
         _ -> unsupported "functional dependency" dependency
     variableText = fmap unqualifiedNameText . binderFromTree
+    -- The head of a type family declaration. The result can have a kind,
+    -- or a variable with an optional injectivity annotation. An open
+    -- family has no equations.
+    typeFamilyDeclaration familyHead equations =
+      case familyHead of
+        TreeNode "TypeFamilyHead" [name, binders, result, injectivity] -> do
+          familyName <- binderFromTree name
+          binders' <- list binders >>= mapM typeVariableBinder
+          injectivity' <- optional familyInjectivity injectivity
+          result' <- familyResult result injectivity'
+          pure
+            TypeFamilyDecl
+              { typeFamilyDeclHeadForm = TypeHeadPrefix,
+                typeFamilyDeclExplicitFamilyKeyword = True,
+                typeFamilyDeclHead = TCon (qualifyName Nothing familyName) Unpromoted,
+                typeFamilyDeclParams = binders',
+                typeFamilyDeclResultSig = result',
+                typeFamilyDeclEquations = equations
+              }
+        _ -> unsupported "type family head" familyHead
+    familyResult result injectivity =
+      case (result, injectivity) of
+        (TreeNode "NoSig" [], Nothing) -> Right Nothing
+        (TreeNode "KindSig" [kind], Nothing) -> Just . TypeFamilyKindSig <$> typeFromTree kind
+        (TreeNode "TyVarSig" [variable], Nothing) -> Just . TypeFamilyTyVarSig <$> typeVariableBinder variable
+        (TreeNode "TyVarSig" [variable], Just annotation) -> Just . (`TypeFamilyInjectiveSig` annotation) <$> typeVariableBinder variable
+        _ -> unsupported "type family result" result
+    familyInjectivity annotation =
+      case annotation of
+        TreeNode "InjectivityAnn" [result, determined] -> do
+          result' <- variableText result
+          determined' <- list determined >>= mapM variableText
+          pure (TypeFamilyInjectivity noSourceSpan result' determined')
+        _ -> unsupported "injectivity annotation" annotation
+    -- An equation of a closed type family has the same form as a type
+    -- family instance.
+    typeFamilyEquation equation = do
+      TypeFamilyInst binders headForm left right <- typeFamilyInstance equation
+      pure (TypeFamilyEq noSourceSpan binders headForm left right)
     -- The left side of an equation is the family applied to its arguments.
     -- The binders of an explicit @forall@ come first.
     typeFamilyInstance equation =
