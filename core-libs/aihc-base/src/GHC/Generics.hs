@@ -1523,6 +1523,25 @@ instance (Functor f, Functor g) => Functor (f :*: g) where
 instance (Functor f, Functor g) => Functor (f :.: g) where
   fmap f (Comp1 values) = Comp1 (fmap (fmap f) values)
 
+-- A constant of an unlifted kind has no value of the parameter, as K1.
+instance Functor (URec (Ptr ())) where
+  fmap _ (UAddr value) = UAddr value
+
+instance Functor (URec Char) where
+  fmap _ (UChar value) = UChar value
+
+instance Functor (URec Double) where
+  fmap _ (UDouble value) = UDouble value
+
+instance Functor (URec Float) where
+  fmap _ (UFloat value) = UFloat value
+
+instance Functor (URec Int) where
+  fmap _ (UInt value) = UInt value
+
+instance Functor (URec Word) where
+  fmap _ (UWord value) = UWord value
+
 -- * Foldable instances
 
 instance Foldable V1 where
@@ -1553,6 +1572,24 @@ instance (Foldable f, Foldable g) => Foldable (f :*: g) where
 instance (Foldable f, Foldable g) => Foldable (f :.: g) where
   foldr f initial (Comp1 values) = foldr (flip (foldr f)) initial values
 
+instance Foldable (URec (Ptr ())) where
+  foldr _ initial _ = initial
+
+instance Foldable (URec Char) where
+  foldr _ initial _ = initial
+
+instance Foldable (URec Double) where
+  foldr _ initial _ = initial
+
+instance Foldable (URec Float) where
+  foldr _ initial _ = initial
+
+instance Foldable (URec Int) where
+  foldr _ initial _ = initial
+
+instance Foldable (URec Word) where
+  foldr _ initial _ = initial
+
 -- * Traversable instances
 
 instance Traversable V1 where
@@ -1582,6 +1619,24 @@ instance (Traversable f, Traversable g) => Traversable (f :*: g) where
 
 instance (Traversable f, Traversable g) => Traversable (f :.: g) where
   traverse f (Comp1 values) = fmap Comp1 (traverse (traverse f) values)
+
+instance Traversable (URec (Ptr ())) where
+  traverse _ (UAddr value) = pure (UAddr value)
+
+instance Traversable (URec Char) where
+  traverse _ (UChar value) = pure (UChar value)
+
+instance Traversable (URec Double) where
+  traverse _ (UDouble value) = pure (UDouble value)
+
+instance Traversable (URec Float) where
+  traverse _ (UFloat value) = pure (UFloat value)
+
+instance Traversable (URec Int) where
+  traverse _ (UInt value) = pure (UInt value)
+
+instance Traversable (URec Word) where
+  traverse _ (UWord value) = pure (UWord value)
 
 -- * Applicative and Monad instances
 
