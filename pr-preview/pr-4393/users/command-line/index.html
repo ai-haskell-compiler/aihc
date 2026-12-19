@@ -2210,6 +2210,10 @@ The commands write the plan to <code>aihc.lock</code> in the package directory.<
 <td><code>--hsc2hs=system</code></td>
 <td>Use the hsc2hs on the <code>PATH</code>.</td>
 </tr>
+<tr>
+<td><code>--hsc2hs=PATH</code></td>
+<td>Use the hsc2hs at <code>PATH</code>.</td>
+</tr>
 </tbody>
 </table>
 <p>The hsc2hs of AIHC comes from a release of <a href="https://github.com/ai-haskell-compiler/aihc-bootstrap">aihc-bootstrap</a>.
@@ -2220,8 +2224,8 @@ Thus, you do not have to install hsc2hs.</p>
 <p>With <code>--offline</code>, AIHC does not download hsc2hs.
 If the cache does not have it, the build stops.
 On a host that does not have a release, AIHC uses the hsc2hs on the <code>PATH</code>.</p>
-<p>Set <code>AIHC_HSC2HS</code> to the path of an hsc2hs to use that hsc2hs.
-This variable overrides <code>--hsc2hs</code>.</p>
+<p>If you do not give <code>--hsc2hs</code>, you can set <code>AIHC_HSC2HS</code> to the path of an hsc2hs.
+The option <code>--hsc2hs</code> overrides this variable.</p>
 <h2 id="optimization-levels">Optimization levels<a class="headerlink" href="#optimization-levels" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
