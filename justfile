@@ -39,8 +39,13 @@ check:
   nix develop --quiet --command bash -c 'find components tooling bin core-libs scripts test -type f \( -name "*.c" -o -name "*.h" \) -not -path "*/dist-newstyle/*" -not -path "*/test/Test/Fixtures/*" -not -path "*/generated/*" -print0 | xargs -0 -r clang-format --dry-run --Werror'
   nix develop --quiet --command scripts/clang-tidy-all.sh
   nix develop --quiet --command scripts/update-wit-bindings.sh --check
-  nix develop --quiet --command scripts/check-core-libs-warnings.sh
+  just core-libs-warnings
   TASTY_HEDGEHOG_TESTS=1000 {{aihc_test}}
+
+# Build aihc from this checkout. Then compile each core library with it, with -Wall -Werror.
+# The core libraries work only with the aihc of this checkout, not with the released aihc.
+core-libs-warnings:
+  nix develop --quiet --command bash -c 'set -euo pipefail; aihc build aihc --locked -O1 {{aihc_warnings}} --executable aihc -o .aihc-target/core-libs-warnings/bin >&2; scripts/check-core-libs-warnings.sh .aihc-target/core-libs-warnings/bin/aihc'
 
 # Preview the manual at http://127.0.0.1:8000/.
 docs: docs-examples
