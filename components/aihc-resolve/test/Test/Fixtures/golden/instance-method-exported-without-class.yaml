@@ -1,0 +1,54 @@
+extensions: []
+modules:
+- |
+  module Cls where
+  class Shape a where
+    area :: a -> a
+    grow :: a -> a
+- |
+  module Pub (Shape, area) where
+  import Cls
+- |
+  module Grow (grow) where
+  import Cls
+- |
+  module Main where
+  import Pub (Shape)
+  import Grow (grow)
+  data Box = Box
+  instance Shape Box where
+    area value = value
+    grow value = value
+annotated:
+- |-
+  module Cls where
+  class Shape a where
+        └─ t Cls
+    area :: a -> a
+    └─ v Cls
+    grow :: a -> a
+    └─ v Cls
+- |-
+  module Grow (grow) where
+  import Cls
+- |-
+  module Main where
+  import Pub (Shape)
+  import Grow (grow)
+  data Box = Box
+       │     └─ v Main
+       └─ t Main
+  instance Shape Box where
+           │     └─ t Main
+           └─ t Cls
+    area value = value
+    │    └─ v 0  └─ v 0
+    └─ v Cls
+    grow value = value
+    │    └─ v 0  └─ v 0
+    └─ v Cls
+- |-
+  module Pub (Shape, area) where
+  import Cls
+status: pass
+reason: An instance binding names a method of the class when a module exports the method without its class
