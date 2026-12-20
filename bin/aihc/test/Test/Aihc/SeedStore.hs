@@ -408,13 +408,17 @@ seededPackagePath storeRoot target name = do
     matches -> fail ("expected one " <> name <> " package in " <> targetRoot <> ", found " <> show matches)
 
 -- | Locate a core library source tree, preferring the environment variable the
--- Nix checks set.
+-- Nix checks set. If that variable is not set, look in the checkout that
+-- @AIHC_CORE_LIBS_ROOT@ names. If that variable is not set too, look up from
+-- the current directory.
 findCoreLibraryRoot :: FilePath -> IO FilePath
 findCoreLibraryRoot name = do
   configured <- lookupEnv (coreLibraryEnvironment name)
-  case configured of
-    Just root -> validate root
-    Nothing -> getCurrentDirectory >>= findUp
+  checkout <- lookupEnv "AIHC_CORE_LIBS_ROOT"
+  case (configured, checkout) of
+    (Just root, _) -> validate root
+    (Nothing, Just root) -> findUp root
+    (Nothing, Nothing) -> getCurrentDirectory >>= findUp
   where
     coreLibraryEnvironment library
       | library == "aihc-base" = "AIHC_BASE_SRC"
