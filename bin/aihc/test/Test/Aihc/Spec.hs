@@ -91,6 +91,7 @@ import Test.Aihc.SeedStore
     acquireCoreStore,
     acquireEngineStore,
     acquireHostPrimStore,
+    acquireOptimizedPrimStore,
     acquireTemplateHaskellStore,
     acquireLlvmLtoStore,
     acquireLtoStore,
@@ -120,8 +121,12 @@ tests =
       -- tests, so it is populated only when a test asks for it.
       withResource (lazySeedStore (acquirePrimStore hostPrimStore)) releaseLazySeedStore $ \lazyPrimStore ->
         withResource (acquireCoreStore hostPrimStore) releaseSeedStore $ \coreStore ->
-          let primStore = forceSeedStore lazyPrimStore
-           in testGroup
+          -- The store of aihc-prim at -O1 serves only a few build tests,
+          -- so it is populated only when a test asks for it.
+          withResource (lazySeedStore acquireOptimizedPrimStore) releaseLazySeedStore $ \lazyOptimizedPrimStore ->
+            let primStore = forceSeedStore lazyPrimStore
+                optimizedPrimStore = forceSeedStore lazyOptimizedPrimStore
+             in testGroup
                  "aihc"
                  [ -- Every build names its build root and output, so these run
                    -- alongside each other. A build that left either to the working
@@ -140,7 +145,7 @@ tests =
                        testCase "evaluates the inputs of a session in one native engine" (test_replNativeSession coreStore),
                        testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
-                       testCase "takes the units and then the store packages from a remote build cache" (test_buildCacheStagedDependency coreStore),
+                       testCase "takes the units and then the store packages from a remote build cache" (test_buildCacheStagedDependency optimizedPrimStore),
                        testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
@@ -172,7 +177,7 @@ tests =
                        testCase "copies a stable pointer and frees function pointers from C code" (test_buildStablePtrCopy coreStore),
                        testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                        testCase "gives the source of a value to whereFrom with --info-table-map" (test_buildInfoTableMap coreStore),
-                       testCase "counts the tick boxes of a program with --coverage" (test_buildCoverage coreStore),
+                       testCase "counts the tick boxes of a program with --coverage" (test_buildCoverage optimizedPrimStore),
                        testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
                        testCase "ends an STM descriptor wait when the descriptor becomes ready" (test_buildStmDescriptorWake coreStore),
@@ -183,7 +188,7 @@ tests =
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
-                       testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage primStore),
+                       testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedPrimStore),
                        -- These tests use template-haskell. They share one store
                        -- that holds it, so that each test does not compile
                        -- aihc-internal and aihc-template-haskell again.
