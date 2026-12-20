@@ -66,6 +66,6 @@ expected: |-
     = Λ(k0 : sType) (k1 : sType) (a : k0) (a{1} : k1) (b : k1). λ(x : t:~~: k0 k1 a a{1}) (y : t:~~: k0 k1 a b).
       let! cHRefl (unused $co : k1 ~ k0) ($co{1} : a{1} ~ a) = x;
       let! cHRefl ($co{2} : k1 ~ k0) ($co{3} : b ~ a) = y;
-      cJust @(t:~: k1 a{1} b) ((cRefl @k0 @a @a (coercion (refl a))) ▷ tycon-co t:~: (sym ($co{2})) (sym ($co{1})) (sym ($co{3})))
+      cJust @(t:~: k1 a{1} b) (((cRefl @k0 @a @a (coercion (refl a))) ▷ tycon-co t:~: (sym ($co{2})) (sym ($co{1})) (sym ($co{3}))) ▷ tycon-co t:~: (sym ($co{2})) (refl a{1}) (refl b))
 status: pass
 reason: A pattern signature variable that a GADT match binds keeps the kind of its variable under a given kind equality.

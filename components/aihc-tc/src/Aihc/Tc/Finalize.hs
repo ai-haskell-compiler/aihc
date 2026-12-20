@@ -546,10 +546,16 @@ zonkCoercion coercion =
     GivenCo predicate -> GivenCo <$> finalizePred predicate
     Refl ty ->
       Refl <$> (zonkType ty >>= recordKindArguments Nothing)
-    Sym inner ->
-      Sym <$> zonkCoercion inner
-    Trans left right ->
-      Trans <$> zonkCoercion left <*> zonkCoercion right
+    -- A followed evidence variable can give a reflexive proof. Drop it
+    -- from a symmetry or a transitivity, as the solver does when it
+    -- composes proofs.
+    Sym inner -> do
+      inner' <- zonkCoercion inner
+      pure (if reflexiveProof inner' then inner' else Sym inner')
+    Trans left right -> do
+      left' <- zonkCoercion left
+      right' <- zonkCoercion right
+      pure (composeFinal left' right')
     NthCo index proof -> NthCo index <$> zonkCoercion proof
     LeftCo proof -> LeftCo <$> zonkCoercion proof
     RightCo proof -> RightCo <$> zonkCoercion proof
@@ -561,6 +567,26 @@ zonkCoercion coercion =
       TyConAppCo tyCon <$> mapM zonkType arguments <*> mapM zonkCoercion coercions <*> mapM zonkCoercion kindCoercions
     AxiomInstCo name typeArgs ->
       AxiomInstCo name <$> mapM zonkType typeArgs
+
+composeFinal :: Coercion -> Coercion -> Coercion
+composeFinal left right
+  | reflexiveProof left = right
+  | reflexiveProof right = left
+  | otherwise = Trans left right
+
+-- | A proof of @t ~ t@ that has only reflexive parts. A congruence of a
+-- constructor that keeps its kind arguments, at a use with no kind
+-- arguments, cannot become one 'Refl', thus it stays a 'TyConAppCo' of
+-- reflexive proofs.
+reflexiveProof :: Coercion -> Bool
+reflexiveProof proof =
+  case proof of
+    Refl {} -> True
+    Sym inner -> reflexiveProof inner
+    TyConAppCo _ _ argumentProofs kindProofs -> all reflexiveProof (argumentProofs <> kindProofs)
+    AppCo function argument -> reflexiveProof function && reflexiveProof argument
+    FunCo domain range -> reflexiveProof domain && reflexiveProof range
+    _ -> False
 
 rejectMeta :: String -> Maybe Unique -> TcM ()
 rejectMeta context maybeMeta =

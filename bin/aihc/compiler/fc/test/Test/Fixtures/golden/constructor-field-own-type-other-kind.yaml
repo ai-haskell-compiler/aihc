@@ -1,0 +1,51 @@
+extensions:
+  - DataKinds
+  - PolyKinds
+  - GADTs
+modules:
+  - |
+    {-# LANGUAGE DataKinds, PolyKinds, GADTs #-}
+    module Test where
+    import GHC.Types (Type)
+    data Proxy (a :: k) = Proxy
+    data LoT k where
+      LoT0 :: LoT Type
+      LoTA :: k -> LoT ks -> LoT (k -> ks)
+    -- The field SLoT ts has the kind argument k1, not the k of the result.
+    data SLoT (l :: LoT k) where
+      SLoT0 :: SLoT 'LoT0
+      SLoTA :: Proxy t -> SLoT ts -> SLoT ('LoTA t ts)
+status: pass
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tProxy (k : sType) (a : k) :: sType {
+    pub 1.cProxy :: ∀(k : sType) (a : k). tProxy k a
+  }
+
+  pub type 1.tLoT (k : sType) :: sType {
+    pub 1.cLoT0 :: ∀(k : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k ~ sType) (tLoT k);
+    pub 1.cLoTA :: ∀(k : sType) (k{1} : sType) (ks : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k ~ (k{1} → ks)) (k{1} → tLoT ks → tLoT k)
+  }
+
+  pub type 1.tSLoT (k : sType) (l : tLoT k) :: sType {
+    pub 1.cSLoT0 :: ∀(k : sType) (l : tLoT k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tLoT k ~ tLoT sType) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (l ~ cLoT0) (tSLoT k l));
+    pub 1.cSLoTA :: ∀(k : sType) (l : tLoT k) (k0 : sType) (t : k0) (k1 : sType) (ts : tLoT k1). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tLoT k ~ tLoT (k0 → k1)) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (l ~ cLoTA k0 k1 t ts) (tProxy k0 t → tSLoT k1 ts → tSLoT k l))
+  }

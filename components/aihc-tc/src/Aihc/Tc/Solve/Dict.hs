@@ -30,7 +30,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind (..), TypeableTyCon (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
-import Aihc.Tc.Match (matchTypes)
+import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
 import Aihc.Tc.Monad (TcM, TcState (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getWiring, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
@@ -818,7 +818,7 @@ solveNormalizedDictWith kindContext visited givens ct
     tryInstances _ _ _ _ [] = pure (DictStuck ct)
     tryInstances visited' givens' className args (instanceInfo : rest) = do
       saved <- lift get
-      matched <- case matchTypes (iiHead instanceInfo) args of
+      matched <- case matchInstanceHead (iiHead instanceInfo) args of
         Nothing -> pure Nothing
         Just substitution -> matchInstanceKinds (iiTyVars instanceInfo) substitution
       case matched of
@@ -834,6 +834,7 @@ solveNormalizedDictWith kindContext visited givens ct
               (\tyVar -> (,) (tvUnique tyVar) <$> freshMetaTvOfKind (applySubst headSubst (tvKind tyVar)))
               (filter (\tyVar -> not (Map.member (tvUnique tyVar) headSubst)) (iiTyVars instanceInfo))
           let subst = headSubst <> Map.fromList unboundMetas
+          settleOpenHeadKinds subst (iiHead instanceInfo) args
           settleHeadKinds subst [unique | (_, TcMetaTv unique) <- unboundMetas] (iiHead instanceInfo)
           let context = map (applySubstPred subst) (iiContext instanceInfo)
               typeArgs = map (applySubst subst . TcTyVar) (iiTyVars instanceInfo)
@@ -1486,7 +1487,7 @@ mostSpecificInstances args instances =
       || not (any (\other -> not (iiIncoherent other) && other `moreSpecificThan` candidate && couldMatchLater (iiHead other) args) others)
   ]
   where
-    (candidates, others) = partition (\instanceInfo -> isJust (matchTypes (iiHead instanceInfo) args)) instances
+    (candidates, others) = partition (\instanceInfo -> isJust (matchInstanceHead (iiHead instanceInfo) args)) instances
     moreSpecificThan specific general =
       isJust (matchTypes (iiHead general) (iiHead specific))
         && isNothing (matchTypes (iiHead specific) (iiHead general))
@@ -2191,6 +2192,18 @@ splitTypeable ct =
           pure ct {ctPred = ClassPred className [argument], ctEvVar = evidence}
     _ -> pure Nothing
 
+-- | Give each kind meta of a wanted that the instance head match left
+-- open the kind of the head at the same place (see 'openHeadKinds').
+settleOpenHeadKinds :: Map Unique TcType -> [TcType] -> [TcType] -> TcM ()
+settleOpenHeadKinds subst heads args =
+  mapM_ settle (openHeadKinds (map (applySubst subst) heads) args)
+  where
+    settle (unique, kind) = do
+      current <- zonkKind (TcMetaTv unique)
+      case current of
+        TcMetaTv open -> bindKindMeta open kind
+        _ -> pure ()
+
 -- | Reduce a class wanted through its single matching instance. The
 -- wanted gets the dictionary of the instance, and the context of the
 -- instance becomes new wanteds.
@@ -2209,13 +2222,14 @@ reduceByInstance ct = do
       instances <- getClassInstancesForArguments className args
       case mostSpecificInstances args instances of
         [instanceInfo] -> do
-          matched <- case matchTypes (iiHead instanceInfo) args of
+          matched <- case matchInstanceHead (iiHead instanceInfo) args of
             Nothing -> pure Nothing
             Just substitution -> matchInstanceKinds (iiTyVars instanceInfo) substitution
           case matched of
             Just subst
               | all (\tyVar -> Map.member (tvUnique tyVar) subst) (iiTyVars instanceInfo),
                 all isClassPred (iiContext instanceInfo) -> do
+                  settleOpenHeadKinds subst (iiHead instanceInfo) args
                   let context = map (applySubstPred subst) (iiContext instanceInfo)
                       typeArgs = map (applySubst subst . TcTyVar) (iiTyVars instanceInfo)
                   wanteds <- mapM part context

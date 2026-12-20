@@ -45,6 +45,7 @@ module Aihc.Tc.Types
     isEqualityTyCon,
     mkAppTy,
     hasResultOnlyKindVariable,
+    hasInvisibleKindVariable,
     tyConKeepsKindArguments,
     isKindedTyCon,
     setTyConKeepsKindArguments,
@@ -279,8 +280,8 @@ pattern TyCon :: Text -> Int -> TyCon
 pattern TyCon {tyConName, tyConArity} <- TyConInternal tyConName _ _ _ tyConArity _
 
 -- | Whether an application of the constructor keeps its kind arguments.
--- The visible arguments of such an application do not give all kind
--- arguments (see 'hasResultOnlyKindVariable'). 'mkAppTy' reads this flag
+-- A poly-kinded constructor keeps them (see 'hasInvisibleKindVariable'
+-- and 'kindedTyConUse'). 'mkAppTy' reads this flag
 -- when an application becomes saturated. A constructor that is built
 -- without its kind scheme does not keep them.
 tyConKeepsKindArguments :: TyCon -> Bool
@@ -379,6 +380,12 @@ hasResultOnlyKindVariable scheme@(ForAll variables _ kind) arity =
     formals = take arity (formalKinds kind)
     formalKinds (KFun formal result) = formal : formalKinds result
     formalKinds _ = []
+
+-- | Whether a kind scheme quantifies a kind variable that is not a visible
+-- dependent binder. A visible argument gives a visible dependent binder.
+hasInvisibleKindVariable :: TypeScheme -> Bool
+hasInvisibleKindVariable scheme@(ForAll variables _ _) =
+  any (`notElem` map snd (visibleDependentBinders scheme)) variables
 
 tyConNamespace :: TyCon -> ResolutionNamespace
 tyConNamespace (TyConInternal _ _ _ namespace _ _) = namespace

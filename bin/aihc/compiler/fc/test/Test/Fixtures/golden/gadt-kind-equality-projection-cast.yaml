@@ -63,9 +63,9 @@ expected: |-
     = Λ(t : tK) (m : tMethod t). λ(x : tSMethod t m).
       case x of {
         cSMN ($co : tMethod t ~ tMethod cKN) ($co{1} : m ~ cMN) →
-          (cIsN @cKN @cMN @cMN (coercion (refl (tMethod cKN))) (coercion (refl cMN))) ▷ sym (tycon-co tC (nth-co 0 ($co)) ($co{1}));
+          (cIsN @cKN @cMN @cMN (coercion (refl (tMethod cKN))) (coercion (refl cMN))) ▷ tycon-co tC (sym (nth-co 0 ($co))) (sym ($co{1}));
         cSMR ($co : tMethod t ~ tMethod cKR) ($co{1} : m ~ cMR) →
-          (cIsR @cKR @cMR @cMR (coercion (refl (tMethod cKR))) (coercion (refl cMR))) ▷ sym (tycon-co tC (nth-co 0 ($co)) ($co{1}))
+          (cIsR @cKR @cMR @cMR (coercion (refl (tMethod cKR))) (coercion (refl cMR))) ▷ tycon-co tC (sym (nth-co 0 ($co))) (sym ($co{1}))
       }
 status: pass
 reason: A match on SMN gives Method t ~ Method KN and m ~ MN. The cast of IsN to C t m needs the kind proof t ~ KN, which a projection of the first given gives. The congruence now waits for that proof, and the System FC lint checks each endpoint of a type constructor coercion against its own kind. Before the fix, the kind proof was refl t, and the lint rejected the coercion. Reduced from splitServerMethod in lsp-types Language.LSP.Protocol.Message.Parsing.

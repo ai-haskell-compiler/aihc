@@ -637,7 +637,9 @@ refineGivenTyVarKinds env
     go ty =
       case ty of
         TcTyVar tyVar -> TcTyVar (Tc.setTyVarKind (refineKind (tvKind tyVar)) tyVar)
-        TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon kindArguments (map go arguments)
+        -- A kept kind argument is a kind, and it gets the same rewrite as
+        -- the kinds of the variables in the arguments.
+        TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon (map refineKind kindArguments) (map go arguments)
         TcFunTy argument result -> TcFunTy (go argument) (go result)
         TcForAllTy tyVar body -> TcForAllTy (Tc.setTyVarKind (refineKind (tvKind tyVar)) tyVar) (go body)
         TcQualTy predicates body -> TcQualTy predicates (go body)

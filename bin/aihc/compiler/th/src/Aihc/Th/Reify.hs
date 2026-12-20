@@ -741,11 +741,14 @@ typeTree kinds ty =
     KConstraint -> Right (node "ConstraintT" [])
     TcTyVar variable -> Right (node "VarT" [variableName variable])
     TcMetaTv _ -> Left "A type in the type facts has a type variable that is not solved."
-    -- The visible arguments do not give the kind arguments. GHC then gives
-    -- the kind of the application in a kind signature, as in
-    -- @(Any :: TYPE r)@.
+    -- When the visible arguments do not give the kind arguments, GHC gives
+    -- the kind of the application in a kind signature, as in @(Any ::
+    -- TYPE r)@. Each application of a poly-kinded constructor keeps its
+    -- kind arguments, thus the kind scheme tells whether the arguments
+    -- give them. @Proxy '[True]@ gets no signature.
     TcTyConApp tyCon kindArguments@(_ : _) arguments
-      | Just kind <- applicationKind tyCon kindArguments (length arguments) -> do
+      | resultOnlyKinds tyCon (length arguments),
+        Just kind <- applicationKind tyCon kindArguments (length arguments) -> do
           application <- applied (constructor tyCon) arguments
           kind' <- typeTree kinds kind
           Right (node "SigT" [application, kind'])
@@ -776,6 +779,8 @@ typeTree kinds ty =
   where
     -- The result kind of a type constructor at these kind arguments, with
     -- this number of visible arguments.
+    resultOnlyKinds tyCon arity =
+      maybe False (`TcTypes.hasResultOnlyKindVariable` arity) (kinds (tyConKey tyCon))
     applicationKind tyCon kindArguments arity = do
       Scheme inferred specified _ kind <- kinds (tyConKey tyCon)
       let variables = inferred <> specified

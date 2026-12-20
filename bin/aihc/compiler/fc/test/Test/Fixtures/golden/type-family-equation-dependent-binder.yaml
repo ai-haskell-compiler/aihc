@@ -39,6 +39,6 @@ expected: |-
 
   pub type 1.tU (k : sType) (a : k) (ws : tWrappedSing k a) :: tSing k a @N @N @N {}
 
-  axiom 1.$ax$U$17 (k : sType) (a : k) (s : tSing k a) : tU k a (cWrapSing k a s) ~N s
+  axiom 1.$ax$U$17 (a : sType) (a{1} : a) (s : tSing a a{1}) : tU a a{1} (cWrapSing a a{1} s) ~N s
 status: pass
 reason: A promoted constructor on the left side of an equation leaves a type variable of the kind k in the kind of the binder s. The equation binds it, and FC finds the kind argument k of 'WrapSing from the kind arguments of Sing.

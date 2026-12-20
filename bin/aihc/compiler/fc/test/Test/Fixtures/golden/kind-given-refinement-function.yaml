@@ -54,6 +54,6 @@ expected: |-
 
   pub val 1.vrebuild :: ∀(k : sType) (a : k). tIsType k → tProxy k a → tSome
     = Λ(k : sType) (a : k). λ(x : tIsType k) (y : tProxy k a).
-      let! cIsType (unused $co : k ~ sType) = x;
-      cSome @sType @(a → a) (vendo @a y)
+      let! cIsType ($co : k ~ sType) = x;
+      cSome @sType @(a → a) (vendo @a (y ▷ tycon-co tProxy ($co) (refl a)))
 status: pass

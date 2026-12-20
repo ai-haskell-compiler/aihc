@@ -63,6 +63,7 @@ import Aihc.Tc.Annotations (TcAnnotated (..))
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeSynonymInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
+import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reduceTypeFamilies)
 import Aihc.Tc.Syntax
@@ -91,7 +92,7 @@ import Aihc.Tc.Syntax
   )
 import Aihc.Tc.Types
 import Control.Applicative ((<|>))
-import Control.Monad (foldM, forM_, replicateM, when, zipWithM, zipWithM_)
+import Control.Monad (foldM, forM_, replicateM, when, zipWithM, zipWithM_, (>=>))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, gets, modify')
 import Data.IntMap.Strict qualified as IntMap
@@ -305,15 +306,28 @@ standaloneKindSigToScheme ty = do
             [ (paramName param, (paramTyVar param, paramKind param))
             | param <- explicitParams
             ]
-  if hasVisibleForall ty
-    then do
-      (spineTyVars, marks, body) <- visibleDependentKind implicitEnv 0 ty
-      pure (specifiedScheme (implicitTyVars <> spineTyVars) marks body)
-    else do
-      body <- kindFromSurfaceType tyVarEnv bodyType
-      let (nestedTyVars, body') = prenexKindForalls body
-      pure (specifiedScheme (implicitTyVars <> explicitTyVars <> nestedTyVars) [] body')
+  -- The scheme is zonked: a use instantiates only its binders, and a
+  -- solved meta in the body, as a kind argument of an application, would
+  -- be one meta for each use.
+  zonkSignatureScheme
+    =<< if hasVisibleForall ty
+      then do
+        (spineTyVars, marks, body) <- visibleDependentKind implicitEnv 0 ty
+        pure (specifiedScheme (implicitTyVars <> spineTyVars) marks body)
+      else do
+        body <- kindFromSurfaceType tyVarEnv bodyType
+        let (nestedTyVars, body') = prenexKindForalls body
+        pure (specifiedScheme (implicitTyVars <> explicitTyVars <> nestedTyVars) [] body')
   where
+    zonkSignatureScheme (Scheme inferred specified predicates body) =
+      Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> mapM zonkMark predicates <*> zonkKind body
+    zonkBinder tyVar = (`setTyVarKind` tyVar) <$> zonkKind (tvKind tyVar)
+    -- A mark of a visible dependent binder names the binder. The binder
+    -- in the mark and in the binder list must stay the same variable.
+    zonkMark predicate =
+      case predicate of
+        EqPred (TcTyVar binder) position -> (`EqPred` position) . TcTyVar <$> zonkBinder binder
+        _ -> pure predicate
     -- Whether the result spine of the signature has a visible dependent
     -- binder, as @forall (a :: Type) -> TYPE (Rep a)@.
     hasVisibleForall signature =
@@ -1197,7 +1211,8 @@ expandTcTypeSynonyms expanding ty = do
                   pure (TcTyConApp tyCon expandedKinds expandedArguments)
                 else do
                   let (synonymArguments, remainingArguments) = splitAt (length params) expandedArguments
-                      substitution = Map.fromList (zip (map tvUnique params) synonymArguments)
+                  kindSubstitution <- synonymKindSubstitution (tciKindScheme <$> maybeInfo) params synonymArguments
+                  let substitution = Map.fromList (zip (map tvUnique params) synonymArguments) <> kindSubstitution
                       expandedBody = applySubst substitution body
                       expanding' = Set.insert (tyConKey tyCon) expanding
                   normalizedBody <- expandTcTypeSynonyms expanding' expandedBody
@@ -1291,9 +1306,13 @@ kindedTyConUse info = do
       when (quantifiableKind kinds kind) (trackKindMeta unique)
     _ -> pure ()
   let kindArguments = instTypeArgs instantiation
-      -- The visible arguments do not give all kinds of this constructor,
-      -- thus each application of this use keeps the kind arguments (see
-      -- 'mkAppTy').
+      -- Each application of a poly-kinded constructor keeps its kind
+      -- arguments (see 'mkAppTy'). The visible arguments do not always
+      -- give them. In @SLoTA :: Proxy t -> SLoT ts -> SLoT (t ':&&: ts)@,
+      -- the field @SLoT ts@ has the kind argument of @ts@, not the kind of
+      -- the result. System FC reads the kept kind arguments, and it does
+      -- not calculate them again. A kind variable that is a visible
+      -- dependent binder is not invisible, and it does not count.
       --
       -- A data type, a newtype, a data family, or a type synonym family
       -- keeps them. A type family needs them for a kind that only its
@@ -1307,7 +1326,7 @@ kindedTyConUse info = do
       keeps =
         not (null kindArguments)
           && tciFlavor info `elem` [DataTyCon, NewtypeTyCon, DataFamilyTyCon, TypeFamilyTyCon]
-          && hasResultOnlyKindVariable (tciKindScheme info) (tciArity info)
+          && hasInvisibleKindVariable (tciKindScheme info)
       tyCon = setTyConKeepsKindArguments keeps (tciTyCon info)
   pure (kindedTyCon tyCon kindArguments, instType instantiation)
 
@@ -1870,7 +1889,9 @@ refineGivenTyVarKinds declaredKind ty = do
         TcTyVar tyVar -> do
           kind <- refineGivenKind (tvKind tyVar)
           pure (TcTyVar (setTyVarKind kind tyVar))
-        TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon kindArguments <$> mapM go arguments
+        -- A kept kind argument is a kind, and it gets the same refinement
+        -- as the kinds of the variables in the arguments.
+        TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon <$> mapM refineGivenKind kindArguments <*> mapM go arguments
         TcFunTy argument result -> TcFunTy <$> go argument <*> go result
         TcAppTy function argument -> TcAppTy <$> go function <*> go argument
         _ -> pure t
@@ -2006,6 +2027,30 @@ kindNeedsZonkIn state = goKind
         IrredPred constraint -> goKind constraint
         QuantifiedPred variables antecedents consequent ->
           any (goKind . tvKind) variables || any goPred antecedents || goPred consequent
+
+-- | The kind variables of a synonym at one use, from the kinds of its
+-- arguments. The body keeps the kind arguments of its poly-kinded
+-- constructors, as the @k1@ and @k2@ of @Apply \@k1 \@k2 a b@ in @type a
+-- \@\@ b = Apply a b@ with @(\@\@) :: (k1 ~> k2) -> k1 -> k2@. An expansion
+-- must replace them, as it replaces the parameters. A kind variable that
+-- no argument kind gives stays.
+synonymKindSubstitution :: Maybe TypeScheme -> [TyVarId] -> [TcType] -> TcM (Map Unique TcType)
+synonymKindSubstitution maybeScheme params arguments =
+  case maybeScheme of
+    Just (ForAll variables@(_ : _) _ _) -> do
+      -- A synonym in a kind, as the @~>@ of @k1 ~> k2@, is expanded on
+      -- both sides, so that the two kinds have one form.
+      argumentKinds <- mapM (tcTypeKind >=> zonkKind >=> expandTcTypeSynonyms Set.empty) arguments
+      paramKinds <- mapM (expandTcTypeSynonyms Set.empty . tvKind) params
+      let kindVariables = Set.fromList (map tvUnique variables)
+          add substitution (paramKind, argumentKind) =
+            case matchTypes [paramKind] [argumentKind] of
+              Just found ->
+                let found' = Map.filterWithKey (\unique _ -> unique `Set.member` kindVariables) found
+                 in if and (Map.intersectionWith (==) found' substitution) then found' <> substitution else substitution
+              Nothing -> substitution
+      pure (foldl add Map.empty (zip paramKinds argumentKinds))
+    _ -> pure Map.empty
 
 rebuildZonkedKind :: TcType -> TcM TcType
 rebuildZonkedKind kind =
@@ -2247,8 +2292,14 @@ tcTypeKind ty =
       maybeInfo <- lookupTyConByIdentity tyCon
       case maybeInfo of
         Just info
-          | ForAll variables _ body <- tciKindScheme info,
+          | scheme@(ForAll variables _ body) <- tciKindScheme info,
             length variables == length kindArguments -> do
+              -- A visible dependent binder takes the argument itself, as
+              -- for a bare constructor below.
+              forM_ (visibleDependentBinders scheme) $ \(position, binder) ->
+                case (lookup binder (zip variables kindArguments), drop position arguments) of
+                  (Just kindArgument, argument : _) -> unifyKinds kindArgument argument
+                  _ -> pure ()
               initialKind <- zonkKind (applySubst (Map.fromList (zip (map tvUnique variables) kindArguments)) body)
               foldM applyArgument initialKind arguments
         _ -> tcTypeKind (TcTyCon tyCon arguments)

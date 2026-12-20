@@ -108,9 +108,9 @@ expected: |-
     = Λ(t : tK) (m : tMethod t). λ(x : tSMethod t m).
       case x of {
         cSMN ($co : tMethod t ~ tMethod cKN) ($co{1} : m ~ cMN) →
-          (cIsN @cKN @cMN @cMN (coercion (refl (tMethod cKN))) (coercion (refl cMN))) ▷ sym (tycon-co tC (nth-co 0 ($co)) ($co{1}));
+          (cIsN @cKN @cMN @cMN (coercion (refl (tMethod cKN))) (coercion (refl cMN))) ▷ tycon-co tC (sym (nth-co 0 ($co))) (sym ($co{1}));
         cSCustom @(s : tSymbol) ($co : m ~ cCustom t s) (unused _pat : tProxy s) →
-          (cIsE @t @(cCustom t s) @s (coercion (refl (cCustom t s)))) ▷ sym (tycon-co tC (refl t) ($co))
+          (cIsE @t @(cCustom t s) @s (coercion (refl (cCustom t s)))) ▷ tycon-co tC (refl t) (sym ($co))
       }
 
   pub val 1.vmEq :: ∀(t1 : tK) (m1 : tMethod t1) (t2 : tK) (m2 : tMethod t2). tSMethod t1 m1 → tSMethod t2 m2 → tMaybe (tCustomEq t1 t2 m1 m2)

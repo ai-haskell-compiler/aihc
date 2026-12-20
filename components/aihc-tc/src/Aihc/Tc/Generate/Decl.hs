@@ -656,7 +656,13 @@ kindedTyConKinds ty =
     TcTyConApp _ kindArguments arguments -> kindArguments <> concatMap kindedTyConKinds arguments
     TcFunTy argument result -> kindedTyConKinds argument <> kindedTyConKinds result
     TcAppTy function argument -> kindedTyConKinds function <> kindedTyConKinds argument
-    TcForAllTy _ body -> kindedTyConKinds body
+    -- A kind meta that the kind of an inner binder mentions belongs to
+    -- that binder. In @(forall g ys. NP g ys) -> NP f xs@, the kind
+    -- argument of the inner @NP@ is the kind of @g@, not a kind of the
+    -- signature.
+    TcForAllTy variable body ->
+      let inner = collectMetaVars (tvKind variable)
+       in filter (not . any (`elem` inner) . collectMetaVars) (kindedTyConKinds body)
     TcQualTy predicates body -> concatMap predKindedTyConKinds predicates <> kindedTyConKinds body
     _ -> []
 
@@ -667,7 +673,9 @@ predKindedTyConKinds predicate =
     EqPred left right -> kindedTyConKinds left <> kindedTyConKinds right
     IParamPred _ payload -> kindedTyConKinds payload
     IrredPred constraint -> kindedTyConKinds constraint
-    QuantifiedPred _ antecedents consequent -> concatMap predKindedTyConKinds (consequent : antecedents)
+    QuantifiedPred variables antecedents consequent ->
+      let inner = concatMap (collectMetaVars . tvKind) variables
+       in filter (not . any (`elem` inner) . collectMetaVars) (concatMap predKindedTyConKinds (consequent : antecedents))
 
 -- | Quantify implicit kind variables before the signature enters the environment.
 generalizeSignatureKinds :: CheckedSig -> TcM CheckedSig
@@ -2921,7 +2929,10 @@ tyVarScope tyVars = Map.fromList [(tvName tyVar, (tyVar, tvKind tyVar)) | tyVar 
 -- | Zonk the kinds of the binders of a type scheme.
 zonkSchemeKinds :: TypeScheme -> TcM TypeScheme
 zonkSchemeKinds (Scheme inferred specified predicates body) =
-  Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> pure predicates <*> pure body
+  -- The body keeps the kind arguments of its poly-kinded constructors, as
+  -- the kind @z@ of @D \@z k q@. The kind check solves them to binders,
+  -- thus the body is zonked too, and the instantiation replaces them.
+  Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> pure predicates <*> zonkType body
   where
     zonkBinder tyVar = do
       kind <- zonkKind (tvKind tyVar)
@@ -7638,14 +7649,11 @@ claimResultKinds constructorTyVars declaredResTy writtenResTy =
               declaredKind <- zonkKind (tvKind kindVariable)
               writtenKind <- zonkKind (tvKind constructorVariable)
               claimKind renamed declaredKind (applySubst (snd renamed) writtenKind)
-        (TcTyCon left leftArgs, TcTyCon right rightArgs)
+        -- Kind arguments pair when both sides keep them.
+        (TcTyConApp left leftKinds leftArgs, TcTyConApp right rightKinds rightArgs)
           | left == right,
             length leftArgs == length rightArgs ->
-              foldM (\current (leftArg, rightArg) -> claimKind current leftArg rightArg) claimed (zip leftArgs rightArgs)
-        (TcKindedTyCon left leftArgs, TcKindedTyCon right rightArgs)
-          | left == right,
-            length leftArgs == length rightArgs ->
-              foldM (\current (leftArg, rightArg) -> claimKind current leftArg rightArg) claimed (zip leftArgs rightArgs)
+              foldM (\current (leftArg, rightArg) -> claimKind current leftArg rightArg) claimed (pairedKindArguments leftKinds rightKinds <> zip leftArgs rightArgs)
         (TcFunTy leftArg leftResult, TcFunTy rightArg rightResult) -> do
           afterArg <- claimKind claimed leftArg rightArg
           left' <- zonkKind leftResult
