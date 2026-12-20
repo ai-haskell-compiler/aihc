@@ -5869,7 +5869,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
               -- signature. Thus, the @x@ of @Cons :: Sing x -> Sing (x ': xs)@
               -- is a new variable, also in @data instance Sing (x :: [k])@.
               let headParams = kindParams <> writtenParams
-              bindings <- mapM (registerDataConWithResult (map paramName headParams) headParams familyType) (dataFamilyInstConstructors familyInst)
+              bindings <- mapM (registerDataConWithResult (dataFamilyInstIsNewtype familyInst) (map paramName headParams) headParams familyType) (dataFamilyInstConstructors familyInst)
               -- Under PolyKinds the head and the fields can leave the kind
               -- of a parameter open, as @b@ in @Vector (Const a b)@. GHC
               -- quantifies such a kind for each instance, so the instance,
@@ -6807,7 +6807,7 @@ registerDataConstructors typeData origin dataDecl = do
       -- GADT result such as @T Bool@ refines the index of @data T :: Type -> Type@.
       let implicitParamInfos = [ParamInfo (tvName tyVar) tyVar (tvKind tyVar) | tyVar <- implicitTyVars]
           tyVars = writtenTyVars <> implicitTyVars
-      bindings <- mapM (registerDataCon (tciTyCon info) kindParams (paramInfos <> implicitParamInfos)) (dataDeclConstructors dataDecl)
+      bindings <- mapM (registerDataCon False (tciTyCon info) kindParams (paramInfos <> implicitParamInfos)) (dataDeclConstructors dataDecl)
       constructors <- concat <$> mapM (checkedDataConInfos False (tciTyCon info)) (dataDeclConstructors dataDecl)
       mapM_ registerTypeLevelDataCon constructors
       selectorBindings <- registerRecordSelectors origin (dataDeclConstructors dataDecl) constructors
@@ -6906,7 +6906,7 @@ registerNewtypeConstructor origin newtypeDecl = do
            in applySubst dependent . snd . splitKindArrows (length writtenTyVars) <$> (zonkKind body >>= expandResultKindArrows)
       (implicitTyVars, resultKind) <- implicitDataParameters declaredResultKind
       let paramInfos = writtenParamInfos <> [ParamInfo (tvName tyVar) tyVar (tvKind tyVar) | tyVar <- implicitTyVars]
-      registered <- mapM (registerDataCon (tciTyCon info) kindParams paramInfos) (newtypeDeclConstructor newtypeDecl)
+      registered <- mapM (registerDataCon True (tciTyCon info) kindParams paramInfos) (newtypeDeclConstructor newtypeDecl)
       let ForAll schemeKindVars _ _ = tciKindScheme info
       aligned <- mapM (alignNewtypeConstructor schemeKindVars implicitTyVars writtenTyVars) registered
       let constructor = fst <$> aligned
@@ -7375,18 +7375,19 @@ mkDeclaredTyCon binder name arity =
 
 -- | Register a single data constructor as a polymorphic binding.
 -- Returns the binding result for the constructor.
-registerDataCon :: TyCon -> [ParamInfo] -> [ParamInfo] -> DataConDecl -> TcM TcBindingResult
-registerDataCon tc kindParams paramInfos =
+registerDataCon :: Bool -> TyCon -> [ParamInfo] -> [ParamInfo] -> DataConDecl -> TcM TcBindingResult
+registerDataCon isNewtype tc kindParams paramInfos =
   -- The variables of the header do not scope over a GADT constructor
   -- signature, as in GHC. In @data C m where N :: C (m :: Method D 'N)@,
   -- the @m@ of the signature is a new variable, not the header @m@.
-  registerDataConWithResult (map paramName (kindParams <> paramInfos)) (kindParams <> paramInfos) (TcTyCon tc (map (TcTyVar . paramTyVar) paramInfos))
+  registerDataConWithResult isNewtype (map paramName (kindParams <> paramInfos)) (kindParams <> paramInfos) (TcTyCon tc (map (TcTyVar . paramTyVar) paramInfos))
 
--- | The first argument gives the parameter names that a GADT constructor
--- signature cannot see.
-registerDataConWithResult :: [Text] -> [ParamInfo] -> TcType -> DataConDecl -> TcM TcBindingResult
-registerDataConWithResult gadtHiddenNames paramInfos resTy con = case con of
-  DataConSourceSpan _ inner -> registerDataConWithResult gadtHiddenNames paramInfos resTy inner
+-- | The first argument is 'True' for a newtype constructor. The second
+-- argument gives the parameter names that a GADT constructor signature
+-- cannot see.
+registerDataConWithResult :: Bool -> [Text] -> [ParamInfo] -> TcType -> DataConDecl -> TcM TcBindingResult
+registerDataConWithResult isNewtype gadtHiddenNames paramInfos resTy con = case con of
+  DataConSourceSpan _ inner -> registerDataConWithResult isNewtype gadtHiddenNames paramInfos resTy inner
   PrefixCon _ forallVars context conName args ->
     registerH98DataCon forallVars context (Just conName) (unqualifiedNameText conName) (map bangType args)
   InfixCon _ forallVars context lhs conName rhs ->
@@ -7430,6 +7431,18 @@ registerDataConWithResult gadtHiddenNames paramInfos resTy con = case con of
     rawGadtResTy <- checkSurfaceType constructorEnv resultSurfTy writtenResultKind
     rawGadtArgTys <- mapM (checkRuntimeType constructorEnv) argSurfTys
     rawPredicates <- surfaceContextToPreds constructorEnv context
+    -- A field must have a fixed runtime representation, as in GHC. An
+    -- open representation of a field thus becomes LiftedRep before the
+    -- result claims it. In @Kon :: k -> Atom d k@ for @data Atom (d ::
+    -- Type) (k :: TYPE r)@, the field @k@ gets the kind 'Type', and the
+    -- result is @Atom \@LiftedRep d k@. Otherwise the result gives @k@ the
+    -- kind @TYPE r@ of the declaration, and the field has no fixed
+    -- representation.
+    --
+    -- A newtype field has the representation of the newtype, as with
+    -- UnliftedNewtypes. In @MkN :: a -> N a@ for @newtype N (a :: TYPE r)
+    -- :: TYPE r@, the field keeps the representation @r@.
+    unless isNewtype (mapM_ defaultFieldRepresentation rawGadtArgTys)
     renaming <- claimResultKinds rawConstructorTyVars resTy rawGadtResTy
     -- The renaming does not enter a solved meta variable, as the kind
     -- argument of @Sing \@k a@ in a field. Thus the parts are zonked first.
@@ -7562,6 +7575,17 @@ registerDataConWithResult gadtHiddenNames paramInfos resTy con = case con of
               _ -> abortTc ("a built-in constructor form declares no type constructor: " <> T.unpack name)
       zonkedTy <- zonkType (schemeToType scheme)
       pure (TcBindingResult constructorKey name zonkedTy)
+
+-- | Give an open representation of a field the representation LiftedRep.
+-- See the GADT case of 'registerDataConWithResult'.
+defaultFieldRepresentation :: TcType -> TcM ()
+defaultFieldRepresentation field = do
+  kind <- tcTypeKind field >>= zonkKind
+  case kind of
+    KTYPE (TcMetaTv meta) -> do
+      kinds <- getKinds
+      writeMetaTv meta (liftedRep kinds)
+    _ -> pure ()
 
 -- | Give the open kinds of a written GADT result the kind variables of the
 -- declared result, as GHC does. In @SCons :: SList (x ': xs)@ for @data

@@ -1,0 +1,19 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE PolyKinds, DataKinds, GADTs, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type, TYPE)
+  data Atom (d :: Type) (k :: TYPE r) where
+    Kon :: k -> Atom d k
+status: pass
+reason: A GADT field has a fixed runtime representation, as in GHC. The open representation of the field k becomes LiftedRep, and the result is Atom @LiftedRep d k. Reduced from kind-apply.
+annotated:
+- |-
+  {-# LANGUAGE PolyKinds, DataKinds, GADTs, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type, TYPE)
+  data Atom (d :: Type) (k :: TYPE r) where
+       └─ type: Type → GHC.Types.TYPE r → Type
+    Kon :: k -> Atom d k
+    └─ type: ∀ d r k k. ((GHC.Types.TYPE r) ~ Type, k ~ k) ⇒ k → Atom d k
