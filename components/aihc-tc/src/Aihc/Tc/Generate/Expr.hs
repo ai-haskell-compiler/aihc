@@ -2968,14 +2968,18 @@ inferDo sp flavor stmts
       resultTy <- freshMetaTv
       pure (EDo Nothing stmts flavor, resultTy, [])
 
--- | Whether a do block uses the built-in monad methods. The resolver puts
--- each recursive segment of an @mdo@ block into a @rec@ statement, so an
--- @mdo@ block is the same as a plain do block here.
+-- | Whether a do block uses the methods that its statements name. The
+-- resolver puts each recursive segment of an @mdo@ block into a @rec@
+-- statement, so an @mdo@ block is the same as a plain do block here. The
+-- resolver gives each statement of a qualified do block the methods of
+-- its module qualifier.
 isMonadicDoFlavor :: DoFlavor -> Bool
 isMonadicDoFlavor flavor =
   case flavor of
     DoPlain -> True
     DoMdo -> True
+    DoQualified _ -> True
+    DoQualifiedMdo _ -> True
     _ -> False
 
 inferDoStmts :: Maybe SourceSpan -> [DoStmt Expr] -> TcM ([DoStmt Expr], TcType, [Ct])

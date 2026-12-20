@@ -1,0 +1,41 @@
+extensions:
+  - QualifiedDo
+modules:
+  - |
+    module Res (Res (..), (>>=), fail) where
+
+    import Prelude hiding ((>>=), fail)
+
+    -- Res has no Monad or MonadFail instance.
+    data Res a = Ok a | Failed String
+
+    (>>=) :: Res a -> (a -> Res b) -> Res b
+    Ok value >>= next = next value
+    Failed message >>= _ = Failed message
+
+    fail :: String -> Res a
+    fail _ = Failed "module fail"
+  - |
+    {-# LANGUAGE QualifiedDo #-}
+    module Test where
+
+    import Prelude
+    import Res (Res (..))
+    import qualified Res as R
+
+    block :: Res Bool
+    block = R.do
+      Just value <- Ok Nothing
+      Ok value
+
+    result :: Bool
+    result = case block of
+      Failed message -> message == "module fail"
+      Ok _ -> False
+output: |
+  True
+expression: |
+  result
+status: pass
+reason: A refutable pattern in a qualified do block uses the fail method of
+  the module qualifier.

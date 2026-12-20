@@ -1,0 +1,44 @@
+extensions:
+  - QualifiedDo
+modules:
+  - |
+    module Log (Log (..), say, (>>=), (>>)) where
+
+    import Prelude hiding ((>>), (>>=))
+
+    -- Log has no Monad instance.
+    data Log a = Log [String] a
+
+    say :: String -> a -> Log a
+    say word value = Log [word] value
+
+    (>>=) :: Log a -> (a -> Log b) -> Log b
+    Log first value >>= next = case next value of
+      Log rest result -> Log (first ++ rest) result
+
+    (>>) :: Log a -> Log b -> Log b
+    Log first _ >> Log rest result = Log (first ++ ["then"] ++ rest) result
+  - |
+    {-# LANGUAGE QualifiedDo #-}
+    module Test where
+
+    import Prelude
+    import Log (Log (..), say)
+    import qualified Log as L
+
+    block :: Log Int
+    block = L.do
+      x <- say "a" (1 :: Int)
+      say "b" ()
+      say "c" (maybe 0 id (do y <- Just x; Just (y + 1)))
+
+    result :: Bool
+    result = case block of
+      Log words' value -> words' == ["a", "b", "then", "c"] && value == 2
+output: |
+  True
+expression: |
+  result
+status: pass
+reason: A qualified do block takes its bind and then methods from its module
+  qualifier. A plain do block in a statement keeps the Monad methods.
