@@ -34,30 +34,13 @@ module GHC.Event
 where
 
 import Control.Monad (when)
-import Data.Bits ((.|.))
 import Data.Unique (Unique, newUnique)
 import GHC.Conc.IO (registerDelay)
 import GHC.Conc.Sync (TVar, atomically, forkIO, newTVarIO, readTVar, retry, writeTVar)
+import GHC.Internal.Event.Internal.Types (Event, Lifetime (..), evtRead, evtWrite)
+import GHC.Internal.Event.Manager (FdKey, keyFd)
 import System.Posix.Types (Fd)
-import Prelude (Bool (..), Eq (..), IO, Int, Maybe (..), Monoid (..), Ord (..), Semigroup (..), Show, errorWithoutStackTrace, return, seq, (>>=))
-
--- | A set of I/O events. Each bit is one event.
-newtype Event = Event Int
-  deriving (Eq)
-
-instance Semigroup Event where
-  Event left <> Event right = Event (left .|. right)
-
-instance Monoid Event where
-  mempty = Event 0
-
--- | The descriptor is ready to read.
-evtRead :: Event
-evtRead = Event 1
-
--- | The descriptor is ready to write.
-evtWrite :: Event
-evtWrite = Event 2
+import Prelude (Bool (..), Eq (..), IO, Int, Maybe (..), Ord (..), errorWithoutStackTrace, return, seq, (>>=))
 
 -- | An event manager. The aihc runtime has none.
 data EventManager
@@ -68,17 +51,6 @@ getSystemEventManager = return Nothing
 
 -- | The action that the event manager runs when a descriptor is ready.
 type IOCallback = FdKey -> Event -> IO ()
-
--- | The key of a descriptor registration.
-data FdKey = FdKey
-  { keyFd :: Fd,
-    keyUnique :: Unique
-  }
-  deriving (Eq)
-
--- | The number of times that a registration can fire.
-data Lifetime = OneShot | MultiShot
-  deriving (Eq, Show)
 
 -- | Register a callback for a descriptor. The aihc runtime has no event
 -- manager, thus no caller can supply the first argument.

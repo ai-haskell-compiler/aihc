@@ -6,7 +6,9 @@ module Main (main) where
 import Abstract (choice, lifted, pairSum)
 import Data.Bits (finiteBitSize)
 import Data.String (IsString (..))
-import Language.Haskell.TH.Syntax (lift, runIO)
+import GHC.Event (evtRead, evtWrite)
+import Language.Haskell.TH (Con (..), Dec (..), Info (..), reify, varE)
+import Language.Haskell.TH.Syntax (lift, mkNameG_tc, mkNameG_v, runIO)
 
 newtype Label = Label String
   deriving (Show)
@@ -29,3 +31,14 @@ main = do
   -- their constructors.
   print (pairSum $$lifted)
   print $$choice
+  -- A splice can name an entity of GHC's package ghc-internal with
+  -- mkNameG, as text-show does. The names refer to the aihc package that
+  -- has the module.
+  print
+    $( do
+         info <- reify (mkNameG_tc "ghc-internal" "GHC.Internal.Event.Manager" "FdKey")
+         case info of
+           TyConI (DataD _ _ _ _ [RecC _ fields] _) -> lift (length fields)
+           _ -> fail "FdKey is not a record"
+     )
+  print ($(varE (mkNameG_v "ghc-internal" "GHC.Internal.Event.Internal.Types" "eventIs")) evtRead evtRead, $(varE (mkNameG_v "ghc-internal" "GHC.Internal.Event.Internal.Types" "eventIs")) evtRead evtWrite)

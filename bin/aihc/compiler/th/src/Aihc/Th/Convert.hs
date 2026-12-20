@@ -800,6 +800,11 @@ nameFromTree tree =
             -- has a character that a source name cannot have at that
             -- position, so the name is different from each source name.
             TreeNode "NameU" [TreeInteger unique] -> Right (mkName Nothing (occurrenceType occurrence) (occurrence <> "#u" <> T.pack (show unique)))
+            -- A field name, as from @mkNameG_fld@, has the name of its
+            -- parent. A field selector is a term of its module, so the
+            -- parent is not necessary.
+            TreeNode "NameG" [TreeNode "FldName" [_], TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString home]] ->
+              Right (mkName Nothing (occurrenceType occurrence) (exactNameText (GlobalName occurrence (PackageId package) home ResolutionNamespaceTerm)))
             TreeNode "NameG" [TreeNode space [], TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString home]]
               | space `elem` ["VarName", "DataName"] ->
                   Right (mkName Nothing (occurrenceType occurrence) (exactNameText (GlobalName occurrence (PackageId package) home ResolutionNamespaceTerm)))
