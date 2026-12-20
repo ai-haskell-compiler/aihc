@@ -405,6 +405,9 @@ instanceUnifies types declaration =
       case ty of
         AppT function argument -> headArguments function (argument : arguments)
         ParensT inner -> headArguments inner arguments
+        -- The facts of a family instance with kind arguments give the
+        -- kind of the full head in a kind signature.
+        SigT inner _ -> headArguments inner arguments
         _ -> arguments
 
 -- | A type for the unification of 'instanceUnifies'. A variable has a

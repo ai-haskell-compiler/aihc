@@ -21,7 +21,7 @@ import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinC
 import Language.Haskell.TH
 import Hidden (hiddenValue)
 import Groups (groupAnswer, made, madeName)
-import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile)
+import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Kinded, Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -754,6 +754,11 @@ main = do
   -- reifyInstances, as the package data-dword asks for them.
   putStrLn $(do
                instances <- reifyInstances ''SignedOf [ConT ''Int]
+               lift (show [nameBase result | TySynInstD (TySynEqn _ _ (ConT result)) <- instances]))
+  -- The head of an instance of a family with a kind variable is in a kind
+  -- signature.
+  putStrLn $(do
+               instances <- reifyInstances ''Kinded [ConT ''Int]
                lift (show [nameBase result | TySynInstD (TySynEqn _ _ (ConT result)) <- instances]))
   -- A built-in name of the library, the same name from reify, and the
   -- same name from a quote are equal, as in GHC. The package singletons-th
