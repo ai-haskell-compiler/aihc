@@ -89,7 +89,7 @@ runSpliceClosure runClosure environment index lookupName localFacts localFixity 
       fixity global = localFixity global >>= maybe (spliceEnvironmentFixity environment global) (pure . Right)
   requests <- newIORef []
   let location = spliceLocation request (join (lookup index (zip [0 ..] (spliceRequestSpans request))))
-  outcome <- try (runClosure (answerRequest fromGuest lookupName reify fixity (spliceEnvironmentPutDoc environment) (spliceEnvironmentGetDoc environment) request location requests))
+  outcome <- try (runClosure (answerRequest fromGuest toGuest lookupName reify fixity (spliceEnvironmentPutDoc environment) (spliceEnvironmentGetDoc environment) request location requests))
   made <- reverse <$> readIORef requests
   forM_ [message | RequestReport False message <- made] (spliceEnvironmentWarn environment)
   -- A report of an error is the cause of a failure of the closure, so the
@@ -106,6 +106,7 @@ runSpliceClosure runClosure environment index lookupName localFacts localFixity 
     request = spliceEnvironmentRequest environment
     packageIds = spliceEnvironmentPackageIds environment
     fromGuest = fromSplice packageIds (spliceEnvironmentPrimPackage environment)
+    toGuest = toSplice (spliceEnvironmentPrimPackage environment)
 
 -- | The splice at a position of the request.
 spliceAt :: SpliceRequest -> Int -> IO Splice
@@ -162,6 +163,15 @@ docsFromTree tree =
 fromSplice :: (Text, Text) -> Maybe PackageId -> Tree -> Tree
 fromSplice (splice, original) prim =
   maybe id (renamePackageId "ghc-prim" . packageIdText) prim . renamePackageId splice original . builtinNames
+
+-- | Change the given id of the @aihc-prim@ package to @ghc-prim@, in each
+-- name of a tree for the splice. This is the inverse of the change of
+-- 'fromSplice'. The library gives the package @ghc-prim@ to the built-in
+-- names, as GHC does. Thus, a name from @reify@ must have that package
+-- too. If not, the name of a built-in type from @reify@ and the name from
+-- the library are different, for example the two names of @()@.
+toSplice :: Maybe PackageId -> Tree -> Tree
+toSplice prim = maybe id (\identity -> renamePackageId (packageIdText identity) "ghc-prim") prim
 
 -- | Change the built-in syntax of a tree to names of @ghc-prim@:
 --
@@ -250,8 +260,8 @@ describeRequests made =
 -- The reply to @extsEnabled@ is a @[String]@ value with the name of each
 -- extension that is on in the module of the request. The reply to
 -- @putDoc@ has no bytes. The reply to @getDoc@ is a @Maybe String@ value.
-answerRequest :: (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> (Tree -> Text -> IO ()) -> (Tree -> IO (Maybe Text)) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
-answerRequest fromGuest lookupName reify fixity putDoc getDoc request location requests bytes =
+answerRequest :: (Tree -> Tree) -> (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> (Tree -> Text -> IO ()) -> (Tree -> IO (Maybe Text)) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
+answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc request location requests bytes =
   case decodeTree bytes >>= requestFromTree . fromGuest of
     Right made -> do
       modifyIORef' requests (made :)
@@ -270,7 +280,7 @@ answerRequest fromGuest lookupName reify fixity putDoc getDoc request location r
         RequestLocation -> pure (encodeTree location)
         RequestLookupName isType scoped ->
           let namespace = if isType then ResolutionNamespaceType else ResolutionNamespaceTerm
-           in pure (encodeTree (lookupNameReply scoped (lookupName namespace scoped)))
+           in pure (encodeTree (toGuest (lookupNameReply scoped (lookupName namespace scoped))))
         RequestExtensions -> pure (encodeTree (extensionsReply (spliceRequestEnabledExtensions request)))
         RequestPutDoc place text -> do
           mapM_ (`putDoc` text) (docKey place)
@@ -325,7 +335,7 @@ answerRequest fromGuest lookupName reify fixity putDoc getDoc request location r
     reply ask = encodeReply <$> ask
     encodeReply answer =
       encodeTree $ case answer of
-        Right value -> TreeNode "Right" [value]
+        Right value -> TreeNode "Right" [toGuest value]
         Left message -> TreeNode "Left" [TreeString message]
 
 -- | The namespaces where the compiler looks for a name with no package, in
