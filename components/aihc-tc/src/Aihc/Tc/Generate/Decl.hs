@@ -46,6 +46,7 @@ import Aihc.Tc.Deriving.Cast (checkCoercedInstance)
 import Aihc.Tc.Deriving.Context (functorClassTyCon, inferDerivingContexts, isContextFreeStockPlan, settleContextFreePlans, typeTyVars)
 import Aihc.Tc.Deriving.Generate (generateDerivedInstances)
 import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceEnv, InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo (..), addInstanceEnv, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, instanceEnvSince, instanceIsForClass, typeFamilyAxiomKey, typeFamilyAxiomName)
+import Aihc.Tc.Env qualified as Env (Role (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Finalize (finalizeModuleTc, recordSchemeKindArguments)
@@ -588,12 +589,18 @@ registerRoleAnnotations declaration = case peelDeclSourceSpan declaration of
         lift $ modify' $ \state ->
           state
             { tcsDataTypes =
-                Map.adjust (\dataInfo -> dataInfo {dtiNominalRoles = map (== RoleNominal) roles}) key (tcsDataTypes state),
+                Map.adjust (\dataInfo -> dataInfo {dtiAnnotatedRoles = map annotatedParameterRole roles}) key (tcsDataTypes state),
               tcsClasses =
                 Map.adjust (\classInfo -> classInfo {ciRepresentationalRoles = map (== RoleRepresentational) roles}) key (tcsClasses state)
             }
       Nothing -> pure ()
   _ -> pure ()
+  where
+    annotatedParameterRole role = case role of
+      RoleNominal -> Just Env.NominalRole
+      RoleRepresentational -> Just Env.RepresentationalRole
+      RolePhantom -> Just Env.PhantomRole
+      _ -> Nothing
 
 checkModuleSignatures :: [Extension] -> Map Entity UserSig -> TcM (Map Entity CheckedSig)
 checkModuleSignatures extensions signatures = do
@@ -7004,7 +7011,7 @@ registerDataConstructors typeData origin dataDecl = do
             dtiResultKind = resultKind,
             dtiFlavor = DataTyCon,
             dtiConstructors = constructors,
-            dtiNominalRoles = replicate (length tyVars) False,
+            dtiAnnotatedRoles = [],
             dtiCType = cTypePragma (dataDeclCTypePragma dataDecl),
             dtiTypeData = typeData
           }
@@ -7132,7 +7139,7 @@ registerNewtypeConstructor origin newtypeDecl = do
             dtiResultKind = resultKind,
             dtiFlavor = NewtypeTyCon,
             dtiConstructors = constructors,
-            dtiNominalRoles = replicate (length tyVars) False,
+            dtiAnnotatedRoles = [],
             dtiCType = cTypePragma (newtypeDeclCTypePragma newtypeDecl),
             dtiTypeData = False
           }

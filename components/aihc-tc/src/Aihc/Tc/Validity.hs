@@ -19,7 +19,8 @@ module Aihc.Tc.Validity
 where
 
 import Aihc.Parser.Syntax (SourceSpan)
-import Aihc.Tc.Env (DataConInfo (..), DataConFieldInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..))
+import Aihc.Tc.Env (DataConInfo (..), DataConFieldInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), annotatedRole)
+import Aihc.Tc.Env qualified as Env (Role (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.FunDep (UnifyOpen (..), atPositions, freshenTypes, unifyOpen)
 import Aihc.Tc.Kind (expandTcTypeSynonyms, tcTypeKind, zonkKind)
@@ -389,7 +390,8 @@ usesParameter visited parameter ty
           phantom <- case dataType of
             Just info
               | (dtiTyCon info, index) `elem` visited -> pure True
-              | not (or (take 1 (drop index (dtiNominalRoles info)))) -> parameterUnused visited info index
+              | Just role <- annotatedRole info index -> pure (role == Env.PhantomRole)
+              | otherwise -> parameterUnused visited info index
             _ -> pure False
           if phantom then pure False else usesParameter visited parameter argument
 
@@ -400,7 +402,7 @@ parameterNominal :: [(TyCon, Int)] -> DataTypeInfo -> Int -> TcM Bool
 parameterNominal visited dataType index
   | index >= length (dtiTyVars dataType) = pure False
   | (dtiTyCon dataType, index) `elem` visited = pure False
-  | or (take 1 (drop index (dtiNominalRoles dataType))) = pure True
+  | Just role <- annotatedRole dataType index = pure (role == Env.NominalRole)
   | otherwise = or <$> mapM nominal (constructorsAtParameter dataType index)
   where
     parameter = dtiTyVars dataType !! index

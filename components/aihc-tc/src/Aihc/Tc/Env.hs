@@ -11,6 +11,8 @@ module Aihc.Tc.Env
 
     -- * Datatype and constructor info
     DataTypeInfo (..),
+    Role (..),
+    annotatedRole,
     CType (..),
     dataTypeKey,
     DataConInfo (..),
@@ -135,8 +137,9 @@ data DataTypeInfo = DataTypeInfo
     dtiResultKind :: !TcType,
     dtiFlavor :: !TyConFlavor,
     dtiConstructors :: ![DataConInfo],
-    -- | Parameters with an explicit nominal role.
-    dtiNominalRoles :: ![Bool],
+    -- | The role that a @type role@ annotation gives each parameter. An
+    -- empty list or 'Nothing' means that the declaration infers the role.
+    dtiAnnotatedRoles :: ![Maybe Role],
     -- | The C type the declaration's @CTYPE@ pragma names, if it has one.
     dtiCType :: !(Maybe CType),
     -- | Whether a @type data@ declaration declares the type. Its
@@ -146,6 +149,24 @@ data DataTypeInfo = DataTypeInfo
   deriving (Eq, Show, Read, Generic)
 
 instance NFData DataTypeInfo
+
+-- | The role of a parameter of a type constructor.
+data Role
+  = NominalRole
+  | RepresentationalRole
+  | PhantomRole
+  deriving (Eq, Show, Read, Generic)
+
+instance NFData Role
+
+-- | The role that a @type role@ annotation gives one parameter of a data
+-- type. A primitive type, as @State#@, has no constructors. Thus only its
+-- annotation gives it a role other than phantom.
+annotatedRole :: DataTypeInfo -> Int -> Maybe Role
+annotatedRole dataType index =
+  case drop index (dtiAnnotatedRoles dataType) of
+    role : _ -> role
+    [] -> Nothing
 
 -- | The C type a Haskell type stands for in a @capi@ import, from the
 -- @CTYPE@ pragma of its declaration: the header that declares it, when the

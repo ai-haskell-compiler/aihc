@@ -16,20 +16,13 @@ module Aihc.Tc.Roles
   )
 where
 
-import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..))
+import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), Role (..), annotatedRole)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Types
 import Control.Monad (zipWithM)
 import Data.List (nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-
--- | The role of a parameter of a type constructor.
-data Role
-  = NominalRole
-  | RepresentationalRole
-  | PhantomRole
-  deriving (Eq, Show)
 
 -- | The facts of other type constructors that the rules use.
 data RoleFacts m = RoleFacts
@@ -41,8 +34,8 @@ data RoleFacts m = RoleFacts
     roleFactsClass :: TyCon -> m (Maybe ClassInfo)
   }
 
--- | The role of each parameter of a data type. A parameter with an
--- explicit nominal role is nominal. A parameter that no field, context, or
+-- | The role of each parameter of a data type. A parameter with a role
+-- annotation has that role. A parameter that no field, context, or
 -- constructor result type uses is phantom. A parameter that the fields use
 -- only in representation positions is representational. Each other
 -- parameter is nominal.
@@ -60,8 +53,8 @@ tyConRoles facts dataType =
           pure (if representational then RepresentationalRole else NominalRole)
 
 -- | Whether one parameter of a data type is phantom: no field, context,
--- or constructor result type uses it, and no role annotation makes it
--- nominal. A field that gives the parameter only to phantom parameters of
+-- or constructor result type uses it, and no role annotation gives it a
+-- stronger role. A field that gives the parameter only to phantom parameters of
 -- other data types does not use it, as in GHC. Thus the parameter of
 -- @data Managed a = Managed (ForeignPtr a)@ is phantom.
 isPhantomParameter :: (Monad m) => RoleFacts m -> TyCon -> Int -> m Bool
@@ -76,8 +69,8 @@ phantomParameter facts visited constructor index
       info <- roleFactsDataType facts constructor
       case info of
         Just dataType
-          | index < length (dtiTyVars dataType),
-            not (or (take 1 (drop index (dtiNominalRoles dataType)))) ->
+          | Just role <- annotatedRole dataType index -> pure (role == PhantomRole)
+          | index < length (dtiTyVars dataType) ->
               and <$> mapM (unused (dtiTyVars dataType !! index) dataType) (dtiConstructors dataType)
         _ -> pure False
   where
@@ -144,8 +137,8 @@ representationParameter facts visited constructor index
       info <- roleFactsDataType facts constructor
       case info of
         Just dataType
-          | index < length (dtiTyVars dataType),
-            not (or (take 1 (drop index (dtiNominalRoles dataType)))) -> do
+          | Just role <- annotatedRole dataType index -> pure (role /= NominalRole)
+          | index < length (dtiTyVars dataType) -> do
               let parameter = dtiTyVars dataType !! index
               and <$> mapM (checkConstructor parameter dataType) (dtiConstructors dataType)
           | otherwise -> pure False

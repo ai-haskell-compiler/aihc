@@ -1,0 +1,20 @@
+extensions: []
+modules:
+  - |
+    module Test where
+    import Control.Monad.ST (ST)
+    import Data.Coerce (coerce)
+    data First
+    newtype Second = Second First
+    -- First and Second have the same representation. The field of ST has
+    -- State# s, and the role of State# is nominal. Thus ST First and ST
+    -- Second are different.
+    change :: ST First Int -> ST Second Int
+    change = coerce
+    result :: Int
+    result = 0
+expression: result
+output: ""
+error: "typecheck error: Test: unsolved constraint Coercible (ST First Int) (ST Second Int)"
+status: fail
+reason: The state parameter of ST is nominal, as in GHC, because the role of State# is nominal

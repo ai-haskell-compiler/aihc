@@ -203,7 +203,7 @@ familyInstanceDataType info = do
             dtiResultKind = resultKind,
             dtiFlavor = if dfiiIsNewtype info then NewtypeTyCon else DataTyCon,
             dtiConstructors = [constructor {dciResTy = resultType} | constructor <- dfiiConstructors info],
-            dtiNominalRoles = [],
+            dtiAnnotatedRoles = [],
             dtiCType = Nothing,
             dtiTypeData = False
           }
