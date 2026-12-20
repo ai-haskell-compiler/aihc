@@ -7,7 +7,7 @@
 
 -- | A module below "Helper". It has a splice of its own, so the splice
 -- package of "Main" compiles a module with a splice.
-module Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile, lowerValue) where
+module Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Kinded, Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile, lowerValue) where
 
 import qualified Data.Kind as Kind
 import Data.Proxy (Proxy)
@@ -105,3 +105,12 @@ instance Signed Int where
 
 instance Signed Char where
   type SignedOf Char = ()
+
+-- | A family with a kind variable that only its result kind has. The
+-- facts of its instances give the head of each instance in a kind
+-- signature.
+type family Kinded (a :: Kind.Type) :: k
+
+type instance Kinded Int = Bool
+
+type instance Kinded Char = 'False

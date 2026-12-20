@@ -724,11 +724,15 @@ patternFromTree tree =
     TreeNode "RecP" [name, fields] -> (\name' fields' -> PRecord name' fields' False) <$> nameFromTree name <*> (list fields >>= mapM field)
     TreeNode "LitP" [TreeNode "IntegerL" [TreeInteger number]]
       | number >= 0 -> Right (PLit (LitInt number TInteger (T.pack (show number))))
+      -- GHC accepts a negative literal in a pattern of a splice result as
+      -- the negative literal pattern, as @-1@.
+      | otherwise -> Right (PNegLit (LitInt (negate number) TInteger (T.pack (show (negate number)))))
     TreeNode "LitP" [TreeNode "CharL" [TreeChar char]] -> Right (PLit (LitChar char (T.pack (show char))))
     TreeNode "LitP" [TreeNode "RationalL" [ratio]]
-      | Right value <- rationalFromTree ratio,
-        value >= 0 ->
-          Right (PLit (LitFloat value TFractional (rationalText value)))
+      | Right value <- rationalFromTree ratio ->
+          if value >= 0
+            then Right (PLit (LitFloat value TFractional (rationalText value)))
+            else Right (PNegLit (LitFloat (negate value) TFractional (rationalText (negate value))))
     TreeNode "LitP" [TreeNode "IntPrimL" [TreeInteger number]] -> Right (PLit (LitInt number TIntHash (T.pack (show number) <> "#")))
     TreeNode "LitP" [TreeNode "WordPrimL" [TreeInteger number]]
       | number >= 0 -> Right (PLit (LitInt number TWordHash (T.pack (show number) <> "##")))

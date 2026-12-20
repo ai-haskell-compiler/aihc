@@ -46,6 +46,7 @@ tests =
       testCase "converts a foreign import and a foreign export" foreignTest,
       testCase "converts a do expression, a comprehension, and an operator chain" statementsTest,
       testCase "converts a view pattern" viewPatternTest,
+      testCase "converts a negative literal pattern" negativeLiteralPatternTest,
       testCase "converts a field selection and a projection" recordDotTest,
       testCase "names a construct that it does not support" unsupportedTest,
       testCase "decodes the requests of a splice" requestTest,
@@ -780,6 +781,36 @@ viewPatternTest =
                 [ TreeNode
                     "Clause"
                     [ list [TreeNode "ViewP" [variable "g", TreeNode "ConP" [name "Just", list [], list [TreeNode "VarP" [name "x"]]]]],
+                      TreeNode "NormalB" [variable "x"],
+                      list []
+                    ]
+                ]
+            ]
+        ]
+
+-- | The package data-dword gives a negative integer literal in a pattern.
+-- GHC accepts it as a negative literal pattern. The declaration is for:
+--
+-- > f (-1) (-0.5) = x
+negativeLiteralPatternTest :: IO ()
+negativeLiteralPatternTest =
+  assertEqual
+    "a function with negative literal patterns"
+    (Right "f (-1) (-0.5) = x")
+    (T.unwords . map render <$> declarationsFromTree tree)
+  where
+    tree =
+      list
+        [ TreeNode
+            "FunD"
+            [ name "f",
+              list
+                [ TreeNode
+                    "Clause"
+                    [ list
+                        [ TreeNode "LitP" [TreeNode "IntegerL" [TreeInteger (-1)]],
+                          TreeNode "LitP" [TreeNode "RationalL" [TreeNode ":%" [TreeInteger (-1), TreeInteger 2]]]
+                        ],
                       TreeNode "NormalB" [variable "x"],
                       list []
                     ]
