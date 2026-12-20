@@ -1652,6 +1652,13 @@ instance (Applicative f) => Applicative (Rec1 f) where
   pure value = Rec1 (pure value)
   Rec1 functions <*> Rec1 values = Rec1 (functions <*> values)
 
+-- | As in GHC, the applicative of a constant field combines the constants
+-- with 'mappend'.
+instance (Monoid c) => Applicative (K1 i c) where
+  pure _ = K1 mempty
+  K1 left <*> K1 right = K1 (mappend left right)
+  liftA2 _ (K1 left) (K1 right) = K1 (mappend left right)
+
 instance (Applicative f) => Applicative (M1 i c f) where
   pure value = M1 (pure value)
   M1 functions <*> M1 values = M1 (functions <*> values)
