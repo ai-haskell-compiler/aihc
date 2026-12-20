@@ -7430,6 +7430,14 @@ registerDataConWithResult gadtHiddenNames paramInfos resTy con = case con of
     rawGadtResTy <- checkSurfaceType constructorEnv resultSurfTy writtenResultKind
     rawGadtArgTys <- mapM (checkRuntimeType constructorEnv) argSurfTys
     rawPredicates <- surfaceContextToPreds constructorEnv context
+    -- A field must have a fixed runtime representation, as in GHC. An
+    -- open representation of a field thus becomes LiftedRep before the
+    -- result claims it. In @Kon :: k -> Atom d k@ for @data Atom (d ::
+    -- Type) (k :: TYPE r)@, the field @k@ gets the kind 'Type', and the
+    -- result is @Atom \@LiftedRep d k@. Otherwise the result gives @k@ the
+    -- kind @TYPE r@ of the declaration, and the field has no fixed
+    -- representation.
+    mapM_ defaultFieldRepresentation rawGadtArgTys
     renaming <- claimResultKinds rawConstructorTyVars resTy rawGadtResTy
     -- The renaming does not enter a solved meta variable, as the kind
     -- argument of @Sing \@k a@ in a field. Thus the parts are zonked first.
@@ -7562,6 +7570,17 @@ registerDataConWithResult gadtHiddenNames paramInfos resTy con = case con of
               _ -> abortTc ("a built-in constructor form declares no type constructor: " <> T.unpack name)
       zonkedTy <- zonkType (schemeToType scheme)
       pure (TcBindingResult constructorKey name zonkedTy)
+
+-- | Give an open representation of a field the representation LiftedRep.
+-- See the GADT case of 'registerDataConWithResult'.
+defaultFieldRepresentation :: TcType -> TcM ()
+defaultFieldRepresentation field = do
+  kind <- tcTypeKind field >>= zonkKind
+  case kind of
+    KTYPE (TcMetaTv meta) -> do
+      kinds <- getKinds
+      writeMetaTv meta (liftedRep kinds)
+    _ -> pure ()
 
 -- | Give the open kinds of a written GADT result the kind variables of the
 -- declared result, as GHC does. In @SCons :: SList (x ': xs)@ for @data
