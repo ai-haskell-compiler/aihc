@@ -370,7 +370,8 @@ promotedKind env header
     -- TyVar (x -> xs) x@ with @data TyVar (d :: Type) (k :: TYPE r)@ gives
     -- @r ~ LiftedRep@. The synonyms of the two sides are expanded first,
     -- because @Type@ is a synonym of @TYPE LiftedRep@. The equality is consumed only when each part gives
-    -- a value or holds.
+    -- a value or holds. A type family is not injective, thus @F a ~ F b@
+    -- does not give @a ~ b@.
     equalValues found left right
       | left == right = Just found
       | Just value <- universalEquality left right = Just (bindValue found value)
@@ -378,6 +379,7 @@ promotedKind env header
       | (TyCon leftCon, leftArguments) <- spine (reduceSynonyms env left),
         (TyCon rightCon, rightArguments) <- spine (reduceSynonyms env right),
         leftCon == rightCon,
+        Map.notMember leftCon (teReducibleHeads env),
         length leftArguments == length rightArguments =
           foldM (\current (a, b) -> equalValues current (substTypes current a) (substTypes current b)) found (zip leftArguments rightArguments)
       | otherwise = Nothing

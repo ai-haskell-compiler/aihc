@@ -1,0 +1,48 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data B = B
+       │   └─ type: B
+       └─ type: Type
+  data I = I
+       │   └─ type: I
+       └─ type: Type
+  type family F (a :: Type) :: Type
+              └─ type: Type → Type
+  type instance F I = B
+  type instance F B = B
+  data T a b where
+       └─ type: Type → Type → Type
+    C :: (F a ~ F b) => T a b
+    └─ type: ∀ a b. ((F a) ~ (F b)) ⇒ T a b
+  data P (t :: T I B) = P
+       │                └─ type: ∀ t. P t
+       └─ type: T I B → Type
+  p :: P 'C
+  p = P
+  │   └─ type: P 'C; type-args: 'C
+  └─ type: P 'C
+extensions:
+- DataKinds
+- GADTs
+- KindSignatures
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data B = B
+  data I = I
+  type family F (a :: Type) :: Type
+  type instance F I = B
+  type instance F B = B
+  data T a b where
+    C :: (F a ~ F b) => T a b
+  data P (t :: T I B) = P
+  p :: P 'C
+  p = P
+reason: a type family is not injective, so the context equality F a ~ F b of a promoted constructor does not give a ~ b, and 'C has the kind T I B
+status: pass
