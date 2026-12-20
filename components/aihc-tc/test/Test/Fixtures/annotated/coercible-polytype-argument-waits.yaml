@@ -1,0 +1,21 @@
+extensions:
+- QuantifiedConstraints
+- RankNTypes
+- MagicHash
+modules:
+- |
+  {-# LANGUAGE QuantifiedConstraints, RankNTypes, MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  one :: (forall x. f x -> g x) -> f a -> g a
+  one f = f
+  -- The argument gives the wanted Coercible (f0 x) (g0 x) before the
+  -- result type gives f0 := f and g0 := g.
+  to :: forall f g a. (forall x. Coercible (f x) (g x)) => f a -> g a
+  to = one coerce
+typechecks: [true]
+reason: a Coercible wanted does not unify meta variables at a representational position
+status: pass
