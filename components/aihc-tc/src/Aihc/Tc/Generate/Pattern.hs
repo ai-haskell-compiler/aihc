@@ -1187,8 +1187,18 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
       -- @'FloatTy p ~ 'FloatTy p1@ of the pattern, which the desugarer
       -- does not have at the cast. Thus such an equality is solved now,
       -- before the givens exist.
+      --
+      -- A scrutinee type that is a type variable gives no universal
+      -- arguments, thus the constructor has meta variables for them. With
+      -- the given @matrix ~ M P xl a@ and the scrutinee type @matrix@, only
+      -- that outer given proves @matrix ~ M t0 x0 a0@. It is also solved
+      -- now. In the branch, the givens of the pattern mention @t0@ and
+      -- @x0@, and the metas stay unsolved.
       family <- isTypeFamilyTyCon
       zonkedScrutTy <- zonkType scrutTy
+      let scrutineeIsTyVar = case zonkedScrutTy of
+            TcTyVar _ -> True
+            _ -> False
       scrutWanted <-
         if typeMentionsFamily family zonkedScrutTy
           then do
@@ -1197,7 +1207,19 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
               EqSolved -> []
               EqStuck stuck -> [stuck]
               EqError err -> [err]
-          else pure [scrutCt]
+          else
+            if scrutineeIsTyVar
+              then do
+                -- A given of an earlier pattern of the same match can
+                -- also prove the equality. That given is not in scope
+                -- yet, thus an equality that is not solved now stays a
+                -- wanted of the pattern, as before.
+                before <- lift get
+                result <- solveEquality scrutCt
+                case result of
+                  EqSolved -> pure []
+                  _ -> [scrutCt] <$ lift (put before)
+              else pure [scrutCt]
       let Scheme inferred _ _ _ = scheme
           ForAll schemeTyVars _ schemeBody = scheme
           explicitTypeArguments = patternTypeArguments originalPat
