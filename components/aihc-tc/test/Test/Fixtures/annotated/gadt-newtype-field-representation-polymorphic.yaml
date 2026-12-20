@@ -1,0 +1,10 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs, KindSignatures, PolyKinds, UnliftedNewtypes #-}
+  module Test where
+  import GHC.Types (TYPE)
+  newtype N (a :: TYPE r) :: TYPE r where
+    MkN :: a -> N a
+status: pass
+reason: A newtype field keeps the representation of the newtype, as with UnliftedNewtypes. The GADT field default to LiftedRep does not apply to it.
