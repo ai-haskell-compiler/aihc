@@ -1,0 +1,18 @@
+extensions: [GADTs, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE GADTs, TypeFamilies #-}
+  module Test where
+  data Unit = Unit
+  data P
+  data M typ xl a where
+    Perm :: a -> M P Unit a
+  f :: (matrix ~ M P xl a) => matrix -> matrix
+  f (Perm a) = Perm a
+typechecks: [true]
+status: pass
+reason: >-
+  The scrutinee type matrix gives no universal arguments to Perm. Only the
+  outer given matrix ~ M P xl a proves the equality of the scrutinee and the
+  constructor result. The checker solves it before the givens of the pattern
+  exist, thus no meta variable of the constructor stays unsolved.
