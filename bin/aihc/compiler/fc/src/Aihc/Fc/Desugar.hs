@@ -94,6 +94,9 @@ import Aihc.Tc.Types
     tyConPackageId,
     typeKind,
     typeSchemeBody,
+    TelescopeParam (..),
+    kindTelescope,
+    telescopeArguments,
     visibleDependentBinders,
     visibleDependentPred,
     pattern BoxedRep,
@@ -393,25 +396,33 @@ convertKindScheme env scheme@(ForAll tyVars predicates body) = do
   -- A visible dependent binder takes its argument at its position, as a
   -- binder of the kind there, and not as an arrow. Its mark is not
   -- evidence.
+  -- The kind gives the parameters in the order of 'kindTelescope'. The
+  -- kind variables before the first visible argument come first.
   let dependent = visibleDependentBinders scheme
-      dependentUniques = map (tvUnique . snd) dependent
       marks = [visibleDependentPred position binder | (position, binder) <- dependent]
-      invisible = filter ((`notElem` dependentUniques) . tvUnique) tyVars
       bindersEnv = withTyVars tyVars env
+      (leading, telescope) = span isKind (kindTelescope scheme)
+      isKind parameter = case parameter of
+        TelescopeKind _ -> True
+        TelescopeVisible _ -> False
   convertedPredicates <- mapM (convertPred bindersEnv) (filter (`notElem` marks) predicates)
-  binders <- mapM (tyVarBinder bindersEnv) invisible
-  convertedBody <- dependentKind bindersEnv dependent 0 body
+  binders <- mapM (tyVarBinder bindersEnv) [variable | TelescopeKind variable <- leading]
+  convertedBody <- telescopeKind bindersEnv dependent telescope body
   pure (foldr TyForAll (evidenceArrows bindersEnv body convertedPredicates convertedBody) binders)
   where
-    dependentKind bindersEnv dependent position kind =
-      case (lookup position dependent, kind) of
-        (Just binder, KFun _ result) -> do
-          converted <- tyVarBinder bindersEnv binder
-          TyForAll converted <$> dependentKind bindersEnv dependent (position + 1) result
-        (Nothing, KFun argument result)
-          | not (null [() | (later, _) <- dependent, later > position]) -> do
+    telescopeKind bindersEnv dependent parameters kind =
+      case (parameters, kind) of
+        ([], _) -> convertKind bindersEnv kind
+        (TelescopeKind variable : rest, _) -> do
+          converted <- tyVarBinder bindersEnv variable
+          TyForAll converted <$> telescopeKind bindersEnv dependent rest kind
+        (TelescopeVisible position : rest, KFun argument result)
+          | Just binder <- lookup position dependent -> do
+              converted <- tyVarBinder bindersEnv binder
+              TyForAll converted <$> telescopeKind bindersEnv dependent rest result
+          | otherwise -> do
               argument' <- convertKind bindersEnv argument
-              funType bindersEnv argument' <$> dependentKind bindersEnv dependent (position + 1) result
+              funType bindersEnv argument' <$> telescopeKind bindersEnv dependent rest result
         _ -> convertKind bindersEnv kind
 
 convertTypeScheme :: ConvertEnv -> TypeScheme -> Either String Type
@@ -918,9 +929,8 @@ removeClassPredicate className predicates =
 convertNewtype :: ConvertEnv -> DataTypeInfo -> Either String [Decl]
 convertNewtype env info = do
   let tyCon = dtiTyCon info
-  kindVars <- extraKindVars env tyCon (dtiTyVars info)
-  let tyVars = kindVars <> dtiTyVars info
-      bindersEnv = withTyVars tyVars env
+  tyVars <- telescopeTyVars env tyCon (dtiTyVars info)
+  let bindersEnv = withTyVars tyVars env
   binders <- mapM (tyVarBinder bindersEnv) tyVars
   result <- convertKind bindersEnv (dtiResultKind info)
   representation <-
@@ -970,15 +980,13 @@ convertEmptyFamily env paramNames roles info = do
       -- A visible dependent binder is the argument at its position. The
       -- later kinds name it.
       dependent = visibleDependentBinders (tciKindScheme info)
-      dependentUniques = map (tvUnique . snd) dependent
       argBinder (position, name, kind) =
         case lookup position dependent of
           Just binder -> tyVarBinder bindersEnv binder
           Nothing -> kindBinder bindersEnv name kind
-  kindBinders <- mapM (tyVarBinder bindersEnv) (filter ((`notElem` dependentUniques) . tvUnique) kindTyVars)
-  argBinders <- mapM argBinder (zip3 [0 :: Int ..] names argKinds)
-  result <- convertKind bindersEnv (dropKindParams (length argBinders) constructorKind)
-  let binders = kindBinders <> argBinders
+  let parameters = telescopeArguments (tciKindScheme info) (length argKinds) (tyVarBinder bindersEnv) (map argBinder (zip3 [0 :: Int ..] names argKinds))
+  binders <- sequence parameters
+  result <- convertKind bindersEnv (dropKindParams (length argKinds) constructorKind)
   pure
     ( DeclType
         TypeDecl
@@ -1016,9 +1024,8 @@ convertDataFamilyInst env package moduleName' bindings info = do
   -- A kind-polymorphic instance, such as @Vector (Const a b)@ with
   -- @b :: k@, quantifies the kind variables of its representation type
   -- constructor. They come first, as they do for a newtype declaration.
-  kindVars <- extraKindVars env representationTyCon visibleTyVars
-  let tyVars = kindVars <> visibleTyVars
-      bindersEnv = withTyVars tyVars env
+  tyVars <- telescopeTyVars env representationTyCon visibleTyVars
+  let bindersEnv = withTyVars tyVars env
   binders <- mapM (tyVarBinder bindersEnv) tyVars
   representationKind <- typeKindInEnv bindersEnv (TcTyCon representationTyCon (map TcTyVar visibleTyVars))
   result <- convertKind bindersEnv representationKind
@@ -1168,9 +1175,8 @@ lookupSynonym = lookupTyConFlavor SynonymTyCon
 convertDataType :: ConvertEnv -> DataTypeInfo -> Either String Decl
 convertDataType env info = do
   let tyCon = dtiTyCon info
-  kindVars <- extraKindVars env tyCon (dtiTyVars info)
-  let tyVars = kindVars <> dtiTyVars info
-      bindersEnv = withTyVars tyVars env
+  tyVars <- telescopeTyVars env tyCon (dtiTyVars info)
+  let bindersEnv = withTyVars tyVars env
   binders <- mapM (tyVarBinder bindersEnv) tyVars
   result <- convertKind bindersEnv (dtiResultKind info)
   converted <- mapM (convertConstructor env) (dtiConstructors info)
@@ -1281,9 +1287,8 @@ convertSynonym env info =
         KConstraint <- synonymResultKind (tciKindScheme info) (tsiParams synonym) ->
           Right []
       | Just body <- tsiBody synonym -> do
-          kindVars <- extraKindVars env (tciTyCon info) (tsiParams synonym)
-          let tyVars = kindVars <> tsiParams synonym
-              bindersEnv = withTyVars tyVars env
+          tyVars <- telescopeTyVars env (tciTyCon info) (tsiParams synonym)
+          let bindersEnv = withTyVars tyVars env
               bodyKind = synonymResultKind (tciKindScheme info) (tsiParams synonym)
           binders <- withConversionContext "binders" (mapM (tyVarBinder bindersEnv) tyVars)
           result <- withConversionContext "result" (synonymResult bindersEnv (tciKindScheme info) (tsiParams synonym))

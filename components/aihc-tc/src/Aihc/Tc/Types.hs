@@ -73,6 +73,9 @@ module Aihc.Tc.Types
     typeApplicationKinds,
     visibleDependentPred,
     visibleDependentBinders,
+    TelescopeParam (..),
+    kindTelescope,
+    telescopeArguments,
     typeKind,
     constraintKind,
     runtimeRepKind,
@@ -753,6 +756,74 @@ visibleDependentBinders (ForAll _ predicates _) =
   [ (fromIntegral position, binder)
   | EqPred (TcTyVar binder) (TcTyLit (TyLitNat position)) <- predicates
   ]
+
+-- | A parameter of a type constructor in System FC: a kind variable of the
+-- kind scheme, or the visible argument at a position.
+data TelescopeParam
+  = TelescopeKind TyVarId
+  | TelescopeVisible Int
+
+-- | The parameters of a type constructor in the order of System FC. In
+-- System FC, the parameters are one telescope: the kind of a parameter can
+-- name only the parameters before it.
+--
+-- A kind variable comes directly after the last visible dependent binder
+-- that its kind names. Thus @forall (n :: Name) -> forall (ks :: Params n).
+-- Proxy ks -> Type@ gives @n@, then @ks@, then the visible argument at
+-- position 1. A kind variable whose kind names no visible dependent binder
+-- comes before all visible arguments. The list stops after the last kind
+-- variable and the last visible dependent binder. The visible arguments
+-- after the list follow in order.
+kindTelescope :: TypeScheme -> [TelescopeParam]
+kindTelescope scheme@(ForAll variables _ _) =
+  map TelescopeKind (inSlot 0)
+    <> concat [TelescopeVisible position : map TelescopeKind (inSlot (position + 1)) | position <- [0 .. visibleCount - 1]]
+  where
+    dependent = Map.fromList [(tvUnique binder, position) | (position, binder) <- visibleDependentBinders scheme]
+    kindVariables = filter (\variable -> not (Map.member (tvUnique variable) dependent)) variables
+    -- The slot of a kind variable is the number of visible arguments
+    -- before it. The scheme gives each variable after the variables that
+    -- its kind names.
+    slots = foldl addSlot Map.empty kindVariables
+    addSlot found variable =
+      Map.insert
+        (tvUnique variable)
+        (maximum (0 : [slotOf found other | other <- Map.elems dependentBinders <> kindVariables, tvUnique other /= tvUnique variable, typeMentionsTyVar other (tvKind variable)]))
+        found
+    dependentBinders = Map.fromList [(tvUnique binder, binder) | (_, binder) <- visibleDependentBinders scheme]
+    slotOf found other =
+      case Map.lookup (tvUnique other) dependent of
+        Just position -> position + 1
+        Nothing -> Map.findWithDefault 0 (tvUnique other) found
+    visibleCount = maximum (0 : Map.elems slots <> [position + 1 | position <- Map.elems dependent])
+    inSlot slot = [variable | variable <- kindVariables, Map.lookup (tvUnique variable) slots == Just slot]
+
+-- | The arguments of an application of a type constructor, in the order of
+-- 'kindTelescope'. The function gives the argument of a kind variable. The
+-- list gives the visible arguments. The count tells how many first visible
+-- positions the application covers. It is more than the number of visible
+-- arguments when an argument comes separately, as in an application
+-- coercion.
+--
+-- A visible dependent binder after the covered positions is a kind
+-- argument, as the @s@ of a bare @Sigma :: forall s -> (s ~> Type) ->
+-- Type@. The arguments stop at the first other position that the
+-- application does not cover.
+telescopeArguments :: TypeScheme -> Int -> (TyVarId -> a) -> [a] -> [a]
+telescopeArguments scheme covered kindArgument visible =
+  go (kindTelescope scheme)
+  where
+    dependent = Map.fromList (visibleDependentBinders scheme)
+    given = length visible
+    go params =
+      case params of
+        [] -> drop (length [() | TelescopeVisible _ <- kindTelescope scheme]) visible
+        TelescopeKind variable : rest -> kindArgument variable : go rest
+        TelescopeVisible position : rest
+          | position < given -> (visible !! position) : go rest
+          | position < covered -> []
+          | Just binder <- Map.lookup position dependent -> kindArgument binder : go rest
+          | otherwise -> []
 
 -- | The binders that the visible argument of a position gives, each with
 -- that argument.

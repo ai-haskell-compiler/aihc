@@ -37,9 +37,10 @@ module Aihc.Fc.Convert
     funType,
     liftedRepType,
     typeRep,
-    extraKindVars,
     extraKindVarsCovering,
-    invisibleKindArgs,
+    telescopeTyVars,
+    tyConArguments,
+    kindVarToType,
     visibleArgumentKinds,
     typeKindInEnv,
     evidenceArrows,
@@ -409,9 +410,11 @@ convertTypeWithExpectedKind env expectedKind ty =
     TcTyCon tyCon arguments -> convertTyConApplication env expectedKind tyCon arguments
     -- The type checker recorded the kind arguments of a bare constructor,
     -- because no visible argument tells them.
-    TcKindedTyCon tyCon kindArguments -> do
-      converted <- mapM (convertKindArgument env) kindArguments
-      pure (foldl TyApp (TyCon (tyConNameFc env tyCon)) converted)
+    TcKindedTyCon tyCon kindArguments
+      | Just converted <- convertKindedApplication env 0 tyCon kindArguments [] -> converted
+      | otherwise -> do
+          converted <- mapM (convertKindArgument env) kindArguments
+          pure (foldl TyApp (TyCon (tyConNameFc env tyCon)) converted)
     TcFunTy argument result -> do
       convertedArgument <- convertType env argument
       convertedResult <- convertType env result
@@ -449,11 +452,12 @@ convertKindedApplication env extra tyCon kindArguments arguments =
   case kindScheme env tyCon of
     Right scheme@(ForAll variables _ body)
       | length variables == length kindArguments -> Just $ do
-          let covered = [tvUnique binder | (position, binder) <- Tc.visibleDependentBinders scheme, position < length arguments + extra]
-          convertedKinds <- mapM (convertKindArgument env) [argument | (variable, argument) <- zip variables kindArguments, tvUnique variable `notElem` covered]
-          let argumentKinds = formalKinds (Tc.applySubst (Map.fromList (zip (map tvUnique variables) kindArguments)) body)
+          let byVariable = Map.fromList (zip (map tvUnique variables) kindArguments)
+              kindArgument variable = maybe (Left ("no kind argument for " <> show (tvUnique variable))) (convertKindArgument env) (Map.lookup (tvUnique variable) byVariable)
+              argumentKinds = formalKinds (Tc.applySubst byVariable body)
           converted <- zipWithM (convertNestedTypeWithExpectedKind env) (map Just argumentKinds <> repeat Nothing) arguments
-          pure (foldl TyApp (TyCon (tyConNameFc env tyCon)) (convertedKinds <> converted))
+          ordered <- sequence (Tc.telescopeArguments scheme (length arguments + extra) kindArgument (map Right converted))
+          pure (foldl TyApp (TyCon (tyConNameFc env tyCon)) ordered)
     _ -> Nothing
   where
     formalKinds (KFun formal result) = formal : formalKinds result
@@ -487,10 +491,10 @@ appSpine ty arguments =
 -- arguments are nested types.
 convertTyConApplication :: ConvertEnv -> Maybe TcType -> TyCon -> [TcType] -> Either String Type
 convertTyConApplication env expectedKind tyCon arguments = do
-  kindArgs <- invisibleKindArgs env tyCon arguments expectedKind
   argumentKinds <- visibleArgumentKinds env tyCon arguments expectedKind
   converted <- zipWithM (convertNestedTypeWithExpectedKind env) (map Just argumentKinds <> repeat Nothing) arguments
-  pure (foldl TyApp (TyCon (tyConNameFc env tyCon)) (kindArgs <> converted))
+  ordered <- tyConArguments env tyCon (length arguments) (kindVarToType env tyCon arguments expectedKind) converted
+  pure (foldl TyApp (TyCon (tyConNameFc env tyCon)) ordered)
 
 -- | Convert a type that stands inside another type: an argument of a
 -- type constructor, or the right-hand side of a family equation.
@@ -530,10 +534,10 @@ convertPred env predicate =
     ClassPred tyCon [_, payload]
       | Tc.isImplicitParamClass (ceKinds env) tyCon -> convertType env payload
     ClassPred tyCon arguments -> do
-      kindArguments <- invisibleKindArgs env tyCon arguments Nothing
       argumentKinds <- visibleArgumentKinds env tyCon arguments Nothing
       converted <- zipWithM (convertNestedTypeWithExpectedKind env) (map Just argumentKinds <> repeat Nothing) arguments
-      pure (foldl TyApp (TyCon (classDictTypeName tyCon)) (kindArguments <> converted))
+      ordered <- tyConArguments env tyCon (length arguments) (kindVarToType env tyCon arguments Nothing) converted
+      pure (foldl TyApp (TyCon (classDictTypeName tyCon)) ordered)
     -- The two sides of an equality have one kind. A side whose kind
     -- cannot be found alone gets it from the other side: in
     -- @TypeError msg ~ '()@ the result kind of 'TypeError' is the kind
@@ -696,9 +700,31 @@ tyConNameFc env tyCon
     namespaceSort ResolutionNamespaceType = SortTypeConstructor
     namespaceSort ResolutionNamespaceModule = SortTypeConstructor
 
--- | Invisible kind parameters that the type constructor quantifies before visible arguments.
-extraKindVars :: ConvertEnv -> TyCon -> [TyVarId] -> Either String [TyVarId]
-extraKindVars env tyCon visible = extraKindVarsCovering env tyCon (length visible) visible
+-- | The parameters of the declaration of a type constructor: its kind
+-- variables and the given visible parameters, in the order of
+-- 'Tc.kindTelescope'. A kind variable that is also a visible parameter is
+-- only a visible parameter.
+telescopeTyVars :: ConvertEnv -> TyCon -> [TyVarId] -> Either String [TyVarId]
+telescopeTyVars env tyCon visible = do
+  scheme <- kindScheme env tyCon
+  let visibleUniques = map tvUnique visible
+  pure
+    [ tyVar
+    | parameter <- Tc.telescopeArguments scheme (length visible) Left (map Right visible),
+      tyVar <- case parameter of
+        Left kindVariable
+          | tvUnique kindVariable `elem` visibleUniques -> []
+          | otherwise -> [kindVariable]
+        Right visibleVariable -> [visibleVariable]
+    ]
+
+-- | The arguments of an application of a type constructor to the given
+-- visible arguments, in the order of 'Tc.kindTelescope'. The function
+-- gives the argument of a kind variable.
+tyConArguments :: ConvertEnv -> TyCon -> Int -> (TyVarId -> Either String a) -> [a] -> Either String [a]
+tyConArguments env tyCon covered kindArgument visible = do
+  scheme <- kindScheme env tyCon
+  sequence (Tc.telescopeArguments scheme covered kindArgument (map Right visible))
 
 -- | The invisible kind variables of a type constructor whose first visible
 -- arguments the count gives. A visible dependent binder, as the @s@ of
@@ -712,11 +738,6 @@ extraKindVarsCovering env tyCon count visible = do
       covered = [tvUnique binder | (position, binder) <- Tc.visibleDependentBinders scheme, position < count]
       seen = map tvUnique visible <> covered
   pure (filter (\tyVar -> tvUnique tyVar `notElem` seen) vars)
-
-invisibleKindArgs :: ConvertEnv -> TyCon -> [TcType] -> Maybe TcType -> Either String [Type]
-invisibleKindArgs env tyCon arguments expectedKind = do
-  variables <- extraKindVarsCovering env tyCon (length arguments) []
-  mapM (kindVarToType env tyCon arguments expectedKind) variables
 
 -- | The type of one invisible kind argument. Inside the declaration of
 -- the type constructor its kind variable is in scope, so the variable
