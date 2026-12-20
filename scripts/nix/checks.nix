@@ -147,6 +147,7 @@
       statistics_environment=("AIHC_RTS_STATS=$statistics_file")
     fi
     if timeout --foreground --kill-after=5s 120s ${aihcExe} build "$source" \
+      --source-dir "$example_directory" \
       --target ${backend} \
       --store "$store" \
       --build-root "$TMPDIR/.aihc-target" \
@@ -244,6 +245,7 @@
       expected_exit=$(<"$example_directory/exit.wasm32-wasip3")
     fi
     if timeout --foreground --kill-after=5s 120s ${aihcExe} build "$source" \
+      --source-dir "$example_directory" \
       --target wasm32-wasip3 \
       --store "$store" \
       --build-root "$TMPDIR/.aihc-target" \
@@ -874,6 +876,7 @@
         package_flags=(${examplePackageFlags exampleName})
         store=${storeFor exampleName}
         timeout --foreground --kill-after=5s 300s ${aihcExe} build "examples/$example_name/Main.hs" \
+          --source-dir "examples/$example_name" \
           --target ${target} \
           --store "$store" \
           --build-root "$TMPDIR/.aihc-target-$example_name" \
