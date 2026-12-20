@@ -1802,7 +1802,7 @@ samePredicate left right = left == right || canonicalPred left == canonicalPred 
 canonicalPred :: Pred -> Pred
 canonicalPred predicate =
   case predicate of
-    ClassPred className arguments -> ClassPred className (map canonicalApplications arguments)
+    ClassPredApp className classKindArguments arguments -> ClassPredApp className (map canonicalApplications classKindArguments) (map canonicalApplications arguments)
     -- A stuck constraint compares the same way: the given @Constraints k
     -- (Re p a b)@ of a signature and the wanted at the same type.
     IrredPred constraint -> IrredPred (canonicalApplications constraint)

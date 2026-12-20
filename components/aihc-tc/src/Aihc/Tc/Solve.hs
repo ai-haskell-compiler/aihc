@@ -681,7 +681,7 @@ deferOrReport skolems givenPredicates stuck = do
 predMetaVars :: Pred -> [Unique]
 predMetaVars predicate =
   case predicate of
-    ClassPred _ arguments -> concatMap typeMetaVars arguments
+    ClassPredApp _ classKindArguments arguments -> concatMap typeMetaVars (classKindArguments <> arguments)
     EqPred left right -> typeMetaVars left <> typeMetaVars right
     IParamPred _ payload -> typeMetaVars payload
     IrredPred constraint -> typeMetaVars constraint
@@ -704,7 +704,7 @@ typeMetaVars ty =
 predTyVars :: Pred -> [TyVarId]
 predTyVars predicate =
   case predicate of
-    ClassPred _ arguments -> concatMap typeTyVars arguments
+    ClassPredApp _ classKindArguments arguments -> concatMap typeTyVars (classKindArguments <> arguments)
     EqPred left right -> typeTyVars left <> typeTyVars right
     IParamPred _ payload -> typeTyVars payload
     IrredPred constraint -> typeTyVars constraint
@@ -728,7 +728,7 @@ typeTyVars ty =
 rewritePred :: TcKinds -> [(TcType, TcType)] -> Pred -> Pred
 rewritePred kinds equalities predicate =
   case predicate of
-    ClassPred className arguments -> ClassPred className (map (applyGivenSubst equalities) arguments)
+    ClassPredApp className classKindArguments arguments -> ClassPredApp className (map (applyGivenSubst equalities) classKindArguments) (map (applyGivenSubst equalities) arguments)
     EqPred left right -> EqPred (applyGivenSubst equalities left) (applyGivenSubst equalities right)
     QuantifiedPred variables antecedents consequent ->
       QuantifiedPred variables (map (rewritePred kinds equalities) antecedents) (rewritePred kinds equalities consequent)

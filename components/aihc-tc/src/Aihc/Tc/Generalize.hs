@@ -337,7 +337,7 @@ quantifiableEquality isFamily left right = any familyOfMeta [left, right]
 predKindArgumentMetas :: Pred -> [Unique]
 predKindArgumentMetas predicate =
   case predicate of
-    ClassPred _ arguments -> concatMap kindArgumentMetas arguments
+    ClassPredApp _ classKindArguments arguments -> concatMap typeAndKindMetas classKindArguments <> concatMap kindArgumentMetas arguments
     EqPred left right -> kindArgumentMetas left <> kindArgumentMetas right
     IParamPred _ payload -> kindArgumentMetas payload
     IrredPred constraint -> kindArgumentMetas constraint
@@ -355,7 +355,7 @@ predKindArgumentMetas predicate =
 
 -- | Collect free meta-variable uniques from a predicate.
 predMetaVars :: Pred -> [Unique]
-predMetaVars (ClassPred _ args) = concatMap collectMetaVars args
+predMetaVars (ClassPredApp _ classKindArguments args) = concatMap collectMetaVars (classKindArguments <> args)
 predMetaVars (EqPred a b) = collectMetaVars a ++ collectMetaVars b
 predMetaVars (IParamPred _ payload) = collectMetaVars payload
 predMetaVars (IrredPred constraint) = collectMetaVars constraint
@@ -420,7 +420,7 @@ substMetas subst = go
 
 -- | Substitute meta-variables in a predicate.
 substMetasPred :: [(Unique, TcType)] -> Pred -> Pred
-substMetasPred subst (ClassPred cls args) = ClassPred cls (map (substMetas subst) args)
+substMetasPred subst (ClassPredApp cls classKindArguments args) = ClassPredApp cls (map (substMetas subst) classKindArguments) (map (substMetas subst) args)
 substMetasPred subst (EqPred a b) = EqPred (substMetas subst a) (substMetas subst b)
 substMetasPred subst (IParamPred name payload) = IParamPred name (substMetas subst payload)
 substMetasPred subst (IrredPred constraint) = IrredPred (substMetas subst constraint)
@@ -432,7 +432,7 @@ substMetasPred subst (QuantifiedPred variables antecedents consequent) =
 
 -- | Zonk a predicate (local copy to avoid circular imports).
 zonkPred :: Pred -> TcM Pred
-zonkPred (ClassPred cls args) = ClassPred cls <$> mapM zonkType args
+zonkPred (ClassPredApp cls classKindArguments args) = ClassPredApp cls <$> mapM zonkType classKindArguments <*> mapM zonkType args
 zonkPred (EqPred a b) = EqPred <$> zonkType a <*> zonkType b
 zonkPred (IParamPred name payload) = IParamPred name <$> zonkType payload
 zonkPred (IrredPred constraint) = IrredPred <$> zonkType constraint

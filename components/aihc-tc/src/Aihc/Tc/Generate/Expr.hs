@@ -1166,7 +1166,7 @@ recordUpdateAt expected sp record fields = do
       any (predMentions universal) (dciTheta con)
         || any (typeMentionsTyVar universal . dcfiType) [field | field <- dciFields con, maybe True (`notElem` updatedLabels) (dcfiLabel field)]
     predMentions universal predicate = case predicate of
-      ClassPred _ arguments -> any (typeMentionsTyVar universal) arguments
+      ClassPredApp _ classKindArguments arguments -> any (typeMentionsTyVar universal) (classKindArguments <> arguments)
       EqPred left right -> typeMentionsTyVar universal left || typeMentionsTyVar universal right
       QuantifiedPred _ antecedents consequent -> any (predMentions universal) (consequent : antecedents)
       IParamPred _ payload -> typeMentionsTyVar universal payload
@@ -2071,7 +2071,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
 
     predMentionsTyVar tyVar predicate =
       case predicate of
-        ClassPred _ args -> any (typeMentionsTyVar tyVar) args
+        ClassPredApp _ classKindArguments args -> any (typeMentionsTyVar tyVar) (classKindArguments <> args)
         _ -> False
 
 instantiateSigmaType :: TcType -> TcM (TcType, [TcType], [Pred])
@@ -2169,7 +2169,7 @@ typeMetaVariables ty =
 predicateMetaVariables :: Pred -> [Unique]
 predicateMetaVariables predicate =
   case predicate of
-    ClassPred _ arguments -> concatMap typeMetaVariables arguments
+    ClassPredApp _ classKindArguments arguments -> concatMap typeMetaVariables (classKindArguments <> arguments)
     EqPred left right -> typeMetaVariables left <> typeMetaVariables right
     IParamPred _ payload -> typeMetaVariables payload
     IrredPred constraint -> typeMetaVariables constraint

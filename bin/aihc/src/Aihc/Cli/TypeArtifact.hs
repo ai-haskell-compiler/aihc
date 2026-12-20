@@ -587,7 +587,11 @@ putPart index part = case part of
     -- could not.
     TcTyLit literal -> sum2 15 (cborWord (tyLitSortTag literal)) (cborText (tyLitPayload literal))
   PartPred predicate -> case predicate of
-    ClassPred tyCon arguments -> sum2 9 (putTyCon index tyCon) (encodeList (putType index) arguments)
+    -- A class constraint without kind arguments keeps the form of earlier
+    -- interfaces. One with kind arguments has a form of its own.
+    ClassPredApp tyCon [] arguments -> sum2 9 (putTyCon index tyCon) (encodeList (putType index) arguments)
+    ClassPredApp tyCon kindArguments arguments ->
+      cborArray 4 <> cborWord 18 <> putTyCon index tyCon <> encodeList (putType index) kindArguments <> encodeList (putType index) arguments
     EqPred left right -> sum2 10 (putType index left) (putType index right)
     QuantifiedPred variables antecedents consequent ->
       cborArray 4 <> cborWord 11 <> encodeList (putTyVar index) variables <> encodeList (putPred index) antecedents <> putPred index consequent
@@ -654,6 +658,7 @@ getPart tyCons parts = do
     (3, 7) -> typePart (TcAppTy <$!> refType <*!> refType)
     (1, 8) -> pure (PartType TcArrowTy)
     (3, 9) -> predPart (ClassPred <$!> refTyCon <*!> getList refType)
+    (4, 18) -> predPart (ClassPredApp <$!> refTyCon <*!> getList refType <*!> getList refType)
     (3, 10) -> predPart (EqPred <$!> refType <*!> refType)
     (4, 11) -> predPart (QuantifiedPred <$!> getList refTyVar <*!> getList refPred <*!> refPred)
     (3, 12) -> predPart (IParamPred <$!> getText <*!> refType)

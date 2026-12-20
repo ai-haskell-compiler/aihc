@@ -117,7 +117,7 @@ typeMetas ty =
 predMetas :: Pred -> [Unique]
 predMetas predicate =
   case predicate of
-    ClassPred _ args -> concatMap typeMetas args
+    ClassPredApp _ classKindArguments args -> concatMap typeMetas (classKindArguments <> args)
     EqPred left right -> typeMetas left ++ typeMetas right
     IParamPred _ payload -> typeMetas payload
     IrredPred constraint -> typeMetas constraint
@@ -140,7 +140,7 @@ typeNames ty =
 predNames :: Pred -> [Text]
 predNames predicate =
   case predicate of
-    ClassPred _ args -> concatMap typeNames args
+    ClassPredApp _ classKindArguments args -> concatMap typeNames (classKindArguments <> args)
     EqPred left right -> typeNames left ++ typeNames right
     IParamPred _ payload -> typeNames payload
     IrredPred constraint -> typeNames constraint
@@ -166,7 +166,7 @@ tidyTypeWith env ty =
 tidyPredWith :: TidyEnv -> Pred -> Pred
 tidyPredWith env predicate =
   case predicate of
-    ClassPred tyCon args -> ClassPred tyCon (map (tidyTypeWith env) args)
+    ClassPredApp tyCon classKindArguments args -> ClassPredApp tyCon (map (tidyTypeWith env) classKindArguments) (map (tidyTypeWith env) args)
     EqPred left right -> EqPred (tidyTypeWith env left) (tidyTypeWith env right)
     IParamPred name payload -> IParamPred name (tidyTypeWith env payload)
     IrredPred constraint -> IrredPred (tidyTypeWith env constraint)

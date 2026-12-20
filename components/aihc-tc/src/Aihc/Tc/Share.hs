@@ -60,7 +60,7 @@ data TypeKey
 
 -- | A predicate as its constructor and the identities of its shared parts.
 data PredKey
-  = KeyClass !Int ![Int]
+  = KeyClass !Int ![Int] ![Int]
   | KeyEq !Int !Int
   | KeyQuantified ![Int] ![Int] !Int
   | KeyIParam !Text !Int
@@ -189,10 +189,11 @@ sharePred predicate = snd <$> sharePredKeyed predicate
 sharePredKeyed :: Pred -> Share (Int, Pred)
 sharePredKeyed predicate =
   case predicate of
-    ClassPred tyCon arguments -> do
+    ClassPredApp tyCon kindArguments arguments -> do
       (c, tyCon') <- shareTyConKeyed tyCon
+      (ks, kindArguments') <- mapAndUnzipM shareTypeKeyed kindArguments
       (as, arguments') <- mapAndUnzipM shareTypeKeyed arguments
-      record (KeyClass c as) (ClassPred tyCon' arguments')
+      record (KeyClass c ks as) (ClassPredApp tyCon' kindArguments' arguments')
     EqPred left right -> do
       (l, left') <- shareTypeKeyed left
       (r, right') <- shareTypeKeyed right

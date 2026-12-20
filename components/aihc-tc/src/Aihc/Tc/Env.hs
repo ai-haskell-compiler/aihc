@@ -514,7 +514,7 @@ typeUniques ty =
     tyVarUniques tyVar = Set.insert (tvUnique tyVar) (typeUniques (tvKind tyVar))
     predUniques predicate =
       case predicate of
-        ClassPred _ arguments -> Set.unions (map typeUniques arguments)
+        ClassPredApp _ classKindArguments arguments -> Set.unions (map typeUniques (classKindArguments <> arguments))
         EqPred left right -> typeUniques left <> typeUniques right
         IParamPred _ payload -> typeUniques payload
         IrredPred constraint -> typeUniques constraint
