@@ -1,0 +1,22 @@
+extensions:
+  - DataKinds
+  - KindSignatures
+  - PolyKinds
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE DataKinds, KindSignatures, PolyKinds, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Bool (..), Type)
+    type family Defined (f :: k) :: Bool where
+      Defined (f x) = Defined f
+      Defined _ = 'True
+    type family F a :: Type -> Type
+    data Box a = Box a
+    type instance F Bool = Box
+    check :: (Defined (F s) ~ 'True) => s -> Bool
+    check _ = True
+    result :: Bool
+    result = check False
+status: pass
+reason: The given Defined (F s) ~ 'True keeps the stuck family application F s. The pattern f x does not match F s, thus the type of check is not Defined F ~ 'True. The lint accepts the call of check at Bool.
