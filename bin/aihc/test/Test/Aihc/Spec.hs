@@ -91,7 +91,7 @@ import Test.Aihc.SeedStore
     acquireCoreStore,
     acquireEngineStore,
     acquireHostPrimStore,
-    acquireOptimizedPrimStore,
+    acquireOptimizedStore,
     acquireTemplateHaskellStore,
     acquireLlvmLtoStore,
     acquireLtoStore,
@@ -121,11 +121,11 @@ tests =
       -- tests, so it is populated only when a test asks for it.
       withResource (lazySeedStore (acquirePrimStore hostPrimStore)) releaseLazySeedStore $ \lazyPrimStore ->
         withResource (acquireCoreStore hostPrimStore) releaseSeedStore $ \coreStore ->
-          -- The store of aihc-prim at -O1 serves only a few build tests,
-          -- so it is populated only when a test asks for it.
-          withResource (lazySeedStore acquireOptimizedPrimStore) releaseLazySeedStore $ \lazyOptimizedPrimStore ->
+          -- The store of the core libraries at -O1 serves only a few build
+          -- tests, so it is populated only when a test asks for it.
+          withResource (lazySeedStore acquireOptimizedStore) releaseLazySeedStore $ \lazyOptimizedStore ->
             let primStore = forceSeedStore lazyPrimStore
-                optimizedPrimStore = forceSeedStore lazyOptimizedPrimStore
+                optimizedStore = forceSeedStore lazyOptimizedStore
              in testGroup
                  "aihc"
                  [ -- Every build names its build root and output, so these run
@@ -145,7 +145,7 @@ tests =
                        testCase "evaluates the inputs of a session in one native engine" (test_replNativeSession coreStore),
                        testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
-                       testCase "takes the units and then the store packages from a remote build cache" (test_buildCacheStagedDependency optimizedPrimStore),
+                       testCase "takes the units and then the store packages from a remote build cache" (test_buildCacheStagedDependency optimizedStore),
                        testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
@@ -177,7 +177,7 @@ tests =
                        testCase "copies a stable pointer and frees function pointers from C code" (test_buildStablePtrCopy coreStore),
                        testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                        testCase "gives the source of a value to whereFrom with --info-table-map" (test_buildInfoTableMap coreStore),
-                       testCase "counts the tick boxes of a program with --coverage" (test_buildCoverage optimizedPrimStore),
+                       testCase "counts the tick boxes of a program with --coverage" (test_buildCoverage optimizedStore),
                        testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
                        testCase "ends an STM descriptor wait when the descriptor becomes ready" (test_buildStmDescriptorWake coreStore),
@@ -188,7 +188,7 @@ tests =
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
-                       testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedPrimStore),
+                       testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedStore),
                        -- These tests use template-haskell. They share one store
                        -- that holds it, so that each test does not compile
                        -- aihc-internal and aihc-template-haskell again.
@@ -1938,24 +1938,26 @@ test_buildCacheRemote getStore =
           )
           entries
 
--- | Two stores share a remote build cache at @-O1@. The seeded stores have
--- no aihc-base at @-O1@, so the first build also installs aihc-base, and it
--- puts aihc-base in the remote store.
+-- | Two stores share a remote build cache at @-O1@. The fixture imports a
+-- module of aihc-heap. The seeded store has no aihc-heap, so the first
+-- build also installs aihc-heap, and it puts aihc-heap in the remote store.
 --
 -- The second build does not take store packages from the remote store, so
--- it also installs aihc-base. The install keeps aihc-base in its staging
+-- it also installs aihc-heap. The install keeps aihc-heap in its staging
 -- directory until the build ends. The stamp of a unit names the interfaces
--- of aihc-base at their place in the store. The second build has no
+-- of aihc-heap at their place in the store. The second build has no
 -- misses. Before, the stamp check looked for the interfaces only in the
 -- store, and it rejected each unit from the cache.
 --
 -- The third build takes the store packages from the remote store. It
--- compiles no module of aihc-base. Before, the remote store kept only the
--- units of the local packages, and each new store compiled aihc-base.
+-- compiles no module of aihc-heap. Before, the remote store kept only the
+-- units of the local packages, and each new store compiled aihc-heap.
 test_buildCacheStagedDependency :: IO SeedStore -> Assertion
-test_buildCacheStagedDependency getStore =
-  withBuildPackageSandbox getStore "aihc-build-cache-staged" $ \sandbox _ options -> do
-    let root = sandboxRoot sandbox
+test_buildCacheStagedDependency getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/store-dependency-reuse"
+  withBuildPackageSandbox getStore "aihc-build-cache-staged" $ \sandbox _ packageOptions -> do
+    let options = packageOptions {buildInput = fixtureRoot}
+        root = sandboxRoot sandbox
         settings cacheRoot write storePackages =
           CacheSettings
             { settingsRoot = Just cacheRoot,
@@ -1983,10 +1985,10 @@ test_buildCacheStagedDependency getStore =
     second <- cacheStatistics (root </> "second-cache")
     assertBool "the second build has hits" (statisticsHits second > 0)
     assertEqual "misses of the second build" 0 (statisticsMisses second)
-    assertBool "the second build compiles aihc-base" (any ("build  aihc-base-" `isPrefixOf`) secondProgress)
+    assertBool "the second build compiles aihc-heap" (any ("build  aihc-heap-" `isPrefixOf`) secondProgress)
     thirdProgress <- buildInNewStore "third" True
-    assertEqual "aihc-base builds of the third build" [] (filter ("build  aihc-base-" `isPrefixOf`) thirdProgress)
-    assertBool "the third build takes aihc-base from the store" (any ("store  aihc-base-" `isPrefixOf`) thirdProgress)
+    assertEqual "aihc-heap builds of the third build" [] (filter ("build  aihc-heap-" `isPrefixOf`) thirdProgress)
+    assertBool "the third build takes aihc-heap from the store" (any ("store  aihc-heap-" `isPrefixOf`) thirdProgress)
 
 -- | A unit that comes from the build cache replaces the object of the unit.
 -- The archive of the package must then contain the new object. The library
@@ -3399,8 +3401,9 @@ test_buildWeakPointers getStore = do
 -- there. The stamps of those modules must name the interfaces at their
 -- place in the store, where the install moves them at the end. Before, a
 -- stamp kept the path in the staging directory, and the next build
--- compiled the modules again. The seeded store has no aihc-base at @-O1@,
--- so the first build compiles aihc-base into the store.
+-- compiled the modules again. The fixture imports a module of aihc-heap,
+-- and the seeded store has no aihc-heap. Thus the first build compiles
+-- aihc-heap into the store. Only @-O1@ reads optimizer interfaces.
 test_buildReusesAfterStorePackage :: IO SeedStore -> Assertion
 test_buildReusesAfterStorePackage getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/store-dependency-reuse"

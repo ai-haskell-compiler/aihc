@@ -20,7 +20,7 @@ module Test.Aihc.SeedStore
   ( SeedStore,
     Sandbox (..),
     acquireHostPrimStore,
-    acquireOptimizedPrimStore,
+    acquireOptimizedStore,
     acquirePrimStore,
     acquireCoreStore,
     acquireTemplateHaskellStore,
@@ -86,10 +86,10 @@ prebuiltStoreVariable = "AIHC_PREBUILT_STORE"
 primStoreDirectory :: FilePath
 primStoreDirectory = "prim"
 
--- | The subdirectory of the prebuilt store holding aihc-prim at @-O1@ for
--- the target of @build@.
-optimizedPrimStoreDirectory :: FilePath
-optimizedPrimStoreDirectory = "prim-O1"
+-- | The subdirectory of the prebuilt store holding aihc-prim, aihc-base,
+-- and aihc-internal at @-O1@ for the target of @build@.
+optimizedStoreDirectory :: FilePath
+optimizedStoreDirectory = "O1"
 
 -- | The subdirectory of the prebuilt store holding aihc-prim and aihc-base.
 coreStoreDirectory :: FilePath
@@ -187,16 +187,21 @@ acquireHostPrimStore =
     primRoot <- findCoreLibraryRoot "aihc-prim"
     installCoreLibrary primRoot root buildHostTarget
 
--- | Seed aihc-prim at @-O1@ for the target of @build@. The level is a part
--- of the key of a store package. Thus, the entries of the default level do
--- not serve a build at @-O1@. Without this store, each build test at @-O1@
--- compiles aihc-prim again. The store has no aihc-base, because those
--- tests compile aihc-base into the store on purpose.
-acquireOptimizedPrimStore :: IO SeedStore
-acquireOptimizedPrimStore =
-  withPreparedStore optimizedPrimStoreDirectory $ \root -> do
-    primRoot <- findCoreLibraryRoot "aihc-prim"
-    installCoreLibraryWith O1 primRoot root buildHostTarget
+-- | Seed aihc-prim, aihc-base, and aihc-internal at @-O1@ for the target
+-- of @build@. The level is a part of the key of a store package. Thus, the
+-- entries of the default level do not serve a build at @-O1@. Without this
+-- store, each build test at @-O1@ compiles aihc-base at @-O1@, which is
+-- the most costly compile of the suite.
+--
+-- Some tests need a store package that their own build compiles. At @-O1@
+-- the modules of a local package read the optimizer interfaces of such a
+-- package in the staging directory. These tests use aihc-heap, which is
+-- small. It needs aihc-internal, so this store holds aihc-internal.
+acquireOptimizedStore :: IO SeedStore
+acquireOptimizedStore =
+  withPreparedStore optimizedStoreDirectory $ \root -> do
+    internalRoot <- findCoreLibraryRoot "aihc-internal"
+    installCoreLibraryWith O1 internalRoot root buildHostTarget
 
 -- | A seed store that is populated when the first test asks for it. tasty
 -- acquires a resource when a selected test is below it, also when the test

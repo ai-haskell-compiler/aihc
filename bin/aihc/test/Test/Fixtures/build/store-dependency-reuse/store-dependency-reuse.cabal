@@ -6,7 +6,10 @@ build-type: Simple
 library
   exposed-modules: Unwrap
   hs-source-dirs: src
-  build-depends: base
+  build-depends:
+    base,
+    ghc-heap,
+
   default-language: Haskell2010
 
 executable store-dependency-reuse
