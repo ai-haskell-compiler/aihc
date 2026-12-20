@@ -1,13 +1,8 @@
-{-# LANGUAGE AllowAmbiguousTypes #-}
-{-# LANGUAGE KindSignatures #-}
-
+-- | This module re-exports "GHC.Internal.OverloadedLabels". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module GHC.OverloadedLabels
-  ( IsLabel (..),
+  ( module GHC.Internal.OverloadedLabels,
   )
 where
 
-import GHC.Types (Symbol)
-
--- | The class of the values that an overloaded label @#x@ can give.
-class IsLabel (x :: Symbol) a where
-  fromLabel :: a
+import GHC.Internal.OverloadedLabels

@@ -5,7 +5,7 @@ extensions:
 modules:
 - |
   {-# LANGUAGE PolyKinds, StandaloneKindSignatures #-}
-  module GHC.TypeError where
+  module GHC.Internal.TypeError where
   import GHC.Types (Type)
   type ErrorMessage :: Type
   data ErrorMessage = forall t. ShowType t
@@ -14,7 +14,7 @@ modules:
 - |
   {-# LANGUAGE PolyKinds #-}
   module Test where
-  import GHC.TypeError (ErrorMessage (..), TypeError)
+  import GHC.Internal.TypeError (ErrorMessage (..), TypeError)
   import GHC.Types (Constraint)
   type family Id a where
     Id a = a

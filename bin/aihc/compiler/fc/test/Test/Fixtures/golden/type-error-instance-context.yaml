@@ -8,7 +8,7 @@ extensions:
 modules:
 - |
   {-# LANGUAGE PolyKinds, StandaloneKindSignatures #-}
-  module GHC.TypeError where
+  module GHC.Internal.TypeError where
   import GHC.Types (Symbol, Type)
   type ErrorMessage :: Type
   data ErrorMessage = Text Symbol
@@ -16,7 +16,7 @@ modules:
   type family TypeError a where
 - |
   module Test where
-  import GHC.TypeError (ErrorMessage (..), TypeError)
+  import GHC.Internal.TypeError (ErrorMessage (..), TypeError)
   import GHC.Types (Symbol)
   -- As Utils.Containers.Internal.TypeError of containers declares it.
   class Whoops (a :: Symbol)

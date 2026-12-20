@@ -1,17 +1,8 @@
-{-# LANGUAGE FunctionalDependencies #-}
-{-# LANGUAGE PolyKinds #-}
-{-# LANGUAGE StandaloneKindSignatures #-}
-
--- | Overloaded record fields.
+-- | This module re-exports "GHC.Internal.Records". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module GHC.Records
-  ( HasField (..),
+  ( module GHC.Internal.Records,
   )
 where
 
-import GHC.Types (Constraint, Type)
-
--- | A record type @r@ that has a field @x@ of type @a@.
-type HasField :: forall {k}. k -> Type -> Type -> Constraint
-class HasField x r a | x r -> a where
-  -- | Select the field from the record.
-  getField :: r -> a
+import GHC.Internal.Records
