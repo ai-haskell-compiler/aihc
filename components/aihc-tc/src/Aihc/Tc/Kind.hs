@@ -82,7 +82,6 @@ import Aihc.Tc.Syntax
     UnqualifiedName (..),
     knownSourceSpan,
     forallTelescopeBinders,
-    instanceHeadName,
     nameResolved,
     nameText,
     peelTypeHead,
@@ -2387,102 +2386,21 @@ splitForalls ty =
        in (forallTelescopeBinders telescope <> binders, body)
     _ -> ([], ty)
 
--- | The predicates of one context item. The empty constraint @()@ gives
--- no predicate. A quantified constraint with the conclusion @()@ is always
--- true, so it also gives no predicate.
+-- | The predicates of one context item. The item is checked as a type of
+-- kind 'Constraint', and the checked type is then classified (see
+-- 'constraintTypeToPreds'). The empty constraint @()@ gives no predicate.
+-- A constraint whose head is a type family or a type variable names no
+-- class yet: it is kept whole as an irreducible predicate, and the solver
+-- classifies it again when the head is known.
 surfacePredToPreds :: TvKindEnv -> Type -> TcM [Pred]
 surfacePredToPreds tvEnv ty = do
-  let (binders, qualifiedBody) = splitForalls (peelTypeHead ty)
-      (antecedentTypes, consequentType) = splitContext (peelTypeHead qualifiedBody)
-  if null binders && null antecedentTypes
-    then surfaceAtomicPredToPred tvEnv consequentType
-    else do
-      params <- makeParamEnvWith tvEnv binders
-      -- A binder shadows an outer variable of the same name.
-      let quantifiedEnv =
-            Map.fromList
-              [ (paramName param, (paramTyVar param, paramKind param))
-              | param <- params
-              ]
-              <> tvEnv
-      antecedents <- surfaceContextToPreds quantifiedEnv antecedentTypes
-      consequents <- concat <$> mapM (surfaceAtomicPredToPred quantifiedEnv) (flattenSurfaceContext [consequentType])
-      pure [QuantifiedPred (map paramTyVar params) antecedents consequent | consequent <- consequents]
-
-surfaceAtomicPredToPred :: TvKindEnv -> Type -> TcM [Pred]
-surfaceAtomicPredToPred tvEnv ty =
-  case peelTypeHead ty of
-    TImplicitParam name payload -> do
-      kinds <- getKinds
-      payloadType <- checkSurfaceType tvEnv payload (typeKind kinds)
-      pure [IParamPred name payloadType]
-    _ -> do
-      -- The class constraint @IP "x" a@ is the implicit parameter @?x :: a@.
-      kinds <- getKinds
-      map (normalizeImplicitParamPred kinds) <$> surfaceClassPredToPred tvEnv ty
-
-surfaceClassPredToPred :: TvKindEnv -> Type -> TcM [Pred]
-surfaceClassPredToPred tvEnv ty = do
   kinds <- getKinds
-  case instanceHeadName (peelTypeHead ty) of
-    Just className -> do
-      let classNameText = nameText className
-          headArgs = instanceHeadArguments (peelTypeHead ty)
-      maybeClassInfo <- lookupResolvedTyCon className
-      case maybeClassInfo of
-        Just classInfo
-          | Just {} <- tciTypeSynonym classInfo -> do
-              -- A constraint synonym expands to a constraint, or to a
-              -- tuple of them. The expansion is rebuilt from a type,
-              -- which does not know whether its head is a class or a
-              -- family, so a family-headed one is reclassified as
-              -- irreducible here.
-              (expanded, _) <- convertSurfaceTypeWithKinds tvEnv ty
-              case constraintTypeToPreds kinds expanded of
-                Just predicates -> mapM normalizeFamilyPred predicates
-                Nothing -> do
-                  emitError Nothing (OtherError ("constraint synonym does not expand to constraints: " <> T.unpack classNameText))
-                  abortTc "invalid constraint synonym expansion"
-        Just classInfo
-          | isEqualityTyCon kinds (tciTyCon classInfo),
-            [left, right] <- headArgs -> do
-              (leftType, leftKind) <- convertSurfaceTypeWithKinds tvEnv left
-              (rightType, rightKind) <- convertSurfaceTypeWithKinds tvEnv right
-              when (tciTyCon classInfo == kindsEqualityTyCon kinds) (unifyKinds leftKind rightKind)
-              pure [EqPred leftType rightType]
-        Just classInfo
-          | tciFlavor classInfo == TypeFamilyTyCon -> do
-              -- A constraint whose head is a type family names no class yet.
-              -- It is kept whole and reclassified once the family reduces.
-              constraint <- checkSurfaceType tvEnv ty (constraintKind kinds)
-              pure [IrredPred constraint]
-        Just classInfo -> do
-          classKind <- predicateClassKind classInfo
-          let argKinds = takeClassArgKinds kinds (length headArgs) classKind
-          args <- zipWithM (checkSurfaceType tvEnv) headArgs argKinds
-          pure [ClassPred (tciTyCon classInfo) args]
-        Nothing -> do
-          emitError Nothing (OtherError ("unknown class predicate: " <> T.unpack classNameText))
-          abortTc ("missing checked type constructor for class predicate " <> T.unpack classNameText)
-    Nothing
-      | TVar {} <- typeHeadOf ty -> do
-          -- A constraint whose head is a type variable, as in
-          -- @q p => GDeciding q (K1 i p)@, names no class until the
-          -- variable is instantiated. It is kept whole like a family
-          -- application; the solver reclassifies it once the head is a
-          -- class.
-          constraint <- checkSurfaceType tvEnv ty (constraintKind kinds)
-          pure [IrredPred constraint]
+  checked <- checkSurfaceType tvEnv ty (constraintKind kinds)
+  case constraintTypeToPreds kinds checked of
+    Just predicates -> mapM normalizeFamilyPred predicates
     Nothing -> do
-      emitError Nothing (OtherError ("invalid class predicate: " <> show ty))
-      abortTc "invalid checked class predicate"
-  where
-    typeHeadOf headType =
-      case peelTypeHead headType of
-        TApp function _ -> typeHeadOf function
-        TParen inner -> typeHeadOf inner
-        TSourceSpan _ inner -> typeHeadOf inner
-        other -> other
+      emitError (surfaceTypeSpan ty) (OtherError ("invalid class predicate: " <> show ty))
+      pure []
 
 classPredicateArgKinds :: Name -> Int -> TcM [TcType]
 classPredicateArgKinds className argCount = do

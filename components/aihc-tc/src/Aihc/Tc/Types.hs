@@ -782,14 +782,24 @@ instance NFData Pred where
 -- | The predicates of a constraint-kinded type. A constraint tuple, as a
 -- constraint synonym such as @type C a = (Eq a, Show a)@ expands to,
 -- gives the predicates of its components, and the empty constraint tuple
--- @()@ gives none. Any other constraint gives one predicate.
+-- @()@ gives none. A quantified constraint gives one predicate for each
+-- component of its conclusion: @forall a. C a => (D a, E a)@ gives two,
+-- and a quantified constraint with the conclusion @()@ is always true and
+-- gives none. Any other constraint gives one predicate.
 constraintTypeToPreds :: TcKinds -> TcType -> Maybe [Pred]
 constraintTypeToPreds kinds ty =
   case ty of
     TcTyCon tyCon components
       | isConstraintTupleTyCon kinds tyCon ->
           concat <$> mapM (constraintTypeToPreds kinds) components
-    _ -> pure <$> constraintTypeToPred kinds ty
+    _ -> case collectForAllTypes ty of
+      (variables, TcQualTy antecedents consequentType) -> quantified variables antecedents consequentType
+      (variables@(_ : _), body) -> quantified variables [] body
+      ([], _) -> pure <$> atomicConstraintTypeToPred kinds ty
+  where
+    quantified variables antecedents consequentType =
+      map (QuantifiedPred variables antecedents)
+        <$> mapM (atomicConstraintTypeToPred kinds) (flattenConstraintType kinds consequentType)
 
 -- | The components of a constraint-kinded type: those of a constraint
 -- tuple, recursively, and none for the empty constraint tuple.

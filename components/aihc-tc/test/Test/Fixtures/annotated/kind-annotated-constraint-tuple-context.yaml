@@ -1,0 +1,23 @@
+extensions:
+- ConstraintKinds
+- FlexibleInstances
+- KindSignatures
+- UndecidableInstances
+- UndecidableSuperClasses
+modules:
+- |
+  {-# LANGUAGE ConstraintKinds, FlexibleInstances, KindSignatures, UndecidableInstances, UndecidableSuperClasses #-}
+  module Test where
+  import GHC.Types (Constraint)
+  class (() :: Constraint) => CUnit
+  instance (() :: Constraint) => CUnit
+  class ((c1, c2) :: Constraint) => CTuple2 c1 c2
+  instance ((c1, c2) :: Constraint) => CTuple2 c1 c2
+  class C a where
+    c :: a -> a
+  class D a where
+    d :: a -> a
+  f :: CTuple2 (C a) (D a) => a -> a
+  f x = c (d x)
+status: pass
+reason: a context item with a kind annotation is a constraint of that kind, and a constraint tuple in it gives one predicate for each component
