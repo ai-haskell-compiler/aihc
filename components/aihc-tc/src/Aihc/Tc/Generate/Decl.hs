@@ -56,7 +56,7 @@ import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, classPredicateArgKinds, convertSurfaceTypeWithKinds, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, closedDataKind, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, classPredicateArgKinds, convertSurfaceTypeWithKinds, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, closedDataKind, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWithImpls)
@@ -395,7 +395,9 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   mapM_ (atDecl predeclareTypeLevelDataConstructors) declarations
   mapM_ (atDecl registerDeclaredRecordPatSyn) declarations
   mapM_ (atDecl registerCompletePatSyn) declarations
-  standaloneKindSchemes <- convertStandaloneKindSignatures declarations standaloneKindSignatures
+  signatureSchemes <- convertStandaloneKindSignatures declarations standaloneKindSignatures
+  headerSchemes <- completeClassHeaderSchemes (Map.keysSet signatureSchemes) declarations
+  let standaloneKindSchemes = signatureSchemes <> headerSchemes
   mapM_ (atDecl (registerTypeDeclHeader associatedFamilyClasses standaloneKindSchemes)) declarations
   let structuralDeclarations =
         [ (resolvedModuleOrigin modu, declaration)
@@ -5099,6 +5101,36 @@ convertStandaloneKindSignatures declarations signatures = foldM convert Map.empt
       forM_ (Map.lookup key owners) $
         atDecl (predeclareTypeConstructor (Just (key, scheme)))
       pure (Map.insert key scheme schemes)
+
+-- | The kind schemes of the class headers that have a complete kind and no
+-- standalone kind signature. A class header has a complete kind when each
+-- parameter has a kind annotation that names no other parameter, as in
+-- GHC. Each use instantiates the scheme, as for a standalone kind
+-- signature. Without the scheme, the classes of one recursive group share
+-- one kind meta for each parameter. Then the annotation variables of two
+-- classes meet: @class Rep (t :: k1 -> k2)@ with a default signature that
+-- names @Ph t@, and @class Rep t => Ph (t :: k1 -> k2)@ in @roles@.
+completeClassHeaderSchemes :: Set.Set GlobalName -> [Decl] -> TcM (Map GlobalName TypeScheme)
+completeClassHeaderSchemes signed declarations = do
+  kinds <- getKinds
+  schemes <- forM (mapMaybe completeClass declarations) $ \(key, declaration, annotations) -> do
+    scheme <- atDecl (const (completeHeaderKindScheme annotations (constraintKind kinds))) declaration
+    atDecl (predeclareTypeConstructor (Just (key, scheme))) declaration
+    pure (key, scheme)
+  pure (Map.fromList schemes)
+  where
+    completeClass declaration =
+      case peelDeclSourceSpan declaration of
+        DeclClass classDecl
+          | Just key <- resolvedTypeKey (binderHeadName (classDeclHead classDecl)),
+            Set.notMember key signed,
+            let params = binderHeadParams (classDeclHead classDecl)
+                names = map tyVarBinderName params,
+            not (null params),
+            Just annotations <- mapM tyVarBinderKind params,
+            not (any (`elem` names) (concatMap freeTypeVars annotations)) ->
+              Just (key, declaration, annotations)
+        _ -> Nothing
 
 -- | Predeclare the type constructors of a declaration. Without a scheme,
 -- each constructor gets a provisional kind meta. With the key and the

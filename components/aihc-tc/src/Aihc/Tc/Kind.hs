@@ -32,6 +32,7 @@ module Aihc.Tc.Kind
     explicitForallNames,
     scopedSigTyVars,
     standaloneKindSigToScheme,
+    completeHeaderKindScheme,
     prenexKindForalls,
     surfaceContextToPreds,
     takeVisibleArgumentKinds,
@@ -290,6 +291,23 @@ constraintTupleType components = do
 surfaceContextToPreds :: TvKindEnv -> [Type] -> TcM [Pred]
 surfaceContextToPreds tvEnv context =
   concat <$> mapM (surfacePredToPreds tvEnv) (flattenSurfaceContext context)
+
+-- | The kind scheme of a declaration header with a complete kind (a CUSK
+-- in GHC): each parameter has a kind annotation, and the result kind is
+-- known. The free variables of the annotations are the implicit kind
+-- binders, as for a standalone kind signature. Each use of the constructor
+-- instantiates the scheme, also in its own recursive group.
+completeHeaderKindScheme :: [Type] -> TcType -> TcM TypeScheme
+completeHeaderKindScheme annotations result = do
+  let freeVars = nub (concatMap freeTypeVars annotations)
+  rawTyVars <- mapM freshSkolemTv freeVars
+  implicitKinds <- mapM (const freshKindMeta) freeVars
+  let tyVars = zipWith setTyVarKind implicitKinds rawTyVars
+      tyVarEnv = Map.fromList [(tvName tyVar, (tyVar, tvKind tyVar)) | tyVar <- tyVars]
+  kinds <- mapM (kindFromSurfaceType tyVarEnv) annotations
+  binders <- mapM (\tyVar -> (`setTyVarKind` tyVar) <$> zonkKind (tvKind tyVar)) tyVars
+  body <- zonkKind (foldr KFun result kinds)
+  pure (specifiedScheme binders [] body)
 
 standaloneKindSigToScheme :: Type -> TcM TypeScheme
 standaloneKindSigToScheme ty = do

@@ -1,0 +1,35 @@
+annotated:
+- |-
+  {-# LANGUAGE PolyKinds, KindSignatures, DefaultSignatures #-}
+  module Test where
+  data Coercion a b = Coercion
+       │              └─ type: ∀ k0 k1 a b. Coercion a b
+       └─ type: k0 → k1 → Type
+  class Rep (t :: k1 -> k2) where
+  └─ class methods: rep ∷ ∀ k1 k2 t a b. (Rep t) ⇒ Coercion a b → Coercion (t a) (t b)
+    rep :: Coercion a b -> Coercion (t a) (t b)
+    default rep :: Ph t => Coercion a b -> Coercion (t a) (t b)
+    rep _ = ph
+    │   │   └─ type: Coercion (t a) (t b); type-args: k1, k2, t, a, b; evidence: given Ph t
+    │   └─ type: Coercion a b
+    └─ rep ∷ ∀ k1 k2 t a b. (Rep t, Ph t) ⇒ Coercion a b → Coercion (t a) (t b)
+  class Rep t => Ph (t :: k1 -> k2) where
+  └─ class methods: ph ∷ ∀ k1 k2 t a b. (Ph t) ⇒ Coercion (t a) (t b)
+    ph :: Coercion (t a) (t b)
+extensions:
+- PolyKinds
+- KindSignatures
+- DefaultSignatures
+modules:
+- |
+  {-# LANGUAGE PolyKinds, KindSignatures, DefaultSignatures #-}
+  module Test where
+  data Coercion a b = Coercion
+  class Rep (t :: k1 -> k2) where
+    rep :: Coercion a b -> Coercion (t a) (t b)
+    default rep :: Ph t => Coercion a b -> Coercion (t a) (t b)
+    rep _ = ph
+  class Rep t => Ph (t :: k1 -> k2) where
+    ph :: Coercion (t a) (t b)
+reason: each class of a recursive group with a kind annotation on each parameter has a complete kind, and each use instantiates it, so the annotation variables of the two classes do not meet
+status: pass
