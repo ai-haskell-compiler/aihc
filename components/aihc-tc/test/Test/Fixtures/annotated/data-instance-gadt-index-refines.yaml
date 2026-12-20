@@ -1,0 +1,25 @@
+extensions: [GADTs, StandaloneDeriving, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE GADTs, StandaloneDeriving, TypeFamilies #-}
+  module Test where
+  import GHC.Classes (Eq)
+  data family M typ xl a
+  data Unit = Unit
+  data Scale
+  data instance M Scale xl a where
+    Scale :: a -> M Scale Unit a
+  unScale :: M Scale xl a -> a
+  unScale (Scale a) = a
+  deriving instance Eq a => Eq (M Scale xl a)
+  data Prod f
+  data instance M (Prod f) xl a where
+    Prod :: f -> a -> M (Prod f) (f, Unit) a
+  prodFst :: M (Prod f) xl a -> xl -> f
+  prodFst (Prod _ _) (g, _) = g
+typechecks: [true]
+status: pass
+reason: >-
+  A data family instance head can have an index that is not a variable, as
+  the Scale of M Scale xl a. A match on a GADT constructor of the instance
+  gives the equalities of the other head variables, as xl ~ Unit for Scale.

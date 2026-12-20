@@ -384,7 +384,7 @@ improveFromInstances givens siblings depth info dependency constraint = do
                 -- The context sees the parameters through the same family
                 -- rewrites as the head match.
                 improved <- mapM zonkType arguments
-                improveThroughContext givens siblings depth instanceInfo (map (applyGivenSubst familyRewrites) improved)
+                improveThroughContext givens siblings depth info instanceInfo (map (applyGivenSubst familyRewrites) improved)
               _ -> pure ()
     _ -> pure ()
 
@@ -441,8 +441,18 @@ recursesOnDeterminers info dependency instanceInfo = do
 -- An instance context can be as large as the head or larger under
 -- @UndecidableInstances@, so a depth limit stops a chain of contexts that
 -- does not end.
-improveThroughContext :: [Pred] -> [Pred] -> Int -> InstanceInfo -> [TcType] -> TcM ()
-improveThroughContext givens siblings depth instanceInfo arguments
+--
+-- A constraint of the context can repeat the wanted: it has the class of
+-- the wanted and the same determining parameters for each dependency. The
+-- self-recursive @instance TypeInferenceLoop ... => TypeInferenceLoop
+-- ...@ of @optics-core@ is an example. Such a constraint selects the same
+-- instance again, thus its improvement gives nothing new. It also makes
+-- one more improvement for each dependency at each level. With two
+-- dependencies, the work doubles at each level until the depth limit, and
+-- the type check does not end. Thus such a constraint is not improved.
+-- It stays in the sibling list.
+improveThroughContext :: [Pred] -> [Pred] -> Int -> ClassInfo -> InstanceInfo -> [TcType] -> TcM ()
+improveThroughContext givens siblings depth info instanceInfo arguments
   | depth >= contextDepthLimit = pure ()
   | otherwise =
       case matchTypes (iiHead instanceInfo) arguments of
@@ -459,11 +469,27 @@ improveThroughContext givens siblings depth instanceInfo arguments
           let improveContext :: Int -> TcM ()
               improveContext passes = do
                 before <- mapM zonkPred context
-                improvable <- concat <$> mapM predicateFunDeps (filter predicateMentionsMeta before)
+                fresh <- filterM (fmap not . repeatsWanted) (filter predicateMentionsMeta before)
+                improvable <- concat <$> mapM predicateFunDeps fresh
                 forM_ improvable (uncurry (improveConstraint givens (siblings <> context) (depth + 1)))
                 after <- mapM zonkPred context
                 when (before /= after && passes > 1) (improveContext (passes - 1))
           improveContext contextPassLimit
+  where
+    repeatsWanted predicate =
+      case predicate of
+        ClassPred className contextArguments
+          | tyConKey className == tyConKey (ciTyCon info) -> do
+              wanted <- classDependencyArguments info =<< mapM zonkType arguments
+              repeated <- classDependencyArguments info contextArguments
+              and
+                <$> forM
+                  (ciFunDeps info)
+                  ( \dependency -> do
+                      positions <- dependencyDeterminers info dependency
+                      pure (sameTypes (atPositions positions wanted) (atPositions positions repeated))
+                  )
+        _ -> pure False
 
 -- | Give each instance variable a fresh meta variable, and add it to the
 -- substitution.

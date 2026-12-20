@@ -12,6 +12,9 @@ modules:
   type family Pick (t :: TyVar d k) :: Type where
     Pick 'VZ = A
     Pick ('VS v) = B
+  data Q (a :: TYPE r) = (TYPE r ~ Type) => MkQ
+  type family PickQ (q :: Q a) :: Type where
+    PickQ 'MkQ = A
 status: pass
 expected: |-
   scope 1 = "" Test
@@ -44,6 +47,14 @@ expected: |-
 
   pub type 1.tPick (d : sType) (k : sType) (t : tTyVar sLiftedRep d k) :: sType @N @N @N {}
 
-  axiom 1.$ax$Pick$17 (_ : sType) (_{1} : sType) : tPick (_ → _{1}) _ (cVZ _ _{1}) ~N tA
+  axiom 1.$ax$Pick$18 (_ : sType) (_{1} : sType) : tPick (_ → _{1}) _ (cVZ _ _{1}) ~N tA
 
-  axiom 1.$ax$Pick$18 (k0 : sType) (a : sType) (k0{1} : sType) (v : tTyVar sLiftedRep k0 a) : tPick (k0{1} → k0) a (cVS sLiftedRep a k0{1} k0 v) ~N tB
+  axiom 1.$ax$Pick$19 (k0 : sType) (a : sType) (k0{1} : sType) (v : tTyVar sLiftedRep k0 a) : tPick (k0{1} → k0) a (cVS sLiftedRep a k0{1} k0 v) ~N tB
+
+  pub type 1.tQ (r : tRuntimeRep) (a : tTYPE r) :: sType {
+    pub 1.cMkQ :: ∀(r : tRuntimeRep) (a : tTYPE r). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tTYPE r ~ sType) (tQ r a)
+  }
+
+  pub type 1.tPickQ (a : sType) (q : tQ sLiftedRep a) :: sType @N @N {}
+
+  axiom 1.$ax$PickQ$17 (_ : sType) : tPickQ _ (cMkQ _) ~N tA

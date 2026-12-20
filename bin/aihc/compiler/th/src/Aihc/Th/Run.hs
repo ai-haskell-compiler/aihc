@@ -62,6 +62,9 @@ data SpliceEnvironment = SpliceEnvironment
     -- | The package id of the @aihc-prim@ package, if the splice can use
     -- it.
     spliceEnvironmentPrimPackage :: !(Maybe PackageId),
+    -- | The package of a module of GHC's @ghc-internal@, by the name of
+    -- the module, if the splice can use such a package.
+    spliceEnvironmentGhcInternal :: !(Text -> Maybe PackageId),
     -- | The facts of a name that the local facts do not have.
     spliceEnvironmentFacts :: !(FactsAnswer -> GlobalName -> IO (Either Text Tree)),
     -- | The fixity of a name that the local fixities do not have.
@@ -105,7 +108,7 @@ runSpliceClosure runClosure environment index lookupName localFacts localFixity 
   where
     request = spliceEnvironmentRequest environment
     packageIds = spliceEnvironmentPackageIds environment
-    fromGuest = fromSplice packageIds (spliceEnvironmentPrimPackage environment)
+    fromGuest = fromSplice packageIds (spliceEnvironmentPrimPackage environment) (spliceEnvironmentGhcInternal environment)
     toGuest = toSplice (spliceEnvironmentPrimPackage environment)
 
 -- | The splice at a position of the request.
@@ -160,9 +163,33 @@ docsFromTree tree =
 -- changes that package to the given id of the @aihc-prim@ package, which
 -- has these names. The built-in names of 'builtinNames' get the package
 -- @ghc-prim@ first.
-fromSplice :: (Text, Text) -> Maybe PackageId -> Tree -> Tree
-fromSplice (splice, original) prim =
-  maybe id (renamePackageId "ghc-prim" . packageIdText) prim . renamePackageId splice original . builtinNames
+--
+-- A splice can also make a name of GHC's package @ghc-internal@ with
+-- @mkNameG@. An example is @text-show@, which names @FdKey@ of
+-- @GHC.Internal.Event.Manager@ in this way. The function changes that
+-- package to the package that the given function gives for the module of
+-- the name. The compiler does not change the package back in a reply,
+-- because the quotes of the guest give the aihc package.
+fromSplice :: (Text, Text) -> Maybe PackageId -> (Text -> Maybe PackageId) -> Tree -> Tree
+fromSplice (splice, original) prim ghcInternal =
+  renameGhcInternal ghcInternal
+    . maybe id (renamePackageId "ghc-prim" . packageIdText) prim
+    . renamePackageId splice original
+    . builtinNames
+
+-- | Change the package @ghc-internal@ of each name of a tree to the
+-- package that the function gives for the module of the name. A name
+-- stays the same if the function gives no package.
+renameGhcInternal :: (Text -> Maybe PackageId) -> Tree -> Tree
+renameGhcInternal ghcInternal = go
+  where
+    go tree =
+      case tree of
+        TreeNode "NameG" [space, TreeNode "PkgName" [TreeString "ghc-internal"], home@(TreeNode "ModName" [TreeString moduleName])]
+          | Just identity <- ghcInternal moduleName ->
+              TreeNode "NameG" [space, TreeNode "PkgName" [TreeString (packageIdText identity)], home]
+        TreeNode constructor fields -> TreeNode constructor (map go fields)
+        _ -> tree
 
 -- | Change the given id of the @aihc-prim@ package to @ghc-prim@, in each
 -- name of a tree for the splice. This is the inverse of the change of
