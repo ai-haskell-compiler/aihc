@@ -1,0 +1,20 @@
+extensions: [FunctionalDependencies, UndecidableInstances, AllowAmbiguousTypes]
+modules:
+  - |
+    {-# LANGUAGE FunctionalDependencies, UndecidableInstances, AllowAmbiguousTypes, NoImplicitPrelude #-}
+    module Test where
+    import GHC.Types (Int)
+    data Proxy k = Proxy
+    data P = P
+    data X = X
+    class Loop f k s t | f s -> k t, f t -> k s
+    instance Loop f k s t => Loop f k s t
+    probe :: Loop X k P P => Proxy k
+    probe = Proxy
+    use :: Proxy k -> Int
+    use _ = use Proxy
+    result :: Int
+    result = use probe
+typechecks: [true]
+status: pass
+reason: The context of the instance repeats its head. An improvement through that context selects the same instance again and gives nothing new. With two dependencies, the old improvement made two calls at each level of context, and the type check did not end.
