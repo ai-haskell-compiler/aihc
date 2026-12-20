@@ -321,6 +321,23 @@ exactNameTest = do
         (Just (GlobalName "Int" (PackageId "aihc-prim-0.13.0") "GHC.Types" ResolutionNamespaceType))
         (exactType typeName)
     other -> assertFailure ("expected a signature with a type constructor, got " <> show other)
+  -- A field name from mkNameG_fld has the name of its parent.
+  let fieldTree =
+        TreeNode
+          "VarE"
+          [ TreeNode
+              "Name"
+              [ TreeNode "OccName" [TreeString "asInt"],
+                TreeNode "NameG" [TreeNode "FldName" [TreeString "Unique"], TreeNode "PkgName" [TreeString "p-1"], TreeNode "ModName" [TreeString "M"]]
+              ]
+          ]
+  case expressionFromTree fieldTree of
+    Right (EVar variableName) ->
+      assertEqual
+        "the term of the field name"
+        (Just (GlobalName "asInt" (PackageId "p-1") "M" ResolutionNamespaceTerm))
+        (exactTerm variableName)
+    other -> assertFailure ("expected a variable, got " <> show other)
 
 -- | A report is a request, and a report of an error makes the splice fail.
 requestTest :: IO ()

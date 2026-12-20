@@ -270,6 +270,9 @@ library
     GHC.Internal.Data.NonEmpty
     GHC.Internal.Environment
     GHC.Internal.Environment.Host
+    GHC.Internal.Event.Internal.Types
+    GHC.Internal.Event.Manager
+    GHC.Internal.Event.Unique
     GHC.Internal.Exception.Backtrace
     GHC.Internal.Foldable
     GHC.Internal.IO.Encoding.Codec
