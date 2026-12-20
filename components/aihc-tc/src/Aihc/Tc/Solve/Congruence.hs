@@ -1121,7 +1121,7 @@ applyGivenSubst givens ty = foldr applyOne ty givens
             _ -> t
     applyOnePred equality predicate =
       case predicate of
-        ClassPred className arguments -> ClassPred className (map (applyOne equality) arguments)
+        ClassPredApp className classKindArguments arguments -> ClassPredApp className (map (applyOne equality) classKindArguments) (map (applyOne equality) arguments)
         EqPred left right -> EqPred (applyOne equality left) (applyOne equality right)
         IParamPred name payload -> IParamPred name (applyOne equality payload)
         IrredPred constraint -> IrredPred (applyOne equality constraint)

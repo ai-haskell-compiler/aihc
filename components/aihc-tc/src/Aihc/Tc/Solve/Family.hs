@@ -289,7 +289,7 @@ leafOutsideFamilies = do
               _ -> False
           goPred predicate =
             case predicate of
-              ClassPred _ arguments -> any go arguments
+              ClassPredApp _ classKindArguments arguments -> any go (classKindArguments <> arguments)
               EqPred left right -> go left || go right
               IParamPred _ payload -> go payload
               IrredPred constraint -> go constraint

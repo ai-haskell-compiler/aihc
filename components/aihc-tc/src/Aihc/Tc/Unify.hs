@@ -206,7 +206,7 @@ occursIn u = go
     go (TcQualTy preds body) = any goPred preds || go body
     go (TcAppTy f a) = go f || go a
 
-    goPred (ClassPred _ args) = any go args
+    goPred (ClassPredApp _ classKindArguments args) = any go (classKindArguments <> args)
     goPred (EqPred a b) = go a || go b
     goPred (IParamPred _ payload) = go payload
     goPred (IrredPred constraint) = go constraint

@@ -1113,7 +1113,7 @@ kindedFamilyEquality isFamily left right = any familyOfMeta [left, right]
 predKindedMetaVars :: Pred -> [Unique]
 predKindedMetaVars predicate =
   case predicate of
-    ClassPred _ arguments -> concatMap typeMetaVars arguments
+    ClassPredApp _ classKindArguments arguments -> concatMap typeMetaVars (classKindArguments <> arguments)
     EqPred left right -> typeMetaVars left <> typeMetaVars right
     IParamPred _ payload -> typeMetaVars payload
     IrredPred constraint -> typeMetaVars constraint
@@ -2193,7 +2193,7 @@ typeFreeTyVars ty =
 predFreeTyVars :: Pred -> Set.Set Unique
 predFreeTyVars predicate =
   case predicate of
-    ClassPred _ arguments -> Set.unions (map typeFreeTyVars arguments)
+    ClassPredApp _ classKindArguments arguments -> Set.unions (map typeFreeTyVars (classKindArguments <> arguments))
     EqPred left right -> typeFreeTyVars left <> typeFreeTyVars right
     IParamPred _ payload -> typeFreeTyVars payload
     IrredPred constraint -> typeFreeTyVars constraint

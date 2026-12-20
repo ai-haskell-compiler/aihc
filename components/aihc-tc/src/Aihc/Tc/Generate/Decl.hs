@@ -663,7 +663,7 @@ kindedTyConKinds ty =
 predKindedTyConKinds :: Pred -> [TcType]
 predKindedTyConKinds predicate =
   case predicate of
-    ClassPred _ arguments -> concatMap kindedTyConKinds arguments
+    ClassPredApp _ classKindArguments arguments -> classKindArguments <> concatMap kindedTyConKinds arguments
     EqPred left right -> kindedTyConKinds left <> kindedTyConKinds right
     IParamPred _ payload -> kindedTyConKinds payload
     IrredPred constraint -> kindedTyConKinds constraint
@@ -4968,7 +4968,7 @@ rejectEscapingExistentials outerType implications = do
 zonkPred :: Pred -> TcM Pred
 zonkPred pred' =
   case pred' of
-    ClassPred className args -> ClassPred className <$> mapM zonkType args
+    ClassPredApp className classKindArguments args -> ClassPredApp className <$> mapM zonkType classKindArguments <*> mapM zonkType args
     EqPred left right -> EqPred <$> zonkType left <*> zonkType right
     IParamPred name payload -> IParamPred name <$> zonkType payload
     IrredPred constraint -> IrredPred <$> zonkType constraint

@@ -490,7 +490,7 @@ forwardPredFamilies :: [(TcType, TcType)] -> Pred -> Pred
 forwardPredFamilies [] predicate = predicate
 forwardPredFamilies equations predicate =
   case predicate of
-    ClassPred classTyCon arguments -> ClassPred classTyCon (map forward arguments)
+    ClassPredApp classTyCon classKindArguments arguments -> ClassPredApp classTyCon (map forward classKindArguments) (map forward arguments)
     EqPred left right -> EqPred (forward left) (forward right)
     IParamPred name payload -> IParamPred name (forward payload)
     IrredPred constraint -> IrredPred (forward constraint)

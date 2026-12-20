@@ -252,7 +252,7 @@ typeVariables ty = nub $ case ty of
 
 predicateVariables :: Pred -> [Unique]
 predicateVariables predicate = case predicate of
-  ClassPred _ arguments -> concatMap typeVariables arguments
+  ClassPredApp _ classKindArguments arguments -> concatMap typeVariables (classKindArguments <> arguments)
   EqPred left right -> typeVariables left <> typeVariables right
   IParamPred _ payload -> typeVariables payload
   IrredPred constraint -> typeVariables constraint

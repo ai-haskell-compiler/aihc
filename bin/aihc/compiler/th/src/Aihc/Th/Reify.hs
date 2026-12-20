@@ -869,7 +869,7 @@ substitute renaming = go
 substitutePred :: Map (Unique, Text) TyVarId -> Pred -> Pred
 substitutePred renaming predicate =
   case predicate of
-    ClassPred tyCon arguments -> ClassPred tyCon (map go arguments)
+    ClassPredApp tyCon classKindArguments arguments -> ClassPredApp tyCon (map go classKindArguments) (map go arguments)
     EqPred left right -> EqPred (go left) (go right)
     QuantifiedPred variables predicates inner -> QuantifiedPred variables (map (substitutePred renaming) predicates) (substitutePred renaming inner)
     IParamPred name payload -> IParamPred name (go payload)

@@ -455,7 +455,7 @@ mentions = typeMentionsTyVar
 mentionsPred :: TyVarId -> Pred -> Bool
 mentionsPred variable predicate =
   case predicate of
-    ClassPred _ arguments -> any (mentions variable) arguments
+    ClassPredApp _ classKindArguments arguments -> any (mentions variable) (classKindArguments <> arguments)
     EqPred left right -> mentions variable left || mentions variable right
     IParamPred _ payload -> mentions variable payload
     IrredPred constraint -> mentions variable constraint

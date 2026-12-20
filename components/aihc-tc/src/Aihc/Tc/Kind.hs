@@ -932,7 +932,7 @@ zonkTyVarKinds ty =
       pure (setTyVarKind kind tyVar)
     zonkPredicate predicate =
       case predicate of
-        ClassPred className arguments -> ClassPred className <$> mapM zonkTyVarKinds arguments
+        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM zonkTyVarKinds classKindArguments <*> mapM zonkTyVarKinds arguments
         EqPred left right -> EqPred <$> zonkTyVarKinds left <*> zonkTyVarKinds right
         IParamPred name payload -> IParamPred name <$> zonkTyVarKinds payload
         IrredPred constraint -> IrredPred <$> zonkTyVarKinds constraint
@@ -1106,7 +1106,7 @@ captureAvoidingType avoid substitution ty =
 captureAvoidingPred :: Set.Set Unique -> Map Unique TcType -> Pred -> TcM Pred
 captureAvoidingPred avoid substitution predicate =
   case predicate of
-    ClassPred className arguments -> ClassPred className <$> mapM go arguments
+    ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM go classKindArguments <*> mapM go arguments
     EqPred left right -> EqPred <$> go left <*> go right
     IParamPred name payload -> IParamPred name <$> go payload
     IrredPred constraint -> IrredPred <$> go constraint
@@ -1152,7 +1152,7 @@ typeVariableUniques ty =
   where
     predicateUniques predicate =
       case predicate of
-        ClassPred _ arguments -> concatMap typeVariableUniques arguments
+        ClassPredApp _ classKindArguments arguments -> concatMap typeVariableUniques (classKindArguments <> arguments)
         EqPred left right -> typeVariableUniques left <> typeVariableUniques right
         IParamPred _ payload -> typeVariableUniques payload
         IrredPred constraint -> typeVariableUniques constraint
@@ -1210,7 +1210,7 @@ expandTcTypeSynonyms expanding ty = do
   where
     expandPredicate predicate =
       case predicate of
-        ClassPred className arguments -> ClassPred className <$> mapM (expandTcTypeSynonyms expanding) arguments
+        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM (expandTcTypeSynonyms expanding) classKindArguments <*> mapM (expandTcTypeSynonyms expanding) arguments
         EqPred left right -> EqPred <$> expandTcTypeSynonyms expanding left <*> expandTcTypeSynonyms expanding right
         IParamPred name payload -> IParamPred name <$> expandTcTypeSynonyms expanding payload
         IrredPred constraint -> IrredPred <$> expandTcTypeSynonyms expanding constraint
@@ -2000,7 +2000,7 @@ kindNeedsZonkIn state = goKind
       _ -> False
     goPred predicate =
       case predicate of
-        ClassPred _ arguments -> any goKind arguments
+        ClassPredApp _ classKindArguments arguments -> any goKind (classKindArguments <> arguments)
         EqPred left right -> goKind left || goKind right
         IParamPred _ payload -> goKind payload
         IrredPred constraint -> goKind constraint
@@ -2050,7 +2050,7 @@ rebuildZonkedKind kind =
   where
     zonkKindPred predicate =
       case predicate of
-        ClassPred className arguments -> ClassPred className <$> mapM rebuildZonkedKind arguments
+        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM rebuildZonkedKind classKindArguments <*> mapM rebuildZonkedKind arguments
         EqPred left right -> EqPred <$> rebuildZonkedKind left <*> rebuildZonkedKind right
         IParamPred name payload -> IParamPred name <$> rebuildZonkedKind payload
         IrredPred constraint -> IrredPred <$> rebuildZonkedKind constraint
@@ -2154,7 +2154,7 @@ settleKindMetas defer kind =
     recur = settleKindMetas defer
     defaultKindPred predicate =
       case predicate of
-        ClassPred className arguments -> ClassPred className <$> mapM recur arguments
+        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM recur classKindArguments <*> mapM recur arguments
         EqPred left right -> EqPred <$> recur left <*> recur right
         IParamPred name payload -> IParamPred name <$> recur payload
         IrredPred constraint -> IrredPred <$> recur constraint
@@ -2183,7 +2183,7 @@ kindMentionsMeta kind =
   where
     predicateMentions predicate =
       case predicate of
-        ClassPred _ arguments -> any kindMentionsMeta arguments
+        ClassPredApp _ classKindArguments arguments -> any kindMentionsMeta (classKindArguments <> arguments)
         EqPred left right -> kindMentionsMeta left || kindMentionsMeta right
         IParamPred _ payload -> kindMentionsMeta payload
         IrredPred constraint -> kindMentionsMeta constraint
@@ -2214,7 +2214,7 @@ occursInKind needle kind =
   where
     occursInPred predicate =
       case predicate of
-        ClassPred _ arguments -> any (occursInKind needle) arguments
+        ClassPredApp _ classKindArguments arguments -> any (occursInKind needle) (classKindArguments <> arguments)
         EqPred left right -> occursInKind needle left || occursInKind needle right
         IParamPred _ payload -> occursInKind needle payload
         IrredPred constraint -> occursInKind needle constraint

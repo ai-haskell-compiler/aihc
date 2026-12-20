@@ -134,7 +134,7 @@ module Aihc.Tc.Types
     isUnknownConstraint,
     predicateMentionsMeta,
     kindMentionsUnique,
-    Pred (..),
+    Pred (.., ClassPred),
     constraintTypeToPred,
     constraintTypeToPreds,
     flattenConstraintType,
@@ -576,8 +576,8 @@ instance ExactOrd TyVarId where
 instance ExactOrd Pred where
   compareExactly left right =
     case (left, right) of
-      (ClassPred leftTyCon leftArguments, ClassPred rightTyCon rightArguments) ->
-        compare leftTyCon rightTyCon <> compareExactly leftArguments rightArguments
+      (ClassPredApp leftTyCon leftKinds leftArguments, ClassPredApp rightTyCon rightKinds rightArguments) ->
+        compare leftTyCon rightTyCon <> compareExactly leftKinds rightKinds <> compareExactly leftArguments rightArguments
       (EqPred leftLeft leftRight, EqPred rightLeft rightRight) ->
         compareExactly leftLeft rightLeft <> compareExactly leftRight rightRight
       (QuantifiedPred leftVariables leftAntecedents leftConsequent, QuantifiedPred rightVariables rightAntecedents rightConsequent) ->
@@ -758,7 +758,11 @@ visibleDependentSubst scheme position argument =
     ]
 
 data Pred
-  = ClassPred !TyCon ![TcType]
+  = -- | A class applied to its kind arguments and its visible arguments, in
+    -- this order. The kind arguments are in the order of the variables of
+    -- the kind scheme of the class. An empty list means that the visible
+    -- arguments give the kinds, as for 'TcTyConApp'.
+    ClassPredApp !TyCon ![TcType] ![TcType]
   | EqPred !TcType !TcType
   | QuantifiedPred ![TyVarId] ![Pred] !Pred
   | -- | An implicit parameter such as @?x :: Int@. The name keeps its @?@ prefix.
@@ -770,9 +774,20 @@ data Pred
     IrredPred !TcType
   deriving (Eq, Ord, Show, Read, Generic)
 
+-- | A class constraint with its visible arguments. The pattern matches each
+-- list of kind arguments. The expression builds a constraint with no kind
+-- arguments. A walk that builds a constraint again from its parts uses
+-- 'ClassPredApp', so that it keeps the kind arguments.
+pattern ClassPred :: TyCon -> [TcType] -> Pred
+pattern ClassPred tyCon arguments <- ClassPredApp tyCon _ arguments
+  where
+    ClassPred tyCon arguments = ClassPredApp tyCon [] arguments
+
+{-# COMPLETE ClassPred, EqPred, QuantifiedPred, IParamPred, IrredPred #-}
+
 instance NFData Pred where
   rnf predicate = case predicate of
-    ClassPred _ arguments -> rnf arguments
+    ClassPredApp _ kindArguments arguments -> rnf kindArguments `seq` rnf arguments
     EqPred left right -> rnf left `seq` rnf right
     QuantifiedPred variables antecedents consequent ->
       rnf variables `seq` rnf antecedents `seq` rnf consequent
@@ -1307,7 +1322,7 @@ mapSame f list =
 applySubstPred :: Map Unique TcType -> Pred -> Pred
 applySubstPred substitution predicate =
   case predicate of
-    ClassPred className arguments -> ClassPred className (map (applySubst substitution) arguments)
+    ClassPredApp className classKindArguments arguments -> ClassPredApp className (map (applySubst substitution) classKindArguments) (map (applySubst substitution) arguments)
     EqPred left right -> EqPred (applySubst substitution left) (applySubst substitution right)
     IParamPred name payload -> IParamPred name (applySubst substitution payload)
     IrredPred constraint -> IrredPred (applySubst substitution constraint)
@@ -1340,7 +1355,7 @@ typeMentionsMeta ty =
 predicateMentionsMeta :: Pred -> Bool
 predicateMentionsMeta predicate =
   case predicate of
-    ClassPred _ arguments -> any typeMentionsMeta arguments
+    ClassPredApp _ classKindArguments arguments -> any typeMentionsMeta (classKindArguments <> arguments)
     EqPred left right -> typeMentionsMeta left || typeMentionsMeta right
     IParamPred _ payload -> typeMentionsMeta payload
     IrredPred constraint -> typeMentionsMeta constraint
@@ -1402,7 +1417,7 @@ tyVarUniquesOf ty =
 predicateMentionsTyVar :: TyVarId -> Pred -> Bool
 predicateMentionsTyVar target predicate =
   case predicate of
-    ClassPred _ arguments -> any (typeMentionsTyVar target) arguments
+    ClassPredApp _ classKindArguments arguments -> any (typeMentionsTyVar target) (classKindArguments <> arguments)
     EqPred left right -> typeMentionsTyVar target left || typeMentionsTyVar target right
     IParamPred _ payload -> typeMentionsTyVar target payload
     IrredPred constraint -> typeMentionsTyVar target constraint
@@ -1521,7 +1536,9 @@ sameKindArguments left right =
 samePredKindArguments :: Pred -> Pred -> Bool
 samePredKindArguments left right =
   case (left, right) of
-    (ClassPred _ leftArguments, ClassPred _ rightArguments) -> and (zipWith sameKindArguments leftArguments rightArguments)
+    (ClassPredApp _ leftKinds leftArguments, ClassPredApp _ rightKinds rightArguments) ->
+      all (uncurry sameType) (pairedKindArguments leftKinds rightKinds)
+        && and (zipWith sameKindArguments leftArguments rightArguments)
     (EqPred leftLeft leftRight, EqPred rightLeft rightRight) ->
       sameKindArguments leftLeft rightLeft && sameKindArguments leftRight rightRight
     (QuantifiedPred _ leftAntecedents leftConsequent, QuantifiedPred _ rightAntecedents rightConsequent) ->
@@ -1553,7 +1570,7 @@ kindMentionsUnique target kind =
   where
     predicateMentionsUnique unique predicate =
       case predicate of
-        ClassPred _ arguments -> any (kindMentionsUnique unique) arguments
+        ClassPredApp _ classKindArguments arguments -> any (kindMentionsUnique unique) (classKindArguments <> arguments)
         EqPred left right -> kindMentionsUnique unique left || kindMentionsUnique unique right
         IParamPred _ payload -> kindMentionsUnique unique payload
         IrredPred constraint -> kindMentionsUnique unique constraint

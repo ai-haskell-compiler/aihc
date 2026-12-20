@@ -91,7 +91,7 @@ typeNeedsZonkIn state ty = case ty of
 -- | Whether 'rebuildZonkedPred' would change anything in a predicate.
 predNeedsZonkIn :: TcState -> Pred -> Bool
 predNeedsZonkIn state predicate = case predicate of
-  ClassPred _ args -> any (typeNeedsZonkIn state) args
+  ClassPredApp _ classKindArguments args -> any (typeNeedsZonkIn state) (classKindArguments <> args)
   EqPred a b -> typeNeedsZonkIn state a || typeNeedsZonkIn state b
   IParamPred _ payload -> typeNeedsZonkIn state payload
   IrredPred constraint -> typeNeedsZonkIn state constraint
@@ -132,7 +132,7 @@ zonkPred predicate = do
   if predNeedsZonkIn state predicate then rebuildZonkedPred predicate else pure predicate
 
 rebuildZonkedPred :: Pred -> TcM Pred
-rebuildZonkedPred (ClassPred cls args) = ClassPred cls <$> mapM rebuildZonkedType args
+rebuildZonkedPred (ClassPredApp cls classKindArguments args) = ClassPredApp cls <$> mapM rebuildZonkedType classKindArguments <*> mapM rebuildZonkedType args
 rebuildZonkedPred (EqPred a b) = EqPred <$> rebuildZonkedType a <*> rebuildZonkedType b
 rebuildZonkedPred (IParamPred name payload) = IParamPred name <$> rebuildZonkedType payload
 rebuildZonkedPred (IrredPred constraint) = IrredPred <$> rebuildZonkedType constraint
@@ -173,7 +173,7 @@ typeNeedsDefaultKindsIn state = go
       -- 'mkAppTy' can normalize a constructor or arrow application.
       TcAppTy {} -> True
     goPred predicate = case predicate of
-      ClassPred _ arguments -> any go arguments
+      ClassPredApp _ classKindArguments arguments -> any go (classKindArguments <> arguments)
       EqPred left right -> go left || go right
       IParamPred _ payload -> go payload
       IrredPred constraint -> go constraint
@@ -245,7 +245,7 @@ defaultSchemeKinds onBody (Scheme inferred specified predicates body) = do
 defaultPredKinds :: Pred -> TcM Pred
 defaultPredKinds predicate =
   case predicate of
-    ClassPred className args -> ClassPred className <$> mapM defaultTypeKinds args
+    ClassPredApp className classKindArguments args -> ClassPredApp className <$> mapM defaultTypeKinds classKindArguments <*> mapM defaultTypeKinds args
     EqPred left right -> EqPred <$> defaultTypeKinds left <*> defaultTypeKinds right
     IParamPred name payload -> IParamPred name <$> defaultTypeKinds payload
     IrredPred constraint -> IrredPred <$> defaultTypeKinds constraint

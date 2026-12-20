@@ -1378,7 +1378,7 @@ typeTyVars ty =
 predTyVars :: Pred -> Set.Set Unique
 predTyVars predicate =
   case predicate of
-    ClassPred _ arguments -> Set.unions (map typeTyVars arguments)
+    ClassPredApp _ classKindArguments arguments -> Set.unions (map typeTyVars (classKindArguments <> arguments))
     EqPred left right -> typeTyVars left <> typeTyVars right
     IParamPred _ payload -> typeTyVars payload
     IrredPred constraint -> typeTyVars constraint

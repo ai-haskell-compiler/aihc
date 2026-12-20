@@ -159,7 +159,7 @@ internPred predicate = do
     Just number -> pure number
     Nothing -> do
       case predicate of
-        ClassPred _ arguments -> traverse_ internType arguments
+        ClassPredApp _ kindArguments arguments -> traverse_ internType (kindArguments <> arguments)
         EqPred left right -> traverse_ internType [left, right]
         IParamPred _ payload -> void (internType payload)
         IrredPred constraint -> void (internType constraint)
