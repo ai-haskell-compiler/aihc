@@ -60,6 +60,6 @@ expected: |-
 
   pub val 1.vrebuild :: ∀(k : sType) (f : k) (x : sType). tIsFun k → tProxy k f → tProxy sType x → tSome
     = Λ(k : sType) (f : k) (x : sType). λ(x{1} : tIsFun k) (y : tProxy k f) (z : tProxy sType x).
-      let! cIsFun (unused $co : k ~ (sType → sType)) = x{1};
-      vapply @(tProxy sType (f x)) @tSome (cSome @sType @(f x)) (vmkApp @sType @sType @f @x y z)
+      let! cIsFun ($co : k ~ (sType → sType)) = x{1};
+      vapply @(tProxy sType (f x)) @tSome (cSome @sType @(f x)) (vmkApp @sType @sType @f @x (y ▷ tycon-co tProxy ($co) (refl f)) z)
 status: pass

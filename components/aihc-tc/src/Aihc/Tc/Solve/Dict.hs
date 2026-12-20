@@ -29,8 +29,8 @@ import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), Dat
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind (..), TypeableTyCon (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
-import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
-import Aihc.Tc.Match (matchTypes)
+import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
+import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
 import Aihc.Tc.Monad (TcM, TcState (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getWiring, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
@@ -818,7 +818,7 @@ solveNormalizedDictWith kindContext visited givens ct
     tryInstances _ _ _ _ [] = pure (DictStuck ct)
     tryInstances visited' givens' className args (instanceInfo : rest) = do
       saved <- lift get
-      matched <- case matchTypes (iiHead instanceInfo) args of
+      matched <- case matchInstanceHead (iiHead instanceInfo) args of
         Nothing -> pure Nothing
         Just substitution -> matchInstanceKinds (iiTyVars instanceInfo) substitution
       case matched of
@@ -834,25 +834,31 @@ solveNormalizedDictWith kindContext visited givens ct
               (\tyVar -> (,) (tvUnique tyVar) <$> freshMetaTvOfKind (applySubst headSubst (tvKind tyVar)))
               (filter (\tyVar -> not (Map.member (tvUnique tyVar) headSubst)) (iiTyVars instanceInfo))
           let subst = headSubst <> Map.fromList unboundMetas
-          settleHeadKinds subst [unique | (_, TcMetaTv unique) <- unboundMetas] (iiHead instanceInfo)
-          let context = map (applySubstPred subst) (iiContext instanceInfo)
-              typeArgs = map (applySubst subst . TcTyVar) (iiTyVars instanceInfo)
-          -- The outermost instance opens the group of recursive
-          -- dictionaries. See 'bindInstanceDictionary'.
-          opensGroup <- isNothing <$> getRecursiveGroup
-          when opensGroup (setRecursiveGroup (Just Map.empty))
-          (contextEvidence, failed) <- withErrorTracking (withRecursiveDictionary (ctPred ct) (improveContext context >> solveContext visited' context))
-          case contextEvidence of
-            Just evidence | not failed -> do
-              let dictionary = EvDict (iiDictOrigin instanceInfo) (iiDictName instanceInfo) typeArgs evidence
-              bindInstanceDictionary opensGroup givens' dictionary
-              pure DictSolved
-            _ -> do
-              -- A failed candidate must not change another candidate's
-              -- types or evidence. A reduction overflow stays recorded, so
-              -- that the report of the wanted can name it.
+          settled <- settleOpenHeadKinds subst (iiHead instanceInfo) args
+          if not settled
+            then do
               restoreKeepingOverflow saved
               tryInstances visited' givens' className args rest
+            else do
+              settleHeadKinds subst [unique | (_, TcMetaTv unique) <- unboundMetas] (iiHead instanceInfo)
+              let context = map (applySubstPred subst) (iiContext instanceInfo)
+                  typeArgs = map (applySubst subst . TcTyVar) (iiTyVars instanceInfo)
+              -- The outermost instance opens the group of recursive
+              -- dictionaries. See 'bindInstanceDictionary'.
+              opensGroup <- isNothing <$> getRecursiveGroup
+              when opensGroup (setRecursiveGroup (Just Map.empty))
+              (contextEvidence, failed) <- withErrorTracking (withRecursiveDictionary (ctPred ct) (improveContext context >> solveContext visited' context))
+              case contextEvidence of
+                Just evidence | not failed -> do
+                  let dictionary = EvDict (iiDictOrigin instanceInfo) (iiDictName instanceInfo) typeArgs evidence
+                  bindInstanceDictionary opensGroup givens' dictionary
+                  pure DictSolved
+                _ -> do
+                  -- A failed candidate must not change another candidate's
+                  -- types or evidence. A reduction overflow stays recorded, so
+                  -- that the report of the wanted can name it.
+                  restoreKeepingOverflow saved
+                  tryInstances visited' givens' className args rest
 
     -- A cycle of instances makes recursive dictionaries. In
     -- @instance (RepTypes rep, Eq (Op (Aliases rep))) => RepTypes (Aliases
@@ -1077,7 +1083,20 @@ solveNormalizedDictWith kindContext visited givens ct
       result <- tryInstances (ctPred ct : visited) givens' className args' (mostSpecificInstances args' instances)
       case result of
         DictSolved -> pure DictSolved
-        DictStuck _ -> solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
+        DictStuck _ -> do
+          -- The given kind equalities can make a kept kind argument of the
+          -- wanted equal to the kind argument of an instance head (see
+          -- 'refineKeptKindArguments').
+          refined <- mapM refineKeptKindArguments args'
+          refinedResult <-
+            if refined == args'
+              then pure (DictStuck ct)
+              else do
+                refinedInstances <- getClassInstancesForArguments className refined
+                tryInstances (ctPred ct : visited) givens' className refined (mostSpecificInstances refined refinedInstances)
+          case refinedResult of
+            DictSolved -> pure DictSolved
+            DictStuck _ -> solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
 
     -- The arguments with the family rules of the given equalities applied,
     -- when an argument has a type family application that a rule rewrites.
@@ -1486,7 +1505,18 @@ mostSpecificInstances args instances =
       || not (any (\other -> not (iiIncoherent other) && other `moreSpecificThan` candidate && couldMatchLater (iiHead other) args) others)
   ]
   where
-    (candidates, others) = partition (\instanceInfo -> isJust (matchTypes (iiHead instanceInfo) args)) instances
+    (openCandidates, openOthers) = partition (\instanceInfo -> isJust (matchInstanceHead (iiHead instanceInfo) args)) instances
+    -- An open kind meta of the wanted can match the heads of two
+    -- instances at different kinds, as @C ('Nothing \@m)@ matches @C
+    -- ('Nothing \@Type)@ and @C ('Nothing \@Bool)@. The order of the
+    -- instances must not select the kind. Thus an open kind settles only
+    -- when one candidate matches. Else only the exact matches are
+    -- candidates.
+    (candidates, others) = case openCandidates of
+      [_] -> (openCandidates, openOthers)
+      _ ->
+        let (exact, inexact) = partition (\instanceInfo -> isJust (matchTypes (iiHead instanceInfo) args)) openCandidates
+         in (exact, inexact <> openOthers)
     moreSpecificThan specific general =
       isJust (matchTypes (iiHead general) (iiHead specific))
         && isNothing (matchTypes (iiHead specific) (iiHead general))
@@ -2191,6 +2221,33 @@ splitTypeable ct =
           pure ct {ctPred = ClassPred className [argument], ctEvVar = evidence}
     _ -> pure Nothing
 
+-- | Give each kind meta of a wanted that the instance head match left
+-- open the kind of the head at the same place (see 'openHeadKinds').
+-- Two places can require different kinds of one meta, as the wanted @C
+-- ('Nothing \@m) ('Nothing \@m)@ and the head @C ('Nothing \@Type)
+-- ('Nothing \@Bool)@. Then the instance does not match, the result is
+-- 'False', and no meta gets a kind.
+settleOpenHeadKinds :: Map Unique TcType -> [TcType] -> [TcType] -> TcM Bool
+settleOpenHeadKinds subst heads args = do
+  obligations <-
+    mapM
+      (\(unique, kind) -> (,) <$> zonkKind (TcMetaTv unique) <*> zonkKind kind)
+      (openHeadKinds (map (applySubst subst) heads) args)
+  case foldM settle Map.empty obligations of
+    Nothing -> pure False
+    Just bindings -> do
+      mapM_ (uncurry bindKindMeta) (Map.toList bindings)
+      pure True
+  where
+    settle bindings (current, kind) =
+      case current of
+        TcMetaTv open -> case Map.lookup open bindings of
+          Just bound | bound /= kind -> Nothing
+          _ -> Just (Map.insert open kind bindings)
+        _
+          | current == kind -> Just bindings
+          | otherwise -> Nothing
+
 -- | Reduce a class wanted through its single matching instance. The
 -- wanted gets the dictionary of the instance, and the context of the
 -- instance becomes new wanteds.
@@ -2209,20 +2266,24 @@ reduceByInstance ct = do
       instances <- getClassInstancesForArguments className args
       case mostSpecificInstances args instances of
         [instanceInfo] -> do
-          matched <- case matchTypes (iiHead instanceInfo) args of
+          matched <- case matchInstanceHead (iiHead instanceInfo) args of
             Nothing -> pure Nothing
             Just substitution -> matchInstanceKinds (iiTyVars instanceInfo) substitution
           case matched of
             Just subst
               | all (\tyVar -> Map.member (tvUnique tyVar) subst) (iiTyVars instanceInfo),
                 all isClassPred (iiContext instanceInfo) -> do
-                  let context = map (applySubstPred subst) (iiContext instanceInfo)
-                      typeArgs = map (applySubst subst . TcTyVar) (iiTyVars instanceInfo)
-                  wanteds <- mapM part context
-                  bindEvidence
-                    (ctEvVar ct)
-                    (EvDict (iiDictOrigin instanceInfo) (iiDictName instanceInfo) typeArgs (map (EvVarTerm . ctEvVar) wanteds))
-                  pure (Just wanteds)
+                  settled <- settleOpenHeadKinds subst (iiHead instanceInfo) args
+                  if not settled
+                    then pure Nothing
+                    else do
+                      let context = map (applySubstPred subst) (iiContext instanceInfo)
+                          typeArgs = map (applySubst subst . TcTyVar) (iiTyVars instanceInfo)
+                      wanteds <- mapM part context
+                      bindEvidence
+                        (ctEvVar ct)
+                        (EvDict (iiDictOrigin instanceInfo) (iiDictName instanceInfo) typeArgs (map (EvVarTerm . ctEvVar) wanteds))
+                      pure (Just wanteds)
             _ -> pure Nothing
         _ -> pure Nothing
     _ -> pure Nothing

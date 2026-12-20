@@ -114,6 +114,7 @@ proveFromEqualitiesDirect equalities left right
       kinds <- getKinds
       kindEnv <- getKindLookup
       kindEqualities <- concat <$> mapM (\(a, b, _) -> givenKindEqualities (a, b)) equalities
+      let kindRewrites = [(a, b) | (a, b, _) <- equalities] <> kindEqualities
       let context = KindContext kinds kindEnv Nothing
       closed <- closeWithProjections context vertices graph
       let closedComponents = components closed
@@ -157,7 +158,7 @@ proveFromEqualitiesDirect equalities left right
           case connectedProof expandedClosed (components expandedClosed) left right of
             Just proof -> pure (Just proof)
             Nothing
-              | null kindEqualities -> pure Nothing
+              | null kindRewrites -> pure Nothing
               | otherwise -> do
                   -- A kind argument can also be equal by a kind equality
                   -- of the givens, which has no evidence (see
@@ -165,7 +166,12 @@ proveFromEqualitiesDirect equalities left right
                   -- when all other rules fail. A proof that a projection
                   -- of a given gives must take precedence, because the
                   -- System FC lint checks the kinds of its endpoints.
-                  let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindEqualities))
+                  --
+                  -- The rewrite uses the equalities that
+                  -- 'Aihc.Tc.Kind.refineGivenKind' uses: a given equality
+                  -- of kind variables, as @k ~ (a -> r)@ of a GADT match,
+                  -- also equates two kinds.
+                  let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindRewrites))
                   lenientClosed <- closeWithProjections lenient expandedVertices expandedClosed
                   pure (connectedProof lenientClosed (components lenientClosed) left right)
     -- A projection only adds an edge when its two outer types are
@@ -271,11 +277,17 @@ typeMentionsMetaUnique unique = go
 -- arguments give then change too, as the @t@ of @TMessage \@f \@t m@, and
 -- they need a proof. The proof comes from a given kind equality, as
 -- @Method f t ~ Method f 'Notification@, or from one of its arguments.
--- An application that keeps its kind arguments keeps them.
+-- An application that keeps its kind arguments gets the kind arguments
+-- that the rewritten arguments give. A kind argument that the arguments
+-- do not give, as a kind that only the result kind has, stays.
 rewriteTyConArguments :: KindContext -> [(TcType, TcType, Coercion)] -> TyCon -> [TcType] -> [TcType] -> [TcType] -> [Coercion] -> (TcType, Coercion)
 rewriteTyConArguments context rules constructor kindArguments arguments rewritten proofs
   | tyConKeepsKindArguments constructor && not (null kindArguments) =
-      (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
+      case kindArgumentProofs context proveKind constructor arguments rewritten of
+        Just kindProofs@(_ : _)
+          | length kindProofs == length kindArguments ->
+              (TcTyConApp constructor (rewrittenKindArguments context constructor kindArguments rewritten) rewritten, tyConAppCongruence constructor arguments proofs (zipWith carriedProof kindArguments kindProofs))
+        _ -> (TcTyConApp constructor kindArguments rewritten, tyConAppCongruence constructor arguments proofs (map Refl kindArguments))
   | otherwise =
       case kindArgumentProofs context proveKind constructor arguments rewritten of
         Just [] -> (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
@@ -285,6 +297,13 @@ rewriteTyConArguments context rules constructor kindArguments arguments rewritte
         -- reflexive kind proofs, as before the kind arguments had proofs.
         Nothing -> (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
   where
+    -- A reflexive kind proof keeps the kind that the application carries.
+    -- A kind argument that no side determines gets the proof 'Refl' of the
+    -- scheme binder, and 'rewrittenKindArguments' keeps the carried kind.
+    carriedProof carried proof =
+      case proof of
+        Refl {} -> Refl carried
+        _ -> proof
     proveKind left right
       | sameType left right = Just (Refl left)
       | otherwise =
@@ -988,9 +1007,15 @@ congruence context prove left right =
         length leftArgs == length rightArgs,
         not (null leftKinds),
         length leftKinds == length rightKinds ->
-          TyConAppCo leftCon leftArgs
-            <$> traverse (uncurry prove) (zip leftArgs rightArgs)
-            <*> traverse (uncurry keptKindProof) (zip leftKinds rightKinds)
+          -- An application with more arguments than the arity of a
+          -- family, as @P (P h) f ~ P h f@, can need the proof of its
+          -- prefix @P (P h) ~ P h@. Thus the application congruence is
+          -- the second choice, as for a bare constructor.
+          ( tyConAppCongruence leftCon leftArgs
+              <$> traverse (uncurry prove) (zip leftArgs rightArgs)
+              <*> traverse (uncurry keptKindProof) (zip leftKinds rightKinds)
+          )
+            <|> applicationCongruence
     (TcTyCon leftCon leftArgs, TcTyCon rightCon rightArgs)
       | leftCon == rightCon,
         length leftArgs == length rightArgs ->
@@ -999,7 +1024,7 @@ congruence context prove left right =
           case kindArgumentProofs context prove leftCon leftArgs rightArgs of
             Nothing -> Nothing
             Just kindProofs ->
-              (TyConAppCo leftCon leftArgs <$> traverse (uncurry prove) (zip leftArgs rightArgs) <*> pure kindProofs)
+              (tyConAppCongruence leftCon leftArgs <$> traverse (uncurry prove) (zip leftArgs rightArgs) <*> pure kindProofs)
                 <|> applicationCongruence
     _ -> applicationCongruence
   where
@@ -1065,6 +1090,20 @@ kindArgumentProofs (KindContext kinds kindEnv refineKind) prove tyCon leftArgs r
         (Just leftKind, Nothing) -> Just (Refl leftKind)
         (Nothing, Just rightKind) -> Just (Refl rightKind)
         _ -> Just (Refl (TcTyVar tyVar))
+
+-- | The kind arguments of an application whose arguments a rewrite
+-- changed. A kind argument that the new arguments give takes that kind.
+-- Another kind argument stays.
+rewrittenKindArguments :: KindContext -> TyCon -> [TcType] -> [TcType] -> [TcType]
+rewrittenKindArguments (KindContext kinds kindEnv _) tyCon kindArguments arguments =
+  case (kindEnv (tyConKey tyCon), typeApplicationKindsWith kinds kindEnv tyCon arguments Nothing) of
+    (Just (ForAll quantified _ _), Right checked)
+      | length quantified == length kindArguments ->
+          let open = Set.fromList (concatMap (argumentKindVariablesWith kindEnv) arguments)
+              determined kind = not (any (`Set.member` open) (typeVariableUniques kind))
+              given = Map.filter determined (tcInvisibleKindSubstitution checked)
+           in zipWith (\tyVar kind -> fromMaybe kind (Map.lookup (tvUnique tyVar) given)) quantified kindArguments
+    _ -> kindArguments
 
 -- | A reflexive proof of two kinds that the kind equalities of the givens
 -- make equal. The given @v ~~ v'@ with @v :: k -> TYPE rep@ and @v' ::

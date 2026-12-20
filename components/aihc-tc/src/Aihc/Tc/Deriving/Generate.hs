@@ -1816,12 +1816,18 @@ genericContainerRep gen field =
 -- The result is 'Nothing' when a kind has no source syntax.
 genericKindBinders :: Gen -> DataTypeInfo -> Maybe [TyVarBinder]
 genericKindBinders gen dataType = do
+  let tyVars = dtiTyVars dataType
   headArguments <-
     case tcDerivingHeadTypes (genPlan gen) of
-      [TcTyCon _ arguments] -> Just arguments
+      -- A partial application that keeps its kind arguments comes from a
+      -- standalone header, as @Generic1 (Biff p f g a)@ in bifunctors. Its
+      -- context can fix a kind variable: @Functor (p (f a))@ gives @k1 :=
+      -- Type@. The binders below do not see the context, thus they would
+      -- make @k1@ rigid. This header gets no instance yet.
+      [TcTyConApp _ kindArguments arguments]
+        | null kindArguments || length arguments == length tyVars -> Just arguments
       _ -> Nothing
-  let tyVars = dtiTyVars dataType
-      headTyVars = take (length headArguments) tyVars
+  let headTyVars = take (length headArguments) tyVars
       omittedTyVars = drop (length headArguments) tyVars
       generic1 = stockClassMethodsOf (tcDerivingClassName (genPlan gen)) == Just StockGeneric1Methods
   guard (length headArguments == length tyVars || (generic1 && length omittedTyVars == 1))

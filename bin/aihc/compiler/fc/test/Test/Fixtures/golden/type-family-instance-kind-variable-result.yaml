@@ -33,7 +33,7 @@ expected: |-
 
   pub type 1.tApply (k : sType) (l : sType) (t : tFunction k l → sType) (u : k) :: l @N @N @N @N {}
 
-  axiom 1.$ax$Apply$Constant1$x$y (x : sType) (_ : sType) (y : _) : tApply _ sType (tConstant1 _ sType x) y ~N x
+  axiom 1.$ax$Apply$Constant1$x$y (x : sType) (k0 : sType) (y : k0) : tApply k0 sType (tConstant1 k0 sType x) y ~N x
 status: pass
 reason: >-
   A partial application of a data type with a kind signature keeps its kind

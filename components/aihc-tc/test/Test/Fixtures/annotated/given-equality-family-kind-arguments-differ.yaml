@@ -24,7 +24,7 @@ annotated:
   -- kind r, which the signature generalizes. GHC rejects this program.
   g :: forall k (f :: k -> Type) (t :: k). (ApplyTyCon :: (k -> Type) -> (k ~> Type)) ~ Aux => Proxy (Apply (ApplyTyCon f) t) -> Proxy (f t)
   g x = x
-        └─ error: unsolved constraint Proxy (Apply (ApplyTyCon f) t) ~ Proxy (f t)
+        └─ error: expression has type Proxy (Apply (ApplyTyCon f) t), but expected Proxy (f t) from the type signature for g
 extensions:
 - DataKinds
 - PolyKinds

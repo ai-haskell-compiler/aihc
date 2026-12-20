@@ -15,6 +15,7 @@ module Aihc.Tc.Evidence
 
     -- * Coercions
     Coercion (..),
+    tyConAppCongruence,
   )
 where
 
@@ -166,3 +167,23 @@ data Coercion
   | -- | Type family / newtype axiom instantiation (future).
     AxiomInstCo !TcAxiomKey ![TcType]
   deriving (Eq, Ord, Show, Read)
+
+-- | The congruence of a type constructor application. When each part is
+-- reflexive, the proof is one reflexive proof of the application. The
+-- System FC form of a partial application, as @M1 (K1 a)@, is then one
+-- reflexive proof and not one application proof for each part and each
+-- kind argument.
+tyConAppCongruence :: TyCon -> [TcType] -> [Coercion] -> [Coercion] -> Coercion
+tyConAppCongruence tyCon arguments argumentProofs kindProofs =
+  case (traverse reflexiveType argumentProofs, traverse reflexiveType kindProofs) of
+    (Just _, Just [])
+      -- A saturated application of a constructor that keeps its kind
+      -- arguments must name them, thus only a bare form is built here.
+      | not (tyConKeepsKindArguments tyCon) || length arguments < tyConArity tyCon -> Refl (TcTyConApp tyCon [] arguments)
+    (Just _, Just kinds@(_ : _))
+      | tyConKeepsKindArguments tyCon -> Refl (TcTyConApp tyCon kinds arguments)
+    _ -> TyConAppCo tyCon arguments argumentProofs kindProofs
+  where
+    reflexiveType proof = case proof of
+      Refl ty -> Just ty
+      _ -> Nothing

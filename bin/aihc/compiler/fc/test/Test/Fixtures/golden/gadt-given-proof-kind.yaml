@@ -38,6 +38,6 @@ expected: |-
   pub val 1.vsame :: ∀(k0 : sType) (xs : t[] k0). tShape k0 xs → tShape k0 xs
     = Λ(k0 : sType) (xs : t[] k0). λ(x : tShape k0 xs).
       let! cShapeNil ($co : xs ~ c[] k0) = x;
-      (cShapeNil @k0 @(c[] k0) (coercion (refl (c[] k0)))) ▷ sym (tycon-co tShape (refl k0) ($co))
+      (cShapeNil @k0 @(c[] k0) (coercion (refl (c[] k0)))) ▷ tycon-co tShape (refl k0) (sym ($co))
 status: pass
 reason: 'The result ShapeNil gets the kind k of xs. The given xs ~ [] proves Shape [] ~ Shape xs up to kinds, and the proof now also unifies the open kind. Before the fix, the kind defaulted and the System FC lint rejected the cast.'
