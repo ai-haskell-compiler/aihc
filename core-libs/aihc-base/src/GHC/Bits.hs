@@ -16,7 +16,6 @@ import GHC.Exception.Type (overflowException)
 import GHC.Int (Int (..), Int16 (..), Int32 (..), Int64 (..), Int8 (..))
 import GHC.Internal.Integer
   ( Integer,
-    compareInteger#,
     integerAnd,
     integerBit#,
     integerComplement,
@@ -332,11 +331,29 @@ countBits value index width total =
 -- Return 'Nothing' if the value does not fit in the result type.
 toIntegralSized :: (Integral a, Integral b, Bits a, Bits b) => a -> Maybe b
 toIntegralSized value =
-  case fromIntegral value of
-    converted ->
-      case compareInteger# (toInteger value) (toInteger converted) of
-        0# -> Just converted
-        _ -> Nothing
+  case fitsBelow && fitsAbove of
+    True -> Just converted
+    False -> Nothing
+  where
+    -- As in GHC, compare the value with the bounds of the target type
+    -- before the conversion. The conversion of a value that does not fit
+    -- can fail: 'fromIntegral' of a negative value to 'Natural' throws an
+    -- underflow. 'isSigned' and 'bitSizeMaybe' do not read their argument.
+    converted = fromIntegral value
+    integer = toInteger value
+    signed = isSigned converted
+    fitsBelow =
+      case (signed, bitSizeMaybe converted) of
+        (False, _) -> integer >= 0
+        (True, Nothing) -> True
+        (True, Just bits) -> integer >= negate (powerOfTwo (bits - 1))
+    fitsAbove =
+      case bitSizeMaybe converted of
+        Nothing -> True
+        Just bits
+          | signed -> integer < powerOfTwo (bits - 1)
+          | True -> integer < powerOfTwo bits
+    powerOfTwo (I# exponent) = integerBit# exponent
 
 undefinedBitSize :: a -> Int
 undefinedBitSize _ = errorWithoutStackTrace "Data.Bits.bitSize: the type has no fixed size"
