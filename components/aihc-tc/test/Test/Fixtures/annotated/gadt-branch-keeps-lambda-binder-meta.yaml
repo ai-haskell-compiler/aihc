@@ -1,0 +1,23 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  {-# LANGUAGE LambdaCase #-}
+  module Test where
+  data a :~: b where
+    Refl :: a :~: a
+  data Void
+  data Decision a = Proved a | Disproved (a -> Void)
+  data Box a = Box a
+  decideBox :: Decision (n :~: m) -> Decision (Box n :~: Box m)
+  decideBox d =
+    (\x -> case x of
+      Disproved contra -> Disproved (\case Refl -> contra Refl)
+      Proved Refl -> Proved Refl)
+      d
+typechecks: [true]
+status: pass
+reason: >-
+  A GADT branch does not fix the type of an enclosing lambda or case binder.
+  The type of contra is unknown in the branch of Refl. The application gives
+  it later, and the given of Refl then proves the use of contra.
