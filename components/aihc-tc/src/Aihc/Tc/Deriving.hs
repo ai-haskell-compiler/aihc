@@ -23,6 +23,7 @@ import Aihc.Tc.Deriving.StockClass (StockMethods (..), stockClassMethodsOf)
 import Aihc.Tc.Deriving.Strategy (checkDerivingStrategy, defaultStockFallback, isAutomaticTypeableClass)
 import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
+import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas)
 import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkSurfaceType, defaultKindMetas, freeTypeVars, freshKindMeta, instanceHeadArguments, makeParamEnv, surfaceContextToPreds, takeVisibleArgumentKinds, tcTypeKind, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
@@ -32,7 +33,7 @@ import Aihc.Tc.Syntax
     Decl (..),
     DerivingClause (..),
     DerivingStrategy (..),
-    Extension,
+    Extension (..),
     ForallTelescope (..),
     ForallVis (..),
     Name (..),
@@ -53,7 +54,7 @@ import Aihc.Tc.TypeScheme (schemeToType)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (defaultPredKinds, defaultTyVarKinds, defaultTypeKinds, zonkTyVar, zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, zipWithM, zipWithM_, (<=<))
+import Control.Monad (filterM, when, zipWithM, zipWithM_, (<=<))
 import Data.List (nub, (\\))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, listToMaybe)
@@ -448,6 +449,12 @@ checkStandaloneDerivingPlan extensions writtenDecl =
                 Just info -> pure (if dfiiIsNewtype info then NewtypeTyCon else DataTyCon)
                 Nothing -> standaloneTargetFlavor checkedHead
               checkedStrategy <- checkDerivingStrategy extensions targetFlavor className (ciOrigin classInfo) tvEnv targetKind classSpan (standaloneDerivingStrategy derivingDecl)
+              -- With PolyKinds, the instance checker generalizes each open
+              -- kind of the header that the user wrote, as GHC does. The plan
+              -- generalizes the same kinds, so that the via type keeps the
+              -- kind variables of the head and does not default them.
+              when (PolyKinds `elem` extensions) $
+                generalizeKindMetas AllKindMetas (map paramTyVar params)
               tyVars <- mapM (defaultTyVarKinds . paramTyVar) params
               headTypes <- mapM defaultTypeKinds checkedHead
               context <- mapM defaultPredKinds checkedContext

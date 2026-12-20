@@ -75,6 +75,7 @@ library
     Aihc.Tc.Finalize
     Aihc.Tc.FunDep
     Aihc.Tc.Generalize
+    Aihc.Tc.KindGeneralize
     Aihc.Tc.Generate.Decl
     Aihc.Tc.Generate.Expr
     Aihc.Tc.Generate.PatternBranch

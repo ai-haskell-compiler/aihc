@@ -1,0 +1,24 @@
+extensions:
+- DerivingVia
+- StandaloneDeriving
+- PolyKinds
+- KindSignatures
+modules:
+- |
+  {-# LANGUAGE DerivingVia, StandaloneDeriving, PolyKinds, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  -- The parameters r and m are poly-kinded: r :: k and m :: k -> Type.
+  newtype Cont r m a = Cont ((a -> m r) -> m r)
+  class Ready f
+  instance Ready (Cont r m)
+  class Inv f where
+    inv :: f a -> f a
+  newtype W f a = W (f a)
+  instance Ready f => Inv (W f) where
+    inv x = x
+  -- The via type fixes m :: Type -> Type. The head alone does not.
+  deriving via W (Cont r (m :: Type -> Type)) instance Inv (Cont r m)
+typechecks: [true]
+reason: the kinds that the via type fixes are also the kinds of the derived instance head
+status: pass

@@ -252,8 +252,9 @@ generatePlan kinds references primPackage unlifted origin sourceDecl plan =
     -- clause renders its checked head and inferred context.
     instanceHeader context =
       case sourceDecl of
-        DeclStandaloneDeriving derivingDecl ->
-          pure (Just (standaloneDerivingForall derivingDecl, standaloneDerivingContext derivingDecl, standaloneDerivingHead derivingDecl))
+        DeclStandaloneDeriving derivingDecl -> do
+          binders <- standaloneViaBinders plan
+          pure (Just (fromMaybe (standaloneDerivingForall derivingDecl) binders, standaloneDerivingContext derivingDecl, standaloneDerivingHead derivingDecl))
         _ -> do
           kindBinders <- openKindBinders plan context
           writtenKinds <- familyArgumentKinds plan
@@ -308,6 +309,38 @@ openKindBinders plan context = do
               Just kindType <- [kindVariable unique]
             ]
         )
+
+-- | The binders of a standalone deriving via header, with the kinds of the
+-- plan.
+--
+-- The instance checker reads the header that the user wrote again, but
+-- not the via type. The via type can fix a kind of the head, as the @m ::
+-- Type -> Type@ of @deriving via WrappedFunctor (ContT r (m :: Type ->
+-- Type)) instance Inply (ContT r m)@. Without the via type, the checker
+-- generalizes @m@ to @k -> Type@, and the head does not agree with the via
+-- type. Thus the header binds each parameter with its kind in the plan.
+-- A kind variable of the plan gets a binder first, with a name that no
+-- parameter has. A kind without source syntax keeps the header as the user
+-- wrote it.
+standaloneViaBinders :: TcDerivingPlan -> TcM (Maybe [TyVarBinder])
+standaloneViaBinders plan =
+  case tcDerivingStrategy plan of
+    TcDerivingVia {} -> do
+      kinds <- mapM (zonkKind . tvKind) parameters
+      let parameterUniques = map tvUnique parameters
+          kindVariables = nubByUnique [variable | kind <- kinds, variable <- typeTyVars kind, tvUnique variable `notElem` parameterUniques]
+          freshNames = filter (`notElem` map tvName parameters) [T.pack ("k" <> show index) | index <- [0 :: Int ..]]
+          renamed = zipWith (\variable name -> mkTyVarId name (tvUnique variable) (tvKind variable)) kindVariables freshNames
+          renaming = Map.fromList [(tvUnique variable, TcTyVar variable) | variable <- renamed]
+          binder name kind = TyVarBinder noSourceSpan name kind TyVarBSpecified TyVarBVisible
+      pure $ do
+        guard (all (null . kindMetas) kinds)
+        kindTypes <- mapM (surfaceType Nothing . applySubst renaming) kinds
+        pure ([binder (tvName variable) Nothing | variable <- renamed] <> zipWith (\parameter kind -> binder (tvName parameter) (Just kind)) parameters kindTypes)
+    _ -> pure Nothing
+  where
+    parameters = tcDerivingTyVars plan
+    nubByUnique = foldr (\variable rest -> variable : filter ((/= tvUnique variable) . tvUnique) rest) []
 
 -- | The kinds that the header of a derived data family instance must write
 -- on its parameters.
