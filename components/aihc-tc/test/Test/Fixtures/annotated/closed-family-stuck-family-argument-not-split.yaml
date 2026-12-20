@@ -1,0 +1,18 @@
+extensions: [DataKinds, KindSignatures, PolyKinds, ScopedTypeVariables, TypeFamilies]
+modules:
+  - |
+    {-# LANGUAGE DataKinds, KindSignatures, PolyKinds, ScopedTypeVariables, TypeFamilies, NoImplicitPrelude #-}
+    module Test where
+    import GHC.Types (Bool (..), Type)
+    data Proxy (a :: k) = Proxy
+    data Maybe a = Nothing | Just a
+    type family F a :: Type -> Type
+    type instance F Bool = Maybe
+    type family IsApp (f :: k) :: Bool where
+      IsApp (f x) = 'True
+      IsApp _ = 'False
+    probe :: forall s. Proxy s -> Proxy (IsApp (F s)) -> Proxy 'True
+    probe _ p = p
+typechecks: [false]
+status: pass
+reason: A stuck family application F s is not an application of F. Thus the pattern f x does not match it, and IsApp (F s) stays stuck. For F Bool, the family reduces to 'False.

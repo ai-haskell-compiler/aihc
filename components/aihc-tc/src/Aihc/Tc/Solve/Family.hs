@@ -526,6 +526,7 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
           -- of @first-class-families@. The kinds of the patterns are
           -- costly, so they are computed only for an equation that matches.
           | Just argumentSubstitution <- matchTypes patterns arguments,
+            not (or (zipWith (splitsFamilyApplication family) patterns arguments)),
             Just patternKinds <- traverse kindOf patterns,
             Just kindSubstitution <- matchTypes patternKinds argumentKinds,
             Just targetKindSubstitution <- matchTargetKinds equation,
@@ -635,6 +636,34 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
       matchTypes (take (length extraKinds) (argumentKindsOf resultKind)) extraKinds
     argumentKindsOf (TcFunTy argument result) = argument : argumentKindsOf result
     argumentKindsOf _ = []
+
+-- | Whether a match of a pattern against a type takes a saturated type
+-- family application apart. The match does that when an application
+-- pattern @f x@ meets @F s@ with a family @F@: then @f@ gets the bare @F@.
+-- A family application is not an application of its head. It is equal to
+-- the type that it reduces to. Thus the equation does not match it, as in
+-- GHC. In @Defined (f x) = Defined f@, the stuck @Defined (F s0)@ must not
+-- reduce to @Defined F@.
+splitsFamilyApplication :: (TyCon -> Bool) -> TcType -> TcType -> Bool
+splitsFamilyApplication family = go
+  where
+    go patternType target =
+      case (patternType, target) of
+        (TcAppTy {}, TcTyConApp targetTyCon _ targetArguments@(_ : _))
+          | family targetTyCon && length targetArguments <= tyConArity targetTyCon -> True
+        (TcAppTy function argument, TcTyConApp targetTyCon targetKindArguments targetArguments)
+          | Just (initial, final) <- unsnoc targetArguments ->
+              go function (TcTyConApp targetTyCon targetKindArguments initial) || go argument final
+        (TcTyConApp tyCon kindArguments arguments, TcAppTy targetFunction targetArgument)
+          | Just (initial, final) <- unsnoc arguments ->
+              go (TcTyConApp tyCon kindArguments initial) targetFunction || go final targetArgument
+        (TcTyConApp tyCon _ arguments, TcTyConApp targetTyCon _ targetArguments)
+          | tyCon == targetTyCon -> or (zipWith go arguments targetArguments)
+        (TcAppTy function argument, TcAppTy targetFunction targetArgument) ->
+          go function targetFunction || go argument targetArgument
+        (TcFunTy argument result, TcFunTy targetArgument targetResult) ->
+          go argument targetArgument || go result targetResult
+        _ -> False
 
 -- | Whether two equations of a closed family are compatible, as in GHC.
 -- The equations are compatible when their left sides are apart, or when
