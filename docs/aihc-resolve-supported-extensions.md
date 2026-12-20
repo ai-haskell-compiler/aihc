@@ -2,8 +2,8 @@
 
 ## Summary
 
-- Total Extensions: 35
-- Supported: 35
+- Total Extensions: 36
+- Supported: 36
 - In Progress: 0
 
 ## Extension Status
@@ -18,7 +18,7 @@
 | DuplicateRecordFields     |   🟢    | 4/4           |
 | ExistentialQuantification |   🟢    | 1/1           |
 | ExplicitForAll            |   🟢    | 1/1           |
-| ExplicitNamespaces        |   🟢    | 11/11         |
+| ExplicitNamespaces        |   🟢    | 12/12         |
 | ExtendedLiterals          |   🟢    | 1/1           |
 | GADTs                     |   🟢    | 11/11         |
 | ImplicitParams            |   🟢    | 2/2           |
@@ -40,8 +40,9 @@
 | StaticPointers            |   🟢    | 1/1           |
 | TemplateHaskell           |   🟢    | 1/1           |
 | TemplateHaskellQuotes     |   🟢    | 3/3           |
+| TypeData                  |   🟢    | 1/1           |
 | TypeFamilies              |   🟢    | 14/14         |
-| TypeOperators             |   🟢    | 11/11         |
+| TypeOperators             |   🟢    | 12/12         |
 | UnboxedSums               |   🟢    | 1/1           |
 | UnboxedTuples             |   🟢    | 1/1           |
 | ViewPatterns              |   🟢    | 2/2           |
