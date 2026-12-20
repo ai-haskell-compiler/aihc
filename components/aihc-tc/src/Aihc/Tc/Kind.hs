@@ -21,6 +21,7 @@ module Aihc.Tc.Kind
     freshKindMeta,
     bindKindMeta,
     classPredicateArgKinds,
+    checkClassArguments,
     makeParamEnv,
     makeParamEnvWith,
     sigToScheme,
@@ -1342,10 +1343,19 @@ kindedTyConUse info = do
       -- does not always give them: @SomeMethod (SCustom p)@ leaves them
       -- open, and they default to @Any@. See
       -- @docs/design/tc-kind-arguments.md@.
+      --
+      -- A class keeps them when its kind has a visible dependent binder, as
+      -- the @k1@ and @k2@ of @class ToListT2 k1 k2 (ss :: [(k1, k2)])@.
+      -- The application then gives each binder its argument (see
+      -- 'bindVisibleDependentArgument'). A class predicate does not keep
+      -- them: the binders are also its visible arguments.
       keeps =
         not (null kindArguments)
-          && tciFlavor info `elem` [DataTyCon, NewtypeTyCon, DataFamilyTyCon, TypeFamilyTyCon]
-          && hasInvisibleKindVariable (tciKindScheme info)
+          && ( ( tciFlavor info `elem` [DataTyCon, NewtypeTyCon, DataFamilyTyCon, TypeFamilyTyCon]
+                   && hasInvisibleKindVariable (tciKindScheme info)
+               )
+                 || (tciFlavor info == ClassTyCon && not (null (visibleDependentBinders (tciKindScheme info))))
+             )
       tyCon = setTyConKeepsKindArguments keeps (tciTyCon info)
   pure (kindedTyCon tyCon kindArguments, instType instantiation)
 
@@ -2485,6 +2495,32 @@ surfacePredToPreds tvEnv ty = do
     Nothing -> do
       emitError (surfaceTypeSpan ty) (OtherError ("invalid class predicate: " <> show ty))
       pure []
+
+-- | Check the arguments of a class in an instance head, as the arguments
+-- of a type application. A visible dependent binder of the class kind
+-- gets its argument before the next argument is checked: in @instance
+-- ToListT2 k1 k2 '[]@ of @class ToListT2 k1 k2 (ss :: [(k1, k2)])@, the
+-- argument @'[]@ has the kind @[(k1, k2)]@.
+checkClassArguments :: TvKindEnv -> Name -> [Type] -> TcM [TcType]
+checkClassArguments tvEnv className arguments = do
+  mInfo <- lookupResolvedTyCon className
+  case mInfo of
+    Nothing -> do
+      argKinds <- classPredicateArgKinds className (length arguments)
+      zipWithM (checkSurfaceType tvEnv) arguments argKinds
+    Just info -> do
+      (function, kind) <- kindedTyConUse info
+      reverse . snd <$> foldM checkArgument ((function, kind), []) arguments
+  where
+    checkArgument ((function, kind), checked) argument = do
+      kinds <- getKinds
+      kind' <- zonkKind kind
+      let (argumentKind, resultKind) = case kind' of
+            KFun parameter result -> (parameter, result)
+            _ -> (typeKind kinds, kind')
+      argumentType <- checkSurfaceType tvEnv argument argumentKind
+      bindVisibleDependentArgument function argumentType
+      pure ((mkAppTy function argumentType, resultKind), argumentType : checked)
 
 classPredicateArgKinds :: Name -> Int -> TcM [TcType]
 classPredicateArgKinds className argCount = do

@@ -1,0 +1,76 @@
+extensions: [GADTs, DataKinds, PolyKinds, RankNTypes, KindSignatures, MultiParamTypeClasses, FlexibleInstances, UndecidableInstances, TypeOperators]
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, RankNTypes, KindSignatures, MultiParamTypeClasses, FlexibleInstances, UndecidableInstances, TypeOperators #-}
+  module Test where
+  import GHC.Types (Type)
+  data PL (t :: k -> Type) (ss :: [k]) where
+    Nil :: PL t '[]
+    (:**) :: t s -> PL t ss -> PL t (s ': ss)
+  class ToListT2 k1 k2 (ss :: [(k1, k2)]) where
+    toListT2 :: (forall (s1 :: k1) (s2 :: k2) . t '(s1, s2) -> a) -> PL t ss -> [a]
+  instance ToListT2 k1 k2 '[] where toListT2 _ Nil = []
+  instance ToListT2 k1 k2 ss => ToListT2 k1 k2 ('(s1, s2) ': ss) where
+    toListT2 f (x :** xs) = f x : toListT2 f xs
+status: pass
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [2.c(,)] 2.tTuple2 :: ∀(a1 : sType) (a2 : sType). sType;
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    2.c(,) :: ∀(a1 : sType) (a2 : sType). a1 → a2 → tTuple2 a1 a2;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tPL (k : sType) (t : k → sType) (ss : t[] k) :: sType {
+    pub 1.cNil :: ∀(k : sType) (t : k → sType) (ss : t[] k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (ss ~ c[] k) (tPL k t ss);
+    pub 1.c:** :: ∀(k : sType) (t : k → sType) (ss : t[] k) (s : k) (ss{1} : t[] k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (ss ~ c: k s ss{1}) (t s → tPL k t ss{1} → tPL k t ss)
+  }
+
+  pub type 1.t$Dict$ToListT2 (k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) :: sType {}
+
+  axiom 1.$ax$Dict$ToListT2 (k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) : t$Dict$ToListT2 k1 k2 ss ~R ∀(t : tTuple2 k1 k2 → sType) (a : sType). (∀(s1 : k1) (s2 : k2). t (c(,) k1 k2 s1 s2) → a) → tPL (tTuple2 k1 k2) t ss → t[] a
+
+  pub val 1.vtoListT2 :: ∀(k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) (t : tTuple2 k1 k2 → sType) (a : sType). t$Dict$ToListT2 k1 k2 ss → (∀(s1 : k1) (s2 : k2). t (c(,) k1 k2 s1 s2) → a) → tPL (tTuple2 k1 k2) t ss → t[] a
+    = Λ(k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) (t : tTuple2 k1 k2 → sType) (a : sType).
+    λ($dToListT2 : t$Dict$ToListT2 k1 k2 ss).
+      ($dToListT2 ▷ axiom-co $ax$Dict$ToListT2 @k1 @k2 @ss) @t @a
+
+  pub val 1.v$fToListT2k1k2[]$GHC.Types :: ∀(k1 : sType) (k2 : sType). t$Dict$ToListT2 k1 k2 (c[] (tTuple2 k1 k2))
+    = Λ(k1 : sType) (k2 : sType).
+      (v$fToListT2k1k2[]$GHC.Types$ctoListT2 @k1 @k2) ▷ sym (axiom-co $ax$Dict$ToListT2 @k1 @k2 @(c[] (tTuple2 k1 k2)))
+
+  val 1.v$fToListT2k1k2[]$GHC.Types$ctoListT2 :: ∀(k1 : sType) (k2 : sType) (t : tTuple2 k1 k2 → sType) (a : sType). (∀(s1 : k1) (s2 : k2). t (c(,) k1 k2 s1 s2) → a) → tPL (tTuple2 k1 k2) t (c[] (tTuple2 k1 k2)) → t[] a
+    = Λ(k1 : sType) (k2 : sType) (t : tTuple2 k1 k2 → sType) (a : sType).
+    λ(unused x : ∀(s1 : k1) (s2 : k2). t (c(,) k1 k2 s1 s2) → a) (y : tPL (tTuple2 k1 k2) t (c[] (tTuple2 k1 k2))).
+      let! cNil (unused $co : c[] (tTuple2 k1 k2) ~ c[] (tTuple2 k1 k2)) = y;
+      c[] @a
+
+  pub val 1.v$fToListT2k1k2:(,)s1s2ss$GHC.Types :: ∀(k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) (s1 : k1) (s2 : k2). t$Dict$ToListT2 k1 k2 ss → t$Dict$ToListT2 k1 k2 (c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss)
+    = Λ(k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) (s1 : k1) (s2 : k2). λ($dToListT2 : t$Dict$ToListT2 k1 k2 ss).
+      (v$fToListT2k1k2:(,)s1s2ss$GHC.Types$ctoListT2 @k1 @k2 @ss @s1 @s2 $dToListT2) ▷ sym (axiom-co $ax$Dict$ToListT2 @k1 @k2 @(c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss))
+
+  val 1.v$fToListT2k1k2:(,)s1s2ss$GHC.Types$ctoListT2 :: ∀(k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) (s1 : k1) (s2 : k2). t$Dict$ToListT2 k1 k2 ss → (∀(t : tTuple2 k1 k2 → sType) (a : sType). (∀(s1{1} : k1) (s2{1} : k2). t (c(,) k1 k2 s1{1} s2{1}) → a) → tPL (tTuple2 k1 k2) t (c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss) → t[] a)
+    = Λ(k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) (s1 : k1) (s2 : k2). λ($dToListT2 : t$Dict$ToListT2 k1 k2 ss).
+    Λ(t : tTuple2 k1 k2 → sType) (a : sType). λ(x : ∀(s1{1} : k1) (s2{1} : k2). t (c(,) k1 k2 s1{1} s2{1}) → a)
+    (y : tPL (tTuple2 k1 k2) t (c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss)).
+      let! c:** @(s : tTuple2 k1 k2) @(ss{1} : t[] (tTuple2 k1 k2)) ($co : c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss ~ c: (tTuple2 k1 k2) s ss{1}) (x{1} : t s) (xs : tPL (tTuple2 k1 k2) t ss{1}) =
+        y;
+      c: @a (x @s1 @s2 (x{1} ▷ app-co (refl t) (nth-co 1 (sym ($co))))) (vtoListT2 @k1 @k2 @ss{1} @t @a ($dToListT2 ▷ tycon-co t$Dict$ToListT2 (refl k1) (refl k2) (nth-co 0 ($co))) (Λ(s1{1} : k1)
+      (s2{1} : k2).
+        x @s1{1} @s2{1}) xs)
