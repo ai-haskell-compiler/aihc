@@ -41,7 +41,7 @@ module Aihc.Tc.Kind
     hasPendingSynonymResult,
     tyConKindFromParams,
     tyConKindFromParamsWith,
-    declaredResultKind,
+    inlineDeclaredKind,
     runtimeRepOrLifted,
     tcTypeKind,
     kindedTyConAt,
@@ -1640,8 +1640,8 @@ tyConKindFromParams = tyConKindFromParamsWith Map.empty
 -- kind quantifies and the marks of its visible dependent binders. In @data
 -- D :: forall (n :: Name) -> forall (ks :: Params n). Proxy ks -> Type@,
 -- the binder @n@ is a visible argument of @D@, and @ks@ is not.
-declaredResultKind :: TvKindEnv -> [ParamInfo] -> Maybe Type -> TcM ([TyVarId], [Pred], TcType)
-declaredResultKind outerEnv params maybeResultKind =
+inlineDeclaredKind :: TvKindEnv -> [ParamInfo] -> Maybe Type -> TcM ([TyVarId], [Pred], TcType)
+inlineDeclaredKind outerEnv params maybeResultKind =
   case maybeResultKind of
     Just resultKind
       | hasVisibleForall resultKind -> do
