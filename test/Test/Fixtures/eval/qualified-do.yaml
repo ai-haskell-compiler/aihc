@@ -14,5 +14,5 @@ output: |
   True
 expression: |
   result
-status: xfail
+status: pass
 reason: The type checker accepts a qualified do block.

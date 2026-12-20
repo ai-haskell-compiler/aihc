@@ -13,5 +13,5 @@ output: |
   True
 expression: |
   result
-status: xfail
-reason: QualifiedDo must use the operations from the named module. The type checker rejects the qualified do expression.
+status: pass
+reason: A qualified do block takes its methods from the Prelude qualifier.
