@@ -69,7 +69,8 @@ trap 'rm -rf "$work"' EXIT
 
 # A release must not read the checkout.
 unset AIHC_CORE_LIBS_ROOT
-cp "$source" "$work/Main.hs"
+# An example can have more modules beside Main.hs.
+cp "$repo_root/examples/$example"/*.hs "$work/"
 cd "$work"
 
 echo "Building examples/$example with $aihc for $target"
