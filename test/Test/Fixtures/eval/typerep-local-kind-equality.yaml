@@ -1,0 +1,26 @@
+extensions: [GADTs, TypeApplications, ScopedTypeVariables, TypeOperators]
+modules:
+  - |
+    {-# LANGUAGE GADTs, TypeApplications, ScopedTypeVariables, TypeOperators #-}
+    module Test where
+
+    import Data.Type.Equality ((:~~:) (HRefl))
+    import Type.Reflection (TypeRep, typeRep)
+    import qualified Type.Reflection as TR
+
+    -- The element e of con e has a kind variable k. The first match gives
+    -- k ~ Type, so the function type [e] -> e has a representation.
+    headOf :: forall a l. TypeRep a -> TypeRep l -> Maybe (l -> a)
+    headOf trA trL
+      | TR.App con trE <- trL
+      , Just HRefl <- TR.eqTypeRep con (typeRep @[])
+      , Just HRefl <- TR.eqTypeRep trE trA =
+          Just head
+    headOf _ _ = Nothing
+
+    result :: Maybe Int
+    result = fmap ($ [7, 8, 9]) (headOf (typeRep @Int) (typeRep @[Int]))
+expression: result == Just 7
+output: "True"
+status: pass
+reason: A local kind equality from a TypeRep match gives the representation of a type with a kind variable
