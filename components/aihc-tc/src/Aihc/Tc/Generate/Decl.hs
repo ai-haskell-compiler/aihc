@@ -7136,15 +7136,38 @@ registerTypeLevelDataCon constructor = do
       -- @'M1@ has the kind @M 'A 'KR@, not @forall f t. M f t@. A use of a
       -- kind does not solve its context, thus without this step a match on
       -- @'M1@ cannot refine the kind variables of the index.
+      --
+      -- An equality of two applications of one constructor gives the
+      -- equalities of its arguments. The constructor @VZ :: TyVar (x -> xs)
+      -- x@ of @data TyVar (d :: Type) (k :: TYPE r)@ has the context @TYPE r
+      -- ~ Type@, and the promoted @'VZ@ has the kind @TyVar \@LiftedRep (x
+      -- -> xs) x@.
       (values, theta) = List.foldl' universalValue (Map.empty, []) (dciTheta constructor)
       universalValue (found, kept) predicate =
         case applySubstPred found predicate of
-          EqPred (TcTyVar variable) value
-            | any (sameTyVar variable) (dciUnivTyVars constructor),
-              not (typeMentionsTyVar variable value) ->
-                let single = Map.singleton (tvUnique variable) value
-                 in (Map.insert (tvUnique variable) value (Map.map (applySubst single) found), map (applySubstPred single) kept)
+          EqPred left right
+            | Just value <- universalEquality left right -> bindValue found kept value
+            | Just value <- universalEquality right left -> bindValue found kept value
+            | Just pairs <- argumentEqualities left right,
+              all (\(a, b) -> a == b || isJust (universalEquality a b) || isJust (universalEquality b a)) pairs ->
+                List.foldl' universalValue (found, kept) [EqPred a b | (a, b) <- pairs, a /= b]
           other -> (found, kept <> [other])
+      universalEquality left value = case left of
+        TcTyVar variable
+          | any (sameTyVar variable) (dciUnivTyVars constructor),
+            not (typeMentionsTyVar variable value) ->
+              Just (variable, value)
+        _ -> Nothing
+      bindValue found kept (variable, value) =
+        let single = Map.singleton (tvUnique variable) value
+         in (Map.insert (tvUnique variable) value (Map.map (applySubst single) found), map (applySubstPred single) kept)
+      argumentEqualities left right = case (left, right) of
+        (TcTyConApp leftCon leftKinds leftArguments, TcTyConApp rightCon rightKinds rightArguments)
+          | leftCon == rightCon,
+            length leftKinds == length rightKinds,
+            length leftArguments == length rightArguments ->
+              Just (zip (leftKinds <> leftArguments) (rightKinds <> rightArguments))
+        _ -> Nothing
       univTyVars = filter (\tyVar -> Map.notMember (tvUnique tyVar) values) (dciUnivTyVars constructor)
   let kindScheme =
         specifiedScheme
