@@ -124,6 +124,10 @@ data TcWiring = TcWiring
     -- classes below it needs no package: a wrong match can only change a
     -- diagnostic, and naming one would tie the compiler to a library.
     tcWiringTypeErrorFamily :: (Text, Text),
+    -- | The class @HasField@, as a module name and a class name. The
+    -- solver gives an instance of this class for a record field. Like the
+    -- family above it needs no package.
+    tcWiringHasFieldClass :: (Text, Text),
     -- | The constructors of @ErrorMessage@, in the order @Text@,
     -- @ShowType@, @:<>:@ and @:$$:@, so that a message can be rendered.
     tcWiringErrorMessageCons :: (Text, Text, Text, Text)

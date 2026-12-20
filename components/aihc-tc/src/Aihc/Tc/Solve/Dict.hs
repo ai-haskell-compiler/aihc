@@ -379,6 +379,7 @@ solveNormalizedDictWith kindContext visited givens ct
     solveClass className args' givens' = do
       coercibleClass <- isCoercibleClass className
       withDictClass <- (className ==) <$> wiredTyConIdentity tcWiringWithDictTyCon
+      hasFieldClass <- (`isHasFieldClass` className) <$> getWiring
       givenEvidence <- givenDict (ctPred ct : visited) givens' className args'
       case givenEvidence of
         Just evidence -> do
@@ -416,7 +417,7 @@ solveNormalizedDictWith kindContext visited givens ct
             ("KnownSymbol", [ty]) -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' "KnownSymbol" isSymbolLiteral ty
             ("KnownChar", [ty]) -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' "KnownChar" isCharLiteral ty
             ("HasField", _)
-              | isHasFieldClass className -> do
+              | hasFieldClass -> do
                   solved <- solveHasField ct className args'
                   if solved then pure DictSolved else solveFromInstances className args' givens'
             _ -> solveFromInstances className args' givens'
@@ -1977,16 +1978,15 @@ isCharLiteral literal = case literal of
   TyLitChar {} -> True
   _ -> False
 
--- | True for the class @HasField@ of @GHC.Records@.
+-- | True for the class @HasField@ of the wiring.
 --
 -- A core class outside the primitive package has no known package
 -- identity, so its module, name, namespace, and arity identify it. This is
 -- the same rule that the deriving wiring uses for such a class. A user
 -- class with the name @HasField@ in a different module is not this class.
-isHasFieldClass :: TyCon -> Bool
-isHasFieldClass tyCon =
-  tyConName tyCon == "HasField"
-    && tyConModuleName tyCon == "GHC.Records"
+isHasFieldClass :: TcWiring -> TyCon -> Bool
+isHasFieldClass wiring tyCon =
+  (tyConModuleName tyCon, tyConName tyCon) == tcWiringHasFieldClass wiring
     && tyConNamespace tyCon == ResolutionNamespaceType
     && tyConArity tyCon == 3
 

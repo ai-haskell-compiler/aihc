@@ -1,6 +1,8 @@
-module GHC.Stack.CloneStack (StackSnapshot) where
+-- | This module re-exports "GHC.Internal.Stack.CloneStack". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
+module GHC.Stack.CloneStack
+  ( module GHC.Internal.Stack.CloneStack,
+  )
+where
 
--- | A snapshot of a GHC stack. AIHC cannot clone a stack, so no function
--- makes a value of this type. The type exists so that the signatures of
--- aihc-heap are the same as the signatures of ghc-heap.
-data StackSnapshot = StackSnapshot
+import GHC.Internal.Stack.CloneStack

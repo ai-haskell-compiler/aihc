@@ -263,6 +263,7 @@ library
     GHC.IO.Handle.Lock.Descriptor
     GHC.IO.Runtime
     GHC.IO.Runtime.Open
+    GHC.Internal.ArrayArray
     GHC.Internal.Base
     GHC.Internal.Char
     GHC.Internal.Classes
@@ -280,12 +281,18 @@ library
     GHC.Internal.IO.Handle.Read
     GHC.Internal.IO.Throw
     GHC.Internal.IO.Types
+    GHC.Internal.IO.Unsafe
     GHC.Internal.Integer
     GHC.Internal.Num
     GHC.Internal.OrderingI
+    GHC.Internal.OverloadedLabels
     GHC.Internal.Read
+    GHC.Internal.Records
     GHC.Internal.Stack
+    GHC.Internal.Stack.CloneStack
     GHC.Internal.Traversable
+    GHC.Internal.TypeError
+    GHC.Internal.Unsafe.Coerce
     GHC.Internal.Utf8
     GHC.Read.Lex
     System.CPUTime.Clock

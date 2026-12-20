@@ -110,7 +110,8 @@ primTcWiring prim =
       tcWiringKindTyCon = types ResolutionNamespaceType,
       tcWiringKindDataCon = types ResolutionNamespaceTerm,
       tcWiringTypeLitFamilyModules = typeLitFamilyModules,
-      tcWiringTypeErrorFamily = ("GHC.TypeError", "TypeError"),
+      tcWiringTypeErrorFamily = ("GHC.Internal.TypeError", "TypeError"),
+      tcWiringHasFieldClass = ("GHC.Internal.Records", "HasField"),
       tcWiringErrorMessageCons = ("Text", "ShowType", ":<>:", ":$$:")
     }
   where

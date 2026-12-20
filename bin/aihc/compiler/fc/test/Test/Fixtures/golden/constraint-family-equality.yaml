@@ -32,7 +32,7 @@ modules:
     If 'False _ fls = fls
 - |
   {-# LANGUAGE DataKinds, ExistentialQuantification, PolyKinds, StandaloneKindSignatures, TypeFamilies, TypeOperators #-}
-  module GHC.TypeError where
+  module GHC.Internal.TypeError where
   import GHC.Types (Symbol, Type)
   type ErrorMessage :: Type
   data ErrorMessage
@@ -46,7 +46,7 @@ modules:
   module Test where
   import Data.Type.Bool (If)
   import Data.Type.Ord (Compare, OrdCond)
-  import GHC.TypeError (ErrorMessage (..), TypeError)
+  import GHC.Internal.TypeError (ErrorMessage (..), TypeError)
   import GHC.Types (Bool (..), Constraint, Symbol)
   data Word64 = W64
   type family MaxName ty :: Symbol
