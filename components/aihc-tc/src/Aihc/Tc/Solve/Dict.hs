@@ -29,7 +29,7 @@ import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), Dat
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind (..), TypeableTyCon (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
-import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
+import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
 import Aihc.Tc.Monad (TcM, TcState (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getWiring, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
@@ -1083,7 +1083,20 @@ solveNormalizedDictWith kindContext visited givens ct
       result <- tryInstances (ctPred ct : visited) givens' className args' (mostSpecificInstances args' instances)
       case result of
         DictSolved -> pure DictSolved
-        DictStuck _ -> solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
+        DictStuck _ -> do
+          -- The given kind equalities can make a kept kind argument of the
+          -- wanted equal to the kind argument of an instance head (see
+          -- 'refineKeptKindArguments').
+          refined <- mapM refineKeptKindArguments args'
+          refinedResult <-
+            if refined == args'
+              then pure (DictStuck ct)
+              else do
+                refinedInstances <- getClassInstancesForArguments className refined
+                tryInstances (ctPred ct : visited) givens' className refined (mostSpecificInstances refined refinedInstances)
+          case refinedResult of
+            DictSolved -> pure DictSolved
+            DictStuck _ -> solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
 
     -- The arguments with the family rules of the given equalities applied,
     -- when an argument has a type family application that a rule rewrites.

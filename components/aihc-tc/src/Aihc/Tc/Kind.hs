@@ -46,6 +46,7 @@ module Aihc.Tc.Kind
     kindedTyConUse,
     settleFamilyResultKindUses,
     refineGivenTyVarKinds,
+    refineKeptKindArguments,
     givenKindEqualities,
     rewriteGivenKind,
     unifyKinds,
@@ -1895,6 +1896,20 @@ refineGivenTyVarKinds declaredKind ty = do
         TcFunTy argument result -> TcFunTy <$> go argument <*> go result
         TcAppTy function argument -> TcAppTy <$> go function <*> go argument
         _ -> pure t
+
+-- | Rewrite the kept kind arguments of a type with the kind equalities of
+-- the givens (see 'refineGivenKind'). The instance head @MonadTrans
+-- Codensity@ has the kind argument @Type@. Under the given @m ~~ m'@ with
+-- @m :: k -> Type@ and @m' :: Type -> Type@, the wanted @MonadTrans
+-- (Codensity \@k)@ has the kind argument @k@, which the givens make
+-- 'Type'. A kind equality has no evidence.
+refineKeptKindArguments :: TcType -> TcM TcType
+refineKeptKindArguments ty =
+  case ty of
+    TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon <$> mapM refineGivenKind kindArguments <*> mapM refineKeptKindArguments arguments
+    TcFunTy argument result -> TcFunTy <$> refineKeptKindArguments argument <*> refineKeptKindArguments result
+    TcAppTy function argument -> TcAppTy <$> refineKeptKindArguments function <*> refineKeptKindArguments argument
+    _ -> pure ty
 
 -- | Whether one kind can take the place of another without equality
 -- evidence: the two have the same form, and a meta variable on either
