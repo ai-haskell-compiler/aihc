@@ -1568,14 +1568,19 @@ resolveExpr expr =
     EPragma pragma inner ->
       R.EPragma pragma <$> resolveExpr inner
     EDo stmts DoMdo -> do
-      stmts' <- resolveMdoStmts stmts
+      stmts' <- resolveMdoStmts Nothing stmts
       pure (R.EDo stmts' DoMdo)
     EDo stmts DoPlain -> do
-      (_, stmts') <- resolveDoStmts stmts
+      (_, stmts') <- resolveDoStmts Nothing stmts
       applicative <- applicativeDo stmts stmts'
       pure (fromMaybe (R.EDo stmts' DoPlain) applicative)
-    EDo stmts flavor -> do
-      (_, stmts') <- resolveDoStmts stmts
+    -- QualifiedDo: the block @M.do@ takes its methods from the module
+    -- with the qualifier @M@.
+    EDo stmts flavor@(DoQualifiedMdo qualifier) -> do
+      stmts' <- resolveMdoStmts (Just qualifier) stmts
+      pure (R.EDo stmts' flavor)
+    EDo stmts flavor@(DoQualified qualifier) -> do
+      (_, stmts') <- resolveDoStmts (Just qualifier) stmts
       pure (R.EDo stmts' flavor)
     -- A quasi-quote expression compiles to a runtime error. The quoter
     -- and the quoted text stay unresolved because nothing consumes them.
@@ -2102,12 +2107,12 @@ resolveMonadCompStmt stmt =
     MonadCompAnn ann inner -> do
       (scope', inner') <- withPushedSpan ann (resolveMonadCompStmt inner)
       pure (scope', R.DoSourceSpan ann inner')
-    MonadCompDo doStmt -> resolveDoStmt False doStmt
+    MonadCompDo doStmt -> resolveDoStmt Nothing False doStmt
     MonadCompGuard condition -> do
       scope <- currentScope
       condition' <- resolveExpr condition
       guardVar <- monadCompSyntaxVar "guard"
-      method <- doMethodName False ">>"
+      method <- doMethodName Nothing False ">>"
       pure (scope, R.DoExpr method (R.EApp guardVar condition'))
 
 -- | A variable that names a syntax term of a monad comprehension.
@@ -2213,8 +2218,8 @@ resolveRecordConWildcardFields sp conName fields wildcard = do
             R.recordFieldPun = True
           }
 
-resolveDoStmts :: [DoStmt Expr] -> ResolveM (Scope, [R.DoStmt R.Expr])
-resolveDoStmts stmts = do
+resolveDoStmts :: DoQualifier -> [DoStmt Expr] -> ResolveM (Scope, [R.DoStmt R.Expr])
+resolveDoStmts qualifier stmts = do
   scope <- currentScope
   go scope stmts
   where
@@ -2223,26 +2228,26 @@ resolveDoStmts stmts = do
         case stmts' of
           [] -> pure (scope, [])
           stmt : rest -> do
-            (scope', stmt') <- resolveDoStmt (null rest) stmt
+            (scope', stmt') <- resolveDoStmt qualifier (null rest) stmt
             (scope'', rest') <- go scope' rest
             pure (scope'', stmt' : rest')
 
-resolveDoStmt :: Bool -> DoStmt Expr -> ResolveM (Scope, R.DoStmt R.Expr)
-resolveDoStmt isLast stmt =
+resolveDoStmt :: DoQualifier -> Bool -> DoStmt Expr -> ResolveM (Scope, R.DoStmt R.Expr)
+resolveDoStmt qualifier isLast stmt =
   case stmt of
     DoSourceSpan ann inner -> do
-      (scope', inner') <- withPushedSpan ann (resolveDoStmt isLast inner)
+      (scope', inner') <- withPushedSpan ann (resolveDoStmt qualifier isLast inner)
       pure (scope', R.DoSourceSpan ann inner')
     DoExpr body -> do
       scope <- currentScope
       body' <- resolveExpr body
-      method <- doMethodName isLast ">>"
+      method <- doMethodName qualifier isLast ">>"
       pure (scope, R.DoExpr method body')
     DoBind pat body -> do
       scope <- currentScope
       body' <- resolveExpr body
       (patScope, pat') <- bindPattern pat
-      methods <- doBindMethods isLast pat'
+      methods <- doBindMethods qualifier isLast pat'
       pure (unionScope patScope scope, R.DoBind methods pat' body')
     DoLetDecls decls -> do
       scope <- currentScope
@@ -2252,8 +2257,8 @@ resolveDoStmt isLast stmt =
     DoRecStmt stmts -> do
       scope <- currentScope
       (targets, recScope) <- allocateDoStmtBinders stmts
-      stmts' <- extendScope recScope (mapM (resolveRecGroupStmt targets) stmts)
-      methods <- doRecMethods
+      stmts' <- extendScope recScope (mapM (resolveRecGroupStmt qualifier targets) stmts)
+      methods <- doRecMethods qualifier
       pure (unionScope recScope scope, R.DoRecStmt (Just methods) stmts')
 
 -- | Rewrite a resolved do block with the Applicative methods when
@@ -2420,17 +2425,17 @@ overloadedListPattern items = do
 -- the other statements stay as ordinary statements. Thus the type checker
 -- and the desugarer see only @rec@ statements, and an @mdo@ block without a
 -- recursive use does not need a 'MonadFix' instance.
-resolveMdoStmts :: [DoStmt Expr] -> ResolveM [R.DoStmt R.Expr]
-resolveMdoStmts stmts =
+resolveMdoStmts :: DoQualifier -> [DoStmt Expr] -> ResolveM [R.DoStmt R.Expr]
+resolveMdoStmts qualifier stmts =
   case List.unsnoc stmts of
     Nothing -> pure []
     Just (body, final) -> do
       (targets, recScope) <- allocateDoStmtBinders body
       fieldScope <- currentScope
       extendScope recScope $ do
-        body' <- mapM (resolveRecGroupStmt targets) body
-        (_, final') <- resolveDoStmt True final
-        segmented <- segmentMdoStmts fieldScope targets (fst (doStmtUses final')) (zip body body')
+        body' <- mapM (resolveRecGroupStmt qualifier targets) body
+        (_, final') <- resolveDoStmt qualifier True final
+        segmented <- segmentMdoStmts qualifier fieldScope targets (fst (doStmtUses final')) (zip body body')
         pure (segmented <> [final'])
 
 -- | Put each recursive segment of the resolved statements of an @mdo@ block
@@ -2438,8 +2443,8 @@ resolveMdoStmts stmts =
 -- resolved statement. The set has the local variables that the last
 -- statement of the block uses. Each @rec@ statement gets its
 -- 'RecKnotVariables'.
-segmentMdoStmts :: Scope -> Map.Map Text Entity -> Set.Set Entity -> [(DoStmt Expr, R.DoStmt R.Expr)] -> ResolveM [R.DoStmt R.Expr]
-segmentMdoStmts fieldScope targets finalUses stmts = go indexed
+segmentMdoStmts :: DoQualifier -> Scope -> Map.Map Text Entity -> Set.Set Entity -> [(DoStmt Expr, R.DoStmt R.Expr)] -> ResolveM [R.DoStmt R.Expr]
+segmentMdoStmts qualifier fieldScope targets finalUses stmts = go indexed
   where
     indexed = zip [0 :: Int ..] (map snd stmts)
     stmtUses = Map.fromList [(index, doStmtUses stmt) | (index, stmt) <- indexed]
@@ -2491,7 +2496,7 @@ segmentMdoStmts fieldScope targets finalUses stmts = go indexed
           let end = extend index firstEnd
               (segment, after) = splitAt (end - index + 1) remaining
               knot = RecKnotVariables (knotVariables index end)
-          methods <- doRecMethods
+          methods <- doRecMethods qualifier
           let recStmt = R.DoRecKnot knot (R.DoRecStmt (Just methods) (map snd segment))
           (recStmt :) <$> go after
     -- A statement inside the segment can reach further than the segment.
@@ -2512,25 +2517,25 @@ doStmtUses stmt =
 -- group are already in scope, and each binder takes its entity from the
 -- targets. Each statement gets a sequencing method, because the desugarer
 -- puts the tuple of the group variables after the last statement.
-resolveRecGroupStmt :: Map.Map Text Entity -> DoStmt Expr -> ResolveM (R.DoStmt R.Expr)
-resolveRecGroupStmt targets stmt =
+resolveRecGroupStmt :: DoQualifier -> Map.Map Text Entity -> DoStmt Expr -> ResolveM (R.DoStmt R.Expr)
+resolveRecGroupStmt qualifier targets stmt =
   case stmt of
     DoSourceSpan ann inner ->
-      R.DoSourceSpan ann <$> withPushedSpan ann (resolveRecGroupStmt targets inner)
+      R.DoSourceSpan ann <$> withPushedSpan ann (resolveRecGroupStmt qualifier targets inner)
     DoExpr body -> do
       body' <- resolveExpr body
-      method <- doMethodName False ">>"
+      method <- doMethodName qualifier False ">>"
       pure (R.DoExpr method body')
     DoBind pat body -> do
       body' <- resolveExpr body
       pat' <- resolvePatternDefinition definition pat
-      methods <- doBindMethods False pat'
+      methods <- doBindMethods qualifier False pat'
       pure (R.DoBind methods pat' body')
     DoLetDecls decls ->
       R.DoLetDecls <$> resolveBoundDecls targets Map.empty decls
     DoRecStmt stmts -> do
-      stmts' <- mapM (resolveRecGroupStmt targets) stmts
-      methods <- doRecMethods
+      stmts' <- mapM (resolveRecGroupStmt qualifier targets) stmts
+      methods <- doRecMethods qualifier
       pure (R.DoRecStmt (Just methods) stmts')
   where
     definition name = Found <$> Map.lookup (unqualifiedNameOccurrence name) targets
@@ -2709,12 +2714,12 @@ subCommands command =
 -- | The methods of the desugaring of a @rec@ statement: @mfix@ ties the
 -- knot, @return@ gives the tuple of the group variables, and @>>=@ binds
 -- that tuple for the statements that follow.
-doRecMethods :: ResolveM R.DoRecMethods
-doRecMethods =
+doRecMethods :: DoQualifier -> ResolveM R.DoRecMethods
+doRecMethods qualifier =
   R.DoRecMethods
-    <$> exprSyntaxTermName "mfix"
-    <*> exprSyntaxTermName "return"
-    <*> exprSyntaxTermName ">>="
+    <$> doSyntaxTermName qualifier "mfix"
+    <*> doSyntaxTermName qualifier "return"
+    <*> doSyntaxTermName qualifier ">>="
 
 -- | Give one entity to each variable that the statements bind.
 allocateDoStmtBinders :: [DoStmt body] -> ResolveM (Map.Map Text Entity, Scope)
@@ -2745,23 +2750,44 @@ doStmtBinderKeys fieldScope stmt =
 -- The last statement is the result of the block and gets no method.
 -- Ordinary do notation uses the built-in Monad methods.
 -- RebindableSyntax uses lexical lookup instead.
-doMethodName :: Bool -> Text -> ResolveM (Maybe R.Name)
-doMethodName isLast name
+-- A qualified do block uses the methods of its module qualifier.
+doMethodName :: DoQualifier -> Bool -> Text -> ResolveM (Maybe R.Name)
+doMethodName qualifier isLast name
   | isLast = pure Nothing
-  | otherwise = Just <$> exprSyntaxTermName name
+  | otherwise = Just <$> doSyntaxTermName qualifier name
+
+-- | The module qualifier of a qualified do block such as @M.do@. It is
+-- 'Nothing' for an unqualified do block.
+type DoQualifier = Maybe Text
+
+-- | The name of a method of a do statement. An unqualified do block gets
+-- the syntax term. QualifiedDo gives the block @M.do@ the term @M.name@
+-- of the lexical scope, as in GHC. RebindableSyntax does not change this.
+doSyntaxTermName :: DoQualifier -> Text -> ResolveM R.Name
+doSyntaxTermName qualifier name =
+  case qualifier of
+    Nothing -> exprSyntaxTermName name
+    Just moduleQualifier -> do
+      at <- exprMatchSpan
+      scope <- currentScope
+      let resolved = resolveTermName scope (mkName (Just moduleQualifier) kind name)
+      result <- resolution (matchResolutionSpan at) (IdentifierNamed name) ResolutionNamespaceTerm resolved
+      pure (matchName at kind name result) {R.nameQualifier = Just moduleQualifier}
+  where
+    kind = if T.any isAlpha name then NameVarId else NameVarSym
 
 -- | The methods of a bind statement. The statement gets the @fail@ method
 -- when its pattern can fail to match. The type checker drops the method
 -- when the constructors of the pattern make it irrefutable.
-doBindMethods :: Bool -> R.Pattern -> ResolveM (Maybe R.DoBindMethods)
-doBindMethods isLast pat
+doBindMethods :: DoQualifier -> Bool -> R.Pattern -> ResolveM (Maybe R.DoBindMethods)
+doBindMethods qualifier isLast pat
   | isLast = pure Nothing
   | otherwise = do
       failure <-
         if patternMayFail pat
-          then Just <$> exprSyntaxTermName "fail"
+          then Just <$> doSyntaxTermName qualifier "fail"
           else pure Nothing
-      method <- exprSyntaxTermName ">>="
+      method <- doSyntaxTermName qualifier ">>="
       pure (Just (R.DoBindMethods method failure))
 
 -- | Whether a pattern can fail to match, as far as its syntax tells. A

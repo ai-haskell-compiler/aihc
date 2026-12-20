@@ -1,0 +1,36 @@
+extensions: [GADTs, RankNTypes]
+modules:
+- |
+  {-# LANGUAGE GADTs, RankNTypes #-}
+  module Test where
+  data Nat = Z
+  data R = R
+  data Bool = True | False
+  data List a = Nil | Cons a (List a)
+  data Map k v = Map
+  singleton :: k -> v -> Map k v
+  singleton _ _ = Map
+  empty :: Map k v
+  empty = Map
+  keys :: Map k v -> List k
+  keys _ = Nil
+  data Prompt r where
+    PAssign :: Map R Nat -> Nat -> Prompt (Map R Nat)
+    PBool :: Prompt Bool
+  dflt :: Prompt r -> r
+  dflt (PAssign m _) = m
+  dflt PBool = False
+  fight :: (forall r. Prompt r -> r) -> Bool
+  fight f = f PBool
+  t :: Bool
+  t = fight cheat
+    where
+      cheat p = case p of
+        PAssign thresholds n ->
+          case keys thresholds of
+            Cons d _ -> singleton d n
+            Nil -> empty
+        _ -> dflt p
+typechecks: [true]
+status: pass
+reason: The branch PAssign leaves the equality Map k v ~ a with the given a ~ Map R Nat. The last branch fixes the result type to a. A solve by unification would fix the outer a to Map k v. As in GHC, the given rewrites a first, and the solve fixes only k and v. Thus cheat is generalized to forall a. Prompt a -> a.

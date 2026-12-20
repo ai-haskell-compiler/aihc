@@ -1,0 +1,40 @@
+extensions:
+  - QualifiedDo
+  - RecursiveDo
+modules:
+  - |
+    module Box (Box (..), (>>=), return, mfix) where
+
+    import Prelude hiding ((>>=), return)
+
+    -- Box has no Monad or MonadFix instance.
+    data Box a = Box a
+
+    (>>=) :: Box a -> (a -> Box b) -> Box b
+    Box value >>= next = next value
+
+    return :: a -> Box a
+    return = Box
+
+    mfix :: (a -> Box a) -> Box a
+    mfix f = let result = f (unbox result) in result
+      where
+        unbox (Box value) = value
+  - |
+    {-# LANGUAGE QualifiedDo, RecursiveDo #-}
+    module Test where
+
+    import Prelude
+    import Box (Box (..))
+    import qualified Box as B
+
+    result :: Bool
+    result = case B.mdo { xs <- B.return (1 : take 3 xs); B.return xs } of
+      Box value -> value == [1, 1, 1, 1 :: Int]
+output: |
+  True
+expression: |
+  result
+status: pass
+reason: A qualified mdo block takes its mfix, return, and bind methods from
+  its module qualifier.

@@ -760,6 +760,14 @@ main = do
   putStrLn $(do
                instances <- reifyInstances ''Kinded [ConT ''Int]
                lift (show [nameBase result | TySynInstD (TySynEqn _ _ (ConT result)) <- instances]))
+  -- A built-in name of the library, the same name from reify, and the
+  -- same name from a quote are equal, as in GHC. The package singletons-th
+  -- compares these names.
+  print $(do
+            TyConI (DataD _ unit _ _ _ _) <- reify ''()
+            TyConI (DataD _ list _ _ _ _) <- reify ''[]
+            ConE true <- lift True
+            lift (unit == ''(), list == ''[], unit == tupleTypeName 0, true == 'True))
 
 -- | A class with an associated type family and a method, for a
 -- declaration quote in a splice of this module.
