@@ -7659,24 +7659,42 @@ claimResultKinds constructorTyVars declaredResTy writtenResTy =
 -- therefore has the type @forall a b. (b ~ a) => Equal a b@, so a match on the
 -- constructor binds the equality that the alternative body casts with.
 --
--- The rejig applies when the declared result is the data type applied to
--- distinct variables. A data family instance whose result carries indices keeps
--- the written result type.
+-- The declared result of a data family instance is the instance head, which
+-- can have indices that are not variables. Each variable of the head is then
+-- a parameter, and the matching part of the written result is its index.
+-- Thus, @Scale :: a -> M Scale () a@ in @data instance M Scale xl a@ has the
+-- type @forall xl a. (xl ~ ()) => a -> M Scale xl a@, as in GHC.
+--
+-- The rejig applies when each head variable occurs once and the written
+-- result matches the head. Otherwise the constructor keeps the written
+-- result type.
 rejigGadtResult :: TcType -> TcType -> TcM ([TyVarId], [Pred], TcType)
 rejigGadtResult declaredResTy writtenResTy =
   case (declaredResTy, writtenResTy) of
     (TcTyCon declaredTyCon declaredArgs, TcTyCon writtenTyCon writtenArgs)
       | declaredTyCon == writtenTyCon,
         length declaredArgs == length writtenArgs,
-        Just params <- mapM declaredParam declaredArgs,
-        distinctTyVars params -> do
-          (universals, predicates) <- rejigIndices [] (zip params writtenArgs)
-          pure (universals, predicates, TcTyCon writtenTyCon (map TcTyVar universals))
+        Just params <- concat <$> mapM headTyVars declaredArgs,
+        distinctTyVars params,
+        Just matched <- matchTypes declaredArgs writtenArgs,
+        Just indices <- mapM (\param -> (,) param <$> Map.lookup (tvUnique param) matched) params -> do
+          (universals, predicates) <- rejigIndices [] indices
+          let renaming = Map.fromList (zip (map tvUnique params) (map TcTyVar universals))
+          pure (universals, predicates, TcTyCon writtenTyCon (map (applySubst renaming) declaredArgs))
     _ -> pure ([], [], writtenResTy)
   where
-    declaredParam ty = case ty of
-      TcTyVar tyVar -> Just tyVar
-      _ -> Nothing
+    -- The variables of a head argument, from left to right. A head
+    -- argument with a quantified or qualified type has no such list.
+    headTyVars ty = case ty of
+      TcTyVar tyVar -> Just [tyVar]
+      TcTyConApp _ kindArgs args -> concat <$> mapM headTyVars (kindArgs <> args)
+      TcFunTy argument result -> (<>) <$> headTyVars argument <*> headTyVars result
+      TcAppTy function argument -> (<>) <$> headTyVars function <*> headTyVars argument
+      TcArrowTy -> Just []
+      TcTyLit _ -> Just []
+      TcMetaTv _ -> Nothing
+      TcForAllTy _ _ -> Nothing
+      TcQualTy _ _ -> Nothing
     distinctTyVars tyVars = length (nub (map tvUnique tyVars)) == length tyVars
 
 -- | Walk the written result indices left to right. An index that is a variable
