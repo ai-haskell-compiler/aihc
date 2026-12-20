@@ -1,0 +1,15 @@
+extensions: [DataKinds, KindSignatures, PolyKinds, TypeFamilies]
+modules:
+  - |
+    {-# LANGUAGE DataKinds, KindSignatures, PolyKinds, TypeFamilies, NoImplicitPrelude #-}
+    module Test where
+    import GHC.Types (Bool (..), Type)
+    data Proxy (a :: k) = Proxy
+    data T (m :: Bool) a = T a
+    type family Defined (f :: k) :: Bool where
+      Defined (f _) = Defined f
+      Defined _ = 'True
+    probe :: Proxy (Defined (T 'True Bool)) -> Proxy 'True
+    probe p = p
+status: pass
+reason: The argument of an application pattern can have a kind that is not the kind of the family argument. Thus the pattern f _ matches T 'True, and the family reduces to 'True.

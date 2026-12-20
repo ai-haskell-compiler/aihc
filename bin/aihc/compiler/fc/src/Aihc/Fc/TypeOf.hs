@@ -370,7 +370,8 @@ promotedKind env header
     -- TyVar (x -> xs) x@ with @data TyVar (d :: Type) (k :: TYPE r)@ gives
     -- @r ~ LiftedRep@. The synonyms of the two sides are expanded first,
     -- because @Type@ is a synonym of @TYPE LiftedRep@. The equality is consumed only when each part gives
-    -- a value or holds.
+    -- a value or holds. A type family is not injective, thus @F a ~ F b@
+    -- does not give @a ~ b@.
     equalValues found left right
       | left == right = Just found
       | Just value <- universalEquality left right = Just (bindValue found value)
@@ -378,6 +379,7 @@ promotedKind env header
       | (TyCon leftCon, leftArguments) <- spine (reduceSynonyms env left),
         (TyCon rightCon, rightArguments) <- spine (reduceSynonyms env right),
         leftCon == rightCon,
+        Map.notMember leftCon (teReducibleHeads env),
         length leftArguments == length rightArguments =
           foldM (\current (a, b) -> equalValues current (substTypes current a) (substTypes current b)) found (zip leftArguments rightArguments)
       | otherwise = Nothing
@@ -1180,9 +1182,10 @@ matchAxiomTypes env = matchTypes
             _ -> Nothing
         TyApp function argument ->
           case actualType of
-            TyApp actualFunction actualArgument ->
-              matchTypes substitution function actualFunction
-                >>= \next -> matchTypes next argument actualArgument
+            TyApp actualFunction actualArgument
+              | not (splitsFamilyApplication patternType actualType) ->
+                  matchTypes substitution function actualFunction
+                    >>= \next -> matchTypes next argument actualArgument
             _ -> Nothing
         TyFun r1 r2 argument result ->
           case actualType of
@@ -1201,6 +1204,26 @@ matchAxiomTypes env = matchTypes
               matchTypes substitution left actualLeft
                 >>= \next -> matchTypes next right actualRight
             _ -> Nothing
+
+    -- A family application is equal to the type that it reduces to. It is
+    -- not an application of its head. Thus the pattern @f x@ of @Defined (f
+    -- x) = Defined f@ does not match a stuck @F s@, and @f@ does not get the
+    -- bare @F@. Only a pattern with the same family head matches a family
+    -- application, as the left side of an axiom of that family. An
+    -- over-applied family, as @F s b@ for @F@ with one argument, is an
+    -- application of @F s@.
+    splitsFamilyApplication patternType actualType =
+      case (spineOf [] actualType, spineOf [] patternType) of
+        ((TyCon family, actualArguments), (patternHead, _))
+          | Just equations@(_ : _) <- Map.lookup family (teFamilyAxioms env),
+            length actualArguments <= familyArity equations ->
+              case patternHead of
+                TyCon patternFamily -> patternFamily /= family
+                _ -> True
+        _ -> False
+    familyArity equations = maximum [length (snd (spineOf [] (axiomLeft equation))) | equation <- equations]
+    spineOf arguments (TyApp function argument) = spineOf (argument : arguments) function
+    spineOf arguments headType = (headType, arguments)
 
 typesEqual :: TypeEnv -> Type -> Type -> Bool
 typesEqual env left right =

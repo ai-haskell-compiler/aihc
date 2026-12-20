@@ -112,6 +112,9 @@ expandUserSplices session host package modu extensions
               { spliceEnvironmentRequest = request,
                 spliceEnvironmentPackageIds = (splicePackageId request, spliceRequestPackageId request),
                 spliceEnvironmentPrimPackage = Just (sessionPrim session),
+                -- The playground has no package for the modules of
+                -- @ghc-internal@.
+                spliceEnvironmentGhcInternal = const Nothing,
                 spliceEnvironmentFacts = \answer global -> pure (answer (sessionInterface session) global),
                 spliceEnvironmentFixity = pure . Right . importedFixity,
                 spliceEnvironmentWarn = \message -> hPutStrLn stderr ("warning: Template Haskell: " <> T.unpack message),

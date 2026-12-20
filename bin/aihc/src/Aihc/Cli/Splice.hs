@@ -92,10 +92,11 @@ import Data.List (intercalate, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, makeAbsolute, removePathForcibly)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, makeAbsolute, removePathForcibly)
 import System.FilePath (replaceExtension, takeDirectory, takeExtension, (<.>), (</>))
 import System.IO (hPutStrLn, stderr, stdout)
 
@@ -403,6 +404,7 @@ runSplicesFor settings origin withTools given action =
           withOriginalFiles config = withTools (spliceConfig settings (Just nested) config) {compileStagedPackages = spliceRequestStagedPackages request}
       installed <- installWithConfig (quietProgress stdout) (packageOptions settings engine request packageDirectory) withOriginalFiles
       packages <- packageDirectories (spliceRequestStoreRoot request </> nativeTargetStoreDirectory (engineTarget engine)) (spliceRequestStagedPackages request) (installStorePath installed)
+      ghcInternal <- ghcInternalPackages packages
       storeFacts <- newReifier (Map.map snd packages)
       storeFixity <- newFixityReader (Map.map snd packages)
       let environment =
@@ -410,6 +412,7 @@ runSplicesFor settings origin withTools given action =
               { spliceEnvironmentRequest = request,
                 spliceEnvironmentPackageIds = (splicePackageId request, spliceRequestPackageId request),
                 spliceEnvironmentPrimPackage = primPackageId packages,
+                spliceEnvironmentGhcInternal = ghcInternal,
                 spliceEnvironmentFacts = storeFacts,
                 spliceEnvironmentFixity = storeFixity,
                 spliceEnvironmentWarn = \message ->
@@ -571,8 +574,39 @@ absoluteRequest request = do
 -- | The package id of the @aihc-prim@ package, if the splice package
 -- depends on it.
 primPackageId :: Map PackageId (Text, FilePath) -> Maybe PackageId
-primPackageId packages =
-  case [identity | (identity, (name, _)) <- Map.toList packages, name == "aihc-prim"] of
+primPackageId = packageIdNamed "aihc-prim"
+
+-- | The package of a module of GHC's @ghc-internal@, by the name of the
+-- module. @aihc-base@ has the real code of some of these modules, and
+-- @aihc-internal@ has the Template Haskell library and an empty module for
+-- each other name. Thus, the result is @aihc-base@ if it has type facts of
+-- the module, and @aihc-internal@ if not.
+ghcInternalPackages :: Map PackageId (Text, FilePath) -> IO (Text -> Maybe PackageId)
+ghcInternalPackages packages = do
+  let base = packageIdNamed "aihc-base" packages
+      internal = packageIdNamed "aihc-internal" packages
+  baseModules <- maybe (pure Set.empty) (moduleFacts . snd) (base >>= (`Map.lookup` packages))
+  pure $ \moduleName ->
+    if Set.member moduleName baseModules then base else internal
+  where
+    -- The names of the modules below @GHC.Internal@ that have type facts
+    -- in a store directory.
+    moduleFacts directory = Set.fromList <$> walk ["GHC", "Internal"] (directory </> "GHC" </> "Internal")
+    walk parts path = do
+      exists <- doesDirectoryExist path
+      if not exists
+        then pure []
+        else do
+          entries <- listDirectory path
+          hasFacts <- doesFileExist (path </> "type.cbor")
+          nested <- concat <$> mapM (\entry -> walk (parts <> [entry]) (path </> entry)) entries
+          pure ([T.intercalate "." (map T.pack parts) | hasFacts] <> nested)
+
+-- | The package id of the package with a name, if the splice package
+-- depends on it.
+packageIdNamed :: Text -> Map PackageId (Text, FilePath) -> Maybe PackageId
+packageIdNamed wanted packages =
+  case [identity | (identity, (name, _)) <- Map.toList packages, name == wanted] of
     identity : _ -> Just identity
     [] -> Nothing
 

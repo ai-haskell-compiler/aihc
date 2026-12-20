@@ -149,6 +149,7 @@ import Aihc.Tc.Syntax
     gadtBodyResultType,
     instanceHeadName,
     moduleExports,
+    mkUnqualifiedName,
     moduleName,
     nameResolved,
     nameText,
@@ -6542,12 +6543,25 @@ checkTypeFamilyEquationIn scopeTyVars (packageName, moduleName') isClosed extraB
       TcMetaTv {}
         | null (collectMetaVars scopeKind) -> unifyKinds (applySubst kindSubstitution scopeKind) ownKind
       _ -> pure ()
+  -- A wildcard on the left is a variable of the equation, and its kind is
+  -- a fresh kind variable, as for a named variable. Without a name, the
+  -- conversion gives a wildcard the kind @TYPE r@ of a partial signature.
+  -- Then, in @Defined (f _) = Defined f@ with PolyKinds, @_@ gets the kind
+  -- 'Type', and the equation does not match @Defined (T 'True)@. Thus each
+  -- wildcard gets a name that source text cannot give.
+  let (namedLhs, wildcardNames) = nameFamilyPatternWildcards (typeFamilyEqLhs equation)
+  wildcardParams <- forM wildcardNames $ \name -> do
+    rawTyVar <- freshSkolemTv "_"
+    kind <- freshKindMeta
+    pure (name, ParamInfo {paramName = "_", paramTyVar = setTyVarKind kind rawTyVar, paramKind = kind})
   let tvEnv =
         Map.fromList
-          [ (paramName param, (paramTyVar param, paramKind param))
-          | param <- paramInfos
-          ]
-  (rawLhs, lhsKind) <- convertSurfaceTypeWithKinds tvEnv (typeFamilyEqLhs equation)
+          ( [ (paramName param, (paramTyVar param, paramKind param))
+            | param <- paramInfos
+            ]
+              <> [(name, (paramTyVar param, paramKind param)) | (name, param) <- wildcardParams]
+          )
+  (rawLhs, lhsKind) <- convertSurfaceTypeWithKinds tvEnv namedLhs
   -- A family kind that still has metas is a kind that its equations
   -- infer. Read it before the right side can solve these metas.
   inferredKindMetas <- maybe (pure []) tyConKindMetas (typeFamilyApplicationHead rawLhs)
@@ -6564,7 +6578,7 @@ checkTypeFamilyEquationIn scopeTyVars (packageName, moduleName') isClosed extraB
   -- 'False@ gives @f@ the kind @k0 -> Type@, with @k0@ from the kind of
   -- @V1@. Later, @k0@ defaults to 'Type', as GHC does.
   familyKindMetas <- maybe (pure []) tyConKindMetas (typeFamilyApplicationHead rawLhs)
-  wildcardParams <- bindWildcardParams familyKindMetas rawLhs
+  metaParams <- bindWildcardParams familyKindMetas rawLhs
   lhs <- zonkType rawLhs
   rhs <- zonkType rawRhs
   checkFamilyEquationPatterns lhs
@@ -6574,7 +6588,7 @@ checkTypeFamilyEquationIn scopeTyVars (packageName, moduleName') isClosed extraB
   -- @gt@. The System FC axiom is quantified exactly as the equation is,
   -- and it applies only when every binder is matched.
   let mentioned param = typeMentionsTyVar (paramTyVar param) lhs || typeMentionsTyVar (paramTyVar param) rhs
-      allParamInfos = filter mentioned (paramInfos <> wildcardParams)
+      allParamInfos = filter mentioned (paramInfos <> map snd wildcardParams <> metaParams)
   case typeFamilyApplicationHead lhs of
     Just familyTyCon -> do
       maybeFamilyInfo <- lookupTyConByIdentity familyTyCon
@@ -6604,6 +6618,38 @@ checkTypeFamilyEquationIn scopeTyVars (packageName, moduleName') isClosed extraB
     Nothing -> do
       emitError Nothing (OtherError ("invalid type-family instance head: " <> show lhs))
       pure Nothing
+
+-- | The left side of a family equation with each wildcard replaced by a
+-- variable, and the names of these variables. A name has a space, thus no
+-- variable of the source has it.
+nameFamilyPatternWildcards :: Type -> (Type, [Text])
+nameFamilyPatternWildcards ty0 =
+  let (count, named) = go 0 ty0
+   in (named, map wildcardName [0 .. count - 1])
+  where
+    wildcardName :: Int -> Text
+    wildcardName index = T.pack ("_ wildcard " <> show index)
+    go :: Int -> Type -> (Int, Type)
+    go next ty =
+      case ty of
+        TWildcard -> (next + 1, TVar (mkUnqualifiedName NameVarId (wildcardName next)))
+        TSourceSpan sp inner -> TSourceSpan sp <$> go next inner
+        TApp f a -> two TApp f a
+        TTypeApp f a -> two TTypeApp f a
+        TInfix l name promotion r -> two (\l' r' -> TInfix l' name promotion r') l r
+        TTuple name flavor promotion items -> TTuple name flavor promotion <$> many items
+        TUnboxedSum items -> TUnboxedSum <$> many items
+        TList name promotion items -> TList name promotion <$> many items
+        TParen inner -> TParen <$> go next inner
+        -- A kind signature names no wildcard of the pattern.
+        TKindSig inner kind -> (`TKindSig` kind) <$> go next inner
+        _ -> (next, ty)
+      where
+        two make l r =
+          let (afterLeft, l') = go next l
+              (afterRight, r') = go afterLeft r
+           in (afterRight, make l' r')
+        many = mapAccumL go next
 
 -- | Bind every meta left in a family equation's left-hand side to a fresh
 -- variable, and report those variables. Only a wildcard leaves one: every
@@ -7268,6 +7314,7 @@ cTypePragma maybePragma = do
 
 registerTypeLevelDataCon :: DataConInfo -> TcM ()
 registerTypeLevelDataCon constructor = do
+  isFamily <- isTypeFamilyTyCon
   let name = dciName constructor
       fieldTypes = dataConArgTypes constructor
       arity = length fieldTypes
@@ -7284,7 +7331,8 @@ registerTypeLevelDataCon constructor = do
       -- equalities of its arguments. The constructor @VZ :: TyVar (x -> xs)
       -- x@ of @data TyVar (d :: Type) (k :: TYPE r)@ has the context @TYPE r
       -- ~ Type@, and the promoted @'VZ@ has the kind @TyVar \@LiftedRep (x
-      -- -> xs) x@.
+      -- -> xs) x@. A type family is not injective, thus @F a ~ F b@ does
+      -- not give @a ~ b@, and the equality stays in the context.
       (values, theta) = List.foldl' universalValue (Map.empty, []) (dciTheta constructor)
       universalValue (found, kept) predicate =
         case applySubstPred found predicate of
@@ -7307,14 +7355,18 @@ registerTypeLevelDataCon constructor = do
       argumentEqualities left right = case (left, right) of
         (TcTyConApp leftCon leftKinds leftArguments, TcTyConApp rightCon rightKinds rightArguments)
           | leftCon == rightCon,
+            not (isFamily leftCon),
             length leftKinds == length rightKinds,
             length leftArguments == length rightArguments ->
               Just (zip (leftKinds <> leftArguments) (rightKinds <> rightArguments))
         _ -> Nothing
       univTyVars = filter (\tyVar -> Map.notMember (tvUnique tyVar) values) (dciUnivTyVars constructor)
-  let kindScheme =
+  -- A kept binder can have a kind that names a variable with a value, as
+  -- the @a :: TYPE r@ of a constructor with the context @TYPE r ~ Type@.
+  let substituteKind tyVar = setTyVarKind (applySubst values (tvKind tyVar)) tyVar
+      kindScheme =
         specifiedScheme
-          (univTyVars <> dciExTyVars constructor)
+          (map substituteKind (univTyVars <> dciExTyVars constructor))
           theta
           (applySubst values (foldr TcFunTy (dciResTy constructor) fieldTypes))
       info =
