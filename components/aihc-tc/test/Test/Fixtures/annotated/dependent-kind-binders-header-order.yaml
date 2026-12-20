@@ -1,0 +1,67 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, KindSignatures, StandaloneKindSignatures, RankNTypes, TypeOperators, GADTs #-}
+  module Test where
+  import GHC.Types (Type)
+  data Name = N
+       │      └─ type: Name
+       └─ type: Type
+  data Proxy (a :: k) = Proxy
+       │                └─ type: ∀ k a. Proxy a
+       └─ type: k → Type
+  data (a :: k) :~: (b :: k) where
+                └─ type: k → k → Type
+    Refl :: a :~: a
+    └─ type: ∀ k a b. (b ~ a) ⇒ :~: a b
+  type Exp a = a -> Type
+       └─ type: Type → Type
+  type family Any :: k
+              └─ type: k
+  type family Params (name :: Name) :: Type
+              └─ type: Name → Type
+  type family Args_ (name :: Name) (ks :: ksT) :: Type
+              └─ type: Name → ksT → Type
+  type Args (name :: Name) (ks :: Params name) = Args_ name ks
+       └─ type: Name → Params name → Type
+  type family Res_ (name :: Name) (ks :: ksT) (args :: argsT) :: Type
+              └─ type: Name → ksT → argsT → Type
+  type Res (name :: Name) (ks :: Params name) (args :: Args name ks) = Res_ name ks args
+       └─ type: Name → Params name → Args_ name ks → Type
+  type ParamsProxy (name :: Name) (ks :: Params name) = Proxy ks
+       └─ type: Name → Params name → Type
+  data NDFamily_ :: forall (name :: Name) -> forall (ks :: Params name). ParamsProxy name ks -> Res name ks Any :~: r -> Args name ks -> Exp r
+       └─ type: Name → Proxy ks → :~: (Res_ name ks Any) r → Args_ name ks → r → Type
+  type NDFamily :: forall (name :: Name) -> forall (ks :: Params name). ParamsProxy name ks -> Args name ks -> Exp (Res name ks Any)
+  type NDFamily name proxy = NDFamily_ name proxy Refl
+       └─ type: Name → Proxy ks → Args_ name ks → Res_ name ks Any → Type
+extensions:
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- KindSignatures
+- StandaloneKindSignatures
+- RankNTypes
+- TypeOperators
+- GADTs
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, KindSignatures, StandaloneKindSignatures, RankNTypes, TypeOperators, GADTs #-}
+  module Test where
+  import GHC.Types (Type)
+  data Name = N
+  data Proxy (a :: k) = Proxy
+  data (a :: k) :~: (b :: k) where
+    Refl :: a :~: a
+  type Exp a = a -> Type
+  type family Any :: k
+  type family Params (name :: Name) :: Type
+  type family Args_ (name :: Name) (ks :: ksT) :: Type
+  type Args (name :: Name) (ks :: Params name) = Args_ name ks
+  type family Res_ (name :: Name) (ks :: ksT) (args :: argsT) :: Type
+  type Res (name :: Name) (ks :: Params name) (args :: Args name ks) = Res_ name ks args
+  type ParamsProxy (name :: Name) (ks :: Params name) = Proxy ks
+  data NDFamily_ :: forall (name :: Name) -> forall (ks :: Params name). ParamsProxy name ks -> Res name ks Any :~: r -> Args name ks -> Exp r
+  type NDFamily :: forall (name :: Name) -> forall (ks :: Params name). ParamsProxy name ks -> Args name ks -> Exp (Res name ks Any)
+  type NDFamily name proxy = NDFamily_ name proxy Refl
+reason: A header or a standalone kind signature that names visible dependent binders of other headers type-checks, as the Family module of fcf-family.
+status: pass

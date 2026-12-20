@@ -1,0 +1,33 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data B = T
+       │   └─ type: B
+       └─ type: Type
+  data Proxy (a :: k) = Proxy
+       │                └─ type: ∀ k a. Proxy a
+       └─ type: k → Type
+  data F :: Proxy ks -> Type
+       └─ type: Proxy ks → Type
+  type Y (p :: Proxy (b :: B)) = F p
+       └─ type: Proxy b → Type
+  type Z (p :: Proxy (c :: Proxy T)) = F p
+       └─ type: Proxy c → Type
+extensions:
+- DataKinds
+- PolyKinds
+- KindSignatures
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data B = T
+  data Proxy (a :: k) = Proxy
+  data F :: Proxy ks -> Type
+  type Y (p :: Proxy (b :: B)) = F p
+  type Z (p :: Proxy (c :: Proxy T)) = F p
+reason: The kind of an implicit kind variable that is a kind argument in a declared kind is a kind variable of the declaration. Each use gives it a new value.
+status: pass

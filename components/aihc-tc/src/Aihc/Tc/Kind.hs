@@ -41,6 +41,7 @@ module Aihc.Tc.Kind
     hasPendingSynonymResult,
     tyConKindFromParams,
     tyConKindFromParamsWith,
+    declaredResultKind,
     runtimeRepOrLifted,
     tcTypeKind,
     kindedTyConAt,
@@ -925,9 +926,16 @@ expandTypeSynonym tvEnv ty =
               -- its kind arguments settles them later. Track them as the
               -- kind metas of the enclosing declaration, which then
               -- defaults or quantifies them.
-              mapM_ trackKindMeta [meta | TcMetaTv meta <- instTypeArgs instantiation]
+              --
+              -- A visible dependent binder of the kind can be a parameter of
+              -- the synonym, as the @b@ of @type F3 :: forall (b :: B) ->
+              -- Type@ and @type F3 b = Proxy b@. Its argument gives it, as
+              -- for the other parameters (see 'instantiateTypeSynonym').
+              let parameterUniques = Set.fromList (map tvUnique (tsiParams synonym))
+                  kindVariables = [(variable, argument) | (variable, argument) <- zip variables (instTypeArgs instantiation), tvUnique variable `Set.notMember` parameterUniques]
+              mapM_ trackKindMeta [meta | (_, TcMetaTv meta) <- kindVariables]
               applySynonymKindArguments tvEnv name (instTypeArgs instantiation) kindArguments
-              let substitution = Map.fromList (zip (map tvUnique variables) (instTypeArgs instantiation))
+              let substitution = Map.fromList [(tvUnique variable, argument) | (variable, argument) <- kindVariables]
                   specialize variable = do
                     kind <- zonkKind (tvKind variable)
                     pure (setTyVarKind (applySubst substitution kind) variable)
@@ -1021,7 +1029,9 @@ instantiateTypeSynonym tvEnv synonymName synonym arguments = do
           meta <- freshMetaTv
           pure (meta, typeKind kinds)
         else do
-          checkedArguments <- zipWithM checkArgument params synonymArguments
+          -- A later parameter kind can name an earlier parameter, as
+          -- @(ks :: Params name)@. It gets the argument of that parameter.
+          checkedArguments <- reverse . snd <$> foldM checkInOrder (Map.empty, []) (zip params synonymArguments)
           -- A synonym from another module numbers the variables that its
           -- body quantifies in the run of that module, so an argument can
           -- mention a variable of the same unique.
@@ -1038,6 +1048,9 @@ instantiateTypeSynonym tvEnv synonymName synonym arguments = do
           expandedKind <- tcTypeKind expandedBody
           applyRemainingArguments (expandedBody, expandedKind) remainingArguments
   where
+    checkInOrder (given, checked) (param, argument) = do
+      argumentType <- checkArgument (setTyVarKind (applySubst given (tvKind param)) param) argument
+      pure (Map.insert (tvUnique param) argumentType given, argumentType : checked)
     checkArgument param argument = do
       partial <- unsaturatedSynonymArgument tvEnv argument
       case partial of
@@ -1621,6 +1634,30 @@ takeVisibleArgumentKinds = go
 
 tyConKindFromParams :: [ParamInfo] -> Maybe Type -> TcM TcType
 tyConKindFromParams = tyConKindFromParamsWith Map.empty
+
+-- | The kind of a type constructor from its head parameters and its
+-- inline result kind. The result also gives the variables that the result
+-- kind quantifies and the marks of its visible dependent binders. In @data
+-- D :: forall (n :: Name) -> forall (ks :: Params n). Proxy ks -> Type@,
+-- the binder @n@ is a visible argument of @D@, and @ks@ is not.
+declaredResultKind :: TvKindEnv -> [ParamInfo] -> Maybe Type -> TcM ([TyVarId], [Pred], TcType)
+declaredResultKind outerEnv params maybeResultKind =
+  case maybeResultKind of
+    Just resultKind
+      | hasVisibleForall resultKind -> do
+          let tvEnv = Map.fromList [(paramName param, (paramTyVar param, paramKind param)) | param <- params] <> outerEnv
+          (tyVars, marks, body) <- visibleDependentKind tvEnv (length params) resultKind
+          pure (tyVars, marks, foldr (KFun . paramKind) body params)
+    _ -> do
+      (tyVars, kind) <- prenexKindForalls <$> tyConKindFromParamsWith outerEnv params maybeResultKind
+      pure (tyVars, [], kind)
+  where
+    hasVisibleForall kind =
+      case peelTypeHead kind of
+        TForall (ForallTelescope ForallVisible _) _ -> True
+        TForall _ inner -> hasVisibleForall inner
+        TFun _ _ result -> hasVisibleForall result
+        _ -> False
 
 tyConKindFromParamsWith :: TvKindEnv -> [ParamInfo] -> Maybe Type -> TcM TcType
 tyConKindFromParamsWith outerEnv params maybeResultKind = do
