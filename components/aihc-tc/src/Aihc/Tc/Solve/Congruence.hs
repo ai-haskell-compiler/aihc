@@ -114,6 +114,7 @@ proveFromEqualitiesDirect equalities left right
       kinds <- getKinds
       kindEnv <- getKindLookup
       kindEqualities <- concat <$> mapM (\(a, b, _) -> givenKindEqualities (a, b)) equalities
+      let kindRewrites = [(a, b) | (a, b, _) <- equalities] <> kindEqualities
       let context = KindContext kinds kindEnv Nothing
       closed <- closeWithProjections context vertices graph
       let closedComponents = components closed
@@ -157,7 +158,7 @@ proveFromEqualitiesDirect equalities left right
           case connectedProof expandedClosed (components expandedClosed) left right of
             Just proof -> pure (Just proof)
             Nothing
-              | null kindEqualities -> pure Nothing
+              | null kindRewrites -> pure Nothing
               | otherwise -> do
                   -- A kind argument can also be equal by a kind equality
                   -- of the givens, which has no evidence (see
@@ -165,7 +166,12 @@ proveFromEqualitiesDirect equalities left right
                   -- when all other rules fail. A proof that a projection
                   -- of a given gives must take precedence, because the
                   -- System FC lint checks the kinds of its endpoints.
-                  let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindEqualities))
+                  --
+                  -- The rewrite uses the equalities that
+                  -- 'Aihc.Tc.Kind.refineGivenKind' uses: a given equality
+                  -- of kind variables, as @k ~ (a -> r)@ of a GADT match,
+                  -- also equates two kinds.
+                  let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindRewrites))
                   lenientClosed <- closeWithProjections lenient expandedVertices expandedClosed
                   pure (connectedProof lenientClosed (components lenientClosed) left right)
     -- A projection only adds an edge when its two outer types are
@@ -280,7 +286,7 @@ rewriteTyConArguments context rules constructor kindArguments arguments rewritte
       case kindArgumentProofs context proveKind constructor arguments rewritten of
         Just kindProofs@(_ : _)
           | length kindProofs == length kindArguments ->
-              (TcTyConApp constructor (rewrittenKindArguments context constructor kindArguments rewritten) rewritten, tyConAppCongruence constructor arguments proofs kindProofs)
+              (TcTyConApp constructor (rewrittenKindArguments context constructor kindArguments rewritten) rewritten, tyConAppCongruence constructor arguments proofs (zipWith carriedProof kindArguments kindProofs))
         _ -> (TcTyConApp constructor kindArguments rewritten, tyConAppCongruence constructor arguments proofs (map Refl kindArguments))
   | otherwise =
       case kindArgumentProofs context proveKind constructor arguments rewritten of
@@ -291,6 +297,13 @@ rewriteTyConArguments context rules constructor kindArguments arguments rewritte
         -- reflexive kind proofs, as before the kind arguments had proofs.
         Nothing -> (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
   where
+    -- A reflexive kind proof keeps the kind that the application carries.
+    -- A kind argument that no side determines gets the proof 'Refl' of the
+    -- scheme binder, and 'rewrittenKindArguments' keeps the carried kind.
+    carriedProof carried proof =
+      case proof of
+        Refl {} -> Refl carried
+        _ -> proof
     proveKind left right
       | sameType left right = Just (Refl left)
       | otherwise =

@@ -2929,10 +2929,11 @@ tyVarScope tyVars = Map.fromList [(tvName tyVar, (tyVar, tvKind tyVar)) | tyVar 
 -- | Zonk the kinds of the binders of a type scheme.
 zonkSchemeKinds :: TypeScheme -> TcM TypeScheme
 zonkSchemeKinds (Scheme inferred specified predicates body) =
-  -- The body keeps the kind arguments of its poly-kinded constructors, as
-  -- the kind @z@ of @D \@z k q@. The kind check solves them to binders,
-  -- thus the body is zonked too, and the instantiation replaces them.
-  Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> pure predicates <*> zonkType body
+  -- The body and the predicates keep the kind arguments of their
+  -- poly-kinded constructors, as the kind @z@ of @D \@z k q@. The kind
+  -- check solves them to binders, thus they are zonked too, and the
+  -- instantiation replaces them.
+  Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> mapM zonkPred predicates <*> zonkType body
   where
     zonkBinder tyVar = do
       kind <- zonkKind (tvKind tyVar)
