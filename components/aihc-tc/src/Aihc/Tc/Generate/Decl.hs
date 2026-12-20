@@ -7125,6 +7125,7 @@ cTypePragma maybePragma = do
 
 registerTypeLevelDataCon :: DataConInfo -> TcM ()
 registerTypeLevelDataCon constructor = do
+  isFamily <- isTypeFamilyTyCon
   let name = dciName constructor
       fieldTypes = dataConArgTypes constructor
       arity = length fieldTypes
@@ -7141,7 +7142,8 @@ registerTypeLevelDataCon constructor = do
       -- equalities of its arguments. The constructor @VZ :: TyVar (x -> xs)
       -- x@ of @data TyVar (d :: Type) (k :: TYPE r)@ has the context @TYPE r
       -- ~ Type@, and the promoted @'VZ@ has the kind @TyVar \@LiftedRep (x
-      -- -> xs) x@.
+      -- -> xs) x@. A type family is not injective, thus @F a ~ F b@ does
+      -- not give @a ~ b@, and the equality stays in the context.
       (values, theta) = List.foldl' universalValue (Map.empty, []) (dciTheta constructor)
       universalValue (found, kept) predicate =
         case applySubstPred found predicate of
@@ -7164,14 +7166,18 @@ registerTypeLevelDataCon constructor = do
       argumentEqualities left right = case (left, right) of
         (TcTyConApp leftCon leftKinds leftArguments, TcTyConApp rightCon rightKinds rightArguments)
           | leftCon == rightCon,
+            not (isFamily leftCon),
             length leftKinds == length rightKinds,
             length leftArguments == length rightArguments ->
               Just (zip (leftKinds <> leftArguments) (rightKinds <> rightArguments))
         _ -> Nothing
       univTyVars = filter (\tyVar -> Map.notMember (tvUnique tyVar) values) (dciUnivTyVars constructor)
-  let kindScheme =
+  -- A kept binder can have a kind that names a variable with a value, as
+  -- the @a :: TYPE r@ of a constructor with the context @TYPE r ~ Type@.
+  let substituteKind tyVar = setTyVarKind (applySubst values (tvKind tyVar)) tyVar
+      kindScheme =
         specifiedScheme
-          (univTyVars <> dciExTyVars constructor)
+          (map substituteKind (univTyVars <> dciExTyVars constructor))
           theta
           (applySubst values (foldr TcFunTy (dciResTy constructor) fieldTypes))
       info =
