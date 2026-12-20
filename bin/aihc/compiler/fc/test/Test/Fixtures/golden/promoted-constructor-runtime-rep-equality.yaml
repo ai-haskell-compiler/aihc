@@ -1,0 +1,49 @@
+extensions: [GADTs, DataKinds, PolyKinds, TypeFamilies, KindSignatures]
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, TypeFamilies, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type, TYPE)
+  data TyVar (d :: Type) (k :: TYPE r) where
+    VZ :: TyVar (x -> xs) x
+    VS :: TyVar xs k -> TyVar (x -> xs) k
+  data A
+  data B
+  type family Pick (t :: TyVar d k) :: Type where
+    Pick 'VZ = A
+    Pick ('VS v) = B
+status: pass
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tTyVar (r : tRuntimeRep) (d : sType) (k : tTYPE r) :: sType {
+    pub 1.cVZ :: ∀(d : sType) (r : tRuntimeRep) (k : tTYPE r) (x : sType) (xs : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (d ~ (x → xs)) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tTYPE r ~ sType) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k ~ x) (tTyVar r d k)));
+    pub 1.cVS :: ∀(d : sType) (r : tRuntimeRep) (k : tTYPE r) (x : sType) (xs : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (d ~ (x → xs)) (tTyVar r xs k → tTyVar r d k)
+  }
+
+  pub type 1.tA :: sType {}
+
+  pub type 1.tB :: sType {}
+
+  pub type 1.tPick (d : sType) (k : sType) (t : tTyVar sLiftedRep d k) :: sType @N @N @N {}
+
+  axiom 1.$ax$Pick$17 (_ : sType) (_{1} : sType) : tPick (_ → _{1}) _ (cVZ _ _{1}) ~N tA
+
+  axiom 1.$ax$Pick$18 (k0 : sType) (a : sType) (k0{1} : sType) (v : tTyVar sLiftedRep k0 a) : tPick (k0{1} → k0) a (cVS sLiftedRep a k0{1} k0 v) ~N tB

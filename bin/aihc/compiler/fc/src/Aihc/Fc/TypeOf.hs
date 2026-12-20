@@ -335,7 +335,7 @@ lookupHeaderType env name = Map.lookup name (teHeaders env)
 -- in a type is promoted, and it has the kind 'promotedKind' gives.
 lookupTypeHeader :: TypeEnv -> Name -> Maybe Type
 lookupTypeHeader env name
-  | nameSort name == SortDataConstructor = promotedKind <$> lookupHeaderType env name
+  | nameSort name == SortDataConstructor = promotedKind env <$> lookupHeaderType env name
   | otherwise = lookupHeaderType env name
 
 -- | The kind of a promoted data constructor, from the type of the term
@@ -348,8 +348,8 @@ lookupTypeHeader env name
 --
 -- A universal variable is a variable argument of the result type. Only the
 -- equalities in front of the fields can be context equalities.
-promotedKind :: Type -> Type
-promotedKind header
+promotedKind :: TypeEnv -> Type -> Type
+promotedKind env header
   | Map.null values = header
   | otherwise = foldr TyForAll (rebuild (zip [0 :: Int ..] context)) kept
   where
@@ -362,12 +362,39 @@ promotedKind header
     kept = [binder {binderType = substTypes values (binderType binder)} | binder <- binders, binderName binder `Map.notMember` values]
     universalValue (found, used) (position, equality) =
       case substTypes found equality of
-        TyEq (TyVar variable) value
+        TyEq left right
+          | Just found' <- equalValues found left right -> (found', Set.insert position used)
+        _ -> (found, used)
+    -- An equality of two applications of one constructor gives the
+    -- equalities of its arguments, as the @TYPE r ~ Type@ of @VZ ::
+    -- TyVar (x -> xs) x@ with @data TyVar (d :: Type) (k :: TYPE r)@ gives
+    -- @r ~ LiftedRep@. The synonyms of the two sides are expanded first,
+    -- because @Type@ is a synonym of @TYPE LiftedRep@. The equality is consumed only when each part gives
+    -- a value or holds.
+    equalValues found left right
+      | left == right = Just found
+      | Just value <- universalEquality left right = Just (bindValue found value)
+      | Just value <- universalEquality right left = Just (bindValue found value)
+      | (TyCon leftCon, leftArguments) <- spine (reduceSynonyms env left),
+        (TyCon rightCon, rightArguments) <- spine (reduceSynonyms env right),
+        leftCon == rightCon,
+        length leftArguments == length rightArguments =
+          foldM (\current (a, b) -> equalValues current (substTypes current a) (substTypes current b)) found (zip leftArguments rightArguments)
+      | otherwise = Nothing
+    universalEquality left value =
+      case left of
+        TyVar variable
           | variable `Set.member` universals,
             variable `elem` map binderName binders,
             variable `notElem` typeVariableNames value ->
-              (Map.insert variable value (Map.map (substType variable value) found), Set.insert position used)
-        _ -> (found, used)
+              Just (variable, value)
+        _ -> Nothing
+    bindValue found (variable, value) = Map.insert variable value (Map.map (substType variable value) found)
+    spine ty = let arguments = collectArguments [] ty in (applicationHead ty, arguments)
+    applicationHead ty =
+      case ty of
+        TyApp function _ -> applicationHead function
+        _ -> ty
     rebuild remaining =
       case remaining of
         [] -> substTypes values result
