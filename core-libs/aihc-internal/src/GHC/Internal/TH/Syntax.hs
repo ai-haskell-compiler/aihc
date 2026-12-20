@@ -1341,7 +1341,30 @@ mkNameQ mn occ = Name (mkOccName occ) (NameQ (mkModName mn))
 -- | Used for 'x etc, but not available to the programmer
 mkNameG :: NameSpace -> String -> String -> String -> Name
 mkNameG ns pkg modu occ =
-  Name (mkOccName occ) (NameG ns (mkPkgName pkg) (mkModName modu))
+  Name (mkOccName occ) (NameG ns (mkPkgName (splicePackageName pkg)) (mkModName modu))
+
+-- | The package of a global name, as a splice sees it.
+--
+-- The library gives the package @ghc-prim@ to the built-in names, as GHC
+-- does. An example is the name that 'tupleTypeName' gives. The package
+-- @aihc-prim@ has these names. A quote of a name of that package gives
+-- the id of @aihc-prim@, for example @aihc-prim-0.13.0@. Thus, the
+-- function changes that id to @ghc-prim@. Then @''()@ and @''Unit@ are
+-- equal, as in GHC. The compiler changes @ghc-prim@ back to the id of
+-- @aihc-prim@ in the result of the splice.
+splicePackageName :: String -> String
+splicePackageName pkg =
+  case stripPrimPrefix pkg of
+    Just version
+      | all (\character -> character == '.' || (character >= '0' && character <= '9')) version -> "ghc-prim"
+    _ -> pkg
+  where
+    stripPrimPrefix ('a' : 'i' : 'h' : 'c' : '-' : 'p' : 'r' : 'i' : 'm' : rest) =
+      case rest of
+        [] -> Just []
+        '-' : version@(_ : _) -> Just version
+        _ -> Nothing
+    stripPrimPrefix _ = Nothing
 
 mkNameS :: String -> Name
 mkNameS n = Name (mkOccName n) NameS
