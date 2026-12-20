@@ -25,6 +25,7 @@ import Control.Monad.Trans.State.Strict (get, put)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Set qualified as Set
 import Data.Text qualified as T
 
 solvePatternBranch :: Maybe SourceSpan -> PatternCheck -> TcType -> [Ct] -> TcM [Ct]
@@ -45,12 +46,15 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
       -- the second branch fixes the index of the type of @m@ at @x@ in
       -- the same way. Thus such an equality leaves the branch with the
       -- givens.
-      resultMetas <- metaVariables <$> zonkType branchResultType
+      branchResultMetas <- metaVariables <$> zonkType branchResultType
       binderMetas <- localBinderMetas
-      let leavingMetas = resultMetas <> binderMetas
+      termMetas <- localTermMetas
+      let resultMetas = branchResultMetas
+          outerMetas = resultMetas <> binderMetas
+          leavingMetas = outerMetas <> termMetas
       (leaving, staying) <-
         if givesEquality && not (null leavingMetas)
-          then partitionLeaving resultMetas binderMetas bodyWanteds
+          then partitionLeaving resultMetas binderMetas termMetas bodyWanteds
           else pure ([], bodyWanteds)
       let implication =
             Implication
@@ -64,7 +68,7 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
             ct
               { ctBranchGivens = givens <> ctBranchGivens ct,
                 ctBranchSkolems = skolems <> ctBranchSkolems ct,
-                ctBranchOuterMetas = leavingMetas <> ctBranchOuterMetas ct
+                ctBranchOuterMetas = outerMetas <> ctBranchOuterMetas ct
               }
       when givesEquality noteGivenBranch
       before <- lift get
@@ -92,25 +96,62 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
     localBinderMetas = do
       types <- monoLocalBinderTypes >>= mapM zonkType
       pure (nub (concatMap metaVariables types))
+    -- The meta variables of the binders of an enclosing lambda or case
+    -- alternative. As in GHC, a branch that gives an equality does not fix
+    -- them. In @(\x -> case x of Disproved contra -> Disproved (\case
+    -- Refl -> contra Refl)) d@, the type of @contra@ is unknown in the
+    -- branch of @Refl@. The application gives it later, and the given of
+    -- @Refl@ then proves the use of @contra@. If the branch fixed the type
+    -- of @contra@, the given could not prove it.
+    localTermMetas = do
+      types <- localMonoTermTypes >>= mapM zonkType
+      pure (nub (concatMap metaVariables types))
     -- The equalities that mention a meta variable of the result type and
     -- no skolem of the branch, and the equalities that mention a meta
     -- variable of a monomorphic local binder. The second kind can also
     -- mention a skolem: the enclosing scope then solves it, and the skolem
     -- must not leave through the meta variable (see 'ctBranchSkolems').
-    partitionLeaving resultMetas binderMetas wanteds = do
+    --
+    -- An equality that mentions a meta variable of an enclosing lambda or
+    -- case binder leaves only if no wanted of the branch links it to a
+    -- skolem of the branch. In @(\k -> case g of G v -> k v) ignore@, the
+    -- wanted @k0 ~ (t0 -> r0)@ has no skolem, but @t0 ~ b@ links it to the
+    -- skolem @b@. The equality stays, and the branch reports the escape of
+    -- @b@.
+    partitionLeaving resultMetas binderMetas termMetas wanteds = do
       tagged <- mapM (\ct -> (ct,) <$> zonkPred (ctPred ct)) wanteds
-      let leaves predicate = case predicate of
+      let predicates = map snd tagged
+          linked = skolemLinkedMetas predicates
+          leaves predicate = case predicate of
             EqPred left right ->
               let metas = metaVariables left <> metaVariables right
+                  mentionsSkolem = any (\skolem -> typeMentionsTyVar skolem left || typeMentionsTyVar skolem right) skolems
                in any (`elem` binderMetas) metas
-                    || ( any (`elem` resultMetas) metas
-                           && not (any (\skolem -> typeMentionsTyVar skolem left || typeMentionsTyVar skolem right) skolems)
+                    || (any (`elem` resultMetas) metas && not mentionsSkolem)
+                    || ( any (`elem` termMetas) metas
+                           && not mentionsSkolem
+                           && not (any (`Set.member` linked) metas)
                        )
             _ -> False
       pure ([ct | (ct, predicate) <- tagged, leaves predicate], [ct | (ct, predicate) <- tagged, not (leaves predicate)])
     isEqPred predicate = case predicate of
       EqPred {} -> True
       _ -> False
+    -- The meta variables that the wanteds link to a skolem of the branch:
+    -- the meta variables of a wanted that mentions such a skolem, and then
+    -- each meta variable of a wanted that mentions a linked one.
+    skolemLinkedMetas predicates =
+      let parts predicate = case predicate of
+            EqPred left right -> [left, right]
+            ClassPred _ arguments -> arguments
+            _ -> []
+          metasOf predicate = Set.fromList (concatMap metaVariables (parts predicate))
+          mentionsSkolem predicate = any (\ty -> any (`typeMentionsTyVar` ty) skolems) (parts predicate)
+          start = Set.unions [metasOf predicate | predicate <- predicates, mentionsSkolem predicate]
+          grow linked =
+            let next = Set.unions (linked : [metas | predicate <- predicates, let metas = metasOf predicate, not (Set.disjoint metas linked)])
+             in if Set.size next == Set.size linked then linked else grow next
+       in grow start
 
     -- The solver can give a meta variable of the enclosing scope a type
     -- that holds a skolem of the branch. The givens can make that skolem

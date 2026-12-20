@@ -193,6 +193,7 @@ module Aihc.Tc.Monad
     localBodyExpected,
     withMonoLocalBinderTypes,
     monoLocalBinderTypes,
+    localMonoTermTypes,
     lookupConVisibleTyVars,
     addTypeFamilyInstance,
     sameTypeFamilyEquation,
@@ -1647,6 +1648,11 @@ withMonoLocalBinderTypes types = local (\env -> env {tcEnvMonoLocalBinderTypes =
 
 monoLocalBinderTypes :: TcM [TcType]
 monoLocalBinderTypes = asks tcEnvMonoLocalBinderTypes
+
+-- | The types of the monomorphic local term binders in scope, such as the
+-- binders of a lambda or of a case alternative.
+localMonoTermTypes :: TcM [TcType]
+localMonoTermTypes = asks (\env -> [ty | TcMonoIdBinder ty <- Map.elems (tcEnvTerms env)])
 
 -- | Register a type family equation. A module can repeat an open family
 -- equation, and GHC accepts the copy because it is compatible with the
