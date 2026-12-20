@@ -5617,10 +5617,9 @@ convertNewtypeAxiomArguments dataType arguments =
 convertTyConApplicationArguments :: TyCon -> [TcType] -> ValueM [Type]
 convertTyConApplicationArguments tyCon arguments = do
   env <- gets vsConvertEnv
-  invisibleArguments <- liftEither (invisibleKindArgs env tyCon arguments Nothing)
   kinds <- liftEither (visibleArgumentKinds env tyCon arguments Nothing)
   visibleArguments <- zipWithM (convertNestedCached True . Just) kinds arguments
-  pure (invisibleArguments <> visibleArguments)
+  liftEither (tyConArguments env tyCon (length arguments) (kindVarToType env tyCon arguments Nothing) visibleArguments)
 
 -- | Desugar a lambda-case into ordinary function equations.
 desugarLambdaCaseMatches :: [Syn.Match] -> ValueM Expr
@@ -8777,19 +8776,21 @@ convertCoercionAtKind expectedKind coercion =
       -- sides have different kind arguments, and when the application keeps
       -- kind arguments that the visible arguments do not give, as the
       -- promoted @'Custom \@t s@. Otherwise the arguments give the kinds.
-      kindConverted <-
+      ordered <-
         if null kindProofs
-          then do
-            kinds <- liftEither (invisibleKindArgs env tyCon types expectedKind)
-            pure [(CoRefl kind, []) | kind <- kinds]
+          then liftEither (tyConArguments env tyCon (length types) (\variable -> (\kind -> (CoRefl kind, [])) <$> kindVarToType env tyCon types expectedKind variable) converted)
           else do
             variables <- liftEither (extraKindVarsCovering env tyCon (length types) [])
             if length kindProofs == length variables
-              then mapM convertCoercion kindProofs
+              then do
+                proofsConverted <- mapM convertCoercion kindProofs
+                let byVariable = Map.fromList (zip (map tvUnique variables) proofsConverted)
+                    kindProof variable = maybe (Left ("no kind argument proof for " <> T.unpack (tyConName tyCon))) Right (Map.lookup (tvUnique variable) byVariable)
+                liftEither (tyConArguments env tyCon (length types) kindProof converted)
               else failValue ("kind argument proofs do not match the kind arguments of " <> T.unpack (tyConName tyCon))
       typeEnv <- gets vsTypeEnv
       let name = tyConNameFc env tyCon
-          proofs = map fst kindConverted <> map fst converted
+          proofs = map fst ordered
           headerArity header = case TypeOf.viewForAll typeEnv header of
             Just (_, body) -> 1 + headerArity body
             Nothing -> case TypeOf.viewFun typeEnv header of
@@ -8799,7 +8800,7 @@ convertCoercionAtKind expectedKind coercion =
           proof
             | length types < Tc.tyConArity tyCon || length proofs < arity = foldl CoApp (CoRefl (TyCon name)) proofs
             | otherwise = CoTyConApp name proofs
-      pure (proof, concatMap snd kindConverted <> concatMap snd converted)
+      pure (proof, concatMap snd ordered)
     Ev.AxiomInstCo key arguments -> do
       let name = lookupAxiomName key
       facts <- gets vsFacts
@@ -8810,9 +8811,8 @@ convertCoercionAtKind expectedKind coercion =
       converted <- case axiomNewtype of
         Just info -> do
           env <- gets vsConvertEnv
-          kindVariables <- liftEither (extraKindVars env (dtiTyCon info) (dtiTyVars info))
-          let variables = kindVariables <> dtiTyVars info
-              result = TcTyCon (dtiTyCon info) (map TcTyVar (dtiTyVars info))
+          variables <- liftEither (telescopeTyVars env (dtiTyCon info) (dtiTyVars info))
+          let result = TcTyCon (dtiTyCon info) (map TcTyVar (dtiTyVars info))
           convertCheckedTypeArguments (foldr TcForAllTy result variables) arguments
         Nothing -> mapM convertCheckedType arguments
       pure (CoAxiom name converted, [])

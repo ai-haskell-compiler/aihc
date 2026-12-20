@@ -931,8 +931,13 @@ expandTypeSynonym tvEnv ty =
               -- the synonym, as the @b@ of @type F3 :: forall (b :: B) ->
               -- Type@ and @type F3 b = Proxy b@. Its argument gives it, as
               -- for the other parameters (see 'instantiateTypeSynonym').
+              -- The kinds of the other kind variables can name it, as the
+              -- @Params name@ of @ks@ in @type Family :: forall (name ::
+              -- Name) -> forall (ks :: Params name). ...@. Its
+              -- instantiation then becomes the argument.
               let parameterUniques = Set.fromList (map tvUnique (tsiParams synonym))
                   kindVariables = [(variable, argument) | (variable, argument) <- zip variables (instTypeArgs instantiation), tvUnique variable `Set.notMember` parameterUniques]
+                  parameterInstantiations = Map.fromList [(tvUnique variable, argument) | (variable, argument) <- zip variables (instTypeArgs instantiation), tvUnique variable `Set.member` parameterUniques]
               mapM_ trackKindMeta [meta | (_, TcMetaTv meta) <- kindVariables]
               applySynonymKindArguments tvEnv name (instTypeArgs instantiation) kindArguments
               let substitution = Map.fromList [(tvUnique variable, argument) | (variable, argument) <- kindVariables]
@@ -945,7 +950,7 @@ expandTypeSynonym tvEnv ty =
               -- substitution also reaches that kind.
               body <- traverse zonkTyVarKinds (tsiBody synonym)
               let specialized = synonym {tsiParams = parameters, tsiBody = applySubst substitution <$> body}
-              Just <$> instantiateTypeSynonym tvEnv (nameText name) specialized arguments
+              Just <$> instantiateTypeSynonym tvEnv (nameText name) parameterInstantiations specialized arguments
         _ -> pure Nothing
     Nothing -> pure Nothing
 
@@ -1011,8 +1016,11 @@ applySynonymKindArguments tvEnv name instantiated kindArguments =
     [] -> zipWithM_ (applyKindArgument tvEnv) instantiated kindArguments
     extra : _ -> emitError (surfaceTypeSpan extra) (OtherError ("too many kind arguments for " <> T.unpack (nameText name)))
 
-instantiateTypeSynonym :: TvKindEnv -> Text -> TypeSynonymInfo -> [Type] -> TcM (TcType, TcType)
-instantiateTypeSynonym tvEnv synonymName synonym arguments = do
+-- | Expand a synonym use. The map gives the instantiation of each
+-- parameter that is also a kind variable of the synonym kind. The argument
+-- of the parameter is that instantiation.
+instantiateTypeSynonym :: TvKindEnv -> Text -> Map Unique TcType -> TypeSynonymInfo -> [Type] -> TcM (TcType, TcType)
+instantiateTypeSynonym tvEnv synonymName parameterInstantiations synonym arguments = do
   kinds <- getKinds
   case tsiBody synonym of
     Nothing -> do
@@ -1050,6 +1058,8 @@ instantiateTypeSynonym tvEnv synonymName synonym arguments = do
   where
     checkInOrder (given, checked) (param, argument) = do
       argumentType <- checkArgument (setTyVarKind (applySubst given (tvKind param)) param) argument
+      forM_ (Map.lookup (tvUnique param) parameterInstantiations) $ \instantiated ->
+        unifyKindsAt (surfaceTypeSpan argument) instantiated argumentType
       pure (Map.insert (tvUnique param) argumentType given, argumentType : checked)
     checkArgument param argument = do
       partial <- unsaturatedSynonymArgument tvEnv argument
