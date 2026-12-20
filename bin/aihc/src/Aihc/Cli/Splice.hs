@@ -770,7 +770,11 @@ buildImage settings withTools request = do
           buildExecutables = [],
           buildPlanOptions = splicePlanOptions request
         }
-      (withTools . spliceConfig settings Nothing)
+      -- The build takes the store packages that the build of the module
+      -- finished and did not publish yet, as the install of the splice
+      -- package does. Without them, the build compiles these packages
+      -- again in a staging directory of its own.
+      (\config -> (withTools (spliceConfig settings Nothing config)) {compileStagedPackages = spliceRequestStagedPackages request})
   case images of
     [image] -> pure image
     _ -> ioError (userError "the image build gave no image")
