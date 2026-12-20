@@ -1,0 +1,27 @@
+extensions: [FlexibleInstances, GADTs, MultiParamTypeClasses, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE FlexibleInstances, GADTs, MultiParamTypeClasses, TypeFamilies #-}
+  module Test where
+  data Unit = Unit
+  data P
+  data F
+  data S
+  data Mosaic pack sh = Mosaic sh
+  data Omni pack lower a b c height where
+    Lower :: size -> Omni P F S S S size
+  class FromPlain pack lower a b c height where
+    type Plain pack lower a b c height
+  instance FromPlain pack F S S S height where
+    type Plain pack F S S S height = Mosaic pack height
+  lowerOnly :: Mosaic P sh -> Unit
+  lowerOnly _ = Unit
+  check :: (Plain pack lower a b c height ~ shape) => Omni pack lower a b c height -> shape -> Unit
+  check omni = case omni of
+    Lower _ -> lowerOnly
+typechecks: [true]
+status: pass
+reason: >-
+  The match on Lower gives five equalities that fix the variables pack,
+  lower, a, b and c. The family application of the given reduces only after
+  all five rewrites, which is more than the depth of the rewrite search.

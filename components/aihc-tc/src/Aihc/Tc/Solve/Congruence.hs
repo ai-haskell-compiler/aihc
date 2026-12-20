@@ -370,9 +370,35 @@ reduceRewrittenWith context equalities = do
       then pure []
       else do
         first <- firstReduction ty rules
+        together <- variableReduction family ty
         rest <- go ty (relevantRules family searchRules) rewriteDepth [ty] [(ty, Nothing)]
-        pure (first <> rest)
+        pure (first <> together <> rest)
   where
+    -- A family application can reduce only after many givens rewrite its
+    -- variables. A GADT match on @LowerTriangular@ of @lapack@ gives
+    -- @pack ~ Packed@, @lower ~ Filled@, @upper ~ Empty@, @meas ~ Shape@,
+    -- @vert ~ Small@ and @horiz ~ Small@. Only then does the family
+    -- application @Plain pack diag lower upper meas vert horiz height
+    -- width@ of a given reduce. The search does one rewrite in each step,
+    -- and 'rewriteDepth' is too small for that chain. Thus all the rules
+    -- that rewrite a rigid variable to a type without a variable or a
+    -- family at its head apply in one step. Such a rewrite does not make a
+    -- cycle, and the cost is one more step.
+    variableReduction family ty = do
+      let variableRules =
+            [ rule
+            | rule@(TcTyVar _, to, _) <- rules,
+              not (isVariable to),
+              not (familyHead family to)
+            ]
+          step (current, proof) rule =
+            let (rewritten, stepProof) = rewrite rule current
+             in if sameType rewritten current then (current, proof) else (rewritten, Just (maybe stepProof (`Trans` stepProof) proof))
+      case List.foldl' step (ty, Nothing) variableRules of
+        (_, Nothing) -> pure []
+        (rewritten, Just proof) -> do
+          reduced <- reduceTypeFamilies rewritten
+          pure [(ty, reduced, proof) | not (sameType reduced rewritten)]
     sides = concat [[a, b] | (a, b, _) <- equalities]
     -- A rule from a side without a family to a stuck family application
     -- cannot help a reduction. A family equation does not match a family
