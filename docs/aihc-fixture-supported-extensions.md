@@ -3,9 +3,9 @@
 ## Summary
 
 - Total Extensions: 91
-- Supported: 75
-- In Progress: 16
-- Fixtures (eval): 832
+- Supported: 76
+- In Progress: 15
+- Fixtures (eval): 838
 - Fixtures (fc): 728
 
 ## Extension Status
@@ -72,13 +72,13 @@
 | PatternSynonyms            |   🟢    | 35/35         |
 | PolyKinds                  |   🟢    | 126/126       |
 | PostfixOperators           |   🟢    | 1/1           |
-| QualifiedDo                |   🔴    | 0/2           |
+| QualifiedDo                |   🟢    | 5/5           |
 | QuantifiedConstraints      |   🟢    | 6/6           |
 | QuasiQuotes                |   🟢    | 1/1           |
 | RankNTypes                 |   🟡    | 76/77         |
 | RebindableSyntax           |   🟢    | 32/32         |
 | RecordWildCards            |   🟢    | 2/2           |
-| RecursiveDo                |   🟢    | 17/17         |
+| RecursiveDo                |   🟢    | 18/18         |
 | RequiredTypeArguments      |   🔴    | 0/1           |
 | RoleAnnotations            |   🟢    | 5/5           |
 | ScopedTypeVariables        |   🟡    | 70/72         |
