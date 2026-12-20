@@ -1,0 +1,44 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, KindSignatures, StandaloneKindSignatures, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type)
+  data B = T
+       │   └─ type: B
+       └─ type: Type
+  data Proxy (a :: k) = Proxy
+       │                └─ type: ∀ k a. Proxy a
+       └─ type: k → Type
+  type Coerce :: forall k l. k -> l
+  type family Coerce (a :: k) :: l where
+              └─ type: k → l
+    Coerce x = x
+  type F3 :: forall (b :: B) -> Type
+  type F3 b = Proxy b
+       └─ type: B → Type
+  type family Ev3 (x :: Type) :: Type
+              └─ type: Type → Type
+  type instance Ev3 (Proxy b) = Coerce (F3 b)
+extensions:
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- KindSignatures
+- StandaloneKindSignatures
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, KindSignatures, StandaloneKindSignatures, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type)
+  data B = T
+  data Proxy (a :: k) = Proxy
+  type Coerce :: forall k l. k -> l
+  type family Coerce (a :: k) :: l where
+    Coerce x = x
+  type F3 :: forall (b :: B) -> Type
+  type F3 b = Proxy b
+  type family Ev3 (x :: Type) :: Type
+  type instance Ev3 (Proxy b) = Coerce (F3 b)
+reason: A use of a synonym whose parameter is a visible dependent binder of its standalone kind signature gives the binder its argument.
+status: pass

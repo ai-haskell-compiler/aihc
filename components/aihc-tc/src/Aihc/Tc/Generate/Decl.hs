@@ -56,7 +56,7 @@ import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, closedDataKind, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, closedDataKind, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWithImpls)
@@ -396,10 +396,14 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   mapM_ (atDecl predeclareTypeLevelDataConstructors) declarations
   mapM_ (atDecl registerDeclaredRecordPatSyn) declarations
   mapM_ (atDecl registerCompletePatSyn) declarations
-  signatureSchemes <- convertStandaloneKindSignatures declarations standaloneKindSignatures
-  headerSchemes <- completeClassHeaderSchemes (Map.keysSet signatureSchemes) declarations
-  let standaloneKindSchemes = signatureSchemes <> headerSchemes
-  mapM_ (atDecl (registerTypeDeclHeader associatedFamilyClasses standaloneKindSchemes)) declarations
+  -- The headers are registered in dependency order. A signature or a
+  -- header kind that names a type constructor of the group comes after
+  -- the header of that constructor. See 'headerDeclGroups'.
+  forM_ (headerDeclGroups associatedFamilyClasses standaloneKindSignatures declarations) $ \group -> do
+    let groupKeys = Set.fromList (concatMap declarationTypeKeys group)
+    signatureSchemes <- convertStandaloneKindSignatures group (Map.restrictKeys standaloneKindSignatures groupKeys)
+    headerSchemes <- completeClassHeaderSchemes (Map.keysSet standaloneKindSignatures) group
+    mapM_ (atDecl (registerTypeDeclHeader associatedFamilyClasses (signatureSchemes <> headerSchemes))) group
   let structuralDeclarations =
         [ (resolvedModuleOrigin modu, declaration)
         | modu <- modules,
@@ -1045,6 +1049,63 @@ structuralDeclGroups associatedClasses declarations = map flatten (stronglyConnC
     flatten (AcyclicSCC declaration) = [declaration]
     flatten (CyclicSCC group) = group
 
+-- | The type declarations of a component in the order of their headers.
+--
+-- A header kind or a standalone kind signature can name another type
+-- constructor of the component. That constructor must have its own kind
+-- first. In @type NDFamily :: forall (name :: Name) -> forall (ks :: Params
+-- name). ParamsProxy name ks -> ...@, the signature gives @name@ and @ks@ to
+-- @ParamsProxy@. If the signature came first, the provisional kind of
+-- @ParamsProxy@ would take the signature variables, and then disagree with
+-- the header @type ParamsProxy (name :: Name) (ks :: Params name)@.
+--
+-- In a cycle, all signatures of the cycle come first, and then all headers,
+-- in source order. A hoisted associated data family comes after its class,
+-- as in 'structuralDeclGroups'.
+headerDeclGroups :: Map GlobalName (BinderHead UnqualifiedName) -> Map GlobalName Type -> [Decl] -> [[Decl]]
+headerDeclGroups associatedClasses signatures declarations = map flatten (stronglyConnComp nodes)
+  where
+    numbered = [(index, declaration) | (index, declaration) <- zip [0 :: Int ..] declarations, not (null (declarationTypeKeys declaration))]
+    owners = Map.fromList [(key, index) | (index, declaration) <- numbered, key <- declarationTypeKeys declaration <> declarationDataConKeys declaration]
+    nodes = [((index, declaration), index, dependencies declaration <> classDependencies declaration) | (index, declaration) <- numbered]
+    classDependencies declaration =
+      [ owner
+      | familyKey <- associatedFamilyKeys declaration,
+        Just classHead <- [Map.lookup familyKey associatedClasses],
+        Just classKey <- [resolvedTypeKey (binderHeadName classHead)],
+        Just owner <- [Map.lookup classKey owners]
+      ]
+    associatedFamilyKeys declaration =
+      case peelDeclSourceSpan declaration of
+        DeclDataFamilyDecl {} -> declarationTypeKeys declaration
+        _ -> []
+    headerKinds declaration =
+      declarationHeaderKinds declaration <> [kind | key <- declarationTypeKeys declaration, Just kind <- [Map.lookup key signatures]]
+    dependencies declaration =
+      [ owner
+      | resolution <- collectResolutions resolvedOf (headerKinds declaration),
+        EntityGlobal global <- [resolutionTarget resolution],
+        Just owner <- [Map.lookup global {globalNameNamespace = resolutionNamespace resolution} owners]
+      ]
+    flatten (AcyclicSCC (_, declaration)) = [declaration]
+    flatten (CyclicSCC group) = map snd (sortOn fst group)
+
+-- | The kinds that the header of a type declaration writes: the parameter
+-- kinds and the result kind. The body is not part of the header.
+declarationHeaderKinds :: Decl -> [Type]
+declarationHeaderKinds declaration =
+  case peelDeclSourceSpan declaration of
+    DeclData info -> binderKinds (dataDeclHead info) <> maybeToList (dataDeclKind info)
+    DeclTypeData info -> binderKinds (dataDeclHead info) <> maybeToList (dataDeclKind info)
+    DeclNewtype info -> binderKinds (newtypeDeclHead info) <> maybeToList (newtypeDeclKind info)
+    DeclTypeSyn info -> binderKinds (typeSynHead info)
+    DeclDataFamilyDecl info -> binderKinds (dataFamilyDeclHead info) <> maybeToList (dataFamilyDeclKind info)
+    DeclTypeFamilyDecl info -> mapMaybe tyVarBinderKind (typeFamilyDeclParams info) <> maybeToList (typeFamilyResultKindType info)
+    DeclClass info -> binderKinds (classDeclHead info) <> concatMap (declarationHeaderKinds . DeclTypeFamilyDecl) (classDeclTypeFamilies info)
+    _ -> []
+  where
+    binderKinds = mapMaybe tyVarBinderKind . binderHeadParams
+
 -- | The keys of the data constructors a declaration binds. A promoted
 -- constructor in a kind or a type takes its kind from the declaration, so a
 -- declaration that uses one depends on the declaration that binds it.
@@ -1122,7 +1183,18 @@ generalizeDataKind (ForAll variables predicates body) = do
       KRuntimeRep -> writeMetaTv meta (liftedRep kinds)
       _ -> pure ()
   kind <- zonkKind open
-  let metas = nub (collectMetaVars kind)
+  -- A kind argument of the kind is also a kind of the declaration. In
+  -- @data F :: Proxy ks -> Type@, the kind of @ks@ is the kind argument of
+  -- @Proxy@. Each use of @F@ gives it a new value. A representation or a
+  -- levity in a kind argument stays open, as before: the module settles it.
+  let typeMetas = collectMetaVars kind
+  argumentMetas <- flip filterM (declarationKindMetas kind) $ \meta -> do
+    metaKind <- readMetaTvKind meta >>= zonkKind
+    pure $ case metaKind of
+      KLevity -> False
+      KRuntimeRep -> False
+      _ -> True
+  let metas = nub (typeMetas <> argumentMetas)
   -- A kind variable keeps the kind of its meta. In @type FMap = Map@ with
   -- @data Map :: (a -> b -> Type) -> f a -> f b -> Type@, the variable
   -- for @f@ has the kind @Type -> Type@.
@@ -1131,7 +1203,23 @@ generalizeDataKind (ForAll variables predicates body) = do
     variable <- freshSkolemTvOfKind ("k" <> T.pack (show index)) metaKind
     writeMetaTv meta (TcTyVar variable)
   kind' <- zonkKind kind
-  pure (specifiedScheme (uniqueKindVariables (variables <> freeKindVariables kind')) predicates kind')
+  -- A variable of the scheme keeps the zonked kind, and a kind variable
+  -- that its kind names comes before it.
+  variables' <- forM variables $ \variable -> (`setTyVarKind` variable) <$> zonkKind (tvKind variable)
+  pure (specifiedScheme (closeKindVariables (variables' <> freeKindVariables kind')) predicates kind')
+
+-- | The metas of the kind of a declaration, with the metas of its kind
+-- arguments. See 'generalizeDataKind'.
+declarationKindMetas :: TcType -> [Unique]
+declarationKindMetas kind =
+  case kind of
+    TcMetaTv unique -> [unique]
+    TcTyConApp _ kindArguments arguments -> concatMap declarationKindMetas (kindArguments <> arguments)
+    TcFunTy argument result -> declarationKindMetas argument <> declarationKindMetas result
+    TcAppTy function argument -> declarationKindMetas function <> declarationKindMetas argument
+    TcForAllTy _ body -> declarationKindMetas body
+    TcQualTy _ body -> declarationKindMetas body
+    _ -> []
 
 -- | The first parameter kinds of a kind, and the kind that is left.
 splitKindArrows :: Int -> TcType -> ([TcType], TcType)
@@ -6661,19 +6749,27 @@ typeDeclParamInfos maybeKindScheme params =
     Just scheme@(ForAll kindTyVars _ _) -> do
       let kindParams = map kindParam kindTyVars
           kindEnv = Map.fromList [(paramName param, (paramTyVar param, paramKind param)) | param <- kindParams]
-      paramInfos <- makeParamEnvWith kindEnv params
+      writtenParams <- makeParamEnvWith kindEnv params
       -- A visible dependent binder of the kind, as the @s@ of @data P (s ::
       -- Type) (t :: s -> Type)@ with the kind @forall s -> (s -> Type) ->
       -- Type@, is the parameter at its position. The later argument kinds
-      -- name that parameter.
-      let dependent =
-            Map.fromList
-              [ (tvUnique binder, TcTyVar (paramTyVar param))
-              | (position, binder) <- visibleDependentBinders scheme,
-                param <- take 1 (drop position paramInfos)
-              ]
+      -- and the kinds of the other binders name that binder. Thus, the
+      -- parameter is the binder itself, and only its name comes from the
+      -- head. In @type NDFamily :: forall (name :: Name) -> forall (ks ::
+      -- Params name). ParamsProxy name ks -> ...@, the binder @ks@ has the
+      -- kind @Params name@ of the parameter @name@.
+      -- A later written parameter kind names the written parameter. Thus,
+      -- the parameters are renamed in order.
+      let dependent = Map.fromList [(position, binder) | (position, binder) <- visibleDependentBinders scheme]
+          renameParam renaming (position, param) =
+            let kind = applySubst renaming (paramKind param)
+                tyVar = fromMaybe (setTyVarKind kind (paramTyVar param)) (Map.lookup position dependent)
+             in ( Map.insert (tvUnique (paramTyVar param)) (TcTyVar tyVar) renaming,
+                  param {paramTyVar = tyVar, paramKind = tvKind tyVar}
+                )
+          paramInfos = snd (mapAccumL renameParam Map.empty (zip [0 :: Int ..] writtenParams))
       body <- expandResultKindArrows (typeSchemeBody scheme)
-      let expectedKinds = map (applySubst dependent) (takeVisibleArgumentKinds (length params) body)
+      let expectedKinds = takeVisibleArgumentKinds (length params) body
       pending <- hasPendingSynonymResult body
       if length expectedKinds == length params
         then do
@@ -6805,6 +6901,7 @@ resultKindArity = maybe 0 go
     go kind =
       case kind of
         TFun _ _ result -> 1 + go result
+        TForall (ForallTelescope ForallVisible binders) inner -> length binders + go inner
         TForall _ inner -> go inner
         TParen inner -> go inner
         TSourceSpan _ inner -> go inner
@@ -6820,7 +6917,7 @@ registerDataDeclHeader maybeKindScheme dd = do
   -- An inline kind can quantify its own variables, as in
   -- @data T :: forall r. TYPE r -> Type where@. These variables are kind
   -- parameters too, as in a standalone kind signature.
-  (nestedTyVars, inferredKind) <- prenexKindForalls <$> tyConKindFromParamsWith kindEnv paramInfos (dataDeclKind dd)
+  (nestedTyVars, inlineMarks, inferredKind) <- inlineDeclaredKind kindEnv paramInfos (dataDeclKind dd)
   tc <- mkDeclaredTyCon tyBinder tyName arity
   -- Without a signature, a parameter that a later parameter kind uses is a
   -- visible dependent binder: @data P (s :: Type) (t :: s -> Type)@ has
@@ -6835,7 +6932,7 @@ registerDataDeclHeader maybeKindScheme dd = do
       { tciName = tyName,
         tciArity = arity,
         tciTyCon = tc,
-        tciKindScheme = specifiedScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent) visibleDependentMarks maybeKindScheme) declaredKind,
+        tciKindScheme = specifiedScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent <> inlineMarks) visibleDependentMarks maybeKindScheme) declaredKind,
         tciFlavor = DataTyCon,
         tciTypeSynonym = Nothing,
         tciInjectivity = Nothing
@@ -6890,7 +6987,7 @@ registerDataConstructors typeData origin dataDecl = do
                     tyVar <- take 1 (drop position writtenTyVars)
                   ]
            in applySubst dependent . snd . splitKindArrows (length writtenTyVars) <$> (zonkKind body >>= expandResultKindArrows)
-      (implicitTyVars, resultKind) <- implicitDataParameters declaredResultKind
+      (implicitTyVars, resultKind) <- implicitDataParameters (implicitDependentBinders (tciKindScheme info) (length writtenTyVars)) declaredResultKind
       -- The constructors get the parameters that only the kind gives, so a
       -- GADT result such as @T Bool@ refines the index of @data T :: Type -> Type@.
       let implicitParamInfos = [ParamInfo (tvName tyVar) tyVar (tvKind tyVar) | tyVar <- implicitTyVars]
@@ -6914,14 +7011,30 @@ registerDataConstructors typeData origin dataDecl = do
       pure (bindings <> selectorBindings)
 
 -- | An inline GADT kind can give parameters that the data head omits.
-implicitDataParameters :: TcType -> TcM ([TyVarId], TcType)
-implicitDataParameters kind =
+-- The list gives, in order, the visible dependent binder at each of these
+-- parameters, if any. That binder is the parameter itself, as for a written
+-- parameter (see 'typeDeclParamInfos'). In @data D :: forall (n :: Name) ->
+-- Proxy n -> Type@, the first parameter is @n@, and the kind of the second
+-- parameter names it.
+implicitDataParameters :: [Maybe TyVarId] -> TcType -> TcM ([TyVarId], TcType)
+implicitDataParameters binders kind =
   case kind of
     TcFunTy argument result -> do
-      variable <- freshSkolemTv "$parameter"
-      (variables, resultKind) <- implicitDataParameters result
-      pure (setTyVarKind argument variable : variables, resultKind)
+      let (binder, rest) = case binders of
+            first : others -> (first, others)
+            [] -> (Nothing, [])
+      variable <- maybe (setTyVarKind argument <$> freshSkolemTv "$parameter") pure binder
+      (variables, resultKind) <- implicitDataParameters rest result
+      pure (variable : variables, resultKind)
     _ -> pure ([], kind)
+
+-- | The visible dependent binders of a kind scheme at the parameters after
+-- the written ones. See 'implicitDataParameters'.
+implicitDependentBinders :: TypeScheme -> Int -> [Maybe TyVarId]
+implicitDependentBinders scheme written =
+  [Map.lookup position binders | position <- [written ..]]
+  where
+    binders = Map.fromList (visibleDependentBinders scheme)
 
 -- | Register a newtype declaration's type constructor and representation
 -- constructor.  Newtype erasure/coercion semantics are handled elsewhere; at
@@ -6992,7 +7105,7 @@ registerNewtypeConstructor origin newtypeDecl = do
                     tyVar <- take 1 (drop position writtenTyVars)
                   ]
            in applySubst dependent . snd . splitKindArrows (length writtenTyVars) <$> (zonkKind body >>= expandResultKindArrows)
-      (implicitTyVars, resultKind) <- implicitDataParameters declaredResultKind
+      (implicitTyVars, resultKind) <- implicitDataParameters (implicitDependentBinders (tciKindScheme info) (length writtenTyVars)) declaredResultKind
       let paramInfos = writtenParamInfos <> [ParamInfo (tvName tyVar) tyVar (tvKind tyVar) | tyVar <- implicitTyVars]
       registered <- mapM (registerDataCon True (tciTyCon info) kindParams paramInfos) (newtypeDeclConstructor newtypeDecl)
       let ForAll schemeKindVars _ _ = tciKindScheme info
@@ -7386,7 +7499,15 @@ registerTypeSynonymHeader maybeKindScheme typeSynDecl = do
   inferredResultKind <- freshKindMeta
   let inferredKind = foldr (KFun . paramKind) inferredResultKind paramInfos
   tyCon <- mkDeclaredTyCon tyBinder tyName arity
-  let declaredKindScheme = fromMaybe (Scheme [] [] [] inferredKind) maybeKindScheme
+  -- Without a signature, a parameter that a later parameter kind uses is a
+  -- visible dependent binder, as for a data type (see
+  -- 'registerDataDeclHeader'). In @type Res (name :: Name) (ks :: Params
+  -- name) (args :: Args name ks)@, each use of @Res@ gives @name@ and @ks@
+  -- their arguments.
+  dependent <- case maybeKindScheme of
+    Just _ -> pure []
+    Nothing -> dependentParams paramInfos inferredKind
+  let declaredKindScheme = fromMaybe (specifiedScheme (map snd dependent) (map (uncurry visibleDependentPred) dependent) inferredKind) maybeKindScheme
   let synonym = TypeSynonymInfo (map paramTyVar paramInfos) Nothing
   storeTyConInfo
     TyConInfo
