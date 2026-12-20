@@ -932,7 +932,7 @@ zonkTyVarKinds ty =
       pure (setTyVarKind kind tyVar)
     zonkPredicate predicate =
       case predicate of
-        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM zonkTyVarKinds classKindArguments <*> mapM zonkTyVarKinds arguments
+        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM zonkKind classKindArguments <*> mapM zonkTyVarKinds arguments
         EqPred left right -> EqPred <$> zonkTyVarKinds left <*> zonkTyVarKinds right
         IParamPred name payload -> IParamPred name <$> zonkTyVarKinds payload
         IrredPred constraint -> IrredPred <$> zonkTyVarKinds constraint

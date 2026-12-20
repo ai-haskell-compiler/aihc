@@ -157,7 +157,7 @@ tyVarTyCons = typeTyConsInto . tvKind
 
 predTyCons :: Collect Pred
 predTyCons predicate = case predicate of
-  ClassPred tyCon arguments -> insertTyCon tyCon . each typeTyConsInto arguments
+  ClassPredApp tyCon kindArguments arguments -> insertTyCon tyCon . each typeTyConsInto kindArguments . each typeTyConsInto arguments
   EqPred left right -> typeTyConsInto left . typeTyConsInto right
   IParamPred _ payload -> typeTyConsInto payload
   IrredPred constraint -> typeTyConsInto constraint

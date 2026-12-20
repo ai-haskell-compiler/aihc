@@ -179,7 +179,7 @@ isRepresentationPredicate facts = predicatePosition facts []
 predicatePosition :: (Monad m) => RoleFacts m -> [(TyCon, Int)] -> TyVarId -> Pred -> m Bool
 predicatePosition facts visited variable predicate =
   case predicate of
-    ClassPred className arguments -> do
+    ClassPredApp className classKindArguments arguments -> do
       coercible <- roleFactsIsCoercible facts className
       classInfo <- roleFactsClass facts className
       let representational index
@@ -189,7 +189,11 @@ predicatePosition facts visited variable predicate =
             | not (mentions variable argument) = pure True
             | representational index = representationPosition facts visited variable argument
             | otherwise = pure False
-      and <$> zipWithM checkArgument [0 ..] arguments
+      -- A kind argument is nominal: a parameter that a kind argument
+      -- mentions is not representational.
+      if any (mentions variable) classKindArguments
+        then pure False
+        else and <$> zipWithM checkArgument [0 ..] arguments
     EqPred left right -> pure (not (mentions variable left || mentions variable right))
     IParamPred _ payload -> pure (not (mentions variable payload))
     IrredPred constraint -> pure (not (mentions variable constraint))
