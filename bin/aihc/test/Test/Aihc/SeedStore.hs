@@ -20,6 +20,7 @@ module Test.Aihc.SeedStore
   ( SeedStore,
     Sandbox (..),
     acquireHostPrimStore,
+    acquireOptimizedPrimStore,
     acquirePrimStore,
     acquireCoreStore,
     acquireTemplateHaskellStore,
@@ -41,8 +42,10 @@ module Test.Aihc.SeedStore
   )
 where
 
-import Aihc.Cli.Install (install)
+import Aihc.Cli.Install (ModuleCompileConfig, installWithConfig)
 import Aihc.Cli.Options (InstallOptions (..), defaultPlanOptions)
+import Aihc.Cli.Progress (quietProgress)
+import Aihc.Cli.Splice (withSandboxedSplices)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory, wasmSysroot)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
 import Control.Exception (IOException, bracket, bracketOnError, try)
@@ -67,7 +70,7 @@ import System.Directory
   )
 import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, (</>))
-import System.IO (hClose, openTempFile)
+import System.IO (hClose, openTempFile, stdout)
 import System.Info qualified as System
 import System.Process (readProcess)
 
@@ -82,6 +85,11 @@ prebuiltStoreVariable = "AIHC_PREBUILT_STORE"
 -- and has the @lto@ store.
 primStoreDirectory :: FilePath
 primStoreDirectory = "prim"
+
+-- | The subdirectory of the prebuilt store holding aihc-prim at @-O1@ for
+-- the target of @build@.
+optimizedPrimStoreDirectory :: FilePath
+optimizedPrimStoreDirectory = "prim-O1"
 
 -- | The subdirectory of the prebuilt store holding aihc-prim and aihc-base.
 coreStoreDirectory :: FilePath
@@ -179,6 +187,17 @@ acquireHostPrimStore =
     primRoot <- findCoreLibraryRoot "aihc-prim"
     installCoreLibrary primRoot root buildHostTarget
 
+-- | Seed aihc-prim at @-O1@ for the target of @build@. The level is a part
+-- of the key of a store package. Thus, the entries of the default level do
+-- not serve a build at @-O1@. Without this store, each build test at @-O1@
+-- compiles aihc-prim again. The store has no aihc-base, because those
+-- tests compile aihc-base into the store on purpose.
+acquireOptimizedPrimStore :: IO SeedStore
+acquireOptimizedPrimStore =
+  withPreparedStore optimizedPrimStoreDirectory $ \root -> do
+    primRoot <- findCoreLibraryRoot "aihc-prim"
+    installCoreLibraryWith O1 primRoot root buildHostTarget
+
 -- | A seed store that is populated when the first test asks for it. tasty
 -- acquires a resource when a selected test is below it, also when the test
 -- does not use it. The prim store is around all tests, so as a usual
@@ -231,6 +250,13 @@ acquireCoreStore getHostPrimStore =
 -- aihc-internal into the store. The build tests that use Template Haskell
 -- share this store. Without it, each of these tests compiles the two
 -- packages again, and the tests run at the same time.
+--
+-- The splice mode of a build is a part of the key of each package that can
+-- run splices. A plain install runs no splices, and a build with the
+-- default splice mode gives the same key. A build that keeps the sandbox
+-- for the packages that it does not name, as 'withSandboxedSplices' and
+-- 'Aihc.Cli.Splice.withNativeSplices' do, gives a different key. Thus the
+-- store holds the two packages in the two modes.
 acquireTemplateHaskellStore :: IO SeedStore -> IO SeedStore
 acquireTemplateHaskellStore getCoreStore =
   withPreparedStore templateHaskellStoreDirectory $ \root -> do
@@ -238,6 +264,7 @@ acquireTemplateHaskellStore getCoreStore =
     copyWritable (seedStoreRoot coreStore) root
     templateHaskellRoot <- findCoreLibraryRoot "aihc-template-haskell"
     installCoreLibrary templateHaskellRoot root buildHostTarget
+    installCoreLibraryWithConfig withSandboxedSplices O0 templateHaskellRoot root buildHostTarget
 
 -- | Seed aihc-prim and aihc-base for @wasm32-wasip3@. An image of the
 -- WebAssembly engine contains the two packages. Only the engine test needs
@@ -324,8 +351,13 @@ installCoreLibrary = installCoreLibraryWith O0
 
 -- | Install a core library into the store at a level.
 installCoreLibraryWith :: OptimizationLevel -> FilePath -> FilePath -> NativeTarget -> IO ()
-installCoreLibraryWith level source storeRoot target =
-  void (install (coreLibraryOptions level source storeRoot target))
+installCoreLibraryWith = installCoreLibraryWithConfig id
+
+-- | Install a core library into the store at a level, with a change to the
+-- compile config.
+installCoreLibraryWithConfig :: (ModuleCompileConfig -> ModuleCompileConfig) -> OptimizationLevel -> FilePath -> FilePath -> NativeTarget -> IO ()
+installCoreLibraryWithConfig adjust level source storeRoot target =
+  void (installWithConfig (quietProgress stdout) (coreLibraryOptions level source storeRoot target) adjust)
 
 -- | The options of the install of a core library into the store.
 coreLibraryOptions :: OptimizationLevel -> FilePath -> FilePath -> NativeTarget -> InstallOptions
