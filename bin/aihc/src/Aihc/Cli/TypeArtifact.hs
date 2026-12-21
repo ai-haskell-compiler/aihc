@@ -5,6 +5,7 @@ module Aihc.Cli.TypeArtifact
     decodeTypeArtifact,
     encodeTypeArtifact,
     encodeTypeArtifactParts,
+    withoutUniqueBound,
     encodeTypeInterface,
     encodeTypeInterfaceBody,
     decodeTypeInterfaceBody,
@@ -101,6 +102,9 @@ data PartTable = PartTable
 encodeTypeArtifact :: TypeArtifact -> BL.ByteString
 encodeTypeArtifact = fst . encodeTypeArtifactParts
 
+-- | The bytes of an artifact, and the bytes of its facts for a digest.
+-- The digest bytes are the interface without its unique bound, see
+-- 'withoutUniqueBound'.
 encodeTypeArtifactParts :: TypeArtifact -> (BL.ByteString, BL.ByteString)
 encodeTypeArtifactParts artifact =
   ( Builder.toLazyByteString $
@@ -111,12 +115,31 @@ encodeTypeArtifactParts artifact =
         <> encodeList encodeProvider (typeArtifactImports artifact)
         <> encodeList cborText (typeArtifactSiblings artifact)
         <> Builder.lazyByteString interfaceBytes,
-    interfaceBytes
+    withoutUniqueBound (typeArtifactInterface artifact) interfaceBytes
   )
   where
     interfaceBytes = encodeTypeInterface (typeArtifactInterface artifact)
     encodeModuleProviders (name, providers) = cborArray 2 <> cborText name <> encodeList encodeProvider providers
     encodeProvider (packageId, moduleName) = cborArray 2 <> putPackageId packageId <> cborText moduleName
+
+-- | Remove the unique bound of an interface from the end of its encoded
+-- bytes. The bytes must end with the encoded interface, as an artifact
+-- and an interface do.
+--
+-- The bound is the next unique of the type checker after the check. A
+-- change to a body only, such as @f = g x@ to @f = id (g x)@, uses more
+-- uniques. Thus it changes the bound, but not the facts. A digest of the
+-- facts must not change in this case, or each importer compiles again.
+--
+-- An importer that a build reuses keeps the bound of the old facts. This
+-- is safe: the bound only makes sure that a check starts its unique
+-- supply above each unique of the facts that it imports, and the new
+-- bound is also above the uniques of the new facts. Two imported facts
+-- can have one unique, as two modules that import one module can already.
+withoutUniqueBound :: TcInterface -> BL.ByteString -> BL.ByteString
+withoutUniqueBound interface bytes = BL.take (BL.length bytes - BL.length bound) bytes
+  where
+    bound = Builder.toLazyByteString (cborInt (tcInterfaceUniqueBound interface))
 
 encodeTypeInterface :: TcInterface -> BL.ByteString
 encodeTypeInterface interface =
