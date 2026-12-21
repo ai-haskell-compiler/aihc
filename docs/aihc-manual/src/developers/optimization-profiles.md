@@ -101,7 +101,6 @@ These steps run in each profile, `-O0` also.
 | Dead code removal | `Aihc.Grin.Dce` | Remove the definitions that no public value reaches. |
 | Heap reservations | `Aihc.Grin.Heap` | Merge the heap reservations between two safe points. |
 | Identical functions | `Aihc.Grin.Merge` | Merge the functions that are the same after a change of variable names. |
-| Lir simplification | `Aihc.Lir.Simplify` | Simplify Boolean switches, rotations, and widths. Remove repeated calculations. |
 | Tail callees | `Aihc.Lir.Lower` | Merge a function with the tail callees that only it reaches. Change a self tail call into a loop. |
 | Lir preparation | `Aihc.Lir.Inline` | Resolve constants and inline the Lir `inline` functions. Then remove common subexpressions and thread constant branches. |
 | Copy forwarding | `Aihc.Native.Lir` | Remove copies of pointers and integers. Native back end only. |
@@ -115,6 +114,7 @@ These steps read the profile or a flag of the plan.
 | Heap points-to analysis and its rewrites | No | No | Yes | Yes | `planGrinPointsTo` |
 | Array loop rewrites and argument bundles | No | No | Yes | Yes | Run after the points-to analysis only |
 | Copy of small continuations into callers | No | Yes | Yes | No | The Lir `moduleCopyContinuations` setting |
+| Lir simplification (`Aihc.Lir.Simplify`): simplify Boolean switches, rotations, and widths, and remove repeated calculations | No | Yes | Yes | Yes | The Lir `moduleSimplify` setting |
 | LLVM code goal | Fast | Fast | Fast | Small (`optsize`) | `Llvm.SmallCode` |
 | Clang level | `-O0` | `-O1` | `-O2` | `-Os` | The profile, for C sources and LLVM output |
 

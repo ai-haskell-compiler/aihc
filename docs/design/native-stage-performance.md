@@ -150,8 +150,9 @@ next steps make each function cheaper and make the live heap smaller.
    the reload filter (`releaseStatements`) each find the uses of the values.
    Give the result of the allocator to the reload filter.
 4. Run fewer simplifier passes at `-O0`. `simplifyFunction` runs more than
-   seven passes on each function at each optimization level, and each pass
-   counts the uses again.
+   seven passes on each function, and each pass counts the uses again. This
+   is done: a build at `-O0` does not run the Lir simplifier. The Lir
+   `moduleSimplify` setting controls it.
 5. Keep a small live heap. Release the Lir of each function after its
    encoding. Do not keep a list of all items of a module. In a parallel
    build, the collector used 289 s, and the peak heap was 3.5 GB.

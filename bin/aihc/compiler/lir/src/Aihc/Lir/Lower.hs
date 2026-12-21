@@ -222,7 +222,13 @@ data LowerOptions = LowerOptions
     -- @--profile@ asks for it in each unit and in the runtime, because the
     -- runtime reads the size of each object. See 'storeEra' and
     -- docs/aihc-manual/src/developers/heap-eras.md.
-    lowerHeapEras :: !Bool
+    lowerHeapEras :: !Bool,
+    -- | Run the Lir simplifier on each function. See
+    -- 'Aihc.Lir.Simplify.simplifyFunction'. Its passes make the code
+    -- faster and smaller. No later step needs them. A build at @-O0@ does
+    -- not ask for them, because they are about a fifth of the time of the
+    -- lowering.
+    lowerSimplify :: !Bool
   }
   deriving (Eq, Show)
 
@@ -247,14 +253,16 @@ data ModuleSettings = ModuleSettings
     -- setting. The object writers read it.
     moduleDebugSymbols :: !Bool,
     -- | See 'lowerHeapEras'.
-    moduleHeapEras :: !Bool
+    moduleHeapEras :: !Bool,
+    -- | See 'lowerSimplify'.
+    moduleSimplify :: !Bool
   }
   deriving (Eq, Show)
 
 -- | No bounds checks, no profile, copies of continuations and of the fast
--- paths of evaluation, and no debug symbols.
+-- paths of evaluation, the Lir simplifier, and no debug symbols.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleInlineForce = True, moduleDebugSymbols = False, moduleHeapEras = False}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleInlineForce = True, moduleDebugSymbols = False, moduleHeapEras = False, moduleSimplify = True}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =
@@ -269,7 +277,8 @@ libraryOptions target settings =
       lowerInfoTableMap = moduleInfoTableMap settings,
       lowerCopyContinuations = moduleCopyContinuations settings,
       lowerInlineForce = moduleInlineForce settings,
-      lowerHeapEras = moduleHeapEras settings
+      lowerHeapEras = moduleHeapEras settings,
+      lowerSimplify = moduleSimplify settings
     }
 
 -- | Lower one library module with the settings of the build.
@@ -289,7 +298,7 @@ lowerModule target settings =
 lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntry target profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineForce = True, lowerHeapEras = False} runtimeOptions gcProgram
+  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineForce = True, lowerHeapEras = False, lowerSimplify = True} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry options []
@@ -654,6 +663,8 @@ data LowerState = LowerState
     stateProfileCostCentres :: !Bool,
     -- | See 'lowerHeapEras'.
     stateHeapEras :: !Bool,
+    -- | See 'lowerSimplify'.
+    stateSimplify :: !Bool,
     -- | The descriptor of each cost centre so far, by the name of the
     -- function that the cost centre names.
     stateCostCentres :: !(Map FunctionName Symbol),
@@ -787,6 +798,7 @@ initialLowerState options env gcProgram =
       stateProfileAllocations = lowerProfileAllocations options,
       stateProfileCostCentres = lowerProfileCostCentres options,
       stateHeapEras = lowerHeapEras options,
+      stateSimplify = lowerSimplify options,
       stateCostCentres = Map.empty,
       stateInfoTableMap = lowerInfoTableMap options,
       stateInfoSources = [],
@@ -1277,7 +1289,7 @@ finishFunction symbol linkage parameters results convention = do
   put state {stateBlocksRev = []}
   emitItem
     ( ItemFunction $
-        simplifyFunction
+        (if stateSimplify state then simplifyFunction else id)
           Function
             { functionName = symbol,
               functionLinkage = linkage,
