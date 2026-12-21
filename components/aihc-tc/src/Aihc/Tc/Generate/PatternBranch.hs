@@ -10,6 +10,7 @@ where
 import Aihc.Parser.Syntax (SourceSpan)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Error (TcErrorKind (..))
+import Aihc.Tc.Generalize (escapedSkolems)
 import Aihc.Tc.Generate.Pattern (PatternCheck (..))
 import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (metaVariables)

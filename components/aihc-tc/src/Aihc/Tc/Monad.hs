@@ -34,7 +34,7 @@ module Aihc.Tc.Monad
     adoptMetaLevels,
     isOuterMeta,
     setSkolemLevel,
-    escapedSkolems,
+    skolemEscapes,
     trackKindMeta,
     isTrackedKindMeta,
     readMetaTvKind,
@@ -699,11 +699,12 @@ data TcState = TcState
     -- level.
     tcsLevelMetas :: !(IntMap [Int]),
     -- | The level of each skolem that a scope below the top level made.
-    -- A skolem with no recorded level has level 0. See 'escapedSkolems'.
+    -- A skolem with no recorded level has level 0. See 'skolemEscapes'.
     tcsSkolemLevels :: !(IntMap Int),
-    -- | The skolems that the solution of a meta-variable of a lower level
-    -- mentions. Such a skolem escapes its scope. See 'escapedSkolems'.
-    tcsEscapedSkolems :: !IntSet,
+    -- | For each skolem, the meta-variables of a lower level whose solution
+    -- mentioned it when it was written. Such a skolem can escape its scope.
+    -- See 'skolemEscapes'.
+    tcsEscapedSkolems :: !(IntMap IntSet),
     -- | Meta-variables that can default to 'Type' at a kind boundary.
     tcsTrackedKindMetas :: !IntSet,
     -- | Declared kinds of representation-polymorphic meta-variables.
@@ -830,7 +831,7 @@ initTcState =
       tcsMetaLevels = IntMap.empty,
       tcsLevelMetas = IntMap.empty,
       tcsSkolemLevels = IntMap.empty,
-      tcsEscapedSkolems = IntSet.empty,
+      tcsEscapedSkolems = IntMap.empty,
       tcsEvBinds = Map.empty,
       tcsDiagnostics = [],
       tcsFacts = emptyFactEnv,
@@ -913,17 +914,26 @@ setSkolemLevel variables = do
     lift $ modify' $ \state ->
       state
         { tcsSkolemLevels = foldr (\variable -> IntMap.insert (uniqueKey (tvUnique variable)) level) (tcsSkolemLevels state) variables,
-          tcsEscapedSkolems = foldr (IntSet.delete . uniqueKey . tvUnique) (tcsEscapedSkolems state) variables
+          tcsEscapedSkolems = foldr (IntMap.delete . uniqueKey . tvUnique) (tcsEscapedSkolems state) variables
         }
   where
     uniqueKey (Unique key) = key
 
--- | The skolems that escape their scope: the solution of a meta-variable
--- of a lower level mentions each of them. 'writeMetaTv' records them.
-escapedSkolems :: [TyVarId] -> TcM [TyVarId]
-escapedSkolems variables = do
-  escaped <- lift (gets tcsEscapedSkolems)
-  pure [variable | variable <- variables, let Unique key = tvUnique variable, IntSet.member key escaped]
+-- | For each skolem, the meta-variables of a lower level whose solution
+-- mentioned it when 'writeMetaTv' wrote it. A later write can replace a
+-- solution with a form that does not mention the skolem, as the reduction
+-- of a family application. Thus a caller must zonk these meta-variables
+-- and test that the skolem still occurs (see
+-- 'Aihc.Tc.Generalize.escapedSkolems').
+skolemEscapes :: [TyVarId] -> TcM [(TyVarId, [Unique])]
+skolemEscapes variables = do
+  escapes <- lift (gets tcsEscapedSkolems)
+  pure
+    [ (variable, map Unique (IntSet.toList metas))
+    | variable <- variables,
+      let Unique key = tvUnique variable,
+      Just metas <- [IntMap.lookup key escapes]
+    ]
 
 -- | Allocate a fresh evidence variable.
 freshEvVar :: TcM EvVar
@@ -941,7 +951,7 @@ writeMetaTv (Unique key) ty = lift $ modify' $ \s ->
       levels = tcsMetaLevels s
    in case IntMap.lookup key levels of
         Just level ->
-          let (levels', escaped) = promoteLevels level s ty (levels, tcsEscapedSkolems s)
+          let (levels', escaped) = promoteLevels key level s ty (levels, tcsEscapedSkolems s)
            in s {tcsMetaSolutions = solutions, tcsMetaLevels = levels', tcsEscapedSkolems = escaped}
         Nothing -> s {tcsMetaSolutions = solutions}
 
@@ -953,9 +963,9 @@ writeMetaTv (Unique key) ty = lift $ modify' $ \s ->
 --
 -- Also record each free skolem of the solution that has a larger level
 -- than the solved meta-variable. The meta-variable is outside the scope
--- of such a skolem, thus the skolem escapes (see 'escapedSkolems').
-promoteLevels :: Int -> TcState -> TcType -> (IntMap Int, IntSet) -> (IntMap Int, IntSet)
-promoteLevels level state = goType IntSet.empty
+-- of such a skolem, thus the skolem can escape (see 'skolemEscapes').
+promoteLevels :: Int -> Int -> TcState -> TcType -> (IntMap Int, IntMap IntSet) -> (IntMap Int, IntMap IntSet)
+promoteLevels solvedKey level state = goType IntSet.empty
   where
     goType bound ty acc@(levels, escaped) =
       case ty of
@@ -974,7 +984,7 @@ promoteLevels level state = goType IntSet.empty
                 | IntSet.notMember key bound,
                   Just skolemLevel <- IntMap.lookup key (tcsSkolemLevels state),
                   skolemLevel > level =
-                    IntSet.insert key escaped
+                    IntMap.insertWith IntSet.union key (IntSet.singleton solvedKey) escaped
                 | otherwise = escaped
            in goType bound (tvKind variable) (levels, escaped')
         TcTyConApp _ kindArguments arguments -> foldr (goType bound) (foldr (goType bound) acc arguments) kindArguments

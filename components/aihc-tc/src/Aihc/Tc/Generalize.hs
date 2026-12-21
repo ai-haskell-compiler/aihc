@@ -5,6 +5,7 @@
 -- as dictionary parameters.
 module Aihc.Tc.Generalize
   ( generalize,
+    escapedSkolems,
     generalizeAndCommit,
     generalizeAndCommitWithInterior,
     generalizeGroupAndCommit,
@@ -18,7 +19,7 @@ module Aihc.Tc.Generalize
 where
 
 import Aihc.Tc.Kind (defaultKindMetas, deferKindMetas)
-import Aihc.Tc.Monad (TcM, deferKindMeta, freshSkolemTv, getKinds, getPolyKinds, isOuterMeta, readMetaTv, readMetaTvKind, writeMetaTv)
+import Aihc.Tc.Monad (TcM, deferKindMeta, skolemEscapes, freshSkolemTv, getKinds, getPolyKinds, isOuterMeta, readMetaTv, readMetaTvKind, writeMetaTv)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Control.Monad (filterM, forM, forM_, void, when)
@@ -275,6 +276,16 @@ reachableMetaVars = go Set.empty []
       | otherwise = do
           kind <- zonkType =<< readMetaTvKind unique
           go (Set.insert unique seen) (unique : found) (collectMetaVars kind ++ rest)
+
+-- | The skolems that escape their scope: the current solution of a
+-- meta-variable of a lower level mentions each of them. See
+-- 'Aihc.Tc.Monad.skolemEscapes'.
+escapedSkolems :: [TyVarId] -> TcM [TyVarId]
+escapedSkolems variables = do
+  candidates <- skolemEscapes variables
+  fmap concat . forM candidates $ \(variable, metas) -> do
+    solutions <- mapM (zonkType . TcMetaTv) metas
+    pure [variable | any (typeMentionsTyVar variable) solutions]
 
 -- | Collect free meta-variable uniques from a type.
 collectMetaVars :: TcType -> [Unique]

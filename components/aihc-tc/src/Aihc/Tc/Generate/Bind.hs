@@ -24,7 +24,7 @@ import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), pendingAnnotati
 import Aihc.Tc.Constraint
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..))
-import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, generalizeGroupAndCommit, predMetaVars, quantifiableEquality, substMetasPred)
+import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, escapedSkolems, generalizeGroupAndCommit, predMetaVars, quantifiableEquality, substMetasPred)
 import {-# SOURCE #-} Aihc.Tc.Generate.Expr (checkRhs)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (patternSkolemSubstitution, solvePatternBranch)
