@@ -38,14 +38,12 @@ import Aihc.Tc.FunDep (atPositions)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, getWiring, lookupTyConByIdentity)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
-import Aihc.Tc.Solve.Family (familyEquations, isTypeFamilyApplication, reduceTypeFamilies, unsaturateFamilyApplication)
-import Aihc.Tc.TypeLitFamily (cancellableTypeLitFamily)
+import Aihc.Tc.Solve.Family (builtinArgumentView, familyEquations, isTypeFamilyApplication, reduceTypeFamilies, unsaturateFamilyApplication, wiredBuiltinFamily)
+import Aihc.Tc.TypeLitFamily (BuiltinFamily (..))
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
-import Aihc.Tc.Wiring (TcWiring (..))
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (forM_, unless, void, when, zipWithM_)
-import Data.Text qualified as T
+import Control.Monad (forM_, unless, void, zipWithM_)
 
 -- | Improve the wanted predicates from the injectivity annotations of the
 -- families they mention, reading them in the light of the givens.
@@ -129,50 +127,31 @@ improvePair left right = do
   cancelled <- improveCancellation left right
   unless cancelled (improveInjectivePair left right)
 
--- | Improve two applications of a built-in family that cancels, such as
--- @+@ on naturals, when one argument is the same on the two sides. The
--- result says whether the two sides were such applications.
+-- | Improve two sides with the rules of a built-in family. Two
+-- applications of the same family use its rule for equal applications, as
+-- @a + b ~ a + c@ gives @b ~ c@. An application that equals a literal uses
+-- its rule for a literal result, as @m + 1 ~ 2@ gives @m ~ 1@. The result
+-- says whether a rule of a built-in family applied.
 improveCancellation :: TcType -> TcType -> TcM Bool
-improveCancellation left right =
-  case (left, right) of
-    (TcTyCon leftTyCon [leftFirst, leftSecond], TcTyCon rightTyCon [rightFirst, rightSecond])
-      | leftTyCon == rightTyCon,
-        cancellableTypeLitFamily (tyConName leftTyCon) -> do
-          wiring <- getWiring
-          if tyConModuleName leftTyCon `elem` tcWiringTypeLitFamilyModules wiring
-            then do
-              if sameType leftFirst rightFirst
-                then improveEqualities [leftSecond] [rightSecond]
-                else
-                  when (sameType leftSecond rightSecond) $
-                    improveEqualities [leftFirst] [rightFirst]
-              pure True
-            else pure False
-    (TcTyLit (TyLitNat total), TcTyCon tyCon [first, second]) -> literalResult total tyCon first second
-    (TcTyCon tyCon [first, second], TcTyLit (TyLitNat total)) -> literalResult total tyCon first second
-    _ -> pure False
-  where
-    -- An application with one literal argument that equals a literal gives
-    -- the other argument, as in GHC. A sum gives @m + 1 ~ 2@ to @m ~ 1@. A
-    -- difference gives @m - 1 ~ 2@ to @m ~ 3@, and @7 - m ~ 4@ to @m ~ 3@.
-    -- When no natural number is a solution, this gives nothing, and the
-    -- equality itself is unsolved.
-    literalResult total tyCon first second
-      | cancellableTypeLitFamily (tyConName tyCon) = do
-          wiring <- getWiring
-          if tyConModuleName tyCon `elem` tcWiringTypeLitFamilyModules wiring
-            then case (T.unpack (tyConName tyCon), first, second) of
-              ("+", _, TcTyLit (TyLitNat known))
-                | known <= total -> improveEqualities [first] [natural (total - known)] >> pure True
-              ("+", TcTyLit (TyLitNat known), _)
-                | known <= total -> improveEqualities [second] [natural (total - known)] >> pure True
-              ("-", _, TcTyLit (TyLitNat known)) -> improveEqualities [first] [natural (total + known)] >> pure True
-              ("-", TcTyLit (TyLitNat known), _)
-                | total <= known -> improveEqualities [second] [natural (known - total)] >> pure True
-              _ -> pure False
-            else pure False
-      | otherwise = pure False
-    natural = TcTyLit . TyLitNat
+improveCancellation left right = do
+  wiring <- getWiring
+  let rules = wiredBuiltinFamily wiring
+      improvement =
+        case (left, right) of
+          (TcTyCon leftTyCon leftArguments, TcTyCon rightTyCon rightArguments)
+            | leftTyCon == rightTyCon,
+              Just family <- rules leftTyCon ->
+                builtinInteractInert family builtinArgumentView leftArguments rightArguments
+          (TcTyLit result, TcTyCon tyCon arguments)
+            | Just family <- rules tyCon -> builtinInteractTop family builtinArgumentView arguments result
+          (TcTyCon tyCon arguments, TcTyLit result)
+            | Just family <- rules tyCon -> builtinInteractTop family builtinArgumentView arguments result
+          _ -> Nothing
+  case improvement of
+    Just equalities -> do
+      improveEqualities (map fst equalities) (map snd equalities)
+      pure True
+    Nothing -> pure False
 
 improveInjectivePair :: TcType -> TcType -> TcM ()
 improveInjectivePair left right = do

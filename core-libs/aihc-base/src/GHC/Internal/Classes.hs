@@ -7,11 +7,11 @@ module GHC.Internal.Classes
   )
 where
 
-import Data.Bool (not, (&&))
-import Data.Either (Either (..))
+import GHC.Internal.Data.Bool (not, (&&))
+import GHC.Internal.Data.Either (Either (..))
 import GHC.Classes (Eq (..), Ord (..))
 import GHC.Internal.Base (compareWord#)
-import GHC.Int (Int (..), Int16 (..), Int32 (..), Int64 (..), Int8 (..))
+import GHC.Internal.Int (Int (..), Int16 (..), Int32 (..), Int64 (..), Int8 (..))
 import GHC.Internal.Integer (Integer, compareInteger#, eqInteger#)
 import GHC.Prim
   ( Int#,
@@ -56,7 +56,7 @@ import GHC.Prim
 import GHC.Prim.Base (List (..), Maybe (..))
 import GHC.Tuple (Solo (..))
 import GHC.Types (Bool (..), Char (..), Ordering (..), isTrue#)
-import GHC.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
+import GHC.Internal.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
 
 instance Eq Bool where
   False == False = True

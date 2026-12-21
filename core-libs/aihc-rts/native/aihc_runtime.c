@@ -2654,6 +2654,22 @@ static void aihc_suspend_eval(AihcThread *thread, AihcValue *value,
   thread->resume_count = 0;
 }
 
+/* Continue a thread with the result of a thunk that another evaluation
+   finished. Field zero of the thunk is not always in weak head normal
+   form: an asynchronous exception puts an AP_STACK thunk there, and an
+   update can store a result that is not a value. Compiled code reads the
+   value of a continuation without a check. Thus the thread evaluates such
+   an object first. */
+static void aihc_suspend_result(AihcThread *thread, AihcValue *continuation,
+                                AihcSlot value) {
+  AihcValue *object = aihc_untag(value);
+  if (aihc_value_info_table(object)->needs_eval != AIHC_NEEDS_EVAL_NONE) {
+    aihc_suspend_eval(thread, object, continuation);
+  } else {
+    aihc_suspend_continue(thread, continuation, 1, value);
+  }
+}
+
 static void aihc_suspend_wait(AihcThread *thread, AihcWaitKind wait,
                               AihcValue *object, AihcSlot value,
                               AihcValue *continuation) {
@@ -4281,7 +4297,7 @@ static void aihc_wake_queue(AihcCapability *capability,
         aihc_suspend_eval(thread, (AihcValue *)(uintptr_t)value, continuation);
         break;
       default:
-        aihc_suspend_continue(thread, continuation, 1, value);
+        aihc_suspend_result(thread, continuation, value);
         break;
       }
       aihc_enqueue_thread(capability, thread);
@@ -4327,7 +4343,7 @@ const AihcResume *aihc_block_on_blackhole(AihcCapability *capability,
                           ? value->fields[0]
                           : given;
     aihc_object_unlock(machine);
-    aihc_suspend_continue(current, continuation, 1, result);
+    aihc_suspend_result(current, continuation, result);
     return aihc_select_thread(capability, current);
   }
   if (owner == current) {
@@ -4482,10 +4498,10 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
   AihcBlackholeQueue *queue = NULL;
   AihcThread *owner = aihc_thunk_owner(thunk, &queue);
   if (owner == NULL) {
-    /* Another evaluation finished the thunk: field zero is the value. */
+    /* Another evaluation finished the thunk: field zero is its result. */
     AihcSlot value = __atomic_load_n(&thunk->fields[0], __ATOMIC_ACQUIRE);
     aihc_object_unlock(machine);
-    aihc_suspend_continue(current, parent, 1, value);
+    aihc_suspend_result(current, parent, value);
     return aihc_select_thread(capability, current);
   }
   aihc_stack_note_top(parent);

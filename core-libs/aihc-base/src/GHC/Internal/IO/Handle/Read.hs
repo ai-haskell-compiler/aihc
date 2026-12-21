@@ -11,14 +11,14 @@ module GHC.Internal.IO.Handle.Read
   )
 where
 
-import Data.Bool (Bool (..), (&&), (||))
+import GHC.Internal.Data.Bool (Bool (..), (&&), (||))
 import Data.Maybe (Maybe (..))
-import GHC.Char (chr)
-import GHC.IO (IO)
+import GHC.Internal.Char (chr)
+import GHC.Internal.IO (IO)
 import GHC.IO.Buffer (Buffer (..), isEmptyBuffer, readWord8Buf)
 import GHC.IO.Encoding.Types (TextEncoding (..))
 import GHC.IORef (readIORef, writeIORef)
-import GHC.Int (Int)
+import GHC.Internal.Int (Int)
 import GHC.Internal.Base (Monad (..), String, ord, ($!))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.IO.Types (Handle__ (..))
@@ -26,7 +26,7 @@ import GHC.Internal.IO.Types qualified as Buffered (fillReadBuffer)
 import GHC.Internal.Num (Num (..))
 import GHC.Real (div, fromIntegral, mod)
 import GHC.Types (Char)
-import GHC.Word (Word8)
+import GHC.Internal.Word (Word8)
 
 -- | Fill the byte buffer when it is empty. The result is 'False' at the
 -- end of the input.

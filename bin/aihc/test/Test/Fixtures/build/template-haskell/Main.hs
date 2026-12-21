@@ -789,6 +789,9 @@ main = do
                      LamE _ (CaseE _ (Match (RecP name []) _ _ : _)) -> "record " <> nameBase name
                      _ -> "other"
                lift (form lambda))
+  -- A splice gives a constructor with no promotion mark. As in GHC, the
+  -- name is the constructor, not the type with the same name.
+  print (Proxy :: Proxy QuotedTwin)
 
 -- | A class with an associated type family and a method, for a
 -- declaration quote in a splice of this module.
@@ -817,3 +820,11 @@ builtinQuoteForm ty =
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
+
+-- | A type with a constructor of the same name.
+data Twin a = Twin a
+
+-- | The package singletons-th gives a promoted constructor as 'ConT' with
+-- the name of the constructor.
+type QuotedTwin :: Twin Bool
+type QuotedTwin = $(pure (AppT (ConT 'Twin) (PromotedT 'True)))

@@ -1,22 +1,8 @@
+-- | This module re-exports "GHC.Internal.ExecutionStack.Internal". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module GHC.ExecutionStack.Internal
-  ( Location (..),
-    SrcLoc (..),
+  ( module GHC.Internal.ExecutionStack.Internal,
   )
 where
 
-import GHC.Int (Int)
-import GHC.Internal.Base (Maybe, String)
-
--- | A location in the source code.
-data SrcLoc = SrcLoc
-  { sourceFile :: String,
-    sourceLine :: Int,
-    sourceColumn :: Int
-  }
-
--- | A location in the program code.
-data Location = Location
-  { objectName :: String,
-    functionName :: String,
-    srcLoc :: Maybe SrcLoc
-  }
+import GHC.Internal.ExecutionStack.Internal
