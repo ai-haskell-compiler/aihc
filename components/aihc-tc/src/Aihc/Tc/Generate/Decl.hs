@@ -3161,7 +3161,7 @@ solveBodyConstraintsWithGivens givens wanteds = withGivenPredicates givens $ do
   where
     addOuterGivens implication = do
       outerGivens <- mapM givenConstraint givens
-      pure (implication {implGivenCts = outerGivens <> implGivenCts implication})
+      pure (implication {implGivens = outerGivens <> implGivens implication})
     givenConstraint predicate = do
       evidence <- freshEvVar
       let origin = InstOrigin "class body"
@@ -5023,7 +5023,7 @@ predicateCanGeneralize isFamily predicate =
 rejectEscapingExistentials :: TcType -> [Implication] -> TcM ()
 rejectEscapingExistentials outerType implications = do
   zonkedOuterType <- zonkType outerType
-  let skolems = concatMap implSkols implications
+  let skolems = concatMap implSkolems implications
       escaping = filter (`typeMentionsTyVar` zonkedOuterType) skolems
   unless (null escaping) $
     emitError
@@ -8338,7 +8338,10 @@ tcMatches matches@(m0 : _) = do
 -- | Type-check a single match equation against expected arg/result types.
 -- Returns flat wanted constraints and implication constraints.
 tcMatchEquation :: Maybe TypeOrigin -> [TcType] -> TcType -> Match -> TcM (Match, WantedConstraints)
-tcMatchEquation expectedOrigin argTys resTy match = do
+tcMatchEquation expectedOrigin argTys resTy match = pushTcLevel $ do
+  -- The equation is a branch, as a case alternative is. It has a level of
+  -- its own, and its implication has that level. The argument types and
+  -- the result type belong to the enclosing scope.
   let pats = matchPats match
       sp = knownSourceSpan (matchSourceSpan match)
   patCheck <- checkFunctionPatterns sp (zip pats argTys)
@@ -8370,11 +8373,15 @@ tcMatchEquation expectedOrigin argTys resTy match = do
       pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, bodyWanteds)
     else do
       -- GADT givens: wrap body wanteds in an implication.
+      level <- getTcLevel
       let impl =
             Implication
-              { implSkols = pcSkolems patCheck,
-                implGivenCts = givenCts,
-                implWanted = bodyWanteds
+              { implLevel = level,
+                implSkolems = pcSkolems patCheck,
+                implGivens = givenCts,
+                implWanted = bodyWanteds,
+                implStatus = Unsolved,
+                implSpan = sp
               }
       pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, implicationWanteds [impl])
 

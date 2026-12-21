@@ -22,6 +22,8 @@ module Aihc.Tc.Constraint
 
     -- * Implications
     Implication (..),
+    ImplicationStatus (..),
+    TcLevel (..),
 
     -- * Wanted constraints
     WantedConstraints (..),
@@ -187,15 +189,41 @@ ctEqProvenance ct =
 -- It represents branch-local reasoning scoped inside implications,
 -- which is the heart of OutsideIn(X).
 data Implication = Implication
-  { -- | Skolem type variables introduced by this implication.
-    implSkols :: ![TyVarId],
+  { -- | The level of the scope of the implication. It is larger than the
+    -- level of each meta variable of an enclosing scope. Its skolems have
+    -- this level (see 'Aihc.Tc.Monad.setSkolemLevel').
+    implLevel :: !TcLevel,
+    -- | Skolem type variables introduced by this implication.
+    implSkolems :: ![TyVarId],
     -- | Given constraints (from GADT match, etc.).
-    implGivenCts :: ![Ct],
+    implGivens :: ![Ct],
     -- | Wanted constraints to solve under this implication. They can hold
     -- the implications of inner branches.
-    implWanted :: !WantedConstraints
+    implWanted :: !WantedConstraints,
+    -- | Whether the solver solved all the wanteds of the implication.
+    implStatus :: !ImplicationStatus,
+    -- | The location of the branch that gives the implication.
+    implSpan :: !(Maybe SourceSpan)
   }
   deriving (Show)
+
+-- | The result of the solve of an implication.
+data ImplicationStatus
+  = -- | The solver did not solve the implication, or some wanteds stay.
+    Unsolved
+  | -- | The solver solved all the wanteds of the implication.
+    Solved
+  deriving (Eq, Show)
+
+-- | The depth of a scope that can quantify meta-variables. The top of a
+-- module group has level 0. A binding group that generalization can
+-- quantify gets the next level, as in GHC. A pattern branch also gets the
+-- next level, and its implication has that level. Each meta-variable has
+-- the level of the scope that allocated it. A meta-variable of a smaller
+-- level than the current scope belongs to an enclosing scope, and the
+-- current scope cannot quantify it. See 'Aihc.Tc.Monad.pushTcLevel'.
+newtype TcLevel = TcLevel Int
+  deriving (Eq, Ord, Show)
 
 -- | The wanted constraints of a part of a program: the simple wanteds and
 -- the implications of its pattern branches.

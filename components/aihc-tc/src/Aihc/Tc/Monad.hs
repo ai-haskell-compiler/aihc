@@ -234,7 +234,7 @@ where
 import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), Resolved (..), displayIdentifier, globalTerm)
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
-import Aihc.Tc.Constraint (Ct)
+import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
 import Aihc.Tc.Env (ClassInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvList, instanceInfoKey, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
@@ -383,15 +383,6 @@ data TcEnv = TcEnv
     tcEnvLevel :: !TcLevel
   }
   deriving (Show)
-
--- | The depth of a scope that can quantify meta-variables. The top of a
--- module group has level 0. A binding group that generalization can
--- quantify gets the next level, as in GHC. Each meta-variable has the
--- level of the scope that allocated it. A meta-variable of a smaller
--- level than the current scope belongs to an enclosing scope, and the
--- current scope cannot quantify it. See 'pushTcLevel'.
-newtype TcLevel = TcLevel Int
-  deriving (Eq, Ord, Show)
 
 -- | Facts about the surrounding compiler that the type checker cannot
 -- derive from source: the identity of the primitive package, the library

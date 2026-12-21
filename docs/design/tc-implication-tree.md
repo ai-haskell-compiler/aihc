@@ -39,8 +39,8 @@ Each set has its own rule, and each rule comes from a Hackage defect (#4403, #44
 
 `Decl.tcMatchEquation` returns `Implication` values to the binding group.
 `Solve.solveLoop` solves each one with `solveImplication`.
-An implication has no nested implications.
-An implication has no level and no status.
+Before step 1, an implication had no nested implications.
+Before step 2, an implication had no level and no status.
 
 ## 2. The target structure
 
@@ -123,6 +123,11 @@ Each `refactor` step keeps all tests and the package results the same.
    - `finishHigherRankArgument` (the skolems and the givens of a higher-rank argument).
    - `solveWithSigGivens` (the context of a local signature).
 2. `refactor(tc)`: give `Implication` a level and a status.
+   Each branch, and each top-level equation, is checked at a level of its own.
+   The implication of the branch has that level.
+   `solveImplication` returns the implication with its residual wanteds and its status.
+   The solver does not use the level yet.
+   Step 3 must solve each implication at its level.
 3. `refactor(tc)`: a branch returns its implication.
    The enclosing scope solves the tree, with the untouchable rule.
    Remove `ctBranchGivens`, `ctBranchSkolems` and `ctBranchOuterMetas`, and the rules of section 1.3.

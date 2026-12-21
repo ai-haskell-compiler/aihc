@@ -57,11 +57,17 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
         if givesEquality && not (null leavingMetas)
           then partitionLeaving resultMetas binderMetas termMetas (wcSimple bodyWanteds)
           else pure ([], wcSimple bodyWanteds)
+      -- The caller checks the branch at a level of its own (see
+      -- 'pushTcLevel'), and the implication has that level.
+      level <- getTcLevel
       let implication =
             Implication
-              { implSkols = pcSkolems patternCheck,
-                implGivenCts = givens,
-                implWanted = pcWantedCts patternCheck <> bodyWanteds {wcSimple = staying}
+              { implLevel = level,
+                implSkolems = pcSkolems patternCheck,
+                implGivens = givens,
+                implWanted = pcWantedCts patternCheck <> bodyWanteds {wcSimple = staying},
+                implStatus = Unsolved,
+                implSpan = sourceSpan
               }
           -- A wanted that leaves keeps the skolems of the branch. The
           -- enclosing scope must not give them to a meta variable.
