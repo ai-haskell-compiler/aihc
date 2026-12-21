@@ -21,9 +21,11 @@ import Data.Text qualified as T
 
 -- | The modules that declare the built-in families. A family of one of
 -- these names declared anywhere else is an ordinary family. Like the
--- recognized classes these carry no package.
+-- recognized classes these carry no package. The core libraries declare
+-- the families of @Data.Type.Ord@ in @GHC.Internal.Data.Type.Ord@, the
+-- module name of GHC's @ghc-internal@.
 typeLitFamilyModules :: [Text]
-typeLitFamilyModules = ["GHC.TypeNats", "GHC.TypeLits", "Data.Type.Ord"]
+typeLitFamilyModules = ["GHC.TypeNats", "GHC.TypeLits", "Data.Type.Ord", "GHC.Internal.Data.Type.Ord"]
 
 -- | What a built-in family application reduces to.
 data TypeLitValue

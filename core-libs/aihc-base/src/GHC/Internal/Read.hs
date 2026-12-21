@@ -19,11 +19,11 @@ module GHC.Internal.Read
   )
 where
 
-import Data.Either (Either (..))
+import GHC.Internal.Data.Either (Either (..))
 import Data.Proxy (Proxy (..))
 import GHC.Err (undefined)
 import GHC.Float (Double, Float, RealFloat (..))
-import GHC.Int (Int, Int16, Int32, Int64, Int8)
+import GHC.Internal.Int (Int, Int16, Int32, Int64, Int8)
 import GHC.Internal.Base (List (..), Maybe (..), Monad (..), String, otherwise)
 import GHC.Internal.Classes (Ord (..))
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))
@@ -55,7 +55,7 @@ import GHC.Prim.Read
 import GHC.Real (Fractional (..), Integral (..), Ratio, Rational, (%), (^))
 import GHC.Tuple (Solo (..))
 import GHC.Types (Bool (..), Char, Ordering (..))
-import GHC.Word (Word, Word16, Word32, Word64, Word8)
+import GHC.Internal.Word (Word, Word16, Word32, Word64, Word8)
 
 readListDefault :: (Read a) => ReadS [a]
 readListDefault = readPrec_to_S readListPrec minPrec
