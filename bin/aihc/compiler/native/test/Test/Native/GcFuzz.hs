@@ -96,8 +96,36 @@ tests =
           testCase "drops the stable name of a thunk that raised when its raise closure dies" (checkScript getDriver deadRaiseStableScript),
           testCase "scans the frames below a raise that collects" (checkScript getDriver raiseCollectionFramesScript),
           testCase "promotes a thunk that a raise updated" (checkScript getDriver raisedPromotionScript),
-          testCase "skips the table of an evaluated thunk when the value of a static thunk dies" (checkScript getDriver evaluatedTableScript)
+          testCase "skips the table of an evaluated thunk when the value of a static thunk dies" (checkScript getDriver evaluatedTableScript),
+          testCase "makes a waiter evaluate a thunk result that is not a value" (checkScript getDriver evaluatedResultScript)
         ]
+
+-- | Thread 5 waits for thunk 2, and the initial thread updates thunk 2
+-- with static thunk 0. Static thunk 0 is not a value, so the waiter must
+-- evaluate it before it continues. The collection keeps static thunk 0 for
+-- that evaluation. Then the waiter runs, and the evaluation goes through
+-- static thunk 0 to node 3.
+evaluatedResultScript :: [Command]
+evaluatedResultScript =
+  [ CMachine 0 0 512 0,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 32,
+    CNew 2 KThunk [] Nothing,
+    CNew 3 KNode [] Nothing,
+    CNew 4 KClosure [] Nothing,
+    CSUpdate 0 (VHeap 3),
+    CPush 2 (FSUpdate 2),
+    CPush 3 (FSNormal [] Nothing []),
+    CFork 5 5 (VHeap 4),
+    CYield,
+    CPush 6 (FSNormal [] Nothing []),
+    CBlock 2,
+    CEnter 2 (Just (VStatic 0)),
+    CCollect,
+    CYield,
+    CCollect
+  ]
 
 -- | Thunk 4 has a table that names static thunk 7, and static thunk 7
 -- gets thunk 7 as its value. A bridge collection moves thunk 4 into gen2,
@@ -648,6 +676,10 @@ data Resume
   | RApply Value Fid
   | RContinue Fid (Maybe Value)
   | RRaise Value Fid
+  | -- | Evaluate the object, then continue into the frame with its value.
+    -- The update of a thunk gives this resumption to a waiter when the
+    -- result is not a value.
+    REval Value Fid
   deriving (Eq, Show)
 
 data Object
@@ -1351,7 +1383,7 @@ continueInto thread fid value model = case enteredFrame fid model of
     update thunk result after =
       let waiters = Map.findWithDefault [] thunk (mBlackholes after)
           updated = after {mHeap = Map.insert thunk (Ind result) (mHeap after), mBlackholes = Map.delete thunk (mBlackholes after)}
-       in foldl' (\m waiter -> wake waiter (Just result) m) updated waiters
+       in foldl' (\m waiter -> wakeWithResult waiter result m) updated waiters
 
 -- | Whether a copy of the value reaches an unclaimed thunk that a live
 -- update frame names.
@@ -1374,6 +1406,44 @@ reachesEvaluation current result = case untagValue result of
 wake :: Waiter -> Maybe Value -> Model -> Model
 wake waiter value model = enqueue (wThread waiter) (suspend (wThread waiter) (RContinue (wFrame waiter) value) model)
 
+-- | Give a waiter of a thunk the result of the thunk. Compiled code reads
+-- the value of a continuation without a check. Thus a waiter evaluates a
+-- result that is not a value first: a heap thunk, an indirection, or a
+-- static thunk. The runtime starts that evaluation from the result without
+-- its tag.
+wakeWithResult :: Waiter -> Value -> Model -> Model
+wakeWithResult waiter result model
+  | needsEval = enqueue (wThread waiter) (suspend (wThread waiter) (REval (untagValue result) (wFrame waiter)) model)
+  | otherwise = wake waiter (Just result) model
+  where
+    needsEval = case untagValue result of
+      VHeap identity -> case Map.lookup identity (mHeap model) of
+        Just (Object KThunk _ _ _ _) -> True
+        Just Ind {} -> True
+        _ -> False
+      VStatic slot -> slot < staticThunkCount
+      _ -> False
+
+-- | The value that an evaluation of an object gives when it enters no
+-- thunk code: the evaluation follows indirections and evaluated thunks.
+-- The model gives no value for an evaluation that must enter a thunk, that
+-- raises, or that follows a cycle, which no program reaches.
+evaluatedValue :: Model -> Value -> Maybe Value
+evaluatedValue model = go (1000 :: Int)
+  where
+    go 0 _ = Nothing
+    go fuel value = case untagValue value of
+      VHeap identity -> case Map.lookup identity (mHeap model) of
+        Just (Ind (VRaise _)) -> Nothing
+        Just (Ind target) -> go (fuel - 1) target
+        Just (Object KThunk _ _ _ _) -> Nothing
+        _ -> Just value
+      VStatic slot
+        | slot < staticThunkCount -> case drop slot (mStaticThunks model) of
+            SInd target : _ -> go (fuel - 1) target
+            _ -> Nothing
+      _ -> Just value
+
 suspend :: Id -> Resume -> Model -> Model
 suspend thread resume model = storeThread thread (threadOf thread model) {thResume = resume} model
 
@@ -1392,6 +1462,9 @@ schedule model = case mQueue model of
           RApply _ continuation -> popAbove thread continuation selected
           RContinue continuation value -> continueInto thread continuation value selected
           RRaise exception continuation -> raise thread exception continuation selected
+          REval object continuation -> case evaluatedValue selected object of
+            Just value -> continueInto thread continuation (Just value) selected
+            Nothing -> model {mFailed = True}
 
 -- | Raise an exception on a thread from a frame: the walk pops frames down
 -- to a catch frame, abandons the thunks of the update frames it passes,
@@ -1572,6 +1645,7 @@ objectChildren object = case object of
       RApply function continuation -> [function, VFrame continuation]
       RContinue continuation value -> VFrame continuation : maybe [] pure value
       RRaise exception continuation -> [exception, VFrame continuation]
+      REval object continuation -> [object, VFrame continuation]
 
 objectSrt :: Object -> Maybe Int
 objectSrt object = case object of
@@ -1951,6 +2025,7 @@ checkReport scope model report =
         RApply function continuation -> RThread "apply" [rvalue (deep function), RFrame continuation]
         RContinue continuation value -> RThread "continue" ([RFrame continuation, RNull] <> maybe [] (pure . rvalue . deep) value)
         RRaise exception continuation -> RThread "raise" [rvalue (deep exception), RFrame continuation]
+        REval object continuation -> RThread "eval" [rvalue (deep object), RFrame continuation]
       Ind _ -> error "an indirection is not an object"
     rwaiter waiter = RWaiter (RHeap (wThread waiter)) (RFrame (wFrame waiter)) (rvalue . deep <$> wValue waiter)
     rvalue value = case value of
