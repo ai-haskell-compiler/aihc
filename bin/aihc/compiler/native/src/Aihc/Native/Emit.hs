@@ -3,6 +3,11 @@
 -- | Shared incremental conversion and object emission for native backends.
 module Aihc.Native.Emit
   ( ObjectBackend (..),
+    NativeStep (..),
+    NativeSteps,
+    newNativeSteps,
+    readNativeSteps,
+    nativeStepName,
     compileLirObjectWith,
     writeLirObjectWith,
     writeGrinObjectWith,
@@ -26,11 +31,13 @@ import Control.Monad (forM, forM_, replicateM_, when)
 import Control.Monad.ST (RealWorld, ST, runST, stToIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.ByteString.Lazy qualified as BL
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Set qualified as Set
+import Data.Text (Text)
 import Data.Text.IO qualified as TIO
+import Data.Word (Word64)
 import System.IO (IOMode (WriteMode), withFile)
 
 -- | The instruction encoder and object format are specific to each target.
@@ -44,6 +51,101 @@ data ObjectBackend statement register error = ObjectBackend
     obImage :: !(Bool -> Image -> Either ObjectError BL.ByteString),
     obError :: !(ObjectError -> error)
   }
+
+-- | A step of the native stage of one module. The steps of one item follow
+-- each other, so the time of each step is the time between two clock reads.
+-- A lazy value that a step makes and a later step reads adds its time to the
+-- later step.
+data NativeStep
+  = -- | The conversion of GC-GRIN to Lir, with the Lir passes of the
+    -- conversion. It is the time of 'Lower.lowerModuleTo' without the time
+    -- of its consumer.
+    StepLower
+  | -- | The preparation of each Lir function, register allocation, and
+    -- instruction selection.
+    StepSelect
+  | -- | The reload filter, and the encoding of each statement into the
+    -- section buffers of the object.
+    StepEncode
+  | -- | The seal of each function: the relaxation of its branches and the
+    -- resolution of its local labels.
+    StepSeal
+  | -- | The traps, the layout of the object, the join of the parts, and the
+    -- write of the object file.
+    StepFinish
+  deriving (Eq, Ord, Enum, Bounded, Show)
+
+nativeStepName :: NativeStep -> Text
+nativeStepName step = case step of
+  StepLower -> "lower"
+  StepSelect -> "select"
+  StepEncode -> "encode"
+  StepSeal -> "seal"
+  StepFinish -> "finish"
+
+-- | The time of each native step, in the units of a clock that the caller
+-- gives. The threads of 'writeGrinObjectPartsWith' add to the same value.
+data NativeSteps = NativeSteps !(IO Word64) !(IORef (Map.Map NativeStep Word64))
+
+newNativeSteps :: IO Word64 -> IO NativeSteps
+newNativeSteps clock = NativeSteps clock <$> newIORef Map.empty
+
+readNativeSteps :: NativeSteps -> IO [(NativeStep, Word64)]
+readNativeSteps (NativeSteps _ ref) = Map.toList <$> readIORef ref
+
+-- | Run the action and add its time to the step. Without a clock, this is
+-- the action.
+timeStep :: Maybe NativeSteps -> NativeStep -> IO value -> IO value
+timeStep Nothing _ action = action
+timeStep (Just (NativeSteps clock ref)) step action = do
+  started <- clock
+  value <- action
+  ended <- clock
+  addStep ref step (ended - min ended started)
+  pure value
+
+addStep :: IORef (Map.Map NativeStep Word64) -> NativeStep -> Word64 -> IO ()
+addStep ref step elapsed = atomicModifyIORef' ref (\times -> (Map.insertWith (+) step elapsed times, ()))
+
+-- | Run the lowering and add its time to 'StepLower', without the time that
+-- its consumer adds to the other steps. With parts on more than one thread,
+-- the other threads also add to the other steps, so the time of the lowering
+-- of a part comes from its own consumer only.
+timeLowering :: Maybe NativeSteps -> IORef Word64 -> IO value -> IO value
+timeLowering Nothing _ action = action
+timeLowering (Just (NativeSteps clock ref)) consumed action = do
+  started <- clock
+  value <- action
+  ended <- clock
+  inner <- readIORef consumed
+  let elapsed = ended - min ended started
+  addStep ref StepLower (elapsed - min elapsed inner)
+  pure value
+
+-- | 'timeStep' that also adds the time to a counter of the consumer of one
+-- lowering. See 'timeLowering'.
+timeConsumer :: Maybe NativeSteps -> IORef Word64 -> NativeStep -> IO value -> IO value
+timeConsumer Nothing _ _ action = action
+timeConsumer (Just (NativeSteps clock ref)) consumed step action = do
+  started <- clock
+  value <- action
+  ended <- clock
+  let elapsed = ended - min ended started
+  addStep ref step elapsed
+  modifyIORef' consumed (+ elapsed)
+  pure value
+
+-- | Select one item, then encode its statements, with the time of each step.
+-- The selection is evaluated before the first statement goes to the object.
+emitItem :: (Ord register, Show error) => Maybe NativeSteps -> IORef Word64 -> ObjectBackend statement register error -> Object RealWorld -> Map.Map Symbol Signature -> Item -> ObjectState -> IO ObjectState
+{-# INLINEABLE emitItem #-}
+emitItem steps consumed backend object signatures item current = do
+  (statements, next) <- timeConsumer steps consumed StepSelect (checked (selectNativeItem (obNative backend) signatures item current))
+  timeConsumer steps consumed StepEncode (mapM_ (writeStatement backend object) statements)
+  case item of
+    ItemFunction _ -> timeConsumer steps consumed StepSeal (seal object)
+    _ -> pure ()
+  pure next
 
 -- | Assemble a module into object bytes.
 compileLirObjectWith :: (Ord register) => ObjectBackend statement register error -> Bool -> Module -> Either error BL.ByteString
@@ -66,11 +168,13 @@ writeLirObjectWith backend lint lirModule path =
     compileNativeTo lint (obNative backend) (writeStatement backend object) (seal object) lirModule >>= checked
 
 -- | Consume each LIR item as GC-GRIN conversion completes it.
-writeGrinObjectWith :: (Ord register, Show error) => ObjectBackend statement register error -> Bool -> Lower.ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+writeGrinObjectWith :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 {-# INLINEABLE writeGrinObjectWith #-}
-writeGrinObjectWith backend lint settings dumpPath gcProgram path = do
+writeGrinObjectWith backend steps lint settings dumpPath gcProgram path = do
   -- The optional declaration pass repeats conversion without retention of bodies.
   symbols <- if lint then declarations else pure Map.empty
+  consumed <- newIORef 0
+  finishStarted <- newIORef Nothing
   withDump $ \dump ->
     withObjectWriter debugSymbols path (obImage backend debugSymbols) $ \object -> do
       state <- newIORef (initialObjectState native)
@@ -78,16 +182,17 @@ writeGrinObjectWith backend lint settings dumpPath gcProgram path = do
             when lint (checkLint (Lint.lintItem symbols item))
             dump item
             current <- readIORef state
-            next <- compileNativeItemTo native (writeStatement backend object) signatures item current >>= checked
+            next <- emitItem steps consumed backend object signatures item current
             -- The state is evaluated before the store. See 'storeState'.
             storeState state next
-            case item of
-              ItemFunction _ -> seal object
-              _ -> pure ()
-      lowerItems output
+      timeLowering steps consumed (lowerItems output)
+      -- The finish step ends when the writer has written the object.
+      forM_ steps (\(NativeSteps clock _) -> clock >>= writeIORef finishStarted . Just)
       current <- readIORef state
       finishNativeTo native (writeStatement backend object) current >>= checked
       mapM_ (writeStatement backend object) (nbAfterObject native)
+  forM_ steps $ \(NativeSteps clock ref) ->
+    readIORef finishStarted >>= mapM_ (\started -> clock >>= \ended -> addStep ref StepFinish (ended - min ended started))
   where
     native = obNative backend
     debugSymbols = Lower.moduleDebugSymbols settings
@@ -133,11 +238,11 @@ writeGrinObjectWith backend lint settings dumpPath gcProgram path = do
 -- With a Lir lint, or with settings that 'Lower.lowerPartitionable'
 -- refuses, this is 'writeGrinObjectWith'. These settings do not depend on
 -- the number of threads either.
-writeGrinObjectPartsWith :: (Ord register, Show error) => ObjectBackend statement register error -> Bool -> Lower.ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+writeGrinObjectPartsWith :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 {-# INLINEABLE writeGrinObjectPartsWith #-}
-writeGrinObjectPartsWith backend lint settings threads dumpPath gcProgram path
+writeGrinObjectPartsWith backend steps lint settings threads dumpPath gcProgram path
   | lint || not (Lower.lowerPartitionable settings) =
-      writeGrinObjectWith backend lint settings dumpPath gcProgram path
+      writeGrinObjectWith backend steps lint settings dumpPath gcProgram path
   | otherwise = do
       let (parts, tables) = Lower.lowerModulePartsTo (obLowerTarget backend) settings gcProgram
       results <- runConcurrently threads [writePart (fmap (fmap Just) . part . output) | part <- parts]
@@ -148,9 +253,10 @@ writeGrinObjectPartsWith backend lint settings threads dumpPath gcProgram path
       -- The join is evaluated in full, so the images of the parts are free
       -- before the object is written. The writer makes the bytes of the
       -- object as it writes them to the file.
-      image <- either (ioError . userError . (path <>) . (": " <>) . show) pure (mergeImages debugSymbols ([partImage | (partImage, _, _) <- results] <> [tableImage]))
-      bytes <- ObjectWriter.checked (obImage backend debugSymbols image)
-      writeObjectBytes path bytes
+      timeStep steps StepFinish $ do
+        image <- either (ioError . userError . (path <>) . (": " <>) . show) pure (mergeImages debugSymbols ([partImage | (partImage, _, _) <- results] <> [tableImage]))
+        bytes <- ObjectWriter.checked (obImage backend debugSymbols image)
+        writeObjectBytes path bytes
   where
     native = obNative backend
     debugSymbols = Lower.moduleDebugSymbols settings
@@ -161,21 +267,20 @@ writeGrinObjectPartsWith backend lint settings threads dumpPath gcProgram path
       object <- stToIO newObject
       state <- newIORef (initialObjectState native)
       dumped <- newIORef []
-      value <- lowerPart (object, state, dumped) >>= either (\err -> ioError (userError (path <> ": " <> show err))) pure
-      current <- readIORef state
-      finishNativeTo native (writeStatement backend object) current >>= checked
-      mapM_ (writeStatement backend object) (nbAfterObject native)
-      image <- stToIO (layoutObjectWith True object) >>= ObjectWriter.checked
-      items <- reverse <$> readIORef dumped
-      pure (image, value, items)
-    output (object, state, dumped) signatures item = do
+      consumed <- newIORef 0
+      value <- timeLowering steps consumed (lowerPart (object, state, dumped, consumed)) >>= either (\err -> ioError (userError (path <> ": " <> show err))) pure
+      timeStep steps StepFinish $ do
+        current <- readIORef state
+        finishNativeTo native (writeStatement backend object) current >>= checked
+        mapM_ (writeStatement backend object) (nbAfterObject native)
+        image <- stToIO (layoutObjectWith True object) >>= ObjectWriter.checked
+        items <- reverse <$> readIORef dumped
+        pure (image, value, items)
+    output (object, state, dumped, consumed) signatures item = do
       when (isJust dumpPath) (modifyIORef' dumped (item :))
       current <- readIORef state
-      next <- compileNativeItemTo native (writeStatement backend object) signatures item current >>= checked
+      next <- emitItem steps consumed backend object signatures item current
       storeState state next
-      case item of
-        ItemFunction _ -> seal object
-        _ -> pure ()
 
 -- | Run the actions on the given number of threads, each action on the
 -- next free thread. The results keep the order of the actions. If an action

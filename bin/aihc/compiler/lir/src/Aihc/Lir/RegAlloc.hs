@@ -90,6 +90,10 @@ data Allocation register = Allocation
     -- | The values that live in a frame slot, in the order the function
     -- defines them. The backend gives each one a slot.
     allocationSpills :: ![Var],
+    -- | The live interval of each value in a frame slot, in the order of
+    -- 'allocationSpills'. The backend shares slots between intervals that
+    -- do not overlap, and the allocation has the intervals already.
+    allocationSpillIntervals :: ![Interval],
     -- | The registers the allocator handed out, in pool order. The backend
     -- saves the preserved ones among them when its convention asks for it.
     allocationUsed :: ![register],
@@ -149,7 +153,8 @@ allocateRegistersFor target signatures function =
             let register = assigned ! value,
             register >= 0
           ],
-      allocationSpills = [boxedAt (encNames encoded) value | value <- elems (encDefinitions encoded), assigned ! value < 0],
+      allocationSpills = [boxedAt (encNames encoded) value | value <- spilled],
+      allocationSpillIntervals = [Interval {intervalVar = boxedAt (encNames encoded) value, intervalStart = starts ! value, intervalEnd = ends ! value} | value <- spilled],
       allocationUsed = [register | (index, register) <- zip [0 ..] pool, flagAt used index],
       allocationColdSaves =
         IntMap.fromList
@@ -170,7 +175,8 @@ allocateRegistersFor target signatures function =
       AihcConvention -> aihcArguments
       CConvention -> cArguments
     encoded = encodeFunction arguments (carrier (registersResult target)) signatures function
-    (assigned, used, callSaves) =
+    spilled = [value | value <- elems (encDefinitions encoded), assigned ! value < 0]
+    (assigned, used, callSaves, starts, ends) =
       runAllocation encoded (length pool) (length (registersVolatile target)) (registersPreservedCost target) (registersPairedSaves target)
 
 -- | The live interval of every value of the function, in name order.
@@ -602,7 +608,7 @@ pickHint = 2
 -- registers before the operand and the rest of the pool. When nothing
 -- acceptable is free, the acceptable interval that reaches furthest goes to
 -- a frame slot; it is the one whose register would sit idle the longest.
-runAllocation :: Encoded -> Int -> Int -> Bool -> Bool -> (UArray Int Int, UArray Int Int, [(Int, [(Int, Int)])])
+runAllocation :: Encoded -> Int -> Int -> Bool -> Bool -> (UArray Int Int, UArray Int Int, [(Int, [(Int, Int)])], UArray Int Int, UArray Int Int)
 runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $ do
   let valueCount = encValues encoded
   (starts, ends, live) <- functionSpans encoded
@@ -815,7 +821,7 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
           try (candidates value)
     mapM_ place (List.sortOn (\value -> negate (costs ! value)) spilledValues)
   saves <- coldSaves encoded poolSize volatileCount preservedCost pairedSaves starts ends order live assigned used
-  (,,) <$> freezeInts assigned <*> freezeInts used <*> pure saves
+  (,,,,) <$> freezeInts assigned <*> freezeInts used <*> pure saves <*> pure starts <*> pure ends
 
 -- | The values in a frame slot that the function touches, lowest first.
 spilledWithCost :: STUArray s Int Int -> UArray Int Int -> Int -> ST s [Int]
