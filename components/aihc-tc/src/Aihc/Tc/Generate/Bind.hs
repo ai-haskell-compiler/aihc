@@ -24,7 +24,7 @@ import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), pendingAnnotati
 import Aihc.Tc.Constraint
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..))
-import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeGroupAndCommit, predMetaVars, quantifiableEquality, substMetasPred)
+import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, escapedSkolems, generalizeGroupAndCommit, predMetaVars, quantifiableEquality, substMetasPred)
 import {-# SOURCE #-} Aihc.Tc.Generate.Expr (checkRhs)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (patternSkolemSubstitution, solvePatternBranch)
@@ -477,7 +477,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
     branchEqualitiesProved <-
       if not shouldGen || null branchEqualities
         then pure (null branchEqualities)
-        else proveBranchEqualities otherBindingCts branchEqualities
+        else proveBranchEqualities (Map.elems placeholderMap) otherBindingCts branchEqualities
     if shouldGen && branchEqualitiesProved
       then do
         solveResult <- solveConstraints bindingCts
@@ -556,8 +556,8 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
 -- monomorphic, as before. The solve of these constraints has the same
 -- check of the outer meta variables. A functional dependency or a
 -- constraint family with a given of the branch can also fix one.
-proveBranchEqualities :: [Ct] -> [Ct] -> TcM Bool
-proveBranchEqualities otherCts branchEqualities = do
+proveBranchEqualities :: [TcType] -> [Ct] -> [Ct] -> TcM Bool
+proveBranchEqualities groupTypes otherCts branchEqualities = do
   before <- saveTcSnapshot
   _ <- solveConstraints [ct | ct <- otherCts, isPlainEquality ct]
   equalitiesProved <- allM (solveKeepingOuterMetas . pure) branchEqualities
@@ -572,7 +572,9 @@ proveBranchEqualities otherCts branchEqualities = do
       EqPred {} -> null (ctBranchGivens ct)
       _ -> False
     -- Solve the constraints completely, and keep each outer meta variable
-    -- a distinct meta variable.
+    -- a distinct meta variable. The outer meta variables are the meta
+    -- variables of the types of the group, and the meta variables of the
+    -- constraints that have a lower level than the group.
     --
     -- The solver can solve an equality with an outer meta variable by a
     -- unification, and not with the givens. GHC uses the given. In @cheat
@@ -589,8 +591,10 @@ proveBranchEqualities otherCts branchEqualities = do
       if any isUnknownConstraint branchGivens
         then pure False
         else do
-          environment <- environmentMetaVars
-          outerMetas <- nubOrd . concatMap collectMetaVars <$> mapM (zonkType . TcMetaTv) (concatMap ctBranchOuterMetas cts <> environment)
+          predicates <- mapM (zonkPred . ctPred) cts
+          enclosing <- filterM isOuterMeta (nubOrd (concatMap predMetaVars predicates))
+          groupMetas <- concatMap collectMetaVars <$> mapM zonkType groupTypes
+          outerMetas <- nubOrd . concatMap collectMetaVars <$> mapM (zonkType . TcMetaTv) (concatMap ctBranchOuterMetas cts <> enclosing <> groupMetas)
           let keepsOuterMetas = do
                 solutions <- mapM (zonkType . TcMetaTv) outerMetas
                 let bareMetas = [unique | TcMetaTv unique <- solutions]
@@ -853,11 +857,12 @@ inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
       (scrutinee', scrutineeTy, scrutineeCts) <- inferExpr scrutinee
       -- A pattern guard is a case with one alternative.
       prepareScrutinee scrutineeCts
-      patCheck <- checkPattern sp pat scrutineeTy
-      (more', result, cts) <- withPatternScope patCheck (inferGuardQualifiers inferExpr sp resultTy more rest)
-      remainingCts <- solvePatternBranch sp patCheck resultTy cts
-      let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
-      pure (GuardPat pat' scrutinee' : more', result, scrutineeCts ++ remainingCts)
+      pushTcLevel $ do
+        patCheck <- checkPattern sp pat scrutineeTy
+        (more', result, cts) <- withPatternScope patCheck (inferGuardQualifiers inferExpr sp resultTy more rest)
+        remainingCts <- solvePatternBranch sp patCheck resultTy cts
+        let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
+        pure (GuardPat pat' scrutinee' : more', result, scrutineeCts ++ remainingCts)
     GuardLet decls : more -> do
       (decls', (more', result), _ty, cts) <-
         inferLocalDecls inferExpr decls $ do
@@ -1246,52 +1251,53 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
   family <- isTypeFamilyTyCon
   rhsWanted <- concat <$> mapM (solveFamilyEquality family) rhsCts
   let sourceSpan = Nothing
-  patCheck <- checkPatterns sourceSpan [(pat, rhsTy)]
-  -- For the same reason, the givens of the pattern must not prove a class
-  -- constraint of the right-hand side. In @let TColumn c = interpret \@Bool
-  -- df@, where @TColumn :: Columnable a => Column -> TypedColumn a@, the
-  -- right-hand side needs @Show Bool@ and the pattern gives @Show Bool@.
-  -- The dictionary of the given exists only after the match, thus the
-  -- enclosing scope solves the constraints of the right-hand side.
-  branchCts <- solvePatternBranch sourceSpan patCheck rhsTy []
-  let solvedCts = rhsWanted <> branchCts
-  patternBindings <- mapM (\(name, ty) -> (name,) <$> zonkType ty) (pcBindings patCheck)
-  -- A binder can have a type with an existential of the pattern, which the
-  -- givens make equal to a type of the enclosing scope: @let FloatRepr p =
-  -- typeOf x@ with @x :: E ('FloatBase q)@ gives @p :: PrecRepr p1@ and the
-  -- given @'FloatBase q ~ 'FloatBase p1@. As in GHC, the binder gets the
-  -- type of the enclosing scope, @PrecRepr q@, and a cast inside the match
-  -- changes the value to that type.
-  substitution <- patternSkolemSubstitution patCheck
-  let skolems = pcSkolems patCheck
-      escapes ty = any (`typeMentionsTyVar` ty) skolems
-  casts <-
-    fmap catMaybes . forM patternBindings $ \(name, ty) ->
-      let target = applySubst substitution ty
-       in if escapes ty && not (escapes target)
-            then do
-              ev <- freshEvVar
-              pure (Just (name, target, mkWantedCt (EqPred ty target) ev (LetOrigin sourceSpan) sourceSpan))
-            else pure Nothing
-  patternCts <-
-    if null casts
-      then pure solvedCts
-      else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = []} rhsTy [ct | (_, _, ct) <- casts]
-  let castTypes = [(name, target) | (name, target, _) <- casts]
-      bindings = [(name, fromMaybe ty (lookup name castTypes)) | (name, ty) <- patternBindings]
-      escaping = [unqualifiedNameText name | (name, ty) <- bindings, escapes ty]
-      (polymorphic, monomorphic) = partition (isPolymorphicType . snd) bindings
-  -- A binder of a pattern binding is in scope outside the match. Thus its
-  -- type cannot mention an existential type variable of the pattern.
-  unless (null escaping) $
-    emitError sourceSpan (OtherError ("an existential type variable escapes the pattern binding of " <> T.unpack (T.intercalate ", " escaping)))
-  cts <- foldM (tiePatternPlaceholder placeholders) patternCts monomorphic
-  schemes <- Map.fromList <$> mapM (\(name, ty) -> (,typeSchemeFromType ty) <$> resolvedLocalTermKey name) polymorphic
-  let castPattern = castPatternBinders [(name, (target, ctEvVar ct)) | (name, target, ct) <- casts] (checkedPattern patCheck)
-      pat' = annotatePatternBindings bindings castPattern
-  -- The declaration records the type of the right-hand side.
-  -- 'annotateLocalBindingDecl' generalizes it with the group.
-  pure (DeclTc rhsTy (DeclValue (PatternBind mult pat' rhs')), cts, schemes)
+  pushTcLevel $ do
+    patCheck <- checkPatterns sourceSpan [(pat, rhsTy)]
+    -- For the same reason, the givens of the pattern must not prove a class
+    -- constraint of the right-hand side. In @let TColumn c = interpret \@Bool
+    -- df@, where @TColumn :: Columnable a => Column -> TypedColumn a@, the
+    -- right-hand side needs @Show Bool@ and the pattern gives @Show Bool@.
+    -- The dictionary of the given exists only after the match, thus the
+    -- enclosing scope solves the constraints of the right-hand side.
+    branchCts <- solvePatternBranch sourceSpan patCheck rhsTy []
+    let solvedCts = rhsWanted <> branchCts
+    patternBindings <- mapM (\(name, ty) -> (name,) <$> zonkType ty) (pcBindings patCheck)
+    -- A binder can have a type with an existential of the pattern, which the
+    -- givens make equal to a type of the enclosing scope: @let FloatRepr p =
+    -- typeOf x@ with @x :: E ('FloatBase q)@ gives @p :: PrecRepr p1@ and the
+    -- given @'FloatBase q ~ 'FloatBase p1@. As in GHC, the binder gets the
+    -- type of the enclosing scope, @PrecRepr q@, and a cast inside the match
+    -- changes the value to that type.
+    substitution <- patternSkolemSubstitution patCheck
+    let skolems = pcSkolems patCheck
+        escapes ty = any (`typeMentionsTyVar` ty) skolems
+    casts <-
+      fmap catMaybes . forM patternBindings $ \(name, ty) ->
+        let target = applySubst substitution ty
+         in if escapes ty && not (escapes target)
+              then do
+                ev <- freshEvVar
+                pure (Just (name, target, mkWantedCt (EqPred ty target) ev (LetOrigin sourceSpan) sourceSpan))
+              else pure Nothing
+    patternCts <-
+      if null casts
+        then pure solvedCts
+        else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = []} rhsTy [ct | (_, _, ct) <- casts]
+    let castTypes = [(name, target) | (name, target, _) <- casts]
+        bindings = [(name, fromMaybe ty (lookup name castTypes)) | (name, ty) <- patternBindings]
+        escaping = [unqualifiedNameText name | (name, ty) <- bindings, escapes ty]
+        (polymorphic, monomorphic) = partition (isPolymorphicType . snd) bindings
+    -- A binder of a pattern binding is in scope outside the match. Thus its
+    -- type cannot mention an existential type variable of the pattern.
+    unless (null escaping) $
+      emitError sourceSpan (OtherError ("an existential type variable escapes the pattern binding of " <> T.unpack (T.intercalate ", " escaping)))
+    cts <- foldM (tiePatternPlaceholder placeholders) patternCts monomorphic
+    schemes <- Map.fromList <$> mapM (\(name, ty) -> (,typeSchemeFromType ty) <$> resolvedLocalTermKey name) polymorphic
+    let castPattern = castPatternBinders [(name, (target, ctEvVar ct)) | (name, target, ct) <- casts] (checkedPattern patCheck)
+        pat' = annotatePatternBindings bindings castPattern
+    -- The declaration records the type of the right-hand side.
+    -- 'annotateLocalBindingDecl' generalizes it with the group.
+    pure (DeclTc rhsTy (DeclValue (PatternBind mult pat' rhs')), cts, schemes)
   where
     isPolymorphicType ty =
       case ty of
@@ -1354,10 +1360,9 @@ inferLocalFunction inferExpr sigs scopedSigs placeholders name matches = do
   key <- resolvedLocalTermKey name
   (matches', ty, cts) <-
     case Map.lookup key sigs of
-      Just scheme -> do
+      Just scheme -> withSignatureScope scheme $ do
         let ForAll _ sigPredicates _ = scheme
             sigTy = fromMaybe (typeSchemeBody scheme) (Map.lookup key placeholders)
-        outerMetas <- environmentMetaVars
         (argTys, resTy, arityMatches, arityCts) <- splitMatchType sigTy matches
         -- The signature's context is a given for the body, so a
         -- pattern-match implication inside it can discharge a wanted
@@ -1368,8 +1373,8 @@ inferLocalFunction inferExpr sigs scopedSigs placeholders name matches = do
               mapM (tcMatchEquation argTys resTy) arityMatches
         let matches' = map fst results
             matchCts = arityCts <> concatMap snd results
-        residualCts <- solveWithSigGivens scheme =<< solveEscapeEqualities scheme outerMetas matchCts
-        rejectEscapingSignatureVariables name scheme outerMetas
+        residualCts <- solveWithSigGivens scheme =<< solveEscapeEqualities scheme matchCts
+        rejectEscapingSignatureVariables name scheme
         pure (matches', sigTy, residualCts)
       Nothing -> do
         usesFirst <- localUsesFirst
@@ -1384,14 +1389,22 @@ inferLocalFunction inferExpr sigs scopedSigs placeholders name matches = do
   cts' <- tiePlaceholder placeholders key ty cts
   pure (matches', ty, cts')
 
+-- | Check the body of a local binding with a signature one level deeper,
+-- with the variables of the signature at that level. The scope of these
+-- variables is the body. Thus a meta variable of the enclosing scopes is
+-- outside their scope (see 'rejectEscapingSignatureVariables').
+withSignatureScope :: TypeScheme -> TcM a -> TcM a
+withSignatureScope (ForAll tyVars _ _) action =
+  pushTcLevel (setSkolemLevel tyVars >> action)
+
 -- | Solve the equalities of a local binding with a signature before its
 -- escape check, as for a higher-rank argument. A deferred equality @t0 ~
 -- c@ would otherwise unify the outer meta variable @t0@ with the signature
--- variable @c@ only after the check. Nothing is solved when no variable can
--- escape.
-solveEscapeEqualities :: TypeScheme -> [Unique] -> [Ct] -> TcM [Ct]
-solveEscapeEqualities (ForAll tyVars predicates _) outerMetas cts
-  | null tyVars || null outerMetas = pure cts
+-- variable @c@ only after the check. Nothing is solved when the signature
+-- has no variable.
+solveEscapeEqualities :: TypeScheme -> [Ct] -> TcM [Ct]
+solveEscapeEqualities (ForAll tyVars predicates _) cts
+  | null tyVars = pure cts
   | otherwise = do
       let (equalityCts, otherCts) = partition isEqualityCt cts
       residualEqualities <- concat <$> mapM solveEqualityCt (branchEqualitiesLast equalityCts)
@@ -1430,12 +1443,13 @@ branchEqualitiesLast cts =
 -- under MonoLocalBinds, has a meta variable in its type. A use of that
 -- binding in the body of @g@ must not unify the meta variable with @c@:
 -- the binding is outside the scope of @c@. GHC rejects this program. The
--- meta variables of the environment are taken before the body is checked.
-rejectEscapingSignatureVariables :: UnqualifiedName -> TypeScheme -> [Unique] -> TcM ()
-rejectEscapingSignatureVariables name (ForAll tyVars _ _) outerMetas
-  | null tyVars || null outerMetas = pure ()
+-- meta variable has a lower level than @c@ (see 'withSignatureScope'),
+-- thus 'writeMetaTv' records the escape of @c@.
+rejectEscapingSignatureVariables :: UnqualifiedName -> TypeScheme -> TcM ()
+rejectEscapingSignatureVariables name (ForAll tyVars _ _)
+  | null tyVars = pure ()
   | otherwise = do
-      escaped <- filterM mentionsSignatureVariable outerMetas
+      escaped <- escapedSkolems tyVars
       unless (null escaped) $
         emitError
           (knownSourceSpan (unqualifiedNameSourceSpan name))
@@ -1445,10 +1459,6 @@ rejectEscapingSignatureVariables name (ForAll tyVars _ _) outerMetas
                   <> " escapes its scope"
               )
           )
-  where
-    mentionsSignatureVariable meta = do
-      ty <- zonkType (TcMetaTv meta)
-      pure (any (`typeMentionsTyVar` ty) tyVars)
 
 -- | Solve the constraints of a local binding under the context of its
 -- signature. The desugarer turns the context into dictionary parameters of
@@ -1514,13 +1524,16 @@ solveWithSigGivens (ForAll _ predicates _) cts
 inferLocalPatternBind :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> UnqualifiedName -> Rhs Expr -> TcM (Rhs Expr, TcType, [Ct])
 inferLocalPatternBind inferExpr sigs scopedSigs placeholders name rhs = do
   key <- resolvedLocalTermKey name
+  maybe id withSignatureScope (Map.lookup key sigs) (inferLocalPatternBindIn inferExpr sigs scopedSigs placeholders key name rhs)
+
+inferLocalPatternBindIn :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> Entity -> UnqualifiedName -> Rhs Expr -> TcM (Rhs Expr, TcType, [Ct])
+inferLocalPatternBindIn inferExpr sigs scopedSigs placeholders key name rhs = do
   let signature = Map.lookup key sigs
       signatureTy = (\scheme -> fromMaybe (typeSchemeBody scheme) (Map.lookup key placeholders)) <$> signature
   -- When the uses came first (see 'inferLocalDeclGroup'), the body gets the
   -- type that they gave the binder.
   usesFirst <- localUsesFirst
   usedTy <- traverse zonkType (Map.lookup key placeholders)
-  outerMetas <- maybe (pure []) (const (environmentMetaVars)) signature
   (rhs', rhsTy, rhsCts) <-
     withScopedTyVars (Map.findWithDefault Map.empty key scopedSigs) $
       case signatureTy of
@@ -1550,8 +1563,8 @@ inferLocalPatternBind inferExpr sigs scopedSigs placeholders name rhs = do
   let bindCt = mkWantedCt (EqPred rhsTy ty) ev (LetOrigin Nothing) Nothing
   cts <- case signature of
     Just scheme -> do
-      residualCts <- solveWithSigGivens scheme =<< solveEscapeEqualities scheme outerMetas (bindCt : rhsCts)
-      rejectEscapingSignatureVariables name scheme outerMetas
+      residualCts <- solveWithSigGivens scheme =<< solveEscapeEqualities scheme (bindCt : rhsCts)
+      rejectEscapingSignatureVariables name scheme
       pure residualCts
     Nothing -> pure (rhsCts ++ [bindCt])
   pure (annotateRhsCast ty ev rhs', ty, cts)
@@ -1660,18 +1673,19 @@ tcMatchEquation argTys resTy match = do
       matchSpan = knownSourceSpan (matchSourceSpan match)
   when (length pats > length argTys) $
     abortTc ("internal type checker error: equation with " <> show (length pats) <> " patterns checked against " <> show (length argTys) <> " argument types")
-  patCheck <- checkFunctionPatterns matchSpan (zip pats argTys)
-  -- The right-hand side gets the expected result type, as a top-level
-  -- equation does. A case branch that a constructor context refines then
-  -- does not fix the type of the other branches.
-  (rhs', rhsTy, rhsCts) <- withPatternScope patCheck (checkRhs resTy (matchRhs match))
-  ev <- freshEvVar
-  let rhsLocation = (<|>) (rhsSourceSpan (matchRhs match)) matchSpan
-      pats' = map (annotatePatternBindings (pcBindings patCheck)) (pcPatterns patCheck)
-      resCt = mkWantedCt (EqPred rhsTy resTy) ev (AppOrigin rhsLocation) rhsLocation
-      bodyWanteds = rhsCts ++ [resCt]
-  remainingCts <- solvePatternBranch rhsLocation patCheck resTy bodyWanteds
-  pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, remainingCts)
+  pushTcLevel $ do
+    patCheck <- checkFunctionPatterns matchSpan (zip pats argTys)
+    -- The right-hand side gets the expected result type, as a top-level
+    -- equation does. A case branch that a constructor context refines then
+    -- does not fix the type of the other branches.
+    (rhs', rhsTy, rhsCts) <- withPatternScope patCheck (checkRhs resTy (matchRhs match))
+    ev <- freshEvVar
+    let rhsLocation = (<|>) (rhsSourceSpan (matchRhs match)) matchSpan
+        pats' = map (annotatePatternBindings (pcBindings patCheck)) (pcPatterns patCheck)
+        resCt = mkWantedCt (EqPred rhsTy resTy) ev (AppOrigin rhsLocation) rhsLocation
+        bodyWanteds = rhsCts ++ [resCt]
+    remainingCts <- solvePatternBranch rhsLocation patCheck resTy bodyWanteds
+    pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, remainingCts)
 
 unifyMatchRhs :: InferExpr -> TcType -> Match -> TcM (Match, [Ct])
 unifyMatchRhs inferExpr expectedTy match = do

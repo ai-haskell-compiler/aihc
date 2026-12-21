@@ -33,7 +33,6 @@ import Aihc.Tc.Env (DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo 
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (Refl), EvTerm (..), EvVar)
 import {-# SOURCE #-} Aihc.Tc.Generate.Expr (checkExpr, inferExprAt)
-import Aihc.Tc.Generalize (environmentMetaVars)
 import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields, synthesizedRecordLocal)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (checkSurfaceType, freeTypeVars, freshKindMeta, tcTypeKind, unboxedSumType)
@@ -83,7 +82,7 @@ import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (foldM, forM, unless, when)
+import Control.Monad (filterM, foldM, forM, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, put)
 import Data.List qualified as List
@@ -450,23 +449,23 @@ isVariablePattern pat =
     _ -> False
 
 -- | Quantify the result type of a view function over the meta variables
--- that the view made and that only the result mentions. The argument
--- type, the wanted constraints of the view, and the environment must not
--- mention them, or the variable is not free to quantify. For example, in
--- @changed property (property -> new) = ...@, the view unifies the type
--- of the argument @property@ with the view type. Thus the result meta
--- variable is in the environment and is not free. Each such meta variable becomes
--- a skolem. The result is the polytype and the skolems, or 'Nothing' when
+-- that the view made and that only the result mentions. The view made a
+-- meta variable when it has the level of the view. The argument type and
+-- the wanted constraints of the view must not mention it. The environment
+-- cannot mention it either: a meta variable of the environment has a
+-- lower level, and 'writeMetaTv' moves each meta variable of its solution
+-- to that level. For example, in @changed property (property -> new) =
+-- ...@, the view unifies the type of the argument @property@ with the
+-- view type. Thus the result meta variable gets the level of the type of
+-- @property@ and is not free. Each free meta variable becomes a skolem. The result is the polytype and the skolems, or 'Nothing' when
 -- no meta variable is free.
-generalizeViewResult :: Unique -> TcType -> TcType -> [Ct] -> TcM (Maybe (TcType, [TyVarId]))
-generalizeViewResult (Unique boundary) argumentTy resultTy wanteds = do
+generalizeViewResult :: TcType -> TcType -> [Ct] -> TcM (Maybe (TcType, [TyVarId]))
+generalizeViewResult argumentTy resultTy wanteds = do
   argument <- zonkType argumentTy
   result <- zonkType resultTy
   predicates <- mapM (zonkPred . ctPred) wanteds
-  envMetas <- environmentMetaVars
-  let fixed = Set.fromList (metaVariables argument <> concatMap predicateMetaVariables predicates <> envMetas)
-      isNew (Unique key) = key >= boundary
-      free = List.nub [meta | meta <- metaVariables result, isNew meta, Set.notMember meta fixed]
+  let fixed = Set.fromList (metaVariables argument <> concatMap predicateMetaVariables predicates)
+  free <- filterM (fmap not . isOuterMeta) (List.nub [meta | meta <- metaVariables result, Set.notMember meta fixed])
   if null free
     then pure Nothing
     else do
@@ -553,49 +552,52 @@ checkPatternCore sp pat scrutTy =
     PList _ items -> checkListPattern sp items scrutTy
     PView viewExpr inner -> do
       let viewSpan = viewExprSpan viewExpr <|> sp
-      boundary <- getUniqueBoundary
-      (viewExpr', viewTy, viewCts) <- inferExprAt viewSpan viewExpr
-      innerTy <- freshMetaTv
-      eqCt <- wantedEq viewSpan viewTy (TcFunTy scrutTy innerTy)
-      -- GHC unifies the type of the view function with the scrutinee type
-      -- before it checks the inner pattern. Then a constructor pattern
-      -- reads its universal arguments from the known result type. Thus, a
-      -- GADT constructor gives its equalities in terms of these types, and
-      -- not in terms of meta variables that the branch cannot solve. If
-      -- the equality is not solved here, it stays a wanted of the pattern.
-      --
-      -- The unifier comes first, as for the argument of an application.
-      -- The solver can rewrite the scrutinee type with the givens before
-      -- it binds the meta variables of the view. With the given @s ~ Eval
-      -- (IncAt 0 st)@ of @harpie@, the view @uncons@ got the reduced form
-      -- of @IncAt 0 st@ for its own @s@. Its constraint @Eval (SlicesOk ds
-      -- os ls s) ~ 'True@ then no longer had the form of the given that
-      -- proves it. Only an equality that the unifier cannot solve goes to
-      -- the solver.
-      before <- lift get
-      let viewFunctionTy = TcFunTy scrutTy innerTy
-      unified <- unifyTypes viewTy viewFunctionTy
-      result <- case unified of
-        Right () -> do
-          bindEvidence (ctEvVar eqCt) (EvCoercion (Refl viewFunctionTy))
-          pure EqSolved
-        Left _ -> lift (put before) >> solveEquality eqCt
-      solved <-
-        case result of
-          EqSolved -> pure True
-          _ -> False <$ lift (put before)
-      -- A signature has its foralls in prenex form. Thus @unF :: F ->
-      -- (forall a. a -> a)@ has the type @forall a. F -> a -> a@, and the
-      -- view instantiates @a@. GHC keeps the forall in the result, and a
-      -- variable pattern gets the polytype, as the argument of @pattern Q
-      -- :: (forall a. a -> a) -> F; pattern Q g <- (unF -> g)@ must. The
-      -- two types are the same, because @a@ does not occur in @F@. Thus a
-      -- meta variable of the view that only the result mentions becomes a
-      -- quantified variable of the result again.
-      generalized <-
-        if solved && isVariablePattern inner
-          then generalizeViewResult boundary scrutTy innerTy viewCts
-          else pure Nothing
+      -- The view is one level deeper. Its new meta variables have that
+      -- level (see 'generalizeViewResult').
+      (viewExpr', innerTy, eqCt, viewCts, solved, generalized) <- pushTcLevel $ do
+        (viewExpr', viewTy, viewCts) <- inferExprAt viewSpan viewExpr
+        innerTy <- freshMetaTv
+        eqCt <- wantedEq viewSpan viewTy (TcFunTy scrutTy innerTy)
+        -- GHC unifies the type of the view function with the scrutinee type
+        -- before it checks the inner pattern. Then a constructor pattern
+        -- reads its universal arguments from the known result type. Thus, a
+        -- GADT constructor gives its equalities in terms of these types, and
+        -- not in terms of meta variables that the branch cannot solve. If
+        -- the equality is not solved here, it stays a wanted of the pattern.
+        --
+        -- The unifier comes first, as for the argument of an application.
+        -- The solver can rewrite the scrutinee type with the givens before
+        -- it binds the meta variables of the view. With the given @s ~ Eval
+        -- (IncAt 0 st)@ of @harpie@, the view @uncons@ got the reduced form
+        -- of @IncAt 0 st@ for its own @s@. Its constraint @Eval (SlicesOk ds
+        -- os ls s) ~ 'True@ then no longer had the form of the given that
+        -- proves it. Only an equality that the unifier cannot solve goes to
+        -- the solver.
+        before <- lift get
+        let viewFunctionTy = TcFunTy scrutTy innerTy
+        unified <- unifyTypes viewTy viewFunctionTy
+        result <- case unified of
+          Right () -> do
+            bindEvidence (ctEvVar eqCt) (EvCoercion (Refl viewFunctionTy))
+            pure EqSolved
+          Left _ -> lift (put before) >> solveEquality eqCt
+        solved <-
+          case result of
+            EqSolved -> pure True
+            _ -> False <$ lift (put before)
+        -- A signature has its foralls in prenex form. Thus @unF :: F ->
+        -- (forall a. a -> a)@ has the type @forall a. F -> a -> a@, and the
+        -- view instantiates @a@. GHC keeps the forall in the result, and a
+        -- variable pattern gets the polytype, as the argument of @pattern Q
+        -- :: (forall a. a -> a) -> F; pattern Q g <- (unF -> g)@ must. The
+        -- two types are the same, because @a@ does not occur in @F@. Thus a
+        -- meta variable of the view that only the result mentions becomes a
+        -- quantified variable of the result again.
+        generalized <-
+          if solved && isVariablePattern inner
+            then generalizeViewResult scrutTy innerTy viewCts
+            else pure Nothing
+        pure (viewExpr', innerTy, eqCt, viewCts, solved, generalized)
       let innerPatternTy = maybe innerTy fst generalized
       innerCheck <- checkPattern sp inner innerPatternTy
       -- A given equality can be what proves the equality. With the given
