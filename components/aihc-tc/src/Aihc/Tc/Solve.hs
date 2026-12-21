@@ -15,6 +15,9 @@
 module Aihc.Tc.Solve
   ( solveConstraints,
     solveWithImpls,
+    solveWanteds,
+    solveTree,
+    implicationResiduals,
     SolveResult (..),
   )
 where
@@ -22,6 +25,7 @@ where
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (ClassInfo (..), FunDep (..))
 import Aihc.Tc.Error (TcErrorKind (..))
+import Aihc.Tc.Generalize (escapedSkolems)
 import Aihc.Tc.Kind (tcTypeKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Canonicalize
@@ -35,7 +39,7 @@ import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyIne
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
 import Aihc.Tc.Solve.Worklist
-import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, Unique, isUnknownConstraint, sameType, typeMentionsMeta)
+import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, Unique, isUnknownConstraint, sameType, tvName, typeMentionsMeta)
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, unless, when)
@@ -43,13 +47,17 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, put)
 import Data.List (nub, partition)
 import Data.Maybe (fromMaybe)
+import Data.Text qualified as T
 
 -- | Result of solving constraints.
 data SolveResult = SolveResult
   { -- | Residual unsolved constraints.
     srResidual :: ![Ct],
     -- | Final inert set.
-    srInerts :: !InertSet
+    srInerts :: !InertSet,
+    -- | The implications that are not solved. Their wanteds wait for a
+    -- meta variable of the enclosing scope.
+    srImplications :: ![Implication]
   }
   deriving (Show)
 
@@ -57,11 +65,54 @@ data SolveResult = SolveResult
 solveConstraints :: [Ct] -> TcM SolveResult
 solveConstraints wanteds = solveWithImpls wanteds []
 
--- | Solve wanted constraints together with implication constraints.
+-- | Solve wanted constraints with the implications that they hold.
+solveWanteds :: WantedConstraints -> TcM SolveResult
+solveWanteds wanteds = solveWithImpls (wcSimple wanteds) (wcImplications wanteds)
+
+-- | Solve wanted constraints together with implication constraints, at
+-- the top level of a binding. An implication that is not solved gets the
+-- equality defaulting of GHC (see 'defaultEqualities'). The wanteds of the
+-- implications that are still not solved are then in the inert set, each
+-- with the givens of its implications.
 solveWithImpls :: [Ct] -> [Implication] -> TcM SolveResult
 solveWithImpls wanteds impls = do
-  let wl0 = foldr addWork emptyWorkList wanteds
-      wl = foldr addImpl wl0 impls
+  result <- solveTree (WantedConstraints wanteds impls)
+  if null (srImplications result)
+    then pure result
+    else do
+      before <- metaSolutionCount
+      remaining <- defaultEqualities (srImplications result)
+      after <- metaSolutionCount
+      if after /= before
+        then solveWithImpls (srResidual result <> inertDicts (srInerts result)) remaining
+        else
+          pure
+            result
+              { srInerts = (srInerts result) {inertDicts = implicationResiduals remaining <> inertDicts (srInerts result)},
+                srImplications = []
+              }
+
+-- | Solve the implications again, and let each meta variable get a
+-- solution. GHC does this at the top level: no other scope can fix an
+-- untouchable meta variable now, thus an equality of an implication can
+-- fix it. A skolem that leaves its implication through such a solution is
+-- an escape, and 'solveImplication' reports it.
+defaultEqualities :: [Implication] -> TcM [Implication]
+defaultEqualities impls = do
+  before <- metaSolutionCount
+  retried <- withoutUntouchables (mapM solveImplication impls)
+  after <- metaSolutionCount
+  let remaining = filter ((/= Solved) . implStatus) retried
+  if after /= before && not (null remaining)
+    then defaultEqualities remaining
+    else pure remaining
+
+-- | Solve wanted constraints with the implications that they hold. The
+-- implications that are not solved stay in 'srImplications'.
+solveTree :: WantedConstraints -> TcM SolveResult
+solveTree wanteds = do
+  let wl0 = foldr addWork emptyWorkList (wcSimple wanteds)
+      wl = foldr addImpl wl0 (wcImplications wanteds)
   solveLoop wl emptyInertSet
 
 -- | Add a constraint to the appropriate bucket in the worklist.
@@ -93,12 +144,48 @@ solveLoop wl inerts = case popWork wl of
     -- Process a flat constraint.
     processConstraint ct wl' inerts
   Just (Right impl, wl') -> do
-    -- Solve the implication by using its given constraints to satisfy wanteds.
-    -- A wanted that is stuck on a meta variable of the enclosing scope waits
-    -- in the inert set for the enclosing solve. It keeps the givens of the
-    -- implication for the time when the variable gets its solution.
-    deferred <- solveImplication impl
-    solveLoop wl' (foldr (addInertDict . withBranchGivens impl) inerts deferred)
+    -- Solve the implication with its givens. A wanted that waits for a
+    -- meta variable of the enclosing scope stays in the implication. The
+    -- solver tries the implication again when the enclosing scope makes
+    -- progress (see 'finish').
+    solved <- solveImplication impl
+    solveLoop wl' (keepImplication solved inerts)
+
+-- | Keep an implication that is not solved.
+keepImplication :: Implication -> InertSet -> InertSet
+keepImplication impl inerts
+  | implStatus impl == Solved = inerts
+  | otherwise = inerts {inertImplications = impl : inertImplications inerts}
+
+-- | No work is left, and the stuck equalities stay stuck. Try each
+-- implication that is not solved again. If a meta variable got a solution
+-- since the last attempt, the enclosing wanteds can make progress, thus
+-- the loop continues.
+finish :: [Ct] -> InertSet -> TcM SolveResult
+finish stuck inerts = do
+  before <- metaSolutionCount
+  retried <- mapM solveImplication (inertImplications inerts)
+  after <- metaSolutionCount
+  let remaining = foldr keepImplication inerts {inertImplications = []} retried
+  if after /= before
+    then solveLoop (foldr addEq emptyWorkList stuck) remaining
+    else
+      pure
+        SolveResult
+          { srResidual = stuck,
+            srInerts = remaining {inertImplications = []},
+            srImplications = inertImplications remaining
+          }
+
+-- | The wanteds of the implications that are not solved. Each wanted
+-- keeps the givens of its implications, for the enclosing scope.
+implicationResiduals :: [Implication] -> [Ct]
+implicationResiduals = concatMap (residuals [])
+  where
+    residuals outer impl =
+      let givens = implGivens impl <> outer
+       in map (\ct -> ct {ctBranchGivens = givens <> ctBranchGivens ct}) (wcSimple (implWanted impl))
+            <> concatMap (residuals givens) (wcImplications (implWanted impl))
 
 improveDictionaries :: InertSet -> TcM SolveResult
 improveDictionaries inerts = do
@@ -159,7 +246,7 @@ improveEntailedEquality predicate =
 -- the enclosing scope solves or reports.
 drained :: InertSet -> TcM SolveResult
 drained inerts
-  | null (inertEqs inerts) = pure SolveResult {srResidual = [], srInerts = inerts}
+  | null (inertEqs inerts) = finish [] inerts
   | otherwise = do
       (progressed, stuck) <- partitionProgress (inertEqs inerts)
       if null progressed
@@ -181,7 +268,7 @@ drained inerts
           improved <- if improvedInScope then pure True else anyM (improveWithBranchGivens givens entailed) stuck
           if improved
             then solveLoop (foldr addEq emptyWorkList stuck) inerts {inertEqs = []}
-            else pure SolveResult {srResidual = stuck, srInerts = inerts {inertEqs = []}}
+            else finish stuck inerts {inertEqs = []}
         else solveLoop (foldr addEq emptyWorkList progressed) inerts {inertEqs = stuck}
 
 -- | The equalities that the instances of a class give for the stuck family
@@ -440,21 +527,32 @@ processEq (wl, inerts) ct = do
 -- The implication's given constraints (from GADT pattern matches) are
 -- canonicalized into atomic equalities, which are then used as rewrite
 -- rules to solve the implication's wanted constraints.
--- | Solve the wanteds of an implication. The result holds the dictionary
--- wanteds that are stuck on a meta variable of the enclosing scope and do
--- not mention a skolem of the implication.
-solveImplication :: Implication -> TcM [Ct]
+--
+-- The wanteds of the result are the dictionary wanteds that are stuck on
+-- a meta variable of the enclosing scope and do not mention a skolem of
+-- the implication. If no wanted stays, the status of the result is
+-- 'Solved'.
+solveImplication :: Implication -> TcM Implication
 solveImplication impl = do
+  -- A given equality that decomposes to nothing, as @() ~ ()@, gives no
+  -- equality, as in GHC.
+  equalities <- concat <$> mapM canonicalizeGiven (implGivens impl)
+  givens <- mapM (zonkPred . ctPred) (implGivens impl)
+  let givesEquality = not (null equalities) || any isUnknownConstraint givens
+  inImplication (implLevel impl) givesEquality (solveImplicationHere impl)
+
+solveImplicationHere :: Implication -> TcM Implication
+solveImplicationHere impl = do
   outerPredicates <- getGivenPredicates
-  let rawGivens = implGivenCts impl
-      wanteds = implWantedCts impl
+  let rawGivens = implGivens impl
+      wanteds = wcSimple (implWanted impl)
       givenPredicates = outerPredicates <> map ctPred rawGivens
   -- Canonicalize the given equalities by structural decomposition.
   givenEqs <- concat <$> mapM canonicalizeGiven rawGivens
   -- Equalities refine the types mentioned by dictionary wanteds, so preserve
   -- the main worklist's equality-before-dictionary ordering inside branches.
   let (equalityWanteds, dictionaryWanteds) = partitionWanteds wanteds
-      skolems = implSkols impl
+      skolems = implSkolems impl
   -- Improvement computes the kinds of the wanteds. A given of the branch,
   -- such as the @k ~ Type@ of a match on @HRefl@, can be necessary for
   -- these kinds, so the givens must be in scope.
@@ -484,15 +582,31 @@ solveImplication impl = do
   unless (null implicitWanteds) $
     withGivenPredicates givenPredicates (improveImplicationWanteds givenPredicates otherWanteds)
   deferredDictionaries <- concat <$> mapM (solveWantedWithGivens skolems givenPredicates givenEqs) otherWanteds
-  pure (deferredEqualities <> deferredImplicits <> deferredDictionaries)
+  -- An inner implication sees the givens of this implication. An inner
+  -- implication that is not solved stays inside this one.
+  inner <-
+    filter ((/= Solved) . implStatus)
+      <$> mapM (withGivenPredicates givenPredicates . solveImplication) (wcImplications (implWanted impl))
+  let deferred = deferredEqualities <> deferredImplicits <> deferredDictionaries
+  escaped <- escapedSkolems skolems
+  forgetSkolemEscapes escaped
+  unless (null escaped) $
+    emitError
+      (implSpan impl)
+      ( OtherError
+          ( "existential type variable escapes its pattern-match branch: "
+              <> T.unpack (T.intercalate (T.pack ", ") (map tvName escaped))
+          )
+      )
+  pure
+    impl
+      { implWanted = WantedConstraints {wcSimple = deferred, wcImplications = inner},
+        implStatus = if null deferred && null inner then Solved else Unsolved
+      }
   where
     isImplicitParameter ct = case ctPred ct of
       IParamPred {} -> True
       _ -> False
-
--- | A wanted that leaves an implication keeps the givens of it.
-withBranchGivens :: Implication -> Ct -> Ct
-withBranchGivens impl ct = ct {ctBranchGivens = implGivenCts impl <> ctBranchGivens ct}
 
 -- | Improve the dictionary wanteds of a branch from the givens of the
 -- branch until improvement solves no further meta variable.
@@ -659,12 +773,12 @@ deferOrReport skolems givenPredicates stuck = do
       familyEquality = case predicate of
         EqPred left right -> familyWaits left || familyWaits right
         _ -> False
-      deferrable =
-        waits
-          && ( any isUnknownConstraint givens
-                 || not (any (`elem` skolems) (predTyVars predicate))
-                 || familyEquality
-             )
+      --
+      -- The wanted stays in the implication, so it can mention a skolem of
+      -- the implication. A meta variable of the enclosing scope can be
+      -- untouchable here (see 'isUntouchableMeta'), and that scope fixes it
+      -- later.
+      deferrable = waits
   if deferrable
     then
       pure
@@ -760,3 +874,4 @@ foldM _ acc [] = pure acc
 foldM f acc (x : xs) = do
   acc' <- f acc x
   foldM f acc' xs
+

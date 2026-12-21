@@ -61,7 +61,7 @@ import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, g
 import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWithImpls)
+import Aihc.Tc.Solve (SolveResult (..), solveWanteds, solveWithImpls)
 import Aihc.Tc.Solve.Defaulting (defaultAmbiguousMetas, headNormalForm)
 import Aihc.Tc.Solve.Dict (DictResult (..), isDefaultedImplicitParam, reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality, splitStuckEquality)
@@ -826,7 +826,7 @@ tcRuleDecl rule = withAmbientSpan sp $ pushTcLevel $ do
                     sidesEv
                     (UnifyOrigin sp)
                     sp
-            solveResult <- solveWithImpls (lhsCts <> rhsCts <> [sidesCt]) []
+            solveResult <- solveWanteds (lhsCts <> rhsCts <> simpleWanted sidesCt)
             -- GHC quantifies a rule over an equality that the sides leave
             -- open, as in @PrimSize a ~ PrimSize b@. A rule type here holds
             -- dictionary binders only, so such a rule keeps its source form
@@ -840,7 +840,7 @@ tcRuleDecl rule = withAmbientSpan sp $ pushTcLevel $ do
             -- its source form and reports nothing.
             residualCts <- mapM zonkCt (srResidual solveResult <> inertDicts (srInerts solveResult))
             let leavesEquality = any (isEqualityPred . ctPred) residualCts
-            lhsPreds <- mapM (zonkPred . ctPred) lhsCts
+            lhsPreds <- mapM (zonkPred . ctPred) (wcSimple lhsCts)
             let leavesConcreteDictionary = any (\ct -> isConcreteClassPred (ctPred ct) && ctPred ct `elem` lhsPreds) residualCts
             residualPreds <-
               if leavesEquality || leavesConcreteDictionary
@@ -2928,16 +2928,16 @@ tcClassDefaultValue classTyCon valueDecl =
                 withScopedTyVars (tyVarScope methodTyVars) $
                   withGivenPredicates givens $
                     mapM (tcMatchEquation Nothing argumentTypes resultType) arityMatches
-              solveInstanceBodyConstraints givens ((arityCts, []) : [(constraints, implications) | (_, constraints, implications) <- results])
-              pure (FunctionBind name [match | (match, _, _) <- results])
+              solveInstanceBodyConstraints givens (simpleWanteds arityCts : map snd results)
+              pure (FunctionBind name (map fst results))
             PatternBind annotations pattern' rhs -> do
               results <-
                 withScopedTyVars (tyVarScope methodTyVars) $
                   withGivenPredicates givens $
                     mapM (tcMatchEquation Nothing [] methodTy) [zeroArgMatch (patternSpan pattern') rhs]
-              solveInstanceBodyConstraints givens [(constraints, implications) | (_, constraints, implications) <- results]
+              solveInstanceBodyConstraints givens (map snd results)
               case results of
-                [(match, _, _)] -> pure (PatternBind annotations pattern' (matchRhs match))
+                [(match, _)] -> pure (PatternBind annotations pattern' (matchRhs match))
                 _ -> pure valueDecl
         _ -> missingTypeInfo ("class default method " <> T.unpack methodName)
 
@@ -3020,7 +3020,7 @@ instanceMethodScope instanceScope signatures name givens (ForAll _ predicates ex
       withScopedTyVars (scopedSigTyVars (explicitForallNames signature) variables) $ do
         (arguments, result, arityMatches, arityCts) <- splitMatchType signatureType matches
         checked <- withGivenPredicates (givens <> signaturePredicates) (mapM (tcMatchEquation Nothing arguments result) arityMatches)
-        solveInstanceBodyConstraints (givens <> signaturePredicates) ((arityCts, []) : [(cts, impls) | (_, cts, impls) <- checked])
+        solveInstanceBodyConstraints (givens <> signaturePredicates) (simpleWanteds arityCts : map snd checked)
       -- The kind of a binder without a kind annotation is a meta variable,
       -- which the kind check of the signature can solve to a kind with
       -- another binder. In @forall z (k :: z -> Type) q. D k q -> Maybe
@@ -3034,7 +3034,7 @@ instanceMethodScope instanceScope signatures name givens (ForAll _ predicates ex
       constraints <- forM (instPreds instantiated) $ \predicate -> do
         ev <- freshEvVar
         pure (mkWantedCt predicate ev origin span')
-      solveBodyConstraintsWithGivens (givens <> predicates) (equality : constraints) []
+      solveBodyConstraintsWithGivens (givens <> predicates) (simpleWanteds (equality : constraints))
       arguments <- mapM zonkType (instTypeArgs instantiated)
       -- A variable that the signature type and context do not mention
       -- cannot become another type. The type of an arrow does not keep its
@@ -3082,7 +3082,7 @@ tcInstanceItemBody instanceScope schemes givens signatures item =
           -- the body, so a pattern-match implication inside it can discharge
           -- a wanted against them.
           results <- withGivenPredicates (givens <> methodGivens) (mapM (tcMatchEquation Nothing argTys resTy) arityMatches)
-          solveInstanceBodyConstraints (givens <> methodGivens) ((arityCts, []) : [(cts, impls) | (_match, cts, impls) <- results])
+          solveInstanceBodyConstraints (givens <> methodGivens) (simpleWanteds arityCts : map snd results)
           pure results
       -- A body with a type error keeps pending annotations that have no
       -- evidence. Keep the unchecked body so finalization does not abort.
@@ -3092,7 +3092,7 @@ tcInstanceItemBody instanceScope schemes givens signatures item =
           let methodName = unqualifiedNameText name
               checkedType = foldr TcForAllTy (qualifiedType methodGivens methodTy) methodTyVars
               methodInfo = TcInstanceMethodAnnotation methodName checkedType
-          pure (InstanceItemBind (Just methodInfo) (FunctionBind name [match | (match, _cts, _impls) <- results]))
+          pure (InstanceItemBind (Just methodInfo) (FunctionBind name (map fst results)))
     InstanceItemBind _ (PatternBind mult pat rhs) ->
       case patternBinderName pat of
         Just (methodName, _) -> do
@@ -3102,10 +3102,10 @@ tcInstanceItemBody instanceScope schemes givens signatures item =
           (results, failed) <-
             withErrorTracking $ withScopedTyVars scope $ do
               results <- withGivenPredicates (givens <> methodGivens) (mapM (tcMatchEquation Nothing [] methodTy) [zeroArgMatch (patternSpan pat) rhs])
-              solveInstanceBodyConstraints (givens <> methodGivens) [(cts, impls) | (_match, cts, impls) <- results]
+              solveInstanceBodyConstraints (givens <> methodGivens) (map snd results)
               pure results
           case results of
-            [(match, _cts, _impls)]
+            [(match, _)]
               | not failed ->
                   let checkedType = foldr TcForAllTy (qualifiedType methodGivens methodTy) methodTyVars
                       methodInfo = TcInstanceMethodAnnotation methodName checkedType
@@ -3118,17 +3118,15 @@ tcInstanceItemBody instanceScope schemes givens signatures item =
       | null predicates = ty
       | otherwise = TcQualTy predicates ty
 
-solveInstanceBodyConstraints :: [Pred] -> [([Ct], [Implication])] -> TcM ()
-solveInstanceBodyConstraints givens results = do
-  let (ctsList, implsList) = unzip results
-      cts = concat ctsList
-      impls = concat implsList
-  solveBodyConstraintsWithGivens givens cts impls
+solveInstanceBodyConstraints :: [Pred] -> [WantedConstraints] -> TcM ()
+solveInstanceBodyConstraints givens results =
+  solveBodyConstraintsWithGivens givens (mconcat results)
 
 -- Keep the givens available after metavariable assignments and during decomposition.
-solveBodyConstraintsWithGivens :: [Pred] -> [Ct] -> [Implication] -> TcM ()
-solveBodyConstraintsWithGivens givens cts impls = withGivenPredicates givens $ do
-  implications <- mapM addOuterGivens impls
+solveBodyConstraintsWithGivens :: [Pred] -> WantedConstraints -> TcM ()
+solveBodyConstraintsWithGivens givens wanteds = withGivenPredicates givens $ do
+  let cts = wcSimple wanteds
+  implications <- mapM addOuterGivens (wcImplications wanteds)
   residual <- filterM (fmap not . solveGivenEquality givens) cts
   solveResult <- solveWithImpls residual implications
   -- The inert set holds the stuck flat wanteds, which are in @cts@, and
@@ -3163,7 +3161,7 @@ solveBodyConstraintsWithGivens givens cts impls = withGivenPredicates givens $ d
   where
     addOuterGivens implication = do
       outerGivens <- mapM givenConstraint givens
-      pure (implication {implGivenCts = outerGivens <> implGivenCts implication})
+      pure (implication {implGivens = outerGivens <> implGivens implication})
     givenConstraint predicate = do
       evidence <- freshEvVar
       let origin = InstOrigin "class body"
@@ -3742,25 +3740,23 @@ tcDeclComponent signatures groups = do
                 pure (key, ty)
           ((inferred, predicates), failed) <- withErrorTracking $ do
             inferred <- forM (zip functions placeholders) $ \((_, _, matches, _), (_, placeholder)) -> do
-              (matches', ty, constraints, implications) <- tcMatches matches
+              (matches', ty, constraints) <- tcMatches matches
               evidence <- freshEvVar
               let tie = mkWantedCt (EqPred placeholder ty) evidence (LetOrigin Nothing) Nothing
-              pure (matches', ty, tie : constraints, implications)
-            let types = [ty | (_, ty, _, _) <- inferred]
-                constraints = concat [cts | (_, _, cts, _) <- inferred]
-                implications = concat [impls | (_, _, _, impls) <- inferred]
+              pure (matches', ty, simpleWanted tie <> constraints)
+            let types = [ty | (_, ty, _) <- inferred]
+                wanteds = mconcat [cts | (_, _, cts) <- inferred]
                 groupType = foldr1 TcFunTy types
             -- Solve all constraints before any member becomes polymorphic.
-            solved <- solveWithImpls constraints implications
-            rejectEscapingExistentials groupType implications
+            solved <- solveWanteds wanteds
             predicates <- generalizableResidualPreds groupType solved
             pure (inferred, predicates)
           if failed
             then pure [TcDeclGroupResult groupId [] Nothing | (groupId, _) <- groups]
             else do
-              schemes <- generalizeGroupAndCommit QuantifyGroupVariables [] [(ty, predicates) | (_, ty, _, _) <- inferred]
+              schemes <- generalizeGroupAndCommit QuantifyGroupVariables [] [(ty, predicates) | (_, ty, _) <- inferred]
               let recursiveSchemes = Map.fromList (zip (map fst placeholders) schemes)
-              forM (zip3 functions placeholders (zip inferred schemes)) $ \((groupId, binder, _, replaceMatches), (key, placeholder), ((matches', _, _, _), scheme)) -> do
+              forM (zip3 functions placeholders (zip inferred schemes)) $ \((groupId, binder, _, replaceMatches), (key, placeholder), ((matches', _, _), scheme)) -> do
                 finalizeInferredTermEnvPermanent key placeholder scheme
                 declarations <- annotateRecursiveTermOccurrences recursiveSchemes (replaceMatches matches')
                 ty <- zonkType (schemeToType scheme)
@@ -3850,7 +3846,7 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
             ev <- freshEvVar
             pure [mkWantedCt (EqPred placeholderTy ty) ev (LetOrigin sp) sp]
           [] -> pure []
-      solveResult <- solveWithImpls (rhsCts <> pcWantedCts patCheck <> concat tieCts) []
+      solveResult <- solveWanteds (rhsCts <> pcWantedCts patCheck <> simpleWanteds (concat tieCts))
       -- The monomorphism restriction leaves a pattern binding without
       -- quantified constraints. Its class constraints wait for the end of
       -- the module, where a use can fix their type variables.
@@ -4197,12 +4193,12 @@ inferPatSynLayout sp name pat argBinders = pushTcLevel $ do
       residual <-
         if null (pcGivenCts patCheck) && null (pcSkolems patCheck)
           then do
-            solveResult <- solveWithImpls (pcWantedCts patCheck) []
+            solveResult <- solveWanteds (pcWantedCts patCheck)
             -- The scrutinee and the argument types carry every meta-variable
             -- that the pattern synonym quantifies over.
             generalizableResidualPreds (foldr TcFunTy scrutTy argTys) solveResult
           else do
-            _ <- solvePatternBranch sp patCheck scrutTy []
+            _ <- solveWanteds =<< solvePatternBranch sp patCheck mempty
             pure []
       pure (patCheck, argTys, residual)
   if failed
@@ -4728,12 +4724,9 @@ tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
         withGivenPredicates sigPreds $
           withScopedTyVars (scopedSigTyVars (checkedSigScopedNames sig) skolems) $
             mapM (tcMatchEquation (Just (TypeSignatureOrigin (checkedSigName sig) (checkedSigSpan sig))) argTys resTy) arityMatches
-      let (_matches', ctsList, implsList) = unzip3 results
-          allCts = arityCts <> concat ctsList
-          allImpls = concat implsList
-      solveBodyConstraintsWithGivens sigPreds allCts allImpls
-      rejectEscapingExistentials sigTy allImpls
-      pure (skolems, sigPreds, sigTy, _matches')
+      let allWanteds = simpleWanteds arityCts <> foldMap snd results
+      solveBodyConstraintsWithGivens sigPreds allWanteds
+      pure (skolems, sigPreds, sigTy, map fst results)
   if failed
     then pure (Nothing, [])
     else do
@@ -4792,7 +4785,7 @@ tcFunctionInferWith shape key displayName matches = do
       -- The signature registered a binder before the group check. The
       -- placeholder replaces it.
       (if isJust shape then replaceTermKeyEnvPermanent else extendTermKeyEnvPermanent) key (TcMonoIdBinder placeholderTy)
-      (matches', ty, cts', impls') <- tcMatches matches
+      (matches', ty, cts') <- tcMatches matches
       -- A recursive use sees the placeholder. The placeholder and the
       -- inferred type must be one type, else the use has a free result type.
       evidence <- freshEvVar
@@ -4800,8 +4793,7 @@ tcFunctionInferWith shape key displayName matches = do
       shapeCts <- forM shapePreds $ \predicate -> do
         shapeEvidence <- freshEvVar
         pure (mkWantedCt predicate shapeEvidence (LetOrigin Nothing) Nothing)
-      solveResult <- solveWithImpls (tie : shapeCts <> cts') impls'
-      rejectEscapingExistentials ty impls'
+      solveResult <- solveWanteds (simpleWanteds (tie : shapeCts) <> cts')
       if restricted
         then do
           (residualPreds, monoMetas) <- restrictedResidualPreds ty solveResult
@@ -5024,20 +5016,6 @@ predicateCanGeneralize isFamily predicate =
     -- an error.
     EqPred left right -> quantifiableEquality isFamily left right
     _ -> not (null (predMetaVars predicate))
-
-rejectEscapingExistentials :: TcType -> [Implication] -> TcM ()
-rejectEscapingExistentials outerType implications = do
-  zonkedOuterType <- zonkType outerType
-  let skolems = concatMap implSkols implications
-      escaping = filter (`typeMentionsTyVar` zonkedOuterType) skolems
-  unless (null escaping) $
-    emitError
-      Nothing
-      ( OtherError
-          ( "existential type variable escapes its pattern-match branch: "
-              <> T.unpack (T.intercalate ", " (map tvName escaping))
-          )
-      )
 
 zonkPred :: Pred -> TcM Pred
 zonkPred pred' =
@@ -8316,10 +8294,10 @@ exprSpan expr =
 -- All equations must have the same number of patterns and produce
 -- a consistent function type. We infer the type from each equation
 -- and unify them.
-tcMatches :: [Match] -> TcM ([Match], TcType, [Ct], [Implication])
+tcMatches :: [Match] -> TcM ([Match], TcType, WantedConstraints)
 tcMatches [] = do
   ty <- freshMetaTv
-  pure ([], ty, [], [])
+  pure ([], ty, mempty)
 tcMatches matches@(m0 : _) = do
   let nArgs = length (matchPats m0)
   if nArgs == 0
@@ -8329,24 +8307,24 @@ tcMatches matches@(m0 : _) = do
       restResults <- mapM (unifyMatchRhs ty0) (drop 1 matches)
       let firstMatch = m0 {matchRhs = rhs0}
           restMatches = map fst restResults
-          restCts = concatMap snd restResults
-      pure (firstMatch : restMatches, ty0, cts0 ++ restCts, [])
+          restCts = foldMap snd restResults
+      pure (firstMatch : restMatches, ty0, cts0 <> restCts)
     else do
       -- Create fresh meta-variables for the argument types and result type.
       argTys <- mapM (const freshMetaTv) [1 .. nArgs]
       resTy <- freshMetaTv
       -- Process each equation.
       results <- mapM (tcMatchEquation Nothing argTys resTy) matches
-      let (matches', ctsList, implsList) = unzip3 results
-          allCts = concat ctsList
-          allImpls = concat implsList
-          funTy = foldr TcFunTy resTy argTys
-      pure (matches', funTy, allCts, allImpls)
+      let funTy = foldr TcFunTy resTy argTys
+      pure (map fst results, funTy, foldMap snd results)
 
 -- | Type-check a single match equation against expected arg/result types.
 -- Returns flat wanted constraints and implication constraints.
-tcMatchEquation :: Maybe TypeOrigin -> [TcType] -> TcType -> Match -> TcM (Match, [Ct], [Implication])
-tcMatchEquation expectedOrigin argTys resTy match = do
+tcMatchEquation :: Maybe TypeOrigin -> [TcType] -> TcType -> Match -> TcM (Match, WantedConstraints)
+tcMatchEquation expectedOrigin argTys resTy match = pushTcLevel $ do
+  -- The equation is a branch, as a case alternative is. It has a level of
+  -- its own, and its implication has that level. The argument types and
+  -- the result type belong to the enclosing scope.
   let pats = matchPats match
       sp = knownSourceSpan (matchSourceSpan match)
   patCheck <- checkFunctionPatterns sp (zip pats argTys)
@@ -8372,22 +8350,26 @@ tcMatchEquation expectedOrigin argTys resTy match = do
           rhsSp
   let pats' = map (annotatePatternBindings (pcBindings patCheck)) (pcPatterns patCheck)
       givenCts = pcGivenCts patCheck
-      bodyWanteds = pcWantedCts patCheck ++ rhsCts ++ [resCt]
+      bodyWanteds = pcWantedCts patCheck <> rhsCts <> simpleWanted resCt
   if null givenCts && null (pcSkolems patCheck)
     then -- No constructor-local type variables or givens: keep flat wanteds.
-      pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, bodyWanteds, [])
+      pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, bodyWanteds)
     else do
       -- GADT givens: wrap body wanteds in an implication.
+      level <- getTcLevel
       let impl =
             Implication
-              { implSkols = pcSkolems patCheck,
-                implGivenCts = givenCts,
-                implWantedCts = bodyWanteds
+              { implLevel = level,
+                implSkolems = pcSkolems patCheck,
+                implGivens = givenCts,
+                implWanted = bodyWanteds,
+                implStatus = Unsolved,
+                implSpan = sp
               }
-      pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, [], [impl])
+      pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, implicationWanteds [impl])
 
 -- | Unify an additional match equation's RHS with the expected type.
-unifyMatchRhs :: TcType -> Match -> TcM (Match, [Ct])
+unifyMatchRhs :: TcType -> Match -> TcM (Match, WantedConstraints)
 unifyMatchRhs expectedTy match = do
   (rhs', rhsTy, rhsCts) <- inferRhsExpr (matchRhs match)
   ev <- freshEvVar
@@ -8408,17 +8390,17 @@ unifyMatchRhs expectedTy match = do
           ev
           (AppOrigin rhsSp)
           rhsSp
-  pure (match {matchRhs = rhs'}, rhsCts ++ [eqCt])
+  pure (match {matchRhs = rhs'}, rhsCts <> simpleWanted eqCt)
 
 -- | Infer the type of a right-hand side expression.
-inferRhsExpr :: Rhs Expr -> TcM (Rhs Expr, TcType, [Ct])
+inferRhsExpr :: Rhs Expr -> TcM (Rhs Expr, TcType, WantedConstraints)
 inferRhsExpr = inferRhsWithLocals inferExpr
 
 -- | Type-check a right-hand side (solving constraints immediately).
 tcRhs :: Rhs Expr -> TcM (Rhs Expr, TcType)
 tcRhs rhs = do
   (rhs', ty, cts) <- inferRhsWithLocals inferExpr rhs
-  _ <- solveConstraints cts
+  _ <- solveWanteds cts
   pure (rhs', ty)
 
 -- | Render an unqualified name for display.

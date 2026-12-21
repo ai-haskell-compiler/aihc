@@ -273,7 +273,9 @@ library
     GHC.Internal.Data.Functor.Utils
     GHC.Internal.Data.Maybe
     GHC.Internal.Data.NonEmpty
+    GHC.Internal.Data.Type.Coercion
     GHC.Internal.Data.Type.Ord
+    GHC.Internal.Enum
     GHC.Internal.Environment
     GHC.Internal.Environment.Host
     GHC.Internal.Err
@@ -285,11 +287,14 @@ library
     GHC.Internal.ExecutionStack
     GHC.Internal.ExecutionStack.Internal
     GHC.Internal.Foldable
+    GHC.Internal.Foreign.C.ConstPtr
     GHC.Internal.Foreign.Marshal.Unsafe
     GHC.Internal.IO
     GHC.Internal.IO.Encoding.Codec
     GHC.Internal.IO.Encoding.FailureMode
+    GHC.Internal.IO.Exception
     GHC.Internal.IO.Handle.Read
+    GHC.Internal.IO.IOMode
     GHC.Internal.IO.Throw
     GHC.Internal.IO.Types
     GHC.Internal.IO.Unsafe
@@ -299,9 +304,12 @@ library
     GHC.Internal.Num
     GHC.Internal.OrderingI
     GHC.Internal.OverloadedLabels
+    GHC.Internal.Ptr
     GHC.Internal.Read
+    GHC.Internal.Real
     GHC.Internal.Records
     GHC.Internal.Show
+    GHC.Internal.Stable
     GHC.Internal.StableName
     GHC.Internal.Stack
     GHC.Internal.Stack.CloneStack

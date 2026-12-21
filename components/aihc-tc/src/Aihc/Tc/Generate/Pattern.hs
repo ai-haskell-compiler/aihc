@@ -169,7 +169,7 @@ compStmtBinderNames =
 
 data PatternCheck = PatternCheck
   { pcBindings :: ![(UnqualifiedName, TcType)],
-    pcWantedCts :: ![Ct],
+    pcWantedCts :: !WantedConstraints,
     pcGivenCts :: ![Ct],
     pcSkolems :: ![TyVarId],
     -- | The type variables that pattern signatures bind. They scope over
@@ -200,7 +200,7 @@ instance Semigroup PatternCheck where
       }
 
 instance Monoid PatternCheck where
-  mempty = PatternCheck [] [] [] [] [] []
+  mempty = PatternCheck [] mempty [] [] [] []
 
 checkFunctionPatterns :: Maybe SourceSpan -> [(Pattern, TcType)] -> TcM PatternCheck
 checkFunctionPatterns sp arguments = do
@@ -279,7 +279,7 @@ checkPattern sp pat scrutTy
       wanted <- mapM (predToCt sp "pattern") predicates
       check <- checkPattern sp pat body
       let annotate = PTc PatternInstantiation . annotatePendingPatternAt sp (pendingAnnotation body typeArgs (map ctEvVar wanted) [])
-      pure check {pcWantedCts = wanted <> pcWantedCts check, pcPatterns = map annotate (pcPatterns check)}
+      pure check {pcWantedCts = simpleWanteds wanted <> pcWantedCts check, pcPatterns = map annotate (pcPatterns check)}
   where
     isSigmaType ty = case ty of
       TcForAllTy {} -> True
@@ -517,7 +517,7 @@ checkPatternCore sp pat scrutTy =
             Just literalTy -> do
               eqCt <- wantedEq sp scrutTy literalTy
               let castPattern = PTc (PatternCast (pendingCast CastToRight literalTy (ctEvVar eqCt))) (PLit match (checkedLiteral literalTy lit))
-              pure (checkedOnly castPattern) {pcWantedCts = [eqCt]}
+              pure (checkedOnly castPattern) {pcWantedCts = simpleWanted eqCt}
             Nothing -> pure (checkedOnly (PLit match (checkedLiteral scrutTy lit)))
     PNegLit _ lit
       | isPrimitiveLiteral lit ->
@@ -595,7 +595,7 @@ checkPatternCore sp pat scrutTy =
         -- quantified variable of the result again.
         generalized <-
           if solved && isVariablePattern inner
-            then generalizeViewResult scrutTy innerTy viewCts
+            then generalizeViewResult scrutTy innerTy (allWantedCts viewCts)
             else pure Nothing
         pure (viewExpr', innerTy, eqCt, viewCts, solved, generalized)
       let innerPatternTy = maybe innerTy fst generalized
@@ -614,7 +614,7 @@ checkPatternCore sp pat scrutTy =
                 ETc (ExprAbs (fromTcAnnotation (pendingTypeLambdaAnnotation (foldr TcForAllTy (TcFunTy scrutTy innerTy) skolems) skolems []))) castViewExpr
       pure
         innerCheck
-          { pcWantedCts = [eqCt | not solved] <> viewCts <> pcWantedCts innerCheck,
+          { pcWantedCts = simpleWanteds [eqCt | not solved] <> viewCts <> pcWantedCts innerCheck,
             pcPatterns = [PView abstractedViewExpr (checkedPattern innerCheck)]
           }
     PTuple flavor items -> checkTuplePattern sp flavor items scrutTy
@@ -632,7 +632,7 @@ checkPatternCore sp pat scrutTy =
           checked <- checkPattern sp inner innerType
           pure
             checked
-              { pcWantedCts = equality : pcWantedCts checked,
+              { pcWantedCts = simpleWanted equality <> pcWantedCts checked,
                 pcPatterns = [PUnboxedSum alternative arity (checkedPattern checked)]
               }
         [] -> abortTc "invalid unboxed sum alternative"
@@ -719,7 +719,7 @@ checkTypeSigPattern sp inner tyAnn scrutTy = do
           innerCheck <- checkPattern sp inner sigTy
           pure
             innerCheck
-              { pcWantedCts = [eqCt | not solved] <> pcWantedCts innerCheck,
+              { pcWantedCts = simpleWanteds [eqCt | not solved] <> pcWantedCts innerCheck,
                 pcTyVars = boundTyVars <> pcTyVars innerCheck,
                 pcPatterns = [PTypeSig (checkedPattern innerCheck) tyAnn]
               }
@@ -775,7 +775,7 @@ checkTuplePattern sp flavor items scrutTy = do
   itemChecks <- checkPatterns sp (zip items elemTys)
   let tuplePattern = annotatePendingPatternAt sp (pendingAnnotation tupleTy [] [] []) (PTuple flavor (pcPatterns itemChecks))
       castPattern = PTc (PatternCast (pendingCast CastToRight tupleTy (ctEvVar eqCt))) tuplePattern
-  pure itemChecks {pcWantedCts = eqCt : pcWantedCts itemChecks, pcPatterns = [castPattern]}
+  pure itemChecks {pcWantedCts = simpleWanted eqCt <> pcWantedCts itemChecks, pcPatterns = [castPattern]}
 
 checkedOnly :: Pattern -> PatternCheck
 checkedOnly pat = mempty {pcPatterns = [pat]}
@@ -793,7 +793,7 @@ checkListPattern sp items scrutTy =
       predicateGivens <- mapM (constructorGiven sp (tyConName nilCon)) predicates
       pure
         mempty
-          { pcWantedCts = [scrutCt],
+          { pcWantedCts = simpleWanted scrutCt,
             pcGivenCts = predicateGivens,
             pcSkolems = skolems,
             pcPatterns = [PList Nothing []]
@@ -816,7 +816,7 @@ checkListPattern sp items scrutTy =
               checkedItems = checkedPattern itemCheck : checkedTailItems
           pure
             nestedCheck
-              { pcWantedCts = [scrutCt] <> pcWantedCts nestedCheck,
+              { pcWantedCts = simpleWanted scrutCt <> pcWantedCts nestedCheck,
                 pcGivenCts = predicateGivens <> pcGivenCts nestedCheck,
                 pcSkolems = skolems <> pcSkolems nestedCheck,
                 pcPatterns = [PList Nothing checkedItems]
@@ -896,7 +896,7 @@ checkPrimitiveLiteralPattern sp pat typeName scrutTy = do
       maybeInfo
   let literalTy = TcTyCon (tciTyCon info) []
   eqCt <- wantedEq sp scrutTy literalTy
-  pure (checkedOnly (checkedLiteralPattern scrutTy pat)) {pcWantedCts = [eqCt]}
+  pure (checkedOnly (checkedLiteralPattern scrutTy pat)) {pcWantedCts = simpleWanted eqCt}
 
 -- | The type of a type name that the resolver gives a pattern, such as the
 -- Integer type of an overloaded integer pattern.
@@ -957,7 +957,7 @@ checkOverloadedLiteralPattern sp pat match isNegative scrutTy = do
   pure
     PatternCheck
       { pcBindings = [],
-        pcWantedCts = conversionCts <> negateCts <> eqCts,
+        pcWantedCts = simpleWanteds (conversionCts <> negateCts <> eqCts),
         pcGivenCts = [],
         pcSkolems = [],
         pcTyVars = [],
@@ -984,7 +984,7 @@ checkOverloadedListPattern sp pat match items scrutTy = do
         PList _ patterns -> patterns
         _ -> items
       pat' = mapPatternBase (const (PList (Just match {listMatchToList = toList'}) checkedItems)) pat
-  pure listCheck {pcWantedCts = methodCts <> pcWantedCts listCheck, pcPatterns = [pat']}
+  pure listCheck {pcWantedCts = simpleWanteds methodCts <> pcWantedCts listCheck, pcPatterns = [pat']}
 
 -- | Check an n+k pattern.
 --
@@ -1013,7 +1013,7 @@ checkNPlusKPattern sp pat match name scrutTy = do
   pure
     PatternCheck
       { pcBindings = [(name, scrutTy)],
-        pcWantedCts = conversionCts <> compCts <> minusCts,
+        pcWantedCts = simpleWanteds (conversionCts <> compCts <> minusCts),
         pcGivenCts = [],
         pcSkolems = [],
         pcTyVars = [],
@@ -1258,7 +1258,7 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
                   rebuiltPattern
       pure
         subCheck
-          { pcWantedCts = scrutWanted <> typeArgCts <> pcWantedCts subCheck,
+          { pcWantedCts = simpleWanteds (scrutWanted <> typeArgCts) <> pcWantedCts subCheck,
             pcGivenCts = predicateGivens <> pcGivenCts subCheck,
             pcSkolems = skolems <> pcSkolems subCheck,
             pcTyVars = boundTyVars <> pcTyVars subCheck,
@@ -1300,7 +1300,7 @@ checkPatSynPattern sp originalPat conName info scheme subPats scrutTy = do
           rebuiltPattern
   pure
     subCheck
-      { pcWantedCts = [scrutCt] <> requiredCts <> pcWantedCts subCheck,
+      { pcWantedCts = simpleWanteds (scrutCt : requiredCts) <> pcWantedCts subCheck,
         pcGivenCts = providedGivens <> pcGivenCts subCheck,
         pcSkolems = skolems <> pcSkolems subCheck,
         pcPatterns = [annotatedPattern]
@@ -1548,9 +1548,16 @@ withPatternBindings ((name, ty) : rest) action =
 -- of their constructors. A nested match solves its branch inside this
 -- scope, so it can use these givens too.
 withPatternScope :: PatternCheck -> TcM a -> TcM a
-withPatternScope patCheck action =
-  withGivenPredicates (map ctPred (pcGivenCts patCheck)) $
-    withPatternTyVars (pcTyVars patCheck) (withPatternBindings (pcBindings patCheck) action)
+withPatternScope patCheck action = do
+  givens <- mapM (zonkPred . ctPred) (pcGivenCts patCheck)
+  let givesEquality = any isEquality givens
+      isEquality predicate = case predicate of
+        EqPred left right -> left /= right
+        _ -> False
+      scope = if givesEquality then withGivenEqualityScope else id
+  scope $
+    withGivenPredicates (map ctPred (pcGivenCts patCheck)) $
+      withPatternTyVars (pcTyVars patCheck) (withPatternBindings (pcBindings patCheck) action)
 
 -- | Whether a pattern can fail to match. A variable, a wildcard, a lazy
 -- pattern, and a tuple of such patterns cannot fail. A constructor pattern

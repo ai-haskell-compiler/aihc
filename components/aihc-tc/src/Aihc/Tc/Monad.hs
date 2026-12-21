@@ -33,6 +33,13 @@ module Aihc.Tc.Monad
     recordMetaLevel,
     adoptMetaLevels,
     isOuterMeta,
+    isUntouchableMeta,
+    readSkolemLevel,
+    inImplication,
+    withGivenEqualityScope,
+    withoutUntouchables,
+    metaSolutionCount,
+    forgetSkolemEscapes,
     setSkolemLevel,
     skolemEscapes,
     trackKindMeta,
@@ -157,6 +164,8 @@ module Aihc.Tc.Monad
     recordGivenClosure,
     recordSolvedDict,
     isFailedDict,
+    isFailedGivenProof,
+    recordFailedGivenProof,
     recordFailedDict,
     clearFailedDicts,
     recordReductionOverflow,
@@ -237,7 +246,7 @@ where
 import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), Resolved (..), displayIdentifier, globalTerm)
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
-import Aihc.Tc.Constraint (Ct)
+import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
 import Aihc.Tc.Env (ClassInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvList, instanceInfoKey, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
@@ -383,18 +392,16 @@ data TcEnv = TcEnv
     -- declarations, as @where@ and @let@ give them.
     tcEnvMonoLocalBinderTypes :: ![TcType],
     -- | The level of the current scope. See 'TcLevel'.
-    tcEnvLevel :: !TcLevel
+    tcEnvLevel :: !TcLevel,
+    -- | The level of the innermost implication with a given equality that
+    -- the solver solves now. A meta variable of a lower level is
+    -- untouchable (see 'isUntouchableMeta').
+    tcEnvGivenEqLevel :: !TcLevel,
+    -- | Whether each meta variable is touchable (see
+    -- 'withoutUntouchables').
+    tcEnvNoUntouchables :: !Bool
   }
   deriving (Show)
-
--- | The depth of a scope that can quantify meta-variables. The top of a
--- module group has level 0. A binding group that generalization can
--- quantify gets the next level, as in GHC. Each meta-variable has the
--- level of the scope that allocated it. A meta-variable of a smaller
--- level than the current scope belongs to an enclosing scope, and the
--- current scope cannot quantify it. See 'pushTcLevel'.
-newtype TcLevel = TcLevel Int
-  deriving (Eq, Ord, Show)
 
 -- | Facts about the surrounding compiler that the type checker cannot
 -- derive from source: the identity of the primitive package, the library
@@ -644,7 +651,9 @@ emptyTcEnv config =
       tcEnvLocalUsesFirst = False,
       tcEnvLocalBodyExpected = Nothing,
       tcEnvMonoLocalBinderTypes = [],
-      tcEnvLevel = TcLevel 0
+      tcEnvLevel = TcLevel 0,
+      tcEnvGivenEqLevel = TcLevel 0,
+      tcEnvNoUntouchables = False
     }
 
 -- | The mutable state of the type checker.
@@ -698,14 +707,15 @@ data TcState = TcState
     -- | The failed class wanteds of the current top-level solve, by their
     -- givens and their predicate. See 'isFailedDict'.
     tcsFailedDicts :: !(Set ([Pred], Pred)),
+    -- | The equalities that the congruence solver did not prove from given
+    -- equalities in the current declaration. Each key holds the two sides
+    -- of each given equality, then the two sides of the wanted, all
+    -- zonked. See 'isFailedGivenProof'.
+    tcsFailedGivenProofs :: !(Set (Exact [TcType])),
     -- | Solutions for meta (unification) variables.
     tcsMetaSolutions :: !(IntMap TcType),
     -- | The level of each meta-variable. See 'TcLevel'.
     tcsMetaLevels :: !(IntMap Int),
-    -- | The meta-variables of each level that 'pushTcLevel' has not left.
-    -- When a scope ends, its open meta-variables move to the enclosing
-    -- level.
-    tcsLevelMetas :: !(IntMap [Int]),
     -- | The level of each skolem that a scope below the top level made.
     -- A skolem with no recorded level has level 0. See 'skolemEscapes'.
     tcsSkolemLevels :: !(IntMap Int),
@@ -834,11 +844,11 @@ initTcState =
       tcsSettledTypes = Map.empty,
       tcsKindArgumentsRecords = Map.empty,
       tcsFailedDicts = Set.empty,
+      tcsFailedGivenProofs = Set.empty,
       tcsMetaSolutions = IntMap.empty,
       tcsTrackedKindMetas = IntSet.empty,
       tcsMetaKinds = IntMap.empty,
       tcsMetaLevels = IntMap.empty,
-      tcsLevelMetas = IntMap.empty,
       tcsSkolemLevels = IntMap.empty,
       tcsEscapedSkolems = IntMap.empty,
       tcsEvBinds = Map.empty,
@@ -1056,9 +1066,10 @@ reductionOverflowed predicate = lift $ gets ((predicate `elem`) . tcsReductionOv
 
 -- | Give the next declaration the full fuel of functional dependency
 -- improvements, and forget a reduction overflow, the solved
--- dictionaries, and the given reductions of an earlier declaration.
+-- dictionaries, the given reductions, and the failed given proofs of an
+-- earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = lift $ modify' (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = lift $ modify' (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1147,14 +1158,11 @@ recordKindArgumentsRecord :: TcType -> TcType -> TcM ()
 recordKindArgumentsRecord ty result =
   lift $ modify' (\s -> s {tcsKindArgumentsRecords = Map.insert (Exact ty) result (tcsKindArgumentsRecords s)})
 
--- | The congruence closure of the given equalities alone. It has the
--- closed graph, its components, the vertices of the closure in order, and
--- the pairs of vertices (by their positions) that the closure took apart.
+-- | The congruence closure of the given equalities alone: the closed
+-- graph and its components.
 data GivenClosure = GivenClosure
   { givenClosureGraph :: !(MonoidMap TypeShape [(TcType, Coercion)]),
-    givenClosureComponents :: !(Map TypeShape (TypeShape, Coercion)),
-    givenClosureVertices :: ![TcType],
-    givenClosureDone :: !(Set (Int, Int))
+    givenClosureComponents :: !(Map TypeShape (TypeShape, Coercion))
   }
   deriving (Show)
 
@@ -1191,6 +1199,23 @@ isFailedDict givens predicate = lift $ gets (Set.member (givens, predicate) . tc
 recordFailedDict :: [Pred] -> Pred -> TcM ()
 recordFailedDict givens predicate =
   lift $ modify' (\s -> s {tcsFailedDicts = Set.insert (givens, predicate) (tcsFailedDicts s)})
+
+-- | Whether the congruence solver did not prove the same equality from the
+-- same given equalities before, in the current declaration. The key has
+-- the zonked types. A meta variable in the key is thus still open, and the
+-- proof attempt gives the same result again. The key starts with the two
+-- sides of the wanted, because most keys have the same givens.
+--
+-- The solver tries a wanted again in each round, and a failed attempt is
+-- costly: in @matrixMatrix@ of @lapack@, each one adds the family
+-- reductions of hundreds of types.
+isFailedGivenProof :: [TcType] -> TcM Bool
+isFailedGivenProof key = lift $ gets (Set.member (Exact key) . tcsFailedGivenProofs)
+
+-- | Record a failed proof for 'isFailedGivenProof'.
+recordFailedGivenProof :: [TcType] -> TcM ()
+recordFailedGivenProof key =
+  lift $ modify' (\s -> s {tcsFailedGivenProofs = Set.insert (Exact key) (tcsFailedGivenProofs s)})
 
 -- | Forget all failed class wanteds.
 clearFailedDicts :: TcM ()
@@ -1239,8 +1264,7 @@ recordMetaLevel (Unique key) = do
   TcLevel level <- getTcLevel
   lift $ modify' $ \state ->
     state
-      { tcsMetaLevels = IntMap.insert key level (tcsMetaLevels state),
-        tcsLevelMetas = IntMap.insertWith (<>) level [key] (tcsLevelMetas state)
+      { tcsMetaLevels = IntMap.insert key level (tcsMetaLevels state)
       }
 
 -- | Move open meta-variables of an enclosing scope to the current scope.
@@ -1253,32 +1277,20 @@ adoptMetaLevels metas = do
   lift $ modify' $ \state ->
     let adopted = [key | Unique key <- metas, IntMap.notMember key (tcsMetaSolutions state), IntMap.findWithDefault 0 key (tcsMetaLevels state) < level]
      in state
-          { tcsMetaLevels = foldr (\key -> IntMap.insert key level) (tcsMetaLevels state) adopted,
-            tcsLevelMetas = IntMap.insertWith (<>) level adopted (tcsLevelMetas state)
+          { tcsMetaLevels = foldr (\key -> IntMap.insert key level) (tcsMetaLevels state) adopted
           }
 
 getTcLevel :: TcM TcLevel
 getTcLevel = asks tcEnvLevel
 
--- | Run an action in a new scope one level below the current one. When
--- the action ends, each meta-variable of the new level that is still open
--- moves to the current level: the enclosing scope can still solve it or
--- quantify it.
+-- | Run an action in a new scope one level below the current one. A
+-- meta-variable of the new scope keeps its level when the scope ends. The
+-- implication of the scope holds its constraints, and the solver solves
+-- them at this level (see 'Aihc.Tc.Solve.solveImplication').
 pushTcLevel :: TcM a -> TcM a
 pushTcLevel action = do
   TcLevel outer <- getTcLevel
-  let inner = outer + 1
-  result <- local (\env -> env {tcEnvLevel = TcLevel inner}) action
-  state <- lift get
-  let innerMetas = IntMap.findWithDefault [] inner (tcsLevelMetas state)
-      open = [key | key <- innerMetas, IntMap.notMember key (tcsMetaSolutions state), IntMap.lookup key (tcsMetaLevels state) > Just outer]
-  lift $
-    put
-      state
-        { tcsMetaLevels = foldr (\key -> IntMap.insert key outer) (tcsMetaLevels state) open,
-          tcsLevelMetas = IntMap.insertWith (<>) outer open (IntMap.delete inner (tcsLevelMetas state))
-        }
-  pure result
+  local (\env -> env {tcEnvLevel = TcLevel (outer + 1)}) action
 
 -- | The level of a meta-variable. A meta-variable with no recorded level
 -- has level 0.
@@ -1289,6 +1301,60 @@ readMetaTvLevel (Unique key) = lift $ gets $ TcLevel . IntMap.findWithDefault 0 
 -- one.
 isOuterMeta :: Unique -> TcM Bool
 isOuterMeta unique = (<) <$> readMetaTvLevel unique <*> getTcLevel
+
+-- | The number of meta variables with a solution. The solver uses it to
+-- see progress.
+metaSolutionCount :: TcM Int
+metaSolutionCount = lift (gets (IntMap.size . tcsMetaSolutions))
+
+-- | Forget the recorded escapes of skolems, after a report of them.
+forgetSkolemEscapes :: [TyVarId] -> TcM ()
+forgetSkolemEscapes variables =
+  lift $ modify' $ \state ->
+    state {tcsEscapedSkolems = foldr (IntMap.delete . (\(Unique key) -> key) . tvUnique) (tcsEscapedSkolems state) variables}
+
+-- | Whether the solver must not give a meta variable a solution now. As in
+-- GHC, a meta variable is untouchable in an implication when its level is
+-- lower than the level of that implication, and that implication or an
+-- implication between them has a given equality. The given equality can
+-- prove a wanted that mentions the meta variable, so another branch or the
+-- enclosing scope must fix it.
+isUntouchableMeta :: Unique -> TcM Bool
+isUntouchableMeta unique = do
+  noUntouchables <- asks tcEnvNoUntouchables
+  if noUntouchables
+    then pure False
+    else (<) <$> readMetaTvLevel unique <*> asks tcEnvGivenEqLevel
+
+-- | The level of a skolem. A skolem with no recorded level has level 0.
+readSkolemLevel :: TyVarId -> TcM Int
+readSkolemLevel variable =
+  let Unique key = tvUnique variable
+   in lift (gets (IntMap.findWithDefault 0 key . tcsSkolemLevels))
+
+-- | Make each meta variable touchable, for the equality defaulting at the
+-- top level (see 'Aihc.Tc.Solve.solveWithImpls').
+withoutUntouchables :: TcM a -> TcM a
+withoutUntouchables = local (\env -> env {tcEnvNoUntouchables = True})
+
+-- | Solve inside an implication of the given level. When the implication
+-- has a given equality, the meta variables of the lower levels become
+-- untouchable.
+inImplication :: TcLevel -> Bool -> TcM a -> TcM a
+inImplication level givesEquality =
+  local
+    ( \env ->
+        env
+          { tcEnvLevel = level,
+            tcEnvGivenEqLevel = if givesEquality then level else tcEnvGivenEqLevel env
+          }
+    )
+
+-- | Check the body of a branch with a given equality. The meta variables
+-- of the lower levels are untouchable in the body (see
+-- 'isUntouchableMeta').
+withGivenEqualityScope :: TcM a -> TcM a
+withGivenEqualityScope = local (\env -> env {tcEnvGivenEqLevel = tcEnvLevel env})
 
 trackKindMeta :: Unique -> TcM ()
 trackKindMeta (Unique key) =

@@ -6792,7 +6792,7 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     -- copies make the code larger. An @-O0@ build also does not copy the
     -- fast paths of evaluation into each force site, because the copies
     -- make the native stage slower. See 'Lower.lowerInlineForce'.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileOptimization config /= O0) (compileDebugSymbols config) (compileProfile config)
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileOptimization config /= O0) (compileDebugSymbols config) (compileProfile config) (compileOptimization config /= O0)
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An

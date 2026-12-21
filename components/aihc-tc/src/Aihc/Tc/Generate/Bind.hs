@@ -31,7 +31,7 @@ import Aihc.Tc.Generate.PatternBranch (patternSkolemSubstitution, solvePatternBr
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.Kind (closedDataKind, deferKindMetas, explicitForallNames, hasExtraConstraintsWildcard, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve (SolveResult (..), solveConstraints)
+import Aihc.Tc.Solve (SolveResult (..), implicationResiduals, solveConstraints, solveTree)
 import Aihc.Tc.Solve.Dict (DictResult (..), solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon)
@@ -99,17 +99,17 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 
-type InferExpr = Expr -> TcM (Expr, TcType, [Ct])
+type InferExpr = Expr -> TcM (Expr, TcType, WantedConstraints)
 
 -- | Check local declarations and a body that is checked against a type.
 -- The groups of the declarations can then use the type (see
 -- 'inferLocalDeclGroup').
-checkLocalDecls :: InferExpr -> TcType -> [Decl] -> TcM (a, TcType, [Ct]) -> TcM ([Decl], a, TcType, [Ct])
+checkLocalDecls :: InferExpr -> TcType -> [Decl] -> TcM (a, TcType, WantedConstraints) -> TcM ([Decl], a, TcType, WantedConstraints)
 checkLocalDecls inferExpr expected decls body =
   withLocalBodyExpected (Just expected) (inferLocalDecls inferExpr decls (withLocalBodyExpected Nothing body))
 
 -- | Infer local declarations, then infer a body under the resulting binders.
-inferLocalDecls :: InferExpr -> [Decl] -> TcM (a, TcType, [Ct]) -> TcM ([Decl], a, TcType, [Ct])
+inferLocalDecls :: InferExpr -> [Decl] -> TcM (a, TcType, WantedConstraints) -> TcM ([Decl], a, TcType, WantedConstraints)
 inferLocalDecls inferExpr decls body
   | not (null decls) && all isImplicitParamDecl decls = inferImplicitParamDecls inferExpr decls body
 inferLocalDecls inferExpr decls body = do
@@ -383,7 +383,7 @@ declaredBinderKeys decl =
 -- under the resulting binders. The caller gives the binder keys it has
 -- already bound to their signature scheme; this group does not bind them
 -- again.
-inferLocalDeclGroup :: InferExpr -> Set.Set Entity -> [Decl] -> TcM (a, TcType, [Ct]) -> TcM ([Decl], a, TcType, [Ct])
+inferLocalDeclGroup :: InferExpr -> Set.Set Entity -> [Decl] -> TcM (a, TcType, WantedConstraints) -> TcM ([Decl], a, TcType, WantedConstraints)
 inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
   let groups = groupValueDecls decls
   binders <- distinctLocalBinders (concatMap groupBinders groups)
@@ -426,12 +426,12 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
         forM_ expectedBody (void . unifyTypes bodyTy)
         -- The uses give the binders their types by equalities. These are
         -- solved now, so that the equations see the types.
-        let (bodyEqualities, otherBodyCts) = partition plainEquality rawBodyCts
+        let (bodyEqualities, otherBodyCts) = partition plainEquality (wcSimple rawBodyCts)
             plainEquality ct = case ctPred ct of
               EqPred {} -> null (ctBranchGivens ct)
               _ -> False
         solvedBody <- solveConstraints bodyEqualities
-        let bodyCts = srResidual solvedBody <> inertDicts (srInerts solvedBody) <> otherBodyCts
+        let bodyCts = rawBodyCts {wcSimple = srResidual solvedBody <> inertDicts (srInerts solvedBody) <> otherBodyCts}
         groupInferences <- withLocalBodyExpected Nothing (withLocalUsesFirst True (mapM (inferLocalGroup inferExpr sigs scopedSigs placeholderMap) groups))
         errors <- currentErrorCount
         if errors > errorsBeforeGroup
@@ -440,14 +440,14 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
             let groupResults = [(group, cts) | (group, cts, _) <- groupInferences]
             monoBinders <- traverse (monomorphicBinder sigs placeholderMap) binders
             decls' <- annotateLocalBindingDecls Set.empty monoBinders (concatMap (renderGroup . fst) groupResults)
-            pure (Just (decls', bodyResult, bodyTy, concatMap snd groupResults ++ bodyCts))
+            pure (Just (decls', bodyResult, bodyTy, foldMap snd groupResults <> bodyCts))
   withLocalPlaceholders sigs [placeholder | placeholder@(_, key, _) <- placeholders, not (Set.member key boundSignatureKeys)] $ do
     beforeGroup <- saveTcSnapshot
     errorsBeforeGroup <- currentErrorCount
     givenBranchesBeforeGroup <- givenBranchCount
     groupInferences <- withLocalBodyExpected Nothing (withLocalUsesFirst False (mapM (inferLocalGroup inferExpr sigs scopedSigs placeholderMap) groups))
     let groupResults = [(group, cts) | (group, cts, _) <- groupInferences]
-        bindingCts = shapeCts <> concatMap snd groupResults
+        bindingCts = simpleWanteds shapeCts <> foldMap snd groupResults
         -- A binder that a pattern binds to a polymorphic field keeps the
         -- field type, as a binder with a signature keeps its signature.
         patternSchemes = Map.unions [schemes | (_, _, schemes) <- groupInferences]
@@ -462,7 +462,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
         -- use @showText v@ with @v :: a@ fixes @t := a@, and the given
         -- @a ~ Text@ then proves the equality. Thus the group stays
         -- monomorphic.
-        (branchEqualities, otherBindingCts) = partition branchEquality bindingCts
+        (branchEqualities, otherBindingCts) = partition branchEquality (wcSimple bindingCts)
         branchEquality ct = case ctPred ct of
           EqPred {} -> not (null (ctBranchGivens ct))
           _ -> False
@@ -480,7 +480,9 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
         else proveBranchEqualities (Map.elems placeholderMap) otherBindingCts branchEqualities
     if shouldGen && branchEqualitiesProved
       then do
-        solveResult <- solveConstraints bindingCts
+        -- An implication that the group does not solve goes to the
+        -- enclosing scope, which can fix its meta variables.
+        solveResult <- solveTree bindingCts
         residuals <- partitionLocalResiduals (Map.keysSet shapes) binderSet placeholderMap groups binders solveResult
         -- The group is one strongly connected component. Each binding of
         -- it can use the others, so each binder quantifies the type
@@ -493,7 +495,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
         decls' <- annotateLocalBindingDecls (Set.difference binderSet (Map.keysSet binderSchemes)) polyBinders (concatMap (renderGroup . fst) groupResults) >>= annotateRecursiveOccurrences polyBinders
         withReboundLocalBinders polyBinders $ do
           (bodyResult, bodyTy, bodyCts) <- body
-          pure (decls', bodyResult, bodyTy, localResidualOuterCts residuals ++ bodyCts)
+          pure (decls', bodyResult, bodyTy, WantedConstraints (localResidualOuterCts residuals) (srImplications solveResult) <> bodyCts)
       else do
         givenBranchesAfterGroup <- givenBranchCount
         bodyFirst <-
@@ -520,14 +522,14 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
             -- branch fixes it to @r@.
             outerTypes <- monoLocalBinderTypes >>= mapM zonkType
             let outerMetas = Set.fromList (concatMap collectMetaVars outerTypes)
-            taggedCts <- mapM (\ct -> (ct,) <$> zonkPred (ctPred ct)) bindingCts
+            taggedCts <- mapM (\ct -> (ct,) <$> zonkPred (ctPred ct)) (wcSimple bindingCts)
             let (groupEqualities, otherGroupCts) = partitionTagged plainEquality taggedCts
                 plainEquality ct predicate = case predicate of
                   EqPred {} -> null (ctBranchGivens ct) && not (any (`Set.member` outerMetas) (predMetaVars predicate))
                   _ -> False
                 partitionTagged keep tagged = ([ct | (ct, predicate) <- tagged, keep ct predicate], [ct | (ct, predicate) <- tagged, not (keep ct predicate)])
             solvedGroup <- solveConstraints groupEqualities
-            let groupCts = srResidual solvedGroup <> inertDicts (srInerts solvedGroup) <> otherGroupCts
+            let groupCts = bindingCts {wcSimple = srResidual solvedGroup <> inertDicts (srInerts solvedGroup) <> otherGroupCts}
             monoBinders <- traverse (monomorphicBinder binderSchemes placeholderMap) binders
             decls' <- annotateLocalBindingDecls Set.empty monoBinders (concatMap (renderGroup . fst) groupResults)
             -- The body sees the placeholders of the other binders.
@@ -535,7 +537,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
             let monoTypes = [ty | (_, TcMonoIdBinder ty) <- monoBinders]
             withReboundLocalBinders polymorphicPatternBinders . withMonoLocalBinderTypes monoTypes $ do
               (bodyResult, bodyTy, bodyCts) <- body
-              pure (decls', bodyResult, bodyTy, groupCts ++ bodyCts)
+              pure (decls', bodyResult, bodyTy, groupCts <> bodyCts)
 
 -- | Solve the equalities without givens of a local group, then solve each
 -- branch equality. As in GHC, a branch does not fix a meta variable of the
@@ -647,20 +649,20 @@ isImplicitParamDecl decl =
 -- Each right-hand side sees only the enclosing bindings. The body sees the
 -- new bindings. The group solves each wanted implicit parameter of the body
 -- that has a bound name. Other wanted constraints of the body float out.
-inferImplicitParamDecls :: InferExpr -> [Decl] -> TcM (a, TcType, [Ct]) -> TcM ([Decl], a, TcType, [Ct])
+inferImplicitParamDecls :: InferExpr -> [Decl] -> TcM (a, TcType, WantedConstraints) -> TcM ([Decl], a, TcType, WantedConstraints)
 inferImplicitParamDecls inferExpr decls body = do
   bindings <- mapM (inferImplicitParamDecl inferExpr) decls
   (bodyResult, bodyTy, bodyCts) <- body
   let bound = [(name, ty) | (_, name, ty, _) <- bindings]
-  remainingCts <- concat <$> mapM (solveBoundImplicitParam bound) bodyCts
+  remainingCts <- concat <$> mapM (solveBoundImplicitParam bound) (wcSimple bodyCts)
   pure
     ( [decl | (decl, _, _, _) <- bindings],
       bodyResult,
       bodyTy,
-      concat [cts | (_, _, _, cts) <- bindings] <> remainingCts
+      mconcat [cts | (_, _, _, cts) <- bindings] <> bodyCts {wcSimple = remainingCts}
     )
 
-inferImplicitParamDecl :: InferExpr -> Decl -> TcM (Decl, Text, TcType, [Ct])
+inferImplicitParamDecl :: InferExpr -> Decl -> TcM (Decl, Text, TcType, WantedConstraints)
 inferImplicitParamDecl inferExpr decl =
   case decl of
     DeclSourceSpan ann inner -> do
@@ -788,7 +790,7 @@ monomorphicBinder sigs placeholders name =
         pure (name, TcMonoIdBinder ty)
 
 -- | Infer an RHS, processing attached @where@ declarations first.
-inferRhsWithLocals :: InferExpr -> Rhs Expr -> TcM (Rhs Expr, TcType, [Ct])
+inferRhsWithLocals :: InferExpr -> Rhs Expr -> TcM (Rhs Expr, TcType, WantedConstraints)
 inferRhsWithLocals inferExpr rhs =
   case rhs of
     UnguardedRhs sp rhsInfos expr maybeDecls ->
@@ -809,7 +811,7 @@ inferRhsWithLocals inferExpr rhs =
           pure (GuardedRhss anns rhsInfos guardedRhss' (Just decls'), ty, cts)
 
 -- | Infer guarded alternatives. Each body has the shared result type.
-inferGuardedRhss :: InferExpr -> [GuardedRhs Expr] -> TcM ([GuardedRhs Expr], TcType, [Ct])
+inferGuardedRhss :: InferExpr -> [GuardedRhs Expr] -> TcM ([GuardedRhs Expr], TcType, WantedConstraints)
 inferGuardedRhss inferExpr guardedRhss = do
   resultTy <- freshMetaTv
   checkGuardedRhss inferExpr inferExpr resultTy guardedRhss
@@ -817,12 +819,12 @@ inferGuardedRhss inferExpr guardedRhss = do
 -- | Type-check guarded alternatives against a known result type.
 -- The caller gives a function that checks one body against that type.
 -- A guarded body then gets the result type, as an unguarded body does.
-checkGuardedRhss :: InferExpr -> InferExpr -> TcType -> [GuardedRhs Expr] -> TcM ([GuardedRhs Expr], TcType, [Ct])
+checkGuardedRhss :: InferExpr -> InferExpr -> TcType -> [GuardedRhs Expr] -> TcM ([GuardedRhs Expr], TcType, WantedConstraints)
 checkGuardedRhss inferExpr checkBody resultTy guardedRhss = do
   results <- mapM (inferGuardedRhs inferExpr checkBody resultTy) guardedRhss
-  pure (map fst results, resultTy, concatMap snd results)
+  pure (map fst results, resultTy, foldMap snd results)
 
-inferGuardedRhs :: InferExpr -> InferExpr -> TcType -> GuardedRhs Expr -> TcM (GuardedRhs Expr, [Ct])
+inferGuardedRhs :: InferExpr -> InferExpr -> TcType -> GuardedRhs Expr -> TcM (GuardedRhs Expr, WantedConstraints)
 inferGuardedRhs inferExpr checkBody resultTy guardedRhs = do
   let sp = knownSourceSpan (guardedRhsSourceSpan guardedRhs)
   (qualifiers', body', cts) <-
@@ -830,12 +832,12 @@ inferGuardedRhs inferExpr checkBody resultTy guardedRhs = do
       (body', bodyTy, bodyCts) <- checkBody (guardedRhsBody guardedRhs)
       ev <- freshEvVar
       let bodyCt = mkWantedCt (EqPred bodyTy resultTy) ev (AppOrigin sp) sp
-      pure (annotateFunCast resultTy ev body', bodyCts ++ [bodyCt])
+      pure (annotateFunCast resultTy ev body', bodyCts <> simpleWanted bodyCt)
   pure (guardedRhs {guardedRhsGuards = qualifiers', guardedRhsBody = body'}, cts)
 
 -- | Infer guard qualifiers from left to right. A pattern guard and a let
 -- guard bind names for the qualifiers and the body that follow them.
-inferGuardQualifiers :: InferExpr -> Maybe SourceSpan -> TcType -> [GuardQualifier] -> TcM (a, [Ct]) -> TcM ([GuardQualifier], a, [Ct])
+inferGuardQualifiers :: InferExpr -> Maybe SourceSpan -> TcType -> [GuardQualifier] -> TcM (a, WantedConstraints) -> TcM ([GuardQualifier], a, WantedConstraints)
 inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
   case qualifiers of
     [] -> do
@@ -852,17 +854,17 @@ inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
       ev <- freshEvVar
       let conditionCt = mkWantedCt (EqPred conditionTy boolTy) ev (AppOrigin sp) sp
       (more', result, cts) <- inferGuardQualifiers inferExpr sp resultTy more rest
-      pure (GuardExpr condition' : more', result, conditionCts ++ [conditionCt] ++ cts)
+      pure (GuardExpr condition' : more', result, conditionCts <> simpleWanted conditionCt <> cts)
     GuardPat pat scrutinee : more -> do
       (scrutinee', scrutineeTy, scrutineeCts) <- inferExpr scrutinee
       -- A pattern guard is a case with one alternative.
-      prepareScrutinee scrutineeCts
+      prepareScrutinee (wcSimple scrutineeCts)
       pushTcLevel $ do
         patCheck <- checkPattern sp pat scrutineeTy
         (more', result, cts) <- withPatternScope patCheck (inferGuardQualifiers inferExpr sp resultTy more rest)
-        remainingCts <- solvePatternBranch sp patCheck resultTy cts
+        remainingCts <- solvePatternBranch sp patCheck cts
         let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
-        pure (GuardPat pat' scrutinee' : more', result, scrutineeCts ++ remainingCts)
+        pure (GuardPat pat' scrutinee' : more', result, scrutineeCts <> remainingCts)
     GuardLet decls : more -> do
       (decls', (more', result), _ty, cts) <-
         inferLocalDecls inferExpr decls $ do
@@ -991,6 +993,10 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   -- that it can abstract over. The parts keep fewer meta-variables
   -- monomorphic (see 'splitStuckEquality').
   residualCts <- mapM zonkCtPred . concat =<< mapM (splitUnabstractable isFamily) solvedResiduals
+  -- An implication that is not solved goes to the enclosing scope. As in
+  -- GHC, the group does not quantify a meta variable that it mentions: the
+  -- enclosing scope can still fix it.
+  implicationMetas <- concatMap (predKindedMetaVars . ctPred) <$> mapM zonkCtPred (implicationResiduals (srImplications solveResult))
   -- The meta-variables of an enclosing scope are fixed for this group.
   -- See 'TcLevel'.
   envMetaVars <- filterM isOuterMeta (nubOrd (concatMap (predKindedMetaVars . ctPred) residualCts))
@@ -1016,12 +1022,14 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
       monoMetaVars =
         Set.toList
           ( Set.fromList
-              [ unique
-              | ct <- residualCts,
-                not (abstractable (ctPred ct)),
-                unique <- predKindedMetaVars (ctPred ct),
-                unique `Set.notMember` envMetaSet
-              ]
+              ( [ unique
+                | ct <- residualCts,
+                  not (abstractable (ctPred ct)),
+                  unique <- predKindedMetaVars (ctPred ct),
+                  unique `Set.notMember` envMetaSet
+                ]
+                  <> filter (`Set.notMember` envMetaSet) implicationMetas
+              )
           )
       envMetaSet = Set.fromList envMetaVars
       fixedMetaSet = Set.fromList (envMetaVars ++ monoMetaVars)
@@ -1189,7 +1197,7 @@ type ScopedSigs = Map Entity (Map Text (TyVarId, TcType))
 -- | Infer one group of local declarations. The result also gives the
 -- binders that a pattern binds to a polymorphic constructor field, with the
 -- field type.
-inferLocalGroup :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> DeclGroup -> TcM (DeclGroup, [Ct], Map Entity TypeScheme)
+inferLocalGroup :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> DeclGroup -> TcM (DeclGroup, WantedConstraints, Map Entity TypeScheme)
 inferLocalGroup inferExpr sigs scopedSigs placeholders group =
   case group of
     MergedFunctionBind name decls matches -> do
@@ -1199,7 +1207,7 @@ inferLocalGroup inferExpr sigs scopedSigs placeholders group =
       (decl', cts, schemes) <- inferLocalSingleDecl inferExpr sigs scopedSigs placeholders decl
       pure (SingleDecl decl', cts, schemes)
 
-inferLocalSingleDecl :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> Decl -> TcM (Decl, [Ct], Map Entity TypeScheme)
+inferLocalSingleDecl :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> Decl -> TcM (Decl, WantedConstraints, Map Entity TypeScheme)
 inferLocalSingleDecl inferExpr sigs scopedSigs placeholders decl =
   case decl of
     DeclSourceSpan ann inner -> do
@@ -1228,7 +1236,7 @@ inferLocalSingleDecl inferExpr sigs scopedSigs placeholders decl =
         FunctionBind name matches -> do
           (matches', _ty, cts) <- inferLocalFunction inferExpr sigs scopedSigs placeholders name matches
           pure (DeclValue (FunctionBind name matches'), cts, Map.empty)
-    _ -> pure (decl, [], Map.empty)
+    _ -> pure (decl, mempty, Map.empty)
 
 -- | Infer a local pattern binding that binds more than one name, or that
 -- has a bang on a binder without a signature.
@@ -1238,7 +1246,7 @@ inferLocalSingleDecl inferExpr sigs scopedSigs placeholders decl =
 -- polymorphic type, as in GHC. A placeholder is a monotype, so such a
 -- binder is not tied to its placeholder. The result gives the binder with
 -- its type, and the group binds it with this type.
-inferLocalPatternDecl :: InferExpr -> Map Entity TcType -> MultiplicityTag -> Pattern -> Rhs Expr -> TcM (Decl, [Ct], Map Entity TypeScheme)
+inferLocalPatternDecl :: InferExpr -> Map Entity TcType -> MultiplicityTag -> Pattern -> Rhs Expr -> TcM (Decl, WantedConstraints, Map Entity TypeScheme)
 inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
   (rhs', rhsTy, rhsCts) <- inferRhsWithLocals inferExpr rhs
   -- The pattern is a case with one alternative. The right-hand side is
@@ -1249,7 +1257,7 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
   -- @'FloatTy q ~ 'FloatTy p1@ of the pattern. Thus such an equality is
   -- solved now, before the givens exist.
   family <- isTypeFamilyTyCon
-  rhsWanted <- concat <$> mapM (solveFamilyEquality family) rhsCts
+  rhsWanted <- concat <$> mapM (solveFamilyEquality family) (wcSimple rhsCts)
   let sourceSpan = Nothing
   pushTcLevel $ do
     patCheck <- checkPatterns sourceSpan [(pat, rhsTy)]
@@ -1259,8 +1267,8 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
     -- right-hand side needs @Show Bool@ and the pattern gives @Show Bool@.
     -- The dictionary of the given exists only after the match, thus the
     -- enclosing scope solves the constraints of the right-hand side.
-    branchCts <- solvePatternBranch sourceSpan patCheck rhsTy []
-    let solvedCts = rhsWanted <> branchCts
+    branchCts <- solvePatternBranch sourceSpan patCheck mempty
+    let solvedCts = rhsCts {wcSimple = rhsWanted} <> branchCts
     patternBindings <- mapM (\(name, ty) -> (name,) <$> zonkType ty) (pcBindings patCheck)
     -- A binder can have a type with an existential of the pattern, which the
     -- givens make equal to a type of the enclosing scope: @let FloatRepr p =
@@ -1282,7 +1290,7 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
     patternCts <-
       if null casts
         then pure solvedCts
-        else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = []} rhsTy [ct | (_, _, ct) <- casts]
+        else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = mempty} (simpleWanteds [ct | (_, _, ct) <- casts])
     let castTypes = [(name, target) | (name, target, _) <- casts]
         bindings = [(name, fromMaybe ty (lookup name castTypes)) | (name, ty) <- patternBindings]
         escaping = [unqualifiedNameText name | (name, ty) <- bindings, escapes ty]
@@ -1291,7 +1299,7 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
     -- type cannot mention an existential type variable of the pattern.
     unless (null escaping) $
       emitError sourceSpan (OtherError ("an existential type variable escapes the pattern binding of " <> T.unpack (T.intercalate ", " escaping)))
-    cts <- foldM (tiePatternPlaceholder placeholders) patternCts monomorphic
+    cts <- traverseSimpleWanteds (\simple -> foldM (tiePatternPlaceholder placeholders) simple monomorphic) patternCts
     schemes <- Map.fromList <$> mapM (\(name, ty) -> (,typeSchemeFromType ty) <$> resolvedLocalTermKey name) polymorphic
     let castPattern = castPatternBinders [(name, (target, ctEvVar ct)) | (name, target, ct) <- casts] (checkedPattern patCheck)
         pat' = annotatePatternBindings bindings castPattern
@@ -1341,7 +1349,7 @@ strictBinderSignature sigs pat =
 -- binding is forced at one instance of the signature, as in GHC. The
 -- pattern records this instance: the type arguments and the evidence that
 -- the desugarer applies the binder to before it forces the value.
-inferStrictSignatureBind :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> MultiplicityTag -> Pattern -> UnqualifiedName -> TypeScheme -> Rhs Expr -> TcM (Decl, [Ct])
+inferStrictSignatureBind :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> MultiplicityTag -> Pattern -> UnqualifiedName -> TypeScheme -> Rhs Expr -> TcM (Decl, WantedConstraints)
 inferStrictSignatureBind inferExpr sigs scopedSigs placeholders mult pat name scheme rhs = do
   (rhs', _ty, cts) <- inferLocalPatternBind inferExpr sigs scopedSigs placeholders name rhs
   instantiation <- instantiateWithArgs scheme
@@ -1349,13 +1357,13 @@ inferStrictSignatureBind inferExpr sigs scopedSigs placeholders mult pat name sc
   let forcePending = pendingAnnotation (instType instantiation) (instTypeArgs instantiation) (map ctEvVar forceCts) []
       pat' = PTc PatternInstantiation (PTc (PatternType (fromTcAnnotation forcePending)) pat)
       declPending = schemeToType scheme
-  pure (DeclTc declPending (DeclValue (PatternBind mult pat' rhs')), cts <> forceCts)
+  pure (DeclTc declPending (DeclValue (PatternBind mult pat' rhs')), cts <> simpleWanteds forceCts)
   where
     wantedForce predicate = do
       evidence <- freshEvVar
       pure (mkWantedCt predicate evidence (LetOrigin Nothing) Nothing)
 
-inferLocalFunction :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> UnqualifiedName -> [Match] -> TcM ([Match], TcType, [Ct])
+inferLocalFunction :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> UnqualifiedName -> [Match] -> TcM ([Match], TcType, WantedConstraints)
 inferLocalFunction inferExpr sigs scopedSigs placeholders name matches = do
   key <- resolvedLocalTermKey name
   (matches', ty, cts) <-
@@ -1372,8 +1380,8 @@ inferLocalFunction inferExpr sigs scopedSigs placeholders name matches = do
             withGivenPredicates sigPredicates $
               mapM (tcMatchEquation argTys resTy) arityMatches
         let matches' = map fst results
-            matchCts = arityCts <> concatMap snd results
-        residualCts <- solveWithSigGivens scheme =<< solveEscapeEqualities scheme matchCts
+            matchCts = simpleWanteds arityCts <> foldMap snd results
+        residualCts <- solveUnderSignature scheme matchCts
         rejectEscapingSignatureVariables name scheme
         pure (matches', sigTy, residualCts)
       Nothing -> do
@@ -1386,7 +1394,7 @@ inferLocalFunction inferExpr sigs scopedSigs placeholders name matches = do
               arrowCount placeholderTy >= maybe 0 (length . matchPats) (listToMaybe matches) ->
                 checkMatchesAgainst placeholderTy matches
           _ -> tcMatches inferExpr matches
-  cts' <- tiePlaceholder placeholders key ty cts
+  cts' <- traverseSimpleWanteds (tiePlaceholder placeholders key ty) cts
   pure (matches', ty, cts')
 
 -- | Check the body of a local binding with a signature one level deeper,
@@ -1460,6 +1468,38 @@ rejectEscapingSignatureVariables name (ForAll tyVars _ _)
               )
           )
 
+-- | Solve the simple wanteds of a local binding under its signature (see
+-- 'solveWithSigGivens'). The implications of the binding are under the
+-- context of the signature too. The implication of the context has no
+-- skolems: the check of the signature reports an escape of a signature
+-- variable, and the escape message of an implication is about a pattern.
+solveUnderSignature :: TypeScheme -> WantedConstraints -> TcM WantedConstraints
+solveUnderSignature scheme@(ForAll _ predicates _) wanteds = do
+  simple <- (solveWithSigGivens scheme <=< solveEscapeEqualities scheme) (wcSimple wanteds)
+  implications <-
+    if null predicates || null (wcImplications wanteds)
+      then pure (wcImplications wanteds)
+      else do
+        givenCts <- mapM signatureGiven predicates
+        level <- getTcLevel
+        pure
+          [ Implication
+              { implLevel = level,
+                implSkolems = [],
+                implGivens = givenCts,
+                implWanted = mempty {wcImplications = wcImplications wanteds},
+                implStatus = Unsolved,
+                implSpan = Nothing
+              }
+          ]
+  pure WantedConstraints {wcSimple = simple, wcImplications = implications}
+
+signatureGiven :: Pred -> TcM Ct
+signatureGiven predicate = do
+  evidence <- freshEvVar
+  bindEvidence evidence (EvGiven predicate)
+  pure ((mkWantedCt predicate evidence (LetOrigin Nothing) Nothing) {ctFlavor = Given})
+
 -- | Solve the constraints of a local binding under the context of its
 -- signature. The desugarer turns the context into dictionary parameters of
 -- the binding, so a constraint that the context entails is evidence for a
@@ -1484,7 +1524,7 @@ solveWithSigGivens (ForAll _ predicates _) cts
       -- a wanted. The enclosing scope does not improve against these givens.
       improveWithSignature dictionaryCts
       residualDictionaries <- concat <$> mapM solveDictionaryCt dictionaryCts
-      givenCts <- mapM makeGiven predicates
+      givenCts <- mapM signatureGiven predicates
       -- A deferred constraint must retain the context of its signature.
       -- An outer constraint can supply a meta variable solution later.
       let withSignatureGivens ct = ct {ctBranchGivens = givenCts <> ctBranchGivens ct}
@@ -1497,11 +1537,6 @@ solveWithSigGivens (ForAll _ predicates _) cts
     solveEntailed predicate = do
       evidence <- freshEvVar
       void (solveEqualityCt (mkWantedCt predicate evidence (LetOrigin Nothing) Nothing))
-
-    makeGiven predicate = do
-      evidence <- freshEvVar
-      bindEvidence evidence (EvGiven predicate)
-      pure ((mkWantedCt predicate evidence (LetOrigin Nothing) Nothing) {ctFlavor = Given})
 
     isEqualityCt ct =
       case ctPred ct of
@@ -1521,12 +1556,12 @@ solveWithSigGivens (ForAll _ predicates _) cts
         DictSolved -> []
         DictStuck stuck -> [stuck]
 
-inferLocalPatternBind :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> UnqualifiedName -> Rhs Expr -> TcM (Rhs Expr, TcType, [Ct])
+inferLocalPatternBind :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> UnqualifiedName -> Rhs Expr -> TcM (Rhs Expr, TcType, WantedConstraints)
 inferLocalPatternBind inferExpr sigs scopedSigs placeholders name rhs = do
   key <- resolvedLocalTermKey name
   maybe id withSignatureScope (Map.lookup key sigs) (inferLocalPatternBindIn inferExpr sigs scopedSigs placeholders key name rhs)
 
-inferLocalPatternBindIn :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> Entity -> UnqualifiedName -> Rhs Expr -> TcM (Rhs Expr, TcType, [Ct])
+inferLocalPatternBindIn :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> Entity -> UnqualifiedName -> Rhs Expr -> TcM (Rhs Expr, TcType, WantedConstraints)
 inferLocalPatternBindIn inferExpr sigs scopedSigs placeholders key name rhs = do
   let signature = Map.lookup key sigs
       signatureTy = (\scheme -> fromMaybe (typeSchemeBody scheme) (Map.lookup key placeholders)) <$> signature
@@ -1563,10 +1598,10 @@ inferLocalPatternBindIn inferExpr sigs scopedSigs placeholders key name rhs = do
   let bindCt = mkWantedCt (EqPred rhsTy ty) ev (LetOrigin Nothing) Nothing
   cts <- case signature of
     Just scheme -> do
-      residualCts <- solveWithSigGivens scheme =<< solveEscapeEqualities scheme (bindCt : rhsCts)
+      residualCts <- solveUnderSignature scheme (simpleWanted bindCt <> rhsCts)
       rejectEscapingSignatureVariables name scheme
       pure residualCts
-    Nothing -> pure (rhsCts ++ [bindCt])
+    Nothing -> pure (rhsCts <> simpleWanted bindCt)
   pure (annotateRhsCast ty ev rhs', ty, cts)
 
 -- | Relate the placeholder of a binder to the type that its binding has.
@@ -1615,8 +1650,8 @@ tiePatternPlaceholder placeholders cts (name, ty) = do
 
 -- | Check the equations of a binder against the type that its uses gave
 -- it (see 'inferLocalDeclGroup'). The type is a monotype.
-checkMatchesAgainst :: TcType -> [Match] -> TcM ([Match], TcType, [Ct])
-checkMatchesAgainst ty [] = pure ([], ty, [])
+checkMatchesAgainst :: TcType -> [Match] -> TcM ([Match], TcType, WantedConstraints)
+checkMatchesAgainst ty [] = pure ([], ty, mempty)
 checkMatchesAgainst ty matches@(m0 : _)
   | null (matchPats m0) = do
       results <- forM matches $ \match -> do
@@ -1624,12 +1659,12 @@ checkMatchesAgainst ty matches@(m0 : _)
         ev <- freshEvVar
         let rhsLocation = (<|>) (rhsSourceSpan (matchRhs match)) (knownSourceSpan (matchSourceSpan match))
             eqCt = mkWantedCt (EqPred rhsTy ty) ev (AppOrigin rhsLocation) rhsLocation
-        pure (match {matchRhs = annotateRhsCast ty ev rhs'}, rhsCts ++ [eqCt])
-      pure (map fst results, ty, concatMap snd results)
+        pure (match {matchRhs = annotateRhsCast ty ev rhs'}, rhsCts <> simpleWanted eqCt)
+      pure (map fst results, ty, foldMap snd results)
   | otherwise = do
       (argTys, resTy, arityMatches, arityCts) <- splitMatchType ty matches
       results <- mapM (tcMatchEquation argTys resTy) arityMatches
-      pure (map fst results, ty, arityCts <> concatMap snd results)
+      pure (map fst results, ty, simpleWanteds arityCts <> foldMap snd results)
 
 isMeta :: TcType -> Bool
 isMeta ty = case ty of
@@ -1641,10 +1676,10 @@ arrowCount ty = case ty of
   TcFunTy _ result -> 1 + arrowCount result
   _ -> 0
 
-tcMatches :: InferExpr -> [Match] -> TcM ([Match], TcType, [Ct])
+tcMatches :: InferExpr -> [Match] -> TcM ([Match], TcType, WantedConstraints)
 tcMatches _ [] = do
   ty <- freshMetaTv
-  pure ([], ty, [])
+  pure ([], ty, mempty)
 tcMatches inferExpr matches@(m0 : _) = do
   let nArgs = length (matchPats m0)
   if nArgs == 0
@@ -1652,22 +1687,22 @@ tcMatches inferExpr matches@(m0 : _) = do
       (firstMatch, ty0, cts0) <- inferZeroArgMatch inferExpr m0
       restResults <- mapM (unifyMatchRhs inferExpr ty0) (drop 1 matches)
       let restMatches = map fst restResults
-          restCts = concatMap snd restResults
-      pure (firstMatch : restMatches, ty0, cts0 ++ restCts)
+          restCts = foldMap snd restResults
+      pure (firstMatch : restMatches, ty0, cts0 <> restCts)
     else do
       argTys <- mapM (const freshMetaTv) [1 .. nArgs]
       resTy <- freshMetaTv
       results <- mapM (tcMatchEquation argTys resTy) matches
       let matches' = map fst results
-          allCts = concatMap snd results
+          allCts = foldMap snd results
       pure (matches', foldr TcFunTy resTy argTys, allCts)
 
-inferZeroArgMatch :: InferExpr -> Match -> TcM (Match, TcType, [Ct])
+inferZeroArgMatch :: InferExpr -> Match -> TcM (Match, TcType, WantedConstraints)
 inferZeroArgMatch inferExpr match = do
   (rhs', ty, cts) <- inferRhsWithLocals inferExpr (matchRhs match)
   pure (match {matchRhs = rhs'}, ty, cts)
 
-tcMatchEquation :: [TcType] -> TcType -> Match -> TcM (Match, [Ct])
+tcMatchEquation :: [TcType] -> TcType -> Match -> TcM (Match, WantedConstraints)
 tcMatchEquation argTys resTy match = do
   let pats = matchPats match
       matchSpan = knownSourceSpan (matchSourceSpan match)
@@ -1683,17 +1718,17 @@ tcMatchEquation argTys resTy match = do
     let rhsLocation = (<|>) (rhsSourceSpan (matchRhs match)) matchSpan
         pats' = map (annotatePatternBindings (pcBindings patCheck)) (pcPatterns patCheck)
         resCt = mkWantedCt (EqPred rhsTy resTy) ev (AppOrigin rhsLocation) rhsLocation
-        bodyWanteds = rhsCts ++ [resCt]
-    remainingCts <- solvePatternBranch rhsLocation patCheck resTy bodyWanteds
+        bodyWanteds = rhsCts <> simpleWanted resCt
+    remainingCts <- solvePatternBranch rhsLocation patCheck bodyWanteds
     pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, remainingCts)
 
-unifyMatchRhs :: InferExpr -> TcType -> Match -> TcM (Match, [Ct])
+unifyMatchRhs :: InferExpr -> TcType -> Match -> TcM (Match, WantedConstraints)
 unifyMatchRhs inferExpr expectedTy match = do
   (rhs', rhsTy, rhsCts) <- inferRhsWithLocals inferExpr (matchRhs match)
   ev <- freshEvVar
   let rhsLocation = (<|>) (rhsSourceSpan (matchRhs match)) (knownSourceSpan (matchSourceSpan match))
       eqCt = mkWantedCt (EqPred rhsTy expectedTy) ev (AppOrigin rhsLocation) rhsLocation
-  pure (match {matchRhs = rhs'}, rhsCts ++ [eqCt])
+  pure (match {matchRhs = rhs'}, rhsCts <> simpleWanted eqCt)
 
 rhsSourceSpan :: Rhs body -> Maybe SourceSpan
 rhsSourceSpan rhs =

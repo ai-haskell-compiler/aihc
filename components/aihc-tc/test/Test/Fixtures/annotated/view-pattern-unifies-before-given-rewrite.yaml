@@ -39,7 +39,7 @@ annotated:
   h :: (s ~ G st, ds ~ '[ 'Z], m ~ M ds, l ~ Last ds s, Ok ds m l s ~ 'T) => P s -> P l
   h p = case p of (u -> r) -> r
   │ │   │          ││    └─ type: P ('GHC.Types.: (Stuck st) 'GHC.Types.[])
-  │ │   │          └─ type: P s → P ('GHC.Types.: (Stuck st) 'GHC.Types.[]); type-args: ': 'Z '[], ': 'Z '[], ': (Stuck st) '[], s; evidence: refl ': 'Z '[], refl ': 'Z '[], trans (sym (trans (Last refl ds given s ~ G st) (Last given ds ~ ': 'Z '[] refl ': ('S (Stuck st)) (Tl st)))) (Last given ds ~ ': 'Z '[] refl s), trans (sym (Ok given ds ~ ': 'Z '[] trans (given m ~ M ds) (M given ds ~ ': 'Z '[]) trans (trans (given l ~ Last ds s) (Last refl ds given s ~ G st)) (Last given ds ~ ': 'Z '[] refl ': ('S (Stuck st)) (Tl st)) refl s)) (given Ok ds m l s ~ 'T)
+  │ │   │          └─ type: P s → P ('GHC.Types.: (Stuck st) 'GHC.Types.[]); type-args: ': 'Z '[], ': 'Z '[], ': (Stuck st) '[], s; evidence: refl ': 'Z '[], refl ': 'Z '[], sym (Last refl ': 'Z '[] given s ~ G st), trans (sym (Ok given ds ~ ': 'Z '[] trans (given m ~ M ds) (M given ds ~ ': 'Z '[]) trans (given l ~ Last ds s) (trans (Last given ds ~ ': 'Z '[] refl s) (Last refl ': 'Z '[] given s ~ G st)) refl s)) (given Ok ds m l s ~ 'T)
   │ │   │          └─ type: P s
   │ │   └─ type: P l
   │ └─ type: P s
