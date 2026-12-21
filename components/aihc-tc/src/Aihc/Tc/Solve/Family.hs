@@ -17,6 +17,8 @@ module Aihc.Tc.Solve.Family
     isTypeFamilyApplication,
     unsaturateFamilyApplication,
     familyEquations,
+    wiredBuiltinFamily,
+    builtinArgumentView,
     occursOutsideFamilies,
     tyVarOccursOutsideFamilies,
     familyArgumentMentionsMeta,
@@ -26,7 +28,7 @@ where
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), typeFamilyAxiomIndex)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getKindLookup, getKinds, getTypeFamilyEquations, getWiring, lookupHeadReduction, lookupTypeFamilyByIdentity, recordHeadReduction, readMetaTv, readMetaTvKind, stateTypeFamily, trackKindMeta)
-import Aihc.Tc.TypeLitFamily (TypeLitValue (..), evaluateTypeLitFamily, simplifyTypeLitFamily)
+import Aihc.Tc.TypeLitFamily (ArgumentView (..), BuiltinFamily (..), TypeLitValue (..), builtinFamily)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
 import Control.Monad (zipWithM, (>=>))
@@ -451,29 +453,41 @@ instantiateUnmatched unmatched reduced = do
       pure meta
 
 -- | The value of a built-in type-literal family, when the family is one
--- and every argument is a literal.
---
--- The operations are the compiler's own -- what @CmpNat@ or @+@ mean is
--- not something a library can say -- but where they are declared is, so
--- the module comes from the wiring and a family of the same name declared
--- anywhere else stays an ordinary one.
+-- and every argument is a literal, or the value that an identity of the
+-- family gives.
 builtinTypeLitFamily :: TcWiring -> TcKinds -> TyCon -> [TcType] -> Maybe TcType
-builtinTypeLitFamily wiring kinds tyCon arguments
-  | tyConModuleName tyCon `notElem` tcWiringTypeLitFamilyModules wiring = Nothing
-  | Just simplified <- simplifyTypeLitFamily (tyConName tyCon) literal TcTyLit arguments = Just simplified
-  | otherwise = do
-      literals <- traverse literal arguments
-      value <- evaluateTypeLitFamily (tyConName tyCon) literals
+builtinTypeLitFamily wiring kinds tyCon arguments = do
+  rules <- wiredBuiltinFamily wiring tyCon
+  case builtinSimplify rules builtinArgumentView arguments of
+    Just simplified -> Just simplified
+    Nothing -> do
+      literals <- traverse (argumentLiteral builtinArgumentView) arguments
+      value <- builtinEvaluate rules literals
       pure $ case value of
         TypeLitSymbol symbol -> TcTyLit (TyLitSymbol symbol)
         TypeLitChar char -> TcTyLit (TyLitChar char)
         TypeLitNatural natural -> TcTyLit (TyLitNat natural)
         TypeLitOrdering ordering -> TcTyCon (kindsDataCon kinds (T.pack (show ordering)) 0) []
-  where
-    literal ty =
-      case ty of
+
+-- | The rules of a built-in family, if the constructor is one. The
+-- operations are the compiler's own, but where they are declared is not,
+-- so the module comes from the wiring. A family of the same name declared
+-- anywhere else stays an ordinary one.
+wiredBuiltinFamily :: TcWiring -> TyCon -> Maybe BuiltinFamily
+wiredBuiltinFamily wiring tyCon
+  | tyConModuleName tyCon `elem` tcWiringTypeLitFamilyModules wiring = builtinFamily (tyConName tyCon)
+  | otherwise = Nothing
+
+-- | How the rules of a built-in family read the arguments of the solver.
+builtinArgumentView :: ArgumentView TcType
+builtinArgumentView =
+  ArgumentView
+    { argumentLiteral = \ty -> case ty of
         TcTyLit value -> Just value
-        _ -> Nothing
+        _ -> Nothing,
+      literalArgument = TcTyLit,
+      sameArgument = sameType
+    }
 
 -- | The equations of a type family, in declaration order.
 familyEquations :: TyCon -> TcM [TypeFamilyInstanceInfo]
