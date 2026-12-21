@@ -5072,7 +5072,10 @@ registerTypeDeclHeader _ kindSchemes (DeclClass classDecl) = do
       classBinder = binderHeadName classHead
       classParamNames = map tyVarBinderName (binderHeadParams classHead)
   sharedKinds <- classParamKinds classHead
-  let predeclaredKinds = map (sharedKinds Map.!) classParamNames
+  -- The kind variables of the class head, as @k@ in @class C (r :: k ->
+  -- Type)@. An associated family shares them with the class.
+  let classKindNames = concatMap (maybe [] freeTypeVars . tyVarBinderKind) (binderHeadParams classHead)
+      predeclaredKinds = map (sharedKinds Map.!) classParamNames
   -- A class head is predeclared with one kind meta per parameter, before
   -- the standalone kind signatures are read. A signature says what those
   -- kinds are -- @type KnownNat :: Natural -> Constraint@ -- so it is
@@ -5092,6 +5095,7 @@ registerTypeDeclHeader _ kindSchemes (DeclClass classDecl) = do
     ( \familyDecl ->
         registerTypeFamilyDeclHeaderWith
           sharedKinds
+          classKindNames
           (typeFamilyHeadName (typeFamilyDeclHead familyDecl) >>= resolvedTypeKey >>= (`Map.lookup` kindSchemes))
           familyDecl
     )
@@ -6187,14 +6191,14 @@ typeConKey home name =
     _ -> nameText name
 
 registerTypeFamilyDeclHeader :: Maybe TypeScheme -> TypeFamilyDecl -> TcM ()
-registerTypeFamilyDeclHeader = registerTypeFamilyDeclHeaderWith Map.empty
+registerTypeFamilyDeclHeader = registerTypeFamilyDeclHeaderWith Map.empty []
 
 -- | Register a type family header whose parameters named in the map take
 -- the given kinds instead of defaulting to 'Type': the class parameters of
 -- an associated family. Every other unannotated parameter defaults to
 -- 'Type' here, as it would in GHC.
-registerTypeFamilyDeclHeaderWith :: Map Text TcType -> Maybe TypeScheme -> TypeFamilyDecl -> TcM ()
-registerTypeFamilyDeclHeaderWith sharedKinds maybeKindScheme familyDecl =
+registerTypeFamilyDeclHeaderWith :: Map Text TcType -> [Text] -> Maybe TypeScheme -> TypeFamilyDecl -> TcM ()
+registerTypeFamilyDeclHeaderWith sharedKinds classKindNames maybeKindScheme familyDecl =
   case typeFamilyHeadName (typeFamilyDeclHead familyDecl) of
     Nothing ->
       emitError Nothing (OtherError "type family head does not name a type family")
@@ -6207,7 +6211,7 @@ registerTypeFamilyDeclHeaderWith sharedKinds maybeKindScheme familyDecl =
       (kindParams, paramInfos) <-
         if Map.null sharedKinds
           then familyParamInfos maybeKindScheme params (typeFamilyResultKindType familyDecl)
-          else associatedFamilyParamInfos sharedKinds maybeKindScheme params (typeFamilyResultKindType familyDecl)
+          else associatedFamilyParamInfos sharedKinds classKindNames maybeKindScheme params (typeFamilyResultKindType familyDecl)
       forM_ paramInfos $ \param ->
         forM_ (Map.lookup (paramName param) sharedKinds) (`unifyKinds` paramKind param)
       -- A closed family without a standalone kind signature takes the kinds
@@ -6766,27 +6770,23 @@ familyParamInfos maybeKindScheme params maybeResultKind =
 -- family @Point@ has the kind @forall a. a@. Each use instantiates @a@ again,
 -- and the instance @type Point = 'Zero@ of @PPointed Nat@ gets @a = Nat@.
 -- The kind of the variable is the kind of the class parameter.
-associatedFamilyParamInfos :: Map Text TcType -> Maybe TypeScheme -> [TyVarBinder] -> Maybe Type -> TcM ([ParamInfo], [ParamInfo])
-associatedFamilyParamInfos sharedKinds maybeKindScheme params maybeResultKind =
+associatedFamilyParamInfos :: Map Text TcType -> [Text] -> Maybe TypeScheme -> [TyVarBinder] -> Maybe Type -> TcM ([ParamInfo], [ParamInfo])
+associatedFamilyParamInfos sharedKinds classKindNames maybeKindScheme params maybeResultKind =
   case maybeKindScheme of
     Just {} -> typeDeclParamInfos maybeKindScheme params
     Nothing -> do
-      -- A class parameter in a parameter kind already has its meaning: the
-      -- parameter kind names the class variable, as in @type Ne (x :: a) (y
-      -- :: a)@. Only a class parameter of the result kind alone is new.
-      let paramNames = map tyVarBinderName params
-          paramKindNames = concatMap (maybe [] freeTypeVars . tyVarBinderKind) params
-          classKindNames =
-            [ name
-            | name <- nub (maybe [] freeTypeVars maybeResultKind),
-              name `notElem` paramNames,
-              name `notElem` paramKindNames,
-              Map.member name sharedKinds
-            ]
-      kindParams <- implicitKindParams [] classKindNames
+      -- Each kind variable of the parameter kinds and of the result kind is
+      -- one variable, as in GHC. In @type Fmap (x :: a -> b) (y :: f a) ::
+      -- f b@, the two occurrences of @a@ are one variable. A class
+      -- parameter in a kind, as @f@, has the kind of the class parameter.
+      -- A kind variable of the class head is not a new variable: the
+      -- kinds of the class parameters already give it.
+      kindParams <-
+        filter (\param -> paramName param `notElem` classKindNames || Map.member (paramName param) sharedKinds)
+          <$> implicitKindParams params (maybe [] freeTypeVars maybeResultKind)
       forM_ kindParams $ \param ->
         forM_ (Map.lookup (paramName param) sharedKinds) (unifyKinds (paramKind param))
-      paramInfos <- makeParamEnv params
+      paramInfos <- makeParamEnvWith (paramKindEnv kindParams) params
       pure (kindParams, paramInfos)
 
 paramKindEnv :: [ParamInfo] -> TvKindEnv
