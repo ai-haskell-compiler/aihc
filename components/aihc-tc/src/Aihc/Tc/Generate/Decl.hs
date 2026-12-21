@@ -5657,18 +5657,32 @@ instantiateAssociatedDefault (packageName, moduleName') dictName classTyVars ins
           <> Map.fromList [(tvUnique tyVar, arg) | (TcTyVar tyVar, arg) <- zip defaultArguments args]
           <> classSubstitution
       freshTyVars = [tyVar | TcTyVar tyVar <- args, tyVar `notElem` instanceTyVars]
+      -- The kind arguments of the default left side stay in the axiom. A
+      -- family with no visible argument, as @type Z :: m a@ with @type Z =
+      -- ZDef@, has its kinds only there. Without them, the right side
+      -- @ZDef \@m \@a@ names a variable @a@ that the axiom does not bind.
+      leftKinds =
+        case defaultLeft of
+          TcTyConApp _ kindArguments _ -> map (applySubst substitution) kindArguments
+          _ -> []
+      kindTyVars =
+        [ tyVar
+        | tyVar <- tfiiTyVars defaultEquation,
+          tvUnique tyVar `Map.notMember` substitution,
+          any (typeMentionsTyVar tyVar) leftKinds
+        ]
       -- The axiom binds only the instance variables that its left side
       -- names. A class parameter that the family does not take, as @m@ in
       -- @instance Component m Parent@, has no place in the axiom: no family
       -- application can instantiate it.
-      axiomTyVars = [tyVar | tyVar <- instanceTyVars, any (typeMentionsTyVar tyVar) args]
+      axiomTyVars = [tyVar | tyVar <- instanceTyVars, any (typeMentionsTyVar tyVar) (args <> leftKinds)]
   pure
     TypeFamilyInstanceInfo
       { tfiiFamilyName = tyConName (atiTyCon info),
         tfiiAxiomName = associatedDefaultAxiomName info dictName,
         tfiiOrigin = (PackageId packageName, moduleName'),
-        tfiiTyVars = axiomTyVars <> freshTyVars,
-        tfiiLeft = TcTyCon (atiTyCon info) args,
+        tfiiTyVars = axiomTyVars <> freshTyVars <> kindTyVars,
+        tfiiLeft = TcTyConApp (atiTyCon info) leftKinds args,
         tfiiRight = applySubst substitution defaultRight,
         tfiiClosed = False
       }
