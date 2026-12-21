@@ -12,9 +12,9 @@ module GHC.Internal.OrderingI
 where
 
 import Data.Type.Equality ((:~:) (..))
-import Data.Type.Ord (Compare, OrderingI (..))
+import GHC.Internal.Data.Type.Ord (Compare, OrderingI (..))
 import GHC.Types (Ordering (..))
-import Unsafe.Coerce (unsafeCoerce)
+import GHC.Internal.Unsafe.Coerce (unsafeCoerce)
 
 -- | The proof of the ordering of two types, from the ordering of their
 -- values. The caller must make sure that the two orderings are the same.

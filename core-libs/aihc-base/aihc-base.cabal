@@ -269,15 +269,21 @@ library
     GHC.Internal.Classes
     GHC.Internal.Control.Category
     GHC.Internal.Data.Bool
+    GHC.Internal.Data.Either
     GHC.Internal.Data.Functor.Utils
     GHC.Internal.Data.NonEmpty
+    GHC.Internal.Data.Type.Ord
     GHC.Internal.Environment
     GHC.Internal.Environment.Host
     GHC.Internal.Event.Internal.Types
     GHC.Internal.Event.Manager
     GHC.Internal.Event.Unique
+    GHC.Internal.Exception
     GHC.Internal.Exception.Backtrace
+    GHC.Internal.ExecutionStack
+    GHC.Internal.ExecutionStack.Internal
     GHC.Internal.Foldable
+    GHC.Internal.IO
     GHC.Internal.IO.Encoding.Codec
     GHC.Internal.IO.Encoding.FailureMode
     GHC.Internal.IO.Handle.Read
@@ -293,6 +299,7 @@ library
     GHC.Internal.Records
     GHC.Internal.Stack
     GHC.Internal.Stack.CloneStack
+    GHC.Internal.Stack.Types
     GHC.Internal.Traversable
     GHC.Internal.TypeError
     GHC.Internal.Unsafe.Coerce
