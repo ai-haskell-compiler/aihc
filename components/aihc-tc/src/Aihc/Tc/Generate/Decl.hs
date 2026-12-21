@@ -57,7 +57,8 @@ import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, closedDataKind, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
+import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, generalizeKindMetasExcept, generalizeMetasOfKinds)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWithImpls)
@@ -185,7 +186,6 @@ import Control.Monad.Trans.State.Strict (get, gets, modify')
 import Data.Char (isAlpha, isAlphaNum, isSpace, ord)
 import Data.Either (partitionEithers)
 import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
-import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (elemIndex, find, mapAccumL, nub, nubBy, partition, sortOn, zip4, (\\))
 import Data.List qualified as List
@@ -616,50 +616,6 @@ checkModuleSignatures extensions signatures = do
 generalizeTyVarKinds :: [TyVarId] -> TcM ()
 generalizeTyVarKinds = generalizeKindMetas DeclarationKindMetas
 
--- | Which open kind meta-variables a binder quantifies.
-data GeneralizedKindMetas
-  = -- | Only the metas that the declaration allocated. A use-site meta
-    -- can still get a solution from the rest of the declaration.
-    DeclarationKindMetas
-  | -- | Also the metas of the use sites in the declaration. An instance
-    -- head or a top-level signature is complete after its check, so a kind
-    -- argument that it leaves open is a kind variable of it: in
-    -- @instance Category (Rift p p)@ the middle kind of @p@ is free.
-    AllKindMetas
-  deriving (Eq)
-
-generalizeKindMetas :: GeneralizedKindMetas -> [TyVarId] -> TcM ()
-generalizeKindMetas = generalizeKindMetasExcept []
-
--- | 'generalizeKindMetas', except for the given meta-variables, which
--- stay open.
-generalizeKindMetasExcept :: [Unique] -> GeneralizedKindMetas -> [TyVarId] -> TcM ()
-generalizeKindMetasExcept excluded scope variables = do
-  variableKinds <- mapM (zonkKind . tvKind) variables
-  void (generalizeMetasOfKinds excluded scope variableKinds)
-
--- | Skolemize the open kind metas of these kinds and return the new kind
--- variables.
-generalizeMetasOfKinds :: [Unique] -> GeneralizedKindMetas -> [TcType] -> TcM [TyVarId]
-generalizeMetasOfKinds excluded scope kindTypes = do
-  kinds <- getKinds
-  let candidates = zip [0 :: Int ..] (filter (`notElem` excluded) (nub (concatMap collectMetaVars kindTypes)))
-  -- An empty candidate list needs no scan of the component's kinds.
-  if null candidates
-    then pure []
-    else do
-      reserved <- reservedKindMetas
-      fmap concat . forM candidates $ \(index, Unique meta) -> do
-        metaKind <- readMetaTvKind (Unique meta) >>= zonkKind
-        tracked <- isTrackedKindMeta (Unique meta)
-        let quantified = tracked || scope == AllKindMetas
-        if quantified && (quantifiableKind kinds metaKind || closedDataKind metaKind) && not (IntSet.member meta reserved)
-          then do
-            variable <- freshSkolemTvOfKind ("k" <> T.pack (show index)) metaKind
-            writeMetaTv (Unique meta) (TcTyVar variable)
-            pure [variable]
-          else pure []
-
 -- | The kind arguments of the kinded type constructors in a type. A bare
 -- poly-kinded constructor, as the class @Top@ in @Proxy Top@, keeps its
 -- kind there, and no type variable of the signature mentions it.
@@ -1005,18 +961,6 @@ componentTyConKeys :: GlobalStateKeys -> TcM (Set.Set GlobalName)
 componentTyConKeys initialKeys = do
   state <- lift get
   pure (Map.keysSet (Map.difference (tcsGlobalTyCons state) (globalTyCons initialKeys)))
-
--- | The kind meta-variables the component's own type constructors still
--- hold in their kind schemes, as they stand now. Unification rewrites
--- them as the module is checked, so this is read afresh each time rather
--- than snapshotted.
-reservedKindMetas :: TcM IntSet
-reservedKindMetas = do
-  keys <- getComponentTyCons
-  state <- lift get
-  let owned = Map.restrictKeys (tcsGlobalTyCons state) keys
-  kinds <- mapM (zonkKind . typeSchemeBody . tciKindScheme) (Map.elems owned)
-  pure (IntSet.fromList [key | Unique key <- concatMap collectMetaVars kinds])
 
 -- | Complete each type declaration group before its users constrain its kinds.
 --
