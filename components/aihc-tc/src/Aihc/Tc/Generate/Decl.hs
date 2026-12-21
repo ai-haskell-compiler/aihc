@@ -1090,7 +1090,7 @@ generalizeDeclarationKinds :: [(Text, Text)] -> Set.Set GlobalName -> TcM ()
 generalizeDeclarationKinds polyKindOrigins keys = do
   state <- lift get
   let constructors = Map.filter (\info -> tciFlavor info `elem` [DataTyCon, NewtypeTyCon, SynonymTyCon, ClassTyCon, TypeFamilyTyCon, DataFamilyTyCon] && (packageIdText (tyConPackageId (tciTyCon info)), tyConModuleName (tciTyCon info)) `elem` polyKindOrigins) (Map.restrictKeys (tcsGlobalTyCons state) keys)
-  generalizedKinds <- traverse generalizeDataKindInfo constructors
+  generalizedKinds <- traverse generalizeDataKindInfo constructors >>= traverse zonkSynonymBody
   -- A class parameter that the kind of a later parameter names, as the @f@
   -- and @x@ of @class ShowSingApply' (f :: a ~> Type) (x :: a) (z :: Apply f
   -- x)@, is a variable of the generalized kind. It is a visible dependent
@@ -1114,6 +1114,21 @@ generalizeDeclarationKinds polyKindOrigins keys = do
   let updateClass constructor info = info {ciKindTyVars = case tciKindScheme constructor of ForAll variables _ _ -> filter ((`notElem` map tvUnique (ciTyVars info)) . tvUnique) variables}
       updateClasses classes' = Map.foldrWithKey (\key constructor -> Map.adjust (updateClass constructor) key) classes' generalized
   lift $ modify' (\current -> current {tcsGlobalTyCons = generalized `Map.union` tcsGlobalTyCons current, tcsClasses = updateClasses (tcsClasses current)})
+
+-- | Zonk the stored body of a synonym after the kind generalization of its
+-- group. The body can use a kind variable of a parameter kind as a type.
+-- In @type GetName2 k = GetName k@ with @type GetName (e :: Attribute a
+-- global) = a@, the body is the meta variable for @a@ in the kind of @k@.
+-- The generalization makes this meta variable a kind variable of
+-- @GetName2@. The later defaulting of kinds does not zonk a meta variable
+-- of a type, thus the body must get the kind variable here.
+zonkSynonymBody :: TyConInfo -> TcM TyConInfo
+zonkSynonymBody info =
+  case tciTypeSynonym info of
+    Just synonym -> do
+      body <- traverse zonkType (tsiBody synonym)
+      pure info {tciTypeSynonym = Just synonym {tsiBody = body}}
+    Nothing -> pure info
 
 generalizeDataKindInfo :: TyConInfo -> TcM TyConInfo
 generalizeDataKindInfo info = do
