@@ -768,6 +768,27 @@ main = do
             TyConI (DataD _ list _ _ _ _) <- reify ''[]
             ConE true <- lift True
             lift (unit == ''(), list == ''[], unit == tupleTypeName 0, true == 'True))
+  -- A declaration quote gives a standalone kind signature, as GHC does.
+  -- The package singletons-base quotes a class with one.
+  putStrLn $(do
+               decls <-
+                 [d|
+                   type QuotedKinded :: Kind.Type -> Kind.Type
+                   data QuotedKinded a = QuotedKinded a
+                   |]
+               let form decl = case decl of
+                     KiSigD name _ -> "kind " <> nameBase name
+                     DataD {} -> "data"
+                     _ -> "other"
+               lift (unwords (map form decls)))
+  -- A quote gives a record pattern with no fields, as GHC does. The
+  -- package singletons-base quotes a pattern such as Just{}.
+  putStrLn $(do
+               lambda <- [| \x -> case x of { Just {} -> True; Nothing -> False } |]
+               let form expr = case expr of
+                     LamE _ (CaseE _ (Match (RecP name []) _ _ : _)) -> "record " <> nameBase name
+                     _ -> "other"
+               lift (form lambda))
 
 -- | A class with an associated type family and a method, for a
 -- declaration quote in a splice of this module.
