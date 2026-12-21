@@ -87,6 +87,7 @@ tests =
           testCase "keeps what a stale static thunk names at a cycle snapshot" (checkScript getDriver staleStaticSnapshotScript),
           testCase "keeps the MVar of a blocked thread that a claimed thunk keeps" (checkScript getDriver claimedOwnerMVarScript),
           testCase "keeps what a young waiter names at a cycle snapshot" (checkScript getDriver youngWaiterSnapshotScript),
+          testCase "resumes a waiter with an evaluation of a thunk result" (checkScript getDriver evalResultScript),
           testCase "drops a freed object from the remembered set of another capability" (checkScript getDriver remotePurgeScript),
           testCase "promotes a global object that names a young thunk without a collection" (checkScript getDriver globalPromotionScript),
           testCase "grows the nursery after a local collection beside a young large array" (checkScript getDriver localGrowthScript),
@@ -510,6 +511,30 @@ staleStaticSnapshotScript =
     CCollect
   ]
 
+-- | A thread blocks on a thunk that the initial thread claimed. The update
+-- of the thunk gives static thunk 0, which is not in weak head normal
+-- form. Thus the waiter resumes with an evaluation of the result, and not
+-- with a continue. When the scheduler selects the waiter, the evaluation
+-- returns to the frame of the wait.
+evalResultScript :: [Command]
+evalResultScript =
+  [ CMachine 0 0 512 0,
+    CPush 1 FSStop,
+    CReserve 40,
+    CNew 2 KThunk [] Nothing,
+    CNew 4 KClosure [] Nothing,
+    CPush 3 (FSUpdate 2),
+    CPush 4 (FSNormal [] Nothing []),
+    CFork 5 5 (VHeap 4),
+    CYield,
+    CPush 6 (FSNormal [] Nothing []),
+    CBlock 2,
+    CEnter 3 (Just (VStatic 0)),
+    CCollect,
+    CYield,
+    CCollect
+  ]
+
 -- | The initial thread blocks on an MVar, and only static thunk 0 names
 -- the MVar. No code reaches the static thunk, but a young collection scans
 -- each updated static thunk. Thus the collection at the start of the cycle
@@ -669,6 +694,11 @@ data Resume
   | RApply Value Fid
   | RContinue Fid (Maybe Value)
   | RRaise Value Fid
+  | -- | Evaluate the value, then continue into the frame. The waiters of a
+    -- thunk resume this way when the result of its update is not in weak
+    -- head normal form. The script spells out the evaluation, as it spells
+    -- out the code of an applied function.
+    REval Value Fid
   deriving (Eq, Show)
 
 data Object
@@ -1372,7 +1402,7 @@ continueInto thread fid value model = case enteredFrame fid model of
     update thunk result after =
       let waiters = Map.findWithDefault [] thunk (mBlackholes after)
           updated = after {mHeap = Map.insert thunk (Ind result) (mHeap after), mBlackholes = Map.delete thunk (mBlackholes after)}
-       in foldl' (\m waiter -> wake waiter (Just result) m) updated waiters
+       in foldl' (\m waiter -> wakeResult waiter result m) updated waiters
 
 -- | Whether a copy of the value reaches an unclaimed thunk that a live
 -- update frame names.
@@ -1395,6 +1425,23 @@ reachesEvaluation current result = case untagValue result of
 wake :: Waiter -> Maybe Value -> Model -> Model
 wake waiter value model = enqueue (wThread waiter) (suspend (wThread waiter) (RContinue (wFrame waiter) value) model)
 
+-- | Give a woken waiter of a thunk the result of the update of the thunk.
+-- A result that is not in weak head normal form gets an evaluation first:
+-- a static thunk, evaluated or not, and a heap thunk, also after its
+-- update.
+wakeResult :: Waiter -> Value -> Model -> Model
+wakeResult waiter result model
+  | needsEval = enqueue (wThread waiter) (suspend (wThread waiter) (REval result (wFrame waiter)) model)
+  | otherwise = wake waiter (Just result) model
+  where
+    needsEval = case untagValue result of
+      VStatic slot -> slot < staticThunkCount
+      VHeap identity -> case Map.lookup identity (mHeap model) of
+        Just (Object KThunk _ _ _ _) -> True
+        Just (Ind _) -> True
+        _ -> False
+      _ -> False
+
 suspend :: Id -> Resume -> Model -> Model
 suspend thread resume model = storeThread thread (threadOf thread model) {thResume = resume} model
 
@@ -1411,6 +1458,7 @@ schedule model = case mQueue model of
      in case thResume record of
           RNone -> model {mFailed = True}
           RApply _ continuation -> popAbove thread continuation selected
+          REval _ continuation -> popAbove thread continuation selected
           RContinue continuation value -> continueInto thread continuation value selected
           RRaise exception continuation -> raise thread exception continuation selected
 
@@ -1600,6 +1648,7 @@ objectChildren object = case object of
       RApply function continuation -> [function, VFrame continuation]
       RContinue continuation value -> VFrame continuation : maybe [] pure value
       RRaise exception continuation -> [exception, VFrame continuation]
+      REval value continuation -> [value, VFrame continuation]
 
 objectSrt :: Object -> Maybe Int
 objectSrt object = case object of
@@ -2003,6 +2052,7 @@ checkReport scope model report =
         RApply function continuation -> RThread "apply" [rvalue (deep function), RFrame continuation]
         RContinue continuation value -> RThread "continue" ([RFrame continuation, RNull] <> maybe [] (pure . rvalue . deep) value)
         RRaise exception continuation -> RThread "raise" [rvalue (deep exception), RFrame continuation]
+        REval value continuation -> RThread "eval" [rvalue (deep value), RFrame continuation]
       Ind _ -> error "an indirection is not an object"
     rwaiter waiter = RWaiter (RHeap (wThread waiter)) (RFrame (wFrame waiter)) (rvalue . deep <$> wValue waiter)
     rvalue value = case value of

@@ -757,6 +757,8 @@ static const char *resume_kind_name(AihcResumeKind kind) {
     return "continue";
   case AIHC_RESUME_RAISE:
     return "raise";
+  case AIHC_RESUME_EVAL:
+    return "eval";
   default:
     return "invalid";
   }
@@ -2251,12 +2253,14 @@ static void apply_resume(const AihcResume *resume) {
   AihcValue *function = (AihcValue *)(uintptr_t)slots[1];
   AihcValue *continuation = (AihcValue *)(uintptr_t)slots[2];
   switch (kind) {
-  case AIHC_RESUME_APPLY: {
+  case AIHC_RESUME_APPLY:
+  case AIHC_RESUME_EVAL: {
     /* The function returns to the continuation, which is the top live
        frame: the frames above it are gone. When the continuation is a
        forward frame of the runtime, the frame below it is the top live
        frame, and the stack pointer goes after that frame, as a pop into
-       its chunk puts it. */
+       its chunk puts it. The script spells out the code of the function,
+       and also the evaluation of an eval resumption. */
     const AihcValue *target = through_forward(continuation);
     Frame *frame = frame_at(target);
     if (frame == NULL || frame->thread != running) {
