@@ -15,6 +15,7 @@
 module Aihc.Tc.Solve
   ( solveConstraints,
     solveWithImpls,
+    solveWanteds,
     SolveResult (..),
   )
 where
@@ -56,6 +57,10 @@ data SolveResult = SolveResult
 -- | Solve a list of wanted constraints.
 solveConstraints :: [Ct] -> TcM SolveResult
 solveConstraints wanteds = solveWithImpls wanteds []
+
+-- | Solve wanted constraints with the implications that they hold.
+solveWanteds :: WantedConstraints -> TcM SolveResult
+solveWanteds wanteds = solveWithImpls (wcSimple wanteds) (wcImplications wanteds)
 
 -- | Solve wanted constraints together with implication constraints.
 solveWithImpls :: [Ct] -> [Implication] -> TcM SolveResult
@@ -447,7 +452,7 @@ solveImplication :: Implication -> TcM [Ct]
 solveImplication impl = do
   outerPredicates <- getGivenPredicates
   let rawGivens = implGivenCts impl
-      wanteds = implWantedCts impl
+      wanteds = wcSimple (implWanted impl)
       givenPredicates = outerPredicates <> map ctPred rawGivens
   -- Canonicalize the given equalities by structural decomposition.
   givenEqs <- concat <$> mapM canonicalizeGiven rawGivens
@@ -484,7 +489,14 @@ solveImplication impl = do
   unless (null implicitWanteds) $
     withGivenPredicates givenPredicates (improveImplicationWanteds givenPredicates otherWanteds)
   deferredDictionaries <- concat <$> mapM (solveWantedWithGivens skolems givenPredicates givenEqs) otherWanteds
-  pure (deferredEqualities <> deferredImplicits <> deferredDictionaries)
+  -- An inner implication sees the givens of this implication. A wanted
+  -- that leaves it keeps its givens, as in 'solveLoop'.
+  deferredInner <-
+    concat
+      <$> mapM
+        (\inner -> map (withBranchGivens inner) <$> withGivenPredicates givenPredicates (solveImplication inner))
+        (wcImplications (implWanted impl))
+  pure (deferredEqualities <> deferredImplicits <> deferredDictionaries <> deferredInner)
   where
     isImplicitParameter ct = case ctPred ct of
       IParamPred {} -> True

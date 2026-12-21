@@ -22,6 +22,14 @@ module Aihc.Tc.Constraint
 
     -- * Implications
     Implication (..),
+
+    -- * Wanted constraints
+    WantedConstraints (..),
+    simpleWanteds,
+    simpleWanted,
+    implicationWanteds,
+    traverseSimpleWanteds,
+    allWantedCts,
   )
 where
 
@@ -183,7 +191,48 @@ data Implication = Implication
     implSkols :: ![TyVarId],
     -- | Given constraints (from GADT match, etc.).
     implGivenCts :: ![Ct],
-    -- | Wanted constraints to solve under this implication.
-    implWantedCts :: ![Ct]
+    -- | Wanted constraints to solve under this implication. They can hold
+    -- the implications of inner branches.
+    implWanted :: !WantedConstraints
   }
   deriving (Show)
+
+-- | The wanted constraints of a part of a program: the simple wanteds and
+-- the implications of its pattern branches.
+data WantedConstraints = WantedConstraints
+  { -- | The wanteds with no givens of their own.
+    wcSimple :: ![Ct],
+    -- | The implications of the branches. The solver of the enclosing
+    -- scope solves each of them with its givens.
+    wcImplications :: ![Implication]
+  }
+  deriving (Show)
+
+instance Semigroup WantedConstraints where
+  WantedConstraints simple implications <> WantedConstraints simple' implications' =
+    WantedConstraints (simple <> simple') (implications <> implications')
+
+instance Monoid WantedConstraints where
+  mempty = WantedConstraints [] []
+
+-- | Wanted constraints with only simple wanteds.
+simpleWanteds :: [Ct] -> WantedConstraints
+simpleWanteds constraints = WantedConstraints constraints []
+
+-- | Wanted constraints with one simple wanted.
+simpleWanted :: Ct -> WantedConstraints
+simpleWanted constraint = simpleWanteds [constraint]
+
+-- | Wanted constraints with only implications.
+implicationWanteds :: [Implication] -> WantedConstraints
+implicationWanteds = WantedConstraints []
+
+-- | All the wanteds, with the wanteds of each implication. Use it only to
+-- read the predicates: a wanted of an implication needs its givens.
+allWantedCts :: WantedConstraints -> [Ct]
+allWantedCts (WantedConstraints simple implications) =
+  simple <> concatMap (allWantedCts . implWanted) implications
+
+-- | Change the simple wanteds with an action and keep the implications.
+traverseSimpleWanteds :: (Functor f) => ([Ct] -> f [Ct]) -> WantedConstraints -> f WantedConstraints
+traverseSimpleWanteds change wanteds = (\simple -> wanteds {wcSimple = simple}) <$> change (wcSimple wanteds)

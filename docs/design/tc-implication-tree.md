@@ -116,9 +116,13 @@ Each `refactor` step keeps all tests and the package results the same.
 
 1. `refactor(tc)`: add `WantedConstraints`.
    The generation functions return it.
-   The branches still solve at once, so `wcImplications` stays empty.
-2. `refactor(tc)`: give `Implication` a level, nested wanteds and a status.
-   `solveImplication` solves the nested wanteds.
+   `Implication` holds nested wanteds, and `solveImplication` solves them.
+   The branches still solve at once, so `wcImplications` stays empty below the top-level equations.
+   Some functions change only the simple wanteds and keep the implications as they are.
+   Step 3 must put these implications under the correct givens:
+   - `finishHigherRankArgument` (the skolems and the givens of a higher-rank argument).
+   - `solveWithSigGivens` (the context of a local signature).
+2. `refactor(tc)`: give `Implication` a level and a status.
 3. `refactor(tc)`: a branch returns its implication.
    The enclosing scope solves the tree, with the untouchable rule.
    Remove `ctBranchGivens`, `ctBranchSkolems` and `ctBranchOuterMetas`, and the rules of section 1.3.
