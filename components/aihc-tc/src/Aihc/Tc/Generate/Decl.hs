@@ -6586,7 +6586,14 @@ nameFamilyPatternWildcards ty0 =
         TWildcard -> (next + 1, TVar (mkUnqualifiedName NameVarId (wildcardName next)))
         TSourceSpan sp inner -> TSourceSpan sp <$> go next inner
         TApp f a -> two TApp f a
-        TTypeApp f a -> two TTypeApp f a
+        -- A visible kind argument is not a pattern variable. Its wildcard
+        -- stays a wildcard, and the kind check gives it a meta-variable of
+        -- the kind of its binder. The other kinds of the left side can
+        -- then solve it, as in GHC. In @type instance Apply \@_ \@_ FSym0
+        -- x = F x@ with @FSym0 :: a ~> m a@, the second wildcard becomes
+        -- @m a@. A rigid variable cannot be equal to @m a@, and the kind
+        -- @m@ of the right side then stays open.
+        TTypeApp f a -> (`TTypeApp` a) <$> go next f
         TInfix l name promotion r -> two (\l' r' -> TInfix l' name promotion r') l r
         TTuple name flavor promotion items -> TTuple name flavor promotion <$> many items
         TUnboxedSum items -> TUnboxedSum <$> many items
