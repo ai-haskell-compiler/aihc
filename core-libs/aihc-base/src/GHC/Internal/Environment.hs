@@ -19,7 +19,7 @@ where
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Data.Foldable (any, elem)
 import GHC.Internal.Char (chr)
-import GHC.IO (IO (..))
+import GHC.Internal.IO (IO (..))
 import GHC.IO.Exception (IOErrorType (..), ioError)
 import GHC.IO.Runtime (readMemoryByte, writeMemoryByte)
 import GHC.Internal.Int (Int (..))
