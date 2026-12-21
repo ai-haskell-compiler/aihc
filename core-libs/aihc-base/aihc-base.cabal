@@ -271,6 +271,7 @@ library
     GHC.Internal.Data.Bool
     GHC.Internal.Data.Either
     GHC.Internal.Data.Functor.Utils
+    GHC.Internal.Data.Maybe
     GHC.Internal.Data.NonEmpty
     GHC.Internal.Data.Type.Ord
     GHC.Internal.Environment
@@ -300,6 +301,7 @@ library
     GHC.Internal.OverloadedLabels
     GHC.Internal.Read
     GHC.Internal.Records
+    GHC.Internal.Show
     GHC.Internal.StableName
     GHC.Internal.Stack
     GHC.Internal.Stack.CloneStack
