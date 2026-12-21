@@ -936,6 +936,12 @@ closeGraph context vertices projections = loop
     constructorPart ty = case ty of
       TcFunTy a b -> Just (Nothing, [number a, number b])
       TcTyCon tyCon arguments -> Just (Just tyCon, map number arguments)
+      -- A bare constructor that keeps its kind arguments, as @Reg \@t@,
+      -- has no visible argument. Its kind arguments are its parts. With
+      -- the given @t ~ 'Note@, the pair @Reg \@t@ and @Reg \@'Note@ then
+      -- gets the congruence test.
+      TcKindedTyCon tyCon kindArguments
+        | tyConKeepsKindArguments tyCon -> Just (Just tyCon, map number kindArguments)
       _ -> Nothing
     constructorTest left right = case (left, right) of
       (Just (Nothing, leftParts), Just (Nothing, rightParts)) -> Just (zip leftParts rightParts)
