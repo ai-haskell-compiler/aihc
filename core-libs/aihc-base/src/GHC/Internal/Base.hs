@@ -10,7 +10,7 @@ module GHC.Internal.Base
     module GHC.Prim.Base,
     module GHC.Prim,
     module GHC.Classes,
-    module GHC.Err,
+    module GHC.Internal.Err,
     module GHC.Types,
     Bool (..),
     Int (..),
@@ -131,7 +131,7 @@ import GHC.Classes hiding
     CTuple63,
     CTuple64
   )
-import GHC.Err
+import GHC.Internal.Err
 import GHC.Internal.Int (Int (..))
 import GHC.Magic (oneShot)
 import GHC.Magic.Dict (WithDict (withDict))

@@ -20,7 +20,7 @@ import GHC.Internal.Data.Either (Either (..))
 import Data.Kind (Type)
 import Data.Proxy (Proxy (..))
 import Data.Semigroup.Internal (Dual (..), Monoid (..), Product (..), Semigroup (..), Sum (..))
-import GHC.Err (errorWithoutStackTrace)
+import GHC.Internal.Err (errorWithoutStackTrace)
 import GHC.Internal.Int (Int (..))
 import GHC.Internal.Base (Maybe (..), String, id, seq, (++), (.))
 import GHC.Internal.Base qualified as GHC.Base

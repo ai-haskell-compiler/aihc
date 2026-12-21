@@ -275,6 +275,7 @@ library
     GHC.Internal.Data.Type.Ord
     GHC.Internal.Environment
     GHC.Internal.Environment.Host
+    GHC.Internal.Err
     GHC.Internal.Event.Internal.Types
     GHC.Internal.Event.Manager
     GHC.Internal.Event.Unique
@@ -283,6 +284,7 @@ library
     GHC.Internal.ExecutionStack
     GHC.Internal.ExecutionStack.Internal
     GHC.Internal.Foldable
+    GHC.Internal.Foreign.Marshal.Unsafe
     GHC.Internal.IO
     GHC.Internal.IO.Encoding.Codec
     GHC.Internal.IO.Encoding.FailureMode
@@ -292,11 +294,13 @@ library
     GHC.Internal.IO.Unsafe
     GHC.Internal.Int
     GHC.Internal.Integer
+    GHC.Internal.MVar
     GHC.Internal.Num
     GHC.Internal.OrderingI
     GHC.Internal.OverloadedLabels
     GHC.Internal.Read
     GHC.Internal.Records
+    GHC.Internal.StableName
     GHC.Internal.Stack
     GHC.Internal.Stack.CloneStack
     GHC.Internal.Stack.Types
