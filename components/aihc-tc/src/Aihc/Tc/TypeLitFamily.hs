@@ -96,7 +96,7 @@ builtinFamilies =
       ("CmpSymbol", evaluatedFamily (binary symbolArgument symbolArgument (\left right -> ordering (compare left right)))),
       ("CmpChar", evaluatedFamily (binary charArgument charArgument (\left right -> ordering (compare left right)))),
       ("AppendSymbol", appendSymbolFamily),
-      ("ConsSymbol", evaluatedFamily (binary charArgument symbolArgument (\first rest -> Just (TypeLitSymbol (T.cons first rest))))),
+      ("ConsSymbol", consSymbolFamily),
       -- "GHC.TypeLits" defines @UnconsSymbol@ with these two families. They
       -- do not reduce at the empty symbol.
       ("UnconsSymbolHead", evaluatedFamily (unary symbolArgument (fmap (TypeLitChar . fst) . T.uncons))),
@@ -131,6 +131,26 @@ appendSymbolFamily =
           [left, right]
             | argumentLiteral view left == Just (TyLitSymbol "") -> Just right
             | argumentLiteral view right == Just (TyLitSymbol "") -> Just left
+          _ -> Nothing
+    }
+
+-- | The symbol with a first character. The family is injective, thus two
+-- equal applications have equal arguments: @ConsSymbol c s ~ ConsSymbol c
+-- \"\"@ gives @s ~ \"\"@. An application that equals a symbol literal that
+-- is not empty gives its two arguments: @ConsSymbol c s ~ \"ab\"@ gives @c ~
+-- 'a'@ and @s ~ \"b\"@. GHC uses the same rules.
+consSymbolFamily :: BuiltinFamily
+consSymbolFamily =
+  (evaluatedFamily (binary charArgument symbolArgument (\first rest -> Just (TypeLitSymbol (T.cons first rest)))))
+    { builtinInteractInert = \_ left right ->
+        case (left, right) of
+          ([leftFirst, leftRest], [rightFirst, rightRest]) -> Just [(leftFirst, rightFirst), (leftRest, rightRest)]
+          _ -> Nothing,
+      builtinInteractTop = \view arguments result ->
+        case (arguments, result) of
+          ([first, rest], TyLitSymbol symbol)
+            | Just (firstChar, restSymbol) <- T.uncons symbol ->
+                Just [(first, literalArgument view (TyLitChar firstChar)), (rest, literalArgument view (TyLitSymbol restSymbol))]
           _ -> Nothing
     }
 
