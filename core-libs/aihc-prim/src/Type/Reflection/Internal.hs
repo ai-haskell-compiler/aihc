@@ -117,22 +117,30 @@ eqTypeRep left right =
 
 eqSomeTypeRep :: SomeTypeRep -> SomeTypeRep -> Bool
 eqSomeTypeRep (SomeTypeRep (TypeRep leftTyCon leftKinds leftArgs)) (SomeTypeRep (TypeRep rightTyCon rightKinds rightArgs)) =
-  eqTyCon leftTyCon rightTyCon && sameTypeReps leftKinds rightKinds && sameTypeReps leftArgs rightArgs
+  if eqTyCon leftTyCon rightTyCon
+    then if sameTypeReps leftKinds rightKinds then sameTypeReps leftArgs rightArgs else False
+    else False
 
 -- | Type constructors are compared by their qualified name. GHC compares
 -- fingerprints, which aihc does not build; the name, the module and the
 -- package identify a constructor just as well.
+--
+-- The comparisons in this module use @if@ and @case@, not '&&' and '||'.
+-- The second argument of a call of '&&' is a thunk, and a comparison of two
+-- names then made a thunk for each byte. A generic walk of a syntax tree
+-- compares type names at each node, and these thunks were 7 percent of
+-- the allocation of a reinstall of the text package.
 eqTyCon :: TyCon -> TyCon -> Bool
 eqTyCon (TyCon (Module leftPackage leftModule) leftName _ _) (TyCon (Module rightPackage rightModule) rightName _ _) =
-  eqTrName leftName rightName
-    && eqTrName leftModule rightModule
-    && eqTrName leftPackage rightPackage
+  if eqTrName leftName rightName
+    then if eqTrName leftModule rightModule then eqTrName leftPackage rightPackage else False
+    else False
 
 -- | Whether two names have the same text. The function stays a call, thus
 -- each comparison in 'eqTyCon' is one line. Two literal names are compared
 -- byte by byte without a 'String', and the same address is equal at once.
 eqTrName :: TrName -> TrName -> Bool
-eqTrName (TrNameS left) (TrNameS right) = isTrue# (eqAddr# left right) || eqCStrings left right 0#
+eqTrName (TrNameS left) (TrNameS right) = if isTrue# (eqAddr# left right) then True else eqCStrings left right 0#
 eqTrName (TrNameS left) (TrNameD right) = eqCStringString left 0# right
 eqTrName (TrNameD left) (TrNameS right) = eqCStringString right 0# left
 eqTrName (TrNameD left) (TrNameD right) = eqString left right
@@ -145,28 +153,30 @@ cStringByte address index = word2Int# (word8ToWord# (indexWord8OffAddr# address 
 -- | Whether two NUL-terminated C strings have the same bytes from the index.
 eqCStrings :: Addr# -> Addr# -> Int# -> Bool
 eqCStrings left right index =
-  let byte = cStringByte left index
-   in isTrue# (byte ==# cStringByte right index)
-        && (isTrue# (byte ==# 0#) || eqCStrings left right (index +# 1#))
+  case cStringByte left index of
+    byte ->
+      if isTrue# (byte ==# cStringByte right index)
+        then if isTrue# (byte ==# 0#) then True else eqCStrings left right (index +# 1#)
+        else False
 
 -- | Whether a NUL-terminated Latin-1 C string from the index has the same
 -- text as a 'String'. This agrees with 'unpackCString#'.
 eqCStringString :: Addr# -> Int# -> String -> Bool
 eqCStringString address index text =
-  let byte = cStringByte address index
-   in case text of
-        [] -> isTrue# (byte ==# 0#)
-        C# character : rest ->
-          isTrue# (byte /=# 0#)
-            && isTrue# (byte ==# ord# character)
-            && eqCStringString address (index +# 1#) rest
+  case cStringByte address index of
+    byte -> case text of
+      [] -> isTrue# (byte ==# 0#)
+      C# character : rest ->
+        if isTrue# (byte /=# 0#)
+          then if isTrue# (byte ==# ord# character) then eqCStringString address (index +# 1#) rest else False
+          else False
 
 sameTypeReps :: [SomeTypeRep] -> [SomeTypeRep] -> Bool
 sameTypeReps [] [] = True
 sameTypeReps [] (_ : _) = False
 sameTypeReps (_ : _) [] = False
 sameTypeReps (left : lefts) (right : rights) =
-  eqSomeTypeRep left right && sameTypeReps lefts rights
+  if eqSomeTypeRep left right then sameTypeReps lefts rights else False
 
 rnfTyCon :: TyCon -> ()
 rnfTyCon (TyCon modul name _ _) = rnfModule modul `seq` rnfTrName name
