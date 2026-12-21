@@ -5,11 +5,9 @@
 -- as dictionary parameters.
 module Aihc.Tc.Generalize
   ( generalize,
-    generalizeIgnoring,
     generalizeAndCommit,
-    generalizeAndCommitIgnoring,
     generalizeAndCommitWithInterior,
-    generalizeGroupAndCommitIgnoring,
+    generalizeGroupAndCommit,
     GroupQuantification (..),
     environmentMetaVars,
     collectMetaVars,
@@ -21,7 +19,7 @@ module Aihc.Tc.Generalize
 where
 
 import Aihc.Tc.Kind (defaultKindMetas, deferKindMetas)
-import Aihc.Tc.Monad (TcBinder (..), TcM, deferKindMeta, forgetSettledMetaTerms, freshSkolemTv, getKinds, getMetaTermEnv, getPolyKinds, readMetaTv, readMetaTvKind, writeMetaTv)
+import Aihc.Tc.Monad (TcBinder (..), TcM, deferKindMeta, forgetSettledMetaTerms, freshSkolemTv, getKinds, getMetaTermEnv, getPolyKinds, isOuterMeta, readMetaTv, readMetaTvKind, writeMetaTv)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Control.Monad (filterM, forM, forM_, void, when)
@@ -32,11 +30,12 @@ import Data.Text qualified as T
 
 -- | Generalize a monotype into a type scheme.
 --
--- Collects free meta-variables in the type (but not in the environment),
--- promotes them to universally quantified type variables, and wraps
--- any residual predicates.
+-- Collects the free meta-variables of the type that belong to the current
+-- scope, turns them into universally quantified type variables, and wraps
+-- any residual predicates. A meta-variable of an enclosing scope has a
+-- smaller level (see 'TcLevel'), and the scope cannot quantify it.
 generalize :: TcType -> [Pred] -> TcM TypeScheme
-generalize = generalizeIgnoring Set.empty
+generalize ty preds = fst <$> generalizeWithSubst [] ty preds
 
 -- | Generalize a monotype and commit generalized meta-variables.
 --
@@ -44,22 +43,8 @@ generalize = generalizeIgnoring Set.empty
 -- those metas become quantified type variables, the meta store must know that
 -- replacement so later zonking cannot expose raw type-checking metavariables.
 generalizeAndCommit :: TcType -> [Pred] -> TcM TypeScheme
-generalizeAndCommit = generalizeAndCommitIgnoring Set.empty
-
--- | Generalize a monotype while ignoring the selected environment binders.
---
--- This is used for recursive local binding groups: the group's placeholder
--- binders are in scope while the group is checked, but they are not part of
--- the outer environment that should block generalization.
-generalizeIgnoring :: Set.Set Entity -> TcType -> [Pred] -> TcM TypeScheme
-generalizeIgnoring ignoredKeys ty preds =
-  fst <$> generalizeIgnoringWithSubst ignoredKeys [] ty preds
-
--- | Generalize while ignoring selected binders, then write the generalized
--- substitutions back to the meta store.
-generalizeAndCommitIgnoring :: Set.Set Entity -> TcType -> [Pred] -> TcM TypeScheme
-generalizeAndCommitIgnoring ignoredKeys ty preds = do
-  (scheme, subst) <- generalizeIgnoringWithSubst ignoredKeys [] ty preds
+generalizeAndCommit ty preds = do
+  (scheme, subst) <- generalizeWithSubst [] ty preds
   forM_ subst (uncurry writeMetaTv)
   pure scheme
 
@@ -74,7 +59,7 @@ generalizeAndCommitIgnoring ignoredKeys ty preds = do
 -- The type variables of the monotype come first in the scheme.
 generalizeAndCommitWithInterior :: [TcType] -> TcType -> [Pred] -> TcM TypeScheme
 generalizeAndCommitWithInterior interior ty preds = do
-  (scheme, subst) <- generalizeIgnoringWithSubst Set.empty interior ty preds
+  (scheme, subst) <- generalizeWithSubst interior ty preds
   forM_ subst (uncurry writeMetaTv)
   pure scheme
 
@@ -86,22 +71,20 @@ generalizeAndCommitWithInterior interior ty preds = do
 -- of the first binding, and the later bindings would then mention a type
 -- variable that they do not quantify. The caller selects which shared type
 -- variables each scheme quantifies.
-generalizeGroupAndCommitIgnoring :: GroupQuantification -> Set.Set Entity -> [Unique] -> [(TcType, [Pred])] -> TcM [TypeScheme]
-generalizeGroupAndCommitIgnoring quantification ignoredKeys monoMetaVars bindings = do
-  envMetaVars <- (++ monoMetaVars) <$> environmentMetaVars ignoredKeys
+generalizeGroupAndCommit :: GroupQuantification -> [Unique] -> [(TcType, [Pred])] -> TcM [TypeScheme]
+generalizeGroupAndCommit quantification monoMetaVars bindings = do
   zonked <- mapM zonkBinding bindings
-  forM_ zonked (uncurry (defaultRuntimeRepMetas envMetaVars))
+  forM_ zonked (uncurry (defaultRuntimeRepMetas monoMetaVars))
   zonked' <- mapM zonkBinding zonked
   let ownMetaVars = [nubOrd (collectMetaVars ty ++ concatMap predMetaVars preds) | (ty, preds) <- zonked']
-      envMetaSet = Set.fromList envMetaVars
-      uniqueMetaVars = filter (`Set.notMember` envMetaSet) (nubOrd (concat ownMetaVars))
-      bindingMetaVars =
+  uniqueMetaVars <- filterM (fmap not . isOuterMeta) (filter (`notElem` monoMetaVars) (nubOrd (concat ownMetaVars)))
+  let bindingMetaVars =
         case quantification of
           QuantifyOwnVariables -> ownMetaVars
           QuantifyGroupVariables -> map (const uniqueMetaVars) ownMetaVars
   settleKinds <- settleKindsNow
   when settleKinds (mapM_ defaultMetaKind uniqueMetaVars)
-  kindVariables <- openKindVariables settleKinds envMetaVars uniqueMetaVars (map fst zonked') (concatMap snd zonked')
+  kindVariables <- openKindVariables settleKinds monoMetaVars uniqueMetaVars (map fst zonked') (concatMap snd zonked')
   tvs <- metaVarsToTyVars settleKinds uniqueMetaVars
   let subst = zip uniqueMetaVars (map TcTyVar tvs)
   forM_ subst (uncurry writeMetaTv)
@@ -131,20 +114,17 @@ data GroupQuantification
     -- at each use, and nothing determines it there.
     QuantifyGroupVariables
 
-generalizeIgnoringWithSubst :: Set.Set Entity -> [TcType] -> TcType -> [Pred] -> TcM (TypeScheme, [(Unique, TcType)])
-generalizeIgnoringWithSubst ignoredKeys interior ty preds = do
-  envMetaVars <- environmentMetaVars ignoredKeys
+generalizeWithSubst :: [TcType] -> TcType -> [Pred] -> TcM (TypeScheme, [(Unique, TcType)])
+generalizeWithSubst interior ty preds = do
   ty' <- zonkType ty
   preds' <- mapM zonkPred preds
   interior' <- mapM zonkType interior
-  defaultRuntimeRepMetas envMetaVars (foldr TcFunTy ty' interior') preds'
+  defaultRuntimeRepMetas [] (foldr TcFunTy ty' interior') preds'
   ty'' <- zonkType ty'
   preds'' <- mapM zonkPred preds'
   interior'' <- mapM zonkType interior'
   let freeMetaVars = collectMetaVars ty'' ++ concatMap predMetaVars preds'' ++ concatMap collectMetaVars interior''
-      uniqueFreeMetaVars = nubOrd freeMetaVars
-      envMetaSet = Set.fromList envMetaVars
-      uniqueMetaVars = filter (`Set.notMember` envMetaSet) uniqueFreeMetaVars
+  uniqueMetaVars <- filterM (fmap not . isOuterMeta) (nubOrd freeMetaVars)
   -- Only a quantified meta-variable needs a fixed kind now. A meta-variable
   -- of the environment, such as the type of a lambda-bound variable, keeps
   -- its open kind until a use fixes it; an unlifted use is still possible.
@@ -153,8 +133,8 @@ generalizeIgnoringWithSubst ignoredKeys interior ty preds = do
   -- Under PolyKinds an open kind of a quantified variable is a kind
   -- variable of the binding, as in GHC: @neuter x = Const x@ has the type
   -- @forall {k} a (b :: k). a -> Const a b@, and each use chooses @k@. A
-  -- kind meta that the environment can still reach stays open.
-  kindVariables <- openKindVariables settleKinds envMetaVars uniqueMetaVars (ty'' : interior'') preds''
+  -- kind meta of an enclosing scope stays open.
+  kindVariables <- openKindVariables settleKinds [] uniqueMetaVars (ty'' : interior'') preds''
   -- The kind defaulting can solve a quantified meta. An interior type of a
   -- rewrite rule holds the kind argument @k@ of @put :: forall k (f :: k ->
   -- Type) (t :: k). ...@ beside @t@. The kind of @t@ is then defaulted, and
@@ -185,7 +165,7 @@ generalizeIgnoringWithSubst ignoredKeys interior ty preds = do
 -- Unit -> y in h Unit +# 1#@, the type of @y@ is a value position of @h@,
 -- and the later use of @y@ gives it an unlifted kind.
 openKindVariables :: Bool -> [Unique] -> [Unique] -> [TcType] -> [Pred] -> TcM [TyVarId]
-openKindVariables settleKinds envMetaVars quantified bindingTypes predicates
+openKindVariables settleKinds monoMetaVars quantified bindingTypes predicates
   | settleKinds = pure []
   | otherwise = do
       kinds <- getKinds
@@ -196,11 +176,13 @@ openKindVariables settleKinds envMetaVars quantified bindingTypes predicates
         case metaKind of
           TcMetaTv kindMeta -> writeMetaTv kindMeta (typeKind kinds)
           _ -> pure ()
-      environmentReachable <- Set.fromList <$> reachableMetaVars envMetaVars
+      -- A kind meta of an enclosing scope stays open (see 'TcLevel'), as
+      -- the kinds of the monomorphic metas of the group do.
+      monoReachable <- Set.fromList <$> reachableMetaVars monoMetaVars
       reachable <- reachableMetaVars quantified
       let quantifiedSet = Set.fromList quantified
-          open = [meta | meta <- reachable, meta `Set.notMember` quantifiedSet, meta `Set.notMember` environmentReachable]
-          -- A kind meta that a predicate spells as a kind argument, as
+      open <- filterM (fmap not . isOuterMeta) [meta | meta <- reachable, meta `Set.notMember` quantifiedSet, meta `Set.notMember` monoReachable]
+      let -- A kind meta that a predicate spells as a kind argument, as
           -- the @k@ of @SingKind ('KProxy :: KProxy k)@, is substituted
           -- in the predicate at each use. Thus it can be a kind variable
           -- also when the binding has predicates.
@@ -267,10 +249,10 @@ quantifyKindMetas metas = do
 -- environment already mentions are left alone: they belong to an enclosing
 -- binding that decides their fate.
 defaultRuntimeRepMetas :: [Unique] -> TcType -> [Pred] -> TcM ()
-defaultRuntimeRepMetas envMetaVars ty preds = do
+defaultRuntimeRepMetas monoMetaVars ty preds = do
   reachable <- reachableMetaVars (collectMetaVars ty ++ concatMap predMetaVars preds)
-  let envMetaSet = Set.fromList envMetaVars
-  mapM_ defaultOne (filter (`Set.notMember` envMetaSet) reachable)
+  own <- filterM (fmap not . isOuterMeta) (filter (`notElem` monoMetaVars) reachable)
+  mapM_ defaultOne own
   where
     defaultOne unique = do
       solution <- readMetaTv unique
@@ -296,12 +278,13 @@ reachableMetaVars = go Set.empty []
           kind <- zonkType =<< readMetaTvKind unique
           go (Set.insert unique seen) (unique : found) (collectMetaVars kind ++ rest)
 
--- | Meta-variables that the environment mentions. Generalization does not
--- quantify over them. The ignored binders are not part of the environment.
-environmentMetaVars :: Set.Set Entity -> TcM [Unique]
-environmentMetaVars ignoredKeys = do
+-- | Meta-variables that the environment mentions. A check of a skolem
+-- escape uses them. Generalization uses the levels instead (see
+-- 'TcLevel').
+environmentMetaVars :: TcM [Unique]
+environmentMetaVars = do
   env <- getMetaTermEnv
-  found <- mapM (\(key, binder) -> (key,) <$> binderMetaVars binder) [entry | entry@(key, _) <- Map.toList env, key `Set.notMember` ignoredKeys]
+  found <- mapM (\(key, binder) -> (key,) <$> binderMetaVars binder) (Map.toList env)
   forgetSettledMetaTerms [key | (key, []) <- found]
   pure (nubOrd (concatMap snd found))
 

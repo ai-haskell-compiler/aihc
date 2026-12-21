@@ -51,7 +51,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Finalize (finalizeModuleTc, recordSchemeKindArguments)
 import Aihc.Tc.FunDep (checkInstanceFunDeps, classDependencyArguments)
-import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeAndCommit, generalizeAndCommitIgnoring, generalizeAndCommitWithInterior, generalizeGroupAndCommitIgnoring, nubOrd, predMetaVars, quantifiableEquality)
+import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, generalizeAndCommit, generalizeAndCommitWithInterior, generalizeGroupAndCommit, nubOrd, predMetaVars, quantifiableEquality)
 import Aihc.Tc.Generate.Bind (annotateRecursiveTermOccurrences, freeVarsDecl, freeVarsMatch, inferRhsWithLocals)
 import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
@@ -789,7 +789,7 @@ tcRulesDecl decl =
 -- the occurrence. A type that only the right-hand side mentions is not
 -- quantified, because a match cannot find it.
 tcRuleDecl :: RuleDecl -> TcM RuleDecl
-tcRuleDecl rule = withAmbientSpan sp $ do
+tcRuleDecl rule = withAmbientSpan sp $ pushTcLevel $ do
   kinds <- getKinds
   typeBinders <- foldM (ruleTypeBinder kinds) [] (ruleTypeBinders rule)
   let scope = Map.fromList [(tvName tv, (tv, tvKind tv)) | tv <- typeBinders]
@@ -3709,7 +3709,7 @@ tcDeclComponent signatures groups = do
     checkComponent canInferTogether
       | canInferTogether,
         length groups > 1,
-        Just functions <- traverse componentFunction groups = do
+        Just functions <- traverse componentFunction groups = pushTcLevel $ do
           -- Each body can use every member through its monomorphic placeholder.
           placeholders <- forM functions $ \(_, binder, _, _) -> do
             key <- resolvedUnqualifiedTermKey binder
@@ -3721,6 +3721,7 @@ tcDeclComponent signatures groups = do
               Just sig -> do
                 -- The partial signature registered a binder before the
                 -- group check. The placeholder replaces it.
+                adoptSignatureMetas sig
                 (ty, _) <- instantiate (checkedSigScheme sig)
                 replaceTermKeyEnvPermanent key (TcMonoIdBinder ty)
                 pure (key, ty)
@@ -3742,14 +3743,14 @@ tcDeclComponent signatures groups = do
           if failed
             then pure [TcDeclGroupResult groupId [] Nothing | (groupId, _) <- groups]
             else do
-              schemes <- generalizeGroupAndCommitIgnoring QuantifyGroupVariables (Set.fromList (map fst placeholders)) [] [(ty, predicates) | (_, ty, _, _) <- inferred]
+              schemes <- generalizeGroupAndCommit QuantifyGroupVariables [] [(ty, predicates) | (_, ty, _, _) <- inferred]
               let recursiveSchemes = Map.fromList (zip (map fst placeholders) schemes)
               forM (zip3 functions placeholders (zip inferred schemes)) $ \((groupId, binder, _, replaceMatches), (key, placeholder), ((matches', _, _, _), scheme)) -> do
                 finalizeInferredTermEnvPermanent key placeholder scheme
                 declarations <- annotateRecursiveTermOccurrences recursiveSchemes (replaceMatches matches')
                 ty <- zonkType (schemeToType scheme)
                 pure (TcDeclGroupResult groupId [TcBindingResult key (renderBinderName binder) ty] (Just declarations))
-      | otherwise = mapM (\group -> withAmbientSpan (declGroupSourceSpan (snd group)) (tcDeclGroup signatures group)) groups
+      | otherwise = mapM (\group -> withAmbientSpan (declGroupSourceSpan (snd group)) (pushTcLevel (tcDeclGroup signatures group))) groups
     componentFunction (groupId, group) =
       case group of
         MergedFunctionBind _ binder declarations matches ->
@@ -3845,8 +3846,7 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
   if failed
     then pure (TcDeclGroupResult groupId [] Nothing)
     else do
-      ignored <- patternBindEnvironmentKeys placeholders
-      schemes <- generalizeGroupAndCommitIgnoring QuantifyOwnVariables ignored monoMetas ((rhsTy, []) : [(ty, []) | (_, _, ty, _) <- placeholders])
+      schemes <- generalizeGroupAndCommit QuantifyOwnVariables monoMetas ((rhsTy, []) : [(ty, []) | (_, _, ty, _) <- placeholders])
       case schemes of
         [] -> abortTc "pattern binding lost its generalized right-hand side"
         -- A pattern binding that binds no name, such as @_ = e@, is only
@@ -3880,9 +3880,6 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
   where
     -- The temporary monomorphic entries of this group must not stop it from
     -- generalizing over its own meta-variables.
-    patternBindEnvironmentKeys placeholders =
-      pure (Set.fromList [key | (_, key, _, _) <- placeholders])
-
     -- The monomorphism restriction still forbids a quantified constraint, so
     -- a signature with a context cannot describe a pattern binding.
     unrestrictedSigType sig =
@@ -4176,7 +4173,7 @@ patSynLayoutFromSig name arity sig = do
 -- required. The class constraints that constructors in the pattern give
 -- are provided, and their skolems are existential.
 inferPatSynLayout :: Maybe SourceSpan -> Text -> Pattern -> [UnqualifiedName] -> TcM (Maybe PatSynLayout)
-inferPatSynLayout sp name pat argBinders = do
+inferPatSynLayout sp name pat argBinders = pushTcLevel $ do
   scrutTy <- freshMetaTv
   ((patCheck, argTys, residual), failed) <-
     withErrorTracking $ do
@@ -4663,12 +4660,20 @@ tcTopLevelWithSig :: Entity -> Text -> CheckedSig -> [Match] -> TcM (Maybe [Matc
 tcTopLevelWithSig key displayName sig matches
   | checkedSigExtraConstraints sig = tcFunctionInferWith (Just sig) key displayName matches
   | otherwise = do
+      when (checkedSigPartial sig) (adoptSignatureMetas sig)
       (maybeMatches, bindings) <- tcFunctionWithSig key displayName sig matches
       bindings' <-
         if checkedSigPartial sig
           then mapM (generalizePartialSigBinding key) bindings
           else pure bindings
       pure (maybeMatches, bindings')
+
+-- | Give the wildcards of a partial signature the level of the binding
+-- group that checks its binder. See 'adoptMetaLevels'.
+adoptSignatureMetas :: CheckedSig -> TcM ()
+adoptSignatureMetas sig = do
+  ty <- zonkType (schemeToType (checkedSigScheme sig))
+  adoptMetaLevels (collectMetaVars ty)
 
 -- | Close a binding with a partial signature over the wildcards its body
 -- left open, as GHC infers the rest of a partial signature. The binder
@@ -4677,7 +4682,7 @@ tcTopLevelWithSig key displayName sig matches
 generalizePartialSigBinding :: Entity -> TcBindingResult -> TcM TcBindingResult
 generalizePartialSigBinding key (TcBindingResult resultKey displayName ty) = do
   let ForAll sigTyVars sigPreds body = typeSchemeFromType ty
-  generalized <- generalizeAndCommitIgnoring (Set.singleton key) body sigPreds
+  generalized <- generalizeAndCommit body sigPreds
   let ForAll extraTyVars preds body' = generalized
   -- The signature's binders were written; the generalized extras were not.
   let scheme = Scheme extraTyVars sigTyVars preds body'
@@ -4765,6 +4770,7 @@ tcFunctionInferWith shape key displayName matches = do
   -- Haskell 2010 rule 1: a binding without arguments and without a
   -- signature does not abstract over its constraints.
   let restricted = restriction && isNothing shape && all (null . matchPats) matches
+  mapM_ adoptSignatureMetas shape
   (placeholderTy, shapePreds) <- maybe ((,[]) <$> freshMetaTv) (instantiate . checkedSigScheme) shape
   ((matches', ty, residualPreds, monoMetas), failed) <-
     withErrorTracking $ do
@@ -4793,9 +4799,9 @@ tcFunctionInferWith shape key displayName matches = do
     else do
       scheme <-
         if null monoMetas
-          then generalizeAndCommitIgnoring (Set.singleton key) ty residualPreds
+          then generalizeAndCommit ty residualPreds
           else
-            generalizeGroupAndCommitIgnoring QuantifyOwnVariables (Set.singleton key) monoMetas [(ty, residualPreds)] >>= \case
+            generalizeGroupAndCommit QuantifyOwnVariables monoMetas [(ty, residualPreds)] >>= \case
               [scheme] -> pure scheme
               _ -> abortTc "a restricted binding lost its generalized type"
       let schemeTy = schemeToType scheme
@@ -4922,7 +4928,7 @@ openResidualCts inferredType solveResult = do
   -- becomes a quantified type variable, so defaulting must leave it alone.
   -- Anything else is ambiguous and the Haskell 2010 rule may make it
   -- concrete.
-  keep <- generalizedMetaVars inferredType
+  keep <- generalizedMetaVars inferredType initialCts
   defaulted <- defaultAmbiguousMetas keep initialCts
   -- A stuck equality that the context cannot hold can have a part that it
   -- can hold, as for a local binding group (see 'splitStuckEquality'). In
@@ -4983,13 +4989,14 @@ openResidualCts inferredType solveResult = do
             DictStuck stuck -> pure [stuck]
         _ -> pure [ct]
 
--- | The meta-variables that generalization turns into quantified type
--- variables: those of the binding type plus those the environment mentions.
-generalizedMetaVars :: TcType -> TcM [Unique]
-generalizedMetaVars inferredType = do
+-- | The meta-variables of residual constraints that defaulting must leave
+-- alone: those of the binding type, which generalization quantifies, and
+-- those of an enclosing scope (see 'TcLevel').
+generalizedMetaVars :: TcType -> [Ct] -> TcM [Unique]
+generalizedMetaVars inferredType cts = do
   zonked <- zonkType inferredType
-  envMetaVars <- environmentMetaVars Set.empty
-  pure (collectMetaVars zonked <> envMetaVars)
+  outer <- filterM isOuterMeta (nubOrd (concatMap (predMetaVars . ctPred) cts))
+  pure (collectMetaVars zonked <> outer)
 
 predicateCanGeneralize :: (TyCon -> Bool) -> Pred -> Bool
 predicateCanGeneralize isFamily predicate =

@@ -24,7 +24,7 @@ import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), pendingAnnotati
 import Aihc.Tc.Constraint
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..))
-import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeGroupAndCommitIgnoring, predMetaVars, quantifiableEquality, substMetasPred)
+import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeGroupAndCommit, predMetaVars, quantifiableEquality, substMetasPred)
 import {-# SOURCE #-} Aihc.Tc.Generate.Expr (checkRhs)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (patternSkolemSubstitution, solvePatternBranch)
@@ -190,10 +190,10 @@ generalizeLocalSigKinds (Scheme inferred specified predicates body) = do
   kinds <- getKinds
   scoped <- getScopedTyVars
   scopedKinds <- mapM (zonkKind . snd) (Map.elems scoped)
-  termMetas <- environmentMetaVars Set.empty
-  environment <- reachableKindMetas (termMetas <> concatMap collectMetaVars scopedKinds)
+  environment <- reachableKindMetas (concatMap collectMetaVars scopedKinds)
   ownKinds <- mapM (zonkKind . tvKind) (inferred <> specified)
-  own <- reachableKindMetas (concatMap collectMetaVars ownKinds)
+  -- A kind meta of an enclosing scope stays open. See 'TcLevel'.
+  own <- filterM (fmap not . isOuterMeta) =<< reachableKindMetas (concatMap collectMetaVars ownKinds)
   kindVariables <- fmap concat . forM (zip [0 :: Int ..] (filter (`notElem` environment) own)) $ \(index, meta) -> do
     solution <- readMetaTv meta
     metaKind <- readMetaTvKind meta >>= zonkKind
@@ -384,7 +384,7 @@ declaredBinderKeys decl =
 -- already bound to their signature scheme; this group does not bind them
 -- again.
 inferLocalDeclGroup :: InferExpr -> Set.Set Entity -> [Decl] -> TcM (a, TcType, [Ct]) -> TcM ([Decl], a, TcType, [Ct])
-inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
+inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
   let groups = groupValueDecls decls
   binders <- distinctLocalBinders (concatMap groupBinders groups)
   allRawSigs <- collectRawSigs decls
@@ -489,7 +489,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
         let quantification
               | length (filter (not . null . groupBinders) groups) > 1 = QuantifyGroupVariables
               | otherwise = QuantifyOwnVariables
-        polyBinders <- generalizedBinders quantification binderSchemes binderSet placeholderMap residuals binders
+        polyBinders <- generalizedBinders quantification binderSchemes placeholderMap residuals binders
         decls' <- annotateLocalBindingDecls (Set.difference binderSet (Map.keysSet binderSchemes)) polyBinders (concatMap (renderGroup . fst) groupResults) >>= annotateRecursiveOccurrences polyBinders
         withReboundLocalBinders polyBinders $ do
           (bodyResult, bodyTy, bodyCts) <- body
@@ -589,7 +589,7 @@ proveBranchEqualities otherCts branchEqualities = do
       if any isUnknownConstraint branchGivens
         then pure False
         else do
-          environment <- environmentMetaVars Set.empty
+          environment <- environmentMetaVars
           outerMetas <- nubOrd . concatMap collectMetaVars <$> mapM (zonkType . TcMetaTv) (concatMap ctBranchOuterMetas cts <> environment)
           let keepsOuterMetas = do
                 solutions <- mapM (zonkType . TcMetaTv) outerMetas
@@ -928,10 +928,10 @@ withReboundLocalBinders ((name, binder) : rest) action = do
 -- | The binders of a generalized local group. The bindings without a
 -- signature that the monomorphism restriction does not restrict are
 -- generalized together, over one shared set of type variables.
-generalizedBinders :: GroupQuantification -> Map Entity TypeScheme -> Set.Set Entity -> Map Entity TcType -> LocalResiduals -> [UnqualifiedName] -> TcM [(UnqualifiedName, TcBinder)]
-generalizedBinders quantification sigs ignored placeholders residuals binders = do
+generalizedBinders :: GroupQuantification -> Map Entity TypeScheme -> Map Entity TcType -> LocalResiduals -> [UnqualifiedName] -> TcM [(UnqualifiedName, TcBinder)]
+generalizedBinders quantification sigs placeholders residuals binders = do
   classified <- traverse classify binders
-  schemes <- generalizeGroupAndCommitIgnoring quantification ignored (localResidualMonoMetas residuals) [(ty, preds) | Right (_, ty, preds) <- classified]
+  schemes <- generalizeGroupAndCommit quantification (localResidualMonoMetas residuals) [(ty, preds) | Right (_, ty, preds) <- classified]
   pure (assemble classified schemes)
   where
     classify name = do
@@ -986,7 +986,9 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   -- that it can abstract over. The parts keep fewer meta-variables
   -- monomorphic (see 'splitStuckEquality').
   residualCts <- mapM zonkCtPred . concat =<< mapM (splitUnabstractable isFamily) solvedResiduals
-  envMetaVars <- environmentMetaVars binderSet
+  -- The meta-variables of an enclosing scope are fixed for this group.
+  -- See 'TcLevel'.
+  envMetaVars <- filterM isOuterMeta (nubOrd (concatMap (predKindedMetaVars . ctPred) residualCts))
   -- The monomorphism restriction does not apply to a binder with the
   -- extra-constraints wildcard in its signature, as in GHC.
   restrictedBinders' <- (`Set.difference` shapeKeys) <$> restrictedBinderKeys groups
@@ -1355,7 +1357,7 @@ inferLocalFunction inferExpr sigs scopedSigs placeholders name matches = do
       Just scheme -> do
         let ForAll _ sigPredicates _ = scheme
             sigTy = fromMaybe (typeSchemeBody scheme) (Map.lookup key placeholders)
-        outerMetas <- environmentMetaVars Set.empty
+        outerMetas <- environmentMetaVars
         (argTys, resTy, arityMatches, arityCts) <- splitMatchType sigTy matches
         -- The signature's context is a given for the body, so a
         -- pattern-match implication inside it can discharge a wanted
@@ -1518,7 +1520,7 @@ inferLocalPatternBind inferExpr sigs scopedSigs placeholders name rhs = do
   -- type that they gave the binder.
   usesFirst <- localUsesFirst
   usedTy <- traverse zonkType (Map.lookup key placeholders)
-  outerMetas <- maybe (pure []) (const (environmentMetaVars Set.empty)) signature
+  outerMetas <- maybe (pure []) (const (environmentMetaVars)) signature
   (rhs', rhsTy, rhsCts) <-
     withScopedTyVars (Map.findWithDefault Map.empty key scopedSigs) $
       case signatureTy of

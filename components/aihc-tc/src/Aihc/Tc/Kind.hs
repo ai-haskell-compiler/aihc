@@ -2331,6 +2331,7 @@ freshKindMeta :: TcM TcType
 freshKindMeta = do
   unique <- freshUnique
   trackKindMeta unique
+  recordMetaLevel unique
   pure (TcMetaTv unique)
 
 occursInKind :: Unique -> TcType -> Bool
