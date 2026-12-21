@@ -31,6 +31,7 @@ import NativeOnly (nativeAnswer)
 import MacroGate (gateSeven)
 import Gated (gatedValue)
 import Quasi (quasiLines)
+import Forms (importedModules, quoteForms)
 import Language.Haskell.TH.Syntax (Lift (..), Name (..), NameFlavour (..), mkNameG_tc, mkNameG_v, pkgString)
 
 -- A quote in a module that also has a do block in an operand of an infix
@@ -792,6 +793,10 @@ main = do
   -- A splice gives a constructor with no promotion mark. As in GHC, the
   -- name is the constructor, not the type with the same name.
   print (Proxy :: Proxy QuotedTwin)
+  -- Quotes with constructs that the quote change did not have before, and
+  -- the imports of a module from reifyModule.
+  quoteForms >>= putStrLn . unwords
+  print importedModules
 
 -- | A class with an associated type family and a method, for a
 -- declaration quote in a splice of this module.
