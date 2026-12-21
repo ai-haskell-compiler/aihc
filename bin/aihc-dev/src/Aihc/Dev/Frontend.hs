@@ -216,6 +216,7 @@ runFrontend options = do
             compileDebugSymbols = False,
             compileInfoTableMap = False,
             compileNoCode = True,
+            compileFlatRoot = Nothing,
             compileOptimization = defaultOptimizationLevel,
             compileTarget = target,
             compileCodeModel = Wasm.Static,
