@@ -5551,11 +5551,12 @@ registerAssociatedTypeFamily origin classParamNames classTyVars defaults familyD
     -- equation keeps an open meta-variable. Inside the class, a family
     -- kind variable with the name of a class parameter is that parameter.
     --
-    -- The check of the equation can already bind the kind argument to a
-    -- variable of the equation. A left side with no visible argument, as
-    -- @type Mzero = MzeroDef@ for @type Mzero :: m a@, has its kind
-    -- arguments in the place of the visible arguments, and the check binds
-    -- them as wildcards. Then the class parameter replaces that variable.
+    -- Only an open kind argument changes. The check of the equation can
+    -- already bind the kind argument to a variable of the equation. A left
+    -- side with no visible argument, as @type Mzero = MzeroDef@ for @type
+    -- Mzero :: m a@, has its kind arguments in the place of the visible
+    -- arguments, and the check binds them as wildcards. Then the class
+    -- parameter replaces that variable.
     bindClassKindArguments familyTyCon equation = do
       familyInfo <- lookupTyConByIdentity familyTyCon
       case (tciKindScheme <$> familyInfo, tfiiLeft equation) of
@@ -5572,7 +5573,10 @@ registerAssociatedTypeFamily origin classParamNames classTyVars defaults familyD
                 | tvUnique tyVar `elem` map tvUnique (tfiiTyVars equation) -> do
                     unifyKinds (tvKind classTyVar) (tvKind tyVar)
                     pure (Just (tvUnique tyVar, TcTyVar classTyVar))
-              _ -> Nothing <$ unifyKinds (TcTyVar classTyVar) zonked
+              TcMetaTv {} -> Nothing <$ unifyKinds (TcTyVar classTyVar) zonked
+              -- Another kind is a kind that the family or the class gave
+              -- already, and this step does not change it.
+              _ -> pure Nothing
           let substitution = Map.fromList replaced
           left <- applySubst substitution <$> zonkType (tfiiLeft equation)
           right <- applySubst substitution <$> zonkType (tfiiRight equation)
