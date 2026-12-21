@@ -3683,7 +3683,7 @@ simplifyApp env headExpr args =
     ExVar name
       | Just done <- Map.lookup name (spDone env) -> do
           modify' (\st -> st {ssCopied = MonoidMap.adjust (+ 1) name (ssCopied st)})
-          copy <- takeDone name done
+          copy <- takeDone env name done
           if null args
             then pure copy
             else do
@@ -8491,14 +8491,44 @@ freshenExpr expr = state (\st -> let (result, supply) = runState (renameExpr Map
 -- a fresh copy. A copy of each use made every move of the continuation of
 -- a bind in a @do@ block copy the rest of the block, so a block of n
 -- statements cost n^2.
-takeDone :: Name -> Expr -> SimplM Expr
-takeDone name done = do
+--
+-- A tidied program gives sibling scopes the same names. The use can be
+-- under a binder that has the same name as a binder of the right-hand
+-- side, such as a parameter of a sibling function. The right-hand side
+-- then gets fresh binders also at the first use. Without them, a binder of
+-- the copy hides the binder at the use. A beta reduction then puts the
+-- arguments of the use under the binder of the copy, and the binder
+-- captures a free name of an argument.
+takeDone :: Simpl -> Name -> Expr -> SimplM Expr
+takeDone env name done = do
   moved <- gets (Set.member name . ssMoved)
-  if moved
+  if moved || exprBindsName (`Map.member` teBinders (spEnv env)) done
     then freshenExpr done
     else do
       modify' (\st -> st {ssMoved = Set.insert name (ssMoved st)})
       pure done
+
+-- | Whether an expression has a binder with a name that the test accepts.
+exprBindsName :: (Name -> Bool) -> Expr -> Bool
+exprBindsName test = go
+  where
+    named = test . binderName
+    go expr =
+      case expr of
+        ExVar {} -> False
+        ExLit {} -> False
+        ExCoercion {} -> False
+        ExApp function argument -> go function || go argument
+        ExTyApp function _ -> go function
+        ExLam binder body -> named binder || go body
+        ExTyLam binder body -> named binder || go body
+        ExLet bind body -> named (bindBinder bind) || go (bindRhs bind) || go body
+        ExRec binds body -> any (\bind -> named (bindBinder bind) || go (bindRhs bind)) binds || go body
+        ExCase scrutinee binder alternatives -> go scrutinee || any named binder || any alternative alternatives
+        ExAbsurd scrutinee _ -> go scrutinee
+        ExCast body _ -> go body
+        ExForeignCall _ _ arguments -> any go arguments
+    alternative alt = any named (altTypeBinders alt) || any named (altBinders alt) || go (altRhs alt)
 
 -- | Start the walk of the body of a moved binder. No use has taken its
 -- right-hand side yet.

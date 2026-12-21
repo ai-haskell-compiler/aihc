@@ -1,0 +1,74 @@
+---
+extensions: []
+modules:
+- |
+  module Test (run) where
+  import GHC.Types (Bool (..))
+
+  data P = P Bool [Bool]
+
+  app :: (a -> b) -> a -> b
+  app f x = f x
+  {-# NOINLINE app #-}
+
+  run :: Bool -> Bool -> [Bool]
+  run c0 d0 = unP (go c0 d0)
+    where
+      unP (P a b) = a : b
+      cons a b = P a (app unP b)
+      go :: Bool -> Bool -> P
+      go c d = case c of
+        True -> cons d (go d c)
+        False -> P c []
+passes:
+- inline: {policy: shrink, phase: 0, rounds: 1}
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.c: :: ∀(a : sType). a → t[] a → t[] a;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cFalse :: tBool;
+    2.cLifted :: tLevity;
+    2.cTrue :: tBool;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tP :: sType {
+    pub 1.cP :: tBool → t[] tBool → tP
+  }
+
+  val 1.vapp noinline :: ∀(a : sType) (b : sType). (a → b) → a → b
+    = Λ(a : sType) (b : sType). λ(x : a → b) (y : a).
+      x y
+
+  pub val 1.vrun :: tBool → tBool → t[] tBool
+    = λ(x : tBool) (y : tBool).
+      let unP : tP → t[] tBool =
+        λ(x{1} : tP).
+          let! cP (a : tBool) (b : t[] tBool) = x{1};
+          c: @tBool a b;
+      rec {
+        go : tBool → tBool → tP =
+          λ(x{1} : tBool) (y{1} : tBool).
+            case x{1} of {
+              cTrue →
+                cP y{1} (vapp @tP @(t[] tBool) unP (go y{1} x{1}));
+              cFalse →
+                cP x{1} (c[] @tBool)
+            }
+      } in
+      unP (go x y)
+status: pass
+reason: The functions cons and go are siblings, and their parameters have the same names. The one call of cons moves its body to the call in go. The moved body gets fresh binders, so that its parameters do not capture the parameters of go in the arguments of the call.
