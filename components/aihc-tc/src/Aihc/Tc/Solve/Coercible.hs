@@ -119,16 +119,15 @@ givenRewrites family givens =
 solveCoercibleWith :: [(TcType, TcType)] -> TyCon -> [Pred] -> (TcType -> TcType -> TcM Bool) -> TcType -> TcType -> TcM Bool
 solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft wantedRight = do
   edges <- mapM normalizeEdge [(left, right) | ClassPred className [left, right] <- givens, className == coercibleClass]
-  -- The first pass does not unify a meta variable at a representational
-  -- position. A nominal position can then give the variable its type, as
-  -- @MinQueue b@ against @MinQueue (Down a)@ does. The second pass permits
-  -- the unification that the first pass did not do.
-  waited <- go True edges [] False wantedLeft wantedRight
-  if waited then pure True else go False edges [] False wantedLeft wantedRight
+  -- The solver does not unify a meta variable at a representational
+  -- position, as in GHC. Only a nominal position gives the variable its
+  -- type, as @MinQueue b@ against @MinQueue (Down a)@ does. Otherwise the
+  -- wanted waits until other constraints give the variable its type.
+  go edges [] False wantedLeft wantedRight
   where
     normalizeEdge (left, right) = (,) <$> normalize left <*> normalize right
     normalize = reduceTypeFamilies . applyGivenSubst givenRewriteList <=< reduceTypeFamilies <=< zonkType
-    go wait edges visited nested rawLeft rawRight = do
+    go edges visited nested rawLeft rawRight = do
       left <- normalize rawLeft
       right <- normalize rawRight
       if left == right || (left, right) `elem` edges || (right, left) `elem` edges
@@ -136,17 +135,17 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
         else
           if length visited >= 100 || (left, right) `elem` visited
             then pure False
-            else shapes wait edges ((left, right) : visited) nested left right
+            else shapes edges ((left, right) : visited) nested left right
     -- Two polytypes, as the fields of @newtype Throw e = MkThrow (forall
     -- a. Eff e a)@ at two types, have the same representation when their
     -- bodies have it under one binder, as in GHC.
-    shapes wait edges visited nested (TcForAllTy leftBinder leftBody) (TcForAllTy rightBinder rightBody)
+    shapes edges visited nested (TcForAllTy leftBinder leftBody) (TcForAllTy rightBinder rightBody)
       | tvKind leftBinder == tvKind rightBinder =
-          go wait edges visited nested leftBody (applySubst (Map.singleton (tvUnique rightBinder) (TcTyVar leftBinder)) rightBody)
+          go edges visited nested leftBody (applySubst (Map.singleton (tvUnique rightBinder) (TcTyVar leftBinder)) rightBody)
     -- A promoted data constructor has nominal kind arguments and
     -- representational value arguments, as in GHC. The givens @Coercible r
     -- r'@ and @Coercible rs rs'@ solve @Coercible (r ': rs) (r' ': rs')@.
-    shapes wait edges visited _ left right
+    shapes edges visited _ left right
       | Just (constructor, kindArguments, arguments) <- promotedApplication left,
         Just (constructor', kindArguments', arguments') <- promotedApplication right,
         constructor == constructor',
@@ -154,17 +153,17 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
         length arguments == length arguments' = do
           kindsEqual <- and <$> zipWithM nominal kindArguments kindArguments'
           if kindsEqual
-            then and <$> zipWithM (go wait edges visited True) arguments arguments'
+            then and <$> zipWithM (go edges visited True) arguments arguments'
             else pure False
     -- Both parameters of the arrow are representational, as in GHC. This
     -- is also true for a partial arrow: @Coercible a b@ solves
     -- @Coercible ((->) a) ((->) b)@.
-    shapes wait edges visited _ left right
+    shapes edges visited _ left right
       | Just arguments <- arrowApplication left,
         Just arguments' <- arrowApplication right,
         length arguments == length arguments' =
-          and <$> zipWithM (go wait edges visited True) arguments arguments'
-    shapes wait edges visited nested leftType@(TcTyCon left args) rightType@(TcTyCon right args')
+          and <$> zipWithM (go edges visited True) arguments arguments'
+    shapes edges visited nested leftType@(TcTyCon left args) rightType@(TcTyCon right args')
       | left == right,
         length args == length args' = do
           -- A data family has nominal parameters, but two of its
@@ -173,7 +172,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
           family <- isDataFamily left
           unwrapped <- if family then unwrapEither leftType rightType else pure Nothing
           case unwrapped of
-            Just (leftInner, rightInner) -> go wait edges visited nested leftInner rightInner
+            Just (leftInner, rightInner) -> go edges visited nested leftInner rightInner
             Nothing -> do
               saved <- lift get
               decomposed <- decompose
@@ -187,7 +186,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
                   lift (put saved)
                   inner <- unwrapEither leftType rightType
                   case inner of
-                    Just (leftInner, rightInner) -> go wait edges visited nested leftInner rightInner
+                    Just (leftInner, rightInner) -> go edges visited nested leftInner rightInner
                     Nothing -> overApplied
       where
         -- A type family applied to more arguments than its arity, as
@@ -201,16 +200,16 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
             (Just (leftFunction, leftArgument), Just (rightFunction, rightArgument))
               | isFamily left,
                 leftArgument == rightArgument ->
-                  go wait edges visited True leftFunction rightFunction
+                  go edges visited True leftFunction rightFunction
             _ -> pure False
-        decompose = decomposeArguments wait edges visited left args args'
+        decompose = decomposeArguments edges visited left args args'
     -- A partial application of a poly-kinded type constructor keeps its
     -- kind arguments, so it is an application spine, as @Strategy \@k m f n
     -- z@. Its arguments have the roles of the parameters, as in a saturated
     -- application. Thus a phantom parameter accepts any two arguments. A
     -- failed decomposition does not keep its unifications, and the general
     -- rules below try the pair.
-    shapes wait edges visited nested left right
+    shapes edges visited nested left right
       | (TcKindedTyCon constructor kindArguments, arguments@(_ : _)) <- collectTypeApplications left,
         (TcKindedTyCon constructor' kindArguments', arguments') <- collectTypeApplications right,
         constructor == constructor',
@@ -219,16 +218,16 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
         length arguments == length arguments' = do
           saved <- lift get
           kindsEqual <- and <$> zipWithM nominal kindArguments kindArguments'
-          decomposed <- if kindsEqual then decomposeArguments wait edges visited constructor arguments arguments' else pure False
+          decomposed <- if kindsEqual then decomposeArguments edges visited constructor arguments arguments' else pure False
           if decomposed
             then pure True
             else do
               lift (put saved)
-              general wait edges visited nested left right
-    shapes wait edges visited nested left right = general wait edges visited nested left right
+              general edges visited nested left right
+    shapes edges visited nested left right = general edges visited nested left right
     -- Decompose two applications of a data type by the roles of its
     -- parameters.
-    decomposeArguments wait edges visited constructor arguments arguments' =
+    decomposeArguments edges visited constructor arguments arguments' =
       and
         <$> sequence
           [ do
@@ -236,16 +235,16 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
               representational <- Roles.isRepresentationParameter solverRoleFacts constructor index
               if
                 | phantom -> phantomPair argument argument'
-                | representational -> go wait edges visited True argument argument'
+                | representational -> go edges visited True argument argument'
                 | otherwise -> nominal argument argument'
           | (index, (argument, argument')) <- zip [0 ..] (zip arguments arguments')
           ]
-    general wait edges visited nested left right = do
+    general edges visited nested left right = do
       leftRepresentation <- representation left
       rightRepresentation <- representation right
       case (leftRepresentation, rightRepresentation) of
-        (Just inner, _) -> go wait edges visited nested inner right
-        (_, Just inner) -> go wait edges visited nested left inner
+        (Just inner, _) -> go edges visited nested inner right
+        (_, Just inner) -> go edges visited nested left inner
         -- Two applications to the same argument have the same
         -- representation when their functions have it, as in GHC:
         -- @Coercible f g@ solves @Coercible (f x) (g x)@. The argument
@@ -254,30 +253,30 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
           | Just (leftFunction, leftArgument) <- splitApplication left,
             Just (rightFunction, rightArgument) <- splitApplication right,
             leftArgument == rightArgument -> do
-              functions <- go wait edges visited True leftFunction rightFunction
-              if functions then pure True else viaGiven wait edges visited nested left right
+              functions <- go edges visited True leftFunction rightFunction
+              if functions then pure True else viaGiven edges visited nested left right
         -- The wanted that the caller solves is in its visited list, so
         -- the callback does not loop on it.
         _
           | hasRigidHead left || hasRigidHead right -> do
               solved <- solveNested left right
-              if solved then pure True else viaGiven wait edges visited nested left right
-        _ -> viaGiven wait edges visited nested left right
+              if solved then pure True else viaGiven edges visited nested left right
+        _ -> viaGiven edges visited nested left right
     -- A @Coercible@ given with a type variable side rewrites that variable,
     -- as in GHC. With the given @Coercible a (M k v)@, the wanted
     -- @Coercible a (M t v)@ becomes @Coercible (M k v) (M t v)@, and a
     -- nominal parameter then gives @t ~ k@. A failed rewrite must not keep
     -- its unifications.
-    viaGiven wait edges visited nested left right = tryRewrites rewrites
+    viaGiven edges visited nested left right = tryRewrites rewrites
       where
         rewrites =
           [(other, right) | isRigid left, other <- endpoints left]
             <> [(left, other) | isRigid right, other <- endpoints right]
         endpoints ty = [other | (a, b) <- edges, other <- [b | a == ty] <> [a | b == ty]]
-        tryRewrites [] = fallback wait nested left right
+        tryRewrites [] = fallback nested left right
         tryRewrites ((left', right') : rest) = do
           saved <- lift get
-          solved <- go wait edges visited nested left' right'
+          solved <- go edges visited nested left' right'
           if solved
             then pure True
             else do
@@ -302,15 +301,16 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
         _ -> Nothing
     isRigid TcTyVar {} = True
     isRigid _ = False
-    -- A meta variable can become a newtype of a type constructor later, so
-    -- its pair with a type constructor must wait. A unification here can
-    -- bind a wrong type to it. This is also true for an application of a
-    -- meta variable: @m0 (v0 a)@ can become @R m (v a)@, which unwraps to
-    -- @Int -> m (v a)@. A unification of @m0 (v0 a)@ with @Int -> m (v
-    -- a)@ gives @m0 := (->) Int@, which is wrong.
-    fallback wait nested left right
-      | isMetaHeaded left && hasTyConHead right || isMetaHeaded right && hasTyConHead left = pure False
-      | wait && (isMeta left || isMeta right) = pure False
+    -- A meta variable at a representational position waits, as in GHC.
+    -- It can become a newtype later, so a unification here can bind a
+    -- wrong type to it. This is also true for an application of a meta
+    -- variable: @m0 (v0 a)@ can become @R m (v a)@, which unwraps to @Int
+    -- -> m (v a)@. A unification of @m0 (v0 a)@ with @Int -> m (v a)@
+    -- gives @m0 := (->) Int@, which is wrong. A wanted under a polytype
+    -- argument, as the @coerce@ of @isoF coerce coerce@, can meet the pair
+    -- before the result type of the application is known.
+    fallback nested left right
+      | isMetaHeaded left || isMetaHeaded right = pure False
       | nested = nominal left right
       -- Equal types have the same representation, so a chain of given
       -- equalities, as the @ctx ~ V@ of a GADT match, solves the pair.
@@ -329,11 +329,6 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
     isMetaHeaded ty = case ty of
       TcAppTy function _ -> isMetaHeaded function
       _ -> isMeta ty
-    hasTyConHead ty = case ty of
-      TcMetaTv {} -> False
-      TcTyVar {} -> False
-      TcAppTy function _ | isMetaHeaded function -> False
-      _ -> True
     -- Any type is correct at a phantom position. A meta variable there
     -- takes the type on the other side, so that it is not ambiguous.
     phantomPair left right
