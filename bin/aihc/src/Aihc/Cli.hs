@@ -10,9 +10,10 @@ import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuiltinTool (Hsc2hsLocator, Hsc2hsSource, hsc2hsSourceWithEnvironment, newHsc2hsLocator)
 import Aihc.Cli.Cache (runCache)
 import Aihc.Cli.Coverage (runCoverage)
+import Aihc.Cli.Flatten (runFlatten)
 import Aihc.Cli.Install (ModuleCompileConfig (..), runInstallWith)
 import Aihc.Cli.Link (runLinkExe)
-import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), NativeSplicePackage, PlanOptions (..), RunOptions (..), SpliceOptions (..), TestOptions (..), parseCommandIO)
+import Aihc.Cli.Options (BuildOptions (..), Command (..), FlattenOptions (..), InstallOptions (..), NativeSplicePackage, PlanOptions (..), RunOptions (..), SpliceOptions (..), TestOptions (..), parseCommandIO)
 import Aihc.Cli.Plan (runPlan)
 import Aihc.Cli.Repl (runReplWith)
 import Aihc.Cli.Run (runRun)
@@ -70,6 +71,10 @@ runCommand (CmdInstall splices warnings hsc2hs opts) = do
   locator <- hsc2hsLocator hsc2hs (planOffline (installPlanOptions opts))
   warnNativeSplices (spliceNativePackages splices)
   runInstallWith (withBuildTools (withHsc2hs locator . withWarningOptions warnings . withSpliceOptions splices)) opts
+runCommand (CmdFlatten splices warnings hsc2hs opts) = do
+  locator <- hsc2hsLocator hsc2hs (planOffline (installPlanOptions (flattenInstall opts)))
+  warnNativeSplices (spliceNativePackages splices)
+  runFlatten (withBuildTools (withHsc2hs locator . withWarningOptions warnings . withSpliceOptions splices)) opts
 runCommand (CmdLinkExe opts) = runLinkExe opts
 runCommand (CmdPlan opts) = runPlan opts
 runCommand (CmdRepl opts) = runReplWith (withBuildTools withSandboxedSplices) opts

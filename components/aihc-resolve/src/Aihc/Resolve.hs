@@ -60,6 +60,7 @@ module Aihc.Resolve
     moduleExportsWithOrigins,
     moduleExportKeys,
     lookupModuleExport,
+    modulesExporting,
     filterModuleExports,
     collectModuleExports,
     collectModuleExportsWithDeps,

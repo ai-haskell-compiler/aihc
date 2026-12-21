@@ -9,6 +9,7 @@ import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType, nameOccurrence)
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, typeResultFromTree)
+import Aihc.Th.Flatten (FlatScope (..), flattenModule)
 import Aihc.Th.Request (Request (..), RequestName (..), reportedFailure, requestFromTree)
 import Aihc.Th.Splices (Splice (..), SpliceRequest (..), SpliceResult (..), moduleSplices, replaceModuleSplices, spliceModuleText)
 import Aihc.Th.Wire (Tree (..), decodeTree)
@@ -52,7 +53,9 @@ tests =
       testCase "names a construct that it does not support" unsupportedTest,
       testCase "decodes the requests of a splice" requestTest,
       testCase "finds and replaces the splices of a module" splicesTest,
-      testCase "writes the splice module" spliceModuleTest
+      testCase "writes the splice module" spliceModuleTest,
+      testCase "writes the result of a splice as plain Haskell" flattenTest,
+      testCase "names a splice name that no module exports" flattenProblemTest
     ]
 
 -- | The message that the guest sent for @appE (varE (mkName "negate"))
@@ -1056,3 +1059,85 @@ infixTree left operator right = TreeNode "InfixE" [optional left, variable opera
 
 list :: [Tree] -> Tree
 list = foldr (\first rest -> TreeNode "(:)" [first, rest]) (TreeNode "[]" [])
+
+-- | The flat scope of a module @M@ of the package @m-1.0@. The Prelude and
+-- @GHC.Types@ export @Int@, @Dep@ exports @g@, and no module exports
+-- @hidden@.
+flatScope :: FlatScope
+flatScope =
+  FlatScope
+    { flatPackage = PackageId "m-1.0",
+      flatModule = "M",
+      flatExporters = \global ->
+        case globalNameText global of
+          "Int" -> ["Prelude", "GHC.Types"]
+          "g" -> ["Dep"]
+          _ -> [],
+      flatImplicitPrelude = True
+    }
+
+-- | A module with a declaration @x_1@, the result of a typed splice, and
+-- the declarations of a splice for:
+--
+-- > f :: Int -> Int
+-- > f x = g x
+--
+-- @Int@ and @g@ are bound to their modules, and @x@ is from @newName@.
+flatInput :: Text -> IO Module
+flatInput global = do
+  let (errors, modu) =
+        parseModule
+          defaultConfig
+          ( T.unlines
+              [ "module M where",
+                "import qualified GHC.Internal.TH.Lib as AihcQuoteLibrary",
+                "x_1 = ()",
+                "y = AihcQuoteLibrary.typedSpliceResult (e) (r)"
+              ]
+          )
+      bound space package home occurrence = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameG" [TreeNode space [], TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString home]]]
+      int = TreeNode "ConT" [bound "TcClsName" "aihc-prim-0.13.0" "GHC.Types" "Int"]
+      fresh = TreeNode "Name" [TreeNode "OccName" [TreeString "x"], TreeNode "NameU" [TreeInteger 5]]
+      tree =
+        list
+          [ TreeNode "SigD" [name "f", TreeNode "AppT" [TreeNode "AppT" [TreeNode "ArrowT" [], int], int]],
+            TreeNode
+              "FunD"
+              [ name "f",
+                list
+                  [ TreeNode
+                      "Clause"
+                      [ list [TreeNode "VarP" [fresh]],
+                        TreeNode "NormalB" [TreeNode "AppE" [TreeNode "VarE" [bound "VarName" "dep-1.0" "Dep.Internal" global], TreeNode "VarE" [fresh]]],
+                        list []
+                      ]
+                  ]
+              ]
+          ]
+  assertEqual "the parse errors" [] errors
+  case declarationsFromTree tree of
+    Right decls -> pure modu {moduleDecls = moduleDecls modu <> decls}
+    Left message -> assertFailure (T.unpack message)
+
+-- | The defects that the test finds: a name of a module that the module
+-- does not import has no import, a name from @newName@ gets a name that
+-- the module already has, the added import of the Prelude stops the
+-- implicit import of the Prelude, and the result of a typed splice keeps a
+-- function of the quote library of aihc.
+flattenTest :: IO ()
+flattenTest = do
+  modu <- flatInput "g"
+  assertEqual
+    "the flat module"
+    ( Right
+        "module M where import Prelude import qualified Dep as Flat.Dep import qualified Prelude as Flat.Prelude x_1 = () y = (r) f :: Flat.Prelude.Int -> Flat.Prelude.Int f x_2 = Flat.Dep.g x_2"
+    )
+    (render <$> flattenModule flatScope modu)
+
+flattenProblemTest :: IO ()
+flattenProblemTest = do
+  modu <- flatInput "hidden"
+  assertEqual
+    "the message"
+    (Left ["No module that the module can import exports hidden of the module Dep.Internal of the package dep-1.0."])
+    (render <$> flattenModule flatScope modu)
