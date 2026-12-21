@@ -172,6 +172,7 @@ import Aihc.Cli.StageReport
   ( Stage (..),
     UnitClock,
     UnitTimes,
+    addNativeStepTimes,
     addPassTimes,
     addStageTime,
     markStageReused,
@@ -210,6 +211,7 @@ import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Resolve qualified as Lir
 import Aihc.Llvm.Lir qualified as Llvm
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), WasmSysroot (..), backendArchiver, backendCompiler, cxxStandardLibraryArguments, defaultOptimizationLevel, filePrefixMapArguments, handwrittenCArguments, handwrittenCOverrideArguments, hostNativeTarget, llvmLto, llvmLtoArguments, nativeTargetHasFrameworks, nativeTargetStoreDirectory, optimizationArgument, renderOptimizationLevel, wasmSysroot, wasmSysrootArchives)
+import Aihc.Native.Emit (NativeStep, nativeStepName, newNativeSteps, readNativeSteps)
 import Aihc.PackagePlan
   ( BuildTool (..),
     DependencyVersions,
@@ -977,7 +979,10 @@ data BackendPhaseTimings = BackendPhaseTimings
     backendOptimizeNs :: !Word64,
     backendGrinNs :: !Word64,
     backendNativeNs :: !Word64,
-    backendOtherNs :: !Word64
+    backendOtherNs :: !Word64,
+    -- | The time of each step of the native stage, a part of
+    -- 'backendNativeNs'. It is empty when the build reports no timings.
+    backendNativeSteps :: !(Map.Map NativeStep Word64)
   }
 
 instance Semigroup BackendPhaseTimings where
@@ -987,11 +992,12 @@ instance Semigroup BackendPhaseTimings where
         backendOptimizeNs = backendOptimizeNs left + backendOptimizeNs right,
         backendGrinNs = backendGrinNs left + backendGrinNs right,
         backendNativeNs = backendNativeNs left + backendNativeNs right,
-        backendOtherNs = backendOtherNs left + backendOtherNs right
+        backendOtherNs = backendOtherNs left + backendOtherNs right,
+        backendNativeSteps = Map.unionWith (+) (backendNativeSteps left) (backendNativeSteps right)
       }
 
 instance Monoid BackendPhaseTimings where
-  mempty = BackendPhaseTimings 0 0 0 0 0
+  mempty = BackendPhaseTimings 0 0 0 0 0 Map.empty
 
 data PackageTaskContext = PackageTaskContext
   { taskModuleCompileConfig :: !ModuleCompileConfig,
@@ -5989,6 +5995,7 @@ runBackendUnit context runtime = do
       addStageTime clock StageGrin (backendGrinNs unitPhases)
       addStageTime clock StageNative (backendNativeNs unitPhases)
       addStageTime clock StageBackendOther (backendOtherNs unitPhases)
+      addNativeStepTimes clock [(nativeStepName step, ns) | (step, ns) <- Map.toList (backendNativeSteps unitPhases)]
       forM_ (compilePrintTimings config) $ \printTimings ->
         forM_ moduleTimes (printTimings . renderModuleFcTimes (packageIdText (packageId package)))
       when (isJust (compileTimingReport config)) $
@@ -6305,9 +6312,9 @@ desugarCheckedModules config verbose primIdentity interface outputPaths sourceFi
 -- and writes no timing report. See 'ModuleFcTimes'.
 compileUnitFcModules :: PackageId -> ModuleCompileConfig -> CapiStubOptions -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> [Fc.Program] -> PendingBackend -> IO (BackendPhaseTimings, [CapiStubOutput], [ModuleFcTimes])
 compileUnitFcModules primPackage config capiOptions verbose outputPaths interfaces pending = do
-  (optimizeNs, grinNs, nativeNs, moduleTimes) <-
+  (optimizeNs, grinNs, nativeNs, nativeSteps, moduleTimes) <-
     if lto
-      then pure (0, 0, 0, [])
+      then pure (0, 0, 0, Map.empty, [])
       else do
         -- With @--print-timings@, a full collection after each step gives
         -- the live heap. The time of these collections is not a part of
@@ -6354,7 +6361,7 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
           pure (fcModule {fcProgram = stripped}, ModuleFcTimes name graft passes (stripElapsed, stripLive))
         probed <- readIORef probeNs
         lowered <- compileFcModules primPackage config noLiveProbe verbose outputPaths Nothing optimized
-        pure (optimizeElapsed - min optimizeElapsed probed, lowerGrinNs lowered, lowerNativeNs lowered, times)
+        pure (optimizeElapsed - min optimizeElapsed probed, lowerGrinNs lowered, lowerNativeNs lowered, lowerNativeSteps lowered, times)
   -- The wrappers are part of the native phase: they are the last sources the
   -- backend writes for a unit. The finish of the package compiles the
   -- wrappers of all its modules together; see 'compileCapiWrappers'.
@@ -6365,7 +6372,8 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
           backendOptimizeNs = optimizeNs,
           backendGrinNs = grinNs,
           backendNativeNs = nativeNs + capiNs,
-          backendOtherNs = 0
+          backendOtherNs = 0,
+          backendNativeSteps = nativeSteps
         },
       capiOutputs,
       moduleTimes
@@ -6651,17 +6659,20 @@ data LowerTimings = LowerTimings
     lowerGrinLive :: !(Maybe Word64),
     lowerPointsToAnalysisLive :: !(Maybe Word64),
     lowerPointsToRewriteLive :: !(Maybe Word64),
-    lowerNativeLive :: !(Maybe Word64)
+    lowerNativeLive :: !(Maybe Word64),
+    -- | The time of each step of the native phase, a part of
+    -- 'lowerNativeNs'. It is empty when the build reports no timings.
+    lowerNativeSteps :: !(Map.Map NativeStep Word64)
   }
 
 -- | The times of two sets of modules add. The live heap of the sum is the
 -- larger one.
 instance Semigroup LowerTimings where
-  LowerTimings a b c d e f g h <> LowerTimings a' b' c' d' e' f' g' h' =
-    LowerTimings (a + a') (b + b') (c + c') (d + d') (max e e') (max f f') (max g g') (max h h')
+  LowerTimings a b c d e f g h i <> LowerTimings a' b' c' d' e' f' g' h' i' =
+    LowerTimings (a + a') (b + b') (c + c') (d + d') (max e e') (max f f') (max g g') (max h h') (Map.unionWith (+) i i')
 
 instance Monoid LowerTimings where
-  mempty = LowerTimings 0 0 0 0 Nothing Nothing Nothing Nothing
+  mempty = LowerTimings 0 0 0 0 Nothing Nothing Nothing Nothing Map.empty
 
 -- | Lower System FC modules to objects: GRIN, then Lir, then the object of
 -- the target. A module with no declarations gets an empty object. Returns
@@ -6684,8 +6695,10 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     codeGoal = if compileOptimization config == Os then Llvm.SmallCode else Llvm.FastCode
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
-    -- copies make the code larger.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config) (compileProfile config)
+    -- copies make the code larger. An @-O0@ build also does not copy the
+    -- fast paths of evaluation into each force site, because the copies
+    -- make the native stage slower. See 'Lower.lowerInlineForce'.
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileOptimization config /= O0) (compileDebugSymbols config) (compileProfile config)
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An
@@ -6706,9 +6719,11 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
             grinLive <- probe
             forM_ observeFc $ \observe -> observe plainProgram cpsProgram gcProgram
             nextHeapEra
-            (_, nativeElapsed) <- measureTime (writeModule name gcProgram)
+            steps <- if configTimesPasses config then Just <$> newNativeSteps stageClockNSec else pure Nothing
+            (_, nativeElapsed) <- measureTime (writeModule steps name gcProgram)
             nativeLive <- probe
-            pure (LowerTimings (grinElapsed - min grinElapsed probeNs) analysisNs rewriteNs nativeElapsed grinLive analysisLive rewriteLive nativeLive)
+            stepTimes <- maybe (pure []) readNativeSteps steps
+            pure (LowerTimings (grinElapsed - min grinElapsed probeNs) analysisNs rewriteNs nativeElapsed grinLive analysisLive rewriteLive nativeLive (Map.fromList stepTimes))
       pure $! total <> timings
 
     phaseOutput name program plainProgram cpsProgram gcProgram =
@@ -6723,10 +6738,10 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
             phaseLirSettings = lirSettings
           }
 
-    writeModule name gcProgram = do
+    writeModule steps name gcProgram = do
       let paths = outputPaths name
       createDirectoryIfMissing True (takeDirectory (outputObjectPath paths))
-      wroteSource <- compileGrinToFor (compileCodeModel config) parts (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
+      wroteSource <- compileGrinToFor (compileCodeModel config) parts steps (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
       when keepLir (verbose ("Write Lir: " <> T.unpack name))
       when wroteSource (verbose ("Write native source: " <> T.unpack name))
       when wroteSource $ do

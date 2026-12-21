@@ -95,12 +95,12 @@ writeLirObjectWith :: Bool -> Module -> FilePath -> IO ()
 writeLirObjectWith = Emit.writeLirObjectWith objectBackend
 
 -- | Consume each LIR item as GC-GRIN conversion completes it.
-writeGrinObjectWith :: Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+writeGrinObjectWith :: Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 writeGrinObjectWith = Emit.writeGrinObjectWith objectBackend
 
 -- | 'writeGrinObjectWith' in parts, on the given number of threads. See
 -- 'Emit.writeGrinObjectPartsWith'.
-writeGrinObjectPartsWith :: Bool -> ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+writeGrinObjectPartsWith :: Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 writeGrinObjectPartsWith = Emit.writeGrinObjectPartsWith objectBackend
 
 objectBackend :: Emit.ObjectBackend Amd64Statement Amd64Register Amd64LirError

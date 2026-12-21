@@ -1,30 +1,8 @@
-{-# LANGUAGE ImplicitParams #-}
-{-# LANGUAGE MagicHash #-}
-
+-- | This module re-exports "GHC.Internal.Err". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module GHC.Err
-  ( error,
-    errorWithoutStackTrace,
-    undefined,
+  ( module GHC.Internal.Err,
   )
 where
 
-import GHC.Exception (errorCallException, errorCallWithCallStackException)
-import GHC.Internal.Base (String)
-import GHC.Prim (raise#)
-import GHC.Stack.Types (HasCallStack)
-import GHC.Types (RuntimeRep, TYPE)
-
--- | Raise an 'ErrorCall' exception with a message and the call stack of the call site.
--- The program stops if it does not catch the exception.
-error :: forall (r :: RuntimeRep) (a :: TYPE r). (HasCallStack) => String -> a
-error message = raise# (errorCallWithCallStackException message ?callStack)
-
--- | Raise an 'ErrorCall' exception with a message.
--- It is the same as 'error', but it does not show the call stack.
-errorWithoutStackTrace :: forall (r :: RuntimeRep) (a :: TYPE r). String -> a
-errorWithoutStackTrace message = raise# (errorCallException message)
-
--- | A value that raises an 'ErrorCall' exception when the program evaluates it.
--- Use it as a placeholder for a missing value.
-undefined :: forall (r :: RuntimeRep) (a :: TYPE r). (HasCallStack) => a
-undefined = raise# (errorCallWithCallStackException "Prelude.undefined" ?callStack)
+import GHC.Internal.Err

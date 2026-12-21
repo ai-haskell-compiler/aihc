@@ -26,7 +26,7 @@ Then correct the failures on top of the refactor.
 | `generic-data-surgery-0.3.0.0` | `unsolved constraint Coercible (Lazify (Rep a) x) (Rep a x)` | tc | The `Coercible` solver does not use a given at a partial application | T4 |
 | `type-level-show-0.3.0` | `unsolved constraint SSymbol (ConsSymbol ch t0) ~ SSymbol (ConsSymbol ch "")` | tc | `ConsSymbol` has no improvement rule | T2 |
 | `typelevel-tools-yj-0.1.0.9` | `unsolved constraint Show (t a)` | tc | A branch with a contradictory given is not inaccessible | T1, T1b |
-| `type-of-html-1.6.2.0` | `FC generation failed: ... body: type still has a meta variable` | tc | A synonym body keeps an open kind meta of a use site | T9 |
+| `type-of-html-1.6.2.0` | `FC generation failed: ... body: type still has a meta variable` | tc | The stored body of a synonym is not zonked after the kind generalization | T9 |
 
 Two failures do not come from the type checker:
 `relational-query-HDBC` (Template Haskell) and part 1 of `proxied` (a core library).
@@ -246,7 +246,7 @@ This diagnostic has no syntax node, thus the error above.
 In `proxied`, the binder `a` is lost, and `@a` has no type variable.
 A use such as `theSize Int` also fails in the resolver: `unbound term name 'Int'`.
 
-### 4.7 T9: a synonym body keeps an open kind meta of a use site (type-of-html)
+### 4.7 T9: the stored body of a synonym keeps a solved meta (type-of-html)
 
 ```haskell
 {-# LANGUAGE DataKinds, PolyKinds, GADTs, KindSignatures #-}
@@ -262,14 +262,17 @@ main = pure ()
 
 Error: `FC generation failed: Main: body: type still has a meta variable`.
 With `type Get2 (k :: Attribute n g b) = GetAttributeName k`, the program passes.
-The body `GetAttributeName k` keeps its kind arguments (since #4422).
-These kind arguments are metas of the use site, and they also give the kind of `k`.
-`KindGeneralize.DeclarationKindMetas` generalizes only the metas that the declaration allocated.
-Thus the use-site metas stay open, and the stored body has them.
+The expansion of `GetAttributeName k` is the meta for `a` in the kind of `k`.
+`generalizeDeclarationKinds` makes this meta a kind variable of `Get2`.
+But the stored body is not zonked after this step.
+The later defaulting of kinds does not zonk a meta of a type, thus FC gets the meta.
+The first version of this section gave `tcsTrackedKindMetas` as the cause.
+A trace showed that the generalization solves the meta, thus that cause is not correct.
+The fix zonks the synonym bodies after the generalization.
 
 ## 5. The concepts that the type checker does not have
 
-### 5.1 Levels and an implication tree (T1, T9, and the earlier GADT branch work)
+### 5.1 Levels and an implication tree (T1 and the earlier GADT branch work)
 
 GHC gives each meta variable and each implication a level.
 An implication has a status: solved, unsolved, or insoluble.
@@ -284,12 +287,11 @@ AIHC has no levels. It uses other mechanisms for the same purposes:
   It finds the outer metas from the result type, the local binders, and the local terms.
   Then it tries `retryWithoutEscape` when a skolem escapes.
 - `tcsTrackedKindMetas` separates the metas of a declaration from the metas of a use site.
-  Generalization uses this set (T9).
+  Kind generalization and kind defaulting use this set.
 - `tcEnvGivenPredicates` is a reader list of givens.
   It is active during constraint generation and during the solve.
 - `Implication` has no nested implications and no status (T1).
 
-With levels, T9 becomes "generalize each open meta of the level of the declaration".
 With an implication status, T1 becomes "a contradictory given makes the implication insoluble".
 The earlier analysis (December 20) gave the same concept as finding 1.
 The GADT fixes #4403, #4405, #4418 and #4429 each changed the branch heuristics.
@@ -349,7 +351,7 @@ The December 20 analysis found that the `visibleDependentPred` marks also limit 
 | --- | --- | --- |
 | Table of built-in families | T2 | Small |
 | Visibility flag on the quantifier | T6 | Medium |
-| Levels and an implication tree with a status | T1, T9 | Large |
+| Levels and an implication tree with a status | T1 | Large |
 | One set of canonical givens, with roles and kind evidence | T3b, T4, T5 | Large |
 
 ## 6. Suggested order
@@ -359,7 +361,7 @@ The December 20 analysis found that the `visibleDependentPred` marks also limit 
    This is small and independent.
 2. `refactor(tc)`: levels on meta variables and on implications.
    Make generalization use the level and not `tcsTrackedKindMetas`.
-   Then correct T9 as a `fix(tc)`.
+   T9 does not need the levels: a zonk of the synonym bodies corrects it.
 3. `refactor(tc)`: a nested implication tree with a status.
    Replace `ctBranchGivens`, `ctBranchSkolems` and `ctBranchOuterMetas` with the tree and the levels.
    Then correct T1 as a `fix(tc)`.
