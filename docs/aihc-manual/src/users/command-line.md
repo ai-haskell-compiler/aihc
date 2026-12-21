@@ -197,10 +197,10 @@ A module has these lines:
 - `FC passes total`: the sum of the passes.
 - `strip FC interfaces`: the end of the passes and the removal of the imported bodies.
 
-Each line, but the total, also gives the live heap after the step, for example `(live heap 412.3 MiB)`.
+With one capability (`+RTS -N1 -RTS`), each line, but the total, also gives the live heap after the step, for example `(live heap 412.3 MiB)`.
 A full collection after each step gives this value.
-In a parallel build, the live heap is the heap of all the units that compile at that time.
-For a live heap of one module, use one capability: `+RTS -N1 -RTS`.
+With more capabilities, the build does no such collection, and the lines give no live heap.
+A full collection stops all the capabilities, thus it makes the steps of the other modules slower.
 
 The compiler forces the FC program after each step, so the time of a step does not include work of another step.
 The full collections are not part of the step times or of the optimize stage time.

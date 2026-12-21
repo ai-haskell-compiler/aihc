@@ -31,6 +31,7 @@ import NativeOnly (nativeAnswer)
 import MacroGate (gateSeven)
 import Gated (gatedValue)
 import Quasi (quasiLines)
+import Forms (importedModules, quoteForms)
 import Language.Haskell.TH.Syntax (Lift (..), Name (..), NameFlavour (..), mkNameG_tc, mkNameG_v, pkgString)
 
 -- A quote in a module that also has a do block in an operand of an infix
@@ -768,6 +769,34 @@ main = do
             TyConI (DataD _ list _ _ _ _) <- reify ''[]
             ConE true <- lift True
             lift (unit == ''(), list == ''[], unit == tupleTypeName 0, true == 'True))
+  -- A declaration quote gives a standalone kind signature, as GHC does.
+  -- The package singletons-base quotes a class with one.
+  putStrLn $(do
+               decls <-
+                 [d|
+                   type QuotedKinded :: Kind.Type -> Kind.Type
+                   data QuotedKinded a = QuotedKinded a
+                   |]
+               let form decl = case decl of
+                     KiSigD name _ -> "kind " <> nameBase name
+                     DataD {} -> "data"
+                     _ -> "other"
+               lift (unwords (map form decls)))
+  -- A quote gives a record pattern with no fields, as GHC does. The
+  -- package singletons-base quotes a pattern such as Just{}.
+  putStrLn $(do
+               lambda <- [| \x -> case x of { Just {} -> True; Nothing -> False } |]
+               let form expr = case expr of
+                     LamE _ (CaseE _ (Match (RecP name []) _ _ : _)) -> "record " <> nameBase name
+                     _ -> "other"
+               lift (form lambda))
+  -- A splice gives a constructor with no promotion mark. As in GHC, the
+  -- name is the constructor, not the type with the same name.
+  print (Proxy :: Proxy QuotedTwin)
+  -- Quotes with constructs that the quote change did not have before, and
+  -- the imports of a module from reifyModule.
+  quoteForms >>= putStrLn . unwords
+  print importedModules
 
 -- | A class with an associated type family and a method, for a
 -- declaration quote in a splice of this module.
@@ -796,3 +825,11 @@ builtinQuoteForm ty =
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
+
+-- | A type with a constructor of the same name.
+data Twin a = Twin a
+
+-- | The package singletons-th gives a promoted constructor as 'ConT' with
+-- the name of the constructor.
+type QuotedTwin :: Twin Bool
+type QuotedTwin = $(pure (AppT (ConT 'Twin) (PromotedT 'True)))

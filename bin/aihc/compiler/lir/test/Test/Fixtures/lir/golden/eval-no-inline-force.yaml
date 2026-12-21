@@ -1,0 +1,130 @@
+program: |
+  constructor Nothing/0 []
+  constructor Box/1 [IntRep]
+
+  global delayed = (F$delayed)
+
+  $delayed -> BoxedRep Lifted =
+    constant global-ref Nothing
+
+  $entry (value%1 :: BoxedRep Lifted) -> IntRep =
+    (ready%2 :: BoxedRep Lifted) <- eval @(BoxedRep Lifted) (value%1 :: BoxedRep Lifted)
+    case (ready%2 :: BoxedRep Lifted) as scrutinee%3 :: BoxedRep Lifted of
+      data Box (payload%4 :: IntRep) ->
+        constant (payload%4 :: IntRep)
+inline-force: false
+expected: |
+  extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
+
+  extern func @aihc_lir_continue_p(ptr, ptr, ptr, ptr, ptr)
+
+  extern func @aihc_lir_eval(ptr, ptr, ptr, ptr, ptr)
+
+  extern func @aihc_stack_grow(ptr, ptr, i64, ptr) -> ptr cc c
+
+  func @aihc_f_aihc_entry___sdelayed(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %thunk_4: ptr, %$cps_return_3: ptr) {
+  entry:
+    %header_word_5 = load i64 [%$cps_return_3] align 8 region stack
+    %info_word_6 = and i64 %header_word_5, -4
+    %header_7 = ptr.from_int %info_word_6
+    %entry_8 = load.invariant code [%header_7 + 16] align 1 word
+    %forward_11 = eq code %entry_8, null
+    br %forward_11, continue_slow_9, continue_enter_10
+
+  cold continue_slow_9:
+    tailcall @aihc_lir_continue_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_entry_Nothing)
+
+  continue_enter_10:
+    tailcall.indirect %entry_8(%hp_0, %$cps_return_3, %base_2, %$cps_return_3, @aihc_entry_Nothing) : (ptr, ptr, ptr, ptr, ptr)
+  }
+
+  func @aihc_f_aihc_entry___sentry(%hp_12: ptr, %sp_13: ptr, %base_14: ptr, %value_15: ptr, %$cps_return_16: ptr) {
+  entry:
+    %header_word_21 = load.dependent i64 [%value_15] region heap
+    %header_22 = ptr.from_int %header_word_21
+    %needs_eval_23 = load.invariant i8 [%header_22 + 36] align 1
+    %not_value_25 = ne i8 %needs_eval_23, 0
+    br %not_value_25, eval_slow_19(%header_word_21), eval_ready_18
+
+  eval_ready_18:
+    %inl0$payload_34 = load i64 [%value_15 + 8] align 8 region heap
+    %inl0$header_word_35 = load i64 [%$cps_return_16] align 8 region stack
+    %inl0$info_word_36 = and i64 %inl0$header_word_35, -4
+    %inl0$header_37 = ptr.from_int %inl0$info_word_36
+    %inl0$entry_38 = load.invariant code [%inl0$header_37 + 16] align 1 word
+    %inl0$forward_41 = eq code %inl0$entry_38, null
+    br %inl0$forward_41, inl0$continue_slow_39, inl0$continue_enter_40
+
+  eval_slow_19(%header_word_26: i64):
+    tailcall @aihc_lir_force_p(%hp_12, %sp_13, %base_14, %value_15, @aihc_lir_info_0, %$cps_return_16)
+
+  cold inl0$continue_slow_39:
+    tailcall @aihc_lir_continue_i(%hp_12, %sp_13, %base_14, %$cps_return_16, %inl0$payload_34)
+
+  inl0$continue_enter_40:
+    tailcall.indirect %inl0$entry_38(%hp_12, %$cps_return_16, %base_14, %$cps_return_16, %inl0$payload_34) : (ptr, ptr, ptr, ptr, i64)
+  }
+
+  func @aihc_f_aihc_entry___sentry__ucont(%hp_42: ptr, %sp_43: ptr, %base_44: ptr, %$cps_return_45: ptr, %ready_46: ptr) {
+  entry:
+    %payload_47 = load i64 [%ready_46 + 8] align 8 region heap
+    %header_word_48 = load i64 [%$cps_return_45] align 8 region stack
+    %info_word_49 = and i64 %header_word_48, -4
+    %header_50 = ptr.from_int %info_word_49
+    %entry_51 = load.invariant code [%header_50 + 16] align 1 word
+    %forward_54 = eq code %entry_51, null
+    br %forward_54, continue_slow_52, continue_enter_53
+
+  cold continue_slow_52:
+    tailcall @aihc_lir_continue_i(%hp_42, %sp_43, %base_44, %$cps_return_45, %payload_47)
+
+  continue_enter_53:
+    tailcall.indirect %entry_51(%hp_42, %$cps_return_45, %base_44, %$cps_return_45, %payload_47) : (ptr, ptr, ptr, ptr, i64)
+  }
+
+  data mut @aihc_entry_delayed align 8 = { ptr @aihc_lir_info_1, zero 8 }
+
+  data mut @aihc_entry_Nothing align 8 = { ptr @aihc_c_aihc_entry_Nothing_0 }
+
+  data @aihc_c_aihc_entry_Nothing_0 align 8 = { ptr @aihc_c_aihc_entry_Nothing_0, ptr null, code null, ptr null, i16 0, i8 0, i8 0, i8 0, i8 0, i16 0 }
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x01\x01" }
+
+  func @aihc_lir_info_0_e(%hp_55: ptr, %sp_56: ptr, %base_57: ptr, %object_58: ptr, %supplied_60: ptr) {
+  entry:
+    %stored_61 = load ptr [%object_58 + 8] align 8
+    tailcall @aihc_f_aihc_entry___sentry__ucont(%hp_55, %sp_56, %base_57, %stored_61, %supplied_60)
+  }
+
+  data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry__ucont, ptr @aihc_lir_bitmap_0, code @aihc_lir_info_0_e, ptr null, i16 1, i8 1, i8 1, i8 0, i8 1, i16 0 }
+
+  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00" }
+
+  data @aihc_lir_info_1 align 8 = { code @aihc_f_aihc_entry___sdelayed, ptr @aihc_lir_bitmap_1, code @aihc_f_aihc_entry___sdelayed, ptr null, i16 1, i8 0, i8 0, i8 1, i8 2, i16 65535 }
+
+  func @aihc_lir_force_p(%hp_62: ptr, %sp_63: ptr, %base_64: ptr, %value_65: ptr, %info_66: ptr, %field_67: ptr) {
+  entry:
+    %sp_68 = ptr.add %sp_63, 16
+    %sp_limit_69 = load ptr [%base_64 + 88] align 1 word
+    %stack_fits_70 = le.u ptr %sp_68, %sp_limit_69
+    br %stack_fits_70, stack_pushed_72(%sp_63, %sp_68, %field_67), stack_grow_71
+
+  cold stack_grow_71:
+    store ptr %hp_62, [%base_64 + 16] align 1 word
+    %result_73 = call @aihc_stack_grow(%base_64, %sp_63, 2, %field_67)
+    %sp_74 = ptr.add %result_73, 16
+    %parent_75 = ptr.add %result_73, -16
+    jump stack_pushed_72(%result_73, %sp_74, %parent_75)
+
+  stack_pushed_72(%frame_76: ptr, %sp_77: ptr, %parent_78: ptr):
+    store ptr %info_66, [%frame_76] align 8 region stack
+    store ptr %parent_78, [%frame_76 + 8] align 8 region stack
+    tailcall @aihc_lir_eval(%hp_62, %sp_77, %base_64, %value_65, %frame_76)
+  }
+status: pass
+reason: |
+  Without the copies of the evaluation fast paths (inline-force false, as at
+  -O0), the force site only tests the needs_eval byte. An object that is not
+  a value goes directly to the shared force helper. The site has no follow,
+  thunk, or owner blocks, and no direct entry of the thunk. The helper pushes
+  the frame and calls aihc_lir_eval, which does the work of the fast paths.

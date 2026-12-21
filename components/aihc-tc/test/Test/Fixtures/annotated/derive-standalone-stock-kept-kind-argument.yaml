@@ -1,0 +1,22 @@
+extensions:
+- DataKinds
+- GADTs
+- PolyKinds
+- KindSignatures
+- StandaloneDeriving
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, KindSignatures, StandaloneDeriving #-}
+  module Test where
+  import GHC.Prim.Show (Show)
+  import GHC.Types (Bool (..))
+  data Method (t :: Bool) where
+    M1 :: Method 'True
+  -- The kind of m has the kind variable t. The application SMethod m
+  -- keeps its kind argument.
+  data SMethod (m :: Method t) where
+    SM1 :: SMethod 'M1
+  deriving instance Show (SMethod m)
+typechecks: [true]
+reason: a standalone stock deriving accepts a head whose application keeps a kind argument
+status: pass

@@ -19,6 +19,7 @@ module Aihc.Cli.ModuleProvider
     newProviderCache,
     providerCacheForGraph,
     providerPackagesOf,
+    providerModuleNames,
     providerModuleOrigin,
     providerPackageRoot,
     providerInterfacePaths,
@@ -165,6 +166,10 @@ interfaceInstanceProviders interface =
   where
     first transform (left, right) = (transform left, right)
     tyConOrigin tyCon = (tyConPackageId tyCon, tyConModuleName tyCon)
+
+-- | The names of the modules that the dependency packages expose.
+providerModuleNames :: ModuleProvider -> [Text]
+providerModuleNames = Map.keys . providerModules
 
 -- | The dependency packages that expose a module of the name.
 providerPackagesOf :: ModuleProvider -> Text -> [Package]

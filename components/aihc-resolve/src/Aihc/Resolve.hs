@@ -60,6 +60,7 @@ module Aihc.Resolve
     moduleExportsWithOrigins,
     moduleExportKeys,
     lookupModuleExport,
+    modulesExporting,
     filterModuleExports,
     collectModuleExports,
     collectModuleExportsWithDeps,
@@ -1612,11 +1613,9 @@ resolveExpr expr =
     -- quote, as the names of an untyped expression quote.
     ETHTypedQuote inner ->
       R.ETHTypedQuote <$> withExpressionQuote True (resolveExpr inner)
-    -- The names of a declaration quote with only value bindings, type
-    -- signatures, instances, standalone deriving declarations, data
-    -- declarations, newtype declarations, data families, data instances,
-    -- classes, and fixity declarations have the
-    -- scope of the quote, as the names of an expression quote. The binders
+    -- The names of a declaration quote with only the declarations of
+    -- 'resolvedQuoteDecl' have the scope of the quote, as the names of an
+    -- expression quote. The binders
     -- of the quote are local to the quote, as the binders of a let. The
     -- change of the quote reads the resolutions. The body of a different
     -- declaration quote stays unresolved. But each splice in the body is an expression at the
@@ -1657,15 +1656,16 @@ resolveExpr expr =
       inner' <- withStaticOperand (resolveExpr inner)
       (`R.EStatic` inner') <$> exprSyntaxTermName "staticForm"
 
--- | Whether the resolver resolves a declaration of a declaration quote:
--- a value binding, a type signature, an instance, a standalone deriving
--- declaration, a data declaration, a newtype declaration, a data family,
--- a data instance, a type instance, or an inline pragma.
+-- | Whether the resolver resolves a declaration of a declaration quote.
+-- An implicit-parameter binding is not in the list, because a declaration
+-- group with it must not have other bindings. A pragma is only in the list
+-- when the resolver ignores it or reads it as a COMPLETE pragma.
 resolvedQuoteDecl :: Decl -> Bool
 resolvedQuoteDecl decl =
   case snd (peelDeclSpan decl) of
     DeclValue {} -> True
     DeclTypeSig {} -> True
+    DeclStandaloneKindSig {} -> True
     DeclInstance {} -> True
     DeclStandaloneDeriving {} -> True
     DeclData {} -> True
@@ -1675,13 +1675,24 @@ resolvedQuoteDecl decl =
     DeclTypeFamilyInst {} -> True
     DeclClass {} -> True
     DeclFixity {} -> True
-    DeclPragma pragma
-      | PragmaInline {} <- pragmaType pragma -> True
+    DeclTypeSyn {} -> True
+    DeclTypeFamilyDecl {} -> True
+    DeclTypeData {} -> True
+    DeclRoleAnnotation {} -> True
+    DeclDefault {} -> True
+    DeclPatSyn {} -> True
+    DeclPatSynSig {} -> True
+    DeclForeign {} -> True
+    DeclRules {} -> True
+    DeclPragma pragma ->
+      isJust (completePragmaNames (pragmaType pragma)) || ignoredPragma (pragmaType pragma)
     _ -> False
 
 -- | The local binders of the data declarations, the newtype declarations,
--- the data families, the data instances, and the classes of a declaration
--- quote: each type, each constructor, each record field, and each method.
+-- the type data declarations, the type synonyms, the type families, the
+-- data families, the data instances, the pattern synonyms, and the classes
+-- of a declaration quote: each type, each constructor, each record field,
+-- each pattern synonym, and each method.
 -- A data instance in an instance also gives local binders. The fixities
 -- that a class gives its methods are also in the scope.
 -- The declarations of the quote can use them.
@@ -1697,6 +1708,10 @@ allocateQuoteTypeBinders decls = do
         inner@DeclDataFamilyDecl {} -> binders fieldScope scope inner
         inner@DeclDataFamilyInst {} -> binders fieldScope scope inner
         inner@DeclClass {} -> binders fieldScope scope inner
+        inner@DeclTypeData {} -> binders fieldScope scope inner
+        inner@DeclTypeSyn {} -> binders fieldScope scope inner
+        inner@DeclTypeFamilyDecl {} -> binders fieldScope scope inner
+        inner@DeclPatSyn {} -> binders fieldScope scope inner
         DeclInstance instanceDecl ->
           foldM (binders fieldScope) scope (concatMap itemDataInstances (instanceDeclItems instanceDecl))
         _ -> pure scope
@@ -3889,6 +3904,13 @@ flattenInfixPattern = flattenInfix split
 resolveTypeConstructorUse :: TypePromotion -> Name -> ResolveM R.Name
 resolveTypeConstructorUse promotion name =
   case promotion of
+    -- A splice can give a data constructor with no promotion mark, as
+    -- singletons-th does for @SBox (Box n)@. As in GHC, the constructor
+    -- of its exact mark is the use, also if a type has the same name.
+    Unpromoted
+      | Just global <- exactTerm name -> do
+          sp <- currentSpan
+          resolveNameTo sp ResolutionNamespaceTerm (Found (EntityGlobal global)) name
     Unpromoted -> do
       sp <- currentSpan
       scope <- currentScope

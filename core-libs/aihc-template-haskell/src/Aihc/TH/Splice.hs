@@ -78,7 +78,7 @@ import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Marshal.Array (peekArray, withArrayLen)
 import Foreign.Ptr (Ptr, plusPtr)
 import Language.Haskell.TH.Quote (QuasiQuoter (..))
-import Language.Haskell.TH.Syntax (Bytes (..), Dec (..), DecidedStrictness, DocLoc, Exp, Extension, Fixity, Info (..), Loc (..), Name, Pat, Q, Quasi (..), Role, TySynEqn (..), Type (..), mkName, nameBase, nameModule, runIO, runQ, unTypeCode)
+import Language.Haskell.TH.Syntax (Bytes (..), Dec (..), DecidedStrictness, DocLoc, Exp, Extension, Fixity, Info (..), Loc (..), Module, ModuleInfo, Name, Pat, Q, Quasi (..), Role, TySynEqn (..), Type (..), mkName, nameBase, nameModule, runIO, runQ, unTypeCode)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Read (readMaybe)
 
@@ -166,6 +166,9 @@ data Request
   | -- | Give the type of a value or the kind of a type constructor. The
     -- reply is an @Either String Type@ value.
     ReifyType Name
+  | -- | Give the imports of a module. The reply is an @Either String
+    -- ModuleInfo@ value.
+    ReifyModule Module
   | -- | Give the source location of the splice. The reply is a 'Loc'
     -- value.
     Location
@@ -332,7 +335,7 @@ instance Quasi Splice where
           fail "Template Haskell failure"
   qReifyRoles name = Splice (askFacts "reifyRoles" (ReifyRoles name) :: IO [Role])
   qReifyAnnotations _ = unsupported "reifyAnnotations"
-  qReifyModule _ = unsupported "reifyModule"
+  qReifyModule target = Splice (askFacts "reifyModule" (ReifyModule target) :: IO ModuleInfo)
   qReifyConStrictness name =
     Splice (askFacts "reifyConStrictness" (ReifyConStrictness name) :: IO [DecidedStrictness])
   qLocation =

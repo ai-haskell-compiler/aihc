@@ -15,13 +15,13 @@ module GHC.Internal.Foldable
   )
 where
 
-import Data.Bool (Bool (..), (||))
-import Data.Either (Either (..))
+import GHC.Internal.Data.Bool (Bool (..), (||))
+import GHC.Internal.Data.Either (Either (..))
 import Data.Kind (Type)
 import Data.Proxy (Proxy (..))
 import Data.Semigroup.Internal (Dual (..), Monoid (..), Product (..), Semigroup (..), Sum (..))
-import GHC.Err (errorWithoutStackTrace)
-import GHC.Int (Int (..))
+import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Internal.Int (Int (..))
 import GHC.Internal.Base (Maybe (..), String, id, seq, (++), (.))
 import GHC.Internal.Base qualified as GHC.Base
 import GHC.Internal.Classes (Eq (..), Ord (..))

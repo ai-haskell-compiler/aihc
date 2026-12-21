@@ -18,6 +18,7 @@ module Aihc.Resolve.Scope
     moduleExportsWithOrigins,
     moduleExportKeys,
     lookupModuleExport,
+    modulesExporting,
     filterModuleExports,
     isTermNamespace,
     ModuleKey (..),
@@ -312,6 +313,22 @@ moduleExportKeys (ModuleExports byName _ _) =
 
 lookupModuleExport :: ModuleKey -> ModuleExports -> Maybe Exports
 lookupModuleExport key exports = Exports <$> lookupExportScope key exports
+
+-- | The modules that export a top-level entity. An export cannot change
+-- the name of an entity, thus a module exports the entity with its own
+-- name. The result is in the order of the module names.
+modulesExporting :: ModuleExports -> GlobalName -> [ModuleKey]
+modulesExporting (ModuleExports byName _ _) global =
+  [ ModuleKey package name
+  | (name, byPackage) <- MonoidMap.toList byName,
+    (package, scope) <- Map.toList byPackage,
+    Map.lookup (globalNameText global) (entities scope) == Just (EntityGlobal global)
+  ]
+  where
+    entities =
+      case globalNameNamespace global of
+        ResolutionNamespaceType -> scopeTypes
+        _ -> scopeTerms
 
 lookupExportScope :: ModuleKey -> ModuleExports -> Maybe Scope
 lookupExportScope (ModuleKey package name) (ModuleExports byName _ _) =

@@ -10,6 +10,7 @@ where
 import Aihc.Parser.Syntax (SourceSpan)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Error (TcErrorKind (..))
+import Aihc.Tc.Generalize (escapedSkolems)
 import Aihc.Tc.Generate.Pattern (PatternCheck (..))
 import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (metaVariables)
@@ -266,15 +267,13 @@ escapingSkolems skolems outerType = do
 -- through the result type of the branch, and through each meta variable
 -- of the enclosing scope that the branch fixed: in @\k -> case b of MkBox
 -- v -> k v@, the branch gives the lambda binder @k@ the type @a -> r@ with
--- the existential @a@. The binders in scope whose types still had a meta
--- variable hold each such meta variable.
+-- the existential @a@. The branch has a deeper level than such a meta
+-- variable, thus 'writeMetaTv' records the escape of @a@.
 rejectEscapingPatternType :: Maybe SourceSpan -> [TyVarId] -> TcType -> TcM ()
 rejectEscapingPatternType sourceSpan skolems outerType = do
   zonkedOuterType <- zonkType outerType
-  environment <- getMetaTermEnv
-  environmentTypes <-
-    mapM zonkType [ty | TcMonoIdBinder ty <- Map.elems environment, typeMentionsMeta ty]
-  let escaping = filter (\skolem -> any (typeMentionsTyVar skolem) (zonkedOuterType : environmentTypes)) skolems
+  escapedThroughMetas <- escapedSkolems skolems
+  let escaping = filter (\skolem -> typeMentionsTyVar skolem zonkedOuterType || skolem `elem` escapedThroughMetas) skolems
   unless (null escaping) $
     emitError
       sourceSpan

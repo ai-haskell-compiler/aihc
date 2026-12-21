@@ -9,6 +9,7 @@ import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType, nameOccurrence)
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, typeResultFromTree)
+import Aihc.Th.Flatten (FlatScope (..), flattenModule)
 import Aihc.Th.Request (Request (..), RequestName (..), reportedFailure, requestFromTree)
 import Aihc.Th.Splices (Splice (..), SpliceRequest (..), SpliceResult (..), moduleSplices, replaceModuleSplices, spliceModuleText)
 import Aihc.Th.Wire (Tree (..), decodeTree)
@@ -48,10 +49,13 @@ tests =
       testCase "converts a view pattern" viewPatternTest,
       testCase "converts a negative literal pattern" negativeLiteralPatternTest,
       testCase "converts a field selection and a projection" recordDotTest,
+      testCase "converts the constructs of a total conversion" totalTest,
       testCase "names a construct that it does not support" unsupportedTest,
       testCase "decodes the requests of a splice" requestTest,
       testCase "finds and replaces the splices of a module" splicesTest,
-      testCase "writes the splice module" spliceModuleTest
+      testCase "writes the splice module" spliceModuleTest,
+      testCase "writes the result of a splice as plain Haskell" flattenTest,
+      testCase "names a splice name that no module exports" flattenProblemTest
     ]
 
 -- | The message that the guest sent for @appE (varE (mkName "negate"))
@@ -642,14 +646,27 @@ typeFamilyTest = do
               "ClosedTypeFamilyD"
               [ TreeNode "TypeFamilyHead" [name "Id", list [], TreeNode "NoSig" [], TreeNode "Nothing" []],
                 list [TreeNode "TySynEqn" [TreeNode "Nothing" [], TreeNode "AppT" [TreeNode "ConT" [name "Id"], TreeNode "VarT" [unique "a"]], TreeNode "VarT" [name "a"]]]
+              ],
+            -- A plain variable of the left side is a variable of the
+            -- equation. A unique variable with the same occurrence name
+            -- does not capture it.
+            TreeNode
+              "TySynInstD"
+              [ TreeNode
+                  "TySynEqn"
+                  [ TreeNode "Nothing" [],
+                    TreeNode "AppT" [TreeNode "AppT" [TreeNode "ConT" [name "F"], TreeNode "VarT" [name "m"]], TreeNode "VarT" [unique "m"]],
+                    TreeNode "AppT" [TreeNode "AppT" [TreeNode "ConT" [name "G"], TreeNode "VarT" [name "m"]], TreeNode "VarT" [unique "m"]]
+                  ]
               ]
           ]
   assertEqual
-    "a type family head, a data family head, and an equation with unique binders"
+    "a type family head, a data family head, and equations with unique binders"
     ( Right
         [ "type family Pick (k#u0 :: Type) = (r#u0 :: k#u0) | r#u0 -> k#u0",
           "data family Box (k#u0 :: Type) :: k#u0 -> Type",
-          "type family Id where Id a#u0 = a#u0"
+          "type family Id where Id a#u0 = a#u0",
+          "type instance F m m#u0 = G m m#u0"
         ]
     )
     (map render <$> declarationsFromTree uniqueTree)
@@ -857,13 +874,79 @@ unsupportedTest = do
     (Right (EVar "x#u7"))
     (expressionFromTree (TreeNode "VarE" [TreeNode "Name" [TreeNode "OccName" [TreeString "x"], TreeNode "NameU" [TreeInteger 7]]]))
   assertEqual
-    "a name that is bound to a position in the source"
-    (Left "The compiler does not support the name flavour NameL in a splice result.")
-    (expressionFromTree (TreeNode "VarE" [TreeNode "Name" [TreeNode "OccName" [TreeString "x"], TreeNode "NameL" [TreeInteger 1]]]))
+    "a forall in an expression"
+    (Left "The compiler does not support the expression ForallE in a splice result.")
+    (expressionFromTree (TreeNode "ForallE" [list [], variable "x"]))
+
+-- | The constructs that the conversion did not have before. Each package
+-- in a comment failed with a message of 'unsupportedTest' before.
+totalTest :: IO ()
+totalTest = do
+  let apply function argument = TreeNode "AppT" [function, argument]
+      constructor text = TreeNode "ConT" [name text]
+      variableType text = TreeNode "VarT" [name text]
+      wildcard = TreeNode "WildCardT" []
+      expression' = fmap render . expressionFromTree
+      type' = fmap render . typeResultFromTree
+      declarations' = fmap (map render) . declarationsFromTree . list
+  -- fcf-family applies a wildcard to a type.
+  assertEqual "an applied wildcard" (Right "Eval ((_) a)") (type' (apply (constructor "Eval") (apply wildcard (variableType "a"))))
   assertEqual
-    "a static expression"
-    (Left "The compiler does not support the expression StaticE in a splice result.")
-    (expressionFromTree (TreeNode "StaticE" [variable "x"]))
+    "a chain of operators with no fixity"
+    (Right "a :+ b :* c")
+    (type' (TreeNode "UInfixT" [TreeNode "UInfixT" [variableType "a", name ":+", variableType "b"], name ":*", variableType "c"]))
+  assertEqual "an unboxed tuple type" (Right "(# a, b #)") (type' (apply (apply (TreeNode "UnboxedTupleT" [TreeInteger 2]) (variableType "a")) (variableType "b")))
+  assertEqual "a function type with a multiplicity" (Right "a %m -> b") (type' (apply (apply (apply (TreeNode "MulArrowT" []) (variableType "m")) (variableType "a")) (variableType "b")))
+  assertEqual "an implicit parameter type" (Right "(?x :: Int)") (type' (TreeNode "ImplicitParamT" [TreeString "x", constructor "Int"]))
+  assertEqual
+    "a name that is local to the compiler"
+    (Right (EVar "x#l1"))
+    (expressionFromTree (TreeNode "VarE" [TreeNode "Name" [TreeNode "OccName" [TreeString "x"], TreeNode "NameL" [TreeInteger 1]]]))
+  assertEqual "a static expression" (Right "static x") (expression' (TreeNode "StaticE" [variable "x"]))
+  assertEqual "an overloaded label" (Right "#field") (expression' (TreeNode "LabelE" [TreeString "field"]))
+  assertEqual "an implicit parameter" (Right "?x") (expression' (TreeNode "ImplicitParamVarE" [TreeString "x"]))
+  assertEqual "an unboxed sum" (Right "(# | x #)") (expression' (TreeNode "UnboxedSumE" [variable "x", TreeInteger 2, TreeInteger 2]))
+  assertEqual
+    "a pattern with a type argument and a chain of operators with no fixity"
+    (Right "f (Proxy @a) (x : y : z) = x")
+    ( fmap mconcat
+        ( declarations'
+            [ TreeNode
+                "FunD"
+                [ name "f",
+                  list
+                    [ TreeNode
+                        "Clause"
+                        [ list
+                            [ TreeNode "ConP" [name "Proxy", list [variableType "a"], list []],
+                              TreeNode "UInfixP" [TreeNode "VarP" [name "x"], name ":", TreeNode "UInfixP" [TreeNode "VarP" [name "y"], name ":", TreeNode "VarP" [name "z"]]]
+                            ],
+                          TreeNode "NormalB" [variable "x"],
+                          list []
+                        ]
+                    ]
+                ]
+            ]
+        )
+    )
+  -- cairo-image and glib-stopgap give a pattern synonym and its signature.
+  assertEqual
+    "a pattern synonym and its signature"
+    (Right ["pattern P :: Int", "pattern P = 1"])
+    ( declarations'
+        [ TreeNode "PatSynSigD" [name "P", constructor "Int"],
+          TreeNode "PatSynD" [name "P", TreeNode "PrefixPatSyn" [list []], TreeNode "ImplBidir" [], TreeNode "LitP" [TreeNode "IntegerL" [TreeInteger 1]]]
+        ]
+    )
+  assertEqual
+    "a role annotation, a default declaration, and a type data declaration"
+    (Right ["type role T nominal _", "default (Integer)", "type data D = A"])
+    ( declarations'
+        [ TreeNode "RoleAnnotD" [name "T", list [TreeNode "NominalR" [], TreeNode "InferR" []]],
+          TreeNode "DefaultD" [list [constructor "Integer"]],
+          TreeNode "TypeDataD" [name "D", list [], TreeNode "Nothing" [], list [TreeNode "NormalC" [name "A", list []]]]
+        ]
+    )
 
 -- | A module with a splice in each position that matters: with and
 -- without parentheses, in a quote, in the body of a splice, and in the
@@ -945,6 +1028,7 @@ spliceModuleTest = do
             spliceRequestPragmas = [EnableExtension TemplateHaskell],
             spliceRequestEnabledExtensions = [TemplateHaskell],
             spliceRequestImports = take 1 (moduleImports modu),
+            spliceRequestModuleImports = [],
             spliceRequestPackageFiles = mempty,
             spliceRequestOwnModules = [],
             spliceRequestUnavailableImports = [],
@@ -975,3 +1059,85 @@ infixTree left operator right = TreeNode "InfixE" [optional left, variable opera
 
 list :: [Tree] -> Tree
 list = foldr (\first rest -> TreeNode "(:)" [first, rest]) (TreeNode "[]" [])
+
+-- | The flat scope of a module @M@ of the package @m-1.0@. The Prelude and
+-- @GHC.Types@ export @Int@, @Dep@ exports @g@, and no module exports
+-- @hidden@.
+flatScope :: FlatScope
+flatScope =
+  FlatScope
+    { flatPackage = PackageId "m-1.0",
+      flatModule = "M",
+      flatExporters = \global ->
+        case globalNameText global of
+          "Int" -> ["Prelude", "GHC.Types"]
+          "g" -> ["Dep"]
+          _ -> [],
+      flatImplicitPrelude = True
+    }
+
+-- | A module with a declaration @x_1@, the result of a typed splice, and
+-- the declarations of a splice for:
+--
+-- > f :: Int -> Int
+-- > f x = g x
+--
+-- @Int@ and @g@ are bound to their modules, and @x@ is from @newName@.
+flatInput :: Text -> IO Module
+flatInput global = do
+  let (errors, modu) =
+        parseModule
+          defaultConfig
+          ( T.unlines
+              [ "module M where",
+                "import qualified GHC.Internal.TH.Lib as AihcQuoteLibrary",
+                "x_1 = ()",
+                "y = AihcQuoteLibrary.typedSpliceResult (e) (r)"
+              ]
+          )
+      bound space package home occurrence = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameG" [TreeNode space [], TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString home]]]
+      int = TreeNode "ConT" [bound "TcClsName" "aihc-prim-0.13.0" "GHC.Types" "Int"]
+      fresh = TreeNode "Name" [TreeNode "OccName" [TreeString "x"], TreeNode "NameU" [TreeInteger 5]]
+      tree =
+        list
+          [ TreeNode "SigD" [name "f", TreeNode "AppT" [TreeNode "AppT" [TreeNode "ArrowT" [], int], int]],
+            TreeNode
+              "FunD"
+              [ name "f",
+                list
+                  [ TreeNode
+                      "Clause"
+                      [ list [TreeNode "VarP" [fresh]],
+                        TreeNode "NormalB" [TreeNode "AppE" [TreeNode "VarE" [bound "VarName" "dep-1.0" "Dep.Internal" global], TreeNode "VarE" [fresh]]],
+                        list []
+                      ]
+                  ]
+              ]
+          ]
+  assertEqual "the parse errors" [] errors
+  case declarationsFromTree tree of
+    Right decls -> pure modu {moduleDecls = moduleDecls modu <> decls}
+    Left message -> assertFailure (T.unpack message)
+
+-- | The defects that the test finds: a name of a module that the module
+-- does not import has no import, a name from @newName@ gets a name that
+-- the module already has, the added import of the Prelude stops the
+-- implicit import of the Prelude, and the result of a typed splice keeps a
+-- function of the quote library of aihc.
+flattenTest :: IO ()
+flattenTest = do
+  modu <- flatInput "g"
+  assertEqual
+    "the flat module"
+    ( Right
+        "module M where import Prelude import qualified Dep as Flat.Dep import qualified Prelude as Flat.Prelude x_1 = () y = (r) f :: Flat.Prelude.Int -> Flat.Prelude.Int f x_2 = Flat.Dep.g x_2"
+    )
+    (render <$> flattenModule flatScope modu)
+
+flattenProblemTest :: IO ()
+flattenProblemTest = do
+  modu <- flatInput "hidden"
+  assertEqual
+    "the message"
+    (Left ["No module that the module can import exports hidden of the module Dep.Internal of the package dep-1.0."])
+    (render <$> flattenModule flatScope modu)

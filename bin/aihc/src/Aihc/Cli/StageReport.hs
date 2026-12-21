@@ -12,6 +12,7 @@ module Aihc.Cli.StageReport
     newUnitClock,
     addStageTime,
     addPassTimes,
+    addNativeStepTimes,
     markStageReused,
     timeStage,
     stageClockNSec,
@@ -75,6 +76,9 @@ data ClockState = ClockState
     -- | The time of each System FC pass, summed over the modules of the
     -- unit.
     clockPasses :: !(Map Text Word64),
+    -- | The time of each step of the native stage, summed over the modules
+    -- of the unit.
+    clockNativeSteps :: !(Map Text Word64),
     -- | The stages that reused their artifacts and did no work.
     clockReused :: !(Set Stage)
   }
@@ -84,7 +88,7 @@ data ClockState = ClockState
 newtype UnitClock = UnitClock (IORef ClockState)
 
 newUnitClock :: IO UnitClock
-newUnitClock = UnitClock <$> newIORef (ClockState Map.empty Map.empty Set.empty)
+newUnitClock = UnitClock <$> newIORef (ClockState Map.empty Map.empty Map.empty Set.empty)
 
 addStageTime :: UnitClock -> Stage -> Word64 -> IO ()
 addStageTime (UnitClock ref) stage nanoseconds =
@@ -95,6 +99,11 @@ addStageTime (UnitClock ref) stage nanoseconds =
 addPassTimes :: UnitClock -> [(Text, Word64)] -> IO ()
 addPassTimes (UnitClock ref) passes =
   atomicModifyIORef' ref (\state -> (state {clockPasses = Map.unionWith (+) (clockPasses state) (Map.fromListWith (+) passes)}, ()))
+
+-- | Add the time of each native step of the modules of a unit.
+addNativeStepTimes :: UnitClock -> [(Text, Word64)] -> IO ()
+addNativeStepTimes (UnitClock ref) steps =
+  atomicModifyIORef' ref (\state -> (state {clockNativeSteps = Map.unionWith (+) (clockNativeSteps state) (Map.fromListWith (+) steps)}, ()))
 
 markStageReused :: UnitClock -> Stage -> IO ()
 markStageReused (UnitClock ref) stage =
@@ -153,7 +162,10 @@ data UnitTimes = UnitTimes
     unitTimesStages :: !(Map Stage Word64),
     -- | The time of each System FC pass, summed over the modules of the
     -- unit. It is empty when the optimize stage reused its artifacts.
-    unitTimesPasses :: !(Map Text Word64)
+    unitTimesPasses :: !(Map Text Word64),
+    -- | The time of each native step, summed over the modules of the unit.
+    -- It is empty when the native stage reused its artifacts.
+    unitTimesNativeSteps :: !(Map Text Word64)
   }
 
 readUnitTimes :: Text -> Text -> Int -> Int -> Int -> UnitClock -> IO UnitTimes
@@ -167,7 +179,8 @@ readUnitTimes package label modules bytes tokens (UnitClock ref) = do
         unitTimesBytes = bytes,
         unitTimesTokens = tokens,
         unitTimesStages = Map.withoutKeys (clockTimes state) (clockReused state),
-        unitTimesPasses = if Set.member StageOptimize (clockReused state) then Map.empty else clockPasses state
+        unitTimesPasses = if Set.member StageOptimize (clockReused state) then Map.empty else clockPasses state,
+        unitTimesNativeSteps = if Set.member StageNative (clockReused state) then Map.empty else clockNativeSteps state
       }
 
 -- | One row of a table: a unit and its time in one stage, or in all
@@ -212,6 +225,7 @@ renderStageReport capabilities units =
     ]
       <> concatMap renderTable tables
       <> renderPassTable units
+      <> renderNativeStepTable units
   where
     tables =
       [ (stageName stage, rows)
@@ -305,6 +319,45 @@ renderPassTable units
             show (length rows),
             renderMs total,
             showFFloat (Just 1) (100 * fromIntegral total / fromIntegral (max 1 optimizeNs) :: Double) "",
+            renderMs slowestNs,
+            T.unpack (unitTimesPackage slowest),
+            T.unpack (unitTimesLabel slowest)
+          ]
+
+-- | The table of the native steps: for each step, its time summed over all
+-- the units, its part of the native stage of those units, and the unit
+-- where it took the most time. The rows are in the order of the steps in
+-- the native stage. A build with no step times has no table.
+renderNativeStepTable :: [UnitTimes] -> [String]
+renderNativeStepTable units
+  | null steps = []
+  | otherwise =
+      [ "",
+        "# native steps",
+        "# The time of each step of the native stage, summed over the modules of each unit.",
+        "# lower: GC-GRIN to Lir. select: register allocation and instruction selection.",
+        "# encode: the reload filter and the machine code. seal: branch relaxation.",
+        "# finish: the layout and the write of the object.",
+        "# percent = time of the step / time of the native stage of the units with steps.",
+        "# The native stage also has the C wrappers of capi imports and the empty objects.",
+        renderColumns
+          ([True] <> replicate 4 False <> [True, True])
+          ( ["step", "units", "time_ms", "percent", "max_ms", "max_package", "max_unit"]
+              : map renderStep (sortOn (stepOrder . fst) (Map.toList steps))
+          )
+      ]
+  where
+    timed = [unit | unit <- units, not (Map.null (unitTimesNativeSteps unit))]
+    steps = Map.fromListWith (flip (<>)) [(name, [(unit, ns)]) | unit <- timed, (name, ns) <- Map.toList (unitTimesNativeSteps unit)]
+    nativeNs = sum [Map.findWithDefault 0 StageNative (unitTimesStages unit) | unit <- timed]
+    stepOrder name = (lookup name (zip ["lower", "select", "encode", "seal", "finish"] [0 :: Int ..]), name)
+    renderStep (name, rows) =
+      let total = sum (map snd rows)
+          (slowest, slowestNs) = foldr1 (\a b -> if snd b > snd a then b else a) rows
+       in [ T.unpack name,
+            show (length rows),
+            renderMs total,
+            showFFloat (Just 1) (100 * fromIntegral total / fromIntegral (max 1 nativeNs) :: Double) "",
             renderMs slowestNs,
             T.unpack (unitTimesPackage slowest),
             T.unpack (unitTimesLabel slowest)

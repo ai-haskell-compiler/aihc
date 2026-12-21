@@ -51,7 +51,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Finalize (finalizeModuleTc, recordSchemeKindArguments)
 import Aihc.Tc.FunDep (checkInstanceFunDeps, classDependencyArguments)
-import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeAndCommit, generalizeAndCommitIgnoring, generalizeAndCommitWithInterior, generalizeGroupAndCommitIgnoring, nubOrd, predMetaVars, quantifiableEquality)
+import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, generalizeAndCommit, generalizeAndCommitWithInterior, generalizeGroupAndCommit, nubOrd, predMetaVars, quantifiableEquality)
 import Aihc.Tc.Generate.Bind (annotateRecursiveTermOccurrences, freeVarsDecl, freeVarsMatch, inferRhsWithLocals)
 import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
@@ -789,7 +789,7 @@ tcRulesDecl decl =
 -- the occurrence. A type that only the right-hand side mentions is not
 -- quantified, because a match cannot find it.
 tcRuleDecl :: RuleDecl -> TcM RuleDecl
-tcRuleDecl rule = withAmbientSpan sp $ do
+tcRuleDecl rule = withAmbientSpan sp $ pushTcLevel $ do
   kinds <- getKinds
   typeBinders <- foldM (ruleTypeBinder kinds) [] (ruleTypeBinders rule)
   let scope = Map.fromList [(tvName tv, (tv, tvKind tv)) | tv <- typeBinders]
@@ -1090,7 +1090,7 @@ generalizeDeclarationKinds :: [(Text, Text)] -> Set.Set GlobalName -> TcM ()
 generalizeDeclarationKinds polyKindOrigins keys = do
   state <- lift get
   let constructors = Map.filter (\info -> tciFlavor info `elem` [DataTyCon, NewtypeTyCon, SynonymTyCon, ClassTyCon, TypeFamilyTyCon, DataFamilyTyCon] && (packageIdText (tyConPackageId (tciTyCon info)), tyConModuleName (tciTyCon info)) `elem` polyKindOrigins) (Map.restrictKeys (tcsGlobalTyCons state) keys)
-  generalizedKinds <- traverse generalizeDataKindInfo constructors
+  generalizedKinds <- traverse generalizeDataKindInfo constructors >>= traverse zonkSynonymBody
   -- A class parameter that the kind of a later parameter names, as the @f@
   -- and @x@ of @class ShowSingApply' (f :: a ~> Type) (x :: a) (z :: Apply f
   -- x)@, is a variable of the generalized kind. It is a visible dependent
@@ -1114,6 +1114,21 @@ generalizeDeclarationKinds polyKindOrigins keys = do
   let updateClass constructor info = info {ciKindTyVars = case tciKindScheme constructor of ForAll variables _ _ -> filter ((`notElem` map tvUnique (ciTyVars info)) . tvUnique) variables}
       updateClasses classes' = Map.foldrWithKey (\key constructor -> Map.adjust (updateClass constructor) key) classes' generalized
   lift $ modify' (\current -> current {tcsGlobalTyCons = generalized `Map.union` tcsGlobalTyCons current, tcsClasses = updateClasses (tcsClasses current)})
+
+-- | Zonk the stored body of a synonym after the kind generalization of its
+-- group. The body can use a kind variable of a parameter kind as a type.
+-- In @type GetName2 k = GetName k@ with @type GetName (e :: Attribute a
+-- global) = a@, the body is the meta variable for @a@ in the kind of @k@.
+-- The generalization makes this meta variable a kind variable of
+-- @GetName2@. The later defaulting of kinds does not zonk a meta variable
+-- of a type, thus the body must get the kind variable here.
+zonkSynonymBody :: TyConInfo -> TcM TyConInfo
+zonkSynonymBody info =
+  case tciTypeSynonym info of
+    Just synonym -> do
+      body <- traverse zonkType (tsiBody synonym)
+      pure info {tciTypeSynonym = Just synonym {tsiBody = body}}
+    Nothing -> pure info
 
 generalizeDataKindInfo :: TyConInfo -> TcM TyConInfo
 generalizeDataKindInfo info = do
@@ -3709,7 +3724,7 @@ tcDeclComponent signatures groups = do
     checkComponent canInferTogether
       | canInferTogether,
         length groups > 1,
-        Just functions <- traverse componentFunction groups = do
+        Just functions <- traverse componentFunction groups = pushTcLevel $ do
           -- Each body can use every member through its monomorphic placeholder.
           placeholders <- forM functions $ \(_, binder, _, _) -> do
             key <- resolvedUnqualifiedTermKey binder
@@ -3721,6 +3736,7 @@ tcDeclComponent signatures groups = do
               Just sig -> do
                 -- The partial signature registered a binder before the
                 -- group check. The placeholder replaces it.
+                adoptSignatureMetas sig
                 (ty, _) <- instantiate (checkedSigScheme sig)
                 replaceTermKeyEnvPermanent key (TcMonoIdBinder ty)
                 pure (key, ty)
@@ -3742,14 +3758,14 @@ tcDeclComponent signatures groups = do
           if failed
             then pure [TcDeclGroupResult groupId [] Nothing | (groupId, _) <- groups]
             else do
-              schemes <- generalizeGroupAndCommitIgnoring QuantifyGroupVariables (Set.fromList (map fst placeholders)) [] [(ty, predicates) | (_, ty, _, _) <- inferred]
+              schemes <- generalizeGroupAndCommit QuantifyGroupVariables [] [(ty, predicates) | (_, ty, _, _) <- inferred]
               let recursiveSchemes = Map.fromList (zip (map fst placeholders) schemes)
               forM (zip3 functions placeholders (zip inferred schemes)) $ \((groupId, binder, _, replaceMatches), (key, placeholder), ((matches', _, _, _), scheme)) -> do
                 finalizeInferredTermEnvPermanent key placeholder scheme
                 declarations <- annotateRecursiveTermOccurrences recursiveSchemes (replaceMatches matches')
                 ty <- zonkType (schemeToType scheme)
                 pure (TcDeclGroupResult groupId [TcBindingResult key (renderBinderName binder) ty] (Just declarations))
-      | otherwise = mapM (\group -> withAmbientSpan (declGroupSourceSpan (snd group)) (tcDeclGroup signatures group)) groups
+      | otherwise = mapM (\group -> withAmbientSpan (declGroupSourceSpan (snd group)) (pushTcLevel (tcDeclGroup signatures group))) groups
     componentFunction (groupId, group) =
       case group of
         MergedFunctionBind _ binder declarations matches ->
@@ -3845,8 +3861,7 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
   if failed
     then pure (TcDeclGroupResult groupId [] Nothing)
     else do
-      ignored <- patternBindEnvironmentKeys placeholders
-      schemes <- generalizeGroupAndCommitIgnoring QuantifyOwnVariables ignored monoMetas ((rhsTy, []) : [(ty, []) | (_, _, ty, _) <- placeholders])
+      schemes <- generalizeGroupAndCommit QuantifyOwnVariables monoMetas ((rhsTy, []) : [(ty, []) | (_, _, ty, _) <- placeholders])
       case schemes of
         [] -> abortTc "pattern binding lost its generalized right-hand side"
         -- A pattern binding that binds no name, such as @_ = e@, is only
@@ -3880,9 +3895,6 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
   where
     -- The temporary monomorphic entries of this group must not stop it from
     -- generalizing over its own meta-variables.
-    patternBindEnvironmentKeys placeholders =
-      pure (Set.fromList [key | (_, key, _, _) <- placeholders])
-
     -- The monomorphism restriction still forbids a quantified constraint, so
     -- a signature with a context cannot describe a pattern binding.
     unrestrictedSigType sig =
@@ -4176,7 +4188,7 @@ patSynLayoutFromSig name arity sig = do
 -- required. The class constraints that constructors in the pattern give
 -- are provided, and their skolems are existential.
 inferPatSynLayout :: Maybe SourceSpan -> Text -> Pattern -> [UnqualifiedName] -> TcM (Maybe PatSynLayout)
-inferPatSynLayout sp name pat argBinders = do
+inferPatSynLayout sp name pat argBinders = pushTcLevel $ do
   scrutTy <- freshMetaTv
   ((patCheck, argTys, residual), failed) <-
     withErrorTracking $ do
@@ -4663,12 +4675,20 @@ tcTopLevelWithSig :: Entity -> Text -> CheckedSig -> [Match] -> TcM (Maybe [Matc
 tcTopLevelWithSig key displayName sig matches
   | checkedSigExtraConstraints sig = tcFunctionInferWith (Just sig) key displayName matches
   | otherwise = do
+      when (checkedSigPartial sig) (adoptSignatureMetas sig)
       (maybeMatches, bindings) <- tcFunctionWithSig key displayName sig matches
       bindings' <-
         if checkedSigPartial sig
           then mapM (generalizePartialSigBinding key) bindings
           else pure bindings
       pure (maybeMatches, bindings')
+
+-- | Give the wildcards of a partial signature the level of the binding
+-- group that checks its binder. See 'adoptMetaLevels'.
+adoptSignatureMetas :: CheckedSig -> TcM ()
+adoptSignatureMetas sig = do
+  ty <- zonkType (schemeToType (checkedSigScheme sig))
+  adoptMetaLevels (collectMetaVars ty)
 
 -- | Close a binding with a partial signature over the wildcards its body
 -- left open, as GHC infers the rest of a partial signature. The binder
@@ -4677,7 +4697,7 @@ tcTopLevelWithSig key displayName sig matches
 generalizePartialSigBinding :: Entity -> TcBindingResult -> TcM TcBindingResult
 generalizePartialSigBinding key (TcBindingResult resultKey displayName ty) = do
   let ForAll sigTyVars sigPreds body = typeSchemeFromType ty
-  generalized <- generalizeAndCommitIgnoring (Set.singleton key) body sigPreds
+  generalized <- generalizeAndCommit body sigPreds
   let ForAll extraTyVars preds body' = generalized
   -- The signature's binders were written; the generalized extras were not.
   let scheme = Scheme extraTyVars sigTyVars preds body'
@@ -4765,6 +4785,7 @@ tcFunctionInferWith shape key displayName matches = do
   -- Haskell 2010 rule 1: a binding without arguments and without a
   -- signature does not abstract over its constraints.
   let restricted = restriction && isNothing shape && all (null . matchPats) matches
+  mapM_ adoptSignatureMetas shape
   (placeholderTy, shapePreds) <- maybe ((,[]) <$> freshMetaTv) (instantiate . checkedSigScheme) shape
   ((matches', ty, residualPreds, monoMetas), failed) <-
     withErrorTracking $ do
@@ -4793,9 +4814,9 @@ tcFunctionInferWith shape key displayName matches = do
     else do
       scheme <-
         if null monoMetas
-          then generalizeAndCommitIgnoring (Set.singleton key) ty residualPreds
+          then generalizeAndCommit ty residualPreds
           else
-            generalizeGroupAndCommitIgnoring QuantifyOwnVariables (Set.singleton key) monoMetas [(ty, residualPreds)] >>= \case
+            generalizeGroupAndCommit QuantifyOwnVariables monoMetas [(ty, residualPreds)] >>= \case
               [scheme] -> pure scheme
               _ -> abortTc "a restricted binding lost its generalized type"
       let schemeTy = schemeToType scheme
@@ -4922,7 +4943,7 @@ openResidualCts inferredType solveResult = do
   -- becomes a quantified type variable, so defaulting must leave it alone.
   -- Anything else is ambiguous and the Haskell 2010 rule may make it
   -- concrete.
-  keep <- generalizedMetaVars inferredType
+  keep <- generalizedMetaVars inferredType initialCts
   defaulted <- defaultAmbiguousMetas keep initialCts
   -- A stuck equality that the context cannot hold can have a part that it
   -- can hold, as for a local binding group (see 'splitStuckEquality'). In
@@ -4983,13 +5004,14 @@ openResidualCts inferredType solveResult = do
             DictStuck stuck -> pure [stuck]
         _ -> pure [ct]
 
--- | The meta-variables that generalization turns into quantified type
--- variables: those of the binding type plus those the environment mentions.
-generalizedMetaVars :: TcType -> TcM [Unique]
-generalizedMetaVars inferredType = do
+-- | The meta-variables of residual constraints that defaulting must leave
+-- alone: those of the binding type, which generalization quantifies, and
+-- those of an enclosing scope (see 'TcLevel').
+generalizedMetaVars :: TcType -> [Ct] -> TcM [Unique]
+generalizedMetaVars inferredType cts = do
   zonked <- zonkType inferredType
-  envMetaVars <- environmentMetaVars Set.empty
-  pure (collectMetaVars zonked <> envMetaVars)
+  outer <- filterM isOuterMeta (nubOrd (concatMap (predMetaVars . ctPred) cts))
+  pure (collectMetaVars zonked <> outer)
 
 predicateCanGeneralize :: (TyCon -> Bool) -> Pred -> Bool
 predicateCanGeneralize isFamily predicate =
@@ -5072,7 +5094,10 @@ registerTypeDeclHeader _ kindSchemes (DeclClass classDecl) = do
       classBinder = binderHeadName classHead
       classParamNames = map tyVarBinderName (binderHeadParams classHead)
   sharedKinds <- classParamKinds classHead
-  let predeclaredKinds = map (sharedKinds Map.!) classParamNames
+  -- The kind variables of the class head, as @k@ in @class C (r :: k ->
+  -- Type)@. An associated family shares them with the class.
+  let classKindNames = concatMap (maybe [] freeTypeVars . tyVarBinderKind) (binderHeadParams classHead)
+      predeclaredKinds = map (sharedKinds Map.!) classParamNames
   -- A class head is predeclared with one kind meta per parameter, before
   -- the standalone kind signatures are read. A signature says what those
   -- kinds are -- @type KnownNat :: Natural -> Constraint@ -- so it is
@@ -5092,6 +5117,7 @@ registerTypeDeclHeader _ kindSchemes (DeclClass classDecl) = do
     ( \familyDecl ->
         registerTypeFamilyDeclHeaderWith
           sharedKinds
+          classKindNames
           (typeFamilyHeadName (typeFamilyDeclHead familyDecl) >>= resolvedTypeKey >>= (`Map.lookup` kindSchemes))
           familyDecl
     )
@@ -5429,7 +5455,7 @@ registerClassDecl origin classDecl = do
   associatedTypes <-
     catMaybes
       <$> mapM
-        (registerAssociatedTypeFamily origin (map tyVarBinderName params) (classDeclTypeFamilyDefaults classDecl))
+        (registerAssociatedTypeFamily origin (map tyVarBinderName params) paramTyVars (classDeclTypeFamilyDefaults classDecl))
         (classDeclTypeFamilies classDecl)
   forM_ associatedTypes $ \associated -> do
     familyInfo <- lookupTyConByIdentity (atiTyCon associated)
@@ -5516,8 +5542,8 @@ typeFamilyInstName familyInst = unqualifiedNameText <$> typeFamilyHeadName (type
 -- | Record an associated type family of a class: its type constructor,
 -- the class parameters that its parameters name, and its checked
 -- default equation.
-registerAssociatedTypeFamily :: (Text, Text) -> [Text] -> [TypeFamilyInst] -> TypeFamilyDecl -> TcM (Maybe AssociatedTypeInfo)
-registerAssociatedTypeFamily origin classParamNames defaults familyDecl =
+registerAssociatedTypeFamily :: (Text, Text) -> [Text] -> [TyVarId] -> [TypeFamilyInst] -> TypeFamilyDecl -> TcM (Maybe AssociatedTypeInfo)
+registerAssociatedTypeFamily origin classParamNames classTyVars defaults familyDecl =
   case typeFamilyHeadName (typeFamilyDeclHead familyDecl) of
     Nothing -> pure Nothing
     Just familyBinder -> do
@@ -5528,7 +5554,9 @@ registerAssociatedTypeFamily origin classParamNames defaults familyDecl =
       defaultEquation <-
         case familyDefaults of
           [] -> pure Nothing
-          [familyInst] -> checkTypeFamilyEquation origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)
+          [familyInst] ->
+            checkTypeFamilyEquation origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)
+              >>= traverse (bindClassKindArguments familyTyCon)
           _ -> do
             emitError Nothing (OtherError ("more than one default equation for associated type " <> T.unpack familyName))
             pure Nothing
@@ -5540,6 +5568,51 @@ registerAssociatedTypeFamily origin classParamNames defaults familyDecl =
                 atiDefault = defaultEquation
               }
         )
+  where
+    -- A class parameter can be a kind variable of the family and not a
+    -- parameter of the family, as @m@ in @class C m where type R (x :: a)
+    -- :: m a@. The default equation @type R x = RDef x@ then gives @m@
+    -- only as a kind argument of its left side. That kind argument is the
+    -- class parameter, as in GHC. Without this, no kind fixes it, and the
+    -- equation keeps an open meta-variable. Inside the class, a family
+    -- kind variable with the name of a class parameter is that parameter.
+    --
+    -- Only an open kind argument changes. The check of the equation can
+    -- already bind the kind argument to a variable of the equation. A left
+    -- side with no visible argument, as @type Mzero = MzeroDef@ for @type
+    -- Mzero :: m a@, has its kind arguments in the place of the visible
+    -- arguments, and the check binds them as wildcards. Then the class
+    -- parameter replaces that variable.
+    bindClassKindArguments familyTyCon equation = do
+      familyInfo <- lookupTyConByIdentity familyTyCon
+      case (tciKindScheme <$> familyInfo, tfiiLeft equation) of
+        (Just (ForAll variables _ _), TcTyConApp _ kindArguments _) -> do
+          let classArguments =
+                [ (classTyVar, argument)
+                | (variable, argument) <- zip variables kindArguments,
+                  Just classTyVar <- [find ((== tvName variable) . tvName) classTyVars]
+                ]
+          replaced <- fmap catMaybes $ forM classArguments $ \(classTyVar, argument) -> do
+            zonked <- zonkType argument
+            case zonked of
+              TcTyVar tyVar
+                | tvUnique tyVar `elem` map tvUnique (tfiiTyVars equation) -> do
+                    unifyKinds (tvKind classTyVar) (tvKind tyVar)
+                    pure (Just (tvUnique tyVar, TcTyVar classTyVar))
+              TcMetaTv {} -> Nothing <$ unifyKinds (TcTyVar classTyVar) zonked
+              -- Another kind is a kind that the family or the class gave
+              -- already, and this step does not change it.
+              _ -> pure Nothing
+          let substitution = Map.fromList replaced
+          left <- applySubst substitution <$> zonkType (tfiiLeft equation)
+          right <- applySubst substitution <$> zonkType (tfiiRight equation)
+          pure
+            equation
+              { tfiiTyVars = filter ((`Map.notMember` substitution) . tvUnique) (tfiiTyVars equation),
+                tfiiLeft = left,
+                tfiiRight = right
+              }
+        _ -> pure equation
 
 -- | Register the associated type family equations of an instance: the
 -- explicit items first, then the class default of each family that the
@@ -5555,7 +5628,7 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
   -- and also matches @R '() a@ of another instance.
   mapM_ (\familyInst -> registerTypeFamilyEquationWith checkIndices instanceTyVars origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)) explicit
   mapM_
-    (\(info, defaultEquation) -> instantiateAssociatedDefault origin dictName instanceTyVars headTys info defaultEquation >>= addTypeFamilyInstance)
+    (\(info, defaultEquation) -> instantiateAssociatedDefault origin dictName (ciTyVars classInfo) instanceTyVars headTys info defaultEquation >>= addTypeFamilyInstance)
     [ (info, defaultEquation)
     | info <- ciAssociatedTypes classInfo,
       tyConName (atiTyCon info) `notElem` explicitNames,
@@ -5576,8 +5649,8 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
 -- | Instantiate the default equation of an associated type family at the
 -- head types of an instance. A family parameter that is not a class
 -- parameter becomes a fresh type variable.
-instantiateAssociatedDefault :: (Text, Text) -> Text -> [TyVarId] -> [TcType] -> AssociatedTypeInfo -> TypeFamilyInstanceInfo -> TcM TypeFamilyInstanceInfo
-instantiateAssociatedDefault (packageName, moduleName') dictName instanceTyVars rawHeadTys info defaultEquation = do
+instantiateAssociatedDefault :: (Text, Text) -> Text -> [TyVarId] -> [TyVarId] -> [TcType] -> AssociatedTypeInfo -> TypeFamilyInstanceInfo -> TcM TypeFamilyInstanceInfo
+instantiateAssociatedDefault (packageName, moduleName') dictName classTyVars instanceTyVars rawHeadTys info defaultEquation = do
   -- The head check can leave a solved kind meta in a head type, as the
   -- kind argument of @R@ in @instance C R@. Zonk it, so the axiom binds
   -- the instance variable that the meta stands for.
@@ -5597,22 +5670,41 @@ instantiateAssociatedDefault (packageName, moduleName') dictName instanceTyVars 
       ]
   let kindSubstitution = fromMaybe Map.empty (matchTypes (map fst headKinds) (map snd headKinds))
   args <- zipWithM (argumentType headTys kindSubstitution) (map Just defaultArguments <> repeat Nothing) (atiClassParams info)
-  let substitution =
+  -- The default equation can name a class parameter that is only a kind
+  -- of the family, as @m@ in @type R x = RDef \@m x@ (see
+  -- 'registerAssociatedTypeFamily'). The instance gives it its head type.
+  let classSubstitution = Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip classTyVars headTys]
+      substitution =
         kindSubstitution
           <> Map.fromList [(tvUnique tyVar, arg) | (TcTyVar tyVar, arg) <- zip defaultArguments args]
+          <> classSubstitution
       freshTyVars = [tyVar | TcTyVar tyVar <- args, tyVar `notElem` instanceTyVars]
+      -- The kind arguments of the default left side stay in the axiom. A
+      -- family with no visible argument, as @type Z :: m a@ with @type Z =
+      -- ZDef@, has its kinds only there. Without them, the right side
+      -- @ZDef \@m \@a@ names a variable @a@ that the axiom does not bind.
+      leftKinds =
+        case defaultLeft of
+          TcTyConApp _ kindArguments _ -> map (applySubst substitution) kindArguments
+          _ -> []
+      kindTyVars =
+        [ tyVar
+        | tyVar <- tfiiTyVars defaultEquation,
+          tvUnique tyVar `Map.notMember` substitution,
+          any (typeMentionsTyVar tyVar) leftKinds
+        ]
       -- The axiom binds only the instance variables that its left side
       -- names. A class parameter that the family does not take, as @m@ in
       -- @instance Component m Parent@, has no place in the axiom: no family
       -- application can instantiate it.
-      axiomTyVars = [tyVar | tyVar <- instanceTyVars, any (typeMentionsTyVar tyVar) args]
+      axiomTyVars = [tyVar | tyVar <- instanceTyVars, any (typeMentionsTyVar tyVar) (args <> leftKinds)]
   pure
     TypeFamilyInstanceInfo
       { tfiiFamilyName = tyConName (atiTyCon info),
         tfiiAxiomName = associatedDefaultAxiomName info dictName,
         tfiiOrigin = (PackageId packageName, moduleName'),
-        tfiiTyVars = axiomTyVars <> freshTyVars,
-        tfiiLeft = TcTyCon (atiTyCon info) args,
+        tfiiTyVars = axiomTyVars <> freshTyVars <> kindTyVars,
+        tfiiLeft = TcTyConApp (atiTyCon info) leftKinds args,
         tfiiRight = applySubst substitution defaultRight,
         tfiiClosed = False
       }
@@ -6187,14 +6279,14 @@ typeConKey home name =
     _ -> nameText name
 
 registerTypeFamilyDeclHeader :: Maybe TypeScheme -> TypeFamilyDecl -> TcM ()
-registerTypeFamilyDeclHeader = registerTypeFamilyDeclHeaderWith Map.empty
+registerTypeFamilyDeclHeader = registerTypeFamilyDeclHeaderWith Map.empty []
 
 -- | Register a type family header whose parameters named in the map take
 -- the given kinds instead of defaulting to 'Type': the class parameters of
 -- an associated family. Every other unannotated parameter defaults to
 -- 'Type' here, as it would in GHC.
-registerTypeFamilyDeclHeaderWith :: Map Text TcType -> Maybe TypeScheme -> TypeFamilyDecl -> TcM ()
-registerTypeFamilyDeclHeaderWith sharedKinds maybeKindScheme familyDecl =
+registerTypeFamilyDeclHeaderWith :: Map Text TcType -> [Text] -> Maybe TypeScheme -> TypeFamilyDecl -> TcM ()
+registerTypeFamilyDeclHeaderWith sharedKinds classKindNames maybeKindScheme familyDecl =
   case typeFamilyHeadName (typeFamilyDeclHead familyDecl) of
     Nothing ->
       emitError Nothing (OtherError "type family head does not name a type family")
@@ -6207,7 +6299,7 @@ registerTypeFamilyDeclHeaderWith sharedKinds maybeKindScheme familyDecl =
       (kindParams, paramInfos) <-
         if Map.null sharedKinds
           then familyParamInfos maybeKindScheme params (typeFamilyResultKindType familyDecl)
-          else associatedFamilyParamInfos sharedKinds maybeKindScheme params (typeFamilyResultKindType familyDecl)
+          else associatedFamilyParamInfos sharedKinds classKindNames maybeKindScheme params (typeFamilyResultKindType familyDecl)
       forM_ paramInfos $ \param ->
         forM_ (Map.lookup (paramName param) sharedKinds) (`unifyKinds` paramKind param)
       -- A closed family without a standalone kind signature takes the kinds
@@ -6586,7 +6678,14 @@ nameFamilyPatternWildcards ty0 =
         TWildcard -> (next + 1, TVar (mkUnqualifiedName NameVarId (wildcardName next)))
         TSourceSpan sp inner -> TSourceSpan sp <$> go next inner
         TApp f a -> two TApp f a
-        TTypeApp f a -> two TTypeApp f a
+        -- A visible kind argument is not a pattern variable. Its wildcard
+        -- stays a wildcard, and the kind check gives it a meta-variable of
+        -- the kind of its binder. The other kinds of the left side can
+        -- then solve it, as in GHC. In @type instance Apply \@_ \@_ FSym0
+        -- x = F x@ with @FSym0 :: a ~> m a@, the second wildcard becomes
+        -- @m a@. A rigid variable cannot be equal to @m a@, and the kind
+        -- @m@ of the right side then stays open.
+        TTypeApp f a -> (`TTypeApp` a) <$> go next f
         TInfix l name promotion r -> two (\l' r' -> TInfix l' name promotion r') l r
         TTuple name flavor promotion items -> TTuple name flavor promotion <$> many items
         TUnboxedSum items -> TUnboxedSum <$> many items
@@ -6766,27 +6865,23 @@ familyParamInfos maybeKindScheme params maybeResultKind =
 -- family @Point@ has the kind @forall a. a@. Each use instantiates @a@ again,
 -- and the instance @type Point = 'Zero@ of @PPointed Nat@ gets @a = Nat@.
 -- The kind of the variable is the kind of the class parameter.
-associatedFamilyParamInfos :: Map Text TcType -> Maybe TypeScheme -> [TyVarBinder] -> Maybe Type -> TcM ([ParamInfo], [ParamInfo])
-associatedFamilyParamInfos sharedKinds maybeKindScheme params maybeResultKind =
+associatedFamilyParamInfos :: Map Text TcType -> [Text] -> Maybe TypeScheme -> [TyVarBinder] -> Maybe Type -> TcM ([ParamInfo], [ParamInfo])
+associatedFamilyParamInfos sharedKinds classKindNames maybeKindScheme params maybeResultKind =
   case maybeKindScheme of
     Just {} -> typeDeclParamInfos maybeKindScheme params
     Nothing -> do
-      -- A class parameter in a parameter kind already has its meaning: the
-      -- parameter kind names the class variable, as in @type Ne (x :: a) (y
-      -- :: a)@. Only a class parameter of the result kind alone is new.
-      let paramNames = map tyVarBinderName params
-          paramKindNames = concatMap (maybe [] freeTypeVars . tyVarBinderKind) params
-          classKindNames =
-            [ name
-            | name <- nub (maybe [] freeTypeVars maybeResultKind),
-              name `notElem` paramNames,
-              name `notElem` paramKindNames,
-              Map.member name sharedKinds
-            ]
-      kindParams <- implicitKindParams [] classKindNames
+      -- Each kind variable of the parameter kinds and of the result kind is
+      -- one variable, as in GHC. In @type Fmap (x :: a -> b) (y :: f a) ::
+      -- f b@, the two occurrences of @a@ are one variable. A class
+      -- parameter in a kind, as @f@, has the kind of the class parameter.
+      -- A kind variable of the class head is not a new variable: the
+      -- kinds of the class parameters already give it.
+      kindParams <-
+        filter (\param -> paramName param `notElem` classKindNames || Map.member (paramName param) sharedKinds)
+          <$> implicitKindParams params (maybe [] freeTypeVars maybeResultKind)
       forM_ kindParams $ \param ->
         forM_ (Map.lookup (paramName param) sharedKinds) (unifyKinds (paramKind param))
-      paramInfos <- makeParamEnv params
+      paramInfos <- makeParamEnvWith (paramKindEnv kindParams) params
       pure (kindParams, paramInfos)
 
 paramKindEnv :: [ParamInfo] -> TvKindEnv

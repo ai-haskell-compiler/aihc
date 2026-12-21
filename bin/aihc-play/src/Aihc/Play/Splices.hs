@@ -181,6 +181,7 @@ spliceRequestFor package ownModule modu extensions =
       spliceRequestPragmas = moduleLanguagePragmas modu,
       spliceRequestEnabledExtensions = extensions,
       spliceRequestImports = moduleImports modu,
+      spliceRequestModuleImports = [],
       spliceRequestPackageFiles = Map.empty,
       spliceRequestOwnModules = [],
       spliceRequestOwnResults = [],

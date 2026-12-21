@@ -1,0 +1,35 @@
+extensions:
+- DataKinds
+- GADTs
+- PolyKinds
+- KindSignatures
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data Kind = Note | Req
+  data Method (t :: Kind) where
+    MA :: Method 'Note
+  data SMethod (m :: Method t) where
+    SMA :: SMethod 'MA
+  -- Product is poly-kinded, so its applications keep the kind argument.
+  data Product (f :: k -> Type) (g :: k -> Type) (a :: k) = Pair (f a) (g a)
+  data Map (v :: Method t -> Type) = Map
+  insert :: SMethod a -> v a -> Map v -> Map v
+  insert _ _ m = m
+  data Reg (m :: Method t) = Reg
+  data Hand (t :: Kind) (m :: Method t) = Hand
+  data Split (t :: Kind) where
+    IsNote :: Split 'Note
+  split :: SMethod (m :: Method t) -> Split t
+  split SMA = IsNote
+  -- The match gives t ~ 'Note. The kind argument Method t of Product in
+  -- the type of the insert result must become Method 'Note.
+  register :: SMethod (m :: Method t) -> Map (Product Reg (Hand 'Note)) -> Map (Product Reg (Hand 'Note))
+  register method old =
+    case split method of
+      IsNote -> insert method (Pair Reg Hand) old
+typechecks: [true]
+reason: a given kind equality from a GADT match rewrites the kind arguments that an application of a poly-kinded constructor keeps
+status: pass

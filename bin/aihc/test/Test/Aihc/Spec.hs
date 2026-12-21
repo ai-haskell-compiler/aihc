@@ -13,6 +13,8 @@ import Aihc.Cli.Coverage (findMixDirectories, loadCoverage, readTixFile, renderS
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
+import Aihc.Cli.TaskGraph (Task (..), TaskId (..), TaskKind (..), addTasks, noTaskObserver, renderTaskTimeline, runTaskGraphWithSlots)
+import Aihc.Cli.WorkerSlots (newWorkerSlots)
 import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.Progress (quietProgress, withProgress)
@@ -42,7 +44,7 @@ import Aihc.Th.Request (Request (..), requestFromTree)
 import Aihc.Th.Wire (decodeTree)
 import Aihc.Yaml (decodeYamlFile)
 import Aihc.Wasm.Engine (Engine, engineGuestPath, linkSharedModule, loadSharedModule, runClosure, startGuest, withEngine)
-import Control.Concurrent (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Concurrent.Async (async, cancel, waitCatch)
 import Control.Exception (IOException, SomeException, bracket, displayException, try)
 import Control.Monad (foldM, forM, forM_, void, when, (>=>))
@@ -54,6 +56,7 @@ import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime (..), fromGregorian)
@@ -91,6 +94,7 @@ import Test.Aihc.SeedStore
     acquireCoreStore,
     acquireEngineStore,
     acquireHostPrimStore,
+    acquireOptimizedPrimStore,
     acquireOptimizedStore,
     acquireTemplateHaskellStore,
     acquireLlvmLtoStore,
@@ -102,6 +106,7 @@ import Test.Aihc.SeedStore
     installTestTargets,
     lazySeedStore,
     releaseLazySeedStore,
+    releaseLazySeedStoreWith,
     releaseSeedStore,
     seedStoreRoot,
     seededPackagePath,
@@ -121,12 +126,24 @@ tests =
       -- tests, so it is populated only when a test asks for it.
       withResource (lazySeedStore (acquirePrimStore hostPrimStore)) releaseLazySeedStore $ \lazyPrimStore ->
         withResource (acquireCoreStore hostPrimStore) releaseSeedStore $ \coreStore ->
-          -- The store of the core libraries at -O1 serves only a few build
-          -- tests, so it is populated only when a test asks for it.
-          withResource (lazySeedStore acquireOptimizedStore) releaseLazySeedStore $ \lazyOptimizedStore ->
-            let primStore = forceSeedStore lazyPrimStore
-                optimizedStore = forceSeedStore lazyOptimizedStore
-             in testGroup
+          -- The stores at -O1 serve only a few tests, so they are populated
+          -- only when a test asks for them.
+          withResource (lazySeedStore acquireOptimizedPrimStore) releaseLazySeedStore $ \lazyOptimizedPrimStore ->
+          withResource (lazySeedStore (acquireOptimizedStore (forceSeedStore lazyOptimizedPrimStore))) releaseLazySeedStore $ \lazyOptimizedStore ->
+            -- The tests that use template-haskell share one store that holds
+            -- it, so that each test does not compile aihc-internal and
+            -- aihc-template-haskell again. The build tests and the engine
+            -- tests use this store, so it is around all tests.
+            withResource (lazySeedStore (acquireTemplateHaskellStore coreStore)) releaseLazySeedStore $ \lazyTemplateHaskellStore ->
+              -- The engine store serves the engine tests and a build test
+              -- whose splices run in the engine.
+              withResource (lazySeedStore (acquireEngineStore (forceSeedStore lazyPrimStore))) (releaseLazySeedStoreWith (mapM_ releaseSeedStore)) $ \lazyEngineStore ->
+                let primStore = forceSeedStore lazyPrimStore
+                    optimizedPrimStore = forceSeedStore lazyOptimizedPrimStore
+                    optimizedStore = forceSeedStore lazyOptimizedStore
+                    templateHaskellStore = forceSeedStore lazyTemplateHaskellStore
+                    engineStore = forceSeedStore lazyEngineStore
+                 in testGroup
                  "aihc"
                  [ -- Every build names its build root and output, so these run
                    -- alongside each other. A build that left either to the working
@@ -189,20 +206,16 @@ tests =
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
                        testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedStore),
-                       -- These tests use template-haskell. They share one store
-                       -- that holds it, so that each test does not compile
-                       -- aihc-internal and aihc-template-haskell again.
-                       withResource (acquireTemplateHaskellStore coreStore) releaseSeedStore $ \templateHaskellStore ->
-                         testGroup
-                           "splices"
-                           [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
-                             testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
-                             testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore),
-                             testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
-                             testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
-                             testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
-                             testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
-                           ],
+                       testGroup
+                         "splices"
+                         [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
+                           testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
+                           testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore engineStore),
+                           testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
+                           testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
+                           testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
+                           testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
+                         ],
                        -- The --lto builds need core libraries built with the flag,
                        -- which the other stores do not hold.
                        withResource acquireLtoStore releaseSeedStore $ \ltoStore ->
@@ -222,16 +235,15 @@ tests =
                      -- A test whose package depends on base gets the store that holds
                      -- aihc-base. With aihc-prim alone, each such test would compile
                      -- aihc-base again. The code-quality fixtures choose per fixture.
-                     [ testGroup "code-quality" (fixtureTests primStore coreStore),
-                       withResource (acquireEngineStore primStore) (mapM_ releaseSeedStore) $ \engineStore ->
-                         testGroup
-                           "engine"
-                           [ testCase "runs closures of a position-independent package in an engine image" (test_engineClosures engineStore),
-                             testCase "converts the result of a Template Haskell computation in an engine image" (test_engineSplice engineStore),
-                             testCase "runs the splices and quotes of a program" (test_buildSplices coreStore engineStore),
-                             testCase "runs the splices of a test suite" (test_testSuiteSplices coreStore engineStore),
-                             testCase "evaluates the inputs of a session in one instance" (test_replWasmSession engineStore)
-                           ],
+                     [ testGroup "code-quality" (fixtureTests primStore coreStore optimizedPrimStore),
+                       testGroup
+                         "engine"
+                         [ testCase "runs closures of a position-independent package in an engine image" (test_engineClosures engineStore),
+                           testCase "converts the result of a Template Haskell computation in an engine image" (test_engineSplice engineStore),
+                           testCase "runs the splices and quotes of a program" (test_buildSplices templateHaskellStore engineStore),
+                           testCase "runs the splices of a test suite" (test_testSuiteSplices templateHaskellStore engineStore),
+                           testCase "evaluates the inputs of a session in one instance" (test_replWasmSession engineStore)
+                         ],
                        testCase "gives the same store in each place" (test_installReproducibleStore coreStore),
                        testCase "compiles and archives capi wrappers" (test_installCapi primStore),
                        testCase "spells capi pointer arguments from CTYPE pragmas" (test_installCapiCType primStore),
@@ -239,6 +251,7 @@ tests =
                        testCase "resolves an include of an RTS header" (test_installRtsHeaderInclude coreStore),
                        testCase "defines the GHC version macros for a C source" (test_installCSourceGhcVersion coreStore),
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
+                       testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
                        testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
@@ -252,7 +265,8 @@ tests =
                      ],
                    testGroup
                      "tasks"
-                     [ testCase "a cancelled memo owner gives no result to the tasks that wait" test_memoCancelledOwner
+                     [ testCase "a cancelled memo owner gives no result to the tasks that wait" test_memoCancelledOwner,
+                       testCase "the timeline has no more rows than slots" test_timelineSlotRows
                      ],
                    testGroup
                      "artifacts"
@@ -641,24 +655,30 @@ installFixture = D.objectWithExtraKeys $ do
 -- | One test for each code-quality fixture, so that the fixtures run in
 -- parallel. A fixture directory that cannot be read becomes one test that
 -- fails, because the test tree must not fail before the tests start.
-installFixtureTests :: IO (IO SeedStore -> IO SeedStore -> [TestTree])
+installFixtureTests :: IO (IO SeedStore -> IO SeedStore -> IO SeedStore -> [TestTree])
 installFixtureTests = do
   listing <- try $ do
     root <- findFixtureRoot "bin/aihc/test/Test/Fixtures/install/code-quality"
     names <- sort <$> listDirectory root
     pure (root, names)
-  pure $ \getPrimStore getCoreStore ->
+  pure $ \getPrimStore getCoreStore getOptimizedPrimStore ->
     case listing :: Either SomeException (FilePath, [FilePath]) of
       Left err -> [testCase "code-quality install fixtures" (assertFailure (displayException err))]
       Right (root, names) ->
-        [testCase name (testInstallFixture getPrimStore getCoreStore root name) | name <- names]
+        [testCase name (testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name) | name <- names]
 
-testInstallFixture :: IO SeedStore -> IO SeedStore -> FilePath -> FilePath -> Assertion
-testInstallFixture getPrimStore getCoreStore root name = do
+testInstallFixture :: IO SeedStore -> IO SeedStore -> IO SeedStore -> FilePath -> FilePath -> Assertion
+testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name = do
   let directory = root </> name
   fixture <- decodeYamlFile installFixture (directory </> "fixture.yaml") >>= either (assertFailure . T.unpack) pure
   assertBool (name <> ": empty expected diagnostic") (maybe True (not . null) (installFixtureError fixture))
-  let getStore = if installFixtureNeedsBase fixture then getCoreStore else getPrimStore
+  -- A fixture at -O1 that needs only aihc-prim gets aihc-prim at -O1.
+  -- The level is a part of the key of a store package, so aihc-prim at
+  -- the default level does not serve it.
+  let getStore
+        | installFixtureNeedsBase fixture = getCoreStore
+        | installFixtureOptimization fixture == O1 = getOptimizedPrimStore
+        | otherwise = getPrimStore
   withSandbox getStore ("aihc-" <> name) $ \sandbox -> do
     store <- sandboxStore sandbox "store"
     let input = if installFixtureInput fixture == "." then directory else directory </> installFixtureInput fixture
@@ -913,7 +933,7 @@ test_buildSplices getStore getEngineStore = do
           withSandboxedSplices
       (status, out, err) <- readProcessWithExitCode output [] ""
       assertEqual "exit status" ExitSuccess status
-      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (413,12) (413,177)\nMain (416,28) (416,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nsignature fixity signature right signature kept\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n(Groups.Made,Groups.Made)\n[\"Bool\"]\n[\"Bool\"]\n(True,True,True,True)\n" out
+      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (414,12) (414,177)\nMain (417,28) (417,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nsignature fixity signature right signature kept\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n(Groups.Made,Groups.Made)\n[\"Bool\"]\n[\"Bool\"]\n(True,True,True,True)\nkind QuotedKinded data\nrecord Just\nProxy\nkind signature Box data unpack Box role Box family Pick synonym Pair pattern signature Boxed pattern Boxed negated negate halves 1 % 2 view rec\n([\"Data.Kind\",\"Helper\",\"Language.Haskell.TH\",\"Language.Haskell.TH.Syntax\",\"Prelude\"],True)\n" out
       assertEqual "stderr" "" err
 
 -- | The test command runs the splices of the packages of a test suite, as
@@ -1047,9 +1067,15 @@ test_buildSpliceOwnLibrary getStore =
 -- The splice body also has a quasi-quote. Only that quasi-quote uses the
 -- import of its quasi-quoter. Before, the splice module did not get that
 -- import, and its name resolution failed.
-test_buildSpliceLocalPackage :: IO SeedStore -> Assertion
-test_buildSpliceLocalPackage getStore =
-  withBuildModuleSandbox getStore "aihc-splice-local-package" $ \sandbox _fixtureRoot _storeRoot options -> do
+--
+-- The splices of quoter run in the engine. The engine store holds the core
+-- libraries of the engine. Without them, the test compiles these libraries
+-- for @wasm32-wasip3@.
+test_buildSpliceLocalPackage :: IO SeedStore -> IO (Maybe SeedStore) -> Assertion
+test_buildSpliceLocalPackage getStore getEngineStore =
+  withBuildModuleSandbox getStore "aihc-splice-local-package" $ \sandbox _fixtureRoot storeRoot options -> do
+    engineStore <- getEngineStore
+    forM_ engineStore $ \store -> copyWritable (seedStoreRoot store) storeRoot
     fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-local-package"
     let outputDirectory = sandboxRoot sandbox </> "bin"
     void $
@@ -4169,6 +4195,46 @@ test_installReusesWarningModule getStore =
     second <- install options
     assertEqual "the second install compiles nothing" [] (installWrittenModules second)
 
+-- | At @-O0@, a change to a body only does not change what an importer
+-- reads. Thus the install compiles only the changed module. The body
+-- change uses more uniques in the type checker, and the body is small
+-- enough for an optimizer interface. A change to the type of the value
+-- changes what the importers read, so they compile again.
+test_installReusesImportersOfBodyChange :: IO SeedStore -> Assertion
+test_installReusesImportersOfBodyChange getStore =
+  withSandbox getStore "aihc-install-body-change" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        sourceDir = sourceRoot </> "src"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions
+        writeA body = writeFile (sourceDir </> "A.hs") (unlines ("module A where" : body))
+        written label expected = do
+          result <- install options
+          assertEqual label expected (sort (installWrittenModules result))
+    createDirectoryIfMissing True sourceDir
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: A B C",
+            "  hs-source-dirs: src",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude"
+          ]
+      )
+    writeA ["value :: a -> a", "value x = x"]
+    writeFile (sourceDir </> "B.hs") (unlines ["module B where", "import A", "result x = value x"])
+    writeFile (sourceDir </> "C.hs") (unlines ["module C where", "import B", "final x = result x"])
+    written "the first install compiles each module" ["A", "B", "C"]
+    writeA ["value :: a -> a", "value x = let y = x; z = y in z"]
+    written "a body change compiles only its module" ["A"]
+    writeA ["value :: a -> b -> a", "value x _ = x"]
+    written "a type change compiles the importers" ["A", "B", "C"]
+
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read
 -- through.  The wrapper therefore spells a pointer argument as a pointer to
@@ -4344,3 +4410,15 @@ test_memoCancelledOwner = do
   case result of
     Right value -> assertEqual "the value of the waiting task" 42 value
     Left exception -> assertFailure ("The waiting task failed: " <> displayException exception)
+
+-- | A graph with more threads than slots draws one timeline row for each
+-- slot. The threads more than the slots run tasks too, but a task runs
+-- only on a slot, so no more rows are necessary. Each task waits, and thus
+-- holds its slot while other threads try to take one.
+test_timelineSlotRows :: Assertion
+test_timelineSlotRows = do
+  slots <- newWorkerSlots 2
+  let task number = Task (TaskId number) TaskParse number Set.empty (threadDelay 200)
+  timings <- runTaskGraphWithSlots noTaskObserver slots 16 (`addTasks` map task [1 .. 64])
+  let rows = [line | line <- lines (renderTaskTimeline False [] timings), " |" `isInfixOf` line]
+  assertEqual "the rows of the timeline" 2 (length rows)

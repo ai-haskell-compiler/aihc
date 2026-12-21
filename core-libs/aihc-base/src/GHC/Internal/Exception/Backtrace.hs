@@ -10,7 +10,7 @@ import GHC.Internal.Base (String, otherwise, (++))
 import GHC.Internal.Exception.Context (ExceptionAnnotation (..))
 import GHC.Internal.Exception.Type (Exception (..), SomeException, addExceptionContext)
 import GHC.Internal.Stack (prettyCallStackLines)
-import GHC.Stack.Types (CallStack)
+import GHC.Internal.Stack.Types (CallStack)
 import GHC.Types (List (..))
 
 -- | The backtraces in the context of an exception, as in GHC 9.12. aihc

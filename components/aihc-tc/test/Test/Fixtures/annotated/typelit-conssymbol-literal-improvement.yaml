@@ -1,0 +1,24 @@
+extensions: [DataKinds, KindSignatures, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, TypeFamilies #-}
+  module GHC.TypeLits where
+  import GHC.Types (Char, Symbol)
+  type family ConsSymbol (a :: Char) (b :: Symbol) :: Symbol
+- |
+  {-# LANGUAGE DataKinds, KindSignatures #-}
+  module Test where
+  import GHC.Types (Char, Symbol)
+  import GHC.TypeLits (ConsSymbol)
+  data C (c :: Char) = C
+  data S (s :: Symbol) = S
+  class Known (s :: Symbol) where
+    known :: S s
+  instance Known "b" where
+    known = S
+  cons :: C c -> S s -> S (ConsSymbol c s)
+  cons _ _ = S
+  ab :: S "ab"
+  ab = cons C known
+status: pass
+reason: The equality ConsSymbol c0 s0 ~ "ab" gives c0 ~ 'a' and s0 ~ "b", as in GHC. Then the instance Known "b" solves Known s0.

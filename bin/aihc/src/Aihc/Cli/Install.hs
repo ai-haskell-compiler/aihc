@@ -158,6 +158,7 @@ import Aihc.Cli.ModuleProvider
     providerOriginInterfacePath,
     providerPackageRoot,
     providerPackagesOf,
+    providerModuleNames,
     providerReadInterface,
     providerResolved,
     providerTyped,
@@ -172,6 +173,7 @@ import Aihc.Cli.StageReport
   ( Stage (..),
     UnitClock,
     UnitTimes,
+    addNativeStepTimes,
     addPassTimes,
     addStageTime,
     markStageReused,
@@ -195,7 +197,7 @@ import Aihc.Cli.TaskGraph
   )
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
 import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, warningAction)
-import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts)
+import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts, withoutUniqueBound)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
 import Aihc.Fc qualified as Fc
 import Aihc.Fc.Coverage qualified as Coverage
@@ -210,6 +212,7 @@ import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Resolve qualified as Lir
 import Aihc.Llvm.Lir qualified as Llvm
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), WasmSysroot (..), backendArchiver, backendCompiler, cxxStandardLibraryArguments, defaultOptimizationLevel, filePrefixMapArguments, handwrittenCArguments, handwrittenCOverrideArguments, hostNativeTarget, llvmLto, llvmLtoArguments, nativeTargetHasFrameworks, nativeTargetStoreDirectory, optimizationArgument, renderOptimizationLevel, wasmSysroot, wasmSysrootArchives)
+import Aihc.Native.Emit (NativeStep, nativeStepName, newNativeSteps, readNativeSteps)
 import Aihc.PackagePlan
   ( BuildTool (..),
     DependencyVersions,
@@ -288,6 +291,7 @@ import Aihc.Resolve
     lookupModuleExport,
     moduleExportKeys,
     moduleExportsFromList,
+    modulesExporting,
     moduleExportsWithOrigins,
     moduleTopLevelName,
     modulesInPackage,
@@ -342,6 +346,8 @@ import Aihc.Tc
 import Aihc.Tc.Share (shareTcInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
+import Aihc.Th.Flatten (FlatScope (..), flattenModule, renderFlatModule)
+import Aihc.Th.Flatten qualified as Flatten
 import Aihc.Th.Prepare (PreparedSplices (..), prepareSplices, resolveUnitQuotes)
 import Aihc.Th.Quote (moduleHasQuote, quoteImports, quoteLibraryModules, quotedModuleNames)
 import Aihc.Th.Reify (exportedFixity)
@@ -390,7 +396,7 @@ import Prettyprinter.Render.String (renderString)
 import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, findExecutablesInDirectories, getFileSize, getXdgDirectory, listDirectory, makeAbsolute, removeDirectoryRecursive, removeFile, renameDirectory)
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath (dropExtension, dropTrailingPathSeparator, isAbsolute, isPathSeparator, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
+import System.FilePath (dropExtension, replaceExtension, dropTrailingPathSeparator, isAbsolute, isPathSeparator, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
 import System.IO (IOMode (ReadWriteMode), hClose, openBinaryTempFile, openFile, stderr, stdout)
 import System.IO.Error (isAlreadyInUseError)
 import System.Process (CreateProcess (cwd, env), proc, readCreateProcess, readCreateProcessWithExitCode)
@@ -761,6 +767,10 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- as @--info-table-map@ asks.
     compileInfoTableMap :: !Bool,
     compileNoCode :: !Bool,
+    -- | Write the source text of each module of the package after its
+    -- preprocessors and its splices to this directory, as @aihc flatten@
+    -- asks. Only the package that the user named writes it.
+    compileFlatRoot :: !(Maybe FilePath),
     -- | The level Clang receives for C sources and LLVM output.
     compileOptimization :: !OptimizationLevel,
     compileTarget :: !NativeTarget,
@@ -977,7 +987,10 @@ data BackendPhaseTimings = BackendPhaseTimings
     backendOptimizeNs :: !Word64,
     backendGrinNs :: !Word64,
     backendNativeNs :: !Word64,
-    backendOtherNs :: !Word64
+    backendOtherNs :: !Word64,
+    -- | The time of each step of the native stage, a part of
+    -- 'backendNativeNs'. It is empty when the build reports no timings.
+    backendNativeSteps :: !(Map.Map NativeStep Word64)
   }
 
 instance Semigroup BackendPhaseTimings where
@@ -987,11 +1000,12 @@ instance Semigroup BackendPhaseTimings where
         backendOptimizeNs = backendOptimizeNs left + backendOptimizeNs right,
         backendGrinNs = backendGrinNs left + backendGrinNs right,
         backendNativeNs = backendNativeNs left + backendNativeNs right,
-        backendOtherNs = backendOtherNs left + backendOtherNs right
+        backendOtherNs = backendOtherNs left + backendOtherNs right,
+        backendNativeSteps = Map.unionWith (+) (backendNativeSteps left) (backendNativeSteps right)
       }
 
 instance Monoid BackendPhaseTimings where
-  mempty = BackendPhaseTimings 0 0 0 0 0
+  mempty = BackendPhaseTimings 0 0 0 0 0 Map.empty
 
 data PackageTaskContext = PackageTaskContext
   { taskModuleCompileConfig :: !ModuleCompileConfig,
@@ -1159,6 +1173,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileDebugSymbols = False,
         compileInfoTableMap = False,
         compileNoCode = False,
+        compileFlatRoot = Nothing,
         compileOptimization = level,
         compileTarget = target,
         compileCodeModel = Wasm.Static,
@@ -1199,6 +1214,7 @@ dependencyCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 dependencyCompileConfig config =
   levelPasses
     { compileKeepCore = False,
+      compileFlatRoot = Nothing,
       compileCoverage = False,
       compileInfoTableMap = False,
       compileRemarks = False,
@@ -3320,6 +3336,10 @@ parseBuildFile shared build file = do
     if isJust (compileTimingReport (moduleBuildConfig build))
       then evaluate (countSourceTokens (sourceModuleExtensions parsedSource) sourceText)
       else pure 0
+  -- The text after the preprocessors is the flat text of a module with no
+  -- splices. The splices of a module replace it later.
+  forM_ (compileFlatRoot (moduleBuildConfig build)) $ \root ->
+    writeFlatText root (HackageCabal.fileInfoName file) sourceText
   let (quoted, quotedModule) = addQuoteImports (moduleBuildQuoteLibrary build) parsedSource parsedModule
   spliceRequest <- moduleSpliceRequest shared build file quoted quotedModule
   -- The header fields of the module are strict, so the import list is
@@ -3386,6 +3406,7 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestPragmas = Syntax.moduleLanguagePragmas modu,
                       spliceRequestEnabledExtensions = sourceModuleExtensions source,
                       spliceRequestImports = Syntax.moduleImports modu,
+                      spliceRequestModuleImports = [],
                       spliceRequestPackageFiles = Map.fromList [(HackageCabal.fileInfoPath other, packageFile other) | other <- moduleBuildFiles build],
                       spliceRequestOwnModules = [],
                       spliceRequestOwnResults = [],
@@ -3996,7 +4017,13 @@ sdkEnvironment = do
 -- that add or drop outputs, such as @--keep-core@, or that only check,
 -- such as @--lint@, are recorded in the manifest instead.
 packageOptionsKey :: ModuleCompileConfig -> String
-packageOptionsKey config = stableHash (compilerKeyParts config <> optimizationKeyParts config <> ltoKeyParts config <> checkPrimBoundsKeyParts config <> codeModelKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config)
+packageOptionsKey config = stableHash (compilerKeyParts config <> optimizationKeyParts config <> ltoKeyParts config <> checkPrimBoundsKeyParts config <> codeModelKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config <> flatKeyParts config)
+
+-- | The key part of a build that writes the flat source text. The build
+-- must parse and expand each module, so a store entry or a cached unit of
+-- a different build cannot be its result.
+flatKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
+flatKeyParts config = ["flatten" | isJust (compileFlatRoot config)]
 
 -- | The compiler and the target.
 compilerKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
@@ -4074,7 +4101,7 @@ quotePackageKeyParts config = ["quote-package " <> TE.encodeUtf8 identity | Just
 -- level keeps its interfaces. The results of splices change the modules,
 -- so the splice mode is a part.
 frontendOptionsKey :: ModuleCompileConfig -> String
-frontendOptionsKey config = stableHash (compilerKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config)
+frontendOptionsKey config = stableHash (compilerKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config <> flatKeyParts config)
 
 -- | The part of the configuration the backend outputs depend on.
 backendOptionsKey :: ModuleCompileConfig -> String
@@ -5007,6 +5034,28 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
     importedDependencies references dependencies =
       let imported = Set.fromList [packageName package | (_, name) <- references, package <- providerPackagesOf (taskModuleProvider context) name]
        in [dependency | dependency@(name, _) <- dependencies, name `Set.member` imported || isJust (lookupCoreProvider (T.unpack name))]
+    -- The name and the package id of each module that the source of a
+    -- module imports, with the implicit import of the Prelude. The imports
+    -- that the compiler adds for the quotes are not in the source. A
+    -- module with no package is not in the list.
+    sourceImportModules template implicitPrelude =
+      let added = [(importDeclModule quoteImport, importDeclAs quoteImport) | quoteImport <- quoteImports]
+          explicit =
+            [ (importDeclPackage importDecl, importDeclModule importDecl)
+            | importDecl <- spliceRequestImports template,
+              (importDeclModule importDecl, importDeclAs importDecl) `notElem` added
+            ]
+          implicit = [(Nothing, "Prelude") | implicitPrelude, "Prelude" `notElem` map snd explicit]
+          importPackage (qualifier, name)
+            | importCanBeLocal (spliceRequestPackage template) qualifier,
+              name `Map.member` belowByName || name `Set.member` unavailableModules =
+                Just (spliceRequestPackageId template)
+            | otherwise =
+                case [package | package <- providerPackagesOf (taskModuleProvider context) name, maybe True (== packageName package) qualifier] of
+                  package : _ -> Just (packageIdText (packageId package))
+                  [] -> Nothing
+          unique = foldr (\item rest -> item : filter (/= item) rest) []
+       in unique [(name, package) | reference@(_, name) <- explicit <> implicit, Just package <- [importPackage reference]]
     expand run importedTypes source moduleUnit =
       case sourceModuleSpliceRequest source of
         Nothing -> pure moduleUnit
@@ -5029,6 +5078,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                   { spliceRequestSplices = splices,
                     spliceRequestSpans = preparedSpans prepared,
                     spliceRequestImports = usedImports,
+                    spliceRequestModuleImports = sourceImportModules template (moduleUsesImplicitPrelude source),
                     spliceRequestUnavailableImports = [importDeclModule importDecl | importDecl <- spliceRequestImports template, importDeclModule importDecl `Set.member` unavailableModules],
                     spliceRequestOwnModules = [(sourceModuleName below, sourceModulePath below) | below <- usedOwnModules],
                     spliceRequestOwnResults = [(sourceModuleName below, spliceResultsPath belowRequest) | below <- usedOwnModules, Just belowRequest <- [sourceModuleSpliceRequest below]],
@@ -5103,6 +5153,8 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           expanded <- withMVar (taskSpliceLock context) $ \() -> do
             staged <- readIORef (taskFinishedStaged context)
             run config request {spliceRequestStagedPackages = staged, spliceRequestOnce = taskSpliceOnce context} expandWith
+          forM_ (compileFlatRoot config) $ \root ->
+            writeFlatModule root config (taskModuleProvider context) ownPackage availableExports source (fst expanded)
           pure moduleUnit {moduleUnitAst = fst expanded, moduleUnitSpliceUses = preparedUses prepared, moduleUnitGroupStarts = snd expanded}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
@@ -5134,6 +5186,69 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                in if null errors
                     then Right interface
                     else Left (T.pack ("The compiler cannot check the declarations above the splice. " <> renderTypeErrors mempty errors))
+
+-- | Write the flat source text of a module after its splices. See
+-- "Aihc.Th.Flatten".
+--
+-- A name from a splice can name a module that the module does not import,
+-- as a quote in a different module does. For such a name, the function
+-- reads the exports of the module that defines the name. If that module
+-- does not export the name, it reads the exports of each module that the
+-- package can import.
+writeFlatModule :: FilePath -> ModuleCompileConfig -> ModuleProvider -> PackageId -> ModuleExports -> SourceModule -> Syntax.Module -> IO ()
+writeFlatModule root config provider ownPackage availableExports source modu = do
+  let unknown exports =
+        [ global
+        | global <- nub (Flatten.exactNames modu),
+          globalNamePackage global /= ownPackage,
+          not (Flatten.isBuiltinSyntax (globalNameText global)),
+          null (modulesExporting exports global)
+        ]
+      exportsOf keys = moduleExportsFromList <$> forM keys (\key -> (,) key . resolvedModuleScope <$> providerResolved provider key)
+      providerKeys names = nub [ModuleKey package name | name <- names, package <- providerPackagesOf provider name]
+  homeExports <- exportsOf (providerKeys (map globalNameModule (unknown availableExports)))
+  let known = availableExports <> homeExports
+  allExports <-
+    if null (unknown known)
+      then pure known
+      else (known <>) <$> exportsOf (providerKeys (providerModuleNames provider))
+  let scope =
+        FlatScope
+          { flatPackage = ownPackage,
+            flatModule = sourceModuleName source,
+            flatExporters = preferred,
+            flatImplicitPrelude = moduleUsesImplicitPrelude source
+          }
+      -- A module of the import list of the source comes first, in the
+      -- order of the list. The Prelude is the last of these modules. Then
+      -- comes the module that defines the name, then the other modules.
+      -- The imports of the quote library are not in the source.
+      quoteModules = map Syntax.importDeclModule quoteImports
+      sourceImports = nub ([Syntax.importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, Syntax.importDeclModule importDecl `notElem` quoteModules] <> ["Prelude"])
+      preferred global =
+        let names = nub (map moduleKeyName (modulesExporting allExports global))
+            imported = filter (`elem` names) sourceImports
+            home = filter (== globalNameModule global) names
+         in nub (imported <> home <> names)
+  case flattenModule scope modu of
+    Left problems ->
+      ioError (userError ("Cannot write the flat text of " <> T.unpack (sourceModuleName source) <> ":\n" <> unlines (map (("  " <>) . T.unpack) problems)))
+    Right flat ->
+      writeFlatText root (sourceModuleFileName source) (renderFlatModule header flat)
+  where
+    header =
+      [ "aihc flatten wrote this module from " <> T.pack (sourceModuleFileName source) <> ".",
+        "The preprocessors and the splices ran for the target " <> T.pack (show (compileTarget config)) <> "."
+      ]
+
+-- | Write the flat text of a source file. The path is the path of the file
+-- relative to the package root, with the suffix @.hs@, because the text is
+-- plain Haskell after the preprocessors.
+writeFlatText :: FilePath -> FilePath -> Text -> IO ()
+writeFlatText root name text = do
+  let path = root </> replaceExtension name "hs"
+  createDirectoryIfMissing True (takeDirectory path)
+  TIO.writeFile path text
 
 -- | The modules that the names of a syntax tree name with an exact mark, as
 -- the result of a splice names them. The result does not have the modules
@@ -5633,7 +5748,9 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                     writeRecord (storePath </> warningsPath) (WarningFile warnings)
                   -- The facts digest covers the facts digests of the units below
                   -- this one, so it changes with any of them.
-                  pure (typeHashes, T.pack (stableHash [BL.toStrict factsBytes, BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
+                  -- The digest leaves out the unique bound, because a
+                  -- change to a body only changes it.
+                  pure (typeHashes, T.pack (stableHash [BL.toStrict (withoutUniqueBound ownInstanceInterface factsBytes), BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
                 else pure (Map.empty, "")
             -- The desugar task takes the checked AST, and the AST ends there:
             -- the backend takes the FC and nothing else.
@@ -5963,6 +6080,7 @@ runBackendUnit context runtime = do
       addStageTime clock StageGrin (backendGrinNs unitPhases)
       addStageTime clock StageNative (backendNativeNs unitPhases)
       addStageTime clock StageBackendOther (backendOtherNs unitPhases)
+      addNativeStepTimes clock [(nativeStepName step, ns) | (step, ns) <- Map.toList (backendNativeSteps unitPhases)]
       forM_ (compilePrintTimings config) $ \printTimings ->
         forM_ moduleTimes (printTimings . renderModuleFcTimes (packageIdText (packageId package)))
       when (isJust (compileTimingReport config)) $
@@ -6279,16 +6397,25 @@ desugarCheckedModules config verbose primIdentity interface outputPaths sourceFi
 -- and writes no timing report. See 'ModuleFcTimes'.
 compileUnitFcModules :: PackageId -> ModuleCompileConfig -> CapiStubOptions -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> [Fc.Program] -> PendingBackend -> IO (BackendPhaseTimings, [CapiStubOutput], [ModuleFcTimes])
 compileUnitFcModules primPackage config capiOptions verbose outputPaths interfaces pending = do
-  (optimizeNs, grinNs, nativeNs, moduleTimes) <-
+  (optimizeNs, grinNs, nativeNs, nativeSteps, moduleTimes) <-
     if lto
-      then pure (0, 0, 0, [])
+      then pure (0, 0, 0, Map.empty, [])
       else do
-        -- With @--print-timings@, a full collection after each step gives
-        -- the live heap. The time of these collections is not a part of
-        -- the optimize stage.
+        -- With @--print-timings@ and one capability, a full collection
+        -- after each step gives the live heap. The time of these
+        -- collections is not a part of the optimize stage.
+        --
+        -- With more capabilities, the build does no such collection. A
+        -- full collection stops all the capabilities, thus each step of
+        -- each other module waits for it, and its time includes the wait.
+        -- With a collection after each step of each module, the reinstall
+        -- of text took three times longer, and its native stage time
+        -- became four times larger. Also, the live heap of a parallel
+        -- build is the heap of all the units that compile at that time.
         probeNs <- newIORef 0
+        capabilities <- getNumCapabilities
         let probe
-              | printing = do
+              | printing && capabilities == 1 = do
                   (live, elapsed) <- measureTime liveHeapProbe
                   modifyIORef' probeNs (+ elapsed)
                   pure live
@@ -6328,7 +6455,7 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
           pure (fcModule {fcProgram = stripped}, ModuleFcTimes name graft passes (stripElapsed, stripLive))
         probed <- readIORef probeNs
         lowered <- compileFcModules primPackage config noLiveProbe verbose outputPaths Nothing optimized
-        pure (optimizeElapsed - min optimizeElapsed probed, lowerGrinNs lowered, lowerNativeNs lowered, times)
+        pure (optimizeElapsed - min optimizeElapsed probed, lowerGrinNs lowered, lowerNativeNs lowered, lowerNativeSteps lowered, times)
   -- The wrappers are part of the native phase: they are the last sources the
   -- backend writes for a unit. The finish of the package compiles the
   -- wrappers of all its modules together; see 'compileCapiWrappers'.
@@ -6339,7 +6466,8 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
           backendOptimizeNs = optimizeNs,
           backendGrinNs = grinNs,
           backendNativeNs = nativeNs + capiNs,
-          backendOtherNs = 0
+          backendOtherNs = 0,
+          backendNativeSteps = nativeSteps
         },
       capiOutputs,
       moduleTimes
@@ -6625,17 +6753,20 @@ data LowerTimings = LowerTimings
     lowerGrinLive :: !(Maybe Word64),
     lowerPointsToAnalysisLive :: !(Maybe Word64),
     lowerPointsToRewriteLive :: !(Maybe Word64),
-    lowerNativeLive :: !(Maybe Word64)
+    lowerNativeLive :: !(Maybe Word64),
+    -- | The time of each step of the native phase, a part of
+    -- 'lowerNativeNs'. It is empty when the build reports no timings.
+    lowerNativeSteps :: !(Map.Map NativeStep Word64)
   }
 
 -- | The times of two sets of modules add. The live heap of the sum is the
 -- larger one.
 instance Semigroup LowerTimings where
-  LowerTimings a b c d e f g h <> LowerTimings a' b' c' d' e' f' g' h' =
-    LowerTimings (a + a') (b + b') (c + c') (d + d') (max e e') (max f f') (max g g') (max h h')
+  LowerTimings a b c d e f g h i <> LowerTimings a' b' c' d' e' f' g' h' i' =
+    LowerTimings (a + a') (b + b') (c + c') (d + d') (max e e') (max f f') (max g g') (max h h') (Map.unionWith (+) i i')
 
 instance Monoid LowerTimings where
-  mempty = LowerTimings 0 0 0 0 Nothing Nothing Nothing Nothing
+  mempty = LowerTimings 0 0 0 0 Nothing Nothing Nothing Nothing Map.empty
 
 -- | Lower System FC modules to objects: GRIN, then Lir, then the object of
 -- the target. A module with no declarations gets an empty object. Returns
@@ -6658,8 +6789,10 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     codeGoal = if compileOptimization config == Os then Llvm.SmallCode else Llvm.FastCode
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
-    -- copies make the code larger.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config) (compileProfile config)
+    -- copies make the code larger. An @-O0@ build also does not copy the
+    -- fast paths of evaluation into each force site, because the copies
+    -- make the native stage slower. See 'Lower.lowerInlineForce'.
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileOptimization config /= O0) (compileDebugSymbols config) (compileProfile config)
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An
@@ -6680,9 +6813,11 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
             grinLive <- probe
             forM_ observeFc $ \observe -> observe plainProgram cpsProgram gcProgram
             nextHeapEra
-            (_, nativeElapsed) <- measureTime (writeModule name gcProgram)
+            steps <- if configTimesPasses config then Just <$> newNativeSteps stageClockNSec else pure Nothing
+            (_, nativeElapsed) <- measureTime (writeModule steps name gcProgram)
             nativeLive <- probe
-            pure (LowerTimings (grinElapsed - min grinElapsed probeNs) analysisNs rewriteNs nativeElapsed grinLive analysisLive rewriteLive nativeLive)
+            stepTimes <- maybe (pure []) readNativeSteps steps
+            pure (LowerTimings (grinElapsed - min grinElapsed probeNs) analysisNs rewriteNs nativeElapsed grinLive analysisLive rewriteLive nativeLive (Map.fromList stepTimes))
       pure $! total <> timings
 
     phaseOutput name program plainProgram cpsProgram gcProgram =
@@ -6697,10 +6832,10 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
             phaseLirSettings = lirSettings
           }
 
-    writeModule name gcProgram = do
+    writeModule steps name gcProgram = do
       let paths = outputPaths name
       createDirectoryIfMissing True (takeDirectory (outputObjectPath paths))
-      wroteSource <- compileGrinToFor (compileCodeModel config) parts (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
+      wroteSource <- compileGrinToFor (compileCodeModel config) parts steps (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
       when keepLir (verbose ("Write Lir: " <> T.unpack name))
       when wroteSource (verbose ("Write native source: " <> T.unpack name))
       when wroteSource $ do
@@ -8233,11 +8368,12 @@ writeTypeArtifact :: (String -> IO ()) -> (SourceModule -> FilePath) -> [(Packag
 writeTypeArtifact verbose artifactPath imports unitNames source interface = do
   let path = artifactPath source
       name = sourceModuleName source
-      (artifactBytes, interfaceBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports (filter (/= name) unitNames) interface)
+      (artifactBytes, digestBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports (filter (/= name) unitNames) interface)
   createDirectoryIfMissing True (takeDirectory path)
   BL.writeFile path artifactBytes
   verbose ("Write type interface: " <> T.unpack name)
-  pure (name, T.pack (stableHash [BL.toStrict interfaceBytes]))
+  -- The digest bytes have no unique bound, see 'withoutUniqueBound'.
+  pure (name, T.pack (stableHash [BL.toStrict digestBytes]))
 
 -- | Write the resolve artifact of a module and return the digest of the
 -- scope inside it, taken from the bytes as written.

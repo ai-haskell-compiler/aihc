@@ -790,6 +790,10 @@ data SimplState = SimplState
     -- | How many copies of its right-hand side each moved binder has
     -- taken so far, over every walk of the body. See 'mkLet'.
     ssCopied :: !(MonoidMap Name (Sum Int)),
+    -- | The moved binders whose right-hand side went to a use with its own
+    -- binders. A later use of the same right-hand side takes a fresh copy.
+    -- See 'takeDone'.
+    ssMoved :: !(Set Name),
     -- | How many more rules may fire in this walk. Rules are not checked
     -- for termination, so a bound keeps a looping pair of rules finite.
     ssRuleFuel :: !Int,
@@ -821,6 +825,7 @@ initialSimplState supply allowance exemptAllowance =
       ssRulesFired = 0,
       ssKnownUsed = 0,
       ssCopied = MonoidMap.empty,
+      ssMoved = Set.empty,
       ssRuleFuel = ruleFuel,
       ssResidualSizes = Map.empty,
       ssCallPatterns = Map.empty,
@@ -919,10 +924,11 @@ simplifyExpr env0 expr =
                 before <- get
                 let earlier = MonoidMap.get bound (ssCopied before)
                     moveEnv = bindingEnv env' binder rhs'
+                startDone bound
                 body' <- simplifyExpr moveEnv {spDone = Map.insert bound rhs' (spDone moveEnv)} body
                 copies <- gets (subtract earlier . MonoidMap.get bound . ssCopied)
                 if copies <= 1
-                  then pure (if unused bound body' then body' else ExLet (Bind binder rhs') body')
+                  then keepDone (Bind binder rhs') body'
                   else do
                     modify' (const before)
                     late env' {spEarlyMoves = False} rhs'
@@ -3677,7 +3683,7 @@ simplifyApp env headExpr args =
     ExVar name
       | Just done <- Map.lookup name (spDone env) -> do
           modify' (\st -> st {ssCopied = MonoidMap.adjust (+ 1) name (ssCopied st)})
-          copy <- freshenExpr done
+          copy <- takeDone env name done
           if null args
             then pure copy
             else do
@@ -3991,7 +3997,7 @@ bindHeadArguments env headExpr args = do
       let binds = concatMap fst pairs
           inner = List.foldl' (\scope bind -> bindingEnv scope (bindBinder bind) (bindRhs bind)) env binds
       body <- rebuildCall inner headExpr (map snd pairs)
-      foldM (flip (mkLet env)) body (reverse binds)
+      moveArguments env binds body
   where
     bindArgument arg =
       case arg of
@@ -4005,6 +4011,66 @@ bindHeadArguments env headExpr args = do
                 else pure Nothing
           | not (copiable env value) -> pure Nothing
         _ -> pure (Just ([], arg))
+
+-- | Build the lets of the arguments that 'bindHeadArguments' bound, around
+-- the rebuilt call.
+--
+-- The let rule moves a lifted argument with one use to that use, and
+-- simplifies the body again around it. A let for each argument then
+-- simplifies the body again for each argument, and the later walks also
+-- go through the arguments that the earlier moves put in the body. The
+-- arguments of a call of @>>@ in a @do@ block are a statement and the rest
+-- of the block. The move of the statement simplified the rest of the block
+-- again, so a block of n statements was simplified n times. Thus all the
+-- arguments that move go to their uses in one walk of the body, before
+-- the body holds any of them. A walk that copies an argument is undone,
+-- and the let rule then builds each let, as before.
+moveArguments :: Simpl -> [Bind] -> Expr -> SimplM Expr
+moveArguments env binds body
+  | length moving < 2 = letRule
+  | otherwise = do
+      before <- get
+      mapM_ startDone movingNames
+      let kept = [bind | bind <- binds, binderName (bindBinder bind) `notElem` movingNames]
+          keptEnv = List.foldl' (\scope bind -> bindingEnv scope (bindBinder bind) (bindRhs bind)) env kept
+          doneEnv = keptEnv {spDone = List.foldl' (\done bind -> Map.insert (binderName (bindBinder bind)) (bindRhs bind) done) (spDone keptEnv) moving}
+      body' <- simplifyExpr doneEnv body
+      copied <- gets ssCopied
+      let copies name = MonoidMap.get name copied - MonoidMap.get name (ssCopied before)
+      if all ((<= 1) . copies) movingNames
+        then foldM (flip finish) body' (reverse binds)
+        else do
+          modify' (const before)
+          letRule
+  where
+    letRule = foldM (flip (mkLet env)) body (reverse binds)
+    moving = filter movable binds
+    movingNames = map (binderName . bindBinder) moving
+    movable bind =
+      isLiftedBinder (spEnv env) (bindBinder bind)
+        && not (isStrictBinder (spEnv env) (bindBinder bind))
+        && oneUse (occurrencesUnder True (spCredit env) (spInside env) name body)
+        && not (usedInCoercion name body)
+        && not (letConstructorField name body)
+      where
+        name = binderName (bindBinder bind)
+    oneUse found =
+      case found of
+        Occurrences 1 False -> True
+        _ -> False
+    -- A moved argument whose binder has no use left goes away. Any other
+    -- let goes to the let rule. A moved right-hand side gets fresh binders
+    -- first, because its use took it as it is.
+    finish bind inner
+      | name `notElem` movingNames = mkLet env bind inner
+      | unused name inner = pure inner
+      | otherwise = do
+          moved <- gets (Set.member name . ssMoved)
+          rhs <- if moved then freshenExpr (bindRhs bind) else pure (bindRhs bind)
+          modify' (\st -> st {ssMoved = Set.delete name (ssMoved st)})
+          mkLet env bind {bindRhs = rhs} inner
+      where
+        name = binderName (bindBinder bind)
 
 -- | Move the chain of an argument that the call evaluates out of the
 -- call: @f (let! K x = s; e)@ is @let! K x = s; f e@. This is the strict
@@ -4140,7 +4206,7 @@ speculateArguments env headExpr args
   | ExVar name <- headExpr,
     not (isConstructorName name),
     any (either (const False) speculable) args = do
-      (wrappers, args') <- mapAndUnzipM speculate args
+      (wrappers, args') <- mapAndUnzipM speculate (zip [0 :: Int ..] args)
       inner <- bindApplication env headExpr args'
       pure (Just (foldr ($) inner (concat wrappers)))
   | otherwise = pure Nothing
@@ -4154,15 +4220,27 @@ speculateArguments env headExpr args
       tyCon <- typeHead (reduceType (spEnv env) ty)
       [con] <- Map.lookup tyCon (teDataCons (spEnv env))
       pure con
-    speculate argument
+    -- The case moves around the application, so its binders get fresh
+    -- names, unless no other part of the call mentions one of them. A copy
+    -- of the whole argument made each bind of a @do@ block copy the rest
+    -- of the block.
+    speculate (index, argument)
       | Right value <- argument,
         speculable value = do
-          fresh <- freshenExpr value
+          fresh <- if capturesNothing index value then pure value else freshenExpr value
           pure $ case fresh of
             ExCase scrutinee binder (NE.toList -> [alternative]) ->
               ([\inner -> ExCase scrutinee binder (alternative {altRhs = inner} NE.:| [])], Right (altRhs alternative))
             _ -> ([], argument)
       | otherwise = pure ([], argument)
+    capturesNothing index value =
+      case value of
+        ExCase _ binder (NE.toList -> [alternative]) ->
+          null (altTypeBinders alternative)
+            && all (\bound -> not (exprMentionsFree (binderName bound) headExpr) && not (any (mentionsIn (binderName bound)) (others index))) (foldMap pure binder <> altBinders alternative)
+        _ -> False
+    others index = [arg | (other, arg) <- zip [0 ..] args, other /= index]
+    mentionsIn name arg = either (const False) (exprMentionsFree name) arg
 
 -- | Evaluate the cheap cases among the lazy arguments of a call before
 -- the call. See 'cheapCase'. In a lazy argument, such a case is a
@@ -4595,7 +4673,29 @@ betaReduce env expr args =
       | otherwise -> do
           body' <- betaReduce (bindingEnv env binder argument) body rest
           mkLet env (Bind binder argument) body'
-    _ -> simplifyExpr env (rebuildSpine expr args)
+    -- The arguments are simplified already, so only the head is
+    -- simplified. A walk of the whole application simplified the arguments
+    -- again. The body of a method such as @>>@ takes only the dictionary,
+    -- and its other arguments are a statement and the rest of a @do@
+    -- block. The walk then simplified the rest of the block again at each
+    -- statement. Only a let, a case or a recursive group in the head takes
+    -- this path. Any other head goes through 'simplifyExpr', which knows
+    -- the special variables and the casts in the head. The environment is
+    -- that of 'simplifyExpr' for an application.
+    _
+      | not (null args),
+        bindingHead expr -> do
+          let appEnv = env {spEscapes = True}
+          expr' <- simplifyExpr (noOneShot appEnv) expr
+          rebuildApp appEnv expr' args
+      | otherwise -> simplifyExpr env (rebuildSpine expr args)
+  where
+    bindingHead current =
+      case current of
+        ExLet {} -> True
+        ExCase {} -> True
+        ExRec {} -> True
+        _ -> False
 
 -- | Whether 'constantCallPattern' may specialise a value with a pragma.
 -- A value that a pragma asks to keep, or to copy only in some phases,
@@ -5168,10 +5268,11 @@ mkLet env bind body
     Occurrences 1 False <- uses = do
       before <- get
       let earlier = MonoidMap.get name (ssCopied before)
+      startDone name
       body' <- moveToUse env {spDone = Map.insert name rhs (spDone env)} body
       copies <- gets (subtract earlier . MonoidMap.get name . ssCopied)
       if copies <= 1
-        then pure (if unused name body' then body' else ExLet bind body')
+        then keepDone bind body'
         else do
           modify' (const before)
           body'' <- simplifyExpr env body
@@ -5201,8 +5302,9 @@ mkLet env bind body
     arity > 0,
     saturatedCalls name 1 body == 1,
     maybe True (\coercion -> castedBackUses (spEnv env) name coercion body == 1) cast = do
+      startDone name
       body' <- simplifyExpr env {spDone = Map.insert name rhs (spDone env)} body
-      pure (if unused name body' then body' else ExLet bind body')
+      keepDone bind body'
   -- A shared case can reduce at each use under a case on the same variable.
   -- Keep the original binding if the copies exceed the growth allowance.
   | lifted,
@@ -8382,6 +8484,70 @@ freshenExprFrom supply expr = runState (renameExpr Map.empty expr) supply
 -- program has. The copy can then go into any scope without a clash.
 freshenExpr :: Expr -> SimplM Expr
 freshenExpr expr = state (\st -> let (result, supply) = runState (renameExpr Map.empty expr) (ssSupply st) in (result, st {ssSupply = supply}))
+
+-- | The right-hand side of a moved binder for one of its uses. See
+-- 'spDone'. The first use takes the right-hand side as it is, because the
+-- binding goes away and no other copy holds its binders. A later use takes
+-- a fresh copy. A copy of each use made every move of the continuation of
+-- a bind in a @do@ block copy the rest of the block, so a block of n
+-- statements cost n^2.
+--
+-- A tidied program gives sibling scopes the same names. The use can be
+-- under a binder that has the same name as a binder of the right-hand
+-- side, such as a parameter of a sibling function. The right-hand side
+-- then gets fresh binders also at the first use. Without them, a binder of
+-- the copy hides the binder at the use. A beta reduction then puts the
+-- arguments of the use under the binder of the copy, and the binder
+-- captures a free name of an argument.
+takeDone :: Simpl -> Name -> Expr -> SimplM Expr
+takeDone env name done = do
+  moved <- gets (Set.member name . ssMoved)
+  if moved || exprBindsName (`Map.member` teBinders (spEnv env)) done
+    then freshenExpr done
+    else do
+      modify' (\st -> st {ssMoved = Set.insert name (ssMoved st)})
+      pure done
+
+-- | Whether an expression has a binder with a name that the test accepts.
+exprBindsName :: (Name -> Bool) -> Expr -> Bool
+exprBindsName test = go
+  where
+    named = test . binderName
+    go expr =
+      case expr of
+        ExVar {} -> False
+        ExLit {} -> False
+        ExCoercion {} -> False
+        ExApp function argument -> go function || go argument
+        ExTyApp function _ -> go function
+        ExLam binder body -> named binder || go body
+        ExTyLam binder body -> named binder || go body
+        ExLet bind body -> named (bindBinder bind) || go (bindRhs bind) || go body
+        ExRec binds body -> any (\bind -> named (bindBinder bind) || go (bindRhs bind)) binds || go body
+        ExCase scrutinee binder alternatives -> go scrutinee || any named binder || any alternative alternatives
+        ExAbsurd scrutinee _ -> go scrutinee
+        ExCast body _ -> go body
+        ExForeignCall _ _ arguments -> any go arguments
+    alternative alt = any named (altTypeBinders alt) || any named (altBinders alt) || go (altRhs alt)
+
+-- | Start the walk of the body of a moved binder. No use has taken its
+-- right-hand side yet.
+startDone :: Name -> SimplM ()
+startDone name = modify' (\st -> st {ssMoved = Set.delete name (ssMoved st)})
+
+-- | The end of the walk of the body of a moved binder. The binding goes
+-- away when the body does not use it. A binding that stays gets fresh
+-- binders when a use took its right-hand side as it is, so that no two
+-- binders of the program have the same name.
+keepDone :: Bind -> Expr -> SimplM Expr
+keepDone (Bind binder rhs) body
+  | unused name body = pure body
+  | otherwise = do
+      moved <- gets (Set.member name . ssMoved)
+      rhs' <- if moved then freshenExpr rhs else pure rhs
+      pure (ExLet (Bind binder rhs') body)
+  where
+    name = binderName binder
 
 type FreshM = State Int
 

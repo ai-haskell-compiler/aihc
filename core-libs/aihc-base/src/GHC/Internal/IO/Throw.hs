@@ -15,13 +15,13 @@ module GHC.Internal.IO.Throw
 where
 
 import GHC.Internal.Exception.Backtrace (withBacktrace)
-import GHC.Exception.Type (Exception (..))
+import GHC.Internal.Exception.Type (Exception (..))
 import GHC.Internal.Base (Maybe (..))
 import GHC.Internal.Exception.Context (ExceptionAnnotation)
 import GHC.Internal.Exception.Type (ExceptionWithContext, NoBacktrace (..), WhileHandling (..), addExceptionContext)
 import GHC.Prim (RealWorld, State#, catch#, raiseIO#)
 import GHC.Prim.IO (IO (..))
-import GHC.Stack.Types (HasCallStack, freezeCallStack)
+import GHC.Internal.Stack.Types (HasCallStack, freezeCallStack)
 
 -- | Raise an exception in the @IO@ thread. 'raiseIO#' takes the state
 -- token, so each effect before the raise stays before it. As in GHC 9.12,

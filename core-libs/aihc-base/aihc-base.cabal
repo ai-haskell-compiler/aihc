@@ -267,33 +267,48 @@ library
     GHC.Internal.Base
     GHC.Internal.Char
     GHC.Internal.Classes
+    GHC.Internal.Control.Category
+    GHC.Internal.Data.Bool
+    GHC.Internal.Data.Either
     GHC.Internal.Data.Functor.Utils
     GHC.Internal.Data.NonEmpty
+    GHC.Internal.Data.Type.Ord
     GHC.Internal.Environment
     GHC.Internal.Environment.Host
+    GHC.Internal.Err
     GHC.Internal.Event.Internal.Types
     GHC.Internal.Event.Manager
     GHC.Internal.Event.Unique
+    GHC.Internal.Exception
     GHC.Internal.Exception.Backtrace
+    GHC.Internal.ExecutionStack
+    GHC.Internal.ExecutionStack.Internal
     GHC.Internal.Foldable
+    GHC.Internal.Foreign.Marshal.Unsafe
+    GHC.Internal.IO
     GHC.Internal.IO.Encoding.Codec
     GHC.Internal.IO.Encoding.FailureMode
     GHC.Internal.IO.Handle.Read
     GHC.Internal.IO.Throw
     GHC.Internal.IO.Types
     GHC.Internal.IO.Unsafe
+    GHC.Internal.Int
     GHC.Internal.Integer
+    GHC.Internal.MVar
     GHC.Internal.Num
     GHC.Internal.OrderingI
     GHC.Internal.OverloadedLabels
     GHC.Internal.Read
     GHC.Internal.Records
+    GHC.Internal.StableName
     GHC.Internal.Stack
     GHC.Internal.Stack.CloneStack
+    GHC.Internal.Stack.Types
     GHC.Internal.Traversable
     GHC.Internal.TypeError
     GHC.Internal.Unsafe.Coerce
     GHC.Internal.Utf8
+    GHC.Internal.Word
     GHC.Read.Lex
     System.CPUTime.Clock
     System.Environment.ExecutablePath
