@@ -278,9 +278,12 @@ library
     GHC.Internal.Event.Internal.Types
     GHC.Internal.Event.Manager
     GHC.Internal.Event.Unique
+    GHC.Internal.Exception
     GHC.Internal.Exception.Backtrace
+    GHC.Internal.ExecutionStack
     GHC.Internal.ExecutionStack.Internal
     GHC.Internal.Foldable
+    GHC.Internal.IO
     GHC.Internal.IO.Encoding.Codec
     GHC.Internal.IO.Encoding.FailureMode
     GHC.Internal.IO.Handle.Read
