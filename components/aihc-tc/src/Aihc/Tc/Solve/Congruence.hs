@@ -105,6 +105,7 @@ proveFromEqualitiesDirect written left right
           isolatedIn side other = do
             let (metas, applications) = rigidMetas rigid family side
                 alone meta = not (any (typeMentionsMetaUnique meta) (other : others))
+                inGiven meta = any (typeMentionsMetaUnique meta) others
             openMeta <- or <$> mapM open (filter alone metas)
             if openMeta
               then pure True
@@ -113,7 +114,7 @@ proveFromEqualitiesDirect written left right
                   <$> mapM
                     ( \(familyApplication, arguments) -> do
                         allOpen <- and <$> mapM open arguments
-                        if not allOpen || not (any alone arguments)
+                        if not allOpen || not (any alone arguments) || any inGiven arguments
                           then pure False
                           else sameType familyApplication <$> reduceTypeFamilies familyApplication
                     )
@@ -336,10 +337,12 @@ proveFromEqualitiesDirect written left right
 -- A data family is injective, thus its applications are rigid too.
 --
 -- The second result has the type family applications at rigid positions
--- whose arguments are all meta variables, each with the meta variables. No
--- given can rewrite such an application, because no given mentions an
--- open meta variable. When it does not reduce, a meta variable that no
--- given mentions makes it a vertex with no edge too. In @matrixMatrix@ of
+-- whose arguments are all meta variables, each with the meta variables.
+-- When all the arguments are open, no given mentions them, and the
+-- application does not reduce, no given can rewrite the application. Then
+-- a meta variable that the other side does not mention makes it a vertex
+-- with no edge too. A given that mentions an argument can rewrite it, and
+-- then the application can reduce. In @matrixMatrix@ of
 -- @lapack@, the solver tries the wanted @Plain ?pack ... ?width ~ Mosaic
 -- Packed NoMirror Upper height@ before the unification of the meta
 -- variables.
