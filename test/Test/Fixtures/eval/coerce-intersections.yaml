@@ -1,12 +1,16 @@
-extensions: []
+extensions: [RoleAnnotations]
 modules:
   - |
+    {-# LANGUAGE RoleAnnotations #-}
     module Test where
 
     import Data.Coerce (coerce)
     import Data.Semigroup (Semigroup (..))
     import Data.List.NonEmpty (NonEmpty (..))
 
+    -- As in containers, the parameter of Set is nominal. Thus the
+    -- argument type of intersections is fixed by the nominal position.
+    type role Set nominal
     data Set a = Set a
     newtype Intersection a = Intersection (Set a)
 

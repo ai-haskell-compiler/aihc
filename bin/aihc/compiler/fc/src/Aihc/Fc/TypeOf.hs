@@ -479,7 +479,15 @@ representationFromKind env kind =
           case reduceType env kind of
             TyApp (TyCon name) representation
               | isWiredGhcTypes (tePrimPackage env) "TYPE" SortTypeConstructor name -> Just representation
-            _ -> Nothing
+            _
+              -- A local kind equality can fix a kind variable. In @case
+              -- eqTypeRep con (typeRep \@[]) of Just HRefl -> ...@, the
+              -- argument @e@ of @con e@ has the kind variable @k@, and the
+              -- match gives @k ~ Type@.
+              | refined <- refineKind env kind,
+                refined /= kind ->
+                  representationFromKind env refined
+              | otherwise -> Nothing
 
 repOf :: TypeEnv -> Type -> Maybe Type
 repOf env ty = do

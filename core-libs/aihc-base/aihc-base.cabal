@@ -267,6 +267,8 @@ library
     GHC.Internal.Base
     GHC.Internal.Char
     GHC.Internal.Classes
+    GHC.Internal.Control.Category
+    GHC.Internal.Data.Bool
     GHC.Internal.Data.Functor.Utils
     GHC.Internal.Data.NonEmpty
     GHC.Internal.Environment
@@ -282,6 +284,7 @@ library
     GHC.Internal.IO.Throw
     GHC.Internal.IO.Types
     GHC.Internal.IO.Unsafe
+    GHC.Internal.Int
     GHC.Internal.Integer
     GHC.Internal.Num
     GHC.Internal.OrderingI
@@ -294,6 +297,7 @@ library
     GHC.Internal.TypeError
     GHC.Internal.Unsafe.Coerce
     GHC.Internal.Utf8
+    GHC.Internal.Word
     GHC.Read.Lex
     System.CPUTime.Clock
     System.Environment.ExecutablePath
