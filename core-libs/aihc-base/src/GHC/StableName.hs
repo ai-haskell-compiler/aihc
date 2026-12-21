@@ -1,45 +1,8 @@
-{-# LANGUAGE MagicHash #-}
-{-# LANGUAGE UnboxedTuples #-}
-
--- | Stable names.
+-- | This module re-exports "GHC.Internal.StableName". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module GHC.StableName
-  ( StableName (..),
-    eqStableName,
-    hashStableName,
-    makeStableName,
+  ( module GHC.Internal.StableName,
   )
 where
 
-import Data.Bool (Bool (..), not)
-import GHC.IO (IO (..))
-import GHC.Int (Int (..))
-import GHC.Internal.Classes (Eq (..))
-import GHC.Prim (StableName#, makeStableName#, stableNameToInt#)
-import GHC.Prim.PtrEq (eqStableName#)
-
--- | A name whose identity remains unchanged when the named object moves.
-data StableName a = StableName (StableName# a)
-
--- | Test if two stable names are equal.
-eqStableName :: StableName a -> StableName b -> Bool
-eqStableName (StableName left) (StableName right) =
-  case eqStableName# left right of
-    0# -> False
-    _ -> True
-
--- | Get an 'Int' for a stable name. Equal stable names give equal numbers.
-hashStableName :: StableName a -> Int
-hashStableName (StableName name) = I# (stableNameToInt# name)
-
--- | Make a stable name for a value.
-makeStableName :: a -> IO (StableName a)
-makeStableName value =
-  IO
-    ( \state ->
-        case makeStableName# value state of
-          (# nextState, name #) -> (# nextState, StableName name #)
-    )
-
-instance Eq (StableName a) where
-  (==) = eqStableName
-  left /= right = not (left == right)
+import GHC.Internal.StableName

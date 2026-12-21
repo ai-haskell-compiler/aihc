@@ -1,0 +1,12 @@
+extensions: [DataKinds, PolyKinds, GADTs, KindSignatures]
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, GADTs, KindSignatures #-}
+  module Test where
+  import GHC.Types (Bool (..), Symbol)
+  data Attribute (name :: Symbol) (global :: Bool) where
+    HrefA :: Attribute "href" 'False
+  type GetName (e :: Attribute a global) = a
+  type GetName2 k = GetName k
+status: pass
+reason: The body of GetName2 is the kind variable a of the kind of k. The kind generalization of GetName2 makes this meta variable a kind variable. Before the fix, the stored body of the synonym kept the meta variable, and FC failed with a type that still has a meta variable.

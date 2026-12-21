@@ -90,10 +90,10 @@ data Allocation register = Allocation
     -- | The values that live in a frame slot, in the order the function
     -- defines them. The backend gives each one a slot.
     allocationSpills :: ![Var],
-    -- | The live interval of each value in 'allocationSpills', as
-    -- 'functionIntervals' gives it. The backend shares a frame slot
-    -- between two spilled values whose intervals do not overlap.
-    allocationSpillIntervals :: !(Map Var (Int, Int)),
+    -- | The live interval of each value in a frame slot, in the order of
+    -- 'allocationSpills'. The backend shares slots between intervals that
+    -- do not overlap, and the allocation has the intervals already.
+    allocationSpillIntervals :: ![Interval],
     -- | The registers the allocator handed out, in pool order. The backend
     -- saves the preserved ones among them when its convention asks for it.
     allocationUsed :: ![register],
@@ -153,8 +153,8 @@ allocateRegistersFor target signatures function =
             let register = assigned ! value,
             register >= 0
           ],
-      allocationSpills = [boxedAt (encNames encoded) value | value <- spilledValues],
-      allocationSpillIntervals = Map.fromList [(boxedAt (encNames encoded) value, (starts ! value, ends ! value)) | value <- spilledValues],
+      allocationSpills = [boxedAt (encNames encoded) value | value <- spilled],
+      allocationSpillIntervals = [Interval {intervalVar = boxedAt (encNames encoded) value, intervalStart = starts ! value, intervalEnd = ends ! value} | value <- spilled],
       allocationUsed = [register | (index, register) <- zip [0 ..] pool, flagAt used index],
       allocationColdSaves =
         IntMap.fromList
@@ -175,7 +175,7 @@ allocateRegistersFor target signatures function =
       AihcConvention -> aihcArguments
       CConvention -> cArguments
     encoded = encodeFunction arguments (carrier (registersResult target)) signatures function
-    spilledValues = [value | value <- elems (encDefinitions encoded), assigned ! value < 0]
+    spilled = [value | value <- elems (encDefinitions encoded), assigned ! value < 0]
     (assigned, used, callSaves, starts, ends) =
       runAllocation encoded (length pool) (length (registersVolatile target)) (registersPreservedCost target) (registersPairedSaves target)
 
