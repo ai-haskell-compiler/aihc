@@ -35,7 +35,7 @@ import Data.Data (Data)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.List qualified as List
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Ratio (denominator, numerator, (%))
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -1122,7 +1122,11 @@ capture scope value
   -- The explicit binders and the unique variables of the left side of a
   -- type family equation bind over the equation. A plain variable of the
   -- left side does not hide an outer binder, because it can be a
-  -- reference to a binder of the instance or class head.
+  -- reference to a binder of the instance or class head. A unique
+  -- variable does not capture a plain variable of the same left side.
+  -- The two are different variables of the equation, as in GHC. The
+  -- lambda symbols of singletons-th give @Apply (LamSym0 m m_1) x@, with
+  -- a plain @m@ and a unique @m_1@ of the kind @m a@.
   | Just Refl <- eqT @syntax @TypeFamilyEq =
       withEquation (typeFamilyEqForall value) (typeFamilyEqLhs value)
   | Just Refl <- eqT @syntax @TypeFamilyInst =
@@ -1143,7 +1147,9 @@ capture scope value
     withHead :: BinderHead UnqualifiedName -> syntax
     withHead head' = descend (bindTypeVariables (map tyVarBinderName (headBinders head')) scope)
     withEquation binders left =
-      let uniques = filter (isJust . uniqueOccurrence) (typeVariableNames left)
+      let names = typeVariableNames left
+          plains = filter (isNothing . uniqueOccurrence) names
+          uniques = [name | name <- names, Just occurrence <- [uniqueOccurrence name], occurrence `notElem` plains]
        in descend (bindTypeVariables (map tyVarBinderName binders <> uniques) scope)
     headBinders head' =
       case head' of
