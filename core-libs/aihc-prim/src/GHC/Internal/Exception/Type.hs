@@ -13,15 +13,21 @@ module GHC.Internal.Exception.Type
     someExceptionContext,
     addExceptionContext,
     mapExceptionContext,
+    ArithException (..),
+    divZeroException,
+    overflowException,
+    ratioZeroDenomException,
+    underflowException,
   )
 where
 
 import Data.Typeable.Internal (Typeable, cast)
 import GHC.Internal.Exception.Context (ExceptionAnnotation (..), ExceptionContext, addExceptionAnnotation, emptyExceptionContext)
-import GHC.Prim ((>=#))
+import GHC.Classes (Eq (..), Ord (..))
+import GHC.Prim (Int#, (<#), (==#), (>=#))
 import GHC.Prim.Base (Maybe (..), String)
-import GHC.Prim.Show (Show (..))
-import GHC.Types (Bool (..), Int (..), isTrue#)
+import GHC.Prim.Show (Show (..), ShowS)
+import GHC.Types (Bool (..), Int (..), List (..), Ordering (..), isTrue#)
 
 class (Typeable e, Show e) => Exception e where
   toException :: e -> SomeException
@@ -163,3 +169,83 @@ needsParentheses (I# precedence) = isTrue# (precedence >=# 11#)
 (++) (value : rest) right = value : (rest ++ right)
 
 infixr 5 ++
+
+-- | An arithmetic exception. GHC declares this type in the same module.
+data ArithException
+  = Overflow
+  | Underflow
+  | LossOfPrecision
+  | DivideByZero
+  | Denormal
+  | RatioZeroDenominator
+
+arithExceptionTag :: ArithException -> Int#
+arithExceptionTag Overflow = 0#
+arithExceptionTag Underflow = 1#
+arithExceptionTag LossOfPrecision = 2#
+arithExceptionTag DivideByZero = 3#
+arithExceptionTag Denormal = 4#
+arithExceptionTag RatioZeroDenominator = 5#
+
+instance Eq ArithException where
+  left == right = isTrue# (arithExceptionTag left ==# arithExceptionTag right)
+  left /= right = case left == right of
+    True -> False
+    False -> True
+
+instance Ord ArithException where
+  compare left right
+    | isTrue# (arithExceptionTag left <# arithExceptionTag right) = LT
+    | isTrue# (arithExceptionTag left ==# arithExceptionTag right) = EQ
+    | True = GT
+  left < right = case compare left right of
+    LT -> True
+    _ -> False
+  left <= right = case compare left right of
+    GT -> False
+    _ -> True
+  left > right = case compare left right of
+    GT -> True
+    _ -> False
+  left >= right = case compare left right of
+    LT -> False
+    _ -> True
+  max left right =
+    case left <= right of
+      True -> right
+      False -> left
+  min left right =
+    case left <= right of
+      True -> left
+      False -> right
+
+-- | Put a string in front of a suffix. @GHC.Show@ is in the base library.
+showString :: String -> ShowS
+showString [] suffix = suffix
+showString (character : characters) suffix = character : showString characters suffix
+
+instance Show ArithException where
+  showsPrec _ Overflow = showString "arithmetic overflow"
+  showsPrec _ Underflow = showString "arithmetic underflow"
+  showsPrec _ LossOfPrecision = showString "loss of precision"
+  showsPrec _ DivideByZero = showString "divide by zero"
+  showsPrec _ Denormal = showString "denormal"
+  showsPrec _ RatioZeroDenominator = showString "Ratio has zero denominator"
+
+instance Exception ArithException
+
+-- | 'DivideByZero' as a 'SomeException'.
+divZeroException :: SomeException
+divZeroException = toException DivideByZero
+
+-- | 'Overflow' as a 'SomeException'.
+overflowException :: SomeException
+overflowException = toException Overflow
+
+-- | 'RatioZeroDenominator' as a 'SomeException'.
+ratioZeroDenomException :: SomeException
+ratioZeroDenomException = toException RatioZeroDenominator
+
+-- | 'Underflow' as a 'SomeException'.
+underflowException :: SomeException
+underflowException = toException Underflow

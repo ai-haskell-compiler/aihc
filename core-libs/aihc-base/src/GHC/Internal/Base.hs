@@ -132,7 +132,7 @@ import GHC.Classes hiding
     CTuple64
   )
 import GHC.Err
-import GHC.Int (Int (..))
+import GHC.Internal.Int (Int (..))
 import GHC.Magic (oneShot)
 import GHC.Magic.Dict (WithDict (withDict))
 import GHC.Prim hiding (aihcAddWeakFinalizer#)

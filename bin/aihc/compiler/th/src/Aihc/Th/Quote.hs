@@ -1209,8 +1209,8 @@ quotedCompStatement dynamic binders statement =
     _ -> notInSubset ("the comprehension statement " <> constructorText statement)
 
 -- | The expression that builds the syntax trees of a resolved declaration
--- quote body. The subset has value bindings, type signatures, instances
--- with no pragmas, standalone deriving declarations with no pragmas, type
+-- quote body. The subset has value bindings, type signatures, standalone
+-- kind signatures, instances with no pragmas, standalone deriving declarations with no pragmas, type
 -- instances, and inline pragmas.
 -- A binder of a declaration, also of a method of an instance, becomes a
 -- name with no module. Thus, the declarations

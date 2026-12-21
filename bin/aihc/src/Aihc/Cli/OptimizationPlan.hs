@@ -32,7 +32,8 @@ data OptimizationPlan = OptimizationPlan
     -- the interfaces of the modules it imports. Only a plan that
     -- optimizes each module on its own has a use for them: a
     -- whole-program plan already sees every module, and a plan without
-    -- passes copies nothing. See "Aihc.Fc.Interface".
+    -- passes copies nothing. @-O0@ does not use them, see
+    -- 'optimizationPlan'. See "Aihc.Fc.Interface".
     planModuleInterfaces :: !Bool
   }
   deriving (Eq, Show)
@@ -43,7 +44,11 @@ data OptimizationPlan = OptimizationPlan
 -- copies only a site that does not make the program larger. Its walk
 -- also folds constants, selects the methods of known dictionaries, and
 -- fires each rule. One round is one walk of each body, so it costs
--- little. See 'Fc.quickPolicy'. @-Os@ runs the shrinking inliner, the
+-- little. See 'Fc.quickPolicy'. The round sees the module only, because
+-- @-O0@ reads no optimizer interfaces. An interface holds the bodies of
+-- small values. With interfaces, a change to such a body changes the
+-- interface, and each importer compiles again. GHC also reads no
+-- unfoldings at @-O0@. @-Os@ runs the shrinking inliner, the
 -- specialization of top-level values, and the demand pass for loop
 -- arguments. @-O1@ and @-O2@ share their initial shrinking passes with
 -- @-Os@.
@@ -99,16 +104,16 @@ data OptimizationPlan = OptimizationPlan
 -- shape, and the divergence of each exported value.
 optimizationPlan :: Bool -> OptimizationLevel -> OptimizationPlan
 optimizationPlan lto level =
-  withInterfaces $ case level of
+  case level of
     O0 -> plan {planWholeProgram = lto, planPasses = [Fc.PassInline Fc.quickPolicy 1 0]}
-    O1 -> plan {planWholeProgram = lto, planPasses = shrink <> specialise <> split <> grow}
-    O2 -> plan {planWholeProgram = True, planPasses = superSpecialisation (shrink <> specialise <> split <> grow), planGrinPointsTo = True}
-    Os -> plan {planWholeProgram = True, planPasses = shrink <> specialiseSmall <> finish, planGrinPointsTo = True}
+    O1 -> withInterfaces plan {planWholeProgram = lto, planPasses = shrink <> specialise <> split <> grow}
+    O2 -> withInterfaces plan {planWholeProgram = True, planPasses = superSpecialisation (shrink <> specialise <> split <> grow), planGrinPointsTo = True}
+    Os -> withInterfaces plan {planWholeProgram = True, planPasses = shrink <> specialiseSmall <> finish, planGrinPointsTo = True}
   where
     plan = OptimizationPlan {planWholeProgram = False, planPasses = [], planGrinPointsTo = False, planModuleInterfaces = False}
     -- The interfaces serve the plans that optimize each module on its
     -- own. A whole-program plan sees every module already, and a plan
-    -- without passes copies nothing.
+    -- without passes copies nothing. @-O0@ does not use them.
     withInterfaces current = current {planModuleInterfaces = not (planWholeProgram current) && not (null (planPasses current))}
     -- The phases count down from 2 to 0.
     -- Phase 2 keeps producer rules active until specialization finishes.
