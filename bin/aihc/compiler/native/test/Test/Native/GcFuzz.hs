@@ -86,6 +86,7 @@ tests =
           testCase "scans the frames of a kept thread whose MVar dies" (checkScript getDriver deadMVarScript),
           testCase "keeps what a stale static thunk names at a cycle snapshot" (checkScript getDriver staleStaticSnapshotScript),
           testCase "keeps the MVar of a blocked thread that a claimed thunk keeps" (checkScript getDriver claimedOwnerMVarScript),
+          testCase "keeps what a young waiter names at a cycle snapshot" (checkScript getDriver youngWaiterSnapshotScript),
           testCase "drops a freed object from the remembered set of another capability" (checkScript getDriver remotePurgeScript),
           testCase "promotes a global object that names a young thunk without a collection" (checkScript getDriver globalPromotionScript),
           testCase "grows the nursery after a local collection beside a young large array" (checkScript getDriver localGrowthScript),
@@ -534,6 +535,26 @@ staleStaticSnapshotScript =
     CCycle,
     CCollect,
     CCollect,
+    CCollect
+  ]
+
+-- | The initial thread blocks on an MVar, and only static thunk 0 names
+-- the MVar. No code reaches the static thunk, but a young collection scans
+-- each updated static thunk. Thus the collection at the start of the cycle
+-- keeps the MVar and its waiter. The MVar goes into gen2, and the waiter
+-- stays young. The snapshot scans each young object as a root, so the
+-- waiter keeps the thread, and the wait of the thread keeps the MVar. Both
+-- are dead at the snapshot, but the cycle must not free them.
+youngWaiterSnapshotScript :: [Command]
+youngWaiterSnapshotScript =
+  [ CMachine 0 1 2048 256,
+    CPush 1 FSStop,
+    CReserve 34,
+    CMVar 2,
+    CSUpdate 0 (VHeap 2),
+    CFork 3 2 (VHeap 2),
+    CTake 2,
+    CCycle,
     CCollect
   ]
 
@@ -1544,22 +1565,28 @@ data Item = IHeap Id | IFrame Fid | IStatic Int | ISrt Int
 -- only they reach is not certainly live. This liveness leaves them out.
 -- 'possibleLiveness' keeps them, for the objects that can survive.
 liveness :: Model -> Live
-liveness = livenessFrom False False
+liveness = livenessFrom False False []
 
 -- | The objects that can survive: the free variables of a claimed thunk
 -- are roots too.
 possibleLiveness :: Model -> Live
-possibleLiveness = livenessFrom False True
+possibleLiveness = livenessFrom False True []
 
 -- | The objects the snapshot of a gen2 cycle reaches. The snapshot scans
 -- the top chunk of every stack, so the frames of a thread that nothing
 -- reaches are roots of the snapshot as well, and what they name survives
 -- the cycle. The marker traces the free variables of a claimed thunk.
-snapshotLiveness :: Model -> Live
+--
+-- The snapshot also scans each young object as a root, because the
+-- barrier does not shade young objects. A young object can be dead: a
+-- young collection keeps what a dead old object or an updated static
+-- thunk names. The caller gives the values of the young objects at the
+-- snapshot, and the cycle keeps what they reach.
+snapshotLiveness :: [Value] -> Model -> Live
 snapshotLiveness = livenessFrom True True
 
-livenessFrom :: Bool -> Bool -> Model -> Live
-livenessFrom stacksAreRoots claimedFields model = go initial (Live Set.empty Set.empty Set.empty Set.empty) Set.empty
+livenessFrom :: Bool -> Bool -> [Value] -> Model -> Live
+livenessFrom stacksAreRoots claimedFields extraRoots model = go initial (Live Set.empty Set.empty Set.empty Set.empty) Set.empty
   where
     rootValues =
       mGlobals model
@@ -1569,6 +1596,7 @@ livenessFrom stacksAreRoots claimedFields model = go initial (Live Set.empty Set
         <> map VHeap (mQueue model)
         <> concat [VHeap thunk : concatMap waiterValues waiters | (thunk, waiters) <- Map.toList (mBlackholes model)]
         <> [VFrame top | stacksAreRoots, Thread (ThreadState _ (Just top)) <- Map.elems (mHeap model)]
+        <> extraRoots
     initial = concatMap fromValue rootValues <> fromSrt (mCurrentSrt model)
     fromValue value = case value of
       VHeap identity -> [IHeap identity]
@@ -1690,6 +1718,10 @@ data Report = Report
     rBlackholes :: Map Id [(RValue, RValue)],
     rStatics :: Map Int RStatic,
     rViolations :: [String],
+    -- | The values that the young waiters of the MVars name: the thread,
+    -- the frame, and for a putter the value. A waiter has no identity, so
+    -- only this list gives its generation.
+    rYoung :: [RValue],
     -- | A gen2 cycle took its snapshot at this collection.
     rCycleStart :: Bool,
     -- | A gen2 cycle ended at this collection.
@@ -1701,7 +1733,7 @@ data Report = Report
   deriving (Show)
 
 emptyReport :: Report
-emptyReport = Report 0 Map.empty Map.empty RNull [] [] [] [] [] Map.empty Map.empty [] False False False
+emptyReport = Report 0 Map.empty Map.empty RNull [] [] [] [] [] Map.empty Map.empty [] [] False False False
 
 -- | Parse a report value. A reference can end with a plus sign and its
 -- pointer tag.
@@ -1826,6 +1858,9 @@ parseReports = go Map.empty
       ["static", slot, "thunk"] -> insertStatic slot RThunk
       ["static", slot, "ind", value] -> parseRValue value >>= insertStatic slot . RInd
       "static" : slot : "node" : values -> traverse parseRValue values >>= insertStatic slot . RNode
+      "young" : values -> do
+        parsed <- traverse parseRValue values
+        block report {rYoung = rYoung report <> parsed} rest
       "violation" : message -> block report {rViolations = rViolations report <> [unwords message]} rest
       _ -> Left ("unexpected report line " <> line)
       where
@@ -1880,7 +1915,14 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
                 -- snapshot reaches a slot that this command marked stale,
                 -- and the cycle keeps its value. Thus the snapshot reads
                 -- the slots as they were before the command.
-                live = snapshotLiveness checked {mStaticThunks = mStaticThunks model}
+                --
+                -- The young objects at the snapshot are roots of the
+                -- snapshot too: the objects that the report gives a young
+                -- generation, and the young waiters of the MVars.
+                young =
+                  [VHeap identity | (identity, age) <- Map.toList (rAges report), age < 2, Map.member identity (mHeap checked)]
+                    <> concatMap (youngValue checked) (rYoung report)
+                live = snapshotLiveness young checked {mStaticThunks = mStaticThunks model}
                 reported = Map.keysSet (rAges report)
                 deadNow = Set.fromList [identity | (identity, age) <- Map.toList (rAges report), age == 2, not (Set.member identity (liveHeap live)), not (Set.member identity (liveInds live))]
                 snapshot
@@ -1955,6 +1997,16 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
       where
         bridged :: Int -> Int
         bridged generation = if several then max 1 generation else generation
+
+-- | The model value of a reported value that a young waiter names. A
+-- value that the model does not know gives nothing.
+youngValue :: Model -> RValue -> [Value]
+youngValue model value = case value of
+  RHeap identity | Map.member identity (mHeap model) -> [VHeap identity]
+  RFrame fid | Map.member fid (mFrames model) -> [VFrame fid]
+  RStatic slot -> [VStatic slot]
+  RTagged _ inner -> youngValue model inner
+  _ -> []
 
 matchesValue :: Value -> RValue -> Bool
 matchesValue VNull RNull = True
