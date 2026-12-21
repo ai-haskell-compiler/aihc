@@ -3891,6 +3891,13 @@ flattenInfixPattern = flattenInfix split
 resolveTypeConstructorUse :: TypePromotion -> Name -> ResolveM R.Name
 resolveTypeConstructorUse promotion name =
   case promotion of
+    -- A splice can give a data constructor with no promotion mark, as
+    -- singletons-th does for @SBox (Box n)@. As in GHC, the constructor
+    -- of its exact mark is the use, also if a type has the same name.
+    Unpromoted
+      | Just global <- exactTerm name -> do
+          sp <- currentSpan
+          resolveNameTo sp ResolutionNamespaceTerm (Found (EntityGlobal global)) name
     Unpromoted -> do
       sp <- currentSpan
       scope <- currentScope
