@@ -18,13 +18,15 @@ data InertSet = InertSet
   { -- | Equality constraints at rest.
     inertEqs :: ![Ct],
     -- | Dictionary constraints at rest.
-    inertDicts :: ![Ct]
+    inertDicts :: ![Ct],
+    -- | Implications that the solver could not solve yet.
+    inertImplications :: ![Implication]
   }
   deriving (Show)
 
 -- | An empty inert set.
 emptyInertSet :: InertSet
-emptyInertSet = InertSet [] []
+emptyInertSet = InertSet [] [] []
 
 -- | Add a canonical equality to the inert set.
 addInertEq :: Ct -> InertSet -> InertSet

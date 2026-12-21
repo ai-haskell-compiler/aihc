@@ -93,6 +93,15 @@ The binding group and the top level solve their trees.
 Generalization uses the residual tree.
 A residual implication with an outer meta variable stops the quantification of that meta variable.
 
+At the top level of a binding, no scope can fix an untouchable meta variable.
+Thus the solver solves the residual implications again, with each meta variable touchable.
+GHC does the same.
+If a skolem leaves its implication through such a solution, the solver reports an escape.
+
+A given between two skolems of one kind rewrites the skolem of the deeper level to the other one, as in GHC.
+Then a meta variable of the enclosing scope can get the skolem of that scope.
+A given can also rewrite an untouchable meta variable, as in GHC.
+
 ### 2.4 The status
 
 A given that cannot be true makes the implication `Insoluble`.
@@ -130,13 +139,16 @@ Each `refactor` step keeps all tests and the package results the same.
    Step 3 must solve each implication at its level.
 3. `refactor(tc)`: a branch returns its implication.
    The enclosing scope solves the tree, with the untouchable rule.
-   Remove `ctBranchGivens`, `ctBranchSkolems` and `ctBranchOuterMetas`, and the rules of section 1.3.
-   This step can change the result of some fixtures.
-   Each such change needs a reason in the PR.
-4. `fix(tc)`: an insoluble given makes the implication `Insoluble` (T1).
-
-Step 3 is the large step.
-If it is too large for one PR, the lambda and case branches can move first, and the other branch forms after them.
+   The eager unifier also obeys the untouchable rule.
+   A residual implication stays in the inert set, and the solver solves it again when a meta variable gets a solution.
+   The solver does the escape check of each implication.
+   This step changes the result of one FC fixture.
+   The PR gives the reason.
+4. `refactor(tc)`: remove `ctBranchGivens`, `ctBranchSkolems` and `ctBranchOuterMetas`.
+   After step 3, `implicationResiduals` gives these fields to the wanteds of a residual implication at the top level.
+   The consumers of the residual wanteds must use the residual implications.
+   Then the fields and the rules of section 1.3 go.
+5. `fix(tc)`: an insoluble given makes the implication `Insoluble` (T1).
 
 ## 5. A smaller option for T1
 
