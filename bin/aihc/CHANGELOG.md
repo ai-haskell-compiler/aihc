@@ -2,6 +2,9 @@
 
 ## 1.0.2
 
+- Add the prototype command `aihc flatten`.
+  It writes the library of a package as plain Haskell, after its preprocessors and its Template Haskell splices.
+  The result is correct only for the target, the dependency versions, and the flags of the build.
 - Do not increment the heap era when the eras are off.
   This corrects a crash of a GHC build of `aihc` without profiling.
 - Shift an integer in the other direction for a negative amount.

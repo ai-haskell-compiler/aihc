@@ -1,0 +1,323 @@
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
+
+-- | Change a module after its splices into plain Haskell source text.
+--
+-- The result of a splice has two kinds of names that source text cannot
+-- have:
+--
+-- * A name that is bound to its package and its module, as @NameG@ gives
+--   it. Its text holds the package and the module (see
+--   'Aihc.Resolve.Types.exactNameText'). This module writes it as a
+--   qualified name, and adds a qualified import of a module that exports
+--   it.
+-- * A unique name, as @newName@ gives it. Its text has the mark @#u@ or
+--   @#l@ and a number. This module gives it a new identifier that no other
+--   name of the module has.
+--
+-- The module also removes the imports of the quote library that the
+-- compiler adds, and the extensions that the source text does not need
+-- after the splices and the preprocessors.
+module Aihc.Th.Flatten
+  ( FlatScope (..),
+    flattenModule,
+    exactNames,
+    isBuiltinSyntax,
+    renderFlatModule,
+    flatImportPrefix,
+  )
+where
+
+import Aihc.Parser.Instances.Data ()
+import Aihc.Parser.Pretty ()
+import Aihc.Parser.Syntax
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), decodeExactText)
+import Aihc.Th.Quote (moduleHasQuote, quoteImports)
+import Aihc.Th.Walk (gmapQ, gmapT)
+import Control.Monad.Trans.State.Strict (State, execState, get, put)
+import Data.Char (isDigit)
+import Data.Data (Data)
+import Data.List (nub, sort)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust, mapMaybe)
+import Data.Set (Set)
+import Data.Set qualified as Set
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Typeable (eqT, (:~:) (Refl))
+import Prettyprinter (LayoutOptions (..), PageWidth (..), layoutPretty, pretty)
+import Prettyprinter.Render.Text (renderStrict)
+
+-- | What the change needs to know about the scope of the module.
+data FlatScope = FlatScope
+  { -- | The package id of the package of the module.
+    flatPackage :: !PackageId,
+    -- | The name of the module.
+    flatModule :: !Text,
+    -- | The names of the modules that export a top-level entity, of the
+    -- modules that the module can import. The first module is the best
+    -- one to import.
+    flatExporters :: GlobalName -> [Text],
+    -- | True when the module gets the implicit import of the Prelude.
+    flatImplicitPrelude :: !Bool
+  }
+
+-- | The prefix of the alias of each import that the change adds. A source
+-- module does not usually use this prefix, so an added alias does not
+-- change the meaning of a name of the source.
+flatImportPrefix :: Text
+flatImportPrefix = "Flat"
+
+-- | Change a module after its splices into a module that has only source
+-- names. The result is a message for each name that the change cannot
+-- write.
+flattenModule :: FlatScope -> Module -> Either [Text] Module
+flattenModule scope modu =
+  case problems of
+    [] ->
+      Right
+        modu'
+          { moduleLanguagePragmas = flatPragmas modu',
+            moduleImports = keptImports <> implicitPrelude <> addedImports
+          }
+    _ -> Left problems
+  where
+    plain = removeTypedSpliceResults modu
+    globals = nub (sort (exactNames plain))
+    chosen = [(global, qualifierOf scope global) | global <- globals]
+    qualifiers = Map.fromList [(global, home) | (global, Right (Just home)) <- chosen]
+    builtins = Set.fromList [global | (global, Right Nothing) <- chosen]
+    exactProblems = [problem | (_, Left problem) <- chosen]
+    qualified = rewriteNames (qualifyName' qualifiers builtins) plain
+    (renames, uniqueProblems) = uniqueRenames qualified
+    modu' = renameUniques renames qualified
+    problems = exactProblems <> uniqueProblems
+    addedImports = map flatImport (Set.toAscList (Set.fromList (filter (T.isPrefixOf (flatImportPrefix <> ".")) (Map.elems qualifiers))))
+    -- An import of the Prelude, also a qualified one, stops the implicit
+    -- import of the Prelude. Thus the module then needs the implicit import
+    -- as an explicit import.
+    implicitPrelude =
+      [ (flatImport (flatImportPrefix <> ".Prelude")) {importDeclQualified = False, importDeclAs = Nothing}
+      | flatImplicitPrelude scope,
+        any ((== "Prelude") . importDeclModule) addedImports,
+        all ((/= "Prelude") . importDeclModule) keptImports
+      ]
+    usedQualifiers = Set.fromList (mapMaybe nameQualifier (moduleNames modu'))
+    -- An import of the quote library stays only when a name of the module
+    -- uses its alias, as the result of a typed splice does.
+    quoteAliases = Set.fromList (mapMaybe importDeclAs quoteImports)
+    keptImports =
+      [ importDecl
+      | importDecl <- moduleImports modu,
+        maybe True (\alias -> alias `Set.notMember` quoteAliases || alias `Set.member` usedQualifiers) (importDeclAs importDecl)
+      ]
+
+-- | Replace each expression @typedSpliceResult e r@ with @r@. The compiler
+-- puts the result of a typed splice @$$e@ in this expression, so that the
+-- result gets the type of @e@ (see 'Aihc.Th.Splices.typedSpliceResult').
+-- The function is in the quote library of aihc, and plain Haskell does not
+-- have it. Without it, the type of @r@ comes only from its position.
+removeTypedSpliceResults :: (Data syntax) => syntax -> syntax
+removeTypedSpliceResults = go
+  where
+    go :: forall value. (Data value) => value -> value
+    go value =
+      case eqT @value @Expr of
+        Just Refl ->
+          case peelExprSourceSpan value of
+            EApp applied result
+              | EApp function _ <- peelExprSourceSpan applied,
+                EVar name <- peelExprSourceSpan function,
+                nameQualifier name `elem` [Just alias | Just alias <- map importDeclAs quoteImports],
+                nameText name == "typedSpliceResult" ->
+                  go result
+            _ -> gmapT go value
+        Nothing -> gmapT go value
+
+-- | The qualifier of a name that is bound to its package and its module.
+-- 'Nothing' is a name of built-in syntax, which has no qualifier. A name
+-- of the module itself has the name of the module as its qualifier, as
+-- Haskell permits.
+qualifierOf :: FlatScope -> GlobalName -> Either Text (Maybe Text)
+qualifierOf scope global
+  | isBuiltinSyntax (globalNameText global) = Right Nothing
+  | globalNamePackage global == flatPackage scope && globalNameModule global == flatModule scope = Right (Just (flatModule scope))
+  | otherwise =
+      case flatExporters scope global of
+        [] ->
+          Left
+            ( "No module that the module can import exports "
+                <> globalNameText global
+                <> " of the module "
+                <> globalNameModule global
+                <> " of the package "
+                <> packageIdText (globalNamePackage global)
+                <> "."
+            )
+        best : _ -> Right (Just (alias best))
+  where
+    alias home = flatImportPrefix <> "." <> home
+
+-- | True for the text of a name that the source syntax gives with special
+-- syntax, and that thus has no qualified form.
+isBuiltinSyntax :: Text -> Bool
+isBuiltinSyntax text =
+  text `elem` [":", "[]", "()", "->"]
+    || ( T.isPrefixOf "(" text
+           && T.isSuffixOf ")" text
+           && T.all (`elem` ['(', ')', ',', '#', ' ']) text
+       )
+
+-- | The qualified import of a module, from the alias that 'qualifierOf'
+-- gives. The alias of a name of the module itself gives no import.
+flatImport :: Text -> ImportDecl
+flatImport alias =
+  ImportDecl
+    { importDeclSourceSpan = noSourceSpan,
+      importDeclLevel = Nothing,
+      importDeclPackage = Nothing,
+      importDeclSourcePragma = Nothing,
+      importDeclSafe = False,
+      importDeclQualified = True,
+      importDeclQualifiedPost = False,
+      importDeclModule = T.drop (T.length flatImportPrefix + 1) alias,
+      importDeclAs = Just alias,
+      importDeclSpec = Nothing
+    }
+
+qualifyName' :: Map GlobalName Text -> Set GlobalName -> Name -> Name
+qualifyName' qualifiers builtins name =
+  case decodeExactText (nameText name) of
+    Just global
+      | Just qualifier <- Map.lookup global qualifiers -> name {nameQualifier = Just qualifier, nameText = globalNameText global}
+      | global `Set.member` builtins -> name {nameQualifier = Nothing, nameText = globalNameText global}
+    _ -> name
+
+-- | The extensions of the module after the change. The preprocessors ran,
+-- and no splice is left. A quote that is left needs only the quotes of
+-- @TemplateHaskellQuotes@.
+flatPragmas :: Module -> [ExtensionSetting]
+flatPragmas modu =
+  nub (concatMap change (moduleLanguagePragmas modu))
+  where
+    change setting =
+      case setting of
+        EnableExtension CPP -> []
+        EnableExtension QuasiQuotes -> []
+        EnableExtension TemplateHaskell
+          | moduleHasQuote modu -> [EnableExtension TemplateHaskellQuotes]
+          | otherwise -> []
+        _ -> [setting]
+
+-- | The names of a syntax tree that are bound to their package and their
+-- module, in the order of the tree.
+exactNames :: (Data syntax) => syntax -> [GlobalName]
+exactNames = mapMaybe (\name -> if isJust (nameQualifier name) then Nothing else decodeExactText (nameText name)) . moduleNames
+
+-- | The 'Name' values of a syntax tree, in the order of the tree.
+moduleNames :: (Data syntax) => syntax -> [Name]
+moduleNames = go
+  where
+    go :: forall value. (Data value) => value -> [Name]
+    go value =
+      case eqT @value @Name of
+        Just Refl -> [value]
+        Nothing -> concat (gmapQ go value)
+
+-- | Change each 'Name' of a syntax tree.
+rewriteNames :: (Data syntax) => (Name -> Name) -> syntax -> syntax
+rewriteNames change = go
+  where
+    go :: forall value. (Data value) => value -> value
+    go value =
+      case eqT @value @Name of
+        Just Refl -> change value
+        Nothing -> gmapT go value
+
+-- | The texts of the names of a syntax tree. A literal and a pragma have no
+-- names, so the walk does not go into them.
+nameTexts :: (Data syntax) => syntax -> [Text]
+nameTexts = go
+  where
+    go :: forall value. (Data value) => value -> [Text]
+    go value
+      | Just Refl <- eqT @value @Text = [value]
+      | isJust (eqT @value @Literal) || isJust (eqT @value @Pragma) = []
+      | otherwise = concat (gmapQ go value)
+
+-- | Change each text of a name of a syntax tree. See 'nameTexts'.
+rewriteNameTexts :: (Data syntax) => (Text -> Text) -> syntax -> syntax
+rewriteNameTexts change = go
+  where
+    go :: forall value. (Data value) => value -> value
+    go value
+      | Just Refl <- eqT @value @Text = change value
+      | isJust (eqT @value @Literal) || isJust (eqT @value @Pragma) = value
+      | otherwise = gmapT go value
+
+-- | The parts of the text of a unique name: the occurrence name without
+-- its trailing hash marks, the trailing hash marks, and the mark with the
+-- number. For example, @x##u12@ gives @x@, @#@ and @u12@.
+uniqueParts :: Text -> Maybe (Text, Text, Text)
+uniqueParts text =
+  case T.breakOnEnd "#" text of
+    (before, mark)
+      | Just (kind, number) <- T.uncons mark,
+        kind `elem` ['u', 'l'],
+        not (T.null number),
+        T.all isDigit number,
+        let occurrence = T.dropEnd 1 before,
+        not (T.null occurrence) ->
+          let base = T.dropWhileEnd (== '#') occurrence
+           in Just (base, T.drop (T.length base) occurrence, mark)
+    _ -> Nothing
+
+-- | A new identifier for each unique name of a syntax tree. The new
+-- identifier is the occurrence name with a number, and it is different
+-- from each other name of the tree. The numbers start at 1 for each
+-- occurrence name, in the order of the tree. Thus the result does not
+-- depend on the numbers that the compiler gave to the unique names.
+uniqueRenames :: (Data syntax) => syntax -> (Map Text Text, [Text])
+uniqueRenames syntax =
+  (renames, problems)
+  where
+    texts = nub (nameTexts syntax)
+    uniques = [(text, parts) | text <- texts, Just parts <- [uniqueParts text]]
+    taken = Set.fromList [text | text <- texts, not (isJust (uniqueParts text))]
+    problems =
+      [ "The change cannot give a new name to the unique operator " <> base <> "."
+      | (_, (base, _, _)) <- uniques,
+        not (isIdentifier base)
+      ]
+    items = [(text, parts) | (text, parts@(base, _, _)) <- uniques, isIdentifier base]
+    renames = snd (execState (mapM_ fresh items) (taken, Map.empty))
+    fresh :: (Text, (Text, Text, Text)) -> State (Set Text, Map Text Text) ()
+    fresh (text, (base, hashes, _)) = do
+      (used, known) <- get
+      let candidate number = base <> "_" <> T.pack (show number) <> hashes
+          pick number
+            | candidate number `Set.member` used = pick (number + 1)
+            | otherwise = candidate number
+          new = pick (1 :: Int)
+      put (Set.insert new used, Map.insert text new known)
+
+-- | True for the text of an identifier, not of an operator.
+isIdentifier :: Text -> Bool
+isIdentifier text =
+  case T.uncons text of
+    Just (first, _) -> first == '_' || first `notElem` ("!#$%&*+./<=>?@\\^|-~:" :: String)
+    Nothing -> False
+
+renameUniques :: (Data syntax) => Map Text Text -> syntax -> syntax
+renameUniques renames
+  | Map.null renames = id
+  | otherwise = rewriteNameTexts (\text -> Map.findWithDefault text text renames)
+
+-- | The source text of a module after 'flattenModule'. The first argument
+-- is the text of a comment at the start of the module, one line for each
+-- line of the text.
+renderFlatModule :: [Text] -> Module -> Text
+renderFlatModule header modu =
+  T.unlines (map ("-- " <>) header) <> renderStrict (layoutPretty (LayoutOptions (AvailablePerLine 100 1)) (pretty modu)) <> "\n"
