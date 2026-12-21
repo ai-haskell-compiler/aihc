@@ -1,0 +1,22 @@
+extensions:
+- FlexibleContexts
+- MagicHash
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data Inner a = Inner a
+  newtype Outer a = Outer (Inner a)
+  coerce00 :: Coercible f g => f x -> g x
+  coerce00 = coerce
+  -- The wanted is @Coercible ((->) (Outer y)) ((->) (Inner y))@. The
+  -- argument of a partial arrow is representational.
+  unwrapArgument :: (Outer y -> x) -> Inner y -> x
+  unwrapArgument = coerce00
+typechecks: [true]
+reason: the argument of a partial arrow is representational
+status: pass

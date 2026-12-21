@@ -1,0 +1,16 @@
+extensions: []
+modules:
+  - |
+    module Test where
+
+    import GHC.Generics (K1 (..))
+
+    combined :: K1 () [Int] Bool
+    combined = K1 [1] <*> K1 [2, 3] <*> pure False
+
+    result :: [Int]
+    result = unK1 combined
+expression: result == [1, 2, 3]
+output: "True"
+status: pass
+reason: aihc-base has the Applicative instance of K1, as GHC has. The deriving via declarations of functor-combinators use it.

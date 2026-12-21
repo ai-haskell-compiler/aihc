@@ -80,6 +80,7 @@ library
     Aihc.Tc.Generate.PatternBranch
     Aihc.Tc.Generate.Record
     Aihc.Tc.Instantiate
+    Aihc.Tc.KindGeneralize
     Aihc.Tc.QuickLook
     Aihc.Tc.Solve
     Aihc.Tc.Solve.Canonicalize

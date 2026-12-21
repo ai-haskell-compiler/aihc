@@ -1,0 +1,29 @@
+extensions:
+- DerivingVia
+- StandaloneDeriving
+- PolyKinds
+modules:
+- |
+  {-# LANGUAGE DerivingVia, StandaloneDeriving, PolyKinds #-}
+  module Test where
+  class Inv f where
+    inv :: f a -> f a
+  -- The parameter s is poly-kinded.
+  newtype Tag s b = Tag b
+  instance Inv (Tag s) where
+    inv x = x
+  class Inv f => Inply f where
+    gath :: f a -> f a
+  newtype W f a = W (f a)
+  instance Inv f => Inv (W f) where
+    inv (W x) = W (inv x)
+  class App f where
+    app :: f a -> f a
+  instance App (Tag s) where
+    app x = x
+  instance (App f, Inv f) => Inply (W f) where
+    gath x = x
+  deriving via W (Tag a) instance Inply (Tag a)
+typechecks: [true]
+reason: deriving via accepts an instance head with a poly-kinded variable
+status: pass

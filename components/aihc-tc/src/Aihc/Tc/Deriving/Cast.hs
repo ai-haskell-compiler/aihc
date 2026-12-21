@@ -10,7 +10,7 @@ import Aihc.Tc.Deriving.Context (newtypeRepresentation)
 import Aihc.Tc.Env
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence
-import Aihc.Tc.Kind (tcTypeKind)
+import Aihc.Tc.Kind (tcTypeKind, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Types
@@ -22,7 +22,16 @@ import Data.Text qualified as T
 
 checkCoercedInstance :: (Text, Text) -> (Text -> [Pred] -> Pred -> TcM EvTerm) -> (ClassInfo -> [TcType] -> Text -> TcM TypeScheme) -> (ClassInfo -> [TcType] -> Text -> TcM (Maybe [TcType])) -> TcDerivingPlan -> ClassInfo -> [Pred] -> TcInstanceAnnotation -> TcM TcInstanceAnnotation
 checkCoercedInstance origin solve methodScheme selectorTypes original info context annotation = do
-  let substitution = Map.fromList [(tvUnique old, TcTyVar new) | old <- tcDerivingTyVars original, new <- tcInstanceTyVars annotation, tvName old == tvName new]
+  let parameters = [(old, new) | old <- tcDerivingTyVars original, new <- tcInstanceTyVars annotation, tvName old == tvName new]
+  oldKinds <- mapM (zonkKind . tvKind . fst) parameters
+  newKinds <- mapM (zonkKind . tvKind . snd) parameters
+  -- The instance checker generalizes the kinds of the header again. Thus a
+  -- kind variable of the plan, as the @k@ of @a :: k@ in @deriving via W
+  -- (Tag a) instance C (Tag a)@, is a different variable in the instance.
+  -- The kinds of the parameters give the map from the plan to the
+  -- instance, and the via type then uses the kinds of the instance.
+  let parameterKinds = fromMaybe Map.empty (matchTypes oldKinds newKinds)
+      substitution = Map.fromList [(tvUnique old, TcTyVar new) | (old, new) <- parameters] <> parameterKinds
       plan = original {tcDerivingHeadTypes = tcInstanceHeadTypes annotation}
   case coercedSource plan of
     Left message -> reject message >> pure annotation
