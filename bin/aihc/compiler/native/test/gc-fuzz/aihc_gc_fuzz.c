@@ -88,6 +88,8 @@
      obj ID KIND N V...
      obj ID mvar full V|empty readers N (hT fF)... takers N (hT fF)...
                           putters N (hT fF V)...
+     young hT fF [V]      a waiter of the MVar above is in a young
+                          generation: thread T, frame F, and the offered value
      obj ID thread KIND FN CONT [VALUE]
      age ID G             object ID lives in generation G
      stack hT top fF|n    a live stack, followed by its frames from the top
@@ -755,6 +757,10 @@ static const char *resume_kind_name(AihcResumeKind kind) {
     return "continue";
   case AIHC_RESUME_RAISE:
     return "raise";
+  case AIHC_RESUME_EVAL:
+    return "eval";
+  case AIHC_RESUME_WAIT:
+    return "wait";
   default:
     return "invalid";
   }
@@ -787,6 +793,28 @@ static void print_waiters(const AihcMVarWaiter *waiter, int with_value) {
     if (with_value) {
       print_pointer(cursor->value);
     }
+  }
+}
+
+static unsigned generation_of_address(const void *address);
+
+/* Print each waiter of a list that is in a young generation. The snapshot
+   of a gen2 cycle scans each young object as a root, also a dead one. Thus
+   the cycle keeps what a young waiter names. A waiter has no identity, so
+   the model cannot know its generation without this line. */
+static void print_young_waiters(const AihcMVarWaiter *waiter, int with_value) {
+  for (const AihcMVarWaiter *cursor = waiter; cursor != NULL;
+       cursor = cursor->next) {
+    if (generation_of_address(cursor) >= 2) {
+      continue;
+    }
+    printf("young");
+    print_pointer((AihcSlot)(uintptr_t)cursor->thread);
+    print_pointer((AihcSlot)(uintptr_t)cursor->continuation);
+    if (with_value) {
+      print_pointer(cursor->value);
+    }
+    printf("\n");
   }
 }
 
@@ -858,6 +886,9 @@ static void print_object(AihcValue *object) {
     printf(" putters");
     print_waiters(mvar->putters_head, 1);
     printf("\n");
+    print_young_waiters(mvar->readers_head, 0);
+    print_young_waiters(mvar->takers_head, 0);
+    print_young_waiters(mvar->putters_head, 1);
     return;
   }
   if (kind == AIHC_OBJECT_THREAD) {
@@ -2254,6 +2285,47 @@ static void apply_resume(const AihcResume *resume) {
   case AIHC_RESUME_RAISE:
     apply_resume(raise_with_roots(function, continuation));
     return;
+  case AIHC_RESUME_EVAL: {
+    /* The evaluation goes through indirections and evaluated thunks to the
+       value, as the evaluation helper of compiled code does. A reference
+       through an indirection takes the tag of the field. The model gives
+       this resumption only an object whose evaluation enters no thunk
+       code, so the driver needs no entry of a thunk. */
+    AihcSlot value = (AihcSlot)(uintptr_t)function;
+    for (uint64_t steps = 0;; ++steps) {
+      if (steps > entry_capacity + STATIC_THUNKS) {
+        fail("an evaluation resumption follows a cycle");
+      }
+      AihcValue *object = aihc_untag(value);
+      const AihcInfo *info = aihc_value_info_table(object);
+      if (info->object_kind == AIHC_OBJECT_INDIRECTION) {
+        value = object->fields[0];
+        continue;
+      }
+      if (info->object_kind == AIHC_OBJECT_THUNK &&
+          (object->header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING) {
+        /* Field zero of a claimed thunk names its owner. */
+        AihcObjectKind owner =
+            aihc_value_info_table(aihc_untag(object->fields[0]))->object_kind;
+        if (owner == AIHC_OBJECT_THREAD ||
+            owner == AIHC_OBJECT_BLACKHOLE_QUEUE) {
+          fail("an evaluation resumption reaches a claimed thunk");
+        }
+        value = object->fields[0];
+        continue;
+      }
+      if (info->needs_eval != AIHC_NEEDS_EVAL_NONE) {
+        fail("an evaluation resumption reaches an unevaluated thunk");
+      }
+      break;
+    }
+    Frame *frame = frame_at(through_forward(continuation));
+    if (frame == NULL || frame->thread != running) {
+      fail("resumption evaluates for an unknown frame");
+    }
+    continue_into(frame, (AihcValue *)(uintptr_t)value, 1);
+    return;
+  }
   default:
     fail("invalid resumption");
   }

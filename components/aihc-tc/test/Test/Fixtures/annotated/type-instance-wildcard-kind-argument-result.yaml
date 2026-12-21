@@ -1,0 +1,29 @@
+extensions:
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- TypeOperators
+- TypeApplications
+- StandaloneKindSignatures
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, TypeApplications, StandaloneKindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data TyFun :: Type -> Type -> Type
+  type a ~> b = TyFun a b -> Type
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+  type F :: a -> m a
+  type family F x
+  type FSym0 :: a ~> m a
+  data FSym0 f
+  -- The second wildcard is m a. Only the left side gives m to the right side.
+  type instance Apply @_ @_ FSym0 x = F x
+  data Proxy (a :: k) = Proxy
+  data Box a = Box
+  data T = T
+  g :: Proxy (Apply (FSym0 :: Type ~> Box Type) T) -> Proxy (F T :: Box Type)
+  g x = x
+reason: a wildcard kind argument of a type instance is solved from the other kinds of the left side
+status: pass

@@ -13,6 +13,8 @@ import Aihc.Cli.Coverage (findMixDirectories, loadCoverage, readTixFile, renderS
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
+import Aihc.Cli.TaskGraph (Task (..), TaskId (..), TaskKind (..), addTasks, noTaskObserver, renderTaskTimeline, runTaskGraphWithSlots)
+import Aihc.Cli.WorkerSlots (newWorkerSlots)
 import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.Progress (quietProgress, withProgress)
@@ -42,7 +44,7 @@ import Aihc.Th.Request (Request (..), requestFromTree)
 import Aihc.Th.Wire (decodeTree)
 import Aihc.Yaml (decodeYamlFile)
 import Aihc.Wasm.Engine (Engine, engineGuestPath, linkSharedModule, loadSharedModule, runClosure, startGuest, withEngine)
-import Control.Concurrent (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Concurrent.Async (async, cancel, waitCatch)
 import Control.Exception (IOException, SomeException, bracket, displayException, try)
 import Control.Monad (foldM, forM, forM_, void, when, (>=>))
@@ -54,6 +56,7 @@ import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime (..), fromGregorian)
@@ -262,7 +265,8 @@ tests =
                      ],
                    testGroup
                      "tasks"
-                     [ testCase "a cancelled memo owner gives no result to the tasks that wait" test_memoCancelledOwner
+                     [ testCase "a cancelled memo owner gives no result to the tasks that wait" test_memoCancelledOwner,
+                       testCase "the timeline has no more rows than slots" test_timelineSlotRows
                      ],
                    testGroup
                      "artifacts"
@@ -4406,3 +4410,15 @@ test_memoCancelledOwner = do
   case result of
     Right value -> assertEqual "the value of the waiting task" 42 value
     Left exception -> assertFailure ("The waiting task failed: " <> displayException exception)
+
+-- | A graph with more threads than slots draws one timeline row for each
+-- slot. The threads more than the slots run tasks too, but a task runs
+-- only on a slot, so no more rows are necessary. Each task waits, and thus
+-- holds its slot while other threads try to take one.
+test_timelineSlotRows :: Assertion
+test_timelineSlotRows = do
+  slots <- newWorkerSlots 2
+  let task number = Task (TaskId number) TaskParse number Set.empty (threadDelay 200)
+  timings <- runTaskGraphWithSlots noTaskObserver slots 16 (`addTasks` map task [1 .. 64])
+  let rows = [line | line <- lines (renderTaskTimeline False [] timings), " |" `isInfixOf` line]
+  assertEqual "the rows of the timeline" 2 (length rows)

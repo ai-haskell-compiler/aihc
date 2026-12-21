@@ -26,6 +26,13 @@ module Aihc.Tc.Monad
     -- * Meta-variable solutions
     writeMetaTv,
     readMetaTv,
+    TcLevel (..),
+    getTcLevel,
+    pushTcLevel,
+    readMetaTvLevel,
+    recordMetaLevel,
+    adoptMetaLevels,
+    isOuterMeta,
     trackKindMeta,
     isTrackedKindMeta,
     readMetaTvKind,
@@ -371,9 +378,20 @@ data TcEnv = TcEnv
     tcEnvLocalBodyExpected :: !(Maybe TcType),
     -- | The types of the monomorphic binders of the enclosing local
     -- declarations, as @where@ and @let@ give them.
-    tcEnvMonoLocalBinderTypes :: ![TcType]
+    tcEnvMonoLocalBinderTypes :: ![TcType],
+    -- | The level of the current scope. See 'TcLevel'.
+    tcEnvLevel :: !TcLevel
   }
   deriving (Show)
+
+-- | The depth of a scope that can quantify meta-variables. The top of a
+-- module group has level 0. A binding group that generalization can
+-- quantify gets the next level, as in GHC. Each meta-variable has the
+-- level of the scope that allocated it. A meta-variable of a smaller
+-- level than the current scope belongs to an enclosing scope, and the
+-- current scope cannot quantify it. See 'pushTcLevel'.
+newtype TcLevel = TcLevel Int
+  deriving (Eq, Ord, Show)
 
 -- | Facts about the surrounding compiler that the type checker cannot
 -- derive from source: the identity of the primitive package, the library
@@ -622,7 +640,8 @@ emptyTcEnv config =
       tcEnvVisibleTerms = Set.empty,
       tcEnvLocalUsesFirst = False,
       tcEnvLocalBodyExpected = Nothing,
-      tcEnvMonoLocalBinderTypes = []
+      tcEnvMonoLocalBinderTypes = [],
+      tcEnvLevel = TcLevel 0
     }
 
 -- | The mutable state of the type checker.
@@ -673,6 +692,12 @@ data TcState = TcState
     tcsFailedDicts :: !(Set ([Pred], Pred)),
     -- | Solutions for meta (unification) variables.
     tcsMetaSolutions :: !(IntMap TcType),
+    -- | The level of each meta-variable. See 'TcLevel'.
+    tcsMetaLevels :: !(IntMap Int),
+    -- | The meta-variables of each level that 'pushTcLevel' has not left.
+    -- When a scope ends, its open meta-variables move to the enclosing
+    -- level.
+    tcsLevelMetas :: !(IntMap [Int]),
     -- | Meta-variables that can default to 'Type' at a kind boundary.
     tcsTrackedKindMetas :: !IntSet,
     -- | Declared kinds of representation-polymorphic meta-variables.
@@ -807,6 +832,8 @@ initTcState =
       tcsMetaSolutions = IntMap.empty,
       tcsTrackedKindMetas = IntSet.empty,
       tcsMetaKinds = IntMap.empty,
+      tcsMetaLevels = IntMap.empty,
+      tcsLevelMetas = IntMap.empty,
       tcsEvBinds = Map.empty,
       tcsDiagnostics = [],
       tcsFacts = emptyFactEnv,
@@ -851,6 +878,7 @@ freshMetaTv = do
       { tcsMetaKinds = IntMap.insert kindKey (typeKind kinds) (tcsMetaKinds state),
         tcsTrackedKindMetas = IntSet.insert kindKey (tcsTrackedKindMetas state)
       }
+  recordMetaLevel kindUnique
   freshMetaTvOfKind (TcMetaTv kindUnique)
 
 freshMetaTvOfKind :: TcType -> TcM TcType
@@ -861,6 +889,7 @@ freshMetaTvOfKind kind = do
   unique@(Unique key) <- freshUnique
   lift $ modify' $ \state ->
     state {tcsMetaKinds = IntMap.insert key kind (tcsMetaKinds state)}
+  recordMetaLevel unique
   pure (TcMetaTv unique)
 
 -- | Allocate a fresh skolem (rigid) type variable.
@@ -887,7 +916,46 @@ getUniqueBoundary = Unique <$> lift (gets tcsNextUnique)
 -- | Record the solution for a meta-variable.
 writeMetaTv :: Unique -> TcType -> TcM ()
 writeMetaTv (Unique key) ty = lift $ modify' $ \s ->
-  s {tcsMetaSolutions = IntMap.insert key ty (tcsMetaSolutions s)}
+  let solutions = IntMap.insert key ty (tcsMetaSolutions s)
+      levels = tcsMetaLevels s
+   in case IntMap.lookup key levels of
+        Just level -> s {tcsMetaSolutions = solutions, tcsMetaLevels = promoteLevels level s ty levels}
+        Nothing -> s {tcsMetaSolutions = solutions}
+
+-- | Move each open meta-variable of a solution, and the meta-variables of
+-- its kind, to the level of the solved meta-variable if its level is
+-- larger. The solved meta-variable can belong to an enclosing scope. Then
+-- the meta-variables of its solution also belong to that scope, and the
+-- inner scope cannot quantify them.
+promoteLevels :: Int -> TcState -> TcType -> IntMap Int -> IntMap Int
+promoteLevels level state = goType
+  where
+    goType ty levels =
+      case ty of
+        TcMetaTv (Unique key) ->
+          case IntMap.lookup key (tcsMetaSolutions state) of
+            Just solution -> goType solution levels
+            Nothing -> case IntMap.lookup key levels of
+              Just metaLevel
+                | metaLevel > level ->
+                    let promoted = IntMap.insert key level levels
+                     in maybe promoted (`goType` promoted) (IntMap.lookup key (tcsMetaKinds state))
+              _ -> levels
+        TcTyVar variable -> goType (tvKind variable) levels
+        TcTyConApp _ kindArguments arguments -> foldr goType (foldr goType levels arguments) kindArguments
+        TcArrowTy -> levels
+        TcFunTy argument result -> goType argument (goType result levels)
+        TcForAllTy variable body -> goType (tvKind variable) (goType body levels)
+        TcQualTy predicates body -> foldr goPred (goType body levels) predicates
+        TcAppTy function argument -> goType function (goType argument levels)
+        TcTyLit {} -> levels
+    goPred predicate levels =
+      case predicate of
+        ClassPredApp _ kindArguments arguments -> foldr goType (foldr goType levels arguments) kindArguments
+        EqPred left right -> goType left (goType right levels)
+        QuantifiedPred variables antecedents consequent -> foldr (goType . tvKind) (foldr goPred (goPred consequent levels) antecedents) variables
+        IParamPred _ payload -> goType payload levels
+        IrredPred constraint -> goType constraint levels
 
 -- | The functional dependency improvements with fresh variables that one
 -- declaration can make. An instance chain such as @instance D a b => C a
@@ -1083,6 +1151,63 @@ readMetaTvKind :: Unique -> TcM TcType
 readMetaTvKind (Unique key) = do
   kinds <- getKinds
   lift $ gets $ IntMap.findWithDefault (typeKind kinds) key . tcsMetaKinds
+
+-- | Give a new meta-variable the level of the current scope.
+recordMetaLevel :: Unique -> TcM ()
+recordMetaLevel (Unique key) = do
+  TcLevel level <- getTcLevel
+  lift $ modify' $ \state ->
+    state
+      { tcsMetaLevels = IntMap.insert key level (tcsMetaLevels state),
+        tcsLevelMetas = IntMap.insertWith (<>) level [key] (tcsLevelMetas state)
+      }
+
+-- | Move open meta-variables of an enclosing scope to the current scope.
+-- A partial signature needs this. The header phase checks the signature
+-- before the binding group of its binder exists, but its wildcards belong
+-- to that group, as in GHC.
+adoptMetaLevels :: [Unique] -> TcM ()
+adoptMetaLevels metas = do
+  TcLevel level <- getTcLevel
+  lift $ modify' $ \state ->
+    let adopted = [key | Unique key <- metas, IntMap.notMember key (tcsMetaSolutions state), IntMap.findWithDefault 0 key (tcsMetaLevels state) < level]
+     in state
+          { tcsMetaLevels = foldr (\key -> IntMap.insert key level) (tcsMetaLevels state) adopted,
+            tcsLevelMetas = IntMap.insertWith (<>) level adopted (tcsLevelMetas state)
+          }
+
+getTcLevel :: TcM TcLevel
+getTcLevel = asks tcEnvLevel
+
+-- | Run an action in a new scope one level below the current one. When
+-- the action ends, each meta-variable of the new level that is still open
+-- moves to the current level: the enclosing scope can still solve it or
+-- quantify it.
+pushTcLevel :: TcM a -> TcM a
+pushTcLevel action = do
+  TcLevel outer <- getTcLevel
+  let inner = outer + 1
+  result <- local (\env -> env {tcEnvLevel = TcLevel inner}) action
+  state <- lift get
+  let innerMetas = IntMap.findWithDefault [] inner (tcsLevelMetas state)
+      open = [key | key <- innerMetas, IntMap.notMember key (tcsMetaSolutions state), IntMap.lookup key (tcsMetaLevels state) > Just outer]
+  lift $
+    put
+      state
+        { tcsMetaLevels = foldr (\key -> IntMap.insert key outer) (tcsMetaLevels state) open,
+          tcsLevelMetas = IntMap.insertWith (<>) outer open (IntMap.delete inner (tcsLevelMetas state))
+        }
+  pure result
+
+-- | The level of a meta-variable. A meta-variable with no recorded level
+-- has level 0.
+readMetaTvLevel :: Unique -> TcM TcLevel
+readMetaTvLevel (Unique key) = lift $ gets $ TcLevel . IntMap.findWithDefault 0 key . tcsMetaLevels
+
+-- | Whether a meta-variable belongs to a scope that encloses the current
+-- one.
+isOuterMeta :: Unique -> TcM Bool
+isOuterMeta unique = (<) <$> readMetaTvLevel unique <*> getTcLevel
 
 trackKindMeta :: Unique -> TcM ()
 trackKindMeta (Unique key) =

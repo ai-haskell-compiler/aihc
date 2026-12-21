@@ -18,8 +18,11 @@ test:
 
 # Replay a specific Hedgehog test case
 # Usage: just replay "<replay-string>"
+# The token skips to the case number of the failure. If the case number is
+# more than the test count, Hedgehog runs no case and the property passes.
+# Thus, give the largest test count of the recipes below.
 replay ARGUMENT:
-  {{aihc_test}} --test-option=--pattern --test-option=properties --test-option='--hedgehog-replay={{ARGUMENT}}'
+  TASTY_HEDGEHOG_TESTS=10000 {{aihc_test}} --test-option=--pattern --test-option=properties --test-option='--hedgehog-replay={{ARGUMENT}}'
 
 # Run Hedgehog with 10000 tests in a loop until failure
 hedgehog:
