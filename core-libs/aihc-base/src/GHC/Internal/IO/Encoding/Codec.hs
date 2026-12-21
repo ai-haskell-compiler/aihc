@@ -8,7 +8,7 @@ module GHC.Internal.IO.Encoding.Codec
   )
 where
 
-import Data.Maybe (Maybe (..))
+import GHC.Internal.Data.Maybe (Maybe (..))
 import GHC.Internal.IO (IO, throwIO)
 import GHC.IO.Encoding.Types (BufferCodec, TextEncoding (..))
 import GHC.Internal.Base (String, (++))

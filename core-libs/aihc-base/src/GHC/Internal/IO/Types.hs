@@ -48,7 +48,7 @@ module GHC.Internal.IO.Types
 where
 
 import GHC.Internal.Data.Bool (Bool (..), (&&))
-import Data.Maybe (Maybe (..))
+import GHC.Internal.Data.Maybe (Maybe (..))
 import Data.Typeable.Internal (Typeable)
 import Foreign.C.Types (CInt)
 import GHC.Enum (Bounded (..), Enum (..))
@@ -64,7 +64,7 @@ import GHC.Internal.Base (Monad (..), String, id, (.))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.MVar (MVar)
 import GHC.Ptr (Ptr)
-import GHC.Show (Show (..), ShowS, showParen, showString, shows)
+import GHC.Internal.Show (Show (..), ShowS, showParen, showString, shows)
 import GHC.Internal.Stack.Types (HasCallStack, freezeCallStack)
 import GHC.Internal.Word (Word64, Word8)
 

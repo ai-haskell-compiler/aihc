@@ -12,7 +12,7 @@ module GHC.Internal.IO.Handle.Read
 where
 
 import GHC.Internal.Data.Bool (Bool (..), (&&), (||))
-import Data.Maybe (Maybe (..))
+import GHC.Internal.Data.Maybe (Maybe (..))
 import GHC.Internal.Char (chr)
 import GHC.Internal.IO (IO)
 import GHC.IO.Buffer (Buffer (..), isEmptyBuffer, readWord8Buf)
