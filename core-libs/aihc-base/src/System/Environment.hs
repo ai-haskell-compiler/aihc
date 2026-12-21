@@ -17,7 +17,7 @@ where
 
 import Control.Exception.Base (onException)
 import GHC.IO.Exception (IOErrorType (..), ioError)
-import GHC.Internal.Environment (getFullArgs, getFullEnvironment, modifyFullEnvironment, setFullArgs)
+import GHC.Internal.Environment (getFullArgs, getFullEnvironment, lookupFullEnvironment, modifyFullEnvironment, setFullArgs)
 import System.Environment.ExecutablePath (executablePath, getExecutablePath)
 import System.IO.Error (mkIOError)
 import Prelude
@@ -25,12 +25,7 @@ import Prelude
 -- | The value of an environment variable, or 'Nothing' when the process
 -- environment does not name it.
 lookupEnv :: String -> IO (Maybe String)
-lookupEnv name = lookupName <$> getEnvironment
-  where
-    lookupName [] = Nothing
-    lookupName ((entryName, value) : rest)
-      | entryName == name = Just value
-      | otherwise = lookupName rest
+lookupEnv = lookupFullEnvironment
 
 -- | The value of an environment variable. The action fails when the process
 -- environment does not name it.
