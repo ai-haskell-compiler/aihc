@@ -111,11 +111,11 @@ proveFromEqualitiesDirect written left right
               else
                 or
                   <$> mapM
-                    ( \(application, arguments) -> do
+                    ( \(familyApplication, arguments) -> do
                         allOpen <- and <$> mapM open arguments
                         if not allOpen || not (any alone arguments)
                           then pure False
-                          else sameType application <$> reduceTypeFamilies application
+                          else sameType familyApplication <$> reduceTypeFamilies familyApplication
                     )
                     applications
       leftIsolated <- isolatedIn left right
