@@ -6309,12 +6309,21 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
     if lto
       then pure (0, 0, 0, [])
       else do
-        -- With @--print-timings@, a full collection after each step gives
-        -- the live heap. The time of these collections is not a part of
-        -- the optimize stage.
+        -- With @--print-timings@ and one capability, a full collection
+        -- after each step gives the live heap. The time of these
+        -- collections is not a part of the optimize stage.
+        --
+        -- With more capabilities, the build does no such collection. A
+        -- full collection stops all the capabilities, thus each step of
+        -- each other module waits for it, and its time includes the wait.
+        -- With a collection after each step of each module, the reinstall
+        -- of text took three times longer, and its native stage time
+        -- became four times larger. Also, the live heap of a parallel
+        -- build is the heap of all the units that compile at that time.
         probeNs <- newIORef 0
+        capabilities <- getNumCapabilities
         let probe
-              | printing = do
+              | printing && capabilities == 1 = do
                   (live, elapsed) <- measureTime liveHeapProbe
                   modifyIORef' probeNs (+ elapsed)
                   pure live
