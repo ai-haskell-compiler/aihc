@@ -5433,7 +5433,7 @@ registerClassDecl origin classDecl = do
   associatedTypes <-
     catMaybes
       <$> mapM
-        (registerAssociatedTypeFamily origin (map tyVarBinderName params) (classDeclTypeFamilyDefaults classDecl))
+        (registerAssociatedTypeFamily origin (map tyVarBinderName params) paramTyVars (classDeclTypeFamilyDefaults classDecl))
         (classDeclTypeFamilies classDecl)
   forM_ associatedTypes $ \associated -> do
     familyInfo <- lookupTyConByIdentity (atiTyCon associated)
@@ -5520,8 +5520,8 @@ typeFamilyInstName familyInst = unqualifiedNameText <$> typeFamilyHeadName (type
 -- | Record an associated type family of a class: its type constructor,
 -- the class parameters that its parameters name, and its checked
 -- default equation.
-registerAssociatedTypeFamily :: (Text, Text) -> [Text] -> [TypeFamilyInst] -> TypeFamilyDecl -> TcM (Maybe AssociatedTypeInfo)
-registerAssociatedTypeFamily origin classParamNames defaults familyDecl =
+registerAssociatedTypeFamily :: (Text, Text) -> [Text] -> [TyVarId] -> [TypeFamilyInst] -> TypeFamilyDecl -> TcM (Maybe AssociatedTypeInfo)
+registerAssociatedTypeFamily origin classParamNames classTyVars defaults familyDecl =
   case typeFamilyHeadName (typeFamilyDeclHead familyDecl) of
     Nothing -> pure Nothing
     Just familyBinder -> do
@@ -5532,7 +5532,9 @@ registerAssociatedTypeFamily origin classParamNames defaults familyDecl =
       defaultEquation <-
         case familyDefaults of
           [] -> pure Nothing
-          [familyInst] -> checkTypeFamilyEquation origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)
+          [familyInst] ->
+            checkTypeFamilyEquation origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)
+              >>= traverse (bindClassKindArguments familyTyCon)
           _ -> do
             emitError Nothing (OtherError ("more than one default equation for associated type " <> T.unpack familyName))
             pure Nothing
@@ -5544,6 +5546,51 @@ registerAssociatedTypeFamily origin classParamNames defaults familyDecl =
                 atiDefault = defaultEquation
               }
         )
+  where
+    -- A class parameter can be a kind variable of the family and not a
+    -- parameter of the family, as @m@ in @class C m where type R (x :: a)
+    -- :: m a@. The default equation @type R x = RDef x@ then gives @m@
+    -- only as a kind argument of its left side. That kind argument is the
+    -- class parameter, as in GHC. Without this, no kind fixes it, and the
+    -- equation keeps an open meta-variable. Inside the class, a family
+    -- kind variable with the name of a class parameter is that parameter.
+    --
+    -- Only an open kind argument changes. The check of the equation can
+    -- already bind the kind argument to a variable of the equation. A left
+    -- side with no visible argument, as @type Mzero = MzeroDef@ for @type
+    -- Mzero :: m a@, has its kind arguments in the place of the visible
+    -- arguments, and the check binds them as wildcards. Then the class
+    -- parameter replaces that variable.
+    bindClassKindArguments familyTyCon equation = do
+      familyInfo <- lookupTyConByIdentity familyTyCon
+      case (tciKindScheme <$> familyInfo, tfiiLeft equation) of
+        (Just (ForAll variables _ _), TcTyConApp _ kindArguments _) -> do
+          let classArguments =
+                [ (classTyVar, argument)
+                | (variable, argument) <- zip variables kindArguments,
+                  Just classTyVar <- [find ((== tvName variable) . tvName) classTyVars]
+                ]
+          replaced <- fmap catMaybes $ forM classArguments $ \(classTyVar, argument) -> do
+            zonked <- zonkType argument
+            case zonked of
+              TcTyVar tyVar
+                | tvUnique tyVar `elem` map tvUnique (tfiiTyVars equation) -> do
+                    unifyKinds (tvKind classTyVar) (tvKind tyVar)
+                    pure (Just (tvUnique tyVar, TcTyVar classTyVar))
+              TcMetaTv {} -> Nothing <$ unifyKinds (TcTyVar classTyVar) zonked
+              -- Another kind is a kind that the family or the class gave
+              -- already, and this step does not change it.
+              _ -> pure Nothing
+          let substitution = Map.fromList replaced
+          left <- applySubst substitution <$> zonkType (tfiiLeft equation)
+          right <- applySubst substitution <$> zonkType (tfiiRight equation)
+          pure
+            equation
+              { tfiiTyVars = filter ((`Map.notMember` substitution) . tvUnique) (tfiiTyVars equation),
+                tfiiLeft = left,
+                tfiiRight = right
+              }
+        _ -> pure equation
 
 -- | Register the associated type family equations of an instance: the
 -- explicit items first, then the class default of each family that the
@@ -5559,7 +5606,7 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
   -- and also matches @R '() a@ of another instance.
   mapM_ (\familyInst -> registerTypeFamilyEquationWith checkIndices instanceTyVars origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)) explicit
   mapM_
-    (\(info, defaultEquation) -> instantiateAssociatedDefault origin dictName instanceTyVars headTys info defaultEquation >>= addTypeFamilyInstance)
+    (\(info, defaultEquation) -> instantiateAssociatedDefault origin dictName (ciTyVars classInfo) instanceTyVars headTys info defaultEquation >>= addTypeFamilyInstance)
     [ (info, defaultEquation)
     | info <- ciAssociatedTypes classInfo,
       tyConName (atiTyCon info) `notElem` explicitNames,
@@ -5580,8 +5627,8 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
 -- | Instantiate the default equation of an associated type family at the
 -- head types of an instance. A family parameter that is not a class
 -- parameter becomes a fresh type variable.
-instantiateAssociatedDefault :: (Text, Text) -> Text -> [TyVarId] -> [TcType] -> AssociatedTypeInfo -> TypeFamilyInstanceInfo -> TcM TypeFamilyInstanceInfo
-instantiateAssociatedDefault (packageName, moduleName') dictName instanceTyVars rawHeadTys info defaultEquation = do
+instantiateAssociatedDefault :: (Text, Text) -> Text -> [TyVarId] -> [TyVarId] -> [TcType] -> AssociatedTypeInfo -> TypeFamilyInstanceInfo -> TcM TypeFamilyInstanceInfo
+instantiateAssociatedDefault (packageName, moduleName') dictName classTyVars instanceTyVars rawHeadTys info defaultEquation = do
   -- The head check can leave a solved kind meta in a head type, as the
   -- kind argument of @R@ in @instance C R@. Zonk it, so the axiom binds
   -- the instance variable that the meta stands for.
@@ -5601,22 +5648,41 @@ instantiateAssociatedDefault (packageName, moduleName') dictName instanceTyVars 
       ]
   let kindSubstitution = fromMaybe Map.empty (matchTypes (map fst headKinds) (map snd headKinds))
   args <- zipWithM (argumentType headTys kindSubstitution) (map Just defaultArguments <> repeat Nothing) (atiClassParams info)
-  let substitution =
+  -- The default equation can name a class parameter that is only a kind
+  -- of the family, as @m@ in @type R x = RDef \@m x@ (see
+  -- 'registerAssociatedTypeFamily'). The instance gives it its head type.
+  let classSubstitution = Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip classTyVars headTys]
+      substitution =
         kindSubstitution
           <> Map.fromList [(tvUnique tyVar, arg) | (TcTyVar tyVar, arg) <- zip defaultArguments args]
+          <> classSubstitution
       freshTyVars = [tyVar | TcTyVar tyVar <- args, tyVar `notElem` instanceTyVars]
+      -- The kind arguments of the default left side stay in the axiom. A
+      -- family with no visible argument, as @type Z :: m a@ with @type Z =
+      -- ZDef@, has its kinds only there. Without them, the right side
+      -- @ZDef \@m \@a@ names a variable @a@ that the axiom does not bind.
+      leftKinds =
+        case defaultLeft of
+          TcTyConApp _ kindArguments _ -> map (applySubst substitution) kindArguments
+          _ -> []
+      kindTyVars =
+        [ tyVar
+        | tyVar <- tfiiTyVars defaultEquation,
+          tvUnique tyVar `Map.notMember` substitution,
+          any (typeMentionsTyVar tyVar) leftKinds
+        ]
       -- The axiom binds only the instance variables that its left side
       -- names. A class parameter that the family does not take, as @m@ in
       -- @instance Component m Parent@, has no place in the axiom: no family
       -- application can instantiate it.
-      axiomTyVars = [tyVar | tyVar <- instanceTyVars, any (typeMentionsTyVar tyVar) args]
+      axiomTyVars = [tyVar | tyVar <- instanceTyVars, any (typeMentionsTyVar tyVar) (args <> leftKinds)]
   pure
     TypeFamilyInstanceInfo
       { tfiiFamilyName = tyConName (atiTyCon info),
         tfiiAxiomName = associatedDefaultAxiomName info dictName,
         tfiiOrigin = (PackageId packageName, moduleName'),
-        tfiiTyVars = axiomTyVars <> freshTyVars,
-        tfiiLeft = TcTyCon (atiTyCon info) args,
+        tfiiTyVars = axiomTyVars <> freshTyVars <> kindTyVars,
+        tfiiLeft = TcTyConApp (atiTyCon info) leftKinds args,
         tfiiRight = applySubst substitution defaultRight,
         tfiiClosed = False
       }
@@ -6590,7 +6656,14 @@ nameFamilyPatternWildcards ty0 =
         TWildcard -> (next + 1, TVar (mkUnqualifiedName NameVarId (wildcardName next)))
         TSourceSpan sp inner -> TSourceSpan sp <$> go next inner
         TApp f a -> two TApp f a
-        TTypeApp f a -> two TTypeApp f a
+        -- A visible kind argument is not a pattern variable. Its wildcard
+        -- stays a wildcard, and the kind check gives it a meta-variable of
+        -- the kind of its binder. The other kinds of the left side can
+        -- then solve it, as in GHC. In @type instance Apply \@_ \@_ FSym0
+        -- x = F x@ with @FSym0 :: a ~> m a@, the second wildcard becomes
+        -- @m a@. A rigid variable cannot be equal to @m a@, and the kind
+        -- @m@ of the right side then stays open.
+        TTypeApp f a -> (`TTypeApp` a) <$> go next f
         TInfix l name promotion r -> two (\l' r' -> TInfix l' name promotion r') l r
         TTuple name flavor promotion items -> TTuple name flavor promotion <$> many items
         TUnboxedSum items -> TUnboxedSum <$> many items
