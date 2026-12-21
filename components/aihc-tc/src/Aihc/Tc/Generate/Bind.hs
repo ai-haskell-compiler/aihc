@@ -31,7 +31,7 @@ import Aihc.Tc.Generate.PatternBranch (patternSkolemSubstitution, solvePatternBr
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.Kind (closedDataKind, deferKindMetas, explicitForallNames, hasExtraConstraintsWildcard, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWanteds)
+import Aihc.Tc.Solve (SolveResult (..), implicationResiduals, solveConstraints, solveTree)
 import Aihc.Tc.Solve.Dict (DictResult (..), solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon)
@@ -480,7 +480,9 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
         else proveBranchEqualities (Map.elems placeholderMap) otherBindingCts branchEqualities
     if shouldGen && branchEqualitiesProved
       then do
-        solveResult <- solveWanteds bindingCts
+        -- An implication that the group does not solve goes to the
+        -- enclosing scope, which can fix its meta variables.
+        solveResult <- solveTree bindingCts
         residuals <- partitionLocalResiduals (Map.keysSet shapes) binderSet placeholderMap groups binders solveResult
         -- The group is one strongly connected component. Each binding of
         -- it can use the others, so each binder quantifies the type
@@ -493,7 +495,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
         decls' <- annotateLocalBindingDecls (Set.difference binderSet (Map.keysSet binderSchemes)) polyBinders (concatMap (renderGroup . fst) groupResults) >>= annotateRecursiveOccurrences polyBinders
         withReboundLocalBinders polyBinders $ do
           (bodyResult, bodyTy, bodyCts) <- body
-          pure (decls', bodyResult, bodyTy, simpleWanteds (localResidualOuterCts residuals) <> bodyCts)
+          pure (decls', bodyResult, bodyTy, WantedConstraints (localResidualOuterCts residuals) (srImplications solveResult) <> bodyCts)
       else do
         givenBranchesAfterGroup <- givenBranchCount
         bodyFirst <-
@@ -860,7 +862,7 @@ inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
       pushTcLevel $ do
         patCheck <- checkPattern sp pat scrutineeTy
         (more', result, cts) <- withPatternScope patCheck (inferGuardQualifiers inferExpr sp resultTy more rest)
-        remainingCts <- solvePatternBranch sp patCheck resultTy cts
+        remainingCts <- solvePatternBranch sp patCheck cts
         let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
         pure (GuardPat pat' scrutinee' : more', result, scrutineeCts <> remainingCts)
     GuardLet decls : more -> do
@@ -991,6 +993,10 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   -- that it can abstract over. The parts keep fewer meta-variables
   -- monomorphic (see 'splitStuckEquality').
   residualCts <- mapM zonkCtPred . concat =<< mapM (splitUnabstractable isFamily) solvedResiduals
+  -- An implication that is not solved goes to the enclosing scope. As in
+  -- GHC, the group does not quantify a meta variable that it mentions: the
+  -- enclosing scope can still fix it.
+  implicationMetas <- concatMap (predKindedMetaVars . ctPred) <$> mapM zonkCtPred (implicationResiduals (srImplications solveResult))
   -- The meta-variables of an enclosing scope are fixed for this group.
   -- See 'TcLevel'.
   envMetaVars <- filterM isOuterMeta (nubOrd (concatMap (predKindedMetaVars . ctPred) residualCts))
@@ -1016,12 +1022,14 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
       monoMetaVars =
         Set.toList
           ( Set.fromList
-              [ unique
-              | ct <- residualCts,
-                not (abstractable (ctPred ct)),
-                unique <- predKindedMetaVars (ctPred ct),
-                unique `Set.notMember` envMetaSet
-              ]
+              ( [ unique
+                | ct <- residualCts,
+                  not (abstractable (ctPred ct)),
+                  unique <- predKindedMetaVars (ctPred ct),
+                  unique `Set.notMember` envMetaSet
+                ]
+                  <> filter (`Set.notMember` envMetaSet) implicationMetas
+              )
           )
       envMetaSet = Set.fromList envMetaVars
       fixedMetaSet = Set.fromList (envMetaVars ++ monoMetaVars)
@@ -1259,7 +1267,7 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
     -- right-hand side needs @Show Bool@ and the pattern gives @Show Bool@.
     -- The dictionary of the given exists only after the match, thus the
     -- enclosing scope solves the constraints of the right-hand side.
-    branchCts <- solvePatternBranch sourceSpan patCheck rhsTy mempty
+    branchCts <- solvePatternBranch sourceSpan patCheck mempty
     let solvedCts = rhsCts {wcSimple = rhsWanted} <> branchCts
     patternBindings <- mapM (\(name, ty) -> (name,) <$> zonkType ty) (pcBindings patCheck)
     -- A binder can have a type with an existential of the pattern, which the
@@ -1282,7 +1290,7 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
     patternCts <-
       if null casts
         then pure solvedCts
-        else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = mempty} rhsTy (simpleWanteds [ct | (_, _, ct) <- casts])
+        else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = mempty} (simpleWanteds [ct | (_, _, ct) <- casts])
     let castTypes = [(name, target) | (name, target, _) <- casts]
         bindings = [(name, fromMaybe ty (lookup name castTypes)) | (name, ty) <- patternBindings]
         escaping = [unqualifiedNameText name | (name, ty) <- bindings, escapes ty]
@@ -1373,7 +1381,7 @@ inferLocalFunction inferExpr sigs scopedSigs placeholders name matches = do
               mapM (tcMatchEquation argTys resTy) arityMatches
         let matches' = map fst results
             matchCts = simpleWanteds arityCts <> foldMap snd results
-        residualCts <- traverseSimpleWanteds (solveWithSigGivens scheme <=< solveEscapeEqualities scheme) matchCts
+        residualCts <- solveUnderSignature scheme matchCts
         rejectEscapingSignatureVariables name scheme
         pure (matches', sigTy, residualCts)
       Nothing -> do
@@ -1460,6 +1468,38 @@ rejectEscapingSignatureVariables name (ForAll tyVars _ _)
               )
           )
 
+-- | Solve the simple wanteds of a local binding under its signature (see
+-- 'solveWithSigGivens'). The implications of the binding are under the
+-- context of the signature too. The implication of the context has no
+-- skolems: the check of the signature reports an escape of a signature
+-- variable, and the escape message of an implication is about a pattern.
+solveUnderSignature :: TypeScheme -> WantedConstraints -> TcM WantedConstraints
+solveUnderSignature scheme@(ForAll _ predicates _) wanteds = do
+  simple <- (solveWithSigGivens scheme <=< solveEscapeEqualities scheme) (wcSimple wanteds)
+  implications <-
+    if null predicates || null (wcImplications wanteds)
+      then pure (wcImplications wanteds)
+      else do
+        givenCts <- mapM signatureGiven predicates
+        level <- getTcLevel
+        pure
+          [ Implication
+              { implLevel = level,
+                implSkolems = [],
+                implGivens = givenCts,
+                implWanted = mempty {wcImplications = wcImplications wanteds},
+                implStatus = Unsolved,
+                implSpan = Nothing
+              }
+          ]
+  pure WantedConstraints {wcSimple = simple, wcImplications = implications}
+
+signatureGiven :: Pred -> TcM Ct
+signatureGiven predicate = do
+  evidence <- freshEvVar
+  bindEvidence evidence (EvGiven predicate)
+  pure ((mkWantedCt predicate evidence (LetOrigin Nothing) Nothing) {ctFlavor = Given})
+
 -- | Solve the constraints of a local binding under the context of its
 -- signature. The desugarer turns the context into dictionary parameters of
 -- the binding, so a constraint that the context entails is evidence for a
@@ -1484,7 +1524,7 @@ solveWithSigGivens (ForAll _ predicates _) cts
       -- a wanted. The enclosing scope does not improve against these givens.
       improveWithSignature dictionaryCts
       residualDictionaries <- concat <$> mapM solveDictionaryCt dictionaryCts
-      givenCts <- mapM makeGiven predicates
+      givenCts <- mapM signatureGiven predicates
       -- A deferred constraint must retain the context of its signature.
       -- An outer constraint can supply a meta variable solution later.
       let withSignatureGivens ct = ct {ctBranchGivens = givenCts <> ctBranchGivens ct}
@@ -1497,11 +1537,6 @@ solveWithSigGivens (ForAll _ predicates _) cts
     solveEntailed predicate = do
       evidence <- freshEvVar
       void (solveEqualityCt (mkWantedCt predicate evidence (LetOrigin Nothing) Nothing))
-
-    makeGiven predicate = do
-      evidence <- freshEvVar
-      bindEvidence evidence (EvGiven predicate)
-      pure ((mkWantedCt predicate evidence (LetOrigin Nothing) Nothing) {ctFlavor = Given})
 
     isEqualityCt ct =
       case ctPred ct of
@@ -1563,7 +1598,7 @@ inferLocalPatternBindIn inferExpr sigs scopedSigs placeholders key name rhs = do
   let bindCt = mkWantedCt (EqPred rhsTy ty) ev (LetOrigin Nothing) Nothing
   cts <- case signature of
     Just scheme -> do
-      residualCts <- traverseSimpleWanteds (solveWithSigGivens scheme <=< solveEscapeEqualities scheme) (simpleWanted bindCt <> rhsCts)
+      residualCts <- solveUnderSignature scheme (simpleWanted bindCt <> rhsCts)
       rejectEscapingSignatureVariables name scheme
       pure residualCts
     Nothing -> pure (rhsCts <> simpleWanted bindCt)
@@ -1684,7 +1719,7 @@ tcMatchEquation argTys resTy match = do
         pats' = map (annotatePatternBindings (pcBindings patCheck)) (pcPatterns patCheck)
         resCt = mkWantedCt (EqPred rhsTy resTy) ev (AppOrigin rhsLocation) rhsLocation
         bodyWanteds = rhsCts <> simpleWanted resCt
-    remainingCts <- solvePatternBranch rhsLocation patCheck resTy bodyWanteds
+    remainingCts <- solvePatternBranch rhsLocation patCheck bodyWanteds
     pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, remainingCts)
 
 unifyMatchRhs :: InferExpr -> TcType -> Match -> TcM (Match, WantedConstraints)
