@@ -47,6 +47,9 @@ data Request
   | -- | Give the type of a value or the kind of a type constructor, with
     -- the name as for 'RequestReify'.
     RequestReifyType !Text !RequestName
+  | -- | Give the imports of a module, with the package and the name of
+    -- the module, for @reifyModule@.
+    RequestReifyModule !Text !Text
   | -- | Give the source location of the splice.
     RequestLocation
   | -- | Find a name in the scope of the splice, for @lookupTypeName@
@@ -94,6 +97,8 @@ requestFromTree tree =
       Right (RequestReifyFixity occurrence (requestName occurrence flavour))
     TreeNode "ReifyType" [TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], flavour]] ->
       Right (RequestReifyType occurrence (requestName occurrence flavour))
+    TreeNode "ReifyModule" [TreeNode "Module" [TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString name]]] ->
+      Right (RequestReifyModule package name)
     TreeNode "Location" [] -> Right RequestLocation
     TreeNode "LookupName" [TreeNode "True" [], name] -> RequestLookupName True <$> nameFromTree name
     TreeNode "LookupName" [TreeNode "False" [], name] -> RequestLookupName False <$> nameFromTree name

@@ -271,6 +271,7 @@ describeRequests made =
         RequestReifyFixity name _ -> Just name
         RequestReifyType name _ -> Just name
         RequestReport {} -> Nothing
+        RequestReifyModule {} -> Nothing
         RequestLocation -> Nothing
         RequestLookupName {} -> Nothing
         RequestExtensions -> Nothing
@@ -287,6 +288,7 @@ describeRequests made =
 -- The reply to @extsEnabled@ is a @[String]@ value with the name of each
 -- extension that is on in the module of the request. The reply to
 -- @putDoc@ has no bytes. The reply to @getDoc@ is a @Maybe String@ value.
+-- The reply to @reifyModule@ is an @Either String ModuleInfo@ value.
 answerRequest :: (Tree -> Tree) -> (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> (Tree -> Text -> IO ()) -> (Tree -> IO (Maybe Text)) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
 answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc request location requests bytes =
   case decodeTree bytes >>= requestFromTree . fromGuest of
@@ -304,6 +306,14 @@ answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc request lo
             RequestScoped scoped -> maybe (pure (Right Nothing)) fixity (scopedName name scoped)
             RequestUnknown -> pure (Right Nothing)
           pure (encodeReply (fixityTree <$> answer))
+        -- The compiler knows the imports of the module of the splice only.
+        -- GHC also gives the imports of a module of a different package
+        -- from its interface.
+        RequestReifyModule _ name
+          | name == spliceRequestModule request ->
+              pure (encodeReply (Right (moduleInfoTree (spliceRequestModuleImports request))))
+          | otherwise ->
+              pure (encodeReply (Left ("The compiler can only give the imports of the module of the splice, and " <> name <> " is a different module.")))
         RequestLocation -> pure (encodeTree location)
         RequestLookupName isType scoped ->
           let namespace = if isType then ResolutionNamespaceType else ResolutionNamespaceTerm
@@ -364,6 +374,14 @@ answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc request lo
       encodeTree $ case answer of
         Right value -> TreeNode "Right" [toGuest value]
         Left message -> TreeNode "Left" [TreeString message]
+
+-- | The @ModuleInfo@ value with the name and the package id of each
+-- imported module.
+moduleInfoTree :: [(Text, Text)] -> Tree
+moduleInfoTree imported =
+  TreeNode "ModuleInfo" [foldr (\item rest -> TreeNode "(:)" [moduleTree item, rest]) (TreeNode "[]" []) imported]
+  where
+    moduleTree (name, package) = TreeNode "Module" [TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString name]]
 
 -- | The namespaces where the compiler looks for a name with no package, in
 -- order. As with GHC, a name that starts with an upper-case letter or a

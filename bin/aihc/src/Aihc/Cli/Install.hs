@@ -3386,6 +3386,7 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestPragmas = Syntax.moduleLanguagePragmas modu,
                       spliceRequestEnabledExtensions = sourceModuleExtensions source,
                       spliceRequestImports = Syntax.moduleImports modu,
+                      spliceRequestModuleImports = [],
                       spliceRequestPackageFiles = Map.fromList [(HackageCabal.fileInfoPath other, packageFile other) | other <- moduleBuildFiles build],
                       spliceRequestOwnModules = [],
                       spliceRequestOwnResults = [],
@@ -5007,6 +5008,28 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
     importedDependencies references dependencies =
       let imported = Set.fromList [packageName package | (_, name) <- references, package <- providerPackagesOf (taskModuleProvider context) name]
        in [dependency | dependency@(name, _) <- dependencies, name `Set.member` imported || isJust (lookupCoreProvider (T.unpack name))]
+    -- The name and the package id of each module that the source of a
+    -- module imports, with the implicit import of the Prelude. The imports
+    -- that the compiler adds for the quotes are not in the source. A
+    -- module with no package is not in the list.
+    sourceImportModules template implicitPrelude =
+      let added = [(importDeclModule quoteImport, importDeclAs quoteImport) | quoteImport <- quoteImports]
+          explicit =
+            [ (importDeclPackage importDecl, importDeclModule importDecl)
+            | importDecl <- spliceRequestImports template,
+              (importDeclModule importDecl, importDeclAs importDecl) `notElem` added
+            ]
+          implicit = [(Nothing, "Prelude") | implicitPrelude, "Prelude" `notElem` map snd explicit]
+          importPackage (qualifier, name)
+            | importCanBeLocal (spliceRequestPackage template) qualifier,
+              name `Map.member` belowByName || name `Set.member` unavailableModules =
+                Just (spliceRequestPackageId template)
+            | otherwise =
+                case [package | package <- providerPackagesOf (taskModuleProvider context) name, maybe True (== packageName package) qualifier] of
+                  package : _ -> Just (packageIdText (packageId package))
+                  [] -> Nothing
+          unique = foldr (\item rest -> item : filter (/= item) rest) []
+       in unique [(name, package) | reference@(_, name) <- explicit <> implicit, Just package <- [importPackage reference]]
     expand run importedTypes source moduleUnit =
       case sourceModuleSpliceRequest source of
         Nothing -> pure moduleUnit
@@ -5029,6 +5052,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                   { spliceRequestSplices = splices,
                     spliceRequestSpans = preparedSpans prepared,
                     spliceRequestImports = usedImports,
+                    spliceRequestModuleImports = sourceImportModules template (moduleUsesImplicitPrelude source),
                     spliceRequestUnavailableImports = [importDeclModule importDecl | importDecl <- spliceRequestImports template, importDeclModule importDecl `Set.member` unavailableModules],
                     spliceRequestOwnModules = [(sourceModuleName below, sourceModulePath below) | below <- usedOwnModules],
                     spliceRequestOwnResults = [(sourceModuleName below, spliceResultsPath belowRequest) | below <- usedOwnModules, Just belowRequest <- [sourceModuleSpliceRequest below]],

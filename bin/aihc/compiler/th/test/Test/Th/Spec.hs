@@ -1012,6 +1012,7 @@ spliceModuleTest = do
             spliceRequestPragmas = [EnableExtension TemplateHaskell],
             spliceRequestEnabledExtensions = [TemplateHaskell],
             spliceRequestImports = take 1 (moduleImports modu),
+            spliceRequestModuleImports = [],
             spliceRequestPackageFiles = mempty,
             spliceRequestOwnModules = [],
             spliceRequestUnavailableImports = [],
