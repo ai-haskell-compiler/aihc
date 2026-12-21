@@ -5429,7 +5429,7 @@ registerClassDecl origin classDecl = do
   associatedTypes <-
     catMaybes
       <$> mapM
-        (registerAssociatedTypeFamily origin (map tyVarBinderName params) (classDeclTypeFamilyDefaults classDecl))
+        (registerAssociatedTypeFamily origin (map tyVarBinderName params) paramTyVars (classDeclTypeFamilyDefaults classDecl))
         (classDeclTypeFamilies classDecl)
   forM_ associatedTypes $ \associated -> do
     familyInfo <- lookupTyConByIdentity (atiTyCon associated)
@@ -5516,8 +5516,8 @@ typeFamilyInstName familyInst = unqualifiedNameText <$> typeFamilyHeadName (type
 -- | Record an associated type family of a class: its type constructor,
 -- the class parameters that its parameters name, and its checked
 -- default equation.
-registerAssociatedTypeFamily :: (Text, Text) -> [Text] -> [TypeFamilyInst] -> TypeFamilyDecl -> TcM (Maybe AssociatedTypeInfo)
-registerAssociatedTypeFamily origin classParamNames defaults familyDecl =
+registerAssociatedTypeFamily :: (Text, Text) -> [Text] -> [TyVarId] -> [TypeFamilyInst] -> TypeFamilyDecl -> TcM (Maybe AssociatedTypeInfo)
+registerAssociatedTypeFamily origin classParamNames classTyVars defaults familyDecl =
   case typeFamilyHeadName (typeFamilyDeclHead familyDecl) of
     Nothing -> pure Nothing
     Just familyBinder -> do
@@ -5528,7 +5528,9 @@ registerAssociatedTypeFamily origin classParamNames defaults familyDecl =
       defaultEquation <-
         case familyDefaults of
           [] -> pure Nothing
-          [familyInst] -> checkTypeFamilyEquation origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)
+          [familyInst] ->
+            checkTypeFamilyEquation origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)
+              >>= traverse (bindClassKindArguments familyTyCon)
           _ -> do
             emitError Nothing (OtherError ("more than one default equation for associated type " <> T.unpack familyName))
             pure Nothing
@@ -5540,6 +5542,25 @@ registerAssociatedTypeFamily origin classParamNames defaults familyDecl =
                 atiDefault = defaultEquation
               }
         )
+  where
+    -- A class parameter can be a kind variable of the family and not a
+    -- parameter of the family, as @m@ in @class C m where type R (x :: a)
+    -- :: m a@. The default equation @type R x = RDef x@ then gives @m@
+    -- only as a kind argument of its left side. That kind argument is the
+    -- class parameter, as in GHC. Without this, no kind fixes it, and the
+    -- equation keeps an open meta-variable. Inside the class, a family
+    -- kind variable with the name of a class parameter is that parameter.
+    bindClassKindArguments familyTyCon equation = do
+      familyInfo <- lookupTyConByIdentity familyTyCon
+      case (tciKindScheme <$> familyInfo, tfiiLeft equation) of
+        (Just (ForAll variables _ _), TcTyConApp _ kindArguments _) -> do
+          forM_ (zip variables kindArguments) $ \(variable, argument) ->
+            forM_ (find ((== tvName variable) . tvName) classTyVars) $ \classTyVar ->
+              unifyKinds (TcTyVar classTyVar) argument
+          left <- zonkType (tfiiLeft equation)
+          right <- zonkType (tfiiRight equation)
+          pure equation {tfiiLeft = left, tfiiRight = right}
+        _ -> pure equation
 
 -- | Register the associated type family equations of an instance: the
 -- explicit items first, then the class default of each family that the
@@ -5555,7 +5576,7 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
   -- and also matches @R '() a@ of another instance.
   mapM_ (\familyInst -> registerTypeFamilyEquationWith checkIndices instanceTyVars origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)) explicit
   mapM_
-    (\(info, defaultEquation) -> instantiateAssociatedDefault origin dictName instanceTyVars headTys info defaultEquation >>= addTypeFamilyInstance)
+    (\(info, defaultEquation) -> instantiateAssociatedDefault origin dictName (ciTyVars classInfo) instanceTyVars headTys info defaultEquation >>= addTypeFamilyInstance)
     [ (info, defaultEquation)
     | info <- ciAssociatedTypes classInfo,
       tyConName (atiTyCon info) `notElem` explicitNames,
@@ -5576,8 +5597,8 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
 -- | Instantiate the default equation of an associated type family at the
 -- head types of an instance. A family parameter that is not a class
 -- parameter becomes a fresh type variable.
-instantiateAssociatedDefault :: (Text, Text) -> Text -> [TyVarId] -> [TcType] -> AssociatedTypeInfo -> TypeFamilyInstanceInfo -> TcM TypeFamilyInstanceInfo
-instantiateAssociatedDefault (packageName, moduleName') dictName instanceTyVars rawHeadTys info defaultEquation = do
+instantiateAssociatedDefault :: (Text, Text) -> Text -> [TyVarId] -> [TyVarId] -> [TcType] -> AssociatedTypeInfo -> TypeFamilyInstanceInfo -> TcM TypeFamilyInstanceInfo
+instantiateAssociatedDefault (packageName, moduleName') dictName classTyVars instanceTyVars rawHeadTys info defaultEquation = do
   -- The head check can leave a solved kind meta in a head type, as the
   -- kind argument of @R@ in @instance C R@. Zonk it, so the axiom binds
   -- the instance variable that the meta stands for.
@@ -5597,9 +5618,14 @@ instantiateAssociatedDefault (packageName, moduleName') dictName instanceTyVars 
       ]
   let kindSubstitution = fromMaybe Map.empty (matchTypes (map fst headKinds) (map snd headKinds))
   args <- zipWithM (argumentType headTys kindSubstitution) (map Just defaultArguments <> repeat Nothing) (atiClassParams info)
-  let substitution =
+  -- The default equation can name a class parameter that is only a kind
+  -- of the family, as @m@ in @type R x = RDef \@m x@ (see
+  -- 'registerAssociatedTypeFamily'). The instance gives it its head type.
+  let classSubstitution = Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip classTyVars headTys]
+      substitution =
         kindSubstitution
           <> Map.fromList [(tvUnique tyVar, arg) | (TcTyVar tyVar, arg) <- zip defaultArguments args]
+          <> classSubstitution
       freshTyVars = [tyVar | TcTyVar tyVar <- args, tyVar `notElem` instanceTyVars]
       -- The axiom binds only the instance variables that its left side
       -- names. A class parameter that the family does not take, as @m@ in

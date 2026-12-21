@@ -1,0 +1,25 @@
+extensions:
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- StandaloneKindSignatures
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, StandaloneKindSignatures #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+  type RDef :: a -> m a
+  type family RDef x
+  type C :: (Type -> Type) -> Constraint
+  class C m where
+    -- The class parameter m is only a kind of R.
+    type R (x :: a) :: m a
+    type R x = RDef x
+  data Box a = Box
+  data T = T
+  instance C Box
+  data Proxy (a :: k) = Proxy
+  g :: Proxy (R T :: Box Type) -> Proxy (RDef T :: Box Type)
+  g x = x
+reason: an associated default gets the class parameter as the kind argument of its family
+status: pass
