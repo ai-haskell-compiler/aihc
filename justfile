@@ -70,7 +70,7 @@ bench-o2 *COMPILER:
 
 # Compile each package of a Stackage snapshot with the aihc of this checkout at -O2.
 # The script posts a summary to issue #4305. Give --help to see the options.
-# Usage: just stackage [--snapshot nightly] [-j N] [--packages NAME...] [--no-post]
+# Usage: just stackage [--snapshot lts-25] [-j N] [--packages NAME...] [--no-post]
 [positional-arguments]
 stackage *ARGS:
   nix develop .#stackage --quiet --command python3 scripts/stackage-build.py "$@"
