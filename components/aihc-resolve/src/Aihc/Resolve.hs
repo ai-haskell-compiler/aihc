@@ -1658,14 +1658,16 @@ resolveExpr expr =
       (`R.EStatic` inner') <$> exprSyntaxTermName "staticForm"
 
 -- | Whether the resolver resolves a declaration of a declaration quote:
--- a value binding, a type signature, an instance, a standalone deriving
--- declaration, a data declaration, a newtype declaration, a data family,
--- a data instance, a type instance, or an inline pragma.
+-- a value binding, a type signature, a standalone kind signature, an
+-- instance, a standalone deriving declaration, a data declaration, a
+-- newtype declaration, a data family, a data instance, a type instance, a
+-- class, a fixity, or an inline pragma.
 resolvedQuoteDecl :: Decl -> Bool
 resolvedQuoteDecl decl =
   case snd (peelDeclSpan decl) of
     DeclValue {} -> True
     DeclTypeSig {} -> True
+    DeclStandaloneKindSig {} -> True
     DeclInstance {} -> True
     DeclStandaloneDeriving {} -> True
     DeclData {} -> True

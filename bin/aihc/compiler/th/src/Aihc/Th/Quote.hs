@@ -1025,7 +1025,26 @@ quotedPattern dynamic binders = go
           signature' <- quotedType dynamic binders signature
           pure (call "sigP" [inner', signature'])
         R.PSplice resolvedBody -> spliced dynamic binders resolvedBody
+        -- A record pattern, such as @Just{}@ or @C {f = x}@. A field of a
+        -- top-level constructor is in the module of the constructor. A
+        -- record wildcard is outside the subset.
+        R.PRecord name fields False -> do
+          (constructor, fieldName) <- lift (recordNames name)
+          fields' <- mapM (recordField fieldName) fields
+          pure (call "recP" [constructor, EList fields'])
         _ -> lift Nothing
+    recordField fieldName field = do
+      value <- go (R.recordFieldValue field)
+      pure (call "fieldPat" [fieldName (R.recordFieldName field), value])
+    recordNames name =
+      case R.resolvedNameEntity name of
+        Just (EntityGlobal global) ->
+          Just
+            ( resolvedGlobalName name global,
+              \field -> call "mkNameG_v" (map stringLiteral [packageIdText (globalNamePackage global), globalNameModule global, R.nameText field])
+            )
+        Just (EntityLocal _) -> Just (dynamicName (R.nameText name), dynamicName . R.nameText)
+        _ -> Nothing
     -- The name of a constructor: a top-level constructor, or a constructor
     -- that a declaration of the quote binds.
     constructorName name =
@@ -1096,8 +1115,8 @@ quotedCompStatement dynamic binders statement =
     _ -> lift Nothing
 
 -- | The expression that builds the syntax trees of a resolved declaration
--- quote body. The subset has value bindings, type signatures, instances
--- with no pragmas, standalone deriving declarations with no pragmas, type
+-- quote body. The subset has value bindings, type signatures, standalone
+-- kind signatures, instances with no pragmas, standalone deriving declarations with no pragmas, type
 -- instances, and inline pragmas.
 -- A binder of a declaration, also of a method of an instance, becomes a
 -- name with no module. Thus, the declarations
@@ -1118,6 +1137,9 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         R.DeclError _ inner -> declaration inner
         R.DeclValue valueDecl -> pure <$> valueDeclaration valueDecl
         R.DeclTypeSig names ty -> signatures names ty
+        -- A standalone kind signature. As for the other binders, the name
+        -- has no module.
+        R.DeclStandaloneKindSig name kind -> (\kind' -> [call "kiSigD" [binderName name, kind']]) <$> quotedType dynamic binders kind
         R.DeclInstance instanceDecl
           | Just overlap <- instanceOverlap (R.instanceDeclPragmas instanceDecl),
             isNothing (R.instanceDeclWarning instanceDecl),
