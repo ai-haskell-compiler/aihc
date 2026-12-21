@@ -22,7 +22,6 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | array | 0.5.8.0 | hackage:2 |  |
 | atomic-counter | 0.1.2.4 | hackage:0 |  |
 | base-orphans | 0.9.4 | hackage:0 |  |
-| call-stack | 0.4.0 | hackage:0 |  |
 | colour | 2.3.7 | hackage:0 |  |
 | ansi-terminal-types | 1.1.3 | hackage:0 | colour |
 | ansi-terminal | 1.1.5 | hackage:0 | ansi-terminal-types, colour |
@@ -115,7 +114,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | optparse-applicative | 0.19.0.0 | hackage:1 | prettyprinter, prettyprinter-ansi-terminal, process, text, transformers |
 | tar | 0.7.2.0 | hackage:0 | array, bytestring, containers, deepseq, directory, directory-ospath-streaming, file-io, filepath, os-string, time, transformers |
 | tasty | 1.5.5 | hackage:0 | ansi-terminal, containers, optparse-applicative, stm, tagged, terminal-size, transformers, unix |
-| tasty-hunit | 0.10.2 | hackage:0 | call-stack, tasty |
+| tasty-hunit | 0.10.3 | hackage:0 | tasty |
 | temporary | 1.3 | hackage:0 | directory, exceptions, filepath, random, transformers, unix |
 | unix-time | 0.6.0 | hackage:0 | binary, bytestring |
 | unliftio-core | 0.2.1.0 | hackage:4 | transformers |

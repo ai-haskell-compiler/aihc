@@ -86,6 +86,7 @@ tests =
           testCase "scans the frames of a kept thread whose MVar dies" (checkScript getDriver deadMVarScript),
           testCase "keeps what a stale static thunk names at a cycle snapshot" (checkScript getDriver staleStaticSnapshotScript),
           testCase "keeps the MVar of a blocked thread that a claimed thunk keeps" (checkScript getDriver claimedOwnerMVarScript),
+          testCase "keeps what a young waiter names at a cycle snapshot" (checkScript getDriver youngWaiterSnapshotScript),
           testCase "drops a freed object from the remembered set of another capability" (checkScript getDriver remotePurgeScript),
           testCase "promotes a global object that names a young thunk without a collection" (checkScript getDriver globalPromotionScript),
           testCase "grows the nursery after a local collection beside a young large array" (checkScript getDriver localGrowthScript),
@@ -96,8 +97,36 @@ tests =
           testCase "drops the stable name of a thunk that raised when its raise closure dies" (checkScript getDriver deadRaiseStableScript),
           testCase "scans the frames below a raise that collects" (checkScript getDriver raiseCollectionFramesScript),
           testCase "promotes a thunk that a raise updated" (checkScript getDriver raisedPromotionScript),
-          testCase "skips the table of an evaluated thunk when the value of a static thunk dies" (checkScript getDriver evaluatedTableScript)
+          testCase "skips the table of an evaluated thunk when the value of a static thunk dies" (checkScript getDriver evaluatedTableScript),
+          testCase "makes a waiter evaluate a thunk result that is not a value" (checkScript getDriver evaluatedResultScript)
         ]
+
+-- | Thread 5 waits for thunk 2, and the initial thread updates thunk 2
+-- with static thunk 0. Static thunk 0 is not a value, so the waiter must
+-- evaluate it before it continues. The collection keeps static thunk 0 for
+-- that evaluation. Then the waiter runs, and the evaluation goes through
+-- static thunk 0 to node 3.
+evaluatedResultScript :: [Command]
+evaluatedResultScript =
+  [ CMachine 0 0 512 0,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 32,
+    CNew 2 KThunk [] Nothing,
+    CNew 3 KNode [] Nothing,
+    CNew 4 KClosure [] Nothing,
+    CSUpdate 0 (VHeap 3),
+    CPush 2 (FSUpdate 2),
+    CPush 3 (FSNormal [] Nothing []),
+    CFork 5 5 (VHeap 4),
+    CYield,
+    CPush 6 (FSNormal [] Nothing []),
+    CBlock 2,
+    CEnter 2 (Just (VStatic 0)),
+    CCollect,
+    CYield,
+    CCollect
+  ]
 
 -- | Thunk 4 has a table that names static thunk 7, and static thunk 7
 -- gets thunk 7 as its value. A bridge collection moves thunk 4 into gen2,
@@ -509,6 +538,26 @@ staleStaticSnapshotScript =
     CCollect
   ]
 
+-- | The initial thread blocks on an MVar, and only static thunk 0 names
+-- the MVar. No code reaches the static thunk, but a young collection scans
+-- each updated static thunk. Thus the collection at the start of the cycle
+-- keeps the MVar and its waiter. The MVar goes into gen2, and the waiter
+-- stays young. The snapshot scans each young object as a root, so the
+-- waiter keeps the thread, and the wait of the thread keeps the MVar. Both
+-- are dead at the snapshot, but the cycle must not free them.
+youngWaiterSnapshotScript :: [Command]
+youngWaiterSnapshotScript =
+  [ CMachine 0 1 2048 256,
+    CPush 1 FSStop,
+    CReserve 34,
+    CMVar 2,
+    CSUpdate 0 (VHeap 2),
+    CFork 3 2 (VHeap 2),
+    CTake 2,
+    CCycle,
+    CCollect
+  ]
+
 -- | The initial thread claims a thunk and then blocks on an MVar. Only a
 -- global names the MVar, and the script then clears the global. A root
 -- still names the claimed thunk, and the thunk names the thread as its
@@ -648,6 +697,10 @@ data Resume
   | RApply Value Fid
   | RContinue Fid (Maybe Value)
   | RRaise Value Fid
+  | -- | Evaluate the object, then continue into the frame with its value.
+    -- The update of a thunk gives this resumption to a waiter when the
+    -- result is not a value.
+    REval Value Fid
   deriving (Eq, Show)
 
 data Object
@@ -1351,7 +1404,7 @@ continueInto thread fid value model = case enteredFrame fid model of
     update thunk result after =
       let waiters = Map.findWithDefault [] thunk (mBlackholes after)
           updated = after {mHeap = Map.insert thunk (Ind result) (mHeap after), mBlackholes = Map.delete thunk (mBlackholes after)}
-       in foldl' (\m waiter -> wake waiter (Just result) m) updated waiters
+       in foldl' (\m waiter -> wakeWithResult waiter result m) updated waiters
 
 -- | Whether a copy of the value reaches an unclaimed thunk that a live
 -- update frame names.
@@ -1374,6 +1427,44 @@ reachesEvaluation current result = case untagValue result of
 wake :: Waiter -> Maybe Value -> Model -> Model
 wake waiter value model = enqueue (wThread waiter) (suspend (wThread waiter) (RContinue (wFrame waiter) value) model)
 
+-- | Give a waiter of a thunk the result of the thunk. Compiled code reads
+-- the value of a continuation without a check. Thus a waiter evaluates a
+-- result that is not a value first: a heap thunk, an indirection, or a
+-- static thunk. The runtime starts that evaluation from the result without
+-- its tag.
+wakeWithResult :: Waiter -> Value -> Model -> Model
+wakeWithResult waiter result model
+  | needsEval = enqueue (wThread waiter) (suspend (wThread waiter) (REval (untagValue result) (wFrame waiter)) model)
+  | otherwise = wake waiter (Just result) model
+  where
+    needsEval = case untagValue result of
+      VHeap identity -> case Map.lookup identity (mHeap model) of
+        Just (Object KThunk _ _ _ _) -> True
+        Just Ind {} -> True
+        _ -> False
+      VStatic slot -> slot < staticThunkCount
+      _ -> False
+
+-- | The value that an evaluation of an object gives when it enters no
+-- thunk code: the evaluation follows indirections and evaluated thunks.
+-- The model gives no value for an evaluation that must enter a thunk, that
+-- raises, or that follows a cycle, which no program reaches.
+evaluatedValue :: Model -> Value -> Maybe Value
+evaluatedValue model = go (1000 :: Int)
+  where
+    go 0 _ = Nothing
+    go fuel value = case untagValue value of
+      VHeap identity -> case Map.lookup identity (mHeap model) of
+        Just (Ind (VRaise _)) -> Nothing
+        Just (Ind target) -> go (fuel - 1) target
+        Just (Object KThunk _ _ _ _) -> Nothing
+        _ -> Just value
+      VStatic slot
+        | slot < staticThunkCount -> case drop slot (mStaticThunks model) of
+            SInd target : _ -> go (fuel - 1) target
+            _ -> Nothing
+      _ -> Just value
+
 suspend :: Id -> Resume -> Model -> Model
 suspend thread resume model = storeThread thread (threadOf thread model) {thResume = resume} model
 
@@ -1392,6 +1483,9 @@ schedule model = case mQueue model of
           RApply _ continuation -> popAbove thread continuation selected
           RContinue continuation value -> continueInto thread continuation value selected
           RRaise exception continuation -> raise thread exception continuation selected
+          REval object continuation -> case evaluatedValue selected object of
+            Just value -> continueInto thread continuation (Just value) selected
+            Nothing -> model {mFailed = True}
 
 -- | Raise an exception on a thread from a frame: the walk pops frames down
 -- to a catch frame, abandons the thunks of the update frames it passes,
@@ -1471,22 +1565,28 @@ data Item = IHeap Id | IFrame Fid | IStatic Int | ISrt Int
 -- only they reach is not certainly live. This liveness leaves them out.
 -- 'possibleLiveness' keeps them, for the objects that can survive.
 liveness :: Model -> Live
-liveness = livenessFrom False False
+liveness = livenessFrom False False []
 
 -- | The objects that can survive: the free variables of a claimed thunk
 -- are roots too.
 possibleLiveness :: Model -> Live
-possibleLiveness = livenessFrom False True
+possibleLiveness = livenessFrom False True []
 
 -- | The objects the snapshot of a gen2 cycle reaches. The snapshot scans
 -- the top chunk of every stack, so the frames of a thread that nothing
 -- reaches are roots of the snapshot as well, and what they name survives
 -- the cycle. The marker traces the free variables of a claimed thunk.
-snapshotLiveness :: Model -> Live
+--
+-- The snapshot also scans each young object as a root, because the
+-- barrier does not shade young objects. A young object can be dead: a
+-- young collection keeps what a dead old object or an updated static
+-- thunk names. The caller gives the values of the young objects at the
+-- snapshot, and the cycle keeps what they reach.
+snapshotLiveness :: [Value] -> Model -> Live
 snapshotLiveness = livenessFrom True True
 
-livenessFrom :: Bool -> Bool -> Model -> Live
-livenessFrom stacksAreRoots claimedFields model = go initial (Live Set.empty Set.empty Set.empty Set.empty) Set.empty
+livenessFrom :: Bool -> Bool -> [Value] -> Model -> Live
+livenessFrom stacksAreRoots claimedFields extraRoots model = go initial (Live Set.empty Set.empty Set.empty Set.empty) Set.empty
   where
     rootValues =
       mGlobals model
@@ -1496,6 +1596,7 @@ livenessFrom stacksAreRoots claimedFields model = go initial (Live Set.empty Set
         <> map VHeap (mQueue model)
         <> concat [VHeap thunk : concatMap waiterValues waiters | (thunk, waiters) <- Map.toList (mBlackholes model)]
         <> [VFrame top | stacksAreRoots, Thread (ThreadState _ (Just top)) <- Map.elems (mHeap model)]
+        <> extraRoots
     initial = concatMap fromValue rootValues <> fromSrt (mCurrentSrt model)
     fromValue value = case value of
       VHeap identity -> [IHeap identity]
@@ -1572,6 +1673,7 @@ objectChildren object = case object of
       RApply function continuation -> [function, VFrame continuation]
       RContinue continuation value -> VFrame continuation : maybe [] pure value
       RRaise exception continuation -> [exception, VFrame continuation]
+      REval target continuation -> [target, VFrame continuation]
 
 objectSrt :: Object -> Maybe Int
 objectSrt object = case object of
@@ -1616,6 +1718,10 @@ data Report = Report
     rBlackholes :: Map Id [(RValue, RValue)],
     rStatics :: Map Int RStatic,
     rViolations :: [String],
+    -- | The values that the young waiters of the MVars name: the thread,
+    -- the frame, and for a putter the value. A waiter has no identity, so
+    -- only this list gives its generation.
+    rYoung :: [RValue],
     -- | A gen2 cycle took its snapshot at this collection.
     rCycleStart :: Bool,
     -- | A gen2 cycle ended at this collection.
@@ -1627,7 +1733,7 @@ data Report = Report
   deriving (Show)
 
 emptyReport :: Report
-emptyReport = Report 0 Map.empty Map.empty RNull [] [] [] [] [] Map.empty Map.empty [] False False False
+emptyReport = Report 0 Map.empty Map.empty RNull [] [] [] [] [] Map.empty Map.empty [] [] False False False
 
 -- | Parse a report value. A reference can end with a plus sign and its
 -- pointer tag.
@@ -1752,6 +1858,9 @@ parseReports = go Map.empty
       ["static", slot, "thunk"] -> insertStatic slot RThunk
       ["static", slot, "ind", value] -> parseRValue value >>= insertStatic slot . RInd
       "static" : slot : "node" : values -> traverse parseRValue values >>= insertStatic slot . RNode
+      "young" : values -> do
+        parsed <- traverse parseRValue values
+        block report {rYoung = rYoung report <> parsed} rest
       "violation" : message -> block report {rViolations = rViolations report <> [unwords message]} rest
       _ -> Left ("unexpected report line " <> line)
       where
@@ -1806,7 +1915,14 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
                 -- snapshot reaches a slot that this command marked stale,
                 -- and the cycle keeps its value. Thus the snapshot reads
                 -- the slots as they were before the command.
-                live = snapshotLiveness checked {mStaticThunks = mStaticThunks model}
+                --
+                -- The young objects at the snapshot are roots of the
+                -- snapshot too: the objects that the report gives a young
+                -- generation, and the young waiters of the MVars.
+                young =
+                  [VHeap identity | (identity, age) <- Map.toList (rAges report), age < 2, Map.member identity (mHeap checked)]
+                    <> concatMap (youngValue checked) (rYoung report)
+                live = snapshotLiveness young checked {mStaticThunks = mStaticThunks model}
                 reported = Map.keysSet (rAges report)
                 deadNow = Set.fromList [identity | (identity, age) <- Map.toList (rAges report), age == 2, not (Set.member identity (liveHeap live)), not (Set.member identity (liveInds live))]
                 snapshot
@@ -1882,6 +1998,16 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
         bridged :: Int -> Int
         bridged generation = if several then max 1 generation else generation
 
+-- | The model value of a reported value that a young waiter names. A
+-- value that the model does not know gives nothing.
+youngValue :: Model -> RValue -> [Value]
+youngValue model value = case value of
+  RHeap identity | Map.member identity (mHeap model) -> [VHeap identity]
+  RFrame fid | Map.member fid (mFrames model) -> [VFrame fid]
+  RStatic slot -> [VStatic slot]
+  RTagged _ inner -> youngValue model inner
+  _ -> []
+
 matchesValue :: Value -> RValue -> Bool
 matchesValue VNull RNull = True
 matchesValue (VHeap expected) (RHeap actual) = expected == actual
@@ -1951,6 +2077,7 @@ checkReport scope model report =
         RApply function continuation -> RThread "apply" [rvalue (deep function), RFrame continuation]
         RContinue continuation value -> RThread "continue" ([RFrame continuation, RNull] <> maybe [] (pure . rvalue . deep) value)
         RRaise exception continuation -> RThread "raise" [rvalue (deep exception), RFrame continuation]
+        REval target continuation -> RThread "eval" [rvalue (deep target), RFrame continuation]
       Ind _ -> error "an indirection is not an object"
     rwaiter waiter = RWaiter (RHeap (wThread waiter)) (RFrame (wFrame waiter)) (rvalue . deep <$> wValue waiter)
     rvalue value = case value of

@@ -463,7 +463,7 @@ generalizeViewResult (Unique boundary) argumentTy resultTy wanteds = do
   argument <- zonkType argumentTy
   result <- zonkType resultTy
   predicates <- mapM (zonkPred . ctPred) wanteds
-  envMetas <- environmentMetaVars Set.empty
+  envMetas <- environmentMetaVars
   let fixed = Set.fromList (metaVariables argument <> concatMap predicateMetaVariables predicates <> envMetas)
       isNew (Unique key) = key >= boundary
       free = List.nub [meta | meta <- metaVariables result, isNew meta, Set.notMember meta fixed]

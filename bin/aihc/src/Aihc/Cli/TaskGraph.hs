@@ -18,7 +18,7 @@ where
 
 import Aihc.Cli.WorkerSlots (WorkerSlots, giveWorkerSlot, newWorkerSlots, takeWorkerSlot, workerSlotCount)
 import Control.Concurrent (ThreadId, myThreadId)
-import Control.Concurrent.Async (mapConcurrently_)
+import Control.Concurrent.Async (replicateConcurrently_)
 import Control.Concurrent.STM
   ( STM,
     TVar,
@@ -86,7 +86,10 @@ data Task = Task
   }
 
 data TaskTiming = TaskTiming
-  { timingWorker :: !Int,
+  { -- | The number of the worker slot that the task took when it started.
+    -- The number is one to the slot count, or more than the count for a
+    -- task that took a slot when no slot was free.
+    timingSlot :: !Int,
     timingTask :: !TaskId,
     timingKind :: !TaskKind,
     timingStart :: !Word64,
@@ -155,7 +158,7 @@ runTaskGraphWithSlots observer slots waitingThreads seed = do
   seed graph
   let workers = workerSlotCount slots
   observeWorkers observer workers
-  mapConcurrently_ (runWorker observer slots graph) [1 .. workers + max 0 waitingThreads]
+  replicateConcurrently_ (workers + max 0 waitingThreads) (runWorker observer slots graph)
   sortOn timingStart <$> readIORef (graphTimings graph)
 
 -- | A range of identifiers no other task of the graph has: the first of
@@ -206,13 +209,13 @@ addTaskDependents dependents task =
 readyTask :: Task -> ReadyTask
 readyTask task = ReadyTask (taskKind task) (taskOrder task) (taskId task)
 
-runWorker :: TaskObserver -> WorkerSlots -> TaskGraph -> Int -> IO ()
-runWorker observer slots graph worker = do
+runWorker :: TaskObserver -> WorkerSlots -> TaskGraph -> IO ()
+runWorker observer slots graph = do
   thread <- myThreadId
   next <- atomically (takeReadyTask slots thread (graphState graph))
   case next of
     Nothing -> pure ()
-    Just ready@(ReadyTask kind _ identifier) -> do
+    Just (ready@(ReadyTask kind _ identifier), slot) -> do
       taskMap <- readTVarIO (graphTasks graph)
       let task = fromMaybe (error "missing ready task") (Map.lookup identifier taskMap)
       observeTaskStart observer kind
@@ -220,22 +223,23 @@ runWorker observer slots graph worker = do
       result <- try (taskAction task)
       ended <- getMonotonicTimeNSec
       observeTaskEnd observer kind
-      atomicModifyIORef' (graphTimings graph) (\items -> (TaskTiming worker identifier kind started ended : items, ()))
+      atomicModifyIORef' (graphTimings graph) (\items -> (TaskTiming slot identifier kind started ended : items, ()))
       case result of
         Left exception -> throwIO (exception :: SomeException)
         Right () -> do
           atomically (completeTask graph ready >> giveWorkerSlot slots thread)
-          runWorker observer slots graph worker
+          runWorker observer slots graph
 
 -- | Take a ready task and a slot for it, or nothing when the graph ended.
-takeReadyTask :: WorkerSlots -> ThreadId -> TVar TaskState -> STM (Maybe ReadyTask)
+-- The result has the number of the slot.
+takeReadyTask :: WorkerSlots -> ThreadId -> TVar TaskState -> STM (Maybe (ReadyTask, Int))
 takeReadyTask slots thread stateVar = do
   state <- readTVar stateVar
   case Set.minView (stateReady state) of
     Just (task, remainingReady) -> do
-      takeWorkerSlot slots thread
+      slot <- takeWorkerSlot slots thread
       writeTVar stateVar state {stateReady = remainingReady}
-      pure (Just task)
+      pure (Just (task, slot))
     Nothing
       | stateRemaining state == 0 -> pure Nothing
       | otherwise -> retry
@@ -273,7 +277,7 @@ renderTaskTimeline :: Bool -> [(String, Word64)] -> [TaskTiming] -> String
 renderTaskTimeline _ phases [] = unlines (renderPhases phases <> ["Frontend time: 0.000 ns", "Compile time: 0.000 ns"])
 renderTaskTimeline useColor phases timings =
   unlines
-    ( map renderWorker workers
+    ( map renderSlot slotNumbers
         <> [axis, renderLegend]
         <> renderPhases phases
         <> [ "Frontend time: " <> renderDuration frontend,
@@ -290,18 +294,18 @@ renderTaskTimeline useColor phases timings =
         [] -> 0
         typeCheckEnds -> max 1 (maximum typeCheckEnds - start)
     width = 60
-    workers = [1 .. maximum (map timingWorker timings)]
-    labelWidth = length (show (maximum workers))
-    renderWorker worker =
-      "Worker "
-        <> padLeft labelWidth (show worker)
+    slotNumbers = [1 .. maximum (map timingSlot timings)]
+    labelWidth = length (show (maximum slotNumbers))
+    renderSlot slot =
+      "Slot "
+        <> padLeft labelWidth (show slot)
         <> " |"
-        <> concat [symbolAt worker column | column <- [0 .. width - 1]]
+        <> concat [symbolAt slot column | column <- [0 .. width - 1]]
         <> "|"
-    symbolAt worker column =
+    symbolAt slot column =
       case [ timingKind timing
            | timing <- timings,
-             timingWorker timing == worker,
+             timingSlot timing == slot,
              containsColumn column timing
            ] of
         kind : _ -> kindSymbol useColor kind
@@ -310,7 +314,7 @@ renderTaskTimeline useColor phases timings =
       let columnStart = start + (fromIntegral column * total) `div` fromIntegral width
           columnEnd = start + (fromIntegral (column + 1) * total) `div` fromIntegral width
        in timingStart timing <= columnEnd && columnStart <= timingEnd timing
-    axis = replicate (7 + labelWidth + 2) ' ' <> "0" <> replicate (width - 2) ' ' <> renderDuration total
+    axis = replicate (5 + labelWidth + 2) ' ' <> "0" <> replicate (width - 2) ' ' <> renderDuration total
     renderLegend =
       unwords
         [ kindSymbol useColor TaskPackage <> "=package",

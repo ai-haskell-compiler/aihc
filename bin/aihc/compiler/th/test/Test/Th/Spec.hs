@@ -643,14 +643,27 @@ typeFamilyTest = do
               "ClosedTypeFamilyD"
               [ TreeNode "TypeFamilyHead" [name "Id", list [], TreeNode "NoSig" [], TreeNode "Nothing" []],
                 list [TreeNode "TySynEqn" [TreeNode "Nothing" [], TreeNode "AppT" [TreeNode "ConT" [name "Id"], TreeNode "VarT" [unique "a"]], TreeNode "VarT" [name "a"]]]
+              ],
+            -- A plain variable of the left side is a variable of the
+            -- equation. A unique variable with the same occurrence name
+            -- does not capture it.
+            TreeNode
+              "TySynInstD"
+              [ TreeNode
+                  "TySynEqn"
+                  [ TreeNode "Nothing" [],
+                    TreeNode "AppT" [TreeNode "AppT" [TreeNode "ConT" [name "F"], TreeNode "VarT" [name "m"]], TreeNode "VarT" [unique "m"]],
+                    TreeNode "AppT" [TreeNode "AppT" [TreeNode "ConT" [name "G"], TreeNode "VarT" [name "m"]], TreeNode "VarT" [unique "m"]]
+                  ]
               ]
           ]
   assertEqual
-    "a type family head, a data family head, and an equation with unique binders"
+    "a type family head, a data family head, and equations with unique binders"
     ( Right
         [ "type family Pick (k#u0 :: Type) = (r#u0 :: k#u0) | r#u0 -> k#u0",
           "data family Box (k#u0 :: Type) :: k#u0 -> Type",
-          "type family Id where Id a#u0 = a#u0"
+          "type family Id where Id a#u0 = a#u0",
+          "type instance F m m#u0 = G m m#u0"
         ]
     )
     (map render <$> declarationsFromTree uniqueTree)
