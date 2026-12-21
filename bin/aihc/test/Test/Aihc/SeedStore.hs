@@ -20,6 +20,7 @@ module Test.Aihc.SeedStore
   ( SeedStore,
     Sandbox (..),
     acquireHostPrimStore,
+    acquireOptimizedPrimStore,
     acquireOptimizedStore,
     acquirePrimStore,
     acquireCoreStore,
@@ -31,6 +32,7 @@ module Test.Aihc.SeedStore
     lazySeedStore,
     forceSeedStore,
     releaseLazySeedStore,
+    releaseLazySeedStoreWith,
     seedStoreRoot,
     withSandbox,
     copyWritable,
@@ -85,6 +87,11 @@ prebuiltStoreVariable = "AIHC_PREBUILT_STORE"
 -- and has the @lto@ store.
 primStoreDirectory :: FilePath
 primStoreDirectory = "prim"
+
+-- | The subdirectory of the prebuilt store holding aihc-prim at @-O1@ for
+-- the target of @build@.
+optimizedPrimStoreDirectory :: FilePath
+optimizedPrimStoreDirectory = "prim-O1"
 
 -- | The subdirectory of the prebuilt store holding aihc-prim, aihc-base,
 -- and aihc-internal at @-O1@ for the target of @build@.
@@ -187,35 +194,47 @@ acquireHostPrimStore =
     primRoot <- findCoreLibraryRoot "aihc-prim"
     installCoreLibrary primRoot root buildHostTarget
 
+-- | Seed aihc-prim at @-O1@ for the target of @build@. The level is a part
+-- of the key of a store package. Thus, the entries of the default level do
+-- not serve an install at @-O1@. The install fixtures at @-O1@ that need
+-- only aihc-prim use this store. The store of 'acquireOptimizedStore'
+-- starts from it.
+acquireOptimizedPrimStore :: IO SeedStore
+acquireOptimizedPrimStore =
+  withPreparedStore optimizedPrimStoreDirectory $ \root -> do
+    primRoot <- findCoreLibraryRoot "aihc-prim"
+    installCoreLibraryWith O1 primRoot root buildHostTarget
+
 -- | Seed aihc-prim, aihc-base, and aihc-internal at @-O1@ for the target
--- of @build@. The level is a part of the key of a store package. Thus, the
--- entries of the default level do not serve a build at @-O1@. Without this
--- store, each build test at @-O1@ compiles aihc-base at @-O1@, which is
--- the most costly compile of the suite.
+-- of @build@. Without this store, each build test at @-O1@ compiles
+-- aihc-base at @-O1@, which is the most costly compile of the suite.
 --
 -- Some tests need a store package that their own build compiles. At @-O1@
 -- the modules of a local package read the optimizer interfaces of such a
 -- package in the staging directory. These tests use aihc-heap, which is
 -- small. It needs aihc-internal, so this store holds aihc-internal.
-acquireOptimizedStore :: IO SeedStore
-acquireOptimizedStore =
+acquireOptimizedStore :: IO SeedStore -> IO SeedStore
+acquireOptimizedStore getOptimizedPrimStore =
   withPreparedStore optimizedStoreDirectory $ \root -> do
+    optimizedPrimStore <- getOptimizedPrimStore
+    copyWritable (seedStoreRoot optimizedPrimStore) root
     internalRoot <- findCoreLibraryRoot "aihc-internal"
     installCoreLibraryWith O1 internalRoot root buildHostTarget
 
 -- | A seed store that is populated when the first test asks for it. tasty
 -- acquires a resource when a selected test is below it, also when the test
 -- does not use it. The prim store is around all tests, so as a usual
--- resource it is populated for each selection of tests.
-newtype LazySeedStore = LazySeedStore (MVar (Either (IO SeedStore) SeedStore))
+-- resource it is populated for each selection of tests. The type of the
+-- store is a parameter, because the engine store can be absent.
+newtype LazySeedStore a = LazySeedStore (MVar (Either (IO a) a))
 
 -- | Make a store that the action populates on the first 'forceSeedStore'.
-lazySeedStore :: IO SeedStore -> IO LazySeedStore
+lazySeedStore :: IO a -> IO (LazySeedStore a)
 lazySeedStore populate = LazySeedStore <$> newMVar (Left populate)
 
 -- | The store, populated one time. Tests that ask at the same time wait
 -- for the one that populates it.
-forceSeedStore :: IO LazySeedStore -> IO SeedStore
+forceSeedStore :: IO (LazySeedStore a) -> IO a
 forceSeedStore getLazy = do
   LazySeedStore state <- getLazy
   modifyMVar state $ \current -> do
@@ -223,9 +242,13 @@ forceSeedStore getLazy = do
     pure (Right store, store)
 
 -- | Release the store if a test populated it.
-releaseLazySeedStore :: LazySeedStore -> IO ()
-releaseLazySeedStore (LazySeedStore state) =
-  readMVar state >>= either (const (pure ())) releaseSeedStore
+releaseLazySeedStore :: LazySeedStore SeedStore -> IO ()
+releaseLazySeedStore = releaseLazySeedStoreWith releaseSeedStore
+
+-- | Release the store with the action if a test populated it.
+releaseLazySeedStoreWith :: (a -> IO ()) -> LazySeedStore a -> IO ()
+releaseLazySeedStoreWith release (LazySeedStore state) =
+  readMVar state >>= either (const (pure ())) release
 
 -- | Seed aihc-prim for every target the install tests use.
 acquirePrimStore :: IO SeedStore -> IO SeedStore
@@ -271,10 +294,14 @@ acquireTemplateHaskellStore getCoreStore =
     installCoreLibrary templateHaskellRoot root buildHostTarget
     installCoreLibraryWithConfig withSandboxedSplices O0 templateHaskellRoot root buildHostTarget
 
--- | Seed aihc-prim and aihc-base for @wasm32-wasip3@. An image of the
--- WebAssembly engine contains the two packages. Only the engine test needs
--- this store. There is no store when the toolchain of the target, the
--- linker, or Node.js is not installed, and the test then does nothing.
+-- | Seed aihc-prim, aihc-base, aihc-internal, and aihc-template-haskell
+-- for @wasm32-wasip3@. An image of the WebAssembly engine contains aihc-prim
+-- and aihc-base. The engine tests that run splices also need aihc-internal
+-- and aihc-template-haskell for this target. Without them in the store,
+-- each of these tests compiles the two packages again. The engine tests
+-- and a build test whose splices run in the engine use this store. There
+-- is no store when the toolchain of the target, the linker, or Node.js is
+-- not installed, and the engine tests then do nothing.
 acquireEngineStore :: IO SeedStore -> IO (Maybe SeedStore)
 acquireEngineStore getPrimStore = do
   targets <- installTestTargets
@@ -291,8 +318,8 @@ acquireEngineStore getPrimStore = do
           ( \root -> do
               primStore <- getPrimStore
               copyWritable (seedStoreRoot primStore) root
-              baseRoot <- findCoreLibraryRoot "aihc-base"
-              installCoreLibrary baseRoot root Wasm32Wasip3
+              templateHaskellRoot <- findCoreLibraryRoot "aihc-template-haskell"
+              installCoreLibrary templateHaskellRoot root Wasm32Wasip3
           )
     _
       | maybe False (not . null) required ->

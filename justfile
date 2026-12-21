@@ -7,12 +7,14 @@
 # The core libraries with test suites have no aihc.lock, so the test
 # commands do not give --locked.
 # -Wall -Werror makes each warning of the local packages an error.
+# AIHC_SPEC_PARTS=on runs the aihc spec suite in two processes, so that the
+# suite uses more of the cores (see bin/aihc/test/Spec.hs).
 aihc_warnings := "-Wall -Werror"
 aihc_test := "nix develop --quiet --command aihc test all -O1 " + aihc_warnings + " --test-option=--hide-successes"
 
 # Run all tests with hidden successes (1000 Hedgehog tests per property)
 test:
-  TASTY_HEDGEHOG_TESTS=1000 TASTY_HEDGEHOG_SHRINKS=10000 {{aihc_test}}
+  TASTY_HEDGEHOG_TESTS=1000 TASTY_HEDGEHOG_SHRINKS=10000 AIHC_SPEC_PARTS=on {{aihc_test}}
 
 # Replay a specific Hedgehog test case
 # Usage: just replay "<replay-string>"
@@ -40,7 +42,7 @@ check:
   nix develop --quiet --command scripts/clang-tidy-all.sh
   nix develop --quiet --command scripts/update-wit-bindings.sh --check
   just core-libs-warnings
-  TASTY_HEDGEHOG_TESTS=1000 {{aihc_test}}
+  TASTY_HEDGEHOG_TESTS=1000 AIHC_SPEC_PARTS=on {{aihc_test}}
 
 # Build aihc from this checkout. Then compile each core library with it, with -Wall -Werror.
 # The core libraries work only with the aihc of this checkout, not with the released aihc.

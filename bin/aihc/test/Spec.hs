@@ -2,11 +2,15 @@ module Main (main) where
 
 import Aihc.Testing.RuntimeArchive (releaseCachedRuntimeArchives)
 import Control.Exception (finally)
+import Control.Monad (when)
+import Data.ByteString qualified as BS
 import System.Directory (doesFileExist, getCurrentDirectory)
-import System.Environment (lookupEnv, setEnv, unsetEnv)
-import System.Exit (exitSuccess)
+import System.Environment (getArgs, getEnvironment, getExecutablePath, lookupEnv, setEnv, unsetEnv)
+import System.Exit (ExitCode (..), exitSuccess, exitWith)
 import System.FilePath (takeDirectory, (</>))
-import System.IO.Temp (withSystemTempDirectory)
+import System.IO (hFlush, stdout)
+import System.IO.Temp (withSystemTempDirectory, withSystemTempFile)
+import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, waitForProcess)
 import Test.Aihc.Spec qualified as Aihc
 import Test.Amd64.Spec qualified as Amd64
 import Test.Arm64.Spec qualified as Arm64
@@ -21,7 +25,12 @@ import Test.Th.Spec qualified as Th
 import Test.Wasm.Spec qualified as Wasm
 
 main :: IO ()
-main = withSystemTempDirectory "aihc-test-config" $ \configDirectory -> do
+main = do
+  runPartsIfAsked
+  runTests
+
+runTests :: IO ()
+runTests = withSystemTempDirectory "aihc-test-config" $ \configDirectory -> do
   isolateCacheSettings configDirectory
   root <- findTestRoot
   case root of
@@ -60,6 +69,42 @@ main = withSystemTempDirectory "aihc-test-config" $ \configDirectory -> do
         ]
     )
     `finally` releaseCachedRuntimeArchives
+
+-- | The variable that runs the suite as parts in processes of their own.
+-- Each part is a pattern of tasty.
+partsVariable :: String
+partsVariable = "AIHC_SPEC_PARTS"
+
+-- | The two parts of the suite. The tests of the spec group compile
+-- programs in the test process. The runtime lock of aihc then lets the
+-- process use only a part of the cores. A second process gives the other
+-- groups a runtime of their own. The spec group stays in one part, because
+-- its tests share the seeded stores. A split of the group makes some
+-- stores two times.
+suiteParts :: (String, String)
+suiteParts = ("$2 == \"spec\"", "$2 != \"spec\"")
+
+-- | If @AIHC_SPEC_PARTS@ is @on@, run each part of the suite in a child
+-- process with the arguments of this process and the pattern of the part.
+-- Then end with the result of the two parts. The first part writes its
+-- output while it runs. The output of the second part comes after it.
+runPartsIfAsked :: IO ()
+runPartsIfAsked = do
+  asked <- lookupEnv partsVariable
+  when (asked == Just "on") $ do
+    executable <- getExecutablePath
+    arguments <- getArgs
+    environment <- filter ((/= partsVariable) . fst) <$> getEnvironment
+    let part pattern = (proc executable (arguments <> ["--pattern", pattern])) {env = Just environment}
+        (firstPattern, secondPattern) = suiteParts
+    withSystemTempFile "aihc-spec-part.txt" $ \outputPath outputHandle -> do
+      -- createProcess closes the handle in this process.
+      (_, _, _, second) <- createProcess (part secondPattern) {std_out = UseHandle outputHandle, std_err = UseHandle outputHandle}
+      (_, _, _, first) <- createProcess (part firstPattern)
+      codes <- mapM waitForProcess [first, second]
+      hFlush stdout
+      BS.readFile outputPath >>= BS.putStr
+      exitWith (if all (== ExitSuccess) codes then ExitSuccess else ExitFailure 1)
 
 -- | Find the root of the repository checkout. The variable AIHC_TEST_ROOT
 -- sets the root. Without it, find the nearest directory above the current
