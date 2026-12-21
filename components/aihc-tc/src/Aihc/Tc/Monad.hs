@@ -149,6 +149,8 @@ module Aihc.Tc.Monad
     setRecursiveGroup,
     addRecursiveGroupBinding,
     lookupGivenReductions,
+    GivenClosure (..),
+    lookupGivenClosure,
     lookupHeadReduction,
     recordHeadReduction,
     lookupPlainSuperClasses,
@@ -159,6 +161,7 @@ module Aihc.Tc.Monad
     lookupKindArgumentsRecord,
     recordKindArgumentsRecord,
     recordGivenReductions,
+    recordGivenClosure,
     recordSolvedDict,
     isFailedDict,
     isFailedGivenProof,
@@ -679,6 +682,11 @@ data TcState = TcState
     -- subterms of the givens, by the given equalities and the subterm.
     -- No key has meta variables. See 'lookupGivenReductions'.
     tcsGivenReductions :: !(MonoidMap [(TcType, TcType, Coercion)] (Map TcType [(TcType, TcType, Coercion)])),
+    -- | The congruence closure of the given equalities alone, with the
+    -- family reductions of their subterms, by the given equalities. Each
+    -- value is a 'GivenClosure'. No key has meta variables. See
+    -- 'lookupGivenClosure'.
+    tcsGivenClosures :: !(Map [(TcType, TcType, Coercion)] GivenClosure),
     -- | The results of family reduction at the head of a type, for the
     -- types of the current declaration. No key or value has meta
     -- variables. The key compares the kind arguments, because a stuck
@@ -830,6 +838,7 @@ initTcState =
       tcsSolvedDicts = Map.empty,
       tcsRecursiveGroup = Nothing,
       tcsGivenReductions = MonoidMap.empty,
+      tcsGivenClosures = Map.empty,
       tcsHeadReductions = Map.empty,
       tcsPlainSuperClasses = Map.empty,
       tcsSettledTypes = Map.empty,
@@ -1060,7 +1069,7 @@ reductionOverflowed predicate = lift $ gets ((predicate `elem`) . tcsReductionOv
 -- dictionaries, the given reductions, and the failed given proofs of an
 -- earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = lift $ modify' (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsFailedGivenProofs = Set.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = lift $ modify' (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1148,6 +1157,26 @@ lookupKindArgumentsRecord ty = lift $ gets (Map.lookup (Exact ty) . tcsKindArgum
 recordKindArgumentsRecord :: TcType -> TcType -> TcM ()
 recordKindArgumentsRecord ty result =
   lift $ modify' (\s -> s {tcsKindArgumentsRecords = Map.insert (Exact ty) result (tcsKindArgumentsRecords s)})
+
+-- | The congruence closure of the given equalities alone: the closed
+-- graph and its components.
+data GivenClosure = GivenClosure
+  { givenClosureGraph :: !(MonoidMap TypeShape [(TcType, Coercion)]),
+    givenClosureComponents :: !(Map TypeShape (TypeShape, Coercion))
+  }
+  deriving (Show)
+
+-- | The congruence closure of the given equalities that the congruence
+-- solver made before in the current declaration. The solver proves many
+-- wanteds from one set of givens. The closure of the givens alone is the
+-- same for each wanted, and the closure for a wanted can start from it.
+lookupGivenClosure :: [(TcType, TcType, Coercion)] -> TcM (Maybe GivenClosure)
+lookupGivenClosure equalities = lift $ gets (Map.lookup equalities . tcsGivenClosures)
+
+-- | Record the closure of the given equalities for 'lookupGivenClosure'.
+recordGivenClosure :: [(TcType, TcType, Coercion)] -> GivenClosure -> TcM ()
+recordGivenClosure equalities closure =
+  lift $ modify' (\s -> s {tcsGivenClosures = Map.insert equalities closure (tcsGivenClosures s)})
 
 -- | Record the family reductions of subterms for 'lookupGivenReductions'.
 recordGivenReductions :: [(TcType, TcType, Coercion)] -> Map TcType [(TcType, TcType, Coercion)] -> TcM ()
