@@ -48,6 +48,7 @@ tests =
       testCase "converts a view pattern" viewPatternTest,
       testCase "converts a negative literal pattern" negativeLiteralPatternTest,
       testCase "converts a field selection and a projection" recordDotTest,
+      testCase "converts the constructs of a total conversion" totalTest,
       testCase "names a construct that it does not support" unsupportedTest,
       testCase "decodes the requests of a splice" requestTest,
       testCase "finds and replaces the splices of a module" splicesTest,
@@ -857,13 +858,79 @@ unsupportedTest = do
     (Right (EVar "x#u7"))
     (expressionFromTree (TreeNode "VarE" [TreeNode "Name" [TreeNode "OccName" [TreeString "x"], TreeNode "NameU" [TreeInteger 7]]]))
   assertEqual
-    "a name that is bound to a position in the source"
-    (Left "The compiler does not support the name flavour NameL in a splice result.")
-    (expressionFromTree (TreeNode "VarE" [TreeNode "Name" [TreeNode "OccName" [TreeString "x"], TreeNode "NameL" [TreeInteger 1]]]))
+    "a forall in an expression"
+    (Left "The compiler does not support the expression ForallE in a splice result.")
+    (expressionFromTree (TreeNode "ForallE" [list [], variable "x"]))
+
+-- | The constructs that the conversion did not have before. Each package
+-- in a comment failed with a message of 'unsupportedTest' before.
+totalTest :: IO ()
+totalTest = do
+  let apply function argument = TreeNode "AppT" [function, argument]
+      constructor text = TreeNode "ConT" [name text]
+      variableType text = TreeNode "VarT" [name text]
+      wildcard = TreeNode "WildCardT" []
+      expression' = fmap render . expressionFromTree
+      type' = fmap render . typeResultFromTree
+      declarations' = fmap (map render) . declarationsFromTree . list
+  -- fcf-family applies a wildcard to a type.
+  assertEqual "an applied wildcard" (Right "Eval ((_) a)") (type' (apply (constructor "Eval") (apply wildcard (variableType "a"))))
   assertEqual
-    "a static expression"
-    (Left "The compiler does not support the expression StaticE in a splice result.")
-    (expressionFromTree (TreeNode "StaticE" [variable "x"]))
+    "a chain of operators with no fixity"
+    (Right "a :+ b :* c")
+    (type' (TreeNode "UInfixT" [TreeNode "UInfixT" [variableType "a", name ":+", variableType "b"], name ":*", variableType "c"]))
+  assertEqual "an unboxed tuple type" (Right "(# a, b #)") (type' (apply (apply (TreeNode "UnboxedTupleT" [TreeInteger 2]) (variableType "a")) (variableType "b")))
+  assertEqual "a function type with a multiplicity" (Right "a %m -> b") (type' (apply (apply (apply (TreeNode "MulArrowT" []) (variableType "m")) (variableType "a")) (variableType "b")))
+  assertEqual "an implicit parameter type" (Right "(?x :: Int)") (type' (TreeNode "ImplicitParamT" [TreeString "x", constructor "Int"]))
+  assertEqual
+    "a name that is local to the compiler"
+    (Right (EVar "x#l1"))
+    (expressionFromTree (TreeNode "VarE" [TreeNode "Name" [TreeNode "OccName" [TreeString "x"], TreeNode "NameL" [TreeInteger 1]]]))
+  assertEqual "a static expression" (Right "static x") (expression' (TreeNode "StaticE" [variable "x"]))
+  assertEqual "an overloaded label" (Right "#field") (expression' (TreeNode "LabelE" [TreeString "field"]))
+  assertEqual "an implicit parameter" (Right "?x") (expression' (TreeNode "ImplicitParamVarE" [TreeString "x"]))
+  assertEqual "an unboxed sum" (Right "(# | x #)") (expression' (TreeNode "UnboxedSumE" [variable "x", TreeInteger 2, TreeInteger 2]))
+  assertEqual
+    "a pattern with a type argument and a chain of operators with no fixity"
+    (Right "f (Proxy @a) (x : y : z) = x")
+    ( fmap mconcat
+        ( declarations'
+            [ TreeNode
+                "FunD"
+                [ name "f",
+                  list
+                    [ TreeNode
+                        "Clause"
+                        [ list
+                            [ TreeNode "ConP" [name "Proxy", list [variableType "a"], list []],
+                              TreeNode "UInfixP" [TreeNode "VarP" [name "x"], name ":", TreeNode "UInfixP" [TreeNode "VarP" [name "y"], name ":", TreeNode "VarP" [name "z"]]]
+                            ],
+                          TreeNode "NormalB" [variable "x"],
+                          list []
+                        ]
+                    ]
+                ]
+            ]
+        )
+    )
+  -- cairo-image and glib-stopgap give a pattern synonym and its signature.
+  assertEqual
+    "a pattern synonym and its signature"
+    (Right ["pattern P :: Int", "pattern P = 1"])
+    ( declarations'
+        [ TreeNode "PatSynSigD" [name "P", constructor "Int"],
+          TreeNode "PatSynD" [name "P", TreeNode "PrefixPatSyn" [list []], TreeNode "ImplBidir" [], TreeNode "LitP" [TreeNode "IntegerL" [TreeInteger 1]]]
+        ]
+    )
+  assertEqual
+    "a role annotation, a default declaration, and a type data declaration"
+    (Right ["type role T nominal _", "default (Integer)", "type data D = A"])
+    ( declarations'
+        [ TreeNode "RoleAnnotD" [name "T", list [TreeNode "NominalR" [], TreeNode "InferR" []]],
+          TreeNode "DefaultD" [list [constructor "Integer"]],
+          TreeNode "TypeDataD" [name "D", list [], TreeNode "Nothing" [], list [TreeNode "NormalC" [name "A", list []]]]
+        ]
+    )
 
 -- | A module with a splice in each position that matters: with and
 -- without parentheses, in a quote, in the body of a splice, and in the
