@@ -205,7 +205,10 @@ resolveUnitQuotes quotePackage builtinScope parsed =
     -- A splice result can name an entity of the original package, because
     -- the quotes give that id. In the splice package, the entity is in a
     -- copy, which has the id of the splice package.
-    prepared = mapPreparedModules (\unit -> unit {moduleUnitAst = maybe id (\(own, original) -> renameExactPackage original own) quotePackage (moduleUnitAst unit)}) parsed
+    prepared =
+      case quotePackage of
+        Nothing -> parsed
+        Just (own, original) -> mapPreparedModules (\unit -> unit {moduleUnitAst = renameExactPackage original own (moduleUnitAst unit)}) parsed
     modules = preparedModules prepared
     unitKey unit = (moduleUnitPackage unit, moduleName (moduleUnitAst unit))
     -- Only a module that got 'quoteImports' has the import with the
