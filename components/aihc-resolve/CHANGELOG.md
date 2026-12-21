@@ -2,6 +2,8 @@
 
 ## 0.3.9
 
+- Add `modulesExporting`.
+  It gives the modules that export a top-level entity.
 - Add `prepareUnitWithAliases`.
   It prepares a unit whose package gives other names to some of its modules.
 - An export item `T(f)` without the constructor of `T` keeps the field `f` as a field of its constructor.

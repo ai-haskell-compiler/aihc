@@ -6,6 +6,7 @@ module Aihc.Cli.Options
     CacheOptions (..),
     CoverageAction (..),
     CoverageOptions (..),
+    FlattenOptions (..),
     InstallOptions (..),
     LinkExeOptions (..),
     PlanCommandOptions (..),
@@ -40,6 +41,7 @@ data Command
   = CmdBuild !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !BuildOptions
   | CmdCache !CacheOptions
   | CmdCoverage !CoverageOptions
+  | CmdFlatten !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !FlattenOptions
   | CmdInstall !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !InstallOptions
   | CmdLinkExe !LinkExeOptions
   | CmdPlan !PlanCommandOptions
@@ -353,6 +355,17 @@ data LinkExeOptions = LinkExeOptions
   }
   deriving (Eq, Show)
 
+-- | Write a package as plain Haskell after its preprocessors and its
+-- splices. See "Aihc.Cli.Flatten".
+data FlattenOptions = FlattenOptions
+  { -- | The directory of the flat package. It must be empty or absent.
+    flattenOutput :: !FilePath,
+    -- | The install that builds the package. The command sets the options
+    -- that it needs, such as @--reinstall@.
+    flattenInstall :: !InstallOptions
+  }
+  deriving (Eq, Show)
+
 data InstallOptions = InstallOptions
   { installPackageTarget :: !String,
     installStoreRoot :: !(Maybe FilePath),
@@ -433,6 +446,12 @@ commandParser =
           ( OA.info
               (CmdCoverage <$> coverageOptionsParser OA.<**> OA.helper)
               (OA.progDesc "Report the program coverage of a .tix file that a program built with --coverage wrote")
+          )
+        <> OA.command
+          "flatten"
+          ( OA.info
+              (CmdFlatten <$> spliceOptionsParser <*> warningOptionsParser <*> hsc2hsOption <*> flattenOptionsParser OA.<**> OA.helper)
+              (OA.progDesc "Write the library of a Cabal package as plain Haskell, after its preprocessors and its Template Haskell splices. The result is correct only for the target, the dependency versions, and the flags of the build")
           )
         <> OA.command
           "install"
@@ -1120,6 +1139,17 @@ storeRootOption description =
             <> OA.help description
         )
     )
+
+flattenOptionsParser :: OA.Parser FlattenOptions
+flattenOptionsParser =
+  FlattenOptions
+    <$> OA.strOption
+      ( OA.long "output"
+          <> OA.short 'o'
+          <> OA.metavar "DIR"
+          <> OA.help "Write the flat package to DIR. DIR must be empty or absent"
+      )
+    <*> installOptionsParser
 
 installOptionsParser :: OA.Parser InstallOptions
 installOptionsParser =

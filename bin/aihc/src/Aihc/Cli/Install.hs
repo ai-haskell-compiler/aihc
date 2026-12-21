@@ -158,6 +158,7 @@ import Aihc.Cli.ModuleProvider
     providerOriginInterfacePath,
     providerPackageRoot,
     providerPackagesOf,
+    providerModuleNames,
     providerReadInterface,
     providerResolved,
     providerTyped,
@@ -290,6 +291,7 @@ import Aihc.Resolve
     lookupModuleExport,
     moduleExportKeys,
     moduleExportsFromList,
+    modulesExporting,
     moduleExportsWithOrigins,
     moduleTopLevelName,
     modulesInPackage,
@@ -344,6 +346,8 @@ import Aihc.Tc
 import Aihc.Tc.Share (shareTcInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
+import Aihc.Th.Flatten (FlatScope (..), flattenModule, renderFlatModule)
+import Aihc.Th.Flatten qualified as Flatten
 import Aihc.Th.Prepare (PreparedSplices (..), prepareSplices, resolveUnitQuotes)
 import Aihc.Th.Quote (moduleHasQuote, quoteImports, quoteLibraryModules, quotedModuleNames)
 import Aihc.Th.Reify (exportedFixity)
@@ -392,7 +396,7 @@ import Prettyprinter.Render.String (renderString)
 import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, findExecutablesInDirectories, getFileSize, getXdgDirectory, listDirectory, makeAbsolute, removeDirectoryRecursive, removeFile, renameDirectory)
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath (dropExtension, dropTrailingPathSeparator, isAbsolute, isPathSeparator, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
+import System.FilePath (dropExtension, replaceExtension, dropTrailingPathSeparator, isAbsolute, isPathSeparator, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
 import System.IO (IOMode (ReadWriteMode), hClose, openBinaryTempFile, openFile, stderr, stdout)
 import System.IO.Error (isAlreadyInUseError)
 import System.Process (CreateProcess (cwd, env), proc, readCreateProcess, readCreateProcessWithExitCode)
@@ -763,6 +767,10 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- as @--info-table-map@ asks.
     compileInfoTableMap :: !Bool,
     compileNoCode :: !Bool,
+    -- | Write the source text of each module of the package after its
+    -- preprocessors and its splices to this directory, as @aihc flatten@
+    -- asks. Only the package that the user named writes it.
+    compileFlatRoot :: !(Maybe FilePath),
     -- | The level Clang receives for C sources and LLVM output.
     compileOptimization :: !OptimizationLevel,
     compileTarget :: !NativeTarget,
@@ -1165,6 +1173,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileDebugSymbols = False,
         compileInfoTableMap = False,
         compileNoCode = False,
+        compileFlatRoot = Nothing,
         compileOptimization = level,
         compileTarget = target,
         compileCodeModel = Wasm.Static,
@@ -1205,6 +1214,7 @@ dependencyCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 dependencyCompileConfig config =
   levelPasses
     { compileKeepCore = False,
+      compileFlatRoot = Nothing,
       compileCoverage = False,
       compileInfoTableMap = False,
       compileRemarks = False,
@@ -3326,6 +3336,10 @@ parseBuildFile shared build file = do
     if isJust (compileTimingReport (moduleBuildConfig build))
       then evaluate (countSourceTokens (sourceModuleExtensions parsedSource) sourceText)
       else pure 0
+  -- The text after the preprocessors is the flat text of a module with no
+  -- splices. The splices of a module replace it later.
+  forM_ (compileFlatRoot (moduleBuildConfig build)) $ \root ->
+    writeFlatText root (HackageCabal.fileInfoName file) sourceText
   let (quoted, quotedModule) = addQuoteImports (moduleBuildQuoteLibrary build) parsedSource parsedModule
   spliceRequest <- moduleSpliceRequest shared build file quoted quotedModule
   -- The header fields of the module are strict, so the import list is
@@ -4003,7 +4017,13 @@ sdkEnvironment = do
 -- that add or drop outputs, such as @--keep-core@, or that only check,
 -- such as @--lint@, are recorded in the manifest instead.
 packageOptionsKey :: ModuleCompileConfig -> String
-packageOptionsKey config = stableHash (compilerKeyParts config <> optimizationKeyParts config <> ltoKeyParts config <> checkPrimBoundsKeyParts config <> codeModelKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config)
+packageOptionsKey config = stableHash (compilerKeyParts config <> optimizationKeyParts config <> ltoKeyParts config <> checkPrimBoundsKeyParts config <> codeModelKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config <> flatKeyParts config)
+
+-- | The key part of a build that writes the flat source text. The build
+-- must parse and expand each module, so a store entry or a cached unit of
+-- a different build cannot be its result.
+flatKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
+flatKeyParts config = ["flatten" | isJust (compileFlatRoot config)]
 
 -- | The compiler and the target.
 compilerKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
@@ -4081,7 +4101,7 @@ quotePackageKeyParts config = ["quote-package " <> TE.encodeUtf8 identity | Just
 -- level keeps its interfaces. The results of splices change the modules,
 -- so the splice mode is a part.
 frontendOptionsKey :: ModuleCompileConfig -> String
-frontendOptionsKey config = stableHash (compilerKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config)
+frontendOptionsKey config = stableHash (compilerKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config <> flatKeyParts config)
 
 -- | The part of the configuration the backend outputs depend on.
 backendOptionsKey :: ModuleCompileConfig -> String
@@ -5133,6 +5153,8 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           expanded <- withMVar (taskSpliceLock context) $ \() -> do
             staged <- readIORef (taskFinishedStaged context)
             run config request {spliceRequestStagedPackages = staged, spliceRequestOnce = taskSpliceOnce context} expandWith
+          forM_ (compileFlatRoot config) $ \root ->
+            writeFlatModule root config (taskModuleProvider context) ownPackage availableExports source (fst expanded)
           pure moduleUnit {moduleUnitAst = fst expanded, moduleUnitSpliceUses = preparedUses prepared, moduleUnitGroupStarts = snd expanded}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
@@ -5164,6 +5186,69 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                in if null errors
                     then Right interface
                     else Left (T.pack ("The compiler cannot check the declarations above the splice. " <> renderTypeErrors mempty errors))
+
+-- | Write the flat source text of a module after its splices. See
+-- "Aihc.Th.Flatten".
+--
+-- A name from a splice can name a module that the module does not import,
+-- as a quote in a different module does. For such a name, the function
+-- reads the exports of the module that defines the name. If that module
+-- does not export the name, it reads the exports of each module that the
+-- package can import.
+writeFlatModule :: FilePath -> ModuleCompileConfig -> ModuleProvider -> PackageId -> ModuleExports -> SourceModule -> Syntax.Module -> IO ()
+writeFlatModule root config provider ownPackage availableExports source modu = do
+  let unknown exports =
+        [ global
+        | global <- nub (Flatten.exactNames modu),
+          globalNamePackage global /= ownPackage,
+          not (Flatten.isBuiltinSyntax (globalNameText global)),
+          null (modulesExporting exports global)
+        ]
+      exportsOf keys = moduleExportsFromList <$> forM keys (\key -> (,) key . resolvedModuleScope <$> providerResolved provider key)
+      providerKeys names = nub [ModuleKey package name | name <- names, package <- providerPackagesOf provider name]
+  homeExports <- exportsOf (providerKeys (map globalNameModule (unknown availableExports)))
+  let known = availableExports <> homeExports
+  allExports <-
+    if null (unknown known)
+      then pure known
+      else (known <>) <$> exportsOf (providerKeys (providerModuleNames provider))
+  let scope =
+        FlatScope
+          { flatPackage = ownPackage,
+            flatModule = sourceModuleName source,
+            flatExporters = preferred,
+            flatImplicitPrelude = moduleUsesImplicitPrelude source
+          }
+      -- A module of the import list of the source comes first, in the
+      -- order of the list. The Prelude is the last of these modules. Then
+      -- comes the module that defines the name, then the other modules.
+      -- The imports of the quote library are not in the source.
+      quoteModules = map Syntax.importDeclModule quoteImports
+      sourceImports = nub ([Syntax.importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, Syntax.importDeclModule importDecl `notElem` quoteModules] <> ["Prelude"])
+      preferred global =
+        let names = nub (map moduleKeyName (modulesExporting allExports global))
+            imported = filter (`elem` names) sourceImports
+            home = filter (== globalNameModule global) names
+         in nub (imported <> home <> names)
+  case flattenModule scope modu of
+    Left problems ->
+      ioError (userError ("Cannot write the flat text of " <> T.unpack (sourceModuleName source) <> ":\n" <> unlines (map (("  " <>) . T.unpack) problems)))
+    Right flat ->
+      writeFlatText root (sourceModuleFileName source) (renderFlatModule header flat)
+  where
+    header =
+      [ "aihc flatten wrote this module from " <> T.pack (sourceModuleFileName source) <> ".",
+        "The preprocessors and the splices ran for the target " <> T.pack (show (compileTarget config)) <> "."
+      ]
+
+-- | Write the flat text of a source file. The path is the path of the file
+-- relative to the package root, with the suffix @.hs@, because the text is
+-- plain Haskell after the preprocessors.
+writeFlatText :: FilePath -> FilePath -> Text -> IO ()
+writeFlatText root name text = do
+  let path = root </> replaceExtension name "hs"
+  createDirectoryIfMissing True (takeDirectory path)
+  TIO.writeFile path text
 
 -- | The modules that the names of a syntax tree name with an exact mark, as
 -- the result of a splice names them. The result does not have the modules

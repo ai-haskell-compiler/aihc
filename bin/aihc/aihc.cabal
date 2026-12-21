@@ -233,6 +233,7 @@ library
     Aihc.Cli.CompilerHeaders
     Aihc.Cli.Coverage
     Aihc.Cli.DocArtifact
+    Aihc.Cli.Flatten
     Aihc.Cli.Hackage
     Aihc.Cli.Install
     Aihc.Cli.LineEdit
@@ -341,6 +342,7 @@ library
     Aihc.Native.Load
     Aihc.Prim.Wiring
     Aihc.Th.Convert
+    Aihc.Th.Flatten
     Aihc.Th.Prepare
     Aihc.Th.Quote
     Aihc.Th.Reify
