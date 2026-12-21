@@ -1,12 +1,12 @@
 name: Generated Reports Update
 
-# Generate the report files each day and open a pull request when they
+# Generate the report files each week and open a pull request when they
 # change. A failure opens a GitHub issue, or adds the report to the open
 # issue.
 
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -55,7 +55,7 @@ jobs:
           branch: "automation/generated-reports-update"
           title: "chore(reports): update generated reports"
           body: |
-            The daily generated reports workflow made this PR.
+            The weekly generated reports workflow made this PR.
 
             It updates the generated report files that changed.
 

@@ -82,6 +82,8 @@ in {
     // {
       nativeBuildInputs = [pkgs.pkg-config];
       buildInputs = stackageLibraries;
+      # scripts/stackage-build.py stops when this variable is not set.
+      AIHC_STACKAGE_SHELL = "1";
       packages = tools;
       shellHook =
         environment.shellHook
