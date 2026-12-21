@@ -156,10 +156,14 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
           if kindsEqual
             then and <$> zipWithM (go wait edges visited True) arguments arguments'
             else pure False
-    shapes wait edges visited _ (TcFunTy a b) (TcFunTy c d) = do
-      argument <- go wait edges visited True a c
-      result <- go wait edges visited True b d
-      pure (argument && result)
+    -- Both parameters of the arrow are representational, as in GHC. This
+    -- is also true for a partial arrow: @Coercible a b@ solves
+    -- @Coercible ((->) a) ((->) b)@.
+    shapes wait edges visited _ left right
+      | Just arguments <- arrowApplication left,
+        Just arguments' <- arrowApplication right,
+        length arguments == length arguments' =
+          and <$> zipWithM (go wait edges visited True) arguments arguments'
     shapes wait edges visited nested leftType@(TcTyCon left args) rightType@(TcTyCon right args')
       | left == right,
         length args == length args' = do
@@ -287,6 +291,15 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
           | isPromoted constructor -> Just (constructor, [], headArguments <> arguments)
         _ -> Nothing
     isPromoted constructor = tyConNamespace constructor == ResolutionNamespaceTerm
+    -- The arguments of an application of the arrow: none for the bare
+    -- arrow, one for a partial arrow, and two for a function type.
+    arrowApplication ty =
+      case ty of
+        TcArrowTy -> Just []
+        TcAppTy TcArrowTy argument -> Just [argument]
+        TcAppTy (TcAppTy TcArrowTy argument) result -> Just [argument, result]
+        TcFunTy argument result -> Just [argument, result]
+        _ -> Nothing
     isRigid TcTyVar {} = True
     isRigid _ = False
     -- A meta variable can become a newtype of a type constructor later, so
