@@ -18,11 +18,11 @@ where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Data.Foldable (any, elem)
-import GHC.Char (chr)
+import GHC.Internal.Char (chr)
 import GHC.IO (IO (..))
 import GHC.IO.Exception (IOErrorType (..), ioError)
 import GHC.IO.Runtime (readMemoryByte, writeMemoryByte)
-import GHC.Int (Int (..))
+import GHC.Internal.Int (Int (..))
 import GHC.Internal.Environment.Host (hostSetEnv, hostUnsetEnv)
 import GHC.Internal.Utf8 (decodeUtf8, encodeUtf8)
 import GHC.Prim (Addr#, ByteArray#, Int#, MutableByteArray#, RealWorld, State#, keepAlive#, mutableByteArrayContents#, newPinnedByteArray#, readWord8OffAddr#, unsafeFreezeByteArray#, word2Int#, word8ToWord#)

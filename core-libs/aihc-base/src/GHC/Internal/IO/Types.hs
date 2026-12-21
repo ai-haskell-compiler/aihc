@@ -47,26 +47,26 @@ module GHC.Internal.IO.Types
   )
 where
 
-import Data.Bool (Bool (..), (&&))
+import GHC.Internal.Data.Bool (Bool (..), (&&))
 import Data.Maybe (Maybe (..))
 import Data.Typeable.Internal (Typeable)
 import Foreign.C.Types (CInt)
 import GHC.Enum (Bounded (..), Enum (..))
 import GHC.Err (errorWithoutStackTrace)
-import GHC.Exception.Type (Exception (..))
+import GHC.Internal.Exception.Type (Exception (..))
 import GHC.IO (FilePath, IO, throwIO)
 import GHC.IO.Buffer (Buffer (..), BufferState (..), CharBufElem, RawBuffer)
 import GHC.IO.Encoding.Types (TextEncoding)
 import GHC.IORef (IORef)
-import GHC.Int (Int)
+import GHC.Internal.Int (Int)
 import GHC.Integer (Integer)
 import GHC.Internal.Base (Monad (..), String, id, (.))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.MVar (MVar)
 import GHC.Ptr (Ptr)
 import GHC.Show (Show (..), ShowS, showParen, showString, shows)
-import GHC.Stack.Types (HasCallStack, freezeCallStack)
-import GHC.Word (Word64, Word8)
+import GHC.Internal.Stack.Types (HasCallStack, freezeCallStack)
+import GHC.Internal.Word (Word64, Word8)
 
 -- ---------------------------------------------------------------------
 -- Devices

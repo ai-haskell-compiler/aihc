@@ -10,7 +10,7 @@ module GHC.Exception.Type
   )
 where
 
-import GHC.Int (Int)
+import GHC.Internal.Int (Int)
 import GHC.Internal.Base (String, (++))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Exception.Type (Exception (..), SomeException (..))
