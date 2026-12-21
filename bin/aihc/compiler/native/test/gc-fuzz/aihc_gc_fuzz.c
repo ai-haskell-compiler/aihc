@@ -755,6 +755,10 @@ static const char *resume_kind_name(AihcResumeKind kind) {
     return "continue";
   case AIHC_RESUME_RAISE:
     return "raise";
+  case AIHC_RESUME_EVAL:
+    return "eval";
+  case AIHC_RESUME_WAIT:
+    return "wait";
   default:
     return "invalid";
   }
@@ -2254,6 +2258,47 @@ static void apply_resume(const AihcResume *resume) {
   case AIHC_RESUME_RAISE:
     apply_resume(raise_with_roots(function, continuation));
     return;
+  case AIHC_RESUME_EVAL: {
+    /* The evaluation goes through indirections and evaluated thunks to the
+       value, as the evaluation helper of compiled code does. A reference
+       through an indirection takes the tag of the field. The model gives
+       this resumption only an object whose evaluation enters no thunk
+       code, so the driver needs no entry of a thunk. */
+    AihcSlot value = (AihcSlot)(uintptr_t)function;
+    for (uint64_t steps = 0;; ++steps) {
+      if (steps > entry_capacity + STATIC_THUNKS) {
+        fail("an evaluation resumption follows a cycle");
+      }
+      AihcValue *object = aihc_untag(value);
+      const AihcInfo *info = aihc_value_info_table(object);
+      if (info->object_kind == AIHC_OBJECT_INDIRECTION) {
+        value = object->fields[0];
+        continue;
+      }
+      if (info->object_kind == AIHC_OBJECT_THUNK &&
+          (object->header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING) {
+        /* Field zero of a claimed thunk names its owner. */
+        AihcObjectKind owner =
+            aihc_value_info_table(aihc_untag(object->fields[0]))->object_kind;
+        if (owner == AIHC_OBJECT_THREAD ||
+            owner == AIHC_OBJECT_BLACKHOLE_QUEUE) {
+          fail("an evaluation resumption reaches a claimed thunk");
+        }
+        value = object->fields[0];
+        continue;
+      }
+      if (info->needs_eval != AIHC_NEEDS_EVAL_NONE) {
+        fail("an evaluation resumption reaches an unevaluated thunk");
+      }
+      break;
+    }
+    Frame *frame = frame_at(through_forward(continuation));
+    if (frame == NULL || frame->thread != running) {
+      fail("resumption evaluates for an unknown frame");
+    }
+    continue_into(frame, (AihcValue *)(uintptr_t)value, 1);
+    return;
+  }
   default:
     fail("invalid resumption");
   }

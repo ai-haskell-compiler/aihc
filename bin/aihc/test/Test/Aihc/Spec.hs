@@ -91,6 +91,7 @@ import Test.Aihc.SeedStore
     acquireCoreStore,
     acquireEngineStore,
     acquireHostPrimStore,
+    acquireOptimizedPrimStore,
     acquireOptimizedStore,
     acquireTemplateHaskellStore,
     acquireLlvmLtoStore,
@@ -102,6 +103,7 @@ import Test.Aihc.SeedStore
     installTestTargets,
     lazySeedStore,
     releaseLazySeedStore,
+    releaseLazySeedStoreWith,
     releaseSeedStore,
     seedStoreRoot,
     seededPackagePath,
@@ -121,12 +123,24 @@ tests =
       -- tests, so it is populated only when a test asks for it.
       withResource (lazySeedStore (acquirePrimStore hostPrimStore)) releaseLazySeedStore $ \lazyPrimStore ->
         withResource (acquireCoreStore hostPrimStore) releaseSeedStore $ \coreStore ->
-          -- The store of the core libraries at -O1 serves only a few build
-          -- tests, so it is populated only when a test asks for it.
-          withResource (lazySeedStore acquireOptimizedStore) releaseLazySeedStore $ \lazyOptimizedStore ->
-            let primStore = forceSeedStore lazyPrimStore
-                optimizedStore = forceSeedStore lazyOptimizedStore
-             in testGroup
+          -- The stores at -O1 serve only a few tests, so they are populated
+          -- only when a test asks for them.
+          withResource (lazySeedStore acquireOptimizedPrimStore) releaseLazySeedStore $ \lazyOptimizedPrimStore ->
+          withResource (lazySeedStore (acquireOptimizedStore (forceSeedStore lazyOptimizedPrimStore))) releaseLazySeedStore $ \lazyOptimizedStore ->
+            -- The tests that use template-haskell share one store that holds
+            -- it, so that each test does not compile aihc-internal and
+            -- aihc-template-haskell again. The build tests and the engine
+            -- tests use this store, so it is around all tests.
+            withResource (lazySeedStore (acquireTemplateHaskellStore coreStore)) releaseLazySeedStore $ \lazyTemplateHaskellStore ->
+              -- The engine store serves the engine tests and a build test
+              -- whose splices run in the engine.
+              withResource (lazySeedStore (acquireEngineStore (forceSeedStore lazyPrimStore))) (releaseLazySeedStoreWith (mapM_ releaseSeedStore)) $ \lazyEngineStore ->
+                let primStore = forceSeedStore lazyPrimStore
+                    optimizedPrimStore = forceSeedStore lazyOptimizedPrimStore
+                    optimizedStore = forceSeedStore lazyOptimizedStore
+                    templateHaskellStore = forceSeedStore lazyTemplateHaskellStore
+                    engineStore = forceSeedStore lazyEngineStore
+                 in testGroup
                  "aihc"
                  [ -- Every build names its build root and output, so these run
                    -- alongside each other. A build that left either to the working
@@ -189,20 +203,16 @@ tests =
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
                        testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedStore),
-                       -- These tests use template-haskell. They share one store
-                       -- that holds it, so that each test does not compile
-                       -- aihc-internal and aihc-template-haskell again.
-                       withResource (acquireTemplateHaskellStore coreStore) releaseSeedStore $ \templateHaskellStore ->
-                         testGroup
-                           "splices"
-                           [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
-                             testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
-                             testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore),
-                             testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
-                             testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
-                             testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
-                             testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
-                           ],
+                       testGroup
+                         "splices"
+                         [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
+                           testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
+                           testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore engineStore),
+                           testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
+                           testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
+                           testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
+                           testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
+                         ],
                        -- The --lto builds need core libraries built with the flag,
                        -- which the other stores do not hold.
                        withResource acquireLtoStore releaseSeedStore $ \ltoStore ->
@@ -222,16 +232,15 @@ tests =
                      -- A test whose package depends on base gets the store that holds
                      -- aihc-base. With aihc-prim alone, each such test would compile
                      -- aihc-base again. The code-quality fixtures choose per fixture.
-                     [ testGroup "code-quality" (fixtureTests primStore coreStore),
-                       withResource (acquireEngineStore primStore) (mapM_ releaseSeedStore) $ \engineStore ->
-                         testGroup
-                           "engine"
-                           [ testCase "runs closures of a position-independent package in an engine image" (test_engineClosures engineStore),
-                             testCase "converts the result of a Template Haskell computation in an engine image" (test_engineSplice engineStore),
-                             testCase "runs the splices and quotes of a program" (test_buildSplices coreStore engineStore),
-                             testCase "runs the splices of a test suite" (test_testSuiteSplices coreStore engineStore),
-                             testCase "evaluates the inputs of a session in one instance" (test_replWasmSession engineStore)
-                           ],
+                     [ testGroup "code-quality" (fixtureTests primStore coreStore optimizedPrimStore),
+                       testGroup
+                         "engine"
+                         [ testCase "runs closures of a position-independent package in an engine image" (test_engineClosures engineStore),
+                           testCase "converts the result of a Template Haskell computation in an engine image" (test_engineSplice engineStore),
+                           testCase "runs the splices and quotes of a program" (test_buildSplices templateHaskellStore engineStore),
+                           testCase "runs the splices of a test suite" (test_testSuiteSplices templateHaskellStore engineStore),
+                           testCase "evaluates the inputs of a session in one instance" (test_replWasmSession engineStore)
+                         ],
                        testCase "gives the same store in each place" (test_installReproducibleStore coreStore),
                        testCase "compiles and archives capi wrappers" (test_installCapi primStore),
                        testCase "spells capi pointer arguments from CTYPE pragmas" (test_installCapiCType primStore),
@@ -642,24 +651,30 @@ installFixture = D.objectWithExtraKeys $ do
 -- | One test for each code-quality fixture, so that the fixtures run in
 -- parallel. A fixture directory that cannot be read becomes one test that
 -- fails, because the test tree must not fail before the tests start.
-installFixtureTests :: IO (IO SeedStore -> IO SeedStore -> [TestTree])
+installFixtureTests :: IO (IO SeedStore -> IO SeedStore -> IO SeedStore -> [TestTree])
 installFixtureTests = do
   listing <- try $ do
     root <- findFixtureRoot "bin/aihc/test/Test/Fixtures/install/code-quality"
     names <- sort <$> listDirectory root
     pure (root, names)
-  pure $ \getPrimStore getCoreStore ->
+  pure $ \getPrimStore getCoreStore getOptimizedPrimStore ->
     case listing :: Either SomeException (FilePath, [FilePath]) of
       Left err -> [testCase "code-quality install fixtures" (assertFailure (displayException err))]
       Right (root, names) ->
-        [testCase name (testInstallFixture getPrimStore getCoreStore root name) | name <- names]
+        [testCase name (testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name) | name <- names]
 
-testInstallFixture :: IO SeedStore -> IO SeedStore -> FilePath -> FilePath -> Assertion
-testInstallFixture getPrimStore getCoreStore root name = do
+testInstallFixture :: IO SeedStore -> IO SeedStore -> IO SeedStore -> FilePath -> FilePath -> Assertion
+testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name = do
   let directory = root </> name
   fixture <- decodeYamlFile installFixture (directory </> "fixture.yaml") >>= either (assertFailure . T.unpack) pure
   assertBool (name <> ": empty expected diagnostic") (maybe True (not . null) (installFixtureError fixture))
-  let getStore = if installFixtureNeedsBase fixture then getCoreStore else getPrimStore
+  -- A fixture at -O1 that needs only aihc-prim gets aihc-prim at -O1.
+  -- The level is a part of the key of a store package, so aihc-prim at
+  -- the default level does not serve it.
+  let getStore
+        | installFixtureNeedsBase fixture = getCoreStore
+        | installFixtureOptimization fixture == O1 = getOptimizedPrimStore
+        | otherwise = getPrimStore
   withSandbox getStore ("aihc-" <> name) $ \sandbox -> do
     store <- sandboxStore sandbox "store"
     let input = if installFixtureInput fixture == "." then directory else directory </> installFixtureInput fixture
@@ -1048,9 +1063,15 @@ test_buildSpliceOwnLibrary getStore =
 -- The splice body also has a quasi-quote. Only that quasi-quote uses the
 -- import of its quasi-quoter. Before, the splice module did not get that
 -- import, and its name resolution failed.
-test_buildSpliceLocalPackage :: IO SeedStore -> Assertion
-test_buildSpliceLocalPackage getStore =
-  withBuildModuleSandbox getStore "aihc-splice-local-package" $ \sandbox _fixtureRoot _storeRoot options -> do
+--
+-- The splices of quoter run in the engine. The engine store holds the core
+-- libraries of the engine. Without them, the test compiles these libraries
+-- for @wasm32-wasip3@.
+test_buildSpliceLocalPackage :: IO SeedStore -> IO (Maybe SeedStore) -> Assertion
+test_buildSpliceLocalPackage getStore getEngineStore =
+  withBuildModuleSandbox getStore "aihc-splice-local-package" $ \sandbox _fixtureRoot storeRoot options -> do
+    engineStore <- getEngineStore
+    forM_ engineStore $ \store -> copyWritable (seedStoreRoot store) storeRoot
     fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-local-package"
     let outputDirectory = sandboxRoot sandbox </> "bin"
     void $

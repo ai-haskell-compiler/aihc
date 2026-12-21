@@ -49,6 +49,10 @@ REPO = Path(__file__).resolve().parent.parent
 # Each name that starts with "ghc" is also in this group.
 UNPINNED_BOOT = {"base", "template-haskell", "Win32", "rts", "integer-gmp", "system-cxx-std-lib"}
 
+# The variables that give the C headers, the C libraries and the pkg-config
+# modules of the stackage shell.
+SHELL_VARIABLES = ("CPATH", "LIBRARY_PATH", "PKG_CONFIG_PATH")
+
 # The final statuses of a package.
 INSTALLED = {"ok", "nolib"}
 FAILED = {"fail", "timeout"}
@@ -857,7 +861,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Compile each package of a Stackage snapshot with the aihc of this checkout.",
     )
-    parser.add_argument("--snapshot", default="nightly", help="nightly, lts, lts-X, nightly-YYYY-MM-DD or lts-X.Y (default: nightly)")
+    parser.add_argument("--snapshot", default="lts-25", help="nightly, lts, lts-X, nightly-YYYY-MM-DD or lts-X.Y (default: %(default)s, the latest LTS 25 snapshot)")
     parser.add_argument("-j", "--jobs", type=int, default=max(1, cpus // 2), help="packages that compile at the same time (default: %(default)s)")
     parser.add_argument("--plan-jobs", type=int, default=8, help="plans that the script solves at the same time (default: %(default)s)")
     parser.add_argument("-O", dest="level", default="1", choices=["0", "1", "2", "s"], help="optimization level of the packages (default: %(default)s)")
@@ -875,6 +879,10 @@ def main() -> None:
     post.add_argument("--no-post", action="store_true", help="do not post the summary")
     parser.add_argument("-v", "--verbose", action="store_true", help="show a line for each package, not only for each failure")
     args = parser.parse_args()
+    # Outside the shell, many packages fail only because a C header or a C
+    # library is missing. Thus, the results then do not show compiler defects.
+    if os.environ.get("AIHC_STACKAGE_SHELL") != "1":
+        sys.exit("Run the script in the shell `nix develop .#stackage`. `just stackage` does this.")
 
     display = Display(args.verbose)
     state = Path(args.state_dir).resolve()
@@ -883,7 +891,11 @@ def main() -> None:
     name = resolve_snapshot_name(args.snapshot)
     snapshot = load_snapshot(name, state)
     compiler = prepare_compiler(args, state, display)
-    directory = state / "runs" / name / f"{compiler.short}-O{args.level}"
+    # The C libraries of the shell decide the result of many packages. Thus,
+    # a run with a different shell gets its own directory, and it does not
+    # continue from the results of the old shell.
+    shell = hashlib.sha256("\0".join(os.environ.get(v, "") for v in SHELL_VARIABLES).encode()).hexdigest()[:8]
+    directory = state / "runs" / name / f"{compiler.short}-O{args.level}-{shell}"
     run = Run(args, snapshot, compiler, directory, display)
 
     if args.packages:
