@@ -49,6 +49,10 @@ REPO = Path(__file__).resolve().parent.parent
 # Each name that starts with "ghc" is also in this group.
 UNPINNED_BOOT = {"base", "template-haskell", "Win32", "rts", "integer-gmp", "system-cxx-std-lib"}
 
+# The variables that give the C headers, the C libraries and the pkg-config
+# modules of the stackage shell.
+SHELL_VARIABLES = ("CPATH", "LIBRARY_PATH", "PKG_CONFIG_PATH")
+
 # The final statuses of a package.
 INSTALLED = {"ok", "nolib"}
 FAILED = {"fail", "timeout"}
@@ -887,7 +891,11 @@ def main() -> None:
     name = resolve_snapshot_name(args.snapshot)
     snapshot = load_snapshot(name, state)
     compiler = prepare_compiler(args, state, display)
-    directory = state / "runs" / name / f"{compiler.short}-O{args.level}"
+    # The C libraries of the shell decide the result of many packages. Thus,
+    # a run with a different shell gets its own directory, and it does not
+    # continue from the results of the old shell.
+    shell = hashlib.sha256("\0".join(os.environ.get(v, "") for v in SHELL_VARIABLES).encode()).hexdigest()[:8]
+    directory = state / "runs" / name / f"{compiler.short}-O{args.level}-{shell}"
     run = Run(args, snapshot, compiler, directory, display)
 
     if args.packages:
