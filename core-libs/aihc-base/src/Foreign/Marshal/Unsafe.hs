@@ -1,12 +1,8 @@
--- | The unsafe entry point of the marshalling functions.
+-- | This module re-exports "GHC.Internal.Foreign.Marshal.Unsafe". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module Foreign.Marshal.Unsafe
-  ( unsafeLocalState,
+  ( module GHC.Internal.Foreign.Marshal.Unsafe,
   )
 where
 
-import GHC.IO (IO, unsafeDupablePerformIO)
-
--- | Run an action that only allocates and reads local memory, and return its
--- result as a pure value.
-unsafeLocalState :: IO a -> a
-unsafeLocalState = unsafeDupablePerformIO
+import GHC.Internal.Foreign.Marshal.Unsafe
