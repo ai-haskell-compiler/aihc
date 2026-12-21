@@ -5550,16 +5550,38 @@ registerAssociatedTypeFamily origin classParamNames classTyVars defaults familyD
     -- class parameter, as in GHC. Without this, no kind fixes it, and the
     -- equation keeps an open meta-variable. Inside the class, a family
     -- kind variable with the name of a class parameter is that parameter.
+    --
+    -- The check of the equation can already bind the kind argument to a
+    -- variable of the equation. A left side with no visible argument, as
+    -- @type Mzero = MzeroDef@ for @type Mzero :: m a@, has its kind
+    -- arguments in the place of the visible arguments, and the check binds
+    -- them as wildcards. Then the class parameter replaces that variable.
     bindClassKindArguments familyTyCon equation = do
       familyInfo <- lookupTyConByIdentity familyTyCon
       case (tciKindScheme <$> familyInfo, tfiiLeft equation) of
         (Just (ForAll variables _ _), TcTyConApp _ kindArguments _) -> do
-          forM_ (zip variables kindArguments) $ \(variable, argument) ->
-            forM_ (find ((== tvName variable) . tvName) classTyVars) $ \classTyVar ->
-              unifyKinds (TcTyVar classTyVar) argument
-          left <- zonkType (tfiiLeft equation)
-          right <- zonkType (tfiiRight equation)
-          pure equation {tfiiLeft = left, tfiiRight = right}
+          let classArguments =
+                [ (classTyVar, argument)
+                | (variable, argument) <- zip variables kindArguments,
+                  Just classTyVar <- [find ((== tvName variable) . tvName) classTyVars]
+                ]
+          replaced <- fmap catMaybes $ forM classArguments $ \(classTyVar, argument) -> do
+            zonked <- zonkType argument
+            case zonked of
+              TcTyVar tyVar
+                | tvUnique tyVar `elem` map tvUnique (tfiiTyVars equation) -> do
+                    unifyKinds (tvKind classTyVar) (tvKind tyVar)
+                    pure (Just (tvUnique tyVar, TcTyVar classTyVar))
+              _ -> Nothing <$ unifyKinds (TcTyVar classTyVar) zonked
+          let substitution = Map.fromList replaced
+          left <- applySubst substitution <$> zonkType (tfiiLeft equation)
+          right <- applySubst substitution <$> zonkType (tfiiRight equation)
+          pure
+            equation
+              { tfiiTyVars = filter ((`Map.notMember` substitution) . tvUnique) (tfiiTyVars equation),
+                tfiiLeft = left,
+                tfiiRight = right
+              }
         _ -> pure equation
 
 -- | Register the associated type family equations of an instance: the
