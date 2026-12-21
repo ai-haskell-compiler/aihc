@@ -25,6 +25,7 @@ module Aihc.Native.Lir
     compileNativeChunksWith,
     compileNativeTo,
     compileNativeItemTo,
+    selectNativeItem,
     finishNativeTo,
     initialObjectState,
     displaceSource,
@@ -50,7 +51,7 @@ where
 import Aihc.Lir.Division (lowerWideDivision)
 import Aihc.Lir.Inline (prepareCheckedModule, prepareModule)
 import Aihc.Lir.Lint (LintError)
-import Aihc.Lir.RegAlloc (Allocation (..), Interval (..), Registers, allocateRegistersFor, functionIntervals, operationReads, readCounts, terminatorReads)
+import Aihc.Lir.RegAlloc (Allocation (..), Interval (..), Registers, allocateRegistersFor, operationReads, readCounts, terminatorReads)
 import Aihc.Lir.Resolve (resolvedSwitchCaseValue, unresolvedConstant)
 import Aihc.Lir.Syntax
 import Aihc.Native.Move (orderMoves)
@@ -517,14 +518,22 @@ compileNativeTo lint backend output endFunction lirModule =
 -- | Compile one item with the declarations available at its boundary.
 compileNativeItemTo :: (Monad m, Ord register) => NativeBackend statement register error -> (statement -> m ()) -> Map Symbol Signature -> Item -> ObjectState -> m (Either error ObjectState)
 {-# INLINEABLE compileNativeItemTo #-}
-compileNativeItemTo backend output signatures item state = case item of
-  ItemFunction function -> do
-    result <- compileFunctionTo backend output signatures (objectFunctionIndex state) function state
-    pure (fmap (\next -> next {objectFunctionIndex = objectFunctionIndex state + 1}) result)
-  ItemData value -> mapM_ output (compileData backend value) >> pure (Right state)
-  ItemGlobal value -> mapM_ output (compileGlobal backend value) >> pure (Right state)
-  ItemInfoSources symbol -> mapM_ output (compileInfoSources backend symbol) >> pure (Right state)
-  _ -> pure (Right state)
+compileNativeItemTo backend output signatures item state = case selectNativeItem backend signatures item state of
+  Left err -> pure (Left err)
+  Right (statements, next) -> mapM_ output statements >> pure (Right next)
+
+-- | The statements of one item and the next object state. The selection of
+-- a function ends when the result is in weak head normal form. See
+-- 'selectFunction'.
+selectNativeItem :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Item -> ObjectState -> Either error ([statement], ObjectState)
+{-# INLINEABLE selectNativeItem #-}
+selectNativeItem backend signatures item state = case item of
+  ItemFunction function ->
+    fmap (\(statements, next) -> (statements, next {objectFunctionIndex = objectFunctionIndex state + 1})) (selectFunction backend signatures (objectFunctionIndex state) function state)
+  ItemData value -> Right (compileData backend value, state)
+  ItemGlobal value -> Right (compileGlobal backend value, state)
+  ItemInfoSources symbol -> Right (compileInfoSources backend symbol, state)
+  _ -> Right ([], state)
 
 finishNativeTo :: (Monad m) => NativeBackend statement register error -> (statement -> m ()) -> ObjectState -> m (Either error ())
 finishNativeTo backend output state = case runStateT (renderTraps backend) state of
@@ -634,11 +643,21 @@ compileFunction backend signatures index function = StateT $ \state ->
 compileFunctionTo :: (Monad m, Ord register) => NativeBackend statement register error -> (statement -> m ()) -> Map Symbol Signature -> Int -> Function -> ObjectState -> m (Either error ObjectState)
 {-# INLINEABLE compileFunctionTo #-}
 compileFunctionTo backend output signatures index input state =
-  case runStateT selection state of
+  case selectFunction backend signatures index input state of
     Left err -> pure (Left err)
-    Right (chunks, next) -> do
-      mapM_ output (releaseStatements backend (concat chunks))
+    Right (statements, next) -> do
+      mapM_ output statements
       pure (Right next)
+
+-- | The statements of one function and the next object state. The list is
+-- lazy: the reload filter of 'releaseStatements' runs as the caller reads
+-- the list.
+selectFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Int -> Function -> ObjectState -> Either error ([statement], ObjectState)
+{-# INLINEABLE selectFunction #-}
+selectFunction backend signatures index input state =
+  case runStateT selection state of
+    Left err -> Left err
+    Right (chunks, next) -> Right (releaseStatements backend (concat chunks), next)
   where
     forwarded = forwardCopies (lowerWideDivision (isJust (nbQuotRemWide backend)) input)
     -- The reads are counted once. A pass that removes a value of one read
@@ -1078,7 +1097,7 @@ functionLayout backend signatures function = do
             Map.fromList [(var, index - registerCount) | (index, (var, _)) <- zip [0 ..] (functionParameters function), index >= registerCount]
         | otherwise = Map.empty
       incomingHomes = [(var, position) | var <- allocationSpills allocation, Just position <- [Map.lookup var overflowParameters]]
-      slots = Map.map (* 8) (shareSlots function (filter (`Map.notMember` overflowParameters) (allocationSpills allocation)))
+      slots = Map.map (* 8) (shareSlots function [interval | interval <- allocationSpillIntervals allocation, Map.notMember (intervalVar interval) overflowParameters])
       slotCount = Set.size (Set.fromList (Map.elems slots))
       -- The cold calls share one area of the frame. Each call puts what it
       -- saves there in order, so that the slots are next to each other. A
@@ -1165,15 +1184,18 @@ functionLayout backend signatures function = do
 -- is safe all the same: a value that is live after the jump is live at the
 -- start of the block, and its interval then overlaps the interval of the
 -- parameter. The register allocator gives its registers by the same rule.
-shareSlots :: Function -> [Var] -> Map Var Int
-shareSlots function spilled
+--
+-- The intervals come from the register allocator, in the order in which the
+-- function defines the values.
+shareSlots :: Function -> [Interval] -> Map Var Int
+shareSlots function intervals
   | length spilled < 2 = Map.fromList (zip spilled [0 ..])
   | otherwise = scan (List.sortOn (\(_, (start, _)) -> start) ordered) [] [] 0 Map.empty
   where
+    spilled = map intervalVar intervals
     spilledSet = Set.fromList spilled
-    spans = Map.fromList [(intervalVar interval, (intervalStart interval, intervalEnd interval)) | interval <- functionIntervals function, Set.member (intervalVar interval) spilledSet]
     -- The definition order breaks ties between equal starts.
-    ordered = [(var, interval) | var <- spilled, Just interval <- [Map.lookup var spans]]
+    ordered = [(intervalVar interval, (intervalStart interval, intervalEnd interval)) | interval <- intervals]
     partners =
       Map.fromListWith
         (<>)

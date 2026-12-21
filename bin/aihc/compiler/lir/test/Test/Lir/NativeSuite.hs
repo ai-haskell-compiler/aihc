@@ -492,7 +492,7 @@ partsProgramTest backend expected program =
     entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False [])
     [oneThread, fourThreads] <- forM [1, 4] $ \threads -> withTempDirectory "aihc-grin-parts" $ \directory -> do
       let path = directory </> "parts.o"
-      _ <- compileGrinToFor Wasm.Static (Just threads) False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
+      _ <- compileGrinToFor Wasm.Static (Just threads) Nothing False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
       bytes <- BL.readFile path
       _ <- evaluate (BL.length bytes)
       pure bytes
