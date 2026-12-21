@@ -105,81 +105,134 @@ proveFromEqualitiesDirect equalities left right
       rightIsolated <- isolatedIn right left
       if leftIsolated || rightIsolated then pure Nothing else prove
   where
+    sides = concat [[a, b] | (a, b, _) <- equalities]
+    verticesOf types = Map.elems (Map.unions (map subterms types))
     prove = do
       -- Taking a function type apart names the arrow, so the constructor
       -- has to be declared even though no source syntax mentioned it.
       _ <- arrowType
       let graph = List.foldl' addGiven MonoidMap.empty equalities
-          vertices = Map.elems (Map.unions (map subterms (left : right : concat [[a, b] | (a, b, _) <- equalities])))
+          vertices = verticesOf (left : right : sides)
       kinds <- getKinds
       kindEnv <- getKindLookup
       kindEqualities <- concat <$> mapM (\(a, b, _) -> givenKindEqualities (a, b)) equalities
       let kindRewrites = [(a, b) | (a, b, _) <- equalities] <> kindEqualities
       let context = KindContext kinds kindEnv Nothing
-      closed <- closeWithProjections context vertices graph
-      let closedComponents = components closed
-      case connectedProof closed closedComponents left right of
+      (closed, _) <- closeWithProjections context vertices graph Set.empty
+      case connectedProof closed (components closed) left right of
         Just proof -> pure (Just proof)
         Nothing -> do
-          -- The closure can find an equality of a variable that no given
-          -- states as written. A GADT match gives @L r ~ L (M t)@, and the
-          -- closure takes it apart to @r ~ M t@. Such an equality also
-          -- rewrites a family argument: @Snd r@ becomes @Snd (M t)@, which
-          -- reduces to @t@.
-          let derived =
-                [ (variable, other, proof)
-                | variable@(TcTyVar _) <- vertices,
-                  other <- vertices,
-                  not (isVariable other),
-                  Just proof <- [componentProof closedComponents variable other]
-                ]
-              isVariable ty = case ty of
-                TcTyVar _ -> True
-                _ -> False
-          -- The reductions of a subterm depend only on the rules and the
-          -- subterm. Without meta variables, they are the same for each
-          -- wanted that the solver proves from these givens.
-          let rules = equalities <> derived
-              cacheable = not (any (\(a, b, _) -> typeMentionsMeta a || typeMentionsMeta b) rules)
-          known <- if cacheable then lookupGivenReductions rules else pure Map.empty
-          let missing = [vertex | vertex <- vertices, not (Map.member vertex known)]
-          found <-
-            if null missing
-              then pure []
-              else do
-                reduceVertex <- reduceRewritten rules
-                traverse (\vertex -> (vertex,) <$> reduceVertex vertex) missing
-          when cacheable $
-            recordGivenReductions rules (Map.fromList [(vertex, reduced) | (vertex, reduced) <- found, not (typeMentionsMeta vertex)])
-          let reductions = concat (mapMaybe (`Map.lookup` known) vertices) <> concatMap snd found
-          let expanded = List.foldl' addGiven closed reductions
-              expandedVertices = Map.elems (Map.unions (map subterms (vertices <> concat [[a, b] | (a, b, _) <- reductions])))
-          expandedClosed <- closeWithProjections context expandedVertices expanded
-          case connectedProof expandedClosed (components expandedClosed) left right of
+          given <- givenClosure context graph
+          case given >>= \closure -> connectedProof (givenClosureGraph closure) (givenClosureComponents closure) left right of
             Just proof -> pure (Just proof)
-            Nothing
-              | null kindRewrites -> pure Nothing
-              | otherwise -> do
-                  -- A kind argument can also be equal by a kind equality
-                  -- of the givens, which has no evidence (see
-                  -- 'givenKindProof'). The closure tries this rule only
-                  -- when all other rules fail. A proof that a projection
-                  -- of a given gives must take precedence, because the
-                  -- System FC lint checks the kinds of its endpoints.
-                  --
-                  -- The rewrite uses the equalities that
-                  -- 'Aihc.Tc.Kind.refineGivenKind' uses: a given equality
-                  -- of kind variables, as @k ~ (a -> r)@ of a GADT match,
-                  -- also equates two kinds.
-                  let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindRewrites))
-                  lenientClosed <- closeWithProjections lenient expandedVertices expandedClosed
-                  pure (connectedProof lenientClosed (components lenientClosed) left right)
+            Nothing -> do
+              (ownVertices, expanded) <- expand vertices closed
+              -- The closure of the givens alone holds only proofs from the
+              -- givens. Thus the closure for this wanted can start from it,
+              -- and it then needs fewer rounds. Its vertices come first and
+              -- keep their positions. Thus the pairs that it took apart
+              -- keep their positions too, and their projections are already
+              -- in its graph.
+              let (expandedVertices, start, startDone) = case given of
+                    Nothing -> (ownVertices, expanded, Set.empty)
+                    Just closure ->
+                      let known = Set.fromList (map typeShape (givenClosureVertices closure))
+                       in ( givenClosureVertices closure <> [vertex | vertex <- ownVertices, not (Set.member (typeShape vertex) known)],
+                            givenClosureGraph closure <> expanded,
+                            givenClosureDone closure
+                          )
+              (expandedClosed, done) <- closeWithProjections context expandedVertices start startDone
+              case connectedProof expandedClosed (components expandedClosed) left right of
+                Just proof -> pure (Just proof)
+                Nothing
+                  | null kindRewrites -> pure Nothing
+                  | otherwise -> do
+                      -- A kind argument can also be equal by a kind equality
+                      -- of the givens, which has no evidence (see
+                      -- 'givenKindProof'). The closure tries this rule only
+                      -- when all other rules fail. A proof that a projection
+                      -- of a given gives must take precedence, because the
+                      -- System FC lint checks the kinds of its endpoints.
+                      --
+                      -- The rewrite uses the equalities that
+                      -- 'Aihc.Tc.Kind.refineGivenKind' uses: a given equality
+                      -- of kind variables, as @k ~ (a -> r)@ of a GADT match,
+                      -- also equates two kinds.
+                      --
+                      -- A projection does not use the kind context. Thus the
+                      -- projections of the pairs that the strict closure took
+                      -- apart are already in its graph.
+                      let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindRewrites))
+                      (lenientClosed, _) <- closeWithProjections lenient expandedVertices expandedClosed done
+                      pure (connectedProof lenientClosed (components lenientClosed) left right)
+    -- The closure of the givens alone, with the family reductions of their
+    -- subterms. Each edge of it is a proof from the givens, thus each
+    -- wanted can use it. The current declaration keeps it for the next
+    -- wanted. Givens with meta variables can change, thus they get no
+    -- closure.
+    givenClosure context graph
+      | any typeMentionsMeta sides = pure Nothing
+      | otherwise = do
+          known <- lookupGivenClosure equalities
+          case known of
+            Just closure -> pure (Just closure)
+            Nothing -> do
+              let vertices = verticesOf sides
+              (closed, _) <- closeWithProjections context vertices graph Set.empty
+              (expandedVertices, expanded) <- expand vertices closed
+              (expandedClosed, done) <- closeWithProjections context expandedVertices expanded Set.empty
+              let closure = GivenClosure expandedClosed (components expandedClosed) expandedVertices done
+              recordGivenClosure equalities closure
+              pure (Just closure)
+    -- Add the family reductions of the vertices to a closed graph. The
+    -- result has the vertices of the reductions too.
+    expand vertices closed = do
+      let closedComponents = components closed
+      -- The closure can find an equality of a variable that no given
+      -- states as written. A GADT match gives @L r ~ L (M t)@, and the
+      -- closure takes it apart to @r ~ M t@. Such an equality also
+      -- rewrites a family argument: @Snd r@ becomes @Snd (M t)@, which
+      -- reduces to @t@.
+      let derived =
+            [ (variable, other, proof)
+            | variable@(TcTyVar _) <- vertices,
+              other <- vertices,
+              not (isVariable other),
+              Just proof <- [componentProof closedComponents variable other]
+            ]
+          isVariable ty = case ty of
+            TcTyVar _ -> True
+            _ -> False
+      -- The reductions of a subterm depend only on the rules and the
+      -- subterm. Without meta variables, they are the same for each
+      -- wanted that the solver proves from these givens.
+      let rules = equalities <> derived
+          cacheable = not (any (\(a, b, _) -> typeMentionsMeta a || typeMentionsMeta b) rules)
+      known <- if cacheable then lookupGivenReductions rules else pure Map.empty
+      let missing = [vertex | vertex <- vertices, not (Map.member vertex known)]
+      found <-
+        if null missing
+          then pure []
+          else do
+            reduceVertex <- reduceRewritten rules
+            traverse (\vertex -> (vertex,) <$> reduceVertex vertex) missing
+      when cacheable $
+        recordGivenReductions rules (Map.fromList [(vertex, reduced) | (vertex, reduced) <- found, not (typeMentionsMeta vertex)])
+      let reductions = concat (mapMaybe (`Map.lookup` known) vertices) <> concatMap snd found
+      pure
+        ( verticesOf (vertices <> concat [[a, b] | (a, b, _) <- reductions]),
+          List.foldl' addGiven closed reductions
+        )
     -- A projection only adds an edge when its two outer types are
     -- connected, and most pairs of vertices never are. Thus the
     -- projections of a pair are made only when the closure connects the
     -- pair, and the closure runs again with them. The result is the same
     -- as with the projections of all pairs, without the cost of each pair.
-    closeWithProjections context graphVertices = go Set.empty []
+    --
+    -- The result also has the pairs that the closure took apart. Their
+    -- projections are in the graph, and a later closure of the same
+    -- vertices can start with them.
+    closeWithProjections context graphVertices current0 done0 = go done0 [] current0
       where
         numberedVertices = zip [0 :: Int ..] graphVertices
         go done projections current = do
@@ -200,7 +253,7 @@ proveFromEqualitiesDirect equalities left right
                   not (Set.member (leftIndex, rightIndex) done)
                 ]
           if null fresh
-            then pure closed
+            then pure (closed, done)
             else do
               new <- concat <$> traverse (projection . snd) fresh
               go (List.foldl' (flip Set.insert) done (map fst fresh)) (projections <> new) closed
