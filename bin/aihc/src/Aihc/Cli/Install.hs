@@ -195,7 +195,7 @@ import Aihc.Cli.TaskGraph
   )
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
 import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, warningAction)
-import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts)
+import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts, withoutUniqueBound)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
 import Aihc.Fc qualified as Fc
 import Aihc.Fc.Coverage qualified as Coverage
@@ -5633,7 +5633,9 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                     writeRecord (storePath </> warningsPath) (WarningFile warnings)
                   -- The facts digest covers the facts digests of the units below
                   -- this one, so it changes with any of them.
-                  pure (typeHashes, T.pack (stableHash [BL.toStrict factsBytes, BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
+                  -- The digest leaves out the unique bound, because a
+                  -- change to a body only changes it.
+                  pure (typeHashes, T.pack (stableHash [BL.toStrict (withoutUniqueBound ownInstanceInterface factsBytes), BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
                 else pure (Map.empty, "")
             -- The desugar task takes the checked AST, and the AST ends there:
             -- the backend takes the FC and nothing else.
@@ -8233,11 +8235,12 @@ writeTypeArtifact :: (String -> IO ()) -> (SourceModule -> FilePath) -> [(Packag
 writeTypeArtifact verbose artifactPath imports unitNames source interface = do
   let path = artifactPath source
       name = sourceModuleName source
-      (artifactBytes, interfaceBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports (filter (/= name) unitNames) interface)
+      (artifactBytes, digestBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports (filter (/= name) unitNames) interface)
   createDirectoryIfMissing True (takeDirectory path)
   BL.writeFile path artifactBytes
   verbose ("Write type interface: " <> T.unpack name)
-  pure (name, T.pack (stableHash [BL.toStrict interfaceBytes]))
+  -- The digest bytes have no unique bound, see 'withoutUniqueBound'.
+  pure (name, T.pack (stableHash [BL.toStrict digestBytes]))
 
 -- | Write the resolve artifact of a module and return the digest of the
 -- scope inside it, taken from the bytes as written.

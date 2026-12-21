@@ -239,6 +239,7 @@ tests =
                        testCase "resolves an include of an RTS header" (test_installRtsHeaderInclude coreStore),
                        testCase "defines the GHC version macros for a C source" (test_installCSourceGhcVersion coreStore),
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
+                       testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
                        testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
@@ -4168,6 +4169,46 @@ test_installReusesWarningModule getStore =
     assertEqual "the first install compiles the module" ["Demo"] (installWrittenModules first)
     second <- install options
     assertEqual "the second install compiles nothing" [] (installWrittenModules second)
+
+-- | At @-O0@, a change to a body only does not change what an importer
+-- reads. Thus the install compiles only the changed module. The body
+-- change uses more uniques in the type checker, and the body is small
+-- enough for an optimizer interface. A change to the type of the value
+-- changes what the importers read, so they compile again.
+test_installReusesImportersOfBodyChange :: IO SeedStore -> Assertion
+test_installReusesImportersOfBodyChange getStore =
+  withSandbox getStore "aihc-install-body-change" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        sourceDir = sourceRoot </> "src"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions
+        writeA body = writeFile (sourceDir </> "A.hs") (unlines ("module A where" : body))
+        written label expected = do
+          result <- install options
+          assertEqual label expected (sort (installWrittenModules result))
+    createDirectoryIfMissing True sourceDir
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: A B C",
+            "  hs-source-dirs: src",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude"
+          ]
+      )
+    writeA ["value :: a -> a", "value x = x"]
+    writeFile (sourceDir </> "B.hs") (unlines ["module B where", "import A", "result x = value x"])
+    writeFile (sourceDir </> "C.hs") (unlines ["module C where", "import B", "final x = result x"])
+    written "the first install compiles each module" ["A", "B", "C"]
+    writeA ["value :: a -> a", "value x = let y = x; z = y in z"]
+    written "a body change compiles only its module" ["A"]
+    writeA ["value :: a -> b -> a", "value x _ = x"]
+    written "a type change compiles the importers" ["A", "B", "C"]
 
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read
