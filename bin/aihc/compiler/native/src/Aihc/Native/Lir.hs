@@ -50,7 +50,7 @@ where
 import Aihc.Lir.Division (lowerWideDivision)
 import Aihc.Lir.Inline (prepareCheckedModule, prepareModule)
 import Aihc.Lir.Lint (LintError)
-import Aihc.Lir.RegAlloc (Allocation (..), Interval (..), Registers, allocateRegistersFor, functionIntervals, operationReads, readCounts, terminatorReads)
+import Aihc.Lir.RegAlloc (Allocation (..), Registers, allocateRegistersFor, operationReads, readCounts, terminatorReads)
 import Aihc.Lir.Resolve (resolvedSwitchCaseValue, unresolvedConstant)
 import Aihc.Lir.Syntax
 import Aihc.Native.Move (orderMoves)
@@ -1078,7 +1078,7 @@ functionLayout backend signatures function = do
             Map.fromList [(var, index - registerCount) | (index, (var, _)) <- zip [0 ..] (functionParameters function), index >= registerCount]
         | otherwise = Map.empty
       incomingHomes = [(var, position) | var <- allocationSpills allocation, Just position <- [Map.lookup var overflowParameters]]
-      slots = Map.map (* 8) (shareSlots function (filter (`Map.notMember` overflowParameters) (allocationSpills allocation)))
+      slots = Map.map (* 8) (shareSlots function (allocationSpillIntervals allocation) (filter (`Map.notMember` overflowParameters) (allocationSpills allocation)))
       slotCount = Set.size (Set.fromList (Map.elems slots))
       -- The cold calls share one area of the frame. Each call puts what it
       -- saves there in order, so that the slots are next to each other. A
@@ -1165,13 +1165,17 @@ functionLayout backend signatures function = do
 -- is safe all the same: a value that is live after the jump is live at the
 -- start of the block, and its interval then overlaps the interval of the
 -- parameter. The register allocator gives its registers by the same rule.
-shareSlots :: Function -> [Var] -> Map Var Int
-shareSlots function spilled
+--
+-- The intervals come from the register allocator (see
+-- 'allocationSpillIntervals'). An earlier version computed them again with
+-- 'Aihc.Lir.RegAlloc.functionIntervals', thus it numbered the function and
+-- solved its liveness two times.
+shareSlots :: Function -> Map Var (Int, Int) -> [Var] -> Map Var Int
+shareSlots function spans spilled
   | length spilled < 2 = Map.fromList (zip spilled [0 ..])
   | otherwise = scan (List.sortOn (\(_, (start, _)) -> start) ordered) [] [] 0 Map.empty
   where
     spilledSet = Set.fromList spilled
-    spans = Map.fromList [(intervalVar interval, (intervalStart interval, intervalEnd interval)) | interval <- functionIntervals function, Set.member (intervalVar interval) spilledSet]
     -- The definition order breaks ties between equal starts.
     ordered = [(var, interval) | var <- spilled, Just interval <- [Map.lookup var spans]]
     partners =
