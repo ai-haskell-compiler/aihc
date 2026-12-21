@@ -1380,11 +1380,18 @@ names:
 | --- | --- | --- |
 | Thread record | Claimed by that thread | Block |
 | Blackhole queue | Claimed by the owner of the queue, with waiters | Block |
-| Any other object | Evaluated. Field zero is the value. | Use the value |
+| Any other object | Evaluated. Field zero is the result. | Evaluate the result |
 
 A thread record and a blackhole queue have object kinds that no Haskell
 value has. A thunk has a lifted type, so its value is never a bare thread
 record.
+
+The result is not always in weak head normal form. An asynchronous
+exception puts an AP_STACK thunk into field zero, and an update can store
+a result that is not a value. Thus a reader evaluates the result again
+when it is not a value. The inline check goes back to the start with the
+result. The runtime gives a waiter an evaluation of the result, not a
+continuation with the result.
 
 The inline evaluation check changes in one place. Today a thunk info table
 sends an object to the slow path, and an indirection info table sends it to
