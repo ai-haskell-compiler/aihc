@@ -58,6 +58,7 @@ import Aihc.Th.Walk (gmapM, gmapQ)
 import Control.Applicative ((<|>))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT (..), evalState, evalStateT, execState, modify', state)
+import Data.Char (isSpace)
 import Data.Data (Data)
 import Data.Functor.Identity (Identity (..))
 import Data.Map.Strict (Map)
@@ -338,8 +339,8 @@ desugarQuotesWith ownName dynamic outerBinders parsed resolved
         <$> case (parsedQuote, resolvedQuote) of
           (ExpressionQuote parsedBody, ResolvedExpressionQuote resolvedBody) ->
             evalStateT (quoted dynamic (outerBinders <> localBinders resolvedBody) resolvedBody) (quoteSplices parsedBody)
-          (_, ResolvedNameQuote expr) -> quotedName dynamic expr <|> (ownName >>= (`ownQuotedName` expr))
-          (_, ResolvedTypeNameQuote ty) -> quotedTypeName ty <|> (ownName >>= (`ownQuotedTypeName` ty))
+          (_, ResolvedNameQuote expr) -> maybe (Left "the name") Right (quotedName dynamic expr <|> (ownName >>= (`ownQuotedName` expr)))
+          (_, ResolvedTypeNameQuote ty) -> maybe (Left "the type name") Right (quotedTypeName ty <|> (ownName >>= (`ownQuotedTypeName` ty)))
           (TypeQuote parsedBody, ResolvedTypeQuote resolvedBody) ->
             evalStateT (quotedTypeQuote dynamic outerBinders resolvedBody) (quoteSplices parsedBody)
           (PatternQuote parsedBody, ResolvedPatternQuote resolvedBody) ->
@@ -351,30 +352,31 @@ desugarQuotesWith ownName dynamic outerBinders parsed resolved
           (TypedQuote parsedBody, ResolvedTypedQuote resolvedBody) ->
             (\body -> typedQuoteResult parsedBody (call "unsafeCodeCoerce" [body]))
               <$> evalStateT (quoted dynamic (outerBinders <> localBinders resolvedBody) resolvedBody) (quoteSplices parsedBody)
-          _ -> Nothing
+          _ -> Left "the form of the quote"
     replace original _ =
       state $ \case
-        Just expr : rest -> (expr, rest)
-        Nothing : rest -> (unsupportedQuote original, rest)
+        Right expr : rest -> (expr, rest)
+        Left construct : rest -> (unsupportedQuote construct original, rest)
         [] -> (original, [])
 
 -- | The expression that replaces a quote outside the subset. When the
--- program uses the quote, it stops with a message that shows the quote.
+-- program uses the quote, it stops with a message that names the construct
+-- outside the subset and shows the quote.
 -- The program can have such a quote and not use it, as with GHC.
 --
 -- The original quote stays as the second argument of @asTypeOf@. The
 -- program does not evaluate it. But the type checker gives the quote and
 -- its splices the same monad. Thus, a splice can fix the monad of a local
 -- binding that only the splice uses, as with GHC.
-unsupportedQuote :: Expr -> Expr
-unsupportedQuote quote =
+unsupportedQuote :: Text -> Expr -> Expr
+unsupportedQuote construct quote =
   EApp
     ( EApp
         (EVar (mkName (Just quoteBaseAlias) NameVarId "asTypeOf"))
         ( EParen
             ( EApp
                 (EVar (mkName (Just quoteErrorAlias) NameVarId "errorWithoutStackTrace"))
-                (stringLiteral ("The compiler does not support a part of the quote " <> shortened))
+                (stringLiteral ("The compiler does not support " <> construct <> " in the quote " <> shortened))
             )
         )
     )
@@ -668,7 +670,7 @@ resolvedBuiltinTypeName ty =
 -- form of the result.
 --
 -- The sets and the state are the same as for 'quoted'.
-quotedType :: Set Text -> Set Entity -> R.Type -> StateT [Expr] Maybe Expr
+quotedType :: Set Text -> Set Entity -> R.Type -> QuoteM Expr
 quotedType = quotedTypeWith False
 
 -- | The expression that builds the syntax tree of the body of a type
@@ -682,17 +684,17 @@ quotedType = quotedTypeWith False
 -- A forall in a signature of an expression quote or of a declaration
 -- quote keeps names with no module, because its variables can scope over
 -- the body of a binding.
-quotedTypeQuote :: Set Text -> Set Entity -> R.Type -> StateT [Expr] Maybe Expr
+quotedTypeQuote :: Set Text -> Set Entity -> R.Type -> QuoteM Expr
 quotedTypeQuote = quotedTypeWith True
 
 -- | The expression that builds the syntax tree of a type. When the flag
 -- is true, each binder of a forall gets a name from @newName@.
-quotedTypeWith :: Bool -> Set Text -> Set Entity -> R.Type -> StateT [Expr] Maybe Expr
+quotedTypeWith :: Bool -> Set Text -> Set Entity -> R.Type -> QuoteM Expr
 quotedTypeWith fresh dynamic binders = go Map.empty
   where
     -- The scope has the variables of the new expression that hold the
     -- names of the binders of the foralls around the type.
-    go :: Map Text Expr -> R.Type -> StateT [Expr] Maybe Expr
+    go :: Map Text Expr -> R.Type -> QuoteM Expr
     go scope ty =
       case ty of
         R.TSourceSpan _ inner -> go scope inner
@@ -708,7 +710,7 @@ quotedTypeWith fresh dynamic binders = go Map.empty
             -- with no module, as the binder of the declaration.
             Just entity@(EntityLocal _)
               | entity `Set.member` binders -> pure (call "conT" [dynamicName (R.nameText name)])
-            _ -> lift Nothing
+            _ -> notInSubset ("the type constructor " <> R.nameText name)
         R.TVar name -> pure (call "varT" [variableName scope (R.unqualifiedNameText name)])
         R.TApp function argument -> applied <$> go scope function <*> go scope argument
         -- GHC gives an application of the operator, not an infix type.
@@ -732,6 +734,33 @@ quotedTypeWith fresh dynamic binders = go Map.empty
         R.TKindSig inner kind -> (\inner' kind' -> call "sigT" [inner', kind']) <$> go scope inner <*> go scope kind
         R.TTypeLit (TypeLitInteger number _) -> pure (call "litT" [call "numTyLit" [integer number]])
         R.TTypeLit (TypeLitSymbol string _) -> pure (call "litT" [call "strTyLit" [stringLiteral string]])
+        R.TTypeLit (TypeLitChar char source) -> pure (call "litT" [call "charTyLit" [EChar char source]])
+        -- An unboxed tuple, a promoted tuple, a promoted list, and an
+        -- unboxed sum. A promoted list literal is a chain of promoted
+        -- cons constructors, as in GHC.
+        R.TTuple _ Unboxed Unpromoted items -> foldl applied (call "unboxedTupleT" [integer (toInteger (length items))]) <$> mapM (go scope) items
+        R.TTuple _ Boxed Promoted items -> foldl applied (call "promotedTupleT" [integer (toInteger (length items))]) <$> mapM (go scope) items
+        R.TList _ Promoted items -> foldr (\item rest -> applied (applied (library "promotedConsT") item) rest) (library "promotedNilT") <$> mapM (go scope) items
+        R.TUnboxedSum items -> foldl applied (call "unboxedSumT" [integer (toInteger (length items))]) <$> mapM (go scope) items
+        R.TBuiltinCon (BuiltinTuple Unboxed size) Unpromoted -> pure (call "unboxedTupleT" [integer (toInteger size)])
+        R.TBuiltinCon (BuiltinTuple Boxed size) Promoted -> pure (call "promotedTupleT" [integer (toInteger size)])
+        R.TBuiltinCon BuiltinList Promoted -> pure (library "promotedNilT")
+        R.TBuiltinCon BuiltinCons Promoted -> pure (library "promotedConsT")
+        -- A linear arrow is an arrow with the multiplicity @One@, as in
+        -- GHC.
+        R.TFun R.ArrowLinear argument result -> do
+          argument' <- go scope argument
+          result' <- go scope result
+          pure (applied (applied (applied (library "mulArrowT") (call "promotedT" [call "mkNameG_d" (map stringLiteral ["ghc-prim", "GHC.Types", "One"])])) argument') result')
+        R.TFun (R.ArrowExplicit multiplicity) argument result -> do
+          multiplicity' <- go scope multiplicity
+          argument' <- go scope argument
+          result' <- go scope result
+          pure (applied (applied (applied (library "mulArrowT") multiplicity') argument') result')
+        -- Template Haskell keeps the name of an implicit parameter with no
+        -- question mark.
+        R.TImplicitParam name inner -> (\inner' -> call "implicitParamT" [stringLiteral (T.dropWhile (== '?') name), inner']) <$> go scope inner
+        R.TWildcard -> pure (library "wildCardT")
         R.TContext constraints inner -> quantified scope [] constraints inner
         R.TForall (R.ForallTelescope ForallInvisible binders') inner ->
           case withoutTypeAnnotations inner of
@@ -742,7 +771,7 @@ quotedTypeWith fresh dynamic binders = go Map.empty
           inner' <- go scope inner
           pure (call "forallVisT" [EList binders'', inner'])
         R.TSplice resolvedBody -> spliced dynamic binders resolvedBody
-        _ -> lift Nothing
+        _ -> notInSubset ("the type " <> constructorText ty)
     applied function argument = call "appT" [function, argument]
     quantified scope tyVarBinders constraints body = do
       let -- Each new variable has a different text from the variables of
@@ -779,7 +808,7 @@ quotedTypeWith fresh dynamic binders = go Map.empty
 
 -- | The syntax tree of a binder of an invisible forall, with its
 -- specificity and its kind.
-quotedInvisibleBinder :: Set Text -> Set Entity -> R.TyVarBinder -> StateT [Expr] Maybe Expr
+quotedInvisibleBinder :: Set Text -> Set Entity -> R.TyVarBinder -> QuoteM Expr
 quotedInvisibleBinder dynamic binders tyVarBinder =
   case R.tyVarBinderKind tyVarBinder of
     Nothing -> pure (call "plainInvisTV" [name, invisibleSpecificity tyVarBinder])
@@ -827,11 +856,11 @@ quoteSplices = go
 -- The state has the parsed splice bodies, and the first one is the body of
 -- this splice. A quote in the body also changes, with the binders of the
 -- quote that contains the splice.
-spliced :: Set Text -> Set Entity -> R.Expr -> StateT [Expr] Maybe Expr
+spliced :: Set Text -> Set Entity -> R.Expr -> QuoteM Expr
 spliced dynamic binders resolvedBody =
   StateT $ \case
-    body : rest -> Just (EParen (desugarQuotes dynamic binders body resolvedBody), rest)
-    [] -> Nothing
+    body : rest -> Right (EParen (desugarQuotes dynamic binders body resolvedBody), rest)
+    [] -> Left "a splice"
 
 -- | The local binders of a resolved syntax tree.
 localBinders :: (RWalk.Walkable syntax) => syntax -> Set Entity
@@ -846,17 +875,47 @@ localBinders = Set.fromList . RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.w
 -- The set has the binders of the quote. The state has the splice bodies of
 -- the parsed form of the quote: the new expression takes each splice body
 -- from there, so it has no annotation of the resolver.
-quoted :: Set Text -> Set Entity -> R.Expr -> StateT [Expr] Maybe Expr
+quoted :: Set Text -> Set Entity -> R.Expr -> QuoteM Expr
 quoted dynamic binders = go
   where
     go expr =
       case expr of
         R.ESourceSpan _ inner -> go inner
         R.EParen inner -> go inner
-        R.EVar name -> lift (variable name)
+        R.EVar name -> variable name
         R.EInt _ number TInteger _ -> pure (literal "integerL" (integer number))
+        R.EInt _ number TIntHash _ -> pure (literal "intPrimL" (integer number))
+        R.EInt _ number TWordHash _ -> pure (literal "wordPrimL" (integer number))
+        -- The value of a fractional literal is its source text, as a
+        -- literal of the type @Rational@.
+        R.EFloat _ value floatType source -> pure (literal (fractionalLiteralFunction floatType) (rationalExpression value source))
+        R.ECharHash _ char _ -> pure (literal "charPrimL" (EChar char (T.pack (show char))))
+        R.EStringHash _ string _ -> pure (literal "stringPrimL" (byteList string))
+        R.EOverloadedLabel _ label _ -> pure (call "labelE" [stringLiteral label])
+        -- Template Haskell keeps the name of an implicit parameter with no
+        -- question mark.
+        R.EImplicitParam name -> pure (call "implicitParamVarE" [stringLiteral (T.dropWhile (== '?') name)])
+        R.EStatic _ inner -> (\inner' -> call "staticE" [inner']) <$> go inner
+        R.ETypeSyntax _ ty -> (\ty' -> call "typeE" [ty']) <$> quotedType dynamic binders ty
+        -- A pragma in an expression, as @SCC@, has no syntax tree in
+        -- Template Haskell. The quote gives the expression in it.
+        R.EPragma _ inner -> go inner
+        R.EUnboxedSum alternative' arity inner -> (\inner' -> call "unboxedSumE" [inner', integer (toInteger alternative' + 1), integer (toInteger arity)]) <$> go inner
+        R.ETuple _ Unboxed fields -> (\fields' -> call "unboxedTupE" [EList fields']) <$> mapM optionalField fields
+        R.ELambdaCases alternatives -> (\alternatives' -> call "lamCasesE" [EList alternatives']) <$> mapM lambdaCasesAlternative alternatives
+        R.EListCompParallel body branches -> do
+          body' <- go body
+          branches' <- mapM (mapM (quotedCompStatement dynamic binders)) branches
+          pure (call "compE" [EList [call "parS" [EList (map EList branches')], call "noBindS" [body']]])
+        R.EGetField _ record field -> (\record' -> call "getFieldE" [record', stringLiteral (R.nameText field)]) <$> go record
+        R.EGetFieldProjection _ (field : fields) -> pure (call "projectionE" [nonEmpty (map (stringLiteral . R.nameText) (field : fields))])
         R.ENegate _ inner
           | R.EInt _ number TInteger _ <- withoutAnnotations inner -> pure (literal "integerL" (integer (negate number)))
+        -- GHC gives @-e@ as the application of @negate@ to @e@.
+        R.ENegate negateName inner -> do
+          negate' <- variable negateName
+          inner' <- go inner
+          pure (call "appE" [negate', inner'])
         R.EChar char source -> pure (literal "charL" (EChar char source))
         R.EString _ string _ -> pure (literal "stringL" (stringLiteral string))
         R.EApp function argument -> call "appE" <$> mapM go [function, argument]
@@ -867,7 +926,7 @@ quoted dynamic binders = go
           pure (call "appTypeE" [function', argument'])
         R.EInfix left operator right -> do
           left' <- go left
-          operator' <- lift (variable operator)
+          operator' <- variable operator
           right' <- go right
           pure (call "infixApp" [left', operator', right'])
         R.ELambdaPats patterns body -> do
@@ -885,10 +944,10 @@ quoted dynamic binders = go
           pure (call "compE" [EList (statements' <> [call "noBindS" [body']])])
         -- An arithmetic sequence of the list type. The form with
         -- OverloadedLists is outside the subset.
-        R.EArithSeq Nothing sequence' -> arithmeticSequence sequence'
-        R.ETuple _ Boxed fields -> do
-          fields' <- mapM (maybe (lift Nothing) go) fields
-          pure (call "tupE" [EList (map (EApp (maybeConstructor "Just")) fields')])
+        -- With OverloadedLists, GHC gives the same syntax tree.
+        R.EArithSeq _ sequence' -> arithmeticSequence sequence'
+        -- A tuple section has 'Nothing' for each missing field.
+        R.ETuple _ Boxed fields -> (\fields' -> call "tupE" [EList fields']) <$> mapM optionalField fields
         R.EList _ _ elements -> (\elements' -> call "listE" [EList elements']) <$> mapM go elements
         R.EIf _ condition whenTrue whenFalse -> call "condE" <$> mapM go [condition, whenTrue, whenFalse]
         R.ECase scrutinee alternatives -> do
@@ -907,6 +966,12 @@ quoted dynamic binders = go
           | Just (EntityGlobal global) <- R.resolvedNameEntity name -> do
               fields' <- mapM (recordField (constructionFieldName global)) fields
               pure (call "recConE" [resolvedGlobalName name global, EList fields'])
+          -- A constructor that a declaration of the quote binds has fields
+          -- that the quote binds too.
+          | Just entity@(EntityLocal _) <- R.resolvedNameEntity name,
+            entity `Set.member` binders -> do
+              fields' <- mapM (recordField (Just . dynamicName . R.nameText)) fields
+              pure (call "recConE" [dynamicName (R.nameText name), EList fields'])
         -- A type signature. The type can have splices too.
         R.ETypeSig inner signature -> do
           inner' <- go inner
@@ -916,10 +981,10 @@ quoted dynamic binders = go
         -- application with one operand.
         R.ESectionL left operator -> do
           left' <- go left
-          operator' <- lift (variable operator)
+          operator' <- variable operator
           pure (call "sectionL" [left', operator'])
         R.ESectionR operator right -> do
-          operator' <- lift (variable operator)
+          operator' <- variable operator
           right' <- go right
           pure (call "sectionR" [operator', right'])
         R.ETHSplice resolvedBody -> spliced dynamic binders resolvedBody
@@ -927,11 +992,18 @@ quoted dynamic binders = go
           decls' <- quotedDeclarationList dynamic binders decls
           body' <- go body
           pure (call "letE" [EList decls', body'])
-        R.EDo statements DoPlain -> (\statements' -> call "doE" [maybeConstructor "Nothing", EList statements']) <$> mapM statement statements
+        R.EDo statements flavor -> (\statements' -> call function [qualifier, EList statements']) <$> mapM statement statements
+          where
+            (function, qualifier) =
+              case flavor of
+                DoPlain -> ("doE", maybeConstructor "Nothing")
+                DoMdo -> ("mdoE", maybeConstructor "Nothing")
+                DoQualified name -> ("doE", EApp (maybeConstructor "Just") (EApp (libraryConstructor "ModName") (stringLiteral name)))
+                DoQualifiedMdo name -> ("mdoE", EApp (maybeConstructor "Just") (EApp (libraryConstructor "ModName") (stringLiteral name)))
         -- The body of @$$e@ has the type @Code m t@. The syntax tree of
         -- the splice is the syntax tree of that code.
         R.ETHTypedSplice resolvedBody -> (\body -> call "unTypeCode" [body]) <$> spliced dynamic binders resolvedBody
-        _ -> lift Nothing
+        _ -> notInSubset ("the expression " <> constructorText expr)
     arithmeticSequence sequence' =
       case sequence' of
         R.ArithSeqSourceSpan _ inner -> arithmeticSequence inner
@@ -939,8 +1011,7 @@ quoted dynamic binders = go
         R.ArithSeqFromThen _ from next -> call "fromThenE" <$> mapM go [from, next]
         R.ArithSeqFromTo _ from to -> call "fromToE" <$> mapM go [from, to]
         R.ArithSeqFromThenTo _ from next to -> call "fromThenToE" <$> mapM go [from, next, to]
-    -- A statement of a do expression. A rec statement is outside the
-    -- subset.
+    -- A statement of a do expression.
     statement stmt =
       case stmt of
         R.DoSourceSpan _ inner -> statement inner
@@ -951,9 +1022,9 @@ quoted dynamic binders = go
           pure (call "bindS" [pattern'', body'])
         R.DoLetDecls decls -> (\decls' -> call "letS" [EList decls']) <$> quotedDeclarationList dynamic binders decls
         R.DoExpr _ body -> (\body' -> call "noBindS" [body']) <$> go body
-        _ -> lift Nothing
+        R.DoRecStmt _ statements -> (\statements' -> call "recS" [EList statements']) <$> mapM statement statements
     recordField fieldName field = do
-      name <- lift (fieldName (R.recordFieldName field))
+      name <- maybe (notInSubset ("the field " <> R.nameText (R.recordFieldName field))) pure (fieldName (R.recordFieldName field))
       value <- go (R.recordFieldValue field)
       pure (call "fieldExp" [name, value])
     updateFieldName name =
@@ -962,6 +1033,12 @@ quoted dynamic binders = go
         _ -> Nothing
     constructionFieldName constructor name =
       Just (call "mkNameG_v" (map stringLiteral [packageIdText (globalNamePackage constructor), globalNameModule constructor, R.nameText name]))
+    optionalField = maybe (pure (maybeConstructor "Nothing")) (fmap (EApp (maybeConstructor "Just")) . go)
+    -- An alternative of @\\cases@, with its patterns.
+    lambdaCasesAlternative (R.LambdaCaseAlt _ patterns rhs) = do
+      patterns' <- mapM (quotedPattern dynamic binders) patterns
+      (body, locals) <- quotedRhs dynamic binders rhs
+      pure (call "clause" [EList patterns', body, EList locals])
     -- An alternative of a case expression or a lambda case, with its
     -- guards and its where clause.
     alternative (R.CaseAlt _ pattern' rhs) = do
@@ -969,6 +1046,8 @@ quoted dynamic binders = go
       (body, locals) <- quotedRhs dynamic binders rhs
       pure (call "match" [pattern'', body, EList locals])
     variable name =
+      maybe (notInSubset ("the name " <> R.nameText name)) pure (variableExpression name)
+    variableExpression name =
       case R.resolvedNameEntity name of
         Just (EntityGlobal global)
           | isDynamicResolvedName dynamic name -> Just (call "varE" [dynamicName (R.nameText name)])
@@ -990,7 +1069,7 @@ quoted dynamic binders = go
 -- quote. A variable of the pattern becomes a name with no module. A splice
 -- in the pattern gives its body, as in an expression. The sets and the
 -- state are the same as for 'quoted'.
-quotedPattern :: Set Text -> Set Entity -> R.Pattern -> StateT [Expr] Maybe Expr
+quotedPattern :: Set Text -> Set Entity -> R.Pattern -> QuoteM Expr
 quotedPattern dynamic binders = go
   where
     go pattern' =
@@ -999,7 +1078,39 @@ quotedPattern dynamic binders = go
         R.PParen inner -> go inner
         R.PVar binder -> pure (call "varP" [dynamicName (R.unqualifiedNameText binder)])
         R.PWildcard -> pure (library "wildP")
-        R.PLit _ literal' -> lift (patternLiteral literal')
+        R.PLit _ literal' -> maybe (notInSubset ("the literal pattern " <> constructorText literal')) pure (patternLiteral False literal')
+        -- GHC gives a negative literal pattern the negative value.
+        R.PNegLit _ literal' -> maybe (notInSubset ("the literal pattern " <> constructorText literal')) pure (patternLiteral True literal')
+        R.PTuple Unboxed fields -> (\fields' -> call "unboxedTupP" [EList fields']) <$> mapM go fields
+        R.PUnboxedSum alternative' arity inner -> (\inner' -> call "unboxedSumP" [inner', integer (toInteger alternative' + 1), integer (toInteger arity)]) <$> go inner
+        R.PView view inner -> (\view' inner' -> call "viewP" [view', inner']) <$> quoted dynamic binders view <*> go inner
+        R.POr (first : rest) -> (\patterns -> call "orP" [nonEmpty patterns]) <$> mapM go (first : rest)
+        R.PTypeSyntax _ ty -> (\ty' -> call "typeP" [ty']) <$> quotedType dynamic binders ty
+        -- An invisible binder @\@a@ is the invisible pattern of a type
+        -- variable.
+        R.PTypeBinder tyVarBinder -> do
+          let variable = call "varT" [dynamicName (R.tyVarBinderName tyVarBinder)]
+          ty <- case R.tyVarBinderKind tyVarBinder of
+            Nothing -> pure variable
+            Just kind -> (\kind' -> call "sigT" [variable, kind']) <$> quotedType dynamic binders kind
+          pure (call "invisP" [ty])
+        -- A constructor pattern with type arguments.
+        R.PCon name types@(_ : _) arguments -> do
+          constructor <- maybe (notInSubset ("the constructor " <> R.nameText name)) pure (constructorName name)
+          types' <- mapM (quotedType dynamic binders) types
+          arguments' <- mapM go arguments
+          pure (call "conP" [constructor, EList types', EList arguments'])
+        -- A built-in constructor with its arguments, as @(,) a b@ or @[]@.
+        R.PBuiltinCon builtin types arguments
+          | Just constructor <- builtinConstructorName builtin -> do
+              types' <- mapM (quotedType dynamic binders) types
+              arguments' <- mapM go arguments
+              pure (call "conP" [constructor, EList types', EList arguments'])
+        -- A record pattern. The field names are in the module of the
+        -- constructor. A wildcard has no syntax tree in Template Haskell.
+        R.PRecord name fields False
+          | Just (EntityGlobal global) <- R.resolvedNameEntity name -> record (resolvedGlobalName name global) (\field -> call "mkNameG_v" (map stringLiteral [packageIdText (globalNamePackage global), globalNameModule global, R.nameText field])) fields
+          | Just (EntityLocal _) <- R.resolvedNameEntity name -> record (dynamicName (R.nameText name)) (dynamicName . R.nameText) fields
         R.PTuple Boxed fields -> (\fields' -> call "tupP" [EList fields']) <$> mapM go fields
         -- A constructor pattern with no type arguments.
         R.PCon name [] arguments
@@ -1010,13 +1121,12 @@ quotedPattern dynamic binders = go
           | Just (EntityLocal _) <- R.resolvedNameEntity name ->
               (\arguments' -> call "conP" [dynamicName (R.nameText name), EList [], EList arguments']) <$> mapM go arguments
         R.PInfix left name right -> do
-          constructor <- lift (constructorName name)
+          constructor <- maybe (notInSubset ("the constructor " <> R.nameText name)) pure (constructorName name)
           left' <- go left
           right' <- go right
           pure (call "infixP" [left', constructor, right'])
-        -- A list pattern of the list type. The form with OverloadedLists
-        -- is outside the subset.
-        R.PList Nothing elements -> (\elements' -> call "listP" [EList elements']) <$> mapM go elements
+        -- With OverloadedLists, GHC gives the same syntax tree.
+        R.PList _ elements -> (\elements' -> call "listP" [EList elements']) <$> mapM go elements
         R.PAs binder inner -> (\inner' -> call "asP" [dynamicName (R.unqualifiedNameText binder), inner']) <$> go inner
         R.PStrict inner -> (\inner' -> call "bangP" [inner']) <$> go inner
         R.PIrrefutable inner -> (\inner' -> call "tildeP" [inner']) <$> go inner
@@ -1025,26 +1135,10 @@ quotedPattern dynamic binders = go
           signature' <- quotedType dynamic binders signature
           pure (call "sigP" [inner', signature'])
         R.PSplice resolvedBody -> spliced dynamic binders resolvedBody
-        -- A record pattern, such as @Just{}@ or @C {f = x}@. A field of a
-        -- top-level constructor is in the module of the constructor. A
-        -- record wildcard is outside the subset.
-        R.PRecord name fields False -> do
-          (constructor, fieldName) <- lift (recordNames name)
-          fields' <- mapM (recordField fieldName) fields
-          pure (call "recP" [constructor, EList fields'])
-        _ -> lift Nothing
-    recordField fieldName field = do
-      value <- go (R.recordFieldValue field)
-      pure (call "fieldPat" [fieldName (R.recordFieldName field), value])
-    recordNames name =
-      case R.resolvedNameEntity name of
-        Just (EntityGlobal global) ->
-          Just
-            ( resolvedGlobalName name global,
-              \field -> call "mkNameG_v" (map stringLiteral [packageIdText (globalNamePackage global), globalNameModule global, R.nameText field])
-            )
-        Just (EntityLocal _) -> Just (dynamicName (R.nameText name), dynamicName . R.nameText)
-        _ -> Nothing
+        _ -> notInSubset ("the pattern " <> constructorText pattern')
+    record constructor fieldName fields = do
+      fields' <- mapM (\field -> (\value -> call "fieldPat" [fieldName (R.recordFieldName field), value]) <$> go (R.recordFieldValue field)) fields
+      pure (call "recP" [constructor, EList fields'])
     -- The name of a constructor: a top-level constructor, or a constructor
     -- that a declaration of the quote binds.
     constructorName name =
@@ -1057,7 +1151,7 @@ quotedPattern dynamic binders = go
 -- | The syntax tree of a right side: the body and the declarations of the
 -- where clause. A guard can be a Boolean expression, a pattern guard, or a
 -- let guard. The sets and the state are the same as for 'quoted'.
-quotedRhs :: Set Text -> Set Entity -> R.Rhs R.Expr -> StateT [Expr] Maybe (Expr, [Expr])
+quotedRhs :: Set Text -> Set Entity -> R.Rhs R.Expr -> QuoteM (Expr, [Expr])
 quotedRhs dynamic binders rhs =
   case rhs of
     R.UnguardedRhs _ body locals -> do
@@ -1073,7 +1167,7 @@ quotedRhs dynamic binders rhs =
 
 -- | The syntax tree of one guarded alternative. As in GHC, one Boolean
 -- guard is a normal guard, and other guards are a list of statements.
-quotedGuardedRhs :: Set Text -> Set Entity -> R.GuardedRhs R.Expr -> StateT [Expr] Maybe Expr
+quotedGuardedRhs :: Set Text -> Set Entity -> R.GuardedRhs R.Expr -> QuoteM Expr
 quotedGuardedRhs dynamic binders (R.GuardedRhs _ guards body) =
   case map withoutGuardAnnotations guards of
     [R.GuardExpr condition] -> do
@@ -1102,7 +1196,7 @@ quotedGuardedRhs dynamic binders (R.GuardedRhs _ guards body) =
 -- | The syntax tree of a statement of a list comprehension. A statement of
 -- TransformListComp is outside the subset. The sets and the state are the
 -- same as for 'quoted'.
-quotedCompStatement :: Set Text -> Set Entity -> R.CompStmt -> StateT [Expr] Maybe Expr
+quotedCompStatement :: Set Text -> Set Entity -> R.CompStmt -> QuoteM Expr
 quotedCompStatement dynamic binders statement =
   case statement of
     R.CompSourceSpan _ inner -> quotedCompStatement dynamic binders inner
@@ -1112,7 +1206,7 @@ quotedCompStatement dynamic binders statement =
       pure (call "bindS" [pattern'', value'])
     R.CompGuard condition -> (\condition' -> call "noBindS" [condition']) <$> quoted dynamic binders condition
     R.CompLetDecls decls -> (\decls' -> call "letS" [EList decls']) <$> quotedDeclarationList dynamic binders decls
-    _ -> lift Nothing
+    _ -> notInSubset ("the comprehension statement " <> constructorText statement)
 
 -- | The expression that builds the syntax trees of a resolved declaration
 -- quote body. The subset has value bindings, type signatures, standalone
@@ -1123,41 +1217,57 @@ quotedCompStatement dynamic binders statement =
 -- of the result bind the names as they are written in the quote.
 --
 -- The sets and the state are the same as for 'quoted'.
-quotedDeclarations :: Set Text -> Set Entity -> [R.Decl] -> StateT [Expr] Maybe Expr
+quotedDeclarations :: Set Text -> Set Entity -> [R.Decl] -> QuoteM Expr
 quotedDeclarations dynamic binders decls = (\decls' -> call "sequenceQ" [EList decls']) <$> quotedDeclarationList dynamic binders decls
 
 -- | The expressions that build the syntax tree of each declaration, as
 -- 'quotedDeclarations' does.
-quotedDeclarationList :: Set Text -> Set Entity -> [R.Decl] -> StateT [Expr] Maybe [Expr]
-quotedDeclarationList dynamic binders = fmap concat . mapM declaration
+quotedDeclarationList :: Set Text -> Set Entity -> [R.Decl] -> QuoteM [Expr]
+quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration decls
   where
+    -- The head of a type family is a type in the resolved syntax, not a
+    -- binder. Thus the binders of the quote do not have it.
+    binders = outerBinders <> Set.fromList (concatMap familyHeads decls)
+    familyHeads decl =
+      case decl of
+        R.DeclSourceSpan _ inner -> familyHeads inner
+        R.DeclError _ inner -> familyHeads inner
+        R.DeclTypeFamilyDecl familyDecl -> familyHead familyDecl
+        R.DeclClass classDecl -> concatMap classFamilyHeads (R.classDeclItems classDecl)
+        _ -> []
+    classFamilyHeads item =
+      case item of
+        R.ClassItemSourceSpan _ inner -> classFamilyHeads inner
+        R.ClassItemError _ inner -> classFamilyHeads inner
+        R.ClassItemTypeFamilyDecl familyDecl -> familyHead familyDecl
+        _ -> []
+    familyHead familyDecl =
+      case withoutTypeSpan (R.typeFamilyDeclHead familyDecl) of
+        R.TCon name _ | Just entity@(EntityLocal _) <- R.resolvedNameEntity name -> [entity]
+        R.TInfix _ name _ _ | Just entity@(EntityLocal _) <- R.resolvedNameEntity name -> [entity]
+        _ -> []
     declaration decl =
       case decl of
         R.DeclSourceSpan _ inner -> declaration inner
         R.DeclError _ inner -> declaration inner
         R.DeclValue valueDecl -> pure <$> valueDeclaration valueDecl
         R.DeclTypeSig names ty -> signatures names ty
-        -- A standalone kind signature. As for the other binders, the name
-        -- has no module.
-        R.DeclStandaloneKindSig name kind -> (\kind' -> [call "kiSigD" [binderName name, kind']]) <$> quotedType dynamic binders kind
+        -- Template Haskell has no syntax for the explicit forall and the
+        -- warning of an instance. GHC also leaves them out.
         R.DeclInstance instanceDecl
-          | Just overlap <- instanceOverlap (R.instanceDeclPragmas instanceDecl),
-            isNothing (R.instanceDeclWarning instanceDecl),
-            null (R.instanceDeclForall instanceDecl) -> do
+          | Just overlap <- instanceOverlap (R.instanceDeclPragmas instanceDecl) -> do
               context <- mapM (quotedType dynamic binders) (R.instanceDeclContext instanceDecl)
               instanceHead <- quotedType dynamic binders (R.instanceDeclHead instanceDecl)
               items <- concat <$> mapM instanceItem (R.instanceDeclItems instanceDecl)
               pure [call "instanceWithOverlapD" [maybeExpression overlap, call "cxt" [EList context], instanceHead, EList items]]
-        R.DeclStandaloneDeriving derivingDecl
-          | null (R.standaloneDerivingPragmas derivingDecl),
-            isNothing (R.standaloneDerivingWarning derivingDecl),
-            null (R.standaloneDerivingForall derivingDecl) -> do
+        R.DeclStandaloneDeriving derivingDecl -> do
               strategy <- traverse derivingStrategy (R.standaloneDerivingStrategy derivingDecl)
               context <- mapM (quotedType dynamic binders) (R.standaloneDerivingContext derivingDecl)
               instanceHead <- quotedType dynamic binders (R.standaloneDerivingHead derivingDecl)
               pure [call "standaloneDerivWithStrategyD" [maybeExpression strategy, call "cxt" [EList context], instanceHead]]
-        R.DeclData dataDecl
-          | isNothing (R.dataDeclCTypePragma dataDecl) -> do
+        -- Template Haskell has no syntax for the CTYPE pragma of a data
+        -- type or a newtype.
+        R.DeclData dataDecl -> do
               context <- mapM (quotedType dynamic binders) (R.dataDeclContext dataDecl)
               (name, parameters) <- typeHead (R.dataDeclHead dataDecl)
               kind <- traverse (quotedType dynamic binders) (R.dataDeclKind dataDecl)
@@ -1165,8 +1275,7 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
               clauses <- mapM derivingClause (R.dataDeclDeriving dataDecl)
               pure [call "dataD" [call "cxt" [EList context], name, EList parameters, maybeExpression kind, EList constructors, EList clauses]]
         R.DeclNewtype newtypeDecl
-          | isNothing (R.newtypeDeclCTypePragma newtypeDecl),
-            Just constructor' <- R.newtypeDeclConstructor newtypeDecl -> do
+          | Just constructor' <- R.newtypeDeclConstructor newtypeDecl -> do
               context <- mapM (quotedType dynamic binders) (R.newtypeDeclContext newtypeDecl)
               (name, parameters) <- typeHead (R.newtypeDeclHead newtypeDecl)
               kind <- traverse (quotedType dynamic binders) (R.newtypeDeclKind newtypeDecl)
@@ -1179,14 +1288,147 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
           pure [call "dataFamilyD" [name, EList parameters, maybeExpression kind]]
         R.DeclDataFamilyInst dataInstance -> pure <$> dataFamilyInstance dataInstance
         R.DeclTypeFamilyInst familyInstance -> pure <$> typeFamilyInstance familyInstance
-        R.DeclPragma pragma -> pure <$> inlinePragma pragma
+        R.DeclPragma pragma -> inlinePragma pragma
         R.DeclFixity assoc namespace precedence operators -> fixity assoc namespace precedence operators
         R.DeclClass classDecl -> do
           context <- mapM (quotedType dynamic binders) (fromMaybe [] (R.classDeclContext classDecl))
           (name, parameters) <- typeHead (R.classDeclHead classDecl)
           items <- concat <$> mapM classItem (R.classDeclItems classDecl)
           pure [call "classD" [call "cxt" [EList context], name, EList parameters, EList (map functionalDependency (R.classDeclFundeps classDecl)), EList items]]
-        _ -> lift Nothing
+        R.DeclStandaloneKindSig name kind -> (\kind' -> [call "kiSigD" [binderName name, kind']]) <$> quotedType dynamic binders kind
+        R.DeclTypeSyn synonym -> do
+          (name, parameters) <- typeHead (R.typeSynHead synonym)
+          body <- quotedType dynamic binders (R.typeSynBody synonym)
+          pure [call "tySynD" [name, EList parameters, body]]
+        R.DeclTypeFamilyDecl familyDecl -> pure <$> typeFamilyDeclaration familyDecl
+        R.DeclTypeData dataDecl -> do
+          (name, parameters) <- typeHead (R.dataDeclHead dataDecl)
+          kind <- traverse (quotedType dynamic binders) (R.dataDeclKind dataDecl)
+          constructors <- mapM constructor (R.dataDeclConstructors dataDecl)
+          pure [call "typeDataD" [name, EList parameters, maybeExpression kind, EList constructors]]
+        R.DeclRoleAnnotation annotation ->
+          pure [call "roleAnnotD" [binderName (R.roleAnnotationName annotation), EList (map role (R.roleAnnotationRoles annotation))]]
+        R.DeclDefault types -> (\types' -> [call "defaultD" [EList types']]) <$> mapM (quotedType dynamic binders) types
+        R.DeclPatSyn patternSynonym -> pure <$> patternSynonymDeclaration patternSynonym
+        R.DeclPatSynSig names ty -> do
+          ty' <- quotedType dynamic binders ty
+          pure [call "patSynSigD" [binderName name, ty'] | name <- names]
+        -- Template Haskell keeps the name of an implicit parameter with no
+        -- question mark.
+        R.DeclImplicitParam name value Nothing -> (\value' -> [call "implicitParamBindD" [stringLiteral (T.dropWhile (== '?') name), value']]) <$> quoted dynamic binders value
+        R.DeclForeign foreignDecl -> pure <$> foreignDeclaration foreignDecl
+        R.DeclComplete names ty -> do
+          names' <- mapM completeName names
+          ty' <- traverse completeName ty
+          pure [call "pragCompleteD" [EList names', maybeExpression ty']]
+        -- Template Haskell has no syntax for a warning, and GHC leaves a
+        -- rewrite rule of a quote out of the result too.
+        R.DeclRules _ -> pure []
+        _ -> notInSubset ("the declaration " <> constructorText decl)
+    -- A name of a COMPLETE pragma: a constructor, a pattern synonym, or a
+    -- type.
+    completeName name =
+      case R.resolvedNameEntity name of
+        Just (EntityGlobal global) -> pure (resolvedGlobalName name global)
+        _ -> pure (dynamicName (R.nameText name))
+    role role' =
+      libraryConstructor $
+        case role' of
+          RoleNominal -> "NominalR"
+          RoleRepresentational -> "RepresentationalR"
+          RolePhantom -> "PhantomR"
+          RoleInfer -> "InferR"
+    -- An open or a closed type family, also an associated type family.
+    typeFamilyDeclaration familyDecl = do
+      name <- case withoutTypeSpan (R.typeFamilyDeclHead familyDecl) of
+        R.TCon familyName _ -> pure (dynamicName (R.nameText familyName))
+        R.TInfix _ familyName _ _ -> pure (dynamicName (R.nameText familyName))
+        other -> notInSubset ("the type family head " <> constructorText other)
+      parameters <- mapM parameter (R.typeFamilyDeclParams familyDecl)
+      (result, injectivity) <- case R.typeFamilyDeclResultSig familyDecl of
+        Nothing -> pure (library "noSig", maybeConstructor "Nothing")
+        Just (R.TypeFamilyKindSig kind) -> (\kind' -> (call "kindSig" [kind'], maybeConstructor "Nothing")) <$> quotedType dynamic binders kind
+        Just (R.TypeFamilyTyVarSig variable) -> (\variable' -> (call "tyVarSig" [variable'], maybeConstructor "Nothing")) <$> unitBinder variable
+        Just (R.TypeFamilyInjectiveSig variable injectivity) ->
+          (\variable' -> (call "tyVarSig" [variable'], EApp (maybeConstructor "Just") (injectivityAnnotation injectivity))) <$> unitBinder variable
+      case R.typeFamilyDeclEquations familyDecl of
+        Nothing -> pure (call "openTypeFamilyD" [name, EList parameters, result, injectivity])
+        Just equations -> do
+          equations' <- mapM familyEquation equations
+          pure (call "closedTypeFamilyD" [name, EList parameters, result, injectivity, EList equations'])
+    injectivityAnnotation injectivity =
+      call "injectivityAnn" [dynamicName (typeFamilyInjectivityResult injectivity), EList (map dynamicName (typeFamilyInjectivityDetermined injectivity))]
+    familyEquation equation = do
+      forall' <- forallBinders (R.typeFamilyEqForall equation)
+      left <- quotedType dynamic binders (R.typeFamilyEqLhs equation)
+      right <- quotedType dynamic binders (R.typeFamilyEqRhs equation)
+      pure (call "tySynEqn" [forall', left, right])
+    -- The binders of an explicit forall of an equation, with the flag
+    -- @()@. No forall gives 'Nothing'.
+    forallBinders tyVarBinders
+      | null tyVarBinders = pure (maybeConstructor "Nothing")
+      | otherwise = EApp (maybeConstructor "Just") . EList <$> mapM unitBinder tyVarBinders
+    unitBinder tyVarBinder =
+      case R.tyVarBinderKind tyVarBinder of
+        Nothing -> pure (call "plainTV" [dynamicName (R.tyVarBinderName tyVarBinder)])
+        Just kind -> (\kind' -> call "kindedTV" [dynamicName (R.tyVarBinderName tyVarBinder), kind']) <$> quotedType dynamic binders kind
+    withoutTypeSpan ty =
+      case ty of
+        R.TSourceSpan _ inner -> withoutTypeSpan inner
+        R.TParen inner -> withoutTypeSpan inner
+        _ -> ty
+    patternSynonymDeclaration patternSynonym = do
+      let arguments =
+            case R.patSynDeclArgs patternSynonym of
+              PatSynPrefixArgs names -> call "prefixPatSyn" [EList (map dynamicName names)]
+              PatSynInfixArgs left right -> call "infixPatSyn" [dynamicName left, dynamicName right]
+              PatSynRecordArgs names -> call "recordPatSyn" [EList (map dynamicName names)]
+      direction <- case R.patSynDeclDir patternSynonym of
+        R.PatSynUnidirectional -> pure (library "unidir")
+        R.PatSynBidirectional -> pure (library "implBidir")
+        R.PatSynExplicitBidirectional matches -> (\clauses -> call "explBidir" [EList clauses]) <$> mapM clause matches
+      pattern' <- quotedPattern dynamic binders (R.patSynDeclPat patternSynonym)
+      pure (call "patSynD" [binderName (R.patSynDeclName patternSynonym), arguments, direction, pattern'])
+    -- A foreign import. The entity is the text of the declaration. A
+    -- foreign export has no function in the library, so it is outside the
+    -- subset.
+    foreignDeclaration foreignDecl =
+      case (R.foreignDirection foreignDecl, R.foreignSafety foreignDecl) of
+        (ForeignImport, safety) -> do
+          ty <- quotedType dynamic binders (R.foreignType foreignDecl)
+          pure
+            ( call
+                "forImpD"
+                [ libraryConstructor (callingConvention (R.foreignCallConv foreignDecl)),
+                  libraryConstructor (maybe "Safe" safetyConstructor safety),
+                  stringLiteral (foreignEntityText (R.foreignEntity foreignDecl)),
+                  binderName (R.foreignName foreignDecl),
+                  ty
+                ]
+            )
+        (ForeignExport, _) -> notInSubset "a foreign export"
+    callingConvention convention =
+      case convention of
+        CCall -> "CCall"
+        StdCall -> "StdCall"
+        CApi -> "CApi"
+        CPrim -> "Prim"
+        JavaScript -> "JavaScript"
+    safetyConstructor safety =
+      case safety of
+        Safe -> "Safe"
+        Unsafe -> "Unsafe"
+        Interruptible -> "Interruptible"
+    foreignEntityText entity =
+      case entity of
+        ForeignEntityDynamic -> "dynamic"
+        ForeignEntityWrapper -> "wrapper"
+        ForeignEntityStatic Nothing -> "static"
+        ForeignEntityStatic (Just name) -> "static " <> name
+        ForeignEntityAddress Nothing -> "&"
+        ForeignEntityAddress (Just name) -> "&" <> name
+        ForeignEntityNamed name -> name
+        ForeignEntityOmitted -> ""
     -- A functional dependency. Its variables are the parameters of the
     -- class, thus they are names with no module.
     functionalDependency dependency =
@@ -1204,8 +1446,13 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         R.ClassItemDefaultSig name ty -> (\ty' -> [call "defaultSigD" [binderName name, ty']]) <$> quotedType dynamic binders ty
         R.ClassItemFixity assoc namespace precedence operators -> fixity assoc namespace precedence operators
         R.ClassItemDefault valueDecl -> pure <$> valueDeclaration valueDecl
-        R.ClassItemPragma pragma -> pure <$> inlinePragma pragma
-        _ -> lift Nothing
+        R.ClassItemPragma pragma -> inlinePragma pragma
+        R.ClassItemTypeFamilyDecl familyDecl -> pure <$> typeFamilyDeclaration familyDecl
+        R.ClassItemDataFamilyDecl familyDecl -> do
+          (name, parameters) <- typeHead (R.dataFamilyDeclHead familyDecl)
+          kind <- traverse (quotedType dynamic binders) (R.dataFamilyDeclKind familyDecl)
+          pure [call "dataFamilyD" [name, EList parameters, maybeExpression kind]]
+        R.ClassItemDefaultTypeInst familyInstance -> pure <$> typeFamilyInstance familyInstance
     -- One fixity declaration for each operator, with the same fixity. A
     -- fixity with no precedence has the precedence 9, as in GHC. The
     -- @pattern@ namespace is outside the subset.
@@ -1214,7 +1461,8 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         Nothing -> pure "NoNamespaceSpecifier"
         Just IEEntityNamespaceType -> pure "TypeNamespaceSpecifier"
         Just IEEntityNamespaceData -> pure "DataNamespaceSpecifier"
-        Just IEEntityNamespacePattern -> lift Nothing
+        -- A pattern synonym is in the namespace of the data constructors.
+        Just IEEntityNamespacePattern -> pure "DataNamespaceSpecifier"
       let function =
             case assoc of
               InfixL -> "infixLWithSpecD"
@@ -1224,18 +1472,19 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         [ call function [integer (maybe 9 toInteger precedence), libraryConstructor specifier, binderName operator]
         | operator <- operators
         ]
-    -- A type instance, also an associated type instance. An explicit
-    -- forall is outside the subset.
-    typeFamilyInstance familyInstance
-      | null (R.typeFamilyInstForall familyInstance) = do
-          left <- quotedType dynamic binders (R.typeFamilyInstLhs familyInstance)
-          right <- quotedType dynamic binders (R.typeFamilyInstRhs familyInstance)
-          pure (call "tySynInstD" [call "tySynEqn" [maybeConstructor "Nothing", left, right]])
-      | otherwise = lift Nothing
+    -- A type instance, also an associated type instance.
+    typeFamilyInstance familyInstance = do
+      forall' <- forallBinders (R.typeFamilyInstForall familyInstance)
+      left <- quotedType dynamic binders (R.typeFamilyInstLhs familyInstance)
+      right <- quotedType dynamic binders (R.typeFamilyInstRhs familyInstance)
+      pure (call "tySynInstD" [call "tySynEqn" [forall', left, right]])
     -- An INLINE, an INLINABLE, or a NOINLINE pragma for one name, with an
     -- optional CONLIKE and an optional phase. The name is a name with no
-    -- module, as the binders of the declarations are. Other pragmas are
-    -- outside the subset.
+    -- module, as the binders of the declarations are. Template Haskell
+    -- has no syntax for some pragmas, as MINIMAL, WARNING, and
+    -- DEPRECATED, and GHC leaves them out of the result. The quote also
+    -- leaves out the other pragmas, because they do not change the
+    -- meaning of the declarations.
     inlinePragma pragma =
       case R.pragmaType pragma of
         R.PragmaInline kind body
@@ -1244,15 +1493,15 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
             (activations, [name]) <- span (T.isPrefixOf "[") rest,
             Just phases <- pragmaPhases activations ->
               pure
-                ( call
+                [ call
                     "pragInlD"
                     [ dynamicName (T.dropAround (`elem` ("()" :: String)) name),
                       libraryConstructor inline,
                       libraryConstructor (if conLike then "ConLike" else "FunLike"),
                       phases
                     ]
-                )
-        _ -> lift Nothing
+                ]
+        _ -> pure []
     inlineKinds =
       [ ("INLINE", "Inline"),
         ("INLINABLE", "Inlinable"),
@@ -1269,26 +1518,25 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
     number text
       | not (T.null text), T.all (`elem` ['0' .. '9']) text = Just (read (T.unpack text))
       | otherwise = Nothing
-    -- A data instance or a newtype instance. An explicit forall or an
-    -- inline kind is outside the subset.
-    dataFamilyInstance dataInstance
-      | null (R.dataFamilyInstForall dataInstance),
-        isNothing (R.dataFamilyInstKind dataInstance) = do
-          instanceHead <- quotedType dynamic binders (R.dataFamilyInstHead dataInstance)
-          constructors <- mapM constructor (R.dataFamilyInstConstructors dataInstance)
-          clauses <- mapM derivingClause (R.dataFamilyInstDeriving dataInstance)
-          let common = [call "cxt" [EList []], maybeConstructor "Nothing", instanceHead, maybeConstructor "Nothing"]
-          case (R.dataFamilyInstIsNewtype dataInstance, constructors) of
-            (False, _) -> pure (call "dataInstD" (common <> [EList constructors, EList clauses]))
-            (True, [constructor']) -> pure (call "newtypeInstD" (common <> [constructor', EList clauses]))
-            (True, _) -> lift Nothing
-      | otherwise = lift Nothing
-    -- The overlap mode of an instance: no pragma, or one overlap pragma.
-    -- Other pragmas are outside the subset.
+    -- A data instance or a newtype instance.
+    dataFamilyInstance dataInstance = do
+      forall' <- forallBinders (R.dataFamilyInstForall dataInstance)
+      instanceHead <- quotedType dynamic binders (R.dataFamilyInstHead dataInstance)
+      kind <- traverse (quotedType dynamic binders) (R.dataFamilyInstKind dataInstance)
+      constructors <- mapM constructor (R.dataFamilyInstConstructors dataInstance)
+      clauses <- mapM derivingClause (R.dataFamilyInstDeriving dataInstance)
+      let common = [call "cxt" [EList []], forall', instanceHead, maybeExpression kind]
+      case (R.dataFamilyInstIsNewtype dataInstance, constructors) of
+        (False, _) -> pure (call "dataInstD" (common <> [EList constructors, EList clauses]))
+        (True, [constructor']) -> pure (call "newtypeInstD" (common <> [constructor', EList clauses]))
+        (True, _) -> notInSubset "a newtype instance with no constructor"
+    -- The overlap mode of an instance: no overlap pragma, or one overlap
+    -- pragma. Template Haskell has no syntax for the other pragmas of an
+    -- instance.
     instanceOverlap pragmas =
-      case map R.pragmaType pragmas of
+      case [overlap | R.PragmaInstanceOverlap overlap <- map R.pragmaType pragmas] of
         [] -> Just Nothing
-        [R.PragmaInstanceOverlap overlap] -> Just (Just (libraryConstructor (overlapConstructor overlap)))
+        [overlap] -> Just (Just (libraryConstructor (overlapConstructor overlap)))
         _ -> Nothing
     overlapConstructor overlap =
       case overlap of
@@ -1301,8 +1549,7 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
     typeHead binderHead =
       case binderHead of
         R.PrefixBinderHead name parameters -> (,) (binderName name) <$> mapM parameter parameters
-        R.InfixBinderHead left name right [] -> (\left' right' -> (binderName name, [left', right'])) <$> parameter left <*> parameter right
-        _ -> lift Nothing
+        R.InfixBinderHead left name right more -> (\left' right' more' -> (binderName name, left' : right' : more')) <$> parameter left <*> parameter right <*> mapM parameter more
     parameter tyVarBinder =
       case R.tyVarBinderKind tyVarBinder of
         Nothing -> pure (call "plainBndrTV" [name, visibility])
@@ -1318,11 +1565,16 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
     constructor dataCon =
       case dataCon of
         R.DataConSourceSpan _ inner -> constructor inner
-        R.PrefixCon [] [] name fields -> (\fields' -> call "normalC" [binderName name, EList fields']) <$> mapM field fields
-        R.InfixCon [] [] left name right -> (\left' right' -> call "infixC" [left', binderName name, right']) <$> field left <*> field right
-        R.RecordCon [] [] name fields -> (\fields' -> call "recC" [binderName name, EList (concat fields')]) <$> mapM recordField fields
+        -- A constructor with an existential forall or a context has the
+        -- form @ForallC@, as in GHC.
+        R.PrefixCon tyVarBinders context name fields -> existential tyVarBinders context ((\fields' -> call "normalC" [binderName name, EList fields']) <$> mapM field fields)
+        R.InfixCon tyVarBinders context left name right -> existential tyVarBinders context ((\left' right' -> call "infixC" [left', binderName name, right']) <$> field left <*> field right)
+        R.RecordCon tyVarBinders context name fields -> existential tyVarBinders context ((\fields' -> call "recC" [binderName name, EList (concat fields')]) <$> mapM recordField fields)
         R.GadtCon telescopes context names body -> gadtQuantified telescopes context (gadtBody names body)
-        _ -> lift Nothing
+        _ -> notInSubset ("the constructor " <> constructorText dataCon)
+    existential tyVarBinders context inner
+      | null tyVarBinders && null context = inner
+      | otherwise = quantifiedConstructor tyVarBinders context inner
     gadtBody names body =
       case body of
         R.GadtPrefixBody arguments result
@@ -1334,7 +1586,7 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
           fields' <- concat <$> mapM recordField fields
           result' <- quotedType dynamic binders result
           pure (call "recGadtC" [EList (map binderName names), EList fields', result'])
-        _ -> lift Nothing
+        _ -> notInSubset "a GADT constructor with a linear field"
     -- GHC gives a GADT constructor with an explicit forall or a context
     -- the form @ForallC@. The variables that the signature binds
     -- implicitly are not in the result, as in GHC.
@@ -1345,7 +1597,7 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         [] | null context -> inner
         [] -> quantifiedConstructor [] context inner
         [R.ForallTelescope ForallInvisible tyVarBinders] -> quantifiedConstructor tyVarBinders context inner
-        _ -> lift Nothing
+        _ -> notInSubset "a GADT constructor with more than one forall"
     quantifiedConstructor tyVarBinders context inner = do
       binders' <- mapM (quotedInvisibleBinder dynamic binders) tyVarBinders
       context' <- mapM (quotedType dynamic binders) context
@@ -1357,18 +1609,20 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
       | isNothing (R.fieldMultiplicity fieldDecl) = do
           field' <- field (R.fieldType fieldDecl)
           pure [call "varBangType" [binderName name, field'] | name <- R.fieldNames fieldDecl]
-      | otherwise = lift Nothing
-    -- A field type with its strictness. A field with an unpack pragma is
-    -- outside the subset.
-    field bangType'
-      | null (R.bangPragmas bangType') = do
-          ty <- quotedType dynamic binders (R.bangType bangType')
-          let strictness
-                | R.bangStrict bangType' = "sourceStrict"
-                | R.bangLazy bangType' = "sourceLazy"
-                | otherwise = "noSourceStrictness"
-          pure (call "bangType" [call "bang" [library "noSourceUnpackedness", library strictness], ty])
-      | otherwise = lift Nothing
+      | otherwise = notInSubset "a record field with a multiplicity"
+    -- A field type with its strictness and its unpack pragma.
+    field bangType' = do
+      ty <- quotedType dynamic binders (R.bangType bangType')
+      let strictness
+            | R.bangStrict bangType' = "sourceStrict"
+            | R.bangLazy bangType' = "sourceLazy"
+            | otherwise = "noSourceStrictness"
+          unpackedness =
+            case [kind | R.PragmaUnpack kind <- map R.pragmaType (R.bangPragmas bangType')] of
+              UnpackPragma : _ -> "sourceUnpack"
+              NoUnpackPragma : _ -> "sourceNoUnpack"
+              [] -> "noSourceUnpackedness"
+      pure (call "bangType" [call "bang" [library unpackedness, library strictness], ty])
     derivingClause clause' = do
       strategy <- traverse derivingStrategy (R.derivingStrategy clause')
       classes <- case R.derivingClasses clause' of
@@ -1390,8 +1644,9 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         R.InstanceItemTypeSig names ty -> signatures names ty
         R.InstanceItemDataFamilyInst dataInstance -> pure <$> dataFamilyInstance dataInstance
         R.InstanceItemTypeFamilyInst familyInstance -> pure <$> typeFamilyInstance familyInstance
-        R.InstanceItemPragma pragma -> pure <$> inlinePragma pragma
-        _ -> lift Nothing
+        R.InstanceItemPragma pragma -> inlinePragma pragma
+        R.InstanceItemFixity assoc namespace precedence operators -> fixity assoc namespace precedence operators
+        _ -> notInSubset ("the instance item " <> constructorText item)
     -- One signature for each name, with the same type.
     signatures names ty = do
       ty' <- quotedType dynamic binders ty
@@ -1409,7 +1664,7 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
           pattern'' <- quotedPattern dynamic binders pattern'
           (body, locals) <- rightSide rhs
           pure (call "valD" [pattern'', body, EList locals])
-        _ -> lift Nothing
+        _ -> notInSubset ("the binding " <> constructorText valueDecl)
     clause (R.Match _ _ patterns rhs) = do
       patterns' <- mapM (quotedPattern dynamic binders) patterns
       (body, locals) <- rightSide rhs
@@ -1417,18 +1672,64 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
     rightSide = quotedRhs dynamic binders
     binderName name = dynamicName (R.unqualifiedNameText name)
 
--- | The syntax tree of a literal pattern. A literal with an unboxed type
--- or a fractional literal is outside the subset.
-patternLiteral :: Literal -> Maybe Expr
-patternLiteral literal' =
+-- | The syntax tree of a literal pattern. When the flag is true, the
+-- literal is negative. A literal of a sized primitive type, as @1#Int8@,
+-- has no syntax tree in Template Haskell.
+patternLiteral :: Bool -> Literal -> Maybe Expr
+patternLiteral negative literal' =
   case literal' of
-    LitSourceSpan _ inner -> patternLiteral inner
-    LitInt number TInteger _ -> Just (pattern' "integerL" (integer number))
-    LitChar char source -> Just (pattern' "charL" (EChar char source))
-    LitString string _ -> Just (pattern' "stringL" (stringLiteral string))
+    LitSourceSpan _ inner -> patternLiteral negative inner
+    LitInt number TInteger _ -> Just (pattern' "integerL" (integer (sign number)))
+    LitInt number TIntHash _ -> Just (pattern' "intPrimL" (integer (sign number)))
+    LitInt number TWordHash _ | not negative -> Just (pattern' "wordPrimL" (integer number))
+    LitFloat value floatType source
+      | negative -> Just (pattern' (fractionalLiteralFunction floatType) (ENegate (rationalExpression value source)))
+      | otherwise -> Just (pattern' (fractionalLiteralFunction floatType) (rationalExpression value source))
+    LitChar char source | not negative -> Just (pattern' "charL" (EChar char source))
+    LitCharHash char _ | not negative -> Just (pattern' "charPrimL" (EChar char (T.pack (show char))))
+    LitString string _ | not negative -> Just (pattern' "stringL" (stringLiteral string))
+    LitStringHash string _ | not negative -> Just (pattern' "stringPrimL" (byteList string))
     _ -> Nothing
   where
+    sign number = if negative then negate number else number
     pattern' constructor value = call "litP" [call constructor [value]]
+
+-- | The function of the library that makes a literal of a fractional
+-- type.
+fractionalLiteralFunction :: FloatType -> Text
+fractionalLiteralFunction floatType =
+  case floatType of
+    TFractional -> "rationalL"
+    TFloatHash -> "floatPrimL"
+    TDoubleHash -> "doublePrimL"
+
+-- | An expression of the type @Rational@ with the value of a fractional
+-- literal. The source text of the literal has the exact value, with no
+-- suffix of a primitive literal.
+rationalExpression :: Rational -> Text -> Expr
+rationalExpression value source = EFloat value TFractional (T.dropWhileEnd (== '#') source)
+
+-- | The list of the bytes of a primitive string literal. The literal has
+-- one character for each byte.
+byteList :: Text -> Expr
+byteList = EList . map (integer . toInteger . fromEnum) . T.unpack
+
+-- | A non-empty list, as @NonEmpty@ of the base library.
+nonEmpty :: [Expr] -> Expr
+nonEmpty items =
+  case items of
+    first : rest -> EInfix first (mkName (Just quoteBaseAlias) NameConSym ":|") (EList rest)
+    [] -> EList []
+
+-- | The Template Haskell name of a built-in data constructor of a
+-- pattern, as 'builtinDataName' gives it.
+builtinConstructorName :: BuiltinCon -> Maybe Expr
+builtinConstructorName builtin =
+  case builtin of
+    BuiltinTuple Boxed size | size /= 1 -> Just (call "tupleDataName" [integer (toInteger size)])
+    BuiltinList -> Just (call "mkNameG_d" (map stringLiteral ["ghc-prim", "GHC.Types", "[]"]))
+    BuiltinCons -> Just (call "mkNameG_d" (map stringLiteral ["ghc-prim", "GHC.Types", ":"]))
+    _ -> Nothing
 
 -- | The Template Haskell name of a top-level term.
 globalName :: Name -> GlobalName -> Expr
@@ -1482,6 +1783,19 @@ integer number
 
 stringLiteral :: Text -> Expr
 stringLiteral string = EString string (T.pack (show (T.unpack string)))
+
+-- | The monad of the change of a quote body. The state has the parsed
+-- splice bodies of the quote. A construct outside the subset gives a
+-- description of the construct for the message of 'unsupportedQuote'.
+type QuoteM = StateT [Expr] (Either Text)
+
+-- | Stop the change of a quote at a construct outside the subset.
+notInSubset :: Text -> QuoteM value
+notInSubset = lift . Left
+
+-- | The name of the constructor of a syntax tree, for a message.
+constructorText :: (Show syntax) => syntax -> Text
+constructorText = T.pack . takeWhile (not . isSpace) . dropWhile (== '(') . show
 
 -- | An application of a function of the Template Haskell library.
 call :: Text -> [Expr] -> Expr

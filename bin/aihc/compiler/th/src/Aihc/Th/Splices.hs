@@ -127,6 +127,10 @@ data SpliceRequest = SpliceRequest
     -- package is only in the list when that module is in
     -- 'spliceRequestOwnModules'.
     spliceRequestImports :: ![ImportDecl],
+    -- | The name and the package id of each module that the source of the
+    -- module imports, in the order of the imports, with the implicit
+    -- import of the Prelude. The reply to @reifyModule@ has these modules.
+    spliceRequestModuleImports :: ![(Text, Text)],
     -- | Each source file of the package, by its path.
     spliceRequestPackageFiles :: !(Map FilePath PackageFile),
     -- | The name and the source file of each module of the package that the

@@ -138,6 +138,24 @@ declaration tree =
       items <- list members >>= fmap concat . mapM classItem
       pure (DeclClass (ClassDecl (if null context' then Nothing else Just context') (PrefixBinderHead className binders') dependencies' items))
     TreeNode "ForeignD" [foreign'] -> DeclForeign <$> foreignDeclaration foreign'
+    -- A @type data@ declaration has no context and no deriving clauses.
+    TreeNode "TypeDataD" [name, binders, kind, constructors] -> do
+      head' <- PrefixBinderHead <$> binderFromTree name <*> (list binders >>= mapM typeVariableBinder)
+      kind' <- optional typeFromTree kind
+      constructors' <- list constructors >>= mapM dataConstructor
+      pure (DeclTypeData (DataDecl Nothing head' [] kind' constructors' []))
+    TreeNode "DefaultD" [types] -> DeclDefault <$> (list types >>= mapM typeFromTree)
+    TreeNode "RoleAnnotD" [name, roles] -> (\name' roles' -> DeclRoleAnnotation (RoleAnnotation name' roles')) <$> binderFromTree name <*> (list roles >>= mapM role)
+    TreeNode "PatSynD" [name, arguments, direction, pattern'] -> do
+      name' <- binderFromTree name
+      arguments' <- patternSynonymArguments arguments
+      direction' <- patternSynonymDirection direction
+      pattern'' <- patternFromTree pattern'
+      pure (DeclPatSyn (PatSynDecl name' arguments' pattern'' direction'))
+    TreeNode "PatSynSigD" [name, signature] -> DeclPatSynSig . pure <$> binderFromTree name <*> typeFromTree signature
+    -- The name of an implicit parameter has no question mark in Template
+    -- Haskell. The surface syntax keeps the question mark.
+    TreeNode "ImplicitParamBindD" [TreeString name, value] -> (\value' -> DeclImplicitParam ("?" <> name) value' Nothing) <$> expression value
     _ -> unsupported "declaration" tree
   where
     -- The overlap mode of an instance becomes the pragma of the mode.
@@ -149,6 +167,25 @@ declaration tree =
         TreeNode "Incoherent" [] -> Right (pragma Incoherent "INCOHERENT")
         _ -> unsupported "overlap mode" mode
     pragma mode text = Pragma (PragmaInstanceOverlap mode) ("{-# " <> text <> " #-}")
+    role roleTree =
+      case roleTree of
+        TreeNode "NominalR" [] -> Right RoleNominal
+        TreeNode "RepresentationalR" [] -> Right RoleRepresentational
+        TreeNode "PhantomR" [] -> Right RolePhantom
+        TreeNode "InferR" [] -> Right RoleInfer
+        _ -> unsupported "role" roleTree
+    patternSynonymArguments arguments =
+      case arguments of
+        TreeNode "PrefixPatSyn" [names] -> PatSynPrefixArgs <$> (list names >>= mapM variableText)
+        TreeNode "InfixPatSyn" [left, right] -> PatSynInfixArgs <$> variableText left <*> variableText right
+        TreeNode "RecordPatSyn" [names] -> PatSynRecordArgs <$> (list names >>= mapM variableText)
+        _ -> unsupported "pattern synonym arguments" arguments
+    patternSynonymDirection direction =
+      case direction of
+        TreeNode "Unidir" [] -> Right PatSynUnidirectional
+        TreeNode "ImplBidir" [] -> Right PatSynBidirectional
+        TreeNode "ExplBidir" [clauses] -> PatSynExplicitBidirectional <$> (list clauses >>= mapM clause)
+        _ -> unsupported "pattern synonym direction" direction
     -- A pragma in an instance, such as @INLINE@, does not change the
     -- meaning of the instance. The conversion leaves it out.
     instanceItem item =
@@ -165,6 +202,7 @@ declaration tree =
             -- A value with a variable pattern is also a method binding.
             (DeclValue (FunctionBind _ matches), TreeNode "ValD" [TreeNode "VarP" [name], _, _]) -> (\binder -> [InstanceItemBind (FunctionBind binder matches)]) <$> methodBinder name
             (DeclValue binding, _) -> Right [InstanceItemBind binding]
+            (DeclFixity assoc namespace precedence operators, _) -> Right [InstanceItemFixity assoc namespace precedence operators]
             _ -> unsupported "instance member" item
     -- The binder of a method keeps the package and the module of a bound
     -- name in its text. The method name of such a binder does not have to
@@ -323,11 +361,13 @@ dataConstructor tree =
       binders' <- list binders >>= mapM typeVariableBinder
       context' <- list context >>= mapM typeFromTree
       inner' <- dataConstructor inner
+      -- A nested @ForallC@ adds its binders and its context after the
+      -- binders and the context of the outer one.
       case inner' of
-        PrefixCon [] [] name fields -> Right (PrefixCon binders' context' name fields)
-        InfixCon [] [] left name right -> Right (InfixCon binders' context' left name right)
-        RecordCon [] [] name fields -> Right (RecordCon binders' context' name fields)
-        GadtCon [] [] names body -> Right (GadtCon [ForallTelescope ForallInvisible binders' | not (null binders')] context' names body)
+        PrefixCon innerBinders innerContext name fields -> Right (PrefixCon (binders' <> innerBinders) (context' <> innerContext) name fields)
+        InfixCon innerBinders innerContext left name right -> Right (InfixCon (binders' <> innerBinders) (context' <> innerContext) left name right)
+        RecordCon innerBinders innerContext name fields -> Right (RecordCon (binders' <> innerBinders) (context' <> innerContext) name fields)
+        GadtCon telescopes innerContext names body -> Right (GadtCon ([ForallTelescope ForallInvisible binders' | not (null binders')] <> telescopes) (context' <> innerContext) names body)
         _ -> unsupported "nested constructor quantification" inner
     TreeNode "NormalC" [name, fields] -> PrefixCon [] [] <$> binderFromTree name <*> (list fields >>= mapM strictField)
     TreeNode "RecC" [name, fields] -> RecordCon [] [] <$> binderFromTree name <*> (list fields >>= mapM fieldDecl)
@@ -440,6 +480,21 @@ typeFromTree tree =
     (TreeNode "AppKindT" [inner, kind], arguments) -> foldl TApp <$> (TTypeApp <$> typeFromTree inner <*> typeFromTree kind) <*> mapM typeFromTree arguments
     (TreeNode "WildCardT" [], []) -> Right TWildcard
     (TreeNode "LitT" [value], []) -> TTypeLit <$> typeLiteral value
+    -- An unboxed tuple type and an unboxed sum type.
+    (TreeNode "UnboxedTupleT" [TreeInteger size], fields)
+      | toInteger (length fields) == size -> TTuple Unboxed Unpromoted <$> mapM typeFromTree fields
+      | otherwise -> foldl TApp (TBuiltinCon (BuiltinTuple Unboxed (fromInteger size)) Unpromoted) <$> mapM typeFromTree fields
+    (TreeNode "UnboxedSumT" [TreeInteger size], alternatives)
+      | toInteger (length alternatives) == size -> TUnboxedSum <$> mapM typeFromTree alternatives
+    -- A function type with a multiplicity, as @a %m -> b@.
+    (TreeNode "MulArrowT" [], [multiplicity, argument, result]) -> TFun . ArrowExplicit <$> typeFromTree multiplicity <*> typeFromTree argument <*> typeFromTree result
+    -- The name of an implicit parameter has no question mark in Template
+    -- Haskell.
+    (TreeNode "ImplicitParamT" [TreeString name, inner], []) -> TParen . TImplicitParam ("?" <> name) <$> typeFromTree inner
+    -- Template Haskell gives a chain of @UInfixT@ with no fixity, as a
+    -- chain of @UInfixE@. Name resolution gives the fixity to the chain.
+    (TreeNode "UInfixT" [_, _, _], arguments) -> foldl TApp <$> unresolvedTypeChain Unpromoted tree' <*> mapM typeFromTree arguments
+    (TreeNode "PromotedUInfixT" [_, _, _], arguments) -> foldl TApp <$> unresolvedTypeChain Promoted tree' <*> mapM typeFromTree arguments
     (TreeNode "ForallT" [binders, context, body], []) -> do
       binders' <- list binders >>= mapM typeVariableBinder
       context' <- list context >>= mapM typeFromTree
@@ -472,8 +527,37 @@ typeFromTree tree =
     (TreeNode "PromotedConsT" [], arguments) -> foldl TApp (TBuiltinCon BuiltinCons Promoted) <$> mapM typeFromTree arguments
     (TreeNode "PromotedTupleT" [TreeInteger size], arguments)
       | size >= 2 -> foldl TApp (TBuiltinCon (BuiltinTuple Boxed (fromInteger size)) Promoted) <$> mapM typeFromTree arguments
-    (other, _) -> unsupported "type" other
+    -- Each other head with arguments, as @_ a@ or @(forall a. f a) b@.
+    -- The head has parentheses, and the arguments apply to it.
+    (other, arguments@(_ : _)) -> foldl TApp . TParen <$> typeFromTree other <*> mapM typeFromTree arguments
+    (other, []) -> unsupported "type" other
   where
+    tree' = fst (typeApplication tree [])
+    -- The operands and the operators of a chain of @UInfixT@ or of
+    -- @PromotedUInfixT@, as a chain that nests on the right. The parser
+    -- gives a chain of type operators in this form, and name resolution
+    -- gives the fixity to it.
+    unresolvedTypeChain promotion chainTree = do
+      (first, rest) <- typeChain promotion chainTree
+      chainFrom promotion first rest
+    typeChain promotion chainTree =
+      case (promotion, chainTree) of
+        (Unpromoted, TreeNode "UInfixT" [left, operator, right]) -> chainParts promotion left operator right
+        (Promoted, TreeNode "PromotedUInfixT" [left, operator, right]) -> chainParts promotion left operator right
+        _ -> (\operand' -> (operand', [])) <$> typeFromTree chainTree
+    chainParts promotion left operator right = do
+      (leftFirst, leftRest) <- typeChain promotion left
+      (rightFirst, rightRest) <- typeChain promotion right
+      pure (leftFirst, leftRest <> ((operator, rightFirst) : rightRest))
+    chainFrom promotion left rest =
+      case rest of
+        [] -> Right left
+        (operator, right) : more -> do
+          right' <- chainFrom promotion right more
+          operator' <- nameFromTree operator
+          case nameType operator' of
+            NameVarId -> (\variable -> TApp (TApp (TVar variable) left) (TParen right')) <$> binderFromTree operator
+            _ -> Right (TInfix left operator' promotion right')
     equality = mkName Nothing NameVarSym "~"
     cons = mkName Nothing NameConSym ":"
     -- An operator with a variable name, as @a `f` b@, is a type variable.
@@ -552,8 +636,25 @@ expression tree =
     TreeNode "MDoE" [qualifier, statements] -> EDo <$> (list statements >>= mapM doStatement) <*> (maybe DoMdo DoQualifiedMdo <$> optional qualifierName qualifier)
     TreeNode "CompE" [statements] -> list statements >>= comprehension
     TreeNode "ArithSeqE" [range] -> EArithSeq <$> arithmeticSequence range
+    -- The alternative of an unboxed sum starts at 1 in Template Haskell
+    -- and at 0 in the surface syntax.
+    TreeNode "UnboxedSumE" [inner, TreeInteger alternativeIndex, TreeInteger arity]
+      | alternativeIndex >= 1 && alternativeIndex <= arity -> EUnboxedSum (fromInteger alternativeIndex - 1) (fromInteger arity) <$> expression inner
+    TreeNode "StaticE" [inner] -> EStatic <$> expression inner
+    TreeNode "LabelE" [TreeString label] -> Right (EOverloadedLabel label (labelText label))
+    -- The name of an implicit parameter has no question mark in Template
+    -- Haskell.
+    TreeNode "ImplicitParamVarE" [TreeString name] -> Right (EImplicitParam ("?" <> name))
+    TreeNode "TypeE" [ty] -> ETypeSyntax TypeSyntaxExplicitNamespace <$> typeFromTree ty
     _ -> unsupported "expression" tree
   where
+    -- The source text of an overloaded label. A label that is not an
+    -- identifier has the form of a string.
+    labelText label =
+      case T.uncons label of
+        Just (first, rest)
+          | (isAlpha first || first == '_') && T.all (\char -> isAlpha char || isDigit char || char `elem` ("_'" :: String)) rest -> "#" <> label
+        _ -> "#" <> T.pack (show (T.unpack label))
     -- The operands and the operators of a chain of @UInfixE@, in sequence.
     -- An operand that is not @UInfixE@ is not part of the chain.
     unresolvedChain chainTree =
@@ -711,6 +812,7 @@ patternFromTree tree =
       case (typeArguments', specialName name) of
         ([], Just special) -> specialPattern special fields'
         ([], Nothing) -> PCon <$> nameFromTree name <*> pure [] <*> pure fields'
+        (_, Nothing) -> PCon <$> nameFromTree name <*> mapM typeFromTree typeArguments' <*> pure fields'
         _ -> unsupported "pattern with type arguments" tree
     TreeNode "TupP" [fields] -> PTuple Boxed <$> (list fields >>= mapM patternFromTree)
     TreeNode "InfixP" [left, name, right] -> PInfix <$> patternFromTree left <*> nameFromTree name <*> patternFromTree right
@@ -738,8 +840,61 @@ patternFromTree tree =
       | number >= 0 -> Right (PLit (LitInt number TWordHash (T.pack (show number) <> "##")))
     TreeNode "LitP" [TreeNode "CharPrimL" [TreeChar char]] -> Right (PLit (LitCharHash char (T.pack (show char) <> "#")))
     TreeNode "LitP" [TreeNode "StringL" [TreeString string]] -> Right (PLit (LitString string (T.pack (show (T.unpack string)))))
+    TreeNode "LitP" [TreeNode "FloatPrimL" [ratio]] -> (\value -> PLit (LitFloat value TFloatHash (primitiveRationalText value "#"))) <$> rationalFromTree ratio
+    TreeNode "LitP" [TreeNode "DoublePrimL" [ratio]] -> (\value -> PLit (LitFloat value TDoubleHash (primitiveRationalText value "##"))) <$> rationalFromTree ratio
+    TreeNode "LitP" [TreeNode "StringPrimL" [elements]] -> do
+      codes <- list elements >>= mapM byteCode
+      let bytes = T.pack (map toEnum codes)
+      Right (PLit (LitStringHash bytes (T.pack (show (T.unpack bytes)) <> "#")))
+    TreeNode "LitP" [TreeNode "BytesPrimL" [TreeNode "Bytes" [TreeString bytes]]] -> Right (PLit (LitStringHash bytes (T.pack (show (T.unpack bytes)) <> "#")))
+    TreeNode "UnboxedTupP" [fields] -> PTuple Unboxed <$> (list fields >>= mapM patternFromTree)
+    -- The alternative of an unboxed sum starts at 1 in Template Haskell
+    -- and at 0 in the surface syntax.
+    TreeNode "UnboxedSumP" [inner, TreeInteger alternative, TreeInteger arity]
+      | alternative >= 1 && alternative <= arity -> PUnboxedSum (fromInteger alternative - 1) (fromInteger arity) <$> patternFromTree inner
+    -- A chain of @UInfixP@ has no fixity, as a chain of @UInfixE@. Name
+    -- resolution gives the fixity to the chain.
+    TreeNode "UInfixP" [_, _, _] -> do
+      (first, rest) <- unresolvedChain tree
+      pure (foldl (\left (name, right) -> PInfix left name right) first rest)
+    TreeNode "TypeP" [ty] -> PTypeSyntax TypeSyntaxExplicitNamespace <$> typeFromTree ty
+    -- An invisible type pattern @\@a@ binds a type variable.
+    TreeNode "InvisP" [ty] -> PTypeBinder <$> invisibleBinder ty
+    TreeNode "OrP" [TreeNode ":|" [first, rest]] -> (\first' rest' -> POr (first' : rest')) <$> patternFromTree first <*> (list rest >>= mapM patternFromTree)
     _ -> unsupported "pattern" tree
   where
+    primitiveRationalText value suffix = (if value < 0 then "-" else "") <> rationalText (abs value) <> suffix
+    unresolvedChain chainTree =
+      case chainTree of
+        TreeNode "UInfixP" [left, name, right] -> do
+          (leftFirst, leftRest) <- unresolvedChain left
+          name' <- nameFromTree name
+          (rightFirst, rightRest) <- unresolvedChain right
+          pure (leftFirst, leftRest <> ((name', rightFirst) : rightRest))
+        -- An operand that is not in the chain has parentheses only when
+        -- it is an infix pattern, as for @UInfixE@.
+        _ ->
+          ( \operand' -> case operand' of
+              PInfix {} -> (PParen operand', [])
+              _ -> (operand', [])
+          )
+            <$> patternFromTree chainTree
+    invisibleBinder ty =
+      case ty of
+        TreeNode "VarT" [name] -> binder name Nothing
+        TreeNode "SigT" [TreeNode "VarT" [name], kind] -> typeFromTree kind >>= binder name . Just
+        TreeNode "ParensT" [inner] -> invisibleBinder inner
+        _ -> unsupported "invisible type pattern" ty
+    binder name kind = do
+      variable <- binderFromTree name
+      pure
+        TyVarBinder
+          { tyVarBinderSourceSpan = noSourceSpan,
+            tyVarBinderName = unqualifiedNameText variable,
+            tyVarBinderKind = kind,
+            tyVarBinderSpecificity = TyVarBSpecified,
+            tyVarBinderVisibility = TyVarBInvisible
+          }
     field fieldTree =
       case fieldTree of
         TreeNode "(,)" [name, value] -> (\name' value' -> RecordField name' value' False) <$> nameFromTree name <*> patternFromTree value
@@ -800,6 +955,10 @@ nameFromTree tree =
             -- has a character that a source name cannot have at that
             -- position, so the name is different from each source name.
             TreeNode "NameU" [TreeInteger unique] -> Right (mkName Nothing (occurrenceType occurrence) (occurrence <> "#u" <> T.pack (show unique)))
+            -- A local name of the compiler, as GHC gives it, is unique in
+            -- the same way. Its text has a different mark, so it is
+            -- different from each unique name.
+            TreeNode "NameL" [TreeInteger unique] -> Right (mkName Nothing (occurrenceType occurrence) (occurrence <> "#l" <> T.pack (show unique)))
             -- A field name, as from @mkNameG_fld@, has the name of its
             -- parent. A field selector is a term of its module, so the
             -- parent is not necessary.
