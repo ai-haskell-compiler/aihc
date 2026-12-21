@@ -29,7 +29,7 @@ import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 
-solvePatternBranch :: Maybe SourceSpan -> PatternCheck -> TcType -> [Ct] -> TcM [Ct]
+solvePatternBranch :: Maybe SourceSpan -> PatternCheck -> TcType -> WantedConstraints -> TcM WantedConstraints
 solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
   | null (pcGivenCts patternCheck) && null (pcSkolems patternCheck) =
       pure (pcWantedCts patternCheck <> bodyWanteds)
@@ -55,13 +55,19 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
           leavingMetas = outerMetas <> termMetas
       (leaving, staying) <-
         if givesEquality && not (null leavingMetas)
-          then partitionLeaving resultMetas binderMetas termMetas bodyWanteds
-          else pure ([], bodyWanteds)
+          then partitionLeaving resultMetas binderMetas termMetas (wcSimple bodyWanteds)
+          else pure ([], wcSimple bodyWanteds)
+      -- The caller checks the branch at a level of its own (see
+      -- 'pushTcLevel'), and the implication has that level.
+      level <- getTcLevel
       let implication =
             Implication
-              { implSkols = pcSkolems patternCheck,
-                implGivenCts = givens,
-                implWantedCts = pcWantedCts patternCheck <> staying
+              { implLevel = level,
+                implSkolems = pcSkolems patternCheck,
+                implGivens = givens,
+                implWanted = pcWantedCts patternCheck <> bodyWanteds {wcSimple = staying},
+                implStatus = Unsolved,
+                implSpan = sourceSpan
               }
           -- A wanted that leaves keeps the skolems of the branch. The
           -- enclosing scope must not give them to a meta variable.
@@ -84,7 +90,7 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
       -- The wanteds that wait on the enclosing scope continue outward. A
       -- deferred equality that the solve tried again and that is still
       -- stuck is in the residual, not in the inert set.
-      pure (map withGivens leaving <> srResidual final <> inertDicts (srInerts final))
+      pure (simpleWanteds (map withGivens leaving <> srResidual final <> inertDicts (srInerts final)))
   where
     skolems = pcSkolems patternCheck
     -- The meta variables of the monomorphic local binders in scope. As in
@@ -170,7 +176,7 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
       -- of the enclosing scope. In @\(Some (Val tp v)) -> case eqTy tp
       -- headTp of Just Refl -> pure v@, the inner given @x1 ~ x@ gives the
       -- result type @x@ in place of the skolem @x1@ of the lambda pattern.
-      substitution <- skolemSubstitution skolems (givens <> concatMap ctBranchGivens (implWantedCts implication))
+      substitution <- skolemSubstitution skolems (givens <> concatMap ctBranchGivens (wcSimple (implWanted implication)))
       escapingType <- zonkType branchResultType
       let target = applySubst substitution escapingType
           -- The first solve can make fresh meta variables, for example

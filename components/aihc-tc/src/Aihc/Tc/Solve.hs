@@ -15,6 +15,7 @@
 module Aihc.Tc.Solve
   ( solveConstraints,
     solveWithImpls,
+    solveWanteds,
     SolveResult (..),
   )
 where
@@ -57,6 +58,10 @@ data SolveResult = SolveResult
 solveConstraints :: [Ct] -> TcM SolveResult
 solveConstraints wanteds = solveWithImpls wanteds []
 
+-- | Solve wanted constraints with the implications that they hold.
+solveWanteds :: WantedConstraints -> TcM SolveResult
+solveWanteds wanteds = solveWithImpls (wcSimple wanteds) (wcImplications wanteds)
+
 -- | Solve wanted constraints together with implication constraints.
 solveWithImpls :: [Ct] -> [Implication] -> TcM SolveResult
 solveWithImpls wanteds impls = do
@@ -97,8 +102,8 @@ solveLoop wl inerts = case popWork wl of
     -- A wanted that is stuck on a meta variable of the enclosing scope waits
     -- in the inert set for the enclosing solve. It keeps the givens of the
     -- implication for the time when the variable gets its solution.
-    deferred <- solveImplication impl
-    solveLoop wl' (foldr (addInertDict . withBranchGivens impl) inerts deferred)
+    solved <- solveImplication impl
+    solveLoop wl' (foldr (addInertDict . withBranchGivens impl) inerts (wcSimple (implWanted solved)))
 
 improveDictionaries :: InertSet -> TcM SolveResult
 improveDictionaries inerts = do
@@ -440,21 +445,23 @@ processEq (wl, inerts) ct = do
 -- The implication's given constraints (from GADT pattern matches) are
 -- canonicalized into atomic equalities, which are then used as rewrite
 -- rules to solve the implication's wanted constraints.
--- | Solve the wanteds of an implication. The result holds the dictionary
--- wanteds that are stuck on a meta variable of the enclosing scope and do
--- not mention a skolem of the implication.
-solveImplication :: Implication -> TcM [Ct]
+--
+-- The wanteds of the result are the dictionary wanteds that are stuck on
+-- a meta variable of the enclosing scope and do not mention a skolem of
+-- the implication. If no wanted stays, the status of the result is
+-- 'Solved'.
+solveImplication :: Implication -> TcM Implication
 solveImplication impl = do
   outerPredicates <- getGivenPredicates
-  let rawGivens = implGivenCts impl
-      wanteds = implWantedCts impl
+  let rawGivens = implGivens impl
+      wanteds = wcSimple (implWanted impl)
       givenPredicates = outerPredicates <> map ctPred rawGivens
   -- Canonicalize the given equalities by structural decomposition.
   givenEqs <- concat <$> mapM canonicalizeGiven rawGivens
   -- Equalities refine the types mentioned by dictionary wanteds, so preserve
   -- the main worklist's equality-before-dictionary ordering inside branches.
   let (equalityWanteds, dictionaryWanteds) = partitionWanteds wanteds
-      skolems = implSkols impl
+      skolems = implSkolems impl
   -- Improvement computes the kinds of the wanteds. A given of the branch,
   -- such as the @k ~ Type@ of a match on @HRefl@, can be necessary for
   -- these kinds, so the givens must be in scope.
@@ -484,7 +491,19 @@ solveImplication impl = do
   unless (null implicitWanteds) $
     withGivenPredicates givenPredicates (improveImplicationWanteds givenPredicates otherWanteds)
   deferredDictionaries <- concat <$> mapM (solveWantedWithGivens skolems givenPredicates givenEqs) otherWanteds
-  pure (deferredEqualities <> deferredImplicits <> deferredDictionaries)
+  -- An inner implication sees the givens of this implication. A wanted
+  -- that leaves it keeps its givens, as in 'solveLoop'.
+  deferredInner <-
+    concat
+      <$> mapM
+        (\inner -> map (withBranchGivens inner) . wcSimple . implWanted <$> withGivenPredicates givenPredicates (solveImplication inner))
+        (wcImplications (implWanted impl))
+  let deferred = deferredEqualities <> deferredImplicits <> deferredDictionaries <> deferredInner
+  pure
+    impl
+      { implWanted = simpleWanteds deferred,
+        implStatus = if null deferred then Solved else Unsolved
+      }
   where
     isImplicitParameter ct = case ctPred ct of
       IParamPred {} -> True
@@ -492,7 +511,7 @@ solveImplication impl = do
 
 -- | A wanted that leaves an implication keeps the givens of it.
 withBranchGivens :: Implication -> Ct -> Ct
-withBranchGivens impl ct = ct {ctBranchGivens = implGivenCts impl <> ctBranchGivens ct}
+withBranchGivens impl ct = ct {ctBranchGivens = implGivens impl <> ctBranchGivens ct}
 
 -- | Improve the dictionary wanteds of a branch from the givens of the
 -- branch until improvement solves no further meta variable.
