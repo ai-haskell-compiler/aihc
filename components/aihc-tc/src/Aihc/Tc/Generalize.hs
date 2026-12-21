@@ -9,7 +9,6 @@ module Aihc.Tc.Generalize
     generalizeAndCommitWithInterior,
     generalizeGroupAndCommit,
     GroupQuantification (..),
-    environmentMetaVars,
     collectMetaVars,
     predMetaVars,
     substMetasPred,
@@ -19,11 +18,10 @@ module Aihc.Tc.Generalize
 where
 
 import Aihc.Tc.Kind (defaultKindMetas, deferKindMetas)
-import Aihc.Tc.Monad (TcBinder (..), TcM, deferKindMeta, forgetSettledMetaTerms, freshSkolemTv, getKinds, getMetaTermEnv, getPolyKinds, isOuterMeta, readMetaTv, readMetaTvKind, writeMetaTv)
+import Aihc.Tc.Monad (TcM, deferKindMeta, freshSkolemTv, getKinds, getPolyKinds, isOuterMeta, readMetaTv, readMetaTvKind, writeMetaTv)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Control.Monad (filterM, forM, forM_, void, when)
-import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -278,16 +276,6 @@ reachableMetaVars = go Set.empty []
           kind <- zonkType =<< readMetaTvKind unique
           go (Set.insert unique seen) (unique : found) (collectMetaVars kind ++ rest)
 
--- | Meta-variables that the environment mentions. A check of a skolem
--- escape uses them. Generalization uses the levels instead (see
--- 'TcLevel').
-environmentMetaVars :: TcM [Unique]
-environmentMetaVars = do
-  env <- getMetaTermEnv
-  found <- mapM (\(key, binder) -> (key,) <$> binderMetaVars binder) (Map.toList env)
-  forgetSettledMetaTerms [key | (key, []) <- found]
-  pure (nubOrd (concatMap snd found))
-
 -- | Collect free meta-variable uniques from a type.
 collectMetaVars :: TcType -> [Unique]
 collectMetaVars (TcMetaTv u) = [u]
@@ -426,20 +414,6 @@ zonkPred (QuantifiedPred variables antecedents consequent) =
     <*> zonkPred consequent
   where
     zonkVariable variable = setTyVarKind <$> zonkType (tvKind variable) <*> pure variable
-
--- | The meta-variables of one binder after zonking. Zonking only replaces
--- meta-variables, so a binder without any needs no zonk. Most binders in the
--- environment are closed top-level schemes.
-binderMetaVars :: TcBinder -> TcM [Unique]
-binderMetaVars (TcIdBinder (ForAll _ preds ty) _)
-  | not (typeMentionsMeta ty) && not (any predicateMentionsMeta preds) = pure []
-  | otherwise = do
-      ty' <- zonkType ty
-      preds' <- mapM zonkPred preds
-      pure (collectMetaVars ty' ++ concatMap predMetaVars preds')
-binderMetaVars (TcMonoIdBinder ty)
-  | not (typeMentionsMeta ty) = pure []
-  | otherwise = collectMetaVars <$> zonkType ty
 
 -- | Remove duplicates from a list, and keep the first occurrence of each value.
 nubOrd :: (Ord a) => [a] -> [a]
