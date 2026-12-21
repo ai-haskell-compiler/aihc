@@ -3,6 +3,7 @@
 {-# LANGUAGE GHCForeignImportPrim #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE PolyKinds #-}
+{-# LANGUAGE RoleAnnotations #-}
 {-# LANGUAGE StandaloneKindSignatures #-}
 {-# LANGUAGE UnboxedTuples #-}
 
@@ -711,11 +712,15 @@ data Double#
 type State# :: Type -> TYPE ('TupleRep '[])
 data State# s
 
+type role State# nominal
+
 type Addr# :: TYPE 'AddrRep
 data Addr#
 
 type Array# :: forall (l :: Levity). TYPE ('BoxedRep l) -> UnliftedType
 data Array# a
+
+type role Array# representational
 
 type Compact# :: UnliftedType
 data Compact#
@@ -726,23 +731,37 @@ data ByteArray#
 type MutableArray# :: forall (l :: Levity). Type -> TYPE ('BoxedRep l) -> UnliftedType
 data MutableArray# d a
 
+type role MutableArray# nominal representational
+
 type SmallArray# :: forall (l :: Levity). TYPE ('BoxedRep l) -> UnliftedType
 data SmallArray# a
+
+type role SmallArray# representational
 
 type SmallMutableArray# :: forall (l :: Levity). Type -> TYPE ('BoxedRep l) -> UnliftedType
 data SmallMutableArray# d a
 
+type role SmallMutableArray# nominal representational
+
 type MutableByteArray# :: Type -> UnliftedType
 data MutableByteArray# d
+
+type role MutableByteArray# nominal
 
 type MVar# :: forall (l :: Levity). Type -> TYPE ('BoxedRep l) -> UnliftedType
 data MVar# d a
 
+type role MVar# nominal representational
+
 type MutVar# :: forall (l :: Levity). Type -> TYPE ('BoxedRep l) -> UnliftedType
 data MutVar# d a
 
+type role MutVar# nominal representational
+
 type TVar# :: Type -> Type -> UnliftedType
 data TVar# d a
+
+type role TVar# nominal representational
 
 type ThreadId# :: UnliftedType
 data ThreadId#
@@ -753,6 +772,8 @@ data StableName# a
 type PromptTag# :: Type -> UnliftedType
 data PromptTag# a
 
+type role PromptTag# representational
+
 -- | The part of a continuation that 'control0#' captured: the frames between
 -- the call and the prompt it aborted to. Only 'aihcResume#' consumes it, so
 -- the type is private to this module.
@@ -761,6 +782,8 @@ data AihcContinuation#
 
 type StablePtr# :: Type -> TYPE 'AddrRep
 data StablePtr# a
+
+type role StablePtr# representational
 
 type RealWorld :: Type
 data RealWorld
@@ -2196,6 +2219,8 @@ foreign import prim stmActive# :: State# RealWorld -> (# State# RealWorld, Int# 
 -- docs/aihc-manual/src/developers/weak-pointers.md.
 type Weak# :: forall (l :: Levity). TYPE ('BoxedRep l) -> UnliftedType
 data Weak# a
+
+type role Weak# representational
 
 -- | The run-time object of a 'Weak#'. The value has the type 'Any', thus a
 -- lifted value and an unlifted value use the same object. The functions

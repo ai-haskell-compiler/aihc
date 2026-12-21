@@ -59,7 +59,7 @@ import Aihc.Tc
     tyConName,
   )
 import Aihc.Tc.Annotations (TcForeignAbiType (..), TcForeignCApi (..), TcForeignCApiKind (..), TcForeignEffect (..), TcForeignImportAnnotation (..), TcForeignImportInfo (..), TcForeignMarshal (..), TcForeignSafety (..), TcForeignTarget (..))
-import Aihc.Tc.Env (CType (..), PatSynDirection (..), PatSynInfo (..), TypeSynonymInfo (..))
+import Aihc.Tc.Env (CType (..), PatSynDirection (..), PatSynInfo (..), Role (..), TypeSynonymInfo (..))
 import Aihc.Tc.Types (Exact (..), TyLit (..), mkTyConWithNamespace, mkTyVarId, setTyConKeepsKindArguments, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
 import Control.Monad (replicateM, unless, when, (<$!>))
 import Data.Array (Array, listArray, (!))
@@ -717,7 +717,7 @@ getTypeSynonymInfo :: PartTable -> Get.Get TypeSynonymInfo
 getTypeSynonymInfo table = expectArray 2 >> (TypeSynonymInfo <$!> getList (getTyVar table) <*!> getMaybe (getType table))
 
 putDataTypeInfo :: PartIndex -> DataTypeInfo -> Builder.Builder
-putDataTypeInfo table info = cborArray 9 <> cborText (dtiName info) <> putTyCon table (dtiTyCon info) <> encodeList (putTyVar table) (dtiTyVars info) <> putType table (dtiResultKind info) <> putTyConFlavor (dtiFlavor info) <> encodeList (putDataConInfo table) (dtiConstructors info) <> encodeList putBool (dtiNominalRoles info) <> putMaybe putCType (dtiCType info) <> putBool (dtiTypeData info)
+putDataTypeInfo table info = cborArray 9 <> cborText (dtiName info) <> putTyCon table (dtiTyCon info) <> encodeList (putTyVar table) (dtiTyVars info) <> putType table (dtiResultKind info) <> putTyConFlavor (dtiFlavor info) <> encodeList (putDataConInfo table) (dtiConstructors info) <> encodeList (putMaybe putRole) (dtiAnnotatedRoles info) <> putMaybe putCType (dtiCType info) <> putBool (dtiTypeData info)
 
 getDataTypeInfo :: PartTable -> Get.Get DataTypeInfo
 getDataTypeInfo table = do
@@ -728,10 +728,10 @@ getDataTypeInfo table = do
   dtiResultKind <- getType table
   dtiFlavor <- getTyConFlavor
   dtiConstructors <- getList (getDataConInfo table)
-  dtiNominalRoles <- getList getBool
+  dtiAnnotatedRoles <- getList (getMaybe getRole)
   dtiCType <- getMaybe getCType
   dtiTypeData <- getBool
-  pure DataTypeInfo {dtiName, dtiTyCon, dtiTyVars, dtiResultKind, dtiFlavor, dtiConstructors, dtiNominalRoles, dtiCType, dtiTypeData}
+  pure DataTypeInfo {dtiName, dtiTyCon, dtiTyVars, dtiResultKind, dtiFlavor, dtiConstructors, dtiAnnotatedRoles, dtiCType, dtiTypeData}
 
 putDataConInfo :: PartIndex -> DataConInfo -> Builder.Builder
 putDataConInfo table info =
@@ -1004,6 +1004,15 @@ putTyConFlavor flavor = cborWord $ case flavor of
   NewtypeTyCon -> 3
   SynonymTyCon -> 4
   TypeFamilyTyCon -> 5
+
+putRole :: Role -> Builder.Builder
+putRole role = cborWord $ case role of
+  NominalRole -> 0
+  RepresentationalRole -> 1
+  PhantomRole -> 2
+
+getRole :: Get.Get Role
+getRole = getTagged "role" [(0, NominalRole), (1, RepresentationalRole), (2, PhantomRole)]
 
 getTyConFlavor :: Get.Get TyConFlavor
 getTyConFlavor = getTagged "type constructor flavor" [(0, ClassTyCon), (1, DataTyCon), (2, DataFamilyTyCon), (3, NewtypeTyCon), (4, SynonymTyCon), (5, TypeFamilyTyCon)]

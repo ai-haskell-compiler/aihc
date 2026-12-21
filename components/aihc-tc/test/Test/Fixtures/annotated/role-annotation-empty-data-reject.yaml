@@ -1,0 +1,21 @@
+extensions:
+- RoleAnnotations
+- MagicHash
+modules:
+- |
+  {-# LANGUAGE RoleAnnotations, MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  -- Without the annotation, the parameter of this empty type is phantom.
+  data Token a
+  type role Token representational
+  data Apple = Apple
+  data Pear = Pear
+  changeToken :: Token Apple -> Token Pear
+  changeToken = coerce
+typechecks: [false]
+reason: a representational role annotation stops the phantom role of an empty data type
+status: pass
