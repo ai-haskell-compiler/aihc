@@ -88,6 +88,8 @@
      obj ID KIND N V...
      obj ID mvar full V|empty readers N (hT fF)... takers N (hT fF)...
                           putters N (hT fF V)...
+     young hT fF [V]      a waiter of the MVar above is in a young
+                          generation: thread T, frame F, and the offered value
      obj ID thread KIND FN CONT [VALUE]
      age ID G             object ID lives in generation G
      stack hT top fF|n    a live stack, followed by its frames from the top
@@ -790,6 +792,28 @@ static void print_waiters(const AihcMVarWaiter *waiter, int with_value) {
   }
 }
 
+static unsigned generation_of_address(const void *address);
+
+/* Print each waiter of a list that is in a young generation. The snapshot
+   of a gen2 cycle scans each young object as a root, also a dead one. Thus
+   the cycle keeps what a young waiter names. A waiter has no identity, so
+   the model cannot know its generation without this line. */
+static void print_young_waiters(const AihcMVarWaiter *waiter, int with_value) {
+  for (const AihcMVarWaiter *cursor = waiter; cursor != NULL;
+       cursor = cursor->next) {
+    if (generation_of_address(cursor) >= 2) {
+      continue;
+    }
+    printf("young");
+    print_pointer((AihcSlot)(uintptr_t)cursor->thread);
+    print_pointer((AihcSlot)(uintptr_t)cursor->continuation);
+    if (with_value) {
+      print_pointer(cursor->value);
+    }
+    printf("\n");
+  }
+}
+
 /* The identity of a filler piece. No entry has it. */
 #define FILLER_IDENTITY UINTPTR_MAX
 
@@ -858,6 +882,9 @@ static void print_object(AihcValue *object) {
     printf(" putters");
     print_waiters(mvar->putters_head, 1);
     printf("\n");
+    print_young_waiters(mvar->readers_head, 0);
+    print_young_waiters(mvar->takers_head, 0);
+    print_young_waiters(mvar->putters_head, 1);
     return;
   }
   if (kind == AIHC_OBJECT_THREAD) {
