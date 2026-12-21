@@ -147,6 +147,8 @@ module Aihc.Tc.Monad
     recordGivenReductions,
     recordSolvedDict,
     isFailedDict,
+    isFailedGivenProof,
+    recordFailedGivenProof,
     recordFailedDict,
     clearFailedDicts,
     recordReductionOverflow,
@@ -671,6 +673,11 @@ data TcState = TcState
     -- | The failed class wanteds of the current top-level solve, by their
     -- givens and their predicate. See 'isFailedDict'.
     tcsFailedDicts :: !(Set ([Pred], Pred)),
+    -- | The equalities that the congruence solver did not prove from given
+    -- equalities in the current declaration. Each key holds the two sides
+    -- of each given equality, then the two sides of the wanted, all
+    -- zonked. See 'isFailedGivenProof'.
+    tcsFailedGivenProofs :: !(Set (Exact [TcType])),
     -- | Solutions for meta (unification) variables.
     tcsMetaSolutions :: !(IntMap TcType),
     -- | Meta-variables that can default to 'Type' at a kind boundary.
@@ -804,6 +811,7 @@ initTcState =
       tcsSettledTypes = Map.empty,
       tcsKindArgumentsRecords = Map.empty,
       tcsFailedDicts = Set.empty,
+      tcsFailedGivenProofs = Set.empty,
       tcsMetaSolutions = IntMap.empty,
       tcsTrackedKindMetas = IntSet.empty,
       tcsMetaKinds = IntMap.empty,
@@ -930,9 +938,10 @@ reductionOverflowed predicate = lift $ gets ((predicate `elem`) . tcsReductionOv
 
 -- | Give the next declaration the full fuel of functional dependency
 -- improvements, and forget a reduction overflow, the solved
--- dictionaries, and the given reductions of an earlier declaration.
+-- dictionaries, the given reductions, and the failed given proofs of an
+-- earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = lift $ modify' (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = lift $ modify' (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsFailedGivenProofs = Set.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1042,6 +1051,23 @@ isFailedDict givens predicate = lift $ gets (Set.member (givens, predicate) . tc
 recordFailedDict :: [Pred] -> Pred -> TcM ()
 recordFailedDict givens predicate =
   lift $ modify' (\s -> s {tcsFailedDicts = Set.insert (givens, predicate) (tcsFailedDicts s)})
+
+-- | Whether the congruence solver did not prove the same equality from the
+-- same given equalities before, in the current declaration. The key has
+-- the zonked types. A meta variable in the key is thus still open, and the
+-- proof attempt gives the same result again. The key starts with the two
+-- sides of the wanted, because most keys have the same givens.
+--
+-- The solver tries a wanted again in each round, and a failed attempt is
+-- costly: in @matrixMatrix@ of @lapack@, each one adds the family
+-- reductions of hundreds of types.
+isFailedGivenProof :: [TcType] -> TcM Bool
+isFailedGivenProof key = lift $ gets (Set.member (Exact key) . tcsFailedGivenProofs)
+
+-- | Record a failed proof for 'isFailedGivenProof'.
+recordFailedGivenProof :: [TcType] -> TcM ()
+recordFailedGivenProof key =
+  lift $ modify' (\s -> s {tcsFailedGivenProofs = Set.insert (Exact key) (tcsFailedGivenProofs s)})
 
 -- | Forget all failed class wanteds.
 clearFailedDicts :: TcM ()

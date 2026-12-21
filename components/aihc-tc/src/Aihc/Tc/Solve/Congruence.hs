@@ -30,9 +30,10 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
+import Data.Ord (comparing)
 import Data.Set qualified as Set
 
 -- | The vertices are types up to the kinds of their variable occurrences:
@@ -87,24 +88,52 @@ proveFromEqualities equalities left right = do
         Just firstProof -> fmap (firstProof,) <$> proveFromEqualities equalities secondLeft secondRight
 
 proveFromEqualitiesDirect :: [(TcType, TcType, Coercion)] -> TcType -> TcType -> TcM (Maybe Coercion)
-proveFromEqualitiesDirect equalities left right
+proveFromEqualitiesDirect written left right
   | sameType left right = pure (Just (Refl (reflexiveWitness left right)))
-  | null equalities = pure Nothing
+  | null written = pure Nothing
   | otherwise = do
       state <- lift get
+      family <- isTypeFamilyTyCon
       let rigid tyCon = case tciFlavor <$> stateTyCon (tyConKey tyCon) state of
             Just DataTyCon -> True
             Just NewtypeTyCon -> True
             Just ClassTyCon -> True
+            Just DataFamilyTyCon -> True
             _ -> False
           others = concat [[a, b] | (a, b, _) <- equalities]
+          open meta = isNothing <$> readMetaTv meta
           isolatedIn side other = do
-            let candidates = [meta | meta <- rigidMetas rigid side, not (any (typeMentionsMetaUnique meta) (other : others))]
-            or <$> mapM (fmap (maybe True (const False)) . readMetaTv) candidates
+            let (metas, applications) = rigidMetas rigid family side
+                alone meta = not (any (typeMentionsMetaUnique meta) (other : others))
+            openMeta <- or <$> mapM open (filter alone metas)
+            if openMeta
+              then pure True
+              else
+                or
+                  <$> mapM
+                    ( \(application, arguments) -> do
+                        allOpen <- and <$> mapM open arguments
+                        if not allOpen || not (any alone arguments)
+                          then pure False
+                          else sameType application <$> reduceTypeFamilies application
+                    )
+                    applications
       leftIsolated <- isolatedIn left right
       rightIsolated <- isolatedIn right left
-      if leftIsolated || rightIsolated then pure Nothing else prove
+      if leftIsolated || rightIsolated then pure Nothing else remembered
   where
+    equalities = distinctEqualities written
+    -- The solver tries a wanted again in each round. See
+    -- 'isFailedGivenProof'.
+    remembered = do
+      key <- traverse zonkType (left : right : concat [[a, b] | (a, b, _) <- equalities])
+      failed <- isFailedGivenProof key
+      if failed
+        then pure Nothing
+        else do
+          result <- prove
+          when (isNothing result) (recordFailedGivenProof key)
+          pure result
     prove = do
       -- Taking a function type apart names the arrow, so the constructor
       -- has to be declared even though no source syntax mentioned it.
@@ -117,44 +146,10 @@ proveFromEqualitiesDirect equalities left right
       let kindRewrites = [(a, b) | (a, b, _) <- equalities] <> kindEqualities
       let context = KindContext kinds kindEnv Nothing
       closed <- closeWithProjections context vertices graph
-      let closedComponents = components closed
-      case connectedProof closed closedComponents left right of
+      case connectedProof closed (components closed) left right of
         Just proof -> pure (Just proof)
         Nothing -> do
-          -- The closure can find an equality of a variable that no given
-          -- states as written. A GADT match gives @L r ~ L (M t)@, and the
-          -- closure takes it apart to @r ~ M t@. Such an equality also
-          -- rewrites a family argument: @Snd r@ becomes @Snd (M t)@, which
-          -- reduces to @t@.
-          let derived =
-                [ (variable, other, proof)
-                | variable@(TcTyVar _) <- vertices,
-                  other <- vertices,
-                  not (isVariable other),
-                  Just proof <- [componentProof closedComponents variable other]
-                ]
-              isVariable ty = case ty of
-                TcTyVar _ -> True
-                _ -> False
-          -- The reductions of a subterm depend only on the rules and the
-          -- subterm. Without meta variables, they are the same for each
-          -- wanted that the solver proves from these givens.
-          let rules = equalities <> derived
-              cacheable = not (any (\(a, b, _) -> typeMentionsMeta a || typeMentionsMeta b) rules)
-          known <- if cacheable then lookupGivenReductions rules else pure Map.empty
-          let missing = [vertex | vertex <- vertices, not (Map.member vertex known)]
-          found <-
-            if null missing
-              then pure []
-              else do
-                reduceVertex <- reduceRewritten rules
-                traverse (\vertex -> (vertex,) <$> reduceVertex vertex) missing
-          when cacheable $
-            recordGivenReductions rules (Map.fromList [(vertex, reduced) | (vertex, reduced) <- found, not (typeMentionsMeta vertex)])
-          let reductions = concat (mapMaybe (`Map.lookup` known) vertices) <> concatMap snd found
-          let expanded = List.foldl' addGiven closed reductions
-              expandedVertices = Map.elems (Map.unions (map subterms (vertices <> concat [[a, b] | (a, b, _) <- reductions])))
-          expandedClosed <- closeWithProjections context expandedVertices expanded
+          (expandedVertices, expandedClosed) <- expand context expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed
           case connectedProof expandedClosed (components expandedClosed) left right of
             Just proof -> pure (Just proof)
             Nothing
@@ -174,6 +169,98 @@ proveFromEqualitiesDirect equalities left right
                   let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindRewrites))
                   lenientClosed <- closeWithProjections lenient expandedVertices expandedClosed
                   pure (connectedProof lenientClosed (components lenientClosed) left right)
+    -- Add the family reductions of the vertices to the closed graph, and
+    -- close it again.
+    --
+    -- The closure can find an equality of a variable that no given
+    -- states as written. A GADT match gives @L r ~ L (M t)@, and the
+    -- closure takes it apart to @r ~ M t@. Such an equality also rewrites
+    -- a family argument: @Snd r@ becomes @Snd (M t)@, which reduces to
+    -- @t@.
+    --
+    -- A reduction can give a new equality of this type, and the new
+    -- equality can then let a different family application reduce. In
+    -- @matrixMatrix@ of @lapack@, the given @MultipliedStrip lowerA lowerB
+    -- ~ lowerC@ and a GADT match give @lowerC ~ Bands Zero@ only after a
+    -- reduction. Only then does @PackingByStrip lowerC upperC measC pack@
+    -- reduce. Thus the expansion starts again while it finds a new
+    -- variable that is equal to a type without a family, up to
+    -- 'expansionRounds' times.
+    expand context rounds previous initial vertices closed = do
+      family <- isTypeFamilyTyCon
+      let closedComponents = components closed
+          -- The search of 'reduceRewritten' uses each equality in the two
+          -- directions. Thus an equality that a given already states, in
+          -- either direction, is not derived again. In @matrixMatrix@ of
+          -- @lapack@, one component holds @lowerC@ and many givens such as
+          -- @MultipliedStrip lowerA lowerB ~ lowerC@. The repeats made the
+          -- search too slow.
+          --
+          -- All the types in a component are equal. When a variable is
+          -- equal to a type without a family, one rule to the smallest such
+          -- type is sufficient. Otherwise, the rules go only to the types of
+          -- the first expansion. Each expansion adds new reduced forms, and
+          -- a rule to each of them made the rules grow fast.
+          stated = Set.fromList (concat [[(typeShape a, typeShape b), (typeShape b, typeShape a)] | (a, b, _) <- equalities])
+          equalTypes =
+            [ (variable, equal, plain)
+            | variable@(TcTyVar _) <- vertices,
+              let equal =
+                    [ (other, proof)
+                    | other <- vertices,
+                      not (isVariable other),
+                      Just proof <- [componentProof closedComponents variable other]
+                    ]
+                  plain = [candidate | candidate@(other, _) <- equal, not (mentionsFamily family other)]
+            ]
+          derived =
+            [ (variable, other, proof)
+            | (variable, equal, plain) <- equalTypes,
+              (other, proof) <- case plain of
+                [] -> [candidate | candidate@(other, _) <- equal, Set.member (typeShape other) initial]
+                _ -> [List.minimumBy (comparing (Map.size . subterms . fst)) plain],
+              not (Set.member (typeShape variable, typeShape other) stated)
+            ]
+          -- The variables that are equal to a type without a family. Only
+          -- a new such variable can let a different family application
+          -- reduce in the next expansion.
+          plainVariables = Set.fromList [typeShape variable | (variable, _, _ : _) <- equalTypes]
+          isVariable ty = case ty of
+            TcTyVar _ -> True
+            _ -> False
+      if rounds <= 0 || maybe False (plainVariables `Set.isSubsetOf`) previous
+        then pure (vertices, closed)
+        else do
+          -- The reductions of a subterm depend only on the rules and the
+          -- subterm. Without meta variables, they are the same for each
+          -- wanted that the solver proves from these givens.
+          let rules = equalities <> derived
+              cacheable = not (any (\(a, b, _) -> typeMentionsMeta a || typeMentionsMeta b) rules)
+          known <- if cacheable then lookupGivenReductions rules else pure Map.empty
+          -- A later expansion can give a new reduction only to a vertex
+          -- that mentions a new variable of 'plainVariables'. The graph
+          -- has the reductions of the other vertices already.
+          let searched = case previous of
+                Nothing -> vertices
+                Just before ->
+                  let new = plainVariables `Set.difference` before
+                   in [vertex | vertex <- vertices, any (`Set.member` new) (Map.keys (subterms vertex))]
+              missing = [vertex | vertex <- searched, not (Map.member vertex known)]
+          found <-
+            if null missing
+              then pure []
+              else do
+                reduceVertex <- reduceRewritten rules
+                traverse (\vertex -> (vertex,) . distinctEqualities <$> reduceVertex vertex) missing
+          when cacheable $
+            recordGivenReductions rules (Map.fromList [(vertex, reduced) | (vertex, reduced) <- found, not (typeMentionsMeta vertex)])
+          let reductions = concat (mapMaybe (`Map.lookup` known) searched) <> concatMap snd found
+          let expanded = List.foldl' addGiven closed reductions
+              expandedVertices = Map.elems (Map.unions (map subterms (vertices <> concat [[a, b] | (a, b, _) <- reductions])))
+          expandedClosed <- closeWithProjections context expandedVertices expanded
+          case connectedProof expandedClosed (components expandedClosed) left right of
+            Just _ -> pure (expandedVertices, expandedClosed)
+            Nothing -> expand context (rounds - 1) (Just plainVariables) initial expandedVertices expandedClosed
     -- A projection only adds an edge when its two outer types are
     -- connected, and most pairs of vertices never are. Thus the
     -- projections of a pair are made only when the closure connects the
@@ -245,13 +332,34 @@ proveFromEqualitiesDirect equalities left right
 -- Eval (SlicesOk ds os ls s)@ of @harpie@ has no proof from the givens.
 -- Without this test, each such wanted reduces all subterms of the givens
 -- again.
-rigidMetas :: (TyCon -> Bool) -> TcType -> [Unique]
-rigidMetas rigid ty =
+--
+-- A data family is injective, thus its applications are rigid too.
+--
+-- The second result has the type family applications at rigid positions
+-- whose arguments are all meta variables, each with the meta variables. No
+-- given can rewrite such an application, because no given mentions an
+-- open meta variable. When it does not reduce, a meta variable that no
+-- given mentions makes it a vertex with no edge too. In @matrixMatrix@ of
+-- @lapack@, the solver tries the wanted @Plain ?pack ... ?width ~ Mosaic
+-- Packed NoMirror Upper height@ before the unification of the meta
+-- variables.
+rigidMetas :: (TyCon -> Bool) -> (TyCon -> Bool) -> TcType -> ([Unique], [(TcType, [Unique])])
+rigidMetas rigid family ty =
   case ty of
-    TcMetaTv unique -> [unique]
-    TcTyConApp tyCon _ arguments | rigid tyCon -> concatMap (rigidMetas rigid) arguments
-    TcFunTy argument result -> rigidMetas rigid argument <> rigidMetas rigid result
-    _ -> []
+    TcMetaTv unique -> ([unique], [])
+    TcTyConApp tyCon kindArguments arguments
+      | rigid tyCon -> foldMap (rigidMetas rigid family) arguments
+      | family tyCon,
+        Just metas <- traverse metaOf arguments,
+        not (null metas),
+        null (concatMap typeVariableUniques kindArguments) ->
+          ([], [(ty, metas)])
+    TcFunTy argument result -> rigidMetas rigid family argument <> rigidMetas rigid family result
+    _ -> ([], [])
+  where
+    metaOf argument = case argument of
+      TcMetaTv unique -> Just unique
+      _ -> Nothing
 
 -- | Whether a type mentions a meta variable at any position.
 typeMentionsMetaUnique :: Unique -> TcType -> Bool
@@ -364,7 +472,7 @@ reduceRewritten equalities = do
 reduceRewrittenWith :: KindContext -> [(TcType, TcType, Coercion)] -> TcM (TcType -> TcM [(TcType, TcType, Coercion)])
 reduceRewrittenWith context equalities = do
   family <- isTypeFamilyTyCon
-  searchRules <- filterM (notIntoStuckFamily family) rules
+  searchRules <- filterM (notIntoStuckFamily family) (filter (towardReduction family) rules)
   pure $ \ty ->
     if not (any (mentionsFamily family) (ty : sides))
       then pure []
@@ -384,22 +492,76 @@ reduceRewrittenWith context equalities = do
     -- that rewrite a rigid variable to a type without a variable or a
     -- family at its head apply in one step. Such a rewrite does not make a
     -- cycle, and the cost is one more step.
+    --
+    -- A rewrite can put in a variable that a different rule rewrites. In
+    -- @matrixMatrix@ of @lapack@, @lowerC ~ Bands sub@ and @sub ~ Succ
+    -- offDiag@ give @Bands (Succ offDiag)@, which a family equation
+    -- matches. Thus the rules apply again until the type does not change.
+    -- A rule to a type that mentions its variable does not apply, and the
+    -- number of passes has a limit, thus the rewrites stop.
     variableReduction family ty = do
       let variableRules =
             [ rule
-            | rule@(TcTyVar _, to, _) <- rules,
+            | rule@(TcTyVar tyVar, to, _) <- rules,
               not (isVariable to),
-              not (familyHead family to)
+              not (familyHead family to),
+              tvUnique tyVar `notElem` typeVariableUniques to
             ]
           step (current, proof) rule =
             let (rewritten, stepProof) = rewrite rule current
              in if sameType rewritten current then (current, proof) else (rewritten, Just (maybe stepProof (`Trans` stepProof) proof))
-      case List.foldl' step (ty, Nothing) variableRules of
+          passes count state
+            | count <= (0 :: Int) = state
+            | otherwise =
+                let next = List.foldl' step state variableRules
+                 in if sameType (fst next) (fst state) then next else passes (count - 1) next
+      case passes (length variableRules) (ty, Nothing) of
         (_, Nothing) -> pure []
         (rewritten, Just proof) -> do
           reduced <- reduceTypeFamilies rewritten
           pure [(ty, reduced, proof) | not (sameType reduced rewritten)]
     sides = concat [[a, b] | (a, b, _) <- equalities]
+    -- The search uses each equality in the two directions, but some
+    -- directions cannot help a reduction:
+    --
+    -- * A rule from a variable to a type that mentions the variable, as
+    --   @lowerA ~ MultipliedBands lowerA (Bands Zero)@ in @matrixMatrix@
+    --   of @lapack@, only makes the type larger. A reduction needs a
+    --   different rule for the variable in all cases.
+    --
+    -- * A rule from a type without a family to a variable or to a family
+    --   application, as @Bands Zero ~ lowerA@ or @Filled ~
+    --   MultipliedBands lowerA Filled@, removes the constructor that a
+    --   family equation can match. The rule in the other direction gives
+    --   the same type with the constructor. A family equation that
+    --   matches the variable also matches the constructor, and no family
+    --   equation matches a family application.
+    --
+    -- * A rule from a variable to a family application, as @lowerC ~
+    --   MultipliedBands lowerA Filled@, when a different rule gives the
+    --   variable a type without a family, as @lowerC ~ Filled@. The family
+    --   application is equal to that type. Thus the rule with the type
+    --   without a family is sufficient.
+    --
+    -- Each such rule multiplies the types of each step of the search.
+    towardReduction family = \(from, to, _) -> case (from, to) of
+      (TcTyVar tyVar, _)
+        | tvUnique tyVar `elem` typeVariableUniques to -> False
+        | familyHead family to -> not (Set.member (tvUnique tyVar) plainVariables)
+        | otherwise -> True
+      _
+        | mentionsFamily family from -> True
+        | otherwise -> not (isVariable to || familyHead family to)
+      where
+        -- The variables that a rule rewrites to a type without a family.
+        plainVariables =
+          Set.fromList
+            [ tvUnique tyVar
+            | (TcTyVar tyVar, other, _) <- rules,
+              not (isVariable other),
+              not (mentionsFamily family other),
+              tvUnique tyVar `notElem` typeVariableUniques other
+            ]
     -- A rule from a side without a family to a stuck family application
     -- cannot help a reduction. A family equation does not match a family
     -- application, and the rule in the other direction makes the two sides
@@ -434,10 +596,25 @@ reduceRewrittenWith context equalities = do
       TcTyVar _ -> True
       _ -> False
     -- The rules that can change a family application in the type.
+    --
+    -- A rewrite at a position outside all family arguments changes no
+    -- family application of the type. The rewritten type then reduces as
+    -- its parts reduce: the part around the position as before, and the
+    -- right side of the rule as that side reduces alone. The right side is
+    -- a vertex of the graph, and the search finds its reductions. Thus
+    -- congruence proves the rewritten type equal to its reduced form, and
+    -- the search does not need the rule. Such rules made the search too
+    -- slow: in @matrixMatrix@ of @lapack@, the givens such as
+    -- @MultipliedStrip lowerA lowerB ~ lowerC@ rewrite each @lowerC@ of
+    -- a matrix type.
+    --
+    -- The function of an application is not such a position. A rewrite
+    -- there can make a family application with more arguments, as the
+    -- rule @V t ~ P@ does in @V t Int@.
     relevantRules family candidates current =
       [ rule
-      | rule@(from, to, _) <- candidates,
-        mentionsFamily family from || mentionsFamily family to || occursInFamilyArgument family from current
+      | rule@(from, _, _) <- candidates,
+        occursInFamilyArgument family from current || occursApplied from current
       ]
     firstReduction _ [] = pure []
     firstReduction ty (rule : rest) = do
@@ -549,6 +726,21 @@ occursInFamilyArgument family needle = outside
         TcQualTy {} -> True
         _ -> False
 
+-- | Whether a type occurs as the function of an application in another
+-- type, or as a proper prefix of a constructor application.
+occursApplied :: TcType -> TcType -> Bool
+occursApplied needle = go
+  where
+    go ty = case ty of
+      TcAppTy function argument -> sameType needle function || go function || go argument
+      TcTyConApp constructor kindArguments arguments ->
+        any (\count -> sameType needle (TcTyConApp constructor kindArguments (take count arguments))) [0 .. length arguments - 1]
+          || any go arguments
+      TcFunTy argument result -> go argument || go result
+      TcForAllTy _ body -> go body
+      TcQualTy {} -> True
+      _ -> False
+
 -- | A rule whose left side is a proper prefix of an application. The
 -- family @V@ has arity one, and @V t Int@ is the application of @V t@ to
 -- @Int@. Thus the given @V t ~ P@ rewrites @V t Int@ to @P Int@. The
@@ -577,6 +769,11 @@ rewriteApplicationPrefix rules constructor kindArguments arguments =
           all (uncurry sameType) (pairedKindArguments fromKinds prefixKinds)
         _ -> True
 
+-- | The largest number of expansions of the congruence graph with family
+-- reductions for one wanted. See 'proveFromEqualitiesDirect'.
+expansionRounds :: Int
+expansionRounds = 3
+
 -- | The largest number of given rewrites in one chain of
 -- 'reduceRewritten'.
 rewriteDepth :: Int
@@ -594,7 +791,7 @@ allGivenEqualities predicates = do
   let roots = [(predicate, EvGiven predicate) | predicate <- predicates]
   written <- concat <$> traverse (givenEqualities []) roots
   reduced <- concat <$> traverse reducedGivenEquality written
-  let equalities = sharedVariableEqualities (written <> reduced)
+  let equalities = distinctEqualities (sharedVariableEqualities (distinctEqualities (written <> reduced)))
   stuck <- concat <$> traverse (stuckGivenConstraints []) roots
   if null stuck
     then pure equalities
@@ -602,7 +799,7 @@ allGivenEqualities predicates = do
       kinds <- getKinds
       reduceConstraint <- reduceRewritten equalities
       derived <- concat <$> traverse (rewrittenEqualities kinds reduceConstraint) stuck
-      pure (equalities <> derived)
+      pure (distinctEqualities (equalities <> derived))
   where
     rewrittenEqualities kinds reduceConstraint (constraint, evidence) = do
       -- A given such as @SameShapeAs '[] ys@ can also reduce as it
@@ -655,6 +852,24 @@ reducedGivenEquality (left, right, proof) = do
                     (\(index, (x, y)) -> ((x, y, NthCo index co) :) <$> arguments family x y (NthCo index co))
                     [(index, pair) | pairs <- maybe [] pure children, (index, pair) <- zip [0 ..] (reverse pairs), not (uncurry sameType pair)]
           _ -> pure []
+
+-- | The equalities without a repeat of the same two sides. Many givens
+-- can give the same equality. In @matrixMatrix@ of @lapack@, the class
+-- constraints of each matrix give the same superclass equalities, and
+-- the nested GADT matches give the same givens again. A repeat adds no
+-- edge to the congruence graph and no new rewrite. But each repeat adds
+-- one more rule to the search of 'reduceRewritten', and this search is
+-- exponential in the number of rules. The first equality and its proof
+-- stay.
+distinctEqualities :: [(TcType, TcType, Coercion)] -> [(TcType, TcType, Coercion)]
+distinctEqualities = go Set.empty
+  where
+    go _ [] = []
+    go seen (equality@(left, right, _) : rest)
+      | Set.member key seen = go seen rest
+      | otherwise = equality : go (Set.insert key seen) rest
+      where
+        key = (typeShape left, typeShape right)
 
 -- | Two given equalities with the same rigid variable on one side also
 -- give the equality of their other sides, as in GHC. Two GADT matches on

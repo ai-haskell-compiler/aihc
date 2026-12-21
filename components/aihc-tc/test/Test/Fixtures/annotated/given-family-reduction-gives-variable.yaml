@@ -1,0 +1,20 @@
+extensions: [DataKinds, KindSignatures, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, TypeFamilies #-}
+  module Test where
+  data N = Z | S N
+  data P (a :: N) = P
+  type family G (a :: N) (b :: N) :: N where
+    G 'Z 'Z = 'S 'Z
+  type family H (a :: N) (b :: N) :: N where
+    H ('S 'Z) ('S 'Z) = 'Z
+  f :: (a ~ 'Z, b ~ 'Z, c ~ G a b, d ~ G b a) => P (H c d) -> P 'Z
+  f x = x
+typechecks: [true]
+status: pass
+reason: >-
+  The givens make c and d equal to G a b and G b a, which reduce to 'S 'Z
+  only after the rewrites of a and b. Only then does H c d reduce. Thus the
+  congruence graph gets the family reductions again after a reduction makes
+  a variable equal to a type without a family.
