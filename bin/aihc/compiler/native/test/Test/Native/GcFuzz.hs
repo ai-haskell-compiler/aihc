@@ -1645,7 +1645,7 @@ objectChildren object = case object of
       RApply function continuation -> [function, VFrame continuation]
       RContinue continuation value -> VFrame continuation : maybe [] pure value
       RRaise exception continuation -> [exception, VFrame continuation]
-      REval object continuation -> [object, VFrame continuation]
+      REval target continuation -> [target, VFrame continuation]
 
 objectSrt :: Object -> Maybe Int
 objectSrt object = case object of
@@ -2025,7 +2025,7 @@ checkReport scope model report =
         RApply function continuation -> RThread "apply" [rvalue (deep function), RFrame continuation]
         RContinue continuation value -> RThread "continue" ([RFrame continuation, RNull] <> maybe [] (pure . rvalue . deep) value)
         RRaise exception continuation -> RThread "raise" [rvalue (deep exception), RFrame continuation]
-        REval object continuation -> RThread "eval" [rvalue (deep object), RFrame continuation]
+        REval target continuation -> RThread "eval" [rvalue (deep target), RFrame continuation]
       Ind _ -> error "an indirection is not an object"
     rwaiter waiter = RWaiter (RHeap (wThread waiter)) (RFrame (wFrame waiter)) (rvalue . deep <$> wValue waiter)
     rvalue value = case value of
