@@ -24,7 +24,7 @@ import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.IO.Types (Handle__ (..))
 import GHC.Internal.IO.Types qualified as Buffered (fillReadBuffer)
 import GHC.Internal.Num (Num (..))
-import GHC.Real (div, fromIntegral, mod)
+import GHC.Internal.Real (div, fromIntegral, mod)
 import GHC.Types (Char)
 import GHC.Internal.Word (Word8)
 

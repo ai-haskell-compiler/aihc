@@ -52,7 +52,7 @@ import GHC.Prim.Read
     stringEqual,
     (+++),
   )
-import GHC.Real (Fractional (..), Integral (..), Ratio, Rational, (%), (^))
+import GHC.Internal.Real (Fractional (..), Integral (..), Ratio, Rational, (%), (^))
 import GHC.Tuple (Solo (..))
 import GHC.Types (Bool (..), Char, Ordering (..))
 import GHC.Internal.Word (Word, Word16, Word32, Word64, Word8)
