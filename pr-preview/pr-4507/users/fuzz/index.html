@@ -1647,8 +1647,10 @@ Then, it changes the input to go further into the code.</p>
 <h2 id="get-the-command">Get the command<a class="headerlink" href="#get-the-command" title="Permanent link">&para;</a></h2>
 <p>The released <code>aihc</code> does not have the command.
 Build <code>aihc</code> with the Cabal flag <code>fuzz</code> to get it:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>aihc<span class="w"> </span>-O1<span class="w"> </span>--executable<span class="w"> </span>aihc<span class="w"> </span>--constraint<span class="w"> </span><span class="s2">&quot;aihc +fuzz&quot;</span><span class="w"> </span>-o<span class="w"> </span>bin
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>aihc<span class="w"> </span>--locked<span class="w"> </span>-O1<span class="w"> </span>--executable<span class="w"> </span>aihc<span class="w"> </span>--constraint<span class="w"> </span><span class="s2">&quot;aihc +fuzz&quot;</span><span class="w"> </span>-o<span class="w"> </span>bin
 </code></pre></div>
+<p>Use <code>--locked</code>.
+Without it, the command writes the flag to <code>aihc.lock</code>, and each later build then uses the flag.</p>
 <h2 id="write-a-target">Write a target<a class="headerlink" href="#write-a-target" title="Permanent link">&para;</a></h2>
 <p>A target is an executable that reads one input from its standard input.
 A run fails in these conditions:</p>
