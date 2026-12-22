@@ -23,6 +23,7 @@ module Aihc.Tc.Solve.FunDep
   ( improveFunDeps,
     improveFunDepsEarly,
     superClassClosure,
+    superClassFuel,
     superClassEqualities,
     dependencyEqualities,
   )
