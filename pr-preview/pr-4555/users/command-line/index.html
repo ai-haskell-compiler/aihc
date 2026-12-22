@@ -698,6 +698,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#linker" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linker
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#store-and-build-root" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1745,6 +1756,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#linker" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linker
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#store-and-build-root" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2367,6 +2389,19 @@ At <code>-O0</code>, the compiler keeps each assertion.</p>
 <p>Give these options in the <code>ghc-options</code> field of a component, or in an <code>OPTIONS_GHC</code> pragma of a module.
 The pragma of a module replaces the option of its component.
 If one place has the two options, the last option has the effect.</p>
+<h2 id="linker">Linker<a class="headerlink" href="#linker" title="Permanent link">&para;</a></h2>
+<p>AIHC links an executable through <code>clang</code>.</p>
+<p>On Linux, AIHC uses LLD if <code>ld.lld</code> is on the path.
+With the <code>clang</code> wrapper of Nix, the <code>ld.lld</code> must be a wrapper for the same C library.
+<code>llvmPackages.bintools</code> has this wrapper, and the <code>lld</code> package does not.
+If there is no applicable <code>ld.lld</code>, <code>clang</code> selects its default linker, which is usually GNU ld.
+GNU ld takes approximately five times longer for a large program.
+The two linkers give executables with different bytes, thus the linker is a part of the link stamp.
+The linker does not change the objects or the store.</p>
+<p>To select a linker, add <code>-fuse-ld</code> to the <code>ld-options</code> of the executable or of a library below it.
+For example, <code>ld-options: -fuse-ld=ld</code> selects the default linker of <code>clang</code>.
+AIHC then does not select LLD.</p>
+<p>On macOS and for WebAssembly, AIHC does not select a linker.</p>
 <h2 id="store-and-build-root">Store and build root<a class="headerlink" href="#store-and-build-root" title="Permanent link">&para;</a></h2>
 <p>AIHC keeps installed libraries in a store.
 It keeps the module artifacts of a build under <code>.aihc-target</code>.</p>
