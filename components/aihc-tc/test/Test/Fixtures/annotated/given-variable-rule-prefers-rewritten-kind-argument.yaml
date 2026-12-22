@@ -1,0 +1,41 @@
+extensions: [DataKinds, GADTs, KindSignatures, PolyKinds, TypeFamilies, TypeFamilyDependencies, StandaloneKindSignatures]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, PolyKinds, TypeFamilies, TypeFamilyDependencies, StandaloneKindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data I = I
+  data Dir = SC | CS
+  data Kind = Not | Req
+  data Method (f :: Dir) (t :: Kind) where
+    Exit :: Method 'CS 'Not
+    Custom :: Type -> Method f t
+  data NMsg (m :: Method f 'Not) = NMsg I
+  data RMsg (m :: Method f 'Req) = RMsg I
+  data CMsg s f t where
+    RM :: RMsg ('Custom s :: Method f 'Req) -> CMsg s f 'Req
+    NM :: NMsg ('Custom s :: Method f 'Not) -> CMsg s f 'Not
+  type Msg :: forall f t. Method f t -> Type
+  type family Msg m where
+    Msg ('Custom s :: Method f t) = CMsg s f t
+    Msg (m :: Method f 'Req) = RMsg m
+    Msg (m :: Method f 'Not) = NMsg m
+  type family Handler (m :: Method f t) = (r :: Type) | r -> t m where
+    Handler (m :: Method f 'Req) = RMsg m -> I
+    Handler (m :: Method f 'Not) = NMsg m -> I
+  type Split :: forall t. Method 'CS t -> Type
+  data Split m where
+    IsNot :: Split (m :: Method 'CS 'Not)
+    IsEither :: Split ('Custom s)
+  handle :: forall t (m :: Method 'CS t). Split m -> Handler m -> Msg m -> I
+  handle IsNot _ _ = I
+  handle IsEither h (NM n) = h n
+  handle IsEither h (RM r) = h r
+typechecks: [true]
+status: pass
+reason: >-
+  The match on IsEither gives m ~ 'Custom s, where the kind argument of
+  'Custom is t. The match on NM gives t ~ 'Not. Thus m is equal to two
+  types of the same size, 'Custom @CS @t s and 'Custom @CS @'Not s. The
+  derived rule of m must go to the second type. Only then does Handler m
+  reduce to NMsg m -> I. The handle function of lsp-2.8.0.0 has this form.
