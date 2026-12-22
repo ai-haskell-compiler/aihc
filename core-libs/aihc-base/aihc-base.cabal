@@ -268,14 +268,21 @@ library
     GHC.Internal.Char
     GHC.Internal.Classes
     GHC.Internal.Control.Category
+    GHC.Internal.Control.Monad.Fail
+    GHC.Internal.Control.Monad.Fix
     GHC.Internal.Control.Monad.ST
     GHC.Internal.Control.Monad.ST.Lazy
     GHC.Internal.Data.Bool
     GHC.Internal.Data.Either
+    GHC.Internal.Data.Foldable
     GHC.Internal.Data.Functor.Utils
     GHC.Internal.Data.Maybe
     GHC.Internal.Data.NonEmpty
+    GHC.Internal.Data.OldList
+    GHC.Internal.Data.Proxy
     GHC.Internal.Data.Semigroup.Internal
+    GHC.Internal.Data.Traversable
+    GHC.Internal.Data.Tuple
     GHC.Internal.Data.Type.Coercion
     GHC.Internal.Data.Type.Ord
     GHC.Internal.Enum
@@ -316,6 +323,7 @@ library
     GHC.Internal.IORef
     GHC.Internal.Int
     GHC.Internal.Integer
+    GHC.Internal.List
     GHC.Internal.MVar
     GHC.Internal.Num
     GHC.Internal.OrderingI
@@ -333,6 +341,7 @@ library
     GHC.Internal.Stack.CloneStack
     GHC.Internal.Stack.Types
     GHC.Internal.Storable
+    GHC.Internal.Text.Read
     GHC.Internal.Traversable
     GHC.Internal.TypeError
     GHC.Internal.Unsafe.Coerce
