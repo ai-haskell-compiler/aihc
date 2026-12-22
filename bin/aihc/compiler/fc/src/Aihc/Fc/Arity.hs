@@ -79,12 +79,13 @@ import Aihc.Fc.TypeOf
     exprType,
     extendBinder,
     matchRepresentationalAxiom,
-    reduceType,
+    reducedTypeHead,
     substType,
     typeEnvFromProgram,
     typeHead,
     typesEqual,
     viewForAll,
+    viewForAllUnreduced,
     viewFun,
   )
 import Aihc.Fc.Views (exprMentionsAny, exprValueNames)
@@ -253,7 +254,7 @@ newtypeAxioms types =
 -- reveals. The coercion runs from the type to its representation.
 unfoldNewtype :: Env -> Set Name -> Type -> Maybe (Coercion, Type)
 unfoldNewtype env unfolded ty = do
-  head' <- typeHead (reduceType (envTypes env) ty)
+  head' <- reducedTypeHead (envTypes env) ty
   listToMaybe
     [ (CoAxiom (axiomName declaration) arguments, right)
     | declaration <- Map.findWithDefault [] head' (envNewtypes env),
@@ -268,7 +269,7 @@ unfoldNewtype env unfolded ty = do
 -- action eta expand past a @let@ that is not cheap.
 oneShotType :: Env -> Type -> OneShot
 oneShotType env ty =
-  case typeHead (reduceType (envTypes env) ty) of
+  case reducedTypeHead (envTypes env) ty of
     Just name | nameText name == "State#" -> OneShot
     _ -> NotOneShot
 
@@ -282,7 +283,7 @@ typeOneShots :: Env -> Type -> [OneShot]
 typeOneShots env = go Set.empty
   where
     go unfolded ty =
-      case viewForAll (envTypes env) ty of
+      case viewForAllUnreduced (envTypes env) ty of
         Just (_, body) -> go unfolded body
         Nothing ->
           case viewFun (envTypes env) ty of

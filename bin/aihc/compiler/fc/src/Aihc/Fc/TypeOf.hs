@@ -36,6 +36,7 @@ module Aihc.Fc.TypeOf
     substTypes,
     freshTypeVariableName,
     reduceType,
+    reducedTypeHead,
     typesEqual,
     kindsEqual,
     canBeEquality,
@@ -710,9 +711,16 @@ reduceType = reduceTypeWith True
 
 viewForAll :: TypeEnv -> Type -> Maybe (Binder, Type)
 viewForAll env ty =
-  case reduceType env ty of
-    TyForAll binder body -> Just (binder, body)
-    _ -> Nothing
+  case ty of
+    TyForAll {} -> view
+    _
+      | headCanReduce env ty -> view
+      | otherwise -> Nothing
+  where
+    view =
+      case reduceType env ty of
+        TyForAll binder body -> Just (binder, body)
+        _ -> Nothing
 
 viewFun :: TypeEnv -> Type -> Maybe (Type, Type, Type, Type)
 viewFun env ty =
@@ -720,9 +728,18 @@ viewFun env ty =
     -- A function type keeps the form of its representations, so a pass
     -- that copies them does not expand their synonyms.
     TyFun r1 r2 argument result -> Just (r1, r2, argument, result)
-    _ -> case reduceType env ty of
-      TyFun r1 r2 argument result -> Just (r1, r2, argument, result)
-      _ -> Nothing
+    _
+      | headCanReduce env ty -> case reduceType env ty of
+          TyFun r1 r2 argument result -> Just (r1, r2, argument, result)
+          _ -> Nothing
+      | otherwise -> Nothing
+
+-- | The head of a type after its reduction. The type is reduced only when
+-- the reduction can change the head.
+reducedTypeHead :: TypeEnv -> Type -> Maybe Name
+reducedTypeHead env ty
+  | headCanReduce env ty = typeHead (reduceType env ty)
+  | otherwise = typeHead ty
 
 -- | The type after the leading binders of a foreign type.
 foreignTypeBody :: TypeEnv -> Type -> Type
@@ -1436,14 +1453,23 @@ canBeEquality :: TypeEnv -> Type -> Bool
 canBeEquality env ty =
   case ty of
     TyEq {} -> True
+    _ -> headCanReduce env ty
+
+-- | Whether the reduction of a type can change the outermost form of the
+-- type or its head: the head is a synonym, a family, the arrow constructor
+-- or an applied type lambda. The test reads only the head of the type and
+-- reduces nothing.
+headCanReduce :: TypeEnv -> Type -> Bool
+headCanReduce env ty =
+  case ty of
     TyCon name -> canReduce name
     TyApp function _ -> reducibleHead function
-    TyVar {} -> False
-    TyFun {} -> False
-    TyForAll {} -> False
-    TyLit {} -> False
+    _ -> False
   where
-    canReduce name = Map.member name (teReducibleHeads env) || builtinFamilyName name
+    canReduce name =
+      Map.member name (teReducibleHeads env)
+        || builtinFamilyName name
+        || isWiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor name
     reducibleHead function =
       case function of
         TyApp inner _ -> reducibleHead inner
@@ -1598,7 +1624,9 @@ exprTypeVia quantified substitution env expression =
       (_, _, _, result) <- viewFun env functionType
       pure result
     ExTyApp function argument -> do
-      functionType <- go function
+      -- The reduction of the last instantiation also reduces what the
+      -- earlier type arguments give.
+      functionType <- exprTypeVia viewForAllUnreduced substitution env function
       (binder, body) <- quantified env functionType
       pure (substType (binderName binder) (onType argument) body)
     ExLam binder body -> do

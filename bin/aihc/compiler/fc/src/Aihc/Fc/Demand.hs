@@ -107,7 +107,7 @@ import Aihc.Fc.Name
 import Aihc.Fc.Size (isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, coercionEndpoints, exprType, extendBinder, extendBinders, foreignArgumentTypes, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun)
+import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, coercionEndpoints, exprType, extendBinder, extendBinders, foreignArgumentTypes, lookupHeaderType, reduceType, reducedTypeHead, repOf, substType, typeEnvFromProgram, viewForAll, viewForAllUnreduced, viewFun)
 import Aihc.Fc.Views (castedSpine, collectSpine, exprMentions, exprValueNames, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
@@ -123,7 +123,7 @@ import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
@@ -619,9 +619,13 @@ lazyRecursiveSignatures env binds =
 -- parameter.
 productConstructor :: TypeEnv -> Type -> Maybe (Name, [Type], [Type])
 productConstructor env ty = do
+  -- Most types fail a test of the head, so the reduction of the type comes
+  -- after these tests.
+  tyConHead <- reducedTypeHead env ty
+  guard (not ("$Dict$" `T.isPrefixOf` nameText tyConHead))
+  [_] <- Map.lookup tyConHead (teDataCons env)
   let reduced = reduceType env ty
   (tyCon, arguments) <- splitTypeApplication reduced
-  guard (not ("$Dict$" `T.isPrefixOf` nameText tyCon))
   guard (isLiftedType env reduced)
   [con] <- Map.lookup tyCon (teDataCons env)
   conType <- lookupHeaderType env con
@@ -643,13 +647,10 @@ productConstructor env ty = do
         Just (_, _, argument, result) -> let (fields, final) = arrows result in (argument : fields, final)
         Nothing -> ([], current)
     isEquality field =
-      case reduceType env field of
+      canBeEquality env field && case reduceType env field of
         TyEq {} -> True
         _ -> False
-    isResult result =
-      case reduceType env result of
-        TyForAll {} -> False
-        _ -> True
+    isResult result = isNothing (viewForAllUnreduced env result)
 
 -- | Whether a constructor has a strict field of a lifted type. A value
 -- that is built again from such fields must evaluate them first.
