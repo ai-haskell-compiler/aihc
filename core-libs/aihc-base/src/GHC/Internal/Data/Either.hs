@@ -13,7 +13,7 @@ module GHC.Internal.Data.Either
 where
 
 import GHC.Internal.Data.Bool (Bool (..))
-import GHC.Internal.Base (List (..))
+import GHC.Internal.Base (Applicative (..), Functor (..), List (..), Monad (..))
 
 -- | A value of one of two types.
 -- By convention, 'Left' holds an error and 'Right' holds a correct result.
@@ -97,3 +97,32 @@ partitionEithers values =
         Right y ->
           case partitionEithers xs of
             (ls, rs) -> (ls, y : rs)
+
+instance Functor (Either e) where
+  fmap f mx =
+    case mx of
+      Left e -> Left e
+      Right x -> Right (f x)
+
+instance Applicative (Either e) where
+  pure = Right
+
+  mf <*> mx =
+    case mf of
+      Left e -> Left e
+      Right f ->
+        case mx of
+          Left e -> Left e
+          Right x -> Right (f x)
+
+instance Monad (Either e) where
+  mx >>= k =
+    case mx of
+      Left e -> Left e
+      Right x -> k x
+
+  mx >> my =
+    case mx of
+      Left e -> Left e
+      Right _ -> my
+  return = Right

@@ -303,6 +303,21 @@ containsType part = go
 -- type that replaces it.
 givenRewrites :: [Pred] -> TcM [(TcType, TcType)]
 givenRewrites givens = do
+  zonked <- mapM zonkPred givens
+  if any predicateMentionsMeta zonked
+    then rewritesOfGivens givens
+    else do
+      known <- lookupGivenRewrites zonked
+      case known of
+        Just rewrites -> pure rewrites
+        Nothing -> do
+          rewrites <- rewritesOfGivens givens
+          recordGivenRewrites zonked rewrites
+          pure rewrites
+
+-- | The rewrites of 'givenRewrites', without the cache.
+rewritesOfGivens :: [Pred] -> TcM [(TcType, TcType)]
+rewritesOfGivens givens = do
   equalities <- allGivenEqualities givens
   -- A given is oriented in its reduced form. The given @bool ~ BooleanOf
   -- (z -> a)@ reduces to @bool ~ (z -> BooleanOf a)@. As written it only

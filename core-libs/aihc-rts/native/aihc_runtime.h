@@ -1055,6 +1055,14 @@ typedef struct AihcHpcModule {
 void aihc_hpc_register(AihcHpcModule *module);
 /* The first registered coverage table, for Trace.Hpc.Reflect. */
 AihcHpcModule *hs_hpc_rootModule(void);
+/* The edge counters of a program that `aihc fuzz` built, one byte each, and
+   the half of the number of the last counted place. The compiler makes
+   numbers of 18 bits. See aihc_fuzz.c. */
+#define AIHC_FUZZ_MAP_BYTES (1 << 18)
+extern uint8_t aihc_fuzz_map[AIHC_FUZZ_MAP_BYTES];
+extern uint64_t aihc_fuzz_previous;
+/* The first word that the fork server writes. */
+#define AIHC_FUZZ_HELLO 0x66757a7a
 /* Give the table of a unit its counter rows, and add it to the ticky report.
    The code of the unit calls it when it finds no rows in the table. The
    result is the rows. A second call for the same table only returns them.

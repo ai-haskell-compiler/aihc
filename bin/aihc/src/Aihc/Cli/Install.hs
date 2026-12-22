@@ -756,10 +756,14 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- runtime itself.
     compileTicky :: !Bool,
     -- | Put tick boxes in each module, and write the @.mix@ file of each
-    -- module, as @--coverage@ asks. Only the packages that the user named
+    -- module, as @--coverage@ asks. Only the programs and the local packages
     -- get the boxes. Their modules get no System FC passes, so no pass
     -- copies a box into a different module. See "Aihc.Fc.Coverage".
     compileCoverage :: !Bool,
+    -- | Count the control-flow edges of each local package, as @aihc fuzz@
+    -- asks. The Hackage packages and the core libraries get no counters.
+    -- 'slotConfig' selects the packages. See 'Lower.lowerFuzz'.
+    compileFuzz :: !Bool,
     -- | Give each private function a named symbol in the objects, as
     -- @--debug-symbols@ asks.
     compileDebugSymbols :: !Bool,
@@ -1170,6 +1174,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileProfile = False,
         compileTicky = False,
         compileCoverage = False,
+        compileFuzz = False,
         compileDebugSymbols = False,
         compileInfoTableMap = False,
         compileNoCode = False,
@@ -1208,8 +1213,8 @@ newModuleCompileConfig target storeTargetRoot lto level = do
 -- those packages, as each unit has its own table. Thus a dependency keeps
 -- its store entry.
 --
--- Coverage also names only those packages. A dependency gets the passes of
--- the level again.
+-- This config also has no tick boxes, and it has the passes of the level
+-- again. 'slotConfig' adds the tick boxes of a local package.
 dependencyCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 dependencyCompileConfig config =
   levelPasses
@@ -1234,7 +1239,7 @@ dependencyCompileConfig config =
 coverageDirectory :: FilePath
 coverageDirectory = "hpc"
 
--- | The config of the packages that the user named, with @--coverage@:
+-- | The config of the programs and of the local packages, with @--coverage@:
 -- tick boxes and no System FC passes. See 'compileCoverage'.
 coverageCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 coverageCompileConfig config = config {compileCoverage = True, compilePasses = [], compileModuleInterfaces = False}
@@ -1959,14 +1964,27 @@ installGraph config locations plans components = do
   pure (roots, executables)
 
 -- | The config a package of the graph compiles with.
+--
+-- With @--coverage@, each local package gets tick boxes, also when only a
+-- program of the user needs it. A Hackage release or a core library can be
+-- above a local package. It gets no tick boxes, but it also must not read
+-- the optimizer interfaces of the local package: these files are from an
+-- earlier build without @--coverage@, and their code can be old.
 slotConfig :: InstallShared -> PackageSlot -> ModuleCompileConfig
 slotConfig shared slot =
   selectCanRunSplices slot . selectQuotePackageId (planName plan) . selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
-    if slotRoot slot
-      then sharedConfig shared
-      else dependencyCompileConfig (sharedConfig shared)
+    localFuzz $
+      if
+        | slotRoot slot -> config
+        | compileCoverage config && isLocal slot -> coverageCompileConfig dependencyConfig
+        | compileCoverage config && any isLocal (slotClosure slot) -> dependencyConfig {compileModuleInterfaces = False}
+        | otherwise -> dependencyConfig
   where
     plan = slotPlan slot
+    config = sharedConfig shared
+    dependencyConfig = dependencyCompileConfig config
+    isLocal package = planOrigin (slotPlan package) == PlanLocal
+    localFuzz selected = selected {compileFuzz = compileFuzz selected && isLocal slot}
 
 -- | Set 'compileCanRunSplices' for a package of the graph: the package or
 -- a package below it is @aihc-internal@.
@@ -3923,8 +3941,9 @@ packageFlagsKey inputs =
         )
     )
 
--- | The sub-libraries that other packages of the plan depend on, so that a
--- package built with one of them and without it are two store entries. A
+-- | The sub-libraries that other packages of the plan or the selected test
+-- suites of the package depend on, so that a package built with one of them
+-- and without it are two store entries. A
 -- package without such a sub-library adds nothing to its key.
 packageSubLibrariesKey :: PackageInputs -> [Text]
 packageSubLibrariesKey inputs =
@@ -4078,6 +4097,14 @@ ignoresAsserts config choice = fromMaybe (compileOptimization config /= O0) choi
 optimizationFlagName :: OptimizationLevel -> Text
 optimizationFlagName level = "O" <> T.pack (renderOptimizationLevel level)
 
+-- | The key part of a build that reads no optimizer interfaces although its
+-- level reads them. A @--coverage@ build makes such a config. See
+-- 'slotConfig'. The objects of the two builds are different, so neither
+-- build can use the objects of the other.
+interfaceKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
+interfaceKeyParts config =
+  ["no-interfaces" | planModuleInterfaces (optimizationPlan (compileLto config) (compileOptimization config)), not (compileModuleInterfaces config), not (compileCoverage config)]
+
 -- | The key part of a @--lto@ build. A build without the flag adds nothing,
 -- so its keys stay the keys of a build before the flag existed.
 ltoKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
@@ -4141,6 +4168,8 @@ backendOptionsKey config =
         <> ["profile-allocations" | compileProfileAllocations config]
         <> ["ticky" | compileTicky config]
         <> ["coverage" | compileCoverage config]
+        <> interfaceKeyParts config
+        <> ["fuzz" | compileFuzz config]
         <> ["profile" | compileProfile config]
         <> ["remarks" | compileRemarks config]
         <> ["debug-symbols" | compileDebugSymbols config]
@@ -6817,12 +6846,13 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     target = compileTarget config
     -- An @-Os@ build asks LLVM for small code; see 'Llvm.CodeGoal'.
     codeGoal = if compileOptimization config == Os then Llvm.SmallCode else Llvm.FastCode
-    -- An @-O1@ or @-O2@ build copies small continuations into their
-    -- callers. An @-O0@ build and an @-Os@ build do not, because the
-    -- copies make the code larger. An @-O0@ build also does not copy the
-    -- fast paths of evaluation into each force site, because the copies
-    -- make the native stage slower. See 'Lower.lowerInlineForce'.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileOptimization config /= O0) (compileDebugSymbols config) (compileProfile config) (compileOptimization config /= O0)
+    -- Only an @-O2@ build copies small continuations into their callers.
+    -- The other levels do not, because the copies make the code larger. An
+    -- @-O0@ or @-O1@ build also does not copy the fast paths of evaluation
+    -- into each force site. At @-O1@, the two copies took more time to
+    -- compile than they saved in the compiler. See
+    -- 'Lower.lowerInlineForce'.
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config == O2) (compileOptimization config `elem` [O2, Os]) (compileDebugSymbols config) (compileProfile config) (compileOptimization config /= O0) (compileFuzz config)
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An

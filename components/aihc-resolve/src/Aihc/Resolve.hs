@@ -194,8 +194,8 @@ preparedBuiltins package names prepared = builtins package (preparedVisibleExpor
 -- when the builtins do not have the term, or when the name is ambiguous.
 -- The driver uses this to give the desugarer the run-time error functions.
 builtinTermName :: Text -> Builtins -> Maybe GlobalName
-builtinTermName name (Builtins scope) =
-  case lookupTerm name scope of
+builtinTermName name wired =
+  case builtinTerm name wired of
     Found (EntityGlobal global) -> Just global
     _ -> Nothing
 
@@ -259,7 +259,7 @@ selectResolvedModules keys unit =
 -- of the unit with a boot file must export each name of the boot file.
 -- The boot files give no warnings.
 resolveUnit :: Bool -> Builtins -> ModuleExports -> [ModuleUnit] -> [(ModuleUnit, ModuleScopes)] -> Either ResolveFailure ResolvedUnit
-resolveUnit findWarnings (Builtins builtinScope) exports bootUnits scopedModules
+resolveUnit findWarnings wired exports bootUnits scopedModules
   | not (null spliceErrors) = Left (ResolveFailure spliceErrors spliceModules)
   | null errors = Right (ResolvedUnit modules boots)
   | otherwise = Left (ResolveFailure errors modules)
@@ -273,7 +273,7 @@ resolveUnit findWarnings (Builtins builtinScope) exports bootUnits scopedModules
         packageModules
         spliceChecks
     step warnings currentNextLocal (unit, scopes) =
-      resolveModule warnings builtinScope (moduleUnitPackage unit) exports (moduleUnitExtensions unit) (moduleUnitSpliceUses unit) (moduleUnitGroupStarts unit) currentNextLocal scopes (moduleUnitAst unit)
+      resolveModule warnings wired (moduleUnitPackage unit) exports (moduleUnitExtensions unit) (moduleUnitSpliceUses unit) (moduleUnitGroupStarts unit) currentNextLocal scopes (moduleUnitAst unit)
     (nextLocal, resolved) = mapAccumL (step findWarnings) 0 scopedModules
     (_, resolvedBootUnits) = mapAccumL (step False) nextLocal [(unit, unitScopes exports unit) | unit <- map withoutBootBodies bootUnits]
     errors =
@@ -342,7 +342,7 @@ withoutBootBodies unit =
 -- that the scope does not have. The function makes the scope of the module
 -- one time, for all the names.
 moduleTopLevelName :: Builtins -> ModuleExports -> ModuleUnit -> ResolutionNamespace -> Name -> Maybe GlobalName
-moduleTopLevelName (Builtins builtinScope) exports unit =
+moduleTopLevelName wired exports unit =
   \namespace name ->
     case resolve namespace scope name of
       Found (EntityGlobal global) -> Just global
@@ -350,7 +350,7 @@ moduleTopLevelName (Builtins builtinScope) exports unit =
   where
     package = moduleUnitPackage unit
     modu = moduleUnitAst unit
-    scope = moduleScope builtinScope package exports (moduleUnitExtensions unit) modu
+    scope = moduleScope wired package exports (moduleUnitExtensions unit) modu
     resolve namespace =
       case namespace of
         ResolutionNamespaceType -> resolveTypeName
@@ -364,18 +364,18 @@ moduleTopLevelName (Builtins builtinScope) exports unit =
 -- not resolve has no resolution: the errors are not reported here, because
 -- the splice module reports them.
 resolveSpliceBodies :: Builtins -> ModuleExports -> ModuleUnit -> [Expr] -> [R.Expr]
-resolveSpliceBodies (Builtins builtinScope) exports unit bodies =
+resolveSpliceBodies wired exports unit bodies =
   let (_, _, resolved) =
         runResolveM
           scope
-          (moduleInfo builtinScope (moduleUnitExtensions unit) modu)
+          (moduleInfo wired (moduleUnitExtensions unit) modu)
           0
           (mapM (withResetLocalSupply . resolveExpr) bodies)
    in resolved
   where
     package = moduleUnitPackage unit
     modu = moduleUnitAst unit
-    scope = moduleScope builtinScope package exports (moduleUnitExtensions unit) modu
+    scope = moduleScope wired package exports (moduleUnitExtensions unit) modu
 
 -- | The imports of a list that the bodies of the splices of a module need.
 -- The list is the imports of the module. The
@@ -429,17 +429,17 @@ ownPackageImport exports unit importDecl =
         <> [entry | isSourceImport importDecl, entry <- matchingBootEntries (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports]
     )
 
-resolveModule :: Bool -> Scope -> Package -> ModuleExports -> [Extension] -> Set.Set GlobalName -> [Int] -> Int -> ModuleScopes -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning]))
-resolveModule findWarnings builtinScope package exports extensions spliceUses groupStarts nextLocal scopes modu =
+resolveModule :: Bool -> Builtins -> Package -> ModuleExports -> [Extension] -> Set.Set GlobalName -> [Int] -> Int -> ModuleScopes -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning]))
+resolveModule findWarnings wired package exports extensions spliceUses groupStarts nextLocal scopes modu =
   let (imports', importErrors) = resolveModuleImports package exports (moduleImports modu)
-      (scope, topLevelScope) = moduleScopeWithTopLevel builtinScope scopes
+      (scope, topLevelScope) = moduleScopeWithTopLevel wired scopes
       -- Each declaration group, with the number of its declarations and
       -- its scope. The last group sees all the declarations.
       groupSizes = declarationGroupSizes groupStarts (length (moduleDecls modu))
       groupScopes =
-        zip groupSizes (moduleGroupScopes builtinScope scopes (init (drop 1 (scanl (+) 0 groupSizes))) <> [(scope, topLevelScope)])
+        zip groupSizes (moduleGroupScopes wired scopes (init (drop 1 (scanl (+) 0 groupSizes))) <> [(scope, topLevelScope)])
       info =
-        (moduleInfo builtinScope extensions modu)
+        (moduleInfo wired extensions modu)
           { moduleInfoWarnings = findWarnings,
             moduleInfoTopLevelTerms = scopeTerms topLevelScope,
             moduleInfoFieldNames = Set.fromList (concat (Map.elems (scopeRecordFields topLevelScope)))
@@ -577,13 +577,17 @@ spliceHeadName expr =
 -- | What the resolver needs to know about the module it is resolving. The
 -- extensions come from the driver, which folded the language edition, the
 -- package's default extensions and the module's pragmas into them.
-moduleInfo :: Scope -> [Extension] -> Module -> ModuleInfo
-moduleInfo builtinScope extensions modu =
+moduleInfo :: Builtins -> [Extension] -> Module -> ModuleInfo
+moduleInfo wired extensions modu =
   ModuleInfo
     { moduleInfoExtensions = extensions,
+      moduleInfoRebindableSyntax = RebindableSyntax `elem` extensions,
+      moduleInfoOverloadedStrings = OverloadedStrings `elem` extensions,
+      moduleInfoOverloadedLists = OverloadedLists `elem` extensions,
+      moduleInfoLexicalNegation = LexicalNegation `elem` extensions,
       moduleInfoExplicitPreludeImport =
         any ((== "Prelude") . importDeclModule) (moduleImports modu),
-      moduleInfoBuiltinScope = builtinScope,
+      moduleInfoBuiltins = wired,
       moduleInfoWarnings = False,
       moduleInfoTopLevelTerms = Map.empty,
       moduleInfoFieldNames = Set.empty
@@ -1186,7 +1190,7 @@ resolveInstanceDecl instanceDecl = do
 noMethodBindingErrorName :: ResolveM (Maybe R.Name)
 noMethodBindingErrorName = do
   info <- currentModuleInfo
-  case lookupTerm name (moduleInfoBuiltinScope info) of
+  case builtinTerm name (moduleInfoBuiltins info) of
     found@(Found _) -> do
       at <- exprMatchSpan
       Just . matchName at NameVarId name <$> resolution (matchResolutionSpan at) (IdentifierNamed name) ResolutionNamespaceTerm found
@@ -1814,7 +1818,7 @@ numDecimalsLiteral lit =
 overloadedStringConversion :: ResolveM (Maybe R.Name)
 overloadedStringConversion = do
   info <- currentModuleInfo
-  if OverloadedStrings `elem` moduleInfoExtensions info
+  if moduleInfoOverloadedStrings info
     then Just <$> exprSyntaxTermName "fromString"
     else pure Nothing
 
@@ -1825,7 +1829,7 @@ overloadedStringConversion = do
 integerTypeAnnotation :: Maybe SourceSpan -> ResolveM (Maybe ResolutionResult)
 integerTypeAnnotation sp = do
   info <- currentModuleInfo
-  case lookupType "Integer" (moduleInfoBuiltinScope info) of
+  case builtinIntegerType (moduleInfoBuiltins info) of
     NotFound _ -> pure Nothing
     resolved -> Just <$> resolution sp (IdentifierNamed "Integer") ResolutionNamespaceType resolved
 
@@ -1850,7 +1854,7 @@ exprMatchSpan = do
 overloadedListsTermName :: Text -> ResolveM (Maybe R.Name)
 overloadedListsTermName name = do
   info <- currentModuleInfo
-  if OverloadedLists `elem` moduleInfoExtensions info
+  if moduleInfoOverloadedLists info
     then Just <$> exprSyntaxTermName name
     else pure Nothing
 
@@ -1871,14 +1875,14 @@ primitiveTypeName name = do
 primitiveLiteralTypeAnnotation :: Maybe SourceSpan -> Text -> ResolveM ResolutionResult
 primitiveLiteralTypeAnnotation sp name = do
   info <- currentModuleInfo
-  resolution sp (IdentifierNamed name) ResolutionNamespaceType (lookupType name (moduleInfoBuiltinScope info))
+  resolution sp (IdentifierNamed name) ResolutionNamespaceType (builtinType name (moduleInfoBuiltins info))
 
 -- | RebindableSyntax gives an if expression the in-scope ifThenElse.
 -- An ordinary if expression uses the built-in Bool and gets no name.
 rebindableIfName :: ResolveM (Maybe R.Name)
 rebindableIfName = do
   info <- currentModuleInfo
-  if RebindableSyntax `elem` moduleInfoExtensions info
+  if moduleInfoRebindableSyntax info
     then Just <$> exprSyntaxTermName "ifThenElse"
     else pure Nothing
 
@@ -1905,7 +1909,7 @@ resolvePatternLiteral negated sourceLit = do
           LitFloat _ TFractional _ -> overloaded at Nothing "fromRational"
           LitString _ _ -> do
             info <- currentModuleInfo
-            if OverloadedStrings `elem` moduleInfoExtensions info
+            if moduleInfoOverloadedStrings info
               then overloaded at Nothing "fromString"
               else pure R.LiteralMatchFixed
           _ -> pure R.LiteralMatchFixed
@@ -1979,49 +1983,15 @@ resolveSyntaxTerm name = do
   scope <- currentScope
   info <- currentModuleInfo
   pure $
-    if RebindableSyntax `elem` moduleInfoExtensions info
+    if moduleInfoRebindableSyntax info
       then rebindableSyntaxTerm info scope name
       else builtinSyntaxTerm info name
 
 builtinSyntaxTerm :: ModuleInfo -> Text -> Resolution
 builtinSyntaxTerm info name =
-  if name `elem` builtinSyntaxTermNames
-    then lookupTerm name (moduleInfoBuiltinScope info)
-    else NotFound "unknown built-in syntax term"
-  where
-    builtinSyntaxTermNames =
-      [ "fromInteger",
-        "fromRational",
-        "fromString",
-        "fromList",
-        "fromListN",
-        "toList",
-        "getField",
-        "fromLabel",
-        "negate",
-        "staticForm",
-        "==",
-        ">=",
-        "-",
-        ">>=",
-        ">>",
-        "return",
-        "fail",
-        "mfix",
-        "guard",
-        "fmap",
-        "<*>",
-        "enumFrom",
-        "enumFromThen",
-        "enumFromTo",
-        "enumFromThenTo",
-        "arr",
-        ">>>",
-        "first",
-        "app",
-        "|||",
-        "loop"
-      ]
+  fromMaybe
+    (NotFound "unknown built-in syntax term")
+    (Map.lookup name (builtinSyntaxTerms (moduleInfoBuiltins info)))
 
 rebindableSyntaxTerm :: ModuleInfo -> Scope -> Text -> Resolution
 rebindableSyntaxTerm info scope name =
@@ -2401,7 +2371,7 @@ returnedExpr info expr =
         R.EParen inner -> peelExpr inner
         _ -> e
     builtinTarget name =
-      case lookupTerm name (moduleInfoBuiltinScope info) of
+      case builtinTerm name (moduleInfoBuiltins info) of
         Found entity -> Just entity
         NotFound _ -> Nothing
     isReturn fun =
@@ -2440,7 +2410,7 @@ applicativeExpr actions result = do
 overloadedListPattern :: [R.Pattern] -> ResolveM R.Pattern
 overloadedListPattern items = do
   info <- currentModuleInfo
-  if OverloadedLists `elem` moduleInfoExtensions info
+  if moduleInfoOverloadedLists info
     then do
       sp <- currentSpan
       let at = MatchSpan sp sp
@@ -2691,7 +2661,7 @@ procMethods command =
       at <- exprMatchSpan
       info <- currentModuleInfo
       matchName at NameConId name
-        <$> resolution (matchResolutionSpan at) (IdentifierNamed name) ResolutionNamespaceTerm (lookupTerm name (moduleInfoBuiltinScope info))
+        <$> resolution (matchResolutionSpan at) (IdentifierNamed name) ResolutionNamespaceTerm (builtinTerm name (moduleInfoBuiltins info))
     method uses name
       | any uses commands = Just <$> exprSyntaxTermName name
       | otherwise = pure Nothing
@@ -3811,7 +3781,7 @@ resolveInfixExpr expr = do
   let chain = flattenInfixExpr expr
       -- LexicalNegation makes a prefix negation bind tighter than all operators.
       chain'
-        | LexicalNegation `elem` moduleInfoExtensions info = chain
+        | moduleInfoLexicalNegation info = chain
         | otherwise = absorbNegations (resolveFixityName scope) splitNegate EInfix chain
   operands <- traverse resolveExpr chain'
   resolveInfixChain R.EInfix operands

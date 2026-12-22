@@ -1,0 +1,47 @@
+annotated:
+- |-
+  {-# LANGUAGE BangPatterns, RankNTypes, UnboxedTuples #-}
+  module Test where
+  data P s = P
+       │     └─ type: ∀ s. P s
+       └─ type: Type → Type
+  run :: a -> (forall s. P s) -> a
+  run n _ = n
+  │   │ └─ type: ∀ s. P s
+  │   └─ type: a
+  └─ type: ∀ a. a → (∀ s. P s) → a
+  sized :: a -> (# a, P s #)
+  sized a = (# a, P #)
+  │     │   │     └─ type: P s; type-args: s
+  │     │   └─ type: GHC.Types.Tuple2# a (P s); type-args: a, P s
+  │     └─ type: a
+  └─ type: ∀ a s. a → GHC.Types.Tuple2# a (P s)
+  f a =
+  │ └─ type: a
+  └─ type: ∀ a. a → a
+    let !(# n, p #) = sized a
+        │││  │  │      └─ type: a → GHC.Types.Tuple2# a (P a); type-args: a, a
+        │││  │  └─ type: P a; type-args: a
+        │││  └─ type: a; type-args: ()
+        │└─ type: GHC.Types.Tuple2# a (P a)
+        └─ type: GHC.Types.Tuple2# a (P ()); type-args: ()
+        └─ type: ∀ a. GHC.Types.Tuple2# a (P a)
+     in run n p
+        └─ type: P s; type-args: s
+        └─ type: ∀ s. P s
+        └─ type: a → (∀ s. P s) → a; type-args: a
+extensions: [BangPatterns, RankNTypes, UnboxedTuples]
+modules:
+- |
+  {-# LANGUAGE BangPatterns, RankNTypes, UnboxedTuples #-}
+  module Test where
+  data P s = P
+  run :: a -> (forall s. P s) -> a
+  run n _ = n
+  sized :: a -> (# a, P s #)
+  sized a = (# a, P #)
+  f a =
+    let !(# n, p #) = sized a
+     in run n p
+reason: "a bang does not stop generalization: p has the type P s for each s, thus it is a valid higher-rank argument, as in packByteArray of mempack"
+status: pass

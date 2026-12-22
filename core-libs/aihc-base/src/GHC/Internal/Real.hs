@@ -90,7 +90,7 @@ import GHC.Prim
     (==#),
   )
 import GHC.Prim.Real (Fractional (..), Ratio (..), Rational)
-import GHC.Internal.Show (ShowS, showChar, showParen)
+import GHC.Internal.Show (Show (..), ShowS, showChar, showParen, showString)
 import GHC.Internal.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
 
 -- | Numbers that map to a ratio of integers.
@@ -948,3 +948,9 @@ numericEnumFromThenTo first second last = go first
           case value >= limit of
             True -> value : go (value + step)
             False -> []
+
+instance (Show a) => Show (Ratio a) where
+  showsPrec precedence value =
+    showParen
+      (precedence > 7)
+      (showsPrec 8 (numerator value) . showString " % " . showsPrec 8 (denominator value))

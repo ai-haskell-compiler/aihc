@@ -733,6 +733,11 @@ annotateLocalBindingDecls generalized binders decls = do
 -- mentions, as at the top level. Each binder records the type arguments
 -- that instantiate the right-hand side for it. A type variable that the
 -- binder does not mention gets an undetermined type.
+--
+-- A strict pattern is matched before the body, at one instance of the
+-- right-hand side. The type variables are not constrained, thus each type
+-- argument of this instance is an undetermined type. The pattern records
+-- the instance, as in 'inferStrictSignatureBind'.
 annotateLocalBindingDecl :: Set.Set Entity -> Map Entity TcBinder -> Decl -> TcM Decl
 annotateLocalBindingDecl generalized binders decl =
   case decl of
@@ -746,7 +751,17 @@ annotateLocalBindingDecl generalized binders decl =
             else do
               pendings <- mapM (binderPending rhsTyVars) schemes
               let pending' = foldr TcForAllTy pending rhsTyVars
-              pure (DeclTc pending' (DeclValue (PatternBind mult (reannotatePatternBinders pendings pat) rhs)))
+                  pat' = reannotatePatternBinders pendings pat
+              strictPat <-
+                if patternIsStrict pat
+                  then do
+                    forceArgs <- mapM (undeterminedTypeOfKind <=< zonkType . tvKind) rhsTyVars
+                    rhsTy <- zonkType pending
+                    let forceTy = applySubst (Map.fromList (zip (map tvUnique rhsTyVars) forceArgs)) rhsTy
+                        force = TcAnnotation forceTy [] forceArgs [] [] [] 0
+                    pure (PTc PatternInstantiation (PTc (PatternType (fromTcAnnotation force)) pat'))
+                  else pure pat'
+              pure (DeclTc pending' (DeclValue (PatternBind mult strictPat rhs)))
     DeclSourceSpan ann inner -> DeclSourceSpan ann <$> annotateLocalBindingDecl generalized binders inner
     DeclTc ann inner -> DeclTc ann <$> annotateLocalBindingDecl generalized binders inner
     DeclError ann inner -> DeclError ann <$> annotateLocalBindingDecl generalized binders inner
@@ -1739,32 +1754,25 @@ rhsSourceSpan rhs =
 shouldGeneralizeLocal :: Set.Set Entity -> [Decl] -> TcM Bool
 shouldGeneralizeLocal binderSet decls = do
   monoLocal <- tcMonoLocalBinds
-  -- A strict binding is evaluated once, before the body, so it cannot be
-  -- polymorphic. GHC does not generalize a group with a strict binding.
-  if any isStrictPatternBind decls
-    then pure False
-    else
-      if not monoLocal || any hasPartialTypeSig decls
-        then pure True
-        else do
-          freeVars <- freeVarsDecls decls
-          let externalVars = Set.toList (Set.difference freeVars binderSet)
-          allM isClosedVar externalVars
+  -- A bang does not change the rule. As in GHC, the binders of a strict
+  -- pattern can be polymorphic. The binding is then forced at one instance
+  -- (see 'annotateLocalBindingDecl').
+  if not monoLocal || any hasPartialTypeSig decls
+    then pure True
+    else do
+      freeVars <- freeVarsDecls decls
+      let externalVars = Set.toList (Set.difference freeVars binderSet)
+      allM isClosedVar externalVars
 
--- | Whether a declaration is a pattern binding with a bang on its pattern.
-isStrictPatternBind :: Decl -> Bool
-isStrictPatternBind decl =
-  case peelDeclSourceSpan decl of
-    DeclValue (PatternBind _ pat _) -> patternIsStrict pat
+-- | Whether a pattern has a bang.
+patternIsStrict :: Pattern -> Bool
+patternIsStrict pat =
+  case pat of
+    PSourceSpan _ inner -> patternIsStrict inner
+    PTc _ inner -> patternIsStrict inner
+    PParen inner -> patternIsStrict inner
+    PStrict _ -> True
     _ -> False
-  where
-    patternIsStrict pat =
-      case pat of
-        PSourceSpan _ inner -> patternIsStrict inner
-        PTc _ inner -> patternIsStrict inner
-        PParen inner -> patternIsStrict inner
-        PStrict _ -> True
-        _ -> False
 
 isClosedVar :: Entity -> TcM Bool
 isClosedVar key = do
