@@ -6206,11 +6206,12 @@ runBackendUnit context runtime = do
       forM_ (compileObserver unitConfig) $ \observe ->
         forM_ (sourceUnitSources (runtimeUnit runtime)) $ \source ->
           observe (ObservedSource package (sourceName source) (sourceModulePath source))
-      (offered, reached) <- readUnitInterfaces context runtime (map fcProgram (pendingFcModules backend))
+      (offered, search) <- readUnitInterfaces context runtime (map fcProgram (pendingFcModules backend))
       -- The record of the reach is correct only when the unit sees nothing
       -- else of the interfaces, so the unit drops the other parts now.
-      let interfaces
-            | recordsReach context = [(path, Fc.restrictInterface (taskPrimIdentity context) reached interface) | (path, interface) <- offered]
+      let reach = Fc.interfaceReach (taskPrimIdentity context) (map snd offered) search
+          interfaces
+            | recordsReach context = [(path, Fc.restrictInterface reach interface) | (path, interface) <- offered]
             | otherwise = offered
       (phaseTimings, capiOutputs, moduleTimes) <-
         compileUnitFcModules
@@ -6227,7 +6228,7 @@ runBackendUnit context runtime = do
       let externalPaths = sortOn id (nub (map fst interfaces))
       externalFiles <- stampExternalFiles (taskStampRoots context) externalPaths
       when (recordsReach context) $ do
-        let values = reachedValues reached
+        let values = reachedValues (Fc.reachNames reach)
         digests <- forM (zip externalPaths externalFiles) $ \(path, file) ->
           fmap ((fileStampKey file,) . reachDigest values) <$> readInterfaceParts context path
         writeRecord (storePath </> unitReachPath (runtimeUnit runtime)) (UnitReach values (Map.fromList (catMaybes digests)))
@@ -6264,12 +6265,13 @@ runBackendUnit context runtime = do
 -- Follow only referenced bodies and rules, including hidden modules of transitive dependencies.
 -- A missing interface leaves the value as an external call.
 -- Each path is read at most once per unit and enters the backend stamp.
--- The result also has the values that the search reached.
-readUnitInterfaces :: PackageTaskContext -> UnitRuntime -> [Fc.Program] -> IO ([(FilePath, Fc.Program)], Set.Set Fc.Name)
+-- The result also has the search, for 'Fc.interfaceReach'.
+readUnitInterfaces :: PackageTaskContext -> UnitRuntime -> [Fc.Program] -> IO ([(FilePath, Fc.Program)], Fc.InterfaceSearch)
 readUnitInterfaces context runtime programs
-  | not (compileModuleInterfaces config) = pure ([], Set.empty)
-  | otherwise = uncurry (load Set.empty [] initialPaths) (Fc.startInterfaceSearch (Fc.mergePrograms programs))
+  | not (compileModuleInterfaces config) = pure ([], fst start)
+  | otherwise = uncurry (load Set.empty [] initialPaths) start
   where
+    start = Fc.startInterfaceSearch (Fc.mergePrograms programs)
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
     own = map sourceName (sourceUnitSources unit)
@@ -6317,7 +6319,7 @@ readUnitInterfaces context runtime programs
     load seen loaded requested search references = do
       let paths = Set.fromList (requested <> referencedPaths references) `Set.difference` seen
       if Set.null paths
-        then pure (loaded, Fc.searchReach search)
+        then pure (loaded, search)
         else do
           more <- concat <$> mapM readInterface (Set.toAscList paths)
           let (search', references') = Fc.extendInterfaceSearch (map snd more) search
@@ -6619,7 +6621,7 @@ desugarCheckedModules config withDigests verbose primIdentity interface outputPa
           offered = Fc.moduleInterface primIdentity Fc.defaultInterfacePolicy (fcProgram fcModule)
       Fc.writeProgramFile path offered
       when withDigests $
-        writeRecord (outputInterfaceDigestsPath (outputPaths name)) (interfaceDigests primIdentity offered)
+        writeRecord (outputInterfaceDigestsPath (outputPaths name)) (interfaceDigests offered)
       verbose ("Write FC interface: " <> T.unpack name <> ", " <> show (length (Fc.programDecls offered)) <> " declarations")
 
     writeFcModule fcModule = do

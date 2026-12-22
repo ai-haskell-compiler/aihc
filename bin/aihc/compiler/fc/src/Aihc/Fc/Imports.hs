@@ -8,13 +8,14 @@ module Aihc.Fc.Imports
     declTopReferences,
     exprReferences,
     emptyImports,
-    importsForNames,
+    equationNames,
+    importedNames,
     importsForProgramLookup,
-    mergeImports,
     missingImports,
     pruneImports,
     reachedNames,
     referencesFromImports,
+    restrictImports,
     restrictProgram,
     restrictProgramWith,
     typeReferences,
@@ -158,12 +159,13 @@ addImportsOf available names program
           | otherwise -> close (Set.insert name done) (Set.toList (referencesForName available name) <> rest)
 
 -- | The names that the roots reach in an environment, and the roots. The
--- result has each name that 'restrictProgram' can keep for these roots.
--- 'pruneImports' keeps a nominal equation when a name of its left side is
--- in use, so each such name also reaches the equation.
+-- result has each name that a pass can lead to from the roots:
 --
--- The first argument alone makes an index, so share the partial
--- application.
+-- * The names of the facts of a reached name.
+-- * The nominal equations that have a reached name on the left side.
+--   'pruneImports' keeps such an equation.
+-- * The constructors of a reached type. A pass can take a value of the
+--   type apart, although the program names no constructor of it.
 reachedNames :: TypeEnv -> Set Name -> Set Name
 reachedNames available = close Set.empty . Set.toList
   where
@@ -172,15 +174,21 @@ reachedNames available = close Set.empty . Set.toList
         [] -> done
         name : rest
           | Set.member name done -> close done rest
-          | otherwise -> close (Set.insert name done) (Map.findWithDefault [] name equations <> Set.toList (referencesForName available name) <> rest)
+          | otherwise -> close (Set.insert name done) (Map.findWithDefault [] name equations <> Map.findWithDefault [] name (teDataCons available) <> Set.toList (referencesForName available name) <> rest)
     equations =
       Map.fromListWith
         (<>)
         [ (reference, [name])
         | (name, axiom) <- Map.toList (teAxioms available),
-          axiomRole axiom == Nominal,
-          reference <- Set.toList (typeReferences (axiomLeft axiom))
+          reference <- equationNames axiom
         ]
+
+-- | The names of the left side of a nominal equation. Each one brings the
+-- equation into the reach.
+equationNames :: AxiomDecl -> [Name]
+equationNames axiom
+  | axiomRole axiom == Nominal = Set.toList (typeReferences (axiomLeft axiom))
+  | otherwise = []
 
 -- | The top-level names that 'restrictProgram' starts from for one
 -- declaration.
@@ -274,6 +282,34 @@ importsForNames available names =
       importDataCons = Map.restrictKeys (teDataCons available) names,
       importStrictParameters = Map.restrictKeys (teStrictParameters available) names
     }
+
+-- | The imports of the given names.
+restrictImports :: Set Name -> Imports -> Imports
+restrictImports names imports =
+  Imports
+    { importHeaders = Map.restrictKeys (importHeaders imports) names,
+      importSynonyms = Map.restrictKeys (importSynonyms imports) names,
+      importAxioms = Map.restrictKeys (importAxioms imports) names,
+      importBinders = Map.restrictKeys (importBinders imports) names,
+      importConRepresentations = Map.restrictKeys (importConRepresentations imports) names,
+      importConStrictFields = Map.restrictKeys (importConStrictFields imports) names,
+      importDataCons = Map.restrictKeys (importDataCons imports) names,
+      importStrictParameters = Map.restrictKeys (importStrictParameters imports) names
+    }
+
+-- | Each name that has an import.
+importedNames :: Imports -> Set Name
+importedNames imports =
+  Set.unions
+    [ Map.keysSet (importHeaders imports),
+      Map.keysSet (importSynonyms imports),
+      Map.keysSet (importAxioms imports),
+      Map.keysSet (importBinders imports),
+      Map.keysSet (importConRepresentations imports),
+      Map.keysSet (importConStrictFields imports),
+      Map.keysSet (importDataCons imports),
+      Map.keysSet (importStrictParameters imports)
+    ]
 
 mergeImports :: Imports -> Imports -> Imports
 mergeImports preferred fallback =

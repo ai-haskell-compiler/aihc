@@ -5,7 +5,7 @@
 --
 -- A unit reads the optimizer interfaces of the modules below it, and it
 -- uses only a small part of each one. The search that finds the interfaces
--- gives the values that the unit reaches, see 'Fc.searchReach'. The unit
+-- gives the names that the unit reaches, see 'Fc.interfaceReach'. The unit
 -- then drops all the other parts of the interfaces before its passes run,
 -- see 'Fc.restrictInterface'. Thus its objects depend only on the parts
 -- that stay.
@@ -39,7 +39,6 @@ where
 
 import Aihc.Cbor (Cbor (..), cborArray, cborBytes, cborText, expectArray, getArrayLength, getBytes, getText, (<*!>))
 import Aihc.Fc qualified as Fc
-import Aihc.Resolve (PackageId)
 import Control.Monad (replicateM, (<$!>))
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.Array (Array, listArray, (!))
@@ -65,25 +64,20 @@ data PartDigest = PartDigest
     partDigest :: !BS.ByteString
   }
 
--- | The digests of the parts of an interface. The digest of a part covers
--- the declaration and each fact that the declaration reaches.
-interfaceDigests :: PackageId -> Fc.Program -> InterfaceDigests
-interfaceDigests primPackage program =
+-- | The digests of the parts of an interface.
+interfaceDigests :: Fc.Program -> InterfaceDigests
+interfaceDigests program =
   InterfaceDigests
     [ PartDigest
-        { partValues = Fc.partTriggers part >>= triggerValues,
-          partDigest = SHA256.hash (BS.concat (programDigest (Fc.partProgram part) : map (factDigests Map.!) (Set.toAscList (Fc.partFacts part))))
+        { partValues = Fc.partTriggers part >>= triggerNames,
+          partDigest = SHA256.hashlazy (Fc.encodeProgramWithoutLocations (Fc.partProgram part))
         }
-    | part <- parts
+    | part <- Fc.interfaceParts program
     ]
   where
-    (parts, facts) = Fc.interfaceParts primPackage program
-    -- Many parts reach the same facts.
-    factDigests = Map.fromSet (programDigest . facts) (foldMap Fc.partFacts parts)
-    programDigest = SHA256.hashlazy . Fc.encodeProgramWithoutLocations
-    -- A value that is not a top-level value has no key, so each unit then
+    -- A name that is not a top-level name has no key, so each unit then
     -- has the part.
-    triggerValues names
+    triggerNames names
       | all isTop names = Just (reachedValues (Set.fromList names))
       | otherwise = Nothing
     isTop name =
