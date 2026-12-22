@@ -265,6 +265,26 @@ On a host that does not have a release, AIHC uses the hsc2hs on the `PATH`.
 If you do not give `--hsc2hs`, you can set `AIHC_HSC2HS` to the path of an hsc2hs.
 The option `--hsc2hs` overrides this variable.
 
+## Literate Haskell
+
+AIHC reads the program in a `.lhs` file and ignores the other text.
+A file can use one of these styles:
+
+| Style | Program text |
+| --- | --- |
+| Bird tracks | Each line that starts with `>` |
+| LaTeX | The lines between `\begin{code}` and `\end{code}` |
+| Markdown | The fenced code blocks with the class `haskell` and without the class `ignore` |
+
+One file can use bird tracks and LaTeX blocks together.
+AIHC reads the Markdown blocks only if the file has no bird tracks and no LaTeX blocks.
+
+Put a blank line between a line with a bird track and a line of text.
+If there is no blank line, AIHC reports an error, as GHC does.
+To ignore such errors, put `-optL -q` in the `ghc-options` of the component.
+
+To use a different program for the markup, put `-pgmL PROGRAM` in the `ghc-options`.
+
 ## Optimization levels
 
 | Level | Meaning |

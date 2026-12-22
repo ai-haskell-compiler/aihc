@@ -31,6 +31,7 @@ import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Hackage.Package (mkPackageName)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
+import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), PositionIndependence (..), backendArchiver, backendCompiler, executableLinkArguments, hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.PackagePlan (CoreProvider (..), PackagePlan (..), PlanOrigin (..), coreProviderSourcePath, coreProviders)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
@@ -540,6 +541,7 @@ test_moduleDepsIncludedHeader =
               HackageCabal.fileInfoBuildTools = [],
               HackageCabal.fileInfoPreprocessor = Nothing,
               HackageCabal.fileInfoLiterateFilter = Nothing,
+              HackageCabal.fileInfoLayoutChecks = CheckLayout,
               HackageCabal.fileInfoIgnoreAsserts = Nothing
             }
         -- The module includes a header of its own, so the compiler headers
