@@ -105,10 +105,10 @@ data GrinRep
   | SumRep ![GrinRep]
   | TupleRep ![GrinRep]
   | VecRep !GrinVecCount !GrinVecElem
-  deriving (Eq, Ord, Show)
+  deriving (Eq, Ord, Show, Read)
 
 data GrinLevity = Lifted | Unlifted
-  deriving (Eq, Ord, Show)
+  deriving (Eq, Ord, Show, Read)
 
 data GrinVecCount = Vec16 | Vec2 | Vec32 | Vec4 | Vec64 | Vec8
   deriving (Eq, Ord, Show, Read)
