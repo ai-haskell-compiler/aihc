@@ -231,6 +231,8 @@ data Env = Env
     envSignatures :: !Signatures,
     envRewrites :: !DemandRewrites,
     -- | If True, skip lambda bodies when the traversal computes strictness facts.
+    -- The traversal then also rewrites nothing, because its caller reads only
+    -- the facts. Thus it needs no type, and no type is computed.
     envAnalysisOnly :: !Bool,
     -- | The free variables that the body of each local function in scope
     -- evaluates, with the number of its parameters. A saturated call
@@ -917,6 +919,7 @@ demandExpr env ty expr =
           strictHere = evaluated || isStrictBinder (envTypes env) binder
           strict = (if strictHere then rhsStrict else Set.empty) <> Set.delete name bodyStrict
       case ty of
+        _ | envAnalysisOnly env -> pure (expr, strict)
         Just result
           | evaluated,
             not (isStrictBinder (envTypes env) binder),
@@ -1030,6 +1033,7 @@ demandApplication env ty (function, arguments) = do
               fromMaybe evaluates (refinedEvaluates env name allValues)
         _ -> Set.empty
   let argumentsAllowed = case envRewrites env of
+        _ | envAnalysisOnly env -> False
         StrictLetsOnly -> False
         StrictLetsAndArguments -> True
         StrictLetsAndLoopArguments -> case callee of
@@ -1085,10 +1089,14 @@ walkArguments env argumentsAllowed result = go
         (Right argument, argumentType, demand) : rest -> do
           (argument', strict) <- demandExpr env argumentType argument
           (arguments, sets, wraps) <- go rest
-          case (demand, argumentType, result) of
-            (demand', Just argumentTy, Just _)
-              | isStrict demand',
-                argumentsAllowed,
+          -- The types are read only where an argument can move, because
+          -- their computation costs more than the other tests.
+          case demand of
+            demand'
+              | argumentsAllowed,
+                isStrict demand',
+                Just argumentTy <- argumentType,
+                Just _ <- result,
                 -- The names of the argument are few, and the binders in
                 -- scope can be many. Thus the test looks up each name, and
                 -- does not make the set of the binders. The walk stops at
@@ -1100,7 +1108,7 @@ walkArguments env argumentsAllowed result = go
                   let binder = Binder name argumentTy
                   modify' (\st -> st {dsStrictArguments = dsStrictArguments st + 1})
                   pure (Right (ExVar name) : arguments, strict : sets, (binder, argument') : wraps)
-            (demand', _, _) | isStrict demand' -> pure (Right argument' : arguments, strict : sets, wraps)
+              | isStrict demand' -> pure (Right argument' : arguments, strict : sets, wraps)
             _ -> pure (Right argument' : arguments, sets, wraps)
 
 freshName :: DemandM Name
