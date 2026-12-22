@@ -3629,14 +3629,26 @@ partitionParsedModules graph shared build dependencies parsed = do
       -- The units of all the dependencies. The map is shared: a union for
       -- each imported module of each unit was 5% of a --no-code install.
       dependencyUnitMap = Map.unions (map dependencyUnits dependencies)
+      -- The units of each dependency and of the packages below it, each
+      -- once. The list is empty when the store has all these packages.
+      closureRuntimes =
+        Map.fromList
+          [ (packageId (dependencyPackage dependency), Map.elems (Map.fromList [(runtimeTypeTask runtime, runtime) | runtime <- Map.elems (dependencyUnits dependency)]))
+          | dependency <- dependencies
+          ]
       -- The units of the dependencies that hold the modules the unit
       -- imports, as the provider finds them.
+      --
+      -- A module of a store package has no unit, but its facts can refer to
+      -- the facts of a package below it that compiles in this graph. The
+      -- store does not tell which modules these are. Thus the unit waits
+      -- for each unit below the store package.
       importedRuntimes unit =
-        [ runtime
-        | key <- externalModuleKeys provider resolvePackage (map sourceName (sourceUnitSources unit)) (unitDependencies unit),
-          let origin = providerModuleOrigin provider key,
-          Just runtime <- [Map.lookup origin dependencyUnitMap]
-        ]
+        let keys = externalModuleKeys provider resolvePackage (map sourceName (sourceUnitSources unit)) (unitDependencies unit)
+            found = [(key, Map.lookup (providerModuleOrigin provider key) dependencyUnitMap) | key <- keys]
+            storePackages = Set.fromList [packageId (moduleKeyPackage key) | (key, Nothing) <- found]
+         in [runtime | (_, Just runtime) <- found]
+              <> concat [Map.findWithDefault [] package closureRuntimes | package <- Set.toList storePackages]
       unitDependencies unit = nub (concatMap sourceDependencies (sourceUnitSources unit) <> map (Nothing,) wiredInterfaceModules)
       -- The type-check task of a unit says that the package compiles, and
       -- the last task of a unit reports its modules as compiled.
