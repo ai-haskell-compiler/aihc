@@ -3950,7 +3950,18 @@ boringLazyField env candidate reduction args =
     -- A copy of an alias is a variable, as the site is. The site is
     -- then the same value in a field and in the case that evaluates it
     -- for a strict field, which takes a copy.
-    && not (isTrivial (candidateBody candidate))
+    -- A copy of a function that gives a variable or a cast of one, such
+    -- as the selector of a newtype, is also only a variable. The field
+    -- then holds that variable, and it needs no thunk. The derived @to@
+    -- of @Generic@ has such a call in each field.
+    && not (givesTrivial (length (rights args)) (candidateBody candidate))
+  where
+    givesTrivial :: Int -> Expr -> Bool
+    givesTrivial count body =
+      case body of
+        ExTyLam _ inner -> givesTrivial count inner
+        ExLam _ inner -> count > 0 && givesTrivial (count - 1) inner
+        _ -> isTrivial body
 
 -- | The function under the cast of a body, at the given arguments,
 -- when the given coercion undoes that cast. A body such as
