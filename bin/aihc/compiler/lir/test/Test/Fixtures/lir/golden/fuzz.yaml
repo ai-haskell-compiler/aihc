@@ -19,7 +19,7 @@ expected: |
   func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %value_3: ptr, %$cps_return_4: ptr) {
   entry:
     %fuzz_previous_5 = load i64 [@aihc_fuzz_previous] align 8
-    %fuzz_edge_6 = xor i64 %fuzz_previous_5, 189912
+    %fuzz_edge_6 = xor i64 %fuzz_previous_5, 714200
     %fuzz_counter_7 = ptr.add @aihc_fuzz_map, %fuzz_edge_6
     %fuzz_count_8 = load i8 [%fuzz_counter_7] align 1
     %fuzz_count_9 = zext i8 %fuzz_count_8 to i64
@@ -28,7 +28,7 @@ expected: |
     %fuzz_count_12 = add i64 %fuzz_count_10, %fuzz_carry_11
     %fuzz_count_13 = trunc i64 %fuzz_count_12 to i8
     store i8 %fuzz_count_13, [%fuzz_counter_7] align 1
-    store i64 94956, [@aihc_fuzz_previous] align 8
+    store i64 357100, [@aihc_fuzz_previous] align 8
     %header_word_16 = load i64 [%value_3] align 8 region heap
     %header_17 = ptr.from_int %header_word_16
     %matches_18 = eq ptr %header_17, @aihc_c_aihc_entry_North_0
@@ -36,7 +36,7 @@ expected: |
 
   alt_14:
     %fuzz_previous_19 = load i64 [@aihc_fuzz_previous] align 8
-    %fuzz_edge_20 = xor i64 %fuzz_previous_19, 80073
+    %fuzz_edge_20 = xor i64 %fuzz_previous_19, 604361
     %fuzz_counter_21 = ptr.add @aihc_fuzz_map, %fuzz_edge_20
     %fuzz_count_22 = load i8 [%fuzz_counter_21] align 1
     %fuzz_count_23 = zext i8 %fuzz_count_22 to i64
@@ -45,7 +45,7 @@ expected: |
     %fuzz_count_26 = add i64 %fuzz_count_24, %fuzz_carry_25
     %fuzz_count_27 = trunc i64 %fuzz_count_26 to i8
     store i8 %fuzz_count_27, [%fuzz_counter_21] align 1
-    store i64 40036, [@aihc_fuzz_previous] align 8
+    store i64 302180, [@aihc_fuzz_previous] align 8
     %header_word_28 = load i64 [%$cps_return_4] align 8 region stack
     %info_word_29 = and i64 %header_word_28, -4
     %header_30 = ptr.from_int %info_word_29
@@ -61,7 +61,7 @@ expected: |
 
   alt_15:
     %fuzz_previous_35 = load i64 [@aihc_fuzz_previous] align 8
-    %fuzz_edge_36 = xor i64 %fuzz_previous_35, 181880
+    %fuzz_edge_36 = xor i64 %fuzz_previous_35, 706168
     %fuzz_counter_37 = ptr.add @aihc_fuzz_map, %fuzz_edge_36
     %fuzz_count_38 = load i8 [%fuzz_counter_37] align 1
     %fuzz_count_39 = zext i8 %fuzz_count_38 to i64
@@ -70,7 +70,7 @@ expected: |
     %fuzz_count_42 = add i64 %fuzz_count_40, %fuzz_carry_41
     %fuzz_count_43 = trunc i64 %fuzz_count_42 to i8
     store i8 %fuzz_count_43, [%fuzz_counter_37] align 1
-    store i64 90940, [@aihc_fuzz_previous] align 8
+    store i64 353084, [@aihc_fuzz_previous] align 8
     %header_word_44 = load i64 [%$cps_return_4] align 8 region stack
     %info_word_45 = and i64 %header_word_44, -4
     %header_46 = ptr.from_int %info_word_45

@@ -21,7 +21,7 @@ where
 
 import Aihc.Tc.Constraint (EqProvenance (..), TypeTrace (..))
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..))
-import Aihc.Tc.Kind (defaultKindMetas, kindMentionsMeta, kindNeedsZonkIn, zonkKind)
+import Aihc.Tc.Kind (anyKindNeedsZonkIn, defaultKindMetas, kindMentionsMeta, kindNeedsZonkIn, zonkKind)
 import Aihc.Tc.Monad (TcDeclarations (..), TcM, TcState (..), getKinds, getTcState, getsDeclarations, isLargeType, lookupSettledType, modifyDeclarations, readMetaTv, readMetaTvKind, recordSettledType, writeMetaTv)
 import Aihc.Tc.Tidy (tidyDiagnostic)
 import Aihc.Tc.Types
@@ -75,8 +75,8 @@ typeNeedsZonkIn kinds state ty = case ty of
   TcTyLit {} -> False
   TcMetaTv (Unique key) -> IntMap.member key (tcsMetaSolutions state)
   TcTyVar tv -> kindNeedsZonkIn kinds state (tvKind tv)
-  TcKindedTyCon _ kindArgs -> any (kindNeedsZonkIn kinds state) kindArgs
-  TcTyConApp _ kindArgs args -> any (kindNeedsZonkIn kinds state) kindArgs || any (typeNeedsZonkIn kinds state) args
+  TcKindedTyCon _ kindArgs -> anyKindNeedsZonkIn kinds state kindArgs
+  TcTyConApp _ kindArgs args -> anyKindNeedsZonkIn kinds state kindArgs || anyTypeNeedsZonkIn kinds state args
   TcFunTy a b -> typeNeedsZonkIn kinds state a || typeNeedsZonkIn kinds state b
   TcForAllTy tv body -> kindNeedsZonkIn kinds state (tvKind tv) || typeNeedsZonkIn kinds state body
   TcQualTy preds body -> any (predNeedsZonkIn kinds state) preds || typeNeedsZonkIn kinds state body
@@ -88,10 +88,18 @@ typeNeedsZonkIn kinds state ty = case ty of
       TcAppTy TcArrowTy _ -> True
       _ -> False
 
+-- | Whether one type of a list needs a zonk. This is not a use of 'any',
+-- because the closure for 'any' is a new object at each type.
+anyTypeNeedsZonkIn :: TcKinds -> TcState -> [TcType] -> Bool
+anyTypeNeedsZonkIn kinds state types =
+  case types of
+    [] -> False
+    ty : rest -> typeNeedsZonkIn kinds state ty || anyTypeNeedsZonkIn kinds state rest
+
 -- | Whether 'rebuildZonkedPred' would change anything in a predicate.
 predNeedsZonkIn :: TcKinds -> TcState -> Pred -> Bool
 predNeedsZonkIn kinds state predicate = case predicate of
-  ClassPredApp _ classKindArguments args -> any (kindNeedsZonkIn kinds state) classKindArguments || any (typeNeedsZonkIn kinds state) args
+  ClassPredApp _ classKindArguments args -> anyKindNeedsZonkIn kinds state classKindArguments || anyTypeNeedsZonkIn kinds state args
   EqPred a b -> typeNeedsZonkIn kinds state a || typeNeedsZonkIn kinds state b
   IParamPred _ payload -> typeNeedsZonkIn kinds state payload
   IrredPred constraint -> typeNeedsZonkIn kinds state constraint

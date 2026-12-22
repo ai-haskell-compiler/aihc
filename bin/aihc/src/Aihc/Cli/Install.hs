@@ -5,7 +5,7 @@ module Aihc.Cli.Install
   ( InstallResult (..),
     InstallLocations (..),
     InstalledPackage (..),
-    archiveDigestPath,
+    archiveIdentityPath,
     archiveHasMembers,
     CompiledExecutable (..),
     ExecutableComponent (..),
@@ -106,7 +106,7 @@ import Aihc.Cbor (decodeCbor)
 import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
 import Aihc.Cli.DocArtifact (docArtifactDigest, docArtifactName, encodeModuleDocs, readModuleDocs)
 import Aihc.Doc.Table (ModuleDocs, moduleDocs)
-import Aihc.Cli.ArtifactCache (compilerBuildIdentity, fileDigest, hashChunks, locateTool, sourceFilesHash, toolchainIdentity)
+import Aihc.Cli.ArtifactCache (compilerBuildIdentity, hashChunks, locateTool, sourceFilesHash, toolchainIdentity)
 import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
 import Aihc.Cli.BuildCache (BuildCache, CacheFile (..), CacheSettings, cacheKey, fetchStorePackage, finishBuild, lookupEntries, openBuildCache, publishEntry, recordHit, recordMiss, remoteStorePackages, restoreEntry, uploadStorePackage)
 import Aihc.Cli.BuildStamp
@@ -120,6 +120,7 @@ import Aihc.Cli.BuildStamp
     StampRoots,
     UnitStamp (..),
     filesMatchStamps,
+    knownFileDigest,
     newFileDigests,
     newStampRoots,
     packageDigestsPath,
@@ -2464,7 +2465,7 @@ packageModuleBuild shared slot installed build =
       moduleBuildPlanLocals = planLocalsOf (slotClosure slot),
       moduleBuildPartitioned = atomically . putTMVar (slotUnits slot),
       moduleBuildFinished = \compiled -> do
-        built <- finishPackageBuild config build compiled
+        built <- finishPackageBuild (sharedFileDigests shared) config build compiled
         progressReport (compileProgress config) (ProgressDone item)
         when (buildImmutable build) $
           atomicModifyIORef' (sharedFinishedStaged shared) (\finished -> (Map.insert (takeFileName (buildPublishPath build)) (buildPath build) finished, ()))
@@ -3067,8 +3068,8 @@ packageLinkArguments :: NativeTarget -> HackageCabal.CCompileInfo -> [String]
 packageLinkArguments target = HackageCabal.cCompileLinkArguments (nativeTargetHasFrameworks target)
 
 -- | Archive the compiled modules of a package and write its manifest.
-finishPackageBuild :: ModuleCompileConfig -> PackageBuild -> CompiledPackageModules -> IO InstalledPackage
-finishPackageBuild config build compiled = do
+finishPackageBuild :: FileDigests -> ModuleCompileConfig -> PackageBuild -> CompiledPackageModules -> IO InstalledPackage
+finishPackageBuild digests config build compiled = do
   let target = compileTarget config
       verbose = compileVerbose config
       inputs = buildInputs build
@@ -3086,43 +3087,56 @@ finishPackageBuild config build compiled = do
     -- code of the package reaches the executable as System FC.
     wrappersChanged <- compileCapiWrappers config (capiStubOptions (buildFiles build) cCompileInfo) (not (buildImmutable build)) storePath (map sourceName parsed)
     moduleObjects <- moduleObjectPaths (not (compileLto config)) storePath target (map sourceName parsed)
-    -- The archive follows its objects and the C sources. Both are known
-    -- without reading the objects: a unit that wrote an object says so,
-    -- 'compileCapiWrappers' says when the wrapper objects changed, and the
-    -- C sources are hashed for the archive stamp.
+    -- The archive follows its objects and the C sources. The stamp of the C
+    -- sources is its own file, because 'startPackageCFiles' reads it before
+    -- the modules compile.
     archiveInputs <- archiveInputsHash config root dependencies inputs (buildHeaderHash build)
     let stampPath = storePath </> "lib" </> "archive.hash"
-    previous <- readStampText stampPath
+        identityPath = archiveIdentityPath storePath
+    -- A local package records the identity of its archive: the C sources and
+    -- the digest of each object. The digests are in the table of the install,
+    -- because the stamps of the units name the objects. Thus no step reads
+    -- the archive. A unit that compiled to the same object keeps the archive.
+    -- An archive that an interrupted build did not write again is found also.
+    -- A store package does not need the identity: the name of its directory
+    -- identifies its content.
+    identity <-
+      if buildImmutable build
+        then pure Nothing
+        else do
+          canonicalRoot <- canonicalizePath storePath
+          members <- forM moduleObjects $ \object -> do
+            let member = makeRelative storePath object
+            digest <- knownFileDigest digests (canonicalRoot </> member)
+            pure (T.pack member, digest)
+          pure (Just (stableHash (BS8.pack archiveInputs : concat [[TE.encodeUtf8 member, TE.encodeUtf8 digest] | (member, digest) <- members])))
     archiveExists <- doesFileExist archive
-    let current = not (Set.null written) || wrappersChanged || not archiveExists || previous /= Just archiveInputs
-    -- A local package also records the digest of the bytes of its archive.
-    -- The link of an executable uses the digest to find that no input of
-    -- the link changed. A store package does not need it: the name of its
-    -- directory identifies its content.
-    let digestPath = archiveDigestPath storePath
-        recordDigest = unless (buildImmutable build) (fileDigest archive >>= BS8.writeFile digestPath . BS8.pack)
+    current <- case identity of
+      Nothing -> do
+        previous <- readStampText stampPath
+        pure (archiveExists && Set.null written && not wrappersChanged && previous == Just archiveInputs)
+      Just _ -> do
+        previous <- readStampText identityPath
+        pure (archiveExists && previous == identity)
     if current
-      then do
-        -- Remove the old digest first. Thus, a failed archive step never
-        -- leaves a digest that does not agree with the archive.
-        removeFileIfExists digestPath
+      then verbose ("Reuse archive: " <> archive)
+      else do
+        -- Remove the old identity first. Thus, a failed archive step never
+        -- leaves an identity that does not agree with the archive.
+        removeFileIfExists identityPath
         cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
         buildLibraryArchive target (compileLto config) verbose archive (moduleObjects <> cObjects)
         BS8.writeFile stampPath (BS8.pack archiveInputs)
-        recordDigest
-      else do
-        verbose ("Reuse archive: " <> archive)
-        -- An earlier aihc did not write the digest.
-        digestExists <- doesFileExist digestPath
-        unless digestExists recordDigest
+        forM_ identity (BS8.writeFile identityPath . BS8.pack)
   let manifest = packageBuildManifest config build (map sourceName parsed)
   writePackageManifest (packageManifestPath storePath) manifest
   pure (installedPackageOf build (InstallResult storePath (Set.toAscList written) (Set.toAscList reused)) manifest)
 
--- | The file that holds the SHA-256 digest of the archive of a local
--- package. The argument is the directory of the package.
-archiveDigestPath :: FilePath -> FilePath
-archiveDigestPath packageDirectory = packageDirectory </> "lib" </> "archive.sha256"
+-- | The file that holds the identity of the archive of a local package. It
+-- changes with each member of the archive. The argument is the directory of
+-- the package.
+archiveIdentityPath :: FilePath -> FilePath
+archiveIdentityPath packageDirectory = packageDirectory </> "lib" </> "archive.identity"
 
 removeFileIfExists :: FilePath -> IO ()
 removeFileIfExists path = do
@@ -4382,7 +4396,7 @@ parseSource warn headerDir root versions fileInfo = do
   -- after the resolve task took it.
   imports <- evaluate (force [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu])
   sourceImports <- evaluate (force [importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, isJust (importDeclSourcePragma importDecl)])
-  boot <- bootFileInfo fileInfo >>= traverse (parseBoot warn headerDir root versions name)
+  boot <- bootFileInfo root fileInfo >>= traverse (parseBoot warn headerDir root versions name)
   bootDiagnostics <- evaluate (force (foldMap snd boot))
   -- GHC reads the OPTIONS_GHC pragmas before CPP, because CPP can put
   -- line markers before them. A literate file has its pragmas in code
@@ -6222,7 +6236,7 @@ runBackendUnit context runtime = do
       -- The interfaces the passes read: a change in one rebuilds the
       -- objects of the unit. A header of a capi wrapper does not change
       -- the objects of the unit, so 'compileCapiWrappers' records it.
-      externalFiles <- stampExternalFiles (taskStampRoots context) (sortOn id (nub (map fst interfaces)))
+      externalFiles <- stampExternalFiles (taskStampRoots context) (map fst interfaces)
       forM_ (pendingStamp backend) $ \stamp -> do
         files <-
           writeUnitStamp
@@ -6267,7 +6281,7 @@ readUnitInterfaces context runtime programs
     provider = taskModuleProvider context
     resolvePackage = taskResolvePackage context
     candidatePaths dependency@(qualifier, name) =
-      [ outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name)
+      [ ((ownPackage, name), outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name))
       | importCanBeLocal (packageName resolvePackage) qualifier,
         name `notElem` own,
         localBelow name
@@ -6287,7 +6301,7 @@ readUnitInterfaces context runtime programs
     -- each module gives its path one time.
     initialPaths = concatMap candidatePaths (nub (concatMap sourceDependencies (sourceUnitSources unit)))
     referencedPaths references =
-      [ path
+      [ ((identity, name), path)
       | (identity, name) <-
           Set.toList
             ( Set.fromList
@@ -6305,14 +6319,19 @@ readUnitInterfaces context runtime programs
     -- Follow only bodies and rules that the unit can use. Each round reads
     -- the interfaces that the new references name. The search keeps its
     -- state, so a round does work only for the new declarations.
+    --
+    -- The order of the interfaces gives the order of the functions in the
+    -- object. Thus the interfaces have the order of their package units and
+    -- modules, and not the order of their paths. A path changes with the
+    -- build root, and with a package that is not in the store yet.
     load seen loaded requested search references = do
-      let paths = Set.fromList (requested <> referencedPaths references) `Set.difference` seen
-      if Set.null paths
+      let paths = Map.fromList (requested <> referencedPaths references) `Map.withoutKeys` seen
+      if Map.null paths
         then pure loaded
         else do
-          more <- concat <$> mapM readInterface (Set.toAscList paths)
+          more <- concat <$> mapM readInterface (Map.elems paths)
           let (search', references') = Fc.extendInterfaceSearch (map snd more) search
-          load (seen <> paths) (loaded <> more) [] search' references'
+          load (seen <> Map.keysSet paths) (loaded <> more) [] search' references'
     readInterface path = do
       exists <- doesFileExist path
       if not exists
@@ -8563,4 +8582,4 @@ stableHash :: [BS.ByteString] -> String
 stableHash = hashChunks
 
 packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-73"
+packageArtifactFormatVersion = "aihc-artifacts-74"
