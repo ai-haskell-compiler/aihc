@@ -4469,7 +4469,8 @@ sourceModuleUnitsWithReexports ownName reexports parsedSources = withBelow (zipW
     componentDependencies = Map.fromList [(index, dependenciesFor component) | (index, component) <- zip [0 ..] components]
     componentLabel component = minimum (map sourceName component)
     orderedIndices = canonicalTopologicalOrder components componentDependencies componentLabel
-    orderedComponents = [components !! index | index <- orderedIndices]
+    componentTable = IntMap.fromDistinctAscList (zip [0 ..] components)
+    orderedComponents = [componentTable IntMap.! index | index <- orderedIndices]
     orderedIdByOldIndex = Map.fromList [(oldIndex, UnitId order) | (order, oldIndex) <- zip [0 ..] orderedIndices]
     makeUnit order component =
       let oldIndex =
@@ -4489,22 +4490,30 @@ sourceModuleUnitsWithReexports ownName reexports parsedSources = withBelow (zipW
                   ]
             }
 
+-- | The components in dependency order. Of the components that are ready,
+-- the one with the smallest label comes first. Each component waits for a
+-- number of components, and it is ready when that number is zero.
 canonicalTopologicalOrder :: [[SourceModule]] -> Map.Map Int [Int] -> ([SourceModule] -> Text) -> [Int]
-canonicalTopologicalOrder components dependencies label = go Set.empty []
+canonicalTopologicalOrder components dependencies label = go initialWaits initialReady 0 []
   where
     componentCount = length components
-    go complete ordered
-      | Set.size complete == componentCount = reverse ordered
-      | otherwise =
-          case sortOn
-            (label . (components !!))
-            [ index
-            | index <- [0 .. componentCount - 1],
-              index `Set.notMember` complete,
-              all (`Set.member` complete) (Map.findWithDefault [] index dependencies)
-            ] of
-            [] -> error "source component graph is cyclic"
-            index : _ -> go (Set.insert index complete) (index : ordered)
+    labels = IntMap.fromDistinctAscList (zip [0 ..] (map label components))
+    entry index = (labels IntMap.! index, index)
+    edges = [(index, nub (Map.findWithDefault [] index dependencies)) | index <- [0 .. componentCount - 1]]
+    initialWaits = IntMap.fromDistinctAscList [(index, length below) | (index, below) <- edges]
+    dependents = IntMap.fromListWith (<>) [(below, [index]) | (index, belows) <- edges, below <- belows]
+    initialReady = Set.fromList [entry index | (index, []) <- edges]
+    go waits ready done ordered =
+      case Set.minView ready of
+        Nothing
+          | done == componentCount -> reverse ordered
+          | otherwise -> error "source component graph is cyclic"
+        Just ((_, index), rest) ->
+          let (waits', ready') = foldl' release (waits, rest) (IntMap.findWithDefault [] index dependents)
+           in go waits' ready' (done + 1 :: Int) (index : ordered)
+    release (waits, ready) index =
+      let count = waits IntMap.! index - 1
+       in (IntMap.insert index count waits, if count == 0 then Set.insert (entry index) ready else ready)
 
 renderResolveErrors :: DiagnosticSourceMap -> [ResolveError] -> String
 renderResolveErrors sourceLines errors =

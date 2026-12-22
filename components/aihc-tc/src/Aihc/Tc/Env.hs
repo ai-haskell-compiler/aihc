@@ -75,9 +75,10 @@ import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types
 import Control.DeepSeq (NFData)
 import Data.Char (digitToInt, isDigit)
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -642,8 +643,42 @@ emptyInstanceEnv :: InstanceEnv
 emptyInstanceEnv = InstanceEnv 0 [] Map.empty
 
 -- | Build an environment that lists the instances in the given order.
+--
+-- The result is the same as from 'addInstanceEnv' for each instance. The
+-- groups of a class are lazy: a module group sees the instances of all
+-- modules below it, but it uses only a few classes.
 instanceEnvFromList :: [InstanceInfo] -> InstanceEnv
-instanceEnvFromList = foldr addInstanceEnv emptyInstanceEnv
+instanceEnvFromList instances =
+  InstanceEnv
+    { instanceEnvSize = count,
+      instanceEnvAll = instances,
+      instanceEnvByClass = LazyMap.map group byClass
+    }
+  where
+    count = length instances
+    -- The oldest instance has position 0. 'Map.fromListWith' puts each new
+    -- entry in front, so each list has the most recent instance first.
+    byClass =
+      Map.fromListWith
+        (<>)
+        [ (tyConKey (iiClass info), [(position, info)])
+        | (position, info) <- zip [0 ..] (reverse instances)
+        ]
+    group entries =
+      ClassInstances
+        { classInstancesAll = map snd entries,
+          classInstancesOpen = [entry | entry@(_, info) <- entries, isNothing (headKey info)],
+          classInstancesByHead =
+            Map.fromListWith
+              (<>)
+              [ (key, [entry])
+              | entry@(_, info) <- reverse entries,
+                Just key <- [headKey info]
+              ]
+        }
+    headKey info = case iiHead info of
+      first : _ -> typeHeadTyCon first
+      [] -> Nothing
 
 addInstanceEnv :: InstanceInfo -> InstanceEnv -> InstanceEnv
 addInstanceEnv instanceInfo env =

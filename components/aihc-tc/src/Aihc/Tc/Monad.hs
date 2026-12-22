@@ -1628,8 +1628,8 @@ stateTyCon key state =
 
 -- | The type constructor with the given identity, when it can be a type
 -- family. For a type family, the result is the result of 'stateTyCon'.
--- For most other type constructors, the result is 'Nothing', without a
--- lookup in the imported facts. Use it only to find type families.
+-- For most other type constructors, the result is 'Nothing'. Use it only
+-- to find type families.
 stateTypeFamily :: GlobalName -> TcState -> Maybe TyConInfo
 stateTypeFamily key state =
   case Map.lookup key (tcsGlobalTyCons state) of
@@ -1639,9 +1639,8 @@ stateTypeFamily key state =
 -- | The type constructor with the given identity, when its kind scheme
 -- can have kind variables. For a type constructor with kind variables,
 -- the result is the result of 'stateTyCon'. For most other imported type
--- constructors, the result is 'Nothing', without a lookup in the imported
--- facts. Use it only for questions that a kind with no variables answers
--- with no.
+-- constructors, the result is 'Nothing'. Use it only for questions that a
+-- kind with no variables answers with no.
 stateKindPolymorphicTyCon :: GlobalName -> TcState -> Maybe TyConInfo
 stateKindPolymorphicTyCon key state =
   case Map.lookup key (tcsGlobalTyCons state) of
@@ -1649,8 +1648,7 @@ stateKindPolymorphicTyCon key state =
     Nothing -> factEnvKindPolymorphicTyCon key (tcsFacts state)
 
 -- | The synonym declaration of the type constructor with the given
--- identity. For most type constructors that are not synonyms, the result
--- is 'Nothing' without a lookup in the imported facts.
+-- identity, if it has one.
 stateTypeSynonym :: GlobalName -> TcState -> Maybe TypeSynonymInfo
 stateTypeSynonym key state =
   tciTypeSynonym
