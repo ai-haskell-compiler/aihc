@@ -8,7 +8,7 @@ modules:
   data N = Z
   data T a = T
   type family Anno a
-  class (b ~ Body b P, Anno (T (Body (Body b P) P)) ~ N) => D b where
+  class (b ~ Body b P, Anno (T (Body b P)) ~ N) => D b where
     type Body b :: Type -> Type
   class H a where
     loc :: a -> N
@@ -16,6 +16,8 @@ modules:
     loc x = x
   f :: D b => T b -> Anno (T b) -> N
   f _ x = loc x
+  g :: D b => T b -> Anno (T (Body (Body b P) P)) -> N
+  g _ x = loc x
 typechecks: [true]
 status: pass
-reason: The given b ~ Body b P must change the given for Anno to Anno (T b) ~ N.
+reason: The given b ~ Body b P makes Anno (T b) and Anno (T (Body (Body b P) P)) the same type.
