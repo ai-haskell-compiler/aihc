@@ -30,7 +30,6 @@ module Aihc.Cli.ModuleProvider
     providerInstanceFacts,
     interfaceInstanceProviders,
     providerReadInterface,
-    providerRoots,
     moduleNameDirectory,
     readTypeArtifactFile,
   )
