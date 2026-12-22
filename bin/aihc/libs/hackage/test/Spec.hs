@@ -8,6 +8,7 @@ import Aihc.Hackage.Headers (HeaderTarget (..), compilerHeaderTexts)
 import Aihc.Hackage.Package (Arch (..), OS (..), archName, buildArch, buildOS, mkFlagName, mkPackageName, osName, parsePackageDescription)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc, showVersionBranch)
 import Aihc.Hackage.Preprocessor (SourceFilter (..), literateFilter, sourceFilter)
+import Aihc.Hackage.Unlit (LayoutChecks (..), LiterateProblem (..), layoutChecksOption, unlit)
 import Control.Exception (bracket)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BSC
@@ -48,6 +49,10 @@ main =
       testCase "reads the Configure build type and merges a configure buildinfo" test_configureBuildInfo,
       testCase "finds preprocessor sources by suffix after the plain ones" test_findsPreprocessorSources,
       testCase "reads the unlit program of a component" test_readsLiterateFilter,
+      testCase "keeps the columns of a program in bird tracks" test_unlitKeepsColumns,
+      testCase "reads bird tracks, LaTeX blocks and CPP lines in one literate source" test_unlitReportStyles,
+      testCase "reads the code blocks of a Markdown source" test_unlitMarkdown,
+      testCase "reports errors in literate markup" test_unlitProblems,
       testCase "reads the source filter of the OPTIONS_GHC pragmas of a module" test_readsSourceFilter,
       testCase "adds the pkg-config flags of pkgconfig-depends" test_pkgconfigDepends,
       testCase "defines the platform macros of the target for Haskell CPP" test_platformCppMacros,
@@ -435,7 +440,7 @@ test_configureBuildInfo = do
   hooked <- case parseValue (parseHookedBuildInfo (BSC.pack "cc-options: -DHOOKED\ncpp-options: -DHOOKED_HS\ninclude-dirs: generated\n")) of
     Right parsed -> pure parsed
     Left errs -> assertFailure ("failed to parse test buildinfo: " <> show errs)
-  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] ["-DFROM_CABAL"] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing
+  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] ["-DFROM_CABAL"] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing CheckLayout Nothing
   cInfo <- expectRight (HC.collectLibraryCCompileInfo gpd "/pkg")
   (files, cInfo') <- expectRight (HC.applyHookedBuildInfo (cabalVersion gpd) "/build" hooked [HC.prependIncludeDirs ["/build/include"] file] cInfo)
   assertEqual "cpp options" [["-DFROM_CABAL", "-DHOOKED_HS"]] (map HC.fileInfoCppOptions files)
@@ -454,7 +459,7 @@ test_pkgconfigDepends = do
   gpd <- parseTestCabal pkgconfigDependsCabal
   cInfo <- expectRight (HC.collectLibraryCCompileInfo gpd "/pkg")
   assertEqual "pkg-config packages" ["libusb-1.0", "zlib"] (HC.cCompilePkgconfigDepends cInfo)
-  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] [] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing
+  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] [] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing CheckLayout Nothing
       (files, cInfo') =
         HC.applyPkgConfigFlags
           ["-I/usr/include/libusb-1.0", "-DUSB"]
@@ -612,6 +617,54 @@ test_readsLiterateFilter = do
   assertEqual "the option of markdown-unlit" (Just (SourceFilter "markdown-unlit" [])) (literateFilter ["-Wall", "-pgmL", "markdown-unlit"])
   assertEqual "a later program and the -optL values" (Just (SourceFilter "second" ["--a", "--b"])) (literateFilter ["-pgmLfirst", "-optL", "--a", "-pgmL", "second", "-optL--b"])
   assertEqual "no -pgmL" Nothing (literateFilter ["-optL", "--a"])
+
+-- | The code after a space and the code after a tab must keep the same
+-- column. The @let@ blocks of @happy-meta@ need this.
+test_unlitKeepsColumns :: Assertion
+test_unlitKeepsColumns =
+  assertEqual
+    "a space replaces each bird track"
+    (T.pack "        a = 1\n \tb = 2\n", [])
+    (unlit CheckLayout (T.pack ">       a = 1\n>\tb = 2\n"))
+
+-- | As in GHC, the start line of a LaTeX block can have indentation, a bird
+-- track in the block is program text, and an interpreter line is not a CPP
+-- line.
+test_unlitReportStyles :: Assertion
+test_unlitReportStyles =
+  assertEqual
+    "each other line is empty"
+    (T.unlines (map T.pack ["", "#if A", "  a = 1", "#endif", "", "", "", "  b = 2", "> 3", "", ""]), [])
+    ( unlit CheckLayout . T.unlines . map T.pack $
+        ["#! /usr/bin/env runhaskell", "#if A", "> a = 1", "#endif", "", "Text.", "  \\begin{code}", "  b = 2", "> 3", "\\end{code}", "```haskell"]
+    )
+
+-- | Only the blocks of the class @haskell@ are program text. A block in a
+-- list item loses the indentation of its fence. A longer fence can contain
+-- a shorter fence.
+test_unlitMarkdown :: Assertion
+test_unlitMarkdown =
+  assertEqual
+    "only the haskell blocks stay"
+    (T.unlines (map T.pack ["", "", "a = do", "  b", "", "", "", "", "", "", "c = 1", "", "", "", "", "", ""]), [])
+    ( unlit CheckLayout . T.unlines . map T.pack $
+        ["# Title", "  ```haskell", "  a = do", "    b", "  ```", "````text", "```haskell", "```", "````", "~~~ {.haskell .top}", "c = 1", "~~~", "```haskell ignore", "d", "```", "```console", "```"]
+    )
+
+-- | GHC rejects these sources. With @-optL -q@, it reports only the block
+-- without an end.
+test_unlitProblems :: Assertion
+test_unlitProblems = do
+  assertEqual "a comment line before a program line" [2] (problems CheckLayout ["Text.", "> a = 1"])
+  assertEqual "a comment line after a program line" [1] (problems CheckLayout ["> a = 1", "Text."])
+  assertEqual "an end line without a start line" [3] (problems CheckLayout ["> a = 1", "", "\\end{code}"])
+  assertEqual "a start line without an end line" [1] (problems CheckLayout ["\\begin{code}", "a = 1"])
+  assertEqual "no program" [1] (problems CheckLayout ["Text."])
+  assertEqual "-optL -q ignores the layout" [] (problems quiet ["Text.", "> a = 1", "Text.", "\\end{code}"])
+  assertEqual "-optL -q does not ignore a missing end line" [1] (problems quiet ["\\begin{code}", "a = 1"])
+  where
+    quiet = layoutChecksOption ["-Wall", "-optL", "-q"]
+    problems checks = map literateProblemLine . snd . unlit checks . T.unlines . map T.pack
 
 test_detectsCustomPreprocessorOptions :: Assertion
 test_detectsCustomPreprocessorOptions = do

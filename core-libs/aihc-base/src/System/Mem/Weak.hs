@@ -10,8 +10,9 @@ module System.Mem.Weak
   )
 where
 
+import GHC.Internal.Base (Maybe (..), Monad (..))
+import GHC.Internal.IO (IO (..))
 import GHC.Weak (Weak, deRefWeak, finalize, mkWeak)
-import Prelude
 
 -- | Make a weak pointer in which the key is also the value.
 -- The optional action is the finalizer.

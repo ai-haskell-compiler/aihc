@@ -1,0 +1,47 @@
+extensions:
+- GADTs
+- PolyKinds
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE GADTs, PolyKinds, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type)
+  data HEql (a :: k1) (b :: k2) where
+    HRefl :: HEql a a
+  data V k (a :: k) = V
+  cast :: forall k (a :: k) (b :: Type). HEql a b -> V k a -> V Type b
+  cast HRefl v = v
+status: pass
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tHEql (k1 : sType) (k2 : sType) (a : k1) (b : k2) :: sType {
+    pub 1.cHRefl :: ∀(k1 : sType) (a : k1) (k2 : sType) (b : k2). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k2 ~ k1) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tHEql k1 k2 a b))
+  }
+
+  pub type 1.tV (k : sType) (a : k) :: sType {
+    pub 1.cV :: ∀(k : sType) (a : k). tV k a
+  }
+
+  pub val 1.vcast :: ∀(k : sType) (a : k) (b : sType). tHEql k sType a b → tV k a → tV sType b
+    = Λ(k : sType) (a : k) (b : sType). λ(x : tHEql k sType a b) (y : tV k a).
+      let! cHRefl ($co : sType ~ k) ($co{1} : b ~ a) = x;
+      y ▷ tycon-co tV (sym ($co)) (sym ($co{1}))

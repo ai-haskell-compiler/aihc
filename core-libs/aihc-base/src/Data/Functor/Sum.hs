@@ -10,7 +10,17 @@ import Data.Foldable (Foldable (..))
 import Data.Functor.Classes (Eq1 (..), Ord1 (..), Read1 (..), Show1 (..))
 import Data.Kind (Type)
 import Data.Traversable (Traversable (..))
-import Prelude
+import GHC.Internal.Base (Functor (..), String, ($), (++), (.))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..), not)
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Show (Show (..), showParen, showString)
+import GHC.Internal.Text.Read (lex, readParen)
 
 -- | The sum of two functors.
 -- A value is 'InL' with a value of the first functor or 'InR' with a value of the second functor.

@@ -42,7 +42,16 @@ import Control.Applicative (Alternative (..), Const (..))
 import Data.Kind (Type)
 import Data.Monoid (Monoid (..))
 import Data.Semigroup (Arg (..), Semigroup (..))
-import Prelude
+import GHC.Internal.Base (Applicative (..), Maybe (..), Monad (..), String, flip, id, (++), (.))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..), not, (&&), (||))
+import GHC.Internal.Data.Either (Either (..))
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
+import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
 
 -- | 'Bifoldable' identifies foldable structures with two different varieties
 -- of elements.

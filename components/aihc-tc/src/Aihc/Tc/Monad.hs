@@ -665,15 +665,17 @@ registeredWiredTyCon tyCon = do
 -- A variable of kind @Type@ becomes the unit type. GHC uses @Any@ there
 -- too, but the unit type is a data type with a known representation, so
 -- the later stages need no special case for it. A representation becomes
--- the lifted one, as GHC defaults it. A variable of each other kind, such
--- as the @v :: Type -> Type@ that a phantom parameter leaves open, becomes
--- @Any@ at that kind. The checked type retains its implicit kind argument.
+-- the lifted one, and a levity becomes @Lifted@, as GHC defaults them. A
+-- variable of each other kind, such as the @v :: Type -> Type@ that a
+-- phantom parameter leaves open, becomes @Any@ at that kind. The checked
+-- type retains its implicit kind argument.
 undeterminedTypeOfKind :: TcType -> TcM TcType
 undeterminedTypeOfKind kind = do
   kinds <- getKinds
   case kind of
     KType -> unitType
     KRuntimeRep -> pure (liftedRep kinds)
+    KLevity -> pure (TcTyCon (kindsDataCon kinds "Lifted" 0) [])
     _ -> do
       anyTyCon <- anyTyConOfWiring
       -- No visible argument gives the kind of @Any@, thus the application

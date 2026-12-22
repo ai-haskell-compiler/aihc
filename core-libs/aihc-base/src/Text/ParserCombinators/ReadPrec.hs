@@ -43,8 +43,8 @@ import GHC.Prim.Read
     (+++),
     (<++),
   )
+import GHC.Internal.Base (const, (.))
 import Text.ParserCombinators.ReadP (ReadP, readP_to_S, readS_to_P)
-import Prelude (const, (.))
 
 -- | Run a 'ReadP' parser, ignoring the precedence.
 lift :: ReadP a -> ReadPrec a

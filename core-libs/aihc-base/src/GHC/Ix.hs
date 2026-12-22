@@ -6,9 +6,21 @@ module GHC.Ix
 where
 
 import GHC.Int (Int16, Int32, Int64, Int8)
+import GHC.Internal.Base (String, ($), (.))
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..), (&&))
+import GHC.Internal.Enum (Enum (..))
+import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (fromIntegral)
+import GHC.Internal.Show (Show (..), showParen, showString, shows)
+import GHC.Internal.Word (Word (..))
 import GHC.Tuple (Solo (..))
 import GHC.Word (Word16, Word32, Word64, Word8)
-import Prelude
 
 -- | The class of types that can index an array.
 -- A type has a range of indices between a lower bound and an upper bound.

@@ -24,8 +24,10 @@ import Data.Functor.Identity (Identity (..))
 import Data.Kind (Type)
 import Data.Monoid (Monoid (..))
 import Data.Semigroup (Arg (..))
+import GHC.Internal.Base (Applicative (..), id, (.), (<$>))
+import GHC.Internal.Data.Either (Either (..))
 import GHC.Internal.Data.Functor.Utils (StateL (..), StateR (..))
-import Prelude
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..))
 
 -- | 'Bitraversable' identifies bifunctorial data structures whose elements
 -- can be traversed in order, performing 'Applicative' or 'Monad' actions at

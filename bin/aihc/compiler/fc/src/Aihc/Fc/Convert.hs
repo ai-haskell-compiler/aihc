@@ -26,6 +26,8 @@ module Aihc.Fc.Convert
     convertRep,
     convertType,
     convertTypeWithExpectedKind,
+    applyConvertedArguments,
+    plainTyConApplication,
     convertPred,
     tyVarBinder,
     tyConNameFc,
@@ -493,8 +495,32 @@ convertTyConApplication :: ConvertEnv -> Maybe TcType -> TyCon -> [TcType] -> Ei
 convertTyConApplication env expectedKind tyCon arguments = do
   argumentKinds <- visibleArgumentKinds env tyCon arguments expectedKind
   converted <- zipWithM (convertNestedTypeWithExpectedKind env) (map Just argumentKinds <> repeat Nothing) arguments
+  applyConvertedArguments env expectedKind tyCon arguments converted
+
+-- | Apply a type constructor to its visible arguments, which the caller
+-- gives before and after their conversion. The kinds of the arguments give
+-- the kind arguments.
+applyConvertedArguments :: ConvertEnv -> Maybe TcType -> TyCon -> [TcType] -> [Type] -> Either String Type
+applyConvertedArguments env expectedKind tyCon arguments converted = do
   ordered <- tyConArguments env tyCon (length arguments) (kindVarToType env tyCon arguments expectedKind) converted
   pure (foldl TyApp (TyCon (tyConNameFc env tyCon)) ordered)
+
+-- | The type constructor and the arguments of a type that
+-- 'convertTypeWithExpectedKind' and 'convertNestedTypeWithExpectedKind'
+-- both convert with 'convertTyConApplication'. The types with a special
+-- form in System FC give nothing.
+plainTyConApplication :: ConvertEnv -> TcType -> Maybe (TyCon, [TcType])
+plainTyConApplication env ty =
+  case ty of
+    BoxedRep _ -> Nothing
+    KTYPE _ -> Nothing
+    KConstraint -> Nothing
+    TcTyConApp _ (_ : _) _ -> Nothing
+    TcTyCon tyCon arguments@(_ : _)
+      | not (Tc.isImplicitParamClass (ceKinds env) tyCon),
+        not (Tc.isEqualityTyCon (ceKinds env) tyCon) ->
+          Just (tyCon, arguments)
+    _ -> Nothing
 
 -- | Convert a type that stands inside another type: an argument of a
 -- type constructor, or the right-hand side of a family equation.

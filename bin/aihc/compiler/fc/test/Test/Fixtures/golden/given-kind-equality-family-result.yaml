@@ -1,0 +1,64 @@
+extensions:
+- GADTs
+- PolyKinds
+- RankNTypes
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE GADTs, PolyKinds, RankNTypes, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data Eql (a :: k) (b :: k) where
+    Refl :: Eql a a
+  data P j (a :: k) where
+    P :: forall k (a :: k). P k a
+  type family Id (a :: Type) :: Type where
+    Id a = a
+  type family Fst (p :: (k1, k2)) :: k1 where
+    Fst '(a, b) = a
+  build :: forall j k (p :: (k, Type)). Eql j k -> Id (P j (Fst p))
+  build Refl = P
+status: pass
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [2.c(,)] 2.tTuple2 :: ∀(a1 : sType) (a2 : sType). sType;
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    2.c(,) :: ∀(a1 : sType) (a2 : sType). a1 → a2 → tTuple2 a1 a2;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tEql (k : sType) (a : k) (b : k) :: sType {
+    pub 1.cRefl :: ∀(k : sType) (a : k) (b : k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tEql k a b)
+  }
+
+  pub type 1.tP (k : sType) (j : sType) (a : k) :: sType {
+    pub 1.cP :: ∀(j : sType) (k : sType) (a : k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (j ~ k) (tP k j a)
+  }
+
+  pub type 1.tId (a : sType) :: sType @N {}
+
+  axiom 1.$ax$Id$18 (a : sType) : tId a ~N a
+
+  pub type 1.tFst (k1 : sType) (k2 : sType) (p : tTuple2 k1 k2) :: k1 @N @N @N {}
+
+  axiom 1.$ax$Fst$17 (k0 : sType) (k1 : sType) (a : k0) (b : k1) : tFst k0 k1 (c(,) k0 k1 a b) ~N a
+
+  pub val 1.vbuild :: ∀(j : sType) (k : sType) (p : tTuple2 k sType). tEql sType j k → tId (tP k j (tFst k sType p))
+    = Λ(j : sType) (k : sType) (p : tTuple2 k sType). λ(x : tEql sType j k).
+      let! cRefl ($co : k ~ j) = x;
+      cP @j @k @(tFst k sType p) (coercion (sym ($co)))

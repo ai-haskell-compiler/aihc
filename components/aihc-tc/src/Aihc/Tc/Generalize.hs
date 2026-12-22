@@ -12,6 +12,7 @@ module Aihc.Tc.Generalize
     GroupQuantification (..),
     collectMetaVars,
     predMetaVars,
+    reachableMetaVars,
     substMetasPred,
     quantifiableEquality,
     nubOrd,

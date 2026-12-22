@@ -1,18 +1,8 @@
--- | Functions on pairs and on 'Solo'.
+-- | This module re-exports "GHC.Internal.Data.Tuple". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module Data.Tuple
-  ( Solo (MkSolo, Solo),
-    getSolo,
-    fst,
-    snd,
-    curry,
-    uncurry,
-    swap,
+  ( module GHC.Internal.Data.Tuple,
   )
 where
 
-import GHC.Tuple (Solo (MkSolo, Solo), getSolo)
-import Prelude (curry, fst, snd, uncurry)
-
--- | Swap the two parts of a pair.
-swap :: (a, b) -> (b, a)
-swap (left, right) = (right, left)
+import GHC.Internal.Data.Tuple

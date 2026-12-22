@@ -82,7 +82,7 @@ import Aihc.Tc.Syntax.Traverse (Collect, Walk (..), Walkable, collected, idWalk,
 import Aihc.Tc.TypeScheme (schemeToType, typeSchemeFromType)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
-import Aihc.Tc.Zonk (defaultTypeSchemeKinds, zonkImplicitParamPred, zonkPred, zonkType)
+import Aihc.Tc.Zonk (defaultPartialSchemeKinds, defaultTypeSchemeKinds, zonkImplicitParamPred, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, (<=<))
 import Data.Containers.ListUtils (nubOrd)
@@ -183,7 +183,7 @@ localSigToScheme ty = do
   polyKinds <- getPolyKinds
   if polyKinds
     then generalizeLocalSigKinds scheme
-    else defaultTypeSchemeKinds scheme
+    else (if hasWildcardType ty then defaultPartialSchemeKinds else defaultTypeSchemeKinds) scheme
 
 generalizeLocalSigKinds :: TypeScheme -> TcM TypeScheme
 generalizeLocalSigKinds (Scheme inferred specified predicates body) = do

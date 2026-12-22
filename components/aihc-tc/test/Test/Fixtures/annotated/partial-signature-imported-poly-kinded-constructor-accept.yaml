@@ -1,0 +1,23 @@
+extensions: [PartialTypeSignatures]
+modules:
+- |
+  {-# LANGUAGE PolyKinds #-}
+  module Proxy where
+  data Proxy a = Proxy
+- |
+  {-# LANGUAGE Haskell2010, PartialTypeSignatures #-}
+  module Test where
+  import Proxy
+  data Box a = Box a
+  top :: Proxy Box -> Proxy _
+  top x = x
+  outer :: Proxy Box -> Proxy Box
+  outer x = local
+    where
+      local :: Proxy _
+      local = x
+typechecks: [true, true]
+status: pass
+reason: The module does not have PolyKinds, but the imported constructor is
+  poly-kinded. The kind of the wildcard must not default to Type before the
+  check of the body gives this kind.

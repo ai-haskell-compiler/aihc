@@ -26,8 +26,14 @@ import System.Environment
     withArgs,
     withProgName,
   )
+import GHC.Internal.Base (Maybe (..), String, (++), (.), (<$>))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bool (Bool (..), otherwise, (||))
+import GHC.Internal.Data.Foldable (Foldable (..), all)
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.IO.Exception (ioError)
+import GHC.Internal.List (filter, takeWhile)
 import System.IO.Error (mkIOError)
-import Prelude
 
 -- | The value of an environment variable, or 'Nothing' when the process
 -- environment does not name it.

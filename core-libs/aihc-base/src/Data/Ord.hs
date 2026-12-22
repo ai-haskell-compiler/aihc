@@ -11,10 +11,21 @@ module Data.Ord
 where
 
 import Foreign.Storable (Storable)
+import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), (.))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Enum (Bounded (..), Enum (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Show (Show (..), showParen, showString)
 import GHC.Read (Read (..), expectP, parens, readListDefault, readListPrecDefault)
 import GHC.Read.Lex (Lexeme (..))
 import Text.ParserCombinators.ReadPrec (prec, step)
-import Prelude
 
 -- | A wrapper that reverses the order of the type it holds.
 -- Use 'getDown' to get the value.

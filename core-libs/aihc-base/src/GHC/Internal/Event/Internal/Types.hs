@@ -14,8 +14,15 @@ module GHC.Internal.Event.Internal.Types
   )
 where
 
-import Data.Bits ((.&.), (.|.))
-import Prelude (Bool, Eq (..), Int, Monoid (..), Semigroup (..), Show)
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bits ((.&.), (.|.))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Show (Show (..))
 
 -- | A set of I/O events. Each bit is one event.
 newtype Event = Event Int

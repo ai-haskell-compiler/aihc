@@ -134,38 +134,21 @@ import Data.Traversable (mapAccumL, mapAccumR)
 -- do in @base@: the rest of the fold vocabulary this module re-exports is
 -- already the 'Foldable' method, and only 'GHC.List' keeps a list-only
 -- @foldl'@, @foldr@, and @length@.
+import GHC.Internal.Base (Maybe (..), flip, id, map, (++))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..), not, otherwise, (&&))
+import GHC.Internal.Data.Foldable (Foldable (..), all, and, any, concat, concatMap, notElem, or)
+import GHC.Internal.Data.OldList (lines, unlines, unwords, words)
+import GHC.Internal.Data.Tuple (snd)
+import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.List (break, cycle, drop, dropWhile, filter, head, init, iterate, last, lookup, repeat, replicate, reverse, scanl, scanl1, scanr, scanr1, span, splitAt, tail, take, takeWhile, unzip, unzip3, zip, zip3, zipWith, zipWith3, (!!))
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (Integral (..), fromIntegral)
 import GHC.List hiding (all, and, any, concat, concatMap, elem, foldl', foldr, length, notElem, or)
-import Prelude
-  ( Bool (..),
-    Eq (..),
-    Int,
-    Integral (..),
-    Maybe (..),
-    Num (..),
-    Ord (..),
-    Ordering (..),
-    all,
-    and,
-    any,
-    concat,
-    concatMap,
-    elem,
-    errorWithoutStackTrace,
-    flip,
-    fromIntegral,
-    id,
-    lines,
-    not,
-    notElem,
-    or,
-    otherwise,
-    seq,
-    snd,
-    unlines,
-    unwords,
-    words,
-    (&&),
-  )
+import GHC.Prim (seq)
 
 -- GHC.List of GHC does not export this function. Thus, it is here.
 -- | Compare the length of a list with a number.

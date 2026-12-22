@@ -6,7 +6,9 @@ module GHC.Internal.ClosureTypes
   )
 where
 
-import Prelude
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Enum (Enum (..))
+import GHC.Internal.Show (Show (..))
 
 -- | One constructor for each kind of GHC heap object, in the order of the
 -- GHC runtime system.

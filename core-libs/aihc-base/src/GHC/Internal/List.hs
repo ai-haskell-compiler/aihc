@@ -1,41 +1,78 @@
--- | This module has code from "Prelude". It has the module name of
--- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
+-- foldl' and length keep their arguments: the arity pass reads the arity
+-- from the body, and an eta-reduced alias is not inlined.
+-- The fusion rules for concat keep the lambda of GHC.
+
+-- | The list functions, the list-only versions of the 'Foldable'
+-- functions, and the strict list folds. The code comes from "Prelude" and
+-- "GHC.List". The module has the module name of GHC's @ghc-internal@, so a
+-- later change can move it to @aihc-internal@.
 module GHC.Internal.List
-  ( filter,
+  ( List,
+    build,
+    map,
+    (++),
+    filter,
+    concat,
+    concatMap,
     head,
-    tail,
     last,
+    tail,
     init,
-    reverse,
-    lookup,
-    zipWith,
-    unzip,
-    zip,
-    break,
-    dropWhile,
-    replicate,
-    span,
-    take,
-    drop,
-    takeWhile,
-    splitAt,
-    iterate,
-    repeat,
-    cycle,
+    uncons,
+    unsnoc,
+    null,
+    length,
+    (!!),
+    (!?),
+    foldl,
+    foldl',
+    foldl1,
+    foldl1',
+    foldr,
+    foldr1,
     scanl,
     scanl1,
+    scanl',
     scanr,
     scanr1,
-    (!!),
+    iterate,
+    iterate',
+    repeat,
+    replicate,
+    cycle,
+    take,
+    drop,
+    splitAt,
+    takeWhile,
+    dropWhile,
+    span,
+    break,
+    reverse,
+    and,
+    or,
+    any,
+    all,
+    elem,
+    notElem,
+    lookup,
+    sum,
+    product,
+    maximum,
+    minimum,
+    zip,
     zip3,
+    zipWith,
     zipWith3,
+    unzip,
     unzip3,
   )
 where
 
-import GHC.Internal.Data.Bool (Bool (..), (&&))
+import GHC.Internal.Data.Bool (Bool (..), not, otherwise, (&&), (||))
 import GHC.Internal.Base (List (..), Maybe (..), (++))
+import GHC.Internal.Base (build, foldr, map)
 import GHC.Internal.Base qualified as GHC.Base
+import GHC.Internal.Foldable (Foldable (foldl, foldl1, foldr1, maximum, minimum, null, product, sum), listFoldl', listLength)
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Err (error, errorWithoutStackTrace)
 import GHC.Internal.Int (Int (..))
@@ -386,3 +423,123 @@ unzip3 = GHC.Base.foldr unzip3Step ([], [], [])
 unzip3Step :: (a, b, c) -> ([a], [b], [c]) -> ([a], [b], [c])
 unzip3Step (valueOne, valueTwo, valueThree) (ones, twos, threes) =
   (valueOne : ones, valueTwo : twos, valueThree : threes)
+
+-- The list-specialised versions GHC's "GHC.List" exports; "Prelude" and
+-- "Data.List" export the 'Foldable' ones.
+-- | Join a list of lists in one list.
+-- The function is lazy, so it works on an infinite list of lists.
+concat :: [[a]] -> [a]
+concat = foldr (++) []
+
+-- | Apply a function to each element and join the resulting lists.
+-- The function is lazy, so it works on an infinite list.
+concatMap :: (a -> [b]) -> [a] -> [b]
+concatMap function = foldr (\value rest -> function value ++ rest) []
+
+-- The same producers as the 'Foldable' ones of "Prelude". A form that did
+-- not fuse turns back into the "Prelude" call, through the rules there.
+{-# RULES
+"GHC.List.concat" [~1] forall xs. concat xs = build (\c n -> GHC.Base.foldr (\x y -> GHC.Base.foldr c y x) n xs)
+"GHC.List.concatMap" [~1] forall f xs. concatMap f xs = build (\c n -> GHC.Base.foldr (\x b -> GHC.Base.foldr c b (f x)) n xs)
+  #-}
+
+-- | Return 'True' if each element is 'True'.
+-- The result for an empty list is 'True'.
+-- The function stops at the first 'False'.
+and :: [Bool] -> Bool
+and = foldr (&&) True
+
+-- | Return 'True' if one element is 'True'.
+-- The result for an empty list is 'False'.
+-- The function stops at the first 'True'.
+or :: [Bool] -> Bool
+or = foldr (||) False
+
+-- | Return 'True' if one element satisfies the predicate.
+-- The result for an empty list is 'False'.
+-- The function stops at the first match.
+any :: (a -> Bool) -> [a] -> Bool
+any predicate = foldr (\value rest -> predicate value || rest) False
+
+-- | Return 'True' if each element satisfies the predicate.
+-- The result for an empty list is 'True'.
+-- The function stops at the first element that does not match.
+all :: (a -> Bool) -> [a] -> Bool
+all predicate = foldr (\value rest -> predicate value && rest) True
+
+-- | Return 'True' if the list has an element that is equal to the argument.
+-- The function stops at the first match.
+elem :: (Eq a) => a -> [a] -> Bool
+elem target = foldr (\value rest -> value == target || rest) False
+
+infix 4 `elem`
+
+-- | Return 'True' if the list has no element that is equal to the argument.
+-- This is the negation of 'elem'.
+notElem :: (Eq a) => a -> [a] -> Bool
+notElem target values = not (target `elem` values)
+
+infix 4 `notElem`
+
+-- | Split a list in its first element and the rest.
+-- Return 'Nothing' for an empty list.
+uncons :: [a] -> Maybe (a, [a])
+uncons [] = Nothing
+uncons (value : values) = Just (value, values)
+
+-- | Return the element at an index, or 'Nothing'.
+-- The result is 'Nothing' if the index is negative or not less than the length.
+(!?) :: [a] -> Int -> Maybe a
+values !? index
+  | index < 0 = Nothing
+  | otherwise = atIndex values index
+  where
+    atIndex [] _ = Nothing
+    atIndex (value : _) 0 = Just value
+    atIndex (_ : rest) offset = atIndex rest (offset - 1)
+
+infixl 9 !?
+
+-- | Split a list in all elements but the last, and the last element.
+-- Return 'Nothing' for an empty list.
+-- The list must be finite.
+unsnoc :: [a] -> Maybe ([a], a)
+unsnoc [] = Nothing
+unsnoc values = Just (init values, last values)
+
+-- | Fold a list from the left with a strict accumulator.
+-- The function forces the accumulator at each step.
+foldl' :: (b -> a -> b) -> b -> [a] -> b
+foldl' combine initial values = listFoldl' combine initial values
+
+-- | Return the number of elements in a list.
+-- The list must be finite.
+length :: [a] -> Int
+length values = listLength values
+
+-- | Fold a non-empty list from the left with a strict accumulator.
+-- The first element is the first accumulator.
+-- This function raises an error for an empty list.
+foldl1' :: (a -> a -> a) -> [a] -> a
+foldl1' _ [] = errorWithoutStackTrace "Prelude.foldl1': empty list"
+foldl1' combine (value : values) = foldl' combine value values
+
+-- | Make the list of the partial results of a left fold.
+-- The first element is the initial value.
+-- The function forces each result before it puts the result in the list.
+scanl' :: (b -> a -> b) -> b -> [a] -> [b]
+scanl' combine initial values =
+  initial
+    `seq` ( initial
+              : ( case values of
+                    [] -> []
+                    (value : rest) -> scanl' combine (combine initial value) rest
+                )
+          )
+
+-- | Make an infinite list of the repeated applications of a function to a value.
+-- The function forces each element when the program reads the tail after it.
+iterate' :: (a -> a) -> a -> [a]
+iterate' next value =
+  let following = next value
+   in value : (following `seq` iterate' next following)

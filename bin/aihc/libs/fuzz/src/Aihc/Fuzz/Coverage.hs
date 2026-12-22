@@ -31,9 +31,9 @@ module Aihc.Fuzz.Coverage
   )
 where
 
-import Control.Monad (forM_, when)
+import Control.Monad (foldM, forM_, when)
 import Control.Monad.ST (runST)
-import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
+import Data.Bits (complement, countTrailingZeros, shiftL, shiftR, (.&.), (.|.))
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
 import Data.List (sortOn)
@@ -213,23 +213,42 @@ seenEdgeCount (Seen buckets) = go 0 0
 -- each feature that no selected trace has, it selects the first trace with
 -- the feature. This is the method of @afl-cmin@.
 cull :: [Trace] -> [Int]
-cull traces = IntSet.toAscList (go IntSet.empty (sortOn snd (IntMap.toList firsts)) )
+cull traces = runST $ do
+  -- A map from each feature to a pair needs much more memory than these
+  -- arrays, which have one element for each possible feature.
+  counts <- newPrimArray featureSlots
+  setPrimArray counts 0 featureSlots (0 :: Int)
+  firsts <- newPrimArray featureSlots
+  setPrimArray firsts 0 featureSlots (0 :: Int)
+  forM_ (IntMap.toList numbered) $ \(position, trace) ->
+    forM_ (traceFeatures trace) $ \feature -> do
+      let slot = featureSlot feature
+      count <- readPrimArray counts slot
+      when (count == 0) (writePrimArray firsts slot position)
+      writePrimArray counts slot (count + 1)
+  finalCounts <- unsafeFreezePrimArray counts
+  finalFirsts <- unsafeFreezePrimArray firsts
+  covered <- newPrimArray featureSlots
+  setPrimArray covered 0 featureSlots (0 :: Word8)
+  let used = [slot | slot <- [0 .. featureSlots - 1], indexPrimArray finalCounts slot /= 0]
+      cover feature = writePrimArray covered (featureSlot feature) 1
+      select !chosen slot = do
+        done <- readPrimArray covered slot
+        if done /= 0
+          then pure chosen
+          else do
+            let position = indexPrimArray finalFirsts slot
+            forM_ (traceFeatures (numbered IntMap.! position)) cover
+            pure (IntSet.insert position chosen)
+  IntSet.toAscList <$> foldM select IntSet.empty (sortOn (\slot -> (indexPrimArray finalCounts slot, indexPrimArray finalFirsts slot)) used)
   where
     numbered = IntMap.fromList (zip [0 ..] traces)
-    -- For each feature: the number of traces with it, and the first trace.
-    firsts = IntMap.fromListWith merge [(feature, (1 :: Int, position)) | (position, trace) <- IntMap.toList numbered, feature <- traceFeatures trace]
-    merge (newCount, newPosition) (oldCount, oldPosition) = (newCount + oldCount, min newPosition oldPosition)
-    go selected features = runST $ do
-      covered <- newPrimArray (mapBytes * 256 `div` 8)
-      setPrimArray covered 0 (mapBytes * 256 `div` 8) (0 :: Word8)
-      let covers feature = (/= 0) . (.&. bitOf feature) <$> readPrimArray covered (feature `shiftR` 3)
-          cover feature = do
-            old <- readPrimArray covered (feature `shiftR` 3)
-            writePrimArray covered (feature `shiftR` 3) (old .|. bitOf feature)
-          bitOf feature = 1 `shiftL` (feature .&. 7) :: Word8
-          loop chosen [] = pure chosen
-          loop chosen ((feature, (_, position)) : rest) = do
-            done <- covers feature
-            when (not done) (forM_ (traceFeatures (numbered IntMap.! position)) cover)
-            loop (if done then chosen else IntSet.insert position chosen) rest
-      loop selected features
+
+-- | The number of the possible features: each edge has eight buckets.
+featureSlots :: Int
+featureSlots = mapBytes * 8
+
+-- | The position of a feature in an array of all the features. A bucket is
+-- one bit of eight, so the position holds only the number of the bit.
+featureSlot :: Int -> Int
+featureSlot feature = (feature `shiftR` 8) * 8 + countTrailingZeros (fromIntegral feature :: Word8)

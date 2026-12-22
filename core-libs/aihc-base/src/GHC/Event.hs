@@ -37,10 +37,16 @@ import Control.Monad (when)
 import Data.Unique (Unique, newUnique)
 import GHC.Conc.IO (registerDelay)
 import GHC.Conc.Sync (TVar, atomically, forkIO, newTVarIO, readTVar, retry, writeTVar)
+import GHC.Internal.Base (Maybe (..), Monad (..))
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Err (errorWithoutStackTrace)
 import GHC.Internal.Event.Internal.Types (Event, Lifetime (..), evtRead, evtWrite)
 import GHC.Internal.Event.Manager (FdKey, keyFd)
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Prim (seq)
 import System.Posix.Types (Fd)
-import Prelude (Bool (..), Eq (..), IO, Int, Maybe (..), Ord (..), errorWithoutStackTrace, return, seq, (>>=))
 
 -- | An event manager. The aihc runtime has none.
 data EventManager

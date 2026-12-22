@@ -31,6 +31,7 @@ import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Hackage.Package (mkPackageName)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
+import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), PositionIndependence (..), backendArchiver, backendCompiler, executableLinkArguments, hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.PackagePlan (CoreProvider (..), PackagePlan (..), PlanOrigin (..), coreProviderSourcePath, coreProviders)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
@@ -256,6 +257,7 @@ tests =
                        testCase "defines the GHC version macros for a C source" (test_installCSourceGhcVersion coreStore),
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
                        testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
+                       testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody optimizedPrimStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
                        testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
@@ -540,6 +542,7 @@ test_moduleDepsIncludedHeader =
               HackageCabal.fileInfoBuildTools = [],
               HackageCabal.fileInfoPreprocessor = Nothing,
               HackageCabal.fileInfoLiterateFilter = Nothing,
+              HackageCabal.fileInfoLayoutChecks = CheckLayout,
               HackageCabal.fileInfoIgnoreAsserts = Nothing
             }
         -- The module includes a header of its own, so the compiler headers
@@ -2865,7 +2868,8 @@ test_buildStablePtrCopy getStore = do
 
 -- The table of info table sources gives whereFrom the binding, the module,
 -- the file, and the span of a top-level function and of a constructor. The
--- file is the path below the source directory. The base package was built
+-- file is the path below the source directory. The library of the package has
+-- a table too. Before, its closure had no source. The base package was built
 -- without the option, and the build does not build it again.
 test_buildInfoTableMap :: IO SeedStore -> Assertion
 test_buildInfoTableMap getStore = do
@@ -2915,7 +2919,7 @@ test_buildInfoTableMap getStore = do
     assertEqual "built executables" [executable] outputs
     (status, stdout, stderr) <- readProcessWithExitCode executable [] ""
     assertEqual "provenance exit status" ExitSuccess status
-    assertEqual "provenance stdout" "step Main Main.hs 8:1-9:19\nPair Main Main.hs 5:13-25\npieces_total_thunk Main Main.hs 13:7-27\npieces_closure Main Main.hs 14:15-30\n" stdout
+    assertEqual "provenance stdout" "step Main Main.hs 9:1-10:19\nPair Main Main.hs 6:13-25\npieces_total_thunk Main Main.hs 14:7-27\npieces_closure Main Main.hs 15:15-30\nscale_closure Scale Scale.hs 4:15-26\n" stdout
     assertEqual "provenance stderr" "" stderr
 
 -- A program that @--coverage@ built writes the counts of its tick boxes to
@@ -4318,6 +4322,87 @@ test_installReusesImportersOfBodyChange getStore =
     written "a body change compiles only its module" ["A"]
     writeA ["value :: a -> b -> a", "value x _ = x"]
     written "a type change compiles the importers" ["A", "B", "C"]
+
+-- | At @-O1@, an importer can hold a copy of a body of the module that it
+-- imports. Thus a change to that body compiles the importer again, although
+-- the types stay the same. Before, the install examined the optimizer
+-- interface of the changed module before the desugar of that module wrote
+-- the new one. The install then kept the importer with the old body, and
+-- the program gave a wrong result. The changed module has many
+-- declarations, so that its desugar ends after the type check of the
+-- importer.
+--
+-- The last installs use a build cache that has the importer only with the
+-- first body. Before, that entry also put the old optimizer interface in
+-- the place of the new one, and the install accepted the importer.
+test_installCompilesImportersOfInlinedBody :: IO SeedStore -> Assertion
+test_installCompilesImportersOfInlinedBody getStore =
+  withSandbox getStore "aihc-install-inlined-body-change" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        sourceDir = sourceRoot </> "src"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        writeA body =
+          writeFile
+            (sourceDir </> "A.hs")
+            ( unlines
+                ( ["module A where", "data Choice = One | Two | Three", "pick :: a -> a -> a", body]
+                    <> concat
+                      [ [name <> " :: Choice -> Choice -> Choice", name <> " One y = y", name <> " Two One = Three", name <> " x _ = x"]
+                      | index <- [1 .. 100 :: Int],
+                        let name = "step" <> show index
+                      ]
+                )
+            )
+        cacheSettings =
+          CacheSettings
+            { settingsRoot = Just (sandboxRoot sandbox </> "cas"),
+              settingsMaxSize = 1024 * 1024 * 1024,
+              settingsGracePeriod = 3600,
+              settingsRemote = Nothing,
+              settingsRemotePublicUrl = Nothing,
+              settingsRemoteWrite = False,
+              settingsRemoteStorePackages = False
+            }
+        installCached name =
+          installWithConfig
+            (quietProgress SystemIO.stderr)
+            options {installBuildRoot = Just (sandboxRoot sandbox </> name)}
+            (\config -> config {compileCacheSettings = Just cacheSettings})
+        importerObject name = BS.readFile (sandboxRoot sandbox </> name </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> "B" </> "B.o")
+        written label expected = do
+          result <- install options
+          assertEqual label expected (sort (installWrittenModules result))
+    createDirectoryIfMissing True sourceDir
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: A B",
+            "  hs-source-dirs: src",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude"
+          ]
+      )
+    writeA "pick x _ = x"
+    writeFile (sourceDir </> "B.hs") (unlines ["module B where", "import A", "result :: a -> a -> a", "result x y = pick x y"])
+    written "the first install compiles each module" ["A", "B"]
+    writeA "pick _ y = y"
+    written "a change to an inlined body compiles the importer" ["A", "B"]
+    written "the next install compiles nothing" []
+    writeA "pick x _ = x"
+    _ <- installCached "first-build"
+    writeA "pick _ y = y"
+    _ <- installCached "second-build"
+    old <- importerObject "first-build"
+    new <- importerObject "second-build"
+    assertBool "the importer has the new body, although the cache has it with the old body" (new /= old)
+    inPlace <- importerObject "build"
+    assertBool "the two builds of the new body give the same object" (new == inPlace)
 
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read

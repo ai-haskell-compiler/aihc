@@ -10,8 +10,16 @@ where
 
 import Control.Exception (throwIO)
 import GHC.IO.Exception (ExitCode (..), ioError, userError)
+import GHC.IO.Handle.Text (hPutStr)
+import GHC.Internal.Base (Monad (..), String, (++))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.IO.Exception (ioError, userError)
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
 import System.IO (hPutStr, stderr)
-import Prelude
 
 -- | Stop the program with the given exit code.
 -- It throws the code as an exception.

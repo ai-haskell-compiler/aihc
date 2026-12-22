@@ -10,6 +10,7 @@ module Aihc.Tc.Zonk
     zonkImplicitParamPred,
     defaultTypeKinds,
     defaultTypeSchemeKinds,
+    defaultPartialSchemeKinds,
     defaultTyConKindScheme,
     defaultPredKinds,
     defaultTyVarKinds,
@@ -225,6 +226,15 @@ defaultKindArgument argument = do
 
 defaultTypeSchemeKinds :: TypeScheme -> TcM TypeScheme
 defaultTypeSchemeKinds = defaultSchemeKinds defaultTypeKinds
+
+-- | Default the kinds of the binders of a partial signature. The other
+-- kinds of the signature stay open. In @Proxy _@, the kind argument of
+-- @Proxy@ is the kind of the wildcard, and the binding gives it.
+defaultPartialSchemeKinds :: TypeScheme -> TcM TypeScheme
+defaultPartialSchemeKinds (Scheme inferred specified predicates body) = do
+  inferred' <- mapM defaultTyVarKinds inferred
+  specified' <- mapM defaultTyVarKinds specified
+  Scheme inferred' specified' <$> mapM zonkPred predicates <*> zonkType body
 
 defaultTyConKindScheme :: TypeScheme -> TcM TypeScheme
 defaultTyConKindScheme = defaultSchemeKinds (defaultKindMetas >=> zonkKind)

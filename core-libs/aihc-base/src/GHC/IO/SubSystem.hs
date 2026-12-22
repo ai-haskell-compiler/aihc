@@ -15,7 +15,11 @@ module GHC.IO.SubSystem
 where
 
 import Control.Monad (when)
-import Prelude
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Enum (Enum (..))
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.Show (Show (..))
 
 infixl 7 <!>
 

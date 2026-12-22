@@ -112,8 +112,8 @@ import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCod
 import Aihc.Cli.BuildCache (BuildCache, CacheFile (..), CacheSettings, cacheKey, fetchStorePackage, finishBuild, lookupEntries, openBuildCache, publishEntry, recordHit, recordMiss, remoteStorePackages, restoreEntry, uploadStorePackage)
 import Aihc.Cli.BuildStamp
   ( BackendStamp (..),
+    FileDigests,
     FileStamp (..),
-    FileTime,
     ModuleDigests (..),
     PackageDigests (..),
     ResolveStamp (..),
@@ -121,9 +121,11 @@ import Aihc.Cli.BuildStamp
     StampRoots,
     UnitStamp (..),
     filesMatchStamps,
+    newFileDigests,
     newStampRoots,
     packageDigestsPath,
     readStamp,
+    saveFileDigests,
     stampExternalFiles,
     stampFiles,
     writeRecord,
@@ -208,6 +210,7 @@ import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS,
 import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, moduleIgnoreAsserts, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
 import Aihc.Hackage.Source (HackageSource)
+import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Resolve qualified as Lir
 import Aihc.Llvm.Lir qualified as Llvm
@@ -399,6 +402,7 @@ import System.Exit (ExitCode (..))
 import System.FilePath (dropExtension, replaceExtension, dropTrailingPathSeparator, isAbsolute, isPathSeparator, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
 import System.IO (IOMode (ReadWriteMode), hClose, openBinaryTempFile, openFile, stderr, stdout)
 import System.IO.Error (isAlreadyInUseError)
+import System.IO.Unsafe (unsafeInterleaveIO)
 import System.Process (CreateProcess (cwd, env), proc, readCreateProcess, readCreateProcessWithExitCode)
 
 data InstallResult = InstallResult
@@ -612,7 +616,9 @@ data TypeInput
 -- | The System FC of a unit, as the backend task takes it from the
 -- type-check task. The Haskell AST is gone by the time this exists.
 data PendingBackend = PendingBackend
-  { pendingFcModules :: ![FcModule],
+  { -- | The stamp the backend writes once the objects of the unit exist.
+    pendingStamp :: !(Maybe PendingStamp),
+    pendingFcModules :: ![FcModule],
     -- | The rendered C wrappers of each module's @capi@ imports, by module
     -- name; 'Nothing' for a module without any.
     pendingCapiStubs :: ![(Text, Maybe Text)]
@@ -636,7 +642,10 @@ data SourceUnit = SourceUnit
   }
 
 data ResolveUnitResult = ResolveUnitResult
-  { resolveUnitExports :: !ModuleExports,
+  { -- | The exports of the modules of the unit. The field is lazy: a
+    -- unit that reused its resolve artifacts decodes them only when a
+    -- unit above it compiles.
+    resolveUnitExports :: ModuleExports,
     resolveUnitScopeHashes :: !(ByModule Text),
     -- | The parse diagnostics of the modules of the unit. A unit that
     -- reused its resolve artifacts did not parse its declarations, and
@@ -662,10 +671,25 @@ data TypeUnitResult = TypeUnitResult
     typeUnitWarnings :: ![Warning],
     typeUnitWritten :: !(Set.Set Text),
     typeUnitReused :: !(Set.Set Text),
-    -- | The stamp the backend writes once the objects of the unit exist.
-    typeUnitPendingStamp :: !(Maybe PendingStamp),
-    typeUnitSuccess :: !Bool
+    typeUnitSuccess :: !Bool,
+    -- | Whether the unit and each unit below it keep the artifacts of an
+    -- earlier build. Then their optimizer interfaces do not change in
+    -- this build. Otherwise, a desugar task can still write a new
+    -- interface after the type check of the unit ended.
+    typeUnitSettled :: !Bool
   }
+
+-- | How the type check of a unit starts, and where its result goes.
+data UnitCheck
+  = -- | Reuse the artifacts of the unit, or check it. The units above get
+    -- the result.
+    UnitCheckFirst
+  | -- | Check a unit whose type artifacts agree with the stamp, but whose
+    -- objects hold a part of an optimizer interface that changed. The
+    -- units above already have its type result from the stamp. They can
+    -- read its type artifacts now, so the check does not write them. The
+    -- variable gets the desugar step.
+    UnitCheckAgain !UnitStamp !(IORef (IO (Maybe PendingBackend)))
 
 -- | The type facts of a unit, as the units above it take them.
 data UnitFacts = UnitFacts
@@ -713,15 +737,22 @@ data UnitRuntime = UnitRuntime
     runtimeResolveResult :: !(TMVar ResolveUnitResult),
     runtimeTypeInput :: !(TMVar TypeInput),
     runtimeTypeResult :: !(TMVar TypeUnitResult),
-    -- | The desugar step of the checked unit, which the desugar task takes.
-    runtimeDesugarInput :: !(TMVar (IO (Maybe PendingBackend))),
+    -- | The desugar step of the unit, which the desugar task takes. The
+    -- outer action gives the step. The desugar tasks of the units below
+    -- ended when it runs, so it can check their optimizer interfaces.
+    runtimeDesugarInput :: !(TMVar (IO (IO (Maybe PendingBackend)))),
     runtimeBackendInput :: !(TMVar (Maybe PendingBackend)),
+    -- | Whether the desugar task compiled a unit whose type artifacts are
+    -- reused. The archive of the package must then follow its objects.
+    runtimeCompiledAgain :: !(IORef Bool),
     -- | The time of each stage of the unit, for the stage report.
     runtimeClock :: !UnitClock
   }
 
 data ModuleCompileConfig = ModuleCompileConfig
-  { compileBuildIdentity :: !String,
+  { -- | See 'buildEnvironmentIdentity'. The field is lazy, because the
+    -- identity is computed while the build plans.
+    compileBuildIdentity :: String,
     compileKeepCore :: !Bool,
     compileKeepGrin :: !Bool,
     compileKeepLir :: !Bool,
@@ -768,7 +799,8 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- @--debug-symbols@ asks.
     compileDebugSymbols :: !Bool,
     -- | Give each unit a table of the source of each of its info tables,
-    -- as @--info-table-map@ asks.
+    -- as @--info-table-map@ asks. Only the programs and the local packages
+    -- get the tables. See 'slotConfig'.
     compileInfoTableMap :: !Bool,
     compileNoCode :: !Bool,
     -- | Write the source text of each module of the package after its
@@ -1153,7 +1185,11 @@ plannedConfig reporter options adjust plan = do
 -- directory at all.
 newModuleCompileConfig :: NativeTarget -> FilePath -> Bool -> OptimizationLevel -> IO ModuleCompileConfig
 newModuleCompileConfig target storeTargetRoot lto level = do
-  buildIdentity <- buildEnvironmentIdentity target
+  -- The identity runs the C compiler, and the plan of the build does not
+  -- need it. Thus it is computed while the build plans. 'installGraph' waits
+  -- for it before the first task.
+  identity <- async (buildEnvironmentIdentity target)
+  buildIdentity <- unsafeInterleaveIO (wait identity)
   headerDirectory <- ensureCompilerHeaders target storeTargetRoot
   hsc2hs <- defaultHsc2hsLocator
   let plan = optimizationPlan lto level
@@ -1209,12 +1245,11 @@ newModuleCompileConfig target storeTargetRoot lto level = do
 -- | The config of a package the user did not name. The flags that keep the
 -- output of a phase, and the flag for the optimization remarks, name the
 -- packages the user named alone, so a dependency in the store is never
--- rejected for lacking those outputs. The info table map also names only
--- those packages, as each unit has its own table. Thus a dependency keeps
--- its store entry.
+-- rejected for lacking those outputs.
 --
--- This config also has no tick boxes, and it has the passes of the level
--- again. 'slotConfig' adds the tick boxes of a local package.
+-- This config also has no info table map and no tick boxes, and it has the
+-- passes of the level again. 'slotConfig' adds the map and the tick boxes of
+-- a local package. Thus a dependency in the store keeps its store entry.
 dependencyCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 dependencyCompileConfig config =
   levelPasses
@@ -1256,12 +1291,17 @@ planProgressItem plan =
 -- | The packages of the plans in the order they build: the dependencies
 -- of a package before it, and each package once.
 planProgressItems :: [PackagePlan] -> [ProgressItem]
-planProgressItems = reverse . foldl' visit []
+planProgressItems = reverse . snd . foldl' visit (Set.empty, [])
   where
-    visit seen plan =
-      let below = foldl' visit seen (planDependencyPlans plan)
-          item = planProgressItem plan
-       in if item `elem` below then below else item : below
+    -- The plans share their dependencies. When a package is in the list,
+    -- its dependencies are also in the list, so the walk stops there.
+    visit reached@(seen, _) plan
+      | Set.member item seen = reached
+      | otherwise =
+          let (below, items) = foldl' visit reached (planDependencyPlans plan)
+           in (Set.insert item below, item : items)
+      where
+        item = planProgressItem plan
 
 -- | What the input of a command names: the root of its plan, where the
 -- root comes from, and where its lock file lives.
@@ -1493,9 +1533,13 @@ data InstallShared = InstallShared
     -- package reads them through its own provider, and this cache lets
     -- the providers decode each artifact only once.
     sharedProviderCache :: !ProviderCache,
-    -- | The digest of each file that a stamp of this install recorded, by
-    -- path, size, and modification time. See 'StampRoots'.
-    sharedFileDigests :: !(IORef (Map.Map FilePath FileTime)),
+    -- | The digests of the files that the stamps of the local packages
+    -- name. The build root keeps them for the next build.
+    sharedFileDigests :: !FileDigests,
+    -- | The digests of the files that the stamps of the store packages
+    -- that build name. The next build does not check those stamps, so
+    -- nothing keeps these digests.
+    sharedStagedDigests :: !FileDigests,
     -- | The shared build cache, if it is on. See "Aihc.Cli.BuildCache".
     sharedBuildCache :: !(Maybe BuildCache),
     -- | Held while the splices of one module run. Each run builds packages
@@ -1688,8 +1732,8 @@ newSessionCompiler reporter options adjust plan language = do
       | installed <- direct,
         let manifest = installedManifest installed
       ]
-  digests <- newIORef Map.empty
-  stampRoots <- newStampRoots outputRoot (takeDirectory outputRoot) [] (locationStoreRoot locations) (pure Nothing) (planSourcePath plan) False digests
+  digests <- newFileDigests Nothing
+  stampRoots <- newStampRoots outputRoot (takeDirectory outputRoot) [] (locationStoreRoot locations) (pure Nothing) (planSourcePath plan) digests
   phaseTimings <- newIORef mempty
   spliceLock <- newMVar ()
   finishedStaged <- newIORef Map.empty
@@ -1764,6 +1808,7 @@ compileSessionModule compiler path = do
       <*> newEmptyTMVarIO
       <*> newEmptyTMVarIO
       <*> newEmptyTMVarIO
+      <*> newIORef False
       <*> newUnitClock
   let runtimes = Map.insert (UnitId identifier) runtime known
   runResolveUnit context runtimes runtime
@@ -1798,6 +1843,7 @@ sessionFileInfo compiler path =
       HackageCabal.fileInfoBuildTools = [],
       HackageCabal.fileInfoPreprocessor = Nothing,
       HackageCabal.fileInfoLiterateFilter = Nothing,
+      HackageCabal.fileInfoLayoutChecks = CheckLayout,
       HackageCabal.fileInfoIgnoreAsserts = Nothing
     }
 
@@ -1884,6 +1930,7 @@ cacheWaitingThreads = 16
 -- are published all the same.
 installGraph :: ModuleCompileConfig -> InstallLocations -> [PackagePlan] -> [ExecutableComponent] -> IO ([PackageSlot], [ExecutableSlot])
 installGraph config locations plans components = do
+  _ <- evaluate (length (compileBuildIdentity config))
   capabilities <- getNumCapabilities
   slotsRef <- newIORef Map.empty
   rootsRef <- newIORef []
@@ -1894,7 +1941,8 @@ installGraph config locations plans components = do
   providerCache <- maybe newProviderCache providerCacheForGraph (compileProviderCache config)
   spliceLock <- newMVar ()
   finishedStaged <- newIORef Map.empty
-  fileDigests <- newIORef Map.empty
+  fileDigests <- newFileDigests (Just (locationBuildRoot locations </> "file-digests.cbor"))
+  stagedDigests <- newFileDigests Nothing
   stagingRoot <- newMVar Nothing
   buildTools <- newMemo
   spliceOnce <- newMemo
@@ -1910,6 +1958,7 @@ installGraph config locations plans components = do
             sharedUnitTimes = unitTimesRef,
             sharedProviderCache = providerCache,
             sharedFileDigests = fileDigests,
+            sharedStagedDigests = stagedDigests,
             sharedBuildCache = buildCache,
             sharedSpliceLock = spliceLock,
             sharedFinishedStaged = finishedStaged,
@@ -1942,7 +1991,7 @@ installGraph config locations plans components = do
   -- The publish of a store package starts its upload to the remote build
   -- cache. Thus the cache finishes after the publish, and it waits for the
   -- uploads.
-  let publishLocal = publishFinished `finally` removeTemporaryRoots
+  let publishLocal = publishFinished `finally` removeTemporaryRoots `finally` saveFileDigests fileDigests
       publish = publishLocal `finally` finishCache
   timings <- case outcome of
     Right timings -> do
@@ -1965,6 +2014,10 @@ installGraph config locations plans components = do
 
 -- | The config a package of the graph compiles with.
 --
+-- With @--info-table-map@, each local package gets a map, also when only a
+-- program of the user needs it. Each unit has its own table, so the other
+-- packages need no change.
+--
 -- With @--coverage@, each local package gets tick boxes, also when only a
 -- program of the user needs it. A Hackage release or a core library can be
 -- above a local package. It gets no tick boxes, but it also must not read
@@ -1973,7 +2026,7 @@ installGraph config locations plans components = do
 slotConfig :: InstallShared -> PackageSlot -> ModuleCompileConfig
 slotConfig shared slot =
   selectCanRunSplices slot . selectQuotePackageId (planName plan) . selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
-    localFuzz $
+    localFuzz . localInfoTableMap $
       if
         | slotRoot slot -> config
         | compileCoverage config && isLocal slot -> coverageCompileConfig dependencyConfig
@@ -1984,6 +2037,7 @@ slotConfig shared slot =
     config = sharedConfig shared
     dependencyConfig = dependencyCompileConfig config
     isLocal package = planOrigin (slotPlan package) == PlanLocal
+    localInfoTableMap selected = selected {compileInfoTableMap = compileInfoTableMap selected || (compileInfoTableMap config && isLocal slot)}
     localFuzz selected = selected {compileFuzz = compileFuzz selected && isLocal slot}
 
 -- | Set 'compileCanRunSplices' for a package of the graph: the package or
@@ -2522,11 +2576,10 @@ graphPackageSource package outputRoot unitsVar =
       graphResolved = \name -> do
         runtime <- unitOf name
         result <- unitResult name (runtimeResolveResult runtime)
-        scope <-
-          maybe
-            (ioError (userError ("The unit of the module has no exports for it: " <> T.unpack name)))
-            pure
-            (lookupModuleExport (ModuleKey package name) (resolveUnitExports result))
+        let scope =
+              fromMaybe
+                (error ("The unit of the module has no exports for it: " <> T.unpack name))
+                (lookupModuleExport (ModuleKey package name) (resolveUnitExports result))
         pure
           ResolvedModuleFacts
             { resolvedModuleScope = scope,
@@ -2553,7 +2606,8 @@ graphPackageSource package outputRoot unitsVar =
           TypedModuleDigests
             { typedDigestType = fromMaybe "" (lookup package (byModuleLookupName name (typeUnitHashes result))),
               typedDigestFacts = typeUnitFactsDigest result,
-              typedDigestSuccess = typeUnitSuccess result
+              typedDigestSuccess = typeUnitSuccess result,
+              typedDigestSettled = typeUnitSettled result
             },
       graphOwnFacts = \name -> do
         runtime <- unitOf name
@@ -3587,6 +3641,7 @@ partitionParsedModules graph shared build dependencies parsed = do
         <*> newEmptyTMVarIO
         <*> newEmptyTMVarIO
         <*> newEmptyTMVarIO
+        <*> newIORef False
         <*> newUnitClock
   -- The parse tasks of the modules ran before the units existed.
   forM_ runtimes $ \runtime ->
@@ -3603,8 +3658,7 @@ partitionParsedModules graph shared build dependencies parsed = do
       tokens <- evaluate (sum (map sourceModuleTokens sources))
       pure (readUnitTimes (packageIdText (packageId resolvePackage)) label modules bytes tokens (runtimeClock runtime))
   atomicModifyIORef' (sharedUnitTimes shared) (\known -> (unitTimes <> known, ()))
-  -- A store package builds in a temporary root. Nothing checks its stamps
-  -- again, so it records no times.
+  -- A store package builds in a temporary root.
   temporaryRoots <- readIORef (sharedTemporaryRoots shared)
   let outputRoot = moduleBuildOutputRoot build
       storeRoot = locationStoreRoot (sharedLocations shared)
@@ -3619,8 +3673,7 @@ partitionParsedModules graph shared build dependencies parsed = do
       storeRoot
       (readMVar (sharedStagingRoot shared))
       (moduleBuildPackageRoot build)
-      (not temporary)
-      (sharedFileDigests shared)
+      (if temporary then sharedStagedDigests shared else sharedFileDigests shared)
   let runtimeMap = Map.fromList [(sourceUnitId (runtimeUnit runtime), runtime) | runtime <- runtimes]
       context =
         PackageTaskContext
@@ -3788,6 +3841,7 @@ finishModules build runtimes parsed = do
       resolvePackage = moduleBuildPackage build
   resolveResults <- mapM (atomically . readTMVar . runtimeResolveResult) runtimes
   typeResults <- mapM (atomically . readTMVar . runtimeTypeResult) runtimes
+  compiledAgain <- mapM (readIORef . runtimeCompiledAgain) runtimes
   let parseDiagnostics = concatMap resolveUnitParseDiagnostics resolveResults
       resolveDiagnostics = concatMap resolveUnitErrors resolveResults
       -- An unlocated diagnostic names the modules of its unit.
@@ -3844,8 +3898,8 @@ finishModules build runtimes parsed = do
   pure
     CompiledPackageModules
       { compiledSources = parsed,
-        compiledWritten = Set.unions (map typeUnitWritten typeResults),
-        compiledReused = Set.unions (map typeUnitReused typeResults)
+        compiledWritten = Set.unions [typeUnitWritten result <> (if again then typeUnitReused result else Set.empty) | (again, result) <- zip compiledAgain typeResults],
+        compiledReused = Set.unions [typeUnitReused result | (False, result) <- zip compiledAgain typeResults]
       }
 
 -- | The kind vocabulary of the aihc core libraries, given the identity of
@@ -4889,7 +4943,13 @@ runResolveUnit context runtimes runtime = do
       availableScopeHashes = localReexportFacts context (byModuleUnions (map resolveUnitScopeHashes dependencyResults ++ [dependencyScopeHashes]))
       scopeInputs = dependencyInputs "scope:" resolvePackage unitNames dependencies availableScopeHashes
       sourceHashes = unitSourceHashes sources
-      inputs = sortOn fst (sourceHashes <> scopeInputs <> docsInputs <> localReexportInputs context)
+      inputs =
+        sortOn fst $
+          sourceHashes
+            <> scopeInputs
+            <> docsInputs
+            <> localReexportInputs context
+            <> [("options:frontend", T.pack (frontendOptionsKey config))]
       resolvePath source = sourceModuleDirectory source </> "resolve.cbor"
       docsPath source = sourceModuleDirectory source </> docArtifactName
       stampPath = storePath </> unitResolveStampPath unit
@@ -4951,7 +5011,7 @@ runResolveUnit context runtimes runtime = do
               comments <- sourceModuleDocComments source
               BL.writeFile (storePath </> docsPath source) (encodeModuleDocs (moduleDocs (moduleUnitAst moduleUnit) comments))
             files <- stampFiles (taskStampRoots context) (map resolvePath sources <> map docsPath sources)
-            writeStamp (taskStampRoots context) stampPath ResolveStamp {resolveStampInputs = inputs, resolveStampScopes = Map.fromList digests, resolveStampFiles = files} files
+            writeStamp stampPath ResolveStamp {resolveStampInputs = inputs, resolveStampScopes = Map.fromList digests, resolveStampFiles = files}
             publishToCache context cacheKeyOfUnit stampPath files
             pure (Map.fromList digests)
           else pure Map.empty
@@ -5476,20 +5536,25 @@ reuseResolveUnit roots storePath stampPath inputs resolvePackage artifactPaths =
   stamp <- readStamp stampPath
   case stamp of
     Just recorded | resolveStampInputs recorded == inputs -> do
-      current <- filesMatchStamps roots stampPath (resolveStampFiles recorded)
+      current <- filesMatchStamps roots (resolveStampFiles recorded)
       if not current
         then pure Nothing
         else do
-          decoded <- forM artifactPaths $ \path -> decodeResolveArtifact <$> BS.readFile (storePath </> path)
-          case sequence decoded of
-            Left _ -> pure Nothing
-            Right artifacts ->
-              pure
-                ( Just
-                    ( moduleExportsFromList [(ModuleKey resolvePackage (resolveArtifactModuleName artifact), resolveArtifactExports artifact) | artifact <- artifacts],
-                      resolveStampScopes recorded
-                    )
+          -- The digests of the files agree with the stamp, and the
+          -- inputs of the stamp name the compiler. Thus the files are
+          -- artifacts of this compiler, and the decode does not fail. It is
+          -- lazy, because only a unit that compiles uses the exports.
+          contents <- forM artifactPaths $ \path -> (,) path <$> BS.readFile (storePath </> path)
+          let artifacts =
+                [ either (\problem -> error ("Invalid resolve artifact " <> path <> ": " <> problem)) id (decodeResolveArtifact bytes)
+                | (path, bytes) <- contents
+                ]
+          pure
+            ( Just
+                ( moduleExportsFromList [(ModuleKey resolvePackage (resolveArtifactModuleName artifact), resolveArtifactExports artifact) | artifact <- artifacts],
+                  resolveStampScopes recorded
                 )
+            )
     _ -> pure Nothing
 
 runTypeUnit :: PackageTaskContext -> Map.Map UnitId UnitRuntime -> UnitRuntime -> IO ()
@@ -5497,7 +5562,7 @@ runTypeUnit context runtimes runtime = do
   resolvedOutput <- atomically (readTMVar (runtimeResolveResult runtime))
   -- The modules of the unit are this task's to check and then drop.
   typeInput <- atomically (takeTMVar (runtimeTypeInput runtime))
-  checkTypeUnit context runtimes runtime resolvedOutput typeInput
+  checkTypeUnit context runtimes runtime resolvedOutput UnitCheckFirst typeInput
   -- A unit that reused its type artifacts did no type check.
   result <- atomically (tryReadTMVar (runtimeTypeResult runtime))
   when (maybe False (not . Set.null . typeUnitReused) result) $
@@ -5506,8 +5571,8 @@ runTypeUnit context runtimes runtime = do
 -- | The type-check task of a unit with its type input. A deferred input
 -- first tries to reuse the type artifacts. If it cannot, the task runs the
 -- splices and starts again with the modules that they give.
-checkTypeUnit :: PackageTaskContext -> Map.Map UnitId UnitRuntime -> UnitRuntime -> ResolveUnitResult -> TypeInput -> IO ()
-checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
+checkTypeUnit :: PackageTaskContext -> Map.Map UnitId UnitRuntime -> UnitRuntime -> ResolveUnitResult -> UnitCheck -> TypeInput -> IO ()
+checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
   dependencyResults <- readDependencyResults runtimeTypeResult runtimes (sourceUnitDependencies unit)
   dependencyResolveResults <- readDependencyResults runtimeResolveResult runtimes (sourceUnitDependencies unit)
   let storePath = taskStorePath context
@@ -5591,15 +5656,33 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
       frontendFiles = factsPath : map typePath sources <> interfacePaths <> [warningsPath | taskWarnings context]
       dependencySuccess = all typeUnitSuccess dependencyResults && all (typedDigestSuccess . snd) externalDigests
       resolveSuccess = resolveUnitSuccess resolvedOutput
-  let reuseType = reuseTypeUnit config (taskStampRoots context) stampPath inputs
+      -- Whether the optimizer interfaces of the units below do not change
+      -- any more in this build.
+      settledBelow = all typeUnitSettled dependencyResults && all (typedDigestSettled . snd) externalDigests
+      externalFiles stamp = maybe [] backendStampExternalFiles (if compileNoCode config then Nothing else unitStampBackend stamp)
+      -- A desugar task below this unit can still write a new optimizer
+      -- interface, and the objects of this unit can hold a body from the
+      -- old one. Then the desugar task of this unit checks the interfaces.
+      checksLater stamp = not settledBelow && not (null (externalFiles stamp))
+      externalFilesMatch = filesMatchStamps (taskStampRoots context) . externalFiles
+  let reuseType = do
+        recorded <- reuseTypeUnit config (taskStampRoots context) stampPath inputs
+        case recorded of
+          Just stamp | not (checksLater stamp) -> do
+            current <- externalFilesMatch stamp
+            pure (if current then recorded else Nothing)
+          _ -> pure recorded
       -- A unit from the build cache replaces the objects of the unit in
       -- the package directory. The archive of the package must then
       -- follow them, so the unit counts as written. A unit with the
       -- artifacts that are already in the directory is reused.
       reuseInPlace = fmap (,False) <$> reuseType
       restoreFromCache = fmap (,True) <$> reuseFromCache context (unitCacheKey context unit inputs) stampPath reuseType
+      isFirst = case check of
+        UnitCheckFirst -> True
+        UnitCheckAgain _ _ -> False
   reused <-
-    if resolveSuccess && dependencySuccess
+    if isFirst && resolveSuccess && dependencySuccess
       then reuseInPlace `orFromCache` restoreFromCache
       else pure Nothing
   let -- The facts of what the unit imports, read now. With the stamp of a
@@ -5737,10 +5820,10 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                     typeUnitWarnings = [],
                     typeUnitWritten = Set.empty,
                     typeUnitReused = Set.empty,
-                    typeUnitPendingStamp = Nothing,
-                    typeUnitSuccess = False
+                    typeUnitSuccess = False,
+                    typeUnitSettled = False
                   }
-              putTMVar (runtimeDesugarInput runtime) (pure Nothing)
+              putTMVar (runtimeDesugarInput runtime) (pure (pure Nothing))
             pure Nothing
             | otherwise -> do
             ((checkedModules, newInterface), diagnostics, resolverWarnings, unitBootFacts) <- checkUnit
@@ -5786,8 +5869,13 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                        ]
                 success = resolveSuccess && dependencySuccess && typeSuccess
             (ownTypeHashes, factsDigest) <-
-              if success
-                then do
+              if
+                | UnitCheckAgain recorded _ <- check -> do
+                  -- The same inputs passed this check before.
+                  unless success $
+                    ioError (userError ("The second check of the unit failed: " <> T.unpack (unitLabel unit) <> "\n" <> unlines [renderTypeErrorKind (diagKind diagnostic) | diagnostic <- diagnostics, diagSeverity diagnostic == TcError]))
+                  pure (unitStampTypes recorded, unitStampFacts recorded)
+                | success -> do
                   interfaceHashes <- zipWithM (writeTypeArtifact verbose ((storePath </>) . typePath) importedOrigins unitNames) sources unitTypes
                   -- A module can refer to the facts of each module below its
                   -- imports, and to the facts of the other modules of its unit.
@@ -5810,7 +5898,23 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                   -- The digest leaves out the unique bound, because a
                   -- change to a body only changes it.
                   pure (typeHashes, T.pack (stableHash [BL.toStrict (withoutUniqueBound ownInstanceInterface factsBytes), BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
-                else pure (Map.empty, "")
+                | otherwise -> pure (Map.empty, "")
+            let unitSet = Set.fromList unitNames
+                -- A unit with warnings also gets a stamp. The install reports
+                -- only errors, so a unit without a stamp only compiles again
+                -- in each build. The splice package of a package compiles its
+                -- copies in each splice run, so this cost is large there.
+                unitStamp
+                  | success =
+                      Just
+                        PendingStamp
+                          { pendingStampPath = stampPath,
+                            pendingStampInputs = inputs,
+                            pendingStampTypes = ownTypeHashes,
+                            pendingStampFacts = factsDigest,
+                            pendingStampFrontendFiles = frontendFiles
+                          }
+                  | otherwise = Nothing
             -- The desugar task takes the checked AST, and the AST ends there:
             -- the backend takes the FC and nothing else.
             --
@@ -5870,23 +5974,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                           )
                       atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> mempty {backendDesugarNs = desugarNs}, ()))
                       capiStubs <- evaluate (force [(name, renderCapiStub name (moduleCapiWrappers name checkedInterface)) | name <- unitNames])
-                      pure (Just (PendingBackend fcModules capiStubs))
-            let unitSet = Set.fromList unitNames
-                -- A unit with warnings also gets a stamp. The install reports
-                -- only errors, so a unit without a stamp only compiles again
-                -- in each build. The splice package of a package compiles its
-                -- copies in each splice run, so this cost is large there.
-                pendingStamp
-                  | success =
-                      Just
-                        PendingStamp
-                          { pendingStampPath = stampPath,
-                            pendingStampInputs = inputs,
-                            pendingStampTypes = ownTypeHashes,
-                            pendingStampFacts = factsDigest,
-                            pendingStampFrontendFiles = frontendFiles
-                          }
-                  | otherwise = Nothing
+                      pure (Just (PendingBackend unitStamp fcModules capiStubs))
             -- Force the type result before this type-check task ends.
             facts <-
               evaluate
@@ -5908,17 +5996,19 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                     typeUnitWarnings = warnings,
                     typeUnitWritten = unitSet,
                     typeUnitReused = Set.empty,
-                    typeUnitPendingStamp = pendingStamp,
-                    typeUnitSuccess = success
+                    typeUnitSuccess = success,
+                    typeUnitSettled = False
                   }
             when (compileNoCode config) $
-              forM_ pendingStamp $
+              forM_ unitStamp $
                 \pending -> do
                   files <- writeUnitStamp (taskStampRoots context) pending Nothing
                   publishToCache context (unitCacheKey context unit (pendingStampInputs pending)) (pendingStampPath pending) files
-            atomically $ do
-              putTMVar (runtimeTypeResult runtime) typeResult
-              putTMVar (runtimeDesugarInput runtime) desugarUnit
+            case check of
+              UnitCheckFirst -> atomically $ do
+                putTMVar (runtimeTypeResult runtime) typeResult
+                putTMVar (runtimeDesugarInput runtime) (pure desugarUnit)
+              UnitCheckAgain _ step -> writeIORef step desugarUnit
             pure Nothing
   case reused of
     -- A unit only reaches the checker with a resolved tree and with the
@@ -5934,7 +6024,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
     Nothing
       | TypeInputDeferred bootUnits expand <- typeInput -> do
           packageModules <- expand
-          checkTypeUnit context runtimes runtime resolvedOutput (TypeInputParsed bootUnits packageModules)
+          checkTypeUnit context runtimes runtime resolvedOutput check (TypeInputParsed bootUnits packageModules)
       | otherwise -> void (factsTask Nothing)
     Just (recorded, restored) -> do
       storedWarnings <- if taskWarnings context then readWarningFile (storePath </> warningsPath) else pure []
@@ -5943,7 +6033,18 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
       -- them.
       once <- newMemo
       let facts = once () (factsTask (Just recorded) >>= maybe (ioError (userError ("No facts for the reused unit " <> T.unpack (unitLabel unit)))) pure)
-      verbose ("Reuse type and backend artifacts: " <> T.unpack (unitLabel unit))
+          reuseBackend = verbose ("Reuse type and backend artifacts: " <> T.unpack (unitLabel unit))
+          compileAgain = do
+            verbose ("Compile again, because an optimizer interface changed: " <> T.unpack (unitLabel unit))
+            writeIORef (runtimeCompiledAgain runtime) True
+            step <- newIORef (pure Nothing)
+            timeStage (runtimeClock runtime) StageTypeCheck $
+              checkTypeUnit context runtimes runtime resolvedOutput (UnitCheckAgain recorded step) typeInput
+            readIORef step
+          laterStep = do
+            current <- externalFilesMatch recorded
+            if current then pure Nothing <$ reuseBackend else compileAgain
+      unless (checksLater recorded) reuseBackend
       atomically $ do
         putTMVar
           (runtimeTypeResult runtime)
@@ -5955,10 +6056,10 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
               typeUnitWarnings = storedWarnings,
               typeUnitWritten = if restored then Set.fromList unitNames else Set.empty,
               typeUnitReused = if restored then Set.empty else Set.fromList unitNames,
-              typeUnitPendingStamp = Nothing,
-              typeUnitSuccess = True
+              typeUnitSuccess = True,
+              typeUnitSettled = settledBelow
             }
-        putTMVar (runtimeDesugarInput runtime) (pure Nothing)
+        putTMVar (runtimeDesugarInput runtime) (if checksLater recorded then laterStep else pure (pure Nothing))
   where
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
@@ -5967,7 +6068,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
 -- backend task.
 runDesugarUnit :: UnitRuntime -> IO ()
 runDesugarUnit runtime = do
-  desugarUnit <- atomically (takeTMVar (runtimeDesugarInput runtime))
+  desugarUnit <- join (atomically (takeTMVar (runtimeDesugarInput runtime)))
   (pending, desugarNs) <- measureTime desugarUnit
   -- A unit that reused its artifacts has no desugar step.
   when (isJust pending) (addStageTime (runtimeClock runtime) StageDesugar desugarNs)
@@ -5975,34 +6076,33 @@ runDesugarUnit runtime = do
 
 -- | The stamp of a unit whose type artifacts, and objects when code is
 -- wanted, were built from the same inputs and are still the recorded files.
+-- The caller must also check the files outside the unit that its backend
+-- read, see 'backendStampExternalFiles'.
 reuseTypeUnit :: ModuleCompileConfig -> StampRoots -> FilePath -> [(Text, Text)] -> IO (Maybe UnitStamp)
 reuseTypeUnit config roots stampPath inputs = do
   stamp <- readStamp stampPath
   case stamp of
     Just recorded | unitStampInputs recorded == inputs -> do
-      frontendCurrent <- filesMatchStamps roots stampPath (unitStampFiles recorded)
+      frontendCurrent <- filesMatchStamps roots (unitStampFiles recorded)
       backendCurrent <-
         if compileNoCode config
           then pure True
           else case unitStampBackend recorded of
             Just backend
               | backendStampOptions backend == T.pack (backendOptionsKey config) ->
-                  -- A capi wrapper is rebuilt when a header it included
-                  -- changed, which nothing else in the build would notice.
-                  filesMatchStamps roots stampPath (backendStampFiles backend <> backendStampExternalFiles backend)
+                  filesMatchStamps roots (backendStampFiles backend)
             _ -> pure False
       pure (if frontendCurrent && backendCurrent then Just recorded else Nothing)
     _ -> pure Nothing
 
--- | Write the stamp of a unit. The result is the files that the stamp
--- names.
+-- | Write the stamp of a unit. The result is the files of the unit that the
+-- stamp names. It does not have the interfaces of the units below: an entry
+-- of the build cache must not replace the interface that a unit below wrote.
 writeUnitStamp :: StampRoots -> PendingStamp -> Maybe (Text, [FilePath], [FileStamp]) -> IO [FileStamp]
 writeUnitStamp roots pending backend = do
   files <- stampFiles roots (pendingStampFrontendFiles pending)
   backendStamp <- forM backend $ \(options, paths, headers) -> BackendStamp options <$> stampFiles roots paths <*> pure headers
-  let stamped = files <> concat [backendStampFiles stamp <> backendStampExternalFiles stamp | Just stamp <- [backendStamp]]
   writeStamp
-    roots
     (pendingStampPath pending)
     UnitStamp
       { unitStampInputs = pendingStampInputs pending,
@@ -6011,27 +6111,23 @@ writeUnitStamp roots pending backend = do
         unitStampFiles = files,
         unitStampBackend = backendStamp
       }
-    stamped
-  pure stamped
+  pure (files <> foldMap backendStampFiles backendStamp)
 
 -- | Use the first action. When it gives nothing, use the second.
 orFromCache :: IO (Maybe a) -> IO (Maybe a) -> IO (Maybe a)
 orFromCache first second = first >>= maybe second (pure . Just)
 
 -- | The action key of the resolve stamp of a unit. The inputs of the stamp
--- do not name the compiler, so the key adds it.
+-- name the compiler.
 resolveCacheKey :: PackageTaskContext -> SourceUnit -> [(Text, Text)] -> Text
 resolveCacheKey context unit inputs =
   cacheKey
     ( [ "aihc-resolve-1",
-        T.pack (frontendOptionsKey config),
         packageIdText (packageId (taskResolvePackage context)),
         T.pack (unitResolveStampPath unit)
       ]
         <> concat [[name, value] | (name, value) <- inputs]
     )
-  where
-    config = taskModuleCompileConfig context
 
 -- | The action key of the unit stamp of a unit. The stamp holds the backend
 -- options, and its artifacts depend on the outputs that the build keeps,
@@ -6061,7 +6157,7 @@ publishToCache context key stampPath files =
       (T.pack (compileBuildIdentity (taskModuleCompileConfig context)))
       (taskStorePath context)
       stampPath
-      [CacheFile (fileStampPath file) (fileStampDigest file) (fileStampSize file) | file <- files, fileStampBase file == BasePackage]
+      [CacheFile (T.unpack (fileStampPath file)) (fileStampDigest file) (fileStampSize file) | file <- files, fileStampBase file == BasePackage]
 
 -- | Put the entries of a key from the build cache in place, one at a time,
 -- until the reuse check accepts one.
@@ -6119,7 +6215,7 @@ runBackendUnit context runtime = do
       -- objects of the unit. A header of a capi wrapper does not change
       -- the objects of the unit, so 'compileCapiWrappers' records it.
       externalFiles <- stampExternalFiles (taskStampRoots context) (sortOn id (nub (map fst interfaces)))
-      forM_ (typeUnitPendingStamp result) $ \stamp -> do
+      forM_ (pendingStamp backend) $ \stamp -> do
         files <-
           writeUnitStamp
             (taskStampRoots context)

@@ -51,21 +51,21 @@ expected: |-
     λ($dToListT2 : t$Dict$ToListT2 k1 k2 ss).
       ($dToListT2 ▷ axiom-co $ax$Dict$ToListT2 @k1 @k2 @ss) @t @a
 
-  pub val 1.v$fToListT2k1k2[]$GHC.Types :: ∀(k1 : sType) (k2 : sType). t$Dict$ToListT2 k1 k2 (c[] (tTuple2 k1 k2))
+  pub val 1.v$fToListT2k1k2[] :: ∀(k1 : sType) (k2 : sType). t$Dict$ToListT2 k1 k2 (c[] (tTuple2 k1 k2))
     = Λ(k1 : sType) (k2 : sType).
-      (v$fToListT2k1k2[]$GHC.Types$ctoListT2 @k1 @k2) ▷ sym (axiom-co $ax$Dict$ToListT2 @k1 @k2 @(c[] (tTuple2 k1 k2)))
+      (v$fToListT2k1k2[]$ctoListT2 @k1 @k2) ▷ sym (axiom-co $ax$Dict$ToListT2 @k1 @k2 @(c[] (tTuple2 k1 k2)))
 
-  val 1.v$fToListT2k1k2[]$GHC.Types$ctoListT2 :: ∀(k1 : sType) (k2 : sType) (t : tTuple2 k1 k2 → sType) (a : sType). (∀(s1 : k1) (s2 : k2). t (c(,) k1 k2 s1 s2) → a) → tPL (tTuple2 k1 k2) t (c[] (tTuple2 k1 k2)) → t[] a
+  val 1.v$fToListT2k1k2[]$ctoListT2 :: ∀(k1 : sType) (k2 : sType) (t : tTuple2 k1 k2 → sType) (a : sType). (∀(s1 : k1) (s2 : k2). t (c(,) k1 k2 s1 s2) → a) → tPL (tTuple2 k1 k2) t (c[] (tTuple2 k1 k2)) → t[] a
     = Λ(k1 : sType) (k2 : sType) (t : tTuple2 k1 k2 → sType) (a : sType).
     λ(unused x : ∀(s1 : k1) (s2 : k2). t (c(,) k1 k2 s1 s2) → a) (y : tPL (tTuple2 k1 k2) t (c[] (tTuple2 k1 k2))).
       let! cNil (unused $co : c[] (tTuple2 k1 k2) ~ c[] (tTuple2 k1 k2)) = y;
       c[] @a
 
-  pub val 1.v$fToListT2k1k2:(,)s1s2ss$GHC.Types :: ∀(k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) (s1 : k1) (s2 : k2). t$Dict$ToListT2 k1 k2 ss → t$Dict$ToListT2 k1 k2 (c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss)
+  pub val 1.v$fToListT2k1k2:(,)s1s2ss :: ∀(k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) (s1 : k1) (s2 : k2). t$Dict$ToListT2 k1 k2 ss → t$Dict$ToListT2 k1 k2 (c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss)
     = Λ(k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) (s1 : k1) (s2 : k2). λ($dToListT2 : t$Dict$ToListT2 k1 k2 ss).
-      (v$fToListT2k1k2:(,)s1s2ss$GHC.Types$ctoListT2 @k1 @k2 @ss @s1 @s2 $dToListT2) ▷ sym (axiom-co $ax$Dict$ToListT2 @k1 @k2 @(c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss))
+      (v$fToListT2k1k2:(,)s1s2ss$ctoListT2 @k1 @k2 @ss @s1 @s2 $dToListT2) ▷ sym (axiom-co $ax$Dict$ToListT2 @k1 @k2 @(c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss))
 
-  val 1.v$fToListT2k1k2:(,)s1s2ss$GHC.Types$ctoListT2 :: ∀(k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) (s1 : k1) (s2 : k2). t$Dict$ToListT2 k1 k2 ss → (∀(t : tTuple2 k1 k2 → sType) (a : sType). (∀(s1{1} : k1) (s2{1} : k2). t (c(,) k1 k2 s1{1} s2{1}) → a) → tPL (tTuple2 k1 k2) t (c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss) → t[] a)
+  val 1.v$fToListT2k1k2:(,)s1s2ss$ctoListT2 :: ∀(k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) (s1 : k1) (s2 : k2). t$Dict$ToListT2 k1 k2 ss → (∀(t : tTuple2 k1 k2 → sType) (a : sType). (∀(s1{1} : k1) (s2{1} : k2). t (c(,) k1 k2 s1{1} s2{1}) → a) → tPL (tTuple2 k1 k2) t (c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss) → t[] a)
     = Λ(k1 : sType) (k2 : sType) (ss : t[] (tTuple2 k1 k2)) (s1 : k1) (s2 : k2). λ($dToListT2 : t$Dict$ToListT2 k1 k2 ss).
     Λ(t : tTuple2 k1 k2 → sType) (a : sType). λ(x : ∀(s1{1} : k1) (s2{1} : k2). t (c(,) k1 k2 s1{1} s2{1}) → a)
     (y : tPL (tTuple2 k1 k2) t (c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss)).

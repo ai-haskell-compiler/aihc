@@ -28,24 +28,11 @@ where
 
 import Control.Applicative (asum)
 import Control.Monad (forM_, msum)
+import GHC.Internal.Base (Applicative (..), Maybe (..), Monad (..), (.))
+import GHC.Internal.Classes (Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Foldable (Foldable (..), all, and, any, concat, concatMap, mapM_, notElem, or, sequence_)
 import GHC.Internal.Foldable (Foldable (..))
-import Prelude
-  ( Applicative (..),
-    Bool (..),
-    Maybe (..),
-    Monad (..),
-    Ordering (..),
-    all,
-    and,
-    any,
-    concat,
-    concatMap,
-    mapM_,
-    notElem,
-    or,
-    sequence_,
-    (.),
-  )
 
 -- | Fold a structure with a monadic function from right to left.
 -- Run the actions from the last element to the first element.

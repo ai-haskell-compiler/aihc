@@ -85,7 +85,16 @@ where
 import Data.Proxy (Proxy (..))
 import Data.Type.Equality (TestEquality (..), (:~:) (..))
 import Data.Type.Ord (OrderingI (..), type (<=), type (<=?))
+import GHC.Internal.Base (Maybe (..), (.))
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
 import GHC.Internal.OrderingI (unsafeOrderingI)
+import GHC.Internal.Real (Integral (..))
+import GHC.Internal.Show (Show (..), showParen, showString)
 import GHC.Magic.Dict (withDict)
 import GHC.Num.Integer (Integer)
 import GHC.Num.Natural (Natural)
@@ -97,7 +106,6 @@ import GHC.TypeNats (CmpNat, Div, KnownNat, cmpNat, Log2, Mod, Nat, SNat, SomeNa
 import GHC.TypeNats qualified as Nats
 import GHC.Types (Any, Char, Constraint, Ordering, Symbol, Type)
 import Unsafe.Coerce (unsafeCoerce)
-import Prelude (Bool (..), Eq (..), Maybe (..), Num (..), Ord (..), Show (..), showParen, showString, (.))
 
 -- | The value of a known type-level natural, as an 'Integer'.
 natVal :: forall n proxy. (KnownNat n) => proxy n -> Integer
