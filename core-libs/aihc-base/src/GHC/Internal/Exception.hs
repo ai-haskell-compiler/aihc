@@ -44,11 +44,13 @@ import GHC.Internal.Stack (prettyCallStack, prettyCallStackLines, prettySrcLoc)
 import GHC.Prim (raise#)
 import GHC.Prim.Show (Show (..), ShowS)
 import GHC.Internal.Stack.Types (CallStack, HasCallStack, SrcLoc (..), freezeCallStack, getCallStack)
-import GHC.Types (List (..), Ordering (..))
+import GHC.Types (List (..), Ordering (..), RuntimeRep, TYPE)
 
 -- | Raise an exception in pure code. As in GHC 9.12, the exception gets
--- the call stack in its context when 'backtraceDesired' is 'True'.
-throw :: (HasCallStack, Exception e) => e -> a
+-- the call stack in its context when 'backtraceDesired' is 'True'. As in
+-- GHC, the result can have each runtime representation, for example the
+-- unboxed tuple of @f :: T -> (# a #)@.
+throw :: forall (r :: RuntimeRep) (a :: TYPE r) e. (HasCallStack, Exception e) => e -> a
 throw exception = raise# (toExceptionWithBacktrace exception)
 
 -- | GHC 9.12 gives 'throw' a call stack that is not frozen. Thus, the

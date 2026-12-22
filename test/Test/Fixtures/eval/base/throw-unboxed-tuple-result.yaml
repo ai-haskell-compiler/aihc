@@ -1,0 +1,37 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE UnboxedTuples #-}
+    module Test where
+
+    import Control.Exception
+
+    data P a = Tip a | Nil
+
+    -- The result of 'throw' is an unboxed tuple.
+    one :: P a -> (# a #)
+    one t =
+      case t of
+        Tip a -> (# a #)
+        Nil -> throw (ErrorCall "empty")
+
+    two :: P a -> (# a, a #)
+    two t =
+      case t of
+        Tip a -> (# a, a #)
+        Nil -> throw $ ErrorCall "empty"
+
+    main :: IO ()
+    main = do
+      case one (Tip (1 :: Int)) of (# a #) -> print a
+      result <- try (case two (Nil :: P Int) of (# a, b #) -> print (a + b))
+      case result of
+        Left (ErrorCall message) -> putStrLn ("caught " ++ message)
+        Right () -> putStrLn "no exception"
+stdout: |
+  1
+  caught empty
+output: |
+  ()
+expression: main
+status: pass
