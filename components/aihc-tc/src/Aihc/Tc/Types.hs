@@ -199,7 +199,13 @@ instance NFData Unique where
 -- the kind of a variable in scope) are two values. Code that asks whether
 -- two occurrences are the same variable uses 'sameTyVar'.
 data TyVarId = TyVarIdInternal !Text !Unique !TcType
-  deriving (Eq, Ord, Show, Read, Generic)
+  deriving (Ord, Show, Read, Generic)
+
+-- | The unique comes first, because two different variables almost always
+-- differ there.
+instance Eq TyVarId where
+  left@(TyVarIdInternal leftName leftUnique leftKind) == right@(TyVarIdInternal rightName rightUnique rightKind) =
+    sameObject left right || (leftUnique == rightUnique && leftName == rightName && leftKind == rightKind)
 
 instance NFData TyVarId where
   rnf (TyVarIdInternal _ _ kind) = rnf kind
@@ -234,21 +240,27 @@ setTyVarKind kind (TyVarIdInternal name unique _) = TyVarIdInternal name unique 
 data TyCon = TyConInternal !Text !PackageId !Text !ResolutionNamespace !Int !Bool
   deriving (Generic)
 
+-- | The checker shares the constructor object of a declaration, so most
+-- comparisons of equal constructors compare two pointers. See 'sameObject'.
 instance Eq TyCon where
-  TyConInternal leftName leftPackage leftModule leftNamespace leftArity _ == TyConInternal rightName rightPackage rightModule rightNamespace rightArity _ =
-    leftName == rightName
-      && leftPackage == rightPackage
-      && leftModule == rightModule
-      && leftNamespace == rightNamespace
-      && leftArity == rightArity
+  left@(TyConInternal leftName leftPackage leftModule leftNamespace leftArity _) == right@(TyConInternal rightName rightPackage rightModule rightNamespace rightArity _) =
+    sameObject left right
+      || ( leftName == rightName
+             && leftModule == rightModule
+             && leftPackage == rightPackage
+             && leftNamespace == rightNamespace
+             && leftArity == rightArity
+         )
 
 instance Ord TyCon where
-  compare (TyConInternal leftName leftPackage leftModule leftNamespace leftArity _) (TyConInternal rightName rightPackage rightModule rightNamespace rightArity _) =
-    compare leftName rightName
-      <> compare leftPackage rightPackage
-      <> compare leftModule rightModule
-      <> compare leftNamespace rightNamespace
-      <> compare leftArity rightArity
+  compare left@(TyConInternal leftName leftPackage leftModule leftNamespace leftArity _) right@(TyConInternal rightName rightPackage rightModule rightNamespace rightArity _)
+    | sameObject left right = EQ
+    | otherwise =
+        compare leftName rightName
+          <> compare leftPackage rightPackage
+          <> compare leftModule rightModule
+          <> compare leftNamespace rightNamespace
+          <> compare leftArity rightArity
 
 instance Show TyCon where
   showsPrec precedence (TyConInternal name packageId moduleName namespace arity _) =
@@ -1046,7 +1058,14 @@ data TcKinds = TcKinds
     -- and @Char@.
     kindsNaturalTyCon :: TyCon,
     kindsSymbolTyCon :: TyCon,
-    kindsCharTyCon :: TyCon
+    kindsCharTyCon :: TyCon,
+    -- | The common kinds. Each is one object that all uses share. Thus a
+    -- use allocates nothing, and a comparison of two uses compares two
+    -- pointers. 'Aihc.Tc.Wiring.mkTcKinds' makes them from the names above.
+    kindsLiftedRep :: TcType,
+    kindsTypeKind :: TcType,
+    kindsConstraintKind :: TcType,
+    kindsRuntimeRepKind :: TcType
   }
 
 -- | The kind of a type-level literal, which its sort alone decides.
@@ -1068,15 +1087,15 @@ instance Show TcKinds where
 
 -- | The kind of ordinary lifted types, @TYPE (BoxedRep Lifted)@.
 typeKind :: TcKinds -> TcType
-typeKind kinds = mkTYPEKind kinds (liftedRep kinds)
+typeKind = kindsTypeKind
 
 -- | The kind of constraints.
 constraintKind :: TcKinds -> TcType
-constraintKind kinds = TcTyCon (kindsTyCon kinds "Constraint" 0) []
+constraintKind = kindsConstraintKind
 
 -- | The kind of runtime representations.
 runtimeRepKind :: TcKinds -> TcType
-runtimeRepKind kinds = TcTyCon (kindsTyCon kinds "RuntimeRep" 0) []
+runtimeRepKind = kindsRuntimeRepKind
 
 -- | The kind of types of one runtime representation.
 mkTYPEKind :: TcKinds -> TcType -> TcType
@@ -1088,7 +1107,7 @@ nullaryRep kinds name = TcTyCon (kindsDataCon kinds name 0) []
 
 -- | The lifted runtime representation, @BoxedRep Lifted@.
 liftedRep :: TcKinds -> TcType
-liftedRep kinds = boxedRep kinds (nullaryRep kinds "Lifted")
+liftedRep = kindsLiftedRep
 
 intRep, int8Rep, int16Rep, int32Rep, int64Rep :: TcKinds -> TcType
 wordRep, word8Rep, word16Rep, word32Rep, word64Rep, floatRep, doubleRep, addrRep :: TcKinds -> TcType
@@ -1507,7 +1526,8 @@ predicateMentionsTyVar target predicate =
 -- carry different kinds (a given kind refinement rewrites the kinds of the
 -- occurrences it reaches), so this asks about the identity, not 'Eq'.
 sameTyVar :: TyVarId -> TyVarId -> Bool
-sameTyVar left right = tyVarIdentity left == tyVarIdentity right
+sameTyVar (TyVarIdInternal leftName leftUnique _) (TyVarIdInternal rightName rightUnique _) =
+  leftUnique == rightUnique && leftName == rightName
 
 -- | A type with the kinds of its variables left out: what the solver means
 -- by one type. Two types of one shape are the same type however their

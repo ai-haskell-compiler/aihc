@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 -- | The identities of the type constructors and terms that the type checker
 -- knows by name rather than from source.
 --
@@ -24,7 +26,7 @@ where
 
 import Aihc.Parser.Syntax (TupleFlavor (..))
 import Aihc.Resolve (PackageId)
-import Aihc.Tc.Types (TcKinds (..), TyCon)
+import Aihc.Tc.Types (TcKinds (..), TcType (TcTyConApp), TyCon)
 import Data.Set (Set)
 import Data.Text (Text)
 
@@ -155,8 +157,14 @@ mkTcKinds wiring =
       kindsConsDataCon = tcWiringConsDataCon wiring,
       kindsNaturalTyCon = tcWiringNaturalTyCon wiring,
       kindsSymbolTyCon = tcWiringSymbolTyCon wiring,
-      kindsCharTyCon = tcWiringCharTyCon wiring
+      kindsCharTyCon = tcWiringCharTyCon wiring,
+      kindsLiftedRep = lifted,
+      kindsTypeKind = TcTyConApp (tcWiringKindTyCon wiring "TYPE" 1) [] [lifted],
+      kindsConstraintKind = TcTyConApp (tcWiringKindTyCon wiring "Constraint" 0) [] [],
+      kindsRuntimeRepKind = TcTyConApp (tcWiringKindTyCon wiring "RuntimeRep" 0) [] []
     }
+  where
+    lifted = TcTyConApp (tcWiringKindDataCon wiring "BoxedRep" 1) [] [TcTyConApp (tcWiringKindDataCon wiring "Lifted" 0) [] []]
 
 -- | The tuple type constructor of one flavor and arity.
 tupleTyCon :: TcWiring -> TupleFlavor -> Int -> TyCon
