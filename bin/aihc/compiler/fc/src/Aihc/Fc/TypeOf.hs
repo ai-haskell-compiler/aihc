@@ -1344,11 +1344,14 @@ typesEqual env left right =
   left == right || eq (reduceType env left) (reduceType env right)
   where
     -- Most scopes have no local evidence. Then the representations of
-    -- the two types need no kind.
+    -- the two types need no kind. The test must not reduce the evidence.
+    -- The evidence @Compare a b ~ 'LT@ needs the match of the equation
+    -- @Compare a a@, and that match compares @a@ with @b@ here again.
+    canHaveEvidence = any (canBeEquality env) (teBinders env)
     evidence = localEqualities env
     arrow = functionArrowConstructor (tePrimPackage env)
     eq first second
-      | not (null evidence), runtimeRepresentationsEqual env evidence first second = True
+      | canHaveEvidence, runtimeRepresentationsEqual env evidence first second = True
     -- The kind arguments of a type constructor are erased like every
     -- other kind, so local nominal evidence may equate them. Its value
     -- type arguments still require a cast.
