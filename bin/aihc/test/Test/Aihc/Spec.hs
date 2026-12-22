@@ -9,7 +9,7 @@ import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
-import Aihc.Cli.Coverage (findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
+import Aihc.Cli.Coverage (ModuleCoverage (coverageName), findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
@@ -2922,6 +2922,9 @@ test_buildInfoTableMap getStore = do
 -- results, the @if@ condition as always True, and the function @unused@ as
 -- not used. The guard @otherwise@ is not a test. Thus the boxes are on the
 -- correct expressions, and each box counts its own evaluations.
+--
+-- The @if@ condition is in the library of the package. Before, the library
+-- got no tick boxes, and the @.tix@ file had only @Main@.
 test_buildCoverage :: IO SeedStore -> Assertion
 test_buildCoverage getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/coverage"
@@ -2975,17 +2978,18 @@ test_buildCoverage getStore = do
     assertEqual "classify stderr" "" stderr
     directories <- findMixDirectories buildRoot
     modules <- loadCoverage directories =<< readTixFile tixFile
+    assertEqual "covered modules" ["Main", "Size"] (sort (map coverageName modules))
     assertEqual
       "coverage report"
       ( unlines
-          [ " 85% expressions used (23/27)",
+          [ " 83% expressions used (26/31)",
             " 33% boolean coverage (1/3)",
             "      50% guards (1/2), 1 always False",
             "       0% 'if' conditions (0/1), 1 always True",
             "     100% qualifiers (0/0)",
             "100% alternatives used (0/0)",
             "100% local declarations used (0/0)",
-            " 66% top-level declarations used (2/3)"
+            " 60% top-level declarations used (3/5)"
           ]
       )
       (renderSummary (foldMap summarize modules))

@@ -133,7 +133,8 @@ The LCOV file has these parts:
 | Line | Each line where a box starts. The count of the line is the largest count of these boxes. Thus, a line with one used expression and one unused expression shows as covered. Use the branch records and `aihc coverage report` to find the unused parts of a line. |
 | Branch | Each test of a guard or an `if` condition, with a count for `True` and a count for `False`. |
 
-The paths in the `.mix` files are relative to the root of the package.
+The paths in the `.mix` files are relative to the root of the package of the module.
+If the program has modules of more than one local package, use `--module` to select the modules of one package.
 Give the root with `--srcdir`.
 The default is the current directory.
 
@@ -178,8 +179,10 @@ It gives the modules that the run used up to that time.
 
 ## Cost and limits
 
-- Only the packages that you name get tick boxes.
-  The dependencies and the core libraries do not.
+- Only the programs that you build and the local packages get tick boxes.
+  A local package is a directory with a `.cabal` file or a package of `cabal.project`.
+  Thus, the library of the package of an executable or a test suite also gets them.
+  The packages from Hackage and the core libraries do not.
 - The packages with tick boxes get no System FC optimization passes.
   Thus, no pass copies a box into a different module, or removes a box.
   The dependencies keep the passes of the optimization level.
