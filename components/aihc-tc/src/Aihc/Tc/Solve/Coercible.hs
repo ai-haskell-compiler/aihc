@@ -62,8 +62,10 @@ solveCoercible coercibleClass rawGivens solveNested wantedLeft wantedRight = do
     normalizeRewrite (from, to) = (,) <$> (reduceTypeFamilies =<< zonkType from) <*> (reduceTypeFamilies =<< zonkType to)
 
 -- | The given equalities that rewrite a type family application or a rigid
--- type variable. For a family application, the other side must not be a
--- family application too, so that each rewrite goes in one direction.
+-- type variable. Each rewrite goes in one direction. When the two sides
+-- are family applications, as in @Lazify (Rep a) ~ Arborify l@, the left
+-- side becomes the right side. 'applyGivenSubst' applies each rewrite one
+-- time, thus two such givens cannot make a cycle.
 --
 -- A given equality with a rigid type variable side rewrites that variable
 -- too, as in GHC. In @instance (b ~ f c, w ~ K f a c) => C f w (a -> b)@
@@ -83,6 +85,7 @@ givenRewrites family givens =
         rewrite <- case (familyApplication left, familyApplication right) of
           (True, False) -> [(left, right)]
           (False, True) -> [(right, left)]
+          (True, True) | left /= right -> [(left, right)]
           _ -> []
       ]
     variableRewrites =
