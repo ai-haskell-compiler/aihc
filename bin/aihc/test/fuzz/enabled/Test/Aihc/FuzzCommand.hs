@@ -7,7 +7,7 @@ import Control.Exception (try)
 import Data.ByteString.Char8 qualified as BS8
 import Data.List (sort)
 import Options.Applicative qualified as OA
-import System.Directory (listDirectory)
+import System.Directory (createDirectory, listDirectory)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeExtension, (</>))
 import Test.Aihc.SeedStore (Sandbox (..), SeedStore, withSandbox)
@@ -40,9 +40,11 @@ plantedDefect =
   ]
 
 -- | The fuzzer finds the input of the defect, and removes the bytes that the
--- failure does not need. The description has the length of the input, so it
--- must come from a run of the shorter input. The corpus and the failures
--- depend on the random seed, and not on the number of jobs.
+-- failure does not need. The corpus and the failures depend on the random
+-- seed, and not on the number of jobs.
+--
+-- The message of the defect has the length of the input. Thus, for a first
+-- input that is too long, the description must come from the shorter input.
 --
 -- A change of the code generation can change the corpus, but not the
 -- result of the test: each of 12 seeds found the defect in less than 4096
@@ -54,13 +56,15 @@ test_fuzzPlantedDefect getStore =
     let root = sandboxRoot sandbox
         source = root </> "Main.hs"
         dictionary = root </> "tokens.dict"
-        run jobs = do
-          let directory = root </> ("jobs-" <> show jobs)
+        seeds = root </> "seeds"
+        run name jobs extra = do
+          let directory = root </> name
               arguments =
                 [source, "--source-dir", root, "-O0"]
                   <> ["--store", store, "--build-root", root </> "build", "--output", root </> "program"]
-                  <> ["--directory", directory, "--random-seed", "1", "--jobs", show jobs]
-                  <> ["--dictionary", dictionary, "--runs", "10000", "--timeout", "10000"]
+                  <> ["--directory", directory, "--random-seed", "1", "--jobs", show (jobs :: Int)]
+                  <> ["--dictionary", dictionary, "--timeout", "10000"]
+                  <> extra
           options <- OA.handleParseResult (OA.execParserPure OA.defaultPrefs (OA.info fuzzOptionsParser mempty) arguments)
           -- The working directory of the tests has the lock of aihc.
           let build = (fuzzBuildOptions options) {buildPlanOptions = defaultPlanOptions {planUseLock = False}}
@@ -70,11 +74,16 @@ test_fuzzPlantedDefect getStore =
           failures <- filter ((/= ".txt") . takeExtension) <$> listDirectory (directory </> "failures")
           inputs <- mapM (BS8.readFile . ((directory </> "failures") </>)) failures
           descriptions <- mapM (BS8.readFile . (<> ".txt") . ((directory </> "failures") </>)) failures
-          assertEqual "descriptions that agree with the shorter input" [True] (map (BS8.isInfixOf (BS8.pack "the defect in 4 bytes")) descriptions)
-          pure (corpus, sort inputs)
+          pure (corpus, sort inputs, descriptions)
     writeFile source (unlines plantedDefect)
     writeFile dictionary (unlines (map show ["b", "u", "g", "!"]))
-    first <- run (1 :: Int)
-    assertEqual "failures" [BS8.pack "bug!"] (snd first)
-    second <- run 3
+    createDirectory seeds
+    writeFile (seeds </> "passes") "b"
+    writeFile (seeds </> "fails") "bug! and more"
+    (_, shorter, descriptions) <- run "seeds" 1 ["--runs", "1", "--seeds", seeds]
+    assertEqual "failure of the long input" [BS8.pack "bug!"] shorter
+    assertEqual "description of the shorter input" [True] (map (BS8.isInfixOf (BS8.pack "the defect in 4 bytes")) descriptions)
+    first@(_, inputs, _) <- run "jobs-1" 1 ["--runs", "10000"]
+    assertEqual "failures" [BS8.pack "bug!"] inputs
+    second <- run "jobs-3" 3 ["--runs", "10000"]
     assertEqual "corpus and failures with three jobs" first second
