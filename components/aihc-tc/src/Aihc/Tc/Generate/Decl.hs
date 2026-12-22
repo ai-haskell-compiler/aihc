@@ -420,6 +420,7 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
     mapM_ (atDeclOf registerStructuralDecl) group
     settleFamilyResultKindUses
     generalizeDeclarationKinds polyKindOrigins (Set.fromList (concatMap (declarationTypeKeys . snd) group))
+    closePromotedDataConKinds polyKindOrigins (Set.fromList (concatMap (declarationDataConKeys . snd) group))
   mapM_ (atDecl registerRoleAnnotations) declarations
   componentTyCons <- componentTyConKeys initialKeys
   withComponentTyCons componentTyCons $
@@ -1136,6 +1137,33 @@ generalizeDeclarationKinds polyKindOrigins keys = do
   let updateClass constructor info = info {ciKindTyVars = case tciKindScheme constructor of ForAll variables _ _ -> filter ((`notElem` map tvUnique (ciTyVars info)) . tvUnique) variables}
       updateClasses classes' = Map.foldrWithKey (\key constructor -> Map.adjust (updateClass constructor) key) classes' generalized
   modifyDeclarations (\current -> current {tcsGlobalTyCons = generalized `Map.union` tcsGlobalTyCons current, tcsClasses = updateClasses (tcsClasses current)})
+
+-- | Close the kinds of the promoted data constructors of a group after the
+-- kind generalization of the group. The generalization can make a kind
+-- variable for the kind of a type parameter, as @k0@ for the @n@ of @data
+-- Result n = OK@. The promoted @'OK@ then has the kind @forall k0 (n ::
+-- k0). Result n@. A later group of the component can use @'OK@ before the
+-- kinds of the component get their defaults. Without this step, that use
+-- sees the parameter @n@ with the rigid kind @k0@, and @'OK :: Result Nat@
+-- fails.
+closePromotedDataConKinds :: [(Text, Text)] -> Set.Set GlobalName -> TcM ()
+closePromotedDataConKinds polyKindOrigins keys = do
+  state <- getsDeclarations id
+  let promoted = Map.filter (\info -> (packageIdText (tyConPackageId (tciTyCon info)), tyConModuleName (tciTyCon info)) `elem` polyKindOrigins) (Map.restrictKeys (tcsGlobalTyCons state) keys)
+  closed <- traverse close promoted
+  unless (Map.null closed) $
+    modifyDeclarations (\current -> current {tcsGlobalTyCons = closed `Map.union` tcsGlobalTyCons current})
+  where
+    close info = do
+      let Scheme inferred specified predicates body = tciKindScheme info
+      inferred' <- mapM zonkBinder inferred
+      specified' <- mapM zonkBinder specified
+      predicates' <- mapM zonkPred predicates
+      body' <- zonkType body
+      let bound = map tvUnique (inferred' <> specified')
+          invented = filter ((`notElem` bound) . tvUnique) (closeKindVariables (inferred' <> specified'))
+      pure info {tciKindScheme = Scheme inferred' (invented <> specified') predicates' body'}
+    zonkBinder variable = (`setTyVarKind` variable) <$> zonkKind (tvKind variable)
 
 -- | Zonk the stored body of a synonym after the kind generalization of its
 -- group. The body can use a kind variable of a parameter kind as a type.
