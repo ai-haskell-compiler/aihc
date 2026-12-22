@@ -3895,16 +3895,16 @@ fuzzMapSymbol, fuzzPreviousSymbol :: Symbol
 fuzzMapSymbol = Symbol "aihc_fuzz_map"
 fuzzPreviousSymbol = Symbol "aihc_fuzz_previous"
 
--- | The number of a place: the low 18 bits of a hash of the name of the
+-- | The number of a place: the low 20 bits of a hash of the name of the
 -- function and the position. The map of the runtime has
--- @AIHC_FUZZ_MAP_BYTES@ counters, which is two to the power of 18.
+-- @AIHC_FUZZ_MAP_BYTES@ counters, which is two to the power of 20.
 --
 -- The hash is the 64-bit FNV-1a hash and then the last step of SplitMix64.
 -- The last byte of an FNV-1a hash changes only a few bits. Without the last
 -- step, the places of one function get the same number.
 fuzzPlace :: FunctionName -> Int -> Integer
 fuzzPlace (FunctionName name) position =
-  toInteger (mix (BS.foldl' step 14695981039346656037 (TE.encodeUtf8 name) + fromIntegral position) .&. 0x3ffff)
+  toInteger (mix (BS.foldl' step 14695981039346656037 (TE.encodeUtf8 name) + fromIntegral position) .&. 0xfffff)
   where
     step :: Word64 -> Word8 -> Word64
     step hash byte = (hash `xor` fromIntegral byte) * 1099511628211

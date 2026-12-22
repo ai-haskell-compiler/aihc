@@ -1,0 +1,22 @@
+annotated:
+- |-
+  {-# LANGUAGE ConstraintKinds, DataKinds, KindSignatures, PolyKinds, TypeFamilies, TypeOperators #-}
+  module Test where
+  import GHC.Types (Constraint)
+
+  type family F (c :: [k -> Constraint]) (a :: k) where
+              └─ type: [k → GHC.Types.Constraint] → k → GHC.Types.Constraint
+      F '[] _ = (() :: Constraint)
+      F (ch ': ct) a = (ch a, F ct a)
+extensions: []
+modules:
+- |
+  {-# LANGUAGE ConstraintKinds, DataKinds, KindSignatures, PolyKinds, TypeFamilies, TypeOperators #-}
+  module Test where
+  import GHC.Types (Constraint)
+
+  type family F (c :: [k -> Constraint]) (a :: k) where
+      F '[] _ = (() :: Constraint)
+      F (ch ': ct) a = (ch a, F ct a)
+reason: The result kind of F is not known when the second equation is checked. The tuple has the constraint ch a, thus it is a constraint tuple, as in GHC, and the result kind of F becomes Constraint.
+status: pass

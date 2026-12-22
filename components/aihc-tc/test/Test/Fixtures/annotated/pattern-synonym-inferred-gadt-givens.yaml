@@ -1,0 +1,62 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, PatternSynonyms, ViewPatterns, TypeFamilies, ConstraintKinds #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  data IdPattern k a b where
+       └─ type: (Type → Type → Type) → Type → Type → Type
+      IsId :: Object k a => IdPattern k a a
+      └─ type: ∀ k a b. (b ~ a, Object k a) ⇒ IdPattern k a b
+      NotId :: IdPattern k a b
+      └─ type: ∀ k a b. IdPattern k a b
+
+  class CR (k :: Type -> Type -> Type) where
+  └─ class methods: match_id ∷ ∀ k a b. (CR k) ⇒ k a b → IdPattern k a b, ident ∷ ∀ k a. (CR k, Object k a) ⇒ k a a
+    type Object k o :: Constraint
+         └─ type: (Type → Type → Type) → Type → GHC.Types.Constraint
+    match_id :: k a b -> IdPattern k a b
+    ident :: Object k a => k a a
+
+  pattern Id <- (match_id -> IsId) where
+  │              ││           └─ type: IdPattern a b c; type-args: a, b, c; evidence: given c ~ b, given Object a b
+  │              └─ type: a b c → IdPattern a b c; type-args: a, b, c; evidence: given CR a
+  │              └─ type: a b c
+  └─ type: ∀ a b c. (CR a, c ~ b, Object a b) ⇒ a b c
+    Id = ident
+         └─ type: a b b; type-args: a, b; evidence: given CR a, given Object a b
+
+  flipId :: CR k => k a b -> k b a -> k b a
+  flipId Id _ = Id
+  │      │  │   └─ type: k a a; type-args: k, a, a; evidence: given CR k, refl a, given Object k a
+  │      │  └─ type: k b a
+  │      └─ type: k a b; type-args: k, a, b; evidence: given CR k, given b ~ a, given Object k a
+  └─ type: ∀ k a b. (CR k) ⇒ k a b → k b a → k b a
+  flipId _ other = other
+  │      │ └─ type: k b a
+  │      └─ type: k a b
+  └─ type: ∀ k a b. (CR k) ⇒ k a b → k b a → k b a
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs, PatternSynonyms, ViewPatterns, TypeFamilies, ConstraintKinds #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  data IdPattern k a b where
+      IsId :: Object k a => IdPattern k a a
+      NotId :: IdPattern k a b
+
+  class CR (k :: Type -> Type -> Type) where
+    type Object k o :: Constraint
+    match_id :: k a b -> IdPattern k a b
+    ident :: Object k a => k a a
+
+  pattern Id <- (match_id -> IsId) where
+    Id = ident
+
+  flipId :: CR k => k a b -> k b a -> k b a
+  flipId Id _ = Id
+  flipId _ other = other
+reason: The pattern synonym has no signature. The class constraint of the view function is required. The equality and the Object constraint that IsId gives are provided, as in GHC. Thus the builder can use ident, and a match on Id makes a equal to b.
+status: pass

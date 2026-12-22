@@ -152,8 +152,9 @@ prepare_build() {
   aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}" -Wall -Werror +RTS -N -RTS)
   # The link of the five executables with GNU ld takes about 45 s of each
   # build. lld is faster. The C compiler wrapper of Nix adds NIX_CFLAGS_LINK
-  # to each link command. Only the build uses lld: the shards link the
-  # programs of the tests with the default linker, as a user does.
+  # to each link command. The released aihc of the build does not select
+  # lld itself. The shards do not have the variable, so they link the
+  # programs of the tests as a user does.
   if [ "$target" = linux-amd64 ]; then
     export NIX_CFLAGS_LINK="${NIX_CFLAGS_LINK:-} -fuse-ld=lld"
   fi

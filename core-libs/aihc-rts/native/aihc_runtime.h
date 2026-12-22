@@ -1075,8 +1075,8 @@ void aihc_hpc_register(AihcHpcModule *module);
 AihcHpcModule *hs_hpc_rootModule(void);
 /* The edge counters of a program that `aihc fuzz` built, one byte each, and
    the half of the number of the last counted place. The compiler makes
-   numbers of 18 bits. See aihc_fuzz.c. */
-#define AIHC_FUZZ_MAP_BYTES (1 << 18)
+   numbers of 20 bits. See aihc_fuzz.c. */
+#define AIHC_FUZZ_MAP_BYTES (1 << 20)
 extern uint8_t aihc_fuzz_map[AIHC_FUZZ_MAP_BYTES];
 extern uint64_t aihc_fuzz_previous;
 /* A function that aihc_machine_new calls at the end of the start, before it

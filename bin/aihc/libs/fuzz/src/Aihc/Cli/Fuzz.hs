@@ -20,6 +20,7 @@ import Aihc.Cli.Build (BuiltProgram (..), buildExecutableToRun)
 import Aihc.Cli.Install (ModuleCompileConfig (..))
 import Aihc.Cli.Options (BuildOptions (..), buildOptionsParser, hsc2hsOption, spliceOptionsParser, warningOptionsParser)
 import Aihc.Cli.Progress (withProgress)
+import Aihc.Fuzz.Coverage (mapBytes)
 import Aihc.Fuzz.Dictionary (parseDictionary)
 import Aihc.Fuzz.Engine
 import Aihc.Fuzz.Mutate (MutateSettings (..))
@@ -197,6 +198,7 @@ renderProgress progress =
       "(" <> show (progressFavored progress) <> " favored)",
       "edges:",
       show (progressEdges progress),
+      "(" <> show ((100 * progressEdges progress) `div` mapBytes) <> "% of the map)",
       "failures:",
       show (progressFailures progress),
       "(" <> show (progressFailedRuns progress) <> " runs)"

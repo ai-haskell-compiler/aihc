@@ -18,7 +18,6 @@ where
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Tc.Types (Unique (..))
-import Data.Foldable (toList)
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.Set (Set)
@@ -171,7 +170,7 @@ maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
       TyCon name -> nameUnique acc name
       TyLit name _ -> nameUnique acc name
       TyApp function argument -> ty includeBinders (ty includeBinders acc function) argument
-      TyFun r1 r2 argument result -> many (ty includeBinders) acc [r1, r2, argument, result]
+      TyFun r1 r2 argument result -> ty includeBinders (ty includeBinders (ty includeBinders (ty includeBinders acc r1) r2) argument) result
       TyForAll bound body ->
         let withBinder = if includeBinders then nameUnique acc (binderName bound) else acc
          in ty includeBinders (ty includeBinders withBinder (binderType bound)) body
@@ -187,11 +186,11 @@ maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
       ExLet bound body -> expression (binding acc bound) body
       ExRec binds body -> expression (many binding acc binds) body
       ExAbsurd scrutinee resultType -> ty True (expression acc scrutinee) resultType
-      ExCase scrutinee bound alternatives -> many alternative (maybe id (flip (binder True)) bound (expression acc scrutinee)) (toList alternatives)
+      ExCase scrutinee bound alternatives -> List.foldl' alternative (List.foldl' (binder True) (expression acc scrutinee) bound) alternatives
       ExCast body proof -> coercion (expression acc body) proof
       ExForeignCall call types arguments -> many expression (many (ty True) (many dependency (ty True acc (foreignCallType call)) (foreignCallDependencies call)) types) arguments
     binding !acc value = expression (binder True acc (bindBinder value)) (bindRhs value)
-    alternative !acc value = expression (many (binder True) (patternUnique acc (altCon value)) (altTypeBinders value <> altBinders value)) (altRhs value)
+    alternative !acc value = expression (many (binder True) (many (binder True) (patternUnique acc (altCon value)) (altTypeBinders value)) (altBinders value)) (altRhs value)
     patternUnique !acc con = case con of
       AltData name -> nameUnique acc name
       AltLit value -> literal acc value

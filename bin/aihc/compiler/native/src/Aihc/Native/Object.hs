@@ -1,6 +1,8 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 -- | Direct native object generation into mutable section buffers.
 --
@@ -59,7 +61,7 @@ module Aihc.Native.Object
 where
 
 import Control.Monad (filterM, when)
-import Control.Monad.ST (ST, runST)
+import Control.Monad.ST (runST)
 import Data.Array (Array, listArray, (!))
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
@@ -72,7 +74,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (mapAccumL, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray, copyByteArray, moveByteArray, newPinnedByteArray, readByteArray, unsafeFreezeByteArray, writeByteArray)
+import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray (..), copyByteArray, moveByteArray, newPinnedByteArray, readByteArray, unsafeFreezeByteArray, writeByteArray)
 import Data.Primitive.MutVar (MutVar, modifyMutVar', newMutVar, readMutVar, writeMutVar)
 import Data.Primitive.PrimArray (MutablePrimArray, newPrimArray, readPrimArray, setPrimArray, writePrimArray)
 import Data.Set qualified as Set
@@ -82,7 +84,10 @@ import Data.Vector.Generic.Mutable qualified as MG
 import Data.Vector.Mutable qualified as MV
 import Data.Vector.Unboxed qualified as U
 import Data.Vector.Unboxed.Mutable qualified as MU
-import Data.Word (Word32, Word64, Word8)
+import Data.Word (Word8)
+import GHC.Exts (Int (..), readWord8ArrayAsWord32#, writeWord8ArrayAsWord32#, writeWord8ArrayAsWord64#)
+import GHC.ST (ST (..))
+import GHC.Word (Word32 (..), Word64 (..))
 
 data SectionRole
   = TextSection
@@ -464,9 +469,31 @@ chunkAt section index = do
       writePrimArray (sectionCounters section) counterChunks (count + 1)
       pure chunk
 
+-- | Store a word at a byte offset that can have any alignment. Each host of
+-- the compiler is little-endian, so the bytes are in the order of the object.
+pokeWord64 :: MutableByteArray s -> Int -> Word64 -> ST s ()
+pokeWord64 (MutableByteArray array) (I# offset) (W64# value) =
+  ST $ \state -> case writeWord8ArrayAsWord64# array offset value state of
+    state' -> (# state', () #)
+{-# INLINE pokeWord64 #-}
+
+pokeWord32 :: MutableByteArray s -> Int -> Word32 -> ST s ()
+pokeWord32 (MutableByteArray array) (I# offset) (W32# value) =
+  ST $ \state -> case writeWord8ArrayAsWord32# array offset value state of
+    state' -> (# state', () #)
+{-# INLINE pokeWord32 #-}
+
+peekWord32 :: MutableByteArray s -> Int -> ST s Word32
+peekWord32 (MutableByteArray array) (I# offset) =
+  ST $ \state -> case readWord8ArrayAsWord32# array offset state of
+    (# state', value #) -> (# state', W32# value #)
+{-# INLINE peekWord32 #-}
+
 -- | Store a little-endian word inside one chunk.
 pokeWord :: MutableByteArray s -> Int -> Int -> Word64 -> ST s ()
-pokeWord chunk offset width value = go 0
+pokeWord chunk offset width value
+  | width == 4 = pokeWord32 chunk offset (fromIntegral value)
+  | otherwise = go 0
   where
     go index =
       when (index < width) $ do
@@ -479,7 +506,9 @@ readByte = readByteArray
 
 -- | Load a little-endian word from inside one chunk.
 peekWord :: MutableByteArray s -> Int -> Int -> ST s Word64
-peekWord chunk offset width = go 0 0
+peekWord chunk offset width
+  | width == 4 = fromIntegral <$> peekWord32 chunk offset
+  | otherwise = go 0 0
   where
     go index !value
       | index < width = do
@@ -495,15 +524,18 @@ emitByte section value = do
   writeByteArray chunk (size .&. chunkMask) value
   writePrimArray (sectionCounters section) counterSize (size + 1)
 
--- | Append a little-endian word.
+-- | Append a little-endian word of at most eight bytes. The store always
+-- writes eight bytes when the chunk has the space. The bytes past the new
+-- end have no meaning: the next append writes over them, and
+-- 'freezeSection' cuts them off.
 emitWord :: Section s -> Int -> Word64 -> ST s ()
 emitWord section width value = do
   size <- sectionSize section
   let within = size .&. chunkMask
-  if within + width <= chunkBytes
+  if within + 8 <= chunkBytes
     then do
       chunk <- chunkAt section (size `shiftR` chunkShift)
-      pokeWord chunk within width value
+      pokeWord64 chunk within value
       writePrimArray (sectionCounters section) counterSize (size + width)
     else mapM_ (\index -> emitByte section (fromIntegral (value `shiftR` (8 * index)))) [0 .. width - 1]
 
@@ -736,7 +768,7 @@ emitItem object item = do
           row <- readPrimArray (sectionCounters section) counterFixups
           writePrimArray (sectionCounters section) counterFixups (row + 1)
           writeFixup section row (FixupRow size (fixupAddend fixup) target (fixupKind fixup))
-          when (fixupKind fixup `elem` relaxableBranches) (recordEvent section size eventBranch row)
+          when (relaxableBranch (fixupKind fixup)) (recordEvent section size eventBranch row)
           pure ok
 
 -- | Append a run of items to the current section.
@@ -826,9 +858,14 @@ resolveLocal object section fixup = do
           target <- readColumn (objectLocalOffsets object) identifier
           patchLocal section (localText identifier) target fixup
 
--- | The branch fixups that 'relaxBranches' can make shorter.
-relaxableBranches :: [FixupKind]
-relaxableBranches = [X86Branch32, Arm64BitBranch26, Arm64CondBranch26]
+-- | Whether 'relaxBranches' can make a branch fixup shorter.
+relaxableBranch :: FixupKind -> Bool
+relaxableBranch kind =
+  case kind of
+    X86Branch32 -> True
+    Arm64BitBranch26 -> True
+    Arm64CondBranch26 -> True
+    _ -> False
 
 -- | Shorten branches when their private labels are in range. An x86 jump
 -- has a signed byte displacement. An ARM64 bit branch has a signed
@@ -1003,7 +1040,7 @@ relaxBranches object section = do
                     | otherwise = pure (index, current)
               (event', shift') <- advance event shift
               dropped <-
-                if fixupRowKind fixup `elem` relaxableBranches && event' > 0
+                if relaxableBranch (fixupRowKind fixup) && event' > 0
                   then do
                     code <- MU.unsafeRead codes (event' - 1)
                     short <- MU.unsafeRead shorts (event' - 1)

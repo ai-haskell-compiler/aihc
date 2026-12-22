@@ -1,5 +1,9 @@
 # Changelog for aihc-tc
 
+## Unreleased
+
+- Use `aihc-parser` 10.0.0.0.
+
 ## 0.4.1
 
 - Use `aihc-resolve` 0.3.9.
