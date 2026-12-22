@@ -1,0 +1,75 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, TypeFamilies, PolyKinds, RankNTypes, TypeApplications, TypeOperators, ScopedTypeVariables, KindSignatures, AllowAmbiguousTypes #-}
+  module Test where
+
+  import GHC.Types (Type)
+
+  data TyFun :: Type -> Type -> Type
+       └─ type: Type → Type → Type
+
+  type a ~> b = TyFun a b -> Type
+         └─ type: Type → Type → Type
+
+  type family Apply (f :: a ~> b) (x :: a) :: b
+              └─ type: (TyFun a b → Type) → a → b
+
+  type family Sing :: k -> Type
+              └─ type: k → Type
+
+  newtype SLambda (f :: k1 ~> k2) = SLambda {applySing :: forall t. Sing t -> Sing (Apply f t)}
+          │                         └─ type: ∀ k1 k2 f. (∀ t. Sing t → Sing (Apply f t)) → SLambda f
+          └─ type: (TyFun k1 k2 → Type) → Type
+
+  type instance Sing = SLambda
+
+  data K (f :: b ~> c) (g :: a ~> b) (z :: TyFun a c)
+       └─ type: (TyFun b c → Type) → (TyFun a b → Type) → TyFun a c → Type
+
+  type instance Apply (K f g) x = Apply f (Apply g x)
+
+  -- The two sides of the result of the lambda are equal after reduction.
+  -- Their family arguments K f t2 and f have different kinds.
+  x :: forall b c a (t1 :: b ~> c) (t2 :: a ~> b). Sing t1 -> Sing t2 -> Sing (K t1 t2)
+  x (sF :: Sing f) sG = SLambda @_ @_ @(K f t2) (\sX -> applySing sF (applySing sG sX))
+  │  │             │    ││                        ││     ││             └─ type: SLambda t2 → ∀ t. Sing t → Sing (Apply t2 t); type-args: a, b, t2
+  │  │             │    ││                        ││     ││             └─ type: Sing t → Sing (Apply t2 t); type-args: t
+  │  │             │    ││                        ││     └─ type: SLambda t1 → ∀ t. Sing t → Sing (Apply t1 t); type-args: b, c, t1
+  │  │             │    ││                        ││     └─ type: Sing (Apply t2 t) → Sing (Apply t1 (Apply t2 t)); type-args: Apply t2 t
+  │  │             │    ││                        │└─ type: Sing t
+  │  │             │    ││                        └─ type: Sing t → Sing (Apply (K t1 t2) t)
+  │  │             │    └─ type: (∀ t. Sing t → Sing (Apply (K t1 t2) t)) → SLambda (K t1 t2); type-args: a, c, K t1 t2
+  │  │             │    └─ type: ∀ t. Sing t → Sing (Apply (K t1 t2) t)
+  │  │             └─ type: Sing t2
+  │  └─ type: Sing t1
+  └─ type: ∀ b c a t1 t2. Sing t1 → Sing t2 → Sing (K t1 t2)
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, TypeFamilies, PolyKinds, RankNTypes, TypeApplications, TypeOperators, ScopedTypeVariables, KindSignatures, AllowAmbiguousTypes #-}
+  module Test where
+
+  import GHC.Types (Type)
+
+  data TyFun :: Type -> Type -> Type
+
+  type a ~> b = TyFun a b -> Type
+
+  type family Apply (f :: a ~> b) (x :: a) :: b
+
+  type family Sing :: k -> Type
+
+  newtype SLambda (f :: k1 ~> k2) = SLambda {applySing :: forall t. Sing t -> Sing (Apply f t)}
+
+  type instance Sing = SLambda
+
+  data K (f :: b ~> c) (g :: a ~> b) (z :: TyFun a c)
+
+  type instance Apply (K f g) x = Apply f (Apply g x)
+
+  -- The two sides of the result of the lambda are equal after reduction.
+  -- Their family arguments K f t2 and f have different kinds.
+  x :: forall b c a (t1 :: b ~> c) (t2 :: a ~> b). Sing t1 -> Sing t2 -> Sing (K t1 t2)
+  x (sF :: Sing f) sG = SLambda @_ @_ @(K f t2) (\sX -> applySing sF (applySing sG sX))
+reason: The two sides of a proved equality can be family applications that are equal only after reduction. The kinds of their arguments are not related, thus the solver does not unify them.
+status: pass
