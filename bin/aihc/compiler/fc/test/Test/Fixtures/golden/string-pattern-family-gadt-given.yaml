@@ -1,0 +1,21 @@
+extensions:
+- DataKinds
+- GADTs
+- KindSignatures
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Char, Int)
+  data Pass = Ps | Rn
+  data Sing (c :: Pass) where
+    SRn :: Sing 'Rn
+  type family X (c :: Pass)
+  type instance X 'Rn = [Char]
+  f :: Sing c -> X c -> Int
+  f SRn "ab" = 1
+  f SRn s@"" = 2
+  f _ _ = 3
+status: pass
+reason: The comparison of the scrutinee with a string literal has an argument of the type [Char]. The scrutinee has the type X c, thus it needs the cast of the literal pattern. The empty literal has the type [Char], and not the type of its alias s.

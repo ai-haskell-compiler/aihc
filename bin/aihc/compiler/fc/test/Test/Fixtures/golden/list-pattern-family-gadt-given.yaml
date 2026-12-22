@@ -1,0 +1,20 @@
+extensions:
+- DataKinds
+- GADTs
+- KindSignatures
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Char, Int)
+  data Pass = Ps | Rn
+  data Sing (c :: Pass) where
+    SRn :: Sing 'Rn
+  type family X (c :: Pass)
+  type instance X 'Rn = [Int]
+  f :: Sing c -> X c -> Int
+  f SRn [] = 1
+  f SRn _ = 2
+status: pass
+reason: The scrutinee of the match on [] has the type X c. It is a list only through the given c ~ 'Rn of the match on SRn. Thus the list pattern needs a cast, as in GHC.Hs.Expr of ghc-lib-parser.
