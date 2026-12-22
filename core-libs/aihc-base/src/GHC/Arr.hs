@@ -77,9 +77,22 @@ import GHC.Prim
     unsafeThawArray#,
     writeArray#,
   )
+import GHC.Internal.Base (Functor (..), Monad (..), ($), (++), (.))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Control.Monad.Fail (MonadFail (..))
+import GHC.Internal.Data.Bool (Bool (..), not, (&&))
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Show (Show (..), showChar, showParen, showString)
+import GHC.Internal.Text.Read (lex, readParen)
 import GHC.ST (ST (..), STRep, runST)
 import GHC.Types (Type)
-import Prelude
 
 infixl 9 !, //
 

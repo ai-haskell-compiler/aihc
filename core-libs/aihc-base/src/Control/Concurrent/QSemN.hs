@@ -12,7 +12,17 @@ where
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, takeMVar, tryTakeMVar)
 import Control.Exception.Base (mask_, onException)
 import Control.Monad (join)
-import Prelude
+import GHC.Internal.Base (Maybe (..), Monad (..), ($), (++), (.), (<$>))
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Control.Monad.Fail (MonadFail (..))
+import GHC.Internal.Data.Bool (otherwise)
+import GHC.Internal.Data.Tuple (snd)
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.List (filter)
+import GHC.Internal.Num (Num (..))
 
 -- | A semaphore. It holds the number of free units and, in arrival order,
 -- the threads that wait for units. Each waiting thread waits on its own

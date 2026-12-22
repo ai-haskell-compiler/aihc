@@ -16,7 +16,19 @@ import Data.Kind (Type)
 import Data.Monoid (Monoid (..))
 import Data.Semigroup (Semigroup (..))
 import Data.Traversable (Traversable (..))
-import Prelude
+import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), String, ($), (++), (.))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..), not, (&&))
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Show (Show (..), showChar, showParen, showString)
+import GHC.Internal.Text.Read (lex, readParen)
+import GHC.Prim.Read (ReadS)
 
 -- | The product of two functors.
 -- A 'Pair' holds one value of each functor.

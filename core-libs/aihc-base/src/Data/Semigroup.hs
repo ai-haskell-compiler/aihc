@@ -43,7 +43,19 @@ import Data.Semigroup.Internal
     stimesIdempotentMonoid,
     stimesMonoid,
   )
-import Prelude (Applicative (..), Bool (..), Bounded (..), Enum (..), Eq (..), Foldable (..), Functor (..), Integral, Monad (..), Monoid (..), Num, Ord (..), Ordering (..), Read, Show, Traversable (..), fmap, otherwise, (.))
+import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), (.))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..), otherwise)
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Enum (Bounded (..), Enum (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Real (Integral (..))
+import GHC.Internal.Show (Show (..))
 
 -- | Repeat a value @n@ times. A count of zero gives 'mempty'.
 mtimesDefault :: (Integral b, Monoid a) => b -> a -> a
