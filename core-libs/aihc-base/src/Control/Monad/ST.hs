@@ -1,18 +1,8 @@
--- | The strict state-transformer monad.
+-- | This module re-exports "GHC.Internal.Control.Monad.ST". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module Control.Monad.ST
-  ( ST,
-    RealWorld,
-    runST,
-    fixST,
-    stToIO,
+  ( module GHC.Internal.Control.Monad.ST,
   )
 where
 
-import GHC.IO (stToIO)
-import GHC.Prim (RealWorld)
-import GHC.Prim.MonadFix (MonadFix (..))
-import GHC.ST (ST, runST)
-
--- | Give the computation its own result, as a lazy value.
-fixST :: (a -> ST s a) -> ST s a
-fixST = mfix
+import GHC.Internal.Control.Monad.ST
