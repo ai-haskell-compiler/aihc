@@ -67,7 +67,7 @@ module Aihc.Fc.Interface
 where
 
 import Aihc.Fc.Demand (Signature (..), isStrict, topLevelSignatures)
-import Aihc.Fc.Imports (declReferencesWithEquality, declTopReferences, emptyImports, exprReferences, importsForNames, reachedNames, restrictProgram, restrictProgramWith)
+import Aihc.Fc.Imports (declReferencesWithEquality, declTopReferences, emptyImports, exprReferences, importsForNames, mergeImports, reachedNames, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
 import Aihc.Fc.Offers (Offers, unitOffers)
@@ -443,7 +443,10 @@ data InterfaceSearch = InterfaceSearch
     -- | The values that were pending. Each one is a head.
     searchPending :: !(Set Name),
     -- | The values that came in.
-    searchWalked :: !(Set Name)
+    searchWalked :: !(Set Name),
+    -- | The types and the constructors that the program of the unit
+    -- imports.
+    searchImported :: !(Set Name)
   }
 
 -- | Start the search from the program of a unit. The result also has the
@@ -459,7 +462,8 @@ startInterfaceSearch program =
           searchOffers = Map.empty,
           searchRules = Map.empty,
           searchPending = Set.empty,
-          searchWalked = Set.empty
+          searchWalked = Set.empty,
+          searchImported = Map.keysSet (importHeaders (programImports program)) <> Map.keysSet (importSynonyms (programImports program))
         }
 
 -- | Add interfaces to the search, in the order that they come in. The
@@ -524,9 +528,14 @@ searchWalk name state@(search, references) =
 -- See 'graftMore'. Thus the values of the left-hand side of each rule
 -- that can come in are also reached. The search itself does not follow
 -- them: no unit reads an interface only for them.
+--
+-- The types and the constructors that the program of the unit imports are
+-- reached too. The passes ask the interfaces for their facts. For
+-- example, only an interface can give all the constructors of a type when
+-- the program does not name them.
 searchReach :: InterfaceSearch -> Set Name
 searchReach search
-  | Set.isSubsetOf ruleValues reached = Set.filter isTop reached
+  | Set.isSubsetOf ruleValues reached = Set.filter isTop reached <> searchImported search
   | otherwise = searchReach (fst (searchPush ruleValues (search, Set.empty)))
   where
     reached = searchPending search
@@ -549,18 +558,20 @@ searchReach search
 --   inliner also asks for the rules that name a value.
 -- * The strict parameters of a value are in the part when the unit
 --   reached the value.
+-- * The facts of a type or of a constructor are in the part when the unit
+--   reached it, or when a declaration of the part names it.
 restrictInterface :: PackageId -> Set Name -> Program -> Program
-restrictInterface primPackage reached program
-  | null kept && Map.null strict = Program emptyImports [] Map.empty
-  | otherwise = restricted {programImports = imports {importStrictParameters = Map.union strict (importStrictParameters imports)}}
+restrictInterface primPackage reached program = restricted {programImports = withStrict (mergeImports (programImports restricted) facts)}
   where
-    kept = filter keep (programDecls program)
+    env = typeEnvFromProgram primPackage program
+    restricted = restrictProgramWith env keep program
     keep decl = maybe True (any (`Set.member` reached)) (declTriggers decl)
-    strict = Map.restrictKeys (importStrictParameters (programImports program)) reached
-    restricted
-      | null kept = Program emptyImports [] Map.empty
-      | otherwise = restrictProgram primPackage keep program
-    imports = programImports restricted
+    withStrict imports = imports {importStrictParameters = Map.union (Map.restrictKeys (importStrictParameters (programImports program)) reached) (importStrictParameters imports)}
+    facts = importsForNames env (reachedNames env (Set.intersection reached (factNames env)))
+
+-- | The types and the constructors that an environment has facts for.
+factNames :: TypeEnv -> Set Name
+factNames env = Map.keysSet (teHeaders env) <> Map.keysSet (teSynonyms env)
 
 -- | The values that bring a declaration of an interface into the part of
 -- a unit. A declaration without such values is always in the part.
@@ -587,7 +598,7 @@ data InterfacePart = InterfacePart
 -- | The parts of an interface in their order, and the facts of each name
 -- that a part reaches, as a program of its imports.
 interfaceParts :: PackageId -> Program -> ([InterfacePart], Name -> Program)
-interfaceParts primPackage program = (declarations <> strictParameters, facts)
+interfaceParts primPackage program = (declarations <> strictParameters <> ownFacts, facts)
   where
     env = typeEnvFromProgram primPackage program
     reached = reachedNames env
@@ -606,6 +617,14 @@ interfaceParts primPackage program = (declarations <> strictParameters, facts)
             partFacts = Set.empty
           }
       | (name, strict) <- Map.toAscList (importStrictParameters (programImports program))
+      ]
+    ownFacts =
+      [ InterfacePart
+          { partTriggers = Just [name],
+            partProgram = Program emptyImports [] Map.empty,
+            partFacts = reached (Set.singleton name)
+          }
+      | name <- Set.toAscList (factNames env)
       ]
     facts name = Program (importsForNames env (Set.singleton name)) [] Map.empty
 

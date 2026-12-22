@@ -10,6 +10,7 @@ module Aihc.Fc.Imports
     emptyImports,
     importsForNames,
     importsForProgramLookup,
+    mergeImports,
     missingImports,
     pruneImports,
     reachedNames,
