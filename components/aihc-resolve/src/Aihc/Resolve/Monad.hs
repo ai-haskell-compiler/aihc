@@ -77,7 +77,7 @@ data ModuleInfo = ModuleInfo
     moduleInfoOverloadedLists :: !Bool,
     moduleInfoLexicalNegation :: !Bool,
     moduleInfoExplicitPreludeImport :: !Bool,
-    moduleInfoBuiltinScope :: !Scope,
+    moduleInfoBuiltins :: !Builtins,
     -- | Whether the resolution finds warnings.
     moduleInfoWarnings :: !Bool,
     -- | The unqualified term names of the declarations of the module and
