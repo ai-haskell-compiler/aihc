@@ -5931,7 +5931,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           runtimeErrors = Fc.withBuiltinRuntimeErrors builtinScope
                           desugarConfigs =
                             Map.fromList
-                              [ (name, withAsserts name (withCoverage name (runtimeErrors (withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput))))))
+                              [ (name, withAsserts name (withCoverage name (runtimeErrors (withSpliceNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput))))))
                               | name <- unitNames
                               ]
                           -- A module that ignores assertions removes each
@@ -5954,8 +5954,21 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                               | checked <- checkedModules,
                                 let home = fromMaybe "Main" (TcSyntax.moduleName checked)
                               ]
-                          withQuotedNames name desugarConfig =
-                            case Map.lookup name quotedNames of
+                          -- A splice of a different module can get a constructor
+                          -- from reify, also when the module does not export the
+                          -- constructor. An example is Size of the package text.
+                          -- Thus, each constructor must be public.
+                          constructorNames =
+                            Map.fromListWith
+                              Set.union
+                              [ (home, Set.singleton (ResolutionNamespaceTerm, dciName constructor))
+                              | dataType <- Map.elems (tcInterfaceDataTypeMap checkedInterface),
+                                constructor <- dtiConstructors dataType,
+                                let (package, home) = dciOrigin constructor,
+                                package == packageId resolvePackage
+                              ]
+                          withSpliceNames name desugarConfig =
+                            case Map.lookup name (Map.unionWith Set.union quotedNames constructorNames) of
                               Just names
                                 | not (Set.null names) ->
                                     desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}

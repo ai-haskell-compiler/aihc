@@ -133,6 +133,7 @@ import Control.Monad (filterM, foldM, forM, mapAndUnzipM, mfilter, unless, when,
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, gets, mapStateT, modify', runStateT)
 import Data.Bifunctor qualified as Bifunctor
+import Data.Bits (xor)
 import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isAlphaNum, isDigit, isUpper)
 import Data.Graph qualified as Graph
@@ -151,6 +152,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Word (Word64)
 import GHC.Float (castDoubleToWord64, castFloatToWord32)
 
 -- | The functions of @Control.Exception.Base@ that the desugared code calls
@@ -8508,10 +8510,25 @@ desugarTypeableTyCon (Ev.TypeableTyCon constructor arity kind) = do
   packageName <- desugarTrName (packageIdText (tyConPackageId constructor))
   moduleValue <- desugarTrName (tyConModuleName constructor)
   nameValue <- desugarTrName (tyConName constructor)
-  kindArgs <- desugarTypeableInt arity
+  kindArgs <- desugarTypeableIntHash arity
   kindRep <- desugarTypeableKind kind
+  word64Type <- TyCon <$> primitiveName "GHC.Prim" "Word64#" SortTypeConstructor
+  word64Representation <- convertRuntimeRep . word64Rep =<< valueKinds
   let modul = foldl ExApp (ExVar moduleConstructor) [packageName, moduleValue]
-  pure (foldl ExApp (ExVar tyConConstructor) [modul, nameValue, kindArgs, kindRep])
+      word value = ExLit (LitInt word64Representation (toInteger value)) word64Type
+      (high, low) = typeableFingerprint constructor
+  pure (foldl ExApp (ExVar tyConConstructor) [word high, word low, modul, nameValue, kindArgs, kindRep])
+
+-- | The fingerprint of a type constructor. It must be the same as the
+-- fingerprint that @mkTyCon@ of @Type.Reflection.Unsafe@ makes at run time:
+-- the hash of @GHC.Fingerprint@ on the UTF-8 text of the three names, with a
+-- NUL between them. The hash is FNV-1a from two offset bases.
+typeableFingerprint :: Tc.TyCon -> (Word64, Word64)
+typeableFingerprint constructor = (lane offsetBasis, lane (offsetBasis `xor` 0x9e3779b97f4a7c15))
+  where
+    bytes = TE.encodeUtf8 (T.intercalate "\NUL" [packageIdText (tyConPackageId constructor), tyConModuleName constructor, tyConName constructor])
+    lane basis = BS.foldl' (\hash byte -> (hash `xor` fromIntegral byte) * 0x100000001b3) basis bytes
+    offsetBasis = 0xcbf29ce484222325
 
 desugarTypeableInt :: Int -> ValueM Expr
 desugarTypeableInt value = do

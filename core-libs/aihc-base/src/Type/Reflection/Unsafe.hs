@@ -21,26 +21,31 @@ module Type.Reflection.Unsafe
 where
 
 import Data.Maybe (Maybe (..))
-import GHC.Fingerprint (Fingerprint, fingerprintFingerprints, fingerprintString)
+import GHC.Fingerprint (Fingerprint (..), fingerprintFingerprints, fingerprintString)
 import GHC.Internal.Base (List (..), String, map, unpackCString#, (++))
-import GHC.Types (Int, KindRep (..), Module (..), TrName (..), TyCon (..), TypeLitSort (..))
-import Type.Reflection.Internal (SomeTypeRep (..), TypeRep, mkTrApp, mkTrCon, splitApps, tyConModule, tyConName, tyConPackage, typeRepKindArguments)
+import GHC.Types (Int (..), KindRep (..), Module (..), TrName (..), TyCon (..), TypeLitSort (..))
+import GHC.Word (Word64 (..))
+import Type.Reflection.Internal (SomeTypeRep (..), TypeRep, mkTrApp, mkTrCon, splitApps, typeRepKindArguments)
 
 -- | Build a type constructor. The compiler builds the constructors that
 -- 'Type.Reflection.Typeable' evidence carries; this is for a caller that
 -- deserialises one.
 mkTyCon :: String -> String -> String -> Int -> KindRep -> TyCon
-mkTyCon package moduleName name =
-  TyCon (Module (TrNameD package) (TrNameD moduleName)) (TrNameD name)
+mkTyCon package moduleName name (I# kindArgs) kindRep =
+  -- The separator cannot occur in any of the three names. The compiler
+  -- makes the same fingerprint in 'Aihc.Fc.Desugar.Value'.
+  case fingerprintString (package ++ "\NUL" ++ moduleName ++ "\NUL" ++ name) of
+    Fingerprint (W64# high) (W64# low) ->
+      TyCon high low (Module (TrNameD package) (TrNameD moduleName)) (TrNameD name) kindArgs kindRep
 
 -- | The number of kind arguments that the kind representation of a type
 -- constructor abstracts over.
 tyConKindArgs :: TyCon -> Int
-tyConKindArgs (TyCon _ _ kindArgs _) = kindArgs
+tyConKindArgs (TyCon _ _ _ _ kindArgs _) = I# kindArgs
 
 -- | The kind representation of a type constructor.
 tyConKindRep :: TyCon -> KindRep
-tyConKindRep (TyCon _ _ _ kindRep) = kindRep
+tyConKindRep (TyCon _ _ _ _ _ kindRep) = kindRep
 
 -- | A type literal in a kind, whichever way its text is stored. Building
 -- one stores the text as a list, as a caller outside the compiler has no
@@ -74,9 +79,7 @@ typeRepFingerprint representation =
 someTypeRepFingerprint :: SomeTypeRep -> Fingerprint
 someTypeRepFingerprint (SomeTypeRep representation) = typeRepFingerprint representation
 
--- | A type constructor is named by its package, its module and its own
--- name, which is what 'Type.Reflection.eqTypeRep' compares it by. The
--- separator cannot occur in any of the three.
+-- | The fingerprint of the package, the module, and the name of a type
+-- constructor. 'Type.Reflection.eqTypeRep' compares these names.
 tyConFingerprint :: TyCon -> Fingerprint
-tyConFingerprint constructor =
-  fingerprintString (tyConPackage constructor ++ "\NUL" ++ tyConModule constructor ++ "\NUL" ++ tyConName constructor)
+tyConFingerprint (TyCon high low _ _ _ _) = Fingerprint (W64# high) (W64# low)
