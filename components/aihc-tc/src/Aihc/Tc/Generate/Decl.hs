@@ -4212,8 +4212,8 @@ patSynLayoutFromSig name arity sig = do
 
 -- | Infer the layout of a pattern synonym from its pattern. The pattern
 -- binds the argument types. The unsolved constraints of the pattern are
--- required. The class constraints that constructors in the pattern give
--- are provided, and their skolems are existential.
+-- required. The constraints that constructors in the pattern give are
+-- provided, and their skolems are existential.
 inferPatSynLayout :: Maybe SourceSpan -> Text -> Pattern -> [UnqualifiedName] -> TcM (Maybe PatSynLayout)
 inferPatSynLayout sp name pat argBinders = pushTcLevel $ do
   scrutTy <- freshMetaTv
@@ -4229,15 +4229,22 @@ inferPatSynLayout sp name pat argBinders = pushTcLevel $ do
             -- that the pattern synonym quantifies over.
             generalizableResidualPreds (foldr TcFunTy scrutTy argTys) solveResult
           else do
-            _ <- solveWanteds =<< solvePatternBranch sp patCheck mempty
-            pure []
+            -- A wanted of the pattern that the givens of a constructor do
+            -- not solve is also required, as the class constraint of the
+            -- view function in @pattern Id <- (match_id -> IsId)@.
+            solveResult <- solveWanteds =<< solvePatternBranch sp patCheck mempty
+            generalizableResidualPreds (foldr TcFunTy scrutTy argTys) solveResult
       pure (patCheck, argTys, residual)
   if failed
     then pure Nothing
     else do
       generalized <- generalizeAndCommit (foldr TcFunTy scrutTy argTys) residual
       let ForAll universals required body = generalized
-      provided <- mapM zonkPred [ctPred ct | ct <- pcGivenCts patCheck, isClassPredicate (ctPred ct)]
+      -- Each given of the pattern is provided, as in GHC: a class
+      -- constraint, an equality of a GADT constructor, and a constraint
+      -- whose head is a type family. An equality of two equal types says
+      -- nothing.
+      provided <- filter (not . isReflexive) <$> mapM (zonkPred . ctPred) (pcGivenCts patCheck)
       let (argTys', resultType) = splitFunTy body (length argTys)
       pure
         ( Just
@@ -4256,9 +4263,9 @@ inferPatSynLayout sp name pat argBinders = pushTcLevel $ do
       case [ty | (bound, ty) <- pcBindings patCheck, unqualifiedNameText bound == unqualifiedNameText binder] of
         ty : _ -> pure ty
         [] -> abortTc ("pattern synonym " <> T.unpack name <> " does not bind " <> T.unpack (unqualifiedNameText binder))
-    isClassPredicate predicate =
+    isReflexive predicate =
       case predicate of
-        ClassPred {} -> True
+        EqPred left right -> sameType left right
         _ -> False
 
 -- | The matcher signature
