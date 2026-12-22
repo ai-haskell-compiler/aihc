@@ -33,6 +33,7 @@ import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompile
 import Aihc.Wasm (wasip3WorldPath)
 import Aihc.Wasm.Engine qualified as Engine
 import Control.Monad (filterM, forM, forM_, unless, when)
+import Data.ByteString qualified as BS
 import Data.Char (isSpace)
 import Data.List (isPrefixOf, isSuffixOf, nub, sortOn)
 import Data.Map.Strict qualified as Map
@@ -43,7 +44,8 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
 import System.Directory
-  ( copyFile,
+  ( canonicalizePath,
+    copyFile,
     createDirectoryIfMissing,
     doesDirectoryExist,
     doesFileExist,
@@ -204,10 +206,10 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
 -- inputs are the compiler and the tools, the LLD if the link uses it, the
 -- options of the link, the bytes of each object, and the identity of each
 -- archive. The entry object follows from the options, so its path is in the
--- key and its bytes are not. The identity of a store archive is the name of its package
--- directory, which identifies its content. The identity of a local archive
--- is the digest that its package build recorded. If a local archive has
--- no digest, the link has no key, and it occurs each time.
+-- key and its bytes are not. The identity of a store archive is the name of
+-- its package directory, which identifies its content. The identity of a
+-- local archive is the digest that its package build recorded. If a local
+-- archive has no digest, the link has no key, and it occurs each time.
 linkStampKey :: ModuleCompileConfig -> PositionIndependence -> Bool -> FilePath -> FilePath -> [FilePath] -> [InstalledPackage] -> LinkLibraries -> Maybe Lld -> [Text] -> IO (Maybe String)
 linkStampKey compileConfig independence wasmImage output entry objects archivePackages libraries lld runtimeOptions = do
   let target = compileTarget compileConfig
@@ -512,15 +514,31 @@ newtype Lld = Lld
 -- | The LLD of an ELF link, when @ld.lld@ is on the path. GNU ld uses one
 -- thread, and it takes five times longer than LLD for a large program.
 --
--- The build examines only the path and not the version. A process for each
--- build would make a build with no change slower.
+-- The build examines only files and does not start a process. A process for
+-- each build would make a build with no change slower.
+--
+-- Clang looks for @ld.lld@ in its own directory before the path. If only
+-- that directory has an LLD, the link uses the default linker. If the two
+-- have different LLDs, the identity is that of the LLD on the path. Then a
+-- change of the other LLD does not link the executable again.
+--
+-- The Clang of Nix leaves the dynamic linker and the run path to the wrapper
+-- of its linker. Thus the LLD must have a wrapper for the same C library.
+-- An LLD with no wrapper gives an executable that cannot start on NixOS. See
+-- 'nixWrapperLibc'.
 --
 -- An argument of a package that selects a linker has priority. A link of
 -- bitcode selects its linker with 'lldReadsBitcodeOf'.
 preferredLld :: NativeTarget -> Bool -> [String] -> IO (Maybe Lld)
 preferredLld target bitcode arguments
   | bitcode || not elf || any selectsLinker arguments = pure Nothing
-  | otherwise = findExecutable "ld.lld" >>= mapM identify
+  | otherwise = do
+      (compiler, _) <- backendCompiler target
+      clang <- findExecutable compiler
+      lld <- findExecutable "ld.lld"
+      clangLibc <- maybe (pure Nothing) nixWrapperLibc clang
+      lldLibc <- maybe (pure Nothing) nixWrapperLibc lld
+      if clangLibc == lldLibc then mapM identify lld else pure Nothing
   where
     elf =
       case target of
@@ -533,6 +551,15 @@ preferredLld target bitcode arguments
       size <- getFileSize path
       modified <- getModificationTime path
       pure (Lld (show (path, size, modified)))
+
+-- | The C library of a tool with a wrapper of Nix. The wrapper records it in
+-- its package. A tool with no wrapper gives 'Nothing'.
+nixWrapperLibc :: FilePath -> IO (Maybe BS.ByteString)
+nixWrapperLibc tool = do
+  path <- canonicalizePath tool
+  let record = takeDirectory (takeDirectory path) </> "nix-support" </> "orig-libc"
+  exists <- doesFileExist record
+  if exists then Just <$> BS.readFile record else pure Nothing
 
 lldArguments :: Maybe Lld -> [String]
 lldArguments = maybe [] (const ["-fuse-ld=lld"])
