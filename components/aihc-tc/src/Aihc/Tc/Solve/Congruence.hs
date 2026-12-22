@@ -271,11 +271,18 @@ proveFromEqualitiesDirect written left right
           -- A later expansion can give a new reduction only to a vertex
           -- that mentions a new variable of 'plainVariables'. The graph
           -- has the reductions of the other vertices already.
+          --
+          -- A later expansion also searches only the vertices of the
+          -- givens and of the wanted, not the reduced forms that an
+          -- earlier expansion added. A cycle of givens such as @s ~ Eval
+          -- (IncAt 0 st)@ and @st ~ Eval (SetDims ds ls s)@ of @harpie@
+          -- gives many large reduced forms. The search of each of them
+          -- gave more and larger forms, and the type check did not stop.
           let searched = case previous of
                 Nothing -> vertices
                 Just before ->
                   let new = plainVariables `Set.difference` before
-                   in [vertex | vertex <- vertices, any (`Set.member` new) (Map.keys (subterms vertex))]
+                   in [vertex | vertex <- vertices, Set.member (typeShape vertex) initial, any (`Set.member` new) (Map.keys (subterms vertex))]
               missing = [vertex | vertex <- searched, not (Map.member vertex known)]
           found <-
             if null missing
