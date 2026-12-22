@@ -24,6 +24,7 @@ module Aihc.Fuzz.Coverage
     Seen,
     newSeen,
     countersAreNovel,
+    countersHaveTrace,
     traceIsNovel,
     addTrace,
     seenEdgeCount,
@@ -173,6 +174,21 @@ countersAreNovel (Seen buckets) counters =
           else (\old -> bucket count .&. complement old /= 0) <$> readPrimArray buckets edge
     )
     False
+
+-- | Whether the trace of the counters of a run is the given trace. This test
+-- makes no trace.
+countersHaveTrace :: Trace -> Ptr Word8 -> IO Bool
+countersHaveTrace (Trace elements) counters =
+  (== size)
+    <$> foldCounters
+      counters
+      ( \index edge count ->
+          -- The index stays at -1 after the first difference.
+          pure (if index >= 0 && index < size && indexPrimArray elements index == element edge (bucket count) then index + 1 else -1)
+      )
+      0
+  where
+    size = sizeofPrimArray elements
 
 traceIsNovel :: Seen -> Trace -> IO Bool
 traceIsNovel (Seen buckets) (Trace elements) = go 0

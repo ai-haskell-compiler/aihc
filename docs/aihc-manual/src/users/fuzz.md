@@ -151,8 +151,10 @@ The fuzzer changes bits, bytes, and numbers.
 It deletes, copies, and inserts blocks.
 It writes tokens of the dictionary, and it joins two inputs.
 
-**Trim.**
-Before the first mutation of an input, the fuzzer removes the blocks that do not change its coverage.
+**Short inputs.**
+A mutated input can be shorter than the input that it comes from and have the same coverage.
+Then, it replaces this input.
+Thus, the inputs become shorter without additional runs.
 
 **Processes.**
 The program starts one time and stops before `main`.
