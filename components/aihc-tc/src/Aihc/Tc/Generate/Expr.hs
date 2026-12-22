@@ -749,6 +749,19 @@ checkExpr expected expression = case expression of
         Just (inferRecordUpdateWith (Just expected) sp record fields >>= subsumeToExpected sp expected)
       EListComp _ body quals ->
         Just (checkListComp expected sp body quals >>= subsumeToExpected sp expected)
+      -- A record construction is the application of its constructor, so
+      -- the expected type goes to it as to an application. In @Ctx
+      -- {useDecode = decode} :: Ctx V@ with the field type @forall a. val
+      -- a => Int -> a@, the expected type gives @val@ before the check of
+      -- the field. The given @V a@ of the field then solves the wanted of
+      -- @decode@, as in GHC.
+      ERecordCon name fields wildcard ->
+        Just $ do
+          let constructionSpan = knownSourceSpan (nameSourceSpan name) <|> sp
+          application <- recordConApplication constructionSpan name fields wildcard
+          case application of
+            EApp {} -> checkApplicationSpine expected constructionSpan application >>= subsumeToExpected constructionSpan expected
+            _ -> inferExprAt constructionSpan application >>= subsumeToExpected constructionSpan expected
       _ -> Nothing
     -- The annotations keep their source spans for the spine, as
     -- 'inferExprAt' keeps them.
@@ -1077,7 +1090,13 @@ inferCase sp scrutinee alts = do
 -- | Record construction is constructor application with the arguments in
 -- field declaration order.
 inferRecordCon :: Maybe SourceSpan -> Name -> [RecordField Expr] -> Bool -> TcM (Expr, TcType, WantedConstraints)
-inferRecordCon sp name fields wildcard = do
+inferRecordCon sp name fields wildcard =
+  recordConApplication sp name fields wildcard >>= inferExprAt sp
+
+-- | The application of a constructor that a record construction is. The
+-- arguments are the fields in the order of the constructor.
+recordConApplication :: Maybe SourceSpan -> Name -> [RecordField Expr] -> Bool -> TcM Expr
+recordConApplication sp name fields wildcard = do
   -- The resolver expands a record wildcard into puns, so one that survives
   -- means the constructor's fields were not in scope.
   when wildcard $
@@ -1086,7 +1105,7 @@ inferRecordCon sp name fields wildcard = do
   -- under the synonym's own name, so both heads expand the same way.
   head' <- lookupRecordHead name
   args <- orderRecordFields sp head' fields missingField
-  inferExprAt sp (foldl EApp (EVar name) args)
+  pure (foldl EApp (EVar name) args)
   where
     -- GHC rejects a construction that leaves out a strict field. A lazy
     -- field that the construction leaves out is bottom. An empty case
