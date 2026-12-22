@@ -23,6 +23,8 @@ module Aihc.Tc.Solve.FunDep
   ( improveFunDeps,
     superClassClosure,
     superClassEqualities,
+    improveSuperClassEqualities,
+    improveEntailedEquality,
     dependencyEqualities,
   )
 where
@@ -31,7 +33,7 @@ import Aihc.Tc.Constraint (Ct (..))
 import Aihc.Tc.Env (ClassInfo (..), FunDep (..), InstanceInfo (..))
 import Aihc.Tc.FunDep (atPositions, classDependencyArguments, dependencyDeterminers)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, lookupClass, useFunDepFuel)
+import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, getTcState, lookupClass, putTcState, useFunDepFuel)
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Equality (givenRewrites, rewriteByGivens)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies)
@@ -132,6 +134,43 @@ superClassEqualities constraints = do
   predicates <- mapM (zonkPred . ctPred) constraints
   closure <- superClassClosure [predicate | predicate@ClassPred {} <- predicates]
   pure [predicate | predicate@EqPred {} <- closure]
+
+-- | A wanted class constraint entails the equality superclasses of its
+-- class, so each of them must hold too. Unifying the two sides of one can
+-- solve a meta variable that no instance and no functional dependency
+-- determines, as GHC does with the superclasses of a wanted. The class
+-- @is ~ '[i] => HasSingleIndex is i@ is an example: a wanted
+-- @HasSingleIndex '[x] t0@ entails @'[x] ~ '[t0]@, which gives @t0 := x@.
+-- The equalities are for improvement only and carry no evidence. A side
+-- that does not unify leaves every meta variable as it was.
+improveSuperClassEqualities :: [Ct] -> TcM Bool
+improveSuperClassEqualities dictionaries = do
+  entailed <- superClassEqualities dictionaries
+  or <$> mapM improveEntailedEquality entailed
+
+-- | Unify the two sides of an equality that a wanted entails. The equality
+-- carries no evidence. A side that does not unify leaves every meta
+-- variable as it was.
+improveEntailedEquality :: Pred -> TcM Bool
+improveEntailedEquality predicate =
+  case predicate of
+    EqPred left right -> do
+      left' <- zonkType left
+      right' <- zonkType right
+      if sameType left' right' || not (typeMentionsMeta left' || typeMentionsMeta right')
+        then pure False
+        else do
+          saved <- getTcState
+          result <- unifyTypes left' right'
+          case result of
+            Right () -> do
+              left'' <- zonkType left'
+              right'' <- zonkType right'
+              pure (left'' /= left' || right'' /= right')
+            Left _ -> do
+              putTcState saved
+              pure False
+    _ -> pure False
 
 -- | The equalities that the functional dependencies of the givens entail
 -- for the class constraints.

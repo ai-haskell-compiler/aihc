@@ -34,7 +34,7 @@ import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Dict (DictResult (..), reportUnsolvedDict, solveDict, solveDictWithGivens, splitTypeable)
 import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality)
 import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
-import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveFunDeps, superClassEqualities)
+import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveEntailedEquality, improveFunDeps, improveSuperClassEqualities, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyInertSet)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
@@ -199,43 +199,6 @@ improveDictionaries inerts = do
   if improved
     then solveLoop (foldr addDict emptyWorkList (inertDicts inerts)) inerts {inertDicts = []}
     else drained inerts
-
--- | A wanted class constraint entails the equality superclasses of its
--- class, so each of them must hold too. Unifying the two sides of one can
--- solve a meta variable that no instance and no functional dependency
--- determines, as GHC does with the superclasses of a wanted. The class
--- @is ~ '[i] => HasSingleIndex is i@ is an example: a wanted
--- @HasSingleIndex '[x] t0@ entails @'[x] ~ '[t0]@, which gives @t0 := x@.
--- The equalities are for improvement only and carry no evidence. A side
--- that does not unify leaves every meta variable as it was.
-improveSuperClassEqualities :: [Ct] -> TcM Bool
-improveSuperClassEqualities dictionaries = do
-  entailed <- superClassEqualities dictionaries
-  or <$> mapM improveEntailedEquality entailed
-
--- | Unify the two sides of an equality that a wanted entails. The equality
--- carries no evidence. A side that does not unify leaves every meta
--- variable as it was.
-improveEntailedEquality :: Pred -> TcM Bool
-improveEntailedEquality predicate =
-  case predicate of
-    EqPred left right -> do
-      left' <- zonkType left
-      right' <- zonkType right
-      if sameType left' right' || not (typeMentionsMeta left' || typeMentionsMeta right')
-        then pure False
-        else do
-          saved <- getTcState
-          result <- unifyTypes left' right'
-          case result of
-            Right () -> do
-              left'' <- zonkType left'
-              right'' <- zonkType right'
-              pure (left'' /= left' || right'' /= right')
-            Left _ -> do
-              putTcState saved
-              pure False
-    _ -> pure False
 
 -- | No work is left. An equality that waits on a type family application
 -- gets another attempt when a solved meta variable changed it. Failing

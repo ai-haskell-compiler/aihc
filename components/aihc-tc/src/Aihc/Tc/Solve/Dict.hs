@@ -37,7 +37,7 @@ import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindCon
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
-import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassClosure)
+import Aihc.Tc.Solve.FunDep (improveFunDeps, improveSuperClassEqualities, superClassClosure)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchKinds)
 import Aihc.Tc.Types
@@ -949,6 +949,13 @@ solveNormalizedDictWith kindContext visited givens ct
     -- another needs to select its instance. This has no effect on a
     -- context without metas or without functional dependencies.
     --
+    -- An equality superclass of a constraint of the context can fix a meta
+    -- variable too, as for a wanted of a binding (see
+    -- 'improveSuperClassEqualities'). In @(EitherNoPar1 b1 b2 l r) =>
+    -- Functor (l :*: r)@ of @linear-base@, the head does not bind @b1@ and
+    -- @b2@. The class @(b1 ~ NoPar1 l, b2 ~ NoPar1 r) => EitherNoPar1 b1 b2
+    -- l r@ gives them.
+    --
     -- An equality of the context can also fix a meta variable through
     -- injectivity, read with the givens: the context @n ~ 1 + m0@ with the
     -- given @n ~ 1 + m@ gives @m0 ~ m@, as in GHC.
@@ -969,8 +976,9 @@ solveNormalizedDictWith kindContext visited givens ct
           | rounds <= 0 || (null cts && null equalities) = pure ()
           | otherwise = do
               changed <- improveFunDeps givens cts
+              superClass <- improveSuperClassEqualities cts
               injective <- if null equalities then pure False else improveInjectivity givens equalities
-              when (changed || injective) (improveRounds (rounds - 1) cts equalities)
+              when (changed || superClass || injective) (improveRounds (rounds - 1) cts equalities)
         reclassify predicate =
           case predicate of
             IrredPred {} -> reclassifyIrreduciblePred =<< zonkPred predicate
