@@ -40,7 +40,6 @@ import Aihc.Resolve.Scope
 import Aihc.Resolve.Span
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Types
-import Control.Applicative ((<|>))
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -94,6 +93,8 @@ data ResolveState = ResolveState
     stateLocalGroups :: [[R.Decl]]
   }
 
+-- | The state monad of the resolver. Each step runs before the next one,
+-- thus a step leaves no suspended state behind. The results stay lazy.
 newtype ResolveM a = ResolveM
   { unResolveM :: ResolveEnv -> ResolveState -> (a, ResolveState)
   }
@@ -101,23 +102,24 @@ newtype ResolveM a = ResolveM
 instance Functor ResolveM where
   fmap f action =
     ResolveM $ \env state ->
-      let (result, state') = unResolveM action env state
-       in (f result, state')
+      case unResolveM action env state of
+        (result, state') -> (f result, state')
 
 instance Applicative ResolveM where
   pure result = ResolveM $ \_ state -> (result, state)
 
   fun <*> arg =
     ResolveM $ \env state ->
-      let (f, state') = unResolveM fun env state
-          (result, state'') = unResolveM arg env state'
-       in (f result, state'')
+      case unResolveM fun env state of
+        (f, state') ->
+          case unResolveM arg env state' of
+            (result, state'') -> (f result, state'')
 
 instance Monad ResolveM where
   action >>= next =
     ResolveM $ \env state ->
-      let (result, state') = unResolveM action env state
-       in unResolveM (next result) env state'
+      case unResolveM action env state of
+        (result, state') -> unResolveM (next result) env state'
 
 -- | Run a resolution, and give what it produced together with the next
 -- unused local number and every resolution that failed, in source order.
@@ -327,20 +329,19 @@ withAmbientSpan span' = local (\env -> env {envSpan = span'})
 -- | Resolve under @localSpan@ when the node carries one, and otherwise keep
 -- the span already in force.
 withEffectiveSpan :: Maybe SourceSpan -> ResolveM a -> ResolveM a
-withEffectiveSpan localSpan action = do
-  ambient <- currentSpan
-  withAmbientSpan (localSpan <|> ambient) action
+withEffectiveSpan localSpan action =
+  case localSpan of
+    Nothing -> action
+    Just _ -> withAmbientSpan localSpan action
 
 withPushedSpan :: SourceSpan -> ResolveM a -> ResolveM a
-withPushedSpan ann action = do
-  ambient <- currentSpan
-  withAmbientSpan (pushSourceSpan ambient ann) action
+withPushedSpan ann = withEffectiveSpan (knownSourceSpan ann)
 
 freshLocal :: ResolveM Entity
-freshLocal = do
-  currentId <- gets stateNextLocal
-  modify' (\state -> state {stateNextLocal = currentId + 1})
-  pure (EntityLocal (LocalId currentId))
+freshLocal =
+  ResolveM $ \_ state ->
+    let currentId = stateNextLocal state
+     in (EntityLocal (LocalId currentId), state {stateNextLocal = currentId + 1})
 
 withResetLocalSupply :: ResolveM a -> ResolveM a
 withResetLocalSupply action = do
