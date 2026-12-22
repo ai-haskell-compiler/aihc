@@ -1,4 +1,5 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE TupleSections #-}
 
 -- | The loop of the fuzzer.
 --
@@ -61,18 +62,15 @@ data Settings = Settings
     settingsRuns :: !(Maybe Int),
     -- | Stop after the round in which this time ends.
     settingsMaxTime :: !(Maybe NominalDiffTime),
-    -- | Receives the progress after each round, and after each block of the
-    -- first inputs.
-    settingsProgress :: !(Progress -> IO ()),
-    -- | Receives the progress of 'cullCorpus': the files that are done, all
-    -- the files, and the elapsed time.
-    settingsCullProgress :: !(Int -> Int -> NominalDiffTime -> IO ()),
     -- | Receives the number of the files that are longer than the largest
     -- length, if there are such files. The fuzzer uses only their start.
     settingsCutInputs :: !(Int -> IO ()),
-    -- | Receives an action that gives the progress at any time, also in a
-    -- round.
+    -- | Receives an action that gives the progress of 'fuzz' at any time,
+    -- also in a round and while the first inputs run.
     settingsStarted :: !(IO Progress -> IO ()),
+    -- | Receives an action that gives the progress of 'cullCorpus' at any
+    -- time: the files that are done, and all the files.
+    settingsCullStarted :: !(IO (Int, Int) -> IO ()),
     -- | Receives each new failure.
     settingsFound :: !(FoundFailure -> IO ())
   }
@@ -138,7 +136,6 @@ fuzz settings =
       ioError (userError "The program fails for each first input. Give an input that the program accepts with --seeds")
     let loop !number = do
           progress <- currentProgress state
-          settingsProgress settings progress
           let left = maybe roundSize (subtract (progressInputs progress)) (settingsRuns settings)
               late = maybe False (<= progressElapsed progress) (settingsMaxTime settings)
           if left <= 0 || late
@@ -305,7 +302,6 @@ loadInputs state = do
   forM_ (chunks roundSize (map snd ordered)) $ \chunk -> do
     outcomes <- parallel state (examine state) chunk
     mapM_ (merge state 0) outcomes
-    currentProgress state >>= settingsProgress settings
 
 chunks :: Int -> [a] -> [[a]]
 chunks size values =
@@ -430,11 +426,9 @@ cullCorpus settings =
     files <- inputFiles (settingsCorpus settings)
     inputs <- mapM (\path -> (,) path <$> BS.readFile path) files
     let ordered = sortOn (\(path, input) -> (BS.length input, path)) inputs
-    traces <- fmap concat . forM (zip [1 ..] (chunks roundSize (map snd ordered))) $ \(number, chunk) -> do
-      block <- parallel state traceTwice chunk
-      now <- getCurrentTime
-      settingsCullProgress settings (min (length files) (number * roundSize)) (length files) (diffUTCTime now (stateStart state))
-      pure block
+    done <- newIORef 0
+    settingsCullStarted settings ((,length files) <$> readIORef done)
+    traces <- parallel state (\target input -> traceTwice target input <* atomicModifyIORef' done (\count -> (count + 1, ()))) (map snd ordered)
     let passed = [(path, trace) | ((path, _), Just trace) <- zip ordered traces]
         kept = IntSet.fromList (cull (map snd passed))
         removed = [path | (position, (path, _)) <- zip [0 ..] passed, IntSet.notMember position kept]
