@@ -1,0 +1,17 @@
+extensions: []
+modules:
+- |
+  module Test where
+  class C a where
+    make :: a
+  instance C () where
+    make = ()
+  value = make
+  pick _ = value
+  fixed :: ()
+  fixed = pick ()
+typechecks: [true]
+status: pass
+reason: The monomorphism restriction keeps the type of value open for the
+  full module. The function pick must not quantify it, so the use in fixed
+  gives it the type ().
