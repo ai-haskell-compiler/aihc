@@ -1,0 +1,24 @@
+evaluators:
+  - fc
+extensions:
+  - BangPatterns
+modules:
+  - |
+    module Test where
+
+    pair :: (a -> a, Bool)
+    pair = error "this exception should be forced"
+
+    ignore :: Char -> Bool -> ()
+    ignore _ _ = ()
+
+    unit :: ()
+    unit =
+      let !(f, _) = pair
+       in ignore (f 'c') (f True)
+output: ""
+exception: this exception should be forced
+expression: |
+  unit
+status: pass
+reason: a strict pattern binding with a polymorphic binder is forced before the body, at one instance of its type

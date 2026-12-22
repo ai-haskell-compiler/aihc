@@ -396,16 +396,23 @@ data TopPatternGroup = TopPatternGroup !Syn.Pattern !(Syn.Rhs Syn.Expr) !TcType
 
 data LocalValueGroup
   = LocalNamedGroup !ValueGroup
-  | -- | @!x = e@ where @x@ has a signature. The annotation gives the
-    -- instance of the signature that forces the value.
+  | -- | @!x = e@ where @x@ has a signature or a polymorphic type. The
+    -- annotation gives the instance of the type that forces the value.
     LocalForcedGroup !ValueGroup !TcAnnotation
-  | LocalPatternGroup !Syn.Pattern !(Syn.Rhs Syn.Expr) !TcType !Bool
+  | LocalPatternGroup !Syn.Pattern !(Syn.Rhs Syn.Expr) !TcType !PatternForce
   | -- | @?x = e@ with the checked type of @e@.
     LocalImplicitParamGroup !Text !(Syn.Rhs Syn.Expr) !TcType
 
+-- | How a local pattern binding is matched before the body.
+data PatternForce
+  = LazyPattern
+  | -- | A strict pattern. The types instantiate the type variables of the
+    -- right-hand side, when the type checker generalized the binding.
+    StrictPattern ![TcType]
+
 data LocalAllocation
   = LocalNamedAllocation !Entity !Binder !TcType !ValueGroup !(Maybe TcAnnotation)
-  | LocalPatternAllocation !Syn.Pattern !(Syn.Rhs Syn.Expr) !Binder !TcType ![(Entity, Binder, TcType)] !Bool
+  | LocalPatternAllocation !Syn.Pattern !(Syn.Rhs Syn.Expr) !Binder !TcType ![(Entity, Binder, TcType)] !PatternForce
   | LocalImplicitParamAllocation !Text !(Syn.Rhs Syn.Expr) !Binder !TcType
 
 data TopValue = TopValue
@@ -2016,7 +2023,7 @@ groupLocalValues (declaration : rest) =
               -- which is polymorphic when the type checker generalized the
               -- binding.
               checkedType <- maybe (requiredPatternType pattern') pure (declarationType declaration)
-              (LocalPatternGroup pattern' rhs checkedType (patternIsStrict pattern') :) <$> groupLocalValues rest
+              (LocalPatternGroup pattern' rhs checkedType (patternForce pattern') :) <$> groupLocalValues rest
             Syn.DeclImplicitParam name expr whereDecls ->
               case declarationType declaration of
                 Just checkedType ->
@@ -2025,8 +2032,8 @@ groupLocalValues (declaration : rest) =
             _ -> groupLocalValues rest
 
 -- | The binder of a pattern @!x@ that the type checker instantiated, with
--- the instance that forces the value. Only a binder with a signature has
--- the instance.
+-- the instance that forces the value. Only a binder with a signature or
+-- with a polymorphic type has the instance.
 forcedPatternBinder :: Syn.Pattern -> Maybe (Syn.UnqualifiedName, TcAnnotation)
 forcedPatternBinder pattern'
   | patternHasInstantiation pattern',
@@ -2042,6 +2049,11 @@ forcedPatternBinder pattern'
         Syn.PParen inner -> strictBinder inner
         Syn.PStrict inner -> barePatternBinder inner
         _ -> Nothing
+
+patternForce :: Syn.Pattern -> PatternForce
+patternForce pattern'
+  | patternIsStrict pattern' = StrictPattern (maybe [] tcAnnTypeArgs (patternInstantiationAnnotation pattern'))
+  | otherwise = LazyPattern
 
 patternIsStrict :: Syn.Pattern -> Bool
 patternIsStrict pattern' =
@@ -7754,7 +7766,7 @@ desugarLocalDecls declarations bodyType body = do
       pure (Bind binder selector)
     forceStrictPattern resultType allocation success =
       case allocation of
-        LocalPatternAllocation pattern' sourceRhs rhsBinder rhsType binders True -> do
+        LocalPatternAllocation pattern' sourceRhs rhsBinder rhsType binders (StrictPattern forceArgs) -> do
           -- The selector of an unlifted binder matches the whole pattern
           -- when it is bound, because a value of an unlifted type is not
           -- lazy. Then a second match before the body does nothing, but
@@ -7766,7 +7778,20 @@ desugarLocalDecls declarations bodyType body = do
           kindEnv <- gets (ceKindLookup . vsConvertEnv)
           if any (\(_, _, ty) -> Tc.isUnliftedTypeWith kinds kindEnv ty) binders
             then success
-            else desugarBindingPattern (patternBindingSpan pattern' sourceRhs) resultType rhsBinder rhsType pattern' success
+            else case peelForAlls rhsType of
+              ([], _) -> desugarBindingPattern (patternBindingSpan pattern' sourceRhs) resultType rhsBinder rhsType pattern' success
+              (rhsTyVars, rhsBodyType) -> do
+                -- The body uses the polymorphic binders, not the fields of
+                -- this match, thus it is not in the scope of the match.
+                body' <- success
+                typeBinders <- convertTypeBinders rhsTyVars
+                matched <- withTypeVariables rhsTyVars $ do
+                  types <- mapM (convertCheckedType . TcTyVar) rhsTyVars
+                  value <- freshBinder "_strict_value" rhsBodyType
+                  match <- desugarBindingPattern (patternBindingSpan pattern' sourceRhs) resultType value rhsBodyType pattern' (pure body')
+                  pure (ExLet (Bind value (foldl ExTyApp (ExVar (binderName rhsBinder)) types)) match)
+                arguments <- convertCheckedTypeArguments rhsType forceArgs
+                pure (foldl ExTyApp (foldr ExTyLam matched typeBinders) arguments)
         LocalNamedAllocation _ binder _ _ (Just force) -> do
           -- Apply the binder to the instance of its signature, then force
           -- the value of that instance.
