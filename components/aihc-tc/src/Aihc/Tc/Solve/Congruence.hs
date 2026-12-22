@@ -202,6 +202,14 @@ proveFromEqualitiesDirect written left right
           -- type is sufficient. Otherwise, the rules go only to the types of
           -- the first expansion. Each expansion adds new reduced forms, and
           -- a rule to each of them made the rules grow fast.
+          --
+          -- Two such types can have the same size, but different kind
+          -- arguments. The GADT matches of @handle@ in @lsp@ give @m ~
+          -- 'Custom \@CS \@t s@ and @t ~ 'Not@. Then @m@ is also equal to
+          -- @'Custom \@CS \@'Not s@. Only the second type lets @Handler
+          -- \@CS \@t m@ reduce, because the rewrite of @m@ does not change
+          -- the kind arguments. Thus the rule goes to the type with the
+          -- fewest type variables, kind arguments included.
           stated = Set.fromList (concat [[(typeShape a, typeShape b), (typeShape b, typeShape a)] | (a, b, _) <- equalities])
           equalTypes =
             [ (variable, equal, plain)
@@ -219,7 +227,7 @@ proveFromEqualitiesDirect written left right
             | (variable, equal, plain) <- equalTypes,
               (other, proof) <- case plain of
                 [] -> [candidate | candidate@(other, _) <- equal, Set.member (typeShape other) initial]
-                _ -> [List.minimumBy (comparing (Map.size . subterms . fst)) plain],
+                _ -> [List.minimumBy (comparing (\(other, _) -> (Map.size (subterms other), length (typeVariableUniques other)))) plain],
               not (Set.member (typeShape variable, typeShape other) stated)
             ]
           -- The variables that are equal to a type without a family. Only
