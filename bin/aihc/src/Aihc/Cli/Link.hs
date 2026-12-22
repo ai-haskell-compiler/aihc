@@ -18,7 +18,7 @@ import Aihc.Cli.Install
     InstallResult (..),
     InstalledPackage (..),
     ModuleCompileConfig (..),
-    archiveDigestPath,
+    archiveIdentityPath,
     archiveHasMembers,
     buildEnvironmentIdentity,
     moduleObjectPaths,
@@ -208,8 +208,8 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
 -- archive. The entry object follows from the options, so its path is in the
 -- key and its bytes are not. The identity of a store archive is the name of
 -- its package directory, which identifies its content. The identity of a
--- local archive is the digest that its package build recorded. If a local
--- archive has no digest, the link has no key, and it occurs each time.
+-- local archive is the one that its package build recorded. If a local
+-- archive has no identity, the link has no key, and it occurs each time.
 linkStampKey :: ModuleCompileConfig -> PositionIndependence -> Bool -> FilePath -> FilePath -> [FilePath] -> [InstalledPackage] -> LinkLibraries -> Maybe Lld -> [Text] -> IO (Maybe String)
 linkStampKey compileConfig independence wasmImage output entry objects archivePackages libraries lld runtimeOptions = do
   let target = compileTarget compileConfig
@@ -220,9 +220,9 @@ linkStampKey compileConfig independence wasmImage output entry objects archivePa
     if installedImmutable package
       then pure (Just ("store:" <> T.unpack (installedIdentity package)))
       else do
-        let digestPath = archiveDigestPath (packageRoot package)
-        exists <- doesFileExist digestPath
-        if exists then Just . ("local:" <>) . T.unpack <$> TIO.readFile digestPath else pure Nothing
+        let identityPath = archiveIdentityPath (packageRoot package)
+        exists <- doesFileExist identityPath
+        if exists then Just . ("local:" <>) . T.unpack <$> TIO.readFile identityPath else pure Nothing
   pure $ case sequence archiveIdentities of
     Nothing -> Nothing
     Just identities ->
