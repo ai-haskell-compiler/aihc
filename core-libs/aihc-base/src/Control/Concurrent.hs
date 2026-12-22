@@ -47,10 +47,20 @@ import GHC.Conc.IO (threadDelay, threadWaitRead, threadWaitReadSTM, threadWaitWr
 import GHC.Conc.Sync (ThreadId (..), forkIO, getNumCapabilities, killThread, myThreadId, setNumCapabilities, threadCapability, throwTo, yield)
 import GHC.IO (IO (..), throwIO, unsafeUnmask)
 import GHC.IO.Unsafe (unsafePerformIO)
+import GHC.Internal.Base (Monad (..), ($))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Control.Monad.Fail (MonadFail (..))
+import GHC.Internal.Data.Bool (Bool (..), otherwise)
+import GHC.Internal.Data.Either (Either (..), either)
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.IO.Exception (ioError, userError)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
 import GHC.Prim (Int#, RealWorld, State#, ThreadId#, mkWeakNoFinalizer#)
 import GHC.Types (Int (I#))
 import GHC.Weak (Weak (..))
-import Prelude (Bool (..), Either, Eq (..), Int, either, ioError, otherwise, return, userError, ($), (>>), (>>=))
 
 -- | Run the action in a child thread. Give its result to the callback.
 forkFinally :: IO a -> (Either SomeException a -> IO ()) -> IO ThreadId

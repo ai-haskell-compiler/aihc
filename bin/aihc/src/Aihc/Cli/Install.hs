@@ -210,6 +210,7 @@ import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS,
 import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, moduleIgnoreAsserts, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
 import Aihc.Hackage.Source (HackageSource)
+import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Resolve qualified as Lir
 import Aihc.Llvm.Lir qualified as Llvm
@@ -1842,6 +1843,7 @@ sessionFileInfo compiler path =
       HackageCabal.fileInfoBuildTools = [],
       HackageCabal.fileInfoPreprocessor = Nothing,
       HackageCabal.fileInfoLiterateFilter = Nothing,
+      HackageCabal.fileInfoLayoutChecks = CheckLayout,
       HackageCabal.fileInfoIgnoreAsserts = Nothing
     }
 

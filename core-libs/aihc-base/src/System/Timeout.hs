@@ -14,7 +14,15 @@ import Control.Concurrent (forkIOWithUnmask, killThread, myThreadId, threadDelay
 import Control.Exception (Exception, bracket, handleJust, uninterruptibleMask_)
 import Data.Unique (Unique, newUnique)
 import GHC.IO (IO)
-import Prelude (Eq (..), Int, Maybe (..), Ord (..), Show (..), fmap, otherwise, pure, showString, ($), (.), (>>))
+import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), Monad (..), ($), (.))
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (otherwise)
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Show (Show (..), showString)
 
 -- | The exception that the watchdog of 'timeout' raises. Each call of
 -- 'timeout' has its own value, so nested calls do not catch the exception

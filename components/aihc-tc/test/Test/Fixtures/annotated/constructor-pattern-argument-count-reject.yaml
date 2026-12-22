@@ -1,0 +1,40 @@
+extensions: [ExistentialQuantification, TypeAbstractions]
+modules:
+- |
+  {-# LANGUAGE ExistentialQuantification, TypeAbstractions #-}
+  module Test where
+  data A = A
+  data P = P A A
+  data E = forall a. E a
+  tooMany :: P -> A
+  tooMany (P x _ _) = x
+  tooFew :: P -> A
+  tooFew (P x) = x
+  typeBinder :: E -> A
+  typeBinder (E @a _) = A
+annotated:
+- |-
+  {-# LANGUAGE ExistentialQuantification, TypeAbstractions #-}
+  module Test where
+  data A = A
+       │   └─ type: A
+       └─ type: Type
+  data P = P A A
+       │   └─ type: A → A → P
+       └─ type: Type
+  data E = forall a. E a
+       │   └─ type: ∀ a. a → E
+       └─ type: Type
+  tooMany :: P -> A
+  tooMany (P x _ _) = x
+           └─ error: the constructor P has 2 fields, but the pattern gives 3 arguments
+  tooFew :: P -> A
+  tooFew (P x) = x
+          └─ error: the constructor P has 2 fields, but the pattern gives 1 argument
+  typeBinder :: E -> A
+  typeBinder (E @a _) = A
+  │           │    └─ type: a
+  │           └─ type: a → E; type-args: a
+  └─ type: E → A
+status: pass
+reason: The count of value arguments in a constructor pattern must be the count of constructor fields. A type abstraction is not a value argument.

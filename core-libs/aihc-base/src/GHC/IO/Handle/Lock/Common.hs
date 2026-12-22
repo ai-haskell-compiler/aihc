@@ -6,7 +6,7 @@ module GHC.IO.Handle.Lock.Common
 where
 
 import GHC.Exception.Type (Exception (..))
-import Prelude
+import GHC.Internal.Show (Show (..))
 
 -- | The platform has no file locks.
 data FileLockingNotSupported = FileLockingNotSupported

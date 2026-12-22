@@ -15,9 +15,11 @@ where
 import Control.Applicative (Const (..))
 import Control.Monad (forM)
 import Data.Monoid (Monoid)
+import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), (.))
 import GHC.Internal.Data.Functor.Utils (StateL (..), StateR (..))
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..))
+import GHC.Internal.Data.Traversable (Traversable (..))
 import GHC.Internal.Traversable (Traversable (..))
-import Prelude (Applicative (..), Functor (..), Monad (..), (.))
 
 -- | 'traverse' with the arguments in the other order.
 for :: (Traversable t, Applicative f) => t a -> (a -> f b) -> f (t b)

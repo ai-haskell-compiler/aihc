@@ -86,36 +86,26 @@ import Data.Semigroup qualified as Semigroup
 import Data.Tuple (Solo (..))
 import Data.Version (Version (..))
 import Data.Void (Void)
+import GHC.Float (Double, Float)
 import GHC.IO.Exception (ExitCode (..))
+import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), Monad (..), String, flip, (<$>))
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Either (Either (..))
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Show (Show (..))
+import GHC.Internal.Word (Word (..))
 import GHC.Prim (Addr#, Char#, Double#, Float#, Int#, Word#)
 import GHC.Ptr (Ptr)
 import GHC.TypeLits (KnownNat, KnownSymbol, Nat, Symbol, natVal, symbolVal)
-import Prelude
-  ( Applicative (..),
-    Bool (..),
-    Char,
-    Double,
-    Either (..),
-    Eq (..),
-    Float,
-    Foldable (..),
-    Functor (..),
-    Int,
-    Maybe (..),
-    Monad (..),
-    Monoid (..),
-    Ord (..),
-    Ordering (..),
-    Read,
-    Semigroup (..),
-    Show (..),
-    String,
-    Traversable (..),
-    Word,
-    flip,
-    fromInteger,
-    (<$>),
-  )
 
 -- * Representation types
 

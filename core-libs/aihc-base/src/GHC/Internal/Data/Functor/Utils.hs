@@ -9,7 +9,7 @@ module GHC.Internal.Data.Functor.Utils
   )
 where
 
-import Prelude (Applicative (..), Functor (..))
+import GHC.Internal.Base (Applicative (..), Functor (..))
 
 -- | A state transformer that runs its effects from left to right.
 newtype StateL s a = StateL {runStateL :: s -> (s, a)}

@@ -47,12 +47,21 @@ where
 
 import Data.Bits (Bits (..))
 import GHC.Exception (ArithException (..), throw)
+import GHC.Internal.Base (Maybe (..))
+import GHC.Internal.Classes (Ord (..))
+import GHC.Internal.Data.Bool (Bool (..), otherwise)
+import GHC.Internal.Enum (Bounded (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (Integral (..), fromIntegral, gcd, lcm)
+import GHC.Internal.Word (Word (..))
 import GHC.Num.BigNat (BigNat (..))
 import GHC.Num.Integer (integerFromNatural, integerPowMod#, integerToNatural)
 import GHC.Num.Natural (Natural (..), naturalCheck)
 import GHC.Prim (Int#, Word#)
 import GHC.Types (Bool, Int (I#))
-import Prelude
 
 pattern NatS# :: Word# -> Natural
 pattern NatS# word = NS word

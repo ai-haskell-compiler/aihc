@@ -14,7 +14,11 @@ where
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, readMVar)
 import Control.Exception.Base (mask_)
 import GHC.IO.Unsafe (unsafeInterleaveIO)
-import Prelude
+import GHC.Internal.Base (Monad (..), ($))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Control.Monad.Fail (MonadFail (..))
+import GHC.Internal.Data.Foldable (mapM_)
+import GHC.Internal.IO (IO (..))
 
 -- | An unbounded channel.
 data Chan a = Chan (MVar (Stream a)) (MVar (Stream a))

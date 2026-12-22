@@ -39,13 +39,14 @@ module Aihc.Fc.Size
     isStrictBinder,
     isLiftedBinder,
     isLiftedType,
+    isLiftedExpr,
     isLiftedRepresentation,
   )
 where
 
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
-import Aihc.Fc.TypeOf (TypeEnv, extendBinder, reduceType, repOf, typeEnvFromProgram)
+import Aihc.Fc.TypeOf (TypeEnv, exprTypeUnreduced, extendBinder, reduceType, repOf, typeEnvFromProgram)
 import Aihc.Resolve (PackageId (..))
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -401,6 +402,11 @@ isLiftedBinder env = isLiftedType env . binderType
 -- | A type whose values are lifted: such a value can be a thunk.
 isLiftedType :: TypeEnv -> Type -> Bool
 isLiftedType env ty = maybe False (isLiftedRepresentation env) (repOf env ty)
+
+-- | Whether the type of an expression is lifted, or 'Nothing' when the type
+-- is not known.
+isLiftedExpr :: TypeEnv -> Expr -> Maybe Bool
+isLiftedExpr env expr = isLiftedType env <$> exprTypeUnreduced env expr
 
 -- | Whether a representation is the lifted one, after its synonyms and
 -- families reduce.

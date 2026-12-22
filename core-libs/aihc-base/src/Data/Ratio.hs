@@ -9,8 +9,13 @@ module Data.Ratio
   )
 where
 
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (Integral (..), Rational, Real (..), RealFrac (..))
 import GHC.Real (Ratio, denominator, numerator, (%))
-import Prelude
 
 -- | Find the simplest rational number in the closed interval around a value.
 -- The interval goes from the value minus epsilon to the value plus epsilon.

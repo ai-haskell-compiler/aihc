@@ -7,6 +7,7 @@ module Aihc.Fc.Views
     collectSpine,
     castedSpine,
     exprValueNames,
+    exprValueNamesIn,
     exprMentionsAny,
     exprMentions,
     maxLocalUnique,
@@ -76,6 +77,30 @@ exprValueNames = go Set.empty
         ExAbsurd scrutinee _ -> go names scrutinee
         ExCast body _ -> go names body
         ExForeignCall _ _ arguments -> foldl' go names arguments
+
+-- | The given names that an expression uses. This is
+-- @Set.intersection names (exprValueNames expr)@ without the set of the
+-- expression.
+exprValueNamesIn :: Set Name -> Expr -> Set Name
+exprValueNamesIn names = if Set.null names then const Set.empty else go Set.empty
+  where
+    go !found expr =
+      case expr of
+        ExVar name
+          | Set.member name names -> Set.insert name found
+          | otherwise -> found
+        ExLit {} -> found
+        ExCoercion {} -> found
+        ExApp function argument -> go (go found function) argument
+        ExTyApp function _ -> go found function
+        ExLam _ body -> go found body
+        ExTyLam _ body -> go found body
+        ExLet bind body -> go (go found (bindRhs bind)) body
+        ExRec binds body -> go (foldl' (\used bind -> go used (bindRhs bind)) found binds) body
+        ExCase scrutinee _ alternatives -> foldl' (\used alternative -> go used (altRhs alternative)) (go found scrutinee) alternatives
+        ExAbsurd scrutinee _ -> go found scrutinee
+        ExCast body _ -> go found body
+        ExForeignCall _ _ arguments -> foldl' go found arguments
 
 -- | Whether an expression uses one of the given value-class names. This is
 -- @not (Set.disjoint names (exprValueNames expr))@ without the set of the
