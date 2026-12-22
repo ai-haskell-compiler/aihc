@@ -1,0 +1,59 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeOperators, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data P (a :: k) = P
+       │            └─ type: ∀ k a. P a
+       └─ type: k → Type
+  data B = T | F
+       │   │   └─ type: B
+       │   └─ type: B
+       └─ type: Type
+
+  type family And (a :: B) (b :: B) :: B where
+              └─ type: B → B → B
+    And 'F a = 'F
+    And 'T a = a
+
+  type family Same (a :: k) (b :: k) :: B where
+              └─ type: k → k → B
+    Same (f a) (g b) = And (Same f g) (Same a b)
+    Same a a = 'T
+    Same _ _ = 'F
+
+  type family Id (xs :: [k]) :: [k] where
+              └─ type: [k] → [k]
+    Id (x ': xs) = x ': xs
+
+  t :: P 'T
+  t = P :: P (Same (Id '[ 'T ]) '[ 'T ])
+  │   └─ type: P 'T; type-args: B, 'T
+  └─ type: P 'T
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeOperators, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data P (a :: k) = P
+  data B = T | F
+
+  type family And (a :: B) (b :: B) :: B where
+    And 'F a = 'F
+    And 'T a = a
+
+  type family Same (a :: k) (b :: k) :: B where
+    Same (f a) (g b) = And (Same f g) (Same a b)
+    Same a a = 'T
+    Same _ _ = 'F
+
+  type family Id (xs :: [k]) :: [k] where
+    Id (x ': xs) = x ': xs
+
+  t :: P 'T
+  t = P :: P (Same (Id '[ 'T ]) '[ 'T ])
+reason: The family Id gives a cons constructor with its kind argument, and the written list has a bare cons constructor. The two are one type, thus the equation Same a a matches, as in GHC.
+status: pass
