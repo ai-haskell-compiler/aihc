@@ -61,10 +61,11 @@ import Aihc.Tc
   )
 import Aihc.Tc.Annotations (TcForeignAbiType (..), TcForeignCApi (..), TcForeignCApiKind (..), TcForeignEffect (..), TcForeignImportAnnotation (..), TcForeignImportInfo (..), TcForeignMarshal (..), TcForeignSafety (..), TcForeignTarget (..))
 import Aihc.Tc.Env (CType (..), PatSynDirection (..), PatSynInfo (..), Role (..), TypeSynonymInfo (..))
-import Aihc.Tc.Types (Exact (..), TyLit (..), mkTyConWithNamespace, mkTyVarId, setTyConKeepsKindArguments, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
+import Aihc.Tc.Types (Exact (..), TyLit (..), mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
 import Control.Monad (replicateM, unless, when, (<$!>))
 import Data.Array (Array, listArray, (!))
 import Data.Binary.Get qualified as Get
+import Data.Bits (testBit)
 import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Lazy qualified as BL
 import Data.IntMap.Strict (IntMap)
@@ -526,7 +527,7 @@ putTyConDefinition tyCon =
     <> putResolutionNamespace (tyConNamespace tyCon)
     <> cborText (tyConName tyCon)
     <> cborInt (tyConArity tyCon)
-    <> cborWord (if tyConKeepsKindArguments tyCon then 1 else 0)
+    <> cborWord (sum [bit' | (bit', True) <- zip [1, 2, 4] [tyConKeepsKindArguments tyCon, tyConIsGenerative tyCon, tyConIsMonokinded tyCon]])
 
 getTyConDefinition :: Get.Get TyCon
 getTyConDefinition = do
@@ -535,8 +536,8 @@ getTyConDefinition = do
   moduleName <- getText
   namespace <- getResolutionNamespace
   tyCon <- mkTyConWithNamespace namespace packageId moduleName <$!> getText <*!> getInt
-  keeps <- getWord
-  pure $! setTyConKeepsKindArguments (keeps /= 0) tyCon
+  flags <- getWord
+  pure $! setTyConDeclaredFacts (testBit flags 1) (testBit flags 2) (setTyConKeepsKindArguments (testBit flags 0) tyCon)
 
 putTyCon :: PartIndex -> TyCon -> Builder.Builder
 putTyCon index tyCon = putNumber "type constructor" (Map.lookup tyCon (partIndexTyCons index))

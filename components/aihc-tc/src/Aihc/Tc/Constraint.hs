@@ -238,7 +238,14 @@ data WantedConstraints = WantedConstraints
 
 instance Semigroup WantedConstraints where
   WantedConstraints simple implications <> WantedConstraints simple' implications' =
-    WantedConstraints (simple <> simple') (implications <> implications')
+    WantedConstraints (append simple simple') (append implications implications')
+    where
+      -- The right list is often empty, and the left list is then the
+      -- result. The usual append makes a copy of it.
+      append left right =
+        case right of
+          [] -> left
+          _ : _ -> left <> right
 
 instance Monoid WantedConstraints where
   mempty = WantedConstraints [] []
