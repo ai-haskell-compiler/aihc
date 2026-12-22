@@ -14,8 +14,11 @@ The released `aihc` does not have the command.
 Build `aihc` with the Cabal flag `fuzz` to get it:
 
 ```bash
-aihc build aihc -O1 --executable aihc --constraint "aihc +fuzz" -o bin
+aihc build aihc --locked -O1 --executable aihc --constraint "aihc +fuzz" -o bin
 ```
+
+Use `--locked`.
+Without it, the command writes the flag to `aihc.lock`, and each later build then uses the flag.
 
 ## Write a target
 
