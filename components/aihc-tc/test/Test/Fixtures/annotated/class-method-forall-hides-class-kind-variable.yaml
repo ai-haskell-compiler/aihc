@@ -1,0 +1,20 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, StandaloneKindSignatures, PolyKinds, RankNTypes, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  class Demotable (sk :: k -> Type) where
+  └─ class methods: demote ∷ ∀ k sk k. (Demotable sk) ⇒ sk k → sk k
+    demote :: forall k. sk k -> sk k
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, StandaloneKindSignatures, PolyKinds, RankNTypes, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  class Demotable (sk :: k -> Type) where
+    demote :: forall k. sk k -> sk k
+reason: The binder k of the method forall hides the kind variable k of the class. The method type is forall k1 sk k. Demotable sk => sk k -> sk k.
+status: pass

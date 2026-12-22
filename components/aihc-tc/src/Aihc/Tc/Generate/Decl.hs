@@ -5868,12 +5868,15 @@ classSignatureScheme classTvEnv classTyVars ty = do
       implicitEnv = classTvEnv <> Map.fromList (zip freeVars (zip extraTyVars extraKinds))
   explicitParams <- makeParamEnvWith implicitEnv explicitBinders
   let explicitTyVars = map paramTyVar explicitParams
+      -- A binder of the explicit @forall@ hides a class variable with
+      -- the same name. In @class C (s :: k -> Type) where m :: forall k.
+      -- s k -> s k@, the @k@ of the method is its own binder.
       tvEnv =
-        implicitEnv
-          <> Map.fromList
-            [ (paramName param, (paramTyVar param, paramKind param))
-            | param <- explicitParams
-            ]
+        Map.fromList
+          [ (paramName param, (paramTyVar param, paramKind param))
+          | param <- explicitParams
+          ]
+          <> implicitEnv
   kinds <- getKinds
   checkedBody <- checkSurfaceType tvEnv body (typeKind kinds)
   contextPreds <- surfaceContextToPreds tvEnv context
