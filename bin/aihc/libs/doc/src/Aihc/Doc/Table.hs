@@ -39,6 +39,7 @@ import Control.Monad (forM, forM_, void)
 import Control.Monad.Trans.State.Strict (State, evalState, execState, modify', state)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -147,13 +148,13 @@ data WalkState = WalkState
 
 type Walk = State WalkState
 
--- | The documentation table of a module from its tree and its
--- documentation comments, as 'collectDocComments' gives them for the text
--- of the same parse.
-moduleDocs :: Module -> [DocComment] -> ModuleDocs
-moduleDocs modu comments =
+-- | The documentation table of a module from the name of its source, its
+-- extensions, the text of the source, and the tree of that text.
+moduleDocs :: FilePath -> [Extension] -> Text -> Module -> ModuleDocs
+moduleDocs sourceName extensions source modu =
   walkDocs (execState walk (WalkState (buildCommentIndex comments) emptyModuleDocs))
   where
+    comments = declarationDocComments sourceName extensions source (mapMaybe (fst . peelDecl) (moduleDecls modu))
     walk = do
       let headSpan = moduleHead modu >>= known . moduleHeadSourceSpan
       header <- claimNext headSpan

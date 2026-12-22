@@ -105,7 +105,6 @@ import Aihc.Cabal qualified as Cabal
 import Aihc.Cbor (decodeCbor)
 import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
 import Aihc.Cli.DocArtifact (docArtifactDigest, docArtifactName, encodeModuleDocs, readModuleDocs)
-import Aihc.Doc.Comment (DocComment, collectDocComments, hasDocCommentMarker)
 import Aihc.Doc.Table (ModuleDocs, moduleDocs)
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity, fileDigest, hashChunks, locateTool, sourceFilesHash, toolchainIdentity)
 import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
@@ -471,11 +470,11 @@ data SourceModule = SourceModule
     sourceModuleParseDiagnostics :: [Diagnostic],
     -- | The warnings of the parser for the module, in source order.
     sourceModuleParserWarnings :: [ParserWarning],
-    -- | Lex the text of the module and give its documentation comments.
-    -- The source does not keep the comments. The spans of the comments
-    -- and the spans of the tree of 'sourceModuleLoad' are from the same
-    -- text.
-    sourceModuleDocComments :: !(IO [DocComment]),
+    -- | The documentation table of the module from its tree. The
+    -- function reads the documentation comments from the text of the
+    -- module. That text and the tree of 'sourceModuleLoad' are from the
+    -- same parse.
+    sourceModuleDocs :: !(Module -> ModuleDocs),
     -- | The request that runs the splices of the module, with no imports,
     -- pragmas, or splices yet. The resolve task of the unit adds them and
     -- runs the splices. A module with no splice to run has 'Nothing'.
@@ -4442,10 +4441,7 @@ parseSource warn headerDir root versions fileInfo = do
           sourceModuleIgnoreAsserts = ignoreAsserts,
           sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
           sourceModuleParserWarnings = parserWarnings,
-          sourceModuleDocComments =
-            if hasDocCommentMarker sourceText
-              then evaluate (collectDocComments (HackageCabal.fileInfoName fileInfo) extensions sourceText)
-              else pure [],
+          sourceModuleDocs = moduleDocs (HackageCabal.fileInfoName fileInfo) extensions sourceText,
           sourceModuleSpliceRequest = Nothing
         }
   pure (source, modu, sourceText)
@@ -5007,9 +5003,8 @@ runResolveUnit context runtimes runtime = do
         if success
           then do
             digests <- forM sources $ \source -> writeArtifact verbose unitExports resolvePackage (storePath </> resolvePath source) source
-            forM_ (zip sources packageModules) $ \(source, moduleUnit) -> do
-              comments <- sourceModuleDocComments source
-              BL.writeFile (storePath </> docsPath source) (encodeModuleDocs (moduleDocs (moduleUnitAst moduleUnit) comments))
+            forM_ (zip sources packageModules) $ \(source, moduleUnit) ->
+              BL.writeFile (storePath </> docsPath source) (encodeModuleDocs (sourceModuleDocs source (moduleUnitAst moduleUnit)))
             files <- stampFiles (taskStampRoots context) (map resolvePath sources <> map docsPath sources)
             writeStamp stampPath ResolveStamp {resolveStampInputs = inputs, resolveStampScopes = Map.fromList digests, resolveStampFiles = files}
             publishToCache context cacheKeyOfUnit stampPath files
@@ -5207,7 +5202,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                     -- splices.
                     spliceRequestDocs = \package name ->
                       if package == ownPackage && name == sourceModuleName source
-                        then Just . moduleDocs (moduleUnitAst moduleUnit) <$> sourceModuleDocComments source
+                        then pure (Just (sourceModuleDocs source (moduleUnitAst moduleUnit)))
                         else taskModuleDocs context package name,
                     spliceRequestDependencies =
                       importedDependencies
