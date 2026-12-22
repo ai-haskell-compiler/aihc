@@ -17,8 +17,9 @@ module GHC.StaticPtr
   )
 where
 
+import GHC.Internal.Base (Maybe (..), Monad (..))
+import GHC.Internal.IO (IO (..))
 import GHC.StaticPtr.Internal
-import Prelude
 
 -- | The value that a static pointer refers to.
 deRefStaticPtr :: StaticPtr a -> a

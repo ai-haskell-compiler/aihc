@@ -69,14 +69,29 @@ improveFunDeps givens constraints = do
 -- projects a superclass out of a given on demand, but improvement compares
 -- predicates rather than searching for evidence, so the superclasses have to
 -- be present in the list it compares against.
+--
+-- The superclasses of a class can name the class again. An example is @class
+-- C (F p) => C p@ with a type family @F@. Each step then gives a new and
+-- larger predicate, without end. Thus one chain of superclasses has each
+-- class at most 'superClassFuel' times.
 superClassClosure :: [Pred] -> TcM [Pred]
-superClassClosure givens = reverse <$> foldM add [] givens
+superClassClosure givens = reverse <$> foldM (add []) [] givens
   where
-    add seen predicate
+    add chain seen predicate
       | predicate `elem` seen = pure seen
-      | otherwise = do
-          parents <- superClassesOf predicate
-          foldM add (predicate : seen) parents
+      | ClassPred tyCon _ <- predicate =
+          if length (filter (== tyCon) chain) >= superClassFuel
+            then pure seen
+            else expand (tyCon : chain) seen predicate
+      | otherwise = expand chain seen predicate
+    expand chain seen predicate = do
+      parents <- superClassesOf predicate
+      foldM (add chain) (predicate : seen) parents
+
+-- | How many times one chain of superclasses can have the same class. GHC
+-- uses the same number for givens (@-fgivens-expansion-fuel@).
+superClassFuel :: Int
+superClassFuel = 3
 
 -- | The givens, together with a copy of each class given for each given
 -- equality that names a type variable, with that variable replaced by the

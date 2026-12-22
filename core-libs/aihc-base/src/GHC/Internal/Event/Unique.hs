@@ -9,7 +9,9 @@ module GHC.Internal.Event.Unique
   )
 where
 
-import Prelude (Eq, Int, Ord, Show)
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Show (Show (..))
 
 -- | A unique number of the event manager.
 newtype Unique = Unique {asInt :: Int}

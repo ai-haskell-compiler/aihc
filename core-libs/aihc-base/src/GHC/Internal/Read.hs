@@ -22,7 +22,7 @@ where
 import GHC.Internal.Data.Either (Either (..))
 import Data.Proxy (Proxy (..))
 import GHC.Internal.Err (undefined)
-import GHC.Float (Double, Float, RealFloat (..))
+import GHC.Internal.Float (Double, Float, RealFloat (..))
 import GHC.Internal.Int (Int, Int16, Int32, Int64, Int8)
 import GHC.Internal.Base (List (..), Maybe (..), Monad (..), String, otherwise)
 import GHC.Internal.Classes (Ord (..))

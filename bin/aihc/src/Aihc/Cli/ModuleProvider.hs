@@ -57,6 +57,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import System.FilePath ((</>))
+import System.IO.Unsafe (unsafeInterleaveIO)
 
 -- | The package and module that declare an instance.
 type InstanceProvider = (PackageId, Text)
@@ -83,7 +84,9 @@ data PackageSource
 
 -- | What the resolve phase of a consumer takes from a module.
 data ResolvedModuleFacts = ResolvedModuleFacts
-  { resolvedModuleScope :: !Exports,
+  { -- | The exports of the module. The field is lazy: a unit that reuses
+    -- its artifacts needs only the digest.
+    resolvedModuleScope :: Exports,
     resolvedModuleScopeDigest :: !Text,
     -- | Whether the module resolved. A module from the store did.
     resolvedModuleSuccess :: !Bool
@@ -112,7 +115,11 @@ data TypedModuleFacts = TypedModuleFacts
 data TypedModuleDigests = TypedModuleDigests
   { typedDigestType :: !Text,
     typedDigestFacts :: !Text,
-    typedDigestSuccess :: !Bool
+    typedDigestSuccess :: !Bool,
+    -- | Whether the optimizer interfaces of the module and of each module
+    -- below it are complete, so that a stamp check can read them. The
+    -- interfaces of a store package are complete.
+    typedDigestSettled :: !Bool
   }
 
 -- | A module and the facts that it can refer to: its own facts, and the
@@ -248,6 +255,7 @@ newModuleProvider indexOf cache locator dependencies = do
           [ (packageId package, source)
           | (package, _, _, source) <- dependencies
           ]
+      packages = Map.union sources locator
       sourceRoot source =
         case source of
           StorePackage directory -> Just directory
@@ -263,7 +271,7 @@ newModuleProvider indexOf cache locator dependencies = do
         maybe
           (ioError (userError ("The package unit is not available: " <> T.unpack (packageIdText packageId'))))
           pure
-          (Map.lookup packageId' (Map.union sources locator))
+          (Map.lookup packageId' packages)
       reexports =
         Map.fromList
           [ (ModuleKey package name, (PackageId identity, original))
@@ -297,10 +305,14 @@ newModuleProvider indexOf cache locator dependencies = do
             cacheResolved cache (name, directory) $ do
               digests <- moduleDigests directory name
               let path = directory </> moduleNameDirectory name </> "resolve.cbor"
-              bytes <- BS.readFile path
-              artifact <- either (ioError . userError . (("Invalid resolve artifact " <> path <> ": ") <>)) pure (decodeResolveArtifact bytes)
-              unless (resolveArtifactModuleName artifact == name) (ioError (userError ("Resolve artifact module name does not match " <> path)))
-              evaluate (force (ResolvedModuleFacts (resolveArtifactExports artifact) (moduleScopeDigest digests) True))
+              -- A store package does not change while the graph runs, so
+              -- the read can wait until a unit needs the exports.
+              scope <- unsafeInterleaveIO $ do
+                bytes <- BS.readFile path
+                artifact <- either (ioError . userError . (("Invalid resolve artifact " <> path <> ": ") <>)) pure (decodeResolveArtifact bytes)
+                unless (resolveArtifactModuleName artifact == name) (ioError (userError ("Resolve artifact module name does not match " <> path)))
+                evaluate (force (resolveArtifactExports artifact))
+              pure (ResolvedModuleFacts scope (moduleScopeDigest digests) True)
       typed key@(ModuleKey package name) = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
         source <- locate identity
@@ -311,7 +323,7 @@ newModuleProvider indexOf cache locator dependencies = do
           GraphPackage {graphTypedDigests} -> graphTypedDigests name
           StorePackage directory -> do
             digests <- moduleDigests directory name
-            pure (TypedModuleDigests (moduleTypeDigest digests) (moduleFactsDigest digests) True)
+            pure (TypedModuleDigests (moduleTypeDigest digests) (moduleFactsDigest digests) True True)
       -- The type artifact of a module of a store package. The memo of the
       -- facts artifacts also holds these, by their path.
       moduleArtifact directory name = do
@@ -360,7 +372,7 @@ newModuleProvider indexOf cache locator dependencies = do
         providerResolved = resolved,
         providerTyped = typed,
         providerTypedDigests = typedDigests,
-        providerRoots = Map.mapMaybe sourceRoot (Map.union sources locator),
+        providerRoots = Map.mapMaybe sourceRoot packages,
         providerReexports = reexports,
         providerInstanceFacts = instanceFacts,
         providerReadInterface = cacheInterfaces cache
@@ -373,9 +385,6 @@ readTypeArtifactFile path = do
 
 moduleNameDirectory :: Text -> FilePath
 moduleNameDirectory = foldl (</>) "" . map T.unpack . T.splitOn "."
-
-instance NFData ResolvedModuleFacts where
-  rnf (ResolvedModuleFacts scope digest success) = rnf scope `seq` rnf digest `seq` rnf success
 
 instance NFData TypedModuleFacts where
   -- Each interface of the reach is in normal form when the reach gets it.

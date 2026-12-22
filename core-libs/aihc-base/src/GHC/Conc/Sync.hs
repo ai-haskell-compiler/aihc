@@ -63,10 +63,21 @@ import GHC.IO.Handle.Text (hPutStrLn)
 import GHC.IO.StdHandles (stderr)
 import GHC.IO.Unsafe (unsafePerformIO)
 import GHC.IORef (IORef, newIORef, readIORef, writeIORef)
+import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), Monad (..), String, ($), (.))
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (Bool (..), otherwise)
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
+import GHC.Internal.Err (error)
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Show (Show (..), showString)
 import GHC.Prim
+import GHC.Prim (seq)
 import GHC.Types (Int (I#))
 import GHC.Word (Word64 (..))
-import Prelude
 
 infixr 0 `par`, `pseq`
 

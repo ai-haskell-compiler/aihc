@@ -3,4 +3,4 @@ module GHC.Maybe
   )
 where
 
-import Prelude (Maybe (..))
+import GHC.Internal.Base (Maybe (..))

@@ -1332,7 +1332,7 @@ kindedTyConUse info = do
   (scheme, openResult) <- familyKindSchemeForUse info
   instantiation <- instantiateWithArgs scheme
   forM_ openResult $ \(familyResult, variables, useResult) ->
-    modifyTcState $ \state ->
+    modifyDeclarations $ \state ->
       state
         { tcsFamilyResultKindUses =
             FamilyResultKindUse familyResult variables (instTypeArgs instantiation) useResult
@@ -1435,8 +1435,8 @@ familyKindSchemeForUse info
 -- the family as it is.
 settleFamilyResultKindUses :: TcM ()
 settleFamilyResultKindUses = do
-  uses <- getsTcState tcsFamilyResultKindUses
-  modifyTcState (\state -> state {tcsFamilyResultKindUses = []})
+  uses <- getsDeclarations tcsFamilyResultKindUses
+  modifyDeclarations (\state -> state {tcsFamilyResultKindUses = []})
   remaining <- settle uses
   forM_ remaining $ \use -> unifyKinds (TcMetaTv (frkuFamilyResult use)) (frkuUseResult use)
   where
@@ -1694,6 +1694,9 @@ unifyKinds = unifyKindsAt Nothing
 -- type application in System FC has no kind cast, thus @a@ must have the
 -- kind that the argument gives.
 unifyKindsAt :: Maybe SourceSpan -> TcType -> TcType -> TcM ()
+-- Most pairs are 'Type' and 'Type'. They need no zonk and no lookup.
+unifyKindsAt _ expected@(TcTyConApp left _ _) actual@(TcTyConApp right _ _)
+  | left == right, KType <- expected, KType <- actual = pure ()
 unifyKindsAt sp expected actual = do
   expected' <- zonkKind expected
   actual' <- zonkKind actual
@@ -2107,13 +2110,14 @@ bindKindMetaAt sp u kind
 zonkKind :: TcType -> TcM TcType
 zonkKind kind = do
   state <- getTcState
-  if kindNeedsZonkIn state kind then rebuildZonkedKind kind else pure kind
+  kinds <- getKinds
+  if kindNeedsZonkIn kinds state kind then rebuildZonkedKind kind else pure kind
 
 -- | Whether 'rebuildZonkedKind' would change anything in a kind: a solved
 -- meta-variable, a type synonym to expand, or an application that
 -- 'mkAppTy' normalises. The two walk the same shapes.
-kindNeedsZonkIn :: TcState -> TcType -> Bool
-kindNeedsZonkIn state = goKind
+kindNeedsZonkIn :: TcKinds -> TcState -> TcType -> Bool
+kindNeedsZonkIn kinds state = goKind
   where
     goKind kind =
       case kind of
@@ -2124,7 +2128,8 @@ kindNeedsZonkIn state = goKind
         -- Most kinds are 'Type'. It needs no lookup of its constructor.
         KType -> False
         TcTyConApp tyCon kindArguments arguments
-          | Just synonym <- kindSynonymIn state tyCon,
+          | not (isPlainKindTyCon kinds tyCon),
+            Just synonym <- kindSynonymIn state tyCon,
             Just {} <- tsiBody synonym,
             length arguments >= length (tsiParams synonym) ->
               True
@@ -2184,7 +2189,8 @@ rebuildZonkedKind kind =
         Just solved -> do
           state <- getTcState
           -- Keep a settled solution and avoid another store write.
-          if kindNeedsZonkIn state solved
+          kinds <- getKinds
+          if kindNeedsZonkIn kinds state solved
             then do
               zonked <- rebuildZonkedKind solved
               writeMetaTv unique zonked

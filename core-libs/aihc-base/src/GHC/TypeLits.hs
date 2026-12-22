@@ -16,8 +16,8 @@
 -- @aihc-internal@ depends on @aihc-base@ rather than the other way round,
 -- so the declarations live here and the internal module re-exports them.
 --
--- This module's @natVal@ returns an 'Integer', as GHC's does; the one in
--- "GHC.TypeNats" returns a 'Natural'.
+-- The functions @natVal@, @fromSNat@, and @withSomeSNat@ of this module use
+-- 'Integer', as in GHC. Those of "GHC.TypeNats" use 'Natural'.
 module GHC.TypeLits
   ( Nat,
     Symbol,
@@ -55,6 +55,8 @@ module GHC.TypeLits
     fromSChar,
     withSomeSChar,
     withKnownChar,
+    SomeChar (..),
+    someCharVal,
     Natural,
     AppendSymbol,
     ConsSymbol,
@@ -85,7 +87,16 @@ where
 import Data.Proxy (Proxy (..))
 import Data.Type.Equality (TestEquality (..), (:~:) (..))
 import Data.Type.Ord (OrderingI (..), type (<=), type (<=?))
+import GHC.Internal.Base (Maybe (..), (.))
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
 import GHC.Internal.OrderingI (unsafeOrderingI)
+import GHC.Internal.Real (Integral (..))
+import GHC.Internal.Show (Show (..), showParen, showString)
 import GHC.Magic.Dict (withDict)
 import GHC.Num.Integer (Integer)
 import GHC.Num.Natural (Natural)
@@ -93,11 +104,10 @@ import GHC.Prim (Proxy#)
 import GHC.Prim.Natural (naturalFromInteger#)
 import GHC.Real (toInteger)
 import GHC.TypeError (ErrorMessage (..), TypeError)
-import GHC.TypeNats (CmpNat, Div, KnownNat, cmpNat, Log2, Mod, Nat, SNat, SomeNat (..), fromSNat, natSing, sameNat, withKnownNat, withSomeSNat, pattern SNat, type (*), type (+), type (-), type (^))
+import GHC.TypeNats (CmpNat, Div, KnownNat, cmpNat, Log2, Mod, Nat, SNat, SomeNat (..), natSing, sameNat, withKnownNat, pattern SNat, type (*), type (+), type (-), type (^))
 import GHC.TypeNats qualified as Nats
 import GHC.Types (Any, Char, Constraint, Ordering, Symbol, Type)
 import Unsafe.Coerce (unsafeCoerce)
-import Prelude (Bool (..), Eq (..), Maybe (..), Num (..), Ord (..), Show (..), showParen, showString, (.))
 
 -- | The value of a known type-level natural, as an 'Integer'.
 natVal :: forall n proxy. (KnownNat n) => proxy n -> Integer
@@ -106,6 +116,18 @@ natVal proxy = toInteger (Nats.natVal proxy)
 -- | The value of a known type-level natural, through an unlifted proxy.
 natVal' :: forall n. (KnownNat n) => Proxy# n -> Integer
 natVal' proxy = toInteger (Nats.natVal' proxy)
+
+-- | The value that a singleton is for, as an 'Integer'.
+fromSNat :: SNat n -> Integer
+fromSNat singleton = toInteger (Nats.fromSNat singleton)
+
+-- | Supply a singleton for a runtime integer.
+-- A negative number gives 'Nothing'.
+withSomeSNat :: Integer -> (forall n. Maybe (SNat n) -> r) -> r
+withSomeSNat value continuation =
+  case value < 0 of
+    True -> continuation Nothing
+    False -> Nats.withSomeSNat (naturalFromInteger# value) (\singleton -> continuation (Just singleton))
 
 -- | A type-level symbol whose value is known.
 --
@@ -295,6 +317,19 @@ instance TestEquality SChar where
 -- | Supply the dictionary for a singleton character.
 withKnownChar :: forall c r. SChar c -> ((KnownChar c) => r) -> r
 withKnownChar (UnsafeSChar value) = withDict @(KnownChar c) value
+
+-- | A character with its type index and dictionary.
+data SomeChar where
+  SomeChar :: (KnownChar c) => Proxy c -> SomeChar
+
+-- | Give a runtime character its type index and dictionary.
+someCharVal :: Char -> SomeChar
+someCharVal value =
+  withSomeSChar
+    value
+    ( \(singleton :: SChar c) ->
+        withKnownChar singleton (SomeChar (Proxy :: Proxy c))
+    )
 
 -- | Join two symbols. The compiler computes the result for two literals.
 -- It also reduces if one argument is the empty symbol.

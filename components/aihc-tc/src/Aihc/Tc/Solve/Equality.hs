@@ -20,7 +20,7 @@ import Aihc.Tc.Kind (kindedTyConAt, tcTypeKind, unifyKindsAt)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, proveFromEqualities, proveGivenEquality)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, predicateArgumentPairs)
-import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, occursOutsideFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies, unsaturateFamilyApplication)
+import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, occursOutsideFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies, unsaturateFamilyApplication)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (replicateM, unless, zipWithM, zipWithM_, (<=<))
@@ -231,19 +231,33 @@ solveRewrittenByGivens givens ct = case ctPred ct of
     let keep written rewritten = if kindsStay then keepKindArguments (map fst substitution) written rewritten else rewritten
     rewrittenLeft <- keep left' <$> rewriteByGivens substitution left'
     rewrittenRight <- keep right' <$> rewriteByGivens substitution right'
-    if null substitution || (sameType rewrittenLeft left' && sameType rewrittenRight right')
-      then solveWithoutGivens ct
-      else do
-        scratch <- freshEvVar
-        result <- solveWithoutGivens ct {ctPred = EqPred rewrittenLeft rewrittenRight, ctEvVar = scratch}
-        case result of
-          EqSolved -> do
-            proved <- solveGivenEquality givens ct
-            pure (if proved then EqSolved else EqError ct)
-          EqStuck _ -> pure (EqStuck ct)
-          EqError _ -> pure (EqError ct)
+    result <-
+      if null substitution || (sameType rewrittenLeft left' && sameType rewrittenRight right')
+        then solveWithoutGivens ct
+        else solveCopy rewrittenLeft rewrittenRight
+    -- The rewrites change @Body b P@ to @b@ for the given @b ~ Body b P@.
+    -- The wanted @b ~ t0 P@ needs the opposite direction to bind @t0@ to
+    -- @Body b@. Thus an unsolved wanted gets one more try, in which these
+    -- givens replace each occurrence of their variable one time.
+    let unfold = applyGivenSubst (unfoldingRewrites substitution)
+        unfoldedLeft = unfold rewrittenLeft
+        unfoldedRight = unfold rewrittenRight
+    case result of
+      EqSolved -> pure EqSolved
+      _
+        | sameType unfoldedLeft rewrittenLeft && sameType unfoldedRight rewrittenRight -> pure result
+        | otherwise -> solveCopy unfoldedLeft unfoldedRight
   _ -> solveWithoutGivens ct
   where
+    solveCopy left right = do
+      scratch <- freshEvVar
+      result <- solveWithoutGivens ct {ctPred = EqPred left right, ctEvVar = scratch}
+      case result of
+        EqSolved -> do
+          proved <- solveGivenEquality givens ct
+          pure (if proved then EqSolved else EqError ct)
+        EqStuck _ -> pure (EqStuck ct)
+        EqError _ -> pure (EqError ct)
     keepsKind (from, to) = sameType <$> (tcTypeKind from >>= zonkType) <*> (tcTypeKind to >>= zonkType)
 
 -- | Give the parts of a rewritten type the kind arguments of the written
@@ -272,9 +286,22 @@ keepKindArguments sources = go
 -- 'solveRewrittenByGivens' for the reasons.
 rewriteByGivens :: [(TcType, TcType)] -> TcType -> TcM TcType
 rewriteByGivens substitution =
-  rewriteRounds (length repeatable) repeatable <=< reduceTypeFamilies . applyGivenSubst substitution
+  rewriteRounds (length repeatable) repeatable <=< reduceTypeFamilies . applyGivenSubst folding
   where
+    folding = filter (`notElem` unfoldingRewrites substitution) substitution
     repeatable = filter (\(source, result) -> not (containsType source result)) substitution
+
+-- | The rewrites from a variable to a family application that contains it,
+-- when the opposite rewrite is also there. The given @b ~ Body b P@ gives
+-- such a pair (see 'rewritesOfGivens'). The normal rewrite of a type uses
+-- only the opposite rewrite.
+unfoldingRewrites :: [(TcType, TcType)] -> [(TcType, TcType)]
+unfoldingRewrites substitution =
+  [ (source, result)
+  | (source, result) <- substitution,
+    containsType source result,
+    (result, source) `elem` substitution
+  ]
 
 -- | Apply the given rewrites and reduce the families again while the type
 -- changes, at most the given number of extra rounds.
@@ -394,6 +421,8 @@ rewritesOfGivens givens = do
     variableRewrite fixed (a, b, _) =
       case (a, b) of
         (TcTyVar _, TcTyVar _) | not (sameType a b) -> maybe [(a, b)] pure <$> skolemRewrite a b
+        (TcTyVar _, _) | containsType a b -> foldOnly a b
+        (_, TcTyVar _) | containsType b a -> foldOnly b a
         (TcTyVar _, _) | namesNoFixed b -> do
           family <- isTypeFamilyApplication b
           pure [(a, b) | not family]
@@ -403,6 +432,11 @@ rewritesOfGivens givens = do
         _ -> pure []
       where
         namesNoFixed ty = not (any (`tyVarOccursIn` ty) fixed)
+        -- The given @b ~ Body b P@ makes each occurrence of @Body b P@
+        -- smaller. See 'orient'.
+        foldOnly variable application = do
+          cyclic <- namesOwnFamily variable application
+          pure [(application, variable) | cyclic]
     -- As in GHC, a given between two skolems of one kind rewrites the
     -- skolem of the deeper level to the other one. A meta variable of the
     -- enclosing scope can then get the skolem of that scope as its
@@ -477,6 +511,13 @@ rewritesOfGivens givens = do
     -- ys@ and binds @t0@ to @Head ys@. A rewrite replaces each occurrence
     -- once, so the occurrence in the family argument stays as it is.
     --
+    -- When the other side is itself a family application with extra
+    -- arguments, as in @b ~ Body b P@ for @type Body b :: Type -> Type@,
+    -- both directions are rewrites. The application rewrites to the
+    -- variable, thus @Body (Body b P) P@ also becomes @b@. The opposite
+    -- direction makes a type larger, and only an unsolved wanted uses it
+    -- (see 'unfoldingRewrites'). GHC uses a cycle-breaker variable here.
+    --
     -- A given can also fix an untouchable meta variable, as @a ~ Map R
     -- Nat@ does when @a@ is the type index of a binder of the enclosing
     -- scope. As in GHC, such a given rewrites the meta variable.
@@ -486,8 +527,11 @@ rewritesOfGivens givens = do
       aUntouchable <- untouchableMeta a
       bUntouchable <- untouchableMeta b
       byLevel <- skolemRewrite a b
+      aNamesItself <- namesOwnFamily a b
+      bNamesItself <- namesOwnFamily b a
       pure $ case (a, b) of
         _ | Just rewrite <- byLevel -> [rewrite]
+        _ | aNamesItself || bNamesItself -> [(b, a), (a, b)]
         (TcMetaTv unique, _)
           | aUntouchable && unique `notElem` metasOf b -> [(a, b)]
         (_, TcMetaTv unique)
@@ -499,6 +543,17 @@ rewritesOfGivens givens = do
         _ | aIsFamily && not bIsFamily -> [(a, b)]
         _ | bIsFamily && not aIsFamily -> [(b, a)]
         _ -> []
+
+    -- Whether a variable equals a family application that contains the
+    -- variable and has more arguments than the family takes.
+    namesOwnFamily variable application =
+      case variable of
+        TcTyVar _
+          | containsType variable application -> do
+              saturated <- isTypeFamilyApplication application
+              headed <- isFamilyHeadedApplication application
+              pure (headed && not saturated)
+        _ -> pure False
 
 solveWithoutGivens :: Ct -> TcM EqResult
 solveWithoutGivens ct = case ctPred ct of

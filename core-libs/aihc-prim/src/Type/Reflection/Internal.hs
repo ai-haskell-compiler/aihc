@@ -101,13 +101,13 @@ moduleName :: Module -> String
 moduleName (Module _ name) = trNameString name
 
 tyConPackage :: TyCon -> String
-tyConPackage (TyCon modul _ _ _) = modulePackage modul
+tyConPackage (TyCon _ _ modul _ _ _) = modulePackage modul
 
 tyConModule :: TyCon -> String
-tyConModule (TyCon modul _ _ _) = moduleName modul
+tyConModule (TyCon _ _ modul _ _ _) = moduleName modul
 
 tyConName :: TyCon -> String
-tyConName (TyCon _ name _ _) = trNameString name
+tyConName (TyCon _ _ _ name _ _) = trNameString name
 
 eqTypeRep :: forall k1 k2 (a :: k1) (b :: k2). TypeRep a -> TypeRep b -> Maybe (a :~~: b)
 eqTypeRep left right =
@@ -122,8 +122,8 @@ eqSomeTypeRep (SomeTypeRep (TypeRep leftTyCon leftKinds leftArgs)) (SomeTypeRep 
     else False
 
 -- | Type constructors are compared by their qualified name. GHC compares
--- fingerprints, which aihc does not build; the name, the module and the
--- package identify a constructor just as well.
+-- fingerprints. The aihc fingerprint is only a hash, but the name, the module,
+-- and the package identify a constructor.
 --
 -- The comparisons in this module use @if@ and @case@, not '&&' and '||'.
 -- The second argument of a call of '&&' is a thunk, and a comparison of two
@@ -131,7 +131,7 @@ eqSomeTypeRep (SomeTypeRep (TypeRep leftTyCon leftKinds leftArgs)) (SomeTypeRep 
 -- compares type names at each node, and these thunks were 7 percent of
 -- the allocation of a reinstall of the text package.
 eqTyCon :: TyCon -> TyCon -> Bool
-eqTyCon (TyCon (Module leftPackage leftModule) leftName _ _) (TyCon (Module rightPackage rightModule) rightName _ _) =
+eqTyCon (TyCon _ _ (Module leftPackage leftModule) leftName _ _) (TyCon _ _ (Module rightPackage rightModule) rightName _ _) =
   if eqTrName leftName rightName
     then if eqTrName leftModule rightModule then eqTrName leftPackage rightPackage else False
     else False
@@ -179,7 +179,7 @@ sameTypeReps (left : lefts) (right : rights) =
   if eqSomeTypeRep left right then sameTypeReps lefts rights else False
 
 rnfTyCon :: TyCon -> ()
-rnfTyCon (TyCon modul name _ _) = rnfModule modul `seq` rnfTrName name
+rnfTyCon (TyCon _ _ modul name _ _) = rnfModule modul `seq` rnfTrName name
 
 rnfModule :: Module -> ()
 rnfModule (Module package name) = rnfTrName package `seq` rnfTrName name
@@ -250,7 +250,7 @@ pattern Fun a b <- (splitFun -> IsFun a b)
     Fun a b = TypeRep arrowCon [] [SomeTypeRep a, SomeTypeRep b]
 
 typeRepKind :: forall k (a :: k). TypeRep a -> TypeRep k
-typeRepKind (TypeRep (TyCon _ _ _ kind) kinds args) =
+typeRepKind (TypeRep (TyCon _ _ _ _ _ kind) kinds args) =
   case applyKinds (kindRep kinds kind) args of
     SomeTypeRep rep -> unsafeCoerce# rep
 
@@ -264,8 +264,8 @@ kindRep kinds (KindRepFun a b) =
   case (kindRep kinds a, kindRep kinds b) of
     (SomeTypeRep left, SomeTypeRep right) ->
       SomeTypeRep (TypeRep arrowCon [] [SomeTypeRep left, SomeTypeRep right] :: TypeRep ())
-kindRep kinds (KindRepTyConApp con@(TyCon _ _ arity _) args) =
-  case splitKindArguments arity (mapKinds kinds args) of
+kindRep kinds (KindRepTyConApp con@(TyCon _ _ _ _ arity _) args) =
+  case splitKindArguments (I# arity) (mapKinds kinds args) of
     (kindArguments, typeArguments) -> SomeTypeRep (TypeRep con kindArguments typeArguments :: TypeRep ())
 kindRep kinds (KindRepApp f x) =
   case (kindRep kinds f, kindRep kinds x) of
@@ -483,14 +483,9 @@ vectorElement Word64ElemRep = SomeTypeRep (typeRep :: TypeRep 'Word64ElemRep)
 vectorElement Word8ElemRep = SomeTypeRep (typeRep :: TypeRep 'Word8ElemRep)
 
 runtimeRepresentationList :: [RuntimeRep] -> SomeTypeRep
-runtimeRepresentationList values =
-  let list = typeRepTyCon (typeRep :: TypeRep [RuntimeRep])
-      element = SomeTypeRep (typeRep :: TypeRep RuntimeRep)
-      listKind = KindRepTyConApp list [KindRepVar (I# 0#)]
-      constructor name = TyCon (Module (TrNameD (tyConPackage list)) (TrNameD (tyConModule list))) (TrNameD name) (I# 1#)
-   in case values of
-        [] -> SomeTypeRep (TypeRep (constructor "[]" listKind) [element] [] :: TypeRep ())
-        x : xs -> SomeTypeRep (TypeRep (constructor ":" (KindRepFun (KindRepVar (I# 0#)) (KindRepFun listKind listKind))) [element] [runtimeRepresentation x, runtimeRepresentationList xs] :: TypeRep ())
+runtimeRepresentationList [] = SomeTypeRep (typeRep :: TypeRep ('[] :: [RuntimeRep]))
+runtimeRepresentationList (x : xs) =
+  representationNode (typeRep :: TypeRep ('(:) :: RuntimeRep -> [RuntimeRep] -> [RuntimeRep])) [runtimeRepresentation x, runtimeRepresentationList xs]
 
 -- | The 'String' order. The 'Ord' instance of 'Char' is in "GHC.Internal.Classes"
 -- of aihc-base, above this module.

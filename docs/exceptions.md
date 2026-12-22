@@ -171,13 +171,11 @@ composed from evidence for `a`, so polymorphic code can build representations
 from given dictionaries. `cast` compares complete trees and invokes the one
 trusted lifted-value `unsafeCoerce#` only after equality succeeds.
 
-A `TyCon` carries the package, the module and the name of the constructor,
-laid out as GHC's `GHC.Types.TyCon`, and two of them are equal when all three
-agree. GHC compares fingerprints instead; aihc builds none, and the qualified
-name identifies a constructor just as well. The kind arity and the kind
-representation of a `TyCon` are placeholders: `Typeable` evidence does not
-carry the kind of the constructor, and nothing in aihc reads either field
-back.
+A `TyCon` has the six fields of GHC's `GHC.Types.TyCon`. They are the two words
+of the fingerprint, the module, the name, the number of kind arguments, and the
+kind representation. Two of them are equal when the package, the module, and the
+name agree. GHC compares fingerprints instead. The aihc fingerprint is only a
+hash, thus aihc does not use it for equality.
 
 The compatible library layer provides:
 

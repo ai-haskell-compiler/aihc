@@ -42,8 +42,17 @@ import GHC.Prim.Unicode
     unicodeToTitle,
     unicodeToUpper,
   )
+import GHC.Internal.Base (Maybe (..))
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (Bool (..), (&&), (||))
+import GHC.Internal.Enum (Bounded (..), Enum (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Show (Show (..))
 import GHC.Types (Char (..))
-import Prelude
 
 -- | The Unicode general category of a character.
 -- The constructors follow the order of the Unicode categories.

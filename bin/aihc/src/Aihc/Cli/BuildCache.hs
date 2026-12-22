@@ -541,11 +541,8 @@ restoreEntry cache roots packageDirectory stampPath entry = do
 -- | Put a blob at a path of a build directory as a writable file. The file
 -- that was there is replaced in one rename.
 --
--- An entry also holds the interfaces of the modules below its unit, which
--- the backend read. Thus two units can put the same file at the same time.
--- Each call uses its own temporary file. A shared temporary name lets one
--- call remove or move the file of the other call, and the other unit then
--- compiles again.
+-- Each call uses its own temporary file. With a shared temporary name, one
+-- call can remove or move the file of a different call.
 placeFile :: FilePath -> FilePath -> IO ()
 placeFile blob destination = do
   let directory = takeDirectory destination

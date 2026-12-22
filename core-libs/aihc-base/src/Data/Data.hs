@@ -45,35 +45,53 @@ module Data.Data
   )
 where
 
-import Control.Monad (MonadPlus (..))
 import Data.Either (Either (..))
 import Data.Functor.Compose (Compose (..))
 import Data.Functor.Product (Product (..))
 import Data.Functor.Sum (Sum (..))
 import Data.Maybe (Maybe (..))
-import Data.Semigroup (Arg (..), First (..), Last (..), Max (..), Min (..), WrappedMonoid (..))
-import Data.Version (Version (..))
 import Data.Typeable
+import Data.Version (Version (..))
 import Data.Void (Void, absurd)
 import GHC.Err (errorWithoutStackTrace)
 import GHC.Float ()
+import GHC.Float (Double, Float)
 import GHC.ForeignPtr (ForeignPtr)
 import GHC.Int (Int, Int16, Int32, Int64, Int8)
+import GHC.Internal.Base (Maybe (..), Monad (..), String, const, id, (++), (.))
 import GHC.Internal.Base (Monad (..), String, const, id, otherwise)
+import GHC.Internal.Base (Monad (..), id)
+import GHC.Internal.Base (MonadPlus (..))
+import GHC.Internal.Char (Char (..))
 import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Classes (Ord (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Bool (Bool (..), otherwise)
+import GHC.Internal.Data.Either (Either (..))
+import GHC.Internal.Data.Foldable (Foldable (..))
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))
+import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.List (break, dropWhile, tail)
 import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Real (Fractional (..), Integral (..), Rational, Real (..))
+import GHC.Internal.Show (Show (..), showParen, showString, shows)
+import GHC.Internal.Text.Read (reads)
+import GHC.Internal.Word (Word (..))
 import GHC.Num.Integer (Integer)
 import GHC.Num.Natural (Natural)
 import GHC.Prim.Real (Ratio (..))
 import GHC.Ptr (Ptr)
 import GHC.Read (Read)
 import GHC.Real (Integral (..), Rational, Real (..), (%))
-import GHC.Tuple (Solo (..))
 import GHC.Show (Show (..))
+import GHC.Tuple (Solo (..))
 import GHC.Types (Bool (..), Char, Double, Float, Ordering (..), Type)
 import GHC.Word (Word, Word16, Word32, Word64, Word8)
-import Prelude (Fractional (..), break, dropWhile, length, reads, showParen, showString, shows, tail, (++), (.))
 
 -- | Generic operations on a data type.
 class (Typeable a) => Data a where
@@ -828,84 +846,6 @@ instance (Data a) => Data (ForeignPtr a) where
 -- The instances below are the instances that GHC derives. GHC gives a
 -- 'dataCast1' or a 'dataCast2' only to a type constructor of the kind
 -- @Type -> Type@ or @Type -> Type -> Type@.
-
-instance (Data a) => Data (Min a) where
-  gfoldl k z (Min x) = z Min `k` x
-  gunfold k z _ = k (z Min)
-  toConstr _ = minConstr
-  dataTypeOf _ = minDataType
-  dataCast1 f = gcast1 f
-
-minConstr :: Constr
-minConstr = mkConstr minDataType "Min" ["getMin"] Prefix
-
-minDataType :: DataType
-minDataType = mkDataType "Data.Semigroup.Min" [minConstr]
-
-instance (Data a) => Data (Max a) where
-  gfoldl k z (Max x) = z Max `k` x
-  gunfold k z _ = k (z Max)
-  toConstr _ = maxConstr
-  dataTypeOf _ = maxDataType
-  dataCast1 f = gcast1 f
-
-maxConstr :: Constr
-maxConstr = mkConstr maxDataType "Max" ["getMax"] Prefix
-
-maxDataType :: DataType
-maxDataType = mkDataType "Data.Semigroup.Max" [maxConstr]
-
-instance (Data a) => Data (First a) where
-  gfoldl k z (First x) = z First `k` x
-  gunfold k z _ = k (z First)
-  toConstr _ = firstConstr
-  dataTypeOf _ = firstDataType
-  dataCast1 f = gcast1 f
-
-firstConstr :: Constr
-firstConstr = mkConstr firstDataType "First" ["getFirst"] Prefix
-
-firstDataType :: DataType
-firstDataType = mkDataType "Data.Semigroup.First" [firstConstr]
-
-instance (Data a) => Data (Last a) where
-  gfoldl k z (Last x) = z Last `k` x
-  gunfold k z _ = k (z Last)
-  toConstr _ = lastConstr
-  dataTypeOf _ = lastDataType
-  dataCast1 f = gcast1 f
-
-lastConstr :: Constr
-lastConstr = mkConstr lastDataType "Last" ["getLast"] Prefix
-
-lastDataType :: DataType
-lastDataType = mkDataType "Data.Semigroup.Last" [lastConstr]
-
-instance (Data m) => Data (WrappedMonoid m) where
-  gfoldl k z (WrapMonoid x) = z WrapMonoid `k` x
-  gunfold k z _ = k (z WrapMonoid)
-  toConstr _ = wrapMonoidConstr
-  dataTypeOf _ = wrappedMonoidDataType
-  dataCast1 f = gcast1 f
-
-wrapMonoidConstr :: Constr
-wrapMonoidConstr = mkConstr wrappedMonoidDataType "WrapMonoid" ["unwrapMonoid"] Prefix
-
-wrappedMonoidDataType :: DataType
-wrappedMonoidDataType = mkDataType "Data.Semigroup.WrappedMonoid" [wrapMonoidConstr]
-
-instance (Data a, Data b) => Data (Arg a b) where
-  gfoldl k z (Arg a b) = z Arg `k` a `k` b
-  gunfold k z _ = k (k (z Arg))
-  toConstr _ = argConstr
-  dataTypeOf _ = argDataType
-  dataCast2 f = gcast2 f
-
-argConstr :: Constr
-argConstr = mkConstr argDataType "Arg" [] Prefix
-
-argDataType :: DataType
-argDataType = mkDataType "Data.Semigroup.Arg" [argConstr]
 
 instance Data Version where
   gfoldl k z (Version branch tags) = z Version `k` branch `k` tags

@@ -16,7 +16,8 @@ module GHC.Profiling.Eras
   )
 where
 
-import Prelude (IO, Word)
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.Word (Word (..))
 
 -- | Set the era of the next allocations.
 foreign import ccall unsafe "setUserEra"

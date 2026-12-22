@@ -58,10 +58,25 @@ data KindMode = ExactKinds | OpenKindMetas
 
 matchTypesWith :: KindMode -> [TcType] -> [TcType] -> Maybe (Map Unique TcType)
 matchTypesWith mode patterns targets
-  | length patterns /= length targets = Nothing
-  | otherwise = foldM matchOne Map.empty (zip patterns targets)
+  | sameLength patterns targets = matchPairs (matchOneWith mode) Map.empty patterns targets
+  | otherwise = Nothing
+
+-- | Whether two lists have the same length.
+sameLength :: [a] -> [b] -> Bool
+sameLength (_ : left) (_ : right) = sameLength left right
+sameLength [] [] = True
+sameLength _ _ = False
+
+-- | Match two lists of the same length from left to right. The walk makes
+-- no list of pairs, because most instance heads do not match.
+matchPairs :: (Map Unique TcType -> (TcType, TcType) -> Maybe (Map Unique TcType)) -> Map Unique TcType -> [TcType] -> [TcType] -> Maybe (Map Unique TcType)
+matchPairs matchOne = go
   where
-    matchOne = matchOneWith mode
+    go subst (pattern : patterns) (target : targets) =
+      case matchOne subst (pattern, target) of
+        Just subst' -> go subst' patterns targets
+        Nothing -> Nothing
+    go subst _ _ = Just subst
 
 matchOneWith :: KindMode -> Map Unique TcType -> (TcType, TcType) -> Maybe (Map Unique TcType)
 matchOneWith mode = matchOne
@@ -75,8 +90,11 @@ matchOneWith mode = matchOne
           | otherwise -> Nothing
     matchOne subst (TcTyConApp tc kindArgs args, TcTyConApp targetTc targetKindArgs targetArgs)
       | tc == targetTc,
-        length args == length targetArgs =
-          foldM matchOne subst ([pair | pair <- pairedKindArguments kindArgs targetKindArgs, not (openKind pair)] <> zip args targetArgs)
+        sameLength args targetArgs = do
+          subst' <- case kindArgs of
+            [] -> Just subst
+            _ -> foldM matchOne subst [pair | pair <- pairedKindArguments kindArgs targetKindArgs, not (openKind pair)]
+          matchPairs matchOne subst' args targetArgs
     matchOne subst (TcFunTy a b, TcFunTy targetA targetB) =
       matchOne subst (a, targetA) >>= \subst' -> matchOne subst' (b, targetB)
     matchOne subst (TcAppTy f a, TcAppTy targetF targetA) =
@@ -119,8 +137,8 @@ matchPredWith matchOne subst predicates =
   case predicates of
     (ClassPred tc args, ClassPred targetTc targetArgs)
       | tc == targetTc,
-        length args == length targetArgs ->
-          foldM matchOne subst (zip args targetArgs)
+        sameLength args targetArgs ->
+          matchPairs matchOne subst args targetArgs
     (EqPred left right, EqPred targetLeft targetRight) ->
       foldM matchOne subst [(left, targetLeft), (right, targetRight)]
     (IParamPred name payload, IParamPred targetName targetPayload)

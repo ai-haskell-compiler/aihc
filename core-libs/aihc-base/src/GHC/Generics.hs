@@ -69,7 +69,9 @@ module GHC.Generics
   )
 where
 
-import Control.Applicative (Alternative (..), Const (..), WrappedMonad (..), ZipList (..))
+import GHC.Internal.Base (Alternative (..))
+import GHC.Internal.Data.Functor.Const (Const (..))
+import GHC.Internal.Functor.ZipList (ZipList (..))
 import Data.Complex (Complex (..))
 import Data.Functor.Classes (Eq1 (..), Ord1 (..))
 import Data.Functor.Compose (Compose (..))
@@ -81,41 +83,29 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Monoid qualified as Monoid
 import Data.Ord (Down (..))
 import Data.Proxy (Proxy (..))
-import Data.Semigroup (Arg (..))
-import Data.Semigroup qualified as Semigroup
 import Data.Tuple (Solo (..))
 import Data.Version (Version (..))
 import Data.Void (Void)
+import GHC.Float (Double, Float)
 import GHC.IO.Exception (ExitCode (..))
+import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), Monad (..), String, flip, (<$>))
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Either (Either (..))
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Show (Show (..))
+import GHC.Internal.Word (Word (..))
 import GHC.Prim (Addr#, Char#, Double#, Float#, Int#, Word#)
 import GHC.Ptr (Ptr)
 import GHC.TypeLits (KnownNat, KnownSymbol, Nat, Symbol, natVal, symbolVal)
-import Prelude
-  ( Applicative (..),
-    Bool (..),
-    Char,
-    Double,
-    Either (..),
-    Eq (..),
-    Float,
-    Foldable (..),
-    Functor (..),
-    Int,
-    Maybe (..),
-    Monad (..),
-    Monoid (..),
-    Ord (..),
-    Ordering (..),
-    Read,
-    Semigroup (..),
-    Show (..),
-    String,
-    Traversable (..),
-    Word,
-    flip,
-    fromInteger,
-    (<$>),
-  )
 
 -- * Representation types
 
@@ -669,57 +659,6 @@ instance Generic (Solo a) where
   from (MkSolo a) = M1 (M1 (M1 (K1 a)))
   to r = MkSolo (unK1 (unM1 (unM1 (unM1 r))))
 
-instance Generic (Arg a b) where
-  type Rep (Arg a b) = D1 (MetaD "Arg" "Data.Semigroup" "base") (C1 (MetaC "Arg") (S1 MetaS (Rec0 a) :*: S1 MetaS (Rec0 b)))
-  from (Arg a b) = M1 (M1 (M1 (K1 a) :*: M1 (K1 b)))
-  to r = case unM1 (unM1 r) of
-    a :*: b -> Arg (unK1 (unM1 a)) (unK1 (unM1 b))
-
-instance Generic (Semigroup.Min a) where
-  type
-    Rep (Semigroup.Min a) =
-      D1
-        ('MetaData "Min" "Data.Semigroup" "base" 'True :: Meta)
-        (C1 ('MetaCons "Min" 'PrefixI 'True :: Meta) (S1 (MetaField "getMin") (Rec0 a)))
-  from (Semigroup.Min x) = M1 (M1 (M1 (K1 x)))
-  to r = Semigroup.Min (unK1 (unM1 (unM1 (unM1 r))))
-
-instance Generic (Semigroup.Max a) where
-  type
-    Rep (Semigroup.Max a) =
-      D1
-        ('MetaData "Max" "Data.Semigroup" "base" 'True :: Meta)
-        (C1 ('MetaCons "Max" 'PrefixI 'True :: Meta) (S1 (MetaField "getMax") (Rec0 a)))
-  from (Semigroup.Max x) = M1 (M1 (M1 (K1 x)))
-  to r = Semigroup.Max (unK1 (unM1 (unM1 (unM1 r))))
-
-instance Generic (Semigroup.First a) where
-  type
-    Rep (Semigroup.First a) =
-      D1
-        ('MetaData "First" "Data.Semigroup" "base" 'True :: Meta)
-        (C1 ('MetaCons "First" 'PrefixI 'True :: Meta) (S1 (MetaField "getFirst") (Rec0 a)))
-  from (Semigroup.First x) = M1 (M1 (M1 (K1 x)))
-  to r = Semigroup.First (unK1 (unM1 (unM1 (unM1 r))))
-
-instance Generic (Semigroup.Last a) where
-  type
-    Rep (Semigroup.Last a) =
-      D1
-        ('MetaData "Last" "Data.Semigroup" "base" 'True :: Meta)
-        (C1 ('MetaCons "Last" 'PrefixI 'True :: Meta) (S1 (MetaField "getLast") (Rec0 a)))
-  from (Semigroup.Last x) = M1 (M1 (M1 (K1 x)))
-  to r = Semigroup.Last (unK1 (unM1 (unM1 (unM1 r))))
-
-instance Generic (Semigroup.WrappedMonoid m) where
-  type
-    Rep (Semigroup.WrappedMonoid m) =
-      D1
-        ('MetaData "WrappedMonoid" "Data.Semigroup" "base" 'True :: Meta)
-        (C1 ('MetaCons "WrapMonoid" 'PrefixI 'True :: Meta) (S1 (MetaField "unwrapMonoid") (Rec0 m)))
-  from (Semigroup.WrapMonoid x) = M1 (M1 (M1 (K1 x)))
-  to r = Semigroup.WrapMonoid (unK1 (unM1 (unM1 (unM1 r))))
-
 instance Generic (Monoid.First a) where
   type
     Rep (Monoid.First a) =
@@ -894,51 +833,6 @@ instance Generic1 ((,,,,,,) a b c d e f) where
   to1 r = case unM1 (unM1 r) of
     (a :*: (b :*: c)) :*: ((d :*: e) :*: (f :*: g)) -> (unK1 (unM1 a), unK1 (unM1 b), unK1 (unM1 c), unK1 (unM1 d), unK1 (unM1 e), unK1 (unM1 f), unPar1 (unM1 g))
 
-instance Generic1 Semigroup.Min where
-  type
-    Rep1 Semigroup.Min =
-      D1
-        ('MetaData "Min" "Data.Semigroup" "base" 'True :: Meta)
-        (C1 ('MetaCons "Min" 'PrefixI 'True :: Meta) (S1 (MetaField "getMin") Par1))
-  from1 (Semigroup.Min x) = M1 (M1 (M1 (Par1 x)))
-  to1 r = Semigroup.Min (unPar1 (unM1 (unM1 (unM1 r))))
-
-instance Generic1 Semigroup.Max where
-  type
-    Rep1 Semigroup.Max =
-      D1
-        ('MetaData "Max" "Data.Semigroup" "base" 'True :: Meta)
-        (C1 ('MetaCons "Max" 'PrefixI 'True :: Meta) (S1 (MetaField "getMax") Par1))
-  from1 (Semigroup.Max x) = M1 (M1 (M1 (Par1 x)))
-  to1 r = Semigroup.Max (unPar1 (unM1 (unM1 (unM1 r))))
-
-instance Generic1 Semigroup.First where
-  type
-    Rep1 Semigroup.First =
-      D1
-        ('MetaData "First" "Data.Semigroup" "base" 'True :: Meta)
-        (C1 ('MetaCons "First" 'PrefixI 'True :: Meta) (S1 (MetaField "getFirst") Par1))
-  from1 (Semigroup.First x) = M1 (M1 (M1 (Par1 x)))
-  to1 r = Semigroup.First (unPar1 (unM1 (unM1 (unM1 r))))
-
-instance Generic1 Semigroup.Last where
-  type
-    Rep1 Semigroup.Last =
-      D1
-        ('MetaData "Last" "Data.Semigroup" "base" 'True :: Meta)
-        (C1 ('MetaCons "Last" 'PrefixI 'True :: Meta) (S1 (MetaField "getLast") Par1))
-  from1 (Semigroup.Last x) = M1 (M1 (M1 (Par1 x)))
-  to1 r = Semigroup.Last (unPar1 (unM1 (unM1 (unM1 r))))
-
-instance Generic1 Semigroup.WrappedMonoid where
-  type
-    Rep1 Semigroup.WrappedMonoid =
-      D1
-        ('MetaData "WrappedMonoid" "Data.Semigroup" "base" 'True :: Meta)
-        (C1 ('MetaCons "WrapMonoid" 'PrefixI 'True :: Meta) (S1 (MetaField "unwrapMonoid") Par1))
-  from1 (Semigroup.WrapMonoid x) = M1 (M1 (M1 (Par1 x)))
-  to1 r = Semigroup.WrapMonoid (unPar1 (unM1 (unM1 (unM1 r))))
-
 instance Generic1 Monoid.Dual where
   type
     Rep1 Monoid.Dual =
@@ -1064,30 +958,6 @@ instance Generic (Monoid.Endo a) where
         (C1 ('MetaCons "Endo" 'PrefixI 'True :: Meta) (S1 (MetaField "appEndo") (Rec0 (a -> a))))
   from (Monoid.Endo x) = M1 (M1 (M1 (K1 x)))
   to r = Monoid.Endo (unK1 (unM1 (unM1 (unM1 r))))
-
-instance Generic (WrappedMonad m a) where
-  type
-    Rep (WrappedMonad m a) =
-      D1
-        ('MetaData "WrappedMonad" "Control.Applicative" "base" 'True :: Meta)
-        (C1 ('MetaCons "WrapMonad" 'PrefixI 'True :: Meta) (S1 (MetaField "unwrapMonad") (Rec0 (m a))))
-  from (WrapMonad x) = M1 (M1 (M1 (K1 x)))
-  to r = WrapMonad (unK1 (unM1 (unM1 (unM1 r))))
-
-instance Generic1 (WrappedMonad m) where
-  type
-    Rep1 (WrappedMonad m) =
-      D1
-        ('MetaData "WrappedMonad" "Control.Applicative" "base" 'True :: Meta)
-        (C1 ('MetaCons "WrapMonad" 'PrefixI 'True :: Meta) (S1 (MetaField "unwrapMonad") (Rec1 m)))
-  from1 (WrapMonad x) = M1 (M1 (M1 (Rec1 x)))
-  to1 r = WrapMonad (unRec1 (unM1 (unM1 (unM1 r))))
-
-instance Generic1 (Arg a) where
-  type Rep1 (Arg a) = D1 (MetaD "Arg" "Data.Semigroup" "base") (C1 (MetaC "Arg") (S1 MetaS (Rec0 a) :*: S1 MetaS Par1))
-  from1 (Arg a b) = M1 (M1 (M1 (K1 a) :*: M1 (Par1 b)))
-  to1 r = case unM1 (unM1 r) of
-    a :*: b -> Arg (unK1 (unM1 a)) (unPar1 (unM1 b))
 
 instance Generic (Proxy t) where
   type Rep (Proxy t) = D1 (MetaD "Proxy" "GHC.Internal.Data.Proxy" "ghc-internal") (C1 (MetaC "Proxy") U1)
