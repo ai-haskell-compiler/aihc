@@ -1,0 +1,54 @@
+annotated:
+- |-
+  {-# LANGUAGE RankNTypes, ConstraintKinds, KindSignatures, FlexibleInstances, UndecidableInstances, FlexibleContexts #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  data Ctx (val :: Type -> Constraint) = Ctx
+       │                                 └─ type: ∀ val. (∀ a. (val a) ⇒ () → a) → Ctx val
+       └─ type: (Type → GHC.Types.Constraint) → Type
+    { useDecode :: forall a. (val a) => () -> a }
+
+  class Other a where
+  └─ class methods: other ∷ ∀ a. (Other a) ⇒ () → a
+    other :: () -> a
+
+  class V a where
+  └─ class methods: decode ∷ ∀ a. (V a) ⇒ () → a
+    decode :: () -> a
+
+  instance (Other a) => V a where
+  └─ $fVa ∷ ∀ a. (Other a) ⇒ V a
+    decode = other
+    │        └─ type: () → a; type-args: a; evidence: given Other a
+    └─ decode ∷ () → a
+
+  withValue :: Ctx V
+  withValue = Ctx { useDecode = decode }
+  │           └─ type: () → a; type-args: a; evidence: given V a
+  │           └─ type: ∀ a. (V a) ⇒ () → a
+  │           └─ type: (∀ a. (V a) ⇒ () → a) → Ctx V; type-args: V
+  └─ type: Ctx V
+extensions: []
+modules:
+- |
+  {-# LANGUAGE RankNTypes, ConstraintKinds, KindSignatures, FlexibleInstances, UndecidableInstances, FlexibleContexts #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  data Ctx (val :: Type -> Constraint) = Ctx
+    { useDecode :: forall a. (val a) => () -> a }
+
+  class Other a where
+    other :: () -> a
+
+  class V a where
+    decode :: () -> a
+
+  instance (Other a) => V a where
+    decode = other
+
+  withValue :: Ctx V
+  withValue = Ctx { useDecode = decode }
+reason: The expected type Ctx V gives val before the check of the field. The given V a of the field type then solves the wanted of decode, and the instance is not used, as in GHC.
+status: pass

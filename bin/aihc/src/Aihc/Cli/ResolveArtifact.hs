@@ -88,6 +88,7 @@ encodeEntry entry =
     ExportAssociatedTypes name members -> cborArray 3 <> cborWord 5 <> cborText name <> encodeTextList members
     ExportFixity name fixity -> cborArray 3 <> cborWord 6 <> cborText name <> encodeFixity fixity
     ExportMethodClass method resolvedClass -> cborArray 3 <> cborWord 7 <> encodeEntity method <> encodeEntity resolvedClass
+    ExportTypeFixity name fixity -> cborArray 3 <> cborWord 8 <> cborText name <> encodeFixity fixity
 
 getEntry :: Get.Get ExportEntry
 getEntry = do
@@ -102,6 +103,7 @@ getEntry = do
     5 -> ExportAssociatedTypes <$!> getText <*> getTextList
     6 -> ExportFixity <$!> getText <*> getFixity
     7 -> ExportMethodClass <$!> getEntity <*> getEntity
+    8 -> ExportTypeFixity <$!> getText <*> getFixity
     _ -> fail "unsupported export entry"
 
 encodeEntity :: Entity -> Builder.Builder

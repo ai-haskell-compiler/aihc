@@ -20,8 +20,8 @@ annotated:
   │        └─ type: Nat
   └─ type: Nat → Nat → Nat
     if
+    └─ type: Nat
       | isZero n -> Z
-      └─ type: Nat
       | isZero m, S k <- n -> k
                   │ └─ type: Nat
                   └─ type: Nat

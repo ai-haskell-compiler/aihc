@@ -3205,7 +3205,7 @@ localCandidateEnv env binder rhs body
       env
         { spInline = Map.insert name (Candidate rhs (if reducing then SitesReducing else SitesUnconditional) False guidance) (spInline env),
           spLocalCandidates = Map.insert name mentioned (spLocalCandidates env),
-          spCandidateUsers = Set.foldl' (\users free -> MonoidMap.adjust (Set.insert name) free users) (spCandidateUsers env) mentioned
+          spCandidateUsers = addLocalUsers [name] rhs (spCandidateUsers env)
         }
   | otherwise = env
   where
@@ -3374,7 +3374,7 @@ shadowNames names env
     -- under the binder. See 'spLocalUsers'.
     !locals
       | Map.null (spLocals env) = spLocals env
-      | otherwise = List.foldl' (flip Map.delete) (spLocals env) (names <> concatMap (\name -> Set.toList (MonoidMap.get name (spLocalUsers env))) names)
+      | otherwise = List.foldl' (\current name -> Set.foldl' (flip Map.delete) (Map.delete name current) (MonoidMap.get name (spLocalUsers env))) (spLocals env) names
     !localArities = List.foldl' (flip Map.delete) (spLocalArities env) names
     -- A partial application that one of the names binds again, or that
     -- mentions one of them, is not the one in scope.
@@ -3410,8 +3410,18 @@ withLocal :: Name -> Expr -> Simpl -> Simpl
 withLocal name application env =
   env
     { spLocals = Map.insert name application (spLocals env),
-      spLocalUsers = Set.foldl' (\users free -> MonoidMap.adjust (Set.insert name) free users) (spLocalUsers env) (exprFreeNames application)
+      spLocalUsers = addLocalUsers [name] application (spLocalUsers env)
     }
+
+-- | Record the names that hold an application, for each free name of the
+-- application. No binder binds the name of a constructor, so such a name
+-- needs no entry. See 'spLocalUsers'.
+addLocalUsers :: [Name] -> Expr -> MonoidMap Name (Set Name) -> MonoidMap Name (Set Name)
+addLocalUsers names application users0 = Set.foldl' add users0 (exprFreeNames application)
+  where
+    add users free
+      | isConstructorName free = users
+      | otherwise = MonoidMap.adjust (\current -> List.foldl' (flip Set.insert) current names) free users
 
 -- | Record that the binders of an unlifted type hold values: such a value
 -- is never a thunk. A case with one default alternative on such a binder
@@ -3488,6 +3498,10 @@ data AltContext = AltContext
     altMatched :: Set AltCon,
     -- | The alternatives as the facts use them.
     altFacts :: Facts.CaseAlternatives,
+    -- | Whether the choice of an alternative can teach a fact.
+    altTeaches :: Bool,
+    -- | The arguments of the type of the scrutinee.
+    altTypeArguments :: Maybe [Type],
     -- | The weights of the code in an alternative. See 'continuationEnv'.
     altContinuation :: Simpl
   }
@@ -3500,9 +3514,13 @@ altContext env scrutinee binder alternatives =
       altScrutinee = scrutinee,
       altCaseBinder = binder,
       altMatched = Set.fromList [altCon alt | alt <- alternatives, altCon alt /= AltDefault],
-      altFacts = Facts.caseAlternatives (map altCon alternatives),
+      altFacts = facts,
+      altTeaches = Facts.alternativesTeach scrutinee facts,
+      altTypeArguments = snd . typeSpine . reduceType (spEnv env) <$> (binderType <$> binder <|> tailType env scrutinee),
       altContinuation = continuationEnv env (inlineTailLeaves (spEnv env) scrutinee) (map altRhs alternatives)
     }
+  where
+    facts = Facts.caseAlternatives (map altCon alternatives)
 
 -- | The environment inside an alternative: its type binders are in scope,
 -- and in a constructor alternative the case binder is that constructor
@@ -3522,9 +3540,9 @@ alternativeEnvIn context alternative =
     { spEnv = types,
       spExcluded = exclusions,
       spFacts = facts,
-      spLocals = spLocals located,
-      spLocalUsers = spLocalUsers located,
-      spEvaluated = List.foldl' (flip Set.insert) (spEvaluated env) (map binderName (foldr (:) [] binder) <> maybe [] pure scrutineeName <> strictBinders <> unliftedBinders),
+      spLocals = locals,
+      spLocalUsers = localUsers,
+      spEvaluated = evaluate unliftedBinders (evaluate strictBinders (evaluate scrutineeName (evaluate (binderName <$> binder) (spEvaluated env)))),
       -- The CPS conversion copies a small alternative into each tail leaf
       -- of the scrutinee. See 'continuationEnv'.
       spWeight = spWeight continuation,
@@ -3540,16 +3558,23 @@ alternativeEnvIn context alternative =
     !types = extendBinders (spEnv env) allBinders
     -- The binders of an unlifted type hold values. See 'markUnlifted'.
     unliftedBinders = [binderName field | field <- altBinders alternative, not (isLiftedBinder types field)]
-    located =
-      case known of
-        Just application ->
-          maybe id (\named -> withLocal (binderName named) application) binder
-            . maybe id (\name -> withLocal name (List.foldl' (\body co -> ExCast body (coSym co)) application (reverse scrutineeCasts))) scrutineeName
-            $ env
-        Nothing -> env
+    evaluate :: (Foldable t) => t Name -> Set Name -> Set Name
+    evaluate names current = List.foldl' (flip Set.insert) current names
+    -- The case binder and the scrutinee variable hold the application. The
+    -- casts do not change its free value names.
+    (locals, localUsers) =
+      case holders of
+        _ : _
+          | Just application <- known ->
+              let scrutineeLocal = maybe id (\name -> Map.insert name (List.foldl' (\body co -> ExCast body (coSym co)) application (reverse scrutineeCasts))) scrutineeName
+                  binderLocal = maybe id (\named -> Map.insert (binderName named) application) binder
+               in (binderLocal (scrutineeLocal (spLocals env)), addLocalUsers holders application (spLocalUsers env))
+        _ -> (spLocals env, spLocalUsers env)
+    holders = foldr (:) (foldr ((:) . binderName) [] binder) scrutineeName
     -- A fact about the scrutinee holds inside the alternative only when
     -- no binder of the alternative binds a name of the scrutinee again.
     facts
+      | not (altTeaches context) = spFacts env
       | exprMentionsAny (Set.fromList (map binderName (foldr (:) [] binder <> altBinders alternative))) scrutinee = spFacts env
       | otherwise = learnAlternative scrutinee (binderName <$> binder) (altFacts context) (altCon alternative) (spFacts env)
     exclusions
@@ -3562,7 +3587,7 @@ alternativeEnvIn context alternative =
       | otherwise = spExcluded env
     known =
       case altCon alternative of
-        AltData con -> (binderType <$> binder <|> tailType env scrutinee) >>= \ty -> constructorApplication (spEnv env) con ty alternative
+        AltData con -> altTypeArguments context >>= \arguments -> constructorApplication (spEnv env) con arguments alternative
         _ -> Nothing
     (scrutineeCore, scrutineeCasts) = peelCasts scrutinee
     scrutineeName =
@@ -3586,16 +3611,15 @@ peelCasts expr =
     _ -> (expr, [])
 
 -- | The constructor application that an alternative matches: the
--- constructor at the type of the scrutinee, applied to the type binders
+-- constructor at the type arguments of the scrutinee, applied to the type binders
 -- and the field binders of the alternative. Each type argument of the
 -- constructor is either fixed by the scrutinee type or bound by the
 -- alternative, or the application is unknown.
-constructorApplication :: TypeEnv -> Name -> Type -> Alt -> Maybe Expr
-constructorApplication env con scrutineeType alternative = do
+constructorApplication :: TypeEnv -> Name -> [Type] -> Alt -> Maybe Expr
+constructorApplication env con scrutineeArgs alternative = do
   conType <- lookupHeaderType env con
   let (foralls, result) = splitForAlls env conType
       (_, resultArgs) = typeSpine (reduceType env result)
-      (_, scrutineeArgs) = typeSpine (reduceType env scrutineeType)
   if length resultArgs /= length scrutineeArgs then Nothing else Just ()
   let fixed = Map.fromList [(name, ty) | (TyVar name, ty) <- zip resultArgs scrutineeArgs]
   typeArgs <- fill foralls (altTypeBinders alternative) fixed
@@ -8247,7 +8271,10 @@ callArityAnalysis credit0 inside0 expr0 =
     -- the same answers as a map over the uses of each lambda body.
     go !credit !inside !depth expr acc@(Acc uses credits) =
       case expr of
-        ExVar name -> Acc (addUse name (Use credit 1 depth) uses) credits
+        -- No reader asks for the uses of a constructor.
+        ExVar name
+          | isConstructorName name -> acc
+          | otherwise -> Acc (addUse name (Use credit 1 depth) uses) credits
         ExLit {} -> acc
         ExCoercion coercion -> coercionUses depth coercion acc
         ExApp function argument -> go 0 False depth argument (go (credit + 1) inside depth function acc)

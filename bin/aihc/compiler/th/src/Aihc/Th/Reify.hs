@@ -924,7 +924,9 @@ list = foldr (\element rest -> node "(:)" [element, rest]) (node "[]" [])
 -- 'Nothing'. The exports only have the fixities of the exported names.
 exportedFixity :: Exports -> GlobalName -> Maybe OperatorFixity
 exportedFixity exports global =
-  listToMaybe [fixity | ExportFixity name fixity <- exportsEntries exports, name == globalNameText global]
+  listToMaybe $ case globalNameNamespace global of
+    ResolutionNamespaceType -> [fixity | ExportTypeFixity name fixity <- exportsEntries exports, name == globalNameText global]
+    _ -> [fixity | ExportFixity name fixity <- exportsEntries exports, name == globalNameText global]
 
 -- | The tree of the @Maybe Fixity@ reply of @reifyFixity@.
 fixityTree :: Maybe OperatorFixity -> Tree

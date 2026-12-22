@@ -1,0 +1,60 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, DataKinds, KindSignatures #-}
+  module Test where
+  data Nat = Z
+       │     └─ type: Nat
+       └─ type: Type
+  data R = Res | Unres
+       │   │     └─ type: R
+       │   └─ type: R
+       └─ type: Type
+  data B (a :: R) where
+       └─ type: R → Type
+    BU :: Nat -> B 'Unres
+    └─ type: ∀ a. (a ~ 'Unres) ⇒ Nat → B a
+  data T (a :: R) where
+       └─ type: R → Type
+    TB :: B a -> T a
+    └─ type: ∀ a. B a → T a
+    TV :: Nat -> T 'Unres
+    └─ type: ∀ a. (a ~ 'Unres) ⇒ Nat → T a
+  bi :: B 'Unres -> Nat
+  bi (BU n) = n
+  │   │  └─ type: Nat
+  │   └─ type: Nat → B 'Unres; type-args: 'Unres; evidence: given 'Unres ~ 'Unres
+  └─ type: B 'Unres → Nat
+  top :: T 'Unres -> Nat
+  top a = go a
+  │   └─ type: T 'Unres
+  └─ type: T 'Unres → Nat
+    where
+      go (TB b) = bi b
+      │   │  └─ type: B 'Unres
+      │   └─ type: T 'Unres
+      └─ type: T 'Unres → Nat
+      go (TV k) = k
+      │   │  └─ type: Nat
+      │   └─ type: Nat → T 'Unres; type-args: 'Unres; evidence: given 'Unres ~ 'Unres
+      └─ type: T 'Unres → Nat
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, KindSignatures #-}
+  module Test where
+  data Nat = Z
+  data R = Res | Unres
+  data B (a :: R) where
+    BU :: Nat -> B 'Unres
+  data T (a :: R) where
+    TB :: B a -> T a
+    TV :: Nat -> T 'Unres
+  bi :: B 'Unres -> Nat
+  bi (BU n) = n
+  top :: T 'Unres -> Nat
+  top a = go a
+    where
+      go (TB b) = bi b
+      go (TV k) = k
+reason: The local binder go has no signature. The first equation fixes the index of its argument type. The equality between that type and the result type of TV is solved outside the branch of TV, as in GHC. Thus the given of TV does not prove it, and no type variable stays open.
+status: pass

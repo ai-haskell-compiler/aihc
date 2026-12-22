@@ -110,8 +110,8 @@
           },
           "kind": "class",
           "location": {
-            "end_column": 6,
-            "end_line": 22,
+            "end_column": 21,
+            "end_line": 19,
             "file": "src/Layout.hs",
             "start_column": 1,
             "start_line": 15
@@ -567,8 +567,8 @@
             },
             "kind": "class",
             "location": {
-              "end_column": 6,
-              "end_line": 22,
+              "end_column": 21,
+              "end_line": 19,
               "file": "src/Layout.hs",
               "start_column": 1,
               "start_line": 15
