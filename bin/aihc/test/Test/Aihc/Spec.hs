@@ -68,6 +68,7 @@ import System.Directory
     doesDirectoryExist,
     doesFileExist,
     emptyPermissions,
+    findExecutable,
     getCurrentDirectory,
     getModificationTime,
     getTemporaryDirectory,
@@ -205,6 +206,7 @@ tests =
                        testCase "runs the finalizer of a weak pointer after its key dies" (test_buildWeakPointers coreStore),
                        testCase "ends an STM wait at a commit of a variable that the transaction read" (test_buildStmSelectiveWake coreStore),
                        testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
+                       testCase "uses LLD unless a package selects a linker" (test_buildLinker coreStore),
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
@@ -3546,6 +3548,46 @@ test_buildCxxSources getStore = do
     (linkedStatus, linkedStdout, _) <- readProcessWithExitCode linked [] ""
     assertEqual "linked executable exit status" ExitSuccess linkedStatus
     assertEqual "linked executable stdout" "55\n42\n" linkedStdout
+
+-- | An ELF link uses LLD when @ld.lld@ is on the path. A linker that the
+-- @ld-options@ of the executable select has priority. LLD writes its name
+-- into the executable, and GNU ld does not. The second build changes only
+-- the options, so it also shows that the link does not keep the executable of
+-- the other linker.
+test_buildLinker :: IO SeedStore -> Assertion
+test_buildLinker getStore
+  | System.Info.os == "darwin" = pure ()
+  | otherwise =
+      withBuildPackageSandbox getStore "aihc-build-linker" $ \sandbox buildRoot options -> do
+        let source = sandboxRoot sandbox </> "package"
+            hello = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin" </> "hello"
+            linkedByLld extra = do
+              writeFile
+                (source </> "hello.cabal")
+                ( unlines
+                    ( [ "cabal-version: 3.0",
+                        "name: hello",
+                        "version: 0.1.0.0",
+                        "build-type: Simple",
+                        "executable hello",
+                        "  main-is: Hello.hs",
+                        "  build-depends: base",
+                        "  default-language: Haskell2010"
+                      ]
+                        <> extra
+                    )
+                )
+              _ <- build options {buildInput = source}
+              output <- readProcess hello [] ""
+              assertEqual "the output of the executable" "hello\n" output
+              BS.isInfixOf "Linker: LLD" <$> BS.readFile hello
+        createDirectoryIfMissing True source
+        writeFile (source </> "Hello.hs") "module Main (main) where\n\nmain :: IO ()\nmain = putStrLn \"hello\"\n"
+        available <- isJust <$> findExecutable "ld.lld"
+        automatic <- linkedByLld []
+        assertEqual "LLD links the executable when it is on the path" available automatic
+        selected <- linkedByLld ["  ld-options: -fuse-ld=ld"]
+        assertBool "the linker of the package links the executable" (not selected)
 
 -- A package that names a C archive in @extra-libraries@ and
 -- @extra-lib-dirs@ records the link arguments in its manifest, and an
