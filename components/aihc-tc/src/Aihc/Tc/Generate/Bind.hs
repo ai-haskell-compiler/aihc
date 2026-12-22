@@ -32,7 +32,7 @@ import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs
 import Aihc.Tc.Kind (closedDataKind, deferKindMetas, explicitForallNames, hasExtraConstraintsWildcard, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), implicationResiduals, solveConstraints, solveTree)
-import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, solveDictWithGivens)
+import Aihc.Tc.Solve.Dict (DictResult (..), couldMatchLater, reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon)
 import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassEqualities)
@@ -1119,10 +1119,18 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
     -- A chain of instance contexts is short. The limit stops a chain
     -- that does not end.
     reductionFuel = 20 :: Int
+    -- A given of the enclosing scope that can match the wanted after its
+    -- meta variables get types solves the wanted later. As in GHC, an
+    -- instance does not reduce such a wanted. In @f x = x < n where n =
+    -- intVal p@ with the given @K a n@, the wanted @K a0 n@ waits for
+    -- @a0 := a@. The instance @(S a, L a n) => K a n@ must not replace it
+    -- with @S a0@ and @L a0 n@.
     simplifyByInstances fuel ct =
       case ctPred ct of
-        ClassPred {} | fuel > 0, not (null (predKindedMetaVars (ctPred ct))) -> do
-          reduced <- reduceByInstance ct
+        ClassPred className arguments | fuel > 0, not (null (predKindedMetaVars (ctPred ct))) -> do
+          givens <- mapM zonkPred =<< getGivenPredicates
+          let waitsForGiven = or [couldMatchLater givenArguments arguments | ClassPred givenClass givenArguments <- givens, givenClass == className]
+          reduced <- if waitsForGiven then pure Nothing else reduceByInstance ct
           case reduced of
             Just parts -> concat <$> (mapM zonkCtPred parts >>= mapM (simplifyByInstances (fuel - 1)))
             Nothing -> pure [ct]

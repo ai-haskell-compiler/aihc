@@ -8,6 +8,7 @@
 -- declarations.
 module Aihc.Tc.Solve.Dict
   ( solveDict,
+    couldMatchLater,
     solveDictWithGivens,
     DictResult (..),
     callStackOrigin,
