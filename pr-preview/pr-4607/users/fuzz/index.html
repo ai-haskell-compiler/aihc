@@ -1788,8 +1788,11 @@ A program that uses the time, a thread, or a random number can also give a diffe
 <p><strong>Edges.</strong>
 The code counts at the entry of each function and at each alternative of a <code>case</code>.
 An edge is a pair of two such places that the program used one after the other.
-A map of 262,144 counters has one byte for each edge.
-Two edges can have the same counter, but this is rare.</p>
+A map of 1,048,576 counters has one byte for each edge.
+Two edges can have the same counter.
+The fuzzer then cannot see the difference between them, and it does not keep an input that only finds the second edge.
+The number of these edges increases with the used part of the map, which the progress shows.
+When 8% of the map is in use, approximately 4% of the edges are hidden in this way.</p>
 <p><strong>Buckets.</strong>
 The fuzzer puts each count into one of eight buckets: 1, 2, 3, 4 to 7, 8 to 15, 16 to 31, 32 to 127, and 128 or more.
 An input is novel when an edge has a bucket that the edge did not have before.
