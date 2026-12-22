@@ -138,7 +138,8 @@ data PackagePlan = PackagePlan
     planRevision :: !(Maybe Int),
     -- | The flags the solver decided. Every other flag takes its default.
     planFlags :: !FlagAssignment,
-    -- | Its sub-libraries that other packages of the plan depend on.
+    -- | Its sub-libraries that other packages of the plan or its selected
+    -- test suites depend on.
     planSubLibraries :: !(Set.Set Text),
     planDependencyPlans :: ![PackagePlan],
     -- | The executables that the library runs while it builds, from its

@@ -3929,8 +3929,9 @@ packageFlagsKey inputs =
         )
     )
 
--- | The sub-libraries that other packages of the plan depend on, so that a
--- package built with one of them and without it are two store entries. A
+-- | The sub-libraries that other packages of the plan or the selected test
+-- suites of the package depend on, so that a package built with one of them
+-- and without it are two store entries. A
 -- package without such a sub-library adds nothing to its key.
 packageSubLibrariesKey :: PackageInputs -> [Text]
 packageSubLibrariesKey inputs =

@@ -234,13 +234,12 @@ selectedExecutableTrees stanzas gpd =
     maybe True (Set.member name) (stanzasExecutables stanzas)
   ]
 
--- | The trees of the test suites of a package.
-testSuiteTrees :: Package -> [Conditional BuildInfo]
-testSuiteTrees gpd = [tree | Component (TestSuite _) tree <- packageComponents gpd]
-
--- | The trees of the benchmarks of a package.
-benchmarkTrees :: Package -> [Conditional BuildInfo]
-benchmarkTrees gpd = [tree | Component (Benchmark _) tree <- packageComponents gpd]
+-- | The test suites and the benchmarks of a root package that its stanzas
+-- select.
+selectedTestTrees :: Stanzas -> Package -> [Conditional BuildInfo]
+selectedTestTrees stanzas gpd =
+  [tree | stanzasTests stanzas, Component (TestSuite _) tree <- packageComponents gpd]
+    <> [tree | stanzasBenchmarks stanzas, Component (Benchmark _) tree <- packageComponents gpd]
 
 -- | A restriction from the command line, or from the lock file when the
 -- lock is being kept.
@@ -284,8 +283,8 @@ data SolverConfig = SolverConfig
     -- the host.
     configPkgConfigModules :: !(Maybe (Set String)),
     -- | The sub-libraries of each package that other packages of the plan
-    -- depend on. Their dependencies are dependencies of the package. A
-    -- caller gives an empty map, and 'solve' and 'verifySolution' fill it.
+    -- or the selected test suites of the package depend on. Their
+    -- dependencies are dependencies of the package. A caller gives an empty map, and 'solve' and 'verifySolution' fill it.
     configSubLibraries :: !(MonoidMap PackageName (Set Text)),
     -- | Give up after this many conflicts. A normal solve resolves a few
     -- conflicts at most, so the limit is a guard against a search that
@@ -305,9 +304,11 @@ data Assignment = Assignment
     -- must satisfy.
     assignmentDependencies :: !(Map PackageName VersionRange),
     -- | The sub-libraries of other packages that it depends on, after
-    -- aliasing.
+    -- aliasing. For a root, also its own sub-libraries that its selected
+    -- test suites depend on.
     assignmentUsedSubLibraries :: !(MonoidMap PackageName (Set Text)),
-    -- | Its sub-libraries that other packages of the plan depend on.
+    -- | Its sub-libraries that other packages of the plan or its selected
+    -- test suites depend on.
     assignmentSubLibraries :: !(Set Text)
   }
   deriving (Eq, Show)
@@ -1450,8 +1451,7 @@ searchableFlags _ root gpd =
         ( map guardingFlags (allLibraryTrees gpd)
             <> concat
               [ map guardingFlags (selectedExecutableTrees stanzas gpd)
-                  <> [guardingFlags tree | stanzasTests stanzas, tree <- testSuiteTrees gpd]
-                  <> [guardingFlags tree | stanzasBenchmarks stanzas, tree <- benchmarkTrees gpd]
+                  <> map guardingFlags (selectedTestTrees stanzas gpd)
               | Just stanzas <- [root]
               ]
         )
@@ -1527,7 +1527,8 @@ allLibraryTrees gpd = [tree | Component (Library _) tree <- packageComponents gp
 -- | The build infos of the components that contribute dependencies under
 -- one flag assignment: the buildable libraries that an install builds, and for a root package its
 -- executables and requested stanzas as well. The set gives the
--- sub-libraries that other packages of the plan depend on.
+-- sub-libraries that other packages of the plan or the selected test
+-- suites of the package depend on.
 contributingBuildInfos :: (OS, Arch) -> FlagAssignment -> Set Text -> Maybe Stanzas -> Package -> [BuildInfo]
 contributingBuildInfos platform flags demanded root gpd =
   map snd (taggedBuildInfos platform flags demanded root gpd)
@@ -1541,8 +1542,7 @@ taggedBuildInfos (os, arch) flags demanded root gpd =
     ( [(True, merged tree) | (_, tree) <- installedLibraryTrees evalCond demanded gpd]
         <> concat
           [ map ((False,) . merged) (selectedExecutableTrees stanzas gpd)
-              <> [(False, merged tree) | stanzasTests stanzas, tree <- testSuiteTrees gpd]
-              <> [(False, merged tree) | stanzasBenchmarks stanzas, tree <- benchmarkTrees gpd]
+              <> map ((False,) . merged) (selectedTestTrees stanzas gpd)
           | Just stanzas <- [root]
           ]
     )
@@ -1593,7 +1593,10 @@ candidateDependencies platform aliases unbounded flags demanded root gpd =
     ghcPrim = mkPackageName "ghc-prim"
 
 -- | The sub-libraries of other packages that a candidate depends on under
--- one flag assignment, after aliasing.
+-- one flag assignment, after aliasing. For a root, these are also its own
+-- sub-libraries that its selected test suites and benchmarks depend on.
+-- 'installedLibraryTrees' finds the own sub-libraries that the main library
+-- and the executables use, so they are not here.
 usedSubLibraries :: (OS, Arch) -> Map PackageName PackageName -> FlagAssignment -> Set Text -> Maybe Stanzas -> Package -> MonoidMap PackageName (Set Text)
 usedSubLibraries platform aliases flags demanded root gpd =
   MonoidMap.fromList
@@ -1605,11 +1608,23 @@ usedSubLibraries platform aliases flags demanded root gpd =
       resolved /= self,
       NamedLibrary library <- NE.toList libraries
     ]
+    <> MonoidMap.fromList
+      [ (self, Set.singleton library)
+      | Just stanzas <- [root],
+        tree <- selectedTestTrees stanzas gpd,
+        let build = collectMergedBuildInfo evalCond tree,
+        isBuildable build,
+        Dependency packageName _ libraries <- dependencies build,
+        mkPackageName (T.unpack packageName) == packageNameOf gpd,
+        NamedLibrary library <- NE.toList libraries
+      ]
   where
+    (os, arch) = platform
+    evalCond = conditionEvaluatorIn (BuildContext os arch flags demanded) gpd
     self = fromMaybe (packageNameOf gpd) (Map.lookup (packageNameOf gpd) aliases)
 
 -- | The sub-libraries of a package that the configuration says other
--- packages depend on.
+-- packages or the selected test suites of the package depend on.
 demandedSubLibraries :: SolverConfig -> PackageName -> Set Text
 demandedSubLibraries config name = MonoidMap.get name (configSubLibraries config)
 
