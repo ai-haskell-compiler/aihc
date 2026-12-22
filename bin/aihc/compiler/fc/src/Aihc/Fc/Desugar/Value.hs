@@ -131,7 +131,7 @@ import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, mapAndUnzipM, mfilter, unless, when, zipWithM)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT, gets, modify', runStateT)
+import Control.Monad.Trans.State.Strict (StateT, gets, mapStateT, modify', runStateT)
 import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isAlphaNum, isDigit, isUpper)
@@ -9205,6 +9205,11 @@ convertNestedCached nested expectedKind ty =
 -- environment do not change its conversion when they are empty. Thus the
 -- table is used only when the unresolved kind variables and the given
 -- kinds are empty.
+--
+-- An application of a type constructor converts each argument through the
+-- table. An open type, as @(f :+: g) p@ in a derived 'Generic', can have
+-- large closed arguments. The desugarer meets each of these arguments
+-- again as the type of a smaller part.
 convertCached :: Bool -> Maybe TcType -> TcType -> (ConvertEnv -> Either String Type) -> (String -> String) -> ValueM Type
 convertCached nested expectedKind ty convert describe = do
   env <- gets vsConvertEnv
@@ -9214,6 +9219,13 @@ convertCached nested expectedKind ty convert describe = do
         case convert env of
           Left message -> failValue (describe message)
           Right converted -> pure converted
+      runShared =
+        case plainTyConApplication env ty of
+          Just (tyCon, arguments) -> mapStateT (either (Left . describe) Right) $ do
+            kinds <- liftEither (visibleArgumentKinds env tyCon arguments expectedKind)
+            converted <- zipWithM (convertNestedCached True) (map Just kinds <> repeat Nothing) arguments
+            liftEither (applyConvertedArguments env expectedKind tyCon arguments converted)
+          Nothing -> run
   if not usable
     then run
     else do
@@ -9221,7 +9233,7 @@ convertCached nested expectedKind ty convert describe = do
       case known of
         Just converted -> pure converted
         Nothing -> do
-          converted <- run
+          converted <- runShared
           when (closedType ty && all closedType expectedKind) $
             modify' (\state -> state {vsClosedTypes = Map.insert key converted (vsClosedTypes state)})
           pure converted
