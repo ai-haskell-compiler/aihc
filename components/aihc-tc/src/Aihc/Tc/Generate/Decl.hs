@@ -5408,9 +5408,26 @@ registerClassDecl origin classDecl = do
   -- k -> Type) where type R f :: k -> Type@, the @k@ of @f@ is the @k@ of
   -- the signature. A provisional kind with binders is the scheme of the
   -- signature (see 'convertStandaloneKindSignatures').
-  signatureBinders <- signatureKindBinders <$> lookupTyConByIdentity classTyCon
-  kindParams <- map (signatureKindParam signatureBinders) <$> implicitBinderKindParams params
+  provisional <- lookupTyConByIdentity classTyCon
+  let signatureBinders = signatureKindBinders provisional
+  implicitParams <- map (signatureKindParam signatureBinders) <$> implicitBinderKindParams params
+  -- The kind variables of a standalone kind signature are parameters of
+  -- the class in the order of the signature, also when no binder names
+  -- them. In @type C :: forall kw kt. (kw -> Constraint) -> (kt -> kw) ->
+  -- Constraint@ and @class C c w@, a method has the type @forall kw kt c
+  -- w. ...@, and a visible type application gives @kw@ first, as in GHC.
+  let signatureParams = case tciKindScheme <$> provisional of
+        Just (ForAll binders _ _) -> [ParamInfo (tvName binder) binder (tvKind binder) | binder <- binders]
+        Nothing -> []
+      kindParams =
+        signatureParams
+          <> [param | param <- implicitParams, tvUnique (paramTyVar param) `notElem` map (tvUnique . paramTyVar) signatureParams]
   paramInfos <- makeParamEnvWith (paramKindEnv kindParams) params
+  -- The signature gives the kind of each parameter.
+  case tciKindScheme <$> provisional of
+    Just (ForAll (_ : _) _ body) ->
+      zipWithM_ unifyKinds (takeVisibleArgumentKinds (length params) body) (map paramKind paramInfos)
+    _ -> pure ()
   let kindEnv = paramKindEnv kindParams
       paramTyVars = map paramTyVar paramInfos
       allClassTyVars = map paramTyVar kindParams <> paramTyVars
