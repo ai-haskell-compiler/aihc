@@ -106,6 +106,7 @@ nav:
       - Shared build cache: users/build-cache.md
       - Foreign callbacks: users/callbacks.md
       - Program coverage: users/coverage.md
+      - Fuzz a program: users/fuzz.md
       - Performance:
           - Profiling: users/profiling.md
           - Ticky counters: users/ticky-counters.md

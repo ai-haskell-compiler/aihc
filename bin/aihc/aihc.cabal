@@ -208,6 +208,16 @@ flag pretty-ui
   default: True
   manual: True
 
+flag fuzz
+  description:
+    Add the command @aihc fuzz@ to the executable. The command is a
+    coverage-guided fuzzer for Haskell programs. Without this flag, the
+    executable does not depend on the fuzz library. The bootstrap of aihc
+    can turn the flag off.
+
+  default: True
+  manual: True
+
 library
   exposed-modules:
     Aihc.Amd64.Assemble
@@ -637,12 +647,51 @@ library package-plan
   else
     hs-source-dirs: libs/package-plan/src-not-embedded
 
+-- The fuzz library holds the command @aihc fuzz@ and the fuzzer: the
+-- mutations, the corpus, and the control of the program. The runtime and the
+-- Lir lowering hold the edge counters.
+library fuzz
+  exposed-modules:
+    Aihc.Cli.Fuzz
+    Aihc.Fuzz.Corpus
+    Aihc.Fuzz.Coverage
+    Aihc.Fuzz.Dictionary
+    Aihc.Fuzz.Engine
+    Aihc.Fuzz.Mutate
+    Aihc.Fuzz.Random
+    Aihc.Fuzz.Target
+
+  hs-source-dirs: libs/fuzz/src
+  build-depends:
+    aihc,
+    async >=2.2 && <3,
+    base >=4.20 && <4.23,
+    bytestring >=0.10.8 && <0.13,
+    containers >=0.5 && <0.9,
+    cryptohash-sha256 >=0.11 && <0.12,
+    directory >=1.2.3 && <1.5,
+    filepath >=1.3.0.1 && <1.6,
+    optparse-applicative >=0.16 && <0.20,
+    primitive >=0.9 && <0.10,
+    process >=1.6 && <1.8,
+    time >=1.9 && <2,
+    transformers >=0.5.6 && <0.7,
+    unix >=2.7 && <2.9,
+
+  ghc-options: -Wall
+  default-language: GHC2021
+
 executable aihc
   main-is: Main.hs
-  hs-source-dirs: exe
   build-depends:
     aihc,
     base >=4.20 && <4.23,
+
+  if flag(fuzz)
+    hs-source-dirs: exe-fuzz
+    build-depends: aihc:fuzz
+  else
+    hs-source-dirs: exe
 
   ghc-options:
     -Wall
@@ -692,6 +741,7 @@ test-suite spec
     Aihc.Testing.SchedulerProgram
     FcGolden
     GrinGolden
+    Test.Aihc.FuzzCommand
     Test.Aihc.SeedStore
     Test.Aihc.Spec
     Test.Amd64.Spec
@@ -726,6 +776,14 @@ test-suite spec
     Test.Native.Spec
     Test.Th.Spec
     Test.Wasm.Spec
+
+  if flag(fuzz)
+    hs-source-dirs: test/fuzz/enabled
+    build-depends:
+      aihc:fuzz,
+      optparse-applicative >=0.16 && <0.20,
+  else
+    hs-source-dirs: test/fuzz/disabled
 
   -- The system libffi makes the calls of Aihc.Testing.ForeignCall.
   c-sources: test-support/cbits/foreign_call.c
@@ -819,6 +877,29 @@ test-suite package-plan-spec
     text >=2.1.4 && <3,
 
   if !flag(hackage)
+    buildable: False
+
+test-suite fuzz-spec
+  import: test-options
+  type: exitcode-stdio-1.0
+  hs-source-dirs: libs/fuzz/test
+  main-is: Spec.hs
+  build-depends:
+    aihc:fuzz,
+    base >=4.20 && <4.23,
+    bytestring >=0.10.8 && <0.13,
+    containers >=0.5 && <0.9,
+    hedgehog >=1.4 && <2,
+    tasty >=1.4 && <2,
+    tasty-hedgehog >=1.4 && <1.5,
+    tasty-hunit >=0.10 && <0.11,
+
+  default-extensions: OverloadedStrings
+
+  -- aihc compiles a library of the package only when the main library, an
+  -- executable, or a different package uses it. Without the flag, nothing
+  -- else uses the fuzz library.
+  if !flag(fuzz)
     buildable: False
 
 test-suite json-spec

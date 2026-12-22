@@ -1,0 +1,94 @@
+fuzz: true
+program: |
+  constructor North []
+  constructor East%1 []
+
+  $entry (value%1 :: BoxedRep Lifted) -> IntRep =
+    case (value%1 :: BoxedRep Lifted) as scrutinee%2 :: BoxedRep Lifted of
+      data North ->
+        constant (0 :: IntRep)
+      data East%1 ->
+        constant (1 :: IntRep)
+expected: |
+  extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
+
+  extern data @aihc_fuzz_map
+
+  extern data @aihc_fuzz_previous
+
+  func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %value_3: ptr, %$cps_return_4: ptr) {
+  entry:
+    %fuzz_previous_5 = load i64 [@aihc_fuzz_previous] align 8
+    %fuzz_edge_6 = xor i64 %fuzz_previous_5, 189912
+    %fuzz_counter_7 = ptr.add @aihc_fuzz_map, %fuzz_edge_6
+    %fuzz_count_8 = load i8 [%fuzz_counter_7] align 1
+    %fuzz_count_9 = zext i8 %fuzz_count_8 to i64
+    %fuzz_count_10 = add i64 %fuzz_count_9, 1
+    %fuzz_carry_11 = shr.u i64 %fuzz_count_10, 8
+    %fuzz_count_12 = add i64 %fuzz_count_10, %fuzz_carry_11
+    %fuzz_count_13 = trunc i64 %fuzz_count_12 to i8
+    store i8 %fuzz_count_13, [%fuzz_counter_7] align 1
+    store i64 94956, [@aihc_fuzz_previous] align 8
+    %header_word_16 = load i64 [%value_3] align 8 region heap
+    %header_17 = ptr.from_int %header_word_16
+    %matches_18 = eq ptr %header_17, @aihc_c_aihc_entry_North_0
+    br %matches_18, alt_14, alt_15
+
+  alt_14:
+    %fuzz_previous_19 = load i64 [@aihc_fuzz_previous] align 8
+    %fuzz_edge_20 = xor i64 %fuzz_previous_19, 80073
+    %fuzz_counter_21 = ptr.add @aihc_fuzz_map, %fuzz_edge_20
+    %fuzz_count_22 = load i8 [%fuzz_counter_21] align 1
+    %fuzz_count_23 = zext i8 %fuzz_count_22 to i64
+    %fuzz_count_24 = add i64 %fuzz_count_23, 1
+    %fuzz_carry_25 = shr.u i64 %fuzz_count_24, 8
+    %fuzz_count_26 = add i64 %fuzz_count_24, %fuzz_carry_25
+    %fuzz_count_27 = trunc i64 %fuzz_count_26 to i8
+    store i8 %fuzz_count_27, [%fuzz_counter_21] align 1
+    store i64 40036, [@aihc_fuzz_previous] align 8
+    %header_word_28 = load i64 [%$cps_return_4] align 8 region stack
+    %info_word_29 = and i64 %header_word_28, -4
+    %header_30 = ptr.from_int %info_word_29
+    %entry_31 = load.invariant code [%header_30 + 16] align 1 word
+    %forward_34 = eq code %entry_31, null
+    br %forward_34, continue_slow_32, continue_enter_33
+
+  cold continue_slow_32:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_4, 0)
+
+  continue_enter_33:
+    tailcall.indirect %entry_31(%hp_0, %$cps_return_4, %base_2, %$cps_return_4, 0) : (ptr, ptr, ptr, ptr, i64)
+
+  alt_15:
+    %fuzz_previous_35 = load i64 [@aihc_fuzz_previous] align 8
+    %fuzz_edge_36 = xor i64 %fuzz_previous_35, 181880
+    %fuzz_counter_37 = ptr.add @aihc_fuzz_map, %fuzz_edge_36
+    %fuzz_count_38 = load i8 [%fuzz_counter_37] align 1
+    %fuzz_count_39 = zext i8 %fuzz_count_38 to i64
+    %fuzz_count_40 = add i64 %fuzz_count_39, 1
+    %fuzz_carry_41 = shr.u i64 %fuzz_count_40, 8
+    %fuzz_count_42 = add i64 %fuzz_count_40, %fuzz_carry_41
+    %fuzz_count_43 = trunc i64 %fuzz_count_42 to i8
+    store i8 %fuzz_count_43, [%fuzz_counter_37] align 1
+    store i64 90940, [@aihc_fuzz_previous] align 8
+    %header_word_44 = load i64 [%$cps_return_4] align 8 region stack
+    %info_word_45 = and i64 %header_word_44, -4
+    %header_46 = ptr.from_int %info_word_45
+    %entry_47 = load.invariant code [%header_46 + 16] align 1 word
+    %forward_50 = eq code %entry_47, null
+    br %forward_50, continue_slow_48, continue_enter_49
+
+  cold continue_slow_48:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_4, 1)
+
+  continue_enter_49:
+    tailcall.indirect %entry_47(%hp_0, %$cps_return_4, %base_2, %$cps_return_4, 1) : (ptr, ptr, ptr, ptr, i64)
+  }
+
+  data @aihc_c_aihc_entry_North_0 align 8 = { ptr @aihc_c_aihc_entry_North_0, ptr null, code null, ptr null, i16 0, i8 0, i8 0, i8 0, i8 0, i16 0 }
+status: pass
+reason: |
+  With edge counters, the code counts at the entry of the function and at
+  each alternative of the case. The number of an edge is the exclusive or of
+  the number of the place and the stored half of the number of the last
+  place. The carry makes the counter go from 255 to 1.

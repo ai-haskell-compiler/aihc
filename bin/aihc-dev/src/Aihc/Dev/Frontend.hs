@@ -249,6 +249,7 @@ runFrontend options = do
             compileProfile = False,
             compileTicky = False,
             compileCoverage = False,
+            compileFuzz = False,
             compileDebugSymbols = False,
             compileInfoTableMap = False,
             compileNoCode = True,

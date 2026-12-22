@@ -103,6 +103,7 @@ import Control.Monad (foldM, forM, forM_, mfilter, unless, void, when, zipWithM)
 import Control.Monad.ST (ST)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, modify', put, runStateT)
+import Data.Bits (shiftR, xor, (.&.))
 import Data.ByteString qualified as BS
 import Data.Char (isDigit, ord)
 import Data.Foldable (for_)
@@ -120,6 +121,7 @@ import Data.Text qualified as T
 import Data.Text.Array qualified as TA
 import Data.Text.Encoding qualified as TE
 import Data.Text.Internal qualified as TI
+import Data.Word (Word64, Word8)
 
 data LowerError
   = LowerMissingFunction !FunctionName
@@ -188,6 +190,10 @@ data LowerOptions = LowerOptions
     -- capability. Each unit defines its own table, and its code registers
     -- the table with the runtime at the first count. See 'countTickyEntry'.
     lowerTicky :: !Bool,
+    -- | Count the control-flow edges of the code, for @aihc fuzz@. The code
+    -- counts at the entry of each function and at each alternative of a
+    -- case with more than one alternative. See 'countFuzzEdge'.
+    lowerFuzz :: !Bool,
     -- | Give each function a late cost centre: a descriptor with its name,
     -- which the function stores in the capability at its entry, after it
     -- stores its continuation. The info table of each function object also
@@ -255,14 +261,16 @@ data ModuleSettings = ModuleSettings
     -- | See 'lowerHeapEras'.
     moduleHeapEras :: !Bool,
     -- | See 'lowerSimplify'.
-    moduleSimplify :: !Bool
+    moduleSimplify :: !Bool,
+    -- | See 'lowerFuzz'.
+    moduleFuzz :: !Bool
   }
   deriving (Eq, Show)
 
 -- | No bounds checks, no profile, copies of continuations and of the fast
 -- paths of evaluation, the Lir simplifier, and no debug symbols.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleInlineForce = True, moduleDebugSymbols = False, moduleHeapEras = False, moduleSimplify = True}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleInlineForce = True, moduleDebugSymbols = False, moduleHeapEras = False, moduleSimplify = True, moduleFuzz = False}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =
@@ -273,6 +281,7 @@ libraryOptions target settings =
       lowerCheckPrimBounds = moduleCheckPrimBounds settings,
       lowerProfileAllocations = moduleProfileAllocations settings,
       lowerTicky = moduleTicky settings,
+      lowerFuzz = moduleFuzz settings,
       lowerProfileCostCentres = moduleProfileCostCentres settings,
       lowerInfoTableMap = moduleInfoTableMap settings,
       lowerCopyContinuations = moduleCopyContinuations settings,
@@ -298,7 +307,7 @@ lowerModule target settings =
 lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntry target profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineForce = True, lowerHeapEras = False, lowerSimplify = True} runtimeOptions gcProgram
+  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerFuzz = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineForce = True, lowerHeapEras = False, lowerSimplify = True} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry options []
@@ -679,6 +688,9 @@ data LowerState = LowerState
     -- | The ticky counter of each function so far: its index in the row.
     -- See 'countTickyEntry'.
     stateTickyFunctions :: !(Map FunctionName Int),
+    -- | The number of places in the function so far that count an edge.
+    -- See 'countFuzzEdge'.
+    stateFuzzPlaces :: !Int,
     -- | The coverage modules of the unit so far, by the name of the
     -- module: the number of their table, their hash, and their number of
     -- boxes. See 'countCoverageTick'.
@@ -804,6 +816,7 @@ initialLowerState options env gcProgram =
       stateInfoSources = [],
       stateProfileSites = Map.empty,
       stateTickyFunctions = Map.empty,
+      stateFuzzPlaces = 0,
       stateCoverageModules = Map.empty,
       -- An extern function of the program is an entry of another unit.
       stateExterns = externs,
@@ -2395,10 +2408,15 @@ lowerFunction env function = do
   -- entry block, so it comes after them.
   when (lowerTicky (envOptions env) && lowerUnitKind (envOptions env) == LibraryUnit) $
     countTickyEntry (grinFunctionName function)
+  modify' (\state -> state {stateFuzzPlaces = 0})
+  countFuzzEdge env (grinFunctionName function)
   let ctx = FunctionCtx {ctxEnv = env, ctxFunctionName = grinFunctionName function, ctxSrt = srt, ctxRoots = roots, ctxCodeSlot = codeSlot, ctxCompactResult = compactResult, ctxForeignFrame = foreignFrame}
       valueEnv = Map.fromList [(var, Typed (OperandVar lirVar) ty) | (var, lirVar, ty) <- parameters]
       replay = Replay symbol [(OperandVar lirVar, ty, isPointerRuntimeRep (grinVarRuntimeRep var)) | (var, lirVar, ty) <- parameters] Nothing
-  modify' (\state -> state {stateReplay = Just (fromMaybe replay frameReplay)})
+  -- A replay would count the edges of the function again, and the time of a
+  -- collection would then change the counts. Thus code that counts edges
+  -- continues after the collection.
+  modify' (\state -> state {stateReplay = if lowerFuzz (envOptions env) then Nothing else Just (fromMaybe replay frameReplay)})
   compileExpr ctx valueEnv (grinFunctionBody function)
   modify' (\state -> state {stateContext = Nothing, stateReplay = Nothing})
   finishFunction
@@ -3740,6 +3758,66 @@ addTickyEntry name counts delta = do
   entries <- loadSlot AnyRegion "entries" I64 (typedOperand base) (toInteger (8 * index))
   entries' <- emitValue "entries" I64 (Binary Add I64 (typedOperand entries) (OperandLiteral (LitInt delta)))
   storeSlot AnyRegion I64 (typedOperand entries') (typedOperand base) (toInteger (8 * index))
+
+-- | Count the control-flow edge from the last counted place to this place,
+-- in a unit with 'lowerFuzz'. This is the edge coverage of AFL. Each place
+-- has a fixed number. The number of the edge is the exclusive or of the
+-- number of this place and the half of the number of the last place. The
+-- half keeps the edge from A to B apart from the edge from B to A.
+--
+-- The counter is one byte. After 255 it goes to 1 and not to 0, so an edge
+-- that ran never looks like an edge that did not run. The runtime owns the
+-- counters. See @aihc_fuzz.c@ in the runtime.
+--
+-- The number of a place comes from the name of its function and its
+-- position in the function. Thus it is the same in each build of the same
+-- code, and a copy of a function has the numbers of the original.
+countFuzzEdge :: LowerEnv -> FunctionName -> LowerM ()
+countFuzzEdge env name =
+  when (lowerFuzz (envOptions env)) $ do
+    position <- gets stateFuzzPlaces
+    modify' (\state -> state {stateFuzzPlaces = position + 1})
+    requireExternData fuzzMapSymbol
+    requireExternData fuzzPreviousSymbol
+    let place = fuzzPlace name position
+        previousPlace = OperandLiteral (LitSymbol fuzzPreviousSymbol)
+        counters = OperandLiteral (LitSymbol fuzzMapSymbol)
+        binary base operation left right = typedOperand <$> emitValue base I64 (Binary operation I64 left (OperandLiteral (LitInt right)))
+    previous <- loadSlot AnyRegion "fuzz_previous" I64 previousPlace 0
+    edge <- binary "fuzz_edge" Xor (typedOperand previous) place
+    counter <- typedOperand <$> emitValue "fuzz_counter" Ptr (PtrAdd counters edge)
+    count <- emitValue "fuzz_count" I8 (Load I8 (byteAddress counter 0) (byteAlignment 1))
+    wide <- typedOperand <$> emitValue "fuzz_count" I64 (Convert ZExt I8 (typedOperand count) I64)
+    next <- binary "fuzz_count" Add wide 1
+    carry <- binary "fuzz_carry" ShrU next 8
+    kept <- typedOperand <$> emitValue "fuzz_count" I64 (Binary Add I64 next carry)
+    narrow <- emitValue "fuzz_count" I8 (Convert Trunc I64 kept I8)
+    emit [] (Store I8 (typedOperand narrow) (byteAddress counter 0) (byteAlignment 1))
+    storeSlot AnyRegion I64 (OperandLiteral (LitInt (place `div` 2))) previousPlace 0
+
+-- | The counters of the edges, and the half of the number of the last
+-- place.
+fuzzMapSymbol, fuzzPreviousSymbol :: Symbol
+fuzzMapSymbol = Symbol "aihc_fuzz_map"
+fuzzPreviousSymbol = Symbol "aihc_fuzz_previous"
+
+-- | The number of a place: the low 18 bits of a hash of the name of the
+-- function and the position. The map of the runtime has
+-- @AIHC_FUZZ_MAP_BYTES@ counters, which is two to the power of 18.
+--
+-- The hash is the 64-bit FNV-1a hash and then the last step of SplitMix64.
+-- The last byte of an FNV-1a hash changes only a few bits. Without the last
+-- step, the places of one function get the same number.
+fuzzPlace :: FunctionName -> Int -> Integer
+fuzzPlace (FunctionName name) position =
+  toInteger (mix (BS.foldl' step 14695981039346656037 (TE.encodeUtf8 name) + fromIntegral position) .&. 0x3ffff)
+  where
+    step :: Word64 -> Word8 -> Word64
+    step hash byte = (hash `xor` fromIntegral byte) * 1099511628211
+    mix word0 = word2 `xor` (word2 `shiftR` 31)
+      where
+        word1 = (word0 `xor` (word0 `shiftR` 30)) * 0xbf58476d1ce4e5b9
+        word2 = (word1 `xor` (word1 `shiftR` 27)) * 0x94d049bb133111eb
 
 -- | Add one to the counter of a tick box. The coverage table of the module
 -- of the box has the layout of @HpcModuleInfo@ of the runtime of GHC, followed by
@@ -5875,6 +5953,7 @@ compileCase ctx env scrutinee binder alternatives = do
         else terminate (Switch I64 wordValue (firstCases cases) (Just (Target fallback [])))
   forM_ targets $ \(alternative, label) -> branchWith $ do
     beginBlock label []
+    countFuzzEdge (ctxEnv ctx) (ctxFunctionName ctx)
     env'' <- bindCaseAlternative alternative typed env'
     compileExpr ctx env'' (grinAltRhs alternative)
   where
