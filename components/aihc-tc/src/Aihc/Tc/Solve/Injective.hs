@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 -- | Improvement from type family injectivity.
 --
 -- An injectivity annotation @type family F a b = r | r -> a@ promises that
@@ -36,7 +38,7 @@ where
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..))
 import Aihc.Tc.FunDep (atPositions)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, getWiring, lookupTyConByIdentity)
+import Aihc.Tc.Monad (TcM, freshSkolemTv, getWiring, lookupTyConByIdentity)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Family (builtinArgumentView, familyEquations, isTypeFamilyApplication, reduceTypeFamilies, unsaturateFamilyApplication, wiredBuiltinFamily)
 import Aihc.Tc.TypeLitFamily (BuiltinFamily (..))
@@ -173,14 +175,36 @@ improveInjectivePair left right = do
 -- mention a variable the right-hand side does not fix -- says nothing, and
 -- neither does a type that more than one equation can produce, which the
 -- annotation would not permit but nothing here has checked.
+--
+-- A family application inside the right-hand side can reduce to each type.
+-- In @X (G p) a = Loc (An a) a@, the target @Loc Bool T@ has @Bool@ in the
+-- position of @An a@. Thus a new variable stands for the application in the
+-- match, as in GHC.
 improveFromEquations :: InjectiveApplication -> TcType -> TcM ()
 improveFromEquations (InjectiveApplication tyCon positions arguments) target = do
   targetIsFamily <- isTypeFamilyApplication target
   unless (targetIsFamily || isMetaTv target) $ do
-    equations <- familyEquations tyCon
+    equations <- familyEquations tyCon >>= mapM openInnerFamilies
     case concatMap (determinedByEquation positions target) equations of
       [determined] -> improveEqualities determined (atPositions positions arguments)
       _ -> pure ()
+
+-- | Put a new variable in the position of each family application inside
+-- the right-hand side of an equation.
+openInnerFamilies :: TypeFamilyInstanceInfo -> TcM TypeFamilyInstanceInfo
+openInnerFamilies equation = do
+  right <- openParts (tfiiRight equation)
+  pure equation {tfiiRight = right}
+  where
+    open ty = do
+      family <- isTypeFamilyApplication ty
+      if family then TcTyVar <$> freshSkolemTv "r" else openParts ty
+    openParts ty =
+      case ty of
+        TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon kindArguments <$> mapM open arguments
+        TcFunTy argument result -> TcFunTy <$> open argument <*> open result
+        TcAppTy function argument -> TcAppTy <$> open function <*> open argument
+        _ -> pure ty
 
 isMetaTv :: TcType -> Bool
 isMetaTv ty = case ty of
@@ -207,6 +231,11 @@ determinedByEquation positions target equation =
 -- A determined argument can itself be an application of a family that
 -- cancels. Then the two arguments get the same improvement: @(t0 + k) + 1
 -- ~ (n + k) + 1@ gives @t0 + k ~ n + k@, and that gives @t0 ~ n@.
+--
+-- A determined argument can also contain an application of an injective
+-- family. Unification does not go into it, thus it gets this improvement
+-- too: @X p [X t0 a] ~ X p [X p a]@ gives @[X t0 a] ~ [X p a]@, and that
+-- gives @t0 ~ p@ if @X@ determines its first argument.
 improveEqualities :: [TcType] -> [TcType] -> TcM ()
 improveEqualities left right
   | length left /= length right = pure ()
@@ -217,4 +246,8 @@ improveEqualities left right
       rightType <- normalize rawRight
       unless (sameType leftType rightType) $ do
         cancelled <- improveCancellation leftType rightType
-        unless cancelled (void (unifyTypes leftType rightType))
+        unless cancelled $ do
+          void (unifyTypes leftType rightType)
+          leftUnified <- normalize leftType
+          rightUnified <- normalize rightType
+          unless (sameType leftUnified rightUnified) (improveTypes [] leftUnified rightUnified)

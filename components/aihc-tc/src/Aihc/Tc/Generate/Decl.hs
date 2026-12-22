@@ -408,7 +408,13 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
         | modu <- modules,
           declaration <- moduleDecls modu
         ]
-  forM_ (structuralDeclGroups associatedFamilyClasses (filter (not . isInstanceDecl . snd) structuralDeclarations)) $ \group -> do
+  -- A constructor can leave the kind of its own type variable open, and
+  -- that kind can be the open parameter kind of a later declaration of the
+  -- group. In @data E = forall a. E (Proxy a) (W a)@ before @newtype W s =
+  -- W (E -> s -> Int)@, only @W@ gives the kind of @a@. The set of the
+  -- component keeps such a kind open. See 'reservedKindMetas'.
+  headerTyCons <- componentTyConKeys initialKeys
+  forM_ (structuralDeclGroups associatedFamilyClasses (filter (not . isInstanceDecl . snd) structuralDeclarations)) $ \group -> withComponentTyCons headerTyCons $ do
     mapM_ (atDecl registerTypeSynonymBody . snd) group
     mapM_ (atDecl checkTypeSynonymBody . snd) group
     mapM_ (atDeclOf registerStructuralDecl) group
@@ -1401,10 +1407,24 @@ defaultGlobalKindMetas initialKeys = do
       defaultEquation <- traverse defaultEquationKinds (atiDefault associated)
       pure associated {atiDefault = defaultEquation}
     defaultEquationKinds equation = do
-      tyVars <- mapM defaultTyVarKinds (tfiiTyVars equation)
-      left <- defaultTypeKinds (tfiiLeft equation)
-      right <- defaultTypeKinds (tfiiRight equation)
-      pure equation {tfiiTyVars = tyVars, tfiiLeft = left, tfiiRight = right}
+      -- A kind variable of the family that is not a class parameter, as
+      -- the @k@ of @type RecSubsetFCtx record (f :: k -> Type)@, is a
+      -- variable of the default equation. The equations of the instances
+      -- come later and share its meta-variable. Thus the default equation
+      -- binds it here, before the kinds get their defaults.
+      let (package, moduleName') = tfiiOrigin equation
+      polyKinds <- isPolyKindOrigin (packageIdText package, moduleName')
+      kindArgumentVariables <-
+        if polyKinds
+          then do
+            generalizeTyVarKinds (tfiiTyVars equation)
+            zonkedLeft <- zonkType (tfiiLeft equation)
+            generalizeMetasOfKinds [] AllKindMetas (typeKindArguments zonkedLeft)
+          else pure []
+      tyVars <- mapM defaultTyVarKinds (tfiiTyVars equation <> kindArgumentVariables)
+      left <- zonkType (tfiiLeft equation) >>= defaultTypeKinds
+      right <- zonkType (tfiiRight equation) >>= defaultTypeKinds
+      pure equation {tfiiTyVars = closeKindVariables tyVars, tfiiLeft = left, tfiiRight = right}
     defaultInstanceKinds info =
       InstanceInfo
         (iiClass info)

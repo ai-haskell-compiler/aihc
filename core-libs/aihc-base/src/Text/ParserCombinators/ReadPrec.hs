@@ -26,7 +26,7 @@ module Text.ParserCombinators.ReadPrec
 where
 
 import Control.Applicative (Alternative (..))
-import Control.Monad (MonadPlus)
+import GHC.Internal.Base (Alternative (..), MonadPlus (..))
 import GHC.Prim.Read
   ( Prec,
     ReadPrec,

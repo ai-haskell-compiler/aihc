@@ -25,8 +25,10 @@ import Aihc.Fuzz.Engine
 import Aihc.Fuzz.Mutate (MutateSettings (..))
 import Aihc.Fuzz.Target (Failure (..), TargetSpec (..), renderFailureKind)
 import Aihc.Native (OptimizationLevel (O1), hostNativeTarget)
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (withAsync)
 import Control.Exception (AsyncException (UserInterrupt), handleJust)
-import Control.Monad (join, unless, when)
+import Control.Monad (forever, join, unless, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
@@ -119,7 +121,7 @@ runFuzz change options = do
   seed <- maybe (fromIntegral . (fromIntegral :: Integer -> Word32) . floor . (* 1000) <$> getPOSIXTime) pure (fuzzRandomSeed options)
   let directory = fromMaybe (".aihc-fuzz" </> builtName program) (fuzzDirectory options)
   latest <- newIORef (pure Nothing)
-  lastLine <- newIORef 0
+  culled <- newIORef (pure Nothing)
   let settings =
         Settings
           { settingsTarget =
@@ -137,13 +139,17 @@ runFuzz change options = do
             settingsSeedInputs = fuzzSeedInputs options,
             settingsRuns = fuzzRuns options,
             settingsMaxTime = fromIntegral <$> fuzzMaxTime options,
-            settingsProgress = showProgress lastLine,
+            settingsCutInputs = \cut ->
+              hPutStrLn stderr ("Warning: the fuzzer uses only the first " <> show (fuzzMaxLength options) <> " bytes of each input. Input files that are longer: " <> show cut <> ". Use --max-length to change the limit"),
             settingsStarted = writeIORef latest . fmap Just,
-            settingsFound = showFailure executable
+            settingsCullStarted = writeIORef culled . fmap Just,
+            settingsFound = showFailure executable,
+            settingsSilentLimit =
+              hPutStrLn stderr ("Warning: the fuzzer saves no more timeouts and other failures without a message. It has " <> show silentLimit <> " of them. Correct them, and remove their files")
           }
   if fuzzCull options
     then do
-      (before, after) <- cullCorpus settings
+      (before, after) <- withProgressLines culled renderCull (cullCorpus settings)
       putStrLn ("corpus: " <> show before <> " inputs before, " <> show after <> " inputs after")
     else do
       hPutStrLn stderr ("Fuzz " <> executable <> " with --random-seed " <> show seed <> " and " <> show jobs <> " jobs")
@@ -152,7 +158,7 @@ runFuzz change options = do
         handleJust
           (\exception -> if exception == UserInterrupt then Just () else Nothing)
           (\() -> join (readIORef latest))
-          (Just <$> fuzz settings)
+          (Just <$> withProgressLines latest renderProgress (fuzz settings))
       mapM_ (putStrLn . renderProgress) final
       when (maybe False ((> 0) . progressFailures) final) $ do
         hPutStrLn stderr ("The inputs that fail are in " <> settingsFailures settings)
@@ -165,14 +171,18 @@ readDictionary path = do
     Right tokens -> pure tokens
     Left (line, reason) -> ioError (userError (path <> ":" <> show line <> ": " <> reason))
 
--- | Show the progress, but not more than one time in each five seconds.
-showProgress :: IORef Int -> Progress -> IO ()
-showProgress lastLine progress = do
-  before <- readIORef lastLine
-  let now = floor (progressElapsed progress) `div` 5
-  when (now > before) $ do
-    writeIORef lastLine now
-    hPutStrLn stderr (renderProgress progress)
+-- | Show the progress each five seconds while the action runs. A timer
+-- shows the lines, because one round of a slow program can take minutes.
+withProgressLines :: IORef (IO (Maybe a)) -> (a -> String) -> IO b -> IO b
+withProgressLines current render action =
+  withAsync showLines (const action)
+  where
+    showLines = forever $ do
+      threadDelay 5000000
+      join (readIORef current) >>= mapM_ (hPutStrLn stderr . render)
+
+renderCull :: (Int, Int) -> String
+renderCull (done, total) = "cull: " <> show done <> " of " <> show total <> " files"
 
 renderProgress :: Progress -> String
 renderProgress progress =

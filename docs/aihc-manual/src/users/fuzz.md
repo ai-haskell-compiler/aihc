@@ -48,6 +48,7 @@ aihc fuzz exe:my-target --seeds test/inputs --dictionary words.dict
 
 The command builds the executable and fuzzes it until you press Ctrl-C.
 It shows the progress each five seconds, and each new failure at once.
+It also shows the progress while it runs the first inputs and while it does `--cull`.
 The exit code is 1 when the run found a failure.
 
 | Option | Meaning |
@@ -61,7 +62,7 @@ The exit code is 1 when the run found a failure.
 | `--max-time SECONDS` | Stop after this time. |
 | `--timeout MS` | The limit of the CPU time of one run. The default is 2000. |
 | `--memory MIB` | The limit of the heap of one run. The default is 1024. |
-| `--max-length BYTES` | The largest length of an input. The default is 4096. |
+| `--max-length BYTES` | The largest length of an input. The default is 4096. The fuzzer cuts a longer file, see [Long files](#long-files). |
 | `--cull` | Remove the files that the corpus does not need, and do not fuzz. |
 
 The command also has the options of `aihc build`.
@@ -90,6 +91,12 @@ my-target < .aihc-fuzz/my-target/failures/2f1d0c3b9a586e47
 The fuzzer saves one input for each different failure.
 Two failures are the same when their messages are the same without the numbers.
 
+A timeout, and a signal without a message, have no text that identifies the defect.
+The fuzzer saves such a failure when it uses an edge that no earlier failure of this type used.
+Thus, it finds two different endless loops.
+It can also save more than one input for one loop, if the inputs use different code before the loop.
+The fuzzer keeps a maximum of 20 of these failures in the directory, and it writes a warning when there are more.
+
 ### Corpus
 
 The corpus is the set of inputs that together have all the coverage.
@@ -102,6 +109,13 @@ Use `--cull` to keep only the files that the coverage needs:
 ```bash
 aihc fuzz exe:my-target --cull
 ```
+
+### Long files
+
+If a seed or a file of the corpus is longer than `--max-length`, the fuzzer uses only the start of the file.
+It writes a warning with the number of these files, and it does not change them.
+For many programs, such as a parser, a cut file is not a correct input.
+Thus, set `--max-length` to the length of your longest seed or more.
 
 ### Dictionary
 
@@ -151,10 +165,14 @@ The fuzzer changes bits, bytes, and numbers.
 It deletes, copies, and inserts blocks.
 It writes tokens of the dictionary, and it joins two inputs.
 
-**Trim.**
-Before the first mutation of an input, the fuzzer removes the blocks that do not change its coverage.
+**Short inputs.**
+A mutated input can be shorter than the input that it comes from and have the same coverage.
+Then, it replaces this input.
+Thus, the inputs become shorter without additional runs.
 
 **Processes.**
-The program starts one time and stops before `main`.
+The program starts one time.
+It starts its runtime system and stops before the Haskell `main`.
 Then, it makes a copy of its process for each input.
-Thus, a run does not see the evaluated constants or the changed variables of an earlier run.
+Thus, a run does not start the runtime system again.
+A run also does not see the evaluated constants or the changed variables of an earlier run.

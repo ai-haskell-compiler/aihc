@@ -1,0 +1,59 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, PolyKinds, DataKinds, ConstraintKinds, RankNTypes, AllowAmbiguousTypes, UndecidableInstances, FlexibleInstances, FlexibleContexts, KindSignatures, ScopedTypeVariables, TypeOperators #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  data X (a :: k)
+       └─ type: k → Type
+  data P (c :: Constraint) = P
+       │                     └─ type: ∀ c. P c
+       └─ type: GHC.Types.Constraint → Type
+  type family G (r :: Type) :: Constraint
+              └─ type: Type → GHC.Types.Constraint
+  type family Rep (a :: Type) :: Type
+              └─ type: Type → Type
+
+  type family I (t :: k) :: k where
+              └─ type: k → k
+    I (t a) = I t a
+    I t     = t
+
+  type family A (b :: (k -> Type) -> Type) :: Constraint
+              └─ type: ((k → Type) → Type) → GHC.Types.Constraint
+
+  h :: forall b. (A b ~ G (Rep (I (b X))), A b) => P (A b) -> b X -> b X
+  h = g
+  │   └─ type: P (A b) → b X → b X; type-args: k0, b; evidence: given A b ~ G (Rep (I (b X))), given A b
+  └─ type: ∀ k0 b. ((A b) ~ (G (Rep (I (b X)))), A b) ⇒ P (A b) → b X → b X
+
+  g :: forall b. (A b ~ G (Rep (I (b X))), A b) => P (A b) -> b X -> b X
+  g _ x = x
+  │ │ └─ type: b X
+  │ └─ type: P (A b)
+  └─ type: ∀ k0 b. ((A b) ~ (G (Rep (I (b X)))), A b) ⇒ P (A b) → b X → b X
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, PolyKinds, DataKinds, ConstraintKinds, RankNTypes, AllowAmbiguousTypes, UndecidableInstances, FlexibleInstances, FlexibleContexts, KindSignatures, ScopedTypeVariables, TypeOperators #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  data X (a :: k)
+  data P (c :: Constraint) = P
+  type family G (r :: Type) :: Constraint
+  type family Rep (a :: Type) :: Type
+
+  type family I (t :: k) :: k where
+    I (t a) = I t a
+    I t     = t
+
+  type family A (b :: (k -> Type) -> Type) :: Constraint
+
+  h :: forall b. (A b ~ G (Rep (I (b X))), A b) => P (A b) -> b X -> b X
+  h = g
+
+  g :: forall b. (A b ~ G (Rep (I (b X))), A b) => P (A b) -> b X -> b X
+  g _ x = x
+reason: The equation I (t a) = I t a matches b X. The kind of b gives the kind of a, and the kind of the bare X does not. Each reduction gives the same kind argument, thus the given equality proves the wanted equality, as in GHC.
+status: pass

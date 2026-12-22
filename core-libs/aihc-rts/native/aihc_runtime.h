@@ -1061,6 +1061,10 @@ AihcHpcModule *hs_hpc_rootModule(void);
 #define AIHC_FUZZ_MAP_BYTES (1 << 18)
 extern uint8_t aihc_fuzz_map[AIHC_FUZZ_MAP_BYTES];
 extern uint64_t aihc_fuzz_previous;
+/* A function that aihc_machine_new calls at the end of the start, before it
+   makes the first worker thread. It is null in most programs. The fork
+   server of aihc_fuzz.c sets it. */
+extern void (*aihc_program_start_hook)(void);
 /* The first word that the fork server writes. */
 #define AIHC_FUZZ_HELLO 0x66757a7a
 /* Give the table of a unit its counter rows, and add it to the ticky report.

@@ -99,10 +99,10 @@ import Aihc.Tc.Types
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM_, replicateM, when, zipWithM, zipWithM_, (>=>))
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (nub)
+import Data.List (find, nub, tails)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -250,14 +250,24 @@ explicitForallNames ty = map tyVarBinderName (fst (splitForalls ty))
 -- variables. The prenex form floats it out of a synonym, as the @i@ of
 -- @type Lens s t a b = forall p i. ...@ in @forall i. C i => Lens s t a
 -- b@. The outer variable comes first, and only it scopes.
+--
+-- The scheme can hold an invented kind variable before the outer
+-- variables. Its name can be the name of an outer variable: in @forall k1
+-- k2 v1 v2. ...@ with two open kinds, the invented kind variables are
+-- @k0@ and @k1@. The outer variables are in the scheme in the order of
+-- the @forall@, one after the other. Thus the scope starts at the first
+-- place where the names of the scheme variables are the explicit names.
 scopedSigTyVars :: [Text] -> [TyVarId] -> Map Text (TyVarId, TcType)
 scopedSigTyVars explicitNames tyVars =
   Map.fromListWith
     (\_ outer -> outer)
     [ (tvName tyVar, (tyVar, tvKind tyVar))
-    | tyVar <- tyVars,
+    | tyVar <- fromMaybe tyVars (find explicitRun (tails tyVars)),
       tvName tyVar `elem` explicitNames
     ]
+  where
+    explicitRun candidates =
+      not (null explicitNames) && map tvName (take (length explicitNames) candidates) == explicitNames
 
 -- | The items of a written context, without the empty constraint @()@.
 -- @()@ is the empty constraint tuple and gives no predicate. The parser

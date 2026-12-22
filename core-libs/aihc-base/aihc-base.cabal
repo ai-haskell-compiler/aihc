@@ -272,6 +272,7 @@ library
     GHC.Internal.Clock
     GHC.Internal.Control.Category
     GHC.Internal.Control.Concurrent.MVar
+    GHC.Internal.Control.Monad
     GHC.Internal.Control.Monad.Fail
     GHC.Internal.Control.Monad.Fix
     GHC.Internal.Control.Monad.IO.Class
@@ -283,9 +284,13 @@ library
     GHC.Internal.Data.Foldable
     GHC.Internal.Data.Function
     GHC.Internal.Data.Functor
+    GHC.Internal.Data.Functor.Const
+    GHC.Internal.Data.Functor.Identity
     GHC.Internal.Data.Functor.Utils
     GHC.Internal.Data.IORef
+    GHC.Internal.Data.List
     GHC.Internal.Data.Maybe
+    GHC.Internal.Data.Monoid
     GHC.Internal.Data.NonEmpty
     GHC.Internal.Data.OldList
     GHC.Internal.Data.Proxy
@@ -327,6 +332,7 @@ library
     GHC.Internal.Foreign.Ptr
     GHC.Internal.Foreign.Storable
     GHC.Internal.ForeignPtr
+    GHC.Internal.Functor.ZipList
     GHC.Internal.IO
     GHC.Internal.IO.Buffer
     GHC.Internal.IO.BufferedIO
@@ -349,6 +355,7 @@ library
     GHC.Internal.IO.Runtime
     GHC.Internal.IO.Runtime.Open
     GHC.Internal.IO.StdHandles
+    GHC.Internal.IO.SubSystem
     GHC.Internal.IO.Throw
     GHC.Internal.IO.Types
     GHC.Internal.IO.Unsafe

@@ -10,12 +10,16 @@
      AIHC_FUZZ_DIRECTORY   A directory with the files "map" and "input".
      AIHC_FUZZ_TIMEOUT_MS  The CPU time limit of one run.
 
-   Before main, the program becomes a server. For each byte on its standard
-   input, it makes one child process. The child is the run: it reads "input"
-   as its standard input and continues to main. The server waits for the
-   child and writes the wait status to its standard output, as an int. The
-   counters are in the shared file "map", so the fuzzer can read them. The
-   end of the standard input stops the server.
+   After the start of the runtime, and before the first Haskell code, the
+   program becomes a server. For each byte on its standard input, it makes
+   one child process. The child is the run: it reads "input" as its standard
+   input and continues to the Haskell main. The server waits for the child
+   and writes the wait status to its standard output, as an int. The counters
+   are in the shared file "map", so the fuzzer can read them. The end of the
+   standard input stops the server.
+
+   The start of the runtime does not use the input. Thus the server does it
+   one time, and the runs do not do it again.
 
    Each run starts from the same memory. Thus an evaluated constant or a
    changed IORef of one run cannot change the next run.
@@ -139,9 +143,6 @@ static void aihc_fuzz_child(int input, int output, uint64_t milliseconds) {
   }
   aihc_fuzz_limit(ITIMER_PROF, SIGPROF, milliseconds);
   aihc_fuzz_limit(ITIMER_REAL, SIGALRM, milliseconds * AIHC_FUZZ_WAIT_FACTOR);
-  /* The program must not see the variables of the server. */
-  unsetenv("AIHC_FUZZ_DIRECTORY");
-  unsetenv("AIHC_FUZZ_TIMEOUT_MS");
 }
 
 /* The current run, and a mark that the server stopped it. */
@@ -180,23 +181,60 @@ static int aihc_fuzz_wait(pid_t child, uint64_t milliseconds) {
   return aihc_fuzz_stopped ? SIGALRM : status;
 }
 
-/* The server starts before main. Then the process has only one thread, so
-   a fork copies all of the program. */
-__attribute__((constructor)) static void aihc_fuzz_server(void) {
+/* The state of the server between its two steps. */
+static uint64_t aihc_fuzz_milliseconds;
+static int aihc_fuzz_input;
+static int aihc_fuzz_output;
+static int aihc_fuzz_requests;
+static int aihc_fuzz_replies;
+
+/* The second step. The runtime calls it at the end of its start. Then the
+   process has only one thread, so a fork copies all of the program. The
+   function returns only in a run. */
+static void aihc_fuzz_serve(void) {
+  /* The first reply tells the fuzzer that the program has a server. */
+  int status = AIHC_FUZZ_HELLO;
+  aihc_fuzz_write(aihc_fuzz_replies, &status, sizeof(status));
+  char request;
+  while (aihc_fuzz_read(aihc_fuzz_requests, &request, sizeof(request))) {
+    pid_t child = fork();
+    if (child < 0) {
+      aihc_fuzz_fail("cannot make a process for a run");
+    }
+    if (child == 0) {
+      close(aihc_fuzz_requests);
+      close(aihc_fuzz_replies);
+      aihc_fuzz_child(aihc_fuzz_input, aihc_fuzz_output,
+                      aihc_fuzz_milliseconds);
+      return;
+    }
+    status = aihc_fuzz_wait(child, aihc_fuzz_milliseconds *
+                                       (AIHC_FUZZ_WAIT_FACTOR + 1));
+    aihc_fuzz_write(aihc_fuzz_replies, &status, sizeof(status));
+  }
+  _exit(0);
+}
+
+/* The first step, before main. It reads and removes the variables, because
+   the start of the runtime copies the environment for the program. */
+__attribute__((constructor)) static void aihc_fuzz_prepare(void) {
   const char *directory = getenv("AIHC_FUZZ_DIRECTORY");
   const char *limit = getenv("AIHC_FUZZ_TIMEOUT_MS");
   if (directory == NULL || limit == NULL) {
     return;
   }
-  uint64_t milliseconds = strtoull(limit, NULL, 10);
+  aihc_fuzz_milliseconds = strtoull(limit, NULL, 10);
   int map = aihc_fuzz_open(directory, "map", O_RDWR);
-  int input = aihc_fuzz_open(directory, "input", O_RDONLY);
-  int output = open("/dev/null", O_WRONLY | O_CLOEXEC);
+  aihc_fuzz_input = aihc_fuzz_open(directory, "input", O_RDONLY);
+  aihc_fuzz_output = open("/dev/null", O_WRONLY | O_CLOEXEC);
+  /* The program must not see the variables of the server. */
+  unsetenv("AIHC_FUZZ_DIRECTORY");
+  unsetenv("AIHC_FUZZ_TIMEOUT_MS");
   /* The runs get their own standard streams, so the server moves its
      streams to descriptors that a run closes. */
-  int requests = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3);
-  int replies = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3);
-  if (output < 0 || requests < 0 || replies < 0) {
+  aihc_fuzz_requests = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3);
+  aihc_fuzz_replies = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3);
+  if (aihc_fuzz_output < 0 || aihc_fuzz_requests < 0 || aihc_fuzz_replies < 0) {
     aihc_fuzz_fail("cannot open the streams of the server");
   }
   if (mmap(aihc_fuzz_map, sizeof(aihc_fuzz_map), PROT_READ | PROT_WRITE,
@@ -206,24 +244,5 @@ __attribute__((constructor)) static void aihc_fuzz_server(void) {
   close(map);
   struct rlimit core = {0, 0};
   (void)setrlimit(RLIMIT_CORE, &core);
-
-  /* The first reply tells the fuzzer that the program has a server. */
-  int status = AIHC_FUZZ_HELLO;
-  aihc_fuzz_write(replies, &status, sizeof(status));
-  char request;
-  while (aihc_fuzz_read(requests, &request, sizeof(request))) {
-    pid_t child = fork();
-    if (child < 0) {
-      aihc_fuzz_fail("cannot make a process for a run");
-    }
-    if (child == 0) {
-      close(requests);
-      close(replies);
-      aihc_fuzz_child(input, output, milliseconds);
-      return;
-    }
-    status = aihc_fuzz_wait(child, milliseconds * (AIHC_FUZZ_WAIT_FACTOR + 1));
-    aihc_fuzz_write(replies, &status, sizeof(status));
-  }
-  _exit(0);
+  aihc_program_start_hook = aihc_fuzz_serve;
 }
