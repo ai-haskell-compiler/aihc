@@ -5846,7 +5846,8 @@ registerInstanceDecl origin instanceDecl =
       -- type lambdas.
       tvIds <- resolveInstanceTyVars origin rawTvIds headTys
       registerInstanceAssociatedTypes origin classInfo dictName tvIds headTys instanceDecl
-      checkInstanceFunDeps (knownSourceSpan (nameSourceSpan className)) classInfo tvIds headTys context
+      let sourceVariables = [[tyVar | name <- freeTypeVars headArg, Just (tyVar, _) <- [Map.lookup name tvEnv]] | headArg <- headArgs]
+      checkInstanceFunDeps (knownSourceSpan (nameSourceSpan className)) classInfo tvIds sourceVariables headTys context
       let dictTy = foldr TcForAllTy (TcQualTy context (TcTyCon (ciTyCon classInfo) headTys)) tvIds
       addInstance
         InstanceInfo
