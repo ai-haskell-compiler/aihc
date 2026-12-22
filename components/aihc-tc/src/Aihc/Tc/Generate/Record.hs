@@ -18,7 +18,7 @@ module Aihc.Tc.Generate.Record
   )
 where
 
-import Aihc.Resolve (Identifier (..), ResolutionNamespace (..), Resolved (..), globalTerm)
+import Aihc.Resolve (Entity (..), GlobalName (..), Identifier (..), ResolutionNamespace (..), Resolved (..), fieldOnlyName, fieldSelectorName, globalTerm)
 import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), RecordHead (..), TyConFlavor (..), dataConRecordHead, patSynRecordHead)
 import Aihc.Tc.Monad
 import Aihc.Tc.Syntax
@@ -29,10 +29,11 @@ import Aihc.Tc.Syntax
     SourceSpan,
     UnqualifiedName (..),
     nameText,
+    resolvedNameEntity,
   )
 import Aihc.Tc.Types
 import Control.Monad (zipWithM)
-import Data.List (nub)
+import Data.List (nub, nubBy)
 import Data.Maybe (catMaybes, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -113,7 +114,9 @@ recordUpdateHeads sp scrutineeType fields = do
         | info <- familyInstances
         ]
       dataTypes = ordinaryTypes <> familyTypes
-  let byLabel = filter (\dataType -> any hasAllLabels (dtiConstructors dataType) && ownsSelectors dataType) dataTypes
+  -- The declarations of the module and the facts of the imports can each
+  -- give the same data type. One data type is one candidate.
+  let byLabel = nubBy (\left right -> dtiTyCon left == dtiTyCon right) (filter (\dataType -> any hasAllLabels (dtiConstructors dataType) && ownsSelectors dataType) dataTypes)
   candidates <-
     case scrutineeType of
       Just (TcTyCon tyCon _) -> do
@@ -136,10 +139,26 @@ recordUpdateHeads sp scrutineeType fields = do
     -- selector. The data type that declares the selector is the only
     -- candidate, which separates two data types that share a field name. A
     -- label without a resolution, for example one that names a local binder
-    -- of the same name, gives no origin and then the label alone selects.
-    origins = mapMaybe (resolvedTermOrigin . recordFieldName) fields
+    -- of the same name, gives no selector and then the label alone selects.
+    --
+    -- Two data types of one module can share a field name. The selector
+    -- of each then has a name from 'fieldSelectorName' or 'fieldOnlyName'
+    -- and the first constructor of its declaration. A qualifier can select
+    -- one of them, as @A.x@ after @import T qualified as A (A (..))@. Thus
+    -- the name of the selector also selects the data type.
+    selectors =
+      [ (label, (globalNamePackage global, globalNameModule global), globalNameText global)
+      | field <- fields,
+        let label = recordFieldLabel field,
+        Just (EntityGlobal global) <- [resolvedNameEntity (recordFieldName field)]
+      ]
     ownsSelectors dataType =
-      all (\origin -> any ((origin ==) . dciOrigin) (dtiConstructors dataType)) origins
+      all
+        ( \(label, origin, selector) ->
+            any ((origin ==) . dciOrigin) (dtiConstructors dataType)
+              && selector `elem` (label : concat [[fieldSelectorName label (dciName first), fieldOnlyName label (dciName first)] | first <- take 1 (dtiConstructors dataType)])
+        )
+        selectors
     hasAllLabels con =
       all (`elem` mapMaybe dcfiLabel (dciFields con)) labels
     hasAllFields head' =
