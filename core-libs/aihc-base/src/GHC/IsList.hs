@@ -9,7 +9,8 @@ import Data.Kind (Type)
 import Data.Version (Version (..), makeVersion)
 import GHC.Err (errorWithoutStackTrace)
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))
-import Prelude (Int)
+import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Internal.Int (Int (..))
 
 -- | Structures that list literals can build and take apart.
 class IsList l where

@@ -10,8 +10,10 @@ import Data.Functor.Identity (Identity (..))
 import Data.Kind (Type)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NonEmpty
+import GHC.Internal.Base (Functor (..), Maybe (..), Monad (..))
+import GHC.Internal.Data.Tuple (fst, snd, uncurry)
+import GHC.Internal.List (unzip, zip, zipWith)
 import GHC.Tuple (Solo (..))
-import Prelude
 
 -- | Instances should satisfy the laws:
 --

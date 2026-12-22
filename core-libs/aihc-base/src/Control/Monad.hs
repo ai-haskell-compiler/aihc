@@ -43,31 +43,19 @@ import Control.Applicative (Alternative (..), WrappedMonad (..))
 import Control.Arrow (ArrowPlus (..), ArrowZero (..), Kleisli (..))
 import Control.Monad.Fail (MonadFail (..))
 import Data.Functor (void)
+import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), const, flip, id, (<$>), (=<<))
 import GHC.Internal.Base (MonadPlus (..))
-import Prelude
-  ( Applicative (..),
-    Bool (..),
-    Foldable,
-    Functor (..),
-    Int,
-    Monad (..),
-    Num (..),
-    Ord (..),
-    Traversable,
-    const,
-    flip,
-    foldr,
-    id,
-    mapM,
-    mapM_,
-    seq,
-    sequence,
-    sequence_,
-    traverse,
-    unzip,
-    (<$>),
-    (=<<),
-  )
+import GHC.Internal.Classes (Ord (..))
+import GHC.Internal.Control.Monad.Fail (MonadFail (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Foldable (Foldable (..), mapM_, sequence_)
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.List (unzip)
+import GHC.Internal.Num (Num (..))
+import GHC.Prim (seq)
 
 -- | These combinators bind and return, as GHC defines them: an instance
 -- defines @fmap = liftM@ and @(<*>) = ap@ in terms of them, so they must not

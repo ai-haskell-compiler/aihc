@@ -83,12 +83,19 @@ import GHC.IO.Exception
     ioError,
   )
 import GHC.IO.Unsafe (unsafePerformIO)
+import GHC.Internal.Base (Applicative (..), Maybe (..), Monad (..), String, const, (++), (.))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bool (Bool (..), otherwise)
+import GHC.Internal.Data.Either (Either (..))
 import GHC.Internal.Exception.Type (ExceptionWithContext (..), WhileHandling (..))
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.IO.Exception (ioError)
 import GHC.Internal.IO.Throw (annotateIO, catchNoPropagate, rethrowIO)
+import GHC.Internal.List (break)
+import GHC.Internal.Show (Show (..), showString)
+import GHC.Prim (Addr#)
 import GHC.Show (Show (..), showString)
 import GHC.Stack.Types (HasCallStack)
-import GHC.Prim (Addr#)
-import Prelude (Bool, Either (..), IO, Maybe (..), String, break, const, otherwise, pure, (++), (.), (==), (>>=))
 
 -- | Check an assertion, as GHC does without @-fignore-asserts@. When the
 -- condition is 'False', the function throws 'AssertionFailed' with the

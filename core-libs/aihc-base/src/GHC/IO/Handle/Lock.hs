@@ -16,8 +16,10 @@ import GHC.IO.FD (FD (..))
 import GHC.IO.Handle.Internals (withHandle_)
 import GHC.IO.Handle.Lock.Common (FileLockingNotSupported (..), LockMode (..))
 import GHC.IO.Handle.Lock.Descriptor (lockDescriptor, unlockDescriptor)
+import GHC.Internal.Base (Maybe (..), Monad (..), String, ($))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.IO (IO (..))
 import GHC.Internal.IO.Types (Handle, Handle__ (..), IOErrorType (..), IOException (..), ioException)
-import Prelude
 
 -- | Lock the file of the handle. Wait while another process holds a lock
 -- that this lock cannot share.

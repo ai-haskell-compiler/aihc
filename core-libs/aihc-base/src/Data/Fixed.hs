@@ -28,10 +28,21 @@ module Data.Fixed
 where
 
 import Data.Data (Constr, Data (..), DataType, Fixity (..), Typeable, mkConstr, mkDataType)
+import GHC.Internal.Base (Maybe (..), Monad (..), String, (++), (.))
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (Bool (..), (&&))
+import GHC.Internal.Enum (Enum (..))
+import GHC.Internal.Err (undefined)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Real (Fractional (..), Integral (..), Real (..), RealFrac (..), fromIntegral, (^))
+import GHC.Internal.Show (Show (..), showParen, showString)
 import GHC.Read (Read (..), readListDefault, readListPrecDefault, readNumber)
 import Text.ParserCombinators.ReadPrec (ReadPrec, pfail)
 import Text.Read.Lex (Lexeme (..), numberToFixed)
-import Prelude
 
 -- | Generalized integral division for real values.
 div' :: (Real a, Integral b) => a -> a -> b
