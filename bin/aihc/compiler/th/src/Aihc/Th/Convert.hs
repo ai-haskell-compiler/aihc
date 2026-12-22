@@ -860,7 +860,7 @@ patternFromTree tree =
     TreeNode "TypeP" [ty] -> PTypeSyntax TypeSyntaxExplicitNamespace <$> typeFromTree ty
     -- An invisible type pattern @\@a@ binds a type variable.
     TreeNode "InvisP" [ty] -> PTypeBinder <$> invisibleBinder ty
-    TreeNode "OrP" [TreeNode ":|" [first, rest]] -> (\first' rest' -> POr (first' : rest')) <$> patternFromTree first <*> (list rest >>= mapM patternFromTree)
+    TreeNode "OrP" [TreeNode ":|" [first, rest]] -> (\first' rest' -> PParen (POr (first' : rest'))) <$> patternFromTree first <*> (list rest >>= mapM patternFromTree)
     _ -> unsupported "pattern" tree
   where
     primitiveRationalText value suffix = (if value < 0 then "-" else "") <> rationalText (abs value) <> suffix
