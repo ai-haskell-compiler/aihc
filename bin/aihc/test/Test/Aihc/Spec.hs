@@ -989,6 +989,9 @@ test_testSuiteSplices getStore getEngineStore = do
 -- A derived @Lift@ of a type with strict fields names the constructors
 -- that its module does not export. The code of the splice calls their
 -- wrappers. Before, the wrappers were private and the link failed.
+-- A splice can also get such constructors from @reify@, as @text-show@ does
+-- for the type @Size@ of @text@. Before, the info tables of the constructors
+-- were not global symbols and the link failed.
 -- A splice can name an entity of GHC's package @ghc-internal@ with
 -- @mkNameG@, as @text-show@ does. Before, the splice failed because no
 -- package had the id @ghc-internal@.
@@ -1009,7 +1012,7 @@ test_buildNativeSplices getStore =
         (withNativeSplices [(mkPackageName "program", Nothing)])
     (status, out, err) <- readProcessWithExitCode output [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "64\n3\nLabel \"text\"\n5\nFirst 4\n2\n(True,False)\n" out
+    assertEqual "stdout" "64\n3\nLabel \"text\"\n5\nFirst 4\n[7,1,1]\n2\n(True,False)\n" out
     assertEqual "stderr" "" err
 
 -- | The file of a splice location starts at the package directory, also

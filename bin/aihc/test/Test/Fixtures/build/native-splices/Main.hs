@@ -3,11 +3,11 @@
 
 module Main (main) where
 
-import Abstract (choice, lifted, pairSum)
+import Abstract (Shade, choice, dark, lifted, pairSum)
 import Data.Bits (finiteBitSize)
 import Data.String (IsString (..))
 import GHC.Event (evtRead, evtWrite)
-import Language.Haskell.TH (Con (..), Dec (..), Info (..), reify, varE)
+import Language.Haskell.TH (Con (..), Dec (..), Info (..), conE, conP, lamCaseE, listE, match, newName, normalB, reify, varE, varP)
 import Language.Haskell.TH.Syntax (lift, mkNameG_tc, mkNameG_v, runIO)
 
 newtype Label = Label String
@@ -31,6 +31,19 @@ main = do
   -- their constructors.
   print (pairSum $$lifted)
   print $$choice
+  -- A splice can name the constructors of a type that "Abstract" exports
+  -- without its constructors. The splice gets the names from reify.
+  print
+    $( do
+         info <- reify ''Shade
+         names <- case info of
+           TyConI (DataD _ _ _ _ constructors _) -> pure [name | NormalC name _ <- constructors]
+           _ -> fail "Shade is not a data type"
+         value <- newName "value"
+         let field = lamCaseE [match (conP name [varP value]) (normalB (varE value)) [] | name <- names]
+             built = listE [[|$(conE name) 1|] | name <- names]
+         [|map $field (dark : $built)|]
+     )
   -- A splice can name an entity of GHC's package ghc-internal with
   -- mkNameG, as text-show does. The names refer to the aihc package that
   -- has the module.

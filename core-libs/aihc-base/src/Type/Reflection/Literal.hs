@@ -12,8 +12,9 @@ where
 
 import Data.Proxy (Proxy (..))
 import GHC.TypeLits (KnownChar, KnownNat, KnownSymbol, Nat, Symbol, charVal, natVal, symbolVal)
-import GHC.Types (KindRep (..), TrName (..), TyCon (..))
-import Type.Reflection.Internal (TypeRep (..), typeRep)
+import GHC.Types (KindRep (..))
+import Type.Reflection.Internal (TypeRep (..), tyConModule, tyConPackage, typeRep)
+import Type.Reflection.Unsafe (mkTyCon)
 import Prelude (Char, Show (show), String)
 
 -- | Construct a type literal representation from its singleton dictionary.
@@ -29,5 +30,5 @@ typeRepChar :: forall (c :: Char). (KnownChar c) => TypeRep c
 typeRepChar = literalTypeRep (show (charVal (Proxy :: Proxy c))) (typeRep :: TypeRep Char)
 
 literalTypeRep :: forall k (a :: k). String -> TypeRep k -> TypeRep a
-literalTypeRep name (TypeRep kindCon@(TyCon modul _ _ _) _ _) =
-  TypeRep (TyCon modul (TrNameD name) 0 (KindRepTyConApp kindCon [])) [] []
+literalTypeRep name (TypeRep kindCon _ _) =
+  TypeRep (mkTyCon (tyConPackage kindCon) (tyConModule kindCon) name 0 (KindRepTyConApp kindCon [])) [] []

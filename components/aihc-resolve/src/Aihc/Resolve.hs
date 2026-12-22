@@ -71,9 +71,6 @@ module Aihc.Resolve
     ResolvedExport (..),
     exportedLocalNames,
 
-    -- * Record field selectors
-    isFieldSelectorOf,
-
     -- * Builtins
     Builtins,
     builtins,
