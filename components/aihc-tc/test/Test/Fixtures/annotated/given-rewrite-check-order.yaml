@@ -1,0 +1,22 @@
+extensions: [DataKinds, KindSignatures, TypeFamilies, TypeOperators]
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, TypeFamilies, TypeOperators #-}
+  module Test where
+  data N = Z | S N
+  data P (a :: [N]) = P
+  type family Ls (ds :: [N]) :: [N] where
+    Ls '[ 'Z] = '[ 'S 'Z]
+  type family Tl (xs :: [N]) :: [N] where
+    Tl (x ': xs) = xs
+  type family Set (ls :: [N]) (s :: [N]) :: [N] where
+    Set '[l] s = l ': Tl s
+  f :: (ds ~ '[ 'Z], ls ~ Ls ds, st ~ Set ls s) => P (Tl s) -> P (Tl st)
+  f x = x
+typechecks: [true]
+status: pass
+reason: >-
+  The given st ~ Set ls s is stuck until ls becomes Ls ds and then ds
+  becomes '[ 'Z]. The rule of ds comes before the rule of ls. Thus one
+  pass of the variable rules in order does not rewrite the new ds, and the
+  search drops the rule of st. The check applies the rules again.
