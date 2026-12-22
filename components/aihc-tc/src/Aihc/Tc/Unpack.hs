@@ -24,7 +24,7 @@ import Aihc.Tc.Env
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Kind (expandTcTypeSynonyms)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, TcState (..), emitWarning, getTcState, lookupDataType, modifyTcState)
+import Aihc.Tc.Monad (TcDeclarations (..), TcM, emitWarning, getsDeclarations, lookupDataType, modifyDeclarations)
 import Aihc.Tc.Types
   ( TcAxiomKey,
     TcType (..),
@@ -66,7 +66,7 @@ data TypeHead
 -- already present before the component. This pass does not change them.
 decideConstructorRepresentations :: Map GlobalName DataTypeInfo -> Map TcAxiomKey DataFamilyInstanceInfo -> TcM ()
 decideConstructorRepresentations previousTypes previousFamilies = do
-  state <- getTcState
+  state <- getsDeclarations id
   let localTypes = Map.difference (tcsDataTypes state) previousTypes
       localFamilies = Map.difference (tcsDataFamilyInstances state) previousFamilies
   -- A component without a constructor of its own has nothing to decide.
@@ -84,7 +84,7 @@ decideConstructorRepresentations previousTypes previousFamilies = do
             Nothing -> info
     -- Only the local constructors get a representation, so only the
     -- local entries change.
-    modifyTcState $ \current ->
+    modifyDeclarations $ \current ->
       current
         { tcsDataTypes = Map.map (\info -> info {dtiConstructors = map rewrite (dtiConstructors info)}) localTypes `Map.union` tcsDataTypes current,
           tcsDataFamilyInstances = Map.map (\info -> info {dfiiConstructors = map rewrite (dfiiConstructors info)}) localFamilies `Map.union` tcsDataFamilyInstances current

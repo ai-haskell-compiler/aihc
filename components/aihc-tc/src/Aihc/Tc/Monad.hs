@@ -10,10 +10,16 @@ module Aihc.Tc.Monad
 
     -- * State
     TcState (..),
+    TcTables (..),
+    TcDeclarations (..),
     getTcState,
     getsTcState,
     putTcState,
     modifyTcState,
+    getsTables,
+    modifyTables,
+    getsDeclarations,
+    modifyDeclarations,
     FamilyResultKindUse (..),
     initTcState,
 
@@ -341,6 +347,22 @@ putTcState state = TcM $ \_ _ -> TcDone () state
 modifyTcState :: (TcState -> TcState) -> TcM ()
 modifyTcState change = TcM $ \_ state -> TcDone () (change state)
 
+-- | One part of the tables of the state.
+getsTables :: (TcTables -> a) -> TcM a
+getsTables select = getsTcState (select . tcsTables)
+
+-- | Change the tables of the state.
+modifyTables :: (TcTables -> TcTables) -> TcM ()
+modifyTables change = modifyTcState (\state -> state {tcsTables = change (tcsTables state)})
+
+-- | One part of the facts of the module group.
+getsDeclarations :: (TcDeclarations -> a) -> TcM a
+getsDeclarations select = getsTcState (select . tcsDeclarations)
+
+-- | Change the facts of the module group.
+modifyDeclarations :: (TcDeclarations -> TcDeclarations) -> TcM ()
+modifyDeclarations change = modifyTcState (\state -> state {tcsDeclarations = change (tcsDeclarations state)})
+
 -- | Fatal abort (internal error, not a user-facing diagnostic).
 newtype TcAbort = TcAbort String
   deriving (Show)
@@ -617,7 +639,7 @@ mkWiredTyCon tyCon kind = do
     Just info -> pure (tciTyCon info)
     Nothing -> do
       let info = TyConInfo (tyConName tyCon) (tyConArity tyCon) tyCon (Scheme [] [] [] kind) DataTyCon Nothing Nothing
-      modifyTcState $ \state -> state {tcsGlobalTyCons = Map.insert (tyConKey tyCon) info (tcsGlobalTyCons state)}
+      modifyDeclarations $ \state -> state {tcsGlobalTyCons = Map.insert (tyConKey tyCon) info (tcsGlobalTyCons state)}
       pure tyCon
 
 -- | A wired type constructor whose kind is already registered. A missing
@@ -662,7 +684,7 @@ anyTyConOfWiring = do
       kindVar <- freshSkolemTvOfKind "k" (typeKind kinds)
       let scheme = Scheme [] [kindVar] [] (TcTyVar kindVar)
           info = TyConInfo (tyConName wired) (tyConArity wired) wired scheme TypeFamilyTyCon Nothing Nothing
-      modifyTcState $ \state -> state {tcsGlobalTyCons = Map.insert (tyConKey wired) info (tcsGlobalTyCons state)}
+      modifyDeclarations $ \state -> state {tcsGlobalTyCons = Map.insert (tyConKey wired) info (tcsGlobalTyCons state)}
       pure wired
 
 -- | Whether a polymorphic binding is known to have no free type variables.
@@ -717,7 +739,38 @@ emptyTcEnv config =
 data TcState = TcState
   { -- | Next unique identifier to allocate.
     tcsNextUnique :: !Int,
-    -- | The functional dependency improvements with fresh variables that
+    -- | Solutions for meta (unification) variables.
+    tcsMetaSolutions :: !(IntMap TcType),
+    -- | The number of entries in 'tcsMetaSolutions'. See
+    -- 'metaSolutionCount'.
+    tcsMetaSolutionCount :: !Int,
+    -- | The level of each meta-variable. See 'TcLevel'.
+    tcsMetaLevels :: !(IntMap Int),
+    -- | The level of each skolem that a scope below the top level made.
+    -- A skolem with no recorded level has level 0. See 'skolemEscapes'.
+    tcsSkolemLevels :: !(IntMap Int),
+    -- | For each skolem, the meta-variables of a lower level whose solution
+    -- mentioned it when it was written. Such a skolem can escape its scope.
+    -- See 'skolemEscapes'.
+    tcsEscapedSkolems :: !(IntMap IntSet),
+    -- | Meta-variables that can default to 'Type' at a kind boundary.
+    tcsTrackedKindMetas :: !IntSet,
+    -- | Declared kinds of representation-polymorphic meta-variables.
+    tcsMetaKinds :: !(IntMap TcType),
+    -- | Evidence bindings accumulated during solving.
+    tcsEvBinds :: !(Map Unique EvTerm),
+    -- | The tables of the solver and of the zonk.
+    tcsTables :: !TcTables,
+    -- | The facts of the module group, and its diagnostics.
+    tcsDeclarations :: !TcDeclarations
+  }
+  deriving (Show)
+
+-- | The tables that keep results of the solver and of the zonk, so that
+-- the checker does not do the same work again. Most tables are for one
+-- declaration (see 'resetFunDepFuel').
+data TcTables = TcTables
+  { -- | The functional dependency improvements with fresh variables that
     -- the current declaration can still make. See 'useFunDepFuel'.
     tcsFunDepFuel :: !Int,
     -- | The wanteds of the current declaration whose reduction reached the
@@ -768,28 +821,14 @@ data TcState = TcState
     -- equalities in the current declaration. Each key holds the two sides
     -- of each given equality, then the two sides of the wanted, all
     -- zonked. See 'isFailedGivenProof'.
-    tcsFailedGivenProofs :: !(Set (Exact [TcType])),
-    -- | Solutions for meta (unification) variables.
-    tcsMetaSolutions :: !(IntMap TcType),
-    -- | The number of entries in 'tcsMetaSolutions'. See
-    -- 'metaSolutionCount'.
-    tcsMetaSolutionCount :: !Int,
-    -- | The level of each meta-variable. See 'TcLevel'.
-    tcsMetaLevels :: !(IntMap Int),
-    -- | The level of each skolem that a scope below the top level made.
-    -- A skolem with no recorded level has level 0. See 'skolemEscapes'.
-    tcsSkolemLevels :: !(IntMap Int),
-    -- | For each skolem, the meta-variables of a lower level whose solution
-    -- mentioned it when it was written. Such a skolem can escape its scope.
-    -- See 'skolemEscapes'.
-    tcsEscapedSkolems :: !(IntMap IntSet),
-    -- | Meta-variables that can default to 'Type' at a kind boundary.
-    tcsTrackedKindMetas :: !IntSet,
-    -- | Declared kinds of representation-polymorphic meta-variables.
-    tcsMetaKinds :: !(IntMap TcType),
-    -- | Evidence bindings accumulated during solving.
-    tcsEvBinds :: !(Map Unique EvTerm),
-    -- | Diagnostics (errors and warnings) collected.
+    tcsFailedGivenProofs :: !(Set (Exact [TcType]))
+  }
+  deriving (Show)
+
+-- | The facts that the module group declares, the facts that it imports,
+-- and the results that the module group collects.
+data TcDeclarations = TcDeclarations
+  { -- | Diagnostics (errors and warnings) collected.
     tcsDiagnostics :: ![TcDiagnostic],
     -- | The facts of the imported modules. The tables below hold only the
     -- facts that the module group declares. A lookup reads the table of
@@ -893,48 +932,54 @@ initTcState :: TcState
 initTcState =
   TcState
     { tcsNextUnique = 0,
-      tcsFunDepFuel = funDepFuel,
-      tcsReductionOverflow = [],
-      tcsSolvedDicts = Map.empty,
-      tcsRecursiveGroup = Nothing,
-      tcsGivenReductions = MonoidMap.empty,
-      tcsGivenClosures = Map.empty,
-      tcsHeadReductions = Map.empty,
-      tcsPlainSuperClasses = Map.empty,
-      tcsSettledTypes = Map.empty,
-      tcsKindArgumentsRecords = Map.empty,
-      tcsFailedDicts = Set.empty,
-      tcsFailedGivenProofs = Set.empty,
       tcsMetaSolutions = IntMap.empty,
       tcsMetaSolutionCount = 0,
-      tcsTrackedKindMetas = IntSet.empty,
-      tcsMetaKinds = IntMap.empty,
       tcsMetaLevels = IntMap.empty,
       tcsSkolemLevels = IntMap.empty,
       tcsEscapedSkolems = IntMap.empty,
+      tcsTrackedKindMetas = IntSet.empty,
+      tcsMetaKinds = IntMap.empty,
       tcsEvBinds = Map.empty,
-      tcsDiagnostics = [],
-      tcsFacts = emptyFactEnv,
-      tcsGlobalTerms = Map.empty,
-      tcsGlobalTyCons = Map.empty,
-      tcsReplacedImports = Set.empty,
-      tcsBootInstances = [],
-      tcsDataTypes = Map.empty,
-      tcsPatSyns = Map.empty,
-      tcsDeclaredRecordPatSyns = Map.empty,
-      tcsDeclaredCompletePatSyns = Map.empty,
-      tcsClasses = Map.empty,
-      tcsInstances = emptyInstanceEnv,
-      tcsDataFamilyInstances = Map.empty,
-      tcsConVisibleTyVars = Map.empty,
-      tcsGivenBranchCount = 0,
-      tcsTypeFamilyInstances = Map.empty,
-      tcsFamilyEquations = MonoidMap.empty,
-      tcsForeignImports = Map.empty,
-      tcsDeferredKindMetas = IntSet.empty,
-      tcsTopLevelDeferredCts = [],
-      tcsRecKnotOccurrences = Map.empty,
-      tcsFamilyResultKindUses = []
+      tcsTables =
+        TcTables
+          { tcsFunDepFuel = funDepFuel,
+            tcsReductionOverflow = [],
+            tcsSolvedDicts = Map.empty,
+            tcsRecursiveGroup = Nothing,
+            tcsGivenReductions = MonoidMap.empty,
+            tcsGivenClosures = Map.empty,
+            tcsHeadReductions = Map.empty,
+            tcsPlainSuperClasses = Map.empty,
+            tcsSettledTypes = Map.empty,
+            tcsKindArgumentsRecords = Map.empty,
+            tcsFailedDicts = Set.empty,
+            tcsFailedGivenProofs = Set.empty
+          },
+      tcsDeclarations =
+        TcDeclarations
+          { tcsDiagnostics = [],
+            tcsFacts = emptyFactEnv,
+            tcsGlobalTerms = Map.empty,
+            tcsGlobalTyCons = Map.empty,
+            tcsReplacedImports = Set.empty,
+            tcsBootInstances = [],
+            tcsDataTypes = Map.empty,
+            tcsClasses = Map.empty,
+            tcsInstances = emptyInstanceEnv,
+            tcsDataFamilyInstances = Map.empty,
+            tcsConVisibleTyVars = Map.empty,
+            tcsGivenBranchCount = 0,
+            tcsTypeFamilyInstances = Map.empty,
+            tcsFamilyEquations = MonoidMap.empty,
+            tcsPatSyns = Map.empty,
+            tcsDeclaredRecordPatSyns = Map.empty,
+            tcsDeclaredCompletePatSyns = Map.empty,
+            tcsForeignImports = Map.empty,
+            tcsDeferredKindMetas = IntSet.empty,
+            tcsTopLevelDeferredCts = [],
+            tcsRecKnotOccurrences = Map.empty,
+            tcsFamilyResultKindUses = []
+          }
     }
 
 -- | Allocate a fresh 'Unique'.
@@ -1111,18 +1156,18 @@ funDepFuel = 100
 -- fresh variables. The result says whether a unit was left.
 useFunDepFuel :: TcM Bool
 useFunDepFuel = do
-  fuel <- getsTcState tcsFunDepFuel
+  fuel <- getsTables tcsFunDepFuel
   if fuel <= 0
     then pure False
     else do
-      modifyTcState (\s -> s {tcsFunDepFuel = fuel - 1})
+      modifyTables (\s -> s {tcsFunDepFuel = fuel - 1})
       pure True
 
 -- | Record that the reduction of a wanted reached the depth limit of the
 -- dictionary solver.
 recordReductionOverflow :: Pred -> TcM ()
 recordReductionOverflow predicate =
-  modifyTcState $ \s ->
+  modifyTables $ \s ->
     if predicate `elem` tcsReductionOverflow s
       then s
       else s {tcsReductionOverflow = predicate : tcsReductionOverflow s}
@@ -1130,26 +1175,26 @@ recordReductionOverflow predicate =
 -- | Forget the overflow of a wanted that the solver solved after all.
 forgetReductionOverflow :: Pred -> TcM ()
 forgetReductionOverflow predicate =
-  modifyTcState $ \s -> s {tcsReductionOverflow = filter (/= predicate) (tcsReductionOverflow s)}
+  modifyTables $ \s -> s {tcsReductionOverflow = filter (/= predicate) (tcsReductionOverflow s)}
 
 -- | Whether the reduction of a wanted with this predicate reached the
 -- depth limit.
 reductionOverflowed :: Pred -> TcM Bool
-reductionOverflowed predicate = getsTcState ((predicate `elem`) . tcsReductionOverflow)
+reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOverflow)
 
 -- | Give the next declaration the full fuel of functional dependency
 -- improvements, and forget a reduction overflow, the solved
 -- dictionaries, the given reductions, and the failed given proofs of an
 -- earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTcState (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
 -- from one set of givens, and the search for the reductions of the
 -- subterms of the givens gives the same result each time.
 lookupGivenReductions :: [(TcType, TcType, Coercion)] -> TcM (Map TcType [(TcType, TcType, Coercion)])
-lookupGivenReductions equalities = getsTcState (MonoidMap.get equalities . tcsGivenReductions)
+lookupGivenReductions equalities = getsTables (MonoidMap.get equalities . tcsGivenReductions)
 
 -- | The result of family reduction at the head of a type that has no meta
 -- variables, when an earlier reduction in the current declaration found
@@ -1157,12 +1202,12 @@ lookupGivenReductions equalities = getsTcState (MonoidMap.get equalities . tcsGi
 -- many times, and each attempt compares the application with all the
 -- equations of the family.
 lookupHeadReduction :: TcType -> TcM (Maybe TcType)
-lookupHeadReduction ty = getsTcState (Map.lookup (Exact ty) . tcsHeadReductions)
+lookupHeadReduction ty = getsTables (Map.lookup (Exact ty) . tcsHeadReductions)
 
 -- | Record a result for 'lookupHeadReduction'.
 recordHeadReduction :: TcType -> TcType -> TcM ()
 recordHeadReduction ty reduced =
-  modifyTcState (\s -> s {tcsHeadReductions = Map.insert (Exact ty) reduced (tcsHeadReductions s)})
+  modifyTables (\s -> s {tcsHeadReductions = Map.insert (Exact ty) reduced (tcsHeadReductions s)})
 
 -- | Whether the superclasses of the class are all plain, when an earlier
 -- solve in the current declaration found it. The congruence solver asks
@@ -1171,12 +1216,12 @@ recordHeadReduction ty reduced =
 -- only, because a class of the module group can come into scope during
 -- the check of the group.
 lookupPlainSuperClasses :: TyCon -> TcM (Maybe Bool)
-lookupPlainSuperClasses tyCon = getsTcState (Map.lookup tyCon . tcsPlainSuperClasses)
+lookupPlainSuperClasses tyCon = getsTables (Map.lookup tyCon . tcsPlainSuperClasses)
 
 -- | Record a result for 'lookupPlainSuperClasses'.
 recordPlainSuperClasses :: TyCon -> Bool -> TcM ()
 recordPlainSuperClasses tyCon plain =
-  modifyTcState (\s -> s {tcsPlainSuperClasses = Map.insert tyCon plain (tcsPlainSuperClasses s)})
+  modifyTables (\s -> s {tcsPlainSuperClasses = Map.insert tyCon plain (tcsPlainSuperClasses s)})
 
 -- | Whether a type has at least 'largeTypeSize' nodes. Only such a type
 -- goes into the tables of settled types. A walk of a smaller type costs
@@ -1220,23 +1265,23 @@ largeTypeSize = 64
 -- copy. Thus the types that the checker builds later share the object,
 -- and the next lookup compares two pointers and not two large types.
 lookupSettledType :: TcState -> TcType -> Maybe TcType
-lookupSettledType state ty = Map.lookup (Exact ty) (tcsSettledTypes state)
+lookupSettledType state ty = Map.lookup (Exact ty) (tcsSettledTypes (tcsTables state))
 
 -- | Record a large type with no meta variable that a zonk gives back as
 -- it is.
 recordSettledType :: TcType -> TcM ()
 recordSettledType ty =
-  modifyTcState (\s -> s {tcsSettledTypes = Map.insert (Exact ty) ty (tcsSettledTypes s)})
+  modifyTables (\s -> s {tcsSettledTypes = Map.insert (Exact ty) ty (tcsSettledTypes s)})
 
 -- | The result that 'recordKindArgumentsRecord' recorded for the type.
 lookupKindArgumentsRecord :: TcType -> TcM (Maybe TcType)
-lookupKindArgumentsRecord ty = getsTcState (Map.lookup (Exact ty) . tcsKindArgumentsRecords)
+lookupKindArgumentsRecord ty = getsTables (Map.lookup (Exact ty) . tcsKindArgumentsRecords)
 
 -- | Record the result of 'Aihc.Tc.Finalize.recordKindArguments' with no
 -- expected kind for a large type with no meta variable.
 recordKindArgumentsRecord :: TcType -> TcType -> TcM ()
 recordKindArgumentsRecord ty result =
-  modifyTcState (\s -> s {tcsKindArgumentsRecords = Map.insert (Exact ty) result (tcsKindArgumentsRecords s)})
+  modifyTables (\s -> s {tcsKindArgumentsRecords = Map.insert (Exact ty) result (tcsKindArgumentsRecords s)})
 
 -- | The congruence closure of the given equalities alone: the closed
 -- graph and its components.
@@ -1251,34 +1296,34 @@ data GivenClosure = GivenClosure
 -- wanteds from one set of givens. The closure of the givens alone is the
 -- same for each wanted, and the closure for a wanted can start from it.
 lookupGivenClosure :: [(TcType, TcType, Coercion)] -> TcM (Maybe GivenClosure)
-lookupGivenClosure equalities = getsTcState (Map.lookup equalities . tcsGivenClosures)
+lookupGivenClosure equalities = getsTables (Map.lookup equalities . tcsGivenClosures)
 
 -- | Record the closure of the given equalities for 'lookupGivenClosure'.
 recordGivenClosure :: [(TcType, TcType, Coercion)] -> GivenClosure -> TcM ()
 recordGivenClosure equalities closure =
-  modifyTcState (\s -> s {tcsGivenClosures = Map.insert equalities closure (tcsGivenClosures s)})
+  modifyTables (\s -> s {tcsGivenClosures = Map.insert equalities closure (tcsGivenClosures s)})
 
 -- | Record the family reductions of subterms for 'lookupGivenReductions'.
 recordGivenReductions :: [(TcType, TcType, Coercion)] -> Map TcType [(TcType, TcType, Coercion)] -> TcM ()
 recordGivenReductions equalities reductions =
-  modifyTcState (\s -> s {tcsGivenReductions = MonoidMap.adjust (Map.union reductions) equalities (tcsGivenReductions s)})
+  modifyTables (\s -> s {tcsGivenReductions = MonoidMap.adjust (Map.union reductions) equalities (tcsGivenReductions s)})
 
 -- | The evidence of a class wanted that the solver solved before with the
 -- same givens, as in the solved-dictionary cache of GHC. The cache is part
 -- of the state. Thus, a failed candidate that restores the state also
 -- removes the entries that it added.
 lookupSolvedDict :: [Pred] -> Pred -> TcM (Maybe EvTerm)
-lookupSolvedDict givens predicate = getsTcState (Map.lookup (givens, predicate) . tcsSolvedDicts)
+lookupSolvedDict givens predicate = getsTables (Map.lookup (givens, predicate) . tcsSolvedDicts)
 
 -- | Whether the solver did not solve a class wanted with the same givens
 -- before, in the current top-level solve.
 isFailedDict :: [Pred] -> Pred -> TcM Bool
-isFailedDict givens predicate = getsTcState (Set.member (givens, predicate) . tcsFailedDicts)
+isFailedDict givens predicate = getsTables (Set.member (givens, predicate) . tcsFailedDicts)
 
 -- | Record a failed class wanted for 'isFailedDict'.
 recordFailedDict :: [Pred] -> Pred -> TcM ()
 recordFailedDict givens predicate =
-  modifyTcState (\s -> s {tcsFailedDicts = Set.insert (givens, predicate) (tcsFailedDicts s)})
+  modifyTables (\s -> s {tcsFailedDicts = Set.insert (givens, predicate) (tcsFailedDicts s)})
 
 -- | Whether the congruence solver did not prove the same equality from the
 -- same given equalities before, in the current declaration. The key has
@@ -1290,16 +1335,16 @@ recordFailedDict givens predicate =
 -- costly: in @matrixMatrix@ of @lapack@, each one adds the family
 -- reductions of hundreds of types.
 isFailedGivenProof :: [TcType] -> TcM Bool
-isFailedGivenProof key = getsTcState (Set.member (Exact key) . tcsFailedGivenProofs)
+isFailedGivenProof key = getsTables (Set.member (Exact key) . tcsFailedGivenProofs)
 
 -- | Record a failed proof for 'isFailedGivenProof'.
 recordFailedGivenProof :: [TcType] -> TcM ()
 recordFailedGivenProof key =
-  modifyTcState (\s -> s {tcsFailedGivenProofs = Set.insert (Exact key) (tcsFailedGivenProofs s)})
+  modifyTables (\s -> s {tcsFailedGivenProofs = Set.insert (Exact key) (tcsFailedGivenProofs s)})
 
 -- | Forget all failed class wanteds.
 clearFailedDicts :: TcM ()
-clearFailedDicts = modifyTcState (\s -> if Set.null (tcsFailedDicts s) then s else s {tcsFailedDicts = Set.empty})
+clearFailedDicts = modifyTables (\s -> if Set.null (tcsFailedDicts s) then s else s {tcsFailedDicts = Set.empty})
 
 -- | The predicate of the binding for a class wanted in the open group of
 -- recursive dictionaries. A cycle of instances can need one wanted at many
@@ -1308,25 +1353,25 @@ clearFailedDicts = modifyTcState (\s -> if Set.null (tcsFailedDicts s) then s el
 -- candidate that restores the state also removes the bindings that it added.
 lookupRecursiveGroup :: [Pred] -> Pred -> TcM (Maybe Pred)
 lookupRecursiveGroup givens predicate =
-  getsTcState (\s -> (\(binding, _, _) -> binding) <$> (Map.lookup (givens, predicate) =<< tcsRecursiveGroup s))
+  getsTables (\s -> (\(binding, _, _) -> binding) <$> (Map.lookup (givens, predicate) =<< tcsRecursiveGroup s))
 
 -- | The open group of recursive dictionaries.
 getRecursiveGroup :: TcM (Maybe (Map ([Pred], Pred) (Pred, TcType, EvTerm)))
-getRecursiveGroup = getsTcState tcsRecursiveGroup
+getRecursiveGroup = getsTables tcsRecursiveGroup
 
 -- | Replace the open group of recursive dictionaries.
 setRecursiveGroup :: Maybe (Map ([Pred], Pred) (Pred, TcType, EvTerm)) -> TcM ()
-setRecursiveGroup group = modifyTcState (\s -> s {tcsRecursiveGroup = group})
+setRecursiveGroup group = modifyTables (\s -> s {tcsRecursiveGroup = group})
 
 -- | Add a binding to the open group of recursive dictionaries.
 addRecursiveGroupBinding :: [Pred] -> Pred -> (Pred, TcType, EvTerm) -> TcM ()
 addRecursiveGroupBinding givens predicate binding =
-  modifyTcState (\s -> s {tcsRecursiveGroup = Map.insert (givens, predicate) binding <$> tcsRecursiveGroup s})
+  modifyTables (\s -> s {tcsRecursiveGroup = Map.insert (givens, predicate) binding <$> tcsRecursiveGroup s})
 
 -- | Record the evidence of a solved class wanted for 'lookupSolvedDict'.
 recordSolvedDict :: [Pred] -> Pred -> EvTerm -> TcM ()
 recordSolvedDict givens predicate evidence =
-  modifyTcState (\s -> s {tcsSolvedDicts = Map.insert (givens, predicate) evidence (tcsSolvedDicts s)})
+  modifyTables (\s -> s {tcsSolvedDicts = Map.insert (givens, predicate) evidence (tcsSolvedDicts s)})
 
 -- | Look up the current solution for a meta-variable.
 readMetaTv :: Unique -> TcM (Maybe TcType)
@@ -1466,7 +1511,7 @@ lookupTermKey key =
     EntityLocal _ ->
       asks $ \env -> Map.lookup key (tcEnvTerms env)
     EntityGlobal {} ->
-      getsTcState $ \s ->
+      getsDeclarations $ \s ->
         case Map.lookup key (tcsGlobalTerms s) of
           Just binder -> Just binder
           Nothing -> (`TcIdBinder` Closed) <$> factEnvTerm key (tcsFacts s)
@@ -1476,7 +1521,7 @@ lookupTermKey key =
 -- given name, in the current group and in the facts.
 lookupTermPackages :: Text -> Text -> TcM [PackageId]
 lookupTermPackages moduleName' name =
-  getsTcState $ \s ->
+  getsDeclarations $ \s ->
     [ package
     | EntityGlobal (GlobalName _ package termModule _) <- termKeysNamed name (tcsGlobalTerms s),
       termModule == moduleName'
@@ -1544,13 +1589,13 @@ withRecBinders binders action = do
 -- the knot of its recursive @do@ group.
 recordRecKnotOccurrence :: Entity -> TcAnnotation -> TcM ()
 recordRecKnotOccurrence key annotation =
-  modifyTcState (\s -> s {tcsRecKnotOccurrences = Map.insert key annotation (tcsRecKnotOccurrences s)})
+  modifyDeclarations (\s -> s {tcsRecKnotOccurrences = Map.insert key annotation (tcsRecKnotOccurrences s)})
 
 -- | Take the knot occurrence annotations of the given group variables.
 takeRecKnotOccurrences :: [Entity] -> TcM [(Entity, TcAnnotation)]
 takeRecKnotOccurrences keys = do
-  occurrences <- getsTcState tcsRecKnotOccurrences
-  modifyTcState (\s -> s {tcsRecKnotOccurrences = foldr Map.delete (tcsRecKnotOccurrences s) keys})
+  occurrences <- getsDeclarations tcsRecKnotOccurrences
+  modifyDeclarations (\s -> s {tcsRecKnotOccurrences = foldr Map.delete (tcsRecKnotOccurrences s) keys})
   pure [(key, annotation) | key <- keys, Just annotation <- [Map.lookup key occurrences]]
 
 rebindTermEnv :: Entity -> TcBinder -> TcM a -> TcM a
@@ -1566,23 +1611,23 @@ extendResolvedTermEnv name binder action = do
 -- declarations like data constructors and top-level bindings).
 extendTermKeyEnvPermanent :: Entity -> TcBinder -> TcM ()
 extendTermKeyEnvPermanent key binder = do
-  terms <- getsTcState tcsGlobalTerms
+  terms <- getsDeclarations tcsGlobalTerms
   terms' <- insertNewMap "global term environment" key binder terms
-  modifyTcState $ \state -> state {tcsGlobalTerms = terms'}
+  modifyDeclarations $ \state -> state {tcsGlobalTerms = terms'}
 
 -- | Replace a permanent global term entry. A synthesized binding registers
 -- a provisional type before its check and the checked type after it.
 replaceTermKeyEnvPermanent :: Entity -> TcBinder -> TcM ()
 replaceTermKeyEnvPermanent key binder = do
-  modifyTcState $ \state -> state {tcsGlobalTerms = Map.insert key binder (tcsGlobalTerms state)}
+  modifyDeclarations $ \state -> state {tcsGlobalTerms = Map.insert key binder (tcsGlobalTerms state)}
 
 -- | Replace the temporary monomorphic entries for one inferred top-level
 -- binding. No other permanent term entry can use this operation.
 finalizeInferredTermEnvPermanent :: Entity -> TcType -> TypeScheme -> TcM ()
 finalizeInferredTermEnvPermanent key placeholderTy scheme = do
-  terms <- getsTcState tcsGlobalTerms
+  terms <- getsDeclarations tcsGlobalTerms
   terms' <- finalizePlaceholder terms key
-  modifyTcState $ \state -> state {tcsGlobalTerms = terms'}
+  modifyDeclarations $ \state -> state {tcsGlobalTerms = terms'}
   where
     finalizedBinder = TcIdBinder scheme Closed
     finalizePlaceholder entries placeholderKey =
@@ -1703,9 +1748,9 @@ lookupTyConByIdentity tyCon = getsTcState $ stateTyCon (tyConKey tyCon)
 -- group declares, or an imported one.
 stateTyCon :: GlobalName -> TcState -> Maybe TyConInfo
 stateTyCon key state =
-  case Map.lookup key (tcsGlobalTyCons state) of
+  case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
     Just info -> Just info
-    Nothing -> factEnvTyCon key (tcsFacts state)
+    Nothing -> factEnvTyCon key (tcsFacts (tcsDeclarations state))
 
 -- | The type constructor with the given identity, when it can be a type
 -- family. For a type family, the result is the result of 'stateTyCon'.
@@ -1713,9 +1758,9 @@ stateTyCon key state =
 -- to find type families.
 stateTypeFamily :: GlobalName -> TcState -> Maybe TyConInfo
 stateTypeFamily key state =
-  case Map.lookup key (tcsGlobalTyCons state) of
+  case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
     Just info -> Just info
-    Nothing -> factEnvTypeFamily key (tcsFacts state)
+    Nothing -> factEnvTypeFamily key (tcsFacts (tcsDeclarations state))
 
 -- | The type constructor with the given identity, when its kind scheme
 -- can have kind variables. For a type constructor with kind variables,
@@ -1724,18 +1769,18 @@ stateTypeFamily key state =
 -- kind with no variables answers with no.
 stateKindPolymorphicTyCon :: GlobalName -> TcState -> Maybe TyConInfo
 stateKindPolymorphicTyCon key state =
-  case Map.lookup key (tcsGlobalTyCons state) of
+  case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
     Just info -> Just info
-    Nothing -> factEnvKindPolymorphicTyCon key (tcsFacts state)
+    Nothing -> factEnvKindPolymorphicTyCon key (tcsFacts (tcsDeclarations state))
 
 -- | The synonym declaration of the type constructor with the given
 -- identity, if it has one.
 stateTypeSynonym :: GlobalName -> TcState -> Maybe TypeSynonymInfo
 stateTypeSynonym key state =
   tciTypeSynonym
-    =<< case Map.lookup key (tcsGlobalTyCons state) of
+    =<< case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
       Just info -> Just info
-      Nothing -> factEnvTypeSynonym key (tcsFacts state)
+      Nothing -> factEnvTypeSynonym key (tcsFacts (tcsDeclarations state))
 
 -- | The type constructor, when it can be a type family. See
 -- 'stateTypeFamily'.
@@ -1744,7 +1789,7 @@ lookupTypeFamilyByIdentity tyCon = getsTcState $ stateTypeFamily (tyConKey tyCon
 
 -- | Each visible type constructor: those of the module group first.
 stateTyCons :: TcState -> [TyConInfo]
-stateTyCons state = Map.elems (tcsGlobalTyCons state) <> factEnvTyCons (tcsFacts state)
+stateTyCons state = Map.elems (tcsGlobalTyCons (tcsDeclarations state)) <> factEnvTyCons (tcsFacts (tcsDeclarations state))
 
 -- | The kind scheme of each visible type constructor.
 stateKindLookup :: TcState -> KindLookup
@@ -1771,74 +1816,74 @@ typeResolution = binderResolutionIn (== ResolutionNamespaceType)
 
 extendTyConEnvPermanent :: TyConInfo -> TcM ()
 extendTyConEnvPermanent info = do
-  tyCons <- getsTcState tcsGlobalTyCons
+  tyCons <- getsDeclarations tcsGlobalTyCons
   tyCons' <- insertNewMap "global type constructor environment" (tyConKey (tciTyCon info)) info tyCons
-  modifyTcState $ \state -> state {tcsGlobalTyCons = tyCons'}
+  modifyDeclarations $ \state -> state {tcsGlobalTyCons = tyCons'}
 
 replaceTyConEnvPermanent :: TyConInfo -> TcM ()
 replaceTyConEnvPermanent info = do
   let key = tyConKey (tciTyCon info)
-  tyCons <- getsTcState tcsGlobalTyCons
-  imported <- getsTcState (factEnvTyCon key . tcsFacts)
+  tyCons <- getsDeclarations tcsGlobalTyCons
+  imported <- getsDeclarations (factEnvTyCon key . tcsFacts)
   case imported of
     -- The replacement of an imported entry is for this module group
     -- only. The result of the check does not contain it.
     Just _
       | Map.notMember key tyCons ->
-          modifyTcState $ \state ->
+          modifyDeclarations $ \state ->
             state
               { tcsGlobalTyCons = Map.insert key info tyCons,
                 tcsReplacedImports = Set.insert key (tcsReplacedImports state)
               }
     _ -> do
       tyCons' <- replaceMapEntry "global type constructor environment" key info tyCons
-      modifyTcState $ \state -> state {tcsGlobalTyCons = tyCons'}
+      modifyDeclarations $ \state -> state {tcsGlobalTyCons = tyCons'}
 
 addDataType :: DataTypeInfo -> TcM ()
 addDataType info = do
-  dataTypes <- getsTcState tcsDataTypes
+  dataTypes <- getsDeclarations tcsDataTypes
   dataTypes' <- insertNewMap "data type state" (dataTypeKey info) info dataTypes
-  modifyTcState $ \state -> state {tcsDataTypes = dataTypes'}
+  modifyDeclarations $ \state -> state {tcsDataTypes = dataTypes'}
 
 getDataTypes :: TcM [DataTypeInfo]
-getDataTypes = getsTcState (\state -> Map.elems (tcsDataTypes state) <> factEnvDataTypes (tcsFacts state))
+getDataTypes = getsDeclarations (\state -> Map.elems (tcsDataTypes state) <> factEnvDataTypes (tcsFacts state))
 
 -- | The data types that can have a constructor of the given module.
 getModuleDataTypes :: ModuleOrigin -> TcM [DataTypeInfo]
 getModuleDataTypes origin =
-  getsTcState (\state -> Map.elems (tcsDataTypes state) <> factEnvModuleDataTypes origin (tcsFacts state))
+  getsDeclarations (\state -> Map.elems (tcsDataTypes state) <> factEnvModuleDataTypes origin (tcsFacts state))
 
 addPatSyn :: PatSynInfo -> TcM ()
 addPatSyn info = do
-  patSyns <- getsTcState tcsPatSyns
+  patSyns <- getsDeclarations tcsPatSyns
   patSyns' <- insertNewMap "pattern synonym state" (patSynKey info) info patSyns
-  modifyTcState $ \state -> state {tcsPatSyns = patSyns'}
+  modifyDeclarations $ \state -> state {tcsPatSyns = patSyns'}
 
 -- | Register the record head of a pattern synonym the component declares,
 -- before its own binding group is checked.
 addDeclaredRecordPatSyn :: Entity -> RecordHead -> TcM ()
 addDeclaredRecordPatSyn key head' =
-  modifyTcState $ \state ->
+  modifyDeclarations $ \state ->
     state {tcsDeclaredRecordPatSyns = Map.insert key head' (tcsDeclaredRecordPatSyns state)}
 
 -- | Register a @COMPLETE@ pragma of the component that names one pattern
 -- synonym alone, before the pattern synonym is checked.
 addDeclaredCompletePatSyn :: Entity -> Maybe Entity -> TcM ()
 addDeclaredCompletePatSyn key typeKey =
-  modifyTcState $ \state ->
+  modifyDeclarations $ \state ->
     state {tcsDeclaredCompletePatSyns = Map.insertWith (<>) key [typeKey] (tcsDeclaredCompletePatSyns state)}
 
 -- | The types of the @COMPLETE@ pragmas of the component that name this
 -- pattern synonym alone.
 declaredCompletePatSyn :: Entity -> TcM [Maybe Entity]
 declaredCompletePatSyn key =
-  getsTcState (Map.findWithDefault [] key . tcsDeclaredCompletePatSyns)
+  getsDeclarations (Map.findWithDefault [] key . tcsDeclaredCompletePatSyns)
 
 -- | The keys of the declared record pattern synonyms that own the given
 -- field labels. Dependency analysis uses them: a record update that names
 -- a label has to be checked after the pattern synonym it rebuilds.
 declaredRecordPatSynOwners :: [Text] -> TcM [Entity]
-declaredRecordPatSynOwners labels = getsTcState $ \state ->
+declaredRecordPatSynOwners labels = getsDeclarations $ \state ->
   [ key
   | (key, head') <- Map.toList (tcsDeclaredRecordPatSyns state),
     any ((`elem` rhFields head') . Just) labels
@@ -1847,7 +1892,7 @@ declaredRecordPatSynOwners labels = getsTcState $ \state ->
 -- | The record heads of every record pattern synonym in scope: the ones
 -- the component declares and the ones its imports bring in.
 recordPatSynHeads :: TcM [RecordHead]
-recordPatSynHeads = getsTcState $ \state ->
+recordPatSynHeads = getsDeclarations $ \state ->
   let imported =
         Map.fromList
           [ (patSynKey info, patSynRecordHead info)
@@ -1858,13 +1903,13 @@ recordPatSynHeads = getsTcState $ \state ->
 
 lookupPatSyn :: Entity -> TcM (Maybe PatSynInfo)
 lookupPatSyn key =
-  getsTcState $ \state ->
+  getsDeclarations $ \state ->
     case Map.lookup key (tcsPatSyns state) of
       Just info -> Just info
       Nothing -> factEnvPatSyn key (tcsFacts state)
 
 getPatSyns :: TcM [PatSynInfo]
-getPatSyns = getsTcState (\state -> Map.elems (tcsPatSyns state) <> factEnvPatSyns (tcsFacts state))
+getPatSyns = getsDeclarations (\state -> Map.elems (tcsPatSyns state) <> factEnvPatSyns (tcsFacts state))
 
 -- | The pattern synonym that a resolved top-level name refers to.
 lookupPatSynTarget :: Entity -> TcM (Maybe PatSynInfo)
@@ -1875,21 +1920,21 @@ lookupPatSynTarget target =
 
 lookupDataType :: TyCon -> TcM (Maybe DataTypeInfo)
 lookupDataType tyCon =
-  getsTcState $ \state ->
+  getsDeclarations $ \state ->
     case Map.lookup (tyConKey tyCon) (tcsDataTypes state) of
       Just info -> Just info
       Nothing -> factEnvDataType (tyConKey tyCon) (tcsFacts state)
 
 addInstance :: InstanceInfo -> TcM ()
 addInstance instanceInfo = do
-  instances <- getsTcState tcsInstances
+  instances <- getsDeclarations tcsInstances
   -- The check reads the instances of the same class only. A check of
   -- all instances for each new instance was quadratic. The dictionary
   -- name contains the name of the class, and the allocation of the name
   -- makes it unique among all instances.
   when (any ((== instanceInfoKey instanceInfo) . instanceInfoKey) (instanceEnvForClass (iiClass instanceInfo) instances)) $
     abortTc ("duplicate instance state key: " <> show (iiDictName instanceInfo))
-  modifyTcState $ \state -> state {tcsInstances = addInstanceEnv instanceInfo instances}
+  modifyDeclarations $ \state -> state {tcsInstances = addInstanceEnv instanceInfo instances}
 
 -- | The instances in scope that the given module declares, most recent
 -- first.
@@ -1898,53 +1943,53 @@ addInstance instanceInfo = do
 -- come after them. The instances of the facts can be many thousands, so
 -- the search does not read all of them.
 getModuleInstances :: (Text, Text) -> TcM [InstanceInfo]
-getModuleInstances origin = getsTcState $ \state ->
+getModuleInstances origin = getsDeclarations $ \state ->
   filter ((== origin) . iiDictOrigin) (instanceEnvAfter (factEnvInstanceCount (tcsFacts state)) (tcsInstances state))
     <> factEnvInstancesOfModule origin (tcsFacts state)
 
 -- | The instances of the boot files of the module group.
 getBootInstances :: TcM [InstanceInfo]
-getBootInstances = getsTcState tcsBootInstances
+getBootInstances = getsDeclarations tcsBootInstances
 
 -- | The instances in scope, grouped by class.
 getInstanceEnv :: TcM InstanceEnv
-getInstanceEnv = getsTcState tcsInstances
+getInstanceEnv = getsDeclarations tcsInstances
 
 -- | The instances of the exact class, most recent first.
 getClassInstances :: TyCon -> TcM [InstanceInfo]
-getClassInstances classTyCon = getsTcState (instanceEnvForClass classTyCon . tcsInstances)
+getClassInstances classTyCon = getsDeclarations (instanceEnvForClass classTyCon . tcsInstances)
 
 -- | The instances of a class that can match the arguments now or after a
 -- meta variable of the arguments gets a type. See
 -- 'instanceEnvForClassArguments'.
 getClassInstancesForArguments :: TyCon -> [TcType] -> TcM [InstanceInfo]
 getClassInstancesForArguments classTyCon arguments =
-  getsTcState (instanceEnvForClassArguments classTyCon arguments . tcsInstances)
+  getsDeclarations (instanceEnvForClassArguments classTyCon arguments . tcsInstances)
 
 addDataFamilyInstance :: DataFamilyInstanceInfo -> TcM ()
 addDataFamilyInstance instanceInfo = do
   let key = dataFamilyAxiomKey instanceInfo
-  instances <- getsTcState tcsDataFamilyInstances
+  instances <- getsDeclarations tcsDataFamilyInstances
   when (Map.member key instances) $
     abortTc ("duplicate data family instance state key: " <> show key)
-  modifyTcState $ \state -> state {tcsDataFamilyInstances = Map.insert key instanceInfo instances}
+  modifyDeclarations $ \state -> state {tcsDataFamilyInstances = Map.insert key instanceInfo instances}
 
 getDataFamilyInstances :: TcM [DataFamilyInstanceInfo]
-getDataFamilyInstances = getsTcState (Map.elems . tcsDataFamilyInstances)
+getDataFamilyInstances = getsDeclarations (Map.elems . tcsDataFamilyInstances)
 
 -- | Record the visible binders of a constructor of this module.
 setConVisibleTyVars :: Entity -> [TyVarId] -> TcM ()
 setConVisibleTyVars key tyVars =
-  modifyTcState $ \state -> state {tcsConVisibleTyVars = Map.insert key tyVars (tcsConVisibleTyVars state)}
+  modifyDeclarations $ \state -> state {tcsConVisibleTyVars = Map.insert key tyVars (tcsConVisibleTyVars state)}
 
 lookupConVisibleTyVars :: Entity -> TcM (Maybe [TyVarId])
-lookupConVisibleTyVars key = getsTcState (Map.lookup key . tcsConVisibleTyVars)
+lookupConVisibleTyVars key = getsDeclarations (Map.lookup key . tcsConVisibleTyVars)
 
 noteGivenBranch :: TcM ()
-noteGivenBranch = modifyTcState $ \state -> state {tcsGivenBranchCount = tcsGivenBranchCount state + 1}
+noteGivenBranch = modifyDeclarations $ \state -> state {tcsGivenBranchCount = tcsGivenBranchCount state + 1}
 
 givenBranchCount :: TcM Int
-givenBranchCount = getsTcState tcsGivenBranchCount
+givenBranchCount = getsDeclarations tcsGivenBranchCount
 
 withLocalUsesFirst :: Bool -> TcM a -> TcM a
 withLocalUsesFirst usesFirst = local (\env -> env {tcEnvLocalUsesFirst = usesFirst})
@@ -1976,7 +2021,7 @@ localMonoTermTypes = asks (\env -> [ty | TcMonoIdBinder ty <- Map.elems (tcEnvTe
 addTypeFamilyInstance :: TypeFamilyInstanceInfo -> TcM ()
 addTypeFamilyInstance instanceInfo = do
   let key = typeFamilyAxiomKey instanceInfo
-  instances <- getsTcState tcsTypeFamilyInstances
+  instances <- getsDeclarations tcsTypeFamilyInstances
   case Map.lookup key instances of
     Just existing
       | sameTypeFamilyEquation existing instanceInfo -> pure ()
@@ -2000,7 +2045,7 @@ sameTypeFamilyEquation left right =
 
 insertTypeFamilyInstance :: TcAxiomKey -> TypeFamilyInstanceInfo -> TcM ()
 insertTypeFamilyInstance key instanceInfo =
-  modifyTcState $ \state ->
+  modifyDeclarations $ \state ->
     state
       { tcsTypeFamilyInstances = Map.insert key instanceInfo (tcsTypeFamilyInstances state),
         tcsFamilyEquations = case equationFamily instanceInfo of
@@ -2009,16 +2054,16 @@ insertTypeFamilyInstance key instanceInfo =
       }
 
 getTypeFamilyInstances :: TcM [TypeFamilyInstanceInfo]
-getTypeFamilyInstances = getsTcState (Map.elems . tcsTypeFamilyInstances)
+getTypeFamilyInstances = getsDeclarations (Map.elems . tcsTypeFamilyInstances)
 
 -- | The equations of one type family, by axiom key.
 getTypeFamilyEquations :: TyCon -> TcM (Map TcAxiomKey TypeFamilyInstanceInfo)
-getTypeFamilyEquations tyCon = getsTcState (MonoidMap.get tyCon . tcsFamilyEquations)
+getTypeFamilyEquations tyCon = getsDeclarations (MonoidMap.get tyCon . tcsFamilyEquations)
 
 -- | Replace the type-family equations in scope, and index them by family.
-setTypeFamilyInstances :: Map TcAxiomKey TypeFamilyInstanceInfo -> TcState -> TcState
-setTypeFamilyInstances instances state =
-  state
+setTypeFamilyInstances :: Map TcAxiomKey TypeFamilyInstanceInfo -> TcDeclarations -> TcDeclarations
+setTypeFamilyInstances instances declarations =
+  declarations
     { tcsTypeFamilyInstances = instances,
       tcsFamilyEquations =
         Map.foldrWithKey
@@ -2040,14 +2085,14 @@ equationFamily info =
 
 addClass :: ClassInfo -> TcM ()
 addClass classInfo = do
-  classes <- getsTcState tcsClasses
+  classes <- getsDeclarations tcsClasses
   classes' <- insertNewMap "class state" (classInfoKey classInfo) classInfo classes
-  modifyTcState $ \state -> state {tcsClasses = classes'}
+  modifyDeclarations $ \state -> state {tcsClasses = classes'}
 
 -- | Look up a class by its exact type constructor.
 lookupClass :: TyCon -> TcM (Maybe ClassInfo)
 lookupClass classTyCon =
-  getsTcState $ \state ->
+  getsDeclarations $ \state ->
     case Map.lookup (tyConKey classTyCon) (tcsClasses state) of
       Just info -> Just info
       Nothing -> factEnvClass (tyConKey classTyCon) (tcsFacts state)
@@ -2056,7 +2101,7 @@ lookupClass classTyCon =
 -- whose origin is not available, such as @Typeable@.
 lookupClassByName :: Text -> TcM (Maybe ClassInfo)
 lookupClassByName className =
-  getsTcState (\state -> find ((== className) . ciName) (Map.elems (tcsClasses state) <> factEnvClasses (tcsFacts state)))
+  getsDeclarations (\state -> find ((== className) . ciName) (Map.elems (tcsClasses state) <> factEnvClasses (tcsFacts state)))
 
 -- | Look up the class that a resolved class-name occurrence refers to.
 lookupClassNamed :: Name -> TcM (Maybe ClassInfo)
@@ -2138,31 +2183,31 @@ setModuleExtensions extensions env =
 -- component is checked.
 deferKindMeta :: Unique -> TcM ()
 deferKindMeta (Unique key) =
-  modifyTcState $ \state ->
+  modifyDeclarations $ \state ->
     state {tcsDeferredKindMetas = IntSet.insert key (tcsDeferredKindMetas state)}
 
 -- | Take the kind meta-variables whose defaulting was put off.
 takeDeferredKindMetas :: TcM [Unique]
 takeDeferredKindMetas = do
-  deferred <- getsTcState tcsDeferredKindMetas
-  modifyTcState (\state -> state {tcsDeferredKindMetas = IntSet.empty})
+  deferred <- getsDeclarations tcsDeferredKindMetas
+  modifyDeclarations (\state -> state {tcsDeferredKindMetas = IntSet.empty})
   pure (map Unique (IntSet.toList deferred))
 
 -- | Record constraints that the module solves after all of its bindings.
 deferTopLevelCts :: [Ct] -> TcM ()
 deferTopLevelCts cts =
-  modifyTcState $ \state ->
+  modifyDeclarations $ \state ->
     state {tcsTopLevelDeferredCts = tcsTopLevelDeferredCts state <> cts}
 
 -- | The constraints that wait for the end of the module.
 getTopLevelDeferredCts :: TcM [Ct]
-getTopLevelDeferredCts = getsTcState tcsTopLevelDeferredCts
+getTopLevelDeferredCts = getsDeclarations tcsTopLevelDeferredCts
 
 -- | Take the constraints that wait for the end of the module.
 takeTopLevelDeferredCts :: TcM [Ct]
 takeTopLevelDeferredCts = do
-  deferred <- getsTcState tcsTopLevelDeferredCts
-  modifyTcState (\state -> state {tcsTopLevelDeferredCts = []})
+  deferred <- getsDeclarations tcsTopLevelDeferredCts
+  modifyDeclarations (\state -> state {tcsTopLevelDeferredCts = []})
   pure deferred
 
 -- | Whether the module that declares something at this origin has
@@ -2256,7 +2301,7 @@ tcUndecidableSuperClasses = asks tcEnvUndecidableSuperClasses
 
 -- | Emit a diagnostic (error or warning).
 emitDiagnostic :: TcDiagnostic -> TcM ()
-emitDiagnostic d = modifyTcState $ \s ->
+emitDiagnostic d = modifyDeclarations $ \s ->
   s {tcsDiagnostics = d : tcsDiagnostics s}
 
 -- | Emit an error diagnostic. Without a span it reports at the
@@ -2311,7 +2356,7 @@ withErrorTracking action = do
   -- A region with an error already has a diagnostic. The constraints that
   -- it deferred to the end of the module would only add more diagnostics.
   when (after > before) $
-    modifyTcState $ \state -> state {tcsTopLevelDeferredCts = deferredBefore}
+    modifyDeclarations $ \state -> state {tcsTopLevelDeferredCts = deferredBefore}
   pure (result, after > before)
 
 -- | Run an action, then discard every change it made to the type-checker
@@ -2342,6 +2387,6 @@ restoreTcSnapshot (TcSnapshot saved) =
 
 currentErrorCount :: TcM Int
 currentErrorCount =
-  getsTcState $ length . filter isError . tcsDiagnostics
+  getsDeclarations $ length . filter isError . tcsDiagnostics
   where
     isError diagnostic = diagSeverity diagnostic == TcError

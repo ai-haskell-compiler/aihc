@@ -1332,7 +1332,7 @@ kindedTyConUse info = do
   (scheme, openResult) <- familyKindSchemeForUse info
   instantiation <- instantiateWithArgs scheme
   forM_ openResult $ \(familyResult, variables, useResult) ->
-    modifyTcState $ \state ->
+    modifyDeclarations $ \state ->
       state
         { tcsFamilyResultKindUses =
             FamilyResultKindUse familyResult variables (instTypeArgs instantiation) useResult
@@ -1435,8 +1435,8 @@ familyKindSchemeForUse info
 -- the family as it is.
 settleFamilyResultKindUses :: TcM ()
 settleFamilyResultKindUses = do
-  uses <- getsTcState tcsFamilyResultKindUses
-  modifyTcState (\state -> state {tcsFamilyResultKindUses = []})
+  uses <- getsDeclarations tcsFamilyResultKindUses
+  modifyDeclarations (\state -> state {tcsFamilyResultKindUses = []})
   remaining <- settle uses
   forM_ remaining $ \use -> unifyKinds (TcMetaTv (frkuFamilyResult use)) (frkuUseResult use)
   where

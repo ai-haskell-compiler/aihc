@@ -21,7 +21,7 @@ where
 import Aihc.Tc.Constraint (EqProvenance (..), TypeTrace (..))
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..))
 import Aihc.Tc.Kind (defaultKindMetas, kindMentionsMeta, kindNeedsZonkIn, zonkKind)
-import Aihc.Tc.Monad (TcM, TcState (..), getKinds, getTcState, getsTcState, isLargeType, lookupSettledType, modifyTcState, readMetaTv, readMetaTvKind, recordSettledType, writeMetaTv)
+import Aihc.Tc.Monad (TcDeclarations (..), TcM, TcState (..), getKinds, getTcState, getsDeclarations, isLargeType, lookupSettledType, modifyDeclarations, readMetaTv, readMetaTvKind, recordSettledType, writeMetaTv)
 import Aihc.Tc.Tidy (tidyDiagnostic)
 import Aihc.Tc.Types
 import Control.Monad (when, (>=>))
@@ -304,9 +304,9 @@ zonkProvenance provenance = do
 finalizeDiagnostics :: TcM ()
 finalizeDiagnostics = do
   kinds <- getKinds
-  diagnostics <- getsTcState tcsDiagnostics
+  diagnostics <- getsDeclarations tcsDiagnostics
   zonked <- mapM zonkDiagnostic diagnostics
-  modifyTcState (\state -> state {tcsDiagnostics = map (tidyDiagnostic kinds) zonked})
+  modifyDeclarations (\state -> state {tcsDiagnostics = map (tidyDiagnostic kinds) zonked})
   where
     zonkDiagnostic diagnostic = do
       kind <- zonkErrorKind (diagKind diagnostic)

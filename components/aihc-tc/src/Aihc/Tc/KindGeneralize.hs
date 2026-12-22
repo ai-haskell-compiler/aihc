@@ -78,7 +78,7 @@ generalizeMetasOfKinds excluded scope kindTypes = do
 reservedKindMetas :: TcM IntSet
 reservedKindMetas = do
   keys <- getComponentTyCons
-  state <- getTcState
-  let owned = Map.restrictKeys (tcsGlobalTyCons state) keys
+  tyCons <- getsDeclarations tcsGlobalTyCons
+  let owned = Map.restrictKeys tyCons keys
   kinds <- mapM (zonkKind . typeSchemeBody . tciKindScheme) (Map.elems owned)
   pure (IntSet.fromList [key | Unique key <- concatMap collectMetaVars kinds])
