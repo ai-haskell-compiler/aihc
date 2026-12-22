@@ -628,7 +628,15 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
             Just kinds -> Just kinds
             Nothing
               | any rigidMismatch pairs -> Nothing
-              | otherwise -> Just Map.empty
+              -- The kind of a bare poly-kinded constructor has the variable
+              -- of its declaration, and it can disagree with the kind that
+              -- a type variable gives. In @I (t a) = I t a@ against @b X@
+              -- with @b :: (k -> Type) -> Type@, the kind of @b@ gives the
+              -- kind of @a@, and the kind of the bare @X@ does not. Thus
+              -- the type variables alone give the kinds.
+              | otherwise ->
+                  let reliable = [pair | pair@(_, actual, _) <- pairs, isTyVar actual]
+                   in Just (fromMaybe Map.empty (matchTypes [patternKind | (patternKind, _, _) <- reliable] [actualKind | (_, _, actualKind) <- reliable]))
     rigidMismatch (patternKind, actual, actualKind) =
       (isTyVar actual || closedKind actualKind || typeMentionsMeta actualKind)
         && not (typeMentionsMeta patternKind)

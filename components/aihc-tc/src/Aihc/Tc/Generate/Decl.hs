@@ -1401,10 +1401,24 @@ defaultGlobalKindMetas initialKeys = do
       defaultEquation <- traverse defaultEquationKinds (atiDefault associated)
       pure associated {atiDefault = defaultEquation}
     defaultEquationKinds equation = do
-      tyVars <- mapM defaultTyVarKinds (tfiiTyVars equation)
-      left <- defaultTypeKinds (tfiiLeft equation)
-      right <- defaultTypeKinds (tfiiRight equation)
-      pure equation {tfiiTyVars = tyVars, tfiiLeft = left, tfiiRight = right}
+      -- A kind variable of the family that is not a class parameter, as
+      -- the @k@ of @type RecSubsetFCtx record (f :: k -> Type)@, is a
+      -- variable of the default equation. The equations of the instances
+      -- come later and share its meta-variable. Thus the default equation
+      -- binds it here, before the kinds get their defaults.
+      let (package, moduleName') = tfiiOrigin equation
+      polyKinds <- isPolyKindOrigin (packageIdText package, moduleName')
+      kindArgumentVariables <-
+        if polyKinds
+          then do
+            generalizeTyVarKinds (tfiiTyVars equation)
+            zonkedLeft <- zonkType (tfiiLeft equation)
+            generalizeMetasOfKinds [] AllKindMetas (typeKindArguments zonkedLeft)
+          else pure []
+      tyVars <- mapM defaultTyVarKinds (tfiiTyVars equation <> kindArgumentVariables)
+      left <- zonkType (tfiiLeft equation) >>= defaultTypeKinds
+      right <- zonkType (tfiiRight equation) >>= defaultTypeKinds
+      pure equation {tfiiTyVars = closeKindVariables tyVars, tfiiLeft = left, tfiiRight = right}
     defaultInstanceKinds info =
       InstanceInfo
         (iiClass info)
