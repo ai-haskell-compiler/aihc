@@ -276,7 +276,9 @@ givenRewrites givens = do
   -- (z -> a)@ reduces to @bool ~ (z -> BooleanOf a)@. As written it only
   -- rewrites the family application, but the wanted @(z -> t0) ~ bool@
   -- needs the rewrite of @bool@ to bind @t0@.
-  reduced <- traverse (\(left, right, proof) -> (,,proof) <$> reduceTypeFamilies left <*> reduceTypeFamilies right) equalities
+  -- A side can be a meta variable with a solution. The rewrite of an
+  -- untouchable meta variable needs the zonked side (see 'orient').
+  reduced <- traverse (\(left, right, proof) -> (,,proof) <$> (zonkType left >>= reduceTypeFamilies) <*> (zonkType right >>= reduceTypeFamilies)) equalities
   outside <- tyVarOccursOutsideFamilies
   parts <- concat <$> mapM (\(left, right, _) -> decompose left right) reduced
   -- Two givens with the same family application make its other sides
@@ -344,7 +346,7 @@ givenRewrites givens = do
     -- ~ f s'@, which rewrites the wanted @GF (p s') ~ t0 s'@.
     variableRewrite fixed (a, b, _) =
       case (a, b) of
-        (TcTyVar _, TcTyVar _) | not (sameType a b) -> pure [(a, b)]
+        (TcTyVar _, TcTyVar _) | not (sameType a b) -> maybe [(a, b)] pure <$> skolemRewrite a b
         (TcTyVar _, _) | namesNoFixed b -> do
           family <- isTypeFamilyApplication b
           pure [(a, b) | not family]
@@ -354,9 +356,35 @@ givenRewrites givens = do
         _ -> pure []
       where
         namesNoFixed ty = not (any (`tyVarOccursIn` ty) fixed)
+    -- As in GHC, a given between two skolems of one kind rewrites the
+    -- skolem of the deeper level to the other one. A meta variable of the
+    -- enclosing scope can then get the skolem of that scope as its
+    -- solution. The nested matches of @There i <- names@ give @n ~ S n1@
+    -- and @n ~ S n2@. Thus the rewrite @n2 ~ n1@ lets the wanted @Idx n2 ~
+    -- Idx t0@ fix @t0@ to @n1@, which does not escape. The direction of a
+    -- given between skolems of different kinds stays as it is written.
+    skolemRewrite a b = case (a, b) of
+      (TcTyVar left, TcTyVar right)
+        | not (sameType a b) && sameType (tvKind left) (tvKind right) -> do
+            leftLevel <- readSkolemLevel left
+            rightLevel <- readSkolemLevel right
+            pure (Just (if leftLevel >= rightLevel then (a, b) else (b, a)))
+      _ -> pure Nothing
     isRigidVariable ty = case ty of
       TcTyVar _ -> True
       _ -> False
+    untouchableMeta ty = case ty of
+      TcMetaTv unique -> isUntouchableMeta unique
+      _ -> pure False
+    metasOf ty = case ty of
+      TcMetaTv unique -> [unique]
+      TcKindedTyCon _ kindArguments -> concatMap metasOf kindArguments
+      TcTyConApp _ kindArguments arguments -> concatMap metasOf (kindArguments <> arguments)
+      TcFunTy argument result -> metasOf argument <> metasOf result
+      TcAppTy function argument -> metasOf function <> metasOf argument
+      TcForAllTy _ body -> metasOf body
+      TcQualTy _ body -> metasOf body
+      _ -> []
     -- A given between two applications of one constructor gives the
     -- equalities of its arguments, as in GHC. A GADT match gives @(r ': rs)
     -- ~ ('(s, t) ': ts)@, and the parts @r ~ '(s, t)@ and @rs ~ ts@ rewrite
@@ -401,10 +429,22 @@ givenRewrites givens = do
     -- of @sop-core@ reduces to, rewrites @ys@ in the wanted @(t0 ': t1) ~
     -- ys@ and binds @t0@ to @Head ys@. A rewrite replaces each occurrence
     -- once, so the occurrence in the family argument stays as it is.
+    --
+    -- A given can also fix an untouchable meta variable, as @a ~ Map R
+    -- Nat@ does when @a@ is the type index of a binder of the enclosing
+    -- scope. As in GHC, such a given rewrites the meta variable.
     orient outside (a, b, _) = do
       aIsFamily <- isTypeFamilyApplication a
       bIsFamily <- isTypeFamilyApplication b
+      aUntouchable <- untouchableMeta a
+      bUntouchable <- untouchableMeta b
+      byLevel <- skolemRewrite a b
       pure $ case (a, b) of
+        _ | Just rewrite <- byLevel -> [rewrite]
+        (TcMetaTv unique, _)
+          | aUntouchable && unique `notElem` metasOf b -> [(a, b)]
+        (_, TcMetaTv unique)
+          | bUntouchable && unique `notElem` metasOf a -> [(b, a)]
         (TcTyVar tyVar, _)
           | not (outside tyVar b) -> if bIsFamily then [(b, a)] else [(a, b)]
         (_, TcTyVar tyVar)
@@ -487,9 +527,9 @@ solveEqShapes ct t1 t2 = case (t1, t2) of
     bindEvidence (ctEvVar ct) (EvCoercion (Refl t1))
     pure EqSolved
   -- Meta on left: solve by binding.
-  (TcMetaTv u, _) -> solveMetaEq ct u t2
+  (TcMetaTv u, _) -> solveTouchableEq ct u t2
   -- Meta on right: solve by binding.
-  (_, TcMetaTv u) -> solveMetaEq ct u t1
+  (_, TcMetaTv u) -> solveTouchableEq ct u t1
   -- Same rigid variable, whatever kinds its two occurrences carry.
   (TcTyVar v1, TcTyVar v2) | sameTyVar v1 v2 -> do
     bindEvidence (ctEvVar ct) (EvCoercion (Refl t1))
@@ -516,6 +556,20 @@ solveEqShapes ct t1 t2 = case (t1, t2) of
       Nothing -> pure (EqError ct)
     where
       witness = reflexiveWitness t1 t2
+
+-- | Solve a meta-variable equality by binding, if the meta variable is
+-- touchable (see 'isUntouchableMeta'). When the other side is a touchable
+-- meta variable, it gets the untouchable one. Else the equality waits.
+solveTouchableEq :: Ct -> Unique -> TcType -> TcM EqResult
+solveTouchableEq ct u ty = do
+  untouchable <- isUntouchableMeta u
+  if not untouchable
+    then solveMetaEq ct u ty
+    else case ty of
+      TcMetaTv other -> do
+        otherUntouchable <- isUntouchableMeta other
+        if otherUntouchable then pure (EqStuck ct) else solveMetaEq ct other (TcMetaTv u)
+      _ -> pure (EqStuck ct)
 
 -- | Solve a meta-variable equality by binding.
 solveMetaEq :: Ct -> Unique -> TcType -> TcM EqResult

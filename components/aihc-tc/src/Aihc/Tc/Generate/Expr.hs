@@ -628,7 +628,7 @@ inferLambda sp pats body = do
   pushTcLevel $ do
     patCheck <- checkFunctionPatterns sp (zip pats argTys)
     (body', bodyTy, bodyCts) <- withPatternScope patCheck (inferExpr body)
-    remainingCts <- solvePatternBranch sp patCheck bodyTy bodyCts
+    remainingCts <- solvePatternBranch sp patCheck bodyCts
     let funTy = foldr TcFunTy bodyTy argTys
         pats' = zipWith (annotateLambdaPattern (pcBindings patCheck)) argTys (pcPatterns patCheck)
         lambda = atSpan sp (ELambdaPats (Just funTy) pats' body')
@@ -937,13 +937,13 @@ checkLambda expected sp patterns body = do
             then do
               (body', bodyConstraints) <-
                 withPatternScope patternCheck (checkHigherRankArgument (exprSpan body) zonkedResultType body)
-              constraints <- solvePatternBranch sp patternCheck resultType bodyConstraints
+              constraints <- solvePatternBranch sp patternCheck bodyConstraints
               pure (body', constraints)
             else do
               (body', bodyType, bodyConstraints) <-
                 withPatternScope patternCheck (checkExpr resultType body)
               equality <- wantedDoEq sp resultType bodyType
-              constraints <- solvePatternBranch sp patternCheck resultType (bodyConstraints <> simpleWanted equality)
+              constraints <- solvePatternBranch sp patternCheck (bodyConstraints <> simpleWanted equality)
               pure (annotateExprCast resultType (ctEvVar equality) body', constraints)
         let functionType = foldr TcFunTy resultType argumentTypes
             patterns' = zipWith (annotateLambdaPattern (pcBindings patternCheck)) argumentTypes (pcPatterns patternCheck)
@@ -1255,7 +1255,7 @@ inferCaseAlts sp scrutTy resTy alternatives = do
                 (CaseBranchOrigin rhsSp)
                 rhsSp
             pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
-        remainingCts <- solvePatternBranch branchSp patCheck resTy (rhsCts <> simpleWanted resultCt)
+        remainingCts <- solvePatternBranch branchSp patCheck (rhsCts <> simpleWanted resultCt)
         -- A constructor pattern can refine the result through its givens, so
         -- the alternative casts its body like a function equation does.
         pure (CaseAlt altAnns pat' (annotateRhsCast resTy resultEv rhs'), remainingCts)
@@ -1270,7 +1270,7 @@ inferLambdaCaseAlt sp argTys resTy alt = do
     ev <- freshEvVar
     let pats' = map (annotatePatternBindings (pcBindings patCheck)) (pcPatterns patCheck)
         rhsCt = mkWantedCt (EqPred rhsTy resTy) ev (AppOrigin sp) sp
-    remainingCts <- solvePatternBranch sp patCheck resTy (rhsCts <> simpleWanted rhsCt)
+    remainingCts <- solvePatternBranch sp patCheck (rhsCts <> simpleWanted rhsCt)
     pure (alt {lambdaCaseAltPats = pats', lambdaCaseAltRhs = annotateRhsCast resTy ev rhs'}, remainingCts)
 
 
@@ -2029,7 +2029,24 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
   -- branch does.
   let withArgumentGivens ct = ct {ctBranchGivens = givenCts <> ctBranchGivens ct}
       annotatedArg = atSpan sp (ETc (ExprAbs (fromTcAnnotation (pendingTypeLambdaAnnotation expectedTy skolems (map ctEvVar givenCts)))) castArg)
-  pure (annotatedArg, argCts {wcSimple = map withArgumentGivens (residualEqualities <> residualDictionaries)})
+  -- The implications of the argument are under the local givens too. The
+  -- implication has no skolems: the check of the argument type reports an
+  -- escape of its skolems, and the escape message of an implication is
+  -- about a pattern.
+  level <- getTcLevel
+  let underArgument
+        | null (wcImplications argCts) = []
+        | otherwise =
+            [ Implication
+                { implLevel = level,
+                  implSkolems = [],
+                  implGivens = givenCts,
+                  implWanted = mempty {wcImplications = wcImplications argCts},
+                  implStatus = Unsolved,
+                  implSpan = sp
+                }
+            ]
+  pure (annotatedArg, WantedConstraints {wcSimple = map withArgumentGivens (residualEqualities <> residualDictionaries), wcImplications = underArgument})
   where
     deferredConstraint (left, right) = do
       evidence <- freshEvVar
@@ -2859,6 +2876,9 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
           elemTy <- case srcZonked of
             TcTyCon tyCon [elementTy] | tyCon == listTyCon' -> pure elementTy
             _ -> freshMetaTv
+          -- The type of the body outside the pattern belongs to the
+          -- enclosing scope, thus it has the level of that scope.
+          outerResultTy <- freshMetaTv
           pushTcLevel $ do
             patCheck <- checkPattern ambient pat elemTy
             ev <- freshEvVar
@@ -2874,7 +2894,7 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
             -- type.
             if (null (pcGivenCts patCheck) && null (pcSkolems patCheck)) || any isTransformStmt rest
               then do
-                remainingCts <- solvePatternBranch ambient patCheck bodyTy bodyCts
+                remainingCts <- solvePatternBranch ambient patCheck bodyCts
                 pure (CompGen tc pat' src'' : rest', body', bodyTy, srcCts <> simpleWanted srcListCt <> remainingCts)
               else do
                 -- As for a case alternative, the type of the body outside
@@ -2884,11 +2904,11 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
                 -- 'solvePatternBranch'). In @case xs of (There _ : _) ->
                 -- [i | There i <- xs]@, the outer given gives @i@ a type
                 -- of the enclosing scope.
-                resultTy <- freshMetaTv
+                let resultTy = outerResultTy
                 resultEv <- freshEvVar
                 let bodySp = exprSpan body' <|> ambient
                     resultCt = mkWantedCt (EqPred bodyTy resultTy) resultEv (AppOrigin bodySp) bodySp
-                remainingCts <- solvePatternBranch ambient patCheck resultTy (bodyCts <> simpleWanted resultCt)
+                remainingCts <- solvePatternBranch ambient patCheck (bodyCts <> simpleWanted resultCt)
                 pure (CompGen tc pat' src'' : rest', annotateBranchCast resultTy resultEv body', resultTy, srcCts <> simpleWanted srcListCt <> remainingCts)
         CompGuard tc guard -> do
           (guard', guardTy, guardCts) <- inferExpr guard
@@ -3074,7 +3094,7 @@ inferDoStmt end expected ambient stmt rest =
         resultEq <- wantedDoEq ambient resultTy (TcAppTy monadTy resultItemTy)
         monadCt <- wantedMonad ambient monadTy
         let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
-        remainingCts <- solvePatternBranch ambient patCheck resultTy restCts
+        remainingCts <- solvePatternBranch ambient patCheck restCts
         pure
           ( DoBind methods pat' action' : rest',
             resultTy,
@@ -3302,7 +3322,7 @@ inferResolvedDoBind end expected ambient method resolution failMethod pat action
         methods' = DoBindMethods (annotateSyntaxMethodName bindTy methodEv pending method) (fst <$> failure)
         failCts = maybe [] snd failure
         stmt' = DoBind (Just methods') pat' action'
-    remainingCts <- solvePatternBranch ambient patCheck restExpected (restCts <> simpleWanted resultEquality)
+    remainingCts <- solvePatternBranch ambient patCheck (restCts <> simpleWanted resultEquality)
     pure (stmt' : rest', blockTy, actionCts <> remainingCts <> simpleWanteds (methodCts <> failCts))
 
 -- | The constraint that equates the argument of a literal method with the
@@ -3369,7 +3389,7 @@ inferProc sp methods pat command = do
   pushTcLevel $ do
     patCheck <- checkPattern sp pat inputTy
     (command', commandCts) <- withPatternScope patCheck (checkCmd sp env stackTy outputTy command)
-    remainingCts <- solvePatternBranch sp patCheck outputTy commandCts
+    remainingCts <- solvePatternBranch sp patCheck commandCts
     let pat' = annotateLambdaPattern (pcBindings patCheck) inputTy (checkedPattern patCheck)
         procTy = cmdArrowType env inputTy outputTy
     pure (atSpan sp (EProc (Just (TcProc procTy arrowTy stackTy pairTyCon eitherTyCon)) methods' pat' command'), procTy, methodCts <> remainingCts)
@@ -3487,7 +3507,7 @@ checkCmd ambient env stackTy resultTy command =
       pushTcLevel $ do
         patCheck <- checkFunctionPatterns ambient (zip pats argumentTys)
         (body', bodyCts) <- withPatternScope patCheck (checkCmd ambient env restTy resultTy body)
-        remainingCts <- solvePatternBranch ambient patCheck resultTy bodyCts
+        remainingCts <- solvePatternBranch ambient patCheck bodyCts
         let pats' = zipWith (annotateLambdaPattern (pcBindings patCheck)) argumentTys (pcPatterns patCheck)
         pure (typed (CmdLam pats' body'), simpleWanted stackEq <> remainingCts)
     -- A control operator takes the arrow of each operand and gives the
@@ -3582,7 +3602,7 @@ checkCmdAlt ambient env stackTy resultTy scrutineeTy (CaseAlt altAnns pat rhs) =
   pushTcLevel $ do
     patCheck <- checkPattern branchSp pat scrutineeTy
     (rhs', rhsCts) <- withPatternScope patCheck checkRhsCmd
-    remainingCts <- solvePatternBranch branchSp patCheck resultTy rhsCts
+    remainingCts <- solvePatternBranch branchSp patCheck rhsCts
     let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
     pure (CaseAlt altAnns pat' rhs', remainingCts)
 
@@ -3648,7 +3668,7 @@ checkCmdStmt ambient env resultTy end stmt rest =
       pushTcLevel $ do
         patCheck <- checkPattern ambient pat itemTy
         (rest', restCts) <- withPatternScope patCheck (checkCmdStmts ambient env resultTy end rest)
-        remainingCts <- solvePatternBranch ambient patCheck resultTy restCts
+        remainingCts <- solvePatternBranch ambient patCheck restCts
         let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
         pure (DoBind methods pat' body' : rest', bodyCts <> remainingCts)
     DoLetDecls decls -> do

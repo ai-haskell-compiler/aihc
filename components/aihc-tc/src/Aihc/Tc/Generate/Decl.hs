@@ -3749,7 +3749,6 @@ tcDeclComponent signatures groups = do
                 groupType = foldr1 TcFunTy types
             -- Solve all constraints before any member becomes polymorphic.
             solved <- solveWanteds wanteds
-            rejectEscapingExistentials groupType (wcImplications wanteds)
             predicates <- generalizableResidualPreds groupType solved
             pure (inferred, predicates)
           if failed
@@ -4199,7 +4198,7 @@ inferPatSynLayout sp name pat argBinders = pushTcLevel $ do
             -- that the pattern synonym quantifies over.
             generalizableResidualPreds (foldr TcFunTy scrutTy argTys) solveResult
           else do
-            _ <- solvePatternBranch sp patCheck scrutTy mempty
+            _ <- solveWanteds =<< solvePatternBranch sp patCheck mempty
             pure []
       pure (patCheck, argTys, residual)
   if failed
@@ -4727,7 +4726,6 @@ tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
             mapM (tcMatchEquation (Just (TypeSignatureOrigin (checkedSigName sig) (checkedSigSpan sig))) argTys resTy) arityMatches
       let allWanteds = simpleWanteds arityCts <> foldMap snd results
       solveBodyConstraintsWithGivens sigPreds allWanteds
-      rejectEscapingExistentials sigTy (wcImplications allWanteds)
       pure (skolems, sigPreds, sigTy, map fst results)
   if failed
     then pure (Nothing, [])
@@ -4796,7 +4794,6 @@ tcFunctionInferWith shape key displayName matches = do
         shapeEvidence <- freshEvVar
         pure (mkWantedCt predicate shapeEvidence (LetOrigin Nothing) Nothing)
       solveResult <- solveWanteds (simpleWanteds (tie : shapeCts) <> cts')
-      rejectEscapingExistentials ty (wcImplications cts')
       if restricted
         then do
           (residualPreds, monoMetas) <- restrictedResidualPreds ty solveResult
@@ -5019,20 +5016,6 @@ predicateCanGeneralize isFamily predicate =
     -- an error.
     EqPred left right -> quantifiableEquality isFamily left right
     _ -> not (null (predMetaVars predicate))
-
-rejectEscapingExistentials :: TcType -> [Implication] -> TcM ()
-rejectEscapingExistentials outerType implications = do
-  zonkedOuterType <- zonkType outerType
-  let skolems = concatMap implSkolems implications
-      escaping = filter (`typeMentionsTyVar` zonkedOuterType) skolems
-  unless (null escaping) $
-    emitError
-      Nothing
-      ( OtherError
-          ( "existential type variable escapes its pattern-match branch: "
-              <> T.unpack (T.intercalate ", " (map tvName escaping))
-          )
-      )
 
 zonkPred :: Pred -> TcM Pred
 zonkPred pred' =

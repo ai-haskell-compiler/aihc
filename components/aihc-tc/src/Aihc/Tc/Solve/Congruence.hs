@@ -150,26 +150,55 @@ proveFromEqualitiesDirect written left right
       case connectedProof closed (components closed) left right of
         Just proof -> pure (Just proof)
         Nothing -> do
-          (expandedVertices, expandedClosed) <- expand context expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed
-          case connectedProof expandedClosed (components expandedClosed) left right of
+          given <- givenClosure context graph
+          case given >>= \closure -> connectedProof (givenClosureGraph closure) (givenClosureComponents closure) left right of
             Just proof -> pure (Just proof)
-            Nothing
-              | null kindRewrites -> pure Nothing
-              | otherwise -> do
-                  -- A kind argument can also be equal by a kind equality
-                  -- of the givens, which has no evidence (see
-                  -- 'givenKindProof'). The closure tries this rule only
-                  -- when all other rules fail. A proof that a projection
-                  -- of a given gives must take precedence, because the
-                  -- System FC lint checks the kinds of its endpoints.
-                  --
-                  -- The rewrite uses the equalities that
-                  -- 'Aihc.Tc.Kind.refineGivenKind' uses: a given equality
-                  -- of kind variables, as @k ~ (a -> r)@ of a GADT match,
-                  -- also equates two kinds.
-                  let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindRewrites))
-                  lenientClosed <- closeWithProjections lenient expandedVertices expandedClosed
-                  pure (connectedProof lenientClosed (components lenientClosed) left right)
+            Nothing -> expandFor context vertices closed kindRewrites kinds kindEnv
+    -- The closure of the givens alone, with the family reductions of their
+    -- subterms. Each edge of it is a proof from the givens, thus it can
+    -- prove each wanted that it connects. The solver proves many wanteds
+    -- from one set of givens, and the current declaration keeps the
+    -- closure for the next wanted. Without it, each wanted reduced and
+    -- closed the givens again. In @harpie@, the matcher of the pattern
+    -- synonym @(:<)@ has 20 given equalities, and their reductions give
+    -- about 1000 vertices. Givens with meta variables can change, thus
+    -- they get no closure.
+    givenClosure context graph
+      | any typeMentionsMeta (concat [[a, b] | (a, b, _) <- equalities]) = pure Nothing
+      | otherwise = do
+          known <- lookupGivenClosure equalities
+          case known of
+            Just closure -> pure (Just closure)
+            Nothing -> do
+              let vertices = Map.elems (Map.unions (map subterms (concat [[a, b] | (a, b, _) <- equalities])))
+              closed <- closeWithProjections context vertices graph
+              (_, expandedClosed) <- expand context Nothing expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed
+              let closure = GivenClosure expandedClosed (components expandedClosed)
+              recordGivenClosure equalities closure
+              pure (Just closure)
+    -- The closure for one wanted, with the family reductions of its
+    -- vertices.
+    expandFor context vertices closed kindRewrites kinds kindEnv = do
+      (expandedVertices, expandedClosed) <- expand context (Just (left, right)) expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed
+      case connectedProof expandedClosed (components expandedClosed) left right of
+        Just proof -> pure (Just proof)
+        Nothing
+          | null kindRewrites -> pure Nothing
+          | otherwise -> do
+              -- A kind argument can also be equal by a kind equality
+              -- of the givens, which has no evidence (see
+              -- 'givenKindProof'). The closure tries this rule only
+              -- when all other rules fail. A proof that a projection
+              -- of a given gives must take precedence, because the
+              -- System FC lint checks the kinds of its endpoints.
+              --
+              -- The rewrite uses the equalities that
+              -- 'Aihc.Tc.Kind.refineGivenKind' uses: a given equality
+              -- of kind variables, as @k ~ (a -> r)@ of a GADT match,
+              -- also equates two kinds.
+              let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindRewrites))
+              lenientClosed <- closeWithProjections lenient expandedVertices expandedClosed
+              pure (connectedProof lenientClosed (components lenientClosed) left right)
     -- Add the family reductions of the vertices to the closed graph, and
     -- close it again.
     --
@@ -186,8 +215,9 @@ proveFromEqualitiesDirect written left right
     -- reduction. Only then does @PackingByStrip lowerC upperC measC pack@
     -- reduce. Thus the expansion starts again while it finds a new
     -- variable that is equal to a type without a family, up to
-    -- 'expansionRounds' times.
-    expand context rounds previous initial vertices closed = do
+    -- 'expansionRounds' times. The expansion stops early when it connects
+    -- the target, if there is one.
+    expand context target rounds previous initial vertices closed = do
       family <- isTypeFamilyTyCon
       let closedComponents = components closed
           -- The search of 'reduceRewritten' uses each equality in the two
@@ -267,9 +297,9 @@ proveFromEqualitiesDirect written left right
           let expanded = List.foldl' addGiven closed reductions
               expandedVertices = Map.elems (Map.unions (map subterms (vertices <> concat [[a, b] | (a, b, _) <- reductions])))
           expandedClosed <- closeWithProjections context expandedVertices expanded
-          case connectedProof expandedClosed (components expandedClosed) left right of
+          case target >>= \(targetLeft, targetRight) -> connectedProof expandedClosed (components expandedClosed) targetLeft targetRight of
             Just _ -> pure (expandedVertices, expandedClosed)
-            Nothing -> expand context (rounds - 1) (Just plainVariables) initial expandedVertices expandedClosed
+            Nothing -> expand context target (rounds - 1) (Just plainVariables) initial expandedVertices expandedClosed
     -- A projection only adds an edge when its two outer types are
     -- connected, and most pairs of vertices never are. Thus the
     -- projections of a pair are made only when the closure connects the

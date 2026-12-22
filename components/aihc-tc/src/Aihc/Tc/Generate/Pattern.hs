@@ -1548,9 +1548,16 @@ withPatternBindings ((name, ty) : rest) action =
 -- of their constructors. A nested match solves its branch inside this
 -- scope, so it can use these givens too.
 withPatternScope :: PatternCheck -> TcM a -> TcM a
-withPatternScope patCheck action =
-  withGivenPredicates (map ctPred (pcGivenCts patCheck)) $
-    withPatternTyVars (pcTyVars patCheck) (withPatternBindings (pcBindings patCheck) action)
+withPatternScope patCheck action = do
+  givens <- mapM (zonkPred . ctPred) (pcGivenCts patCheck)
+  let givesEquality = any isEquality givens
+      isEquality predicate = case predicate of
+        EqPred left right -> left /= right
+        _ -> False
+      scope = if givesEquality then withGivenEqualityScope else id
+  scope $
+    withGivenPredicates (map ctPred (pcGivenCts patCheck)) $
+      withPatternTyVars (pcTyVars patCheck) (withPatternBindings (pcBindings patCheck) action)
 
 -- | Whether a pattern can fail to match. A variable, a wildcard, a lazy
 -- pattern, and a tuple of such patterns cannot fail. A constructor pattern

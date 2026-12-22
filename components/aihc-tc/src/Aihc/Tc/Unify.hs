@@ -169,6 +169,27 @@ retryDeferred loc pairs = sequence_ <$> mapM retryOne pairs
 -- family can remove the occurrence.
 unifyMetaTv :: Maybe SourceSpan -> Unique -> TcType -> TcM (Either TcErrorKind [(TcType, TcType)])
 unifyMetaTv loc u ty = do
+  -- An untouchable meta variable does not get a solution (see
+  -- 'isUntouchableMeta'). A touchable meta variable on the other side
+  -- gets the untouchable one. Else the pair waits for the solver, as a
+  -- pair that a family application holds back does.
+  untouchable <- isUntouchableMeta u
+  if not untouchable
+    then unifyTouchableMetaTv loc u ty
+    else do
+      ty' <- zonkType ty
+      case ty' of
+        TcMetaTv other
+          | other == u -> pure (Right [])
+          | otherwise -> do
+              otherUntouchable <- isUntouchableMeta other
+              if otherUntouchable
+                then pure (Right [(TcMetaTv u, ty')])
+                else unifyTouchableMetaTv loc other (TcMetaTv u)
+        _ -> pure (Right [(TcMetaTv u, ty')])
+
+unifyTouchableMetaTv :: Maybe SourceSpan -> Unique -> TcType -> TcM (Either TcErrorKind [(TcType, TcType)])
+unifyTouchableMetaTv loc u ty = do
   metaKind <- readMetaTvKind u
   ty' <- zonkType ty >>= refineGivenTyVarKinds metaKind
   outside <- occursOutsideFamilies
