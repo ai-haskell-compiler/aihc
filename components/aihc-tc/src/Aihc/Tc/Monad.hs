@@ -35,6 +35,7 @@ module Aihc.Tc.Monad
     readMetaTvLevel,
     recordMetaLevel,
     adoptMetaLevels,
+    promoteTypes,
     isOuterMeta,
     isUntouchableMeta,
     readSkolemLevel,
@@ -169,6 +170,8 @@ module Aihc.Tc.Monad
     isFailedDict,
     isFailedGivenProof,
     recordFailedGivenProof,
+    lookupGivenRewrites,
+    recordGivenRewrites,
     recordFailedDict,
     clearFailedDicts,
     recordReductionOverflow,
@@ -366,6 +369,9 @@ data TcEnv = TcEnv
     -- The keys come from @aihc-resolve@'s 'EntityLocal' identifiers, not
     -- from source text. This lets TC preserve lexical identity without doing
     -- name resolution or conflating duplicate textual names.
+    --
+    -- An open meta-variable of a monomorphic type here never has a larger
+    -- level than the scope of its binder (see 'promoteBinder').
     tcEnvTerms :: !(Map Entity TcBinder),
     -- | The binders of the enclosing recursive @do@ groups. The knot of a
     -- group binds each of them first. Then the statement of the group binds
@@ -769,6 +775,10 @@ data TcState = TcState
     -- of each given equality, then the two sides of the wanted, all
     -- zonked. See 'isFailedGivenProof'.
     tcsFailedGivenProofs :: !(Set (Exact [TcType])),
+    -- | The rewrites of 'Aihc.Tc.Solve.Equality.givenRewrites' in the
+    -- current declaration, by the givens. No key has meta variables. See
+    -- 'lookupGivenRewrites'.
+    tcsGivenRewrites :: !(Map (Exact [Pred]) [(TcType, TcType)]),
     -- | Solutions for meta (unification) variables.
     tcsMetaSolutions :: !(IntMap TcType),
     -- | The number of entries in 'tcsMetaSolutions'. See
@@ -905,6 +915,7 @@ initTcState =
       tcsKindArgumentsRecords = Map.empty,
       tcsFailedDicts = Set.empty,
       tcsFailedGivenProofs = Set.empty,
+      tcsGivenRewrites = Map.empty,
       tcsMetaSolutions = IntMap.empty,
       tcsMetaSolutionCount = 0,
       tcsTrackedKindMetas = IntSet.empty,
@@ -1139,10 +1150,10 @@ reductionOverflowed predicate = getsTcState ((predicate `elem`) . tcsReductionOv
 
 -- | Give the next declaration the full fuel of functional dependency
 -- improvements, and forget a reduction overflow, the solved
--- dictionaries, the given reductions, and the failed given proofs of an
--- earlier declaration.
+-- dictionaries, the given reductions, the failed given proofs, and the
+-- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTcState (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTcState (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1290,6 +1301,20 @@ recordFailedGivenProof :: [TcType] -> TcM ()
 recordFailedGivenProof key =
   modifyTcState (\s -> s {tcsFailedGivenProofs = Set.insert (Exact key) (tcsFailedGivenProofs s)})
 
+-- | The rewrites that an earlier call found for the same givens in the
+-- current declaration. The solver tries each wanted with the givens of
+-- its scope, and the rewrites of the givens are the same for each wanted.
+-- In @matrixMatrix@ of @lapack@, the solver made the rewrites of the same
+-- 84 given equalities more than 2000 times. The givens of a key have no
+-- meta variables, thus a later solution cannot change the rewrites.
+lookupGivenRewrites :: [Pred] -> TcM (Maybe [(TcType, TcType)])
+lookupGivenRewrites givens = getsTcState (Map.lookup (Exact givens) . tcsGivenRewrites)
+
+-- | Record a result for 'lookupGivenRewrites'.
+recordGivenRewrites :: [Pred] -> [(TcType, TcType)] -> TcM ()
+recordGivenRewrites givens rewrites =
+  modifyTcState (\s -> s {tcsGivenRewrites = Map.insert (Exact givens) rewrites (tcsGivenRewrites s)})
+
 -- | Forget all failed class wanteds.
 clearFailedDicts :: TcM ()
 clearFailedDicts = modifyTcState (\s -> if Set.null (tcsFailedDicts s) then s else s {tcsFailedDicts = Set.empty})
@@ -1352,6 +1377,21 @@ adoptMetaLevels metas = do
      in state
           { tcsMetaLevels = foldr (\key -> IntMap.insert key level) (tcsMetaLevels state) adopted
           }
+
+-- | Move the open meta-variables of some types, and the meta-variables of
+-- their kinds, to the given level if their level is larger.
+--
+-- 'writeMetaTv' does this for a type that a meta-variable carries out of
+-- its scope. A type that leaves its scope in a different way needs this
+-- action. Otherwise a later scope of the same level takes the
+-- meta-variables of the type for its own, and quantifies them.
+promoteTypes :: TcLevel -> [TcType] -> TcM ()
+promoteTypes (TcLevel level) types =
+  modifyTcState $ \state ->
+    -- No meta-variable gets a solution here, so no skolem escape is
+    -- recorded.
+    let promote ty levels = fst (promoteLevels 0 level state ty (levels, IntMap.empty))
+     in state {tcsMetaLevels = foldr promote (tcsMetaLevels state) types}
 
 getTcLevel :: TcM TcLevel
 getTcLevel = asks tcEnvLevel
@@ -1510,6 +1550,7 @@ isTermVisible key = asks (Set.member key . tcEnvVisibleTerms)
 -- of the given computation.
 extendTermEnv :: Entity -> TcBinder -> TcM a -> TcM a
 extendTermEnv key binder action = do
+  promoteBinder binder
   terms <- asks tcEnvTerms
   recBinders <- asks tcEnvRecBinders
   terms' <-
@@ -1522,6 +1563,7 @@ extendTermEnv key binder action = do
 -- statement of the group can then bind each variable again.
 withRecBinders :: [(Entity, TcType)] -> TcM a -> TcM a
 withRecBinders binders action = do
+  mapM_ (promoteBinder . TcMonoIdBinder . snd) binders
   terms <- asks tcEnvTerms
   terms' <- foldM (\acc (key, ty) -> insertNewMap "local term environment" key (TcMonoIdBinder ty) acc) terms binders
   local
@@ -1547,8 +1589,23 @@ takeRecKnotOccurrences keys = do
   pure [(key, annotation) | key <- keys, Just annotation <- [Map.lookup key occurrences]]
 
 rebindTermEnv :: Entity -> TcBinder -> TcM a -> TcM a
-rebindTermEnv key binder =
-  local (\env -> env {tcEnvTerms = Map.insert key binder (tcEnvTerms env)})
+rebindTermEnv key binder action = do
+  promoteBinder binder
+  local (\env -> env {tcEnvTerms = Map.insert key binder (tcEnvTerms env)}) action
+
+-- | Move the open meta-variables of a monomorphic binder type to the level
+-- of the current scope, which is the scope of the binder. The type can come
+-- from an expression with deeper scopes. In @case \_ -> \_ -> mempty of v
+-- -> let g _ = v () () in g ()@, the type of @mempty@ belongs to the
+-- second lambda. Without this step, @g@ would quantify it, although the
+-- type of @v@ mentions it.
+promoteBinder :: TcBinder -> TcM ()
+promoteBinder binder =
+  case binder of
+    TcMonoIdBinder ty -> do
+      level <- getTcLevel
+      promoteTypes level [ty]
+    TcIdBinder {} -> pure ()
 
 extendResolvedTermEnv :: UnqualifiedName -> TcBinder -> TcM a -> TcM a
 extendResolvedTermEnv name binder action = do

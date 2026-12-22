@@ -12,6 +12,7 @@ This part of the manual is for people who use the compiler.
 | [Profiling](profiling.md) | Find the functions that use the most time and memory. |
 | [Ticky counters](ticky-counters.md) | Count how many times each function of a program runs. |
 | [Program coverage](coverage.md) | Find the parts of a library that the tests do not use. |
+| [Fuzz a program](fuzz.md) | Find inputs that make a program fail. |
 | [Eventlog](eventlog.md) | Record the collections, threads, and markers of a run, and read them with the GHC tools. |
 | [Libraries](libraries.md) | The released AIHC libraries that other projects can use. |
 

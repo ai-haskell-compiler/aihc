@@ -1,11 +1,12 @@
 # Command line
 
-The `aihc` executable has seven commands.
+The `aihc` executable has eight commands.
 
 | Command | Purpose |
 | --- | --- |
 | `aihc build INPUT` | Build one executable from a main module, or every executable of a Cabal package. |
 | `aihc coverage report TIX` | Show the program coverage of a run. See [Program coverage](coverage.md). |
+| `aihc fuzz INPUT` | Find inputs that make an executable fail. See [Fuzz a program](fuzz.md). |
 | `aihc install PACKAGE` | Build and install one Cabal library into the store. |
 | `aihc link-exe BUNDLE` | Link one executable from a bundle that `build --no-link` wrote. |
 | `aihc plan INPUT` | Solve the dependency plan of a Cabal package and print it. |

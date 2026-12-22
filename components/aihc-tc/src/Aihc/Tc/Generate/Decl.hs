@@ -3834,7 +3834,7 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
         ty <- freshMetaTv
         extendTermKeyEnvPermanent key (TcMonoIdBinder ty)
         pure (binder, key, ty, Nothing)
-  ((rhs', rhsTy, pat', monoMetas), failed) <-
+  ((rhs', rhsTy, pat'), failed) <-
     withErrorTracking $ do
       (rhs', rhsTy, rhsCts) <- inferRhsWithLocals inferExpr rhs
       patCheck <- checkPattern sp pat rhsTy
@@ -3848,14 +3848,14 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
       -- The monomorphism restriction leaves a pattern binding without
       -- quantified constraints. Its class constraints wait for the end of
       -- the module, where a use can fix their type variables.
-      (residualPreds, monoMetas) <- restrictedResidualPreds rhsTy solveResult
+      residualPreds <- restrictedResidualPreds rhsTy solveResult
       forM_ residualPreds $ \predicate ->
         emitError sp (UnsolvedWanted predicate (LetOrigin sp))
-      pure (rhs', rhsTy, annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck), monoMetas)
+      pure (rhs', rhsTy, annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck))
   if failed
     then pure (TcDeclGroupResult groupId [] Nothing)
     else do
-      schemes <- generalizeGroupAndCommit QuantifyOwnVariables monoMetas ((rhsTy, []) : [(ty, []) | (_, _, ty, _) <- placeholders])
+      schemes <- generalizeGroupAndCommit QuantifyOwnVariables [] ((rhsTy, []) : [(ty, []) | (_, _, ty, _) <- placeholders])
       case schemes of
         [] -> abortTc "pattern binding lost its generalized right-hand side"
         -- A pattern binding that binds no name, such as @_ = e@, is only
@@ -4778,7 +4778,7 @@ tcFunctionInferWith shape key displayName matches = do
   let restricted = restriction && isNothing shape && all (null . matchPats) matches
   mapM_ adoptSignatureMetas shape
   (placeholderTy, shapePreds) <- maybe ((,[]) <$> freshMetaTv) (instantiate . checkedSigScheme) shape
-  ((matches', ty, residualPreds, monoMetas), failed) <-
+  ((matches', ty, residualPreds), failed) <-
     withErrorTracking $ do
       -- The signature registered a binder before the group check. The
       -- placeholder replaces it.
@@ -4792,23 +4792,12 @@ tcFunctionInferWith shape key displayName matches = do
         shapeEvidence <- freshEvVar
         pure (mkWantedCt predicate shapeEvidence (LetOrigin Nothing) Nothing)
       solveResult <- solveWanteds (simpleWanteds (tie : shapeCts) <> cts')
-      if restricted
-        then do
-          (residualPreds, monoMetas) <- restrictedResidualPreds ty solveResult
-          pure (matches', ty, residualPreds, monoMetas)
-        else do
-          residualPreds <- generalizableResidualPreds ty solveResult
-          pure (matches', ty, residualPreds, [])
+      residualPreds <- (if restricted then restrictedResidualPreds else generalizableResidualPreds) ty solveResult
+      pure (matches', ty, residualPreds)
   if failed
     then pure (Nothing, [])
     else do
-      scheme <-
-        if null monoMetas
-          then generalizeAndCommit ty residualPreds
-          else
-            generalizeGroupAndCommit QuantifyOwnVariables monoMetas [(ty, residualPreds)] >>= \case
-              [scheme] -> pure scheme
-              _ -> abortTc "a restricted binding lost its generalized type"
+      scheme <- generalizeAndCommit ty residualPreds
       let schemeTy = schemeToType scheme
       zonkedTy <- zonkType schemeTy
       finalizeInferredTermEnvPermanent key placeholderTy scheme
@@ -4833,15 +4822,20 @@ generalizableResidualPreds inferredType solveResult = do
   pure (map ctPred (nubBy sameCtPred polymorphicCts))
 
 -- | The residual constraints of a binding that the monomorphism restriction
--- applies to, and the type variables that the restriction keeps
--- monomorphic.
+-- applies to.
 --
 -- The binding does not abstract over a class constraint. Thus, the
 -- constrained type variables stay meta-variables, and their constraints
 -- wait for the end of the module. A later use, such as @diffDays d0 d1 <=
 -- maxlag@ for @maxlag = 7@, can fix them. The binding still abstracts over
 -- an implicit parameter, as before.
-restrictedResidualPreds :: TcType -> SolveResult -> TcM ([Pred], [Unique])
+--
+-- These type variables belong to the module, so they get the level of the
+-- top of the module. Thus, neither this binding nor a later binding that
+-- uses it can quantify them. In @shape b = if b then square else circle@
+-- with @square = "square"@ under OverloadedStrings, the result type of
+-- @shape@ is the type variable of @square@.
+restrictedResidualPreds :: TcType -> SolveResult -> TcM [Pred]
 restrictedResidualPreds inferredType solveResult = do
   openCts <- openResidualCts inferredType solveResult
   let (parameterCts, deferredCts) = partition (isImplicitParam . ctPred) openCts
@@ -4851,7 +4845,8 @@ restrictedResidualPreds inferredType solveResult = do
   -- reduction through the instances, as in GHC. In @skipSome (char '*')@,
   -- @MonadPlus (ParsecT e s m)@ only constrains @s@, so @m@ generalizes.
   reduced <- concat <$> mapM (headNormalForm . ctPred) deferredCts
-  pure (map ctPred (nubBy sameCtPred parameterCts), nub (concatMap predMetaVars reduced))
+  promoteTypes (TcLevel 0) (map TcMetaTv (nubOrd (concatMap predMetaVars reduced)))
+  pure (map ctPred (nubBy sameCtPred parameterCts))
   where
     isImplicitParam predicate =
       case predicate of

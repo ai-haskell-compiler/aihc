@@ -24,6 +24,7 @@ cabal.project.local~
 worktrees/
 .aihc-target/
 .aihc-autogen/
+.aihc-fuzz/
 notes/
 
 # Nix / direnv artifacts

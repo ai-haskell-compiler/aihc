@@ -760,6 +760,10 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- get the boxes. Their modules get no System FC passes, so no pass
     -- copies a box into a different module. See "Aihc.Fc.Coverage".
     compileCoverage :: !Bool,
+    -- | Count the control-flow edges of each local package, as @aihc fuzz@
+    -- asks. The Hackage packages and the core libraries get no counters.
+    -- 'slotConfig' selects the packages. See 'Lower.lowerFuzz'.
+    compileFuzz :: !Bool,
     -- | Give each private function a named symbol in the objects, as
     -- @--debug-symbols@ asks.
     compileDebugSymbols :: !Bool,
@@ -1170,6 +1174,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileProfile = False,
         compileTicky = False,
         compileCoverage = False,
+        compileFuzz = False,
         compileDebugSymbols = False,
         compileInfoTableMap = False,
         compileNoCode = False,
@@ -1968,16 +1973,18 @@ installGraph config locations plans components = do
 slotConfig :: InstallShared -> PackageSlot -> ModuleCompileConfig
 slotConfig shared slot =
   selectCanRunSplices slot . selectQuotePackageId (planName plan) . selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
-    if
-      | slotRoot slot -> config
-      | compileCoverage config && isLocal slot -> coverageCompileConfig dependencyConfig
-      | compileCoverage config && any isLocal (slotClosure slot) -> dependencyConfig {compileModuleInterfaces = False}
-      | otherwise -> dependencyConfig
+    localFuzz $
+      if
+        | slotRoot slot -> config
+        | compileCoverage config && isLocal slot -> coverageCompileConfig dependencyConfig
+        | compileCoverage config && any isLocal (slotClosure slot) -> dependencyConfig {compileModuleInterfaces = False}
+        | otherwise -> dependencyConfig
   where
     plan = slotPlan slot
     config = sharedConfig shared
     dependencyConfig = dependencyCompileConfig config
     isLocal package = planOrigin (slotPlan package) == PlanLocal
+    localFuzz selected = selected {compileFuzz = compileFuzz selected && isLocal slot}
 
 -- | Set 'compileCanRunSplices' for a package of the graph: the package or
 -- a package below it is @aihc-internal@.
@@ -4161,6 +4168,7 @@ backendOptionsKey config =
         <> ["ticky" | compileTicky config]
         <> ["coverage" | compileCoverage config]
         <> interfaceKeyParts config
+        <> ["fuzz" | compileFuzz config]
         <> ["profile" | compileProfile config]
         <> ["remarks" | compileRemarks config]
         <> ["debug-symbols" | compileDebugSymbols config]
@@ -6843,7 +6851,7 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     -- into each force site. At @-O1@, the two copies took more time to
     -- compile than they saved in the compiler. See
     -- 'Lower.lowerInlineForce'.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config == O2) (compileOptimization config `elem` [O2, Os]) (compileDebugSymbols config) (compileProfile config) (compileOptimization config /= O0)
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config == O2) (compileOptimization config `elem` [O2, Os]) (compileDebugSymbols config) (compileProfile config) (compileOptimization config /= O0) (compileFuzz config)
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An
