@@ -27,13 +27,11 @@ where
 
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), typeFamilyAxiomIndex)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getKindLookup, getKinds, getTypeFamilyEquations, getWiring, lookupHeadReduction, lookupTypeFamilyByIdentity, recordHeadReduction, readMetaTv, readMetaTvKind, stateTypeFamily, trackKindMeta)
+import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getKindLookup, getKinds, getTcState, getTypeFamilyEquations, getWiring, lookupHeadReduction, lookupTypeFamilyByIdentity, recordHeadReduction, readMetaTv, readMetaTvKind, stateTypeFamily, trackKindMeta)
 import Aihc.Tc.TypeLitFamily (ArgumentView (..), BuiltinFamily (..), TypeLitValue (..), builtinFamily)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
 import Control.Monad (zipWithM, (>=>))
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (get)
 import Data.List (sortOn, unsnoc)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing)
@@ -190,7 +188,7 @@ applicationHead ty =
 -- | Whether a type constructor is a type family.
 isTypeFamilyTyCon :: TcM (TyCon -> Bool)
 isTypeFamilyTyCon = do
-  state <- lift get
+  state <- getTcState
   pure (\tyCon -> maybe False ((== TypeFamilyTyCon) . tciFlavor) (stateTypeFamily (tyConKey tyCon) state))
 
 -- | Whether a type is a saturated application of a type family that no
@@ -247,7 +245,7 @@ tyVarOccursOutsideFamilies = do
 -- the meta variable gets its solution.
 familyArgumentMentionsMeta :: TcM (TcType -> Bool)
 familyArgumentMentionsMeta = do
-  state <- lift get
+  state <- getTcState
   let familyArity tyCon =
         case stateTypeFamily (tyConKey tyCon) state of
           Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)
@@ -269,7 +267,7 @@ familyArgumentMentionsMeta = do
 -- saturated type family application.
 leafOutsideFamilies :: TcM ((TcType -> Bool) -> TcType -> Bool)
 leafOutsideFamilies = do
-  state <- lift get
+  state <- getTcState
   let familyArity tyCon =
         case stateTypeFamily (tyConKey tyCon) state of
           Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)

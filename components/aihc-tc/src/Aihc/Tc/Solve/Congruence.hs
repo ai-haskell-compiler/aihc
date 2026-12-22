@@ -24,8 +24,6 @@ import Aihc.Tc.Types hiding (typeShape)
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, when)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (get)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List qualified as List
 import Data.Map.Strict (Map)
@@ -92,7 +90,7 @@ proveFromEqualitiesDirect written left right
   | sameType left right = pure (Just (Refl (reflexiveWitness left right)))
   | null written = pure Nothing
   | otherwise = do
-      state <- lift get
+      state <- getTcState
       family <- isTypeFamilyTyCon
       let rigid tyCon = case tciFlavor <$> stateTyCon (tyConKey tyCon) state of
             Just DataTyCon -> True

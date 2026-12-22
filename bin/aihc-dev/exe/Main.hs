@@ -240,14 +240,14 @@ frontendParser =
       ( long "iterations"
           <> metavar "N"
           <> value 1
-          <> help "Resolve each package N times and give the minimum time (default: 1)"
+          <> help "Resolve and type check each package N times, and give the minimum times (default: 1)"
       )
     <*> option
       auto
       ( long "slowest"
           <> metavar "N"
           <> value 0
-          <> help "Print the N units with the longest name resolution"
+          <> help "Print the N units that take the longest time in the last phase: the type check, or name resolution with --resolve-only"
       )
     <*> optional
       ( option
