@@ -57,9 +57,9 @@ where
 
 import Aihc.Cabal (Component (..), ComponentKind (..), Package (..))
 import Aihc.Hackage.Package (PackageName, mkFlagName, mkPackageName, packageNameOf, unPackageName)
-import Aihc.PackagePlan (PlanRequest (..), parseConstraint, parseSourcePackageDescriptionAt)
+import Aihc.PackagePlan (PlanRequest (..), parseConstraint, parseDescriptionsAhead, parseSourcePackageDescriptionAt)
 import Aihc.PackagePlan.Solver (Constraint (..))
-import Control.Monad (forM, unless, when)
+import Control.Monad (forM, unless, void, when)
 import Data.Char (isAlphaNum, isSpace, toLower)
 import Data.List (isPrefixOf, isSuffixOf, nub, sort)
 import Data.Map.Strict (Map)
@@ -293,7 +293,11 @@ loadProject path = do
       ioError (userError ("The entry " <> entry <> " of " <> file <> " matches no package"))
     pure found
   optional <- mapM (packageDirectories root) (projectConfigOptionalPackages config)
-  packages <- forM (nub (concat required <> concat optional)) $ \directory -> do
+  let directories = nub (concat required <> concat optional)
+  -- The loop below reads the packages one after the other. This parses
+  -- their Cabal files first, at the same time.
+  parseDescriptionsAhead [void (parseSourcePackageDescriptionAt directory) | directory <- directories]
+  packages <- forM directories $ \directory -> do
     (_, description) <- parseSourcePackageDescriptionAt directory
     let executables = [T.unpack name | Component (Executable name) _ <- packageComponents description]
         testSuites = [T.unpack name | Component (TestSuite name) _ <- packageComponents description]
