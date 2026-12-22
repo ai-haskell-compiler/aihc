@@ -20,6 +20,7 @@ module Aihc.Fuzz.Engine
     FoundFailure (..),
     fuzz,
     cullCorpus,
+    silentLimit,
   )
 where
 
@@ -72,7 +73,10 @@ data Settings = Settings
     -- time: the files that are done, and all the files.
     settingsCullStarted :: !(IO (Int, Int) -> IO ()),
     -- | Receives each new failure.
-    settingsFound :: !(FoundFailure -> IO ())
+    settingsFound :: !(FoundFailure -> IO ()),
+    -- | Runs one time, when the fuzzer does not save a failure because of
+    -- 'silentLimit'.
+    settingsSilentLimit :: !(IO ())
   }
 
 data Progress = Progress
@@ -101,8 +105,14 @@ data State = State
     stateTargets :: ![Target],
     stateCorpus :: !Corpus,
     stateSeen :: !Seen,
-    -- | The edges of the runs that failed.
+    -- | The edges of the runs that failed with a message.
     stateSeenFailures :: !Seen,
+    -- | The edges of the runs that failed without a message. They are
+    -- separate, so that a timeout cannot hide an exception.
+    stateSeenSilent :: !Seen,
+    -- | The number of saved failures without a message. It is one more than
+    -- the limit after the fuzzer ignored such a failure.
+    stateSilent :: !(IORef Int),
     stateSignatures :: !(IORef (Set String)),
     stateEdges :: !(IORef Int),
     stateInputs :: !(IORef Int),
@@ -124,6 +134,12 @@ data Outcome
 -- wait time between the jobs. A smaller round uses a new input earlier.
 roundSize :: Int
 roundSize = 512
+
+-- | The largest number of saved failures without a message. Different paths
+-- to one endless loop have different edges. Thus, one defect can give many
+-- such failures.
+silentLimit :: Int
+silentLimit = 20
 
 -- | Fuzz until a limit of the settings. Give the last progress.
 fuzz :: Settings -> IO Progress
@@ -155,6 +171,8 @@ withState settings action = do
         <$> newCorpus
         <*> newSeen
         <*> newSeen
+        <*> newSeen
+        <*> newIORef 0
         <*> newIORef Set.empty
         <*> newIORef 0
         <*> newIORef 0
@@ -216,9 +234,9 @@ examine state target input = do
           again <- runTarget target input
           second <- readTrace (targetCounters target)
           pure (if again == RunPassed then Novel input (commonTrace first second) else NothingNew)
-    RunFailed _ -> do
+    RunFailed original -> do
       trace <- edgesOnly <$> readTrace (targetCounters target)
-      new <- traceIsNovel (stateSeenFailures state) trace
+      new <- traceIsNovel (seenFailures state original) trace
       if not new
         then pure (Failing Nothing)
         else do
@@ -244,14 +262,38 @@ merge state depth outcome =
     Failing found -> do
       modifyIORef' (stateFailedRuns state) (+ 1)
       forM_ found $ \(input, failure, trace) -> do
-        new <- traceIsNovel (stateSeenFailures state) trace
-        known <- Set.member (failureSignature failure) <$> readIORef (stateSignatures state)
+        new <- traceIsNovel (seenFailures state failure) trace
+        known <- Set.member (signature input failure) <$> readIORef (stateSignatures state)
         when new $ do
-          _ <- addTrace (stateSeenFailures state) trace
-          unless known $ do
-            modifyIORef' (stateSignatures state) (Set.insert (failureSignature failure))
+          _ <- addTrace (seenFailures state failure) trace
+          allowed <- if failureHasMessage failure then pure True else takeSilent state
+          when (allowed && not known) $ do
+            modifyIORef' (stateSignatures state) (Set.insert (signature input failure))
             (smaller, smallerFailure) <- shrinkFailure state input failure
             saveFailure state smaller smallerFailure
+
+-- | The edges that a failure is compared with.
+seenFailures :: State -> Failure -> Seen
+seenFailures state failure
+  | failureHasMessage failure = stateSeenFailures state
+  | otherwise = stateSeenSilent state
+
+-- | The mark of a different failure. The text does not identify a failure
+-- without a message. The mark then has the input, and the edges tell whether
+-- the failure is different.
+signature :: ByteString -> Failure -> String
+signature input failure
+  | failureHasMessage failure = failureSignature failure
+  | otherwise = renderFailureKind (failureKind failure) <> "\n" <> inputName input
+
+-- | Count one more failure without a message. The result is false at the
+-- limit.
+takeSilent :: State -> IO Bool
+takeSilent state = do
+  count <- readIORef (stateSilent state)
+  when (count == silentLimit) (settingsSilentLimit (stateSettings state))
+  when (count <= silentLimit) (writeIORef (stateSilent state) (count + 1))
+  pure (count < silentLimit)
 
 fuzzRound :: State -> Seed -> Int -> IO ()
 fuzzRound state seed size = do
@@ -297,8 +339,15 @@ loadInputs state = do
   when (cut > 0) (settingsCutInputs settings cut)
   let ordered = Set.toList (Set.fromList [(BS.length input, input) | input <- if null inputs then [BS.empty] else inputs])
   -- A failure of an earlier run that still occurs is not a new failure.
-  statuses <- parallel state runTarget failures
-  modifyIORef' (stateSignatures state) (Set.union (Set.fromList [failureSignature failure | RunFailed failure <- statuses]))
+  let runFailure target input = do
+        status <- runTarget target input
+        trace <- edgesOnly <$> readTrace (targetCounters target)
+        pure (input, status, trace)
+  results <- parallel state runFailure failures
+  modifyIORef' (stateSignatures state) (Set.union (Set.fromList [signature input failure | (input, RunFailed failure, _) <- results]))
+  let silent = [trace | (_, RunFailed failure, trace) <- results, not (failureHasMessage failure)]
+  mapM_ (addTrace (stateSeenSilent state)) silent
+  writeIORef (stateSilent state) (min silentLimit (length silent))
   forM_ (chunks roundSize (map snd ordered)) $ \chunk -> do
     outcomes <- parallel state (examine state) chunk
     mapM_ (merge state 0) outcomes

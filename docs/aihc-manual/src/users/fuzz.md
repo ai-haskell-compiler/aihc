@@ -91,6 +91,12 @@ my-target < .aihc-fuzz/my-target/failures/2f1d0c3b9a586e47
 The fuzzer saves one input for each different failure.
 Two failures are the same when their messages are the same without the numbers.
 
+A timeout, and a signal without a message, have no text that identifies the defect.
+The fuzzer saves such a failure when it uses an edge that no earlier failure of this type used.
+Thus, it finds two different endless loops.
+It can also save more than one input for one loop, if the inputs use different code before the loop.
+The fuzzer keeps a maximum of 20 of these failures in the directory, and it writes a warning when there are more.
+
 ### Corpus
 
 The corpus is the set of inputs that together have all the coverage.
