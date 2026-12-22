@@ -1,0 +1,51 @@
+---
+extensions: [ConstraintKinds, KindSignatures, RankNTypes]
+modules:
+- |
+  module Test where
+  import GHC.Types (Type, Constraint)
+  class Profunctor (arr :: Type -> Type -> Type) where
+    dimap :: (s -> a) -> (b -> t) -> arr a b -> arr s t
+  newtype Optic_ arr s t a b = Optical (arr a b -> arr s t)
+  type Optic (c :: (Type -> Type -> Type) -> Constraint) s t a b = forall arr. (c arr) => Optic_ arr s t a b
+  iso :: (s -> a) -> (b -> t) -> Optic Profunctor s t a b
+  iso f g = Optical (dimap f g)
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.t$Dict$Profunctor (arr : sType → sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Profunctor (arr : sType → sType → sType) : t$Dict$Profunctor arr ~R ∀(s : sType) (a : sType) (b : sType) (t : sType). (s → a) → (b → t) → arr a b → arr s t
+
+  pub type 1.tOptic_ (arr : sType → sType → sType) (s : sType) (t : sType) (a : sType) (b : sType) :: sType {}
+
+  axiom 1.$ax$Optic_ (arr : sType → sType → sType) (s : sType) (t : sType) (a : sType) (b : sType) : tOptic_ arr s t a b ~R arr a b → arr s t
+
+  pub type 1.sOptic (c : (sType → sType → sType) → sType) (s : sType) (t : sType) (a : sType) (b : sType) :: sType =
+    ∀(arr : sType → sType → sType). c arr → tOptic_ arr s t a b
+
+  pub val 1.vdimap :: ∀(arr : sType → sType → sType) (s : sType) (a : sType) (b : sType) (t : sType). t$Dict$Profunctor arr → (s → a) → (b → t) → arr a b → arr s t
+    = Λ(arr : sType → sType → sType) (s : sType) (a : sType) (b : sType) (t : sType).
+    λ($dProfunctor : t$Dict$Profunctor arr).
+      ($dProfunctor ▷ axiom-co $ax$Dict$Profunctor @arr) @s @a @b @t
+
+  pub val 1.viso :: ∀(s : sType) (a : sType) (b : sType) (t : sType) (arr : sType → sType → sType). t$Dict$Profunctor arr → (s → a) → (b → t) → tOptic_ arr s t a b
+    = Λ(s : sType) (a : sType) (b : sType) (t : sType) (arr : sType → sType → sType).
+    λ($dProfunctor : t$Dict$Profunctor arr) (x : s → a) (y : b → t).
+      (vdimap @arr @s @a @b @t $dProfunctor x y) ▷ sym (axiom-co $ax$Optic_ @arr @s @t @a @b)
+status: pass
+reason: The expansion of Optic Profunctor s t a b gives the constraint Profunctor arr from c arr. It is a class predicate, thus the given dictionary of iso has the key that the wanted of dimap has.

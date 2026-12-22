@@ -69,7 +69,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reclassifyIrreduciblePred, reduceTypeFamilies)
 import Aihc.Tc.Syntax
   ( ArrowKind (..),
     BuiltinCon (..),
@@ -1174,7 +1174,12 @@ captureAvoidingPred avoid substitution predicate =
     ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM go classKindArguments <*> mapM go arguments
     EqPred left right -> EqPred <$> go left <*> go right
     IParamPred name payload -> IParamPred name <$> go payload
-    IrredPred constraint -> IrredPred <$> go constraint
+    -- The substitution can give the constraint a class as its head. The
+    -- synonym @type Optic c s t a b = forall arr. (c arr) => Optic_ arr s t
+    -- a b@ of @linear-base@ is an example: @Optic Profunctor s t a b@ has
+    -- the constraint @Profunctor arr@. The constraint is then a class
+    -- predicate, as the same constraint in a written type.
+    IrredPred constraint -> reclassifyIrreduciblePred . IrredPred =<< go constraint
     QuantifiedPred variables antecedents consequent -> do
       (binders, inner) <-
         foldM
