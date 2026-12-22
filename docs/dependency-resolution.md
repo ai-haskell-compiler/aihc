@@ -446,7 +446,11 @@ at a time. Then it reads them one at a time. `aihc plan` needs only the
 solution, so it does not download the releases.
 
 Every answer is cached under `~/.cache/aihc/hackage-query`, as the body
-Hackage sent:
+Hackage sent. The file name keeps two package names apart when the names
+differ only by case. Hackage has such pairs. One pair is `hset` and `HSet`.
+A file system that ignores case would store both answers in one file.
+An uppercase letter is stored as an underscore and the lower letter.
+A lower-case name is stored unchanged.
 
 - A cabal file at a numbered revision never changes, so it is kept for good.
 - A version list and the newest revision of a cabal file do change, so they

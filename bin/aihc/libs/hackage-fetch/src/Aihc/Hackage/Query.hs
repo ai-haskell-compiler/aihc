@@ -26,6 +26,11 @@
 -- list and the newest revision of a cabal file do change, so they are
 -- refetched once they reach 'queryMaxAge'.
 --
+-- The cache file name is 'caseDistinctComponent' of the package name.
+-- Hackage has packages whose names differ only by case, such as @hset@
+-- and @HSet@. A file system that ignores case would then keep one answer
+-- for both packages.
+--
 -- The cost of this is round trips: a cold plan of forty packages makes a
 -- few hundred small requests, where the tarball made one large one. A plan
 -- that a lock file pins reads only cached files and makes none. To make
@@ -53,6 +58,7 @@ module Aihc.Hackage.Query
     -- * The pieces of an answer
     parseVersionsJson,
     cabalFileRevision,
+    caseDistinctComponent,
   )
 where
 
@@ -67,7 +73,7 @@ import Control.Monad (unless, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BSC
 import Data.ByteString.Lazy qualified as LBS
-import Data.Char (isDigit, isSpace, toLower)
+import Data.Char (isAsciiUpper, isDigit, isSpace, toLower)
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.List (dropWhileEnd, isPrefixOf, sortOn)
 import Data.Map.Strict (Map)
@@ -193,13 +199,26 @@ newHackageQueries opts = do
   let message text = withMVar lock (\() -> queryMessage opts text)
   HackageQueries opts {queryMessage = message} <$> getHackageUrl <*> newIORef Map.empty <*> newIORef Map.empty
 
+-- | A cache name that stays distinct when the file system ignores case.
+--
+-- An uppercase letter is stored as an underscore and the lower letter.
+-- An underscore is stored as two underscores. A lower-case name is
+-- stored unchanged, so an existing cache file keeps its name.
+caseDistinctComponent :: String -> String
+caseDistinctComponent = concatMap one
+  where
+    one '_' = "__"
+    one c
+      | isAsciiUpper c = '_' : [toLower c]
+      | otherwise = [c]
+
 -- | The versions of a package, newest first, or 'Nothing' for a package
 -- Hackage does not have.
 queryPackageVersions :: HackageQueries -> String -> IO (Maybe [QueryVersion])
 queryPackageVersions queries name =
   shared (queryVersionMemo queries) name $ do
     let cacheDir = hackageQueryDir (queriesCache queries)
-        path = cacheDir </> "versions" </> (name <> ".json")
+        path = cacheDir </> "versions" </> (caseDistinctComponent name <> ".json")
     body <- fetchCached queries path (hackageVersionsUrl (queryBaseUrl queries) name) ("the versions of " <> name) Mutable
     case body of
       NotFound -> pure Nothing
@@ -253,7 +272,7 @@ queryCabalFile queries name version wantedRevision =
 -- cached under its own name.
 cabalFileName :: String -> Version -> Maybe Int -> FilePath
 cabalFileName name version revision =
-  name
+  caseDistinctComponent name
     <> "-"
     <> showVersion version
     <> case revision of
