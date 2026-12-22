@@ -24,6 +24,17 @@ where
 
 import Data.Bits (Bits (..))
 import GHC.Exception (ArithException (..), throw)
+import GHC.Internal.Base (Maybe (..), Monad (..))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..), (&&))
+import GHC.Internal.Enum (Enum (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Real (Integral (..), Real (..), fromIntegral)
+import GHC.Internal.Show (Show (..))
+import GHC.Internal.Word (Word (..))
 import GHC.Ix (Ix (..), indexError)
 import GHC.Num.BigNat (BigNat#, bigNatCheck#, bigNatFromWord#, bigNatSize#)
 import GHC.Prim (Word#, addWordC#, eqWord#, indexWordArray#, int2Word#, ltWord#, minusWord#, not#, timesWord2#, (<#), (>=#))
@@ -32,7 +43,6 @@ import GHC.Prim.Natural (Natural (..), naturalFromInteger#)
 import GHC.Read (Read (..))
 import GHC.Types (Word (..), isTrue#)
 import Text.ParserCombinators.ReadPrec (ReadPrec, pfail)
-import Prelude
 
 -- The type itself is declared in @GHC.Prim.Natural@, because the compiler
 -- names it as the kind of a type-level natural literal. Addition,

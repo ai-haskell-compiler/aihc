@@ -476,6 +476,7 @@ library hackage
     Aihc.Hackage.Release
     Aihc.Hackage.Source
     Aihc.Hackage.Types
+    Aihc.Hackage.Unlit
     Aihc.Hackage.Util
 
   hs-source-dirs: libs/hackage/src

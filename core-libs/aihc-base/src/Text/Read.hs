@@ -65,7 +65,13 @@ import Text.ParserCombinators.ReadPrec
     (+++),
     (<++),
   )
-import Prelude (Monad (..), String, lex, null, otherwise, read, reads)
+import GHC.Internal.Base (Maybe (..), Monad (..), String)
+import GHC.Internal.Data.Bool (otherwise)
+import GHC.Internal.Data.Either (Either (..))
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Text.Read (lex, read, readParen, reads)
+import GHC.Prim.Read (ReadS)
 
 -- | Parse a value, and say why if the string does not hold exactly one.
 readEither :: (Read a) => String -> Either String a

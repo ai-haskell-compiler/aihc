@@ -20,7 +20,15 @@ where
 import Data.Typeable (Typeable)
 import GHC.Exts (Addr#, unpackCString#)
 import GHC.Fingerprint (Fingerprint, fingerprintString)
-import Prelude
+import GHC.Internal.Base (String, id)
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.OldList (lines)
+import GHC.Internal.Enum (Enum (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Show (Show (..))
 
 -- | A reference to a value that has the same key in each process that runs
 -- the same program.

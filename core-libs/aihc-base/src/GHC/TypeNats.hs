@@ -51,13 +51,19 @@ where
 import Data.Proxy (Proxy (..))
 import Data.Type.Equality (TestEquality (..), (:~:) (..))
 import Data.Type.Ord (OrderingI (..), type (<=), type (<=?))
+import GHC.Internal.Base (Maybe (..), (.))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
 import GHC.Internal.OrderingI (unsafeOrderingI)
+import GHC.Internal.Show (Show (..), showParen, showString)
 import GHC.Magic.Dict (withDict)
 import GHC.Num.Natural (Natural)
 import GHC.Prim (Proxy#)
 import GHC.Types (Any, Constraint, Ordering, Type)
 import Unsafe.Coerce (unsafeCoerce)
-import Prelude (Bool (..), Eq (..), Maybe (..), Ord (..), Show (..), showParen, showString, (.))
 
 -- | The kind of type-level natural literals. GHC makes this a synonym for
 -- the value type, so that @natVal@ can return one.

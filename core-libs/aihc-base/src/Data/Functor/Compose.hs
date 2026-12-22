@@ -17,7 +17,22 @@ import Data.Monoid (Monoid (..))
 import Data.Semigroup (Semigroup (..))
 import Data.Traversable (Traversable (..))
 import Data.Type.Equality (TestEquality (..), (:~:) (..))
-import Prelude
+import GHC.Float (Floating (..), RealFloat (..))
+import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), String, ($), (.))
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Enum (Bounded (..), Enum (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Real (Fractional (..), Integral (..), Real (..), RealFrac (..))
+import GHC.Internal.Show (Show (..), showParen, showString)
+import GHC.Internal.Text.Read (lex, readParen)
+import GHC.Prim.Read (ReadS)
 
 -- | The composition of two functors.
 -- 'fmap' maps over both layers.

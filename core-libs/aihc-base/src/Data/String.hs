@@ -9,5 +9,6 @@ module Data.String
   )
 where
 
+import GHC.Internal.Base (String)
+import GHC.Internal.Data.OldList (lines, unlines, unwords, words)
 import GHC.Prim.String (IsString (..))
-import Prelude (String, lines, unlines, unwords, words)

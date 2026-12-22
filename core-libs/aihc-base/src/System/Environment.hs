@@ -17,10 +17,17 @@ where
 
 import Control.Exception.Base (onException)
 import GHC.IO.Exception (IOErrorType (..), ioError)
+import GHC.Internal.Base (Maybe (..), Monad (..), String, map, (++), (<$>))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bool (Bool (..), otherwise, (||))
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.Tuple (fst)
 import GHC.Internal.Environment (getFullArgs, getFullEnvironment, lookupFullEnvironment, modifyFullEnvironment, setFullArgs)
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.IO.Exception (ioError)
+import GHC.Internal.List (filter, takeWhile)
 import System.Environment.ExecutablePath (executablePath, getExecutablePath)
 import System.IO.Error (mkIOError)
-import Prelude
 
 -- | The value of an environment variable, or 'Nothing' when the process
 -- environment does not name it.

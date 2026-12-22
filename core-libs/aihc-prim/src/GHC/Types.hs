@@ -174,7 +174,7 @@ module GHC.Types
   )
 where
 
-import GHC.Prim (Addr#, Char#, Double#, Float#, Int#, RealWorld, State#, Word#)
+import GHC.Prim (Addr#, Char#, Double#, Float#, Int#, RealWorld, State#, Word#, Word64#)
 
 -- | The type of linked lists. A list is either empty or one element in
 -- front of another list. The list syntax @[a]@ means @List a@.
@@ -384,10 +384,11 @@ data TypeLitSort
     TypeLitChar
 
 -- | A type constructor, as the compiler builds it for the 'Typeable'
--- evidence of a type. GHC keeps a fingerprint in the first two fields and
--- compares constructors by it; aihc compares them by name and so has no
--- fingerprint to keep.
-data TyCon = TyCon Module TrName Int KindRep
+-- evidence of a type. The fields are those of GHC: the two words of the
+-- fingerprint, the module, the name, the number of kind arguments, and the
+-- kind. GHC compares constructors by the fingerprint. The aihc fingerprint is
+-- only a hash, thus aihc compares constructors by name.
+data TyCon = TyCon Word64# Word64# Module TrName Int# KindRep
 
 
 type Tuple0# :: TYPE ('TupleRep '[])

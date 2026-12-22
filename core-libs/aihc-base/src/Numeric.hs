@@ -29,12 +29,27 @@ where
 
 import Data.Char (digitToInt, isDigit, isHexDigit, isOctDigit, isSpace)
 import GHC.Float (FFFormat (..), Floating (..), floatToDigits, formatRealFloat, formatRealFloatAlt, showFloat)
+import GHC.Float (Floating (..), RealFloat (..))
+import GHC.Internal.Base (Maybe (..), String, id, (++), (.))
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (Bool (..), otherwise, (&&), (||))
+import GHC.Internal.Data.Tuple (fst)
+import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.List (dropWhile, span)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (Fractional (..), Integral (..), Rational, Real (..), RealFrac (..), fromIntegral, (^))
+import GHC.Internal.Show (Show (..), ShowS, showString)
+import GHC.Internal.Text.Read (readParen)
 import GHC.Num.Integer (integerLogBase)
+import GHC.Prim.Read (ReadS)
 import GHC.Read.Lex (Lexeme (..), lexP, numberToRational)
 import GHC.Real (denominator, numerator, showSigned)
 import GHC.Show (intToDigit)
 import Text.ParserCombinators.ReadPrec (readPrec_to_S)
-import Prelude (Bool (..), Char, Eq (..), Fractional (..), Int, Integral (..), Maybe, Num (..), Ord (..), Rational, ReadS, Real (..), RealFloat (..), RealFrac (..), Show (..), ShowS, String, dropWhile, errorWithoutStackTrace, fromIntegral, fst, id, negate, otherwise, readParen, showString, span, (&&), (++), (.), (^), (||))
 
 -- | Show a non-negative integral number in decimal.
 -- A negative number raises an error.

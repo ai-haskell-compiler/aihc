@@ -3,4 +3,4 @@ module Data.Eq
   )
 where
 
-import Prelude (Eq (..))
+import GHC.Internal.Classes (Eq (..))

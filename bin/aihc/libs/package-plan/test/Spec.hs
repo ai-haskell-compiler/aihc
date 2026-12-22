@@ -23,6 +23,7 @@ import Aihc.Hackage.Package
     unPackageName,
   )
 import Aihc.Hackage.Query (HackageQueries, QueryOptions (..), defaultQueryOptions, newHackageQueries, queriesCache)
+import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.PackagePlan
 import Aihc.PackagePlan.Incompatibility
 import Aihc.PackagePlan.Lock
@@ -741,6 +742,7 @@ test_aliasesImportPackages = do
             fileInfoBuildTools = [],
             fileInfoPreprocessor = Nothing,
             fileInfoLiterateFilter = Nothing,
+            fileInfoLayoutChecks = CheckLayout,
             fileInfoIgnoreAsserts = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
@@ -778,6 +780,7 @@ test_literateSourceKeepsCppLines = do
             fileInfoBuildTools = [],
             fileInfoPreprocessor = Nothing,
             fileInfoLiterateFilter = Nothing,
+            fileInfoLayoutChecks = CheckLayout,
             fileInfoIgnoreAsserts = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
@@ -818,6 +821,7 @@ test_literateSourceCodeBlocks = do
             fileInfoBuildTools = [],
             fileInfoPreprocessor = Nothing,
             fileInfoLiterateFilter = Nothing,
+            fileInfoLayoutChecks = CheckLayout,
             fileInfoIgnoreAsserts = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
@@ -857,6 +861,7 @@ test_cpphsSourceRunsCpp = do
             fileInfoBuildTools = [],
             fileInfoPreprocessor = Nothing,
             fileInfoLiterateFilter = Nothing,
+            fileInfoLayoutChecks = CheckLayout,
             fileInfoIgnoreAsserts = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source

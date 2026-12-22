@@ -45,4 +45,6 @@ import GHC.Prim.Read
     readLitChar,
     readSymField,
   )
-import Prelude (ReadS, lex, readParen)
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Text.Read (lex, readParen)
+import GHC.Prim.Read (ReadS)

@@ -5,8 +5,11 @@ module Numeric.Natural
   )
 where
 
+import GHC.Internal.Base (Maybe (..))
+import GHC.Internal.Classes (Ord (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Num (Num (..))
 import GHC.Num.Natural (Natural)
-import Prelude
 
 -- | Subtraction that reports an underflow instead of throwing one.
 minusNaturalMaybe :: Natural -> Natural -> Maybe Natural
