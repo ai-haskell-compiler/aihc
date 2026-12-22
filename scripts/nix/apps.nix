@@ -182,7 +182,9 @@
         esac
       done
       if [ "$link" -eq 1 ]; then
-        arguments+=(-static --rtlib=compiler-rt --unwindlib=libunwind "-L${muslStatic.llvmPackages.libunwind}/lib")
+        # The ld.lld on the path is the wrapper for the Nix glibc. The linker
+        # of musl must link, so this argument selects the default linker.
+        arguments+=(-fuse-ld=ld -static --rtlib=compiler-rt --unwindlib=libunwind "-L${muslStatic.llvmPackages.libunwind}/lib")
       fi
       exec ${muslClang}/bin/${muslClang.targetPrefix}clang "''${arguments[@]}"
     '';
