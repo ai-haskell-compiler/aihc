@@ -5103,9 +5103,16 @@ registerTypeDeclHeader _ kindSchemes (DeclClass classDecl) = do
         predeclaredKinds
         (takeVisibleArgumentKinds (length classParamNames) declaredKind)
     Nothing -> pure ()
+  -- A class with a parameter that has no kind annotation, and with no
+  -- standalone kind signature, has an inferred kind. GHC then infers the
+  -- kinds of its associated families together with it.
+  let inferredClassKind =
+        isNothing (resolvedTypeKey classBinder >>= (`Map.lookup` kindSchemes))
+          && any (isNothing . tyVarBinderKind) (binderHeadParams classHead)
   mapM_
     ( \familyDecl ->
         registerTypeFamilyDeclHeaderWith
+          inferredClassKind
           sharedKinds
           classKindNames
           (typeFamilyHeadName (typeFamilyDeclHead familyDecl) >>= resolvedTypeKey >>= (`Map.lookup` kindSchemes))
@@ -6268,14 +6275,14 @@ typeConKey home name =
     _ -> nameText name
 
 registerTypeFamilyDeclHeader :: Maybe TypeScheme -> TypeFamilyDecl -> TcM ()
-registerTypeFamilyDeclHeader = registerTypeFamilyDeclHeaderWith Map.empty []
+registerTypeFamilyDeclHeader = registerTypeFamilyDeclHeaderWith False Map.empty []
 
 -- | Register a type family header whose parameters named in the map take
 -- the given kinds instead of defaulting to 'Type': the class parameters of
 -- an associated family. Every other unannotated parameter defaults to
 -- 'Type' here, as it would in GHC.
-registerTypeFamilyDeclHeaderWith :: Map Text TcType -> [Text] -> Maybe TypeScheme -> TypeFamilyDecl -> TcM ()
-registerTypeFamilyDeclHeaderWith sharedKinds classKindNames maybeKindScheme familyDecl =
+registerTypeFamilyDeclHeaderWith :: Bool -> Map Text TcType -> [Text] -> Maybe TypeScheme -> TypeFamilyDecl -> TcM ()
+registerTypeFamilyDeclHeaderWith inferredClassKind sharedKinds classKindNames maybeKindScheme familyDecl =
   case typeFamilyHeadName (typeFamilyDeclHead familyDecl) of
     Nothing ->
       emitError Nothing (OtherError "type family head does not name a type family")
@@ -6285,10 +6292,30 @@ registerTypeFamilyDeclHeaderWith sharedKinds classKindNames maybeKindScheme fami
           arity = length params
       -- An associated family shares its kind variables with the class, so
       -- only a top-level family quantifies the kind variables it mentions.
-      (kindParams, paramInfos) <-
+      (declaredKindParams, declaredParamInfos) <-
         if Map.null sharedKinds
           then familyParamInfos maybeKindScheme params (typeFamilyResultKindType familyDecl)
           else associatedFamilyParamInfos sharedKinds classKindNames maybeKindScheme params (typeFamilyResultKindType familyDecl)
+      -- GHC infers the kind of an associated family together with the kind
+      -- of its class when the class kind is inferred. A kind variable that
+      -- the family names is then not rigid: in @class Push x where type P x
+      -- :: k -> Type; push :: x a -> P x a@, the method makes @k@ the kind
+      -- of @a@. Thus each such variable is a kind meta-variable until the
+      -- class is registered. 'registerClassDecl' generalizes the open ones.
+      let inferWithClass = inferredClassKind && isNothing maybeKindScheme
+          openKindParams = [param | param <- declaredKindParams, inferWithClass, not (Map.member (paramName param) sharedKinds)]
+      openKinds <- forM openKindParams $ \param -> do
+        meta <- freshKindMeta
+        case meta of
+          TcMetaTv unique -> trackKindMeta unique
+          _ -> pure ()
+        pure (tvUnique (paramTyVar param), meta)
+      let openSubstitution = Map.fromList openKinds
+          kindParams = [param | param <- declaredKindParams, tvUnique (paramTyVar param) `Map.notMember` openSubstitution]
+          openParam param =
+            let kind = applySubst openSubstitution (paramKind param)
+             in param {paramTyVar = setTyVarKind kind (paramTyVar param), paramKind = kind}
+          paramInfos = map openParam declaredParamInfos
       forM_ paramInfos $ \param ->
         forM_ (Map.lookup (paramName param) sharedKinds) (`unifyKinds` paramKind param)
       -- A closed family without a standalone kind signature takes the kinds
@@ -6305,7 +6332,7 @@ registerTypeFamilyDeclHeaderWith sharedKinds classKindNames maybeKindScheme fami
           then do
             resultKind <- freshKindMeta
             pure (foldr (KFun . paramKind) resultKind paramInfos)
-          else tyConKindFromParamsWith (paramKindEnv kindParams) paramInfos (typeFamilyResultKindType familyDecl)
+          else applySubst openSubstitution <$> tyConKindFromParamsWith (paramKindEnv declaredKindParams) declaredParamInfos (typeFamilyResultKindType familyDecl)
       familyTyCon <- mkDeclaredTyCon familyBinder familyName arity
       let declaredKind = maybe inferredKind typeSchemeBody maybeKindScheme
       storeTyConInfo
@@ -6323,7 +6350,7 @@ registerTypeFamilyDeclHeaderWith sharedKinds classKindNames maybeKindScheme fami
             tciTypeSynonym = Nothing,
             tciInjectivity = typeFamilyInjectivePositions familyDecl
           }
-      unless inferFromEquations $
+      unless (inferFromEquations || inferWithClass) $
         if Map.null sharedKinds
           then void (defaultKindMetas declaredKind)
           else do
