@@ -70,6 +70,7 @@ module Aihc.Resolve.Scope
     resolveTermName,
     resolveTypeName,
     resolveFixityName,
+    resolveTypeFixityName,
     collectPatVarBinders,
     recordWildcardFieldNames,
     importItemTypeName,
@@ -155,7 +156,12 @@ data Scope = Scope
     scopeMethods :: Map.Map Text [Text],
     -- | Associated type families of a class, keyed by the class name.
     scopeAssociatedTypes :: Map.Map Text [Text],
+    -- | The fixity of each term operator.
     scopeFixities :: Map.Map Text OperatorFixity,
+    -- | The fixity of each type operator. A type and a term can have the
+    -- same name and different fixities: @servant@ has the type @:>@ with
+    -- @infixr 4@, and @text@ has the pattern @:>@ with @infixl 5@.
+    scopeTypeFixities :: Map.Map Text OperatorFixity,
     scopeQualifiedModules :: Map.Map Text Scope,
     -- | All the entities of each term name that two imports, or an import
     -- and a top-level declaration, give different entities. The entry in
@@ -237,7 +243,10 @@ data ExportEntry
     ExportMethods !Text ![Text]
   | -- | The associated type families of a class.
     ExportAssociatedTypes !Text ![Text]
-  | ExportFixity !Text !OperatorFixity
+  | -- | The fixity of a term operator.
+    ExportFixity !Text !OperatorFixity
+  | -- | The fixity of a type operator.
+    ExportTypeFixity !Text !OperatorFixity
   | -- | The class of an exported method: the method entity, then the
     -- class entity.
     ExportMethodClass !Entity !Entity
@@ -256,6 +265,7 @@ exportsEntries (Exports scope) =
       [ExportMethods name members | (name, members) <- Map.toAscList (scopeMethods scope)],
       [ExportAssociatedTypes name members | (name, members) <- Map.toAscList (scopeAssociatedTypes scope)],
       [ExportFixity name fixity | (name, fixity) <- Map.toAscList (scopeFixities scope)],
+      [ExportTypeFixity name fixity | (name, fixity) <- Map.toAscList (scopeTypeFixities scope)],
       [ExportMethodClass method resolvedClass | (method, resolvedClass) <- Map.toAscList (scopeMethodClasses scope)]
     ]
 
@@ -272,6 +282,7 @@ exportsFromEntries = Exports . List.foldl' add emptyScope
         ExportMethods name members -> scope {scopeMethods = Map.insert name members (scopeMethods scope)}
         ExportAssociatedTypes name members -> scope {scopeAssociatedTypes = Map.insert name members (scopeAssociatedTypes scope)}
         ExportFixity name fixity -> scope {scopeFixities = Map.insert name fixity (scopeFixities scope)}
+        ExportTypeFixity name fixity -> scope {scopeTypeFixities = Map.insert name fixity (scopeTypeFixities scope)}
         ExportMethodClass method resolvedClass -> scope {scopeMethodClasses = Map.insert method resolvedClass (scopeMethodClasses scope)}
 
 -- | The terms a module exports, by name.
@@ -982,7 +993,7 @@ selectType :: Text -> Scope -> Scope
 selectType name scope =
   emptyScope
     { scopeTypes = restrictToKey name (scopeTypes scope),
-      scopeFixities = restrictToKey name (scopeFixities scope)
+      scopeTypeFixities = restrictToKey name (scopeTypeFixities scope)
     }
 
 -- | The entry a map holds for one key, as a map of its own. An export or
@@ -1008,7 +1019,8 @@ selectTypeWithMembers name scope members =
         scopeMethods = restrictToKey name (scopeMethods scope),
         scopeAssociatedTypes =
           if null bundledAssociatedTypes then Map.empty else Map.singleton name bundledAssociatedTypes,
-        scopeFixities = Map.restrictKeys (scopeFixities scope) memberSet
+        scopeFixities = Map.restrictKeys (scopeFixities scope) memberSet,
+        scopeTypeFixities = Map.restrictKeys (scopeTypeFixities scope) (Set.fromList bundledAssociatedTypes)
       }
   where
     memberSet = Set.fromList members
@@ -1197,7 +1209,21 @@ topLevelScopeAmong allDecls imported package extensions modu
           scope'''' = scope''' {scopeRecordFields = declaredRecordFields declared `Map.union` scopeRecordFields scope'''}
           scope''''' = scope'''' {scopeMethods = declaredMethods declared `Map.union` scopeMethods scope''''}
           scope'''''' = scope''''' {scopeAssociatedTypes = declaredAssociatedTypes declared `Map.union` scopeAssociatedTypes scope'''''}
-       in scope'''''' {scopeFixities = declaredFixities declared `Map.union` scopeFixities scope''''''}
+          fixities = declaredFixities declared
+       in scope''''''
+            { scopeFixities = Map.withoutKeys fixities onlyTypes `Map.union` scopeFixities scope'''''',
+              scopeTypeFixities = Map.withoutKeys fixities onlyTerms `Map.union` scopeTypeFixities scope''''''
+            }
+    -- A fixity declaration gives the fixity to each entity of the module
+    -- with that name. A name that the module declares only as a type gets
+    -- no term fixity, and a name that it declares only as a term gets no
+    -- type fixity. Thus the fixity of an imported entity of the other
+    -- namespace stays.
+    ownDeclared = map (declExportedNames visibleFields) allDecls
+    ownTerms = Set.fromList (map unqualifiedNameOccurrence (concatMap declaredTerms ownDeclared))
+    ownTypes = Set.fromList (map unqualifiedNameOccurrence (concatMap (\declared -> declaredTypes declared <> declaredTypeDataConstructors declared) ownDeclared))
+    onlyTypes = ownTypes `Set.difference` ownTerms
+    onlyTerms = ownTerms `Set.difference` ownTypes
 
 -- | The names that one declaration adds to the module scope: terms, types,
 -- constructors by type, record fields by constructor, methods by class,
@@ -1845,7 +1871,8 @@ filterImportSpec maybeSpec exported =
               -- associated type that the import list does not name, as
               -- in GHC.
               scopeAssociatedTypes = Map.restrictKeys (scopeAssociatedTypes scope) allowedTypes,
-              scopeFixities = Map.restrictKeys (scopeFixities scope) (allowedTerms `Set.union` allowedTypes),
+              scopeFixities = Map.restrictKeys (scopeFixities scope) allowedTerms,
+              scopeTypeFixities = Map.restrictKeys (scopeTypeFixities scope) allowedTypes,
               scopeQualifiedModules = scopeQualifiedModules scope,
               -- The exported scope of a module has no conflicts.
               scopeTermConflicts = Map.empty,
@@ -1860,9 +1887,6 @@ filterImportSpec maybeSpec exported =
           hiddenTerms =
             Set.fromList (allowedTermNames scope importSpecItems <> concatMap bareHiddenConstructor importSpecItems)
           terms = Map.withoutKeys (scopeTerms scope) hiddenTerms
-          -- One fixity map has the names of the two namespaces. A hidden
-          -- type keeps the fixity of a visible term with the same name.
-          hiddenFixities = hiddenTerms `Set.union` Set.filter (`Map.notMember` terms) hiddenTypes
        in scope
             { scopeTerms = terms,
               scopeTypes = Map.withoutKeys (scopeTypes scope) hiddenTypes,
@@ -1870,7 +1894,8 @@ filterImportSpec maybeSpec exported =
               scopeRecordFields = Map.withoutKeys (scopeRecordFields scope) hiddenTerms,
               scopeMethods = Map.withoutKeys (scopeMethods scope) hiddenTypes,
               scopeAssociatedTypes = Map.withoutKeys (scopeAssociatedTypes scope) hiddenTypes,
-              scopeFixities = Map.withoutKeys (scopeFixities scope) hiddenFixities
+              scopeFixities = Map.withoutKeys (scopeFixities scope) hiddenTerms,
+              scopeTypeFixities = Map.withoutKeys (scopeTypeFixities scope) hiddenTypes
             }
   where
     -- Keep the class of each method before the import list removes the
@@ -1971,7 +1996,7 @@ moduleKey :: Module -> Text
 moduleKey modu = fromMaybe (T.pack "Main") (moduleName modu)
 
 emptyScope :: Scope
-emptyScope = Scope Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+emptyScope = Scope Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
 
 -- | Scope containing fixed Haskell names that are always available.
 --
@@ -1992,6 +2017,7 @@ builtinScope =
       scopeMethods = Map.empty,
       scopeAssociatedTypes = Map.empty,
       scopeFixities = Map.empty,
+      scopeTypeFixities = Map.empty,
       scopeQualifiedModules = Map.empty,
       scopeTermConflicts = Map.empty,
       scopeTypeConflicts = Map.empty,
@@ -2043,6 +2069,7 @@ onlyNames scope =
     && Map.null (scopeMethods scope)
     && Map.null (scopeAssociatedTypes scope)
     && Map.null (scopeFixities scope)
+    && Map.null (scopeTypeFixities scope)
     && Map.null (scopeQualifiedModules scope)
     && Map.null (scopeMethodClasses scope)
 
@@ -2094,6 +2121,7 @@ mergeScopes conflicts left right =
       scopeMethods = scopeMethods left `Map.union` scopeMethods right,
       scopeAssociatedTypes = scopeAssociatedTypes left `Map.union` scopeAssociatedTypes right,
       scopeFixities = scopeFixities left `Map.union` scopeFixities right,
+      scopeTypeFixities = scopeTypeFixities left `Map.union` scopeTypeFixities right,
       -- Two scopes can have the same qualifier. For example, the module
       -- @Koji@ can have @import qualified Api as Koji@. Then @Koji.x@ names
       -- the names of the module and the names of the import (Haskell 2010
@@ -2264,21 +2292,36 @@ filterScopeByNames keep scope =
       scopeMethods = Map.filterWithKey (\name _ -> keep name) (scopeMethods scope),
       scopeAssociatedTypes = Map.filterWithKey (\name _ -> keep name) (scopeAssociatedTypes scope),
       scopeFixities = Map.filterWithKey (\name _ -> keep name) (scopeFixities scope),
+      scopeTypeFixities = Map.filterWithKey (\name _ -> keep name) (scopeTypeFixities scope),
       scopeQualifiedModules = scopeQualifiedModules scope,
       scopeTermConflicts = Map.filterWithKey (\name _ -> keep name) (scopeTermConflicts scope),
       scopeTypeConflicts = Map.filterWithKey (\name _ -> keep name) (scopeTypeConflicts scope),
       scopeMethodClasses = scopeMethodClasses scope
     }
 
+-- | The fixity of a type operator. A promoted data constructor is a term
+-- entity, thus a name with no type fixity gets its term fixity.
+lookupTypeFixity :: Text -> Scope -> OperatorFixity
+lookupTypeFixity name scope =
+  fromMaybe (lookupFixity name scope) (Map.lookup name (scopeTypeFixities scope))
+
+-- | The fixity of a term operator at a use.
 resolveFixityName :: Scope -> Name -> OperatorFixity
-resolveFixityName scope name =
+resolveFixityName = resolveFixityNameWith lookupFixity
+
+-- | The fixity of a type operator at a use.
+resolveTypeFixityName :: Scope -> Name -> OperatorFixity
+resolveTypeFixityName = resolveFixityNameWith lookupTypeFixity
+
+resolveFixityNameWith :: (Text -> Scope -> OperatorFixity) -> Scope -> Name -> OperatorFixity
+resolveFixityNameWith lookupIn scope name =
   case nameQualifier name of
     Just qualifier ->
       case Map.lookup qualifier (scopeQualifiedModules scope) of
         Nothing -> defaultOperatorFixity
-        Just qualifiedScope -> lookupFixity (nameOccurrence name) qualifiedScope
+        Just qualifiedScope -> lookupIn (nameOccurrence name) qualifiedScope
     Nothing ->
-      lookupFixity (nameOccurrence name) scope
+      lookupIn (nameOccurrence name) scope
 
 -- | The term variables that a pattern binds.
 --
