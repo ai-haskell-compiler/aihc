@@ -69,6 +69,13 @@ data ResolveEnv = ResolveEnv
 
 data ModuleInfo = ModuleInfo
   { moduleInfoExtensions :: ![Extension],
+    -- | Whether some extensions are on. The resolver asks for them at
+    -- each expression with a syntax term, and a module can have many
+    -- extensions. Thus, it searches the list one time.
+    moduleInfoRebindableSyntax :: !Bool,
+    moduleInfoOverloadedStrings :: !Bool,
+    moduleInfoOverloadedLists :: !Bool,
+    moduleInfoLexicalNegation :: !Bool,
     moduleInfoExplicitPreludeImport :: !Bool,
     moduleInfoBuiltinScope :: !Scope,
     -- | Whether the resolution finds warnings.

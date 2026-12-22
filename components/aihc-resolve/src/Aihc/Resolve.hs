@@ -581,6 +581,10 @@ moduleInfo :: Scope -> [Extension] -> Module -> ModuleInfo
 moduleInfo builtinScope extensions modu =
   ModuleInfo
     { moduleInfoExtensions = extensions,
+      moduleInfoRebindableSyntax = RebindableSyntax `elem` extensions,
+      moduleInfoOverloadedStrings = OverloadedStrings `elem` extensions,
+      moduleInfoOverloadedLists = OverloadedLists `elem` extensions,
+      moduleInfoLexicalNegation = LexicalNegation `elem` extensions,
       moduleInfoExplicitPreludeImport =
         any ((== "Prelude") . importDeclModule) (moduleImports modu),
       moduleInfoBuiltinScope = builtinScope,
@@ -1814,7 +1818,7 @@ numDecimalsLiteral lit =
 overloadedStringConversion :: ResolveM (Maybe R.Name)
 overloadedStringConversion = do
   info <- currentModuleInfo
-  if OverloadedStrings `elem` moduleInfoExtensions info
+  if moduleInfoOverloadedStrings info
     then Just <$> exprSyntaxTermName "fromString"
     else pure Nothing
 
@@ -1850,7 +1854,7 @@ exprMatchSpan = do
 overloadedListsTermName :: Text -> ResolveM (Maybe R.Name)
 overloadedListsTermName name = do
   info <- currentModuleInfo
-  if OverloadedLists `elem` moduleInfoExtensions info
+  if moduleInfoOverloadedLists info
     then Just <$> exprSyntaxTermName name
     else pure Nothing
 
@@ -1878,7 +1882,7 @@ primitiveLiteralTypeAnnotation sp name = do
 rebindableIfName :: ResolveM (Maybe R.Name)
 rebindableIfName = do
   info <- currentModuleInfo
-  if RebindableSyntax `elem` moduleInfoExtensions info
+  if moduleInfoRebindableSyntax info
     then Just <$> exprSyntaxTermName "ifThenElse"
     else pure Nothing
 
@@ -1905,7 +1909,7 @@ resolvePatternLiteral negated sourceLit = do
           LitFloat _ TFractional _ -> overloaded at Nothing "fromRational"
           LitString _ _ -> do
             info <- currentModuleInfo
-            if OverloadedStrings `elem` moduleInfoExtensions info
+            if moduleInfoOverloadedStrings info
               then overloaded at Nothing "fromString"
               else pure R.LiteralMatchFixed
           _ -> pure R.LiteralMatchFixed
@@ -1979,49 +1983,51 @@ resolveSyntaxTerm name = do
   scope <- currentScope
   info <- currentModuleInfo
   pure $
-    if RebindableSyntax `elem` moduleInfoExtensions info
+    if moduleInfoRebindableSyntax info
       then rebindableSyntaxTerm info scope name
       else builtinSyntaxTerm info name
 
 builtinSyntaxTerm :: ModuleInfo -> Text -> Resolution
 builtinSyntaxTerm info name =
-  if name `elem` builtinSyntaxTermNames
+  if name `Set.member` builtinSyntaxTermNames
     then lookupTerm name (moduleInfoBuiltinScope info)
     else NotFound "unknown built-in syntax term"
-  where
-    builtinSyntaxTermNames =
-      [ "fromInteger",
-        "fromRational",
-        "fromString",
-        "fromList",
-        "fromListN",
-        "toList",
-        "getField",
-        "fromLabel",
-        "negate",
-        "staticForm",
-        "==",
-        ">=",
-        "-",
-        ">>=",
-        ">>",
-        "return",
-        "fail",
-        "mfix",
-        "guard",
-        "fmap",
-        "<*>",
-        "enumFrom",
-        "enumFromThen",
-        "enumFromTo",
-        "enumFromThenTo",
-        "arr",
-        ">>>",
-        "first",
-        "app",
-        "|||",
-        "loop"
-      ]
+
+builtinSyntaxTermNames :: Set.Set Text
+builtinSyntaxTermNames =
+  Set.fromList
+    [ "fromInteger",
+      "fromRational",
+      "fromString",
+      "fromList",
+      "fromListN",
+      "toList",
+      "getField",
+      "fromLabel",
+      "negate",
+      "staticForm",
+      "==",
+      ">=",
+      "-",
+      ">>=",
+      ">>",
+      "return",
+      "fail",
+      "mfix",
+      "guard",
+      "fmap",
+      "<*>",
+      "enumFrom",
+      "enumFromThen",
+      "enumFromTo",
+      "enumFromThenTo",
+      "arr",
+      ">>>",
+      "first",
+      "app",
+      "|||",
+      "loop"
+    ]
 
 rebindableSyntaxTerm :: ModuleInfo -> Scope -> Text -> Resolution
 rebindableSyntaxTerm info scope name =
@@ -2440,7 +2446,7 @@ applicativeExpr actions result = do
 overloadedListPattern :: [R.Pattern] -> ResolveM R.Pattern
 overloadedListPattern items = do
   info <- currentModuleInfo
-  if OverloadedLists `elem` moduleInfoExtensions info
+  if moduleInfoOverloadedLists info
     then do
       sp <- currentSpan
       let at = MatchSpan sp sp
@@ -3811,7 +3817,7 @@ resolveInfixExpr expr = do
   let chain = flattenInfixExpr expr
       -- LexicalNegation makes a prefix negation bind tighter than all operators.
       chain'
-        | LexicalNegation `elem` moduleInfoExtensions info = chain
+        | moduleInfoLexicalNegation info = chain
         | otherwise = absorbNegations (resolveFixityName scope) splitNegate EInfix chain
   operands <- traverse resolveExpr chain'
   resolveInfixChain R.EInfix operands
