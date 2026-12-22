@@ -5,10 +5,11 @@
 --
 -- The work goes in rounds. A round has three steps:
 --
--- 1. Select the entries of the corpus that the round uses, and trim them.
+-- 1. Select the entries of the corpus that the round uses.
 -- 2. Make the mutated inputs, and run each of them.
 -- 3. Look at the results in the order of the inputs. Add each input with
---    novel coverage to the corpus.
+--    novel coverage to the corpus. A shorter input with the same coverage
+--    replaces the input that it comes from.
 --
 -- Only step 3 changes the coverage and the corpus. The seed of each input
 -- comes from the number of its round and its position in the round. Thus
@@ -83,7 +84,7 @@ data Progress = Progress
   { -- | The mutated inputs up to now.
     progressInputs :: !Int,
     -- | All runs of the program: the runs of the mutated inputs, and the
-    -- runs that examine a novel input again or that trim an input.
+    -- runs that examine a novel input again or that make a failure shorter.
     progressRuns :: !Int,
     progressCorpus :: !Int,
     progressFavored :: !Int,
@@ -117,7 +118,6 @@ data State = State
     stateEdges :: !(IORef Int),
     stateInputs :: !(IORef Int),
     stateFailedRuns :: !(IORef Int),
-    stateTrimmed :: !(IORef IntSet.IntSet),
     stateStart :: !UTCTime
   }
 
@@ -126,6 +126,8 @@ data Outcome
   = NothingNew
   | -- | The input has novel coverage.
     Novel !ByteString !Trace
+  | -- | The input is shorter than its parent and has the same trace.
+    Shorter !ByteString
   | -- | The program failed. The failure is absent when its edges are not
     -- new. The input is then not interesting.
     Failing !(Maybe (ByteString, Failure, Trace))
@@ -177,7 +179,6 @@ withState settings action = do
         <*> newIORef 0
         <*> newIORef 0
         <*> newIORef 0
-        <*> newIORef IntSet.empty
         <*> pure start
     action state
   where
@@ -220,15 +221,17 @@ parallel state function elements = do
 
 -- | Run an input. An input with novel coverage runs a second time, and only
 -- the coverage of both runs counts. An input that fails must also fail in
--- the second run.
-examine :: State -> Target -> ByteString -> IO Outcome
-examine state target input = do
+-- the second run. The parent is the entry that the input comes from.
+examine :: State -> Target -> Maybe Entry -> ByteString -> IO Outcome
+examine state target parent input = do
   status <- runTarget target input
   case status of
     RunPassed -> do
       novel <- countersAreNovel (stateSeen state) (targetCounters target)
       if not novel
-        then pure NothingNew
+        then do
+          shorter <- maybe (pure False) hasTraceOf parent
+          pure (if shorter then Shorter input else NothingNew)
         else do
           first <- readTrace (targetCounters target)
           again <- runTarget target input
@@ -244,21 +247,37 @@ examine state target input = do
           pure $ case again of
             RunPassed -> NothingNew
             RunFailed failure -> Failing (Just (input, failure, trace))
+  where
+    -- The corpus drops the trace of an entry that is not the best input of
+    -- an edge. Such an entry stays as it is.
+    hasTraceOf entry
+      | BS.length input < BS.length (entryInput entry) && not (traceIsEmpty (entryTrace entry)) =
+          countersHaveTrace (entryTrace entry) (targetCounters target)
+      | otherwise = pure False
 
--- | Add the result of a run to the state. The depth is the number of
--- mutations between a first input and this input.
-merge :: State -> Int -> Outcome -> IO ()
-merge state depth outcome =
+-- | Add the result of a run to the state. The parent is the number of the
+-- entry that the input comes from. A first input has no parent.
+merge :: State -> Maybe Int -> Outcome -> IO ()
+merge state parent outcome =
   case outcome of
     NothingNew -> pure ()
     Novel input trace -> do
       -- An earlier result of the round can have the same coverage.
       novel <- traceIsNovel (stateSeen state) trace
       when novel $ do
+        depth <- maybe (pure 0) (fmap ((+ 1) . entryDepth) . lookupEntry (stateCorpus state)) parent
         edges <- addTrace (stateSeen state) trace
         modifyIORef' (stateEdges state) (+ edges)
         _ <- addEntry (stateCorpus state) depth input trace
         writeInput (settingsCorpus (stateSettings state)) input
+    Shorter input -> forM_ parent $ \number -> do
+      old <- entryInput <$> lookupEntry (stateCorpus state) number
+      -- An earlier result of the round can be shorter.
+      when (BS.length input < BS.length old) $ do
+        let directory = settingsCorpus (stateSettings state)
+        replaceInput (stateCorpus state) number input
+        writeInput directory input
+        removeFile (directory </> inputName old)
     Failing found -> do
       modifyIORef' (stateFailedRuns state) (+ 1)
       forM_ found $ \(input, failure, trace) -> do
@@ -301,7 +320,6 @@ fuzzRound state seed size = do
       settings = stateSettings state
   updateFavored corpus
   picked <- pickEntries corpus (childSeed seed 0) size
-  trimEntries state (IntSet.toAscList (IntSet.fromList (map fst picked)))
   mapM_ (markFuzzed corpus . fst) picked
   entries <- corpusEntries corpus
   let count = IntMap.size entries
@@ -312,9 +330,9 @@ fuzzRound state seed size = do
           (settingsMutate settings)
           (if partner == number then Nothing else Just (entryInput (entries IntMap.! partner)))
           (entryInput (entries IntMap.! number))
-  outcomes <- parallel state (\target task -> examine state target (make task)) (zip [1 ..] parents)
+  outcomes <- parallel state (\target task -> examine state target (IntMap.lookup (snd task) entries) (make task)) (zip [1 ..] parents)
   forM_ (zip parents outcomes) $ \(number, outcome) ->
-    merge state (entryDepth (entries IntMap.! number) + 1) outcome
+    merge state (Just number) outcome
   modifyIORef' (stateInputs state) (+ length parents)
 
 -- | Run the first inputs: the corpus of an earlier run, the seed inputs,
@@ -349,8 +367,8 @@ loadInputs state = do
   mapM_ (addTrace (stateSeenSilent state)) silent
   writeIORef (stateSilent state) (min silentLimit (length silent))
   forM_ (chunks roundSize (map snd ordered)) $ \chunk -> do
-    outcomes <- parallel state (examine state) chunk
-    mapM_ (merge state 0) outcomes
+    outcomes <- parallel state (\target -> examine state target Nothing) chunk
+    mapM_ (merge state Nothing) outcomes
 
 chunks :: Int -> [a] -> [[a]]
 chunks size values =
@@ -370,38 +388,7 @@ inputFiles path = do
       unless exists (ioError (userError ("The input " <> path <> " does not exist")))
       pure [path]
 
--- Trim
-
--- | Trim the entries that had no trim. A shorter input runs faster, and a
--- mutation of it has a larger effect.
-trimEntries :: State -> [Int] -> IO ()
-trimEntries state numbers = do
-  let corpus = stateCorpus state
-      directory = settingsCorpus (stateSettings state)
-  trimmed <- readIORef (stateTrimmed state)
-  let waiting = filter (`IntSet.notMember` trimmed) numbers
-  inputs <- mapM (fmap entryInput . lookupEntry corpus) waiting
-  results <- parallel state trimInput inputs
-  forM_ (zip3 waiting inputs results) $ \(number, old, new) ->
-    when (old /= new) $ do
-      replaceInput corpus number new
-      writeInput directory new
-      removeFile (directory </> inputName old)
-  modifyIORef' (stateTrimmed state) (IntSet.union (IntSet.fromList waiting))
-
--- | Remove the parts of the input that do not change its trace.
-trimInput :: Target -> ByteString -> IO ByteString
-trimInput target input = do
-  original <- traceOf input
-  -- A run can fail here although it passed before, for example when the
-  -- host is slow. There is then no trace to keep.
-  case original of
-    Nothing -> pure input
-    Just _ -> shrinkInput (fmap (== original) . traceOf) input
-  where
-    traceOf bytes = do
-      status <- runTarget target bytes
-      if status == RunPassed then Just <$> readTrace (targetCounters target) else pure Nothing
+-- Failures
 
 -- | Remove the parts of the input that the failure does not need. Give the
 -- shorter input and its failure. The text of this failure can have other
