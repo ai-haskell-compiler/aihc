@@ -1123,7 +1123,7 @@ It identifies collector blocks by their calls to `aihc_heap_collect`.
 It replaces those calls with `aihc_gc_collect` to force a collection instead of a block refill.
 A reservation whose slow path enters the function again through a replay helper takes that path every second time.
 The helper sets a flag before it enters the function again, and the reservation clears the flag.
-The helper calls `aihc_snapshot_collect_replay`, which collects with the arguments in the replay slots as roots.
+The changed helper collects with the arguments in the replay slots as roots before it calls the runtime.
 This transformation exists only in test code.
 Successful stress fixtures must report at least one collection.
 They can specify heap limits through `rts-arguments`.

@@ -118,7 +118,7 @@ lowerObservedProgram target gcStress entryName gcProgram = do
 -- its branch.
 forceCollection :: Module -> Module
 forceCollection (Module items) =
-  Module (map collectorDeclaration (take 1 collectorDeclarations) <> concat [[replayFlagItem, replayCollectorItem] | any usesReplay items] <> map forceItem items)
+  Module (map collectorDeclaration (take 1 collectorDeclarations) <> [replayFlagItem | any usesReplay items] <> map forceItem items)
   where
     collectorDeclarations = filter isCollectorDeclaration items
     isCollectorDeclaration (ItemExternFunction external) =
@@ -126,10 +126,6 @@ forceCollection (Module items) =
     isCollectorDeclaration _ = False
     collectorDeclaration (ItemExternFunction external) = ItemExternFunction external {externFunctionName = Symbol "aihc_gc_collect", externFunctionSignature = Signature [Ptr, I64, I64, Ptr, Ptr] [] CConvention}
     collectorDeclaration item = item
-    -- The snapshot runtime collects with the arguments in the replay slots
-    -- as roots, and then calls the function of the runtime.
-    replayCollector = Symbol "aihc_snapshot_collect_replay"
-    replayCollectorItem = ItemExternFunction (ExternFunction replayCollector (Signature [Ptr, I64, Ptr, Ptr] [Ptr] CConvention))
     replayFlag = Symbol "aihc_test_replay_collected"
     replayFlagItem = ItemData (DataItem replayFlag Internal True 8 [DataInt I64 0])
     flagAddress = byteAddress (OperandLiteral (LitSymbol replayFlag)) 0
@@ -138,7 +134,7 @@ forceCollection (Module items) =
     usesReplay _ = False
     forceItem (ItemFunction function)
       | isReplayHelper (functionName function) =
-          ItemFunction function {functionBlocks = map (setFlag . forceBlock) (functionBlocks function)}
+          ItemFunction function {functionBlocks = map (setFlag . forceBlock . collectReplay (functionName function)) (functionBlocks function)}
       | otherwise =
           ItemFunction function {functionBlocks = map forceBlock (functionBlocks function)}
       where
@@ -181,12 +177,35 @@ forceCollection (Module items) =
             TailCall symbol _ | "aihc_lir_replay_entry_" `T.isPrefixOf` unSymbol symbol -> block {blockInstructions = blockInstructions block <> [Instruction [] (Store I64 (OperandLiteral (LitInt 1)) flagAddress (byteAlignment 8))]}
             _ -> block
     forceItem item = item
+    -- The first stores of a replay helper put the code and the arguments
+    -- into the replay slots. The name of the helper says which arguments
+    -- are roots. Collect with these slots as roots before the call of the
+    -- runtime, which only refills the block.
+    collectReplay symbol block =
+      block {blockInstructions = concatMap collect (blockInstructions block)}
+      where
+        slots = drop 1 [address | Instruction [] (Store _ _ address _) <- blockInstructions block]
+        shape = T.unpack (T.drop (T.length "aihc_lir_collect_replay_") (unSymbol symbol))
+        roots = zip [0 :: Integer ..] [address | ('p', address) <- zip shape slots]
+        array = Var "stress_roots"
+        words' = Var "stress_words"
+        element index = byteAddress (OperandVar array) (8 * index)
+        root index = Var ("stress_root_" <> T.pack (show index))
+        moved index = Var ("stress_moved_" <> T.pack (show index))
+        collect instruction = case instruction of
+          Instruction _ (Call (Symbol "aihc_heap_collect_replay") (capability : packedWords : srt : _)) ->
+            [Instruction [array] (StackAlloc (8 * max 1 (toInteger (length roots))) (byteAlignment 8))]
+              <> concat [[Instruction [root index] (Load Ptr address (byteAlignment 8)), Instruction [] (Store Ptr (OperandVar (root index)) (element index) (byteAlignment 8))] | (index, address) <- roots]
+              <> [ Instruction [words'] (Binary And I64 packedWords (OperandLiteral (LitInt (2 ^ (48 :: Int) - 1)))),
+                   Instruction [] (Call (Symbol "aihc_gc_collect") [capability, OperandVar words', OperandLiteral (LitInt (toInteger (length roots))), OperandVar array, srt])
+                 ]
+              <> concat [[Instruction [moved index] (Load Ptr (element index) (byteAlignment 8)), Instruction [] (Store Ptr (OperandVar (moved index)) address (byteAlignment 8))] | (index, address) <- roots]
+              <> [instruction]
+          _ -> [instruction]
     -- The forced collection takes no interrupt, so the result that says
     -- the thread continues is zero.
     forceInstruction (Instruction results (Call (Symbol "aihc_heap_collect") arguments)) =
       Instruction [] (Call (Symbol "aihc_gc_collect") arguments) : [Instruction [result] (PtrFromInt (OperandLiteral (LitInt 0))) | result <- results]
-    forceInstruction (Instruction results (Call (Symbol "aihc_heap_collect_replay") arguments)) =
-      [Instruction results (Call replayCollector arguments)]
     forceInstruction instruction@(Instruction _ (Call (Symbol "aihc_heap_allocate") (capability : _ : _ : arguments))) =
       [ Instruction [] (Call (Symbol "aihc_gc_collect") (capability : OperandLiteral (LitInt 0) : arguments)),
         instruction

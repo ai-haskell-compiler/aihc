@@ -355,29 +355,3 @@ void aihc_snapshot_dump(uint64_t result_count, const AihcSlot *results,
   printf("allocated bytes: %" PRIu64 "\n", allocated_bytes);
   free(state.objects);
 }
-
-/* The replay collector of a program with forced collections. A block refill
-   does not move an object, so this function collects first. The arguments of
-   the function are in the replay slots of the capability. */
-const AihcResume *aihc_snapshot_collect_replay(AihcCapability *capability,
-                                               uint64_t packed_words,
-                                               const AihcSrt *srt,
-                                               const AihcInfo *info) {
-  AihcSlot roots[AIHC_REPLAY_ARGUMENT_LIMIT];
-  uint64_t positions[AIHC_REPLAY_ARGUMENT_LIMIT];
-  uint64_t root_count = 0;
-  for (uint64_t index = AIHC_REPLAY_FIRST_ARGUMENT; index < info->field_count;
-       ++index) {
-    if (info->field_is_pointer != NULL && info->field_is_pointer[index]) {
-      positions[root_count] = 1 + index - AIHC_REPLAY_FIRST_ARGUMENT;
-      roots[root_count] = capability->replay_slots[positions[root_count]];
-      ++root_count;
-    }
-  }
-  aihc_gc_collect(capability, packed_words & ((UINT64_C(1) << 48) - 1),
-                  root_count, roots, srt);
-  for (uint64_t index = 0; index < root_count; ++index) {
-    capability->replay_slots[positions[index]] = roots[index];
-  }
-  return aihc_heap_collect_replay(capability, packed_words, srt, info);
-}
