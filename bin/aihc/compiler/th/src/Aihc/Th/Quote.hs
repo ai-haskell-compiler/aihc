@@ -1264,7 +1264,7 @@ quotedDeclarations dynamic binders decls = (\decls' -> call "sequenceQ" [EList d
 -- | The expressions that build the syntax tree of each declaration, as
 -- 'quotedDeclarations' does.
 quotedDeclarationList :: Set Text -> Set Entity -> [R.Decl] -> QuoteM [Expr]
-quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration decls
+quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration (joinEquations declValue R.DeclValue decls)
   where
     -- The head of a type family is a type in the resolved syntax, not a
     -- binder. Thus the binders of the quote do not have it.
@@ -1299,7 +1299,7 @@ quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration d
           | Just overlap <- instanceOverlap (R.instanceDeclPragmas instanceDecl) -> do
               context <- mapM (quotedType dynamic binders) (R.instanceDeclContext instanceDecl)
               instanceHead <- quotedType dynamic binders (R.instanceDeclHead instanceDecl)
-              items <- concat <$> mapM instanceItem (R.instanceDeclItems instanceDecl)
+              items <- concat <$> mapM instanceItem (joinEquations instanceItemValue R.InstanceItemBind (R.instanceDeclItems instanceDecl))
               pure [call "instanceWithOverlapD" [maybeExpression overlap, call "cxt" [EList context], instanceHead, EList items]]
         R.DeclStandaloneDeriving derivingDecl -> do
               strategy <- traverse derivingStrategy (R.standaloneDerivingStrategy derivingDecl)
@@ -1334,7 +1334,7 @@ quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration d
         R.DeclClass classDecl -> do
           context <- mapM (quotedType dynamic binders) (fromMaybe [] (R.classDeclContext classDecl))
           (name, parameters) <- typeHead (R.classDeclHead classDecl)
-          items <- concat <$> mapM classItem (R.classDeclItems classDecl)
+          items <- concat <$> mapM classItem (joinEquations classItemValue R.ClassItemDefault (R.classDeclItems classDecl))
           pure [call "classD" [call "cxt" [EList context], name, EList parameters, EList (map functionalDependency (R.classDeclFundeps classDecl)), EList items]]
         R.DeclStandaloneKindSig name kind -> (\kind' -> [call "kiSigD" [binderName name, kind']]) <$> quotedType dynamic binders kind
         R.DeclTypeSyn synonym -> do
@@ -1692,6 +1692,24 @@ quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration d
     signatures names ty = do
       ty' <- quotedType dynamic binders ty
       pure [call "sigD" [binderName name, ty'] | name <- names]
+    declValue decl =
+      case decl of
+        R.DeclSourceSpan _ inner -> declValue inner
+        R.DeclError _ inner -> declValue inner
+        R.DeclValue valueDecl -> Just valueDecl
+        _ -> Nothing
+    classItemValue item =
+      case item of
+        R.ClassItemSourceSpan _ inner -> classItemValue inner
+        R.ClassItemError _ inner -> classItemValue inner
+        R.ClassItemDefault valueDecl -> Just valueDecl
+        _ -> Nothing
+    instanceItemValue item =
+      case item of
+        R.InstanceItemSourceSpan _ inner -> instanceItemValue inner
+        R.InstanceItemError _ inner -> instanceItemValue inner
+        R.InstanceItemBind valueDecl -> Just valueDecl
+        _ -> Nothing
     valueDeclaration valueDecl =
       case valueDecl of
         -- A binding with no arguments is a value, as in GHC.
@@ -1712,6 +1730,37 @@ quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration d
       pure (call "clause" [EList patterns', body, EList locals])
     rightSide = quotedRhs dynamic binders
     binderName name = dynamicName (R.unqualifiedNameText name)
+
+-- | Join the adjacent equations of one function into one binding.
+--
+-- The resolved syntax has one binding for each equation of a function. In
+-- Template Haskell, one @FunD@ has all the equations of a function. Two
+-- @FunD@ declarations with one name are two bindings of that name. Thus
+-- @go [] = z@ and @go (y : ys) = k y (go ys)@ become one @FunD@ with two
+-- clauses.
+--
+-- The first function gives the value binding of an item. The second
+-- function makes an item from a value binding.
+joinEquations :: (item -> Maybe R.ValueDecl) -> (R.ValueDecl -> item) -> [item] -> [item]
+joinEquations view build = go
+  where
+    go [] = []
+    go (item : rest) =
+      case view item of
+        Just (R.FunctionBind name matches)
+          | (more@(_ : _), others) <- sameFunction name rest ->
+              build (R.FunctionBind name (matches <> concat more)) : go others
+        _ -> item : go rest
+    -- The equations at the start of the list that bind the given name,
+    -- and the other items.
+    sameFunction name items =
+      case items of
+        item : rest
+          | Just (R.FunctionBind other matches) <- view item,
+            R.unqualifiedNameText other == R.unqualifiedNameText name ->
+              let (more, others) = sameFunction name rest
+               in (matches : more, others)
+        _ -> ([], items)
 
 -- | The syntax tree of a literal pattern. When the flag is true, the
 -- literal is negative. A literal of a sized primitive type, as @1#Int8@,
