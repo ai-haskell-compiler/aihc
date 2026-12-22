@@ -1,0 +1,21 @@
+extensions: [TypeFamilies, UndecidableSuperClasses, FlexibleContexts]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, UndecidableSuperClasses, FlexibleContexts #-}
+  module Test where
+  import GHC.Types (Type)
+  data P
+  data N = Z
+  data T a = T
+  type family Anno a
+  class (b ~ Body b P, Anno (T (Body (Body b P) P)) ~ N) => D b where
+    type Body b :: Type -> Type
+  class H a where
+    loc :: a -> N
+  instance H N where
+    loc x = x
+  f :: D b => T b -> Anno (T b) -> N
+  f _ x = loc x
+typechecks: [true]
+status: pass
+reason: The given b ~ Body b P must change the given for Anno to Anno (T b) ~ N.
