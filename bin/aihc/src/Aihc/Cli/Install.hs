@@ -768,7 +768,8 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- @--debug-symbols@ asks.
     compileDebugSymbols :: !Bool,
     -- | Give each unit a table of the source of each of its info tables,
-    -- as @--info-table-map@ asks.
+    -- as @--info-table-map@ asks. Only the programs and the local packages
+    -- get the tables. See 'slotConfig'.
     compileInfoTableMap :: !Bool,
     compileNoCode :: !Bool,
     -- | Write the source text of each module of the package after its
@@ -1209,12 +1210,11 @@ newModuleCompileConfig target storeTargetRoot lto level = do
 -- | The config of a package the user did not name. The flags that keep the
 -- output of a phase, and the flag for the optimization remarks, name the
 -- packages the user named alone, so a dependency in the store is never
--- rejected for lacking those outputs. The info table map also names only
--- those packages, as each unit has its own table. Thus a dependency keeps
--- its store entry.
+-- rejected for lacking those outputs.
 --
--- This config also has no tick boxes, and it has the passes of the level
--- again. 'slotConfig' adds the tick boxes of a local package.
+-- This config also has no info table map and no tick boxes, and it has the
+-- passes of the level again. 'slotConfig' adds the map and the tick boxes of
+-- a local package. Thus a dependency in the store keeps its store entry.
 dependencyCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 dependencyCompileConfig config =
   levelPasses
@@ -1965,6 +1965,10 @@ installGraph config locations plans components = do
 
 -- | The config a package of the graph compiles with.
 --
+-- With @--info-table-map@, each local package gets a map, also when only a
+-- program of the user needs it. Each unit has its own table, so the other
+-- packages need no change.
+--
 -- With @--coverage@, each local package gets tick boxes, also when only a
 -- program of the user needs it. A Hackage release or a core library can be
 -- above a local package. It gets no tick boxes, but it also must not read
@@ -1973,7 +1977,7 @@ installGraph config locations plans components = do
 slotConfig :: InstallShared -> PackageSlot -> ModuleCompileConfig
 slotConfig shared slot =
   selectCanRunSplices slot . selectQuotePackageId (planName plan) . selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
-    localFuzz $
+    localFuzz . localInfoTableMap $
       if
         | slotRoot slot -> config
         | compileCoverage config && isLocal slot -> coverageCompileConfig dependencyConfig
@@ -1984,6 +1988,7 @@ slotConfig shared slot =
     config = sharedConfig shared
     dependencyConfig = dependencyCompileConfig config
     isLocal package = planOrigin (slotPlan package) == PlanLocal
+    localInfoTableMap selected = selected {compileInfoTableMap = compileInfoTableMap selected || (compileInfoTableMap config && isLocal slot)}
     localFuzz selected = selected {compileFuzz = compileFuzz selected && isLocal slot}
 
 -- | Set 'compileCanRunSplices' for a package of the graph: the package or
