@@ -34,12 +34,12 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, lookupClass, useFunDepFuel)
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Equality (givenRewrites, rewriteByGivens)
-import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies)
+import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (filterM, foldM, forM, forM_, void, when, zipWithM_)
+import Control.Monad (filterM, foldM, forM, forM_, void, when, zipWithM_, (<=<))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
 import Data.Set qualified as Set
@@ -290,7 +290,16 @@ improveFromPredicate givens info dependency constraint other =
                   else do
                     rewrites <- givenRewrites givens
                     let rewrite = map (applyGivenSubst rewrites) . determiners
-                    pure (not (null rewrites) && sameTypes (rewrite arguments') (rewrite otherArguments'))
+                    if not (null rewrites) && sameTypes (rewrite arguments') (rewrite otherArguments')
+                      then pure True
+                      else do
+                        -- A type family application can reduce to the same
+                        -- type on the two sides although its arguments
+                        -- differ. With @type instance LabelOf (CC ref) =
+                        -- CCLabel@, the determiners @LabelOf (CC t0)@ and
+                        -- @LabelOf (CC ref)@ are both @CCLabel@.
+                        let reduce = mapM (reduceTypeFamilies <=< zonkType) . rewrite
+                        sameTypes <$> reduce arguments' <*> reduce otherArguments'
               when equal $
                 improveEqualities givens (determined dependency arguments') (determined dependency otherArguments')
             _ -> pure ()
