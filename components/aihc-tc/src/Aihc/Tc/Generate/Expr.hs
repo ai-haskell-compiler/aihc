@@ -1870,11 +1870,16 @@ checkSpineSteps = go Nothing
                 _ -> instantiated
               instantiationCts = maybe [] snd (argPlanInstantiation plan)
           expectedArgTy <- zonkType (argPlanExpected plan)
-          (arg', argCts) <-
+          -- The equality of the argument stays apart from the constraints
+          -- of the argument. An append at each level of a nested application
+          -- would copy the constraints of all inner levels one more time.
+          (arg', argCts, argEqCts) <-
             if isPolyType expectedArgTy
-              then case argPlanArgument plan of
-                ArgDeferred arg -> checkHigherRankArgument sp expectedArgTy arg
-                ArgInferred boundary arg' argTy cts -> checkInferredHigherRankArgument sp boundary expectedArgTy arg' argTy cts
+              then do
+                (arg', cts) <- case argPlanArgument plan of
+                  ArgDeferred arg -> checkHigherRankArgument sp expectedArgTy arg
+                  ArgInferred boundary arg' argTy cts -> checkInferredHigherRankArgument sp boundary expectedArgTy arg' argTy cts
+                pure (arg', cts, mempty)
               else do
                 (arg', argTy, cts) <-
                   case argPlanArgument plan of
@@ -1885,7 +1890,7 @@ checkSpineSteps = go Nothing
                 -- A given equality can be what makes the argument fit, and
                 -- then FC needs the cast the proof carries. The annotation
                 -- is dropped again when the proof is reflexivity.
-                pure (annotateExprCast expectedArgTy ev arg', cts <> simpleWanted eqCt)
+                pure (annotateExprCast expectedArgTy ev arg', cts, simpleWanted eqCt)
           node <-
             if rebuildsInfix
               then case operand of
@@ -1896,7 +1901,7 @@ checkSpineSteps = go Nothing
                 EVar op' -> Just (op', arg')
                 _ -> Nothing
           (expr', moreCts) <- go operand' node steps
-          pure (expr', simpleWanteds (instantiationCts <> argPlanArrowCts plan) <> argCts <> moreCts)
+          pure (expr', simpleWanteds (instantiationCts <> argPlanArrowCts plan) <> argCts <> argEqCts <> moreCts)
 
 -- | Give the operator at the head of an application the form of a prefix
 -- variable. The instantiation annotation of the operator name moves to an
