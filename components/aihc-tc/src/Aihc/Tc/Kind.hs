@@ -69,7 +69,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, normalizeFamilyPred, occursOutsideFamilies, reduceTypeFamilies)
 import Aihc.Tc.Syntax
   ( ArrowKind (..),
     BuiltinCon (..),
@@ -98,10 +98,10 @@ import Aihc.Tc.Types
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM_, replicateM, when, zipWithM, zipWithM_, (>=>))
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (nub)
+import Data.List (find, nub, tails)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -249,14 +249,24 @@ explicitForallNames ty = map tyVarBinderName (fst (splitForalls ty))
 -- variables. The prenex form floats it out of a synonym, as the @i@ of
 -- @type Lens s t a b = forall p i. ...@ in @forall i. C i => Lens s t a
 -- b@. The outer variable comes first, and only it scopes.
+--
+-- The scheme can hold an invented kind variable before the outer
+-- variables. Its name can be the name of an outer variable: in @forall k1
+-- k2 v1 v2. ...@ with two open kinds, the invented kind variables are
+-- @k0@ and @k1@. The outer variables are in the scheme in the order of
+-- the @forall@, one after the other. Thus the scope starts at the first
+-- place where the names of the scheme variables are the explicit names.
 scopedSigTyVars :: [Text] -> [TyVarId] -> Map Text (TyVarId, TcType)
 scopedSigTyVars explicitNames tyVars =
   Map.fromListWith
     (\_ outer -> outer)
     [ (tvName tyVar, (tyVar, tvKind tyVar))
-    | tyVar <- tyVars,
+    | tyVar <- fromMaybe tyVars (find explicitRun (tails tyVars)),
       tvName tyVar `elem` explicitNames
     ]
+  where
+    explicitRun candidates =
+      not (null explicitNames) && map tvName (take (length explicitNames) candidates) == explicitNames
 
 -- | The items of a written context, without the empty constraint @()@.
 -- @()@ is the empty constraint tuple and gives no predicate. The parser
@@ -336,7 +346,11 @@ standaloneKindSigToScheme ty = do
       else do
         body <- kindFromSurfaceType tyVarEnv bodyType
         let (nestedTyVars, body') = prenexKindForalls body
-        pure (specifiedScheme (implicitTyVars <> explicitTyVars <> nestedTyVars) [] body')
+        -- A binder written as @forall {k}@ is inferred, as in GHC: a
+        -- visible type application skips it.
+        let inferredTyVars = [tyVar | (binder, tyVar) <- zip explicitBinders explicitTyVars, tyVarBinderSpecificity binder == TyVarBInferred]
+            specifiedTyVars = [tyVar | (binder, tyVar) <- zip explicitBinders explicitTyVars, tyVarBinderSpecificity binder /= TyVarBInferred]
+        pure (Scheme inferredTyVars (implicitTyVars <> specifiedTyVars <> nestedTyVars) [] body')
   where
     zonkSignatureScheme (Scheme inferred specified predicates body) =
       Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> mapM zonkMark predicates <*> zonkKind body
@@ -727,15 +741,20 @@ convertTupleType tvEnv flavor arguments =
 
 -- | A boxed tuple with no expected kind is a pair of types or a tuple of
 -- constraints, as in @type C a = (Eq a, Show a)@. The kinds of the
--- components decide: when each of them is a constraint the tuple is a
--- constraint tuple, and otherwise each component has to be a type.
+-- components decide: when one of them is a constraint the tuple is a
+-- constraint tuple, as in GHC, and each component has to be a constraint.
+-- Otherwise each component has to be a type.
 convertBoxedTupleType :: TvKindEnv -> [Type] -> TcM (TcType, TcType)
 convertBoxedTupleType tvEnv arguments = do
   kinds <- getKinds
   converted <- mapM convertComponent arguments
   componentKinds <- mapM (zonkKind . snd) converted
-  if all (== constraintKind kinds) componentKinds
-    then constraintTupleType (map fst converted)
+  if any (== constraintKind kinds) componentKinds
+    then do
+      -- A component of an open kind is a constraint too, as the
+      -- application of a family whose result kind is not known yet.
+      zipWithM_ (\argument kind -> unifyKindsAt (surfaceTypeSpan argument) (constraintKind kinds) kind) arguments componentKinds
+      constraintTupleType (map fst converted)
     else do
       zipWithM_ (\argument kind -> unifyKindsAt (surfaceTypeSpan argument) (typeKind kinds) kind) arguments componentKinds
       dataTupleType Boxed (map fst converted)
@@ -1733,8 +1752,17 @@ unifyZonkedKindsAt sp expected' actual' =
     (TcTyConApp left leftKinds leftArguments, TcTyConApp right rightKinds rightArguments)
       | left == right,
         length leftArguments == length rightArguments -> do
-          mapM_ (uncurry (unifyKindsAt sp)) (pairedKindArguments leftKinds rightKinds)
-          zipWithM_ (unifyKindsAt sp) leftArguments rightArguments
+          -- A type family is not injective: @NegK Nat@ and @NegK TInt@ can
+          -- reduce to the same kind. Thus two applications of a family
+          -- with different arguments reduce before their arguments unify.
+          family <- if leftArguments == rightArguments then pure False else ($ left) <$> isTypeFamilyTyCon
+          reducedExpected <- if family then reduceTypeFamilies expected' else pure expected'
+          reducedActual <- if family then reduceTypeFamilies actual' else pure actual'
+          if reducedExpected /= expected' || reducedActual /= actual'
+            then unifyKindsAt sp reducedExpected reducedActual
+            else do
+              mapM_ (uncurry (unifyKindsAt sp)) (pairedKindArguments leftKinds rightKinds)
+              zipWithM_ (unifyKindsAt sp) leftArguments rightArguments
     (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
       unifyKindsAt sp leftArgument rightArgument >> unifyKindsAt sp leftResult rightResult
     (TcAppTy leftFunction leftArgument, TcAppTy rightFunction rightArgument) ->
@@ -2455,7 +2483,14 @@ tcTypeKind ty =
       foldM applyArgument initialKind arguments
     TcFunTy {} -> typeKind <$> getKinds
     TcForAllTy _ body -> tcTypeKind body
-    TcQualTy _ _ -> typeKind <$> getKinds
+    -- A qualified type is a function from its dictionaries, so its kind
+    -- is @Type@ also when the body is not lifted. When the body is a
+    -- constraint, the type is a quantified constraint with a context, as
+    -- @forall x. (x ~ ()) => C (p x)@, and its kind is @Constraint@.
+    TcQualTy _ body -> do
+      kinds <- getKinds
+      bodyKind <- tcTypeKind body >>= zonkKind
+      pure (if bodyKind == constraintKind kinds then bodyKind else typeKind kinds)
     TcAppTy function argument -> tcTypeKind function >>= (`applyArgument` argument)
   where
     -- A given equality rewrites the kind only when the kind is not a

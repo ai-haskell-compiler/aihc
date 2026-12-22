@@ -1,0 +1,40 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, PolyKinds, FlexibleContexts, ScopedTypeVariables, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type, Coercible)
+
+  type family Rep (a :: Type) :: Type -> Type
+              └─ type: Type → Type → Type
+  type family Lazify (f :: k -> Type) :: k -> Type
+              └─ type: (k → Type) → k → Type
+  type family Arborify (l :: k -> Type) :: k -> Type
+              └─ type: (k → Type) → k → Type
+
+  co :: Coercible (f x) (g x) => f x -> g x
+  co = co
+  │    └─ type: f x → g x; type-args: k0, f, x, g; evidence: given Coercible f x g x
+  └─ type: ∀ k0 f x g. (GHC.Types.Coercible (f x) (g x)) ⇒ f x → g x
+
+  f1 :: forall a l x. (Lazify (Rep a) ~ Arborify l, Coercible (Arborify l) (Rep a)) => Lazify (Rep a) x -> Rep a x
+  f1 = co
+  │    └─ type: Lazify (Rep a) x → Rep a x; type-args: Type, Lazify (Rep a), x, Rep a; evidence: coercible @Lazify (Rep a) x @Rep a x
+  └─ type: ∀ a l x. ((Lazify (Rep a)) ~ (Arborify l), GHC.Types.Coercible (Arborify l) (Rep a)) ⇒ Lazify (Rep a) x → Rep a x
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, PolyKinds, FlexibleContexts, ScopedTypeVariables, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type, Coercible)
+
+  type family Rep (a :: Type) :: Type -> Type
+  type family Lazify (f :: k -> Type) :: k -> Type
+  type family Arborify (l :: k -> Type) :: k -> Type
+
+  co :: Coercible (f x) (g x) => f x -> g x
+  co = co
+
+  f1 :: forall a l x. (Lazify (Rep a) ~ Arborify l, Coercible (Arborify l) (Rep a)) => Lazify (Rep a) x -> Rep a x
+  f1 = co
+reason: The given equality has a type family application on each side. It rewrites Lazify (Rep a) to Arborify l, and the Coercible given then solves the wanted, as in GHC.
+status: pass

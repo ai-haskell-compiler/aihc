@@ -71,7 +71,7 @@ loadPackageDoc headerDir root dependencies = do
       versions = dependencyVersionsFromManifests [(packageDocName dep, packageDocVersion dep) | dep <- dependencies]
       package = Package (T.pack (pkgName spec)) (PackageId (T.pack (pkgName spec <> "-" <> pkgVersion spec)))
   parsed <- mapM (parseInterfaceFile headerDir root versions) files
-  bootFiles <- catMaybes <$> mapM bootFileInfo files
+  bootFiles <- catMaybes <$> mapM (bootFileInfo root) files
   boots <- mapM (parseInterfaceFile headerDir root versions) bootFiles
   let bootUnits = [ModuleUnit package (parsedFileExtensions file) (parsedFileModule file) mempty [] | file <- boots]
       modules = resolveDocumentation package dependencies bootUnits [(ModuleUnit package (parsedFileExtensions file) (parsedFileModule file) mempty [], buildParsedModule root exposed file) | file <- parsed]

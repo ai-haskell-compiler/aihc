@@ -1,0 +1,29 @@
+annotated:
+- |-
+  {-# LANGUAGE ScopedTypeVariables, KindSignatures, FlexibleContexts, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  import GHC.Types (Coercible)
+
+  newtype G (m :: Type -> Type) (x :: Type) = G x
+          │                                   └─ type: ∀ m x. x → G m x
+          └─ type: (Type → Type) → Type → Type
+
+  class Coercible a b => Same a b
+  └─ class methods:
+  instance Coercible (m x) (G m x) => Same x (m x)
+  └─ $fSamexT ∷ ∀ m x. (Coercible (m x) (G m x)) ⇒ Same x (m x) [superclasses: coercible @x @m x]
+extensions: []
+modules:
+- |
+  {-# LANGUAGE ScopedTypeVariables, KindSignatures, FlexibleContexts, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  import GHC.Types (Coercible)
+
+  newtype G (m :: Type -> Type) (x :: Type) = G x
+
+  class Coercible a b => Same a b
+  instance Coercible (m x) (G m x) => Same x (m x)
+reason: The given Coercible (m x) (G m x) has a newtype side. The newtype unwraps, thus the given is also Coercible (m x) x, as in GHC, and it solves the superclass Coercible x (m x).
+status: pass

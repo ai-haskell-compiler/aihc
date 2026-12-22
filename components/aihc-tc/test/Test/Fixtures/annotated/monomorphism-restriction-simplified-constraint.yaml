@@ -1,0 +1,57 @@
+annotated:
+- |-
+  module Test where
+
+  class C a where c :: a
+  └─ class methods: c ∷ ∀ a. (C a) ⇒ a
+  data T i m = T
+       │       └─ type: ∀ i m. T i m
+       └─ type: Type → Type → Type
+  data U = U
+       │   └─ type: U
+       └─ type: Type
+  instance C U where c = U
+  └─ $fCU ∷ () ⇒ C U └─ c ∷ U
+  instance C m => C (T i m) where c = T
+  │                               │   └─ type: T i m; type-args: i, m
+  │                               └─ c ∷ T i m
+  └─ $fCTim ∷ ∀ m i. (C m) ⇒ C (T i m)
+
+  asT :: T i m -> T i m
+  asT x = x
+  │   └─ type: T i m
+  └─ type: ∀ i m. T i m → T i m
+
+  f :: T () U
+  f = w where
+  │   └─ type: T () U; type-args: ()
+  └─ type: T () U
+    change = asT c
+    │        │   └─ type: T a U; type-args: T a U; evidence: $fCTim @U @a ($fCU)
+    │        └─ type: T a U → T a U; type-args: a, U
+    └─ type: ∀ a. T a U
+    w :: T k U
+    w = change
+    │   └─ type: T k U; type-args: k
+    └─ type: ∀ k. T k U
+extensions: []
+modules:
+- |
+  module Test where
+
+  class C a where c :: a
+  data T i m = T
+  data U = U
+  instance C U where c = U
+  instance C m => C (T i m) where c = T
+
+  asT :: T i m -> T i m
+  asT x = x
+
+  f :: T () U
+  f = w where
+    change = asT c
+    w :: T k U
+    w = change
+reason: The instance C (T i m) reduces the constraint of change to C m. Thus the monomorphism restriction keeps only m, and change is polymorphic in i, as in GHC.
+status: pass

@@ -107,8 +107,8 @@ optimizationPlan lto level =
   case level of
     O0 -> plan {planWholeProgram = lto, planPasses = [Fc.PassInline Fc.quickPolicy 1 0]}
     O1 -> withInterfaces plan {planWholeProgram = lto, planPasses = shrink <> specialise <> split <> grow}
-    O2 -> withInterfaces plan {planWholeProgram = True, planPasses = superSpecialisation (shrink <> specialise <> reduce <> split <> grow), planGrinPointsTo = True}
-    Os -> withInterfaces plan {planWholeProgram = True, planPasses = shrink <> specialiseSmall <> finish, planGrinPointsTo = True}
+    O2 -> withInterfaces plan {planWholeProgram = True, planPasses = superSpecialisation (shrink <> evaluate <> specialise <> reduce <> split <> grow), planGrinPointsTo = True}
+    Os -> withInterfaces plan {planWholeProgram = True, planPasses = shrink <> evaluate <> specialiseSmall <> finish, planGrinPointsTo = True}
   where
     plan = OptimizationPlan {planWholeProgram = False, planPasses = [], planGrinPointsTo = False, planModuleInterfaces = False}
     -- The interfaces serve the plans that optimize each module on its
@@ -120,7 +120,10 @@ optimizationPlan lto level =
     -- The root lets move before each inliner group, so that a parser such
     -- as @p = let y = ... in (Λb. λs .... ) ▷ co@ is a function that the
     -- inliner can copy. The specialization and the inliner make new roots.
-    shrink = [Fc.PassFloatRootLets, Fc.PassListFusion, Fc.PassEtaExpand, Fc.PassSpecialise, Fc.PassInline Fc.shrinkPolicy rounds 2, Fc.PassDemand Fc.StrictLetsOnly]
+    shrink = [Fc.PassFloatRootLets, Fc.PassListFusion, Fc.PassEtaExpand, Fc.PassSpecialise, Fc.PassInline Fc.shrinkPolicy rounds 2]
+    -- The early demand pass runs at @-O2@ and @-Os@ only. At @-O1@, the
+    -- demand pass of 'grow' makes the cases of the strict lets.
+    evaluate = [Fc.PassDemand Fc.StrictLetsOnly]
     -- First expose dictionary calls while producer rules remain active.
     -- Specialize before the final fusion and worker/wrapper passes.
     specialise = [Fc.PassFloatRootLets, Fc.PassInline Fc.growPolicy rounds 2, Fc.PassTopSpecialise]

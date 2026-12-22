@@ -1,0 +1,72 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, ConstraintKinds, GeneralizedNewtypeDeriving, FlexibleContexts, FlexibleInstances, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  class None a
+  └─ class methods:
+  instance None a
+  └─ $fNonea ∷ ∀ a. () ⇒ None a
+
+  class Vector v where
+  └─ class methods:
+    type VecElem v :: Type -> Constraint
+         └─ type: (Type → Type) → Type → GHC.Types.Constraint
+
+  class Pretty a where
+  └─ class methods: pp ∷ ∀ a. (Pretty a) ⇒ a → a
+    pp :: a -> a
+
+  data V a = V
+       │     └─ type: ∀ a. V a
+       └─ type: Type → Type
+
+  instance Vector V where
+  └─ $fVectorV ∷ () ⇒ Vector V [associated types: VecElem V = None]
+    type VecElem V = None
+
+  newtype G v a = G (v a)
+          │       └─ type: ∀ v a. v a → G v a
+          └─ type: (Type → Type) → Type → Type
+  instance (Vector v, Pretty a, VecElem v a) => Pretty (G v a) where
+  └─ $fPrettyGva ∷ ∀ v a. (Vector v, Pretty a, VecElem v a) ⇒ Pretty (G v a)
+    pp x = x
+    │  └─ type: G v a
+    └─ pp ∷ G v a → G v a
+
+  newtype Array a = A (G V a)
+  │       │         └─ type: ∀ a. G V a → Array a
+  │       └─ type: Type → Type
+  └─ deriving plans: newtype Pretty (Array a) [context: Pretty a, None a] [methods: pp]
+    deriving (Pretty)
+              └─ $fPrettyArraya ∷ ∀ a. (Pretty a, None a) ⇒ Pretty (Array a)
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, ConstraintKinds, GeneralizedNewtypeDeriving, FlexibleContexts, FlexibleInstances, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  class None a
+  instance None a
+
+  class Vector v where
+    type VecElem v :: Type -> Constraint
+
+  class Pretty a where
+    pp :: a -> a
+
+  data V a = V
+
+  instance Vector V where
+    type VecElem V = None
+
+  newtype G v a = G (v a)
+  instance (Vector v, Pretty a, VecElem v a) => Pretty (G v a) where
+    pp x = x
+
+  newtype Array a = A (G V a)
+    deriving (Pretty)
+reason: The instance of Pretty for G needs VecElem V a. The family VecElem V reduces to the class None, thus the context of the derived instance has the class predicate None a and not a stuck family constraint.
+status: pass

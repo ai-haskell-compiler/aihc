@@ -377,6 +377,7 @@ library
     Aihc.Lir.Convert
     Aihc.Lir.Division
     Aihc.Lir.Flat
+    Aihc.Lir.Names
     Aihc.Lir.Simplify
     Aihc.Native.Elf
     Aihc.Native.Emit
@@ -663,6 +664,7 @@ library fuzz
     Aihc.Fuzz.Target
 
   hs-source-dirs: libs/fuzz/src
+  c-sources: libs/fuzz/cbits/aihc_fuzz_scan.c
   build-depends:
     aihc,
     async >=2.2 && <3,

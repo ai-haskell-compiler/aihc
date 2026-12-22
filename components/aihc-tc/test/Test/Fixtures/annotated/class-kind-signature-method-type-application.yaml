@@ -1,0 +1,53 @@
+annotated:
+- |-
+  {-# LANGUAGE ConstraintKinds, DataKinds, GADTs, KindSignatures, PolyKinds, TypeApplications, StandaloneKindSignatures, RankNTypes, ScopedTypeVariables, AllowAmbiguousTypes, MultiParamTypeClasses #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  data Dict (c :: Constraint) = c => Dict
+       │                        └─ type: ∀ c. (c) ⇒ Dict c
+       └─ type: GHC.Types.Constraint → Type
+
+  type AllConstraint :: forall kw kt. (kw -> Constraint) -> (kt -> kw) -> Constraint
+  class AllConstraint c w where
+  └─ class methods: allConstraint ∷ ∀ kw kt c w t. (AllConstraint c w) ⇒ Dict (c (w t))
+      allConstraint :: forall t. Dict (c (w t))
+
+  withAllConstraint ::
+         forall k (c :: Type -> Constraint) (w :: k -> Type) (a :: k) (r :: Type). AllConstraint c w
+      => w a
+      -> (c (w a) => r)
+      -> r
+  withAllConstraint _ call =
+  │                 │ └─ type: (c (w a)) ⇒ r
+  │                 └─ type: w a
+  └─ type: ∀ k c w a r. (AllConstraint c w) ⇒ w a → ((c (w a)) ⇒ r) → r
+      case allConstraint @Type @k @c @w @a of
+      │    └─ type: Dict (c (w a)); type-args: Type, k, c, w, a; evidence: given AllConstraint c w
+      └─ type: r
+          Dict -> call
+          │       └─ type: r; evidence: given c (w a)
+          └─ type: Dict (c (w a)); type-args: c (w a); evidence: given c (w a)
+extensions: []
+modules:
+- |
+  {-# LANGUAGE ConstraintKinds, DataKinds, GADTs, KindSignatures, PolyKinds, TypeApplications, StandaloneKindSignatures, RankNTypes, ScopedTypeVariables, AllowAmbiguousTypes, MultiParamTypeClasses #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  data Dict (c :: Constraint) = c => Dict
+
+  type AllConstraint :: forall kw kt. (kw -> Constraint) -> (kt -> kw) -> Constraint
+  class AllConstraint c w where
+      allConstraint :: forall t. Dict (c (w t))
+
+  withAllConstraint ::
+         forall k (c :: Type -> Constraint) (w :: k -> Type) (a :: k) (r :: Type). AllConstraint c w
+      => w a
+      -> (c (w a) => r)
+      -> r
+  withAllConstraint _ call =
+      case allConstraint @Type @k @c @w @a of
+          Dict -> call
+reason: The standalone kind signature of the class binds kw and kt. They are the first type variables of the method, as in GHC. Thus the visible type applications give kw and kt before c and w.
+status: pass

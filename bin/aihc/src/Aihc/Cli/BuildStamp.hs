@@ -45,6 +45,7 @@ module Aihc.Cli.BuildStamp
     stampExternalFiles,
     filesMatchStamps,
     rememberFileDigest,
+    knownFileDigest,
   )
 where
 
@@ -482,6 +483,13 @@ fileState path = do
 fileTime :: FileDigests -> FilePath -> IO FileTime
 fileTime digests path =
   fileState path >>= maybe (ioError (userError ("The file " <> path <> " does not exist"))) (fileTimeAt digests path)
+
+-- | The digest of a file as it is now. The path is canonical and absolute,
+-- as the paths of the table are.
+knownFileDigest :: FileDigests -> FilePath -> IO Text
+knownFileDigest digests path = do
+  FileTime _ _ digest <- fileTime digests path
+  pure digest
 
 -- | The digest of a file with the size and the modification time that it
 -- has now. The caller reads the time before this function reads the bytes: a

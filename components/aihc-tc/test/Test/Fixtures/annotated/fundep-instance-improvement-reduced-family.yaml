@@ -1,0 +1,121 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, GADTs, FunctionalDependencies, FlexibleInstances, FlexibleContexts, KindSignatures, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data QNested s
+       └─ type: Type → Type
+  data QBase
+       └─ type: Type
+  data Agg
+       └─ type: Type
+  data Val
+       └─ type: Type
+  data G ctxt s a = G
+       │            └─ type: ∀ ctxt s a. G ctxt s a
+       └─ type: Type → Type → Type → Type
+
+  class CR a where
+  └─ class methods:
+    type WC a ctxt :: Type
+         └─ type: Type → Type → Type
+  instance CR (G old s a) where
+  └─ $fCRGoldsa ∷ ∀ old s a. () ⇒ CR (G old s a) [associated types: WC (G old s a) ctxt = G ctxt s a]
+    type WC (G old s a) ctxt = G ctxt s a
+
+  class TR (s :: Type) (a :: Type) | a -> s where
+  └─ class methods:; fundeps: a → s
+    type WT s (s' :: Type) a :: Type
+         └─ type: Type → Type → Type → Type
+  instance TR s (G ctxt s a) where
+  └─ $fTRsGctxtsa ∷ ∀ s ctxt a. () ⇒ TR s (G ctxt s a) [associated types: WT s s' (G ctxt s a) = G ctxt s' a]
+    type WT s s' (G ctxt s a) = G ctxt s' a
+
+  data Q s r = Q
+       │       └─ type: ∀ s r. Q s r
+       └─ type: Type → Type → Type
+
+  agg :: (CR a, TR (QNested s) (WC a Val)) => (r -> a) -> Q (QNested s) r -> Q s (WT (QNested s) s (WC a Val))
+  agg _ _ = Q
+  │   │ │   └─ type: Q s (WT (QNested s) s (WC a Val)); type-args: s, WT (QNested s) s (WC a Val)
+  │   │ └─ type: Q (QNested s) r
+  │   └─ type: r → a
+  └─ type: ∀ a s r. (CR a, TR (QNested s) (WC a Val)) ⇒ (r → a) → Q (QNested s) r → Q s (WT (QNested s) s (WC a Val))
+
+  cnt :: G Agg s a
+  cnt = G
+  │     └─ type: G Agg s a; type-args: Agg, s, a
+  └─ type: ∀ s a. G Agg s a
+
+  sel :: Q QBase (G c s a) -> G c s a
+  sel _ = G
+  │   │   └─ type: G c s a; type-args: c, s, a
+  │   └─ type: Q QBase (G c s a)
+  └─ type: ∀ c s a. Q QBase (G c s a) → G c s a
+
+  allQ :: Q s ()
+  allQ = Q
+  │      └─ type: Q s (); type-args: s, ()
+  └─ type: ∀ s. Q s ()
+
+  data B m where
+       └─ type: Type → Type
+    B :: (CR m) => B m
+    └─ type: ∀ m. (CR m) ⇒ B m
+
+  test :: B m -> G Val QBase ()
+  test B = sel (agg (\_ -> cnt) allQ)
+  │    │   │    │    │││    │    └─ type: Q (QNested QBase) (); type-args: QNested QBase
+  │    │   │    │    │││    └─ type: G Agg (QNested QBase) (); type-args: QNested QBase, ()
+  │    │   │    │    │└─ type: ()
+  │    │   │    │    │└─ type: ()
+  │    │   │    │    └─ type: () → G Agg (QNested QBase) ()
+  │    │   │    └─ type: (() → G Agg (QNested QBase) ()) → Q (QNested QBase) () → Q QBase (WT (QNested QBase) QBase (WC (G Agg (QNested QBase) ()) Val)); type-args: G Agg (QNested QBase) (), QBase, (); evidence: $fCRGoldsa @Agg @QNested QBase @(), $fTRsGctxtsa @QNested QBase @Val @()
+  │    │   └─ type: Q QBase (G Val QBase ()) → G Val QBase (); type-args: Val, QBase, ()
+  │    └─ type: B m; type-args: m; evidence: given CR m
+  └─ type: ∀ m. B m → G Val QBase ()
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, GADTs, FunctionalDependencies, FlexibleInstances, FlexibleContexts, KindSignatures, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data QNested s
+  data QBase
+  data Agg
+  data Val
+  data G ctxt s a = G
+
+  class CR a where
+    type WC a ctxt :: Type
+  instance CR (G old s a) where
+    type WC (G old s a) ctxt = G ctxt s a
+
+  class TR (s :: Type) (a :: Type) | a -> s where
+    type WT s (s' :: Type) a :: Type
+  instance TR s (G ctxt s a) where
+    type WT s s' (G ctxt s a) = G ctxt s' a
+
+  data Q s r = Q
+
+  agg :: (CR a, TR (QNested s) (WC a Val)) => (r -> a) -> Q (QNested s) r -> Q s (WT (QNested s) s (WC a Val))
+  agg _ _ = Q
+
+  cnt :: G Agg s a
+  cnt = G
+
+  sel :: Q QBase (G c s a) -> G c s a
+  sel _ = G
+
+  allQ :: Q s ()
+  allQ = Q
+
+  data B m where
+    B :: (CR m) => B m
+
+  test :: B m -> G Val QBase ()
+  test B = sel (agg (\_ -> cnt) allQ)
+reason: The wanted TR (QNested s) (WC (G Agg t0 a) Val) is in a branch with a given. The family application reduces to G Val t0 a, and the dependency a -> s then gives t0 from the instance, as in GHC.
+status: pass
