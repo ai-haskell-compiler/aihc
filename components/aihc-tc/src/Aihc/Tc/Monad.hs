@@ -1936,9 +1936,11 @@ addInstance instanceInfo = do
   -- all instances for each new instance was quadratic. The dictionary
   -- name contains the name of the class, and the allocation of the name
   -- makes it unique among all instances.
-  when (any ((== instanceInfoKey instanceInfo) . instanceInfoKey) (instanceEnvForClass (iiClass instanceInfo) instances)) $
+  when (any sameKey (instanceEnvForClass (iiClass instanceInfo) instances)) $
     abortTc ("duplicate instance state key: " <> show (iiDictName instanceInfo))
   modifyDeclarations $ \state -> state {tcsInstances = addInstanceEnv instanceInfo instances}
+  where
+    sameKey known = iiDictName known == iiDictName instanceInfo && iiDictOrigin known == iiDictOrigin instanceInfo
 
 -- | The instances in scope that the given module declares, most recent
 -- first.
