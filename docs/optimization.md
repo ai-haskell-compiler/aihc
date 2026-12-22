@@ -92,7 +92,9 @@ Imported public values stay public during optimization.
 Their source modules keep the original code, so the inliner charges the full copy cost.
 The worker/wrapper pass splits local values and private helpers only.
 It does not create a local worker for an imported public function.
-The compiler removes imported public declarations before GRIN conversion.
+`PassStripImported` removes the imported public declarations after the last pass that copies them.
+The import of a removed value keeps the strict parameters of the value, for the demand pass that comes later.
+The compiler removes the remaining imported public declarations before GRIN conversion.
 
 Nominal FC equality evidence can fix a runtime representation.
 For example, `r ~ LiftedRep` fixes the layout of an expanded default method parameter.
@@ -146,6 +148,7 @@ after each pass under `--lint`.
 | `PassSpecialise` | Copy each local function, recursive or not, whose calls give a constant dictionary, with the dictionary in place of the parameter. `Aihc.Fc.Specialise`. |
 | `PassTopSpecialise` | Specialize closed dictionary calls before the final fusion and worker/wrapper passes. `Aihc.Fc.Specialise`. |
 | `PassCallPatterns phase` | Copy each local loop whose calls give a constructor in a position, with the fields in place of the parameter, in rounds with a simplifying walk in a phase. `Aihc.Fc.CallPattern`. |
+| `PassStripImported` | Remove the copies of the public values of other modules. The later passes then do not walk them. `Aihc.Fc.Interface`. |
 
 A phase is a number that counts down as GHC's phases do: the shrinking
 inliner runs in phase 2, the growing inliner in phases 2 and 1, and the final
@@ -164,7 +167,7 @@ The plans are:
 | Level | Passes |
 | ----- | ------ |
 | `-O0` | none |
-| `-O1` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], demand, inline `growPolicy` [2], specialise top, inline `shrinkPolicy` [2], demand, worker/wrapper, simplify [1], specialise, inline `growPolicy` [1], eta expand, late worker/wrapper, inline `growPolicy` [0] for one round, demand, unroll, simplify [0], call patterns [0], state tokens, cse, full laziness, lift constants |
+| `-O1` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], demand, inline `growPolicy` [2], specialise top, inline `shrinkPolicy` [2], demand, worker/wrapper, simplify [1], specialise, inline `growPolicy` [1], eta expand, late worker/wrapper, inline `growPolicy` [0] for one round, strip imported, demand, unroll, simplify [0], call patterns [0], state tokens, cse, full laziness, lift constants |
 | `-O2` | the same as `-O1`, on the whole program |
 | `-Os` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], demand, specialise top, inline `shrinkPolicy` [2], inline `shrinkPolicy` [1], inline `shrinkPolicy` [0], eta expand, demand loop arguments, simplify [0], state tokens, cse, full laziness, lift constants |
 

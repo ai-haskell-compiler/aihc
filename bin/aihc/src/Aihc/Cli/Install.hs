@@ -6817,12 +6817,13 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     target = compileTarget config
     -- An @-Os@ build asks LLVM for small code; see 'Llvm.CodeGoal'.
     codeGoal = if compileOptimization config == Os then Llvm.SmallCode else Llvm.FastCode
-    -- An @-O1@ or @-O2@ build copies small continuations into their
-    -- callers. An @-O0@ build and an @-Os@ build do not, because the
-    -- copies make the code larger. An @-O0@ build also does not copy the
-    -- fast paths of evaluation into each force site, because the copies
-    -- make the native stage slower. See 'Lower.lowerInlineForce'.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileOptimization config /= O0) (compileDebugSymbols config) (compileProfile config) (compileOptimization config /= O0)
+    -- Only an @-O2@ build copies small continuations into their callers.
+    -- The other levels do not, because the copies make the code larger. An
+    -- @-O0@ or @-O1@ build also does not copy the fast paths of evaluation
+    -- into each force site. At @-O1@, the two copies took more time to
+    -- compile than they saved in the compiler. See
+    -- 'Lower.lowerInlineForce'.
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config == O2) (compileOptimization config `elem` [O2, Os]) (compileDebugSymbols config) (compileProfile config) (compileOptimization config /= O0)
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An

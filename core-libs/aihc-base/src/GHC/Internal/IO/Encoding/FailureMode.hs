@@ -6,8 +6,8 @@ module GHC.Internal.IO.Encoding.FailureMode
   )
 where
 
-import GHC.IO.Encoding.Failure (CodingFailureMode (..), codingFailureModeSuffix)
-import GHC.IO.Encoding.Types (TextEncoding)
+import GHC.Internal.IO.Encoding.Failure (CodingFailureMode (..), codingFailureModeSuffix)
+import GHC.Internal.IO.Encoding.Types (TextEncoding)
 import GHC.Internal.Base (String, (++))
 import GHC.Internal.IO.Encoding.Codec (nameOnlyEncoding)
 
