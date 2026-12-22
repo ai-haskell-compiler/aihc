@@ -459,10 +459,15 @@ typedef struct AihcGcWork {
   AihcValueWorklist promote_originals;
   AihcValueWorklist promote_pending;
   /* The gen2 copies of the young originals that the promotions of the
-     capability copied. Only the capability changes its table. A local
-     collection reads the table of its own capability, and a collection
-     with a stop reads each table. */
-  AihcCopyTable promoted;
+     capability copied. Only the capability changes its tables. A local
+     collection reads the tables of its own capability, and a collection
+     with a stop reads each table. The first table has the originals in the
+     nursery, and the second has the originals in gen1. Each collection
+     removes all entries of the first table, and only a collection of gen1
+     removes the entries of the second. Thus a collection of the nursery
+     does no work for the gen1 originals. */
+  AihcCopyTable promoted_nursery;
+  AihcCopyTable promoted_gen1;
 } AihcGcWork;
 
 static AihcGcWork aihc_gc_works[AIHC_CAPABILITY_MAX];
@@ -750,48 +755,40 @@ static int aihc_in_any_nursery(const AihcMachine *machine, const void *value) {
   return aihc_nursery_owner(machine, value) != NULL;
 }
 
-/* Remove the entries whose originals a collection of the local heap
-   copied or freed. A collection of the nursery copies or frees each
-   original in the nursery, and a collection of gen1 copies or frees each
-   original. A live original went to its copy, and the others are dead. An
-   original in gen1 stays in place in a collection of the nursery alone, so
-   its entry stays. A large table that keeps few entries gets smaller
-   storage, as in aihc_address_set_clear. */
-static void aihc_copy_table_drop_collected(AihcCopyTable *table,
-                                           const AihcMachine *machine,
-                                           unsigned collected) {
+/* The copy table of a capability for the generation of a young original. */
+static AihcCopyTable *aihc_copy_table_for(const AihcCapability *capability,
+                                          const AihcValue *original) {
+  AihcGcWork *work = &aihc_gc_works[capability->index];
+  return aihc_in_nursery(capability, original) ? &work->promoted_nursery
+                                               : &work->promoted_gen1;
+}
+
+/* The gen2 copy that a promotion of the capability made of an original, or
+   NULL. */
+static AihcValue *aihc_promoted_copy(const AihcCapability *capability,
+                                     const AihcValue *original) {
+  return aihc_copy_table_find(aihc_copy_table_for(capability, original),
+                              original);
+}
+
+/* Remove each entry of a table after a collection copied or freed every
+   original in it. A live original went to its copy, and the others are
+   dead. The storage stays for the next promotions, because new storage of
+   a large table costs a page fault for each page. A table that is much
+   larger than its entries goes to half its capacity, so one large table
+   does not make each later clear slow. */
+static void aihc_copy_table_clear(AihcCopyTable *table) {
   if (table->count == 0) {
     return;
   }
-  size_t kept = 0;
-  for (size_t index = 0; collected == 0 && index < table->capacity; ++index) {
-    AihcValue *original = table->originals[index];
-    if (original != NULL && !aihc_in_any_nursery(machine, original)) {
-      table->originals[kept] = original;
-      table->copies[kept] = table->copies[index];
-      ++kept;
-    }
-  }
-  /* The kept entries are at the start of the storage now, in no hash
-     order. A new storage takes them in hash order. */
-  AihcValue **originals = table->originals;
-  AihcValue **copies = table->copies;
-  size_t capacity = 64;
-  while (capacity < kept * 4) {
-    capacity *= 2;
-  }
-  table->originals = NULL;
-  table->copies = NULL;
-  table->capacity = 0;
-  table->count = 0;
-  if (kept != 0) {
+  if (table->capacity > 64 && table->count * 32 <= table->capacity) {
+    size_t capacity = table->capacity / 2;
+    aihc_copy_table_free(table);
     aihc_copy_table_resize(table, capacity);
-    for (size_t index = 0; index < kept; ++index) {
-      aihc_copy_table_place(table, originals[index], copies[index]);
-    }
+    return;
   }
-  free(originals);
-  free(copies);
+  memset(table->originals, 0, sizeof(*table->originals) * table->capacity);
+  table->count = 0;
 }
 
 /* The room between the allocation pointer and the end of the nursery. A
@@ -2516,13 +2513,15 @@ aihc_copy(AihcGcContext *context, AihcValue *value, unsigned generation,
 static __attribute__((noinline)) AihcValue *
 aihc_gc_promoted_copy(const AihcGcContext *context, const AihcValue *value) {
   if (context->local != NULL) {
-    return aihc_copy_table_find(&aihc_gc_works[context->local->index].promoted,
-                                value);
+    return aihc_promoted_copy(context->local, value);
   }
   const AihcMachine *machine = context->capability->machine;
+  const AihcCapability *owner = aihc_nursery_owner(machine, value);
+  if (owner != NULL) {
+    return aihc_promoted_copy(owner, value);
+  }
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
-    AihcValue *copy = aihc_copy_table_find(
-        &aihc_gc_works[machine->capabilities[index]->index].promoted, value);
+    AihcValue *copy = aihc_promoted_copy(machine->capabilities[index], value);
     if (copy != NULL) {
       return copy;
     }
@@ -5094,6 +5093,16 @@ static void aihc_mark_range(AihcCapability *capability, uint8_t *start,
   }
 }
 
+/* Mark each gen2 copy that a copy table names. */
+static void aihc_mark_copies(AihcCapability *capability,
+                             const AihcCopyTable *table) {
+  for (size_t slot = 0; table->count != 0 && slot < table->capacity; ++slot) {
+    if (table->originals[slot] != NULL) {
+      aihc_mark_old(capability, table->copies[slot]);
+    }
+  }
+}
+
 /* Take the snapshot of a cycle at the end of a collection that copied gen1
    into gen2. The roots and the top chunk of each stack are scanned at
    once, which is bounded. Lower chunks are deferred. The young objects
@@ -5132,13 +5141,10 @@ static void aihc_cycle_start(AihcCapability *capability, uint64_t root_count,
      promotion or collection can give it one, so the cycle keeps it. A copy
      that a promotion makes in the cycle is black. */
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
-    const AihcCopyTable *table =
-        &aihc_gc_works[machine->capabilities[index]->index].promoted;
-    for (size_t slot = 0; table->count != 0 && slot < table->capacity; ++slot) {
-      if (table->originals[slot] != NULL) {
-        aihc_mark_old(capability, table->copies[slot]);
-      }
-    }
+    const AihcGcWork *work =
+        &aihc_gc_works[machine->capabilities[index]->index];
+    aihc_mark_copies(capability, &work->promoted_nursery);
+    aihc_mark_copies(capability, &work->promoted_gen1);
   }
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     for (AihcForeignFrame *frame = machine->capabilities[index]->foreign_frames;
@@ -5860,8 +5866,10 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   /* The copy tables of the local heaps that the collection copies. */
   for (uint64_t index = 0; index < capability_count; ++index) {
     AihcCapability *other = machine->capabilities[index];
+    const AihcGcWork *work = &aihc_gc_works[other->index];
     if ((only == NULL || other == only) &&
-        aihc_gc_works[other->index].promoted.count != 0) {
+        (work->promoted_nursery.count != 0 ||
+         (collected >= 1 && work->promoted_gen1.count != 0))) {
       context.promoted_lookup = 1;
     }
   }
@@ -6003,8 +6011,11 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     for (uint64_t index = 0; index < capability_count; ++index) {
       AihcCapability *other = machine->capabilities[index];
       if (only == NULL || other == only) {
-        aihc_copy_table_drop_collected(&aihc_gc_works[other->index].promoted,
-                                       machine, collected);
+        AihcGcWork *work = &aihc_gc_works[other->index];
+        aihc_copy_table_clear(&work->promoted_nursery);
+        if (collected >= 1) {
+          aihc_copy_table_clear(&work->promoted_gen1);
+        }
       }
     }
   }
@@ -6591,9 +6602,9 @@ typedef struct {
      part of a queue list into gen2 could break that order. The escape
      collection then moves every young survivor. */
   int reaches_queue;
-  /* The copy table of the capability. An original with a copy is not
-     checked: the escape collection sends it to its copy. */
-  const AihcCopyTable *promoted;
+  /* The capability of the promotion. An original with a copy in its copy
+     tables is not checked: the escape collection sends it to its copy. */
+  const AihcCapability *capability;
 } AihcPromotion;
 
 /* The check: a visitor that queues each young object it has not seen. */
@@ -6618,7 +6629,7 @@ static AihcSlot aihc_promote_check_slot(AihcSlot slot, void *opaque) {
   if (!aihc_in_any_nursery(promotion->machine, value)) {
     promotion->reaches_gen1 = 1;
   }
-  if (aihc_copy_table_find(promotion->promoted, value) == NULL &&
+  if (aihc_promoted_copy(promotion->capability, value) == NULL &&
       aihc_address_set_insert(&promotion->seen, value)) {
     aihc_value_worklist_push(&promotion->check, value);
   }
@@ -6686,8 +6697,6 @@ typedef struct {
   int copy_thunks;
   /* Whether the copy reached an object that only a collection promotes. */
   int blocked;
-  /* The copy table of the capability. */
-  AihcCopyTable *promoted;
 } AihcPromoteCopy;
 
 /* A reference to a young indirection or a young evaluated thunk goes to its
@@ -6719,7 +6728,7 @@ static AihcValue *aihc_promote_object(AihcPromoteCopy *state,
   }
   /* An earlier promotion copied the original. Its copy has the same value,
      so the graph takes that copy, and the original is not copied again. */
-  AihcValue *known = aihc_copy_table_find(state->promoted, original);
+  AihcValue *known = aihc_promoted_copy(state->capability, original);
   if (known != NULL) {
     return known;
   }
@@ -6830,7 +6839,8 @@ static void aihc_promote_restore(AihcPromoteCopy *state) {
          Thus the table records only objects that stay immutable. A byte
          array has no pointer fields, so its copy is not shared work. */
       if (aihc_value_kind(original) != AIHC_OBJECT_BYTE_ARRAY) {
-        aihc_copy_table_insert(state->promoted, original, copy);
+        aihc_copy_table_insert(
+            aihc_copy_table_for(state->capability, original), original, copy);
       }
     }
   }
@@ -6863,8 +6873,7 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
                            .capability = capability,
                            .originals = &work->promote_originals,
                            .pending = &work->promote_pending,
-                           .copy_thunks = copy_thunks,
-                           .promoted = &work->promoted};
+                           .copy_thunks = copy_thunks};
   AihcValue *copy = aihc_promote_object(&state, value);
   while (!state.blocked && state.pending->count != 0) {
     AihcValue *object = state.pending->items[--state.pending->count];
@@ -6877,7 +6886,7 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
        knows whether the graph reaches gen1 or a blackhole queue. */
     AihcPromotion promotion = {.machine = machine,
                                .copy_thunks = copy_thunks,
-                               .promoted = &work->promoted};
+                               .capability = capability};
     (void)aihc_promote_needs_collection(&promotion, value);
     free(promotion.seen.slots);
     free(promotion.check.items);
@@ -7162,7 +7171,8 @@ void aihc_heap_reset(AihcCapability *capability, size_t nursery_bytes) {
     aihc_gc_works[index].gen2.count = 0;
     /* The copies and the originals of the table were in the released
        heap. */
-    aihc_copy_table_free(&aihc_gc_works[index].promoted);
+    aihc_copy_table_free(&aihc_gc_works[index].promoted_nursery);
+    aihc_copy_table_free(&aihc_gc_works[index].promoted_gen1);
   }
   aihc_mark_stack.count = 0;
   aihc_mark_buffers_clear();
