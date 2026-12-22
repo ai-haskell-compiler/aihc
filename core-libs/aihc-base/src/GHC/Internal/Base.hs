@@ -61,6 +61,9 @@ module GHC.Internal.Base
     iShiftRL#,
     (<$>),
     (=<<),
+    liftA,
+    liftA3,
+    (<**>),
   )
 where
 
@@ -679,3 +682,20 @@ bindMaybe (Just x) k = k x
 thenList :: [a] -> [b] -> [b]
 thenList [] _ = []
 thenList (_ : xs) ys = ys ++ thenList xs ys
+
+-- | Lift a function to actions. Use only the 'Applicative' methods, as GHC
+-- does. An instance can then define 'fmap' as 'liftA'.
+liftA :: (Applicative f) => (a -> b) -> f a -> f b
+liftA f a = pure f <*> a
+
+-- | Lift a function of three arguments to actions.
+-- Run the actions from left to right.
+liftA3 :: (Applicative f) => (a -> b -> c -> d) -> f a -> f b -> f c -> f d
+liftA3 f a b c = liftA2 f a b <*> c
+
+-- | Apply the function in the second action to the value in the first action.
+-- Run the effects of the first action first.
+(<**>) :: (Applicative f) => f a -> f (a -> b) -> f b
+(<**>) = liftA2 (\value function -> function value)
+
+infixl 4 <**>

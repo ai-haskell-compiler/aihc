@@ -1,3 +1,8 @@
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE KindSignatures #-}
+{-# LANGUAGE PolyKinds #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE StandaloneDeriving #-}
@@ -30,7 +35,10 @@ where
 
 import Control.Monad.Fix (MonadFix (..))
 import Data.Bifunctor (Bifunctor (..))
+import Data.Data
 import Data.Function (fix)
+import GHC.Generics hiding (Prefix)
+import GHC.Types (Symbol)
 import Data.Semigroup.Internal
   ( All (..),
     Any (..),
@@ -43,7 +51,7 @@ import Data.Semigroup.Internal
     stimesIdempotentMonoid,
     stimesMonoid,
   )
-import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), (.))
+import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), Monad (..), (.))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.Data.Bool (Bool (..), otherwise)
 import GHC.Internal.Data.Foldable (Foldable (..))
@@ -396,3 +404,200 @@ instance Foldable (Arg a) where
 
 instance Traversable (Arg a) where
   traverse f (Arg key value) = fmap (Arg key) (f value)
+
+instance (Ord a, Bounded a) => Monoid (Min a) where
+  mempty = Min maxBound
+
+instance (Ord a, Bounded a) => Monoid (Max a) where
+  mempty = Max minBound
+
+deriving newtype instance (Monoid m) => Monoid (WrappedMonoid m)
+
+-- The same type synonyms as in "GHC.Generics", for the instances below.
+type MetaD (n :: Symbol) (m :: Symbol) (p :: Symbol) = ('MetaData n m p 'False :: Meta)
+
+type MetaC (n :: Symbol) = ('MetaCons n 'PrefixI 'False :: Meta)
+
+type MetaS = ('MetaSel 'Nothing 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta)
+
+type MetaField (n :: Symbol) = ('MetaSel ('Just n) 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta)
+
+instance Generic (Arg a b) where
+  type Rep (Arg a b) = D1 (MetaD "Arg" "Data.Semigroup" "base") (C1 (MetaC "Arg") (S1 MetaS (Rec0 a) :*: S1 MetaS (Rec0 b)))
+  from (Arg a b) = M1 (M1 (M1 (K1 a) :*: M1 (K1 b)))
+  to r = case unM1 (unM1 r) of
+    a :*: b -> Arg (unK1 (unM1 a)) (unK1 (unM1 b))
+
+instance Generic (Min a) where
+  type
+    Rep (Min a) =
+      D1
+        ('MetaData "Min" "Data.Semigroup" "base" 'True :: Meta)
+        (C1 ('MetaCons "Min" 'PrefixI 'True :: Meta) (S1 (MetaField "getMin") (Rec0 a)))
+  from (Min x) = M1 (M1 (M1 (K1 x)))
+  to r = Min (unK1 (unM1 (unM1 (unM1 r))))
+
+instance Generic (Max a) where
+  type
+    Rep (Max a) =
+      D1
+        ('MetaData "Max" "Data.Semigroup" "base" 'True :: Meta)
+        (C1 ('MetaCons "Max" 'PrefixI 'True :: Meta) (S1 (MetaField "getMax") (Rec0 a)))
+  from (Max x) = M1 (M1 (M1 (K1 x)))
+  to r = Max (unK1 (unM1 (unM1 (unM1 r))))
+
+instance Generic (First a) where
+  type
+    Rep (First a) =
+      D1
+        ('MetaData "First" "Data.Semigroup" "base" 'True :: Meta)
+        (C1 ('MetaCons "First" 'PrefixI 'True :: Meta) (S1 (MetaField "getFirst") (Rec0 a)))
+  from (First x) = M1 (M1 (M1 (K1 x)))
+  to r = First (unK1 (unM1 (unM1 (unM1 r))))
+
+instance Generic (Last a) where
+  type
+    Rep (Last a) =
+      D1
+        ('MetaData "Last" "Data.Semigroup" "base" 'True :: Meta)
+        (C1 ('MetaCons "Last" 'PrefixI 'True :: Meta) (S1 (MetaField "getLast") (Rec0 a)))
+  from (Last x) = M1 (M1 (M1 (K1 x)))
+  to r = Last (unK1 (unM1 (unM1 (unM1 r))))
+
+instance Generic (WrappedMonoid m) where
+  type
+    Rep (WrappedMonoid m) =
+      D1
+        ('MetaData "WrappedMonoid" "Data.Semigroup" "base" 'True :: Meta)
+        (C1 ('MetaCons "WrapMonoid" 'PrefixI 'True :: Meta) (S1 (MetaField "unwrapMonoid") (Rec0 m)))
+  from (WrapMonoid x) = M1 (M1 (M1 (K1 x)))
+  to r = WrapMonoid (unK1 (unM1 (unM1 (unM1 r))))
+
+instance (Data a) => Data (Min a) where
+  gfoldl k z (Min x) = z Min `k` x
+  gunfold k z _ = k (z Min)
+  toConstr _ = minConstr
+  dataTypeOf _ = minDataType
+  dataCast1 f = gcast1 f
+
+minConstr :: Constr
+minConstr = mkConstr minDataType "Min" ["getMin"] Prefix
+
+minDataType :: DataType
+minDataType = mkDataType "Data.Semigroup.Min" [minConstr]
+
+instance (Data a) => Data (Max a) where
+  gfoldl k z (Max x) = z Max `k` x
+  gunfold k z _ = k (z Max)
+  toConstr _ = maxConstr
+  dataTypeOf _ = maxDataType
+  dataCast1 f = gcast1 f
+
+maxConstr :: Constr
+maxConstr = mkConstr maxDataType "Max" ["getMax"] Prefix
+
+maxDataType :: DataType
+maxDataType = mkDataType "Data.Semigroup.Max" [maxConstr]
+
+instance (Data a) => Data (First a) where
+  gfoldl k z (First x) = z First `k` x
+  gunfold k z _ = k (z First)
+  toConstr _ = firstConstr
+  dataTypeOf _ = firstDataType
+  dataCast1 f = gcast1 f
+
+firstConstr :: Constr
+firstConstr = mkConstr firstDataType "First" ["getFirst"] Prefix
+
+firstDataType :: DataType
+firstDataType = mkDataType "Data.Semigroup.First" [firstConstr]
+
+instance (Data a) => Data (Last a) where
+  gfoldl k z (Last x) = z Last `k` x
+  gunfold k z _ = k (z Last)
+  toConstr _ = lastConstr
+  dataTypeOf _ = lastDataType
+  dataCast1 f = gcast1 f
+
+lastConstr :: Constr
+lastConstr = mkConstr lastDataType "Last" ["getLast"] Prefix
+
+lastDataType :: DataType
+lastDataType = mkDataType "Data.Semigroup.Last" [lastConstr]
+
+instance (Data m) => Data (WrappedMonoid m) where
+  gfoldl k z (WrapMonoid x) = z WrapMonoid `k` x
+  gunfold k z _ = k (z WrapMonoid)
+  toConstr _ = wrapMonoidConstr
+  dataTypeOf _ = wrappedMonoidDataType
+  dataCast1 f = gcast1 f
+
+wrapMonoidConstr :: Constr
+wrapMonoidConstr = mkConstr wrappedMonoidDataType "WrapMonoid" ["unwrapMonoid"] Prefix
+
+wrappedMonoidDataType :: DataType
+wrappedMonoidDataType = mkDataType "Data.Semigroup.WrappedMonoid" [wrapMonoidConstr]
+
+instance (Data a, Data b) => Data (Arg a b) where
+  gfoldl k z (Arg a b) = z Arg `k` a `k` b
+  gunfold k z _ = k (k (z Arg))
+  toConstr _ = argConstr
+  dataTypeOf _ = argDataType
+  dataCast2 f = gcast2 f
+
+argConstr :: Constr
+argConstr = mkConstr argDataType "Arg" [] Prefix
+
+argDataType :: DataType
+argDataType = mkDataType "Data.Semigroup.Arg" [argConstr]
+
+instance Generic1 Min where
+  type
+    Rep1 Min =
+      D1
+        ('MetaData "Min" "Data.Semigroup" "base" 'True :: Meta)
+        (C1 ('MetaCons "Min" 'PrefixI 'True :: Meta) (S1 (MetaField "getMin") Par1))
+  from1 (Min x) = M1 (M1 (M1 (Par1 x)))
+  to1 r = Min (unPar1 (unM1 (unM1 (unM1 r))))
+
+instance Generic1 Max where
+  type
+    Rep1 Max =
+      D1
+        ('MetaData "Max" "Data.Semigroup" "base" 'True :: Meta)
+        (C1 ('MetaCons "Max" 'PrefixI 'True :: Meta) (S1 (MetaField "getMax") Par1))
+  from1 (Max x) = M1 (M1 (M1 (Par1 x)))
+  to1 r = Max (unPar1 (unM1 (unM1 (unM1 r))))
+
+instance Generic1 First where
+  type
+    Rep1 First =
+      D1
+        ('MetaData "First" "Data.Semigroup" "base" 'True :: Meta)
+        (C1 ('MetaCons "First" 'PrefixI 'True :: Meta) (S1 (MetaField "getFirst") Par1))
+  from1 (First x) = M1 (M1 (M1 (Par1 x)))
+  to1 r = First (unPar1 (unM1 (unM1 (unM1 r))))
+
+instance Generic1 Last where
+  type
+    Rep1 Last =
+      D1
+        ('MetaData "Last" "Data.Semigroup" "base" 'True :: Meta)
+        (C1 ('MetaCons "Last" 'PrefixI 'True :: Meta) (S1 (MetaField "getLast") Par1))
+  from1 (Last x) = M1 (M1 (M1 (Par1 x)))
+  to1 r = Last (unPar1 (unM1 (unM1 (unM1 r))))
+
+instance Generic1 WrappedMonoid where
+  type
+    Rep1 WrappedMonoid =
+      D1
+        ('MetaData "WrappedMonoid" "Data.Semigroup" "base" 'True :: Meta)
+        (C1 ('MetaCons "WrapMonoid" 'PrefixI 'True :: Meta) (S1 (MetaField "unwrapMonoid") Par1))
+  from1 (WrapMonoid x) = M1 (M1 (M1 (Par1 x)))
+  to1 r = WrapMonoid (unPar1 (unM1 (unM1 (unM1 r))))
+
+instance Generic1 (Arg a) where
+  type Rep1 (Arg a) = D1 (MetaD "Arg" "Data.Semigroup" "base") (C1 (MetaC "Arg") (S1 MetaS (Rec0 a) :*: S1 MetaS Par1))
+  from1 (Arg a b) = M1 (M1 (M1 (K1 a) :*: M1 (Par1 b)))
+  to1 r = case unM1 (unM1 r) of
+    a :*: b -> Arg (unK1 (unM1 a)) (unPar1 (unM1 b))
