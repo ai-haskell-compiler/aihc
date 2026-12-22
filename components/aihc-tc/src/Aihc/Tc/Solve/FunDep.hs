@@ -223,7 +223,11 @@ superClassesOf predicate =
 constraintFunDeps :: Ct -> TcM [(Pred, ClassInfo)]
 constraintFunDeps constraint =
   case ctPred constraint of
-    ClassPred {} -> predicateFunDeps =<< zonkPred (ctPred constraint)
+    -- A wanted of a branch can still have a type family application that
+    -- reduces. The instance heads match the reduced parameter: with @type
+    -- instance WC (G old s a) ctxt = G ctxt s a@, the wanted @TR (QNested
+    -- s) (WC (G Agg t0 a) Val)@ selects @instance TR s (G ctxt s a)@.
+    ClassPred {} -> predicateFunDeps =<< reducePredFamilies =<< zonkPred (ctPred constraint)
     _ -> pure []
 
 -- | The class predicates that a class predicate entails, itself included,
