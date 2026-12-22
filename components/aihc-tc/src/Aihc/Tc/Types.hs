@@ -72,6 +72,7 @@ module Aihc.Tc.Types
     TcTypeApplicationKinds (..),
     typeApplicationKinds,
     visibleDependentPred,
+    isVisibleDependentPred,
     visibleDependentBinders,
     TelescopeParam (..),
     kindTelescope,
@@ -156,6 +157,7 @@ where
 import Aihc.Resolve (Entity (..), GlobalName (..), LocalId (..), PackageId (..), ResolutionNamespace (..))
 import Control.DeepSeq (NFData (..))
 import Control.Monad (foldM, zipWithM)
+import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -749,11 +751,24 @@ visibleDependentPred :: Int -> TyVarId -> Pred
 visibleDependentPred position binder =
   EqPred (TcTyVar binder) (TcTyLit (TyLitNat (fromIntegral position)))
 
+-- | Whether a predicate of a kind scheme is a mark of
+-- 'visibleDependentPred'.
+isVisibleDependentPred :: Pred -> Bool
+isVisibleDependentPred predicate =
+  case predicate of
+    EqPred (TcTyVar _) (TcTyLit (TyLitNat _)) -> True
+    _ -> False
+
 -- | The visible dependent binders of a kind scheme, each with the
 -- position of the visible argument that gives it.
+--
+-- The result has the variables of the scheme, not the variables of the
+-- marks. The kind of a variable in a mark can be older. In @data P k (a ::
+-- k)@, the group infers the kind of @k@ after the mark exists. A search for
+-- the variable of the mark in the scheme would then find nothing.
 visibleDependentBinders :: TypeScheme -> [(Int, TyVarId)]
-visibleDependentBinders (ForAll _ predicates _) =
-  [ (fromIntegral position, binder)
+visibleDependentBinders (ForAll variables predicates _) =
+  [ (fromIntegral position, fromMaybe binder (List.find ((== tvUnique binder) . tvUnique) variables))
   | EqPred (TcTyVar binder) (TcTyLit (TyLitNat position)) <- predicates
   ]
 

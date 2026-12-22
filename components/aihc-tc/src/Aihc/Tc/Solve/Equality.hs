@@ -196,6 +196,13 @@ solveWithNoGivens ct = case ctPred ct of
 -- @TExp t0 ~ TExp a@, whose solution binds @t0@. The evidence for the
 -- original wanted then comes from the givens, so the rewritten copy is
 -- solved under an evidence variable that nothing reads.
+--
+-- The rewritten copy keeps the kind arguments of the wanted, because a type
+-- variable has the kind that its binder gives, and a given does not change
+-- that kind. The wanted @V \@d0 c0 x0 ~ V \@(k -> Type) c x@ gives @d0 := k
+-- -> Type@, which is the kind that @x :: LoT (k -> Type)@ needs. Under the
+-- given @k ~ Type@, a rewritten kind argument would give @d0 := Type ->
+-- Type@. See 'keepKindArguments'.
 solveRewrittenByGivens :: [Pred] -> Ct -> TcM EqResult
 solveRewrittenByGivens givens ct = case ctPred ct of
   EqPred left right | not (null givens) -> do
@@ -220,8 +227,10 @@ solveRewrittenByGivens givens ct = case ctPred ct of
     -- and @OpC rep ~ MemOp inner@, the wanted @OpC (Rep m) ~ MemOp t0@
     -- becomes @OpC (W rep)@, which reduces to @OpC rep@ only through the
     -- family instance. Thus each round reduces the families again.
-    rewrittenLeft <- rewriteByGivens substitution left'
-    rewrittenRight <- rewriteByGivens substitution right'
+    kindsStay <- and <$> mapM keepsKind [rule | rule@(from, _) <- substitution, containsType from left' || containsType from right']
+    let keep written rewritten = if kindsStay then keepKindArguments (map fst substitution) written rewritten else rewritten
+    rewrittenLeft <- keep left' <$> rewriteByGivens substitution left'
+    rewrittenRight <- keep right' <$> rewriteByGivens substitution right'
     if null substitution || (sameType rewrittenLeft left' && sameType rewrittenRight right')
       then solveWithoutGivens ct
       else do
@@ -234,6 +243,29 @@ solveRewrittenByGivens givens ct = case ctPred ct of
           EqStuck _ -> pure (EqStuck ct)
           EqError _ -> pure (EqError ct)
   _ -> solveWithoutGivens ct
+  where
+    keepsKind (from, to) = sameType <$> (tcTypeKind from >>= zonkType) <*> (tcTypeKind to >>= zonkType)
+
+-- | Give the parts of a rewritten type the kind arguments of the written
+-- type. A part that one of the given source types replaces stays as it is.
+--
+-- This is correct only if each rewrite gives a type with the same kind.
+-- With the given @a ~~ b@ for @a :: k@ and @b :: j@, the type @T \@k a@
+-- becomes @T \@j b@.
+keepKindArguments :: [TcType] -> TcType -> TcType -> TcType
+keepKindArguments sources = go
+  where
+    go written rewritten
+      | written `elem` sources = rewritten
+      | otherwise = case (written, rewritten) of
+          (TcTyConApp tyCon kindArguments arguments, TcTyConApp tyCon' kindArguments' arguments')
+            | tyCon == tyCon',
+              length kindArguments == length kindArguments',
+              length arguments == length arguments' ->
+                TcTyConApp tyCon' kindArguments (zipWith go arguments arguments')
+          (TcFunTy argument result, TcFunTy argument' result') -> TcFunTy (go argument argument') (go result result')
+          (TcAppTy function argument, TcAppTy function' argument') -> TcAppTy (go function function') (go argument argument')
+          _ -> rewritten
 
 -- | Apply the rewrites of 'givenRewrites' to a type, and reduce its
 -- families. The rewrites repeat while the type changes. See

@@ -1,0 +1,36 @@
+extensions:
+- PolyKinds
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE PolyKinds, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data P k (a :: k) = P
+  type family Rep (f :: k) :: Type
+  type instance Rep (P k) = k
+status: pass
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tP (k : sType) (a : k) :: sType {
+    pub 1.cP :: ∀(k : sType) (a : k). tP k a
+  }
+
+  pub type 1.tRep (k : sType) (f : k) :: sType @N @N {}
+
+  axiom 1.$ax$Rep$P$k (k : sType) : tRep (k → sType) (tP k) ~N k

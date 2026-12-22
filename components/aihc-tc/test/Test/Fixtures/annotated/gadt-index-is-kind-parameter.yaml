@@ -1,0 +1,46 @@
+extensions:
+- GADTs
+- PolyKinds
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE GADTs, PolyKinds, RankNTypes #-}
+  module Test where
+  data Eql (a :: k) (b :: k) where
+    Refl :: Eql a a
+  data P j (a :: k) where
+    P :: forall k (a :: k). P k a
+  data E (a :: k1) (b :: k2) where
+    E :: forall k (a :: k) (b :: k). E a b
+  matchP :: forall j k (a :: k). P j a -> Eql j k
+  matchP P = Refl
+  matchE :: forall k1 k2 (a :: k1) (b :: k2). E a b -> Eql k1 k2
+  matchE E = Refl
+reason: a variable of a GADT result that is a kind parameter of the data type gives an equality at each other position
+status: pass
+annotated:
+- |-
+  {-# LANGUAGE GADTs, PolyKinds, RankNTypes #-}
+  module Test where
+  data Eql (a :: k) (b :: k) where
+       └─ type: k → k → Type
+    Refl :: Eql a a
+    └─ type: ∀ k a b. (b ~ a) ⇒ Eql a b
+  data P j (a :: k) where
+       └─ type: Type → k → Type
+    P :: forall k (a :: k). P k a
+    └─ type: ∀ j k a. (j ~ k) ⇒ P j a
+  data E (a :: k1) (b :: k2) where
+       └─ type: k1 → k2 → Type
+    E :: forall k (a :: k) (b :: k). E a b
+    └─ type: ∀ k1 a k2 b b. (k2 ~ k1, b ~ b) ⇒ E a b
+  matchP :: forall j k (a :: k). P j a -> Eql j k
+  matchP P = Refl
+  │      │   └─ type: Eql k k; type-args: Type, k, k; evidence: refl k
+  │      └─ type: P j a; type-args: j, k, a; evidence: given j ~ k
+  └─ type: ∀ j k a. P j a → Eql j k
+  matchE :: forall k1 k2 (a :: k1) (b :: k2). E a b -> Eql k1 k2
+  matchE E = Refl
+  │      │   └─ type: Eql k1 k1; type-args: Type, k1, k1; evidence: refl k1
+  │      └─ type: E a b; type-args: k1, a, k2, b, b; evidence: given k2 ~ k1, given b ~ b
+  └─ type: ∀ k1 k2 a b. E a b → Eql k1 k2
