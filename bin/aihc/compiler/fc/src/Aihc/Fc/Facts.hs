@@ -23,6 +23,7 @@ module Aihc.Fc.Facts
     emptyFacts,
     CaseAlternatives,
     caseAlternatives,
+    alternativesTeach,
     learnAlternative,
     learnBinding,
     decideComparison,
@@ -40,7 +41,7 @@ import Control.Applicative ((<|>))
 import Data.Char qualified as Char
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -184,6 +185,13 @@ caseAlternatives alternatives =
       case con of
         AltLit _ -> True
         _ -> False
+
+-- | Whether 'learnAlternative' can add a fact for a case.
+alternativesTeach :: Expr -> CaseAlternatives -> Bool
+alternativesTeach scrutinee alternatives =
+  case scrutinee of
+    ExVar _ -> caseHasLiteral alternatives
+    _ -> isJust (comparisonCall scrutinee)
 
 -- | The facts inside an alternative of a case. The other alternatives of
 -- the case tell which values a default alternative does not get. The
@@ -434,6 +442,8 @@ finiteValues facts name = do
 -- | Forget every fact about the given names.
 forgetNames :: Set Name -> Facts -> Facts
 forgetNames names facts
+  -- Most scopes have no fact. Then the names are not necessary.
+  | Map.null (factRanges facts), Map.null (factOrders facts), Map.null (factDefinitions facts) = facts
   | Set.null names = facts
   -- The facts keep their object when they name none of the names.
   | sameObject ranges (factRanges facts) && sameObject orders (factOrders facts) && sameObject definitions (factDefinitions facts) = facts

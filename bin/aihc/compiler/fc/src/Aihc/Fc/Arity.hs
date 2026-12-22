@@ -100,6 +100,7 @@ import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
@@ -618,6 +619,9 @@ oneShotResults env roots decls = finish fixpoint
   where
     values = [declaration | DeclVal declaration <- decls]
     bodies = Map.fromList [(valName declaration, valBody declaration) | declaration <- values]
+    -- The values that each body names. More than one step reads these sets.
+    references = LazyMap.map valueReferences bodies
+    referencesOf name = Map.findWithDefault Set.empty name references
     arities = Map.fromList [(valName declaration, manifestArity env (valBody declaration)) | declaration <- values]
     ruled = foldMap (\rule -> valueReferences (ruleLhs rule) <> valueReferences (ruleRhs rule)) [rule | DeclRule rule <- decls]
     candidates =
@@ -675,7 +679,7 @@ oneShotResults env roots decls = finish fixpoint
     staleNames keys =
       Set.map (fst . keyBody) keys
         <> Set.unions [Map.findWithDefault Set.empty function users | Parameter (function, _) _ _ <- Set.toList keys]
-    users = Map.fromListWith Set.union [(callee, Set.singleton name) | (name, body) <- Map.toList bodies, callee <- Set.toList (valueReferences body), Map.member callee bodies]
+    users = Map.fromListWith Set.union [(callee, Set.singleton name) | (name, named) <- Map.toList references, callee <- Set.toList named, Map.member callee bodies]
     -- A large value that would need a copy is shared at each call
     -- instead. The shared version is right for every caller.
     copyable name = maybe False (withinNodes maxCopySize) (Map.lookup name bodies)
@@ -685,7 +689,7 @@ oneShotResults env roots decls = finish fixpoint
           calledVersion body name
             | Set.member name candidates && Set.notMember name shared && Set.notMember (UsesOnce body name) rejected = OnceVersion
             | otherwise = SharedVersion
-          callees body@(name, _) = [(callee, calledVersion body callee) | callee <- Set.toList (Set.intersection candidates (valueReferences (Map.findWithDefault (ExVar name) name bodies)))]
+          callees body@(name, _) = [(callee, calledVersion body callee) | callee <- Set.toList (Set.intersection candidates (referencesOf name))]
           reach seen [] = seen
           reach seen (body : rest)
             | Set.member body seen = reach seen rest
@@ -701,7 +705,7 @@ oneShotResults env roots decls = finish fixpoint
           calledName body name = case calledVersion body name of
             OnceVersion -> copyName name
             SharedVersion -> name
-          rename body expr = renameValues (Map.fromList [(callee, calledName body callee) | callee <- Set.toList (Set.intersection candidates (valueReferences expr))]) expr
+          rename body@(name, _) = renameValues (Map.fromList [(callee, called) | callee <- Set.toList (Set.intersection candidates (referencesOf name)), let called = calledName body callee, called /= callee])
           -- The version that takes the name of the value.
           ownVersion name
             | Set.member name candidates,
@@ -775,7 +779,9 @@ freshCopyName used name = go (0 :: Int)
 -- | Replace the names of top-level values in an expression. A local binder
 -- never has the name of a top-level value.
 renameValues :: Map Name Name -> Expr -> Expr
-renameValues names = go
+renameValues names
+  | Map.null names = id
+  | otherwise = go
   where
     go expr =
       case expr of
