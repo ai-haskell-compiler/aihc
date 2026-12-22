@@ -69,7 +69,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, normalizeFamilyPred, occursOutsideFamilies, reduceTypeFamilies)
 import Aihc.Tc.Syntax
   ( ArrowKind (..),
     BuiltinCon (..),
@@ -1733,8 +1733,17 @@ unifyZonkedKindsAt sp expected' actual' =
     (TcTyConApp left leftKinds leftArguments, TcTyConApp right rightKinds rightArguments)
       | left == right,
         length leftArguments == length rightArguments -> do
-          mapM_ (uncurry (unifyKindsAt sp)) (pairedKindArguments leftKinds rightKinds)
-          zipWithM_ (unifyKindsAt sp) leftArguments rightArguments
+          -- A type family is not injective: @NegK Nat@ and @NegK TInt@ can
+          -- reduce to the same kind. Thus two applications of a family
+          -- with different arguments reduce before their arguments unify.
+          family <- if leftArguments == rightArguments then pure False else ($ left) <$> isTypeFamilyTyCon
+          reducedExpected <- if family then reduceTypeFamilies expected' else pure expected'
+          reducedActual <- if family then reduceTypeFamilies actual' else pure actual'
+          if reducedExpected /= expected' || reducedActual /= actual'
+            then unifyKindsAt sp reducedExpected reducedActual
+            else do
+              mapM_ (uncurry (unifyKindsAt sp)) (pairedKindArguments leftKinds rightKinds)
+              zipWithM_ (unifyKindsAt sp) leftArguments rightArguments
     (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
       unifyKindsAt sp leftArgument rightArgument >> unifyKindsAt sp leftResult rightResult
     (TcAppTy leftFunction leftArgument, TcAppTy rightFunction rightArgument) ->
