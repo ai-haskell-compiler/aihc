@@ -32,9 +32,7 @@ import Data.Text.Internal qualified as TI
 import Data.Word (Word64)
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 import GHC.Generics (Generic)
-import GHC.Read (expectP, readField)
 import Numeric (showHex)
-import Text.Read (Lexeme (..), Read (..), parens, prec, reset)
 
 -- | The sort of one name in the single namespace.
 data Sort
@@ -44,7 +42,7 @@ data Sort
   | SortTypeVariable
   | SortAxiom
   | SortSynonym
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | Equality class for a name. A free @t@ name may match a synonym.
@@ -53,7 +51,7 @@ data NameClass
   | NameClassValue
   | NameClassAxiom
   | NameClassTypeVar
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 nameClass :: Sort -> NameClass
@@ -72,7 +70,7 @@ nameClass sort =
 data Origin
   = OriginLocal !Unique
   | OriginTop {-# UNPACK #-} !PackageId {-# UNPACK #-} !Text
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
 
 -- A unique is an 'Int' and a package identifier is a strict 'Text', so
 -- weak head normal form is normal form for both.
@@ -207,20 +205,6 @@ instance Show Name where
         . shows (nameOrigin name)
         . showString "}"
 
-instance Read Name where
-  readPrec =
-    parens $
-      prec 11 $ do
-        expectP (Ident "Name")
-        expectP (Punc "{")
-        text <- readField "nameText" (reset readPrec)
-        expectP (Punc ",")
-        sort <- readField "nameSort" (reset readPrec)
-        expectP (Punc ",")
-        origin <- readField "nameOrigin" (reset readPrec)
-        expectP (Punc "}")
-        pure (Name text sort origin)
-
 -- Each field is strict, and weak head normal form is normal form for each
 -- field, so weak head normal form is normal form for a name.
 instance NFData Name where
@@ -331,7 +315,7 @@ lexicalNameKey name = (nameText name, nameSort name, nameOrigin name)
 data Vis
   = Pub
   | Private
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | The text of a local function that a pass makes from another local

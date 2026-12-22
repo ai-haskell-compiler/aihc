@@ -163,7 +163,6 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 import GHC.Generics (Generic)
-import Text.Read qualified as Read
 
 -- | The term key with the name and origin of a type constructor.
 tyConTermKey :: TyCon -> Entity
@@ -183,7 +182,7 @@ termKeyName key =
     EntitySyntax -> "<syntax>"
 
 newtype Unique = Unique Int
-  deriving (Eq, Ord, Show, Read, Generic)
+  deriving (Eq, Ord, Show, Generic)
 
 -- | Every field of these types is strict and holds a value that is already
 -- in normal form once it is in weak head normal form -- a 'Text' is a
@@ -199,7 +198,7 @@ instance NFData Unique where
 -- the kind of a variable in scope) are two values. Code that asks whether
 -- two occurrences are the same variable uses 'sameTyVar'.
 data TyVarId = TyVarIdInternal !Text !Unique !TcType
-  deriving (Eq, Ord, Show, Read, Generic)
+  deriving (Eq, Ord, Show, Generic)
 
 instance NFData TyVarId where
   rnf (TyVarIdInternal _ _ kind) = rnf kind
@@ -264,18 +263,6 @@ instance Show TyCon where
         . showChar ' '
         . showsPrec 11 arity
 
-instance Read TyCon where
-  readPrec =
-    Read.parens . Read.prec 10 $ do
-      Read.Ident "TyConInternal" <- Read.lexP
-      TyConInternal
-        <$> Read.step Read.readPrec
-        <*> Read.step Read.readPrec
-        <*> Read.step Read.readPrec
-        <*> Read.step Read.readPrec
-        <*> Read.step Read.readPrec
-        <*> pure False
-
 instance NFData TyCon where
   rnf tyCon = tyCon `seq` ()
 
@@ -303,7 +290,7 @@ data TcAxiomKey = TcAxiomKey
     axiomKeyModule :: !Text,
     axiomKeyName :: !Text
   }
-  deriving (Eq, Ord, Show, Read, Generic)
+  deriving (Eq, Ord, Show, Generic)
 
 instance NFData TcAxiomKey where
   rnf key = key `seq` ()
@@ -430,7 +417,7 @@ data TcType
     -- literal's sort, which is a wired-in type constructor rather than
     -- anything the literal carries.
     TcTyLit !TyLit
-  deriving (Show, Read, Generic)
+  deriving (Show, Generic)
 
 -- | Equality of types. A bare constructor with kind arguments
 -- ('TcKindedTyCon') is compared with its kind arguments: @Proxy \@Type@ and
@@ -670,7 +657,7 @@ data TyLit
   = TyLitNat !Integer
   | TyLitSymbol !Text
   | TyLitChar !Char
-  deriving (Eq, Ord, Show, Read, Generic)
+  deriving (Eq, Ord, Show, Generic)
 
 instance NFData TyLit where
   rnf literal = literal `seq` ()
@@ -683,7 +670,7 @@ instance NFData TyLit where
 -- allocates all of them, inferred first, since a specified binder's kind
 -- may mention an inferred one.
 data TypeScheme = Scheme ![TyVarId] ![TyVarId] ![Pred] !TcType
-  deriving (Eq, Ord, Show, Read, Generic)
+  deriving (Eq, Ord, Show, Generic)
 
 instance NFData TypeScheme where
   rnf (Scheme inferred specified predicates body) =
@@ -850,7 +837,7 @@ data Pred
     -- @n@ still a variable. It is kept whole until its arguments are known
     -- enough for the family to reduce, and is then reclassified.
     IrredPred !TcType
-  deriving (Eq, Ord, Show, Read, Generic)
+  deriving (Eq, Ord, Show, Generic)
 
 -- | A class constraint with its visible arguments. The pattern matches each
 -- list of kind arguments. The expression builds a constraint with no kind
@@ -1856,7 +1843,7 @@ data TcTypeApplicationKinds = TcTypeApplicationKinds
     -- argument that failed to bind it.
     tcSkippedArguments :: [String]
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 typeApplicationKinds :: TcKinds -> TcKindEnv -> TyCon -> [TcType] -> Maybe TcType -> Either String TcTypeApplicationKinds
 typeApplicationKinds kinds kindEnv = typeApplicationKindsWith kinds (`Map.lookup` kindEnv)

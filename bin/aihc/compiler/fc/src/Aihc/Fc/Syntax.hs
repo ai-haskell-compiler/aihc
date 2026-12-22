@@ -137,7 +137,7 @@ data Type
     -- way every other type refers to a constructor, and the scope,
     -- import and lint machinery needs no special case.
     TyLit !Name !TyLit
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
 
 -- Each field of a type, a binder, and a literal is strict, and weak head
 -- normal form is normal form for each field. Thus weak head normal form
@@ -152,7 +152,7 @@ data TyLit
   = TyLitNat !Integer
   | TyLitSymbol !Text
   | TyLitChar !Char
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
 
 instance NFData TyLit where
   rnf literal = literal `seq` ()
@@ -187,25 +187,6 @@ instance Show Binder where
         . showsPrec 0 (binderType binder)
         . showString "}"
 
-instance Read Binder where
-  readsPrec precedence =
-    readParen
-      (precedence > 10)
-      ( \text ->
-          [ (Binder name ty, rest5)
-          | ("Binder", rest0) <- lex text,
-            ("{", rest1) <- lex rest0,
-            ("binderName", rest2) <- lex rest1,
-            ("=", rest3) <- lex rest2,
-            (name, rest4) <- readsPrec 0 rest3,
-            (",", rest4a) <- lex rest4,
-            ("binderType", rest4b) <- lex rest4a,
-            ("=", rest4c) <- lex rest4b,
-            (ty, rest4d) <- readsPrec 0 rest4c,
-            ("}", rest5) <- lex rest4d
-          ]
-      )
-
 instance NFData Binder where
   rnf binder = binder `seq` ()
 
@@ -214,7 +195,7 @@ instance NFData Binder where
 -- compares expressions, for example common subexpression elimination,
 -- thus gives the same result with and without places.
 newtype SourceNote = SourceNote {sourceNoteLocation :: Maybe SourceLocation}
-  deriving stock (Show, Read, Generic)
+  deriving stock (Show, Generic)
 
 instance Eq SourceNote where
   _ == _ = True
@@ -247,7 +228,7 @@ data Expr
     -- the leading binders of the foreign type. The value arguments fill every
     -- arrow of the foreign type.
     ExForeignCall ForeignCall [Type] [Expr]
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | Construct a case. An empty alternative list gives an absurd expression.
@@ -264,14 +245,14 @@ data ForeignCall = ForeignCall
     foreignCallDependencies :: [ForeignImportDependency],
     foreignCallType :: Type
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data Bind = Bind
   { bindBinder :: Binder,
     bindRhs :: Expr
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data Alt = Alt
@@ -280,14 +261,14 @@ data Alt = Alt
     altBinders :: [Binder],
     altRhs :: Expr
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data AltCon
   = AltData Name
   | AltLit Literal
   | AltDefault
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | A literal. Integer, character, and address store the representation type.
@@ -295,14 +276,14 @@ data Literal
   = LitInt Type Integer
   | LitChar Type Char
   | LitAddr Type ByteString
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data Role
   = Nominal
   | Representational
   | Phantom
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data Coercion
@@ -324,7 +305,7 @@ data Coercion
     CoRight Coercion
   | CoTyConApp Name [Coercion]
   | CoAxiom Name [Type]
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data Program = Program
@@ -337,7 +318,7 @@ data Program = Program
     -- See "Info table provenance design" in the developer manual.
     programLocations :: !(Map Name SourceLocation)
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | A place in a source file. The file is the path of the module below its
@@ -351,7 +332,7 @@ data SourceLocation = SourceLocation
     locationEndLine :: !Int,
     locationEndColumn :: !Int
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | Give each copy that a pass makes the location of its original. The
@@ -379,7 +360,7 @@ data Imports = Imports
     -- argument before the call. See 'Aihc.Fc.Interface.moduleInterface'.
     importStrictParameters :: Map Name [Bool]
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data Decl
@@ -388,7 +369,7 @@ data Decl
   | DeclAxiom AxiomDecl
   | DeclVal ValDecl
   | DeclRule RuleDecl
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | A rewrite rule. The type binders and the value binders, which include
@@ -404,7 +385,7 @@ data RuleDecl = RuleDecl
     ruleLhs :: Expr,
     ruleRhs :: Expr
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | The phases in which a rule fires, as the source pragma gives them.
@@ -416,7 +397,7 @@ data RuleActivation
     ActiveBefore Int
   | -- | @[~]@: never.
     NeverActive
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data TypeDecl = TypeDecl
@@ -427,7 +408,7 @@ data TypeDecl = TypeDecl
     typeRoles :: [Role],
     typeCons :: [ConDecl]
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | Constructor semantics remain independent of the constructor name.
@@ -436,7 +417,7 @@ data ConRepresentation
   | UnboxedTupleConstructor
   | -- | The one-based alternative and the sum arity.
     UnboxedSumConstructor Int Int
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data ConDecl = ConDecl
@@ -450,7 +431,7 @@ data ConDecl = ConDecl
     -- A case binder for a strict argument is evaluated.
     conStrictFields :: [Int]
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data SynonymDecl = SynonymDecl
@@ -460,7 +441,7 @@ data SynonymDecl = SynonymDecl
     synResult :: Type,
     synBody :: Type
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data AxiomDecl = AxiomDecl
@@ -471,7 +452,7 @@ data AxiomDecl = AxiomDecl
     axiomLeft :: Type,
     axiomRight :: Type
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data ValDecl = ValDecl
@@ -482,7 +463,7 @@ data ValDecl = ValDecl
     -- | What the source said about inlining the value.
     valInline :: InlineSpec
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | The @INLINE@, @INLINABLE@ or @NOINLINE@ pragma of a value, with the
@@ -498,19 +479,19 @@ data InlineSpec
   | -- | @NOINLINE@: no copy until the phases the activation names; a plain
     -- @NOINLINE@ names none.
     InlineNever RuleActivation
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data ForeignImportDependency
   = ForeignAxiom Name
   | ForeignConstructor Name
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data CallingConvention
   = Prim
   | CCall CCallSpec
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data CCallSpec = CCallSpec
@@ -521,7 +502,7 @@ data CCallSpec = CCallSpec
     ccallResultType :: CAbiType,
     ccallEffect :: ForeignEffect
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | What a C entity string names: a function to call, or a static symbol
@@ -542,7 +523,7 @@ data CCallTarget
     -- those of that function. Lowering emits the C function, which applies
     -- the value to the converted C arguments.
     CCallExport
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 data CAbiType
@@ -564,13 +545,13 @@ data CAbiType
     CAbiHeapObject
   | -- | The result of a C procedure, which has no value.
     CAbiVoid
-  deriving stock (Eq, Ord, Show, Read, Enum, Bounded, Generic)
+  deriving stock (Eq, Ord, Show, Enum, Bounded, Generic)
   deriving anyclass (NFData)
 
 data ForeignEffect
   = ForeignPure
   | ForeignRealWorld
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | Safety of a foreign call. The runtime is single-threaded, so every mark
@@ -582,7 +563,7 @@ data ForeignSafety
   = ForeignUnsafe
   | ForeignSafe
   | ForeignInterruptible
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
   deriving anyclass (NFData)
 
 -- | The value names that occur free in an expression.

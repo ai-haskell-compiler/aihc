@@ -24,7 +24,7 @@ import Data.Text (Text)
 
 -- | An evidence variable, uniquely identified.
 newtype EvVar = EvVar {evVarUnique :: Unique}
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 -- | Evidence terms.
 --
@@ -100,11 +100,11 @@ data EvTerm
     -- field label, and the package, module, and name of each data
     -- constructor that has the field. The dictionary selects the field.
     EvHasField !TyCon ![TcType] !TcType !TcType !Text ![(Text, Text, Text)]
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 -- | Checked constructor metadata for runtime reflection.
 data TypeableTyCon = TypeableTyCon !TyCon !Int !TypeableKind
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 -- | Checked kind structure. Variables index the constructor kind arguments.
 data TypeableKind
@@ -113,7 +113,7 @@ data TypeableKind
   | TypeableKindFun !TypeableKind !TypeableKind
   | TypeableKindCon !TypeableTyCon ![TypeableKind]
   | TypeableKindApp !TypeableKind !TypeableKind
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 -- | The source position of one call site.
 data CallSite = CallSite
@@ -123,7 +123,7 @@ data CallSite = CallSite
     callSiteEndLine :: !Int,
     callSiteEndColumn :: !Int
   }
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 -- | Coercions for type equality evidence.
 --
@@ -166,7 +166,7 @@ data Coercion
     EvidenceCo !Pred !EvTerm
   | -- | Type family / newtype axiom instantiation (future).
     AxiomInstCo !TcAxiomKey ![TcType]
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 -- | The congruence of a type constructor application. When each part is
 -- reflexive, the proof is one reflexive proof of the application. The

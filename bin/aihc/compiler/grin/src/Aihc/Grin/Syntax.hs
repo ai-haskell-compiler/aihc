@@ -105,10 +105,10 @@ data GrinRep
   | SumRep ![GrinRep]
   | TupleRep ![GrinRep]
   | VecRep !GrinVecCount !GrinVecElem
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 data GrinLevity = Lifted | Unlifted
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 data GrinVecCount = Vec16 | Vec2 | Vec32 | Vec4 | Vec64 | Vec8
   deriving (Eq, Ord, Show, Read)
@@ -140,7 +140,7 @@ liftedGrinRep = BoxedRep Lifted
 data GrinResultRep
   = ResultRep !GrinRep
   | ResultForwarded
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 liftedResultRep :: GrinResultRep
 liftedResultRep = ResultRep liftedGrinRep
@@ -157,7 +157,7 @@ data GrinScope = GrinScope
   { grinScopePackage :: !Text,
     grinScopeModule :: !Text
   }
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 -- | Join a package, a module, and a name into one GRIN name. Globals,
 -- constructor tags, and foreign call names all use this encoding. The linker
@@ -197,7 +197,7 @@ data GrinProgram = GrinProgram
     -- GRIN does not show them.
     grinSourceLocations :: !(Map.Map Text GrinSourceLocation)
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | A location in a source file. The file is the path below the source
 -- directory. Lines and columns start at one.
@@ -208,7 +208,7 @@ data GrinSourceLocation = GrinSourceLocation
     grinLocationEndLine :: !Int,
     grinLocationEndColumn :: !Int
   }
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 -- | Whether another unit can name a definition. GRIN inherits this from the
 -- export visibility of the System FC declaration it was lowered from, so
@@ -221,7 +221,7 @@ data GrinSourceLocation = GrinSourceLocation
 data GrinVis
   = GrinPub
   | GrinPrivate
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 -- | One constructor of the program: the runtime layout of each of its
 -- logical fields, its index in its data declaration, and whether another
@@ -240,7 +240,7 @@ data GrinConstructorDecl = GrinConstructorDecl
     grinConstructorIndex :: !Int,
     grinConstructorVis :: !GrinVis
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | A public constructor. See 'pubGlobal'.
 pubConstructor :: Text -> Int -> [[GrinRep]] -> GrinConstructorDecl
@@ -260,7 +260,7 @@ data GrinGlobal = GrinGlobal
     grinGlobalNode :: !GrinNode,
     grinGlobalVis :: !GrinVis
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | A public global. Programs written by hand, in tests and in the runtime
 -- support, are whole and their globals are the roots, so this is what they
@@ -293,7 +293,7 @@ data GrinExternFunction = GrinExternFunction
     grinExternResultRep :: !GrinResultRep,
     grinExternGlobal :: !Text
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | A first-order code definition. Closures and thunks refer to functions by
 -- name and carry their environment as node fields.
@@ -303,12 +303,12 @@ data GrinFunction = GrinFunction
     grinFunctionResultRep :: !GrinResultRep,
     grinFunctionBody :: !GrinExpr
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 newtype FunctionName = FunctionName
   { unFunctionName :: Text
   }
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 -- | GRIN erases source types but preserves the part of their kinds that
 -- determines the runtime ABI.
@@ -317,7 +317,7 @@ data GrinVar = GrinVar
     grinVarUnique :: !Int,
     grinVarRuntimeRep :: !GrinRep
   }
-  deriving (Show, Read)
+  deriving (Show)
 
 instance Eq GrinVar where
   left == right =
@@ -427,7 +427,7 @@ data GrinExpr
   | GrinCatch !GrinRep !GrinValue !GrinValue ![GrinValue]
   | -- | A saturated call whose operands are already strict primitive values.
     GrinForeignCallExpr !GrinForeignCall ![GrinValue]
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | The largest number of argument groups that one 'GrinApply' or
 -- 'GrinCpsApply' supplies. The backend generates an apply helper for each
@@ -445,20 +445,20 @@ data GrinEvalUpdate
     -- no other evaluation can get to the same thunk. The heap points-to
     -- analysis finds these evaluations.
     EvalSingleEntry
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 -- | Atomic operands in the strict language.
 data GrinValue
   = GrinVarValue !GrinVar
   | GrinGlobalValue !Text
   | GrinLitValue !GrinLiteral
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 data GrinNode = GrinNode
   { grinNodeTag :: !GrinNodeTag,
     grinNodeFields :: ![GrinValue]
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 data GrinNodeTag
   = -- | A constructor with its remaining logical field count.
@@ -470,14 +470,14 @@ data GrinNodeTag
   | -- | A suspended computation. Its target function must return exactly
     -- @BoxedRep Lifted@; unlifted computations are always evaluated strictly.
     GrinThunk !FunctionName
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 data GrinAlt = GrinAlt
   { grinAltCon :: !GrinAltCon,
     grinAltBinders :: ![GrinVar],
     grinAltRhs :: !GrinExpr
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | The default alternative of a case that can match no alternative. It
 -- is a case on the same value without alternatives, so it fails on the
@@ -501,13 +501,13 @@ data GrinAltCon
   = GrinDataAlt !Text !Int
   | GrinLitAlt !GrinLiteral
   | GrinDefaultAlt
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 data GrinLiteral
   = GrinLitInt !GrinRep !Integer
   | GrinLitChar !GrinRep !Char
   | GrinLitAddr !ByteString
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | Every literal embedded in a program, including node fields and case
 -- alternatives. Native backends use this to build static literal pools.
@@ -804,7 +804,7 @@ data SumLayout = SumLayout
   { sumSlots :: ![GrinRep],
     sumAlternativeSlots :: ![[Int]]
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | Share compatible slots across alternatives. Keep pointer levities separate.
 sumLayout :: [GrinRep] -> SumLayout
@@ -848,7 +848,7 @@ data GrinForeignCall = GrinForeignCall
     grinForeignCallTarget :: !GrinForeignTarget,
     grinForeignCallSignature :: !GrinForeignSignature
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | Whether the symbol is called, or is static data whose address is the
 -- result (@foreign import ccall "&sym"@).
@@ -868,19 +868,19 @@ data GrinForeignTarget
     -- holds the closure the C function applies to its arguments, and the
     -- signature is the one of the C function.
     GrinForeignExport
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 data GrinForeignSignature = GrinForeignSignature
   { grinForeignArgumentTypes :: ![GrinForeignType],
     grinForeignResultType :: !GrinForeignType,
     grinForeignEffect :: !GrinForeignEffect
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 data GrinForeignEffect
   = GrinForeignPure
   | GrinForeignRealWorld
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | The C ABI value of one foreign operand or result.
 data GrinForeignType
@@ -903,7 +903,7 @@ data GrinForeignType
   | GrinForeignClosure
   | -- | The result of a C procedure. It binds no GRIN value.
     GrinForeignVoid
-  deriving (Eq, Show, Read, Enum, Bounded)
+  deriving (Eq, Show, Enum, Bounded)
 
 grinForeignOperandReps :: GrinForeignSignature -> [GrinRep]
 grinForeignOperandReps signature =

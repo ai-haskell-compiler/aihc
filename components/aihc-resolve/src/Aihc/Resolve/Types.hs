@@ -57,7 +57,7 @@ import GHC.Generics (Generic)
 
 -- | An opaque identity for one installed package instance.
 newtype PackageId = PackageId {packageIdText :: Text}
-  deriving (Eq, Ord, Show, Read, Generic)
+  deriving (Eq, Ord, Show, Generic)
 
 instance IsString PackageId where
   fromString = PackageId . T.pack
@@ -116,7 +116,7 @@ data GlobalName = GlobalName
     globalNameModule :: !Text,
     globalNameNamespace :: !ResolutionNamespace
   }
-  deriving (Eq, Ord, Show, Read, Generic)
+  deriving (Eq, Ord, Show, Generic)
 
 -- | The text of a parser name that a Template Haskell splice binds to a
 -- top-level definition. The resolver gives such a name that definition and
@@ -230,7 +230,7 @@ renderNameOccurrence name =
 
 -- | The identity of one local binder, unique within a compilation unit.
 newtype LocalId = LocalId {localIdUnique :: Int}
-  deriving (Eq, Ord, Show, Read, Generic)
+  deriving (Eq, Ord, Show, Generic)
 
 -- | What a name stands for once it is resolved.
 data Entity
@@ -241,7 +241,7 @@ data Entity
   | -- | Built-in syntax with no declaration, such as a tuple constructor.
     -- The identifier of the annotation says which syntax.
     EntitySyntax
-  deriving (Eq, Ord, Show, Read, Generic)
+  deriving (Eq, Ord, Show, Generic)
 
 -- | A top-level term, by package, module, and name.
 pattern GlobalTerm :: PackageId -> Text -> Text -> Entity
@@ -281,7 +281,7 @@ data ResolutionNamespace
   = ResolutionNamespaceTerm
   | ResolutionNamespaceType
   | ResolutionNamespaceModule
-  deriving (Eq, Ord, Show, Read, Generic)
+  deriving (Eq, Ord, Show, Generic)
 
 instance NFData PackageId
 

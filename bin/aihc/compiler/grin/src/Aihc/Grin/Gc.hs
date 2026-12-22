@@ -36,7 +36,7 @@ data GcGrinProgram = GcGrinProgram
     gcContinuationFrames :: !(Map FunctionName ContinuationFrameKind),
     gcFunctionContinuations :: !(Map FunctionName GrinVar)
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | Make the fixed GC-GRIN unit for the executable entry archive.
 entryGcProgram :: Either CpsGrinError GcGrinProgram

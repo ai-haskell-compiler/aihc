@@ -45,7 +45,7 @@ data CpsGrinProgram = CpsGrinProgram
     cpsContinuationFrames :: !(Map FunctionName ContinuationFrameKind),
     cpsFunctionContinuations :: !(Map FunctionName GrinVar)
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | Runtime-visible kinds of continuation frame. Field zero of every such
 -- closure is its parent continuation. The explicit kind lets exception
@@ -60,7 +60,7 @@ data ContinuationFrameKind
     ContinuationFramePrompt
   | -- | Pass an abstract result to the parent without an entry call.
     ContinuationFrameForward
-  deriving (Eq, Ord, Show, Read, Enum, Bounded)
+  deriving (Eq, Ord, Show, Enum, Bounded)
 
 -- | Stable value stored in the shared runtime info-table ABI. Zero is reserved
 -- for closures that are not continuation frames. The C runtime reserves code 4

@@ -49,7 +49,7 @@ data StaticObject = StaticObject
     -- account for it as well.
     staticObjectVis :: !GrinVis
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | The static objects one function reaches directly, and the tables of the
 -- functions it calls or uses as object entries.
@@ -57,7 +57,7 @@ data StaticReferenceTable = StaticReferenceTable
   { srtObjects :: ![Text],
     srtChildren :: ![FunctionName]
   }
-  deriving (Eq, Ord, Show, Read)
+  deriving (Eq, Ord, Show)
 
 -- | Every table in one program, and the static objects that need collector
 -- tracing at all.
@@ -69,7 +69,7 @@ data StaticReferences = StaticReferences
     staticReferenceShared :: !(Map FunctionName FunctionName),
     staticReferenceTracedObjects :: !(Set Text)
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
 
 -- | The function whose table a function uses, or 'Nothing' when the function
 -- reaches no traced static object. Backends emit no symbol for an absent
