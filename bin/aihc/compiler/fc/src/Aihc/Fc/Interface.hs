@@ -518,9 +518,19 @@ searchWalk name state@(search, references) =
 
 -- | The top-level values that a search reached. The program of the unit
 -- names them, or a body or a rule that such a graft can give names them.
+--
+-- A rule that comes into the program stays there, and the next graft
+-- starts from all the values that the declarations of the program name.
+-- See 'graftMore'. Thus the values of the left-hand side of each rule
+-- that can come in are also reached. The search itself does not follow
+-- them: no unit reads an interface only for them.
 searchReach :: InterfaceSearch -> Set Name
-searchReach = Set.filter isTop . searchPending
+searchReach search
+  | Set.isSubsetOf ruleValues reached = Set.filter isTop reached
+  | otherwise = searchReach (fst (searchPush ruleValues (search, Set.empty)))
   where
+    reached = searchPending search
+    ruleValues = foldMap (foldMap (exprValueNames . ruleLhs)) (Map.restrictKeys (searchRules search) reached)
     isTop name =
       case nameOrigin name of
         OriginTop {} -> True
