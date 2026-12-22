@@ -36,6 +36,7 @@ module Aihc.Fc.TypeOf
     reduceType,
     typesEqual,
     kindsEqual,
+    canBeEquality,
     refineKind,
     typeUsesName,
     typeVariableNames,
@@ -64,6 +65,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Data.Text.Unsafe qualified as T (lengthWord8)
 
 -- | Local headers, synonym bodies, and binder types used by typeOf.
 data TypeEnv = TypeEnv
@@ -1005,8 +1007,13 @@ typeLitFamilyModuleSet = Set.fromList typeLitFamilyModules
 builtinFamilyName :: Name -> Bool
 builtinFamilyName name =
   case nameOrigin name of
-    OriginTop _ moduleName -> Set.member moduleName typeLitFamilyModuleSet
+    -- Most names fail the test of the length, which reads no byte.
+    OriginTop _ moduleName -> T.lengthWord8 moduleName `elem` typeLitFamilyModuleLengths && Set.member moduleName typeLitFamilyModuleSet
     _ -> False
+
+-- | The lengths of the module names of 'typeLitFamilyModuleSet'.
+typeLitFamilyModuleLengths :: [Int]
+typeLitFamilyModuleLengths = Set.toList (Set.map T.lengthWord8 typeLitFamilyModuleSet)
 
 -- | The value of a built-in type-literal family -- the comparisons and the
 -- arithmetic on naturals -- at literal arguments. The solver computes the
@@ -1313,11 +1320,16 @@ matchAxiomTypes env = matchTypes
 
 typesEqual :: TypeEnv -> Type -> Type -> Bool
 typesEqual env left right =
-  eq (reduceType env left) (reduceType env right)
+  -- The comparison is reflexive, so two types of one form need no
+  -- reduction.
+  left == right || eq (reduceType env left) (reduceType env right)
   where
+    -- Most scopes have no local evidence. Then the representations of
+    -- the two types need no kind.
+    evidence = localEqualities env
     arrow = functionArrowConstructor (tePrimPackage env)
     eq first second
-      | runtimeRepresentationsEqual env first second = True
+      | not (null evidence), runtimeRepresentationsEqual env evidence first second = True
     -- The kind arguments of a type constructor are erased like every
     -- other kind, so local nominal evidence may equate them. Its value
     -- type arguments still require a cast.
@@ -1356,8 +1368,9 @@ typesEqual env left right =
 
 -- | Local nominal evidence can equate runtime representations in kinds
 -- and FUN annotations. Equality between value types still requires a cast.
-runtimeRepresentationsEqual :: TypeEnv -> Type -> Type -> Bool
-runtimeRepresentationsEqual env left right =
+-- The caller gives the 'localEqualities' of the environment.
+runtimeRepresentationsEqual :: TypeEnv -> [(Type, Type)] -> Type -> Type -> Bool
+runtimeRepresentationsEqual env evidence left right =
   isRuntimeRepresentation left
     && isRuntimeRepresentation right
     && connected Set.empty left
@@ -1366,7 +1379,7 @@ runtimeRepresentationsEqual env left right =
       fmap (reduceType env) (typeOf env ty) == Just (TyCon (runtimeRepConstructor (tePrimPackage env)))
     equalities =
       [ (reduceType env first, reduceType env second)
-      | (first, second) <- localEqualities env,
+      | (first, second) <- evidence,
         isRuntimeRepresentation first,
         isRuntimeRepresentation second
       ]
@@ -1395,6 +1408,7 @@ localEqualities env =
   concat
     [ (left, right) : arrowEqualities left right <> variableKindEqualities left right
     | binderType <- Map.elems (teBinders env),
+      canBeEquality env binderType,
       TyEq left right <- [reduceType env binderType]
     ]
   where
@@ -1412,6 +1426,28 @@ localEqualities env =
     splitKinds (TyApp function1 argument1) (TyApp function2 argument2) =
       splitKinds function1 function2 <> splitKinds argument1 argument2
     splitKinds first second = [(first, second)]
+
+-- | Whether the reduction of a type can give an equality. The test reads
+-- only the head of the type and reduces nothing. A scope has many
+-- binders, and nearly all of them fail this test.
+canBeEquality :: TypeEnv -> Type -> Bool
+canBeEquality env ty =
+  case ty of
+    TyEq {} -> True
+    TyCon name -> canReduce name
+    TyApp function _ -> reducibleHead function
+    TyVar {} -> False
+    TyFun {} -> False
+    TyForAll {} -> False
+    TyLit {} -> False
+  where
+    canReduce name = Map.member name (teReducibleHeads env) || builtinFamilyName name
+    reducibleHead function =
+      case function of
+        TyApp inner _ -> reducibleHead inner
+        TyCon name -> canReduce name
+        TyForAll {} -> True
+        _ -> False
 
 -- | Which of the first @count@ parameters of a type constructor header
 -- are dependent: a later binder's kind or the result kind mentions them.

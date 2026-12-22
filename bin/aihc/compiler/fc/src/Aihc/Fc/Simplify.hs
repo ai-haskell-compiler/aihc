@@ -102,8 +102,8 @@ import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize,
 import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
-import Aihc.Fc.Views (Arg, castedSpine, collectSpine, exprMentions, exprMentionsAny, exprValueNames, functionArity, isConstructorName, maxLocalUnique)
+import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
+import Aihc.Fc.Views (Arg, castedSpine, collectSpine, exprMentions, exprMentionsAny, exprValueNames, exprValueNamesIn, functionArity, isConstructorName, maxLocalUnique)
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
@@ -120,7 +120,7 @@ import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
-import Data.Monoid (Sum)
+import Data.Monoid (Sum (..))
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
@@ -431,6 +431,44 @@ bodyParameters body = Map.fromList [(binderName binder, parameter binder) | bind
         }
       where
         name = binderName binder
+
+-- | Whether a body has a case on one of its value parameters, or a call
+-- of one with a value argument. This is the test of
+-- 'parameterScrutinised' and 'parameterCallArities' for all the
+-- parameters of 'bodyParameters', in one walk that stops at the first
+-- find.
+reducesParameter :: Expr -> Bool
+reducesParameter body = not (Set.null names) && go body
+  where
+    names = parameters Set.empty body
+    parameters !found expr =
+      case expr of
+        ExLam binder inner -> parameters (Set.insert (binderName binder) found) inner
+        ExTyLam _ inner -> parameters found inner
+        _ -> found
+    go expr = spine False expr
+    -- The walk goes through the casts of an application spine, and knows
+    -- whether the head has a value argument.
+    spine called expr =
+      case expr of
+        ExApp function argument -> spine True function || go argument
+        ExTyApp function _ -> spine called function
+        ExCast inner _ -> spine called inner
+        ExVar var -> called && Set.member var names
+        ExLam _ inner -> go inner
+        ExTyLam _ inner -> go inner
+        ExLet bind inner -> go (bindRhs bind) || go inner
+        ExRec binds inner -> any (go . bindRhs) binds || go inner
+        ExCase scrutinee _ alternatives -> isParameter scrutinee || go scrutinee || any (go . altRhs) alternatives
+        ExForeignCall _ _ arguments -> any go arguments
+        -- 'scrutinises' does not walk this expression.
+        ExAbsurd scrutinee _ -> any (\name -> any (>= 1) (callArgumentCounts name scrutinee)) names
+        ExLit {} -> False
+        ExCoercion {} -> False
+    isParameter expr =
+      case fst (peelCasts expr) of
+        ExVar var -> Set.member var names
+        _ -> False
 
 -- | Evaluate the lazy parts of a guidance, so that the threads that
 -- read it later do not evaluate it again.
@@ -910,8 +948,8 @@ simplifyExpr env0 expr =
             -- the application, which gives the first form again, and the
             -- rounds of the simplifier do not stop.
             | isLiftedBinder (spEnv env') binder,
-              onlyCalled (binderName binder) body,
-              isPartialWithWork env' rhs' = do
+              isPartialWithWork env' rhs',
+              onlyCalled (binderName binder) body = do
                 partial <- bindPartialArguments env' rhs'
                 maybe (keep env' rhs') (fields env') partial
             | otherwise = keep env' rhs'
@@ -964,7 +1002,7 @@ simplifyExpr env0 expr =
               && isLambdaHead rhs'
               && not (ignoresParameter rhs')
               && oneUse (occurrencesUnder True (spCredit env') (spInside env') bound body)
-              && not (usedInCoercion bound body)
+              && not (usedInCoercion (spEnv env') binder body)
               && not (letConstructorField bound body)
           -- A function that ignores its parameter. 'mkLet' gives each of
           -- its calls a literal argument.
@@ -1157,22 +1195,33 @@ isLambdaHead expr =
 -- every earlier value, so each value held twice doubles every closure.
 readFieldsInside :: Simpl -> Expr -> SimplM Expr
 readFieldsInside env body0
-  | Map.null (spLocals env) = pure body0
-  | otherwise = fst <$> foldM readFields (body0, used0) (List.sortOn (lexicalNameKey . fst) (Map.toList candidates))
+  | null readable = pure body0
+  | otherwise = fst <$> foldM readFields (body0, used0) (List.sortOn (lexicalNameKey . (\(name, _, _, _) -> name)) candidates)
   where
-    used0 = exprValueNames body0
+    -- The known constructors whose fields are variables. Only these can
+    -- give a read. Most lambdas have none in scope, and then no walk of
+    -- the body is necessary.
+    readable =
+      [ (name, con, args, fields)
+      | (name, application) <- Map.toList (spLocals env),
+        (ExVar con, args) <- [collectSpine application],
+        isConstructorName con,
+        Just fields@(_ : _) <- [mapM fieldVariable (rights args)],
+        name `notElem` fields
+      ]
+    -- The names that decide a read: each constructor and its fields. The
+    -- walks of the body find only these names.
+    deciding = Set.fromList (concat [name : fields | (name, _, _, fields) <- readable])
+    usedNames = exprValueNamesIn deciding
+    used0 = usedNames body0
     -- A read adds only fresh names. Thus, it cannot add a local candidate
     -- that the original body did not use. Keep the original name order.
-    candidates = Map.restrictKeys (spLocals env) used0
+    candidates = [candidate | candidate@(name, _, _, _) <- readable, Set.member name used0]
     -- The names of the body change only when a read is added, so the set
     -- is computed again only then.
-    readFields (body, used) (name, application)
+    readFields (body, used) (name, con, args, fields)
       | Set.member name used,
-        (ExVar con, args) <- collectSpine application,
-        isConstructorName con,
-        Just fields <- mapM fieldVariable (rights args),
         any (`Set.member` used) fields,
-        name `notElem` fields,
         Just (fieldTypes, conResult) <- constructorFields (spEnv env) con (lefts args),
         length fieldTypes == length fields,
         isLiftedType (spEnv env) conResult = do
@@ -1181,7 +1230,7 @@ readFieldsInside env body0
           let renamed = substExpr (Map.fromList (zip fields (map ExVar fresh))) body
               binders = zipWith Binder fresh fieldTypes
               result = ExCase (ExVar name) (Just (Binder binder conResult)) (Alt (AltData con) [] binders renamed NE.:| [])
-          pure (result, exprValueNames result)
+          pure (result, usedNames result)
       | otherwise = pure (body, used)
     fieldVariable argument =
       case argument of
@@ -2543,7 +2592,7 @@ estimateGrowth env name candidate args reduction = do
       -- A consumed function: no let, and at its one call the lambdas it
       -- lands on go with the call, its head and its arguments. The lets
       -- around a function float out of it, see 'floatValueLets'.
-      | (arity, _) <- movableArity (spArity (spFixed env)) (underLets argument),
+      | (arity, _) <- movableArity (`Map.lookup` spArity (spFixed env)) (underLets argument),
         arity > 0,
         let parameter = parameterGuidance candidate binder,
         parameterUsedOnce parameter,
@@ -2777,7 +2826,7 @@ givesCalledFunction env candidate args =
     [ True
     | (binder, argument) <- valueArguments (candidateBody candidate) args,
       -- A let around a function floats out of it, see 'floatValueLets'.
-      valueArity (spArity (spFixed env)) (underLets argument) > 0,
+      valueArity (`Map.lookup` spArity (spFixed env)) (underLets argument) > 0,
       any (>= 1) (parameterCallArities (parameterGuidance candidate binder))
     ]
 
@@ -2933,7 +2982,7 @@ siteReduction env candidate args =
       case argument of
         ExLam {} -> True
         ExTyLam _ body -> knownFunction (fst (peelCasts body))
-        _ -> valueArity (spArity (spFixed env)) argument > 0
+        _ -> valueArity (`Map.lookup` spArity (spFixed env)) argument > 0
 
 -- | How an argument is known at a site. See 'Reduction'.
 knownArgument :: Simpl -> Expr -> Reduction
@@ -3064,7 +3113,7 @@ withLocalPartial binder rhs env
     (ExVar _, arguments) <- collectSpine rhs,
     any isRight arguments,
     all (either (const True) plain) arguments,
-    valueArity (spLocalArities env `Map.union` spArity (spFixed env)) rhs > 0 =
+    valueArity (arityInScope env) rhs > 0 =
       env {spLocalPartials = Map.insert (binderName binder) rhs (spLocalPartials env)}
   | otherwise = env
   where
@@ -3072,6 +3121,11 @@ withLocalPartial binder rhs env
       ExVar {} -> True
       ExLit {} -> True
       _ -> isLiteralConstructor argument
+
+-- | The arity of a function in scope, a local function first. The union
+-- of the two maps would cost a new map for each question.
+arityInScope :: Simpl -> Name -> Maybe Int
+arityInScope env name = Map.lookup name (spLocalArities env) <|> Map.lookup name (spArity (spFixed env))
 
 -- | Record the arity of each binding of a lifted lambda as a local
 -- function. See 'spLocalArities'.
@@ -3158,7 +3212,7 @@ localCandidateEnv env binder rhs body
     -- The guidance walks the whole body for its size. Only a candidate
     -- needs it, so the tests below do not read it.
     guidance = candidateGuidance (spEnv env) (spArity (spFixed env)) rhs
-    reducing = any (\parameter -> parameterScrutinised parameter || any (>= 1) (parameterCallArities parameter)) (bodyParameters rhs)
+    reducing = reducesParameter rhs
     tiny = exprSizeAtMost (spEnv env) tinyLocalSize (underLambdas rhs)
 
 -- | The largest body of a local function that is a candidate at each site.
@@ -4050,7 +4104,7 @@ moveArguments env binds body
       isLiftedBinder (spEnv env) (bindBinder bind)
         && not (isStrictBinder (spEnv env) (bindBinder bind))
         && oneUse (occurrencesUnder True (spCredit env) (spInside env) name body)
-        && not (usedInCoercion name body)
+        && not (usedInCoercion (spEnv env) (bindBinder bind) body)
         && not (letConstructorField name body)
       where
         name = binderName (bindBinder bind)
@@ -4102,8 +4156,8 @@ floatStrictArgument env headExpr args =
       | any (either (const False) isChain) args,
         Just headType <- exprType (spEnv env) headExpr,
         Just evaluated <- evaluatedArguments name headType,
-        (before, (_, Right argument) : after) <- break (\(strict, arg) -> strict && either (const False) isChain arg) (zip evaluated args),
-        all (\(strict, arg) -> not strict || either (const True) (\value -> isTrivial value || isValue env value) arg) before -> do
+        (before, (_, Right argument) : after) <- break (\(strict, arg) -> either (const False) isChain arg && strict) (zip evaluated args),
+        all (\(strict, arg) -> either (const True) (\value -> isTrivial value || isValue env value) arg || not strict) before -> do
           chain <- freshenExpr argument
           Just <$> floatChain env chain (\env' tailExpr -> rebuildApp env' headExpr (map snd before <> (Right tailExpr : map snd after)))
     _ -> pure Nothing
@@ -4139,11 +4193,17 @@ floatStrictArgument env headExpr args =
       case remaining of
         [] -> Just []
         Left argument : rest -> do
-          (binder, inner) <- viewForAll (spEnv env) ty
+          (binder, inner) <- quantified ty
           (Nothing :) <$> argumentTypes (substType (binderName binder) argument inner) rest
         Right _ : rest -> do
           (_, _, argument, result) <- viewFun (spEnv env) ty
           (Just argument :) <$> argumentTypes result rest
+    -- Only the representation of an argument type is read, so the body of
+    -- a quantified type needs no reduction here.
+    quantified ty =
+      case ty of
+        TyForAll binder inner -> Just (binder, inner)
+        _ -> viewForAll (spEnv env) ty
 
 -- | Whether an argument type has a known representation that is not
 -- lifted. A representation variable can stand for a lifted one.
@@ -4590,7 +4650,7 @@ callDiscount env candidate args =
     * length
       [ ()
       | (binder, argument) <- valueArguments (candidateBody candidate) args,
-        valueArity (spArity (spFixed env)) argument > 0,
+        valueArity (`Map.lookup` spArity (spFixed env)) argument > 0,
         any (>= 1) (parameterCallArities (parameterGuidance candidate binder))
       ]
 
@@ -4923,14 +4983,18 @@ unused name = not . occurs
         ExRec binds body -> any (occurs . bindRhs) binds || occurs body
         ExCase scrutinee _ alternatives -> occurs scrutinee || any (occurs . altRhs) alternatives
         ExAbsurd scrutinee _ -> occurs scrutinee
-        ExCast body coercion -> occurs body || name `elem` coercionVariables coercion
-        ExCoercion coercion -> name `elem` coercionVariables coercion
+        ExCast body coercion -> occurs body || coercionMentions name coercion
+        ExCoercion coercion -> coercionMentions name coercion
         ExForeignCall _ _ arguments -> any occurs arguments
 
--- | Whether the name occurs in a coercion of the expression.
-usedInCoercion :: Name -> Expr -> Bool
-usedInCoercion name = go
+-- | Whether the binder occurs in a coercion of the expression.
+--
+-- A coercion variable has an equality type. Nearly all binders have
+-- another type, and the function then does not walk the expression.
+usedInCoercion :: TypeEnv -> Binder -> Expr -> Bool
+usedInCoercion env binder body = canBeEquality env (binderType binder) && go body
   where
+    name = binderName binder
     go expr =
       case expr of
         ExVar {} -> False
@@ -4943,8 +5007,8 @@ usedInCoercion name = go
         ExRec binds body -> any (go . bindRhs) binds || go body
         ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
         ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body coercion -> go body || name `elem` coercionVariables coercion
-        ExCoercion coercion -> name `elem` coercionVariables coercion
+        ExCast body coercion -> go body || coercionMentions name coercion
+        ExCoercion coercion -> coercionMentions name coercion
         ExForeignCall _ _ arguments -> any go arguments
 
 -- | Whether a substitution can put the expression in a coercion: a
@@ -4967,7 +5031,7 @@ coercionValue expr =
 -- saturated call of a known function allocates nothing whatever casts
 -- stand between the two, while a lambda that a cast keeps from its
 -- arguments still needs its closure.
-valueArity :: Map Name Int -> Expr -> Int
+valueArity :: (Name -> Maybe Int) -> Expr -> Int
 valueArity arities expr =
   case expr of
     ExLam _ body -> 1 + valueArity arities body
@@ -4976,7 +5040,7 @@ valueArity arities expr =
       case castedSpine expr of
         (ExVar name, args)
           | not (isConstructorName name),
-            Just arity <- Map.lookup name arities,
+            Just arity <- arities name,
             given <- length [() | Right _ <- args],
             given < arity,
             all (either (const True) isAtomArgument) args ->
@@ -4990,7 +5054,7 @@ valueArity arities expr =
 -- The move is permitted only when the call casts the name back, see
 -- 'castedBackUses'. Then 'mkCast' cancels the two casts at the call, and
 -- the lambda lands on its arguments.
-movableArity :: Map Name Int -> Expr -> (Int, Maybe Coercion)
+movableArity :: (Name -> Maybe Int) -> Expr -> (Int, Maybe Coercion)
 movableArity arities expr =
   case expr of
     ExCast inner coercion
@@ -5035,7 +5099,7 @@ floatValueLets :: Simpl -> Expr -> Maybe ([Bind], Expr)
 floatValueLets env expr =
   case peelLiftedLets expr of
     (binds@(_ : _), inner)
-      | fst (movableArity (spArity (spFixed env)) inner) > 0 -> Just (binds, inner)
+      | fst (movableArity (`Map.lookup` spArity (spFixed env)) inner) > 0 -> Just (binds, inner)
     _ -> Nothing
   where
     peelLiftedLets e =
@@ -5077,7 +5141,7 @@ onlyCalled name expr = go NoCall expr == SomeCalls
             ExForeignCall _ _ arguments -> List.foldl' go uses arguments
             ExAbsurd scrutinee _ -> go uses scrutinee
     inCoercion uses coercion
-      | name `elem` coercionVariables coercion = OtherUse
+      | coercionMentions name coercion = OtherUse
       | otherwise = uses
 
 -- | The uses of a name that 'onlyCalled' has found so far.
@@ -5172,7 +5236,7 @@ mkLet env bind body
   -- a coercion cannot take another right-hand side, so the binding stays.
   -- A merge of alternatives binds a coercion to a case on the scrutinee.
   | not (coercionValue rhs),
-    usedInCoercion name body =
+    usedInCoercion (spEnv env) binder body =
       pure (ExLet bind body)
   | isTrivial rhs = simplifyExpr env (substExpr (Map.singleton name rhs) body)
   -- A let whose body is its own binder is its right-hand side. This is
@@ -5298,7 +5362,7 @@ mkLet env bind body
   -- reach keeps the binding.
   | lifted,
     Occurrences 1 True <- uses,
-    (arity, cast) <- movableArity (spLocalArities env `Map.union` spArity (spFixed env)) rhs,
+    (arity, cast) <- movableArity (arityInScope env) rhs,
     arity > 0,
     saturatedCalls name 1 body == 1,
     maybe True (\coercion -> castedBackUses (spEnv env) name coercion body == 1) cast = do
@@ -5661,9 +5725,7 @@ sinkGroupWith mode rhsNames binds wrap = moved . sink
         -- the group in its right-hand sides, so the body after it uses
         -- the group too.
         ExLet inner rest
-          | safeBinder (bindBinder inner),
-            not rhsUses ->
-              Sink expr (sinkUses after) (sinkAvoids after) (ExLet inner `first` sinkMoved after)
+          | not rhsUses -> pass (safeBinder (bindBinder inner)) (ExLet inner) expr after
           | mode `elem` [EveryUseAndJoin, EveryAlternativeAndJoin],
             safeBinder (bindBinder inner),
             Just parameters <- joinParameters inner rest,
@@ -5674,9 +5736,7 @@ sinkGroupWith mode rhsNames binds wrap = moved . sink
             rhsUses = uses (bindRhs inner)
             after = sink rest
         ExRec inners rest
-          | all (safeBinder . bindBinder) inners,
-            not rhsUses ->
-              Sink expr (sinkUses after) (sinkAvoids after) (ExRec inners `first` sinkMoved after)
+          | not rhsUses -> pass (all (safeBinder . bindBinder) inners) (ExRec inners) expr after
           | otherwise -> Sink expr (rhsUses || sinkUses after) False (wrap expr, False)
           where
             rhsUses = any (uses . bindRhs) inners
@@ -5686,18 +5746,35 @@ sinkGroupWith mode rhsNames binds wrap = moved . sink
               found = fmap (sink . altRhs) alternatives
               -- Whether the group can enter the case.
               movable =
-                all safeBinder binder
-                  && not scrutineeUses
+                not scrutineeUses
+                  && ( case mode of
+                         EveryAlternative -> any avoids found
+                         OneAlternative -> exactlyOne sinkUses (NE.toList found)
+                         EveryUse -> True
+                         EveryUseAndJoin -> True
+                         EveryAlternativeAndJoin -> any avoids found
+                     )
+                  && all safeBinder binder
                   && all (all safeBinder . altBinders) alternatives
-                  && case mode of
-                    EveryAlternative -> any avoids found
-                    OneAlternative -> length (filter sinkUses (NE.toList found)) == 1
-                    EveryUse -> True
-                    EveryUseAndJoin -> True
-                    EveryAlternativeAndJoin -> any avoids found
               entered = ExCase scrutinee binder (NE.zipWith (\alternative part -> alternative {altRhs = fst (moved part)}) alternatives found)
            in Sink expr (scrutineeUses || any sinkUses found) movable (if movable then (entered, True) else (wrap expr, False))
         _ -> Sink expr (uses expr) False (wrap expr, False)
+    -- A let or a recursive group that does not use the group. The group
+    -- passes it when its binders are safe.
+    --
+    -- The test of the binders needs the names of the right-hand sides of
+    -- the group, and those names need a walk. Most groups enter no case,
+    -- and the test then comes too late to be necessary. Thus each result
+    -- reads the test last. The test of the binders of a case is the last
+    -- one for the same reason.
+    pass safe rebuild expr after =
+      Sink
+        expr
+        (sinkUses after)
+        (sinkAvoids after && safe)
+        ( if safe then rebuild (fst (sinkMoved after)) else wrap expr,
+          snd (sinkMoved after) && safe
+        )
     -- Whether a path through the expression does not use the group.
     avoids found = not (sinkUses found) || sinkAvoids found
     -- The body of a join point gets the group, under its parameters.
@@ -5705,6 +5782,14 @@ sinkGroupWith mode rhsNames binds wrap = moved . sink
       case expr of
         ExLam parameter inner -> ExLam parameter (intoJoin inner)
         _ -> fst (moved (sink expr))
+
+-- | Whether one element of a list passes the test, and no other. The
+-- test stops at the second element that passes.
+exactlyOne :: (a -> Bool) -> [a] -> Bool
+exactlyOne test elements =
+  case dropWhile (not . test) elements of
+    [] -> False
+    _ : rest -> not (any test rest)
 
 -- | What 'sinkGroupWith' finds in an expression.
 data Sink = Sink
@@ -5845,7 +5930,7 @@ data Pushed = Pushed
 -- The forms are tried in this sequence:
 --
 -- 1. The shared form, in which the large join points stay and the join
---    points that give a known result are copied ('planJoins'). It must
+--    points that give a known result are copied ('keptJoins'). It must
 --    select at least one outer alternative in a way that removes work,
 --    and it must not be larger than the case of a case.
 --
@@ -5866,7 +5951,8 @@ caseOfCase env scrutinee binder alternatives onTaken = do
   pushed <- caseOfCaseRaw env scrutinee binder alternatives
   case pushed of
     Nothing -> pure Nothing
-    Just copied -> do
+    Just found -> do
+      let copied = planJoins env found
       shared <- sharedForm True copied
       case shared of
         Just (pushed', typed) -> Just <$> takePushed pushed' typed
@@ -5875,11 +5961,11 @@ caseOfCase env scrutinee binder alternatives onTaken = do
           -- tails. It copies no large join point: the case of a case
           -- shares its alternatives as it is.
           accepted <-
-            if pushedSelected copied > 0 || Map.null (snd (planJoins False env copied))
-              then acceptGrowth env (pushedGrowth env (pushedJoins copied) copied)
+            if pushedSelected found > 0 || Map.null (keptJoins False copied)
+              then acceptGrowth env (plannedGrowth Map.empty copied)
               else pure False
           if accepted
-            then Just <$> takePushed copied Map.empty
+            then Just <$> takePushed found Map.empty
             else do
               -- The copies are too large. The join points that give a
               -- known result stay as well: the case of a case would
@@ -5889,27 +5975,27 @@ caseOfCase env scrutinee binder alternatives onTaken = do
   where
     -- The push with the join points that stay, and the type of each one,
     -- when it does not grow.
-    sharedForm copyKnown pushed
+    sharedForm copyKnown plan
       | Map.null kept = pure Nothing
       | isNothing binder,
         any ((== 0) . functionArity) (Map.elems kept),
         Just scrutineeType <- exprType (spEnv env) scrutinee = do
           name <- freshLocal (Name "_scrut" SortValue (OriginLocal (Unique 0)))
           repushed <- caseOfCaseRaw env scrutinee (Just (Binder name scrutineeType)) alternatives
-          pure (repushed >>= typedJoins copyKnown)
-      | otherwise = pure (typedJoins copyKnown pushed)
+          pure (repushed >>= \again -> let plan' = planJoins env again in typedJoins (keptJoins copyKnown plan') plan')
+      | otherwise = pure (typedJoins kept plan)
       where
-        kept = snd (planJoins copyKnown env pushed)
-    typedJoins copyKnown pushed
+        kept = keptJoins copyKnown plan
+    typedJoins kept plan
       | not (Map.null typed),
-        pushedSelected pushed > 0,
-        pushedGrowth env (Map.difference (pushedJoins pushed) typed) pushed <= 0 =
-          Just (pushed, typed)
+        pushedSelected (planPushed plan) > 0,
+        plannedGrowth typed plan <= 0 =
+          Just (planPushed plan, typed)
       | otherwise = Nothing
       where
         -- A join point that binds nothing, or whose type is not known, is
         -- copied after all.
-        typed = Map.mapMaybe (\rhs -> if functionArity rhs > 0 then exprType (spEnv env) rhs else Nothing) (snd (planJoins copyKnown env pushed))
+        typed = Map.mapMaybe (\rhs -> if functionArity rhs > 0 then exprType (spEnv env) rhs else Nothing) kept
     takePushed pushed typed = do
       onTaken
       let kept = Map.intersection (pushedJoins pushed) typed
@@ -5999,26 +6085,68 @@ strictFieldVariables env = go
         ExCast inner _ -> peelCast inner
         _ -> value
 
--- | The join points of a pushed case that are copied into their uses, and
--- the ones that stay. A join point stays when the inner tails use it more
--- than once, its body is larger than 'joinSmallSize', and its copies
--- would add more than 'joinCopyLimit'. A small body, such as a boxed
--- result, is copied: a copy costs little, and a case around a call can
--- select its constructor. With the flag, a join point that gives a known
--- result is copied too ('knownResult').
-planJoins :: Bool -> Simpl -> Pushed -> (Map Name Expr, Map Name Expr)
-planJoins copyKnown env pushed = Map.partitionWithKey copied (pushedJoins pushed)
+-- | A pushed case with the facts that decide its join points. The forms of
+-- 'caseOfCase' ask for the same facts, and each fact walks the pushed
+-- case or a join point. Thus the plan keeps each fact, and each fact is
+-- computed when the first form needs it.
+data JoinPlan = JoinPlan
+  { planPushed :: !Pushed,
+    -- | The growth of the small forms, without the copies of the join
+    -- points.
+    planSmallGrowth :: Int,
+    planFacts :: !(Map Name JoinFacts)
+  }
+
+-- | The facts of one join point of a pushed case.
+data JoinFacts = JoinFacts
+  { joinRhs :: !Expr,
+    -- | The number of its uses in the inner tails.
+    joinUses :: !Int,
+    -- | What its copies add. See 'joinCopyGrowth'.
+    joinGrowth :: Int,
+    -- | Whether its copies are cheap: the inner tails use it at most
+    -- once, its body is not larger than 'joinSmallSize', or its copies
+    -- add at most 'joinCopyLimit'.
+    joinCheap :: Bool,
+    -- | Whether its body gives a known result. See 'knownResult'.
+    joinKnown :: Bool
+  }
+
+-- | The plan of the join points of a pushed case.
+planJoins :: Simpl -> Pushed -> JoinPlan
+planJoins env pushed =
+  JoinPlan
+    { planPushed = pushed,
+      planSmallGrowth = expandedSize env (pushedSmall pushed) - expandedSize env (pushedFallback pushed),
+      planFacts = LazyMap.mapWithKey facts (pushedJoins pushed)
+    }
   where
-    copied name rhs =
-      case occurrences name (pushedSmall pushed) of
-        Occurrences uses _ ->
-          let body = snd (lambdaBody rhs)
-              size = expandedSize env body
-           in uses <= 1 || size <= joinSmallSize || joinCopyGrowth env name rhs (pushedSmall pushed) <= joinCopyLimit || (copyKnown && knownResult env body)
-    lambdaBody expr =
+    -- One walk counts the uses of all the join points. A case with many
+    -- alternatives has as many join points.
+    counts = useCounts (Map.keysSet (pushedJoins pushed)) (pushedSmall pushed)
+    facts name rhs =
+      let Sum uses = MonoidMap.get name counts
+          body = joinBody rhs
+          growth = joinCopyGrowth env name rhs (pushedSmall pushed)
+       in JoinFacts
+            { joinRhs = rhs,
+              joinUses = uses,
+              joinGrowth = growth,
+              joinCheap = uses <= 1 || expandedSize env body <= joinSmallSize || growth <= joinCopyLimit,
+              joinKnown = knownResult env body
+            }
+    joinBody expr =
       case expr of
-        ExLam named body -> first (named :) (lambdaBody body)
-        _ -> ([], expr)
+        ExLam _ body -> joinBody body
+        _ -> expr
+
+-- | The join points of a pushed case that stay. The other ones are copied
+-- into their uses. A join point stays when its copies are not cheap. A
+-- small body, such as a boxed result, is copied: a copy costs little, and
+-- a case around a call can select its constructor. With the flag, a join
+-- point that gives a known result is copied too ('knownResult').
+keptJoins :: Bool -> JoinPlan -> Map Name Expr
+keptJoins copyKnown plan = Map.mapMaybe (\facts -> if joinCheap facts || (copyKnown && joinKnown facts) then Nothing else Just (joinRhs facts)) (planFacts plan)
 
 -- | Whether every tail of the body of a join point builds a known heap
 -- constructor or a literal. A context around a call cannot take such a
@@ -6054,18 +6182,12 @@ joinCopyLimit = 20
 
 -- | The growth of taking a pushed case: the small forms compared, plus
 -- the copies of a join point that the inner tails use more than once,
--- minus one that they do not use at all. Only the given join points are
--- copied. Each other join point stays once, as it was in the alternative.
-pushedGrowth :: Simpl -> Map Name Expr -> Pushed -> Int
-pushedGrowth env copied pushed =
-  expandedSize env (pushedSmall pushed)
-    - expandedSize env (pushedFallback pushed)
-    + sum
-      [ joinCopyGrowth env name rhs (pushedSmall pushed)
-      | (name, rhs) <- Map.toList copied,
-        Occurrences uses _ <- [occurrences name (pushedSmall pushed)],
-        uses /= 1
-      ]
+-- minus one that they do not use at all. The given join points are not
+-- copied. Each of them stays once, as it was in the alternative.
+plannedGrowth :: Map Name kept -> JoinPlan -> Int
+plannedGrowth kept plan =
+  planSmallGrowth plan
+    + sum [joinGrowth facts | (name, facts) <- Map.toList (planFacts plan), Map.notMember name kept, joinUses facts /= 1]
 
 -- | What the copies of a join point at its calls add over the one body it
 -- has in the case of a case. A call that gives a known constructor to a
@@ -7597,7 +7719,7 @@ isPartialApplication env expr =
   case collectSpine expr of
     (ExVar function, args)
       | not (isConstructorName function),
-        Just arity <- Map.lookup function (spLocalArities env `Map.union` spArity (spFixed env)),
+        Just arity <- arityInScope env function,
         given <- length (rights args),
         given > 0 ->
           given < arity
@@ -7611,7 +7733,7 @@ isPartialWithWork env expr =
   case collectSpine (afterLets expr) of
     (ExVar function, args)
       | not (isConstructorName function),
-        Just arity <- Map.lookup function (spLocalArities env `Map.union` spArity (spFixed env)),
+        Just arity <- arityInScope env function,
         given <- length (rights args),
         given > 0,
         given < arity ->
@@ -8230,6 +8352,26 @@ topCallAritiesFrom escaping uses =
 -- | The values that the rewrite rules of a program name.
 ruleValueNames :: [Decl] -> Set Name
 ruleValueNames decls = Set.unions [exprValueNames (ruleLhs rule) <> exprValueNames (ruleRhs rule) | DeclRule rule <- decls]
+
+-- | Whether the variables of a coercion include the name. The walk makes
+-- no list of the variables.
+coercionMentions :: Name -> Coercion -> Bool
+coercionMentions name = go
+  where
+    go coercion =
+      case coercion of
+        CoVar var -> var == name
+        CoRefl {} -> False
+        CoSym inner -> go inner
+        CoTrans left right -> go left || go right
+        CoApp left right -> go left || go right
+        CoFun left right -> go left || go right
+        CoForAll _ body -> go body
+        CoNth _ inner -> go inner
+        CoLeft inner -> go inner
+        CoRight inner -> go inner
+        CoTyConApp _ inners -> any go inners
+        CoAxiom {} -> False
 
 coercionVariables :: Coercion -> [Name]
 coercionVariables coercion =
