@@ -1,6 +1,8 @@
 module Aihc.Cli
   ( main,
+    mainWith,
     runCommand,
+    buildConfigChange,
   )
 where
 
@@ -24,15 +26,22 @@ import Aihc.Hackage.Package (showVersion, unPackageName)
 import Aihc.Version (aihcVersion)
 import Control.Concurrent (myThreadId, throwTo)
 import Control.Exception (Exception (..), IOException, asyncExceptionFromException, asyncExceptionToException, displayException, handle, try)
-import Control.Monad (forM_, void)
+import Control.Monad (forM_, join, void)
+import Options.Applicative (Parser, empty)
 import System.Exit (ExitCode (..), exitFailure, exitWith)
 import System.IO (hPutStrLn, stderr)
 import System.Posix.Signals (Handler (..), installHandler, sigTERM)
 
 main :: IO ()
-main = handle (\Terminated -> exitWith (ExitFailure 143)) $ do
+main = mainWith empty
+
+-- | 'main' with more commands. An executable that has more commands than
+-- the library gives the parser of these commands. The parser gives the
+-- action of the command.
+mainWith :: Parser (IO ()) -> IO ()
+mainWith commands = handle (\Terminated -> exitWith (ExitFailure 143)) $ do
   stopOnTerminate
-  result <- try (parseCommandIO >>= runCommand) :: IO (Either IOException ())
+  result <- try (join (parseCommandIO commands runCommand)) :: IO (Either IOException ())
   case result of
     Right () -> pure ()
     Left err -> do
@@ -62,9 +71,8 @@ instance Exception Terminated where
 
 runCommand :: Command -> IO ()
 runCommand (CmdBuild splices warnings hsc2hs opts) = do
-  locator <- hsc2hsLocator hsc2hs (planOffline (buildPlanOptions opts))
-  warnNativeSplices (spliceNativePackages splices)
-  runBuildWith (withBuildTools (withHsc2hs locator . withWarningOptions warnings . withSpliceOptions splices)) opts
+  change <- buildConfigChange splices warnings hsc2hs opts
+  runBuildWith change opts
 runCommand (CmdCache opts) = runCache opts
 runCommand (CmdCoverage opts) = runCoverage opts
 runCommand (CmdInstall splices warnings hsc2hs opts) = do
@@ -79,9 +87,8 @@ runCommand (CmdLinkExe opts) = runLinkExe opts
 runCommand (CmdPlan opts) = runPlan opts
 runCommand (CmdRepl opts) = runReplWith (withBuildTools withSandboxedSplices) opts
 runCommand (CmdRun splices warnings hsc2hs opts) = do
-  locator <- hsc2hsLocator hsc2hs (planOffline (buildPlanOptions (runBuildOptions opts)))
-  warnNativeSplices (spliceNativePackages splices)
-  runRun (show splices <> show warnings <> show hsc2hs) (withBuildTools (withHsc2hs locator . withWarningOptions warnings . withSpliceOptions splices)) opts
+  change <- buildConfigChange splices warnings hsc2hs (runBuildOptions opts)
+  runRun (show splices <> show warnings <> show hsc2hs) change opts
 runCommand CmdVersion = do
   identity <- compilerBuildIdentity
   putStrLn ("aihc " <> aihcVersion)
@@ -90,6 +97,14 @@ runCommand (CmdTest splices warnings hsc2hs opts) = do
   locator <- hsc2hsLocator hsc2hs (planOffline (testPlanOptions opts))
   warnNativeSplices (spliceNativePackages splices)
   runTest (withBuildTools (withHsc2hs locator . withWarningOptions warnings . withSpliceOptions splices)) opts
+
+-- | The change of the compile config that the options of a build command
+-- ask for. The function also warns of splices that have no sandbox.
+buildConfigChange :: SpliceOptions -> WarningOptions -> Maybe Hsc2hsSource -> BuildOptions -> IO (ModuleCompileConfig -> ModuleCompileConfig)
+buildConfigChange splices warnings hsc2hs opts = do
+  locator <- hsc2hsLocator hsc2hs (planOffline (buildPlanOptions opts))
+  warnNativeSplices (spliceNativePackages splices)
+  pure (withBuildTools (withHsc2hs locator . withWarningOptions warnings . withSpliceOptions splices))
 
 -- | Give the warning flags of the command line to the build.
 withWarningOptions :: WarningOptions -> ModuleCompileConfig -> ModuleCompileConfig

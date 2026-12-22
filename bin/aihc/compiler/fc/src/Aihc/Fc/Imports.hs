@@ -23,6 +23,7 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf
   ( TypeEnv (..),
     emptyTypeEnv,
+    familyAxioms,
     typeEnvFromProgram,
     typeHead,
     unionTypeEnv,
@@ -224,7 +225,7 @@ referencesForName available name =
 -- the environment. A walk of all axioms for each name is quadratic.
 familyEquationNames :: TypeEnv -> Name -> References
 familyEquationNames available family =
-  Set.fromList (map axiomName (Map.findWithDefault [] family (teFamilyAxioms available)))
+  Set.fromList (map axiomName (maybe [] familyAxioms (Map.lookup family (teFamilyAxioms available))))
 
 importsForNames :: TypeEnv -> Set Name -> Imports
 importsForNames available names =
