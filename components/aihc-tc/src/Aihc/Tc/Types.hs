@@ -1654,7 +1654,37 @@ predShape predicate =
 -- Two applications of one type constructor that both have kind arguments
 -- must also have the same kind arguments.
 sameType :: TcType -> TcType -> Bool
-sameType left right = typeShape left == typeShape right && sameKindArguments left right
+sameType left right =
+  sameObject left right || (sameTypeShape left right && sameKindArguments left right)
+
+-- | Whether two types have one 'typeShape'. The walk allocates nothing.
+sameTypeShape :: TcType -> TcType -> Bool
+sameTypeShape left right =
+  sameObject left right
+    || case (left, right) of
+      (TcTyVar leftVariable, TcTyVar rightVariable) -> sameTyVar leftVariable rightVariable
+      (TcMetaTv leftUnique, TcMetaTv rightUnique) -> leftUnique == rightUnique
+      (TcTyConApp leftTyCon _ leftArguments, TcTyConApp rightTyCon _ rightArguments) ->
+        leftTyCon == rightTyCon && sameTypeShapes leftArguments rightArguments
+      (TcArrowTy, TcArrowTy) -> True
+      (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
+        sameTypeShape leftArgument rightArgument && sameTypeShape leftResult rightResult
+      (TcForAllTy leftVariable leftBody, TcForAllTy rightVariable rightBody) ->
+        sameTyVar leftVariable rightVariable && sameTypeShape leftBody rightBody
+      (TcQualTy leftPredicates leftBody, TcQualTy rightPredicates rightBody) ->
+        map predShape leftPredicates == map predShape rightPredicates && sameTypeShape leftBody rightBody
+      (TcAppTy leftFunction leftArgument, TcAppTy rightFunction rightArgument) ->
+        sameTypeShape leftFunction rightFunction && sameTypeShape leftArgument rightArgument
+      (TcTyLit leftLiteral, TcTyLit rightLiteral) -> leftLiteral == rightLiteral
+      _ -> False
+
+sameTypeShapes :: [TcType] -> [TcType] -> Bool
+sameTypeShapes left right =
+  case (left, right) of
+    ([], []) -> True
+    (leftFirst : leftRest, rightFirst : rightRest) ->
+      sameTypeShape leftFirst rightFirst && sameTypeShapes leftRest rightRest
+    _ -> False
 
 -- | Whether the kind arguments of two types with the same shape agree
 -- where both types have them. The walk allocates nothing.
