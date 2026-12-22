@@ -110,6 +110,13 @@ static int aihc_fuzz_open(const char *directory, const char *name, int flags) {
   return descriptor;
 }
 
+static struct itimerval aihc_fuzz_time(uint64_t milliseconds) {
+  struct itimerval time = {
+      .it_value = {.tv_sec = (time_t)(milliseconds / 1000),
+                   .tv_usec = (suseconds_t)(milliseconds % 1000 * 1000)}};
+  return time;
+}
+
 /* Stop the process with the signal after the time. */
 static void aihc_fuzz_limit(int timer, int number, uint64_t milliseconds) {
   sigset_t signals;
@@ -117,9 +124,7 @@ static void aihc_fuzz_limit(int timer, int number, uint64_t milliseconds) {
   sigaddset(&signals, number);
   signal(number, SIG_DFL);
   sigprocmask(SIG_UNBLOCK, &signals, NULL);
-  struct itimerval limit = {
-      .it_value = {.tv_sec = (time_t)(milliseconds / 1000),
-                   .tv_usec = (suseconds_t)(milliseconds % 1000 * 1000)}};
+  struct itimerval limit = aihc_fuzz_time(milliseconds);
   if (setitimer(timer, &limit, NULL) != 0) {
     aihc_fuzz_fail("cannot set the time limit");
   }
@@ -137,6 +142,42 @@ static void aihc_fuzz_child(int input, int output, uint64_t milliseconds) {
   /* The program must not see the variables of the server. */
   unsetenv("AIHC_FUZZ_DIRECTORY");
   unsetenv("AIHC_FUZZ_TIMEOUT_MS");
+}
+
+/* The current run, and a mark that the server stopped it. */
+static volatile sig_atomic_t aihc_fuzz_run;
+static volatile sig_atomic_t aihc_fuzz_stopped;
+
+static void aihc_fuzz_stop_run(int number) {
+  (void)number;
+  aihc_fuzz_stopped = 1;
+  kill((pid_t)aihc_fuzz_run, SIGKILL);
+}
+
+/* Wait for the run and give its wait status. A program can ignore the two
+   signals of its time limits. Thus the server stops a run that continues
+   after them. The status is then the status of a run that SIGALRM stopped. */
+static int aihc_fuzz_wait(pid_t child, uint64_t milliseconds) {
+  struct sigaction action = {.sa_handler = aihc_fuzz_stop_run};
+  sigemptyset(&action.sa_mask);
+  aihc_fuzz_run = (sig_atomic_t)child;
+  aihc_fuzz_stopped = 0;
+  if (sigaction(SIGALRM, &action, NULL) != 0) {
+    aihc_fuzz_fail("cannot set the time limit");
+  }
+  struct itimerval limit = aihc_fuzz_time(milliseconds);
+  struct itimerval none = {{0, 0}, {0, 0}};
+  int status = 0;
+  int timer = setitimer(ITIMER_REAL, &limit, NULL);
+  while (timer == 0 && waitpid(child, &status, 0) < 0) {
+    if (errno != EINTR) {
+      aihc_fuzz_fail("cannot wait for a run");
+    }
+  }
+  if (timer != 0 || setitimer(ITIMER_REAL, &none, NULL) != 0) {
+    aihc_fuzz_fail("cannot set the time limit");
+  }
+  return aihc_fuzz_stopped ? SIGALRM : status;
 }
 
 /* The server starts before main. Then the process has only one thread, so
@@ -181,11 +222,7 @@ __attribute__((constructor)) static void aihc_fuzz_server(void) {
       aihc_fuzz_child(input, output, milliseconds);
       return;
     }
-    while (waitpid(child, &status, 0) < 0) {
-      if (errno != EINTR) {
-        aihc_fuzz_fail("cannot wait for a run");
-      }
-    }
+    status = aihc_fuzz_wait(child, milliseconds * (AIHC_FUZZ_WAIT_FACTOR + 1));
     aihc_fuzz_write(replies, &status, sizeof(status));
   }
   _exit(0);
