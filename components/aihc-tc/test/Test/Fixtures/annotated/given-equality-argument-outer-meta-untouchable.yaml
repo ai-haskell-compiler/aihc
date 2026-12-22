@@ -1,0 +1,36 @@
+annotated:
+- |-
+  {-# LANGUAGE RankNTypes, GADTs #-}
+  module Test where
+  data T w x = T
+       │       └─ type: ∀ w x. T w x
+       └─ type: Type → Type → Type
+  withRefl :: T w x -> (w ~ x => r) -> r
+  withRefl t r = withRefl t r
+  │        │ │   └─ type: (w ~ x) ⇒ r
+  │        │ │   └─ type: r; evidence: given w ~ x
+  │        │ │   └─ type: T w x → ((w ~ x) ⇒ r) → r; type-args: w, x, r
+  │        │ └─ type: (w ~ x) ⇒ r
+  │        └─ type: T w x
+  └─ type: ∀ w x r. T w x → ((w ~ x) ⇒ r) → r
+  cast :: T w x -> x -> w
+  cast t v = case withRefl t v of r -> r
+  │    │ │   │    ││               └─ type: w
+  │    │ │   │    └─ type: T w x → ((w ~ x) ⇒ w) → w; type-args: w, x, w
+  │    │ │   │    └─ type: (w ~ x) ⇒ w
+  │    │ │   └─ type: w
+  │    │ └─ type: x
+  │    └─ type: T w x
+  └─ type: ∀ w x. T w x → x → w
+extensions: []
+modules:
+- |
+  {-# LANGUAGE RankNTypes, GADTs #-}
+  module Test where
+  data T w x = T
+  withRefl :: T w x -> (w ~ x => r) -> r
+  withRefl t r = withRefl t r
+  cast :: T w x -> x -> w
+  cast t v = case withRefl t v of r -> r
+reason: The argument of withRefl has the given w ~ x, thus it is an implication with a given equality, as in GHC. The result type r of the call is a meta variable of the enclosing scope, and it is untouchable in the argument. The case alternative then fixes r := w, and the given proves x ~ w. Before the fix, the argument fixed r := x, and cast failed with a type mismatch. Reduced from runEventWriterT in reflex Reflex.EventWriter.Base.
+status: pass
