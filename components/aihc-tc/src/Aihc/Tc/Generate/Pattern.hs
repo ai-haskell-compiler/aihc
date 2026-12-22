@@ -781,21 +781,39 @@ checkedOnly pat = mempty {pcPatterns = [pat]}
 checkedLiteral :: TcType -> Literal -> Literal
 checkedLiteral = LitTc
 
+-- | Check a list pattern. A given equality can make the scrutinee type
+-- different from the list type, as @X (G c)@ and @[Int]@ are with the given
+-- @c ~ 'Rn@ and the equation @X (G 'Rn) = [Int]@. The cast lets the
+-- desugarer match the scrutinee at the list type, as for a constructor
+-- pattern.
 checkListPattern :: Maybe SourceSpan -> [Pattern] -> TcType -> TcM PatternCheck
-checkListPattern sp items scrutTy =
+checkListPattern sp items scrutTy = do
+  (listTy, scrutCt, check) <- checkListItems sp items scrutTy
+  let listPattern = annotatePendingPatternAt sp (pendingAnnotation listTy [] [] []) (checkedPattern check)
+  pure check {pcPatterns = [PTc (PatternCast (pendingCast CastToRight listTy (ctEvVar scrutCt))) listPattern]}
+
+-- | Check the items of a list pattern. The result has the list type, the
+-- wanted equality between the scrutinee type and the list type, and the
+-- check. The checked pattern is a 'PList' without a wrapper.
+checkListItems :: Maybe SourceSpan -> [Pattern] -> TcType -> TcM (TcType, Ct, PatternCheck)
+checkListItems sp items scrutTy =
   case items of
     [] -> do
       (nilCon, scheme) <- listConstructorScheme tcWiringNilDataCon
       (nilTy, _typeArgs, predicates, skolems) <- instantiateConstructorPattern scrutTy scheme
       scrutCt <- wantedEq sp scrutTy nilTy
+      scrutWanted <- solveScrutineeEquality scrutTy scrutCt
       predicateGivens <- mapM (constructorGiven sp (tyConName nilCon)) predicates
       pure
-        mempty
-          { pcWantedCts = simpleWanted scrutCt,
-            pcGivenCts = predicateGivens,
-            pcSkolems = skolems,
-            pcPatterns = [PList Nothing []]
-          }
+        ( nilTy,
+          scrutCt,
+          mempty
+            { pcWantedCts = simpleWanteds scrutWanted,
+              pcGivenCts = predicateGivens,
+              pcSkolems = skolems,
+              pcPatterns = [PList Nothing []]
+            }
+        )
     item : rest -> do
       (consCon, scheme) <- listConstructorScheme tcWiringConsDataCon
       (consTy, _typeArgs, predicates, skolems) <- instantiateConstructorPattern scrutTy scheme
@@ -803,22 +821,25 @@ checkListPattern sp items scrutTy =
       case argumentTypes of
         [itemTy, tailTy] -> do
           scrutCt <- wantedEq sp scrutTy resultTy
+          scrutWanted <- solveScrutineeEquality scrutTy scrutCt
           itemCheck <- checkPattern sp item itemTy
-          tailCheck <- withEarlierPatternBindings (pcBindings itemCheck) (checkListPattern sp rest tailTy)
+          (_, _, tailCheck) <- withEarlierPatternBindings (pcBindings itemCheck) (checkListItems sp rest tailTy)
           predicateGivens <- mapM (constructorGiven sp (tyConName consCon)) predicates
           let nestedCheck = itemCheck <> tailCheck
               checkedTailItems = case checkedPattern tailCheck of
-                PSourceSpan _ (PList _ patterns) -> patterns
                 PList _ patterns -> patterns
                 _ -> rest
               checkedItems = checkedPattern itemCheck : checkedTailItems
           pure
-            nestedCheck
-              { pcWantedCts = simpleWanted scrutCt <> pcWantedCts nestedCheck,
-                pcGivenCts = predicateGivens <> pcGivenCts nestedCheck,
-                pcSkolems = skolems <> pcSkolems nestedCheck,
-                pcPatterns = [PList Nothing checkedItems]
-              }
+            ( resultTy,
+              scrutCt,
+              nestedCheck
+                { pcWantedCts = simpleWanteds scrutWanted <> pcWantedCts nestedCheck,
+                  pcGivenCts = predicateGivens <> pcGivenCts nestedCheck,
+                  pcSkolems = skolems <> pcSkolems nestedCheck,
+                  pcPatterns = [PList Nothing checkedItems]
+                }
+            )
         _ -> abortTc "the wired list cons constructor has an invalid arity"
 
 -- | The identity and the checked scheme of one wired list constructor.
@@ -977,8 +998,8 @@ checkOverloadedListPattern sp pat match items scrutTy = do
   listTy <- freshMetaTv
   let methodTy = TcFunTy scrutTy listTy
   (toList', methodCts) <- checkPatternMethod sp (listMatchToList match) methodTy methodTy
-  listCheck <- checkListPattern sp items listTy
-  let checkedItems = case peelPatternSourceSpan (checkedPattern listCheck) of
+  (_, _, listCheck) <- checkListItems sp items listTy
+  let checkedItems = case checkedPattern listCheck of
         PList _ patterns -> patterns
         _ -> items
       pat' = mapPatternBase (const (PList (Just match {listMatchToList = toList'}) checkedItems)) pat
@@ -1189,47 +1210,7 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
       -- count error causes no second error about the scrutinee type.
       (argTys, conResTy) <- splitConTy (max fieldCount patternCount) conTy
       scrutCt <- wantedEq sp scrutTy conResTy
-      -- The cast of the scrutinee to the constructor's result type comes
-      -- before the match, thus its proof must not use the givens of the
-      -- pattern. A scrutinee type with a type family application, as
-      -- @SymExpr B ('FloatTy p)@ in an instance method, reduces to the
-      -- result type. Solved in the branch, the proof can use the given
-      -- @'FloatTy p ~ 'FloatTy p1@ of the pattern, which the desugarer
-      -- does not have at the cast. Thus such an equality is solved now,
-      -- before the givens exist.
-      --
-      -- A scrutinee type that is a type variable gives no universal
-      -- arguments, thus the constructor has meta variables for them. With
-      -- the given @matrix ~ M P xl a@ and the scrutinee type @matrix@, only
-      -- that outer given proves @matrix ~ M t0 x0 a0@. It is also solved
-      -- now. In the branch, the givens of the pattern mention @t0@ and
-      -- @x0@, and the metas stay unsolved.
-      family <- isTypeFamilyTyCon
-      zonkedScrutTy <- zonkType scrutTy
-      let scrutineeIsTyVar = case zonkedScrutTy of
-            TcTyVar _ -> True
-            _ -> False
-      scrutWanted <-
-        if typeMentionsFamily family zonkedScrutTy
-          then do
-            result <- solveEquality scrutCt
-            pure $ case result of
-              EqSolved -> []
-              EqStuck stuck -> [stuck]
-              EqError err -> [err]
-          else
-            if scrutineeIsTyVar
-              then do
-                -- A given of an earlier pattern of the same match can
-                -- also prove the equality. That given is not in scope
-                -- yet, thus an equality that is not solved now stays a
-                -- wanted of the pattern, as before.
-                before <- getTcState
-                result <- solveEquality scrutCt
-                case result of
-                  EqSolved -> pure []
-                  _ -> [scrutCt] <$ putTcState before
-              else pure [scrutCt]
+      scrutWanted <- solveScrutineeEquality scrutTy scrutCt
       let Scheme inferred _ _ _ = scheme
           ForAll schemeTyVars _ schemeBody = scheme
           explicitTypeArguments = patternTypeArguments originalPat
@@ -1276,6 +1257,50 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
       abortTc ("resolved constructor is not an identifier binder: " <> show conName <> " resolved as " <> show target <> " with binder " <> show other)
     Nothing ->
       abortTc ("resolved constructor missing from type environment: " <> show conName <> " resolved as " <> show target)
+
+-- | Solve the equality between a scrutinee type and the result type of a
+-- constructor, if it must be solved before the givens of the pattern exist.
+-- The result has the constraints that stay wanted.
+--
+-- The cast of the scrutinee to the constructor's result type comes before
+-- the match, thus its proof must not use the givens of the pattern. A
+-- scrutinee type with a type family application, as @SymExpr B ('FloatTy
+-- p)@ in an instance method, reduces to the result type. Solved in the
+-- branch, the proof can use the given @'FloatTy p ~ 'FloatTy p1@ of the
+-- pattern, which the desugarer does not have at the cast. Thus such an
+-- equality is solved now, before the givens exist.
+--
+-- A scrutinee type that is a type variable gives no universal arguments,
+-- thus the constructor has meta variables for them. With the given @matrix
+-- ~ M P xl a@ and the scrutinee type @matrix@, only that outer given proves
+-- @matrix ~ M t0 x0 a0@. It is also solved now. In the branch, the givens
+-- of the pattern mention @t0@ and @x0@, and the metas stay unsolved.
+solveScrutineeEquality :: TcType -> Ct -> TcM [Ct]
+solveScrutineeEquality scrutTy scrutCt = do
+  family <- isTypeFamilyTyCon
+  zonkedScrutTy <- zonkType scrutTy
+  let scrutineeIsTyVar = case zonkedScrutTy of
+        TcTyVar _ -> True
+        _ -> False
+  if typeMentionsFamily family zonkedScrutTy
+    then do
+      result <- solveEquality scrutCt
+      pure $ case result of
+        EqSolved -> []
+        EqStuck stuck -> [stuck]
+        EqError err -> [err]
+    else
+      if scrutineeIsTyVar
+        then do
+          -- A given of an earlier pattern of the same match can also prove
+          -- the equality. That given is not in scope yet, thus an equality
+          -- that is not solved now stays a wanted of the pattern, as before.
+          before <- getTcState
+          result <- solveEquality scrutCt
+          case result of
+            EqSolved -> pure []
+            _ -> [scrutCt] <$ putTcState before
+        else pure [scrutCt]
 
 -- | Check a pattern synonym use. The required predicates are wanted at
 -- the use. The provided predicates are given to the branch. The annotation
