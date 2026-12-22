@@ -187,7 +187,8 @@ The scan of an entered chunk takes only the mark lock of its stack, which guards
 A growth of the nursery arena and every bridge collection also stop the other capabilities.
 With several capabilities, gen2 is global, so a survivor that ages into gen2 makes each later store into it an escape.
 A lazy list whose producer ages into gen2 then promotes each new cell.
-Thus a local collection keeps its survivors in gen1, and it copies gen1 when gen1 has doubled since the last copy.
+Thus a local collection keeps its survivors in gen1, and it copies gen1 only when gen1 is large enough.
+The limit is three times the size of gen1 after the last copy, and at least four nurseries.
 The referents of a frame also stay local, and the chunk takes the youngest generation that its frames name.
 Only an escape, a push, and a bridge collection move objects into gen2.
 With several capabilities, a bridge collection moves every young survivor into gen2.

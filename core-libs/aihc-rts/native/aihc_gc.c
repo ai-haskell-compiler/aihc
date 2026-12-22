@@ -5536,13 +5536,15 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
      that aged into gen2 would make every value that it later gets an
      escape: a lazy list that a thread produces then promotes each new
      cell. Thus gen1 keeps the local survivors, and a collection copies it
-     when it has also doubled since the last copy. */
+     when it has also grown by the gen1 factor since the last copy, and is
+     at least the minimum number of nurseries. */
   unsigned generation =
       capability->gen1_age >= capability->machine->gen1_collections ? 1 : 0;
   if (capability->machine->capability_count > 1) {
     uint64_t limit = capability->gen1_limit_bytes;
-    if (limit < capability->nursery_bytes) {
-      limit = capability->nursery_bytes;
+    uint64_t minimum = AIHC_GEN1_MINIMUM_NURSERIES * capability->nursery_bytes;
+    if (limit < minimum) {
+      limit = minimum;
     }
     if (capability->gen1.bytes < limit) {
       generation = 0;
@@ -5740,8 +5742,9 @@ static void aihc_collect_finish_heaps(AihcGcContext *context,
     }
   }
   if (keep_local && collected == 1) {
-    only->gen1_limit_bytes =
-        only->gen1.bytes > UINT64_MAX / 2 ? UINT64_MAX : 2 * only->gen1.bytes;
+    only->gen1_limit_bytes = only->gen1.bytes > UINT64_MAX / AIHC_GEN1_FACTOR
+                                 ? UINT64_MAX
+                                 : AIHC_GEN1_FACTOR * only->gen1.bytes;
   }
   for (size_t index = 0; index < context->kept_count; ++index) {
     aihc_remember_unique(capability, context->kept[index]);

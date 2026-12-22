@@ -25,6 +25,12 @@
 #endif
 #define AIHC_NURSERY_BLOCK_BYTES (UINT64_C(32) << 10)
 #define AIHC_GEN1_COLLECTIONS UINT64_C(1)
+/* With several capabilities, a local collection copies gen1 within gen1. It
+   does so only when gen1 has grown by the factor since the last copy, and
+   is at least the minimum number of nurseries. A smaller limit copies the
+   same survivors more times. A larger limit keeps more dead objects. */
+#define AIHC_GEN1_MINIMUM_NURSERIES UINT64_C(4)
+#define AIHC_GEN1_FACTOR UINT64_C(3)
 #ifndef AIHC_GEN2_MINIMUM_BYTES
 #define AIHC_GEN2_MINIMUM_BYTES (UINT64_C(8) << 20)
 #endif
