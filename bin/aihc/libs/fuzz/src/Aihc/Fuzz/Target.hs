@@ -20,7 +20,7 @@ where
 
 import Aihc.Fuzz.Coverage (mapBytes)
 import Control.Exception (bracket, bracketOnError)
-import Control.Monad (unless, void, when)
+import Control.Monad (forM_, unless, void, when)
 import Data.Bits (shiftR, (.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -40,12 +40,13 @@ import Foreign.Storable (peek, sizeOf)
 import System.Directory (doesDirectoryExist, getFileSize, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Environment (getEnvironment)
 import System.FilePath ((</>))
-import System.IO (Handle, SeekMode (AbsoluteSeek), hClose, hFlush, hGetBuf, hPutChar, hSetBinaryMode)
+import System.IO (Handle, IOMode (ReadMode), SeekMode (AbsoluteSeek), hClose, hFlush, hGetBuf, hPutChar, hSetBinaryMode, withBinaryFile)
 import System.Posix.Files (ownerReadMode, ownerWriteMode, setFdSize, setFileSize, unionFileModes)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (..), closeFd, defaultFileFlags, fdSeek, fdToHandle, fdWriteBuf, openFd)
+import System.Posix.Signals (sigKILL, signalProcessGroup)
 import System.Posix.Temp (mkdtemp)
 import System.Posix.Types (COff (..), Fd (..))
-import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), createProcess, proc, terminateProcess, waitForProcess)
+import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), createProcess, getPid, proc, waitForProcess)
 
 data TargetSpec = TargetSpec
   { targetProgram :: !FilePath,
@@ -183,9 +184,12 @@ startServer spec directory = do
         pure (requestHandle, replyHandle, process)
       _ -> ioError (userError "The process of the fork server has no pipes")
 
+-- | Stop the server and its current run. The server is the leader of their
+-- process group. The process has no number after it stopped.
 stopServer :: Server -> IO ()
 stopServer (requests, replies, process) = do
-  terminateProcess process
+  leader <- getPid process
+  forM_ leader (signalProcessGroup sigKILL)
   void (waitForProcess process)
   hClose requests
   hClose replies
@@ -213,17 +217,22 @@ writeAll fd bytes =
     count <- unsafeUseAsCStringLen bytes (\(start, size) -> fdWriteBuf fd (castPtr start) (fromIntegral size))
     writeAll fd (BS.drop (fromIntegral count) bytes)
 
--- | The standard error of the last run. The function empties the file for
--- the next run.
+-- | The start of the standard error of the last run. The function empties
+-- the file for the next run. A round keeps the text of each new failure, so
+-- the text has a limit.
 takeErrors :: Target -> IO ByteString
 takeErrors target = do
   size <- getFileSize (targetErrors target)
   if size == 0
     then pure BS.empty
     else do
-      errors <- BS.readFile (targetErrors target)
+      errors <- withBinaryFile (targetErrors target) ReadMode (`BS.hGet` errorLimit)
       setFileSize (targetErrors target) 0
       pure errors
+
+-- | The largest number of bytes of the standard error that a failure keeps.
+errorLimit :: Int
+errorLimit = 65536
 
 -- | One word of the server.
 readReply :: Target -> IO Int32
