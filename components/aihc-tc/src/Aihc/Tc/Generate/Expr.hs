@@ -83,7 +83,7 @@ import Aihc.Tc.Syntax
 import Aihc.Tc.Syntax.Traverse (Walk (..), Walkable, collected, idWalk, runCollect, walk)
 import Aihc.Tc.TypeScheme (schemeToType)
 import Aihc.Tc.Types
-import Aihc.Tc.Unify (unifyDeferring, unifyDeferringUnderGivens)
+import Aihc.Tc.Unify (unifyDeferring, unifyDeferringUnderGivens, unifyTypes)
 import Aihc.Tc.Zonk (zonkImplicitParamPred, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, mfilter, when, zipWithM)
@@ -864,6 +864,32 @@ subsume sp actual expected =
 -- The givens @ShowOrd a@ prove the wanteds @Show a@ and @Ord a@.
 subsumeArgument :: Maybe SourceSpan -> TcType -> TcType -> TcM (TcType, TcWrapper, WantedConstraints)
 subsumeArgument sp binderTy actualArg
+  -- The actual argument type has only a context, and the binder has no
+  -- quantifier. The two bodies can still have meta variables, as the
+  -- existential @t0@ of a constructor field @(t0 -> m r) -> m ()@ against
+  -- @(HasCallStack => intro -> m r) -> m ()@. Unify the bodies first, as
+  -- the deep skolemization of GHC does. A failed unification changes
+  -- nothing, and the equality of the function types reports it.
+  --
+  -- A binder that is a meta variable gets no unification here. In @apply
+  -- (join o1)@ with @apply :: (a -> b) -> a -> b@ and @join o1 :: (x ~ y
+  -- => r) -> r@, the meta variable of @a@ must take the qualified type.
+  | contextOnly,
+    not (isMetaVariable binderTy),
+    (_, _, actualBody) <- sigmaParts actualArg,
+    actualBody /= binderTy = do
+      saved <- getTcState
+      unified <- unifyTypes binderTy actualBody
+      case unified of
+        Right () -> do
+          binderTy' <- zonkType binderTy
+          actualArg' <- zonkType actualArg
+          if snd3 (sigmaParts actualArg') == [] || third3 (sigmaParts actualArg') /= binderTy'
+            then pure (binderTy, WpHole, mempty)
+            else subsumeArgument sp binderTy' actualArg'
+        _ -> do
+          putTcState saved
+          pure (binderTy, WpHole, mempty)
   | otherContext = do
       boundary <- getUniqueBoundary
       skolemized <- skolemizeSigmaType actualArg
@@ -891,11 +917,19 @@ subsumeArgument sp binderTy actualArg
         ((expectedBinders, expectedPredicates, expectedBody), (actualBinders, actualPredicates, actualBody)) ->
           let renaming = Map.fromList [(tvUnique actualBinder, TcTyVar expectedBinder) | (expectedBinder, actualBinder) <- zip expectedBinders actualBinders]
               rename = applySubst renaming
-           in isPolyType binderTy
-                && isPolyType actualArg
+           in isPolyType actualArg
                 && length expectedBinders == length actualBinders
                 && rename actualBody == expectedBody
                 && rename (TcQualTy actualPredicates actualBody) /= TcQualTy expectedPredicates expectedBody
+    contextOnly =
+      case sigmaParts actualArg of
+        ([], _ : _, _) -> not (isPolyType binderTy)
+        _ -> False
+    isMetaVariable ty = case ty of
+      TcMetaTv _ -> True
+      _ -> False
+    snd3 (_, middle, _) = middle
+    third3 (_, _, final) = final
     sigmaParts ty = case ty of
       TcForAllTy binder body -> let (binders, predicates, inner) = sigmaParts body in (binder : binders, predicates, inner)
       TcQualTy predicates body -> let (binders, more, inner) = sigmaParts body in (binders, predicates <> more, inner)
