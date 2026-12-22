@@ -4363,7 +4363,7 @@ test_installCompilesImportersOfInlinedBody getStore =
             (quietProgress SystemIO.stderr)
             options {installBuildRoot = Just (sandboxRoot sandbox </> name)}
             (\config -> config {compileCacheSettings = Just cacheSettings})
-        importerObject name = BS.readFile (sandboxRoot sandbox </> name </> nativeTargetStoreDirectory target </> "B" </> "B.o")
+        importerObject name = BS.readFile (sandboxRoot sandbox </> name </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> "B" </> "B.o")
         written label expected = do
           result <- install options
           assertEqual label expected (sort (installWrittenModules result))
