@@ -6236,7 +6236,7 @@ runBackendUnit context runtime = do
       -- The interfaces the passes read: a change in one rebuilds the
       -- objects of the unit. A header of a capi wrapper does not change
       -- the objects of the unit, so 'compileCapiWrappers' records it.
-      externalFiles <- stampExternalFiles (taskStampRoots context) (sortOn id (nub (map fst interfaces)))
+      externalFiles <- stampExternalFiles (taskStampRoots context) (map fst interfaces)
       forM_ (pendingStamp backend) $ \stamp -> do
         files <-
           writeUnitStamp
@@ -6281,7 +6281,7 @@ readUnitInterfaces context runtime programs
     provider = taskModuleProvider context
     resolvePackage = taskResolvePackage context
     candidatePaths dependency@(qualifier, name) =
-      [ outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name)
+      [ ((ownPackage, name), outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name))
       | importCanBeLocal (packageName resolvePackage) qualifier,
         name `notElem` own,
         localBelow name
@@ -6301,7 +6301,7 @@ readUnitInterfaces context runtime programs
     -- each module gives its path one time.
     initialPaths = concatMap candidatePaths (nub (concatMap sourceDependencies (sourceUnitSources unit)))
     referencedPaths references =
-      [ path
+      [ ((identity, name), path)
       | (identity, name) <-
           Set.toList
             ( Set.fromList
@@ -6319,14 +6319,19 @@ readUnitInterfaces context runtime programs
     -- Follow only bodies and rules that the unit can use. Each round reads
     -- the interfaces that the new references name. The search keeps its
     -- state, so a round does work only for the new declarations.
+    --
+    -- The order of the interfaces gives the order of the functions in the
+    -- object. Thus the interfaces have the order of their package units and
+    -- modules, and not the order of their paths. A path changes with the
+    -- build root, and with a package that is not in the store yet.
     load seen loaded requested search references = do
-      let paths = Set.fromList (requested <> referencedPaths references) `Set.difference` seen
-      if Set.null paths
+      let paths = Map.fromList (requested <> referencedPaths references) `Map.withoutKeys` seen
+      if Map.null paths
         then pure loaded
         else do
-          more <- concat <$> mapM readInterface (Set.toAscList paths)
+          more <- concat <$> mapM readInterface (Map.elems paths)
           let (search', references') = Fc.extendInterfaceSearch (map snd more) search
-          load (seen <> paths) (loaded <> more) [] search' references'
+          load (seen <> Map.keysSet paths) (loaded <> more) [] search' references'
     readInterface path = do
       exists <- doesFileExist path
       if not exists
