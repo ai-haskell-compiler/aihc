@@ -681,7 +681,7 @@ resolvedExportTerm export name =
    in Map.lookup name (scopeTerms scope)
 
 exportedScopeFor :: ModuleScopes -> Maybe [ExportSpec] -> Scope
-exportedScopeFor ModuleScopes {scopesModule = modu, scopesOwn = ownScope, scopesImported = imported, scopesTopLevel = topLevel, scopesImports = importScopes} =
+exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, scopesOwn = ownScope, scopesImported = imported, scopesTopLevel = topLevel, scopesImports = importScopes} =
   withExportedMethodClasses . withoutConflicts . \case
     Nothing -> withInstanceFamilies ownScope
     Just specs -> withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (List.foldl' unionScope emptyScope (map exportSpecScope specs))))
@@ -695,11 +695,33 @@ exportedScopeFor ModuleScopes {scopesModule = modu, scopesOwn = ownScope, scopes
     withExportedMethodClasses scope =
       scope
         { scopeMethodClasses =
-            Map.restrictKeys
-              (Map.unions (map methodClasses (ownScope : imported : Map.elems (scopeQualifiedModules imported))))
-              (Set.fromList (Map.elems (scopeTerms scope)))
-              `Map.difference` listedMethodClasses scope
+            Map.fromList
+              [ entry
+              | entry@(method, _) <- ownEntries <> importedEntries,
+                Map.notMember method listed
+              ]
         }
+      where
+        listed = listedMethodClasses scope
+        (ownEntities, importedEntities) = List.partition isOwnEntity (Map.elems (scopeTerms scope))
+        ownClasses = methodClasses ownScope
+        ownEntries = [(method, resolvedClass) | method <- ownEntities, Just resolvedClass <- [Map.lookup method ownClasses]]
+        -- Most modules export only their own terms. Then the methods of the
+        -- imports are not necessary.
+        importedEntries
+          | null importedEntities = []
+          | otherwise =
+              Map.toList
+                ( Map.restrictKeys
+                    (Map.unions (map methodClasses (ownScope : imported : Map.elems (scopeQualifiedModules imported))))
+                    (Set.fromList importedEntities)
+                )
+    -- A class and its methods have the same defining module. Thus, the own
+    -- scope has the class of each method that the module declares.
+    isOwnEntity entity =
+      case entity of
+        EntityGlobal global -> globalNameModule global == moduleKey modu && globalNamePackage global == packageId package
+        _ -> False
     -- The own names and the imported names. The top-level scope also has
     -- the own names qualified by the name of the module.
     availableScope = topLevel {scopeQualifiedModules = scopeQualifiedModules imported}
@@ -1026,15 +1048,17 @@ selectTypeWithMembers name scope members =
     fieldOnlyLabels = Set.fromList [member | (member, _, _) <- fieldOnlyFields]
     bundledAssociatedTypes =
       [member | member <- associatedTypeMembers name scope, member `Set.member` memberSet]
-    knownMembers =
-      Set.fromList
-        ( existingConstructors
-            <> concat (Map.elems (scopeRecordFields scope))
-            <> concat (Map.elems (scopeMethods scope))
-            <> bundledAssociatedTypes
-        )
-    bundledPatternSynonyms =
-      List.nub [member | member <- members, member `Set.notMember` knownMembers, Map.member member (scopeTerms scope)]
+    -- The members that the type itself does not have. Almost all items have
+    -- none. Only the other items need the fields and the methods of all the
+    -- types in the scope.
+    foreignMembers =
+      List.nub [member | member <- members, member `Set.notMember` ownMembers, Map.member member (scopeTerms scope)]
+    ownMembers = Set.fromList (allTypeMembers name scope)
+    bundledPatternSynonyms
+      | null foreignMembers = []
+      | otherwise = filter (`Set.notMember` otherMembers) foreignMembers
+    otherMembers =
+      Set.fromList (concat (Map.elems (scopeRecordFields scope)) <> concat (Map.elems (scopeMethods scope)))
     bundledConstructors
       | Map.member name (scopeConstructors scope) || not (null bundledPatternSynonyms) =
           Map.singleton name (existingConstructors <> bundledPatternSynonyms)
