@@ -1,5 +1,9 @@
 # Changelog for aihc-resolve
 
+## Unreleased
+
+- Use `aihc-parser` 10.0.0.0.
+
 ## 0.3.9
 
 - Add `modulesExporting`.

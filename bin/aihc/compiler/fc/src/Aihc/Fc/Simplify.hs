@@ -3556,6 +3556,10 @@ data AltContext = AltContext
     altMatched :: Set AltCon,
     -- | The alternatives as the facts use them.
     altFacts :: Facts.CaseAlternatives,
+    -- | Whether the choice of an alternative can teach a fact.
+    altTeaches :: Bool,
+    -- | The arguments of the type of the scrutinee.
+    altTypeArguments :: Maybe [Type],
     -- | The weights of the code in an alternative. See 'continuationEnv'.
     altContinuation :: Simpl
   }
@@ -3568,9 +3572,13 @@ altContext env scrutinee binder alternatives =
       altScrutinee = scrutinee,
       altCaseBinder = binder,
       altMatched = Set.fromList [altCon alt | alt <- alternatives, altCon alt /= AltDefault],
-      altFacts = Facts.caseAlternatives (map altCon alternatives),
+      altFacts = facts,
+      altTeaches = Facts.alternativesTeach scrutinee facts,
+      altTypeArguments = snd . typeSpine . reduceType (spEnv env) <$> (binderType <$> binder <|> tailType env scrutinee),
       altContinuation = continuationEnv env (inlineTailLeaves (spEnv env) scrutinee) (map altRhs alternatives)
     }
+  where
+    facts = Facts.caseAlternatives (map altCon alternatives)
 
 -- | The environment inside an alternative: its type binders are in scope,
 -- and in a constructor alternative the case binder is that constructor
@@ -3607,16 +3615,18 @@ alternativeEnvIn context alternative =
     !types = extendBinders (spEnv env) allBinders
     -- The binders of an unlifted type hold values. See 'markUnlifted'.
     unliftedBinders = [binderName field | field <- altBinders alternative, not (isLiftedBinder types field)]
-    locals =
-      case known of
-        Just application ->
+    -- The case binder and the scrutinee variable hold the application.
+    locals
+      | isNothing binder, isNothing scrutineeName = spLocals env
+      | Just application <- known =
           maybe id (\named -> withLocal (binderName named) application) binder
             . maybe id (\name -> withLocal name (List.foldl' (\body co -> ExCast body (coSym co)) application (reverse scrutineeCasts))) scrutineeName
             $ spLocals env
-        Nothing -> spLocals env
+      | otherwise = spLocals env
     -- A fact about the scrutinee holds inside the alternative only when
     -- no binder of the alternative binds a name of the scrutinee again.
     facts
+      | not (altTeaches context) = spFacts env
       | rebindsScrutinee = spFacts env
       | otherwise = learnAlternative scrutinee (binderName <$> binder) (altFacts context) (altCon alternative) (spFacts env)
     rebindsScrutinee =
@@ -3634,7 +3644,7 @@ alternativeEnvIn context alternative =
       | otherwise = spExcluded env
     known =
       case altCon alternative of
-        AltData con -> (binderType <$> binder <|> tailType env scrutinee) >>= \ty -> constructorApplication (spEnv env) con ty alternative
+        AltData con -> altTypeArguments context >>= \arguments -> constructorApplication (spEnv env) con arguments alternative
         _ -> Nothing
     (scrutineeCore, scrutineeCasts) = peelCasts scrutinee
     scrutineeName =
@@ -3658,16 +3668,15 @@ peelCasts expr =
     _ -> (expr, [])
 
 -- | The constructor application that an alternative matches: the
--- constructor at the type of the scrutinee, applied to the type binders
+-- constructor at the type arguments of the scrutinee, applied to the type binders
 -- and the field binders of the alternative. Each type argument of the
 -- constructor is either fixed by the scrutinee type or bound by the
 -- alternative, or the application is unknown.
-constructorApplication :: TypeEnv -> Name -> Type -> Alt -> Maybe Expr
-constructorApplication env con scrutineeType alternative = do
+constructorApplication :: TypeEnv -> Name -> [Type] -> Alt -> Maybe Expr
+constructorApplication env con scrutineeArgs alternative = do
   conType <- lookupHeaderType env con
   let (foralls, result) = splitForAlls env conType
       (_, resultArgs) = typeSpine (reduceType env result)
-      (_, scrutineeArgs) = typeSpine (reduceType env scrutineeType)
   if length resultArgs /= length scrutineeArgs then Nothing else Just ()
   let fixed = Map.fromList [(name, ty) | (TyVar name, ty) <- zip resultArgs scrutineeArgs]
   typeArgs <- fill foralls (altTypeBinders alternative) fixed
@@ -8429,7 +8438,7 @@ topCallArities escaping bodies = topCallAritiesFrom escaping (map topUses bodies
 -- the bodies across rounds keeps these too, and computes them again only
 -- for a body that changed.
 topUses :: Expr -> Map Name Use
-topUses body = Map.filterWithKey (\name _ -> isTop name) (fst (callArityAnalysis (const True) 0 False body))
+topUses body = Map.filterWithKey (\name _ -> isTop name) (fst (callArityAnalysis (not . isConstructorName) 0 False body))
   where
     isTop candidate =
       case nameOrigin candidate of

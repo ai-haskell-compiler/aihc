@@ -1,0 +1,33 @@
+extensions: [RecordWildCards]
+modules:
+- |
+  module Record where
+  data Options = Options { optA :: Options, optB :: Options }
+- |
+  module Part (Options, optA) where
+  import Record
+- |
+  module Main where
+  import Part
+  import Record
+  f (Options {..}) = optB
+annotated:
+- |-
+  module Main where
+  import Part
+  import Record
+  f (Options {..}) = optB
+  │  └─ v 0          └─ v 1
+  │  └─ v Record
+  │  └─ v 1
+  └─ v Main
+- |-
+  module Part (Options, optA) where
+  import Record
+- |-
+  module Record where
+  data Options = Options { optA :: Options, optB :: Options }
+       │         └─ v Record       └─ t Record      └─ t Record
+       └─ t Record
+status: pass
+reason: The module Part gives only the field optA of the constructor Options, and the module Record gives all fields. The record wildcard binds optB also when the import of Part is first.

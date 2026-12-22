@@ -33,6 +33,7 @@ module GHC.Types
     UnliftedRep,
     Levity (..),
     Multiplicity (..),
+    FUN,
     RuntimeRep (..),
     VecCount (..),
     VecElem (..),
@@ -323,6 +324,10 @@ data Levity = Lifted | Unlifted
 -- | The multiplicity of a function arrow. aihc does not check linear types, but
 -- a type can name a multiplicity.
 data Multiplicity = One | Many
+
+-- | The function arrow with a multiplicity. aihc does not check linear types,
+-- thus each multiplicity gives the same arrow.
+type FUN (m :: Multiplicity) = (->)
 
 -- | The number of elements of a vector representation.
 data VecCount = Vec2 | Vec4 | Vec8 | Vec16 | Vec32 | Vec64

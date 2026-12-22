@@ -159,27 +159,28 @@ whose pragma is `INLINE [0]` is a candidate in no earlier pass. The
 `binary` package marks its `Get` reader `readN` and the `pure` of `Get`
 this way, so without the round every word read of a decoder stayed a call
 with a continuation closure. A copy made that late can expose a strict let
-that the demand pass of phase 2 did not see, so the demand pass runs
-again after it.
+that no earlier demand pass saw, so a demand pass runs after it.
 
 The plans are:
 
 | Level | Passes |
 | ----- | ------ |
 | `-O0` | none |
-| `-O1` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], demand, inline `growPolicy` [2], specialise top, worker/wrapper, simplify [1], specialise, inline `growPolicy` [1], eta expand, late worker/wrapper, inline `growPolicy` [0] for one round, strip imported, demand, unroll, simplify [0], call patterns [0], state tokens, cse, full laziness, lift constants |
-| `-O2` | the same as `-O1`, on the whole program, with inline `shrinkPolicy` [2] and demand after specialise top |
+| `-O1` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], inline `growPolicy` [2], specialise top, worker/wrapper, simplify [1], specialise, inline `growPolicy` [1], eta expand, late worker/wrapper, inline `growPolicy` [0] for one round, strip imported, demand, unroll, simplify [0], call patterns [0], state tokens, cse, full laziness, lift constants |
+| `-O2` | the same as `-O1`, on the whole program, with demand before the first inline `growPolicy` [2], and with inline `shrinkPolicy` [2] and demand after specialise top |
 | `-Os` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], demand, specialise top, inline `shrinkPolicy` [2], inline `shrinkPolicy` [1], inline `shrinkPolicy` [0], eta expand, demand loop arguments, simplify [0], state tokens, cse, full laziness, lift constants |
 
 `-O2` and `-Os` also run the heap points-to analysis of GRIN on the lowered
 whole program. See "Heap points-to analysis" below.
 
-`-Os` and `-O2` share their initial shrinking passes. The demand pass runs after the
+`-Os` and `-O2` share their initial shrinking passes. Their early demand pass runs after the
 shrinking inliner, so that the calls it sees are the calls that remain
 after the dictionary selections and the aliases are gone, and before the
 growing inliner, so that the cases it makes are in the program the
-growing inliner copies. The worker/wrapper pass runs after the demand
-pass and before the growing inliner, which copies the wrappers at their
+growing inliner copies. `-O1` does not run the early demand pass. The
+self-compile of `aihc` was faster without it. The late demand pass makes
+the cases of the strict lets that remain. The worker/wrapper pass does its own demand analysis.
+It runs before the growing inliner of phase 1, which copies the wrappers at their
 calls. A walk of the simplifier follows it, because the growing inliner
 does not walk a body that calls no candidate, and a new worker is not
 simplified yet. `-Os` does not split: the shrinking inliner would keep
@@ -499,7 +500,7 @@ reads the types of arguments off the type of the head of a call. Where a
 type is unknown the rewrite does not happen.
 
 The `-O1` and `-O2` plans use `StrictLetsAndArguments` in their late
-demand pass. The early pass still uses `StrictLetsOnly`. The late pass
+demand pass. The early pass of `-O2` and `-Os` uses `StrictLetsOnly`. The late pass
 keeps closed arguments lazy. A case for a closed argument adds local
 names. These names can prevent constant lifting of an outer constructor
 expression. This can increase code size and memory use. The pass

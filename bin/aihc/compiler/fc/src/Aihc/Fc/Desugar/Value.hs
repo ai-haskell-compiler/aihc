@@ -3083,7 +3083,8 @@ desugarOverloadedLiteralPatternTest scrutinee pattern' = do
     PlainString string -> do
       eqString <- primitiveName "GHC.Prim.String" "eqString" SortValue
       literal <- desugarStringValue string
-      pure (ExApp (ExApp (ExVar eqString) scrutinee) literal)
+      castScrutinee <- castPatternScrutinee pattern' scrutinee
+      pure (ExApp (ExApp (ExVar eqString) castScrutinee) literal)
     _ -> do
       positive <-
         case value of
@@ -3703,8 +3704,10 @@ patternChildren pattern' =
     Syn.PList _ [] -> []
     Syn.PList _ (item : items) ->
       let tailPattern = Syn.PList Nothing items
+          -- The tail has the list type. An alias above the scrutinee cast,
+          -- as @xs@ in @xs\@[_, _]@, has the scrutinee type.
           checkedTail =
-            case patternType pattern' of
+            case patternType (patternBelowScrutineeCast pattern') of
               Just ty -> Syn.PTc (Syn.PatternType (typePattern ty)) tailPattern
               Nothing -> tailPattern
        in [item, checkedTail]
@@ -3831,7 +3834,7 @@ peelPattern pattern' = go pattern'
         Syn.PAs _ next -> go next
         Syn.PTypeSig next _ -> go next
         Syn.PLit _ literal
-          | Just expanded <- stringLiteralListPattern (patternType pattern') literal -> expanded
+          | Just expanded <- stringLiteralListPattern (patternType (patternBelowScrutineeCast pattern')) literal -> expanded
         _ -> inner
 
 -- | Under OverloadedLists, the type checker gives the @toList@ name of a

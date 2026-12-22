@@ -1,0 +1,42 @@
+annotated:
+- |-
+  module GHC.TypeError where
+  data Message = Text
+       │         └─ type: Message
+       └─ type: Type
+  class Unsatisfiable (msg :: Message) where
+  └─ class methods: unsatisfiableLifted ∷ ∀ msg a. (Unsatisfiable msg) ⇒ a
+    unsatisfiableLifted :: a
+  unsatisfiable :: forall msg a. (Unsatisfiable msg) => a
+  unsatisfiable = unsatisfiableLifted @msg @a
+  │               └─ type: a; type-args: msg, a; evidence: given Unsatisfiable msg
+  └─ type: ∀ msg a. (Unsatisfiable msg) ⇒ a
+- |-
+  module Test where
+  import GHC.TypeError (Message (..), Unsatisfiable, unsatisfiable)
+  absurd :: Unsatisfiable 'Text => a
+  absurd = unsatisfiable
+  │        └─ type: a; type-args: 'Text, a; evidence: given Unsatisfiable 'Text
+  └─ type: ∀ a. (GHC.TypeError.Unsatisfiable 'GHC.TypeError.Text) ⇒ a
+extensions:
+- DataKinds
+- FlexibleContexts
+- AllowAmbiguousTypes
+- TypeApplications
+- ScopedTypeVariables
+modules:
+- |
+  module GHC.TypeError where
+  data Message = Text
+  class Unsatisfiable (msg :: Message) where
+    unsatisfiableLifted :: a
+  unsatisfiable :: forall msg a. (Unsatisfiable msg) => a
+  unsatisfiable = unsatisfiableLifted @msg @a
+- |
+  module Test where
+  import GHC.TypeError (Message (..), Unsatisfiable, unsatisfiable)
+  absurd :: Unsatisfiable 'Text => a
+  absurd = unsatisfiable
+reason: The call of unsatisfiable does not give the message. The given
+  Unsatisfiable constraint gives it, as in GHC.
+status: pass

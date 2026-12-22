@@ -1,0 +1,31 @@
+annotated:
+- |-
+  {-# LANGUAGE MultiParamTypeClasses, FlexibleContexts, UndecidableSuperClasses #-}
+  module Test where
+
+  class IsSome a b where
+  └─ class methods: to ∷ ∀ a b. (IsSome a b) ⇒ b → a
+    to :: b -> a
+
+  class (IsSome a b, Is b a) => Is a b
+  └─ class methods:
+
+  back :: Is a b => a -> b
+  back = to
+  │      └─ type: a → b; type-args: b, a; evidence: super[0](super[1](given Is a b))
+  └─ type: ∀ a b. (Is a b) ⇒ a → b
+extensions: []
+modules:
+- |
+  {-# LANGUAGE MultiParamTypeClasses, FlexibleContexts, UndecidableSuperClasses #-}
+  module Test where
+
+  class IsSome a b where
+    to :: b -> a
+
+  class (IsSome a b, Is b a) => Is a b
+
+  back :: Is a b => a -> b
+  back = to
+reason: The class Is has itself as a superclass with the arguments in the opposite order. The given Is a b gives Is b a, and that gives IsSome b a. The search enters the class Is two times, as GHC permits.
+status: pass
