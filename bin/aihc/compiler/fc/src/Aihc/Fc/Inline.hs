@@ -121,6 +121,8 @@ data InlinePolicy = InlinePolicy
     -- too. Such a copy is not code of the module, and the passes remove
     -- it at the end. Its walk only makes the body that a site copies
     -- better, in the same round or in a later pass.
+    -- No pass walks such a copy when it has an unfolding, because a site
+    -- copies the unfolding and not the body.
     policyWalkImported :: !Bool,
     -- | Whether a walk can copy an offered body that the program does
     -- not declare. See "Aihc.Fc.Offers". Without it, a site copies only
@@ -797,7 +799,12 @@ inlineRound config st0 = shared `seq` List.foldl' level st0 levels
       | usesOffers = evaluateTypeEnv (inOfferEnv st0) `seq` ()
       | otherwise = ()
     usesOffers = policyOfferedBodies (inlinePolicy config) && not (offersNull (inOffers st0))
-    walked name = policyWalkImported (inlinePolicy config) || Set.notMember name (inlineImported config)
+    -- A site of an imported value with an unfolding copies the unfolding,
+    -- and the passes remove the body of an imported value at the end. Thus
+    -- no code of the module can use the walk of such a body.
+    walked name =
+      Set.notMember name (inlineImported config)
+        || (policyWalkImported (inlinePolicy config) && Map.notMember name (inUnfoldings st0))
     known = knownValues st0
     -- Known values use the round-start bodies, so their versions must match.
     knownVersions = Map.restrictKeys (inVersions st0) (Map.keysSet known)

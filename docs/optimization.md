@@ -75,6 +75,8 @@ Thus an offered body that no site copies costs one lookup.
 The walk of a value that came from the graft gets them too.
 Its sites copy its body, so its walk makes that body ready one time.
 Without them, each site did the same work again in its copy, and the optimizer took 7% more time on the packages that ListLike needs.
+An `INLINE` value from the graft has an unfolding from the first growing pass.
+Its sites copy the unfolding and not the body, so the inliner does not walk its body.
 
 The site policy decides such a copy as it decides each other copy.
 A site of an `INLINE` value is a requested site.
