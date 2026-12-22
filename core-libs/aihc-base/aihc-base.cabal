@@ -273,6 +273,7 @@ library
     GHC.Internal.Data.Functor.Utils
     GHC.Internal.Data.Maybe
     GHC.Internal.Data.NonEmpty
+    GHC.Internal.Data.Semigroup.Internal
     GHC.Internal.Data.Type.Coercion
     GHC.Internal.Data.Type.Ord
     GHC.Internal.Enum
@@ -289,6 +290,7 @@ library
     GHC.Internal.Foldable
     GHC.Internal.Foreign.C.ConstPtr
     GHC.Internal.Foreign.Marshal.Unsafe
+    GHC.Internal.Foreign.Storable
     GHC.Internal.IO
     GHC.Internal.IO.Encoding.Codec
     GHC.Internal.IO.Encoding.FailureMode
