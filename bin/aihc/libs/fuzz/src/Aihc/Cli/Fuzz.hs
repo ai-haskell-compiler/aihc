@@ -143,7 +143,9 @@ runFuzz change options = do
               hPutStrLn stderr ("Warning: the fuzzer uses only the first " <> show (fuzzMaxLength options) <> " bytes of each input. Input files that are longer: " <> show cut <> ". Use --max-length to change the limit"),
             settingsStarted = writeIORef latest . fmap Just,
             settingsCullStarted = writeIORef culled . fmap Just,
-            settingsFound = showFailure executable
+            settingsFound = showFailure executable,
+            settingsSilentLimit =
+              hPutStrLn stderr ("Warning: the fuzzer saves no more timeouts and other failures without a message. It has " <> show silentLimit <> " of them. Correct them, and remove their files")
           }
   if fuzzCull options
     then do

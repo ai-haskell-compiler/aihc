@@ -2515,6 +2515,8 @@ static void aihc_finish_imports(AihcCapability *capability) {
   }
 }
 
+void (*aihc_program_start_hook)(void);
+
 AihcCapability *aihc_machine_new(uint64_t global_count) {
   AihcCapability *capability = aihc_machine_initialize();
   if (capability->machine->program_started) {
@@ -2567,6 +2569,9 @@ AihcCapability *aihc_machine_new(uint64_t global_count) {
   if (aihc_rts_supports_bound_threads()) {
     capability->machine->bound_lock = aihc_host_lock_new();
     capability->machine->bound_condition = aihc_host_condition_new();
+  }
+  if (aihc_program_start_hook != NULL) {
+    aihc_program_start_hook();
   }
   if (capability->machine->capability_count > 1) {
     aihc_workers_start(capability);

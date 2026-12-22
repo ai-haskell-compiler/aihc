@@ -19,9 +19,6 @@ module GHC.Base
     vacuous,
     assert,
     Opaque (..),
-    (<**>),
-    liftA,
-    liftA3,
     ap,
     join,
     liftM,
@@ -50,7 +47,6 @@ module GHC.Base
   )
 where
 
-import Control.Applicative (liftA, liftA3, (<**>))
 import Control.Exception.Base (assert)
 import Control.Monad (ap, join, liftM, liftM2, liftM3, liftM4, liftM5, when)
 import Data.Semigroup.Internal (Monoid (..), Semigroup (..))

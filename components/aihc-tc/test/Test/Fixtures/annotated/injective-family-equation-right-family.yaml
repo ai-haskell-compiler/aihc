@@ -1,0 +1,19 @@
+extensions: [TypeFamilyDependencies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE TypeFamilyDependencies, UndecidableInstances #-}
+  module Test where
+  type family X p a = r | r -> a
+  type family An a
+  data N = N
+  data FO p = FO p
+  data Loc l e = L l e
+  type instance X N a = Loc (An a) a
+  type instance An (FO N) = N
+  sel :: X p (FO p) -> N
+  sel = sel
+  g :: Loc N (FO N) -> N
+  g = sel
+typechecks: [true]
+status: pass
+reason: The family application An a in the equation of X must not stop the match with Loc N (FO N).

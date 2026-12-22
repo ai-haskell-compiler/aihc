@@ -8099,7 +8099,7 @@ isSafeDivision :: Text -> [Expr] -> Bool
 isSafeDivision name arguments =
   case arguments of
     [_, ExLit (LitInt _ divisor) _]
-      | name `elem` ["quotInt#", "remInt#"] -> divisor /= 0 && divisor /= -1
+      | name `elem` ["quotInt#", "remInt#", "divInt#"] -> divisor /= 0 && divisor /= -1
       | name `elem` ["quotWord#", "remWord#"] -> divisor /= 0
     _ -> False
 

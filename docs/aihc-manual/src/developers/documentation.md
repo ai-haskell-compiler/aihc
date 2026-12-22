@@ -67,7 +67,12 @@ The lexer must read the same text as the parser.
 For a module that uses CPP, this is the text after CPP.
 If the two texts were different, the spans of the comments and the spans of the tree would not agree.
 
-The compiler does not lex a text that has no `-- |` marker and no `-- ^` marker.
+The compiler uses `declarationDocComments`, which lexes only a part of the text.
+It does not lex a top-level declaration that has no `-- |` marker and no `-- ^` marker.
+It also does not lex the text between two such declarations if that text has no marker.
+The positions of the declarations come from the syntax tree.
+The result has all comments that can document a declaration, but it does not have all headings and all named chunks.
+Thus `aihc-haddock` uses `collectDocComments`.
 
 ### Attachment
 
@@ -134,7 +139,7 @@ The file is in the artifact directory of the module, with `resolve.cbor` and `ty
 `Aihc.Cli.DocArtifact` encodes and decodes the file.
 
 The resolve task has the syntax tree after the splices of the module ran.
-The task calls `sourceModuleDocComments` to get the comments.
+The task calls `sourceModuleDocs` to get the table from this tree and the text of the module.
 The source record of a module does not keep the comments, because the comments of all the modules of a large package use much memory.
 
 A package in the store keeps the `docs.cbor` file of each of its modules.

@@ -15,6 +15,7 @@ module Aihc.Tc.Solve.Family
     reclassifyIrreduciblePred,
     isTypeFamilyTyCon,
     isTypeFamilyApplication,
+    isFamilyHeadedApplication,
     unsaturateFamilyApplication,
     familyEquations,
     wiredBuiltinFamily,
@@ -210,6 +211,13 @@ isTypeFamilyApplication ty =
       pure $ case maybeInfo of
         Just info -> tciFlavor info == TypeFamilyTyCon && count == tciArity info
         Nothing -> False
+
+-- | Whether a type is a family application, or a family application with
+-- more arguments than the family takes. An example is @Body b P@ for @type
+-- family Body b :: Type -> Type@.
+isFamilyHeadedApplication :: TcType -> TcM Bool
+isFamilyHeadedApplication ty =
+  unsaturateFamilyApplication ty >>= isTypeFamilyApplication . applicationHead
 
 -- | Whether a meta variable occurs in a type outside every saturated type
 -- family application.

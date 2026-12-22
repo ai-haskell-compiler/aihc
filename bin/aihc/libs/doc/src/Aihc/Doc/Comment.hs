@@ -21,7 +21,7 @@ module Aihc.Doc.Comment
   ( DocCommentKind (..),
     DocComment (..),
     collectDocComments,
-    hasDocCommentMarker,
+    declarationDocComments,
     docCommentPlainText,
     CommentIndex,
     buildCommentIndex,
@@ -36,21 +36,27 @@ module Aihc.Doc.Comment
   )
 where
 
-import Aihc.Parser.Syntax (Extension, SourceSpan, mergeSourceSpans, sourceSpanEndLine, sourceSpanEndOffset, sourceSpanStartCol, sourceSpanStartLine, sourceSpanStartOffset)
+import Aihc.Parser.Syntax (Extension, SourceSpan (..), applyExtensionSettings, applyImpliedExtensions, mergeSourceSpans, sourceSpanEndLine, sourceSpanEndOffset, sourceSpanStartCol, sourceSpanStartLine, sourceSpanStartOffset)
 import Aihc.Parser.Token
   ( LexToken (..),
     LexTokenKind (..),
     TokenOrigin (..),
     lexModuleTokensWithSourceNameAndExtensions,
+    lexTokensWithSourceNameAndExtensions,
+    readModuleHeaderExtensions,
   )
+import Control.Applicative ((<|>))
 import Data.Char (isAlphaNum)
 import Data.Foldable (fold)
 import Data.List (partition)
 import Data.Map.Strict qualified as Map
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
-import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Array qualified as A
+import Data.Text.Internal (Text (..))
+import Data.Text.Unsafe qualified as TU
+import Data.Word (Word8)
 
 data DocCommentKind
   = -- | @-- |@ or @{- | -}@: documents the following node.
@@ -78,14 +84,6 @@ data DocComment = DocComment
   }
   deriving (Eq, Show)
 
--- | True if the text can have a @-- |@ comment or a @-- ^@ comment. A text
--- without these markers has no documentation of a declaration, so a caller
--- that needs only such documentation does not lex that text. The text can
--- have a marker in a string, and then the result is also true.
-hasDocCommentMarker :: Text -> Bool
-hasDocCommentMarker input =
-  any (`T.isInfixOf` input) ["-- |", "-- ^", "{-|", "{- |", "{-^", "{- ^"]
-
 -- | The text of a comment for a reader: without the space that follows the
 -- dashes of each continuation line, and without space at its end.
 -- 'docCommentText' keeps that space, because the markup parser needs it.
@@ -100,7 +98,133 @@ docCommentPlainText comment =
 -- | Lex the module and return its documentation comments in source order.
 collectDocComments :: FilePath -> [Extension] -> Text -> [DocComment]
 collectDocComments sourceName extensions input =
-  go Nothing (filter fromSource (lexModuleTokensWithSourceNameAndExtensions sourceName extensions input))
+  tokenDocComments (lexModuleTokensWithSourceNameAndExtensions sourceName extensions input)
+
+-- | The @-- |@ comments and the @-- ^@ comments of a module that can
+-- document a declaration or the module, in source order. The spans are those
+-- of the top-level declarations, in the order of the declarations.
+--
+-- The result gives the same documentation of declarations as
+-- 'collectDocComments', but the function lexes only a small part of the
+-- text. A comment must be next to a declaration or in it. Thus, the function
+-- does not lex a declaration without a marker of a documentation comment.
+-- Such a declaration gives only its start, as the token after the comments
+-- before it. Also, the function does not lex the text between two such
+-- declarations if that text has no marker.
+--
+-- The offsets of the spans of a comment are those in the text. The lines of
+-- the spans are not those of the text. The column of a @-- ^@ comment is
+-- correct. The result can have other comments, but it does not have all
+-- headings and all named chunks.
+declarationDocComments :: FilePath -> [Extension] -> Text -> [SourceSpan] -> [DocComment]
+declarationDocComments sourceName extensions input spans =
+  go 0 False (docCommentMarkers input) declarations
+  where
+    size = TU.lengthWord8 input
+    effective = applyExtensionSettings (applyImpliedExtensions extensions) (readModuleHeaderExtensions input)
+
+    -- The declarations that start with a code token. A pragma is not a
+    -- code token, thus a comment before a pragma documents the declaration
+    -- after the pragma.
+    declarations
+      | and (zipWith (<) starts (drop 1 starts)) = candidates
+      | otherwise = []
+      where
+        starts = map (fst . spanOffsets) candidates
+        candidates =
+          [ span'
+          | span' <- spans,
+            let (start, end) = spanOffsets span',
+            0 <= start && start < end && end <= size,
+            byteAt start /= 123 -- An open brace.
+          ]
+    byteAt = textByte input
+
+    -- The text from the first argument to the start of the declarations is
+    -- not lexed yet. The second argument is true if a marker is in it.
+    go from marked markers remaining =
+      case remaining of
+        [] -> segment from size (marked || not (null markers)) Nothing
+        declaration : rest
+          | isSkipped -> segment from start marked' (Just declaration) <> go cut False here rest
+          | otherwise -> go from marked' here rest
+          where
+            (start, end) = spanOffsets declaration
+            next = case rest of
+              following : _ -> fst (spanOffsets following)
+              [] -> size
+            -- The span of a declaration can end in the declaration after it.
+            cut = min end next
+            (before, here) = span ((< start) . markerOffset) markers
+            marked' = marked || not (null before)
+            near = takeWhile ((< next) . markerOffset) here
+            -- A @-- ^@ comment needs the last token before it and its own
+            -- column. Thus, it must not come after a declaration that is
+            -- not lexed, and the text after such a declaration must have
+            -- the declaration after it on a new line.
+            isSkipped =
+              all ((>= cut) . markerOffset) near
+                && not (any markerIsPrev near)
+                && (next == size || byteAt (next - 1) == 10 || T.any (== '\n') (slice cut next))
+
+    slice start end = TU.takeWord8 (end - start) (TU.dropWord8 start input)
+
+    segment start end marked following
+      | marked =
+          [ comment
+              { docCommentSpan = moveSpan (docCommentSpan comment),
+                docCommentNextToken = (moveSpan <$> docCommentNextToken comment) <|> following,
+                docCommentPrevToken = moveSpan <$> docCommentPrevToken comment
+              }
+          | comment <- tokenDocComments (lexTokensWithSourceNameAndExtensions sourceName effective (slice start end))
+          ]
+      | otherwise = []
+      where
+        moveSpan span' =
+          span'
+            { sourceSpanStartOffset = sourceSpanStartOffset span' + start,
+              sourceSpanEndOffset = sourceSpanEndOffset span' + start
+            }
+
+-- | A position in a text that can be the start of a @-- |@ comment or a
+-- @-- ^@ comment. The position can also be in a string or in a different
+-- comment.
+data Marker = Marker
+  { -- | The byte offset of the @|@ or the @^@.
+    markerOffset :: !Int,
+    -- | Whether the marker is a @^@.
+    markerIsPrev :: !Bool
+  }
+
+-- | The markers of a text, in source order: @-- |@, @{-|@, @{- |@, and the
+-- same with a @^@. Each character of a marker is one byte, and no byte of a
+-- longer character has the same value. Thus, the function reads the bytes.
+docCommentMarkers :: Text -> [Marker]
+docCommentMarkers input = go 2
+  where
+    size = TU.lengthWord8 input
+    byteAt = textByte input
+    go !index
+      | index >= size = []
+      | byte == 124 && opens = Marker index False : go (index + 1)
+      | byte == 94 && opens = Marker index True : go (index + 1)
+      | otherwise = go (index + 1)
+      where
+        byte = byteAt index
+        opens =
+          case byteAt (index - 1) of
+            -- A space after two dashes, or after an open brace and a dash.
+            32 -> index >= 3 && byteAt (index - 2) == 45 && (byteAt (index - 3) == 45 || byteAt (index - 3) == 123)
+            45 -> byteAt (index - 2) == 123
+            _ -> False
+
+-- | The byte at an offset of a text. The offset must be in the text.
+textByte :: Text -> Int -> Word8
+textByte (Text array offset _) index = A.unsafeIndex array (offset + index)
+
+-- | The documentation comments in a list of tokens.
+tokenDocComments :: [LexToken] -> [DocComment]
+tokenDocComments = go Nothing . filter fromSource
   where
     fromSource tok = lexTokenOrigin tok == FromSource
 
