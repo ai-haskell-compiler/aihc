@@ -14,7 +14,7 @@ module GHC.Internal.Event.Internal.Types
   )
 where
 
-import Data.Bits ((.&.), (.|.))
+import GHC.Internal.Data.Bits ((.&.), (.|.))
 import Prelude (Bool, Eq (..), Int, Monoid (..), Semigroup (..), Show)
 
 -- | A set of I/O events. Each bit is one event.

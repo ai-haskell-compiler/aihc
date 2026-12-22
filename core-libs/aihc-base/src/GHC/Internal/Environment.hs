@@ -16,7 +16,7 @@ module GHC.Internal.Environment
   )
 where
 
-import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import GHC.Internal.Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Data.Foldable (any, elem)
 import GHC.Internal.Char (chr)
 import GHC.Internal.IO (IO (..))
