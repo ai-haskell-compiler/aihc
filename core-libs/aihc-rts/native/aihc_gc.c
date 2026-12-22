@@ -6839,8 +6839,8 @@ static void aihc_promote_restore(AihcPromoteCopy *state) {
          Thus the table records only objects that stay immutable. A byte
          array has no pointer fields, so its copy is not shared work. */
       if (aihc_value_kind(original) != AIHC_OBJECT_BYTE_ARRAY) {
-        aihc_copy_table_insert(
-            aihc_copy_table_for(state->capability, original), original, copy);
+        aihc_copy_table_insert(aihc_copy_table_for(state->capability, original),
+                               original, copy);
       }
     }
   }
