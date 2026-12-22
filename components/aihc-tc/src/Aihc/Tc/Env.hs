@@ -52,7 +52,7 @@ module Aihc.Tc.Env
     emptyInstanceEnv,
     instanceEnvFromList,
     addInstanceEnv,
-    instanceEnvList,
+    instanceEnvAfter,
     instanceEnvSince,
     instanceEnvForClass,
     instanceEnvForClassArguments,
@@ -716,15 +716,16 @@ typeHeadTyCon ty =
     TcAppTy function _ -> typeHeadTyCon function
     _ -> Nothing
 
--- | Every instance, most recent first.
-instanceEnvList :: InstanceEnv -> [InstanceInfo]
-instanceEnvList = instanceEnvAll
-
 -- | The instances added after a snapshot, most recent first.
 -- The current environment must extend the snapshot without removal or reorder.
 instanceEnvSince :: InstanceEnv -> InstanceEnv -> [InstanceInfo]
-instanceEnvSince current previous =
-  take (instanceEnvSize current - instanceEnvSize previous) (instanceEnvAll current)
+instanceEnvSince current previous = instanceEnvAfter (instanceEnvSize previous) current
+
+-- | The instances added after the first instances of the given number, most
+-- recent first.
+instanceEnvAfter :: Int -> InstanceEnv -> [InstanceInfo]
+instanceEnvAfter previousSize current =
+  take (instanceEnvSize current - previousSize) (instanceEnvAll current)
 
 -- | The instances of the exact class, most recent first.
 instanceEnvForClass :: TyCon -> InstanceEnv -> [InstanceInfo]

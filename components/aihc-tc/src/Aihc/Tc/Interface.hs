@@ -42,6 +42,8 @@ module Aihc.Tc.Interface
     factEnvTyCon,
     factEnvTypeFamily,
     factEnvTypeSynonym,
+    factEnvInstanceCount,
+    factEnvInstancesOfModule,
     factEnvKindPolymorphicTyCon,
     factEnvDataType,
     factEnvClass,
@@ -439,6 +441,21 @@ factEnvKindPolymorphicTyCon key env
     ForAll (_ : _) _ _ <- tciKindScheme info =
       Just info
   | otherwise = Nothing
+
+-- | The number of instances in the facts.
+factEnvInstanceCount :: FactEnv -> Int
+factEnvInstanceCount = Map.size . tcInterfaceInstanceMap . factEnvExtra
+
+-- | The instances in the facts that the given module declares, in the
+-- order of 'tcInterfaceInstances'. The key of an instance starts with its
+-- module, thus the instances of one module are next to each other.
+factEnvInstancesOfModule :: (Text, Text) -> FactEnv -> [InstanceInfo]
+factEnvInstancesOfModule origin =
+  Map.elems
+    . Map.takeWhileAntitone ((== origin) . fst)
+    . Map.dropWhileAntitone ((< origin) . fst)
+    . tcInterfaceInstanceMap
+    . factEnvExtra
 
 factEnvDataType :: GlobalName -> FactEnv -> Maybe DataTypeInfo
 factEnvDataType key = lookupFact tcInterfaceDataTypeMap (Just (globalNameOrigin key)) key

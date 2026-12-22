@@ -5893,13 +5893,13 @@ typeSuffix kinds ty =
 allocateInstanceDictName :: (Text, Text) -> Text -> [TcType] -> TcM Text
 allocateInstanceDictName origin className headTys = do
   kinds <- getKinds
-  instances <- getInstances
+  instances <- getModuleInstances origin
   -- A boot instance keeps its name for the real instance with the same
   -- head. Another instance must not take the name before the real one:
   -- @instance C String@ before @instance C a => C [a]@ has the same short
   -- name. An importer of the boot file uses the name of the boot instance.
   bootInstances <- getBootInstances
-  let taken = Set.fromList [iiDictName info | info <- instances <> bootInstances, iiDictOrigin info == origin]
+  let taken = Set.fromList (map iiDictName (instances <> filter ((== origin) . iiDictOrigin) bootInstances))
       shortName = instanceDictName kinds className headTys
       modules = nub (mapMaybe typeConstructorModule headTys)
       qualifiedName = shortName <> T.concat (map ("$" <>) modules)
@@ -5914,10 +5914,9 @@ allocateInstanceDictName origin className headTys = do
 
 lookupInstanceDictName :: (Text, Text) -> TyCon -> [TcType] -> TcM Text
 lookupInstanceDictName origin classTyCon headTys = do
-  instances <- getInstances
+  instances <- getModuleInstances origin
   let matches info =
-        iiDictOrigin info == origin
-          && instanceIsForClass classTyCon info
+        instanceIsForClass classTyCon info
           -- Both directions preserve type structure and permit fresh type variables.
           && isJust (matchTypes (iiHead info) headTys)
           && isJust (matchTypes headTys (iiHead info))
@@ -5947,8 +5946,8 @@ lookupInstanceDictName origin classTyCon headTys = do
 bootInstanceDictName :: (Text, Text) -> TyCon -> [TcType] -> TcM (Maybe Text)
 bootInstanceDictName origin classTyCon headTys = do
   bootInstances <- getBootInstances
-  instances <- getInstances
-  let taken = Set.fromList [iiDictName info | info <- instances, iiDictOrigin info == origin]
+  instances <- getModuleInstances origin
+  let taken = Set.fromList (map iiDictName instances)
       matches info =
         iiDictOrigin info == origin
           && instanceIsForClass classTyCon info
