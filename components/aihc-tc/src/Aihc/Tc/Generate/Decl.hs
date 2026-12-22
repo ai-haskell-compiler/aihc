@@ -215,7 +215,7 @@ data TcBindingResult = TcBindingResult
     tbDisplayName :: !Text,
     tbType :: !TcType
   }
-  deriving (Show)
+  deriving (Show, Read)
 
 -- | The unqualified name the binding's key spells.
 tbName :: TcBindingResult -> Text

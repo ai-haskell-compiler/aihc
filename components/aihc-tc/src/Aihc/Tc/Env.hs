@@ -93,7 +93,7 @@ data TyConFlavor
   | NewtypeTyCon
   | SynonymTyCon
   | TypeFamilyTyCon
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TyConFlavor
 
@@ -116,7 +116,7 @@ data TyConInfo = TyConInfo
     -- no injectivity, and every other flavor of type constructor uses it.
     tciInjectivity :: Maybe [Int]
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TyConInfo
 
@@ -124,7 +124,7 @@ data TypeSynonymInfo = TypeSynonymInfo
   { tsiParams :: ![TyVarId],
     tsiBody :: !(Maybe TcType)
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TypeSynonymInfo
 
@@ -147,7 +147,7 @@ data DataTypeInfo = DataTypeInfo
     -- constructors are then only for types.
     dtiTypeData :: !Bool
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData DataTypeInfo
 
@@ -156,7 +156,7 @@ data Role
   = NominalRole
   | RepresentationalRole
   | PhantomRole
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData Role
 
@@ -176,7 +176,7 @@ data CType = CType
   { cTypeHeader :: !(Maybe Text),
     cTypeName :: !Text
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData CType
 
@@ -196,7 +196,7 @@ data DataConSourceForm
   | UnboxedTupleDataCon
   | -- | The one-based alternative and the sum arity.
     UnboxedSumDataCon !Int !Int
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData DataConSourceForm
 
@@ -206,7 +206,7 @@ data DataConFieldUnpack
   = NoFieldUnpack
   | UnpackField
   | NoUnpackField
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData DataConFieldUnpack
 
@@ -224,7 +224,7 @@ data FieldRep
   = RepStored !TcType !Bool
   | RepUnpack !(PackageId, Text, Text) ![FieldRep]
   | RepCast !TyCon ![TcType] !FieldRep
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData FieldRep
 
@@ -271,7 +271,7 @@ data DataConFieldInfo = DataConFieldInfo
     -- | The heap layout of this field. The defining module stores it.
     dcfiRep :: !FieldRep
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData DataConFieldInfo
 
@@ -309,7 +309,7 @@ data DataConInfo = DataConInfo
     -- form of a GADT constructor.
     dciGadtSyntax :: !Bool
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData DataConInfo
 
@@ -324,7 +324,7 @@ data PatSynDirection
     PatSynImplicitBidirectionalInfo
   | -- | @pattern P x <- pat where P x = expr@
     PatSynExplicitBidirectionalInfo
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData PatSynDirection
 
@@ -354,7 +354,7 @@ data PatSynInfo = PatSynInfo
     -- the pattern synonym cannot fail when an item fits the scrutinee.
     psiCompleteAt :: ![Maybe Entity]
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData PatSynInfo
 
@@ -380,7 +380,7 @@ data RecordHead = RecordHead
     -- each strict field. It can leave out a lazy field.
     rhStrictFields :: ![Bool]
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData RecordHead
 
@@ -438,7 +438,7 @@ data ClassInfo = ClassInfo
     -- parameter without a role annotation is nominal, as in GHC.
     ciRepresentationalRoles :: ![Bool]
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData ClassInfo
 
@@ -550,7 +550,7 @@ data FunDep = FunDep
   { fdDeterminers :: ![Int],
     fdDetermined :: ![Int]
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData FunDep
 
@@ -565,7 +565,7 @@ data AssociatedTypeInfo = AssociatedTypeInfo
     -- left-hand side applies the family to distinct type variables.
     atiDefault :: !(Maybe TypeFamilyInstanceInfo)
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData AssociatedTypeInfo
 
@@ -598,7 +598,7 @@ data InstanceInfo = InstanceInfo
     -- instance does not stop the selection of another instance.
     iiIncoherent :: !Bool
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData InstanceInfo
 
@@ -770,7 +770,7 @@ data DataFamilyInstanceInfo = DataFamilyInstanceInfo
     dfiiConstructors :: ![DataConInfo],
     dfiiIsNewtype :: !Bool
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData DataFamilyInstanceInfo
 
@@ -800,7 +800,7 @@ data TypeFamilyInstanceInfo = TypeFamilyInstanceInfo
     tfiiRight :: !TcType,
     tfiiClosed :: !Bool
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TypeFamilyInstanceInfo
 

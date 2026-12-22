@@ -91,7 +91,7 @@ data TcInterface = TcInterface
     -- a fresh variable never has the unique of an imported variable.
     tcInterfaceUniqueBound :: !Int
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TcInterface
 

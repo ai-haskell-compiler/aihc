@@ -161,7 +161,7 @@ data TcForeignImportAnnotation = TcForeignImportAnnotation
     -- than through the platform ABI.  A @ccall@ import has none.
     tcForeignCApi :: !(Maybe TcForeignCApi)
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TcForeignImportAnnotation
 
@@ -176,7 +176,7 @@ data TcForeignCApi = TcForeignCApi
     tcForeignCApiHeader :: !(Maybe Text),
     tcForeignCApiKind :: !TcForeignCApiKind
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TcForeignCApi
 
@@ -186,7 +186,7 @@ data TcForeignCApiKind
     TcForeignCApiFunction
   | -- | @foreign import capi "header.h value x"@: @x@ is a constant.
     TcForeignCApiValue
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TcForeignCApiKind
 
@@ -200,7 +200,7 @@ data TcForeignImportInfo
     TcForeignPrimImport !(Maybe Text)
   | -- | A @foreign import ccall@ with its safety mark and checked plan.
     TcForeignCCallImport !TcForeignSafety !TcForeignImportAnnotation
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TcForeignImportInfo
 
@@ -209,7 +209,7 @@ data TcForeignSafety
   = TcForeignSafe
   | TcForeignUnsafe
   | TcForeignInterruptible
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TcForeignSafety
 
@@ -224,7 +224,7 @@ data TcForeignTarget
     -- effect of the plan are the ones of @f@, which a target that declares
     -- the function needs, as wasm does.
     TcForeignFunctionAddress !TcForeignMarshal
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TcForeignTarget
 
@@ -233,7 +233,7 @@ instance NFData TcForeignTarget
 data TcForeignEffect
   = TcForeignPure
   | TcForeignRealWorld
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TcForeignEffect
 
@@ -250,7 +250,7 @@ data TcForeignMarshal = TcForeignMarshal
     -- one.  Without it the wrapper spells the value as its ABI type.
     tcForeignCType :: !(Maybe CType)
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TcForeignMarshal
 
@@ -276,7 +276,7 @@ data TcForeignAbiType
     TcForeignHeapObject
   | -- | The unit result of a C procedure.
     TcForeignVoid
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData TcForeignAbiType
 

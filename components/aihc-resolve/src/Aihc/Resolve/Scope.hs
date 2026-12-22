@@ -181,7 +181,7 @@ data OperatorFixity = OperatorFixity
   { operatorFixityAssoc :: !FixityAssoc,
     operatorFixityPrecedence :: !Int
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show, Read, Generic)
 
 instance NFData OperatorFixity
 
