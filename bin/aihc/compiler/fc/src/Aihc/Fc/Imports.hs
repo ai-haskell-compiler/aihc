@@ -221,8 +221,8 @@ referencesForName available name =
     <> familyEquationNames available name
 
 -- | The equations of a type family. A use of the family imports them, so
--- the applications of the family reduce. They come from the index of the
--- environment, and not from a walk of all its axioms.
+-- the applications of the family reduce. The names come from the index of
+-- the environment. A walk of all axioms for each name is quadratic.
 familyEquationNames :: TypeEnv -> Name -> References
 familyEquationNames available family =
   Set.fromList (map axiomName (maybe [] familyAxioms (Map.lookup family (teFamilyAxioms available))))

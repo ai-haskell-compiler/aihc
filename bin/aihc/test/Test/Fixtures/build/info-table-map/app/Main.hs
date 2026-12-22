@@ -1,6 +1,7 @@
 module Main (main) where
 
 import GHC.InfoProv (InfoProv (..), whereFrom)
+import Scale (scale)
 
 data Pair = Pair Int Int
 
@@ -35,3 +36,8 @@ main = do
       putStrLn (describe totalSource)
       addSource <- whereFrom add
       putStrLn (describe addSource)
+  -- The library of the package also has a table.
+  case scale 3 of
+    (_, multiply) -> do
+      scaleSource <- whereFrom multiply
+      putStrLn (describe scaleSource)

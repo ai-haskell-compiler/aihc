@@ -883,6 +883,9 @@ collection:
   copy, because a later promotion or collection can give it a reference.
   Without the table, each store of a new thunk over one large young value
   copied the value again, and the thunks kept each copy alive.
+  The originals in the nursery and the originals in gen1 have separate
+  tables. A collection of the nursery clears only the first table, so its
+  cost does not depend on the number of the gen1 originals.
 - **A thunk.** The original becomes an indirection to the copy, so the
   evaluation of a stale pointer reaches the copy and the work is shared.
   The follow path of the evaluation, the update, and the attach follow an

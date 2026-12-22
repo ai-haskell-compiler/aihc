@@ -131,7 +131,7 @@ import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, mapAndUnzipM, mfilter, unless, when, zipWithM)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT, gets, modify', runStateT)
+import Control.Monad.Trans.State.Strict (StateT, gets, mapStateT, modify', runStateT)
 import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isAlphaNum, isDigit, isUpper)
@@ -2701,6 +2701,11 @@ withJoinArgument candidates action = do
 -- each call to a direct call and allocates no closure. The body names the
 -- parameter in place of the join argument, thus the simplifier can copy
 -- the join point where a case gives the argument a known constructor.
+--
+-- The binding of a value with an unlifted type is strict. It would run a
+-- failure that no use needs. Thus, such an expression is always a function,
+-- also when a use is not in a tail. If there is no join argument, it is a
+-- function of an unused @Int#@.
 shareExpr :: TcType -> Expr -> (Expr -> ValueM Expr) -> ValueM Expr
 shareExpr resultType expression body
   -- An atom costs nothing at each use, and a copy keeps it visible to
@@ -2724,15 +2729,27 @@ shareExpr resultType expression body
           case countUses name result of
             0 -> pure result
             1 -> pure (substituteVar name expression result)
-            _
-              | Just (argument, argumentType) <- joinArgument,
-                onlyTailUses matchers name result -> do
-                  joinType <- convertCheckedType (TcFunTy argumentType resultType)
-                  parameter <- freshBinderFromType (nameText (binderName argument)) (binderType argument)
-                  let call = ExApp (ExVar name) (ExVar (binderName argument))
-                      joinBody = substituteVar (binderName argument) (ExVar (binderName parameter)) expression
-                  pure (ExLet (Bind binder {binderType = joinType} (ExLam parameter joinBody)) (substituteVar name call result))
-              | otherwise -> pure (ExLet (Bind binder expression) result)
+            _ -> do
+              kinds <- valueKinds
+              kindEnv <- gets (ceKindLookup . vsConvertEnv)
+              let unlifted = Tc.isUnliftedTypeWith kinds kindEnv resultType
+              case joinArgument of
+                Nothing | unlifted -> do
+                  package <- gets (cePrimPackage . vsConvertEnv)
+                  let intHashTcType = TcTyCon (mkTyConWithOrigin package "GHC.Prim" "Int#" 0) []
+                  intHashType <- convertCheckedType intHashTcType
+                  joinType <- convertCheckedType (TcFunTy intHashTcType resultType)
+                  parameter <- freshBinderFromType "_unused" intHashType
+                  call <- ExApp (ExVar name) <$> desugarTypeableIntHash 0
+                  pure (ExLet (Bind binder {binderType = joinType} (ExLam parameter expression)) (substituteVar name call result))
+                Just (argument, argumentType)
+                  | unlifted || onlyTailUses matchers name result -> do
+                      joinType <- convertCheckedType (TcFunTy argumentType resultType)
+                      parameter <- freshBinderFromType (nameText (binderName argument)) (binderType argument)
+                      let call = ExApp (ExVar name) (ExVar (binderName argument))
+                          joinBody = substituteVar (binderName argument) (ExVar (binderName parameter)) expression
+                      pure (ExLet (Bind binder {binderType = joinType} (ExLam parameter joinBody)) (substituteVar name call result))
+                _ -> pure (ExLet (Bind binder expression) result)
 
 -- | Whether an expression is a variable or a literal, with type arguments.
 isAtom :: Expr -> Bool
@@ -9230,6 +9247,11 @@ convertNestedCached nested expectedKind ty =
 -- environment do not change its conversion when they are empty. Thus the
 -- table is used only when the unresolved kind variables and the given
 -- kinds are empty.
+--
+-- An application of a type constructor converts each argument through the
+-- table. An open type, as @(f :+: g) p@ in a derived 'Generic', can have
+-- large closed arguments. The desugarer meets each of these arguments
+-- again as the type of a smaller part.
 convertCached :: Bool -> Maybe TcType -> TcType -> (ConvertEnv -> Either String Type) -> (String -> String) -> ValueM Type
 convertCached nested expectedKind ty convert describe = do
   env <- gets vsConvertEnv
@@ -9239,6 +9261,13 @@ convertCached nested expectedKind ty convert describe = do
         case convert env of
           Left message -> failValue (describe message)
           Right converted -> pure converted
+      runShared =
+        case plainTyConApplication env ty of
+          Just (tyCon, arguments) -> mapStateT (either (Left . describe) Right) $ do
+            kinds <- liftEither (visibleArgumentKinds env tyCon arguments expectedKind)
+            converted <- zipWithM (convertNestedCached True) (map Just kinds <> repeat Nothing) arguments
+            liftEither (applyConvertedArguments env expectedKind tyCon arguments converted)
+          Nothing -> run
   if not usable
     then run
     else do
@@ -9246,7 +9275,7 @@ convertCached nested expectedKind ty convert describe = do
       case known of
         Just converted -> pure converted
         Nothing -> do
-          converted <- run
+          converted <- runShared
           when (closedType ty && all closedType expectedKind) $
             modify' (\state -> state {vsClosedTypes = Map.insert key converted (vsClosedTypes state)})
           pure converted
