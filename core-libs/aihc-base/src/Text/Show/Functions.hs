@@ -3,7 +3,7 @@
 -- Import this module only for its instance.
 module Text.Show.Functions () where
 
-import Prelude (Show (..), showString)
+import GHC.Internal.Show (Show (..), showString)
 
 -- | Show each function as @\<function\>@.
 instance Show (a -> b) where

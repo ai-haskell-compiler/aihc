@@ -119,9 +119,16 @@ import GHC.Prim
     (<#),
     (==#),
   )
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..), not, otherwise)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (Integral (..), gcd)
+import GHC.Internal.Word (Word (..))
 import GHC.Prim.Integer (Integer (..), integerAnd, integerFromMagnitude#, integerFromTwoWords#, integerFromWord#, integerLogBase#, integerOr, integerToInt#, integerXor)
 import GHC.Types (Bool (..), Int (..), Word (..), isTrue#)
-import Prelude (Eq (..), Integral (..), Num (..), Ord (..), Ordering (..), gcd, not, otherwise)
 
 -- | The magnitude of an arbitrary-precision number: a canonical,
 -- little-endian sequence of 64-bit limbs with no trailing zero limb.  This is

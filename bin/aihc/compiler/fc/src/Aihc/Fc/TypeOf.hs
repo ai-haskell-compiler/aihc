@@ -15,11 +15,13 @@ module Aihc.Fc.TypeOf
     typeOf,
     exprType,
     exprTypeWith,
+    exprTypeUnreduced,
     caseResultType,
     unfoldType,
     representationFromKind,
     repOf,
     viewForAll,
+    viewForAllUnreduced,
     viewFun,
     foreignTypeBody,
     foreignArgumentTypes,
@@ -34,8 +36,10 @@ module Aihc.Fc.TypeOf
     substTypes,
     freshTypeVariableName,
     reduceType,
+    reducedTypeHead,
     typesEqual,
     kindsEqual,
+    canBeEquality,
     refineKind,
     typeUsesName,
     typeVariableNames,
@@ -64,6 +68,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Data.Text.Unsafe qualified as T (lengthWord8)
 
 -- | Local headers, synonym bodies, and binder types used by typeOf.
 data TypeEnv = TypeEnv
@@ -706,9 +711,16 @@ reduceType = reduceTypeWith True
 
 viewForAll :: TypeEnv -> Type -> Maybe (Binder, Type)
 viewForAll env ty =
-  case reduceType env ty of
-    TyForAll binder body -> Just (binder, body)
-    _ -> Nothing
+  case ty of
+    TyForAll {} -> view
+    _
+      | headCanReduce env ty -> view
+      | otherwise -> Nothing
+  where
+    view =
+      case reduceType env ty of
+        TyForAll binder body -> Just (binder, body)
+        _ -> Nothing
 
 viewFun :: TypeEnv -> Type -> Maybe (Type, Type, Type, Type)
 viewFun env ty =
@@ -716,9 +728,18 @@ viewFun env ty =
     -- A function type keeps the form of its representations, so a pass
     -- that copies them does not expand their synonyms.
     TyFun r1 r2 argument result -> Just (r1, r2, argument, result)
-    _ -> case reduceType env ty of
-      TyFun r1 r2 argument result -> Just (r1, r2, argument, result)
-      _ -> Nothing
+    _
+      | headCanReduce env ty -> case reduceType env ty of
+          TyFun r1 r2 argument result -> Just (r1, r2, argument, result)
+          _ -> Nothing
+      | otherwise -> Nothing
+
+-- | The head of a type after its reduction. The type is reduced only when
+-- the reduction can change the head.
+reducedTypeHead :: TypeEnv -> Type -> Maybe Name
+reducedTypeHead env ty
+  | headCanReduce env ty = typeHead (reduceType env ty)
+  | otherwise = typeHead ty
 
 -- | The type after the leading binders of a foreign type.
 foreignTypeBody :: TypeEnv -> Type -> Type
@@ -1005,8 +1026,13 @@ typeLitFamilyModuleSet = Set.fromList typeLitFamilyModules
 builtinFamilyName :: Name -> Bool
 builtinFamilyName name =
   case nameOrigin name of
-    OriginTop _ moduleName -> Set.member moduleName typeLitFamilyModuleSet
+    -- Most names fail the test of the length, which reads no byte.
+    OriginTop _ moduleName -> T.lengthWord8 moduleName `elem` typeLitFamilyModuleLengths && Set.member moduleName typeLitFamilyModuleSet
     _ -> False
+
+-- | The lengths of the module names of 'typeLitFamilyModuleSet'.
+typeLitFamilyModuleLengths :: [Int]
+typeLitFamilyModuleLengths = Set.toList (Set.map T.lengthWord8 typeLitFamilyModuleSet)
 
 -- | The value of a built-in type-literal family -- the comparisons and the
 -- arithmetic on naturals -- at literal arguments. The solver computes the
@@ -1313,11 +1339,19 @@ matchAxiomTypes env = matchTypes
 
 typesEqual :: TypeEnv -> Type -> Type -> Bool
 typesEqual env left right =
-  eq (reduceType env left) (reduceType env right)
+  -- The comparison is reflexive, so two types of one form need no
+  -- reduction.
+  left == right || eq (reduceType env left) (reduceType env right)
   where
+    -- Most scopes have no local evidence. Then the representations of
+    -- the two types need no kind. The test must not reduce the evidence.
+    -- The evidence @Compare a b ~ 'LT@ needs the match of the equation
+    -- @Compare a a@, and that match compares @a@ with @b@ here again.
+    canHaveEvidence = any (canBeEquality env) (teBinders env)
+    evidence = localEqualities env
     arrow = functionArrowConstructor (tePrimPackage env)
     eq first second
-      | runtimeRepresentationsEqual env first second = True
+      | canHaveEvidence, runtimeRepresentationsEqual env evidence first second = True
     -- The kind arguments of a type constructor are erased like every
     -- other kind, so local nominal evidence may equate them. Its value
     -- type arguments still require a cast.
@@ -1356,8 +1390,9 @@ typesEqual env left right =
 
 -- | Local nominal evidence can equate runtime representations in kinds
 -- and FUN annotations. Equality between value types still requires a cast.
-runtimeRepresentationsEqual :: TypeEnv -> Type -> Type -> Bool
-runtimeRepresentationsEqual env left right =
+-- The caller gives the 'localEqualities' of the environment.
+runtimeRepresentationsEqual :: TypeEnv -> [(Type, Type)] -> Type -> Type -> Bool
+runtimeRepresentationsEqual env evidence left right =
   isRuntimeRepresentation left
     && isRuntimeRepresentation right
     && connected Set.empty left
@@ -1366,7 +1401,7 @@ runtimeRepresentationsEqual env left right =
       fmap (reduceType env) (typeOf env ty) == Just (TyCon (runtimeRepConstructor (tePrimPackage env)))
     equalities =
       [ (reduceType env first, reduceType env second)
-      | (first, second) <- localEqualities env,
+      | (first, second) <- evidence,
         isRuntimeRepresentation first,
         isRuntimeRepresentation second
       ]
@@ -1395,6 +1430,7 @@ localEqualities env =
   concat
     [ (left, right) : arrowEqualities left right <> variableKindEqualities left right
     | binderType <- Map.elems (teBinders env),
+      canBeEquality env binderType,
       TyEq left right <- [reduceType env binderType]
     ]
   where
@@ -1412,6 +1448,37 @@ localEqualities env =
     splitKinds (TyApp function1 argument1) (TyApp function2 argument2) =
       splitKinds function1 function2 <> splitKinds argument1 argument2
     splitKinds first second = [(first, second)]
+
+-- | Whether the reduction of a type can give an equality. The test reads
+-- only the head of the type and reduces nothing. A scope has many
+-- binders, and nearly all of them fail this test.
+canBeEquality :: TypeEnv -> Type -> Bool
+canBeEquality env ty =
+  case ty of
+    TyEq {} -> True
+    _ -> headCanReduce env ty
+
+-- | Whether the reduction of a type can change the outermost form of the
+-- type or its head: the head is a synonym, a family, the arrow constructor
+-- or an applied type lambda. The test reads only the head of the type and
+-- reduces nothing.
+headCanReduce :: TypeEnv -> Type -> Bool
+headCanReduce env ty =
+  case ty of
+    TyCon name -> canReduce name
+    TyApp function _ -> reducibleHead function
+    _ -> False
+  where
+    canReduce name =
+      Map.member name (teReducibleHeads env)
+        || builtinFamilyName name
+        || isWiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor name
+    reducibleHead function =
+      case function of
+        TyApp inner _ -> reducibleHead inner
+        TyCon name -> canReduce name
+        TyForAll {} -> True
+        _ -> False
 
 -- | Which of the first @count@ parameters of a type constructor header
 -- are dependent: a later binder's kind or the result kind mentions them.
@@ -1529,7 +1596,29 @@ exprType = exprTypeWith Map.empty
 
 -- | Get a checked FC expression type after a type substitution.
 exprTypeWith :: Map Name Type -> TypeEnv -> Expr -> Maybe Type
-exprTypeWith substitution env expression =
+exprTypeWith = exprTypeVia viewForAll
+
+-- | Get a type that is equal to the type of 'exprType', but that can keep
+-- synonyms and family applications that 'exprType' reduces.
+--
+-- 'exprType' reduces the full type of a function at each of its type
+-- arguments. A test of the type, such as the test for a lifted type, does
+-- not need that. Do not put this type in the program: use 'exprType' for
+-- that, so that the form of the type does not change.
+exprTypeUnreduced :: TypeEnv -> Expr -> Maybe Type
+exprTypeUnreduced = exprTypeVia viewForAllUnreduced Map.empty
+
+-- | 'viewForAll' that reduces a type only when it is not a quantified type
+-- already.
+viewForAllUnreduced :: TypeEnv -> Type -> Maybe (Binder, Type)
+viewForAllUnreduced env ty =
+  case ty of
+    TyForAll binder body -> Just (binder, body)
+    _ -> viewForAll env ty
+
+-- | 'exprTypeWith' with the given view of a quantified type.
+exprTypeVia :: (TypeEnv -> Type -> Maybe (Binder, Type)) -> Map Name Type -> TypeEnv -> Expr -> Maybe Type
+exprTypeVia quantified substitution env expression =
   case expression of
     ExVar name -> onType <$> (lookupBinderType env name <|> lookupHeaderType env name)
     ExLit _ ty -> Just (onType ty)
@@ -1538,23 +1627,25 @@ exprTypeWith substitution env expression =
       (_, _, _, result) <- viewFun env functionType
       pure result
     ExTyApp function argument -> do
-      functionType <- go function
-      (binder, body) <- viewForAll env functionType
+      -- The reduction of the last instantiation also reduces what the
+      -- earlier type arguments give.
+      functionType <- exprTypeVia viewForAllUnreduced substitution env function
+      (binder, body) <- quantified env functionType
       pure (substType (binderName binder) (onType argument) body)
     ExLam binder body -> do
       let named = onBinder binder
           inner = extendBinder env named
-      result <- exprTypeWith substitution inner body
+      result <- exprTypeVia quantified substitution inner body
       r1 <- repOf inner (binderType named)
       r2 <- repOf inner result
       pure (TyFun r1 r2 (binderType named) result)
     ExTyLam binder body ->
       let named = onBinder binder
           scoped = Map.delete (binderName binder) substitution
-       in TyForAll named <$> exprTypeWith scoped (extendBinder env named) body
-    ExLet binding body -> exprTypeWith substitution (extendBinder env (onBinder (bindBinder binding))) body
-    ExRec bindings body -> exprTypeWith substitution (List.foldl' extendBinder env (map (onBinder . bindBinder) bindings)) body
-    ExCase _ binder alternatives -> caseResultTypeWith substitution env binder alternatives
+       in TyForAll named <$> exprTypeVia quantified scoped (extendBinder env named) body
+    ExLet binding body -> exprTypeVia quantified substitution (extendBinder env (onBinder (bindBinder binding))) body
+    ExRec bindings body -> exprTypeVia quantified substitution (List.foldl' extendBinder env (map (onBinder . bindBinder) bindings)) body
+    ExCase _ binder alternatives -> caseResultTypeVia quantified substitution env binder alternatives
     ExAbsurd _ result -> Just (onType result)
     ExCast _ coercion -> onType . snd <$> coercionEndpoints env coercion
     ExCoercion coercion -> do
@@ -1566,9 +1657,9 @@ exprTypeWith substitution env expression =
   where
     onType = substTypes substitution
     onBinder binder = binder {binderType = onType (binderType binder)}
-    go = exprTypeWith substitution env
+    go = exprTypeVia quantified substitution env
     instantiate ty argument = do
-      (binder, body) <- viewForAll env ty
+      (binder, body) <- quantified env ty
       pure (substType (binderName binder) (onType argument) body)
     apply ty _ = do
       (_, _, _, result) <- viewFun env ty
@@ -1577,10 +1668,10 @@ exprTypeWith substitution env expression =
 -- | Get a case result type from its first alternative.
 -- Alternative type variables must not occur free in the result type.
 caseResultType :: TypeEnv -> Maybe Binder -> NE.NonEmpty Alt -> Maybe Type
-caseResultType = caseResultTypeWith Map.empty
+caseResultType = caseResultTypeVia viewForAll Map.empty
 
-caseResultTypeWith :: Map Name Type -> TypeEnv -> Maybe Binder -> NE.NonEmpty Alt -> Maybe Type
-caseResultTypeWith substitution env binder alternatives = do
+caseResultTypeVia :: (TypeEnv -> Type -> Maybe (Binder, Type)) -> Map Name Type -> TypeEnv -> Maybe Binder -> NE.NonEmpty Alt -> Maybe Type
+caseResultTypeVia quantified substitution env binder alternatives = do
   let first = NE.head alternatives
       onBinder current named = named {binderType = substTypes current (binderType named)}
       caseEnv = foldl extendBinder env (onBinder substitution <$> binder)
@@ -1588,7 +1679,7 @@ caseResultTypeWith substitution env binder alternatives = do
         (Map.delete (binderName named) current, extendBinder scopedEnv (onBinder current named))
       (scoped, typeEnv) = List.foldl' bindType (substitution, caseEnv) (altTypeBinders first)
       inner = List.foldl' extendBinder typeEnv (map (onBinder scoped) (altBinders first))
-  result <- exprTypeWith scoped inner (altRhs first)
+  result <- exprTypeVia quantified scoped inner (altRhs first)
   -- The type of the alternative can name an existential of the
   -- alternative only in a family argument, as @E (SRBase ('SRBV x w))@.
   -- Its reduced type @E ('BV w)@ is then a correct result type outside

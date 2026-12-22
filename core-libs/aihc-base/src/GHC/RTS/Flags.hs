@@ -41,9 +41,21 @@ where
 
 import Data.Word (Word32, Word64)
 import GHC.Err (errorWithoutStackTrace)
+import GHC.Float (Double)
 import GHC.Generics (Generic)
 import GHC.IO.SubSystem (IoSubSystem (..))
-import Prelude
+import GHC.Internal.Base (Maybe (..), Monad (..), String, (++))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Enum (Enum (..))
+import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Internal.IO (FilePath, IO (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Show (Show (..))
+import GHC.Internal.Word (Word (..))
 
 -- | Time in nanoseconds.
 type RtsTime = Word64

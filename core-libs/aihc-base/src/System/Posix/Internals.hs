@@ -68,12 +68,23 @@ import GHC.IO.Encoding.UTF8 (mkUTF8)
 import GHC.IO.IOMode (IOMode (..))
 import GHC.IO.Runtime (decodeError, descriptorMode)
 import GHC.Int (Int64 (..))
+import GHC.Internal.Base (Maybe (..), Monad (..))
 import GHC.Internal.Base (Monad (..), (>>))
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.IO (FilePath, IO (..))
+import GHC.Internal.IO.Exception (ioError)
+import GHC.Internal.IO.IOMode (IOMode (..))
 import GHC.Internal.IO.Types (IOErrorType (..), IOException (..), ioError)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (fromIntegral)
 import System.Posix.Internals.Syscalls
 import System.Posix.Internals.Types
 import System.Posix.Types (CDev (..), CIno (..), CMode (..))
-import Prelude (FilePath, IO, Int, fromIntegral, (/=), (<), (==))
 
 -- | The @O_BINARY@ flag of @open(2)@. Only Windows has this flag, thus it is
 -- zero on each target of aihc.

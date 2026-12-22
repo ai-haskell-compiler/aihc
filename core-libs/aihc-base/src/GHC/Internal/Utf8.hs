@@ -16,10 +16,19 @@ module GHC.Internal.Utf8
   )
 where
 
-import Data.Foldable (foldr)
-import GHC.Internal.Char (chr)
+import GHC.Internal.Base (String, (++))
 import GHC.Internal.Base (ord)
-import Prelude
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Char (chr)
+import GHC.Internal.Classes (Ord (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Bool (Bool (..), (&&), (||))
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Foldable (Foldable (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (Integral (..))
 
 encodeUtf8 :: String -> [Int]
 encodeUtf8 = foldr (\character rest -> encodeCodePoint (ord character) ++ rest) []

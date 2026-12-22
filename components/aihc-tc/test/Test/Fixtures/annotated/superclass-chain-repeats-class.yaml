@@ -1,0 +1,16 @@
+extensions: [GADTs, TypeFamilies, UndecidableSuperClasses]
+modules:
+- |
+  {-# LANGUAGE GADTs, TypeFamilies, UndecidableSuperClasses #-}
+  module Test where
+  data N = Z
+  data G a where { GN :: G N; GA :: G a }
+  type family F p
+  class C (F p) => C p where
+    op :: G p
+  f :: C p => G p -> G p
+  f GN = op
+  f GA = op
+typechecks: [true]
+status: pass
+reason: The superclass closure of C p gives C (F p), C (F (F p)), and so on without end.

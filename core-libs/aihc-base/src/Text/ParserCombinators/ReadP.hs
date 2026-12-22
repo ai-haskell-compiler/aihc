@@ -55,29 +55,19 @@ where
 import Control.Applicative (Alternative (empty, (<|>)))
 import Control.Monad (MonadPlus (..), liftM2, void)
 import Data.Char (isSpace)
-import Prelude
-  ( Applicative (..),
-    Bool (..),
-    Char,
-    Eq (..),
-    Functor (..),
-    Int,
-    Monad (..),
-    MonadFail (..),
-    Num (..),
-    Ord (..),
-    ReadS,
-    String,
-    id,
-    length,
-    null,
-    otherwise,
-    replicate,
-    sequence,
-    take,
-    (++),
-    (.),
-  )
+import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), String, id, (++), (.))
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Control.Monad.Fail (MonadFail (..))
+import GHC.Internal.Data.Bool (Bool (..), otherwise)
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.List (replicate, take)
+import GHC.Internal.Num (Num (..))
+import GHC.Prim.Read (ReadS)
 
 -- | The parser of one result type. The constructors are the steps of the
 -- parser: it reads a character, it looks at the input, it fails, it gives

@@ -50,10 +50,15 @@ module System.IO.Error
 where
 
 import Control.Exception.Base (catch, throwIO, try)
-import GHC.Internal.Exception.Type (NoBacktrace (..))
 import GHC.IO.Exception (IOError, IOErrorType (..), IOException (..), ioError, userError)
 import GHC.IO.Handle.Types (Handle)
-import Prelude (Bool (..), Either, FilePath, IO, Maybe (..), String, (.), (==))
+import GHC.Internal.Base (Maybe (..), String, (.))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Either (Either (..))
+import GHC.Internal.Exception.Type (NoBacktrace (..))
+import GHC.Internal.IO (FilePath, IO (..))
+import GHC.Internal.IO.Exception (IOError, ioError, userError)
 
 -- | Run the action. Return 'Left' if it raises an 'IOError'.
 -- Return 'Right' with the result otherwise.

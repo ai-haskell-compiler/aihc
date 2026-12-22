@@ -26,7 +26,7 @@ module Text.ParserCombinators.ReadPrec
 where
 
 import Control.Applicative (Alternative (..))
-import Control.Monad (MonadPlus)
+import GHC.Internal.Base (Alternative (..), MonadPlus (..))
 import GHC.Prim.Read
   ( Prec,
     ReadPrec,
@@ -43,8 +43,8 @@ import GHC.Prim.Read
     (+++),
     (<++),
   )
+import GHC.Internal.Base (const, (.))
 import Text.ParserCombinators.ReadP (ReadP, readP_to_S, readS_to_P)
-import Prelude (const, (.))
 
 -- | Run a 'ReadP' parser, ignoring the precedence.
 lift :: ReadP a -> ReadPrec a

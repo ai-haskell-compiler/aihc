@@ -265,6 +265,26 @@ On a host that does not have a release, AIHC uses the hsc2hs on the `PATH`.
 If you do not give `--hsc2hs`, you can set `AIHC_HSC2HS` to the path of an hsc2hs.
 The option `--hsc2hs` overrides this variable.
 
+## Literate Haskell
+
+AIHC reads the program in a `.lhs` file and ignores the other text.
+A file can use one of these styles:
+
+| Style | Program text |
+| --- | --- |
+| Bird tracks | Each line that starts with `>` |
+| LaTeX | The lines between `\begin{code}` and `\end{code}` |
+| Markdown | The fenced code blocks with the class `haskell` and without the class `ignore` |
+
+One file can use bird tracks and LaTeX blocks together.
+AIHC reads the Markdown blocks only if the file has no bird tracks and no LaTeX blocks.
+
+Put a blank line between a line with a bird track and a line of text.
+If there is no blank line, AIHC reports an error, as GHC does.
+To ignore such errors, put `-optL -q` in the `ghc-options` of the component.
+
+To use a different program for the markup, put `-pgmL PROGRAM` in the `ghc-options`.
+
 ## Optimization levels
 
 | Level | Meaning |
@@ -292,6 +312,24 @@ Two GHC options change this choice:
 Give these options in the `ghc-options` field of a component, or in an `OPTIONS_GHC` pragma of a module.
 The pragma of a module replaces the option of its component.
 If one place has the two options, the last option has the effect.
+
+## Linker
+
+AIHC links an executable through `clang`.
+
+On Linux, AIHC uses LLD if `ld.lld` is on the path.
+With the `clang` wrapper of Nix, the `ld.lld` must be a wrapper for the same C library.
+`llvmPackages.bintools` has this wrapper, and the `lld` package does not.
+If there is no applicable `ld.lld`, `clang` selects its default linker, which is usually GNU ld.
+GNU ld takes approximately five times longer for a large program.
+The two linkers give executables with different bytes, thus the linker is a part of the link stamp.
+The linker does not change the objects or the store.
+
+To select a linker, add `-fuse-ld` to the `ld-options` of the executable or of a library below it.
+For example, `ld-options: -fuse-ld=ld` selects the default linker of `clang`.
+AIHC then does not select LLD.
+
+On macOS and for WebAssembly, AIHC does not select a linker.
 
 ## Store and build root
 

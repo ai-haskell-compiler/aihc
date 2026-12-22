@@ -35,8 +35,15 @@ data ShareState = ShareState
     stateTypes :: !(Map TypeKey (Int, TcType)),
     statePreds :: !(Map PredKey (Int, Pred)),
     stateSchemes :: !(Map SchemeKey TypeScheme),
+    -- | The kind 'Type' that the pass met last, and its shared object. The
+    -- checker makes this kind once for a unit, and most type variables
+    -- have it. Thus a comparison of two pointers replaces seven lookups.
+    stateLiftedKind :: !(Maybe (LiftedKind, (Int, TcType))),
     stateNextId :: !Int
   }
+
+-- | One heap object of the kind 'Type'.
+newtype LiftedKind = LiftedKind TcType
 
 -- | A type variable as its unique, the identity of its kind, and its name.
 -- The unique comes first, because it is the cheapest part to compare.
@@ -73,7 +80,7 @@ data SchemeKey = SchemeKey ![Int] ![Int] ![Int] !Int
   deriving (Eq, Ord)
 
 emptyState :: ShareState
-emptyState = ShareState Map.empty Map.empty Map.empty Map.empty Map.empty 0
+emptyState = ShareState Map.empty Map.empty Map.empty Map.empty Map.empty Nothing 0
 
 -- | A strict state monad: every result is evaluated as it is produced, so
 -- the rebuilt interface holds no thunk that could keep a table alive.
@@ -152,6 +159,21 @@ shareType ty = snd <$> shareTypeKeyed ty
 
 shareTypeKeyed :: TcType -> Share (Int, TcType)
 shareTypeKeyed ty =
+  case ty of
+    KType ->
+      Share
+        ( \state ->
+            case stateLiftedKind state of
+              Just (LiftedKind lifted, known)
+                | sameObject lifted ty -> Result known state
+              _ ->
+                case runShare (shareTypeParts ty) state of
+                  Result known state' -> Result known state' {stateLiftedKind = Just (LiftedKind ty, known)}
+        )
+    _ -> shareTypeParts ty
+
+shareTypeParts :: TcType -> Share (Int, TcType)
+shareTypeParts ty =
   case ty of
     TcTyVar variable -> do
       (v, variable') <- shareTyVarKeyed variable

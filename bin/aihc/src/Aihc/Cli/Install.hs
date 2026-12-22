@@ -105,7 +105,6 @@ import Aihc.Cabal qualified as Cabal
 import Aihc.Cbor (decodeCbor)
 import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
 import Aihc.Cli.DocArtifact (docArtifactDigest, docArtifactName, encodeModuleDocs, readModuleDocs)
-import Aihc.Doc.Comment (DocComment, collectDocComments, hasDocCommentMarker)
 import Aihc.Doc.Table (ModuleDocs, moduleDocs)
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity, fileDigest, hashChunks, locateTool, sourceFilesHash, toolchainIdentity)
 import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
@@ -213,6 +212,7 @@ import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS,
 import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, moduleIgnoreAsserts, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
 import Aihc.Hackage.Source (HackageSource)
+import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Resolve qualified as Lir
 import Aihc.Llvm.Lir qualified as Llvm
@@ -473,11 +473,11 @@ data SourceModule = SourceModule
     sourceModuleParseDiagnostics :: [Diagnostic],
     -- | The warnings of the parser for the module, in source order.
     sourceModuleParserWarnings :: [ParserWarning],
-    -- | Lex the text of the module and give its documentation comments.
-    -- The source does not keep the comments. The spans of the comments
-    -- and the spans of the tree of 'sourceModuleLoad' are from the same
-    -- text.
-    sourceModuleDocComments :: !(IO [DocComment]),
+    -- | The documentation table of the module from its tree. The
+    -- function reads the documentation comments from the text of the
+    -- module. That text and the tree of 'sourceModuleLoad' are from the
+    -- same parse.
+    sourceModuleDocs :: !(Module -> ModuleDocs),
     -- | The request that runs the splices of the module, with no imports,
     -- pragmas, or splices yet. The resolve task of the unit adds them and
     -- runs the splices. A module with no splice to run has 'Nothing'.
@@ -1848,6 +1848,7 @@ sessionFileInfo compiler path =
       HackageCabal.fileInfoBuildTools = [],
       HackageCabal.fileInfoPreprocessor = Nothing,
       HackageCabal.fileInfoLiterateFilter = Nothing,
+      HackageCabal.fileInfoLayoutChecks = CheckLayout,
       HackageCabal.fileInfoIgnoreAsserts = Nothing
     }
 
@@ -4446,10 +4447,7 @@ parseSource warn headerDir root versions fileInfo = do
           sourceModuleIgnoreAsserts = ignoreAsserts,
           sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
           sourceModuleParserWarnings = parserWarnings,
-          sourceModuleDocComments =
-            if hasDocCommentMarker sourceText
-              then evaluate (collectDocComments (HackageCabal.fileInfoName fileInfo) extensions sourceText)
-              else pure [],
+          sourceModuleDocs = moduleDocs (HackageCabal.fileInfoName fileInfo) extensions sourceText,
           sourceModuleSpliceRequest = Nothing
         }
   pure (source, modu, sourceText)
@@ -5011,9 +5009,8 @@ runResolveUnit context runtimes runtime = do
         if success
           then do
             digests <- forM sources $ \source -> writeArtifact verbose unitExports resolvePackage (storePath </> resolvePath source) source
-            forM_ (zip sources packageModules) $ \(source, moduleUnit) -> do
-              comments <- sourceModuleDocComments source
-              BL.writeFile (storePath </> docsPath source) (encodeModuleDocs (moduleDocs (moduleUnitAst moduleUnit) comments))
+            forM_ (zip sources packageModules) $ \(source, moduleUnit) ->
+              BL.writeFile (storePath </> docsPath source) (encodeModuleDocs (sourceModuleDocs source (moduleUnitAst moduleUnit)))
             files <- stampFiles (taskStampRoots context) (map resolvePath sources <> map docsPath sources)
             writeStamp stampPath ResolveStamp {resolveStampInputs = inputs, resolveStampScopes = Map.fromList digests, resolveStampFiles = files}
             publishToCache context cacheKeyOfUnit stampPath files
@@ -5211,7 +5208,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                     -- splices.
                     spliceRequestDocs = \package name ->
                       if package == ownPackage && name == sourceModuleName source
-                        then Just . moduleDocs (moduleUnitAst moduleUnit) <$> sourceModuleDocComments source
+                        then pure (Just (sourceModuleDocs source (moduleUnitAst moduleUnit)))
                         else taskModuleDocs context package name,
                     spliceRequestDependencies =
                       importedDependencies
@@ -5935,7 +5932,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           runtimeErrors = Fc.withBuiltinRuntimeErrors builtinScope
                           desugarConfigs =
                             Map.fromList
-                              [ (name, withAsserts name (withCoverage name (runtimeErrors (withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput))))))
+                              [ (name, withAsserts name (withCoverage name (runtimeErrors (withSpliceNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput))))))
                               | name <- unitNames
                               ]
                           -- A module that ignores assertions removes each
@@ -5958,8 +5955,21 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                               | checked <- checkedModules,
                                 let home = fromMaybe "Main" (TcSyntax.moduleName checked)
                               ]
-                          withQuotedNames name desugarConfig =
-                            case Map.lookup name quotedNames of
+                          -- A splice of a different module can get a constructor
+                          -- from reify, also when the module does not export the
+                          -- constructor. An example is Size of the package text.
+                          -- Thus, each constructor must be public.
+                          constructorNames =
+                            Map.fromListWith
+                              Set.union
+                              [ (home, Set.singleton (ResolutionNamespaceTerm, dciName constructor))
+                              | dataType <- Map.elems (tcInterfaceDataTypeMap checkedInterface),
+                                constructor <- dtiConstructors dataType,
+                                let (package, home) = dciOrigin constructor,
+                                package == packageId resolvePackage
+                              ]
+                          withSpliceNames name desugarConfig =
+                            case Map.lookup name (Map.unionWith Set.union quotedNames constructorNames) of
                               Just names
                                 | not (Set.null names) ->
                                     desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}

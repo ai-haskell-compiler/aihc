@@ -137,6 +137,7 @@ import Aihc.Hackage.Package
 import Aihc.Hackage.PathsModule (generatePathsModule, pathsModuleName)
 import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter, ignoreAssertsOption, literateFilter, preprocessorForExtension)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc)
+import Aihc.Hackage.Unlit (LayoutChecks (..), layoutChecksOption)
 import Aihc.Hackage.Util (existingPaths, moduleFilesForBuildInfo, moduleNameFilePath, sourceDirs)
 import Control.Exception (bracket)
 import Control.Monad (when)
@@ -187,6 +188,9 @@ data FileInfo = FileInfo
     -- when the @ghc-options@ of the component name one with @-pgmL@.
     -- Without it, aihc removes the markup as the unlit program of GHC does.
     fileInfoLiterateFilter :: Maybe SourceFilter,
+    -- | Whether aihc reports a doubtful layout of a literate source, from
+    -- the @-optL@ options of the component.
+    fileInfoLayoutChecks :: LayoutChecks,
     -- | The choice of the @ghc-options@ of the component about assertions:
     -- 'Just' 'True' for @-fignore-asserts@ and 'Just' 'False' for
     -- @-fno-ignore-asserts@. With 'Nothing', the optimization level decides.
@@ -732,6 +736,7 @@ sourceFileInfo packageRoot build path =
       fileInfoBuildTools = nub [toolName tool | tool <- buildTools build],
       fileInfoPreprocessor = filePreprocessor path,
       fileInfoLiterateFilter = literateFilter (map T.unpack (ghcOptions build)),
+      fileInfoLayoutChecks = layoutChecksOption (map T.unpack (ghcOptions build)),
       fileInfoIgnoreAsserts = ignoreAssertsOption (map T.unpack (ghcOptions build))
     }
 
@@ -832,6 +837,7 @@ generatedPathsFileInfo packageRoot path =
       fileInfoBuildTools = [],
       fileInfoPreprocessor = Nothing,
       fileInfoLiterateFilter = Nothing,
+      fileInfoLayoutChecks = CheckLayout,
       fileInfoIgnoreAsserts = Nothing
     }
 

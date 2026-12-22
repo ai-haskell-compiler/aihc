@@ -30,7 +30,6 @@ module Data.Functor.Contravariant
   )
 where
 
-import Control.Applicative (Const (..))
 import Data.Functor.Compose (Compose (..))
 import Data.Functor.Product (Product (..))
 import Data.Functor.Sum (Sum (..))
@@ -39,7 +38,14 @@ import Data.Monoid (Alt (..), Monoid (..))
 import Data.Proxy (Proxy (..))
 import Data.Semigroup (Semigroup (..))
 import GHC.Generics
-import Prelude
+import GHC.Internal.Base (Functor (..), const)
+import GHC.Internal.Base (Functor (..), const, flip, (.))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Bool (Bool (..), (&&))
+import GHC.Internal.Data.Functor.Const (Const (..))
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
+import GHC.Internal.Num (Num (..))
 
 -- | The class of contravariant functors.
 class Contravariant (f :: Type -> Type) where

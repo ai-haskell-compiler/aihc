@@ -383,7 +383,7 @@ sccPolyKindOrigins resolvedModules' =
 -- declarations, the instances, the deriving clauses, and the signatures.
 tcModuleSccHeaders :: [ResolvedModule] -> TcM (GlobalStateKeys, GlobalStateKeys, [Map Entity CheckedSig], [Module])
 tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
-  initialKeys <- globalStateKeys <$> getTcState
+  initialKeys <- globalStateKeys <$> getsDeclarations id
   -- Phase 1: register type constructor headers before expanding synonym
   -- bodies, then register value-level declarations against those expanded
   -- types. This permits forward references from synonyms to data types while
@@ -408,7 +408,13 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
         | modu <- modules,
           declaration <- moduleDecls modu
         ]
-  forM_ (structuralDeclGroups associatedFamilyClasses (filter (not . isInstanceDecl . snd) structuralDeclarations)) $ \group -> do
+  -- A constructor can leave the kind of its own type variable open, and
+  -- that kind can be the open parameter kind of a later declaration of the
+  -- group. In @data E = forall a. E (Proxy a) (W a)@ before @newtype W s =
+  -- W (E -> s -> Int)@, only @W@ gives the kind of @a@. The set of the
+  -- component keeps such a kind open. See 'reservedKindMetas'.
+  headerTyCons <- componentTyConKeys initialKeys
+  forM_ (structuralDeclGroups associatedFamilyClasses (filter (not . isInstanceDecl . snd) structuralDeclarations)) $ \group -> withComponentTyCons headerTyCons $ do
     mapM_ (atDecl registerTypeSynonymBody . snd) group
     mapM_ (atDecl checkTypeSynonymBody . snd) group
     mapM_ (atDeclOf registerStructuralDecl) group
@@ -424,7 +430,7 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   -- are mutually visible and ordinary values can use them.
   defaultGlobalKindMetas initialKeys
   decideConstructorRepresentations (globalDataTypes initialKeys) (globalDataFamilyInstances initialKeys)
-  structuralKeys <- globalStateKeys <$> getTcState
+  structuralKeys <- globalStateKeys <$> getsDeclarations id
   derivingAnnotated <- zipWithM (\extensions modu -> withModuleExtensions extensions (annotateModuleDerivingTc extensions modu)) moduleExtensions modules
   -- A derived Generic instance needs no context but declares the Rep
   -- equation of its datatype, which a default signature derived in the same
@@ -449,7 +455,7 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   -- types as they stand when the body pass reads them, and a kind
   -- meta-variable left open there reaches System FC.
   defaultGlobalKindMetas structuralKeys
-  derivedKeys <- globalStateKeys <$> getTcState
+  derivedKeys <- globalStateKeys <$> getsDeclarations id
   -- Phase 2: collect type signatures and convert them to schemes.
   rawSigs <- mapM (collectUserSigs . moduleDecls) derivingFinalized
   schemes <- zipWithM (\extensions -> withModuleExtensions extensions . checkModuleSignatures extensions) moduleExtensions rawSigs
@@ -584,7 +590,7 @@ registerRoleAnnotations declaration = case peelDeclSourceSpan declaration of
         -- declaration needs. Thus it comes before the annotation is stored.
         dataType <- lookupDataType (tciTyCon constructor)
         forM_ dataType $ \dataInfo -> checkRoleAnnotation (tciName constructor) dataInfo roles
-        modifyTcState $ \state ->
+        modifyDeclarations $ \state ->
           state
             { tcsDataTypes =
                 Map.adjust (\dataInfo -> dataInfo {dtiAnnotatedRoles = map annotatedParameterRole roles}) key (tcsDataTypes state),
@@ -935,7 +941,7 @@ data GlobalStateKeys = GlobalStateKeys
     globalPatSyns :: !(Map Entity PatSynInfo)
   }
 
-globalStateKeys :: TcState -> GlobalStateKeys
+globalStateKeys :: TcDeclarations -> GlobalStateKeys
 globalStateKeys state =
   GlobalStateKeys
     { globalTerms = tcsGlobalTerms state,
@@ -961,11 +967,11 @@ defaultDeferredKindMetas = do
 -- component added. The interface gives these schemes to other modules.
 recordGlobalTermKindArguments :: GlobalStateKeys -> TcM ()
 recordGlobalTermKindArguments initialKeys = do
-  current <- getsTcState tcsGlobalTerms
+  current <- getsDeclarations tcsGlobalTerms
   let previous = globalTerms initialKeys
   unless (Map.size current == Map.size previous) $ do
     recorded <- traverse recordBinder (Map.difference current previous)
-    modifyTcState (\state -> state {tcsGlobalTerms = Map.union recorded (tcsGlobalTerms state)})
+    modifyDeclarations (\state -> state {tcsGlobalTerms = Map.union recorded (tcsGlobalTerms state)})
   where
     recordBinder binder =
       case binder of
@@ -975,8 +981,8 @@ recordGlobalTermKindArguments initialKeys = do
 -- | The type constructors this component declared itself.
 componentTyConKeys :: GlobalStateKeys -> TcM (Set.Set GlobalName)
 componentTyConKeys initialKeys = do
-  state <- getTcState
-  pure (Map.keysSet (Map.difference (tcsGlobalTyCons state) (globalTyCons initialKeys)))
+  tyCons <- getsDeclarations tcsGlobalTyCons
+  pure (Map.keysSet (Map.difference tyCons (globalTyCons initialKeys)))
 
 -- | Complete each type declaration group before its users constrain its kinds.
 --
@@ -1104,7 +1110,7 @@ declarationTypeKeys declaration =
 -- | Generalize data, newtype, and synonym kinds in their module extension scope.
 generalizeDeclarationKinds :: [(Text, Text)] -> Set.Set GlobalName -> TcM ()
 generalizeDeclarationKinds polyKindOrigins keys = do
-  state <- getTcState
+  state <- getsDeclarations id
   let constructors = Map.filter (\info -> tciFlavor info `elem` [DataTyCon, NewtypeTyCon, SynonymTyCon, ClassTyCon, TypeFamilyTyCon, DataFamilyTyCon] && (packageIdText (tyConPackageId (tciTyCon info)), tyConModuleName (tciTyCon info)) `elem` polyKindOrigins) (Map.restrictKeys (tcsGlobalTyCons state) keys)
   generalizedKinds <- traverse generalizeDataKindInfo constructors >>= traverse zonkSynonymBody
   -- A class parameter that the kind of a later parameter names, as the @f@
@@ -1129,7 +1135,7 @@ generalizeDeclarationKinds polyKindOrigins keys = do
   -- interface can hold them as facts that decode on demand.
   let updateClass constructor info = info {ciKindTyVars = case tciKindScheme constructor of ForAll variables _ _ -> filter ((`notElem` map tvUnique (ciTyVars info)) . tvUnique) variables}
       updateClasses classes' = Map.foldrWithKey (\key constructor -> Map.adjust (updateClass constructor) key) classes' generalized
-  modifyTcState (\current -> current {tcsGlobalTyCons = generalized `Map.union` tcsGlobalTyCons current, tcsClasses = updateClasses (tcsClasses current)})
+  modifyDeclarations (\current -> current {tcsGlobalTyCons = generalized `Map.union` tcsGlobalTyCons current, tcsClasses = updateClasses (tcsClasses current)})
 
 -- | Zonk the stored body of a synonym after the kind generalization of its
 -- group. The body can use a kind variable of a parameter kind as a type.
@@ -1281,36 +1287,31 @@ defaultGlobalKindMetas :: GlobalStateKeys -> TcM ()
 defaultGlobalKindMetas initialKeys = do
   settleFamilyResultKindUses
   -- Replace each table before the next traversal can retain its old values.
-  defaultMap globalTyCons tcsGlobalTyCons (\table state -> state {tcsGlobalTyCons = table}) defaultTyConInfoKinds
-  defaultMap globalTerms tcsGlobalTerms (\table state -> state {tcsGlobalTerms = table}) defaultBinderKinds
-  defaultMap globalDataTypes tcsDataTypes (\table state -> state {tcsDataTypes = table}) defaultDataTypeKinds
-  defaultMap globalClasses tcsClasses (\table state -> state {tcsClasses = table}) defaultClassKinds
-  currentInstances <- getsTcState tcsInstances
+  defaultMap globalTyCons tcsGlobalTyCons (\new state -> state {tcsGlobalTyCons = Map.union new (tcsGlobalTyCons state)}) defaultTyConInfoKinds
+  defaultMap globalTerms tcsGlobalTerms (\new state -> state {tcsGlobalTerms = Map.union new (tcsGlobalTerms state)}) defaultBinderKinds
+  defaultMap globalDataTypes tcsDataTypes (\new state -> state {tcsDataTypes = Map.union new (tcsDataTypes state)}) defaultDataTypeKinds
+  defaultMap globalClasses tcsClasses (\new state -> state {tcsClasses = Map.union new (tcsClasses state)}) defaultClassKinds
+  currentInstances <- getsDeclarations tcsInstances
   let previousInstances = globalInstances initialKeys
   newInstances <- mapM defaultInstanceKinds (instanceEnvSince currentInstances previousInstances)
   let instances = foldr addInstanceEnv previousInstances newInstances
-  modifyTcState (\state -> state {tcsInstances = instances})
-  defaultMap globalDataFamilyInstances tcsDataFamilyInstances (\table state -> state {tcsDataFamilyInstances = table}) defaultDataFamilyInstanceKinds
-  defaultMap globalTypeFamilyInstances tcsTypeFamilyInstances setTypeFamilyInstances defaultTypeFamilyInstanceKinds
-  defaultMap globalPatSyns tcsPatSyns (\table state -> state {tcsPatSyns = table}) defaultPatSynKinds
+  modifyDeclarations (\state -> state {tcsInstances = instances})
+  defaultMap globalDataFamilyInstances tcsDataFamilyInstances (\new state -> state {tcsDataFamilyInstances = Map.union new (tcsDataFamilyInstances state)}) defaultDataFamilyInstanceKinds
+  defaultMap globalTypeFamilyInstances tcsTypeFamilyInstances updateTypeFamilyInstances defaultTypeFamilyInstanceKinds
+  defaultMap globalPatSyns tcsPatSyns (\new state -> state {tcsPatSyns = Map.union new (tcsPatSyns state)}) defaultPatSynKinds
   where
-    defaultMap selectPrevious selectCurrent store transform = do
-      current <- getsTcState selectCurrent
-      defaulted <- traverseNewMap selectPrevious transform current
-      modifyTcState (store defaulted)
     -- Only the entries that this component added need defaulting. Restrict
-    -- the walk to them before the traversal.
+    -- the walk to them, and store only them.
     -- A table only ever gains entries, so one of the same size as the
     -- snapshot has nothing new in it and needs no walk at all. Most of
     -- these tables are untouched by most declaration groups, and they hold
     -- every entry the imported interfaces brought in.
-    traverseNewMap selectPrevious transform current
-      | Map.size current == Map.size previous = pure current
-      | otherwise = do
-          defaulted <- traverse transform (Map.difference current previous)
-          pure (Map.union defaulted current)
-      where
-        previous = selectPrevious initialKeys
+    defaultMap selectPrevious selectCurrent store transform = do
+      current <- getsDeclarations selectCurrent
+      let previous = selectPrevious initialKeys
+      unless (Map.size current == Map.size previous) $ do
+        defaulted <- traverse transform (Map.difference current previous)
+        modifyDeclarations (store defaulted)
     defaultPatSynKinds info = do
       scheme <- defaultTypeSchemeKinds (psiScheme info)
       required <- mapM defaultPredKinds (psiReqTheta info)
@@ -1400,10 +1401,24 @@ defaultGlobalKindMetas initialKeys = do
       defaultEquation <- traverse defaultEquationKinds (atiDefault associated)
       pure associated {atiDefault = defaultEquation}
     defaultEquationKinds equation = do
-      tyVars <- mapM defaultTyVarKinds (tfiiTyVars equation)
-      left <- defaultTypeKinds (tfiiLeft equation)
-      right <- defaultTypeKinds (tfiiRight equation)
-      pure equation {tfiiTyVars = tyVars, tfiiLeft = left, tfiiRight = right}
+      -- A kind variable of the family that is not a class parameter, as
+      -- the @k@ of @type RecSubsetFCtx record (f :: k -> Type)@, is a
+      -- variable of the default equation. The equations of the instances
+      -- come later and share its meta-variable. Thus the default equation
+      -- binds it here, before the kinds get their defaults.
+      let (package, moduleName') = tfiiOrigin equation
+      polyKinds <- isPolyKindOrigin (packageIdText package, moduleName')
+      kindArgumentVariables <-
+        if polyKinds
+          then do
+            generalizeTyVarKinds (tfiiTyVars equation)
+            zonkedLeft <- zonkType (tfiiLeft equation)
+            generalizeMetasOfKinds [] AllKindMetas (typeKindArguments zonkedLeft)
+          else pure []
+      tyVars <- mapM defaultTyVarKinds (tfiiTyVars equation <> kindArgumentVariables)
+      left <- zonkType (tfiiLeft equation) >>= defaultTypeKinds
+      right <- zonkType (tfiiRight equation) >>= defaultTypeKinds
+      pure equation {tfiiTyVars = closeKindVariables tyVars, tfiiLeft = left, tfiiRight = right}
     defaultInstanceKinds info =
       InstanceInfo
         (iiClass info)
@@ -2108,7 +2123,7 @@ checkPrimitiveImportType sourceSpan key declaredType = do
 -- interface of the module carries it.
 registerForeignImport :: Entity -> TcForeignImportInfo -> TcM ()
 registerForeignImport key info =
-  modifyTcState $ \state -> state {tcsForeignImports = Map.insert key info (tcsForeignImports state)}
+  modifyDeclarations $ \state -> state {tcsForeignImports = Map.insert key info (tcsForeignImports state)}
 
 -- | The safety mark of a foreign import. A missing mark is safe.
 foreignSafetyMark :: Maybe ForeignSafety -> TcForeignSafety

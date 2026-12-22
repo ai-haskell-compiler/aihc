@@ -269,8 +269,10 @@ library
     GHC.Internal.ByteOrder
     GHC.Internal.Char
     GHC.Internal.Classes
+    GHC.Internal.Clock
     GHC.Internal.Control.Category
     GHC.Internal.Control.Concurrent.MVar
+    GHC.Internal.Control.Monad
     GHC.Internal.Control.Monad.Fail
     GHC.Internal.Control.Monad.Fix
     GHC.Internal.Control.Monad.IO.Class
@@ -282,9 +284,13 @@ library
     GHC.Internal.Data.Foldable
     GHC.Internal.Data.Function
     GHC.Internal.Data.Functor
+    GHC.Internal.Data.Functor.Const
+    GHC.Internal.Data.Functor.Identity
     GHC.Internal.Data.Functor.Utils
     GHC.Internal.Data.IORef
+    GHC.Internal.Data.List
     GHC.Internal.Data.Maybe
+    GHC.Internal.Data.Monoid
     GHC.Internal.Data.NonEmpty
     GHC.Internal.Data.OldList
     GHC.Internal.Data.Proxy
@@ -294,6 +300,7 @@ library
     GHC.Internal.Data.Tuple
     GHC.Internal.Data.Type.Coercion
     GHC.Internal.Data.Type.Ord
+    GHC.Internal.Data.Unique
     GHC.Internal.Data.Void
     GHC.Internal.Enum
     GHC.Internal.Environment
@@ -307,15 +314,25 @@ library
     GHC.Internal.ExecutionStack
     GHC.Internal.ExecutionStack.Internal
     GHC.Internal.Fingerprint.Type
+    GHC.Internal.Float
+    GHC.Internal.Float.RealFracMethods
     GHC.Internal.Foldable
     GHC.Internal.Foreign.C.ConstPtr
+    GHC.Internal.Foreign.C.Error
+    GHC.Internal.Foreign.C.String
+    GHC.Internal.Foreign.C.Types
+    GHC.Internal.Foreign.C.Types.Repr
     GHC.Internal.Foreign.Concurrent
     GHC.Internal.Foreign.ForeignPtr
+    GHC.Internal.Foreign.Marshal.Alloc
+    GHC.Internal.Foreign.Marshal.Array
     GHC.Internal.Foreign.Marshal.Error
     GHC.Internal.Foreign.Marshal.Unsafe
+    GHC.Internal.Foreign.Marshal.Utils
     GHC.Internal.Foreign.Ptr
     GHC.Internal.Foreign.Storable
     GHC.Internal.ForeignPtr
+    GHC.Internal.Functor.ZipList
     GHC.Internal.IO
     GHC.Internal.IO.Buffer
     GHC.Internal.IO.BufferedIO
@@ -329,13 +346,21 @@ library
     GHC.Internal.IO.Encoding.UTF32
     GHC.Internal.IO.Encoding.UTF8
     GHC.Internal.IO.Exception
+    GHC.Internal.IO.FD
+    GHC.Internal.IO.Handle
     GHC.Internal.IO.Handle.Internals
     GHC.Internal.IO.Handle.Read
+    GHC.Internal.IO.Handle.Text
     GHC.Internal.IO.IOMode
+    GHC.Internal.IO.Runtime
+    GHC.Internal.IO.Runtime.Open
+    GHC.Internal.IO.StdHandles
+    GHC.Internal.IO.SubSystem
     GHC.Internal.IO.Throw
     GHC.Internal.IO.Types
     GHC.Internal.IO.Unsafe
     GHC.Internal.IORef
+    GHC.Internal.InfoProv
     GHC.Internal.Int
     GHC.Internal.Integer
     GHC.Internal.List
@@ -353,9 +378,11 @@ library
     GHC.Internal.Stable
     GHC.Internal.StableName
     GHC.Internal.Stack
+    GHC.Internal.Stack.CCS
     GHC.Internal.Stack.CloneStack
     GHC.Internal.Stack.Types
     GHC.Internal.Storable
+    GHC.Internal.System.Posix.Types
     GHC.Internal.Text.Read
     GHC.Internal.Text.Show
     GHC.Internal.Traversable

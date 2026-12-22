@@ -15,6 +15,7 @@ module Aihc.Tc.Solve.Family
     reclassifyIrreduciblePred,
     isTypeFamilyTyCon,
     isTypeFamilyApplication,
+    isFamilyHeadedApplication,
     unsaturateFamilyApplication,
     familyEquations,
     wiredBuiltinFamily,
@@ -210,6 +211,13 @@ isTypeFamilyApplication ty =
       pure $ case maybeInfo of
         Just info -> tciFlavor info == TypeFamilyTyCon && count == tciArity info
         Nothing -> False
+
+-- | Whether a type is a family application, or a family application with
+-- more arguments than the family takes. An example is @Body b P@ for @type
+-- family Body b :: Type -> Type@.
+isFamilyHeadedApplication :: TcType -> TcM Bool
+isFamilyHeadedApplication ty =
+  unsaturateFamilyApplication ty >>= isTypeFamilyApplication . applicationHead
 
 -- | Whether a meta variable occurs in a type outside every saturated type
 -- family application.
@@ -620,7 +628,15 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
             Just kinds -> Just kinds
             Nothing
               | any rigidMismatch pairs -> Nothing
-              | otherwise -> Just Map.empty
+              -- The kind of a bare poly-kinded constructor has the variable
+              -- of its declaration, and it can disagree with the kind that
+              -- a type variable gives. In @I (t a) = I t a@ against @b X@
+              -- with @b :: (k -> Type) -> Type@, the kind of @b@ gives the
+              -- kind of @a@, and the kind of the bare @X@ does not. Thus
+              -- the type variables alone give the kinds.
+              | otherwise ->
+                  let reliable = [pair | pair@(_, actual, _) <- pairs, isTyVar actual]
+                   in Just (fromMaybe Map.empty (matchTypes [patternKind | (patternKind, _, _) <- reliable] [actualKind | (_, _, actualKind) <- reliable]))
     rigidMismatch (patternKind, actual, actualKind) =
       (isTyVar actual || closedKind actualKind || typeMentionsMeta actualKind)
         && not (typeMentionsMeta patternKind)

@@ -6,7 +6,12 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.IntSet qualified as IntSet
-import Hedgehog (Gen, diff, evalNF, forAll, property, (===))
+import Data.Word (Word8)
+import Foreign.Marshal.Alloc (allocaBytesAligned)
+import Foreign.Marshal.Utils (fillBytes)
+import Foreign.Ptr (Ptr)
+import Foreign.Storable (pokeByteOff)
+import Hedgehog (Gen, diff, evalIO, evalNF, forAll, property, (===))
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 import Numeric (showHex)
@@ -31,15 +36,36 @@ coverageTests =
       testProperty "commonTrace is the intersection of the features" $ property $ do
         left <- forAll genTrace
         right <- forAll genTrace
-        features [commonTrace left right] === IntSet.intersection (features [left]) (features [right])
+        features [commonTrace left right] === IntSet.intersection (features [left]) (features [right]),
+      -- A shorter input replaces the input that it comes from when this
+      -- test accepts it. An incorrect result loses coverage of the corpus.
+      testProperty "countersHaveTrace compares the traces" $ property $ do
+        left <- forAll genCounters
+        right <- forAll genCounters
+        let trace = traceFromCounters left
+        same <- evalIO (withCounters left (countersHaveTrace trace))
+        same === True
+        other <- evalIO (withCounters right (countersHaveTrace trace))
+        other === (trace == traceFromCounters right)
     ]
   where
     features = IntSet.fromList . concatMap traceFeatures
 
+genTrace :: Gen Trace
+genTrace = traceFromCounters <$> genCounters
+
 -- | A run with arbitrary counters. The edges are from a small range, because
 -- two traces with edges from the full map have almost no edge in common.
-genTrace :: Gen Trace
-genTrace = traceFromCounters <$> Gen.list (Range.linear 0 30) ((,) <$> Gen.int (Range.constant 0 40) <*> Gen.word8 Range.constantBounded)
+genCounters :: Gen [(Int, Word8)]
+genCounters = Gen.list (Range.linear 0 30) ((,) <$> Gen.int (Range.constant 0 40) <*> Gen.word8 Range.constantBounded)
+
+-- | Give the action the map of the counters, as a run writes it.
+withCounters :: [(Int, Word8)] -> (Ptr Word8 -> IO a) -> IO a
+withCounters counters action =
+  allocaBytesAligned mapBytes 8 $ \pointer -> do
+    fillBytes pointer 0 mapBytes
+    mapM_ (uncurry (pokeByteOff pointer)) counters
+    action pointer
 
 mutateTests :: TestTree
 mutateTests =

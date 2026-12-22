@@ -40,7 +40,11 @@ fcFoldTests =
         assertEqual "uncheckedIShiftRA# keeps the sign" (Just (PrimInt "IntRep" (-1))) (foldPrimitive "uncheckedIShiftRA#" [PrimInt "IntRep" (-1), PrimInt "IntRep" 63])
         assertEqual "uncheckedIShiftRL#" (Just (PrimInt "IntRep" 3)) (foldPrimitive "uncheckedIShiftRL#" [PrimInt "IntRep" 48, PrimInt "IntRep" 4])
         assertEqual "uncheckedIShiftRL# fills with zeros" (Just (PrimInt "IntRep" (shiftL 1 4 - 1))) (foldPrimitive "uncheckedIShiftRL#" [PrimInt "IntRep" (-1), PrimInt "IntRep" 60]),
+      testCase "folds a division that rounds down" $ do
+        assertEqual "divInt#" (Just (PrimInt "IntRep" 32768)) (foldPrimitive "divInt#" [PrimInt "IntRep" 262144, PrimInt "IntRep" 8])
+        assertEqual "divInt# of a negative" (Just (PrimInt "IntRep" (-4))) (foldPrimitive "divInt#" [PrimInt "IntRep" (-7), PrimInt "IntRep" 2]),
       testCase "leaves a partial operation alone" $ do
+        assertEqual "divInt# by zero" Nothing (foldPrimitive "divInt#" [PrimInt "IntRep" 1, PrimInt "IntRep" 0])
         assertEqual "quotInt# by zero" Nothing (foldPrimitive "quotInt#" [PrimInt "IntRep" 1, PrimInt "IntRep" 0])
         assertEqual "shift by the width" Nothing (foldPrimitive "uncheckedShiftL#" [PrimInt "WordRep" 1, PrimInt "IntRep" 64])
         assertEqual "chr# out of range" Nothing (foldPrimitive "chr#" [PrimInt "IntRep" 0x110000])

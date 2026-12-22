@@ -1,0 +1,20 @@
+extensions:
+- DataKinds
+- GADTs
+- KindSignatures
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Char, Int)
+  data Pass = Ps | Rn
+  data Sing (c :: Pass) where
+    SRn :: Sing 'Rn
+  type family X (c :: Pass)
+  type instance X 'Rn = [Int]
+  f :: Sing c -> X c -> X c
+  f SRn xs@[_] = xs
+  f _ ys = ys
+status: pass
+reason: The alias xs has the scrutinee type X c. The tail of the list pattern has the list type [Int], and not the type of the alias.
