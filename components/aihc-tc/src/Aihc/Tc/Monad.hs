@@ -35,6 +35,7 @@ module Aihc.Tc.Monad
     readMetaTvLevel,
     recordMetaLevel,
     adoptMetaLevels,
+    promoteTypes,
     isOuterMeta,
     isUntouchableMeta,
     readSkolemLevel,
@@ -366,6 +367,9 @@ data TcEnv = TcEnv
     -- The keys come from @aihc-resolve@'s 'EntityLocal' identifiers, not
     -- from source text. This lets TC preserve lexical identity without doing
     -- name resolution or conflating duplicate textual names.
+    --
+    -- An open meta-variable of a monomorphic type here never has a larger
+    -- level than the scope of its binder (see 'promoteBinder').
     tcEnvTerms :: !(Map Entity TcBinder),
     -- | The binders of the enclosing recursive @do@ groups. The knot of a
     -- group binds each of them first. Then the statement of the group binds
@@ -1353,6 +1357,21 @@ adoptMetaLevels metas = do
           { tcsMetaLevels = foldr (\key -> IntMap.insert key level) (tcsMetaLevels state) adopted
           }
 
+-- | Move the open meta-variables of some types, and the meta-variables of
+-- their kinds, to the given level if their level is larger.
+--
+-- 'writeMetaTv' does this for a type that a meta-variable carries out of
+-- its scope. A type that leaves its scope in a different way needs this
+-- action. Otherwise a later scope of the same level takes the
+-- meta-variables of the type for its own, and quantifies them.
+promoteTypes :: TcLevel -> [TcType] -> TcM ()
+promoteTypes (TcLevel level) types =
+  modifyTcState $ \state ->
+    -- No meta-variable gets a solution here, so no skolem escape is
+    -- recorded.
+    let promote ty levels = fst (promoteLevels 0 level state ty (levels, IntMap.empty))
+     in state {tcsMetaLevels = foldr promote (tcsMetaLevels state) types}
+
 getTcLevel :: TcM TcLevel
 getTcLevel = asks tcEnvLevel
 
@@ -1510,6 +1529,7 @@ isTermVisible key = asks (Set.member key . tcEnvVisibleTerms)
 -- of the given computation.
 extendTermEnv :: Entity -> TcBinder -> TcM a -> TcM a
 extendTermEnv key binder action = do
+  promoteBinder binder
   terms <- asks tcEnvTerms
   recBinders <- asks tcEnvRecBinders
   terms' <-
@@ -1522,6 +1542,7 @@ extendTermEnv key binder action = do
 -- statement of the group can then bind each variable again.
 withRecBinders :: [(Entity, TcType)] -> TcM a -> TcM a
 withRecBinders binders action = do
+  mapM_ (promoteBinder . TcMonoIdBinder . snd) binders
   terms <- asks tcEnvTerms
   terms' <- foldM (\acc (key, ty) -> insertNewMap "local term environment" key (TcMonoIdBinder ty) acc) terms binders
   local
@@ -1547,8 +1568,23 @@ takeRecKnotOccurrences keys = do
   pure [(key, annotation) | key <- keys, Just annotation <- [Map.lookup key occurrences]]
 
 rebindTermEnv :: Entity -> TcBinder -> TcM a -> TcM a
-rebindTermEnv key binder =
-  local (\env -> env {tcEnvTerms = Map.insert key binder (tcEnvTerms env)})
+rebindTermEnv key binder action = do
+  promoteBinder binder
+  local (\env -> env {tcEnvTerms = Map.insert key binder (tcEnvTerms env)}) action
+
+-- | Move the open meta-variables of a monomorphic binder type to the level
+-- of the current scope, which is the scope of the binder. The type can come
+-- from an expression with deeper scopes. In @case \_ -> \_ -> mempty of v
+-- -> let g _ = v () () in g ()@, the type of @mempty@ belongs to the
+-- second lambda. Without this step, @g@ would quantify it, although the
+-- type of @v@ mentions it.
+promoteBinder :: TcBinder -> TcM ()
+promoteBinder binder =
+  case binder of
+    TcMonoIdBinder ty -> do
+      level <- getTcLevel
+      promoteTypes level [ty]
+    TcIdBinder {} -> pure ()
 
 extendResolvedTermEnv :: UnqualifiedName -> TcBinder -> TcM a -> TcM a
 extendResolvedTermEnv name binder action = do
