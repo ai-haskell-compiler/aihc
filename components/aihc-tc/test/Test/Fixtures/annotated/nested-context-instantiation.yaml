@@ -9,12 +9,12 @@ annotated:
   └─ class methods: first ∷ ∀ p. (Str p) ⇒ p → p
     first :: p -> p
   newtype Optic = Optic (forall p. Pro p => Str p => p -> p)
-          │       └─ type: (∀ p. (Pro p) ⇒ (Str p) ⇒ p → p) → Optic
+          │       └─ type: (∀ p. (Pro p, Str p) ⇒ p → p) → Optic
           └─ type: Type
   getOptic :: Pro p => Optic -> (Str p => p -> p)
   getOptic (Optic o) = o
   │         │     │    └─ type: p → p; type-args: p; evidence: given Pro p, given Str p
-  │         │     └─ type: ∀ p. (Pro p) ⇒ (Str p) ⇒ p → p
+  │         │     └─ type: ∀ p. (Pro p, Str p) ⇒ p → p
   │         └─ type: Optic
   └─ type: ∀ p. (Pro p, Str p) ⇒ Optic → p → p
 extensions:

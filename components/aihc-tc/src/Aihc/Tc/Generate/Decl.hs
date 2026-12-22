@@ -58,7 +58,7 @@ import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, generalizeKindMetasExcept, generalizeMetasOfKinds)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, prenexPolytype, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveWanteds, solveWithImpls)
@@ -7716,7 +7716,9 @@ registerDataConWithResult isNewtype gadtHiddenNames paramInfos resTy con = case 
     -- @r@ of @Maybe# :: forall r (a :: TYPE r). (# (# #) | a #) -> Maybe# a@.
     writtenResultKind <- freshKindMeta
     rawGadtResTy <- checkSurfaceType constructorEnv resultSurfTy writtenResultKind
-    rawGadtArgTys <- mapM (checkRuntimeType constructorEnv) argSurfTys
+    -- A polytype field has the prenex form of a signature (see
+    -- 'checkedFieldType').
+    rawGadtArgTys <- mapM (checkedFieldType constructorEnv) argSurfTys
     rawPredicates <- surfaceContextToPreds constructorEnv context
     -- A field must have a fixed runtime representation, as in GHC. An
     -- open representation of a field thus becomes LiftedRep before the
@@ -7833,7 +7835,7 @@ registerDataConWithResult isNewtype gadtHiddenNames paramInfos resTy con = case 
               ]
               <> paramEnv
           rawConstructorTyVars = map paramTyVar constructorParams
-      rawArgTys <- mapM (checkRuntimeType constructorEnv) fieldTypes
+      rawArgTys <- mapM (checkedFieldType constructorEnv) fieldTypes
       rawPredicates <- surfaceContextToPreds constructorEnv context
       -- Under PolyKinds, the fields can leave the kind of an existential
       -- variable open. An example is the @m@ of @forall m. C (SMethod m)@
@@ -8129,6 +8131,17 @@ rejigIndices initialClaimed indices = do
         TcFunTy argument result -> TcFunTy (substituteKindParams kindParams argument) (substituteKindParams kindParams result)
         TcAppTy function argument -> TcAppTy (substituteKindParams kindParams function) (substituteKindParams kindParams argument)
         _ -> kind
+
+-- | The type of a constructor field, in the prenex form of a signature.
+--
+-- A signature has the quantifiers of its result at the front (see
+-- 'floatResultQuantifiers'). A field must have the same form, or a
+-- binding with the same written type cannot be the field. With @type p
+-- :-> q = forall x. R p x -> R q x@, the field @forall u. s :-> u -> r
+-- :-> u@ is @forall u x. (forall x. R s x -> R u x) -> R r x -> R u x@,
+-- as the signature @f :: s :-> u -> r :-> u@ is.
+checkedFieldType :: TvKindEnv -> Type -> TcM TcType
+checkedFieldType tvEnv ty = prenexPolytype <$> checkRuntimeType tvEnv ty
 
 -- | Extract argument types from a GadtBody.
 gadtBodyArgTypes :: GadtBody -> [Type]
