@@ -119,6 +119,7 @@ import Aihc.Cli.BuildStamp
     StampBase (..),
     StampRoots,
     UnitStamp (..),
+    bytesDigest,
     filesMatchStamps,
     newFileDigests,
     newStampRoots,
@@ -135,7 +136,7 @@ import Aihc.Cli.BuiltinTool (Hsc2hsLocator, defaultHsc2hsLocator)
 import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments, noCapiStubOptions)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget, compilerHeaderIdentity, ensureCompilerHeaders, hostPlatformMacros)
 import Aihc.Cli.Hackage (defaultHackageSource)
-import Aihc.Cli.InterfaceReach (InterfacePartIndex, UnitReach (..), interfaceDigests, interfacePartIndex, reachDigest, reachedValues)
+import Aihc.Cli.InterfaceReach (InterfacePartIndex, UnitReach (..), indexFileDigest, interfaceDigests, interfacePartIndex, reachDigest, reachedValues)
 import Aihc.Cli.InterfaceTyCons (classInfoTyCons, dataTypeInfoTyCons, interfaceNonTermRootTyCons, interfaceTermTyCons, tyConInfoTyCons, typeSchemeTyCons, typeTyCons)
 import Aihc.Cli.LiveHeap (measureLiveHeap, renderLiveHeap)
 import Aihc.Cli.Memo (newMemo)
@@ -6240,7 +6241,7 @@ runBackendUnit context runtime = do
       when (recordsReach context) $ do
         let values = reachedValues (Fc.reachNames reach)
         digests <- forM (zip externalPaths externalFiles) $ \(path, file) ->
-          fmap ((fileStampKey file,) . reachDigest values) <$> readInterfaceParts context path
+          fmap ((fileStampKey file,) . reachDigest values) <$> readInterfaceParts context path file
         writeRecord (storePath </> unitReachPath (runtimeUnit runtime)) (UnitReach values (Map.fromList (catMaybes digests)))
       forM_ (pendingStamp backend) $ \stamp -> do
         files <-
@@ -6389,25 +6390,39 @@ withCurrentInterfaces context unit stamp files = do
     config = taskModuleCompileConfig context
     roots = taskStampRoots context
     renew matches changed reach = do
-      same <- allM (samePart reach) changed
-      if not same
-        then pure Nothing
-        else do
-          renewed <- forM matches $ \(file, current) ->
-            if current then pure [file] else stampExternalFiles roots [stampedPath roots file]
-          let result = stamp {unitStampBackend = (\backend -> backend {backendStampExternalFiles = concat renewed}) <$> unitStampBackend stamp}
+      present <- mapM (samePart reach) changed
+      case sequence present of
+        Nothing -> pure Nothing
+        Just files' -> do
+          let now = Map.fromList [(fileStampKey file, file) | file <- files']
+              renewed = [Map.findWithDefault file (fileStampKey file) now | (file, _) <- matches]
+              result = stamp {unitStampBackend = (\backend -> backend {backendStampExternalFiles = renewed}) <$> unitStampBackend stamp}
           writeStamp (taskStorePath context </> unitStampPath unit) result
           compileVerbose config ("Reuse, because each changed optimizer interface gives the same parts: " <> T.unpack (unitLabel unit))
           pure (Just result)
+    -- The stamp of the interface file as it is now, when the file gives
+    -- the unit the same parts as before.
     samePart reach file =
       case Map.lookup (fileStampKey file) (unitReachDigests reach) of
-        Nothing -> pure False
-        Just digest -> maybe False ((== digest) . reachDigest (unitReachedValues reach)) <$> readInterfaceParts context (stampedPath roots file)
-    allM check = foldr (\value rest -> check value >>= \holds -> if holds then rest else pure False) (pure True)
+        Nothing -> pure Nothing
+        Just digest -> do
+          stamped <- try (stampExternalFiles roots [path])
+          case stamped of
+            Right [present] -> do
+              parts <- readInterfaceParts context path present
+              pure (if fmap (reachDigest (unitReachedValues reach)) parts == Just digest then Just present else Nothing)
+            Right _ -> pure Nothing
+            Left (_ :: IOException) -> pure Nothing
+      where
+        path = stampedPath roots file
 
 -- | Whether an output of the backend has locations of the source. The
 -- digests of "Aihc.Cli.InterfaceReach" do not cover the locations, so the
 -- units of such a build compile again after each change to an interface.
+--
+-- No other option puts a location in an output. The GRIN carries the
+-- locations, but only the info table map reads them, and the text of
+-- @--keep-grin@ does not show them.
 compileOutputsHaveLocations :: ModuleCompileConfig -> Bool
 compileOutputsHaveLocations config =
   compileInfoTableMap config || compileLto config || compileKeepCore config || compileRemarks config
@@ -6416,11 +6431,13 @@ compileOutputsHaveLocations config =
 fileStampKey :: FileStamp -> (Text, Text)
 fileStampKey file = (T.pack (show (fileStampBase file)), fileStampPath file)
 
--- | The digests of the parts of the interface at a path. An interface of
--- a store package has none.
-readInterfaceParts :: PackageTaskContext -> FilePath -> IO (Maybe InterfacePartIndex)
-readInterfaceParts context interface =
-  providerInterfaceParts (taskModuleProvider context) path (fmap interfacePartIndex <$> readStamp path)
+-- | The digests of the parts of the interface at a path, with the stamp
+-- of the interface as it is now. An interface of a store package has none.
+-- Digests that describe a different interface file count as none.
+readInterfaceParts :: PackageTaskContext -> FilePath -> FileStamp -> IO (Maybe InterfacePartIndex)
+readInterfaceParts context interface file = do
+  parts <- providerInterfaceParts (taskModuleProvider context) path (fmap interfacePartIndex <$> readStamp path)
+  pure (parts >>= \index -> if indexFileDigest index == fileStampDigest file then Just index else Nothing)
   where
     path = interfaceDigestsPath interface
 
@@ -6629,9 +6646,11 @@ desugarCheckedModules config withDigests verbose primIdentity interface outputPa
       let name = fcModuleName fcModule
           path = outputInterfacePath (outputPaths name)
           offered = Fc.moduleInterface primIdentity Fc.defaultInterfacePolicy (fcProgram fcModule)
-      Fc.writeProgramFile path offered
+          bytes = Fc.encodeProgram offered
+      createDirectoryIfMissing True (takeDirectory path)
+      BL.writeFile path bytes
       when withDigests $
-        writeRecord (outputInterfaceDigestsPath (outputPaths name)) (interfaceDigests offered)
+        writeRecord (outputInterfaceDigestsPath (outputPaths name)) (interfaceDigests (bytesDigest bytes) offered)
       verbose ("Write FC interface: " <> T.unpack name <> ", " <> show (length (Fc.programDecls offered)) <> " declarations")
 
     writeFcModule fcModule = do

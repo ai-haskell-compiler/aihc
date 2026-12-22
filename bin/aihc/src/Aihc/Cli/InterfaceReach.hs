@@ -29,6 +29,7 @@ module Aihc.Cli.InterfaceReach
   ( InterfaceDigests,
     interfaceDigests,
     InterfacePartIndex,
+    indexFileDigest,
     interfacePartIndex,
     ReachedValues,
     reachedValues,
@@ -54,8 +55,11 @@ import Data.Text (Text)
 -- the digest covers more than is necessary.
 type ReachedValues = Map.Map Text (Set Text)
 
--- | The digest of each part of an interface, in the order of the parts.
-newtype InterfaceDigests = InterfaceDigests [PartDigest]
+-- | The digest of each part of an interface, in the order of the parts,
+-- and the digest of the interface file that they describe. A build that
+-- does not write this record can replace the interface file. A reader
+-- compares the digest of the file, so it does not use an old record.
+data InterfaceDigests = InterfaceDigests !Text [PartDigest]
 
 data PartDigest = PartDigest
   { -- | The values that bring the part into a unit, by module, or nothing
@@ -64,10 +68,12 @@ data PartDigest = PartDigest
     partDigest :: !BS.ByteString
   }
 
--- | The digests of the parts of an interface.
-interfaceDigests :: Fc.Program -> InterfaceDigests
-interfaceDigests program =
+-- | The digests of the parts of an interface. The text is the digest of the
+-- interface file, as a file stamp has it.
+interfaceDigests :: Text -> Fc.Program -> InterfaceDigests
+interfaceDigests fileDigest program =
   InterfaceDigests
+    fileDigest
     [ PartDigest
         { partValues = Fc.partTriggers part >>= triggerNames,
           partDigest = SHA256.hashlazy (Fc.encodeProgramWithoutLocations (Fc.partProgram part))
@@ -98,16 +104,19 @@ reachedValues names =
 -- | The digests of an interface, with an index of the parts by the values
 -- that bring them into a unit.
 data InterfacePartIndex = InterfacePartIndex
-  { indexDigests :: !(Array Int BS.ByteString),
+  { -- | The digest of the interface file that the parts describe.
+    indexFileDigest :: !Text,
+    indexDigests :: !(Array Int BS.ByteString),
     -- | The parts that each unit has.
     indexAlways :: !IntSet.IntSet,
     indexValues :: !(Map.Map Text (Map.Map Text IntSet.IntSet))
   }
 
 interfacePartIndex :: InterfaceDigests -> InterfacePartIndex
-interfacePartIndex (InterfaceDigests parts) =
+interfacePartIndex (InterfaceDigests fileDigest parts) =
   InterfacePartIndex
-    { indexDigests = listArray (0, length parts - 1) (map partDigest parts),
+    { indexFileDigest = fileDigest,
+      indexDigests = listArray (0, length parts - 1) (map partDigest parts),
       indexAlways = IntSet.fromList [number | (number, PartDigest Nothing _) <- numbered],
       indexValues =
         Map.fromListWith
@@ -137,15 +146,16 @@ data UnitReach = UnitReach
   }
 
 instance Cbor InterfaceDigests where
-  toCbor (InterfaceDigests parts) =
-    cborArray 2 <> cborText "aihc-interfacedigests-1" <> (cborArray (length parts) <> foldMap encodePart parts)
+  toCbor (InterfaceDigests fileDigest parts) =
+    cborArray 3 <> cborText "aihc-interfacedigests-2" <> cborText fileDigest <> (cborArray (length parts) <> foldMap encodePart parts)
     where
       encodePart part = cborArray 2 <> toCbor (fmap valueList (partValues part)) <> cborBytes (partDigest part)
   fromCbor = do
-    expectArray 2
-    "aihc-interfacedigests-1" <- getText
+    expectArray 3
+    "aihc-interfacedigests-2" <- getText
+    fileDigest <- getText
     count <- getArrayLength
-    InterfaceDigests <$!> replicateM count (expectArray 2 >> (PartDigest . fmap fromValueList <$!> fromCbor <*!> getBytes))
+    InterfaceDigests fileDigest <$!> replicateM count (expectArray 2 >> (PartDigest . fmap fromValueList <$!> fromCbor <*!> getBytes))
 
 instance Cbor UnitReach where
   toCbor (UnitReach values digests) =

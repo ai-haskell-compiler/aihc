@@ -90,6 +90,8 @@ unliftedRepName package =
 -- A unit keeps the facts of these names from the interfaces that it
 -- reads. A pass that asks for a name that is not here gets no fact from
 -- the interfaces, unless the unit reaches the name in a different way.
+-- The pass then does less, and no error shows it. When a pass makes a new
+-- name, add the name here.
 passTypeNames :: PackageId -> [Name]
 passTypeNames package =
   [Name text SortTypeConstructor (OriginTop package "GHC.Prim") | text <- ["Int#", "Word#"]]
