@@ -687,6 +687,14 @@ data Scoped value = Scoped
 emptyScoped :: Scoped value
 emptyScoped = Scoped Map.empty MonoidMap.empty
 
+-- | The environment of the walk.
+--
+-- Each name in the scope maps below is a name in 'teBinders' of 'spEnv'.
+-- This is true for the keys, the names in the values, and the names of
+-- the facts. The only exception is a key of 'spDone'. 'shadowNames'
+-- needs this invariant: a binder whose name is not in 'teBinders' removes
+-- nothing from these maps. Thus code that puts a local name in one of
+-- the maps must also put its binder in 'spEnv'.
 data Simpl = Simpl
   { spEnv :: !TypeEnv,
     spInline :: !(Map Name Candidate),
@@ -3137,12 +3145,12 @@ bindingEnv env0 binder rhs =
     facts
       | not value, isStrictBinder (spEnv env) binder = learnBinding name rhs (spFacts env)
       | otherwise = spFacts env
-    knownConstructor = isKnownConstructor (spArity (spFixed env)) rhs
+    holdsConstructor = isKnownConstructor (spArity (spFixed env)) rhs
     locals
-      | knownConstructor = withLocal name rhs (spLocals env)
+      | holdsConstructor = withLocal name rhs (spLocals env)
       | otherwise = spLocals env
     dictionary
-      | not knownConstructor,
+      | not holdsConstructor,
         isDictionaryType (binderType binder),
         (ExVar function, _ : _) <- collectSpine rhs =
           isJust (knownTop env function)
@@ -3151,7 +3159,7 @@ bindingEnv env0 binder rhs =
       | dictionary = Map.insert name rhs (spLocalDictionaries env)
       | otherwise = spLocalDictionaries env
     cse
-      | not knownConstructor,
+      | not holdsConstructor,
         not dictionary,
         isStrictBinder (spEnv env) binder,
         isPurePrimitiveCall (spEnv env) rhs || isStateToken rhs,
