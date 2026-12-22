@@ -52,8 +52,10 @@ import Aihc.Parser.Syntax
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.Traverse qualified as RWalk
 import Aihc.Resolve.Types (Entity (..), GlobalName (..), PackageId (..), ResolutionNamespace (..), Resolved (..))
+import Aihc.Tc.Annotations (TcInstanceAnnotation (..))
 import Aihc.Tc.Syntax qualified as Tc
 import Aihc.Tc.Syntax.Traverse qualified as TcWalk
+import Aihc.Tc.Types (tyConName)
 import Aihc.Th.Walk (gmapM, gmapQ)
 import Control.Applicative ((<|>))
 import Control.Monad.Trans.Class (lift)
@@ -243,30 +245,34 @@ renameQuotedPackage from to = runIdentity . go
 -- names a symbol, as it does for an exported name.
 --
 -- A derived @Lift@ instance also names its constructors in this way. Thus,
--- the function also gives the names of the derived instances.
+-- the function also gives the names of these instances.
 --
 -- Only a module with the imports of 'quoteImports' can have a changed
 -- quote. In the other modules, the function examines only the derived
--- instances.
+-- @Lift@ instances. No other derived class names a constructor in this
+-- way, and the derived code of a module can be much larger than its source.
 quotedModuleNames :: Text -> Text -> Tc.Module -> Set (ResolutionNamespace, Text)
 quotedModuleNames package home modu
   | any ((== Just quoteAlias) . Tc.importDeclAs) (Tc.moduleImports modu) =
       Set.fromList (collect modu)
   | otherwise =
-      Set.fromList (concatMap collect (concatMap derivedInstances (Tc.moduleDecls modu)))
+      Set.fromList (concatMap collect (concatMap derivedLiftInstances (Tc.moduleDecls modu)))
   where
     collect :: (TcWalk.Walkable syntax) => syntax -> [(ResolutionNamespace, Text)]
     collect = TcWalk.runCollect (TcWalk.walk TcWalk.idWalk {TcWalk.walkExpr = visit})
     visit children expr =
       TcWalk.collected (maybe [] pure (select expr)) *> children expr
-    derivedInstances decl =
+    derivedLiftInstances decl =
       case decl of
-        Tc.DeclSourceSpan _ inner -> derivedInstances inner
-        Tc.DeclTc _ inner -> derivedInstances inner
-        Tc.DeclError _ inner -> derivedInstances inner
+        Tc.DeclSourceSpan _ inner -> derivedLiftInstances inner
+        Tc.DeclTc _ inner -> derivedLiftInstances inner
+        Tc.DeclError _ inner -> derivedLiftInstances inner
         Tc.DeclInstance instanceDecl
-          | Just _ <- Tc.instanceDeclDerived instanceDecl -> [instanceDecl]
+          | Just _ <- Tc.instanceDeclDerived instanceDecl,
+            maybe True isLift (Tc.instanceDeclTc instanceDecl) ->
+              [instanceDecl]
         _ -> []
+    isLift annotation = tyConName (tcInstanceClassTyCon annotation) == "Lift"
     -- A derived instance has a span around each application.
     select :: Tc.Expr -> Maybe (ResolutionNamespace, Text)
     select expr =

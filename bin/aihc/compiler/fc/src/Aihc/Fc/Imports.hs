@@ -150,15 +150,7 @@ addImportsOf available names program
         [] -> done
         name : rest
           | Set.member name done || known name -> close done rest
-          | otherwise -> close (Set.insert name done) (Set.toList (references name) <> rest)
-    -- The equations of a family come from the index of the environment,
-    -- and not from a walk of all its axioms.
-    references name =
-      foldMap typeReferences (Map.lookup name (teHeaders available))
-        <> foldMap typeReferences (Map.lookup name (teSynonyms available))
-        <> foldMap axiomReferences (Map.lookup name (teAxioms available))
-        <> foldMap typeReferences (Map.lookup name (teBinders available))
-        <> Set.fromList (map axiomName (Map.findWithDefault [] name (teFamilyAxioms available)))
+          | otherwise -> close (Set.insert name done) (Set.toList (referencesForName available name) <> rest)
 
 -- | The names that the roots reach, without the names the program
 -- declares. The type of an import reaches the types and the axioms that
@@ -228,15 +220,11 @@ referencesForName available name =
     <> familyEquationNames available name
 
 -- | The equations of a type family. A use of the family imports them, so
--- the applications of the family reduce.
+-- the applications of the family reduce. The names come from the index of
+-- the environment. A walk of all axioms for each name is quadratic.
 familyEquationNames :: TypeEnv -> Name -> References
 familyEquationNames available family =
-  Set.fromList
-    [ axiomName axiom
-    | axiom <- Map.elems (teAxioms available),
-      axiomRole axiom == Nominal,
-      typeHead (axiomLeft axiom) == Just family
-    ]
+  Set.fromList (map axiomName (Map.findWithDefault [] family (teFamilyAxioms available)))
 
 importsForNames :: TypeEnv -> Set Name -> Imports
 importsForNames available names =
