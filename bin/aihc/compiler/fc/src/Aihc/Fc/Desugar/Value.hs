@@ -3703,8 +3703,10 @@ patternChildren pattern' =
     Syn.PList _ [] -> []
     Syn.PList _ (item : items) ->
       let tailPattern = Syn.PList Nothing items
+          -- The tail has the list type below the cast. A wrapper above the
+          -- cast, as the alias of @xs@[x]@, has the scrutinee type.
           checkedTail =
-            case patternType pattern' of
+            case patternType (patternBelowScrutineeCast pattern') of
               Just ty -> Syn.PTc (Syn.PatternType (typePattern ty)) tailPattern
               Nothing -> tailPattern
        in [item, checkedTail]
