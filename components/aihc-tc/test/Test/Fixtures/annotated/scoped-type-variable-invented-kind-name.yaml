@@ -1,0 +1,42 @@
+annotated:
+- |-
+  {-# LANGUAGE ExistentialQuantification, PolyKinds, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+
+  data KV k v = forall a. KV (k a) (v a)
+       │        └─ type: ∀ k0 k v a. k a → v a → KV k v
+       └─ type: (k0 → Type) → (k0 → Type) → Type
+
+  d :: forall k1 k2 v1 v2. (forall a b. k1 a -> v1 a -> k2 b -> v2 b -> v1 a)
+    -> KV k1 v1 -> KV k2 v2 -> KV k1 v1
+  d f = f'
+  │ └─ type: ∀ a b. k1 a → v1 a → k2 b → v2 b → v1 a
+  └─ type: ∀ k0 k1 k1 k2 v1 v2. (∀ a b. k1 a → v1 a → k2 b → v2 b → v1 a) → KV k1 v1 → KV k2 v2 → KV k1 v1
+    where
+      f' :: KV k1 v1 -> KV k2 v2 -> KV k1 v1
+      f' (KV inf1 v1) (KV inf2 v2) = KV inf1 (f inf1 v1 inf2 v2)
+      │   │  │    │    │  │    │     │        └─ type: k1 a → v1 a → k2 a → v2 a → v1 a; type-args: a, a
+      │   │  │    │    │  │    │     └─ type: k1 a → v1 a → KV k1 v1; type-args: k0, k1, v1, a
+      │   │  │    │    │  │    └─ type: v2 a
+      │   │  │    │    │  └─ type: k2 a
+      │   │  │    │    └─ type: k2 a → v2 a → KV k2 v2; type-args: k1, k2, v2, a
+      │   │  │    └─ type: v1 a
+      │   │  └─ type: k1 a
+      │   └─ type: k1 a → v1 a → KV k1 v1; type-args: k0, k1, v1, a
+      └─ type: KV k1 v1 → KV k2 v2 → KV k1 v1
+extensions: []
+modules:
+- |
+  {-# LANGUAGE ExistentialQuantification, PolyKinds, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+
+  data KV k v = forall a. KV (k a) (v a)
+
+  d :: forall k1 k2 v1 v2. (forall a b. k1 a -> v1 a -> k2 b -> v2 b -> v1 a)
+    -> KV k1 v1 -> KV k2 v2 -> KV k1 v1
+  d f = f'
+    where
+      f' :: KV k1 v1 -> KV k2 v2 -> KV k1 v1
+      f' (KV inf1 v1) (KV inf2 v2) = KV inf1 (f inf1 v1 inf2 v2)
+reason: The signature of d has two open kinds, thus its scheme starts with the invented kind variables k0 and k1. The type variable k1 of the explicit forall has the same name as the second one. The signature of the local function names the type variable, not the kind variable.
+status: pass
