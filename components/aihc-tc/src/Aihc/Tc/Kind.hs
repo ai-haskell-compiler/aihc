@@ -2455,7 +2455,10 @@ tcTypeKind ty =
       foldM applyArgument initialKind arguments
     TcFunTy {} -> typeKind <$> getKinds
     TcForAllTy _ body -> tcTypeKind body
-    TcQualTy _ _ -> typeKind <$> getKinds
+    -- A qualified type has the kind of its body. The body of a quantified
+    -- constraint with a context, as @forall x. (x ~ ()) => C (p x)@, has
+    -- the kind @Constraint@.
+    TcQualTy _ body -> tcTypeKind body
     TcAppTy function argument -> tcTypeKind function >>= (`applyArgument` argument)
   where
     -- A given equality rewrites the kind only when the kind is not a
