@@ -8,18 +8,6 @@ The compiler puts counters into the code of the program.
 When an input uses a new part of the code, the fuzzer keeps the input.
 Then, it changes the input to go further into the code.
 
-## Get the command
-
-The released `aihc` does not have the command.
-Build `aihc` with the Cabal flag `fuzz` to get it:
-
-```bash
-aihc build aihc --locked -O1 --executable aihc --constraint "aihc +fuzz" -o bin
-```
-
-Use `--locked`.
-Without it, the command writes the flag to `aihc.lock`, and each later build then uses the flag.
-
 ## Write a target
 
 A target is an executable that reads one input from its standard input.

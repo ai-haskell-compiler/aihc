@@ -147,11 +147,9 @@ prepare_build() {
   # -Wall -Werror makes each warning of the local packages an error. The
   # warning options do not change the compiled modules. Thus the commands
   # still share the store and the build root.
-  # The Cabal flag fuzz adds `aihc fuzz` and its tests. The flag does not
-  # change the main library.
   # The released aihc runs on one capability by default. +RTS -N gives it
   # all processors. GHCRTS does not change the default.
-  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}" -Wall -Werror --constraint "aihc +fuzz" +RTS -N -RTS)
+  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}" -Wall -Werror +RTS -N -RTS)
   # The link of the five executables with GNU ld takes about 45 s of each
   # build. lld is faster. The C compiler wrapper of Nix adds NIX_CFLAGS_LINK
   # to each link command. Only the build uses lld: the shards link the

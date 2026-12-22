@@ -212,9 +212,10 @@ flag fuzz
   description:
     Add the command @aihc fuzz@ to the executable. The command is a
     coverage-guided fuzzer for Haskell programs. Without this flag, the
-    executable does not depend on the fuzz library.
+    executable does not depend on the fuzz library. The bootstrap of aihc
+    can turn the flag off.
 
-  default: False
+  default: True
   manual: True
 
 library
@@ -896,8 +897,8 @@ test-suite fuzz-spec
   default-extensions: OverloadedStrings
 
   -- aihc compiles a library of the package only when the main library, an
-  -- executable, or a different package uses it. Without the flag, no
-  -- executable uses the fuzz library.
+  -- executable, or a different package uses it. Without the flag, nothing
+  -- else uses the fuzz library.
   if !flag(fuzz)
     buildable: False
 

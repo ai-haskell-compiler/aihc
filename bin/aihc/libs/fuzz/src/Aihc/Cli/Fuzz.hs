@@ -61,7 +61,7 @@ data FuzzOptions = FuzzOptions
 fuzzCommand :: OA.Parser (IO ())
 fuzzCommand =
   OA.hsubparser
-    ( OA.commandGroup "Commands of the fuzz flag:"
+    ( OA.commandGroup "Fuzz commands:"
         <> OA.command
           "fuzz"
           ( OA.info

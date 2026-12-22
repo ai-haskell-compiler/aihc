@@ -16,11 +16,6 @@ aihc_test := "nix develop --quiet --command aihc test all -O1 " + aihc_warnings 
 test:
   TASTY_HEDGEHOG_TESTS=1000 TASTY_HEDGEHOG_SHRINKS=10000 AIHC_SPEC_PARTS=on {{aihc_test}}
 
-# Run the tests of `aihc fuzz`. They need the Cabal flag fuzz.
-# The command gives --locked: without it, aihc writes the flag to aihc.lock, and each later build then uses the flag.
-test-fuzz:
-  nix develop --quiet --command aihc test aihc --locked -O1 {{aihc_warnings}} --constraint 'aihc +fuzz' --test-option=--hide-successes --test-option=--pattern --test-option=/fuzz/
-
 # Replay a specific Hedgehog test case
 # Usage: just replay "<replay-string>"
 # The token skips to the case number of the failure. If the case number is
@@ -51,7 +46,6 @@ check:
   nix develop --quiet --command scripts/update-wit-bindings.sh --check
   just core-libs-warnings
   TASTY_HEDGEHOG_TESTS=1000 AIHC_SPEC_PARTS=on {{aihc_test}}
-  just test-fuzz
 
 # Build aihc from this checkout. Then compile each core library with it, with -Wall -Werror.
 # The core libraries work only with the aihc of this checkout, not with the released aihc.
