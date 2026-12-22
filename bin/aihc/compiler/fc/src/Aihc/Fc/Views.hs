@@ -18,7 +18,6 @@ where
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Tc.Types (Unique (..))
-import Data.Foldable (toList)
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.Set (Set)
