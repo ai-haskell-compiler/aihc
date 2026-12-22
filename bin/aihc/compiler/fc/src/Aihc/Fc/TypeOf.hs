@@ -3,6 +3,8 @@ module Aihc.Fc.TypeOf
   ( TypeEnv (..),
     evaluateTypeEnv,
     ReducibleHead (..),
+    FamilyEquations,
+    familyAxioms,
     emptyTypeEnv,
     typeEnvFromProgram,
     typeEnvFromPrograms,
@@ -59,7 +61,7 @@ import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 
@@ -71,7 +73,7 @@ data TypeEnv = TypeEnv
     teAxioms :: Map Name AxiomDecl,
     -- | The nominal axioms of each type family, by family name, in
     -- declaration order. They reduce a family application.
-    teFamilyAxioms :: Map Name [AxiomDecl],
+    teFamilyAxioms :: Map Name FamilyEquations,
     -- | Each name that is a key of 'teSynonyms' or of 'teFamilyAxioms'.
     -- A reduction tests each type constructor, and most of them have
     -- nothing to reduce, so one lookup here replaces a lookup in each map.
@@ -103,6 +105,85 @@ data TypeEnv = TypeEnv
     teScrutineeNames :: [Name]
   }
   deriving (Eq, Show)
+
+-- | The equations of one type family, with an index for their selection.
+--
+-- An open family can have very many equations: the associated type @Rep@
+-- has one for each derived @Generic@ instance. A reduction must not examine
+-- all of them. The index selects the equations by the type constructor at
+-- the head of one argument, the key argument.
+--
+-- The fields of the index are lazy, because most families of an environment
+-- are never reduced.
+data FamilyEquations = FamilyEquations
+  { -- | All the equations, in declaration order.
+    familyAxioms :: [AxiomDecl],
+    -- | The largest number of arguments on a left-hand side.
+    familyArity :: Int,
+    -- | The position of the key argument, from zero.
+    familyKeyPosition :: Int,
+    -- | For each head of a key argument, the equations that can match it or
+    -- block a later equation: those with the same head, and those of
+    -- 'familyUnkeyed'. Each list is in declaration order.
+    familyKeyed :: Map Name [AxiomDecl],
+    -- | The equations whose key argument has no known head. A type variable
+    -- matches each type. A type synonym can hide a different head.
+    familyUnkeyed :: [AxiomDecl]
+  }
+  deriving (Eq, Show)
+
+-- | Make the index of the equations of one family. The key argument is the
+-- one that gives the smallest expected number of selected equations.
+indexFamily :: [AxiomDecl] -> FamilyEquations
+indexFamily equations =
+  FamilyEquations
+    { familyAxioms = equations,
+      familyArity = maximum (0 : map length arguments),
+      familyKeyPosition = position,
+      familyKeyed = Map.map (map snd . withUnkeyed) keyed,
+      familyUnkeyed = map snd unkeyed
+    }
+  where
+    arguments = map (typeArguments . axiomLeft) equations
+    position =
+      case List.sortOn cost [0 .. minimum (maxBound : map length arguments) - 1] of
+        best : _ | not (null equations) -> best
+        _ -> 0
+    cost candidate =
+      let (groups, others) = partitionAt candidate
+       in length others * length equations + sum [length group * length group | group <- Map.elems groups]
+    (keyed, unkeyed) = partitionAt position
+    withUnkeyed group
+      | null unkeyed = group
+      | otherwise = List.sortOn fst (group <> unkeyed)
+    -- The numbers keep the declaration order.
+    partitionAt candidate = foldr place (Map.empty, []) (zip3 [0 :: Int ..] equations arguments)
+      where
+        place (number, equation, types) (groups, others) =
+          case typeHead =<< listToMaybe (drop candidate types) of
+            Just name | nameSort name /= SortSynonym -> (Map.insertWith (<>) name [(number, equation)] groups, others)
+            _ -> (groups, (number, equation) : others)
+
+-- | The equations that a family application can match, and the equations
+-- that can block one of them, in declaration order. The other equations are
+-- apart from the application: their key argument has a different type
+-- constructor at its head. A type variable or a family application in the
+-- key argument can become each type, so it selects all the equations.
+candidateEquations :: TypeEnv -> FamilyEquations -> Type -> [AxiomDecl]
+candidateEquations env family source =
+  case typeHead =<< listToMaybe (drop (familyKeyPosition family) (typeArguments source)) of
+    Just name
+      | not (Map.member name (teFamilyAxioms env)),
+        not (builtinFamilyName name) ->
+          Map.findWithDefault (familyUnkeyed family) name (familyKeyed family)
+    _ -> familyAxioms family
+
+-- | The arguments of a type application, from the first to the last.
+typeArguments :: Type -> [Type]
+typeArguments = go []
+  where
+    go arguments (TyApp function argument) = go (argument : arguments) function
+    go arguments _ = arguments
 
 -- | Evaluate each field of an environment to weak head normal form, and
 -- give the environment. An environment is a chain of updates, one for
@@ -173,7 +254,7 @@ unionTypeEnv left right =
       teHeaders = teHeaders left `Map.union` teHeaders right,
       teSynonyms = teSynonyms left `Map.union` teSynonyms right,
       teAxioms = teAxioms left `Map.union` teAxioms right,
-      teFamilyAxioms = Map.unionWith (List.foldl' (flip insertEquation)) (teFamilyAxioms left) (teFamilyAxioms right),
+      teFamilyAxioms = Map.unionWith (\first second -> indexFamily (List.foldl' (flip insertEquation) (familyAxioms first) (familyAxioms second))) (teFamilyAxioms left) (teFamilyAxioms right),
       teReducibleHeads = Map.unionWith unionHead (teReducibleHeads left) (teReducibleHeads right),
       teBinders = teBinders left `Map.union` teBinders right,
       teConRepresentations = teConRepresentations left `Map.union` teConRepresentations right,
@@ -275,21 +356,23 @@ headerType binders result = foldr TyForAll result binders
 -- is the order of the index at the end of each closed-family axiom name.
 -- The imports give the axioms in name order, and @$ax$F$10@ comes before
 -- @$ax$F$9@ in that order.
-addFamilyAxiom :: Map Name [AxiomDecl] -> AxiomDecl -> Map Name [AxiomDecl]
+addFamilyAxiom :: Map Name FamilyEquations -> AxiomDecl -> Map Name FamilyEquations
 addFamilyAxiom families declaration
   | axiomRole declaration /= Nominal = families
   | otherwise =
       case typeHead (axiomLeft declaration) of
         Just family
-          | declaration `elem` Map.findWithDefault [] family families -> families
-          | otherwise -> Map.insertWith (\_ equations -> insertEquation declaration equations) family [declaration] families
+          | declaration `elem` equations -> families
+          | otherwise -> Map.insert family (indexFamily (insertEquation declaration equations)) families
+          where
+            equations = maybe [] familyAxioms (Map.lookup family families)
         Nothing -> families
 
 -- | Register the nominal axioms of the imports. Each pass makes its type
 -- environment again from the imports, so the equations of each family are
 -- sorted one time and not inserted one by one. A stable sort keeps the
 -- order of 'addFamilyAxiom': equal indices stay in the order of the list.
-addImportedFamilyAxioms :: Map Name [AxiomDecl] -> [AxiomDecl] -> Map Name [AxiomDecl]
+addImportedFamilyAxioms :: Map Name FamilyEquations -> [AxiomDecl] -> Map Name FamilyEquations
 addImportedFamilyAxioms families declarations =
   Map.foldlWithKey' addFamily families grouped
   where
@@ -304,7 +387,7 @@ addImportedFamilyAxioms families declarations =
         ]
     addFamily current family equations =
       case Map.lookup family current of
-        Nothing -> Map.insert family (List.sortOn equationIndex (reverse equations)) current
+        Nothing -> Map.insert family (indexFamily (List.sortOn equationIndex (reverse equations))) current
         Just _ -> List.foldl' addFamilyAxiom current (reverse equations)
 
 -- | Put an equation after each equation whose index is not larger.
@@ -752,7 +835,7 @@ reduceChanged families env = go
       | Just result <- builtinFamily env reduced =
           reduceTypeWith families env result
       | Just equations <- Map.lookup family (teFamilyAxioms env),
-        Just result <- applyFamilyEquations env equations reduced =
+        Just result <- applyFamilyEquations env (candidateEquations env equations reduced) reduced =
           reduceTypeWith families env result
       | otherwise = reduced
 
@@ -1066,7 +1149,7 @@ projectApplication env (left, right) =
   where
     saturatedFamily ty = case spine (0 :: Int) ty of
       (TyCon name, count) | Just equations <- Map.lookup name (teFamilyAxioms env) ->
-        case equations of
+        case familyAxioms equations of
           equation : _ -> count <= snd (spine 0 (axiomLeft equation))
           [] -> True
       _ -> False
@@ -1221,17 +1304,12 @@ matchAxiomTypes env = matchTypes
     -- over-applied family, as @F s b@ for @F@ with one argument, is an
     -- application of @F s@.
     splitsFamilyApplication patternType actualType =
-      case (spineOf [] actualType, spineOf [] patternType) of
-        ((TyCon family, actualArguments), (patternHead, _))
-          | Just equations@(_ : _) <- Map.lookup family (teFamilyAxioms env),
-            length actualArguments <= familyArity equations ->
-              case patternHead of
-                TyCon patternFamily -> patternFamily /= family
-                _ -> True
+      case typeHead actualType of
+        Just family
+          | Just equations <- Map.lookup family (teFamilyAxioms env),
+            typeHead patternType /= Just family ->
+              length (typeArguments actualType) <= familyArity equations
         _ -> False
-    familyArity equations = maximum [length (snd (spineOf [] (axiomLeft equation))) | equation <- equations]
-    spineOf arguments (TyApp function argument) = spineOf (argument : arguments) function
-    spineOf arguments headType = (headType, arguments)
 
 typesEqual :: TypeEnv -> Type -> Type -> Bool
 typesEqual env left right =
