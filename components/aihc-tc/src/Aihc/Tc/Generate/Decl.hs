@@ -51,7 +51,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Finalize (finalizeModuleTc, recordSchemeKindArguments)
 import Aihc.Tc.FunDep (checkInstanceFunDeps, classDependencyArguments)
-import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, generalizeAndCommit, generalizeAndCommitWithInterior, generalizeGroupAndCommit, nubOrd, predMetaVars, quantifiableEquality)
+import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, generalizeAndCommit, generalizeAndCommitWithInterior, generalizeGroupAndCommit, nubOrd, predMetaVars, quantifiableEquality, reachableMetaVars)
 import Aihc.Tc.Generate.Bind (annotateRecursiveTermOccurrences, freeVarsDecl, freeVarsMatch, inferRhsWithLocals)
 import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
@@ -177,7 +177,7 @@ import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Unpack (decideConstructorRepresentations)
 import Aihc.Tc.Validity (checkAssociatedInstanceIndices, checkDataFamilyInstanceOverlap, checkDefaultSignatureShape, checkFamilyEquationPatterns, checkInjectiveEquation, checkInstanceTermination, checkRoleAnnotation, checkSharedFieldResults)
 import Aihc.Tc.Wiring (BuiltinDataCon (..), builtinDataCon)
-import Aihc.Tc.Zonk (defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
+import Aihc.Tc.Zonk (defaultPartialSchemeKinds, defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
 import Aihc.Tc.Zonk qualified as Zonk
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
@@ -605,7 +605,12 @@ checkModuleSignatures extensions signatures = do
   checked <- traverse checkUserSig signatures
   if PolyKinds `elem` extensions
     then traverse generalizeSignatureKinds checked
-    else traverse (\signature -> do scheme <- defaultTypeSchemeKinds (checkedSigScheme signature); pure signature {checkedSigScheme = scheme}) checked
+    else traverse defaultSignatureKinds checked
+  where
+    defaultSignatureKinds signature = do
+      let defaultKinds = if checkedSigPartial signature then defaultPartialSchemeKinds else defaultTypeSchemeKinds
+      scheme <- defaultKinds (checkedSigScheme signature)
+      pure signature {checkedSigScheme = scheme}
 
 -- | Skolemize the kind meta-variables these type variables still leave
 -- open, so the binder they belong to quantifies over them instead of
@@ -658,11 +663,24 @@ generalizeSignatureKinds signature = do
   openBody <- zonkType body
   openPredicates <- mapM zonkPred predicates
   constructorKinds <- mapM zonkKind (kindedTyConKinds openBody <> concatMap predKindedTyConKinds openPredicates)
-  constructorKindVariables <- generalizeMetasOfKinds [] AllKindMetas constructorKinds
-  inferred' <- mapM defaultTyVarKinds inferred
-  specified' <- mapM defaultTyVarKinds specified
-  body' <- zonkType body
-  predicates' <- mapM defaultPredKinds predicates
+  -- The kind of a wildcard is not a kind of the signature. In @AbsSyn _
+  -- _@, the binding gives the kind arguments of @AbsSyn@. Each open type
+  -- meta-variable of a signature is a wildcard.
+  wildcardKinds <-
+    if checkedSigPartial signature
+      then reachableMetaVars (collectMetaVars openBody <> concatMap predMetaVars openPredicates)
+      else pure []
+  constructorKindVariables <- generalizeMetasOfKinds wildcardKinds AllKindMetas constructorKinds
+  -- A wildcard kind also stays open in the final step.
+  Scheme inferred' specified' predicates' body' <-
+    if checkedSigPartial signature
+      then defaultPartialSchemeKinds (checkedSigScheme signature)
+      else do
+        inferred' <- mapM defaultTyVarKinds inferred
+        specified' <- mapM defaultTyVarKinds specified
+        body' <- zonkType body
+        predicates' <- mapM defaultPredKinds predicates
+        pure (Scheme inferred' specified' predicates' body')
   pure signature {checkedSigScheme = withInventedKindVariables (Scheme (constructorKindVariables <> inferred') specified' predicates' body')}
 
 registerCheckedSig :: Entity -> CheckedSig -> TcM ()
@@ -4677,12 +4695,12 @@ tcTopLevelWithSig key displayName sig matches
           else pure bindings
       pure (maybeMatches, bindings')
 
--- | Give the wildcards of a partial signature the level of the binding
--- group that checks its binder. See 'adoptMetaLevels'.
+-- | Give the wildcards of a partial signature, and their kinds, the level
+-- of the binding group that checks its binder. See 'adoptMetaLevels'.
 adoptSignatureMetas :: CheckedSig -> TcM ()
 adoptSignatureMetas sig = do
   ty <- zonkType (schemeToType (checkedSigScheme sig))
-  adoptMetaLevels (collectMetaVars ty)
+  adoptMetaLevels =<< reachableMetaVars (collectMetaVars ty)
 
 -- | Close a binding with a partial signature over the wildcards its body
 -- left open, as GHC infers the rest of a partial signature. The binder
