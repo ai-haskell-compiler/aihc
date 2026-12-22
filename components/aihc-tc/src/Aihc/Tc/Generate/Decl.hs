@@ -1007,7 +1007,13 @@ structuralDeclGroups associatedClasses declarations = map flatten (stronglyConnC
     signatures = collectStandaloneKindSignatures (map snd declarations)
     kindResolutions declaration =
       concat [collectResolutions resolvedOf kind | key <- declarationTypeKeys declaration, Just kind <- [Map.lookup key signatures]]
-    dependencies declaration =
+    -- A binding registers no type, and no declaration depends on it. The
+    -- order of the other declarations is the same without its references,
+    -- and a walk of each body is not necessary.
+    dependencies declaration
+      | DeclValue {} <- peelDeclSourceSpan declaration = []
+      | otherwise = typeDependencies declaration
+    typeDependencies declaration =
       [ owner
       | resolution <- collectResolutions resolvedOf declaration <> kindResolutions declaration,
         EntityGlobal global <- [resolutionTarget resolution],
