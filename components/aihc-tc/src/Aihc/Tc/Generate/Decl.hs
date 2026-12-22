@@ -2327,7 +2327,14 @@ checkForeignImportType sourceSpan target symbol ty = do
 checkForeignWrapper :: Maybe SourceSpan -> Text -> TcType -> TcM TcForeignImportAnnotation
 checkForeignWrapper sourceSpan symbol ty =
   case splitFunctionType ty of
-    ([callback], TcTyCon (TyCon "IO" 1) [pointer@(TcTyCon (TyCon "FunPtr" 1) [pointed])]) -> do
+    ([callback], TcTyCon (TyCon "IO" 1) [pointer]) -> do
+      pointee <- foreignFunPtrPointee pointer
+      case pointee of
+        Just pointed -> checkWrapper callback pointer pointed
+        Nothing -> wrongShape
+    _ -> wrongShape
+  where
+    checkWrapper callback pointer pointed = do
       -- A type variable of the import is free in both types, and a type
       -- scheme comparison renames only variables that it binds.
       unless (callback == pointed || equivalentTypeSchemes (typeSchemeFromType callback) (typeSchemeFromType pointed)) $
@@ -2342,14 +2349,36 @@ checkForeignWrapper sourceSpan symbol ty =
       when (any isForeignHeapObject (tcForeignResult plan : tcForeignArguments plan)) $
         emitError sourceSpan (OtherError "a callback cannot use a heap object")
       pure plan {tcForeignTarget = TcForeignWrapper pointerMarshal}
-    _ -> do
+    wrongShape = do
       emitError sourceSpan (OtherError "a wrapper import must have type f -> IO (FunPtr f)")
       checkForeignImportType sourceSpan TcForeignCall symbol ty
-  where
     isIO (TcTyCon (TyCon "IO" 1) [_]) = True
     isIO _ = False
     isByteArray (TcTyCon constructor _) = tyConName constructor `elem` ["ByteArray#", "MutableByteArray#"]
     isByteArray _ = False
+
+-- | The pointee of a function pointer type. The type can be a newtype of
+-- a function pointer, as @newtype Callback = Callback (FunPtr (IO ()))@:
+-- the FFI chapter of the Haskell report marshals a value through any
+-- number of newtypes, and GHC accepts such a wrapper result.
+foreignFunPtrPointee :: TcType -> TcM (Maybe TcType)
+foreignFunPtrPointee = go (0 :: Int)
+  where
+    go depth ty =
+      case ty of
+        TcTyCon (TyCon "FunPtr" 1) [pointed] -> pure (Just pointed)
+        TcTyCon tyCon _
+          | depth < 64 -> do
+              mDataType <- lookupDataType tyCon
+              case mDataType of
+                Just dataType
+                  | dtiFlavor dataType == NewtypeTyCon,
+                    [constructor] <- dtiConstructors dataType,
+                    [field] <- dciFields constructor,
+                    Just substitution <- matchTypes [dciResTy constructor] [ty] ->
+                      go (depth + 1) (applySubst substitution (dcfiType field))
+                _ -> pure Nothing
+        _ -> pure Nothing
 
 checkForeignDynamic :: Maybe SourceSpan -> TcType -> TcM ()
 checkForeignDynamic sourceSpan ty =
