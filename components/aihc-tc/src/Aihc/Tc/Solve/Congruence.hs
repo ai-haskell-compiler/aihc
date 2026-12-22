@@ -279,11 +279,18 @@ proveFromEqualitiesDirect written left right
           -- A later expansion can give a new reduction only to a vertex
           -- that mentions a new variable of 'plainVariables'. The graph
           -- has the reductions of the other vertices already.
+          --
+          -- A later expansion also searches only the vertices of the
+          -- givens and of the wanted, not the reduced forms that an
+          -- earlier expansion added. A cycle of givens such as @s ~ Eval
+          -- (IncAt 0 st)@ and @st ~ Eval (SetDims ds ls s)@ of @harpie@
+          -- gives many large reduced forms. The search of each of them
+          -- gave more and larger forms, and the type check did not stop.
           let searched = case previous of
                 Nothing -> vertices
                 Just before ->
                   let new = plainVariables `Set.difference` before
-                   in [vertex | vertex <- vertices, any (`Set.member` new) (Map.keys (subterms vertex))]
+                   in [vertex | vertex <- vertices, Set.member (typeShape vertex) initial, any (`Set.member` new) (Map.keys (subterms vertex))]
               missing = [vertex | vertex <- searched, not (Map.member vertex known)]
           found <-
             if null missing
@@ -621,6 +628,13 @@ reduceRewrittenWith context equalities = do
     -- @harpie@ is stuck, but it reduces when the givens @ds ~ '[0]@ and
     -- @s ~ ...@ rewrite its arguments. A chain of such rewrites can
     -- prove an equality, thus the search keeps such a rule too.
+    --
+    -- A rewrite can put in a variable that a different rule rewrites. The
+    -- given @st ~ Eval (SetDims ds ls s)@ of @harpie@ reduces only after
+    -- @ls@ becomes @Eval (GetLastPositions ds s)@ and then @ds@ becomes
+    -- @'[0]@. One pass in the order of the rules does not rewrite the
+    -- second @ds@ when the rule of @ds@ comes first. Thus the rules apply
+    -- again, up to 'rewriteDepth' passes, as in the search.
     notIntoStuckFamily family (from, to, _)
       | mentionsFamily family from || not (mentionsFamily family to) = pure True
       | otherwise = do
@@ -629,10 +643,19 @@ reduceRewrittenWith context equalities = do
             then pure True
             else do
               let otherVariableRules = [other | other@(otherFrom, _, _) <- rules, isVariable otherFrom, not (sameType otherFrom from)]
-                  rewritten = List.foldl' (\current other -> fst (rewrite other current)) to otherVariableRules
-              if sameType rewritten to
-                then pure False
-                else not . familyHead family <$> reduceTypeFamilies rewritten
+                  pass current = List.foldl' (\rewritten other -> fst (rewrite other rewritten)) current otherVariableRules
+                  passes count current
+                    | count <= (0 :: Int) = pure False
+                    | otherwise = do
+                        let rewritten = pass current
+                        if sameType rewritten current
+                          then pure False
+                          else do
+                            reducedRewritten <- reduceTypeFamilies rewritten
+                            if familyHead family reducedRewritten
+                              then passes (count - 1) rewritten
+                              else pure True
+              passes rewriteDepth to
     isVariable ty = case ty of
       TcTyVar _ -> True
       _ -> False
