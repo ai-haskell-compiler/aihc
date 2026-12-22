@@ -115,7 +115,7 @@ givenRewrites family givens =
 
 solveCoercibleWith :: [(TcType, TcType)] -> TyCon -> [Pred] -> (TcType -> TcType -> TcM Bool) -> TcType -> TcType -> TcM Bool
 solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft wantedRight = do
-  edges <- mapM normalizeEdge [(left, right) | ClassPred className [left, right] <- givens, className == coercibleClass]
+  edges <- concat <$> mapM givenEdges [(left, right) | ClassPred className [left, right] <- givens, className == coercibleClass]
   -- The solver does not unify a meta variable at a representational
   -- position, as in GHC. Only a nominal position gives the variable its
   -- type, as @MinQueue b@ against @MinQueue (Down a)@ does. Otherwise the
@@ -123,6 +123,23 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
   go edges [] False wantedLeft wantedRight
   where
     normalizeEdge (left, right) = (,) <$> normalize left <*> normalize right
+    -- A newtype side of a given unwraps, as in GHC. The given @Coercible
+    -- (m x) (N m x)@ with @newtype N m x = N x@ is also the given
+    -- @Coercible (m x) x@.
+    givenEdges (rawLeft, rawRight) = do
+      left <- normalize rawLeft
+      right <- normalize rawRight
+      lefts <- unwrappings [left]
+      rights <- unwrappings [right]
+      pure [(leftSide, rightSide) | leftSide <- lefts, rightSide <- rights]
+    -- A type and each type that it unwraps to. A recursive newtype can
+    -- unwrap to a type of the list, and the search stops there.
+    unwrappings seen@(current : _) = do
+      inner <- traverse normalize =<< representation current
+      case inner of
+        Just next | next `notElem` seen -> unwrappings (next : seen)
+        _ -> pure (reverse seen)
+    unwrappings [] = pure []
     normalize = reduceTypeFamilies . applyGivenSubst givenRewriteList <=< reduceTypeFamilies <=< zonkType
     go edges visited nested rawLeft rawRight = do
       left <- normalize rawLeft
