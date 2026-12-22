@@ -1,0 +1,29 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data N
+       └─ type: Type
+
+  data Result n = OK
+       │          └─ type: ∀ k0 n. Result n
+       └─ type: k0 → Type
+
+  type Y = ('OK :: Result N)
+       └─ type: Result N
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data N
+
+  data Result n = OK
+
+  type Y = ('OK :: Result N)
+reason: The kind of the parameter n of Result is the invented kind variable k0. The promoted constructor 'OK binds k0, thus a later declaration of the module can use 'OK at the kind Result N.
+status: pass

@@ -168,6 +168,8 @@ tests =
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
                        testCase "takes the units and then the store packages from a remote build cache" (test_buildCacheStagedDependency optimizedStore),
                        testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
+                       testCase "makes the archive again after a build that failed" (test_buildArchiveAfterFailure coreStore),
+                       testCase "gives the same object in each build root" (test_buildRootObjects optimizedStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
                        testCase "gives one toolchain identity to the same C compiler at two paths" test_toolchainIdentityPaths,
@@ -2079,6 +2081,134 @@ test_buildCacheRestoredArchive getStore =
     writeGreeting "first"
     restored <- buildAndRun "third build"
     assertEqual "third build: output" "first\n" restored
+
+-- | A build can compile one module and then fail in a different module of
+-- the same package. The object of the first module is then new, and the
+-- archive is old. The next build corrects the second module to its first
+-- text, so it compiles no module of the library. Before, that build kept the
+-- old archive, and the executable gave the old output.
+test_buildArchiveAfterFailure :: IO SeedStore -> Assertion
+test_buildArchiveAfterFailure getStore =
+  withBuildPackageSandbox getStore "aihc-build-archive-failure" $ \sandbox buildRoot options -> do
+    let source = sandboxRoot sandbox </> "package"
+        greet = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin" </> "greet"
+        writeGreeting text =
+          writeFile
+            (source </> "src" </> "Words.hs")
+            ("module Words (greeting) where\n\ngreeting :: String\ngreeting = " <> show text <> "\n")
+        -- The module does not import Words, so a change to Words does not
+        -- compile it again.
+        writeEnding value =
+          writeFile
+            (source </> "src" </> "Ending.hs")
+            ("module Ending (ending) where\n\nending :: String\nending = " <> value <> "\n")
+        run = buildVoid *> readProcess greet [] ""
+        buildVoid = void (build options {buildInput = source})
+    createDirectoryIfMissing True (source </> "src")
+    createDirectoryIfMissing True (source </> "app")
+    writeFile
+      (source </> "greet.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: greet",
+            "version: 0.1.0.0",
+            "build-type: Simple",
+            "library",
+            "  exposed-modules: Words Ending",
+            "  hs-source-dirs: src",
+            "  build-depends: base",
+            "  default-language: Haskell2010",
+            "executable greet",
+            "  main-is: Greet.hs",
+            "  hs-source-dirs: app",
+            "  build-depends: base, greet",
+            "  default-language: Haskell2010"
+          ]
+      )
+    writeFile (source </> "app" </> "Greet.hs") "module Main (main) where\n\nimport Ending (ending)\nimport Words (greeting)\n\nmain :: IO ()\nmain = putStrLn (greeting ++ ending)\n"
+    writeGreeting "first"
+    writeEnding "\"!\""
+    first <- run
+    assertEqual "the output of the first build" "first!\n" first
+    writeGreeting "second"
+    writeEnding "()"
+    failed <- try buildVoid :: IO (Either SomeException ())
+    assertBool "the build with the type error fails" (either (const True) (const False) failed)
+    writeEnding "\"!\""
+    second <- run
+    assertEqual "the output after the correction" "second!\n" second
+
+-- | The object of a module does not depend on the path of the build root.
+-- The executable gets a private function from its library and a private
+-- function from @aihc-base@. One build root comes before the store in the
+-- order of the paths, and the other build root comes after it. Before, the
+-- two functions had the order of the paths of their interfaces.
+--
+-- The test removes the build cache of its sandbox after the first build.
+-- If the cache stays, the second build takes the object from the cache.
+test_buildRootObjects :: IO SeedStore -> Assertion
+test_buildRootObjects getStore =
+  withBuildPackageSandbox getStore "aihc-build-root-objects" $ \sandbox _ options -> do
+    storeRoot <- maybe (assertFailure "the sandbox has no store") pure (buildStoreRoot options)
+    let source = sandboxRoot sandbox </> "package"
+        mainObject name = do
+          let buildRoot = sandboxRoot sandbox </> name
+          _ <- build options {buildInput = source, buildBuildRoot = Just buildRoot, buildOptimization = O1}
+          BS.readFile (buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "exe" </> "count" </> "Main" </> "Main.o")
+    createDirectoryIfMissing True (source </> "src")
+    createDirectoryIfMissing True (source </> "app")
+    writeFile
+      (source </> "count.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: count",
+            "version: 0.1.0.0",
+            "build-type: Simple",
+            "library",
+            "  exposed-modules: Steps",
+            "  hs-source-dirs: src",
+            "  build-depends: base",
+            "  default-language: Haskell2010",
+            "executable count",
+            "  main-is: Main.hs",
+            "  hs-source-dirs: app",
+            "  build-depends: base, count",
+            "  default-language: Haskell2010"
+          ]
+      )
+    writeFile
+      (source </> "src" </> "Steps.hs")
+      ( unlines
+          [ "module Steps (steps) where",
+            "",
+            "steps :: Int -> [Int]",
+            "steps count = count : go (count - 1)",
+            "{-# INLINE steps #-}",
+            "",
+            "go :: Int -> [Int]",
+            "go count",
+            "  | count <= 0 = []",
+            "  | otherwise = count : go (count - 2)"
+          ]
+      )
+    writeFile
+      (source </> "app" </> "Main.hs")
+      ( unlines
+          [ "module Main (main) where",
+            "",
+            "import Steps (steps)",
+            "",
+            "main :: IO ()",
+            "main = do",
+            "  line <- getLine",
+            "  mapM_ print (steps (length line))",
+            "  putStrLn (show (length line) ++ line)"
+          ]
+      )
+    before <- mainObject "a-build"
+    removeDirectoryRecursive (defaultCacheRoot storeRoot)
+    after <- mainObject "z-build"
+    assertBool "the objects of the two build roots are the same" (before == after)
 
 -- | A client and a server of the stream protocol of @ssh://@ caches. The
 -- server keeps what the client puts, gives it back, and answers with no

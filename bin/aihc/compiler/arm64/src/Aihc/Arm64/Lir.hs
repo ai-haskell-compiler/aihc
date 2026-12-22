@@ -249,7 +249,7 @@ arm64Backend =
       nbAsCode = arm64AsCode,
       nbLabelName = \statement -> case statement of Arm64Label name -> Just name; _ -> Nothing,
       nbBranchTargets = Nothing,
-      nbCombine = combineStatements,
+      nbCombine = Just combineStatements,
       nbRenderTraps = renderTraps,
       -- A conditional branch reaches 1 MB. A whole-program object is
       -- larger, so each function branches to its own trampoline and the

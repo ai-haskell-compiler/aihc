@@ -1,0 +1,69 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, TypeFamilyDependencies, DataKinds, KindSignatures, FlexibleContexts, AllowAmbiguousTypes #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data P (a :: [Type]) = P
+       │                 └─ type: ∀ a. P a
+       └─ type: [Type] → Type
+
+  type family F (as :: [Type]) = (r :: [Type]) | r -> as where
+              └─ type: [Type] → [Type]
+    F '[] = '[]
+    F (a ': as) = P '[a] ': F as
+
+  type family S (as :: [Type]) :: [Type]
+              └─ type: [Type] → [Type]
+  type family K (as :: [Type]) :: [Type]
+              └─ type: [Type] → [Type]
+
+  class C (a :: [Type])
+  └─ class methods:
+
+  use :: (hs ~ F xs, C xs) => P hs -> P (K hs)
+  use x = P
+  │   │   └─ type: P (K hs); type-args: K hs
+  │   └─ type: P hs
+  └─ type: ∀ hs xs. (hs ~ (F xs), C xs) ⇒ P hs → P (K hs)
+
+  srt :: (hs ~ F ps, sorted ~ S hs) => P hs -> P sorted
+  srt x = P
+  │   │   └─ type: P sorted; type-args: sorted
+  │   └─ type: P hs
+  └─ type: ∀ hs ps sorted. (hs ~ (F ps), sorted ~ (S hs)) ⇒ P hs → P sorted
+
+  t :: (hs ~ F some, sorted ~ S hs, C sp, F sp ~ sorted) => P hs -> P (K sorted)
+  t x = use (srt x)
+  │ │   │    └─ type: P hs → P (F sp); type-args: hs, some, F sp; evidence: given hs ~ F some, sym (trans (sym (given sorted ~ S hs)) (sym (given F sp ~ sorted)))
+  │ │   └─ type: P (F sp) → P (K (F sp)); type-args: F sp, sp; evidence: refl F sp, given C sp
+  │ └─ type: P hs
+  └─ type: ∀ hs some sorted sp. (hs ~ (F some), sorted ~ (S hs), C sp, (F sp) ~ sorted) ⇒ P hs → P (K sorted)
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, TypeFamilyDependencies, DataKinds, KindSignatures, FlexibleContexts, AllowAmbiguousTypes #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data P (a :: [Type]) = P
+
+  type family F (as :: [Type]) = (r :: [Type]) | r -> as where
+    F '[] = '[]
+    F (a ': as) = P '[a] ': F as
+
+  type family S (as :: [Type]) :: [Type]
+  type family K (as :: [Type]) :: [Type]
+
+  class C (a :: [Type])
+
+  use :: (hs ~ F xs, C xs) => P hs -> P (K hs)
+  use x = P
+
+  srt :: (hs ~ F ps, sorted ~ S hs) => P hs -> P sorted
+  srt x = P
+
+  t :: (hs ~ F some, sorted ~ S hs, C sp, F sp ~ sorted) => P hs -> P (K sorted)
+  t x = use (srt x)
+reason: The givens sorted ~ S hs and F sp ~ sorted make S hs equal to F sp. The injective family F then gives its argument to the wanted F t0 ~ S hs, as in GHC.
+status: pass

@@ -1,0 +1,59 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, PolyKinds, TypeOperators, MultiParamTypeClasses, FlexibleContexts, FlexibleInstances, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data (f :*: g) a = f a :*: g a
+          │          └─ type: ∀ k0 f g a. f a → g a → :*: f g a
+          └─ type: (k0 → Type) → (k0 → Type) → k0 → Type
+
+  class GS s b where
+  └─ class methods: gx ∷ ∀ k0 s b a. (GS s b) ⇒ s a → b → GX s b a
+    type GX s b :: k -> Type
+         └─ type: (k0 → Type) → Type → k0 → Type
+    gx :: s a -> b -> GX s b a
+
+  class Push x where
+  └─ class methods: push ∷ ∀ k0 x a. (Push x) ⇒ x a → P x a
+    type P x :: k -> Type
+         └─ type: (k0 → Type) → k0 → Type
+    push :: x a -> P x a
+
+  instance (GS (a :*: (b :*: c)) v, Push (GX (a :*: (b :*: c)) v)) => GS ((a :*: b) :*: c) v where
+  └─ $fGS:*::*:abcv ∷ ∀ k0 v a b c. (GS (:*: a (:*: b c)) v, Push (GX (:*: a (:*: b c)) v)) ⇒ GS (:*: (:*: a b) c) v [associated types: GX (:*: (:*: a b) c) v = P (GX (:*: a (:*: b c)) v)]
+    type GX ((a :*: b) :*: c) v = P (GX (a :*: (b :*: c)) v)
+    gx ((x :*: y) :*: z) vf = push (gx (x :*: (y :*: z)) vf)
+    │    │ │   │  │   │  │    │     │     │      └─ type: b a → c a → :*: b c a; type-args: k0, b, c, a
+    │    │ │   │  │   │  │    │     │     └─ type: a a → :*: b c a → :*: a (:*: b c) a; type-args: k0, a, :*: b c, a
+    │    │ │   │  │   │  │    │     └─ type: :*: a (:*: b c) a → v → GX (:*: a (:*: b c)) v a; type-args: k0, :*: a (:*: b c), v, a; evidence: given GS :*: a (:*: b c) v
+    │    │ │   │  │   │  │    └─ type: GX (:*: a (:*: b c)) v a → P (GX (:*: a (:*: b c)) v) a; type-args: k0, GX (:*: a (:*: b c)) v, a; evidence: given Push GX (:*: a (:*: b c)) v
+    │    │ │   │  │   │  └─ type: v
+    │    │ │   │  │   └─ type: c a
+    │    │ │   │  └─ type: :*: (:*: a b) c a
+    │    │ │   └─ type: b a
+    │    │ └─ type: :*: a b a
+    │    └─ type: a a
+    └─ gx ∷ ∀ a. :*: (:*: a b) c a → v → GX (:*: (:*: a b) c) v a
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, PolyKinds, TypeOperators, MultiParamTypeClasses, FlexibleContexts, FlexibleInstances, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data (f :*: g) a = f a :*: g a
+
+  class GS s b where
+    type GX s b :: k -> Type
+    gx :: s a -> b -> GX s b a
+
+  class Push x where
+    type P x :: k -> Type
+    push :: x a -> P x a
+
+  instance (GS (a :*: (b :*: c)) v, Push (GX (a :*: (b :*: c)) v)) => GS ((a :*: b) :*: c) v where
+    type GX ((a :*: b) :*: c) v = P (GX (a :*: (b :*: c)) v)
+    gx ((x :*: y) :*: z) vf = push (gx (x :*: (y :*: z)) vf)
+reason: The class parameters have no kind annotations, thus GHC infers the kinds of GX and P together with their classes. The methods make the kind variable k of each family the kind of the method variable a. The inner GX of the equation then has one kind, and each reduction gives the same type.
+status: pass

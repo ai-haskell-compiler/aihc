@@ -57,6 +57,7 @@ module Aihc.Tc.Kind
     surfaceTypeSpan,
     zonkKind,
     kindNeedsZonkIn,
+    anyKindNeedsZonkIn,
     expandTcTypeSynonyms,
     kindMentionsMeta,
   )
@@ -69,7 +70,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reclassifyIrreduciblePred, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reclassifyIrreduciblePred, reduceTypeFamilies, isTypeFamilyTyCon)
 import Aihc.Tc.Syntax
   ( ArrowKind (..),
     BuiltinCon (..),
@@ -346,7 +347,11 @@ standaloneKindSigToScheme ty = do
       else do
         body <- kindFromSurfaceType tyVarEnv bodyType
         let (nestedTyVars, body') = prenexKindForalls body
-        pure (specifiedScheme (implicitTyVars <> explicitTyVars <> nestedTyVars) [] body')
+        -- A binder written as @forall {k}@ is inferred, as in GHC: a
+        -- visible type application skips it.
+        let inferredTyVars = [tyVar | (binder, tyVar) <- zip explicitBinders explicitTyVars, tyVarBinderSpecificity binder == TyVarBInferred]
+            specifiedTyVars = [tyVar | (binder, tyVar) <- zip explicitBinders explicitTyVars, tyVarBinderSpecificity binder /= TyVarBInferred]
+        pure (Scheme inferredTyVars (implicitTyVars <> specifiedTyVars <> nestedTyVars) [] body')
   where
     zonkSignatureScheme (Scheme inferred specified predicates body) =
       Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> mapM zonkMark predicates <*> zonkKind body
@@ -737,15 +742,20 @@ convertTupleType tvEnv flavor arguments =
 
 -- | A boxed tuple with no expected kind is a pair of types or a tuple of
 -- constraints, as in @type C a = (Eq a, Show a)@. The kinds of the
--- components decide: when each of them is a constraint the tuple is a
--- constraint tuple, and otherwise each component has to be a type.
+-- components decide: when one of them is a constraint the tuple is a
+-- constraint tuple, as in GHC, and each component has to be a constraint.
+-- Otherwise each component has to be a type.
 convertBoxedTupleType :: TvKindEnv -> [Type] -> TcM (TcType, TcType)
 convertBoxedTupleType tvEnv arguments = do
   kinds <- getKinds
   converted <- mapM convertComponent arguments
   componentKinds <- mapM (zonkKind . snd) converted
-  if all (== constraintKind kinds) componentKinds
-    then constraintTupleType (map fst converted)
+  if any (== constraintKind kinds) componentKinds
+    then do
+      -- A component of an open kind is a constraint too, as the
+      -- application of a family whose result kind is not known yet.
+      zipWithM_ (\argument kind -> unifyKindsAt (surfaceTypeSpan argument) (constraintKind kinds) kind) arguments componentKinds
+      constraintTupleType (map fst converted)
     else do
       zipWithM_ (\argument kind -> unifyKindsAt (surfaceTypeSpan argument) (typeKind kinds) kind) arguments componentKinds
       dataTupleType Boxed (map fst converted)
@@ -1748,8 +1758,17 @@ unifyZonkedKindsAt sp expected' actual' =
     (TcTyConApp left leftKinds leftArguments, TcTyConApp right rightKinds rightArguments)
       | left == right,
         length leftArguments == length rightArguments -> do
-          mapM_ (uncurry (unifyKindsAt sp)) (pairedKindArguments leftKinds rightKinds)
-          zipWithM_ (unifyKindsAt sp) leftArguments rightArguments
+          -- A type family is not injective: @NegK Nat@ and @NegK TInt@ can
+          -- reduce to the same kind. Thus two applications of a family
+          -- with different arguments reduce before their arguments unify.
+          family <- if leftArguments == rightArguments then pure False else ($ left) <$> isTypeFamilyTyCon
+          reducedExpected <- if family then reduceTypeFamilies expected' else pure expected'
+          reducedActual <- if family then reduceTypeFamilies actual' else pure actual'
+          if reducedExpected /= expected' || reducedActual /= actual'
+            then unifyKindsAt sp reducedExpected reducedActual
+            else do
+              mapM_ (uncurry (unifyKindsAt sp)) (pairedKindArguments leftKinds rightKinds)
+              zipWithM_ (unifyKindsAt sp) leftArguments rightArguments
     (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
       unifyKindsAt sp leftArgument rightArgument >> unifyKindsAt sp leftResult rightResult
     (TcAppTy leftFunction leftArgument, TcAppTy rightFunction rightArgument) ->
@@ -2131,42 +2150,50 @@ zonkKind kind = do
 -- | Whether 'rebuildZonkedKind' would change anything in a kind: a solved
 -- meta-variable, a type synonym to expand, or an application that
 -- 'mkAppTy' normalises. The two walk the same shapes.
+--
+-- The functions are at the top level, and they take the state as an
+-- argument. Local functions would be new closures at each call.
 kindNeedsZonkIn :: TcKinds -> TcState -> TcType -> Bool
-kindNeedsZonkIn kinds state = goKind
-  where
-    goKind kind =
-      case kind of
-        TcArrowTy -> False
-        TcTyLit {} -> False
-        TcMetaTv (Unique key) -> IntMap.member key (tcsMetaSolutions state)
-        TcTyVar tyVar -> goKind (tvKind tyVar)
-        -- Most kinds are 'Type'. It needs no lookup of its constructor.
-        KType -> False
-        TcTyConApp tyCon kindArguments arguments
-          | not (isPlainKindTyCon kinds tyCon),
-            Just synonym <- kindSynonymIn state tyCon,
-            Just {} <- tsiBody synonym,
-            length arguments >= length (tsiParams synonym) ->
-              True
-          | otherwise -> any goKind kindArguments || any goKind arguments
-        TcKindedTyCon _ kindArguments -> any goKind kindArguments
-        TcFunTy argument result -> goKind argument || goKind result
-        TcForAllTy tyVar body -> goKind (tvKind tyVar) || goKind body
-        TcQualTy predicates body -> any goPred predicates || goKind body
-        TcAppTy function argument -> normalises function || goKind function || goKind argument
-    -- The shapes 'mkAppTy' rewrites rather than rebuilds.
-    normalises function = case function of
-      TcTyCon {} -> True
-      TcAppTy TcArrowTy _ -> True
-      _ -> False
-    goPred predicate =
-      case predicate of
-        ClassPredApp _ classKindArguments arguments -> any goKind (classKindArguments <> arguments)
-        EqPred left right -> goKind left || goKind right
-        IParamPred _ payload -> goKind payload
-        IrredPred constraint -> goKind constraint
-        QuantifiedPred variables antecedents consequent ->
-          any (goKind . tvKind) variables || any goPred antecedents || goPred consequent
+kindNeedsZonkIn kinds state kind =
+  case kind of
+    TcArrowTy -> False
+    TcTyLit {} -> False
+    TcMetaTv (Unique key) -> IntMap.member key (tcsMetaSolutions state)
+    TcTyVar tyVar -> kindNeedsZonkIn kinds state (tvKind tyVar)
+    -- Most kinds are 'Type'. It needs no lookup of its constructor.
+    KType -> False
+    TcTyConApp tyCon kindArguments arguments
+      | not (isPlainKindTyCon kinds tyCon),
+        Just synonym <- kindSynonymIn state tyCon,
+        Just {} <- tsiBody synonym,
+        length arguments >= length (tsiParams synonym) ->
+          True
+      | otherwise -> anyKindNeedsZonkIn kinds state kindArguments || anyKindNeedsZonkIn kinds state arguments
+    TcKindedTyCon _ kindArguments -> anyKindNeedsZonkIn kinds state kindArguments
+    TcFunTy argument result -> kindNeedsZonkIn kinds state argument || kindNeedsZonkIn kinds state result
+    TcForAllTy tyVar body -> kindNeedsZonkIn kinds state (tvKind tyVar) || kindNeedsZonkIn kinds state body
+    TcQualTy predicates body -> any (kindPredNeedsZonkIn kinds state) predicates || kindNeedsZonkIn kinds state body
+    -- The first two shapes are those that 'mkAppTy' rewrites.
+    TcAppTy TcTyCon {} _ -> True
+    TcAppTy (TcAppTy TcArrowTy _) _ -> True
+    TcAppTy function argument -> kindNeedsZonkIn kinds state function || kindNeedsZonkIn kinds state argument
+
+-- | Whether one kind of a list needs a zonk. See 'kindNeedsZonkIn'.
+anyKindNeedsZonkIn :: TcKinds -> TcState -> [TcType] -> Bool
+anyKindNeedsZonkIn kinds state list =
+  case list of
+    [] -> False
+    kind : rest -> kindNeedsZonkIn kinds state kind || anyKindNeedsZonkIn kinds state rest
+
+kindPredNeedsZonkIn :: TcKinds -> TcState -> Pred -> Bool
+kindPredNeedsZonkIn kinds state predicate =
+  case predicate of
+    ClassPredApp _ classKindArguments arguments -> anyKindNeedsZonkIn kinds state classKindArguments || anyKindNeedsZonkIn kinds state arguments
+    EqPred left right -> kindNeedsZonkIn kinds state left || kindNeedsZonkIn kinds state right
+    IParamPred _ payload -> kindNeedsZonkIn kinds state payload
+    IrredPred constraint -> kindNeedsZonkIn kinds state constraint
+    QuantifiedPred variables antecedents consequent ->
+      any (kindNeedsZonkIn kinds state . tvKind) variables || any (kindPredNeedsZonkIn kinds state) antecedents || kindPredNeedsZonkIn kinds state consequent
 
 -- | The kind variables of a synonym at one use, from the kinds of its
 -- arguments. The body keeps the kind arguments of its poly-kinded
@@ -2259,7 +2286,7 @@ lookupKindSynonym tyCon = do
 kindSynonymIn :: TcState -> TyCon -> Maybe TypeSynonymInfo
 kindSynonymIn state tyCon
   | tyConNamespace tyCon == ResolutionNamespaceTerm = Nothing
-  | otherwise = stateTypeSynonym (tyConKey tyCon) state
+  | otherwise = stateTypeSynonym tyCon state
 
 defaultKindMetas :: TcType -> TcM TcType
 defaultKindMetas = settleKindMetas Nothing
@@ -2470,7 +2497,14 @@ tcTypeKind ty =
       foldM applyArgument initialKind arguments
     TcFunTy {} -> typeKind <$> getKinds
     TcForAllTy _ body -> tcTypeKind body
-    TcQualTy _ _ -> typeKind <$> getKinds
+    -- A qualified type is a function from its dictionaries, so its kind
+    -- is @Type@ also when the body is not lifted. When the body is a
+    -- constraint, the type is a quantified constraint with a context, as
+    -- @forall x. (x ~ ()) => C (p x)@, and its kind is @Constraint@.
+    TcQualTy _ body -> do
+      kinds <- getKinds
+      bodyKind <- tcTypeKind body >>= zonkKind
+      pure (if bodyKind == constraintKind kinds then bodyKind else typeKind kinds)
     TcAppTy function argument -> tcTypeKind function >>= (`applyArgument` argument)
   where
     -- A given equality rewrites the kind only when the kind is not a

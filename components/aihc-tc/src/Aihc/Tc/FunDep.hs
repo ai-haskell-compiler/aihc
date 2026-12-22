@@ -42,8 +42,15 @@ import Data.Text (Text)
 --
 -- The instance is not yet registered, so it cannot be checked against
 -- itself.
-checkInstanceFunDeps :: Maybe SourceSpan -> ClassInfo -> [TyVarId] -> [TcType] -> [Pred] -> TcM ()
-checkInstanceFunDeps loc classInfo tyVars headTypes context =
+--
+-- The source variables are, for each visible head argument, the instance
+-- variables that its source text names. A type synonym can drop an
+-- argument, as @type MemoStateT s k v = StateCache (Container s)@ drops
+-- @k@ and @v@. GHC takes the variables of a head argument before it
+-- expands the synonyms. Thus @MemoStateT c k v m@ determines @k@ and @v@
+-- in @instance MonadCache k v (MemoStateT c k v m)@ of @monad-memo@.
+checkInstanceFunDeps :: Maybe SourceSpan -> ClassInfo -> [TyVarId] -> [[TyVarId]] -> [TcType] -> [Pred] -> TcM ()
+checkInstanceFunDeps loc classInfo tyVars sourceVariables headTypes context =
   unless (null (ciFunDeps classInfo)) $ do
     headTypes' <- classDependencyArguments classInfo =<< mapM zonkType headTypes
     -- The kind of a type variable reaches its kind variables, so the
@@ -51,7 +58,7 @@ checkInstanceFunDeps loc classInfo tyVars headTypes context =
     -- @r@ only once the kind of @a@ is known.
     context' <- mapM zonkPred context
     contextDependencies <- predicateFunDeps tyVars context'
-    forM_ (ciFunDeps classInfo) (checkCoverage loc classInfo tyVars headTypes' contextDependencies)
+    forM_ (ciFunDeps classInfo) (checkCoverage loc classInfo tyVars sourceVariables headTypes' contextDependencies)
     others <- getClassInstances (ciTyCon classInfo)
     forM_ others $ \other -> do
       otherHead <- classDependencyArguments classInfo =<< freshenTypes (iiTyVars other) (iiHead other)
@@ -68,16 +75,20 @@ checkInstanceFunDeps loc classInfo tyVars headTypes context =
 -- dependencies of the instance context reach from those: the standard
 -- lifting instance of a monad transformer needs it, since it takes the
 -- state type of the class from its context rather than from its head.
-checkCoverage :: Maybe SourceSpan -> ClassInfo -> [TyVarId] -> [TcType] -> [([TyVarId], [TyVarId])] -> FunDep -> TcM ()
-checkCoverage loc classInfo tyVars headTypes contextDependencies dependency = do
+checkCoverage :: Maybe SourceSpan -> ClassInfo -> [TyVarId] -> [[TyVarId]] -> [TcType] -> [([TyVarId], [TyVarId])] -> FunDep -> TcM ()
+checkCoverage loc classInfo tyVars sourceVariables headTypes contextDependencies dependency = do
   liberal <- getUndecidableInstances
   determinerPositions <- dependencyDeterminers classInfo dependency
   let determiners = atPositions determinerPositions headTypes
       determined = atPositions (fdDetermined dependency) headTypes
       mentioned types = [tyVar | tyVar <- tyVars, any (typeMentionsTyVar tyVar) types]
+      sourceDeterminers = concat (atPositions determinerPositions sourceVariables)
+      mentionedDeterminers =
+        mentioned determiners
+          <> [tyVar | tyVar <- tyVars, any (sameTyVar tyVar) sourceDeterminers, not (any (typeMentionsTyVar tyVar) determiners)]
       reached
-        | liberal = closeOver contextDependencies (mentioned determiners)
-        | otherwise = mentioned determiners
+        | liberal = closeOver contextDependencies mentionedDeterminers
+        | otherwise = mentionedDeterminers
       escaping = filter (\variable -> not (any (sameTyVar variable) reached)) (mentioned determined)
   unless (null escaping) $
     emitError loc (funDepCoverageError classInfo headTypes dependency)

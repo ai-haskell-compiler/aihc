@@ -827,8 +827,8 @@
             },
             "kind": "class",
             "location": {
-              "end_column": 5,
-              "end_line": 24,
+              "end_column": 19,
+              "end_line": 21,
               "file": "src/Internal.hs",
               "start_column": 1,
               "start_line": 19
@@ -1132,8 +1132,8 @@
           },
           "kind": "class",
           "location": {
-            "end_column": 5,
-            "end_line": 24,
+            "end_column": 19,
+            "end_line": 21,
             "file": "src/Internal.hs",
             "start_column": 1,
             "start_line": 19
@@ -1814,8 +1814,8 @@
             },
             "kind": "class",
             "location": {
-              "end_column": 5,
-              "end_line": 24,
+              "end_column": 19,
+              "end_line": 21,
               "file": "src/Internal.hs",
               "start_column": 1,
               "start_line": 19
