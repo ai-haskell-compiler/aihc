@@ -1141,9 +1141,6 @@ doubleRep kinds = nullaryRep kinds "DoubleRep"
 
 addrRep kinds = nullaryRep kinds "AddrRep"
 
-boxedRep :: TcKinds -> TcType -> TcType
-boxedRep kinds levity = TcTyCon (kindsDataCon kinds "BoxedRep" 1) [levity]
-
 -- | The runtime representation of an unboxed tuple of these fields.
 tupleRep :: TcKinds -> [TcType] -> TcType
 tupleRep kinds fields =
