@@ -2865,7 +2865,8 @@ test_buildStablePtrCopy getStore = do
 
 -- The table of info table sources gives whereFrom the binding, the module,
 -- the file, and the span of a top-level function and of a constructor. The
--- file is the path below the source directory. The base package was built
+-- file is the path below the source directory. The library of the package has
+-- a table too. Before, its closure had no source. The base package was built
 -- without the option, and the build does not build it again.
 test_buildInfoTableMap :: IO SeedStore -> Assertion
 test_buildInfoTableMap getStore = do
@@ -2915,7 +2916,7 @@ test_buildInfoTableMap getStore = do
     assertEqual "built executables" [executable] outputs
     (status, stdout, stderr) <- readProcessWithExitCode executable [] ""
     assertEqual "provenance exit status" ExitSuccess status
-    assertEqual "provenance stdout" "step Main Main.hs 8:1-9:19\nPair Main Main.hs 5:13-25\npieces_total_thunk Main Main.hs 13:7-27\npieces_closure Main Main.hs 14:15-30\n" stdout
+    assertEqual "provenance stdout" "step Main Main.hs 9:1-10:19\nPair Main Main.hs 6:13-25\npieces_total_thunk Main Main.hs 14:7-27\npieces_closure Main Main.hs 15:15-30\nscale_closure Scale Scale.hs 4:15-26\n" stdout
     assertEqual "provenance stderr" "" stderr
 
 -- A program that @--coverage@ built writes the counts of its tick boxes to
