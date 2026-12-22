@@ -102,6 +102,7 @@ import Test.Aihc.SeedStore
     acquirePrimStore,
     buildHostTarget,
     copyWritable,
+    findCoreLibraryRoot,
     forceSeedStore,
     installTestTargets,
     lazySeedStore,
@@ -248,6 +249,7 @@ tests =
                        testCase "compiles and archives capi wrappers" (test_installCapi primStore),
                        testCase "spells capi pointer arguments from CTYPE pragmas" (test_installCapiCType primStore),
                        testCase "installs the runtime as the aihc-rts package" (test_installRuntimePackage primStore),
+                       testCase "gives the runtime of a profile build its own store entry" (test_installProfileRuntimeEntry primStore),
                        testCase "resolves an include of an RTS header" (test_installRtsHeaderInclude coreStore),
                        testCase "defines the GHC version macros for a C source" (test_installCSourceGhcVersion coreStore),
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
@@ -4031,6 +4033,27 @@ test_installRuntimePackage getStore = do
           assertFileExists (cbits </> "wasm_aihc_wasip3.o")
           assertFileExists (cbits </> "wasm_generated_command.o")
         _ -> assertFileDoesNotExist (cbits </> "wasm_aihc_wasip3.o")
+
+-- | Each heap object of a @--profile@ build has an era word, and the
+-- runtime of such a build reserves the space for it. A program with the
+-- code of a profile build and a runtime without era words never completes
+-- a heap check. Thus a profile build must not use the store entry of the
+-- runtime that the seed installed without the flag.
+test_installProfileRuntimeEntry :: IO SeedStore -> Assertion
+test_installProfileRuntimeEntry getStore = do
+  target <- hostBackendTarget
+  rtsRoot <- findCoreLibraryRoot "aihc-rts"
+  withSandbox getStore "aihc-rts-profile" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    plainEntry <- seededPackagePath storeRoot target "aihc-rts"
+    result <-
+      installWithConfig
+        (quietProgress SystemIO.stdout)
+        (InstallOptions rtsRoot (Just storeRoot) Nothing True False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
+        (\config -> config {compileProfile = True})
+    assertBool
+      ("the profile build uses the store entry " <> plainEntry)
+      (installStorePath result /= plainEntry)
 
 -- A @capi@ import that names @Rts.h@ compiles its wrapper against the
 -- compiler's copy of the header. @unix@ imports @stopTimer@ this way before it
