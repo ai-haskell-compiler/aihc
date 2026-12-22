@@ -55,11 +55,12 @@ zonkImplicitParamPred predicate = do
 zonkType :: TcType -> TcM TcType
 zonkType ty = do
   state <- getTcState
+  kinds <- getKinds
   let large = isLargeType ty
   case if large then lookupSettledType state ty else Nothing of
     Just settled -> pure settled
     Nothing
-      | typeNeedsZonkIn state ty -> rebuildZonkedType ty
+      | typeNeedsZonkIn kinds state ty -> rebuildZonkedType ty
       | otherwise -> do
           when (large && not (typeMentionsMeta ty)) (recordSettledType ty)
           pure ty
@@ -67,18 +68,18 @@ zonkType ty = do
 -- | Whether 'rebuildZonkedType' would change anything in a type: a solved
 -- meta-variable, a kind that 'zonkKind' rewrites, or an application that
 -- 'mkAppTy' normalises.
-typeNeedsZonkIn :: TcState -> TcType -> Bool
-typeNeedsZonkIn state ty = case ty of
+typeNeedsZonkIn :: TcKinds -> TcState -> TcType -> Bool
+typeNeedsZonkIn kinds state ty = case ty of
   TcArrowTy -> False
   TcTyLit {} -> False
   TcMetaTv (Unique key) -> IntMap.member key (tcsMetaSolutions state)
-  TcTyVar tv -> kindNeedsZonkIn state (tvKind tv)
-  TcKindedTyCon _ kindArgs -> any (kindNeedsZonkIn state) kindArgs
-  TcTyConApp _ kindArgs args -> any (kindNeedsZonkIn state) kindArgs || any (typeNeedsZonkIn state) args
-  TcFunTy a b -> typeNeedsZonkIn state a || typeNeedsZonkIn state b
-  TcForAllTy tv body -> kindNeedsZonkIn state (tvKind tv) || typeNeedsZonkIn state body
-  TcQualTy preds body -> any (predNeedsZonkIn state) preds || typeNeedsZonkIn state body
-  TcAppTy f a -> normalises f || typeNeedsZonkIn state f || typeNeedsZonkIn state a
+  TcTyVar tv -> kindNeedsZonkIn kinds state (tvKind tv)
+  TcKindedTyCon _ kindArgs -> any (kindNeedsZonkIn kinds state) kindArgs
+  TcTyConApp _ kindArgs args -> any (kindNeedsZonkIn kinds state) kindArgs || any (typeNeedsZonkIn kinds state) args
+  TcFunTy a b -> typeNeedsZonkIn kinds state a || typeNeedsZonkIn kinds state b
+  TcForAllTy tv body -> kindNeedsZonkIn kinds state (tvKind tv) || typeNeedsZonkIn kinds state body
+  TcQualTy preds body -> any (predNeedsZonkIn kinds state) preds || typeNeedsZonkIn kinds state body
+  TcAppTy f a -> normalises f || typeNeedsZonkIn kinds state f || typeNeedsZonkIn kinds state a
   where
     -- The shapes 'mkAppTy' rewrites rather than rebuilds.
     normalises f = case f of
@@ -87,16 +88,16 @@ typeNeedsZonkIn state ty = case ty of
       _ -> False
 
 -- | Whether 'rebuildZonkedPred' would change anything in a predicate.
-predNeedsZonkIn :: TcState -> Pred -> Bool
-predNeedsZonkIn state predicate = case predicate of
-  ClassPredApp _ classKindArguments args -> any (kindNeedsZonkIn state) classKindArguments || any (typeNeedsZonkIn state) args
-  EqPred a b -> typeNeedsZonkIn state a || typeNeedsZonkIn state b
-  IParamPred _ payload -> typeNeedsZonkIn state payload
-  IrredPred constraint -> typeNeedsZonkIn state constraint
+predNeedsZonkIn :: TcKinds -> TcState -> Pred -> Bool
+predNeedsZonkIn kinds state predicate = case predicate of
+  ClassPredApp _ classKindArguments args -> any (kindNeedsZonkIn kinds state) classKindArguments || any (typeNeedsZonkIn kinds state) args
+  EqPred a b -> typeNeedsZonkIn kinds state a || typeNeedsZonkIn kinds state b
+  IParamPred _ payload -> typeNeedsZonkIn kinds state payload
+  IrredPred constraint -> typeNeedsZonkIn kinds state constraint
   QuantifiedPred variables antecedents consequent ->
-    any (kindNeedsZonkIn state . tvKind) variables
-      || any (predNeedsZonkIn state) antecedents
-      || predNeedsZonkIn state consequent
+    any (kindNeedsZonkIn kinds state . tvKind) variables
+      || any (predNeedsZonkIn kinds state) antecedents
+      || predNeedsZonkIn kinds state consequent
 
 rebuildZonkedType :: TcType -> TcM TcType
 rebuildZonkedType ty = case ty of
@@ -108,8 +109,9 @@ rebuildZonkedType ty = case ty of
       Nothing -> pure ty
       Just sol -> do
         state <- getTcState
+        kinds <- getKinds
         -- A settled solution needs neither a new type nor another store write.
-        if typeNeedsZonkIn state sol
+        if typeNeedsZonkIn kinds state sol
           then do
             zonked <- rebuildZonkedType sol
             writeMetaTv u zonked
@@ -127,7 +129,8 @@ rebuildZonkedType ty = case ty of
 zonkPred :: Pred -> TcM Pred
 zonkPred predicate = do
   state <- getTcState
-  if predNeedsZonkIn state predicate then rebuildZonkedPred predicate else pure predicate
+  kinds <- getKinds
+  if predNeedsZonkIn kinds state predicate then rebuildZonkedPred predicate else pure predicate
 
 rebuildZonkedPred :: Pred -> TcM Pred
 rebuildZonkedPred (ClassPredApp cls classKindArguments args) = ClassPredApp cls <$> mapM zonkKind classKindArguments <*> mapM rebuildZonkedType args
@@ -148,38 +151,39 @@ zonkTyVar tv = do
 defaultTypeKinds :: TcType -> TcM TcType
 defaultTypeKinds ty = do
   state <- getTcState
-  if typeNeedsDefaultKindsIn state ty
+  kinds <- getKinds
+  if typeNeedsDefaultKindsIn kinds state ty
     then do
       settled <- rebuildDefaultTypeKinds ty
       pure $! settled
     else pure ty
 
 -- Preserve settled subtrees instead of new copies of their variables and lists.
-typeNeedsDefaultKindsIn :: TcState -> TcType -> Bool
-typeNeedsDefaultKindsIn state = go
+typeNeedsDefaultKindsIn :: TcKinds -> TcState -> TcType -> Bool
+typeNeedsDefaultKindsIn kinds state = go
   where
     go ty = case ty of
       TcMetaTv {} -> False
       TcArrowTy -> False
       TcTyLit {} -> False
-      TcTyVar variable -> kindNeedsDefaultIn state (tvKind variable)
-      TcKindedTyCon _ arguments -> any (kindNeedsDefaultIn state) arguments
-      TcTyConApp _ kindArguments arguments -> any (kindNeedsDefaultIn state) kindArguments || any go arguments
+      TcTyVar variable -> kindNeedsDefaultIn kinds state (tvKind variable)
+      TcKindedTyCon _ arguments -> any (kindNeedsDefaultIn kinds state) arguments
+      TcTyConApp _ kindArguments arguments -> any (kindNeedsDefaultIn kinds state) kindArguments || any go arguments
       TcFunTy argument result -> go argument || go result
-      TcForAllTy variable body -> kindNeedsDefaultIn state (tvKind variable) || go body
+      TcForAllTy variable body -> kindNeedsDefaultIn kinds state (tvKind variable) || go body
       TcQualTy predicates body -> any goPred predicates || go body
       -- 'mkAppTy' can normalize a constructor or arrow application.
       TcAppTy {} -> True
     goPred predicate = case predicate of
-      ClassPredApp _ classKindArguments arguments -> any (kindNeedsDefaultIn state) classKindArguments || any go arguments
+      ClassPredApp _ classKindArguments arguments -> any (kindNeedsDefaultIn kinds state) classKindArguments || any go arguments
       EqPred left right -> go left || go right
       IParamPred _ payload -> go payload
       IrredPred constraint -> go constraint
       QuantifiedPred variables antecedents consequent ->
-        any (kindNeedsDefaultIn state . tvKind) variables || any goPred antecedents || goPred consequent
+        any (kindNeedsDefaultIn kinds state . tvKind) variables || any goPred antecedents || goPred consequent
 
-kindNeedsDefaultIn :: TcState -> TcType -> Bool
-kindNeedsDefaultIn state kind = kindMentionsMeta kind || kindNeedsZonkIn state kind
+kindNeedsDefaultIn :: TcKinds -> TcState -> TcType -> Bool
+kindNeedsDefaultIn kinds state kind = kindMentionsMeta kind || kindNeedsZonkIn kinds state kind
 
 rebuildDefaultTypeKinds :: TcType -> TcM TcType
 rebuildDefaultTypeKinds ty =
@@ -253,7 +257,8 @@ defaultPredKinds predicate =
 defaultTyVarKinds :: TyVarId -> TcM TyVarId
 defaultTyVarKinds tv = do
   state <- getTcState
-  if kindNeedsDefaultIn state (tvKind tv)
+  kinds <- getKinds
+  if kindNeedsDefaultIn kinds state (tvKind tv)
     then do
       kind <- defaultKindMetas (tvKind tv) >>= zonkKind
       -- Evaluate the result before a binder list can retain the old variable.

@@ -16,7 +16,7 @@ where
 
 import Aihc.Tc.Env (TyConInfo (..))
 import Aihc.Tc.Generalize (collectMetaVars)
-import Aihc.Tc.Kind (closedDataKind, quantifiableKind, zonkKind)
+import Aihc.Tc.Kind (closedDataKind, kindMentionsMeta, quantifiableKind, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Types
 import Control.Monad (forM, void)
@@ -74,11 +74,13 @@ generalizeMetasOfKinds excluded scope kindTypes = do
 -- | The kind meta-variables the component's own type constructors still
 -- hold in their kind schemes, as they stand now. Unification rewrites
 -- them as the module is checked, so this is read afresh each time rather
--- than snapshotted.
+-- than snapshotted. A scheme with no meta-variable has nothing to give.
+-- Most schemes are such, so they are not zonked: each instance of the
+-- component asks this question again.
 reservedKindMetas :: TcM IntSet
 reservedKindMetas = do
   keys <- getComponentTyCons
   tyCons <- getsDeclarations tcsGlobalTyCons
   let owned = Map.restrictKeys tyCons keys
-  kinds <- mapM (zonkKind . typeSchemeBody . tciKindScheme) (Map.elems owned)
+  kinds <- mapM zonkKind (filter kindMentionsMeta (map (typeSchemeBody . tciKindScheme) (Map.elems owned)))
   pure (IntSet.fromList [key | Unique key <- concatMap collectMetaVars kinds])

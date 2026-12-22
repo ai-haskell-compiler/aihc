@@ -43,6 +43,7 @@ module Aihc.Tc.Types
     tyConModuleName,
     TcKinds (..),
     isEqualityTyCon,
+    isPlainKindTyCon,
     mkAppTy,
     hasResultOnlyKindVariable,
     hasInvisibleKindVariable,
@@ -234,36 +235,29 @@ setTyVarKind kind (TyVarIdInternal name unique _) = TyVarIdInternal name unique 
 
 -- | A type-constructor identity. Kind schemes live in the type-constructor environment.
 --
+-- The constructor keeps its 'GlobalName' as one object, because most lookups
+-- of the checker use it as their key. The number is the arity.
+--
 -- The last field tells whether an application of the constructor keeps
 -- its kind arguments (see 'tyConKeepsKindArguments'). It is not part of
 -- the identity: 'Eq', 'Ord', and 'Show' do not read it.
-data TyCon = TyConInternal !Text !PackageId !Text !ResolutionNamespace !Int !Bool
+data TyCon = TyConInternal !GlobalName !Int !Bool
   deriving (Generic)
 
 -- | The checker shares the constructor object of a declaration, so most
 -- comparisons of equal constructors compare two pointers. See 'sameObject'.
 instance Eq TyCon where
-  left@(TyConInternal leftName leftPackage leftModule leftNamespace leftArity _) == right@(TyConInternal rightName rightPackage rightModule rightNamespace rightArity _) =
-    sameObject left right
-      || ( leftName == rightName
-             && leftModule == rightModule
-             && leftPackage == rightPackage
-             && leftNamespace == rightNamespace
-             && leftArity == rightArity
-         )
+  left@(TyConInternal leftKey leftArity _) == right@(TyConInternal rightKey rightArity _) =
+    sameObject left right || (leftArity == rightArity && (sameObject leftKey rightKey || leftKey == rightKey))
 
 instance Ord TyCon where
-  compare left@(TyConInternal leftName leftPackage leftModule leftNamespace leftArity _) right@(TyConInternal rightName rightPackage rightModule rightNamespace rightArity _)
+  compare left@(TyConInternal leftKey leftArity _) right@(TyConInternal rightKey rightArity _)
     | sameObject left right = EQ
-    | otherwise =
-        compare leftName rightName
-          <> compare leftPackage rightPackage
-          <> compare leftModule rightModule
-          <> compare leftNamespace rightNamespace
-          <> compare leftArity rightArity
+    | sameObject leftKey rightKey = compare leftArity rightArity
+    | otherwise = compare leftKey rightKey <> compare leftArity rightArity
 
 instance Show TyCon where
-  showsPrec precedence (TyConInternal name packageId moduleName namespace arity _) =
+  showsPrec precedence (TyConInternal (GlobalName name packageId moduleName namespace) arity _) =
     showParen (precedence > 10) $
       showString "TyConInternal "
         . showsPrec 11 name
@@ -281,10 +275,12 @@ instance Read TyCon where
     Read.parens . Read.prec 10 $ do
       Read.Ident "TyConInternal" <- Read.lexP
       TyConInternal
-        <$> Read.step Read.readPrec
-        <*> Read.step Read.readPrec
-        <*> Read.step Read.readPrec
-        <*> Read.step Read.readPrec
+        <$> ( GlobalName
+                <$> Read.step Read.readPrec
+                <*> Read.step Read.readPrec
+                <*> Read.step Read.readPrec
+                <*> Read.step Read.readPrec
+            )
         <*> Read.step Read.readPrec
         <*> pure False
 
@@ -292,7 +288,7 @@ instance NFData TyCon where
   rnf tyCon = tyCon `seq` ()
 
 pattern TyCon :: Text -> Int -> TyCon
-pattern TyCon {tyConName, tyConArity} <- TyConInternal tyConName _ _ _ tyConArity _
+pattern TyCon {tyConName, tyConArity} <- TyConInternal (GlobalName tyConName _ _ _) tyConArity _
 
 -- | Whether an application of the constructor keeps its kind arguments.
 -- A poly-kinded constructor keeps them (see 'hasInvisibleKindVariable'
@@ -300,12 +296,12 @@ pattern TyCon {tyConName, tyConArity} <- TyConInternal tyConName _ _ _ tyConArit
 -- when an application becomes saturated. A constructor that is built
 -- without its kind scheme does not keep them.
 tyConKeepsKindArguments :: TyCon -> Bool
-tyConKeepsKindArguments (TyConInternal _ _ _ _ _ keeps) = keeps
+tyConKeepsKindArguments (TyConInternal _ _ keeps) = keeps
 
 -- | Set whether an application of the constructor keeps its kind arguments.
 setTyConKeepsKindArguments :: Bool -> TyCon -> TyCon
-setTyConKeepsKindArguments keeps (TyConInternal name packageId moduleName namespace arity _) =
-  TyConInternal name packageId moduleName namespace arity keeps
+setTyConKeepsKindArguments keeps (TyConInternal key arity _) =
+  TyConInternal key arity keeps
 
 {-# COMPLETE TyCon #-}
 
@@ -326,10 +322,10 @@ type TcKindEnv = Map GlobalName TypeScheme
 type KindLookup = GlobalName -> Maybe TypeScheme
 
 tyConPackageId :: TyCon -> PackageId
-tyConPackageId (TyConInternal _ packageId _ _ _ _) = packageId
+tyConPackageId (TyConInternal key _ _) = globalNamePackage key
 
 tyConModuleName :: TyCon -> Text
-tyConModuleName (TyConInternal _ _ moduleName _ _ _) = moduleName
+tyConModuleName (TyConInternal key _ _) = globalNameModule key
 
 -- | A bare type constructor with these kind arguments. With no kind
 -- argument, it is the plain constructor.
@@ -403,21 +399,21 @@ hasInvisibleKindVariable scheme@(ForAll variables _ _) =
   any (`notElem` map snd (visibleDependentBinders scheme)) variables
 
 tyConNamespace :: TyCon -> ResolutionNamespace
-tyConNamespace (TyConInternal _ _ _ namespace _ _) = namespace
+tyConNamespace (TyConInternal key _ _) = globalNameNamespace key
 
 -- | The identity a type constructor is registered under: everything a
 -- 'TyCon' carries except its arity, which two constructors of one identity
 -- may differ in.
 tyConKey :: TyCon -> GlobalName
-tyConKey tyCon = GlobalName (tyConName tyCon) (tyConPackageId tyCon) (tyConModuleName tyCon) (tyConNamespace tyCon)
+tyConKey (TyConInternal key _ _) = key
 
 mkTyConWithOrigin :: PackageId -> Text -> Text -> Int -> TyCon
 mkTyConWithOrigin packageId moduleName name arity =
-  TyConInternal name packageId moduleName ResolutionNamespaceType arity False
+  mkTyConWithNamespace ResolutionNamespaceType packageId moduleName name arity
 
 mkTyConWithNamespace :: ResolutionNamespace -> PackageId -> Text -> Text -> Int -> TyCon
 mkTyConWithNamespace namespace packageId moduleName name arity =
-  TyConInternal name packageId moduleName namespace arity False
+  TyConInternal (GlobalName name packageId moduleName namespace) arity False
 
 -- | Internal types. Kinds use this same representation.
 data TcType
@@ -1065,8 +1061,20 @@ data TcKinds = TcKinds
     kindsLiftedRep :: TcType,
     kindsTypeKind :: TcType,
     kindsConstraintKind :: TcType,
-    kindsRuntimeRepKind :: TcType
+    kindsRuntimeRepKind :: TcType,
+    -- | The constructors that almost all kinds have. The wiring names data
+    -- types, so none of them is a synonym. See 'isPlainKindTyCon'.
+    kindsTYPETyCon :: TyCon,
+    kindsConstraintTyCon :: TyCon,
+    kindsRuntimeRepTyCon :: TyCon
   }
+
+-- | Whether a constructor is one of the common kind constructors, which are
+-- not synonyms and not families. A 'False' tells nothing. The test is
+-- much cheaper than a lookup of the constructor.
+isPlainKindTyCon :: TcKinds -> TyCon -> Bool
+isPlainKindTyCon kinds tyCon =
+  tyCon == kindsTYPETyCon kinds || tyCon == kindsRuntimeRepTyCon kinds || tyCon == kindsConstraintTyCon kinds
 
 -- | The kind of a type-level literal, which its sort alone decides.
 tyLitKind :: TcKinds -> TyLit -> TcType

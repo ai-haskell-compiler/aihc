@@ -159,11 +159,17 @@ mkTcKinds wiring =
       kindsSymbolTyCon = tcWiringSymbolTyCon wiring,
       kindsCharTyCon = tcWiringCharTyCon wiring,
       kindsLiftedRep = lifted,
-      kindsTypeKind = TcTyConApp (tcWiringKindTyCon wiring "TYPE" 1) [] [lifted],
-      kindsConstraintKind = TcTyConApp (tcWiringKindTyCon wiring "Constraint" 0) [] [],
-      kindsRuntimeRepKind = TcTyConApp (tcWiringKindTyCon wiring "RuntimeRep" 0) [] []
+      kindsTypeKind = TcTyConApp typeTyCon [] [lifted],
+      kindsConstraintKind = TcTyConApp constraintTyCon [] [],
+      kindsRuntimeRepKind = TcTyConApp runtimeRepTyCon [] [],
+      kindsTYPETyCon = typeTyCon,
+      kindsConstraintTyCon = constraintTyCon,
+      kindsRuntimeRepTyCon = runtimeRepTyCon
     }
   where
+    typeTyCon = tcWiringKindTyCon wiring "TYPE" 1
+    constraintTyCon = tcWiringKindTyCon wiring "Constraint" 0
+    runtimeRepTyCon = tcWiringKindTyCon wiring "RuntimeRep" 0
     lifted = TcTyConApp (tcWiringKindDataCon wiring "BoxedRep" 1) [] [TcTyConApp (tcWiringKindDataCon wiring "Lifted" 0) [] []]
 
 -- | The tuple type constructor of one flavor and arity.

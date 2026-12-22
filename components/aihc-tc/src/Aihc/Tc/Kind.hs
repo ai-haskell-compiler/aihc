@@ -2076,13 +2076,14 @@ bindKindMetaAt sp u kind
 zonkKind :: TcType -> TcM TcType
 zonkKind kind = do
   state <- getTcState
-  if kindNeedsZonkIn state kind then rebuildZonkedKind kind else pure kind
+  kinds <- getKinds
+  if kindNeedsZonkIn kinds state kind then rebuildZonkedKind kind else pure kind
 
 -- | Whether 'rebuildZonkedKind' would change anything in a kind: a solved
 -- meta-variable, a type synonym to expand, or an application that
 -- 'mkAppTy' normalises. The two walk the same shapes.
-kindNeedsZonkIn :: TcState -> TcType -> Bool
-kindNeedsZonkIn state = goKind
+kindNeedsZonkIn :: TcKinds -> TcState -> TcType -> Bool
+kindNeedsZonkIn kinds state = goKind
   where
     goKind kind =
       case kind of
@@ -2093,7 +2094,8 @@ kindNeedsZonkIn state = goKind
         -- Most kinds are 'Type'. It needs no lookup of its constructor.
         KType -> False
         TcTyConApp tyCon kindArguments arguments
-          | Just synonym <- kindSynonymIn state tyCon,
+          | not (isPlainKindTyCon kinds tyCon),
+            Just synonym <- kindSynonymIn state tyCon,
             Just {} <- tsiBody synonym,
             length arguments >= length (tsiParams synonym) ->
               True
@@ -2153,7 +2155,8 @@ rebuildZonkedKind kind =
         Just solved -> do
           state <- getTcState
           -- Keep a settled solution and avoid another store write.
-          if kindNeedsZonkIn state solved
+          kinds <- getKinds
+          if kindNeedsZonkIn kinds state solved
             then do
               zonked <- rebuildZonkedKind solved
               writeMetaTv unique zonked
