@@ -4013,11 +4013,20 @@ sdkEnvironment = do
 
 -- | The part of the configuration that changes what a package is: the
 -- compiler, the target, the optimization level, whether the package stops
--- at System FC, and whether its array primitives check their bounds. Flags
--- that add or drop outputs, such as @--keep-core@, or that only check,
--- such as @--lint@, are recorded in the manifest instead.
+-- at System FC, whether its array primitives check their bounds, and
+-- whether its heap objects have era words. Flags that add or drop outputs,
+-- such as @--keep-core@, or that only check, such as @--lint@, are
+-- recorded in the manifest instead.
 packageOptionsKey :: ModuleCompileConfig -> String
-packageOptionsKey config = stableHash (compilerKeyParts config <> optimizationKeyParts config <> ltoKeyParts config <> checkPrimBoundsKeyParts config <> codeModelKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config <> flatKeyParts config)
+packageOptionsKey config = stableHash (compilerKeyParts config <> optimizationKeyParts config <> ltoKeyParts config <> checkPrimBoundsKeyParts config <> codeModelKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config <> flatKeyParts config <> profileKeyParts config)
+
+-- | The key part of a @--profile@ build. Each heap object of such a build
+-- has one more word, its era word, and the runtime reserves the space for
+-- it. Thus a package of a profile build and a package of a different build
+-- cannot be in one program, and they need two store entries. A build
+-- without the flag adds nothing, so its keys stay the same.
+profileKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
+profileKeyParts config = ["profile" | compileProfile config]
 
 -- | The key part of a build that writes the flat source text. The build
 -- must parse and expand each module, so a store entry or a cached unit of
@@ -7051,7 +7060,7 @@ removeFileIfPresent path = do
 -- then get the define of 'Lower.heapErasCArguments', and the Lir sources
 -- get the constant of 'Lower.heapErasRuntimeUnit'. Only the runtime reads
 -- them. The store keeps the packages of such a build apart, because the
--- archive key has the profile.
+-- name of the store entry has the profile: see 'profileKeyParts'.
 compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
 compilePackageCFiles target level lto heapEras headerDirectory verbose packageRoot storePath info
   | null (HackageCabal.cCompileSources info) && null (HackageCabal.cCompileCxxSources info) && null (HackageCabal.cCompileAsmSources info) && null (HackageCabal.cCompileLirSources info) = pure []
