@@ -265,7 +265,7 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
 -- diagnostics, every package header it included.
 preprocessInterfaceSource :: FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> Text -> IO (Text, [Diagnostic], Map FilePath Text)
 preprocessInterfaceSource headerDir packageRoot versions fileInfo source = do
-  environmentDirs <- cpathDirectories
+  environmentDirs <- (<>) <$> cpathDirectories <*> sdkIncludeDirectories
   drive environmentDirs M.empty (Cpp.preprocess cppConfig (TE.encodeUtf8 injectedSource))
   where
     -- The file is read from its path. CPP names it by its name, in its
@@ -361,6 +361,16 @@ cpathDirectories = do
   value <- lookupEnv "CPATH"
   pure [directory | directory <- maybe [] splitSearchPath value, not (null directory)]
 
+-- | The include directory of the SDK that the @SDKROOT@ environment
+-- variable names. On macOS, the C compiler takes the system headers from
+-- this directory, after the directories of @CPATH@. GHC runs the C
+-- preprocessor over a Haskell source, so a Haskell source can include a
+-- system header, as @sysexits.h@.
+sdkIncludeDirectories :: IO [FilePath]
+sdkIncludeDirectories = do
+  value <- lookupEnv "SDKROOT"
+  pure [root </> "usr" </> "include" | Just root <- [value], not (null root)]
+
 -- | Where the content of an @#include@ came from.
 data ResolvedInclude
   = IncludeFromFile !FilePath !BS.ByteString
@@ -373,7 +383,8 @@ resolveInclude headerDir environmentDirs packageRoot includeDirs currentFile req
   where
     -- A header of the package comes first.  The headers of the compiler
     -- come next, from the directory that the C compiles also read. The
-    -- directories of @CPATH@ answer the rest, as they do in the C compiler.
+    -- directories of @CPATH@ and of the SDK answer the rest, as they do in
+    -- the C compiler.
     compilerHeader = headerDir </> normalise (Cpp.includePath req)
     findFirst [] = do
       exists <- doesFileExist compilerHeader
