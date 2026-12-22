@@ -155,6 +155,8 @@ It writes tokens of the dictionary, and it joins two inputs.
 Before the first mutation of an input, the fuzzer removes the blocks that do not change its coverage.
 
 **Processes.**
-The program starts one time and stops before `main`.
+The program starts one time.
+It starts its runtime system and stops before the Haskell `main`.
 Then, it makes a copy of its process for each input.
-Thus, a run does not see the evaluated constants or the changed variables of an earlier run.
+Thus, a run does not start the runtime system again.
+A run also does not see the evaluated constants or the changed variables of an earlier run.
