@@ -1,19 +1,8 @@
--- | Foreign pointers with finalizers that are Haskell actions.
+-- | This module re-exports "GHC.Internal.Foreign.Concurrent". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module Foreign.Concurrent
-  ( newForeignPtr,
-    addForeignPtrFinalizer,
+  ( module GHC.Internal.Foreign.Concurrent,
   )
 where
 
-import GHC.ForeignPtr (ForeignPtr, addForeignPtrConcFinalizer, newConcForeignPtr)
-import GHC.Ptr (Ptr)
-import Prelude (IO)
-
--- | Make a foreign pointer from a pointer.
--- The finalizer is a Haskell action.
-newForeignPtr :: Ptr a -> IO () -> IO (ForeignPtr a)
-newForeignPtr = newConcForeignPtr
-
--- | Add a Haskell action as a finalizer to a foreign pointer.
-addForeignPtrFinalizer :: ForeignPtr a -> IO () -> IO ()
-addForeignPtrFinalizer = addForeignPtrConcFinalizer
+import GHC.Internal.Foreign.Concurrent

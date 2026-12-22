@@ -51,7 +51,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Finalize (finalizeModuleTc, recordSchemeKindArguments)
 import Aihc.Tc.FunDep (checkInstanceFunDeps, classDependencyArguments)
-import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, generalizeAndCommit, generalizeAndCommitWithInterior, generalizeGroupAndCommit, nubOrd, predMetaVars, quantifiableEquality)
+import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, generalizeAndCommit, generalizeAndCommitWithInterior, generalizeGroupAndCommit, nubOrd, predMetaVars, quantifiableEquality, reachableMetaVars)
 import Aihc.Tc.Generate.Bind (annotateRecursiveTermOccurrences, freeVarsDecl, freeVarsMatch, inferRhsWithLocals)
 import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
@@ -177,7 +177,7 @@ import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Unpack (decideConstructorRepresentations)
 import Aihc.Tc.Validity (checkAssociatedInstanceIndices, checkDataFamilyInstanceOverlap, checkDefaultSignatureShape, checkFamilyEquationPatterns, checkInjectiveEquation, checkInstanceTermination, checkRoleAnnotation, checkSharedFieldResults)
 import Aihc.Tc.Wiring (BuiltinDataCon (..), builtinDataCon)
-import Aihc.Tc.Zonk (defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
+import Aihc.Tc.Zonk (defaultPartialSchemeKinds, defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
 import Aihc.Tc.Zonk qualified as Zonk
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
@@ -605,7 +605,12 @@ checkModuleSignatures extensions signatures = do
   checked <- traverse checkUserSig signatures
   if PolyKinds `elem` extensions
     then traverse generalizeSignatureKinds checked
-    else traverse (\signature -> do scheme <- defaultTypeSchemeKinds (checkedSigScheme signature); pure signature {checkedSigScheme = scheme}) checked
+    else traverse defaultSignatureKinds checked
+  where
+    defaultSignatureKinds signature = do
+      let defaultKinds = if checkedSigPartial signature then defaultPartialSchemeKinds else defaultTypeSchemeKinds
+      scheme <- defaultKinds (checkedSigScheme signature)
+      pure signature {checkedSigScheme = scheme}
 
 -- | Skolemize the kind meta-variables these type variables still leave
 -- open, so the binder they belong to quantifies over them instead of
@@ -658,11 +663,24 @@ generalizeSignatureKinds signature = do
   openBody <- zonkType body
   openPredicates <- mapM zonkPred predicates
   constructorKinds <- mapM zonkKind (kindedTyConKinds openBody <> concatMap predKindedTyConKinds openPredicates)
-  constructorKindVariables <- generalizeMetasOfKinds [] AllKindMetas constructorKinds
-  inferred' <- mapM defaultTyVarKinds inferred
-  specified' <- mapM defaultTyVarKinds specified
-  body' <- zonkType body
-  predicates' <- mapM defaultPredKinds predicates
+  -- The kind of a wildcard is not a kind of the signature. In @AbsSyn _
+  -- _@, the binding gives the kind arguments of @AbsSyn@. Each open type
+  -- meta-variable of a signature is a wildcard.
+  wildcardKinds <-
+    if checkedSigPartial signature
+      then reachableMetaVars (collectMetaVars openBody <> concatMap predMetaVars openPredicates)
+      else pure []
+  constructorKindVariables <- generalizeMetasOfKinds wildcardKinds AllKindMetas constructorKinds
+  -- A wildcard kind also stays open in the final step.
+  Scheme inferred' specified' predicates' body' <-
+    if checkedSigPartial signature
+      then defaultPartialSchemeKinds (checkedSigScheme signature)
+      else do
+        inferred' <- mapM defaultTyVarKinds inferred
+        specified' <- mapM defaultTyVarKinds specified
+        body' <- zonkType body
+        predicates' <- mapM defaultPredKinds predicates
+        pure (Scheme inferred' specified' predicates' body')
   pure signature {checkedSigScheme = withInventedKindVariables (Scheme (constructorKindVariables <> inferred') specified' predicates' body')}
 
 registerCheckedSig :: Entity -> CheckedSig -> TcM ()
@@ -4677,12 +4695,12 @@ tcTopLevelWithSig key displayName sig matches
           else pure bindings
       pure (maybeMatches, bindings')
 
--- | Give the wildcards of a partial signature the level of the binding
--- group that checks its binder. See 'adoptMetaLevels'.
+-- | Give the wildcards of a partial signature, and their kinds, the level
+-- of the binding group that checks its binder. See 'adoptMetaLevels'.
 adoptSignatureMetas :: CheckedSig -> TcM ()
 adoptSignatureMetas sig = do
   ty <- zonkType (schemeToType (checkedSigScheme sig))
-  adoptMetaLevels (collectMetaVars ty)
+  adoptMetaLevels =<< reachableMetaVars (collectMetaVars ty)
 
 -- | Close a binding with a partial signature over the wildcards its body
 -- left open, as GHC infers the rest of a partial signature. The binder
@@ -7959,13 +7977,21 @@ rejigGadtResult declaredResTy writtenResTy =
 -- therefore gets @b :: k2@ rather than @b :: k@, and the kind equality
 -- @k2 ~ k@ joins the index equality @b ~ a@, so a match at two different
 -- kinds still instantiates the constructor.
+--
+-- The kind parameters of the data type come before the positions, as in
+-- GHC. Thus a kind parameter claims its variable first, and each variable
+-- belongs to one kind parameter at most. In @P :: forall k (a :: k). P k a@
+-- for @data P j (a :: k)@, the variable @k@ is the kind parameter. The
+-- position @j@ gets a fresh universal variable and the equality @j ~ k@.
+-- In @E :: forall k (a :: k) (b :: k). E a b@ for @data E (a :: k1) (b ::
+-- k2)@, the variable @k@ is @k1@, and @b@ gets the equality @k2 ~ k@.
 rejigIndices :: [TyVarId] -> [(TyVarId, TcType)] -> TcM ([TyVarId], [Pred])
 rejigIndices initialClaimed indices = do
   -- Read the kind parameters from all claimed indices first. An earlier
   -- index can have a kind that only a later index fixes, as the @[x]@ of
   -- @Zero :: Index (x ': xs) x@ for @data Index :: [x] -> x -> Type@.
   initialKindParams <- foldM claimIndex Map.empty (claimedIndices (map tvUnique initialClaimed) indices)
-  go initialKindParams initialClaimed indices
+  go initialKindParams initialKindParams initialClaimed indices
   where
     claimedIndices _ [] = []
     claimedIndices seen ((param, writtenArg) : rest) =
@@ -7978,9 +8004,25 @@ rejigIndices initialClaimed indices = do
       declaredKind <- zonkKind (tvKind param)
       writtenKind <- zonkKind (tvKind tyVar)
       pure $
-        if fixesKindParam declaredKind writtenKind
+        if fixesKindParam declaredKind writtenKind || sharesKindVariable kindParams declaredKind writtenKind
           then kindParams
           else claimKindParams kindParams declaredKind writtenKind
+
+    -- The kind of the index gives a kind parameter a variable that another
+    -- kind parameter has.
+    sharesKindVariable kindParams declaredKind writtenKind =
+      not (distinctValues (Map.elems (claimKindParams kindParams declaredKind writtenKind)))
+    distinctValues values =
+      let uniques = [tvUnique tyVar | TcTyVar tyVar <- values]
+       in length (nub uniques) == length uniques
+
+    -- A variable index is the universal variable of its position only if
+    -- the variable is not a different kind parameter, and only if the kind
+    -- of the index agrees with the claimed kind parameters.
+    ownsVariable kindOwners param declaredKind tyVar writtenKind =
+      and [owner == tvUnique param | (owner, TcTyVar value) <- Map.toList kindOwners, tvUnique value == tvUnique tyVar]
+        && not (fixesKindParam declaredKind writtenKind)
+        && not (sharesKindVariable kindOwners declaredKind writtenKind)
 
     -- A variable index can fix a kind parameter of the data type to a type
     -- that is not a variable. In @IsNot :: C (m :: Method D 'N)@ for @type
@@ -7995,15 +8037,17 @@ rejigIndices initialClaimed indices = do
         TcTyVar _ -> True
         _ -> False
 
-    go _ _ [] = pure ([], [])
-    go kindParams claimed ((param, writtenArg) : rest) = do
-      fixed <- case writtenArg of
-        TcTyVar tyVar -> fixesKindParam <$> zonkKind (tvKind param) <*> zonkKind (tvKind tyVar)
+    go _ _ _ [] = pure ([], [])
+    go kindOwners kindParams claimed ((param, writtenArg) : rest) = do
+      owned <- case writtenArg of
+        TcTyVar tyVar -> do
+          declaredKind <- zonkKind (tvKind param)
+          ownsVariable kindOwners param declaredKind tyVar <$> zonkKind (tvKind tyVar)
         _ -> pure False
       (universal, predicates, kindParams') <- case writtenArg of
         TcTyVar tyVar
           | tvUnique tyVar `notElem` map tvUnique claimed,
-            not fixed -> do
+            owned -> do
               declaredKind <- zonkKind (tvKind param)
               writtenKind <- zonkKind (tvKind tyVar)
               pure (tyVar, [], claimKindParams kindParams declaredKind writtenKind)
@@ -8024,7 +8068,7 @@ rejigIndices initialClaimed indices = do
       let kindParams''
             | tvUnique universal == tvUnique param = kindParams'
             | otherwise = Map.insert (tvUnique param) (TcTyVar universal) kindParams'
-      (universals, restPredicates) <- go kindParams'' (universal : claimed) rest
+      (universals, restPredicates) <- go kindOwners kindParams'' (universal : claimed) rest
       pure (universal : universals, predicates <> restPredicates)
 
     -- Bind each open meta of a written kind to the part of the declared

@@ -83,25 +83,38 @@ addEntry corpus depth input trace = do
             entryFuzzed = False,
             entryFavored = False
           }
-      cost = entryCost entry
   modifyIORef' (corpusMap corpus) (IntMap.insert number entry)
-  forM_ (traceEdges trace) $ \edge -> do
+  offerEntry corpus number entry
+  pure number
+
+-- | Make an entry the best entry of each edge for which it has the smallest
+-- cost.
+offerEntry :: Corpus -> Int -> Entry -> IO ()
+offerEntry corpus number entry =
+  forM_ (traceEdges (entryTrace entry)) $ \edge -> do
     old <- readPrimArray (corpusBestCost corpus) edge
     when (cost < old) $ do
+      best <- readPrimArray (corpusBest corpus) edge
       writePrimArray (corpusBestCost corpus) edge cost
-      writePrimArray (corpusBest corpus) edge number
-      writeIORef (corpusBestChanged corpus) True
-  pure number
+      when (best /= number) $ do
+        writePrimArray (corpusBest corpus) edge number
+        writeIORef (corpusBestChanged corpus) True
+  where
+    cost = entryCost entry
 
 -- | The preference for an input. The length is one or more in the product,
 -- so that the work of an empty input has a meaning.
 entryCost :: Entry -> Int
 entryCost entry = max 1 (BS.length (entryInput entry)) * max 1 (entryWork entry)
 
--- | Give an entry a shorter input with the same trace.
+-- | Give an entry a shorter input with the same trace. The entry then has a
+-- smaller cost, so it can become the best entry of more edges. An entry
+-- without a trace is not the best entry of an edge, and it stays so.
 replaceInput :: Corpus -> Int -> ByteString -> IO ()
-replaceInput corpus number input =
-  modifyIORef' (corpusMap corpus) (IntMap.adjust (\entry -> entry {entryInput = input}) number)
+replaceInput corpus number input = do
+  entry <- (\old -> old {entryInput = input}) <$> lookupEntry corpus number
+  modifyIORef' (corpusMap corpus) (IntMap.insert number entry)
+  offerEntry corpus number entry
 
 markFuzzed :: Corpus -> Int -> IO ()
 markFuzzed corpus number =

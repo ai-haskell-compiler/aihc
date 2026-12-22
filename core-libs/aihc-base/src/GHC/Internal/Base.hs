@@ -59,9 +59,12 @@ module GHC.Internal.Base
     iShiftL#,
     iShiftRA#,
     iShiftRL#,
+    (<$>),
+    (=<<),
   )
 where
 
+import GHC.Tuple (Solo (..))
 import GHC.CString (unpackCString#, unpackCStringUtf8#, unpackFoldrCString#)
 -- GHC hides the constraint tuples, the unboxed tuples, and the unboxed sums
 -- here. GHC.Base thus does not export them.
@@ -549,3 +552,130 @@ iShiftRL# value count =
   case count >=# 64# of
     1# -> 0#
     _ -> uncheckedIShiftRL# value count
+
+-- | Apply a function to the value inside a functor.
+-- This is the infix form of 'fmap'.
+(<$>) :: (Functor f) => (a -> b) -> f a -> f b
+(<$>) = fmap
+
+infixl 4 <$>
+
+instance Functor List where
+  fmap = fmapList
+
+instance Functor Maybe where
+  fmap f mx =
+    case mx of
+      Nothing -> Nothing
+      Just x -> Just (f x)
+
+instance Functor ((,) a) where
+  fmap f (first, second) = (first, f second)
+
+instance Functor ((,,) a b) where
+  fmap f (first, second, third) = (first, second, f third)
+
+instance Functor ((,,,) a b c) where
+  fmap f (first, second, third, fourth) = (first, second, third, f fourth)
+
+instance Functor ((,,,,) a b c d) where
+  fmap f (first, second, third, fourth, fifth) = (first, second, third, fourth, f fifth)
+
+instance Functor ((,,,,,) a b c d e) where
+  fmap f (first, second, third, fourth, fifth, sixth) = (first, second, third, fourth, fifth, f sixth)
+
+instance Functor ((,,,,,,) a b c d e g) where
+  fmap f (first, second, third, fourth, fifth, sixth, seventh) = (first, second, third, fourth, fifth, sixth, f seventh)
+
+instance Functor Solo where
+  fmap f (MkSolo value) = MkSolo (f value)
+
+instance Applicative Solo where
+  pure = MkSolo
+  MkSolo f <*> MkSolo value = MkSolo (f value)
+
+instance Monad Solo where
+  MkSolo value >>= next = next value
+
+instance Functor ((->) r) where
+  fmap f g x = f (g x)
+
+instance Applicative ((->) r) where
+  pure x _ = x
+  (f <*> g) x = f x (g x)
+
+instance Monad ((->) r) where
+  return x _ = x
+  (f >>= k) x = k (f x) x
+  (_ >> g) x = g x
+
+instance Applicative List where
+  pure x = [x]
+
+  fs <*> xs = applyList fs xs
+
+instance Applicative Maybe where
+  pure = Just
+
+  mf <*> mx =
+    case mf of
+      Nothing -> Nothing
+      Just f ->
+        case mx of
+          Nothing -> Nothing
+          Just x -> Just (f x)
+
+-- | Bind with the arguments in reverse order.
+-- This is the same as '(>>=)' with its two arguments exchanged.
+(=<<) :: (Monad m) => (a -> m b) -> m a -> m b
+f =<< mx = mx >>= f
+
+infixr 1 =<<
+
+instance Monad List where
+  xs >>= k = bindList xs k
+
+  xs >> ys = thenList xs ys
+  return x = [x]
+
+instance Alternative List where
+  empty = []
+  (<|>) = (++)
+
+instance Alternative Maybe where
+  empty = Nothing
+  Nothing <|> value = value
+  value <|> _ = value
+
+instance MonadPlus List
+
+instance MonadPlus Maybe
+
+instance Monad Maybe where
+  mx >>= k = bindMaybe mx k
+
+  mx >> my =
+    case mx of
+      Nothing -> Nothing
+      Just _ -> my
+  return = Just
+
+fmapList :: (a -> b) -> [a] -> [b]
+fmapList _ [] = []
+fmapList f (x : xs) = f x : fmapList f xs
+
+applyList :: [a -> b] -> [a] -> [b]
+applyList [] _ = []
+applyList (f : fs) xs = fmapList f xs ++ applyList fs xs
+
+bindList :: [a] -> (a -> [b]) -> [b]
+bindList [] _ = []
+bindList (x : xs) k = k x ++ bindList xs k
+
+bindMaybe :: Maybe a -> (a -> Maybe b) -> Maybe b
+bindMaybe Nothing _ = Nothing
+bindMaybe (Just x) k = k x
+
+thenList :: [a] -> [b] -> [b]
+thenList [] _ = []
+thenList (_ : xs) ys = ys ++ thenList xs ys

@@ -26,7 +26,7 @@ import Aihc.Fuzz.Mutate (MutateSettings (..))
 import Aihc.Fuzz.Target (Failure (..), TargetSpec (..), renderFailureKind)
 import Aihc.Native (OptimizationLevel (O1), hostNativeTarget)
 import Control.Exception (AsyncException (UserInterrupt), handleJust)
-import Control.Monad (unless, when)
+import Control.Monad (join, unless, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
@@ -106,6 +106,9 @@ runFuzz change options = do
     ioError (userError "fuzz needs the native target of this host")
   when (buildNoLink build || buildOnlyDependencies build) $
     ioError (userError "fuzz must link the executable. Do not use --no-link or --only-dependencies")
+  -- The profiler uses the timer and the signal of the time limit.
+  when (buildProfile build) $
+    ioError (userError "fuzz cannot use --profile")
   -- A whole-program build has one unit for all packages.
   when (buildLto build || buildOptimization build `notElem` [minBound .. O1]) $
     ioError (userError "fuzz needs a build of each module: use -O0 or -O1 without --lto")
@@ -115,7 +118,7 @@ runFuzz change options = do
   jobs <- maybe getNumCapabilities pure (fuzzJobs options)
   seed <- maybe (fromIntegral . (fromIntegral :: Integer -> Word32) . floor . (* 1000) <$> getPOSIXTime) pure (fuzzRandomSeed options)
   let directory = fromMaybe (".aihc-fuzz" </> builtName program) (fuzzDirectory options)
-  latest <- newIORef Nothing
+  latest <- newIORef (pure Nothing)
   lastLine <- newIORef 0
   let settings =
         Settings
@@ -134,7 +137,8 @@ runFuzz change options = do
             settingsSeedInputs = fuzzSeedInputs options,
             settingsRuns = fuzzRuns options,
             settingsMaxTime = fromIntegral <$> fuzzMaxTime options,
-            settingsProgress = \progress -> writeIORef latest (Just progress) >> showProgress lastLine progress,
+            settingsProgress = showProgress lastLine,
+            settingsStarted = writeIORef latest . fmap Just,
             settingsFound = showFailure executable
           }
   if fuzzCull options
@@ -147,7 +151,7 @@ runFuzz change options = do
       final <-
         handleJust
           (\exception -> if exception == UserInterrupt then Just () else Nothing)
-          (\() -> readIORef latest)
+          (\() -> join (readIORef latest))
           (Just <$> fuzz settings)
       mapM_ (putStrLn . renderProgress) final
       when (maybe False ((> 0) . progressFailures) final) $ do

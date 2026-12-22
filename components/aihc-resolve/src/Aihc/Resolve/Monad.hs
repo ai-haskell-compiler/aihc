@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 module Aihc.Resolve.Monad
   ( ResolveM,
@@ -68,8 +69,15 @@ data ResolveEnv = ResolveEnv
 
 data ModuleInfo = ModuleInfo
   { moduleInfoExtensions :: ![Extension],
+    -- | Whether some extensions are on. The resolver asks for them at
+    -- each expression with a syntax term, and a module can have many
+    -- extensions. Thus, it searches the list one time.
+    moduleInfoRebindableSyntax :: !Bool,
+    moduleInfoOverloadedStrings :: !Bool,
+    moduleInfoOverloadedLists :: !Bool,
+    moduleInfoLexicalNegation :: !Bool,
     moduleInfoExplicitPreludeImport :: !Bool,
-    moduleInfoBuiltinScope :: !Scope,
+    moduleInfoBuiltins :: !Builtins,
     -- | Whether the resolution finds warnings.
     moduleInfoWarnings :: !Bool,
     -- | The unqualified term names of the declarations of the module and
@@ -94,32 +102,34 @@ data ResolveState = ResolveState
   }
 
 -- | The state monad of the resolver. Each step runs before the next one,
--- thus a step leaves no suspended state behind. The results stay lazy.
+-- and a step evaluates its result. Thus, a step leaves no suspended work
+-- behind that keeps the environment or the parse tree. The unboxed tuple
+-- keeps the pair of a step off the heap.
 newtype ResolveM a = ResolveM
-  { unResolveM :: ResolveEnv -> ResolveState -> (a, ResolveState)
+  { unResolveM :: ResolveEnv -> ResolveState -> (# a, ResolveState #)
   }
 
 instance Functor ResolveM where
   fmap f action =
     ResolveM $ \env state ->
       case unResolveM action env state of
-        (result, state') -> (f result, state')
+        (# result, state' #) -> let !result' = f result in (# result', state' #)
 
 instance Applicative ResolveM where
-  pure result = ResolveM $ \_ state -> (result, state)
+  pure result = ResolveM $ \_ state -> (# result, state #)
 
   fun <*> arg =
     ResolveM $ \env state ->
       case unResolveM fun env state of
-        (f, state') ->
+        (# f, state' #) ->
           case unResolveM arg env state' of
-            (result, state'') -> (f result, state'')
+            (# result, state'' #) -> let !result' = f result in (# result', state'' #)
 
 instance Monad ResolveM where
   action >>= next =
     ResolveM $ \env state ->
       case unResolveM action env state of
-        (result, state') -> unResolveM (next result) env state'
+        (# result, state' #) -> unResolveM (next result) env state'
 
 -- | Run a resolution, and give what it produced together with the next
 -- unused local number and every resolution that failed, in source order.
@@ -134,7 +144,9 @@ runResolveMWithWarnings :: Scope -> ModuleInfo -> Int -> ResolveM a -> (Int, [Re
 runResolveMWithWarnings scope moduleInfo nextLocal action =
   let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envSpan = Nothing, envInExpressionQuote = False, envStaticOuterLocals = Set.empty, envProcScope = Nothing, envArrowTails = []}
       initialState = ResolveState {stateNextLocal = nextLocal, stateErrors = [], stateWarnings = [], stateLocalGroups = []}
-      (result, finalState) = unResolveM action initialEnv initialState
+      (result, finalState) =
+        case unResolveM action initialEnv initialState of
+          (# value, state #) -> (value, state)
    in (stateNextLocal finalState, reverse (stateErrors finalState), reverse (stateWarnings finalState), stateLocalGroups finalState, result)
 
 -- | Give a @-Wname-shadowing@ warning when a new local binder hides a name
@@ -149,10 +161,10 @@ warnShadowing :: Maybe SourceSpan -> Text -> ResolveM ()
 warnShadowing span' name =
   ResolveM $ \env state ->
     case shadowedBinding env of
-      Nothing -> ((), state)
+      Nothing -> (# (), state #)
       Just origin ->
         let warning = ResolveWarning "name-shadowing" span' ("This binding for `" <> name <> "` shadows the existing binding " <> origin <> ".")
-         in ((), state {stateWarnings = warning : stateWarnings state})
+         in (# (), state {stateWarnings = warning : stateWarnings state} #)
   where
     shadowedBinding env
       | not (moduleInfoWarnings info) || T.isPrefixOf "_" name || T.isInfixOf "#u" name || envInExpressionQuote env = Nothing
@@ -176,8 +188,8 @@ recordLocalGroup :: [R.Decl] -> ResolveM ()
 recordLocalGroup decls =
   ResolveM $ \env state ->
     if envInExpressionQuote env || not (moduleInfoWarnings (envModuleInfo env))
-      then ((), state)
-      else ((), state {stateLocalGroups = decls : stateLocalGroups state})
+      then (# (), state #)
+      else (# (), state {stateLocalGroups = decls : stateLocalGroups state} #)
 
 -- | Attach a resolution result to a piece of syntax, and record the
 -- resolution if it failed.
@@ -201,13 +213,14 @@ withResolution span' identifier namespace target attach =
   ResolveM $ \_env state ->
     -- Settle whether this one failed now rather than leaving a thunk over
     -- the state behind for every name in the module.
-    let (annotation, state') = case target of
-          Found entity ->
-            (ResolutionOk (Resolved span' identifier namespace entity), state)
-          NotFound message ->
-            let resolveError = resolveErrorAt span' identifier namespace message
-             in (ResolutionError resolveError, state {stateErrors = resolveError : stateErrors state})
-     in state' `seq` (attach annotation, state')
+    case target of
+      Found entity ->
+        let !result = attach (ResolutionOk (Resolved span' identifier namespace entity))
+         in (# result, state #)
+      NotFound message ->
+        let resolveError = resolveErrorAt span' identifier namespace message
+            !result = attach (ResolutionError resolveError)
+         in (# result, state {stateErrors = resolveError : stateErrors state} #)
 {-# INLINE withResolution #-}
 
 -- | Record a resolution that failed, and give its error.
@@ -215,7 +228,7 @@ resolveFailure :: Maybe SourceSpan -> Identifier -> ResolutionNamespace -> Strin
 resolveFailure span' identifier namespace message =
   ResolveM $ \_env state ->
     let resolveError = resolveErrorAt span' identifier namespace message
-     in (resolveError, state {stateErrors = resolveError : stateErrors state})
+     in (# resolveError, state {stateErrors = resolveError : stateErrors state} #)
 
 -- | The result of one resolution, when the caller has nothing to attach
 -- it to yet.
@@ -224,16 +237,16 @@ resolution span' identifier namespace target =
   withResolution span' identifier namespace target id
 
 asks :: (ResolveEnv -> a) -> ResolveM a
-asks f = ResolveM $ \env state -> (f env, state)
+asks f = ResolveM $ \env state -> let !result = f env in (# result, state #)
 
 gets :: (ResolveState -> a) -> ResolveM a
-gets f = ResolveM $ \_ state -> (f state, state)
+gets f = ResolveM $ \_ state -> let !result = f state in (# result, state #)
 
 modify' :: (ResolveState -> ResolveState) -> ResolveM ()
 modify' f =
   ResolveM $ \_ state ->
     let state' = f state
-     in state' `seq` ((), state')
+     in state' `seq` (# (), state' #)
 
 local :: (ResolveEnv -> ResolveEnv) -> ResolveM a -> ResolveM a
 local f action =
@@ -341,7 +354,7 @@ freshLocal :: ResolveM Entity
 freshLocal =
   ResolveM $ \_ state ->
     let currentId = stateNextLocal state
-     in (EntityLocal (LocalId currentId), state {stateNextLocal = currentId + 1})
+     in (# EntityLocal (LocalId currentId), state {stateNextLocal = currentId + 1} #)
 
 withResetLocalSupply :: ResolveM a -> ResolveM a
 withResetLocalSupply action = do

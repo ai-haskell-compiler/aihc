@@ -50,8 +50,9 @@ import Aihc.Parser.Instances.NFData ()
 import Control.DeepSeq (NFData)
 import Data.Set qualified as Set
 import Data.String (IsString (..))
-import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Array qualified as A
+import Data.Text.Internal (Text (..))
 import GHC.Generics (Generic)
 
 -- | An opaque identity for one installed package instance.
@@ -147,11 +148,16 @@ exactNameText global =
 
 -- | The definition that the text of a parser name gives, if the text comes
 -- from 'exactNameText'.
+--
+-- The resolver reads each name with this function, and almost no name has
+-- a definition. Thus, look for the separator before the split.
 decodeExactText :: Text -> Maybe GlobalName
-decodeExactText text =
-  case T.splitOn exactSeparator text of
-    [occurrence, tag, package, home] -> (\namespace -> GlobalName occurrence (PackageId package) home namespace) <$> namespaceOfTag tag
-    _ -> Nothing
+decodeExactText text
+  | not (hasExactSeparator text) = Nothing
+  | otherwise =
+      case T.splitOn exactSeparator text of
+        [occurrence, tag, package, home] -> (\namespace -> GlobalName occurrence (PackageId package) home namespace) <$> namespaceOfTag tag
+        _ -> Nothing
   where
     namespaceOfTag tag =
       case tag of
@@ -162,6 +168,17 @@ decodeExactText text =
 
 exactSeparator :: Text
 exactSeparator = "\NUL"
+
+-- | Whether a text has the separator. In UTF-8, only the NUL character has
+-- a zero byte. Thus, the function reads the bytes and decodes no character.
+hasExactSeparator :: Text -> Bool
+hasExactSeparator (Text array offset size) = go offset
+  where
+    end = offset + size
+    go index
+      | index >= end = False
+      | A.unsafeIndex array index == 0 = True
+      | otherwise = go (index + 1)
 
 -- | The definition that a Template Haskell splice binds a name occurrence
 -- to, if the splice binds it.

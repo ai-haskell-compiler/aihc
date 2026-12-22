@@ -1,0 +1,35 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE MultiWayIf, PatternSynonyms, UnboxedTuples #-}
+    module Test where
+
+    pattern P :: Int -> Int
+    pattern P x <- x
+    {-# COMPLETE P #-}
+
+    -- The failure of the pattern must not run before the match.
+    f :: Int -> (# Int, Int #)
+    f n = case n of
+      P x
+        | x > 0, x > 5 -> (# 1, x #)
+        | otherwise -> (# 2, x #)
+
+    -- There is no match around this scrutinee.
+    c :: Int
+    c = case (if | even d, d > 5 -> (# 1, d #) | odd d, d > 5 -> (# 2, d #) | otherwise -> (# 3, d #)) of
+      (# a, b #) -> a * 10 + b
+
+    d :: Int
+    d = 7
+
+    main :: IO ()
+    main = mapM_ (\n -> case f n of (# a, b #) -> print (a, b)) [9, 3, 0] >> print c
+expression: main
+stdout: |
+  (1,9)
+  (2,3)
+  (2,0)
+  27
+output: ()
+status: pass

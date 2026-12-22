@@ -265,19 +265,36 @@ library
     GHC.IO.Runtime.Open
     GHC.Internal.ArrayArray
     GHC.Internal.Base
+    GHC.Internal.Bits
+    GHC.Internal.ByteOrder
     GHC.Internal.Char
     GHC.Internal.Classes
     GHC.Internal.Control.Category
+    GHC.Internal.Control.Concurrent.MVar
+    GHC.Internal.Control.Monad.Fail
+    GHC.Internal.Control.Monad.Fix
+    GHC.Internal.Control.Monad.IO.Class
     GHC.Internal.Control.Monad.ST
     GHC.Internal.Control.Monad.ST.Lazy
+    GHC.Internal.Data.Bits
     GHC.Internal.Data.Bool
     GHC.Internal.Data.Either
+    GHC.Internal.Data.Foldable
+    GHC.Internal.Data.Function
+    GHC.Internal.Data.Functor
     GHC.Internal.Data.Functor.Utils
+    GHC.Internal.Data.IORef
     GHC.Internal.Data.Maybe
     GHC.Internal.Data.NonEmpty
+    GHC.Internal.Data.OldList
+    GHC.Internal.Data.Proxy
+    GHC.Internal.Data.STRef
     GHC.Internal.Data.Semigroup.Internal
+    GHC.Internal.Data.Traversable
+    GHC.Internal.Data.Tuple
     GHC.Internal.Data.Type.Coercion
     GHC.Internal.Data.Type.Ord
+    GHC.Internal.Data.Void
     GHC.Internal.Enum
     GHC.Internal.Environment
     GHC.Internal.Environment.Host
@@ -289,9 +306,14 @@ library
     GHC.Internal.Exception.Backtrace
     GHC.Internal.ExecutionStack
     GHC.Internal.ExecutionStack.Internal
+    GHC.Internal.Fingerprint.Type
     GHC.Internal.Foldable
     GHC.Internal.Foreign.C.ConstPtr
+    GHC.Internal.Foreign.Concurrent
+    GHC.Internal.Foreign.ForeignPtr
+    GHC.Internal.Foreign.Marshal.Error
     GHC.Internal.Foreign.Marshal.Unsafe
+    GHC.Internal.Foreign.Ptr
     GHC.Internal.Foreign.Storable
     GHC.Internal.ForeignPtr
     GHC.Internal.IO
@@ -316,6 +338,7 @@ library
     GHC.Internal.IORef
     GHC.Internal.Int
     GHC.Internal.Integer
+    GHC.Internal.List
     GHC.Internal.MVar
     GHC.Internal.Num
     GHC.Internal.OrderingI
@@ -333,10 +356,13 @@ library
     GHC.Internal.Stack.CloneStack
     GHC.Internal.Stack.Types
     GHC.Internal.Storable
+    GHC.Internal.Text.Read
+    GHC.Internal.Text.Show
     GHC.Internal.Traversable
     GHC.Internal.TypeError
     GHC.Internal.Unsafe.Coerce
     GHC.Internal.Utf8
+    GHC.Internal.Weak
     GHC.Internal.Word
     GHC.Read.Lex
     System.CPUTime.Clock

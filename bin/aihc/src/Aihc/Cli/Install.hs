@@ -786,7 +786,7 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- runtime itself.
     compileTicky :: !Bool,
     -- | Put tick boxes in each module, and write the @.mix@ file of each
-    -- module, as @--coverage@ asks. Only the packages that the user named
+    -- module, as @--coverage@ asks. Only the programs and the local packages
     -- get the boxes. Their modules get no System FC passes, so no pass
     -- copies a box into a different module. See "Aihc.Fc.Coverage".
     compileCoverage :: !Bool,
@@ -798,7 +798,8 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- @--debug-symbols@ asks.
     compileDebugSymbols :: !Bool,
     -- | Give each unit a table of the source of each of its info tables,
-    -- as @--info-table-map@ asks.
+    -- as @--info-table-map@ asks. Only the programs and the local packages
+    -- get the tables. See 'slotConfig'.
     compileInfoTableMap :: !Bool,
     compileNoCode :: !Bool,
     -- | Write the source text of each module of the package after its
@@ -1243,12 +1244,11 @@ newModuleCompileConfig target storeTargetRoot lto level = do
 -- | The config of a package the user did not name. The flags that keep the
 -- output of a phase, and the flag for the optimization remarks, name the
 -- packages the user named alone, so a dependency in the store is never
--- rejected for lacking those outputs. The info table map also names only
--- those packages, as each unit has its own table. Thus a dependency keeps
--- its store entry.
+-- rejected for lacking those outputs.
 --
--- Coverage also names only those packages. A dependency gets the passes of
--- the level again.
+-- This config also has no info table map and no tick boxes, and it has the
+-- passes of the level again. 'slotConfig' adds the map and the tick boxes of
+-- a local package. Thus a dependency in the store keeps its store entry.
 dependencyCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 dependencyCompileConfig config =
   levelPasses
@@ -1273,7 +1273,7 @@ dependencyCompileConfig config =
 coverageDirectory :: FilePath
 coverageDirectory = "hpc"
 
--- | The config of the packages that the user named, with @--coverage@:
+-- | The config of the programs and of the local packages, with @--coverage@:
 -- tick boxes and no System FC passes. See 'compileCoverage'.
 coverageCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 coverageCompileConfig config = config {compileCoverage = True, compilePasses = [], compileModuleInterfaces = False}
@@ -2011,15 +2011,32 @@ installGraph config locations plans components = do
   pure (roots, executables)
 
 -- | The config a package of the graph compiles with.
+--
+-- With @--info-table-map@, each local package gets a map, also when only a
+-- program of the user needs it. Each unit has its own table, so the other
+-- packages need no change.
+--
+-- With @--coverage@, each local package gets tick boxes, also when only a
+-- program of the user needs it. A Hackage release or a core library can be
+-- above a local package. It gets no tick boxes, but it also must not read
+-- the optimizer interfaces of the local package: these files are from an
+-- earlier build without @--coverage@, and their code can be old.
 slotConfig :: InstallShared -> PackageSlot -> ModuleCompileConfig
 slotConfig shared slot =
   selectCanRunSplices slot . selectQuotePackageId (planName plan) . selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
-    if slotRoot slot
-      then localFuzz (sharedConfig shared)
-      else localFuzz (dependencyCompileConfig (sharedConfig shared))
+    localFuzz . localInfoTableMap $
+      if
+        | slotRoot slot -> config
+        | compileCoverage config && isLocal slot -> coverageCompileConfig dependencyConfig
+        | compileCoverage config && any isLocal (slotClosure slot) -> dependencyConfig {compileModuleInterfaces = False}
+        | otherwise -> dependencyConfig
   where
     plan = slotPlan slot
-    localFuzz config = config {compileFuzz = compileFuzz config && planOrigin plan == PlanLocal}
+    config = sharedConfig shared
+    dependencyConfig = dependencyCompileConfig config
+    isLocal package = planOrigin (slotPlan package) == PlanLocal
+    localInfoTableMap selected = selected {compileInfoTableMap = compileInfoTableMap selected || (compileInfoTableMap config && isLocal slot)}
+    localFuzz selected = selected {compileFuzz = compileFuzz selected && isLocal slot}
 
 -- | Set 'compileCanRunSplices' for a package of the graph: the package or
 -- a package below it is @aihc-internal@.
@@ -3976,8 +3993,9 @@ packageFlagsKey inputs =
         )
     )
 
--- | The sub-libraries that other packages of the plan depend on, so that a
--- package built with one of them and without it are two store entries. A
+-- | The sub-libraries that other packages of the plan or the selected test
+-- suites of the package depend on, so that a package built with one of them
+-- and without it are two store entries. A
 -- package without such a sub-library adds nothing to its key.
 packageSubLibrariesKey :: PackageInputs -> [Text]
 packageSubLibrariesKey inputs =
@@ -4131,6 +4149,14 @@ ignoresAsserts config choice = fromMaybe (compileOptimization config /= O0) choi
 optimizationFlagName :: OptimizationLevel -> Text
 optimizationFlagName level = "O" <> T.pack (renderOptimizationLevel level)
 
+-- | The key part of a build that reads no optimizer interfaces although its
+-- level reads them. A @--coverage@ build makes such a config. See
+-- 'slotConfig'. The objects of the two builds are different, so neither
+-- build can use the objects of the other.
+interfaceKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
+interfaceKeyParts config =
+  ["no-interfaces" | planModuleInterfaces (optimizationPlan (compileLto config) (compileOptimization config)), not (compileModuleInterfaces config), not (compileCoverage config)]
+
 -- | The key part of a @--lto@ build. A build without the flag adds nothing,
 -- so its keys stay the keys of a build before the flag existed.
 ltoKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
@@ -4194,6 +4220,7 @@ backendOptionsKey config =
         <> ["profile-allocations" | compileProfileAllocations config]
         <> ["ticky" | compileTicky config]
         <> ["coverage" | compileCoverage config]
+        <> interfaceKeyParts config
         <> ["fuzz" | compileFuzz config]
         <> ["profile" | compileProfile config]
         <> ["remarks" | compileRemarks config]

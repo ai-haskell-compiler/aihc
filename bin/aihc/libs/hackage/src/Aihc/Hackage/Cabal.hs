@@ -490,10 +490,12 @@ collectLibraryReexportsIn context package =
 
 -- | The library components that an install builds under the active
 -- conditions. These are the main library and each sub-library that the main
--- library, an executable, or a different package of the plan uses, directly
--- or through a different sub-library. The second argument gives the
--- sub-libraries that the other packages use. Cabal builds only these
--- components of a dependency, and a
+-- library, an executable, a different package of the plan, or a selected
+-- test suite of a root package uses, directly or through a different
+-- sub-library. The second argument gives the sub-libraries that the other
+-- packages and the selected test suites use. The solver finds them, because
+-- the plan has the dependencies of the test suites of a root only. Cabal
+-- builds only these components of a dependency, and a
 -- sub-library that nothing uses can have dependencies that the plan does not
 -- have (the @benchmarks-O2@ library of vector depends on tasty). A package
 -- without a main library and without executables gives all its
@@ -894,8 +896,8 @@ data BuildContext = BuildContext
     -- the defaults and the target's overrides.
     contextFlags :: !FlagAssignment,
     -- | The sub-libraries of the package that other packages of the plan
-    -- depend on. An install builds them in addition to the sub-libraries
-    -- that the package itself uses.
+    -- or the selected test suites of the package depend on. An install builds them in addition to the sub-libraries
+    -- that the main library and the executables use.
     contextSubLibraries :: !(Set.Set Text)
   }
   deriving (Eq, Show)

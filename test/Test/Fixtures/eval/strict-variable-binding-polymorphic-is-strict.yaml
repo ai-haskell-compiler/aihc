@@ -1,0 +1,21 @@
+evaluators:
+  - fc
+extensions:
+  - BangPatterns
+modules:
+  - |
+    module Test where
+
+    ignore :: Char -> Bool -> ()
+    ignore _ _ = ()
+
+    unit :: ()
+    unit =
+      let !x = error "this exception should be forced"
+       in ignore x x
+output: ""
+exception: this exception should be forced
+expression: |
+  unit
+status: pass
+reason: a strict variable whose complete type is a type variable is generalized, and the instance that forces it does not mention that type variable

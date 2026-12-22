@@ -63,6 +63,9 @@ data Settings = Settings
     settingsMaxTime :: !(Maybe NominalDiffTime),
     -- | Receives the progress after each round.
     settingsProgress :: !(Progress -> IO ()),
+    -- | Receives an action that gives the progress at any time, also in a
+    -- round.
+    settingsStarted :: !(IO Progress -> IO ()),
     -- | Receives each new failure.
     settingsFound :: !(FoundFailure -> IO ())
   }
@@ -121,6 +124,7 @@ roundSize = 512
 fuzz :: Settings -> IO Progress
 fuzz settings =
   withState settings $ \state -> do
+    settingsStarted settings (currentProgress state)
     loadInputs state
     size <- corpusSize (stateCorpus state)
     when (size == 0) $
@@ -275,7 +279,8 @@ loadInputs :: State -> IO ()
 loadInputs state = do
   let settings = stateSettings state
       limit = BS.take (mutateMaxLength (settingsMutate settings))
-  failures <- inputFiles (settingsFailures settings) >>= mapM BS.readFile
+  -- A description of a failure is not an input.
+  failures <- inputFiles (settingsFailures settings) >>= mapM BS.readFile . filter ((/= descriptionExtension) . takeExtension)
   files <- concat <$> mapM inputFiles (settingsCorpus settings : settingsSeedInputs settings)
   inputs <- mapM (fmap limit . BS.readFile) files
   let ordered = Set.toList (Set.fromList [(BS.length input, input) | input <- if null inputs then [BS.empty] else inputs])
@@ -293,12 +298,12 @@ chunks size values =
     (chunk, rest) -> chunk : chunks size rest
 
 -- | The files of a directory and of the directories in it, in the order of
--- their names. A description of a failure is not an input.
+-- their names.
 inputFiles :: FilePath -> IO [FilePath]
 inputFiles path = do
   directory <- doesDirectoryExist path
   if directory
-    then listDirectory path >>= fmap concat . mapM (inputFiles . (path </>)) . sortOn id . filter ((/= descriptionExtension) . takeExtension)
+    then listDirectory path >>= fmap concat . mapM (inputFiles . (path </>)) . sortOn id
     else do
       exists <- doesFileExist path
       unless exists (ioError (userError ("The input " <> path <> " does not exist")))
@@ -327,7 +332,11 @@ trimEntries state numbers = do
 trimInput :: Target -> ByteString -> IO ByteString
 trimInput target input = do
   original <- traceOf input
-  shrinkInput (\candidate -> (== original) <$> traceOf candidate) input
+  -- A run can fail here although it passed before, for example when the
+  -- host is slow. There is then no trace to keep.
+  case original of
+    Nothing -> pure input
+    Just _ -> shrinkInput (fmap (== original) . traceOf) input
   where
     traceOf bytes = do
       status <- runTarget target bytes
@@ -387,8 +396,9 @@ saveFailure :: State -> ByteString -> Failure -> IO ()
 saveFailure state input failure = do
   let directory = settingsFailures (stateSettings state)
       path = directory </> inputName input
-  writeInput directory input
+  -- The input is the second file, so an input always has its description.
   BS.writeFile (path <.> drop 1 descriptionExtension) (BS8.pack (renderFailureKind (failureKind failure) <> "\n\n") <> failureErrors failure)
+  writeInput directory input
   settingsFound (stateSettings state) (FoundFailure path failure)
 
 -- | Remove the files of the corpus that the coverage does not need. Give

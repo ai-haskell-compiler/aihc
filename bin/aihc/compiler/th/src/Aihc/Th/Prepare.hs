@@ -42,7 +42,7 @@ import Aihc.Resolve
     ownPackageImport,
   )
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace, decodeExactText, exactNameText)
-import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, moduleHasQuote, quoteAlias, renameQuotedPackage)
+import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, quoteAlias, renameQuotedPackage, resolvedModuleHasQuote)
 import Aihc.Th.Splices (Splice (..), expressionHasSplice, moduleSpliceSpans, moduleSplices, quasiQuoteSplices)
 import Aihc.Th.Walk (gmapT)
 import Data.Data (Data)
@@ -190,15 +190,17 @@ resolveUnitQuotes :: Maybe (Text, Text) -> Builtins -> PreparedUnit -> Either Re
 resolveUnitQuotes quotePackage builtinScope parsed =
   case resolvePreparedUnit builtinScope prepared of
     Right resolvedUnit
-      | any (hasQuoteImports . moduleUnitAst) modules ->
+      | or [hasQuoteImports (moduleUnitAst unit) && resolvedModuleHasQuote (resolvedModuleSyntax modu) | (unit, modu) <- resolvedPairs] ->
           -- The modules of a unit have different keys, thus the key finds
           -- the resolved syntax of each module.
-          let desugared = Map.fromList [(unitKey unit, modu) | (unit, modu) <- zip modules (resolvedModules resolvedUnit)]
+          let desugared = Map.fromList [(unitKey unit, modu) | (unit, modu) <- resolvedPairs]
               desugar unit =
                 case Map.lookup (unitKey unit) desugared of
                   Just modu -> unit {moduleUnitAst = renamed (desugarModuleQuotes (moduleUnitAst unit) (resolvedModuleSyntax modu))}
                   Nothing -> unit
            in resolvePreparedUnit builtinScope (mapPreparedModules desugar prepared)
+      where
+        resolvedPairs = zip modules (resolvedModules resolvedUnit)
     result -> result
   where
     renamed = maybe id (uncurry renameQuotedPackage) quotePackage
@@ -214,8 +216,10 @@ resolveUnitQuotes quotePackage builtinScope parsed =
     -- Only a module that got 'quoteImports' has the import with the
     -- alias of the quote library. Many modules import "Data.Maybe" or
     -- "GHC.Base" for other reasons, and the search for a quote examines
-    -- the full syntax tree.
-    hasQuoteImports modu = any ((== Just quoteAlias) . importDeclAs) (moduleImports modu) && moduleHasQuote modu
+    -- the full syntax tree. The search uses the resolved form of the
+    -- module, because its walk is much faster than the generic walk of the
+    -- parsed form.
+    hasQuoteImports modu = any ((== Just quoteAlias) . importDeclAs) (moduleImports modu)
 
 -- | Change the package of each name that a Template Haskell splice binds
 -- to a definition (see 'exactNameText'), from the first package id to the

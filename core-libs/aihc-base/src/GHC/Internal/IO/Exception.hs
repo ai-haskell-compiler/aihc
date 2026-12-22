@@ -37,7 +37,9 @@ import GHC.Internal.Data.Maybe (Maybe (..))
 import Data.Typeable.Internal (cast)
 import GHC.Exception.Type (Exception (..), SomeException)
 import GHC.Internal.Int (Int)
-import GHC.Internal.Base (String, (.))
+import GHC.Internal.Base (Alternative (..), MonadPlus, String, (.))
+import GHC.Internal.IO.Throw (catchException)
+import GHC.Types (IO)
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.IO.Types
   ( IOErrorType (..),
@@ -218,3 +220,10 @@ instance Show ArrayException where
 describe :: String -> String -> String
 describe [] = showString ""
 describe message = showString ": " . showString message
+
+-- | Match GHC: 'empty' throws a user error and '<|>' catches only an 'IOError'.
+instance Alternative IO where
+  empty = ioError (userError "mzero")
+  first <|> second = first `catchException` \(_ :: IOError) -> second
+
+instance MonadPlus IO

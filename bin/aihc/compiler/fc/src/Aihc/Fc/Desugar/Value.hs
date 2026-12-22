@@ -131,7 +131,7 @@ import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, mapAndUnzipM, mfilter, unless, when, zipWithM)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT, gets, modify', runStateT)
+import Control.Monad.Trans.State.Strict (StateT, gets, mapStateT, modify', runStateT)
 import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isAlphaNum, isDigit, isUpper)
@@ -396,16 +396,23 @@ data TopPatternGroup = TopPatternGroup !Syn.Pattern !(Syn.Rhs Syn.Expr) !TcType
 
 data LocalValueGroup
   = LocalNamedGroup !ValueGroup
-  | -- | @!x = e@ where @x@ has a signature. The annotation gives the
-    -- instance of the signature that forces the value.
+  | -- | @!x = e@ where @x@ has a signature or a polymorphic type. The
+    -- annotation gives the instance of the type that forces the value.
     LocalForcedGroup !ValueGroup !TcAnnotation
-  | LocalPatternGroup !Syn.Pattern !(Syn.Rhs Syn.Expr) !TcType !Bool
+  | LocalPatternGroup !Syn.Pattern !(Syn.Rhs Syn.Expr) !TcType !PatternForce
   | -- | @?x = e@ with the checked type of @e@.
     LocalImplicitParamGroup !Text !(Syn.Rhs Syn.Expr) !TcType
 
+-- | How a local pattern binding is matched before the body.
+data PatternForce
+  = LazyPattern
+  | -- | A strict pattern. The types instantiate the type variables of the
+    -- right-hand side, when the type checker generalized the binding.
+    StrictPattern ![TcType]
+
 data LocalAllocation
   = LocalNamedAllocation !Entity !Binder !TcType !ValueGroup !(Maybe TcAnnotation)
-  | LocalPatternAllocation !Syn.Pattern !(Syn.Rhs Syn.Expr) !Binder !TcType ![(Entity, Binder, TcType)] !Bool
+  | LocalPatternAllocation !Syn.Pattern !(Syn.Rhs Syn.Expr) !Binder !TcType ![(Entity, Binder, TcType)] !PatternForce
   | LocalImplicitParamAllocation !Text !(Syn.Rhs Syn.Expr) !Binder !TcType
 
 data TopValue = TopValue
@@ -2016,7 +2023,7 @@ groupLocalValues (declaration : rest) =
               -- which is polymorphic when the type checker generalized the
               -- binding.
               checkedType <- maybe (requiredPatternType pattern') pure (declarationType declaration)
-              (LocalPatternGroup pattern' rhs checkedType (patternIsStrict pattern') :) <$> groupLocalValues rest
+              (LocalPatternGroup pattern' rhs checkedType (patternForce pattern') :) <$> groupLocalValues rest
             Syn.DeclImplicitParam name expr whereDecls ->
               case declarationType declaration of
                 Just checkedType ->
@@ -2025,8 +2032,8 @@ groupLocalValues (declaration : rest) =
             _ -> groupLocalValues rest
 
 -- | The binder of a pattern @!x@ that the type checker instantiated, with
--- the instance that forces the value. Only a binder with a signature has
--- the instance.
+-- the instance that forces the value. Only a binder with a signature or
+-- with a polymorphic type has the instance.
 forcedPatternBinder :: Syn.Pattern -> Maybe (Syn.UnqualifiedName, TcAnnotation)
 forcedPatternBinder pattern'
   | patternHasInstantiation pattern',
@@ -2042,6 +2049,11 @@ forcedPatternBinder pattern'
         Syn.PParen inner -> strictBinder inner
         Syn.PStrict inner -> barePatternBinder inner
         _ -> Nothing
+
+patternForce :: Syn.Pattern -> PatternForce
+patternForce pattern'
+  | patternIsStrict pattern' = StrictPattern (maybe [] tcAnnTypeArgs (patternInstantiationAnnotation pattern'))
+  | otherwise = LazyPattern
 
 patternIsStrict :: Syn.Pattern -> Bool
 patternIsStrict pattern' =
@@ -2689,6 +2701,11 @@ withJoinArgument candidates action = do
 -- each call to a direct call and allocates no closure. The body names the
 -- parameter in place of the join argument, thus the simplifier can copy
 -- the join point where a case gives the argument a known constructor.
+--
+-- The binding of a value with an unlifted type is strict. It would run a
+-- failure that no use needs. Thus, such an expression is always a function,
+-- also when a use is not in a tail. If there is no join argument, it is a
+-- function of an unused @Int#@.
 shareExpr :: TcType -> Expr -> (Expr -> ValueM Expr) -> ValueM Expr
 shareExpr resultType expression body
   -- An atom costs nothing at each use, and a copy keeps it visible to
@@ -2712,15 +2729,27 @@ shareExpr resultType expression body
           case countUses name result of
             0 -> pure result
             1 -> pure (substituteVar name expression result)
-            _
-              | Just (argument, argumentType) <- joinArgument,
-                onlyTailUses matchers name result -> do
-                  joinType <- convertCheckedType (TcFunTy argumentType resultType)
-                  parameter <- freshBinderFromType (nameText (binderName argument)) (binderType argument)
-                  let call = ExApp (ExVar name) (ExVar (binderName argument))
-                      joinBody = substituteVar (binderName argument) (ExVar (binderName parameter)) expression
-                  pure (ExLet (Bind binder {binderType = joinType} (ExLam parameter joinBody)) (substituteVar name call result))
-              | otherwise -> pure (ExLet (Bind binder expression) result)
+            _ -> do
+              kinds <- valueKinds
+              kindEnv <- gets (ceKindLookup . vsConvertEnv)
+              let unlifted = Tc.isUnliftedTypeWith kinds kindEnv resultType
+              case joinArgument of
+                Nothing | unlifted -> do
+                  package <- gets (cePrimPackage . vsConvertEnv)
+                  let intHashTcType = TcTyCon (mkTyConWithOrigin package "GHC.Prim" "Int#" 0) []
+                  intHashType <- convertCheckedType intHashTcType
+                  joinType <- convertCheckedType (TcFunTy intHashTcType resultType)
+                  parameter <- freshBinderFromType "_unused" intHashType
+                  call <- ExApp (ExVar name) <$> desugarTypeableIntHash 0
+                  pure (ExLet (Bind binder {binderType = joinType} (ExLam parameter expression)) (substituteVar name call result))
+                Just (argument, argumentType)
+                  | unlifted || onlyTailUses matchers name result -> do
+                      joinType <- convertCheckedType (TcFunTy argumentType resultType)
+                      parameter <- freshBinderFromType (nameText (binderName argument)) (binderType argument)
+                      let call = ExApp (ExVar name) (ExVar (binderName argument))
+                          joinBody = substituteVar (binderName argument) (ExVar (binderName parameter)) expression
+                      pure (ExLet (Bind binder {binderType = joinType} (ExLam parameter joinBody)) (substituteVar name call result))
+                _ -> pure (ExLet (Bind binder expression) result)
 
 -- | Whether an expression is a variable or a literal, with type arguments.
 isAtom :: Expr -> Bool
@@ -7754,7 +7783,7 @@ desugarLocalDecls declarations bodyType body = do
       pure (Bind binder selector)
     forceStrictPattern resultType allocation success =
       case allocation of
-        LocalPatternAllocation pattern' sourceRhs rhsBinder rhsType binders True -> do
+        LocalPatternAllocation pattern' sourceRhs rhsBinder rhsType binders (StrictPattern forceArgs) -> do
           -- The selector of an unlifted binder matches the whole pattern
           -- when it is bound, because a value of an unlifted type is not
           -- lazy. Then a second match before the body does nothing, but
@@ -7766,7 +7795,20 @@ desugarLocalDecls declarations bodyType body = do
           kindEnv <- gets (ceKindLookup . vsConvertEnv)
           if any (\(_, _, ty) -> Tc.isUnliftedTypeWith kinds kindEnv ty) binders
             then success
-            else desugarBindingPattern (patternBindingSpan pattern' sourceRhs) resultType rhsBinder rhsType pattern' success
+            else case peelForAlls rhsType of
+              ([], _) -> desugarBindingPattern (patternBindingSpan pattern' sourceRhs) resultType rhsBinder rhsType pattern' success
+              (rhsTyVars, rhsBodyType) -> do
+                -- The body uses the polymorphic binders, not the fields of
+                -- this match, thus it is not in the scope of the match.
+                body' <- success
+                typeBinders <- convertTypeBinders rhsTyVars
+                matched <- withTypeVariables rhsTyVars $ do
+                  types <- mapM (convertCheckedType . TcTyVar) rhsTyVars
+                  value <- freshBinder "_strict_value" rhsBodyType
+                  match <- desugarBindingPattern (patternBindingSpan pattern' sourceRhs) resultType value rhsBodyType pattern' (pure body')
+                  pure (ExLet (Bind value (foldl ExTyApp (ExVar (binderName rhsBinder)) types)) match)
+                arguments <- convertCheckedTypeArguments rhsType forceArgs
+                pure (foldl ExTyApp (foldr ExTyLam matched typeBinders) arguments)
         LocalNamedAllocation _ binder _ _ (Just force) -> do
           -- Apply the binder to the instance of its signature, then force
           -- the value of that instance.
@@ -8776,11 +8818,14 @@ convertCoercionAtKind expectedKind coercion =
       -- sides have different kind arguments, and when the application keeps
       -- kind arguments that the visible arguments do not give, as the
       -- promoted @'Custom \@t s@. Otherwise the arguments give the kinds.
+      -- The proofs include one for each visible dependent binder, as the
+      -- @k@ of @data V k (a :: k)@. The proof of the visible argument
+      -- replaces it.
       ordered <-
         if null kindProofs
           then liftEither (tyConArguments env tyCon (length types) (\variable -> (\kind -> (CoRefl kind, [])) <$> kindVarToType env tyCon types expectedKind variable) converted)
           else do
-            variables <- liftEither (extraKindVarsCovering env tyCon (length types) [])
+            variables <- liftEither (extraKindVarsCovering env tyCon 0 [])
             if length kindProofs == length variables
               then do
                 proofsConverted <- mapM convertCoercion kindProofs
@@ -9205,6 +9250,11 @@ convertNestedCached nested expectedKind ty =
 -- environment do not change its conversion when they are empty. Thus the
 -- table is used only when the unresolved kind variables and the given
 -- kinds are empty.
+--
+-- An application of a type constructor converts each argument through the
+-- table. An open type, as @(f :+: g) p@ in a derived 'Generic', can have
+-- large closed arguments. The desugarer meets each of these arguments
+-- again as the type of a smaller part.
 convertCached :: Bool -> Maybe TcType -> TcType -> (ConvertEnv -> Either String Type) -> (String -> String) -> ValueM Type
 convertCached nested expectedKind ty convert describe = do
   env <- gets vsConvertEnv
@@ -9214,6 +9264,13 @@ convertCached nested expectedKind ty convert describe = do
         case convert env of
           Left message -> failValue (describe message)
           Right converted -> pure converted
+      runShared =
+        case plainTyConApplication env ty of
+          Just (tyCon, arguments) -> mapStateT (either (Left . describe) Right) $ do
+            kinds <- liftEither (visibleArgumentKinds env tyCon arguments expectedKind)
+            converted <- zipWithM (convertNestedCached True) (map Just kinds <> repeat Nothing) arguments
+            liftEither (applyConvertedArguments env expectedKind tyCon arguments converted)
+          Nothing -> run
   if not usable
     then run
     else do
@@ -9221,7 +9278,7 @@ convertCached nested expectedKind ty convert describe = do
       case known of
         Just converted -> pure converted
         Nothing -> do
-          converted <- run
+          converted <- runShared
           when (closedType ty && all closedType expectedKind) $
             modify' (\state -> state {vsClosedTypes = Map.insert key converted (vsClosedTypes state)})
           pure converted

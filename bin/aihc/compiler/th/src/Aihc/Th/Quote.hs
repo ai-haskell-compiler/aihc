@@ -33,6 +33,7 @@
 -- outside the subset stays as it is.
 module Aihc.Th.Quote
   ( moduleHasQuote,
+    resolvedModuleHasQuote,
     quoteAlias,
     quoteImports,
     quoteLibraryModules,
@@ -52,8 +53,10 @@ import Aihc.Parser.Syntax
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.Traverse qualified as RWalk
 import Aihc.Resolve.Types (Entity (..), GlobalName (..), PackageId (..), ResolutionNamespace (..), Resolved (..))
+import Aihc.Tc.Annotations (TcInstanceAnnotation (..))
 import Aihc.Tc.Syntax qualified as Tc
 import Aihc.Tc.Syntax.Traverse qualified as TcWalk
+import Aihc.Tc.Types (tyConName)
 import Aihc.Th.Walk (gmapM, gmapQ)
 import Control.Applicative ((<|>))
 import Control.Monad.Trans.Class (lift)
@@ -74,7 +77,31 @@ import Prettyprinter.Render.Text (renderStrict)
 
 -- | Whether a module has an expression quote or a name quote.
 moduleHasQuote :: Module -> Bool
-moduleHasQuote = not . null . moduleQuotes
+moduleHasQuote = any hasQuote . moduleDecls
+  where
+    -- The search stops at the first quote.
+    hasQuote :: forall value. (Data value) => value -> Bool
+    hasQuote value =
+      case eqT @value @Expr of
+        Just Refl
+          | isQuote value -> True
+        _ -> or (gmapQ hasQuote value)
+    isQuote expr =
+      case expr of
+        ETHExpQuote {} -> True
+        ETHNameQuote {} -> True
+        ETHTypeNameQuote {} -> True
+        ETHTypeQuote {} -> True
+        ETHDeclQuote {} -> True
+        ETHPatQuote {} -> True
+        ETHTypedQuote {} -> True
+        _ -> False
+
+-- | Whether a resolved module has an expression quote or a name quote. The
+-- result is the same as the result of 'moduleHasQuote' for the parsed form
+-- of the module, and this function does not use a generic walk.
+resolvedModuleHasQuote :: R.Module -> Bool
+resolvedModuleHasQuote = not . null . resolvedModuleQuotes
 
 -- | The alias of the modules that the new expressions refer to.
 quoteAlias :: Text
@@ -164,8 +191,18 @@ data ResolvedQuote
 -- is the parsed form, and the second module is the resolved form of the
 -- same module. The result is the parsed form with the new expressions. A
 -- quote in an expression quote stays, with the quote that contains it.
+--
+-- The resolver keeps the declarations and their order. The generic walk of
+-- a parsed declaration costs much more than the walk of its resolved form.
+-- Thus, the resolved form selects the declarations that the function
+-- changes.
 desugarModuleQuotes :: Module -> R.Module -> Module
-desugarModuleQuotes = desugarQuotes Set.empty Set.empty
+desugarModuleQuotes modu resolved =
+  modu {moduleDecls = zipWith desugarDecl (moduleDecls modu) (R.moduleDecls resolved)}
+  where
+    desugarDecl parsedDecl resolvedDecl
+      | null (resolvedModuleQuotes resolvedDecl) = parsedDecl
+      | otherwise = desugarQuotes Set.empty Set.empty parsedDecl resolvedDecl
 
 -- | Change each quote of a splice body that is in the subset. The second
 -- body is the parsed form, and the third body is the same body that the
@@ -243,30 +280,34 @@ renameQuotedPackage from to = runIdentity . go
 -- names a symbol, as it does for an exported name.
 --
 -- A derived @Lift@ instance also names its constructors in this way. Thus,
--- the function also gives the names of the derived instances.
+-- the function also gives the names of these instances.
 --
 -- Only a module with the imports of 'quoteImports' can have a changed
 -- quote. In the other modules, the function examines only the derived
--- instances.
+-- @Lift@ instances. No other derived class names a constructor in this
+-- way, and the derived code of a module can be much larger than its source.
 quotedModuleNames :: Text -> Text -> Tc.Module -> Set (ResolutionNamespace, Text)
 quotedModuleNames package home modu
   | any ((== Just quoteAlias) . Tc.importDeclAs) (Tc.moduleImports modu) =
       Set.fromList (collect modu)
   | otherwise =
-      Set.fromList (concatMap collect (concatMap derivedInstances (Tc.moduleDecls modu)))
+      Set.fromList (concatMap collect (concatMap derivedLiftInstances (Tc.moduleDecls modu)))
   where
     collect :: (TcWalk.Walkable syntax) => syntax -> [(ResolutionNamespace, Text)]
     collect = TcWalk.runCollect (TcWalk.walk TcWalk.idWalk {TcWalk.walkExpr = visit})
     visit children expr =
       TcWalk.collected (maybe [] pure (select expr)) *> children expr
-    derivedInstances decl =
+    derivedLiftInstances decl =
       case decl of
-        Tc.DeclSourceSpan _ inner -> derivedInstances inner
-        Tc.DeclTc _ inner -> derivedInstances inner
-        Tc.DeclError _ inner -> derivedInstances inner
+        Tc.DeclSourceSpan _ inner -> derivedLiftInstances inner
+        Tc.DeclTc _ inner -> derivedLiftInstances inner
+        Tc.DeclError _ inner -> derivedLiftInstances inner
         Tc.DeclInstance instanceDecl
-          | Just _ <- Tc.instanceDeclDerived instanceDecl -> [instanceDecl]
+          | Just _ <- Tc.instanceDeclDerived instanceDecl,
+            maybe True isLift (Tc.instanceDeclTc instanceDecl) ->
+              [instanceDecl]
         _ -> []
+    isLift annotation = tyConName (tcInstanceClassTyCon annotation) == "Lift"
     -- A derived instance has a span around each application.
     select :: Tc.Expr -> Maybe (ResolutionNamespace, Text)
     select expr =

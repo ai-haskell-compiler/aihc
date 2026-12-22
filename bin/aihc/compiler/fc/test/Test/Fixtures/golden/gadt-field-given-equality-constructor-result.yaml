@@ -98,8 +98,8 @@ expected: |-
               case vsame @s @s{1} p1 p2 of {
                 cJust (_pat : tEq1 tSymbol s s{1}) →
                   let! cRefl ($co{2} : s{1} ~ s) = _pat;
-                  (cJust @(tCustomEq t1 t2 (cCustom t1 s) (cCustom t2 s{1})) (cCustomEq @t1 @(cCustom t1 s) @t2 @(cCustom t2 s{1}) @s (coercion (refl (cCustom t1 s))) (coercion (sym (tycon-co cCustom (refl t2) (sym ($co{2}))))) (λ($co{3} : t1 ~ t2).
-                    cHRefl @(tMethod t1) @(cCustom t1 s) @(tMethod t2) @(cCustom t2 s{1}) (coercion (sym (tycon-co tMethod ($co{3})))) (coercion (sym (tycon-co cCustom ($co{3}) (sym ($co{2})))))))) ▷ sym (tycon-co tMaybe (tycon-co tCustomEq (refl t1) (refl t2) ($co) ($co{1})));
+                  cJust @(tCustomEq t1 t2 m1 m2) (cCustomEq @t1 @m1 @t2 @m2 @s (coercion ($co)) (coercion (trans ($co{1}) (sym (tycon-co cCustom (refl t2) (sym ($co{2})))))) (λ($co{3} : t1 ~ t2).
+                    cHRefl @(tMethod t1) @m1 @(tMethod t2) @m2 (coercion (sym (tycon-co tMethod ($co{3})))) (coercion (trans (trans ($co{1}) (sym (tycon-co cCustom ($co{3}) (sym ($co{2}))))) (sym ($co))))));
                 _ →
                   (cNothing @(tCustomEq t1 t2 (cCustom t1 s) (cCustom t2 s{1}))) ▷ sym (tycon-co tMaybe (tycon-co tCustomEq (refl t1) (refl t2) ($co) ($co{1})))
               };

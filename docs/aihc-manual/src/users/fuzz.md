@@ -65,7 +65,7 @@ The exit code is 1 when the run found a failure.
 | `--cull` | Remove the files that the corpus does not need, and do not fuzz. |
 
 The command also has the options of `aihc build`.
-It accepts `-O0` and `-O1`, and not `--lto`.
+It accepts `-O0` and `-O1`, and not `--lto` or `--profile`.
 The target must be the host.
 
 The compiler puts counters only into the local packages.
@@ -76,6 +76,7 @@ To also count in a dependency, add its source directory to `cabal.project`.
 
 Each file in `DIR/failures` is one input that fails.
 The file with the added extension `.txt` tells how the program failed and what it wrote to the standard error stream.
+It keeps the first 64 KiB of that text.
 The fuzzer removes the bytes that the failure does not need.
 It does not do this for a timeout.
 

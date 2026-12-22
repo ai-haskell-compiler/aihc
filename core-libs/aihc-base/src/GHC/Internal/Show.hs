@@ -28,7 +28,11 @@ import GHC.Internal.Data.Bool (Bool (..), (&&))
 import GHC.Internal.Char (chr)
 import GHC.Internal.Err (errorWithoutStackTrace)
 import GHC.Internal.Int (Int (..), Int16 (..), Int32 (..), Int64 (..), Int8 (..))
+import Data.Proxy (Proxy (..))
 import GHC.Internal.Base (Maybe (..), String, id, (++), (.))
+import GHC.Internal.Data.Either (Either (..))
+import GHC.Internal.Stack.Types (CallStack, SrcLoc (..), getCallStack)
+import GHC.Tuple (Solo (..))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.Integer (Integer (..), compareInteger#, eqInteger#, integerAbs, integerQuotRemWord#)
 import GHC.Internal.Num (Num (..))
@@ -317,3 +321,337 @@ protectNumericEscape chars@('7' : _) = '\\' : '&' : chars
 protectNumericEscape chars@('8' : _) = '\\' : '&' : chars
 protectNumericEscape chars@('9' : _) = '\\' : '&' : chars
 protectNumericEscape chars = chars
+
+instance Show Char where
+  showsPrec _ char = showChar '\'' . showLitChar char . showChar '\''
+  showList chars = showChar '"' . showLitString chars . showChar '"'
+
+instance (Show a) => Show [a] where
+  showsPrec _ = showList
+
+instance Show SrcLoc where
+  showsPrec precedence location =
+    showParen
+      (precedence >= 11)
+      ( showString "SrcLoc {srcLocPackage = "
+          . shows (srcLocPackage location)
+          . showString ", srcLocModule = "
+          . shows (srcLocModule location)
+          . showString ", srcLocFile = "
+          . shows (srcLocFile location)
+          . showString ", srcLocStartLine = "
+          . shows (srcLocStartLine location)
+          . showString ", srcLocStartCol = "
+          . shows (srcLocStartCol location)
+          . showString ", srcLocEndLine = "
+          . shows (srcLocEndLine location)
+          . showString ", srcLocEndCol = "
+          . shows (srcLocEndCol location)
+          . showChar '}'
+      )
+
+instance Show CallStack where
+  showsPrec _ stack = shows (getCallStack stack)
+
+instance (Show a, Show b) => Show (Either a b) where
+  showsPrec precedence (Left value) =
+    showParen (precedence > 10) (showString "Left " . showsPrec 11 value)
+  showsPrec precedence (Right value) =
+    showParen (precedence > 10) (showString "Right " . showsPrec 11 value)
+
+instance (Show a) => Show (Solo a) where
+  showsPrec precedence (MkSolo value) =
+    showParen (precedence > 10) (showString "MkSolo " . showsPrec 11 value)
+
+instance Show (Proxy s) where
+  showsPrec _ _ = showString "Proxy"
+
+instance (Show a, Show b) => Show (a, b) where
+  showsPrec _ (first, second) =
+    showChar '(' . shows first . showChar ',' . shows second . showChar ')'
+
+instance (Show a, Show b, Show c) => Show (a, b, c) where
+  showsPrec _ (first, second, third) =
+    showChar '('
+      . shows first
+      . showChar ','
+      . shows second
+      . showChar ','
+      . shows third
+      . showChar ')'
+
+instance (Show a, Show b, Show c, Show d) => Show (a, b, c, d) where
+  showsPrec _ (first, second, third, fourth) =
+    showChar '('
+      . shows first
+      . showChar ','
+      . shows second
+      . showChar ','
+      . shows third
+      . showChar ','
+      . shows fourth
+      . showChar ')'
+
+instance (Show a, Show b, Show c, Show d, Show e) => Show (a, b, c, d, e) where
+  showsPrec _ (first, second, third, fourth, fifth) =
+    showChar '('
+      . shows first
+      . showChar ','
+      . shows second
+      . showChar ','
+      . shows third
+      . showChar ','
+      . shows fourth
+      . showChar ','
+      . shows fifth
+      . showChar ')'
+
+instance (Show a, Show b, Show c, Show d, Show e, Show f) => Show (a, b, c, d, e, f) where
+  showsPrec _ (first, second, third, fourth, fifth, sixth) =
+    showChar '('
+      . shows first
+      . showChar ','
+      . shows second
+      . showChar ','
+      . shows third
+      . showChar ','
+      . shows fourth
+      . showChar ','
+      . shows fifth
+      . showChar ','
+      . shows sixth
+      . showChar ')'
+
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g) => Show (a, b, c, d, e, f, g) where
+  showsPrec _ (first, second, third, fourth, fifth, sixth, seventh) =
+    showChar '('
+      . shows first
+      . showChar ','
+      . shows second
+      . showChar ','
+      . shows third
+      . showChar ','
+      . shows fourth
+      . showChar ','
+      . shows fifth
+      . showChar ','
+      . shows sixth
+      . showChar ','
+      . shows seventh
+      . showChar ')'
+
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h) => Show (a, b, c, d, e, f, g, h) where
+  showsPrec _ (first, second, third, fourth, fifth, sixth, seventh, eighth) =
+    showChar '('
+      . shows first
+      . showChar ','
+      . shows second
+      . showChar ','
+      . shows third
+      . showChar ','
+      . shows fourth
+      . showChar ','
+      . shows fifth
+      . showChar ','
+      . shows sixth
+      . showChar ','
+      . shows seventh
+      . showChar ','
+      . shows eighth
+      . showChar ')'
+
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i) => Show (a, b, c, d, e, f, g, h, i) where
+  showsPrec _ (x1, x2, x3, x4, x5, x6, x7, x8, x9) =
+    showChar '('
+      . shows x1
+      . showChar ','
+      . shows x2
+      . showChar ','
+      . shows x3
+      . showChar ','
+      . shows x4
+      . showChar ','
+      . shows x5
+      . showChar ','
+      . shows x6
+      . showChar ','
+      . shows x7
+      . showChar ','
+      . shows x8
+      . showChar ','
+      . shows x9
+      . showChar ')'
+
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j) => Show (a, b, c, d, e, f, g, h, i, j) where
+  showsPrec _ (x1, x2, x3, x4, x5, x6, x7, x8, x9, x10) =
+    showChar '('
+      . shows x1
+      . showChar ','
+      . shows x2
+      . showChar ','
+      . shows x3
+      . showChar ','
+      . shows x4
+      . showChar ','
+      . shows x5
+      . showChar ','
+      . shows x6
+      . showChar ','
+      . shows x7
+      . showChar ','
+      . shows x8
+      . showChar ','
+      . shows x9
+      . showChar ','
+      . shows x10
+      . showChar ')'
+
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k) => Show (a, b, c, d, e, f, g, h, i, j, k) where
+  showsPrec _ (x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11) =
+    showChar '('
+      . shows x1
+      . showChar ','
+      . shows x2
+      . showChar ','
+      . shows x3
+      . showChar ','
+      . shows x4
+      . showChar ','
+      . shows x5
+      . showChar ','
+      . shows x6
+      . showChar ','
+      . shows x7
+      . showChar ','
+      . shows x8
+      . showChar ','
+      . shows x9
+      . showChar ','
+      . shows x10
+      . showChar ','
+      . shows x11
+      . showChar ')'
+
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l) => Show (a, b, c, d, e, f, g, h, i, j, k, l) where
+  showsPrec _ (x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12) =
+    showChar '('
+      . shows x1
+      . showChar ','
+      . shows x2
+      . showChar ','
+      . shows x3
+      . showChar ','
+      . shows x4
+      . showChar ','
+      . shows x5
+      . showChar ','
+      . shows x6
+      . showChar ','
+      . shows x7
+      . showChar ','
+      . shows x8
+      . showChar ','
+      . shows x9
+      . showChar ','
+      . shows x10
+      . showChar ','
+      . shows x11
+      . showChar ','
+      . shows x12
+      . showChar ')'
+
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l, Show m) => Show (a, b, c, d, e, f, g, h, i, j, k, l, m) where
+  showsPrec _ (x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13) =
+    showChar '('
+      . shows x1
+      . showChar ','
+      . shows x2
+      . showChar ','
+      . shows x3
+      . showChar ','
+      . shows x4
+      . showChar ','
+      . shows x5
+      . showChar ','
+      . shows x6
+      . showChar ','
+      . shows x7
+      . showChar ','
+      . shows x8
+      . showChar ','
+      . shows x9
+      . showChar ','
+      . shows x10
+      . showChar ','
+      . shows x11
+      . showChar ','
+      . shows x12
+      . showChar ','
+      . shows x13
+      . showChar ')'
+
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l, Show m, Show n) => Show (a, b, c, d, e, f, g, h, i, j, k, l, m, n) where
+  showsPrec _ (x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14) =
+    showChar '('
+      . shows x1
+      . showChar ','
+      . shows x2
+      . showChar ','
+      . shows x3
+      . showChar ','
+      . shows x4
+      . showChar ','
+      . shows x5
+      . showChar ','
+      . shows x6
+      . showChar ','
+      . shows x7
+      . showChar ','
+      . shows x8
+      . showChar ','
+      . shows x9
+      . showChar ','
+      . shows x10
+      . showChar ','
+      . shows x11
+      . showChar ','
+      . shows x12
+      . showChar ','
+      . shows x13
+      . showChar ','
+      . shows x14
+      . showChar ')'
+
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l, Show m, Show n, Show o) => Show (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) where
+  showsPrec _ (x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15) =
+    showChar '('
+      . shows x1
+      . showChar ','
+      . shows x2
+      . showChar ','
+      . shows x3
+      . showChar ','
+      . shows x4
+      . showChar ','
+      . shows x5
+      . showChar ','
+      . shows x6
+      . showChar ','
+      . shows x7
+      . showChar ','
+      . shows x8
+      . showChar ','
+      . shows x9
+      . showChar ','
+      . shows x10
+      . showChar ','
+      . shows x11
+      . showChar ','
+      . shows x12
+      . showChar ','
+      . shows x13
+      . showChar ','
+      . shows x14
+      . showChar ','
+      . shows x15
+      . showChar ')'
