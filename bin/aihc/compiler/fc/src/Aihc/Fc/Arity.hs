@@ -103,7 +103,7 @@ import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -1819,38 +1819,30 @@ mkCast expr coercion =
 -- | The largest local unique in the program, so that a fresh binder can
 -- start above every name that is already there.
 maxLocalUnique :: Program -> Int
-maxLocalUnique program = maximum (0 : concatMap (mapMaybe localUniqueOf . declNames) (programDecls program))
+maxLocalUnique program = List.foldl' go 0 [valBody declaration | DeclVal declaration <- programDecls program]
   where
-    localUniqueOf name =
-      case nameOrigin name of
-        OriginLocal (Unique unique) -> Just unique
-        OriginTop {} -> Nothing
-    declNames decl =
-      case decl of
-        DeclVal declaration -> Set.toList (exprNames (valBody declaration))
-        _ -> []
-
-exprNames :: Expr -> Set Name
-exprNames expr0 = go Set.empty expr0
-  where
-    -- The walk adds each name to one set, and makes no set for each node.
-    go :: Set Name -> Expr -> Set Name
-    go !names expr =
+    -- The walk threads the largest unique so far, and makes no set of
+    -- names.
+    go :: Int -> Expr -> Int
+    go !largest expr =
       case expr of
-        ExVar name -> Set.insert name names
-        ExLit {} -> names
-        ExCoercion {} -> names
-        ExApp function argument -> go (go names function) argument
-        ExTyApp function _ -> go names function
-        ExLam binder body -> go (Set.insert (binderName binder) names) body
-        ExTyLam binder body -> go (Set.insert (binderName binder) names) body
-        ExAbsurd scrutinee _ -> go names scrutinee
-        ExCast body _ -> go names body
-        ExLet bind body -> go (go (Set.insert (binderName (bindBinder bind)) names) (bindRhs bind)) body
-        ExRec binds body ->
-          go (List.foldl' (\current bind -> go (Set.insert (binderName (bindBinder bind)) current) (bindRhs bind)) names binds) body
-        ExCase scrutinee binder (NE.toList -> alternatives) ->
-          List.foldl' alternativeNames (go (maybe names (\named -> Set.insert (binderName named) names) binder) scrutinee) alternatives
-        ExForeignCall _ _ arguments -> List.foldl' go names arguments
-    alternativeNames names alternative =
-      go (List.foldl' (\current named -> Set.insert (binderName named) current) names (altTypeBinders alternative <> altBinders alternative)) (altRhs alternative)
+        ExVar name -> nameUnique largest name
+        ExLit {} -> largest
+        ExCoercion {} -> largest
+        ExApp function argument -> go (go largest function) argument
+        ExTyApp function _ -> go largest function
+        ExLam bound body -> go (binder largest bound) body
+        ExTyLam bound body -> go (binder largest bound) body
+        ExAbsurd scrutinee _ -> go largest scrutinee
+        ExCast body _ -> go largest body
+        ExLet bind body -> go (binding largest bind) body
+        ExRec binds body -> go (List.foldl' binding largest binds) body
+        ExCase scrutinee bound alternatives -> List.foldl' alternative (List.foldl' binder (go largest scrutinee) bound) alternatives
+        ExForeignCall _ _ arguments -> List.foldl' go largest arguments
+    binding largest bind = go (binder largest (bindBinder bind)) (bindRhs bind)
+    alternative largest value = go (List.foldl' binder (List.foldl' binder largest (altTypeBinders value)) (altBinders value)) (altRhs value)
+    binder largest = nameUnique largest . binderName
+    nameUnique largest name =
+      case nameOrigin name of
+        OriginLocal (Unique unique) -> max largest unique
+        OriginTop {} -> largest
