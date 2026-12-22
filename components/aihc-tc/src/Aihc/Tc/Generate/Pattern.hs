@@ -1177,7 +1177,17 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
       (conTy, typeArgs, predicates, skolems) <- instantiateConstructorPattern scrutTy scheme
       -- A type abstraction, as the @\@a@ of @RL \@a f b x@, is not a field.
       let (typeBinders, valueSubPats) = splitTypeBinderPatterns subPats
-      (argTys, conResTy) <- splitConTy (length valueSubPats) conTy
+          fieldCount = constructorFieldCount conTy
+          patternCount = length valueSubPats
+          counted count noun = show count <> " " <> noun <> (if count == 1 then "" else "s")
+      when (patternCount /= fieldCount) $
+        emitError
+          (patternOwnSpan originalPat <|> sp)
+          (OtherError ("the constructor " <> T.unpack conName <> " has " <> counted fieldCount "field" <> ", but the pattern gives " <> counted patternCount "argument"))
+      -- The split takes all fields, also when the pattern gives too few
+      -- arguments. Thus the result type is never a function type, and the
+      -- count error causes no second error about the scrutinee type.
+      (argTys, conResTy) <- splitConTy (max fieldCount patternCount) conTy
       scrutCt <- wantedEq sp scrutTy conResTy
       -- The cast of the scrutinee to the constructor's result type comes
       -- before the match, thus its proof must not use the givens of the
@@ -1358,6 +1368,11 @@ instantiateConstructorPatternWith extraUniversals scrutTy (ForAll tyVars predica
 
 constructorResultTyVars :: TcType -> Set.Set Unique
 constructorResultTyVars = typeTyVars . constructorResultType
+
+-- | The count of value fields in the type of a constructor.
+constructorFieldCount :: TcType -> Int
+constructorFieldCount (TcFunTy _ result) = 1 + constructorFieldCount result
+constructorFieldCount _ = 0
 
 constructorResultType :: TcType -> TcType
 constructorResultType (TcFunTy _ result) = constructorResultType result
