@@ -893,6 +893,7 @@ desugarPatSynCall info annotation resultType scrutinee pattern' failureExpressio
     dictionaries <- mapM freshDictionaryBinder providedPredicates
     requiredArguments <- mapM desugarEvidence requiredTerms
     matcher <- patSynMatcherReference info annotation resultType
+    castScrutinee <- castPatternScrutinee pattern' (ExVar (binderName scrutinee))
     body' <- withAlternativeScope (not (null typeBinders)) (zipWith Dictionary providedPredicates dictionaries) (body fields fieldTypes)
     unitType <- patSynMatcherUnitType info
     -- Neither continuation can be a value of the result type, which may be
@@ -901,7 +902,7 @@ desugarPatSynCall info annotation resultType scrutinee pattern' failureExpressio
     failureBinder <- freshBinder "_pattern_failure" unitType
     let continuation = foldr ExTyLam (foldr ExLam (foldr ExLam body' successBinders) dictionaries) typeBinders
         failure = ExLam failureBinder failureExpression
-    pure (ExApp (ExApp (ExApp (foldl ExApp matcher requiredArguments) (ExVar (binderName scrutinee))) continuation) failure)
+    pure (ExApp (ExApp (ExApp (foldl ExApp matcher requiredArguments) castScrutinee) continuation) failure)
 
 -- | The unit a pattern synonym matcher hands a continuation that has no
 -- argument of its own. Reading the type from the matcher's own signature

@@ -625,13 +625,15 @@ checkPatternCore sp pat scrutTy =
       types <- mapM (const freshMetaTv) [1 .. arity]
       sumType <- unboxedSumType types
       equality <- wantedEq sp scrutTy sumType
+      scrutWanted <- solveScrutineeEquality scrutTy equality
       case drop alternative types of
         innerType : _ -> do
           checked <- checkPattern sp inner innerType
+          let sumPattern = annotatePendingPatternAt sp (pendingAnnotation sumType [] [] []) (PUnboxedSum alternative arity (checkedPattern checked))
           pure
             checked
-              { pcWantedCts = simpleWanted equality <> pcWantedCts checked,
-                pcPatterns = [PUnboxedSum alternative arity (checkedPattern checked)]
+              { pcWantedCts = simpleWanteds scrutWanted <> pcWantedCts checked,
+                pcPatterns = [PTc (PatternCast (pendingCast CastToRight sumType (ctEvVar equality))) sumPattern]
               }
         [] -> abortTc "invalid unboxed sum alternative"
     _ -> pure (checkedOnly pat)
@@ -1306,7 +1308,8 @@ solveScrutineeEquality scrutTy scrutCt = do
 -- the use. The provided predicates are given to the branch. The annotation
 -- records the type arguments, the required evidence and then the provided
 -- evidence, and the existential skolems. The desugarer calls the matcher
--- with them.
+-- with them. The cast gives the matcher the scrutinee at the result type
+-- of the pattern synonym, as for a constructor pattern.
 checkPatSynPattern :: Maybe SourceSpan -> Pattern -> Text -> PatSynInfo -> TypeScheme -> [Pattern] -> TcType -> TcM PatternCheck
 checkPatSynPattern sp originalPat conName info scheme subPats scrutTy = do
   when (length subPats /= psiArity info) $
@@ -1319,6 +1322,7 @@ checkPatSynPattern sp originalPat conName info scheme subPats scrutTy = do
   let (requiredPreds, providedPreds) = splitAt (length (psiReqTheta info)) predicates
   (argTys, conResTy) <- splitConTy (length subPats) conTy
   scrutCt <- wantedEq sp scrutTy conResTy
+  scrutWanted <- solveScrutineeEquality scrutTy scrutCt
   subCheck <- checkPatterns sp (zip subPats argTys)
   requiredCts <- mapM (predToCt sp conName) requiredPreds
   providedGivens <- mapM (constructorGiven sp conName) providedPreds
@@ -1333,10 +1337,10 @@ checkPatSynPattern sp originalPat conName info scheme subPats scrutTy = do
           rebuiltPattern
   pure
     subCheck
-      { pcWantedCts = simpleWanteds (scrutCt : requiredCts) <> pcWantedCts subCheck,
+      { pcWantedCts = simpleWanteds (scrutWanted <> requiredCts) <> pcWantedCts subCheck,
         pcGivenCts = providedGivens <> pcGivenCts subCheck,
         pcSkolems = skolems <> pcSkolems subCheck,
-        pcPatterns = [annotatedPattern]
+        pcPatterns = [PTc (PatternCast (pendingCast CastToRight conResTy (ctEvVar scrutCt))) annotatedPattern]
       }
 
 constructorGiven :: Maybe SourceSpan -> Text -> Pred -> TcM Ct
