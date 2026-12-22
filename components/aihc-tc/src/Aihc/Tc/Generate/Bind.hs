@@ -35,7 +35,7 @@ import Aihc.Tc.Solve (SolveResult (..), implicationResiduals, solveConstraints, 
 import Aihc.Tc.Solve.Dict (DictResult (..), solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon)
-import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassEqualities)
+import Aihc.Tc.Solve.FunDep (improveFunDeps, improveFunDepsEarly, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan,
@@ -907,7 +907,7 @@ prepareScrutinee constraints = do
   mapM_ prepare [constraint | constraint <- constraints, null (ctBranchGivens constraint)]
   givens <- getGivenPredicates
   let dictionaries = [constraint | constraint@Ct {ctPred = ClassPred {}} <- constraints]
-  improved <- if null dictionaries then pure False else improveFunDeps givens dictionaries
+  improved <- if null dictionaries then pure False else improveFunDepsEarly givens dictionaries
   -- An equality that waits for the givens of an argument, as the type of
   -- the argument @r@ of @r \\ d@ waits for the given @c@, also stays with
   -- the solver. The improvement can give @c@ its form, but a unification
