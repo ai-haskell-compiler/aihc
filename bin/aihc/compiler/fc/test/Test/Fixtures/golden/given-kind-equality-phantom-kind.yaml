@@ -1,0 +1,58 @@
+extensions:
+- GADTs
+- PolyKinds
+- RankNTypes
+- DataKinds
+modules:
+- |
+  {-# LANGUAGE GADTs, PolyKinds, RankNTypes, DataKinds #-}
+  module Test where
+  import GHC.Types (Type)
+  data Eql (a :: k) (b :: k) where
+    Refl :: Eql a a
+  data L (k :: Type) = L k
+  data A (d :: Type) = MkA Type
+  data V (c :: A d) (x :: L d) = V
+  build :: forall k (x :: L (k -> Type)). Eql k Type -> V ('MkA Type) x
+  build Refl = V
+status: pass
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tEql (k : sType) (a : k) (b : k) :: sType {
+    pub 1.cRefl :: ∀(k : sType) (a : k) (b : k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tEql k a b)
+  }
+
+  pub type 1.tL (k : sType) :: sType {
+    pub 1.cL :: ∀(k : sType). k → tL k
+  }
+
+  pub type 1.tA (d : sType) :: sType {
+    pub 1.cMkA :: ∀(d : sType). sType → tA d
+  }
+
+  pub type 1.tV (d : sType) (c : tA d) (x : tL d) :: sType {
+    pub 1.cV :: ∀(d : sType) (c : tA d) (x : tL d). tV d c x
+  }
+
+  pub val 1.vbuild :: ∀(k : sType) (x : tL (k → sType)). tEql sType k sType → tV (k → sType) (cMkA (k → sType) sType) x
+    = Λ(k : sType) (x : tL (k → sType)). λ(x{1} : tEql sType k sType).
+      let! cRefl (unused $co : sType ~ k) = x{1};
+      cV @(k → sType) @(cMkA (k → sType) sType) @x

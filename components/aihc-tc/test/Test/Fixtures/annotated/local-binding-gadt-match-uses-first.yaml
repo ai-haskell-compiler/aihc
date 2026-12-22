@@ -27,7 +27,7 @@ annotated:
       │  └─ type: A c; type-args: c; evidence: given c ~ 'E
       └─ type: A c → A c
       go (AX a u) = AX a f
-      │   │  │ │    └─ type: A c → Bool → A ('S c); type-args: 'S c, c; evidence: refl 'S c
+      │   │  │ │    └─ type: A c → Bool → A c; type-args: c, c; evidence: given c ~ 'S c
       │   │  │ └─ type: Bool
       │   │  └─ type: A c
       │   └─ type: A c → Bool → A c; type-args: c, c; evidence: given c ~ 'S c

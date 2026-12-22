@@ -107,7 +107,7 @@ optimizationPlan lto level =
   case level of
     O0 -> plan {planWholeProgram = lto, planPasses = [Fc.PassInline Fc.quickPolicy 1 0]}
     O1 -> withInterfaces plan {planWholeProgram = lto, planPasses = shrink <> specialise <> split <> grow}
-    O2 -> withInterfaces plan {planWholeProgram = True, planPasses = superSpecialisation (shrink <> specialise <> split <> grow), planGrinPointsTo = True}
+    O2 -> withInterfaces plan {planWholeProgram = True, planPasses = superSpecialisation (shrink <> specialise <> reduce <> split <> grow), planGrinPointsTo = True}
     Os -> withInterfaces plan {planWholeProgram = True, planPasses = shrink <> specialiseSmall <> finish, planGrinPointsTo = True}
   where
     plan = OptimizationPlan {planWholeProgram = False, planPasses = [], planGrinPointsTo = False, planModuleInterfaces = False}
@@ -123,7 +123,13 @@ optimizationPlan lto level =
     shrink = [Fc.PassFloatRootLets, Fc.PassListFusion, Fc.PassEtaExpand, Fc.PassSpecialise, Fc.PassInline Fc.shrinkPolicy rounds 2, Fc.PassDemand Fc.StrictLetsOnly]
     -- First expose dictionary calls while producer rules remain active.
     -- Specialize before the final fusion and worker/wrapper passes.
-    specialise = [Fc.PassFloatRootLets, Fc.PassInline Fc.growPolicy rounds 2, Fc.PassTopSpecialise, Fc.PassInline Fc.shrinkPolicy rounds 2, Fc.PassDemand Fc.StrictLetsOnly]
+    specialise = [Fc.PassFloatRootLets, Fc.PassInline Fc.growPolicy rounds 2, Fc.PassTopSpecialise]
+    -- The specialised copies get a second shrinking inliner and a second
+    -- demand pass at @-O2@ only. At @-O1@, the inliner in phase 1 does
+    -- the same work a little later. Without this group, the self-compile
+    -- of aihc allocated 6% less, and the compiler that it made had the
+    -- same speed and the same size.
+    reduce = [Fc.PassInline Fc.shrinkPolicy rounds 2, Fc.PassDemand Fc.StrictLetsOnly]
     -- The wrappers are small INLINE values, which the growing inliner
     -- copies at each call. The shrinking inliner would keep them as calls,
     -- so -Os does not split. A worker body is new, and the growing

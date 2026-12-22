@@ -1,18 +1,8 @@
--- | The class of monads that can run 'IO' actions.
+-- | This module re-exports "GHC.Internal.Control.Monad.IO.Class". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module Control.Monad.IO.Class
-  ( MonadIO (..),
+  ( module GHC.Internal.Control.Monad.IO.Class,
   )
 where
 
-import Prelude (IO, Monad)
-
--- | Monads that can run 'IO' actions.
-class (Monad m) => MonadIO m where
-  -- | Lift an 'IO' action into the monad.
-  liftIO :: IO a -> m a
-
-instance MonadIO IO where
-  liftIO = idIO
-
-idIO :: IO a -> IO a
-idIO action = action
+import GHC.Internal.Control.Monad.IO.Class

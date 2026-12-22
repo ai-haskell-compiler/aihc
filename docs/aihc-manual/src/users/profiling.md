@@ -374,9 +374,10 @@ A thunk or a closure of a local binding has the span of that binding.
 A closure of a lambda has the span of the lambda.
 Another thunk or closure has the span of its top-level binding.
 
-The option applies to the packages that you build.
-It does not apply to the dependencies in the store.
-Thus, an object of a dependency has no source.
+The option applies to the programs that you build and to the local packages.
+A local package is a directory with a `.cabal` file or a package of `cabal.project`.
+The option does not apply to the packages from Hackage or to the core libraries.
+Thus, an object of these packages has no source.
 
 These parts of the program use the sources:
 

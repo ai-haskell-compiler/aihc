@@ -1,47 +1,8 @@
--- | Byte order of the target.
+-- | This module re-exports "GHC.Internal.ByteOrder". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module GHC.ByteOrder
-  ( ByteOrder (..),
-    targetByteOrder,
+  ( module GHC.Internal.ByteOrder,
   )
 where
 
-import Prelude (Bool (..), Eq (..), Ord (..), Ordering (..), Show (..), showString)
-
--- | The byte order of a machine.
--- 'BigEndian' puts the most significant byte first.
--- 'LittleEndian' puts the least significant byte first.
-data ByteOrder
-  = BigEndian
-  | LittleEndian
-
-instance Eq ByteOrder where
-  BigEndian == BigEndian = True
-  LittleEndian == LittleEndian = True
-  _ == _ = False
-  left /= right = case left == right of
-    True -> False
-    False -> True
-
-instance Ord ByteOrder where
-  compare BigEndian BigEndian = EQ
-  compare BigEndian LittleEndian = LT
-  compare LittleEndian BigEndian = GT
-  compare LittleEndian LittleEndian = EQ
-  left < right = compare left right == LT
-  left <= right = compare left right /= GT
-  left > right = compare left right == GT
-  left >= right = compare left right /= LT
-  min left right = case compare left right of
-    GT -> right
-    _ -> left
-  max left right = case compare left right of
-    LT -> right
-    _ -> left
-
-instance Show ByteOrder where
-  showsPrec _ BigEndian = showString "BigEndian"
-  showsPrec _ LittleEndian = showString "LittleEndian"
-
--- | All supported targets are little endian.
-targetByteOrder :: ByteOrder
-targetByteOrder = LittleEndian
+import GHC.Internal.ByteOrder

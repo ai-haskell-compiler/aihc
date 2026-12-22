@@ -6,6 +6,7 @@ import Aihc.Hackage.Query
   ( QueryOptions (..),
     QueryVersion (..),
     cabalFileRevision,
+    caseDistinctComponent,
     defaultHackageUrl,
     defaultQueryOptions,
     getHackageUrl,
@@ -19,6 +20,7 @@ import Aihc.Hackage.Query
   )
 import Control.Exception (IOException, bracket, try)
 import Data.ByteString.Char8 qualified as BSC
+import Data.Char (toLower)
 import Data.List (isInfixOf)
 import Hedgehog (Property, property, success)
 import System.Directory (createDirectory, createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
@@ -35,6 +37,7 @@ main =
     [ testCase "reads the versions Hackage lists for a package" test_readsVersionsJson,
       testCase "reads the revision a cabal file is at" test_readsCabalFileRevision,
       testCase "answers from the cache without the network" test_answersFromCache,
+      testCase "keeps version lists of names that differ only by case" test_caseDistinctVersionCache,
       -- One case, because both parts change the same environment variable
       -- and tasty runs cases in parallel.
       testCase "asks the aihc mirror by default and the base URL that AIHC_HACKAGE_URL sets" $ do
@@ -137,6 +140,49 @@ test_answersFromCache =
         let message = show (err :: IOException)
         assertBool message ("the versions of no-such-package" `isInfixOf` message)
         assertBool message ("network is disabled" `isInfixOf` message)
+
+-- Hackage has packages whose names differ only by case, such as hset and
+-- HSet. The version list of one must not replace the version list of the
+-- other when the file system ignores case. The same rule applies to a
+-- cabal file.
+test_caseDistinctVersionCache :: Assertion
+test_caseDistinctVersionCache = do
+  assertEqual "a lower-case name is unchanged" "hset" (caseDistinctComponent "hset")
+  assertBool
+    "hset and HSet share a cache file"
+    (map toLower (caseDistinctComponent "hset") /= map toLower (caseDistinctComponent "HSet"))
+  assertBool
+    "interpolation and Interpolation share a cache file"
+    (map toLower (caseDistinctComponent "interpolation") /= map toLower (caseDistinctComponent "Interpolation"))
+  withTempDir "aihc-hackage-query-case" $ \root -> do
+    one <- version "0.1"
+    let cache = hackageCacheUnder root
+        cacheDir = hackageQueryDir cache
+    createDirectoryIfMissing True (cacheDir </> "versions")
+    createDirectoryIfMissing True (cacheDir </> "cabal")
+    BSC.writeFile
+      (cacheDir </> "versions" </> caseDistinctComponent "hset" <> ".json")
+      (BSC.pack "{\"2.2.0\":\"normal\"}")
+    BSC.writeFile
+      (cacheDir </> "versions" </> caseDistinctComponent "HSet" <> ".json")
+      (BSC.pack "{\"0.0.2\":\"normal\"}")
+    BSC.writeFile
+      (cacheDir </> "cabal" </> caseDistinctComponent "interpolation" <> "-0.1-latest.cabal")
+      (BSC.pack "name: interpolation\nversion: 0.1\n")
+    BSC.writeFile
+      (cacheDir </> "cabal" </> caseDistinctComponent "Interpolation" <> "-0.1-latest.cabal")
+      (BSC.pack "name: Interpolation\nversion: 0.1\nx-revision: 4\n")
+    queries <- newHackageQueries (offline cache)
+    lower <- queryPackageVersions queries "hset"
+    upper <- queryPackageVersions queries "HSet"
+    assertEqual "the versions of hset" (Just ["2.2.0"]) (versionsOf lower)
+    assertEqual "the versions of HSet" (Just ["0.0.2"]) (versionsOf upper)
+    lowerCabal <- queryCabalFile queries "interpolation" one Nothing
+    upperCabal <- queryCabalFile queries "Interpolation" one Nothing
+    assertEqual "the cabal revision of interpolation-0.1" (Right 0) (fst <$> lowerCabal)
+    assertEqual "the cabal revision of Interpolation-0.1" (Right 4) (fst <$> upperCabal)
+  where
+    versionsOf = fmap (map (showVersion . queryVersionVersion))
 
 -- Without a configured base URL, the metadata requests must go to the aihc
 -- mirror. A request to a different host, or a path that the mirror does not

@@ -625,10 +625,20 @@ improveImplicationWanteds givenPredicates constraints = do
 
 -- | Retry equalities after argument constraints solve meta variables.
 -- The result holds the equality wanteds that the enclosing scope must solve.
+--
+-- An equality of two open meta variables comes after the other equalities.
+-- The others can give the two variables different types that a given makes
+-- equal. With the given @j ~ k@ and @a :: k@, the constructor @P' ::
+-- forall k (a :: k). P' k a@ gives the wanteds @j0 ~ k0@ and @P' \@k0 j0
+-- a0 ~ F (P' \@k j a)@. The second one gives @j0 := j@ and @k0 := k@, and
+-- the given then proves the first one. In the other order, @k0@ becomes
+-- @j@, which is not the kind of @a@.
 solveImplicationEqualities :: [TyVarId] -> [Pred] -> [Pred] -> [(TcType, TcType)] -> [Ct] -> TcM [Ct]
 solveImplicationEqualities skolems predicates entailed equalities constraints = do
-  results <- withGivenPredicates predicates (mapM solveEquality constraints)
-  let remaining = [constraint | (constraint, result) <- zip constraints results, case result of EqSolved -> False; _ -> True]
+  (openPairs, others) <- partitionM isOpenPair constraints
+  let ordered = others <> openPairs
+  results <- withGivenPredicates predicates (mapM solveEquality ordered)
+  let remaining = [constraint | (constraint, result) <- zip ordered results, case result of EqSolved -> False; _ -> True]
   if length remaining < length constraints
     then solveImplicationEqualities skolems predicates entailed equalities remaining
     else do
@@ -638,6 +648,16 @@ solveImplicationEqualities skolems predicates entailed equalities constraints = 
       if improved
         then solveImplicationEqualities skolems predicates entailed equalities remaining
         else concat <$> mapM (solveWantedWithGivens skolems predicates equalities) remaining
+  where
+    isOpenPair ct = do
+      predicate <- zonkPred (ctPred ct)
+      pure $ case predicate of
+        EqPred (TcMetaTv _) (TcMetaTv _) -> True
+        _ -> False
+    partitionM test items = do
+      flags <- mapM test items
+      let (selected, rest) = partition snd (zip items flags)
+      pure (map fst selected, map fst rest)
 
 -- | Split the wanteds of an implication into the equalities and the other
 -- wanteds. An equality that left an inner branch with its givens comes
