@@ -43,8 +43,6 @@ import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, Unique, isUnknow
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, unless, when)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (get, put)
 import Data.List (nub, partition)
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
@@ -227,7 +225,7 @@ improveEntailedEquality predicate =
       if sameType left' right' || not (typeMentionsMeta left' || typeMentionsMeta right')
         then pure False
         else do
-          saved <- lift get
+          saved <- getTcState
           result <- unifyTypes left' right'
           case result of
             Right () -> do
@@ -235,7 +233,7 @@ improveEntailedEquality predicate =
               right'' <- zonkType right'
               pure (left'' /= left' || right'' /= right')
             Left _ -> do
-              lift (put saved)
+              putTcState saved
               pure False
     _ -> pure False
 
@@ -314,7 +312,7 @@ instanceDependencyEqualities dictionaries = do
       | typeMentionsMeta argument = isTypeFamilyApplication argument
       | otherwise = pure False
     trialEqualities ct className arguments stuck = do
-      saved <- lift get
+      saved <- getTcState
       fresh <- mapM (\position -> (,) position <$> (freshMetaTvOfKind =<< tcTypeKind (arguments !! position))) stuck
       let copy = ClassPred className [fromMaybe argument (lookup position fresh) | (position, argument) <- zip [0 ..] arguments]
           knownMetas = concatMap typeMetaVars arguments
@@ -322,7 +320,7 @@ instanceDependencyEqualities dictionaries = do
       branchGivens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
       _ <- withTrialSolve . withGivenPredicates branchGivens $ solveConstraints [mkWantedCt copy evidence (ctOrigin ct) (ctLoc ct)]
       results <- mapM (zonkType . snd) fresh
-      lift (put saved)
+      putTcState saved
       pure
         [ EqPred (arguments !! position) result
         | ((position, _), result) <- zip fresh results,

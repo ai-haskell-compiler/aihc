@@ -31,7 +31,7 @@ import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
-import Aihc.Tc.Monad (TcM, TcState (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getWiring, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
+import Aihc.Tc.Monad (TcM, TcState (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTcState, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
@@ -48,7 +48,6 @@ import Control.Applicative ((<|>))
 import Control.Monad (foldM, foldM_, guard, when, zipWithM, zipWithM_, (<=<), (>=>))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Maybe (MaybeT (..), runMaybeT)
-import Control.Monad.Trans.State.Strict (get, gets, modify')
 import Data.Char (isAlphaNum, isUpper)
 import Data.List (elemIndex, partition, sortOn)
 import Data.List qualified as List
@@ -114,7 +113,7 @@ solveDictWithGivensVisited visited givens ct0 = do
 -- failed attempt.
 restoreKeepingOverflow :: TcState -> TcM ()
 restoreKeepingOverflow saved =
-  lift (modify' (\state -> saved {tcsReductionOverflow = tcsReductionOverflow state, tcsFailedDicts = tcsFailedDicts state}))
+  modifyTcState (\state -> saved {tcsReductionOverflow = tcsReductionOverflow state, tcsFailedDicts = tcsFailedDicts state})
 
 -- | The maximum number of nested reduction steps of one wanted, as the
 -- default of GHC's @-freduction-depth@.
@@ -337,7 +336,7 @@ solveNormalizedDictWith kindContext visited givens ct
         (Nothing, Nothing)
           | knownFailure -> pure (DictStuck ct)
           | otherwise -> do
-              overflowBefore <- lift (gets tcsReductionOverflow)
+              overflowBefore <- getsTcState tcsReductionOverflow
               (result, failed) <- withErrorTracking (solveClass className args' givens')
               case result of
                 DictSolved -> do
@@ -366,7 +365,7 @@ solveNormalizedDictWith kindContext visited givens ct
                             recordSolvedDict givens' predicate term
                       _ -> pure ()
                 DictStuck _ -> do
-                  overflowAfter <- lift (gets tcsReductionOverflow)
+                  overflowAfter <- getsTcState tcsReductionOverflow
                   when (overflowAfter == overflowBefore) (recordFailedDict givens' predicate)
               pure result
 
@@ -506,7 +505,7 @@ solveNormalizedDictWith kindContext visited givens ct
       if sameType rewritten reduced
         then tryIrreducibleRules visited' localGivens reduced rest
         else do
-          saved <- lift get
+          saved <- getTcState
           variable <- freshEvVar
           result <- solveDictWithGivensVisited visited' localGivens ct {ctPred = IrredPred rewritten, ctEvVar = variable}
           case result of
@@ -667,7 +666,7 @@ solveNormalizedDictWith kindContext visited givens ct
         ]
 
     tryRewrittenWanted visited' zonkedGivens allGivens className args rest rewrittenArgs coercions = do
-      saved <- lift get
+      saved <- getTcState
       rewrittenEvidence <- freshEvVar
       let rewritten = ClassPred className rewrittenArgs
       result <- solveDictWithGivensVisited visited' zonkedGivens (ct {ctPred = rewritten, ctEvVar = rewrittenEvidence})
@@ -818,7 +817,7 @@ solveNormalizedDictWith kindContext visited givens ct
 
     tryInstances _ _ _ _ [] = pure (DictStuck ct)
     tryInstances visited' givens' className args (instanceInfo : rest) = do
-      saved <- lift get
+      saved <- getTcState
       matched <- case matchInstanceHead (iiHead instanceInfo) args of
         Nothing -> pure Nothing
         Just substitution -> matchInstanceKinds (iiTyVars instanceInfo) substitution
@@ -1056,7 +1055,7 @@ solveNormalizedDictWith kindContext visited givens ct
       rewritten <- familyRewrittenArguments givens' args'
       case rewritten of
         Just (rewrittenArgs, coercions) -> do
-          saved <- lift get
+          saved <- getTcState
           variable <- freshEvVar
           -- The rewrite is not a step of reduction, so 'visited' does not
           -- get the wanted as written. Its instance can need it again: in
@@ -1230,7 +1229,7 @@ solveNormalizedDictWith kindContext visited givens ct
     -- Coercible (m a) (m b)@ of a class. Solve the pair as a new wanted
     -- with all the given machinery. A failed attempt keeps no unifications.
     nestedCoercible className givens' left right = do
-      saved <- lift get
+      saved <- getTcState
       proof <- freshEvVar
       let predicate = ClassPred className [left, right]
       result <- solveDictWithGivensVisited (ctPred ct : visited) givens' ct {ctPred = predicate, ctEvVar = proof}

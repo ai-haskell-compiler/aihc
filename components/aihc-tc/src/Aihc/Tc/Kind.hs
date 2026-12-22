@@ -97,8 +97,6 @@ import Aihc.Tc.Syntax
 import Aihc.Tc.Types
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM_, replicateM, when, zipWithM, zipWithM_, (>=>))
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (get, gets, modify')
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub)
 import Data.Map.Strict (Map)
@@ -1334,13 +1332,12 @@ kindedTyConUse info = do
   (scheme, openResult) <- familyKindSchemeForUse info
   instantiation <- instantiateWithArgs scheme
   forM_ openResult $ \(familyResult, variables, useResult) ->
-    lift $
-      modify' $ \state ->
-        state
-          { tcsFamilyResultKindUses =
-              FamilyResultKindUse familyResult variables (instTypeArgs instantiation) useResult
-                : tcsFamilyResultKindUses state
-          }
+    modifyTcState $ \state ->
+      state
+        { tcsFamilyResultKindUses =
+            FamilyResultKindUse familyResult variables (instTypeArgs instantiation) useResult
+              : tcsFamilyResultKindUses state
+        }
   kinds <- getKinds
   -- Record kind metavariables so that the module boundary can finalize them.
   forM_ (instTypeArgs instantiation) $ \case
@@ -1438,8 +1435,8 @@ familyKindSchemeForUse info
 -- the family as it is.
 settleFamilyResultKindUses :: TcM ()
 settleFamilyResultKindUses = do
-  uses <- lift (gets tcsFamilyResultKindUses)
-  lift (modify' (\state -> state {tcsFamilyResultKindUses = []}))
+  uses <- getsTcState tcsFamilyResultKindUses
+  modifyTcState (\state -> state {tcsFamilyResultKindUses = []})
   remaining <- settle uses
   forM_ remaining $ \use -> unifyKinds (TcMetaTv (frkuFamilyResult use)) (frkuUseResult use)
   where
@@ -2078,7 +2075,7 @@ bindKindMetaAt sp u kind
 -- checker from filling the heap with equal copies of the kinds it has.
 zonkKind :: TcType -> TcM TcType
 zonkKind kind = do
-  state <- lift get
+  state <- getTcState
   if kindNeedsZonkIn state kind then rebuildZonkedKind kind else pure kind
 
 -- | Whether 'rebuildZonkedKind' would change anything in a kind: a solved
@@ -2093,6 +2090,8 @@ kindNeedsZonkIn state = goKind
         TcTyLit {} -> False
         TcMetaTv (Unique key) -> IntMap.member key (tcsMetaSolutions state)
         TcTyVar tyVar -> goKind (tvKind tyVar)
+        -- Most kinds are 'Type'. It needs no lookup of its constructor.
+        KType -> False
         TcTyConApp tyCon kindArguments arguments
           | Just synonym <- kindSynonymIn state tyCon,
             Just {} <- tsiBody synonym,
@@ -2152,7 +2151,7 @@ rebuildZonkedKind kind =
       case solution of
         Nothing -> pure kind
         Just solved -> do
-          state <- lift get
+          state <- getTcState
           -- Keep a settled solution and avoid another store write.
           if kindNeedsZonkIn state solved
             then do
@@ -2202,7 +2201,7 @@ rebuildZonkedKind kind =
 -- constructors @BoxedRep@ and @Lifted@ thus need no environment lookup.
 lookupKindSynonym :: TyCon -> TcM (Maybe TypeSynonymInfo)
 lookupKindSynonym tyCon = do
-  state <- lift get
+  state <- getTcState
   pure (kindSynonymIn state tyCon)
 
 kindSynonymIn :: TcState -> TyCon -> Maybe TypeSynonymInfo
