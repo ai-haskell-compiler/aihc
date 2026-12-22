@@ -1559,6 +1559,10 @@ data PackageSlot = PackageSlot
     -- | The unit of each compiled module, once the package is partitioned.
     -- Empty for a package the store already holds.
     slotUnits :: !(TMVar (Map.Map Text UnitRuntime)),
+    -- | For a package the store holds, the units of every package below it,
+    -- once the package is partitioned. Empty for a package that compiles.
+    -- See 'dependencyUnitsBelow'.
+    slotUnitsBelow :: !(TMVar [UnitRuntime]),
     -- | The package once its finish task ran, in the directory it built in.
     slotBuilt :: !(TMVar InstalledPackage),
     -- | The package once it is published.
@@ -2019,6 +2023,7 @@ planSlot shared graph slotsRef root plan = do
           <*> newEmptyTMVarIO
           <*> newEmptyTMVarIO
           <*> newEmptyTMVarIO
+          <*> newEmptyTMVarIO
           <*> newTVarIO 1
       forM_ closure $ \below -> atomically (modifyTVar' (slotReaders below) (+ 1))
       modifyIORef' slotsRef (Map.insert key slot)
@@ -2348,7 +2353,9 @@ preparePackage shared graph slot = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.fromList (map slotPartitionTask (slotDependencies slot)),
-              taskAction = pure ()
+              taskAction = atomically $ do
+                units <- mapM (readTMVar . slotUnits) (slotClosure slot)
+                putTMVar (slotUnitsBelow slot) (concatMap Map.elems units)
             },
           Task
             { taskId = slotFinishTask slot,
@@ -2391,7 +2398,9 @@ packageModuleBuild shared slot installed build =
       moduleBuildPlanConstraints = planConstraintsOf (slotClosure slot),
       moduleBuildPlanPins = planPinsOf (slotClosure slot),
       moduleBuildPlanLocals = planLocalsOf (slotClosure slot),
-      moduleBuildPartitioned = atomically . putTMVar (slotUnits slot),
+      moduleBuildPartitioned = \units -> atomically $ do
+        putTMVar (slotUnits slot) units
+        putTMVar (slotUnitsBelow slot) [],
       moduleBuildFinished = \compiled -> do
         built <- finishPackageBuild config build compiled
         progressReport (compileProgress config) (ProgressDone item)
@@ -2446,11 +2455,12 @@ planLocalsOf slots =
 slotDependency :: PackageSlot -> IO PreparedDependency
 slotDependency slot = do
   prepared <- atomically (readTMVar (slotPrepared slot))
-  unitMaps <- forM (slot : slotClosure slot) $ \dependency -> do
+  (unitMaps, unitsBelow) <- fmap unzip . forM (slot : slotClosure slot) $ \dependency -> do
     preparedDependency <- atomically (readTMVar (slotPrepared dependency))
     units <- atomically (readTMVar (slotUnits dependency))
+    below <- atomically (readTMVar (slotUnitsBelow dependency))
     let identity = PackageId (packageManifestUnitId (installedManifest (preparedPackage preparedDependency)))
-    pure (Map.fromList [((identity, name), runtime) | (name, runtime) <- Map.toList units])
+    pure (Map.fromList [((identity, name), runtime) | (name, runtime) <- Map.toList units], (identity, below))
   let installed = preparedPackage prepared
       identity = PackageId (packageManifestUnitId (installedManifest installed))
   pure
@@ -2460,6 +2470,7 @@ slotDependency slot = do
         dependencySource = fromMaybe (StorePackage (installStorePath (installedResult installed))) (Map.lookup identity (preparedLocator prepared)),
         dependencyReexports = packageManifestReexports (installedManifest installed),
         dependencyUnits = Map.unions unitMaps,
+        dependencyUnitsBelow = Map.fromList [(identity', below) | (identity', below) <- unitsBelow, not (null below)],
         dependencyLocator = preparedLocator prepared
       }
 
@@ -2543,11 +2554,12 @@ graphPackageSource package outputRoot unitsVar =
         unitFactsOwnInstanceInterface <$> typeUnitFacts result
     }
   where
-    -- A result the unit has: a task waits on the task that writes it, so
-    -- an absent result is one that was released, which is a defect.
+    -- A result the unit has: a task waits on the task that writes it, and
+    -- the result stays until the last reader ends. Thus an absent result
+    -- is a defect: the reader did not wait, or the release was too early.
     unitResult name var =
       atomically (tryReadTMVar var)
-        >>= maybe (ioError (userError ("The results of the unit of the module were released: " <> T.unpack name))) pure
+        >>= maybe (ioError (userError ("The results of the unit of the module are not available: " <> T.unpack name))) pure
     unitOf name = do
       units <- atomically (readTMVar unitsVar)
       maybe
@@ -3293,6 +3305,11 @@ data PreparedDependency = PreparedDependency
     -- | The unit of each module, for a dependency that compiles in the
     -- same graph; empty for one the store holds.
     dependencyUnits :: !(Map.Map (PackageId, Text) UnitRuntime),
+    -- | The units of the packages below each store package. The store can
+    -- hold a package and not a package below it, for example when the
+    -- remote build cache has only the first one. The facts of a module of
+    -- the store package then refer to the results of these units.
+    dependencyUnitsBelow :: !(Map.Map PackageId [UnitRuntime]),
     dependencyLocator :: !PackageLocator
   }
 
@@ -3629,14 +3646,14 @@ partitionParsedModules graph shared build dependencies parsed = do
       -- The units of all the dependencies. The map is shared: a union for
       -- each imported module of each unit was 5% of a --no-code install.
       dependencyUnitMap = Map.unions (map dependencyUnits dependencies)
+      dependencyUnitsBelowMap = Map.unions (map dependencyUnitsBelow dependencies)
       -- The units of the dependencies that hold the modules the unit
-      -- imports, as the provider finds them.
+      -- imports, as the provider finds them. No task writes a module of a
+      -- store package, so the unit waits for all units below that package.
       importedRuntimes unit =
-        [ runtime
-        | key <- externalModuleKeys provider resolvePackage (map sourceName (sourceUnitSources unit)) (unitDependencies unit),
-          let origin = providerModuleOrigin provider key,
-          Just runtime <- [Map.lookup origin dependencyUnitMap]
-        ]
+        let origins = map (providerModuleOrigin provider) (externalModuleKeys provider resolvePackage (map sourceName (sourceUnitSources unit)) (unitDependencies unit))
+         in mapMaybe (`Map.lookup` dependencyUnitMap) origins
+              <> concat (Map.elems (Map.restrictKeys dependencyUnitsBelowMap (Set.fromList (map fst origins))))
       unitDependencies unit = nub (concatMap sourceDependencies (sourceUnitSources unit) <> map (Nothing,) wiredInterfaceModules)
       -- The type-check task of a unit says that the package compiles, and
       -- the last task of a unit reports its modules as compiled.

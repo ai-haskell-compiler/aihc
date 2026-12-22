@@ -258,6 +258,7 @@ tests =
                        testCase "core-libs versions match the emulated GHC release" test_coreLibsMatchRelease,
                        testCase "selects Cabal source dirs by target architecture" (test_installArchSourceDirs primStore),
                        testCase "builds a Hackage release above a local package in place" (test_installHackageAboveLocal primStore),
+                       testCase "waits for a package that compiles below a store package" (test_installBelowStorePackage primStore),
                        testCase "applies the warning flags to stored warnings and compiles no module again" (test_installStoredWarnings coreStore),
                        -- This one installs aihc-prim into an empty store on purpose: it is
                        -- the test that covers the install the seed store performs.
@@ -3798,6 +3799,56 @@ test_installHackageAboveLocal getStore = do
     plan <- planInstall reporter options
     result <- installPlanned reporter options id plan {planOrigin = PlanHackage}
     assertBool ("the release builds under the build root: " <> installStorePath result) ((buildRoot <> "/") `isPrefixOf` installStorePath result)
+
+-- The store can hold a package and not a package below it. The remote build
+-- cache of CI gave such a store. The facts of Middle, from the store, refer
+-- to the facts of LowerC, which compiles in the same install. Thus Top must
+-- wait for LowerC, although it imports only Middle. The modules of lower
+-- import each other in a chain, so that LowerC ends a long time after Top
+-- can start.
+test_installBelowStorePackage :: IO SeedStore -> Assertion
+test_installBelowStorePackage getStore =
+  withSandbox getStore "aihc-install-below-store-package" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        writePackage name dependencies modules = do
+          createDirectoryIfMissing True (root </> name)
+          writeFile
+            (root </> name </> (name <> ".cabal"))
+            ( unlines
+                [ "cabal-version: 3.0",
+                  "name: " <> name,
+                  "version: 1.0.0",
+                  "library",
+                  "  exposed-modules: " <> unwords (map fst modules),
+                  "  build-depends: " <> dependencies,
+                  "  default-language: Haskell2010",
+                  "  default-extensions: NoImplicitPrelude"
+                ]
+            )
+          forM_ modules $ \(moduleName, body) ->
+            writeFile (root </> name </> (moduleName <> ".hs")) (unlines (("module " <> moduleName <> " where") : body))
+        options buildRoot = InstallOptions (root </> "top") (Just storeRoot) (Just (root </> buildRoot)) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
+        reporter = quietProgress SystemIO.stdout
+        -- The packages below the root take the part of Hackage releases, so
+        -- that they go into the store.
+        release plan =
+          plan
+            { planOrigin = if planOrigin plan == PlanLocal then PlanHackage else planOrigin plan,
+              planDependencyPlans = map release (planDependencyPlans plan)
+            }
+        installTop buildRoot = do
+          plan <- planInstall reporter (options buildRoot)
+          installPlanned reporter (options buildRoot) id plan {planDependencyPlans = map release (planDependencyPlans plan)}
+    writePackage "lower" "" [("LowerA", ["data A = A"]), ("LowerB", ["import LowerA", "data B = B A"]), ("LowerC", ["import LowerB", "data C = C B"])]
+    writePackage "middle" "lower" [("Middle", ["import LowerC", "data M = M C"])]
+    writePackage "top" "middle" [("Top", ["import Middle", "same :: M -> M", "same x = x"])]
+    _ <- installTop "first-build"
+    seededPackagePath storeRoot buildHostTarget "lower" >>= removeDirectoryRecursive
+    -- The local build cache also has the units of lower.
+    removeDirectoryRecursive (defaultCacheRoot storeRoot)
+    result <- installTop "second-build"
+    assertEqual "written modules" ["Top"] (installWrittenModules result)
 
 test_installArchSourceDirs :: IO SeedStore -> Assertion
 test_installArchSourceDirs getStore = do
