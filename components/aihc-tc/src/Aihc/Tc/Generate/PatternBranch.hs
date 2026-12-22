@@ -7,7 +7,7 @@ where
 
 import Aihc.Parser.Syntax (SourceSpan)
 import Aihc.Tc.Constraint
-import Aihc.Tc.Generate.Pattern (PatternCheck (..))
+import Aihc.Tc.Generate.Pattern (PatternCheck (..), patternWanteds)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Types
@@ -24,14 +24,14 @@ import Data.Map.Strict qualified as Map
 solvePatternBranch :: Maybe SourceSpan -> PatternCheck -> WantedConstraints -> TcM WantedConstraints
 solvePatternBranch sourceSpan patternCheck bodyWanteds
   | null (pcGivenCts patternCheck) && null (pcSkolems patternCheck) =
-      pure (pcWantedCts patternCheck <> bodyWanteds)
+      pure (patternWanteds patternCheck <> bodyWanteds)
   | otherwise = do
       let givens = pcGivenCts patternCheck
       when (any (isEqPred . ctPred) givens) noteGivenBranch
       level <- getTcLevel
       pure
         WantedConstraints
-          { wcSimple = [],
+          { wcSimple = pcScrutineeCts patternCheck,
             wcImplications =
               [ Implication
                   { implLevel = level,

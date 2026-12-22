@@ -3857,7 +3857,7 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
             ev <- freshEvVar
             pure [mkWantedCt (EqPred placeholderTy ty) ev (LetOrigin sp) sp]
           [] -> pure []
-      solveResult <- solveWanteds (rhsCts <> pcWantedCts patCheck <> simpleWanteds (concat tieCts))
+      solveResult <- solveWanteds (rhsCts <> patternWanteds patCheck <> simpleWanteds (concat tieCts))
       -- The monomorphism restriction leaves a pattern binding without
       -- quantified constraints. Its class constraints wait for the end of
       -- the module, where a use can fix their type variables.
@@ -4204,7 +4204,7 @@ inferPatSynLayout sp name pat argBinders = pushTcLevel $ do
       residual <-
         if null (pcGivenCts patCheck) && null (pcSkolems patCheck)
           then do
-            solveResult <- solveWanteds (pcWantedCts patCheck)
+            solveResult <- solveWanteds (patternWanteds patCheck)
             -- The scrutinee and the argument types carry every meta-variable
             -- that the pattern synonym quantifies over.
             generalizableResidualPreds (foldr TcFunTy scrutTy argTys) solveResult
@@ -8384,7 +8384,7 @@ tcMatchEquation expectedOrigin argTys resTy match = pushTcLevel $ do
       bodyWanteds = pcWantedCts patCheck <> rhsCts <> simpleWanted resCt
   if null givenCts && null (pcSkolems patCheck)
     then -- No constructor-local type variables or givens: keep flat wanteds.
-      pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, bodyWanteds)
+      pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, simpleWanteds (pcScrutineeCts patCheck) <> bodyWanteds)
     else do
       -- GADT givens: wrap body wanteds in an implication.
       level <- getTcLevel
@@ -8397,7 +8397,9 @@ tcMatchEquation expectedOrigin argTys resTy match = pushTcLevel $ do
                 implStatus = Unsolved,
                 implSpan = sp
               }
-      pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, implicationWanteds [impl])
+      -- The scrutinee equalities stay outside the implication (see
+      -- 'pcScrutineeCts').
+      pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, simpleWanteds (pcScrutineeCts patCheck) <> implicationWanteds [impl])
 
 -- | Unify an additional match equation's RHS with the expected type.
 unifyMatchRhs :: TcType -> Match -> TcM (Match, WantedConstraints)

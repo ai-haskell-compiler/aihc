@@ -1305,7 +1305,7 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
     patternCts <-
       if null casts
         then pure solvedCts
-        else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = mempty} (simpleWanteds [ct | (_, _, ct) <- casts])
+        else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = mempty, pcScrutineeCts = []} (simpleWanteds [ct | (_, _, ct) <- casts])
     let castTypes = [(name, target) | (name, target, _) <- casts]
         bindings = [(name, fromMaybe ty (lookup name castTypes)) | (name, ty) <- patternBindings]
         escaping = [unqualifiedNameText name | (name, ty) <- bindings, escapes ty]

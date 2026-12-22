@@ -4,6 +4,7 @@
 -- | Shared type-checking support for term patterns.
 module Aihc.Tc.Generate.Pattern
   ( PatternCheck (..),
+    patternWanteds,
     constructorVisibleTyVars,
     PatternTyVar (..),
     bindPatternTyVar,
@@ -168,6 +169,16 @@ compStmtBinderNames =
 data PatternCheck = PatternCheck
   { pcBindings :: ![(UnqualifiedName, TcType)],
     pcWantedCts :: !WantedConstraints,
+    -- | The equalities between a scrutinee type and the result type of its
+    -- constructor that no given and no skolem of the patterns can be a part
+    -- of. The cast of a scrutinee comes before the match. Thus, the
+    -- enclosing scope solves these equalities, outside the implication of
+    -- the branch, as in GHC. Then a given of the pattern cannot prove
+    -- the equality of its own scrutinee. In @go (TB b) = bi b@ and @go (TV
+    -- k) = 1@ with @TV :: String -> T 'Unres@, the equality @t0 ~ T a0@ of
+    -- the second equation has the given @a0 ~ 'Unres@. Solved with that
+    -- given, @a0@ gets no solution.
+    pcScrutineeCts :: ![Ct],
     pcGivenCts :: ![Ct],
     pcSkolems :: ![TyVarId],
     -- | The type variables that pattern signatures bind. They scope over
@@ -186,19 +197,34 @@ data PatternTyVar = PatternTyVar
   }
   deriving (Show)
 
+-- | The patterns of the left operand come before the patterns of the right
+-- operand. A given of an earlier pattern can prove the scrutinee equality
+-- of a later pattern, thus that equality goes into the branch.
 instance Semigroup PatternCheck where
   left <> right =
     PatternCheck
       { pcBindings = pcBindings left <> pcBindings right,
-        pcWantedCts = pcWantedCts left <> pcWantedCts right,
+        pcWantedCts = pcWantedCts left <> pcWantedCts right <> (if guarded then simpleWanteds (pcScrutineeCts right) else mempty),
+        pcScrutineeCts = pcScrutineeCts left <> (if guarded then [] else pcScrutineeCts right),
         pcGivenCts = pcGivenCts left <> pcGivenCts right,
         pcSkolems = pcSkolems left <> pcSkolems right,
         pcTyVars = pcTyVars left <> pcTyVars right,
         pcPatterns = pcPatterns left <> pcPatterns right
       }
+    where
+      guarded = patternCheckIsGuarded left
 
 instance Monoid PatternCheck where
-  mempty = PatternCheck [] mempty [] [] [] []
+  mempty = PatternCheck [] mempty [] [] [] [] []
+
+-- | Whether the patterns have a given or a skolem.
+patternCheckIsGuarded :: PatternCheck -> Bool
+patternCheckIsGuarded check = not (null (pcGivenCts check) && null (pcSkolems check))
+
+-- | All wanted constraints of the patterns, for a scope that makes no
+-- implication for them.
+patternWanteds :: PatternCheck -> WantedConstraints
+patternWanteds check = simpleWanteds (pcScrutineeCts check) <> pcWantedCts check
 
 checkFunctionPatterns :: Maybe SourceSpan -> [(Pattern, TcType)] -> TcM PatternCheck
 checkFunctionPatterns sp arguments = do
@@ -956,6 +982,7 @@ checkOverloadedLiteralPattern sp pat match isNegative scrutTy = do
     PatternCheck
       { pcBindings = [],
         pcWantedCts = simpleWanteds (conversionCts <> negateCts <> eqCts),
+        pcScrutineeCts = [],
         pcGivenCts = [],
         pcSkolems = [],
         pcTyVars = [],
@@ -1012,6 +1039,7 @@ checkNPlusKPattern sp pat match name scrutTy = do
     PatternCheck
       { pcBindings = [(name, scrutTy)],
         pcWantedCts = simpleWanteds (conversionCts <> compCts <> minusCts),
+        pcScrutineeCts = [],
         pcGivenCts = [],
         pcSkolems = [],
         pcTyVars = [],
@@ -1264,9 +1292,13 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
                       }
                   )
                   rebuiltPattern
+      -- The givens and the skolems of this constructor are in scope for
+      -- the patterns of its fields.
+      let guarded = not (null predicateGivens && null skolems)
       pure
         subCheck
-          { pcWantedCts = simpleWanteds (scrutWanted <> typeArgCts) <> pcWantedCts subCheck,
+          { pcWantedCts = simpleWanteds typeArgCts <> pcWantedCts subCheck <> (if guarded then simpleWanteds (pcScrutineeCts subCheck) else mempty),
+            pcScrutineeCts = scrutWanted <> (if guarded then [] else pcScrutineeCts subCheck),
             pcGivenCts = predicateGivens <> pcGivenCts subCheck,
             pcSkolems = skolems <> pcSkolems subCheck,
             pcTyVars = boundTyVars <> pcTyVars subCheck,
@@ -1297,7 +1329,8 @@ checkPatSynPattern sp originalPat conName info scheme subPats scrutTy = do
   subCheck <- checkPatterns sp (zip subPats argTys)
   requiredCts <- mapM (predToCt sp conName) requiredPreds
   providedGivens <- mapM (constructorGiven sp conName) providedPreds
-  let rebuiltPattern = replaceConstructorSubpatterns originalPat (pcPatterns subCheck)
+  let guarded = not (null providedGivens && null skolems)
+      rebuiltPattern = replaceConstructorSubpatterns originalPat (pcPatterns subCheck)
       annotatedPattern =
         annotatePendingPatternAt
           (patternOwnSpan originalPat <|> sp)
@@ -1308,7 +1341,8 @@ checkPatSynPattern sp originalPat conName info scheme subPats scrutTy = do
           rebuiltPattern
   pure
     subCheck
-      { pcWantedCts = simpleWanteds (scrutCt : requiredCts) <> pcWantedCts subCheck,
+      { pcWantedCts = simpleWanteds (scrutCt : requiredCts) <> pcWantedCts subCheck <> (if guarded then simpleWanteds (pcScrutineeCts subCheck) else mempty),
+        pcScrutineeCts = if guarded then [] else pcScrutineeCts subCheck,
         pcGivenCts = providedGivens <> pcGivenCts subCheck,
         pcSkolems = skolems <> pcSkolems subCheck,
         pcPatterns = [annotatedPattern]
