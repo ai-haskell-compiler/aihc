@@ -280,17 +280,19 @@ oneShotBinder env = oneShotType env . binderType
 -- foralls and newtypes. Its length is GHC's @typeArity@: a ceiling on
 -- what eta expansion can reach, never a reason to expand.
 typeOneShots :: Env -> Type -> [OneShot]
-typeOneShots env = go Set.empty
+typeOneShots = go Set.empty
   where
-    go unfolded ty =
+    -- A family reduction in the body reads the kinds of the quantified
+    -- variables, so each binder goes into the environment.
+    go unfolded env ty =
       case viewForAllUnreduced (envTypes env) ty of
-        Just (_, body) -> go unfolded body
+        Just (binder, body) -> go unfolded (extendType env binder) body
         Nothing ->
           case viewFun (envTypes env) ty of
-            Just (_, _, argument, result) -> oneShotType env argument : go unfolded result
+            Just (_, _, argument, result) -> oneShotType env argument : go unfolded env result
             Nothing ->
               case unfoldNewtype env unfolded ty of
-                Just (CoAxiom name _, right) -> go (Set.insert name unfolded) right
+                Just (CoAxiom name _, right) -> go (Set.insert name unfolded) env right
                 _ -> []
 
 typeArity :: Env -> Type -> Int
