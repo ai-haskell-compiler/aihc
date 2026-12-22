@@ -2704,7 +2704,8 @@ withJoinArgument candidates action = do
 --
 -- The binding of a value with an unlifted type is strict. It would run a
 -- failure that no use needs. Thus, such an expression is always a function,
--- also when a use is not in a tail.
+-- also when a use is not in a tail. If there is no join argument, it is a
+-- function of an unused @Int#@.
 shareExpr :: TcType -> Expr -> (Expr -> ValueM Expr) -> ValueM Expr
 shareExpr resultType expression body
   -- An atom costs nothing at each use, and a copy keeps it visible to
@@ -2733,6 +2734,14 @@ shareExpr resultType expression body
               kindEnv <- gets (ceKindLookup . vsConvertEnv)
               let unlifted = Tc.isUnliftedTypeWith kinds kindEnv resultType
               case joinArgument of
+                Nothing | unlifted -> do
+                  package <- gets (cePrimPackage . vsConvertEnv)
+                  let intHashTcType = TcTyCon (mkTyConWithOrigin package "GHC.Prim" "Int#" 0) []
+                  intHashType <- convertCheckedType intHashTcType
+                  joinType <- convertCheckedType (TcFunTy intHashTcType resultType)
+                  parameter <- freshBinderFromType "_unused" intHashType
+                  call <- ExApp (ExVar name) <$> desugarTypeableIntHash 0
+                  pure (ExLet (Bind binder {binderType = joinType} (ExLam parameter expression)) (substituteVar name call result))
                 Just (argument, argumentType)
                   | unlifted || onlyTailUses matchers name result -> do
                       joinType <- convertCheckedType (TcFunTy argumentType resultType)
@@ -2740,9 +2749,6 @@ shareExpr resultType expression body
                       let call = ExApp (ExVar name) (ExVar (binderName argument))
                           joinBody = substituteVar (binderName argument) (ExVar (binderName parameter)) expression
                       pure (ExLet (Bind binder {binderType = joinType} (ExLam parameter joinBody)) (substituteVar name call result))
-                -- There is no argument for a function, so repeat the
-                -- expression at each use.
-                Nothing | unlifted -> pure (substituteVar name expression result)
                 _ -> pure (ExLet (Bind binder expression) result)
 
 -- | Whether an expression is a variable or a literal, with type arguments.
