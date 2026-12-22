@@ -24,7 +24,7 @@ import Aihc.Tc.Env
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Kind (expandTcTypeSynonyms)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcEnv, TcM, TcResult, TcState (..), emitWarning, lookupDataType)
+import Aihc.Tc.Monad (TcM, TcState (..), emitWarning, getTcState, lookupDataType, modifyTcState)
 import Aihc.Tc.Types
   ( TcAxiomKey,
     TcType (..),
@@ -34,8 +34,6 @@ import Aihc.Tc.Types
 import Aihc.Tc.Zonk (defaultTypeKinds, zonkType)
 import Control.Monad (unless)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Reader (ReaderT)
-import Control.Monad.Trans.State.Strict (StateT, get, modify')
 import Control.Monad.Trans.State.Strict qualified as Memo
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -48,9 +46,8 @@ import Data.Text qualified as T
 -- | Package, module, and constructor name.
 type ConKey = (PackageId, Text, Text)
 
--- | The memo for one unpack decision. 'TcM' is a synonym, so this stack
--- names the same transformers directly.
-type MemoM a = Memo.StateT (Map ConKey [FieldRep]) (ReaderT TcEnv (StateT TcState TcResult)) a
+-- | The memo for one unpack decision.
+type MemoM a = Memo.StateT (Map ConKey [FieldRep]) TcM a
 
 data KnownCon = KnownCon
   { knownNewtype :: !Bool,
@@ -69,7 +66,7 @@ data TypeHead
 -- already present before the component. This pass does not change them.
 decideConstructorRepresentations :: Map GlobalName DataTypeInfo -> Map TcAxiomKey DataFamilyInstanceInfo -> TcM ()
 decideConstructorRepresentations previousTypes previousFamilies = do
-  state <- lift get
+  state <- getTcState
   let localTypes = Map.difference (tcsDataTypes state) previousTypes
       localFamilies = Map.difference (tcsDataFamilyInstances state) previousFamilies
   -- A component without a constructor of its own has nothing to decide.
@@ -87,12 +84,11 @@ decideConstructorRepresentations previousTypes previousFamilies = do
             Nothing -> info
     -- Only the local constructors get a representation, so only the
     -- local entries change.
-    lift $
-      modify' $ \current ->
-        current
-          { tcsDataTypes = Map.map (\info -> info {dtiConstructors = map rewrite (dtiConstructors info)}) localTypes `Map.union` tcsDataTypes current,
-            tcsDataFamilyInstances = Map.map (\info -> info {dfiiConstructors = map rewrite (dfiiConstructors info)}) localFamilies `Map.union` tcsDataFamilyInstances current
-          }
+    modifyTcState $ \current ->
+      current
+        { tcsDataTypes = Map.map (\info -> info {dtiConstructors = map rewrite (dtiConstructors info)}) localTypes `Map.union` tcsDataTypes current,
+          tcsDataFamilyInstances = Map.map (\info -> info {dfiiConstructors = map rewrite (dfiiConstructors info)}) localFamilies `Map.union` tcsDataFamilyInstances current
+        }
 
 typeConstructors :: Bool -> Map GlobalName DataTypeInfo -> Map ConKey KnownCon
 typeConstructors local types =

@@ -16,9 +16,6 @@ import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkType)
 import Control.Monad (zipWithM, (<=<))
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Reader (ReaderT)
-import Control.Monad.Trans.State.Strict (StateT, get, put)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -174,7 +171,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
           case unwrapped of
             Just (leftInner, rightInner) -> go edges visited nested leftInner rightInner
             Nothing -> do
-              saved <- lift get
+              saved <- getTcState
               decomposed <- decompose
               -- The arguments can differ although the two sides have the
               -- same representation: @Backwards (Backwards f) a@ unwraps
@@ -183,7 +180,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
                 then pure True
                 else do
                   -- A failed decomposition must not keep its unifications.
-                  lift (put saved)
+                  putTcState saved
                   inner <- unwrapEither leftType rightType
                   case inner of
                     Just (leftInner, rightInner) -> go edges visited nested leftInner rightInner
@@ -216,13 +213,13 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
         not (isPromoted constructor),
         length kindArguments == length kindArguments',
         length arguments == length arguments' = do
-          saved <- lift get
+          saved <- getTcState
           kindsEqual <- and <$> zipWithM nominal kindArguments kindArguments'
           decomposed <- if kindsEqual then decomposeArguments edges visited constructor arguments arguments' else pure False
           if decomposed
             then pure True
             else do
-              lift (put saved)
+              putTcState saved
               general edges visited nested left right
     shapes edges visited nested left right = general edges visited nested left right
     -- Decompose two applications of a data type by the roles of its
@@ -275,12 +272,12 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
         endpoints ty = [other | (a, b) <- edges, other <- [b | a == ty] <> [a | b == ty]]
         tryRewrites [] = fallback nested left right
         tryRewrites ((left', right') : rest) = do
-          saved <- lift get
+          saved <- getTcState
           solved <- go edges visited nested left' right'
           if solved
             then pure True
             else do
-              lift (put saved)
+              putTcState saved
               tryRewrites rest
     promotedApplication ty =
       case collectTypeApplications ty of
@@ -514,7 +511,7 @@ connected edges seen frontier goal
         ]
 
 -- | The facts of the constraint solver for the role rules.
-solverRoleFacts :: RoleFacts (ReaderT TcEnv (StateT TcState TcResult))
+solverRoleFacts :: RoleFacts TcM
 solverRoleFacts = RoleFacts {roleFactsDataType = lookupDataType, roleFactsIsCoercible = isCoercibleClass, roleFactsClass = lookupClass}
 
 -- | Whether one parameter of a type constructor holds its representation role.

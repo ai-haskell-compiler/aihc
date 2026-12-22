@@ -28,10 +28,15 @@ module Aihc.Resolve.Scope
     bootScopesOnly,
     moduleDeclarationExports,
     resolveExportList,
+    resolveModuleExportList,
+    UnitExports (..),
+    collectUnitScopes,
     ResolvedExport (..),
     resolvedExportTerm,
     exportedLocalNames,
     moduleScope,
+    ModuleScopes,
+    moduleScopes,
     moduleScopeWithTopLevel,
     moduleGroupScopes,
     moduleKey,
@@ -358,7 +363,19 @@ collectModuleExports = collectModuleExportsWithDeps mempty
 -- compares only those. A comparison of the dependency scopes finds no
 -- difference, and they are much more numerous than the local scopes.
 collectModuleExportsWithDeps :: ModuleExports -> [ModuleUnit] -> ModuleExports
-collectModuleExportsWithDeps depExports packageModules = fst (collectUnitExports depExports packageModules [])
+collectModuleExportsWithDeps depExports packageModules = unitExports (collectUnitScopes depExports packageModules [])
+
+-- | What 'collectUnitScopes' finds for a unit.
+data UnitExports = UnitExports
+  { -- | The exports of the modules of the unit.
+    unitExports :: ModuleExports,
+    -- | The boot scopes of the boot files.
+    unitBootScopes :: Map.Map ModuleKey Scope,
+    -- | The scopes of each module of the unit, in the order of the modules.
+    -- The exports come from them. The resolution of the module uses them
+    -- again, because the merge of the imports is a large part of its cost.
+    unitModuleScopes :: [ModuleScopes]
+  }
 
 -- | The exports of the modules of a unit, and the boot scopes of the given
 -- boot files. Each boot file is a module unit with the name of its real
@@ -369,9 +386,16 @@ collectModuleExportsWithDeps depExports packageModules = fst (collectUnitExports
 -- can import a boot file. Thus, the boot scopes are part of the fixed
 -- point.
 collectUnitExports :: ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> (ModuleExports, Map.Map ModuleKey Scope)
-collectUnitExports depExports packageModules bootModules
-  | null bootModules && not (any importsSibling packageModules) = exportScopes (emptyLocalScopes, Map.empty)
-  | otherwise = closeExports (emptyLocalScopes, Map.empty)
+collectUnitExports depExports packageModules bootModules =
+  (unitExports found, unitBootScopes found)
+  where
+    found = collectUnitScopes depExports packageModules bootModules
+
+-- | The exports of 'collectUnitExports', and the scopes of the modules.
+collectUnitScopes :: ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> UnitExports
+collectUnitScopes depExports packageModules bootModules
+  | null bootModules && not (any importsSibling packageModules) = exportScopes emptyLocalScopes Map.empty
+  | otherwise = closeExports emptyLocalScopes Map.empty
   where
     siblingNames =
       Set.fromList [moduleKey modu | ModuleUnit {moduleUnitAst = modu} <- packageModules]
@@ -387,17 +411,24 @@ collectUnitExports depExports packageModules bootModules
 
     -- The exported scope of every module and boot file of the unit, each
     -- read against the scopes in hand for its siblings.
-    exportScopes (localScopes, bootScopes) =
+    exportScopes localScopes bootScopes =
       let exports = localScopes <> bootScopesOnly bootScopes <> depExports
-          scopeOf ModuleUnit {moduleUnitPackage = package, moduleUnitExtensions = extensions, moduleUnitAst = modu} =
-            (exportKey package modu, exportedScope package exports extensions modu)
-       in ( moduleExportsFromScopes (map scopeOf packageModules),
-            Map.fromList (map scopeOf bootModules)
-          )
+          scopesOf ModuleUnit {moduleUnitPackage = package, moduleUnitExtensions = extensions, moduleUnitAst = modu} =
+            moduleScopes package exports extensions modu
+          scopeOf unit scopes =
+            (exportKey (moduleUnitPackage unit) (moduleUnitAst unit), exportedScope scopes)
+          packageScopes = map scopesOf packageModules
+       in UnitExports
+            { unitExports = moduleExportsFromScopes (zipWith scopeOf packageModules packageScopes),
+              unitBootScopes = Map.fromList [scopeOf unit (scopesOf unit) | unit <- bootModules],
+              unitModuleScopes = packageScopes
+            }
 
-    closeExports scopes =
-      let scopes' = exportScopes scopes
-       in if scopes' == scopes then scopes else closeExports scopes'
+    closeExports localScopes bootScopes =
+      let next = exportScopes localScopes bootScopes
+       in if unitExports next == localScopes && unitBootScopes next == bootScopes
+            then next
+            else closeExports (unitExports next) (unitBootScopes next)
 
     exportKey package modu = ModuleKey package (moduleKey modu)
 
@@ -433,15 +464,15 @@ exportedLocalNames package name exports =
           globalNameModule global == name
         ]
 
-exportedScope :: Package -> ModuleExports -> [Extension] -> Module -> Scope
-exportedScope package exports extensions modu =
-  exportedScopeFor package exports extensions modu (moduleExports modu)
+exportedScope :: ModuleScopes -> Scope
+exportedScope scopes =
+  exportedScopeFor scopes (moduleExports (scopesModule scopes))
 
 -- | The identities and relationships of declarations in this module.
 -- Imports supply facts for record wildcard patterns, but do not become declarations.
 moduleDeclarationExports :: ModuleExports -> ModuleUnit -> Exports
 moduleDeclarationExports exports (ModuleUnit package extensions modu _ _) =
-  Exports (exportedScopeFor package exports extensions modu Nothing)
+  Exports (exportedScopeFor (moduleScopes package exports extensions modu) Nothing)
 
 -- | One export item, its entities, any complete module exports, and its
 -- errors. Module keys retain the source of an import alias.
@@ -465,17 +496,17 @@ data ResolvedExport = ResolvedExport
 -- scopes of all the modules of the unit are complete.
 resolveExportList :: ModuleExports -> ModuleUnit -> Maybe [ResolvedExport]
 resolveExportList exports (ModuleUnit package extensions modu _ _) =
+  resolveModuleExportList (moduleScopes package exports extensions modu)
+
+-- | 'resolveExportList' for a module with known scopes.
+resolveModuleExportList :: ModuleScopes -> Maybe [ResolvedExport]
+resolveModuleExportList scopes@ModuleScopes {scopesPackage = package, scopesExports = exports, scopesExtensions = extensions, scopesModule = modu, scopesTopLevel = visibleScope} =
   map resolve <$> moduleExports modu
   where
-    select = exportedScopeFor package exports extensions modu
+    select = exportedScopeFor scopes
     resolve spec =
       let scope = select (Just [spec])
        in ResolvedExport spec (Exports scope) (completeModules spec scope) (exportItemErrors spec)
-    -- The names of the module, unqualified and qualified by the name of the
-    -- module, and the imported names. Two different entities of one name
-    -- make a use of the name ambiguous.
-    (ownScope, imported) = ownAndImportedScopes package exports extensions modu
-    visibleScope = insertQualifiedModule (moduleKey modu) ownScope ownScope `combineScope` imported
     moduleQualifiers =
       Set.fromList
         ( moduleKey modu
@@ -579,8 +610,8 @@ resolvedExportTerm export name =
   let Exports scope = resolvedExportScope export
    in Map.lookup name (scopeTerms scope)
 
-exportedScopeFor :: Package -> ModuleExports -> [Extension] -> Module -> Maybe [ExportSpec] -> Scope
-exportedScopeFor package exports extensions modu =
+exportedScopeFor :: ModuleScopes -> Maybe [ExportSpec] -> Scope
+exportedScopeFor ModuleScopes {scopesModule = modu, scopesOwn = ownScope, scopesImported = imported, scopesTopLevel = topLevel, scopesImports = importScopes} =
   withExportedMethodClasses . withoutConflicts . \case
     Nothing -> withInstanceFamilies ownScope
     Just specs -> withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (List.foldl' unionScope emptyScope (map exportSpecScope specs))))
@@ -599,8 +630,9 @@ exportedScopeFor package exports extensions modu =
               (Set.fromList (Map.elems (scopeTerms scope)))
               `Map.difference` listedMethodClasses scope
         }
-    (ownScope, imported) = ownAndImportedScopes package exports extensions modu
-    availableScope = ownScope `combineScope` imported
+    -- The own names and the imported names. The top-level scope also has
+    -- the own names qualified by the name of the module.
+    availableScope = topLevel {scopeQualifiedModules = scopeQualifiedModules imported}
 
     -- A module without an export list exports the data family of each
     -- data instance that it declares, also when it imports the family, as
@@ -728,13 +760,10 @@ exportedScopeFor package exports extensions modu =
             (Map.findWithDefault emptyScope qualifier (scopeQualifiedModules availableScope))
             unqualifiedScopes
         )
-        [ reexportedModuleScope (importDeclScope importDecl) unqualifiedScopes
-        | importDecl <- moduleImports modu,
+        [ reexportedModuleScope importScope unqualifiedScopes
+        | ImportScope {importScopeDecl = importDecl, importScopeNames = importScope} <- importScopes,
           fromMaybe (importDeclModule importDecl) (importDeclAs importDecl) == qualifier
         ]
-
-    importDeclScope importDecl =
-      filterImportSpec (importDeclSpec importDecl) (lookupImport package exports importDecl)
 
     -- Each scope that gives names unqualified. Two imports can give one
     -- name: HsLua of hslua imports 'error' from the Prelude and from
@@ -743,8 +772,8 @@ exportedScopeFor package exports extensions modu =
     unqualifiedScopes =
       availableScope
         : ownScope
-        : [ importDeclScope importDecl
-          | importDecl <- moduleImports modu,
+        : [ importScope
+          | ImportScope {importScopeDecl = importDecl, importScopeNames = importScope} <- importScopes,
             not (importDeclQualified importDecl || importDeclQualifiedPost importDecl)
           ]
 
@@ -826,10 +855,8 @@ exportedScopeFor package exports extensions modu =
         Nothing -> []
         Just resolvedType ->
           [ hiddenTypeMembers (nameOccurrence name) full filtered
-          | importDecl <- moduleImports modu,
-            let full = lookupImport package exports importDecl,
+          | ImportScope {importScopeFull = full, importScopeNames = filtered} <- importScopes,
             Map.lookup (nameOccurrence name) (scopeTypes full) == Just resolvedType,
-            let filtered = filterImportSpec (importDeclSpec importDecl) full,
             Map.notMember (nameOccurrence name) (scopeTypes filtered)
           ]
 
@@ -1402,17 +1429,14 @@ dataConDeclRecordFields dataConDecl =
 -- module defines a builtin name.
 moduleScope :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> Scope
 moduleScope wired packageId exports extensions modu =
-  fst (moduleScopeWithTopLevel wired packageId exports extensions modu)
+  fst (moduleScopeWithTopLevel wired (moduleScopes packageId exports extensions modu))
 
 -- | The names in scope inside one module, as 'moduleScope' gives them, and
 -- the names of the declarations and the imports of the module only. The
 -- second scope does not have the builtin names.
-moduleScopeWithTopLevel :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> (Scope, Scope)
-moduleScopeWithTopLevel wired packageId exports extensions modu =
-  (withSyntaxScopes wired topLevel, topLevel)
-  where
-    topLevel = qualifiedOwnScope modu unqualifiedOwnScope `combineScope` imported
-    (unqualifiedOwnScope, imported) = ownAndImportedScopes packageId exports extensions modu
+moduleScopeWithTopLevel :: Scope -> ModuleScopes -> (Scope, Scope)
+moduleScopeWithTopLevel wired scopes =
+  (withSyntaxScopes wired (scopesTopLevel scopes), scopesTopLevel scopes)
 
 -- | The names in scope in the declaration groups of a module, as
 -- 'moduleScopeWithTopLevel' gives them. The argument gives the number of
@@ -1420,15 +1444,14 @@ moduleScopeWithTopLevel wired packageId exports extensions modu =
 -- imports and only the declarations of its own group and of the groups
 -- above it, as in GHC. Thus, a constructor that a later group declares
 -- does not make a name of an earlier group ambiguous.
-moduleGroupScopes :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> [Int] -> [(Scope, Scope)]
-moduleGroupScopes wired packageId exports extensions modu ends =
+moduleGroupScopes :: Scope -> ModuleScopes -> [Int] -> [(Scope, Scope)]
+moduleGroupScopes wired ModuleScopes {scopesPackage = package, scopesExtensions = extensions, scopesModule = modu, scopesImported = imported} ends =
   [ (withSyntaxScopes wired topLevel, topLevel)
   | end <- ends,
     let topLevel = qualifiedOwnScope modu (own end) `combineScope` imported
   ]
   where
-    imported = snd (ownAndImportedScopes packageId exports extensions modu)
-    own end = topLevelScopeAmong (moduleDecls modu) imported packageId extensions modu {moduleDecls = take end (moduleDecls modu)}
+    own end = topLevelScopeAmong (moduleDecls modu) imported package extensions modu {moduleDecls = take end (moduleDecls modu)}
 
 -- | A top-level scope with the names that the syntax and the builtins
 -- give.
@@ -1454,18 +1477,64 @@ implicitSyntaxScope :: Scope -> Scope
 implicitSyntaxScope wired =
   selectTerm ":" wired `unionScope` selectType "~" wired
 
--- | What a module's own declarations bind, and what its imports bring in.
+-- | The scopes that the imports and the declarations of one module make.
 --
--- The two come together because the own scope needs the imported one: a
--- record wildcard in a top-level pattern binding binds one name for each
--- field of the constructor, and the constructor can be an imported one.
--- Both callers need both scopes, and the imports are the expensive half.
-ownAndImportedScopes :: Package -> ModuleExports -> [Extension] -> Module -> (Scope, Scope)
-ownAndImportedScopes packageId exports extensions modu = (ownScope, imported)
+-- The exports of the module, its body, and its export list all need these
+-- scopes, and the imports are the expensive part. Thus, make them one time
+-- for each module. Each scope is lazy.
+data ModuleScopes = ModuleScopes
+  { scopesPackage :: !Package,
+    -- | The exports that the module can see.
+    scopesExports :: ModuleExports,
+    scopesExtensions :: [Extension],
+    scopesModule :: !Module,
+    -- | The names of each import declaration, in source order.
+    scopesImports :: [ImportScope],
+    -- | The names that the declarations of the module bind.
+    scopesOwn :: Scope,
+    -- | The names that all the imports give, with the implicit Prelude.
+    scopesImported :: Scope,
+    -- | The own names, unqualified and qualified by the name of the module,
+    -- and the imported names. Two different entities of one name make a use
+    -- of the name ambiguous.
+    scopesTopLevel :: Scope
+  }
+
+-- | The scopes of one import declaration.
+data ImportScope = ImportScope
+  { importScopeDecl :: !ImportDecl,
+    -- | All the exports of the module that the import names.
+    importScopeFull :: Scope,
+    -- | The names that the import list admits.
+    importScopeNames :: Scope
+  }
+
+-- | The scopes of a module against the exports that it can see.
+--
+-- The own scope needs the imported one: a record wildcard in a top-level
+-- pattern binding binds one name for each field of the constructor, and the
+-- constructor can be an imported one.
+moduleScopes :: Package -> ModuleExports -> [Extension] -> Module -> ModuleScopes
+moduleScopes package exports extensions modu =
+  ModuleScopes
+    { scopesPackage = package,
+      scopesExports = exports,
+      scopesExtensions = extensions,
+      scopesModule = modu,
+      scopesImports = imports,
+      scopesOwn = ownScope,
+      scopesImported = imported,
+      scopesTopLevel = qualifiedOwnScope modu ownScope `combineScope` imported
+    }
   where
-    imported = importedScope packageId exports modu `combineScope` implicitPrelude
-    ownScope = topLevelScope imported packageId extensions modu
-    preludeScope = lookupImportedModule packageId Nothing "Prelude" exports
+    imports =
+      [ ImportScope importDecl full (filterImportSpec (importDeclSpec importDecl) full)
+      | importDecl <- moduleImports modu,
+        let full = lookupImport package exports importDecl
+      ]
+    imported = importedScope imports `combineScope` implicitPrelude
+    ownScope = topLevelScope imported package extensions modu
+    preludeScope = lookupImportedModule package Nothing "Prelude" exports
     -- Implicit imports supply both unqualified names and the Prelude qualifier.
     -- Export lists must see the same imported names as module bodies.
     implicitPrelude
@@ -1484,11 +1553,11 @@ moduleImportsImplicitPrelude extensions modu =
   where
     explicitPreludeImport = any ((== "Prelude") . importDeclModule) (moduleImports modu)
 
-importedScope :: Package -> ModuleExports -> Module -> Scope
-importedScope packageId exports modu =
-  List.foldl' addImport emptyScope (moduleImports modu)
+importedScope :: [ImportScope] -> Scope
+importedScope =
+  List.foldl' addImport emptyScope
   where
-    addImport acc importDecl
+    addImport acc ImportScope {importScopeDecl = importDecl, importScopeNames = imported}
       | importDeclQualified importDecl || importDeclQualifiedPost importDecl =
           insertQualifiedModule qualifier imported acc
       | otherwise =
@@ -1497,7 +1566,6 @@ importedScope packageId exports modu =
       where
         originModule = importDeclModule importDecl
         qualifier = fromMaybe originModule (importDeclAs importDecl)
-        imported = filterImportSpec (importDeclSpec importDecl) (lookupImport packageId exports importDecl)
 
 lookupImportedModule :: Package -> Maybe Text -> Text -> ModuleExports -> Scope
 lookupImportedModule currentPackage requestedPackage moduleName' exports =
@@ -1848,8 +1916,39 @@ builtinTypeNames =
 -- | The names of the left scope shadow the names of the right scope. Use
 -- this for a local binder and for the scopes of lower priority, such as the
 -- builtin scope. Use 'combineScope' for imports and top-level declarations.
+--
+-- Most scopes on the left are the binders of a pattern or of a type. They
+-- have only terms and types, thus all the other facts are the facts of the
+-- right scope.
 unionScope :: Scope -> Scope -> Scope
-unionScope = mergeScopes shadowConflicts
+unionScope left right
+  | onlyNames left =
+      if Map.null (scopeTypes left)
+        then
+          if Map.null (scopeTerms left)
+            then right
+            else right {scopeTerms = terms, scopeTermConflicts = termConflicts}
+        else
+          if Map.null (scopeTerms left)
+            then right {scopeTypes = types, scopeTypeConflicts = typeConflicts}
+            else right {scopeTerms = terms, scopeTermConflicts = termConflicts, scopeTypes = types, scopeTypeConflicts = typeConflicts}
+  | otherwise = mergeScopes shadowConflicts left right
+  where
+    terms = scopeTerms left `Map.union` scopeTerms right
+    types = scopeTypes left `Map.union` scopeTypes right
+    termConflicts = shadowConflicts (scopeTerms left) (scopeTermConflicts left) (scopeTerms right) (scopeTermConflicts right)
+    typeConflicts = shadowConflicts (scopeTypes left) (scopeTypeConflicts left) (scopeTypes right) (scopeTypeConflicts right)
+
+-- | Whether a scope has no facts other than terms and types.
+onlyNames :: Scope -> Bool
+onlyNames scope =
+  Map.null (scopeConstructors scope)
+    && Map.null (scopeRecordFields scope)
+    && Map.null (scopeMethods scope)
+    && Map.null (scopeAssociatedTypes scope)
+    && Map.null (scopeFixities scope)
+    && Map.null (scopeQualifiedModules scope)
+    && Map.null (scopeMethodClasses scope)
 
 -- | The names of the two scopes are all in scope. When the two scopes give
 -- different entities to one name, a use of the name is ambiguous (Haskell
@@ -1861,18 +1960,26 @@ combineScope = mergeScopes candidateConflicts
 
 -- | The conflicts of a merge where the left names shadow the right names.
 shadowConflicts :: Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text (Set Entity)
-shadowConflicts leftEntries leftConflicts _ rightConflicts =
-  leftConflicts `Map.union` (rightConflicts `Map.withoutKeys` Map.keysSet leftEntries)
+shadowConflicts leftEntries leftConflicts _ rightConflicts
+  | Map.null rightConflicts = leftConflicts
+  | otherwise =
+      leftConflicts `Map.union` (rightConflicts `Map.withoutKeys` Map.keysSet leftEntries)
 
 -- | The conflicts of a merge where the names of both sides stay candidates.
 candidateConflicts :: Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text (Set Entity)
 candidateConflicts leftEntries leftConflicts rightEntries rightConflicts =
-  Map.filter ((> 1) . Set.size) (Map.intersectionWithKey shared leftEntries rightEntries)
+  Map.mergeWithKey shared (const Map.empty) (const Map.empty) leftEntries rightEntries
     `Map.union` leftConflicts
     `Map.union` rightConflicts
   where
-    shared name leftEntity rightEntity =
-      candidates leftConflicts name leftEntity `Set.union` candidates rightConflicts name rightEntity
+    noConflicts = Map.null leftConflicts && Map.null rightConflicts
+    -- Most shared names have the same entity on both sides, for example a
+    -- name that two imports both reexport.
+    shared name leftEntity rightEntity
+      | noConflicts && leftEntity == rightEntity = Nothing
+      | otherwise =
+          let entities = candidates leftConflicts name leftEntity `Set.union` candidates rightConflicts name rightEntity
+           in if Set.size entities > 1 then Just entities else Nothing
     candidates conflicts name entity = Map.findWithDefault (Set.singleton entity) name conflicts
 
 mergeScopes ::
@@ -1906,11 +2013,13 @@ mergeScopes conflicts left right =
     -- for the family but no type entry for it. If the two type entries are
     -- different types, the left scope shadows the right scope. Otherwise,
     -- keep the constructors of both scopes.
-    sameTypeConstructors name leftConstructors rightConstructors =
-      case (Map.lookup name (scopeTypes left), Map.lookup name (scopeTypes right)) of
-        (Just leftType, Just rightType)
-          | leftType /= rightType -> leftConstructors
-        _ -> List.nub (leftConstructors <> rightConstructors)
+    sameTypeConstructors name leftConstructors rightConstructors
+      | leftConstructors == rightConstructors = leftConstructors
+      | otherwise =
+          case (Map.lookup name (scopeTypes left), Map.lookup name (scopeTypes right)) of
+            (Just leftType, Just rightType)
+              | leftType /= rightType -> leftConstructors
+            _ -> List.nub (leftConstructors <> rightConstructors)
 
 -- | Add a term binder to the scope.
 --
@@ -1970,14 +2079,17 @@ withUniqueOccurrences scope =
 -- | The occurrence name of the text of a unique name from a splice, as
 -- the Template Haskell conversion makes it: @x#u<number>@.
 uniqueOccurrence :: Text -> Maybe Text
-uniqueOccurrence name =
-  case T.breakOnEnd "#u" name of
-    (prefix, number)
-      | T.length prefix > 2,
-        not (T.null number),
-        T.all isDigit number ->
-          Just (T.dropEnd 2 prefix)
-    _ -> Nothing
+uniqueOccurrence name
+  -- This runs for each binder, and almost no name ends in a digit.
+  | T.null name || not (isDigit (T.last name)) = Nothing
+  | otherwise =
+      case T.breakOnEnd "#u" name of
+        (prefix, number)
+          | T.length prefix > 2,
+            not (T.null number),
+            T.all isDigit number ->
+              Just (T.dropEnd 2 prefix)
+        _ -> Nothing
 
 insertType :: Text -> Entity -> Scope -> Scope
 insertType name resolved scope =

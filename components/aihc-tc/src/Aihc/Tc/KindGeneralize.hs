@@ -20,8 +20,6 @@ import Aihc.Tc.Kind (closedDataKind, quantifiableKind, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Types
 import Control.Monad (forM, void)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (get)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (nub)
@@ -80,7 +78,7 @@ generalizeMetasOfKinds excluded scope kindTypes = do
 reservedKindMetas :: TcM IntSet
 reservedKindMetas = do
   keys <- getComponentTyCons
-  state <- lift get
+  state <- getTcState
   let owned = Map.restrictKeys (tcsGlobalTyCons state) keys
   kinds <- mapM (zonkKind . typeSchemeBody . tciKindScheme) (Map.elems owned)
   pure (IntSet.fromList [key | Unique key <- concatMap collectMetaVars kinds])

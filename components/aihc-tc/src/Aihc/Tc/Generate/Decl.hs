@@ -181,8 +181,6 @@ import Aihc.Tc.Zonk (defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds
 import Aihc.Tc.Zonk qualified as Zonk
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (get, gets, modify')
 import Data.Char (isAlpha, isAlphaNum, isSpace, ord)
 import Data.Either (partitionEithers)
 import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
@@ -385,7 +383,7 @@ sccPolyKindOrigins resolvedModules' =
 -- declarations, the instances, the deriving clauses, and the signatures.
 tcModuleSccHeaders :: [ResolvedModule] -> TcM (GlobalStateKeys, GlobalStateKeys, [Map Entity CheckedSig], [Module])
 tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
-  initialKeys <- globalStateKeys <$> lift get
+  initialKeys <- globalStateKeys <$> getTcState
   -- Phase 1: register type constructor headers before expanding synonym
   -- bodies, then register value-level declarations against those expanded
   -- types. This permits forward references from synonyms to data types while
@@ -426,7 +424,7 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   -- are mutually visible and ordinary values can use them.
   defaultGlobalKindMetas initialKeys
   decideConstructorRepresentations (globalDataTypes initialKeys) (globalDataFamilyInstances initialKeys)
-  structuralKeys <- globalStateKeys <$> lift get
+  structuralKeys <- globalStateKeys <$> getTcState
   derivingAnnotated <- zipWithM (\extensions modu -> withModuleExtensions extensions (annotateModuleDerivingTc extensions modu)) moduleExtensions modules
   -- A derived Generic instance needs no context but declares the Rep
   -- equation of its datatype, which a default signature derived in the same
@@ -451,7 +449,7 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   -- types as they stand when the body pass reads them, and a kind
   -- meta-variable left open there reaches System FC.
   defaultGlobalKindMetas structuralKeys
-  derivedKeys <- globalStateKeys <$> lift get
+  derivedKeys <- globalStateKeys <$> getTcState
   -- Phase 2: collect type signatures and convert them to schemes.
   rawSigs <- mapM (collectUserSigs . moduleDecls) derivingFinalized
   schemes <- zipWithM (\extensions -> withModuleExtensions extensions . checkModuleSignatures extensions) moduleExtensions rawSigs
@@ -586,7 +584,7 @@ registerRoleAnnotations declaration = case peelDeclSourceSpan declaration of
         -- declaration needs. Thus it comes before the annotation is stored.
         dataType <- lookupDataType (tciTyCon constructor)
         forM_ dataType $ \dataInfo -> checkRoleAnnotation (tciName constructor) dataInfo roles
-        lift $ modify' $ \state ->
+        modifyTcState $ \state ->
           state
             { tcsDataTypes =
                 Map.adjust (\dataInfo -> dataInfo {dtiAnnotatedRoles = map annotatedParameterRole roles}) key (tcsDataTypes state),
@@ -945,11 +943,11 @@ defaultDeferredKindMetas = do
 -- component added. The interface gives these schemes to other modules.
 recordGlobalTermKindArguments :: GlobalStateKeys -> TcM ()
 recordGlobalTermKindArguments initialKeys = do
-  current <- lift (gets tcsGlobalTerms)
+  current <- getsTcState tcsGlobalTerms
   let previous = globalTerms initialKeys
   unless (Map.size current == Map.size previous) $ do
     recorded <- traverse recordBinder (Map.difference current previous)
-    lift (modify' (\state -> state {tcsGlobalTerms = Map.union recorded (tcsGlobalTerms state)}))
+    modifyTcState (\state -> state {tcsGlobalTerms = Map.union recorded (tcsGlobalTerms state)})
   where
     recordBinder binder =
       case binder of
@@ -959,7 +957,7 @@ recordGlobalTermKindArguments initialKeys = do
 -- | The type constructors this component declared itself.
 componentTyConKeys :: GlobalStateKeys -> TcM (Set.Set GlobalName)
 componentTyConKeys initialKeys = do
-  state <- lift get
+  state <- getTcState
   pure (Map.keysSet (Map.difference (tcsGlobalTyCons state) (globalTyCons initialKeys)))
 
 -- | Complete each type declaration group before its users constrain its kinds.
@@ -1088,7 +1086,7 @@ declarationTypeKeys declaration =
 -- | Generalize data, newtype, and synonym kinds in their module extension scope.
 generalizeDeclarationKinds :: [(Text, Text)] -> Set.Set GlobalName -> TcM ()
 generalizeDeclarationKinds polyKindOrigins keys = do
-  state <- lift get
+  state <- getTcState
   let constructors = Map.filter (\info -> tciFlavor info `elem` [DataTyCon, NewtypeTyCon, SynonymTyCon, ClassTyCon, TypeFamilyTyCon, DataFamilyTyCon] && (packageIdText (tyConPackageId (tciTyCon info)), tyConModuleName (tciTyCon info)) `elem` polyKindOrigins) (Map.restrictKeys (tcsGlobalTyCons state) keys)
   generalizedKinds <- traverse generalizeDataKindInfo constructors >>= traverse zonkSynonymBody
   -- A class parameter that the kind of a later parameter names, as the @f@
@@ -1113,7 +1111,7 @@ generalizeDeclarationKinds polyKindOrigins keys = do
   -- interface can hold them as facts that decode on demand.
   let updateClass constructor info = info {ciKindTyVars = case tciKindScheme constructor of ForAll variables _ _ -> filter ((`notElem` map tvUnique (ciTyVars info)) . tvUnique) variables}
       updateClasses classes' = Map.foldrWithKey (\key constructor -> Map.adjust (updateClass constructor) key) classes' generalized
-  lift $ modify' (\current -> current {tcsGlobalTyCons = generalized `Map.union` tcsGlobalTyCons current, tcsClasses = updateClasses (tcsClasses current)})
+  modifyTcState (\current -> current {tcsGlobalTyCons = generalized `Map.union` tcsGlobalTyCons current, tcsClasses = updateClasses (tcsClasses current)})
 
 -- | Zonk the stored body of a synonym after the kind generalization of its
 -- group. The body can use a kind variable of a parameter kind as a type.
@@ -1269,19 +1267,19 @@ defaultGlobalKindMetas initialKeys = do
   defaultMap globalTerms tcsGlobalTerms (\table state -> state {tcsGlobalTerms = table}) defaultBinderKinds
   defaultMap globalDataTypes tcsDataTypes (\table state -> state {tcsDataTypes = table}) defaultDataTypeKinds
   defaultMap globalClasses tcsClasses (\table state -> state {tcsClasses = table}) defaultClassKinds
-  currentInstances <- lift (gets tcsInstances)
+  currentInstances <- getsTcState tcsInstances
   let previousInstances = globalInstances initialKeys
   newInstances <- mapM defaultInstanceKinds (instanceEnvSince currentInstances previousInstances)
   let instances = foldr addInstanceEnv previousInstances newInstances
-  lift (modify' (\state -> state {tcsInstances = instances}))
+  modifyTcState (\state -> state {tcsInstances = instances})
   defaultMap globalDataFamilyInstances tcsDataFamilyInstances (\table state -> state {tcsDataFamilyInstances = table}) defaultDataFamilyInstanceKinds
   defaultMap globalTypeFamilyInstances tcsTypeFamilyInstances setTypeFamilyInstances defaultTypeFamilyInstanceKinds
   defaultMap globalPatSyns tcsPatSyns (\table state -> state {tcsPatSyns = table}) defaultPatSynKinds
   where
     defaultMap selectPrevious selectCurrent store transform = do
-      current <- lift (gets selectCurrent)
+      current <- getsTcState selectCurrent
       defaulted <- traverseNewMap selectPrevious transform current
-      lift (modify' (store defaulted))
+      modifyTcState (store defaulted)
     -- Only the entries that this component added need defaulting. Restrict
     -- the walk to them before the traversal.
     -- A table only ever gains entries, so one of the same size as the
@@ -2092,7 +2090,7 @@ checkPrimitiveImportType sourceSpan key declaredType = do
 -- interface of the module carries it.
 registerForeignImport :: Entity -> TcForeignImportInfo -> TcM ()
 registerForeignImport key info =
-  lift $ modify' $ \state -> state {tcsForeignImports = Map.insert key info (tcsForeignImports state)}
+  modifyTcState $ \state -> state {tcsForeignImports = Map.insert key info (tcsForeignImports state)}
 
 -- | The safety mark of a foreign import. A missing mark is safe.
 foreignSafetyMark :: Maybe ForeignSafety -> TcForeignSafety
@@ -5893,13 +5891,13 @@ typeSuffix kinds ty =
 allocateInstanceDictName :: (Text, Text) -> Text -> [TcType] -> TcM Text
 allocateInstanceDictName origin className headTys = do
   kinds <- getKinds
-  instances <- getInstances
+  instances <- getModuleInstances origin
   -- A boot instance keeps its name for the real instance with the same
   -- head. Another instance must not take the name before the real one:
   -- @instance C String@ before @instance C a => C [a]@ has the same short
   -- name. An importer of the boot file uses the name of the boot instance.
   bootInstances <- getBootInstances
-  let taken = Set.fromList [iiDictName info | info <- instances <> bootInstances, iiDictOrigin info == origin]
+  let taken = Set.fromList (map iiDictName (instances <> filter ((== origin) . iiDictOrigin) bootInstances))
       shortName = instanceDictName kinds className headTys
       modules = nub (mapMaybe typeConstructorModule headTys)
       qualifiedName = shortName <> T.concat (map ("$" <>) modules)
@@ -5914,10 +5912,9 @@ allocateInstanceDictName origin className headTys = do
 
 lookupInstanceDictName :: (Text, Text) -> TyCon -> [TcType] -> TcM Text
 lookupInstanceDictName origin classTyCon headTys = do
-  instances <- getInstances
+  instances <- getModuleInstances origin
   let matches info =
-        iiDictOrigin info == origin
-          && instanceIsForClass classTyCon info
+        instanceIsForClass classTyCon info
           -- Both directions preserve type structure and permit fresh type variables.
           && isJust (matchTypes (iiHead info) headTys)
           && isJust (matchTypes headTys (iiHead info))
@@ -5947,8 +5944,8 @@ lookupInstanceDictName origin classTyCon headTys = do
 bootInstanceDictName :: (Text, Text) -> TyCon -> [TcType] -> TcM (Maybe Text)
 bootInstanceDictName origin classTyCon headTys = do
   bootInstances <- getBootInstances
-  instances <- getInstances
-  let taken = Set.fromList [iiDictName info | info <- instances, iiDictOrigin info == origin]
+  instances <- getModuleInstances origin
+  let taken = Set.fromList (map iiDictName instances)
       matches info =
         iiDictOrigin info == origin
           && instanceIsForClass classTyCon info

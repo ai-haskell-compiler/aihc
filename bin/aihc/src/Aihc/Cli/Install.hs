@@ -3629,14 +3629,26 @@ partitionParsedModules graph shared build dependencies parsed = do
       -- The units of all the dependencies. The map is shared: a union for
       -- each imported module of each unit was 5% of a --no-code install.
       dependencyUnitMap = Map.unions (map dependencyUnits dependencies)
+      -- The units of each dependency and of the packages below it, each
+      -- once. The list is empty when the store has all these packages.
+      closureRuntimes =
+        Map.fromList
+          [ (packageId (dependencyPackage dependency), Map.elems (Map.fromList [(runtimeTypeTask runtime, runtime) | runtime <- Map.elems (dependencyUnits dependency)]))
+          | dependency <- dependencies
+          ]
       -- The units of the dependencies that hold the modules the unit
       -- imports, as the provider finds them.
+      --
+      -- A module of a store package has no unit, but its facts can refer to
+      -- the facts of a package below it that compiles in this graph. The
+      -- store does not tell which modules these are. Thus the unit waits
+      -- for each unit below the store package.
       importedRuntimes unit =
-        [ runtime
-        | key <- externalModuleKeys provider resolvePackage (map sourceName (sourceUnitSources unit)) (unitDependencies unit),
-          let origin = providerModuleOrigin provider key,
-          Just runtime <- [Map.lookup origin dependencyUnitMap]
-        ]
+        let keys = externalModuleKeys provider resolvePackage (map sourceName (sourceUnitSources unit)) (unitDependencies unit)
+            found = [(key, Map.lookup (providerModuleOrigin provider key) dependencyUnitMap) | key <- keys]
+            storePackages = Set.fromList [packageId (moduleKeyPackage key) | (key, Nothing) <- found]
+         in [runtime | (_, Just runtime) <- found]
+              <> concat [Map.findWithDefault [] package closureRuntimes | package <- Set.toList storePackages]
       unitDependencies unit = nub (concatMap sourceDependencies (sourceUnitSources unit) <> map (Nothing,) wiredInterfaceModules)
       -- The type-check task of a unit says that the package compiles, and
       -- the last task of a unit reports its modules as compiled.
@@ -4013,11 +4025,20 @@ sdkEnvironment = do
 
 -- | The part of the configuration that changes what a package is: the
 -- compiler, the target, the optimization level, whether the package stops
--- at System FC, and whether its array primitives check their bounds. Flags
--- that add or drop outputs, such as @--keep-core@, or that only check,
--- such as @--lint@, are recorded in the manifest instead.
+-- at System FC, whether its array primitives check their bounds, and
+-- whether its heap objects have era words. Flags that add or drop outputs,
+-- such as @--keep-core@, or that only check, such as @--lint@, are
+-- recorded in the manifest instead.
 packageOptionsKey :: ModuleCompileConfig -> String
-packageOptionsKey config = stableHash (compilerKeyParts config <> optimizationKeyParts config <> ltoKeyParts config <> checkPrimBoundsKeyParts config <> codeModelKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config <> flatKeyParts config)
+packageOptionsKey config = stableHash (compilerKeyParts config <> optimizationKeyParts config <> ltoKeyParts config <> checkPrimBoundsKeyParts config <> codeModelKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config <> flatKeyParts config <> profileKeyParts config)
+
+-- | The key part of a @--profile@ build. Each heap object of such a build
+-- has one more word, its era word, and the runtime reserves the space for
+-- it. Thus a package of a profile build and a package of a different build
+-- cannot be in one program, and they need two store entries. A build
+-- without the flag adds nothing, so its keys stay the same.
+profileKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
+profileKeyParts config = ["profile" | compileProfile config]
 
 -- | The key part of a build that writes the flat source text. The build
 -- must parse and expand each module, so a store entry or a cached unit of
@@ -4469,7 +4490,8 @@ sourceModuleUnitsWithReexports ownName reexports parsedSources = withBelow (zipW
     componentDependencies = Map.fromList [(index, dependenciesFor component) | (index, component) <- zip [0 ..] components]
     componentLabel component = minimum (map sourceName component)
     orderedIndices = canonicalTopologicalOrder components componentDependencies componentLabel
-    orderedComponents = [components !! index | index <- orderedIndices]
+    componentTable = IntMap.fromDistinctAscList (zip [0 ..] components)
+    orderedComponents = [componentTable IntMap.! index | index <- orderedIndices]
     orderedIdByOldIndex = Map.fromList [(oldIndex, UnitId order) | (order, oldIndex) <- zip [0 ..] orderedIndices]
     makeUnit order component =
       let oldIndex =
@@ -4489,22 +4511,30 @@ sourceModuleUnitsWithReexports ownName reexports parsedSources = withBelow (zipW
                   ]
             }
 
+-- | The components in dependency order. Of the components that are ready,
+-- the one with the smallest label comes first. Each component waits for a
+-- number of components, and it is ready when that number is zero.
 canonicalTopologicalOrder :: [[SourceModule]] -> Map.Map Int [Int] -> ([SourceModule] -> Text) -> [Int]
-canonicalTopologicalOrder components dependencies label = go Set.empty []
+canonicalTopologicalOrder components dependencies label = go initialWaits initialReady 0 []
   where
     componentCount = length components
-    go complete ordered
-      | Set.size complete == componentCount = reverse ordered
-      | otherwise =
-          case sortOn
-            (label . (components !!))
-            [ index
-            | index <- [0 .. componentCount - 1],
-              index `Set.notMember` complete,
-              all (`Set.member` complete) (Map.findWithDefault [] index dependencies)
-            ] of
-            [] -> error "source component graph is cyclic"
-            index : _ -> go (Set.insert index complete) (index : ordered)
+    labels = IntMap.fromDistinctAscList (zip [0 ..] (map label components))
+    entry index = (labels IntMap.! index, index)
+    edges = [(index, nub (Map.findWithDefault [] index dependencies)) | index <- [0 .. componentCount - 1]]
+    initialWaits = IntMap.fromDistinctAscList [(index, length below) | (index, below) <- edges]
+    dependents = IntMap.fromListWith (<>) [(below, [index]) | (index, belows) <- edges, below <- belows]
+    initialReady = Set.fromList [entry index | (index, []) <- edges]
+    go waits ready done ordered =
+      case Set.minView ready of
+        Nothing
+          | done == componentCount -> reverse ordered
+          | otherwise -> error "source component graph is cyclic"
+        Just ((_, index), rest) ->
+          let (waits', ready') = foldl' release (waits, rest) (IntMap.findWithDefault [] index dependents)
+           in go waits' ready' (done + 1 :: Int) (index : ordered)
+    release (waits, ready) index =
+      let count = waits IntMap.! index - 1
+       in (IntMap.insert index count waits, if count == 0 then Set.insert (entry index) ready else ready)
 
 renderResolveErrors :: DiagnosticSourceMap -> [ResolveError] -> String
 renderResolveErrors sourceLines errors =
@@ -7051,7 +7081,7 @@ removeFileIfPresent path = do
 -- then get the define of 'Lower.heapErasCArguments', and the Lir sources
 -- get the constant of 'Lower.heapErasRuntimeUnit'. Only the runtime reads
 -- them. The store keeps the packages of such a build apart, because the
--- archive key has the profile.
+-- name of the store entry has the profile: see 'profileKeyParts'.
 compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
 compilePackageCFiles target level lto heapEras headerDirectory verbose packageRoot storePath info
   | null (HackageCabal.cCompileSources info) && null (HackageCabal.cCompileCxxSources info) && null (HackageCabal.cCompileAsmSources info) && null (HackageCabal.cCompileLirSources info) = pure []

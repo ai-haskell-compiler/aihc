@@ -63,8 +63,6 @@ import Aihc.Tc.Zonk (defaultPredKinds, defaultTyVarKinds, defaultTypeKinds, zonk
 import Control.Applicative ((<|>))
 import Control.DeepSeq (rnf)
 import Control.Monad (mfilter, zipWithM, (>=>))
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (gets)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe)
 import Data.Set qualified as Set
@@ -403,10 +401,10 @@ recordKindArguments expected ty
     -- result kind. Thus the check looks up only the type constructors
     -- with kind variables.
     record = do
-      polymorphic <- lift (gets (flip stateKindPolymorphicTyCon))
+      polymorphic <- getsTcState (flip stateKindPolymorphicTyCon)
       if typeHasOpenResultKind polymorphic ty
         then do
-          globals <- lift (gets (flip stateTyCon))
+          globals <- getsTcState (flip stateTyCon)
           kinds <- getKinds
           recordKindArgumentsIn kinds globals polymorphic expected ty
         else pure ty

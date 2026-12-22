@@ -205,7 +205,7 @@ pipelineExamplesParser =
 frontendParser :: Parser FrontendOptions
 frontendParser =
   FrontendOptions
-    <$> some
+    <$> many
       ( strArgument
           ( metavar "PACKAGE..."
               <> help "A package directory or a versioned Hackage package (NAME-VERSION), processed in order; each is checked against the ones before it, and the core libraries are not added"
@@ -223,6 +223,31 @@ frontendParser =
     <*> switch
       ( long "verbose"
           <> help "Print what each phase does"
+      )
+    <*> optional
+      ( strOption
+          ( long "corpus"
+              <> metavar "DIR"
+              <> help "Also process the packages of DIR/plan.tsv, the output of 'aihc plan'. The source of each package is in DIR/NAME-VERSION, for example from 'aihc flatten'. A package that fails does not stop the run"
+          )
+      )
+    <*> switch
+      ( long "resolve-only"
+          <> help "Stop after name resolution"
+      )
+    <*> option
+      auto
+      ( long "iterations"
+          <> metavar "N"
+          <> value 1
+          <> help "Resolve and type check each package N times, and give the minimum times (default: 1)"
+      )
+    <*> option
+      auto
+      ( long "slowest"
+          <> metavar "N"
+          <> value 0
+          <> help "Print the N units that take the longest time in the last phase: the type check, or name resolution with --resolve-only"
       )
     <*> optional
       ( option

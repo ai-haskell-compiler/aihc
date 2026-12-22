@@ -67,8 +67,6 @@ import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, when)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (get, put)
 import Data.List (find, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -609,13 +607,13 @@ batchInstances environment owner =
 -- no evidence, keeps no instance, and reports no error.
 solvesWithoutResidue :: [InstanceInfo] -> Pred -> TcM Bool
 solvesWithoutResidue extraInstances predicate = do
-  saved <- lift get
+  saved <- getTcState
   mapM_ addInstance extraInstances
   errorsBefore <- currentErrorCount
   evidence <- freshEvVar
   result <- solveConstraints [mkWantedCt predicate evidence (InstOrigin "deriving") Nothing]
   errorsAfter <- currentErrorCount
-  lift (put saved)
+  putTcState saved
   pure (null (srResidual result) && null (inertDicts (srInerts result)) && errorsAfter == errorsBefore)
 
 -- | Simplify each predicate and concatenate the contexts, stopping at the
@@ -746,7 +744,7 @@ improveContextVariables :: InstanceInfo -> Map Unique TcType -> TcM [Pred]
 improveContextVariables instanceInfo substitution
   | null unbound = pure context
   | otherwise = do
-      saved <- lift get
+      saved <- getTcState
       metas <- mapM (freshMetaTvOfKind . applySubst substitution . tvKind) unbound
       let withMetas = Map.fromList (zip (map tvUnique unbound) metas) `Map.union` substitution
           wanteds = map (applySubstPred withMetas) (iiContext instanceInfo)
@@ -756,7 +754,7 @@ improveContextVariables instanceInfo substitution
             when (changed && rounds > (1 :: Int)) (improve (rounds - 1))
       improve improvementRounds
       solved <- mapM zonkType metas
-      lift (put saved)
+      putTcState saved
       let determined =
             Map.fromList
               [ (tvUnique variable, ty)

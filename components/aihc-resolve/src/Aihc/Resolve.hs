@@ -134,6 +134,8 @@ data PreparedUnit = PreparedUnit
     -- has priority over a module of a dependency with the same key. They
     -- also include the boot scopes that the SOURCE imports of the unit see.
     preparedVisibleExports :: ModuleExports,
+    -- | The scopes of each module, in the order of the modules.
+    preparedModuleScopes :: [ModuleScopes],
     -- | Whether the resolution finds warnings. See 'withResolveWarnings'.
     preparedWarnings :: Bool
   }
@@ -149,7 +151,7 @@ prepareUnit dependencyExports = prepareUnitWithBoots dependencyExports []
 -- module. The real module can be in this unit or in a dependency.
 prepareUnitWithBoots :: ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
 prepareUnitWithBoots dependencyExports boots modules =
-  preparedWith id dependencyExports boots modules (collectUnitExports dependencyExports modules boots)
+  preparedWith id dependencyExports boots modules (collectUnitScopes dependencyExports modules boots)
 
 -- | Prepare a unit whose package also gives other names to some of its
 -- modules. The function adds these aliases to a map of exports. The
@@ -158,19 +160,22 @@ prepareUnitWithBoots dependencyExports boots modules =
 -- include the aliases. The boot files are as in 'prepareUnitWithBoots'.
 prepareUnitWithAliases :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
 prepareUnitWithAliases aliases dependencyExports boots modules =
-  preparedWith aliases dependencyExports boots modules (close (mempty, Map.empty))
+  preparedWith aliases dependencyExports boots modules (close mempty Map.empty)
   where
-    close previous@(previousOwn, _) =
-      let next = collectUnitExports (aliases (previousOwn <> dependencyExports)) modules boots
-       in if next == previous then next else close next
+    close previousOwn previousBoots =
+      let next = collectUnitScopes (aliases (previousOwn <> dependencyExports)) modules boots
+       in if unitExports next == previousOwn && unitBootScopes next == previousBoots
+            then next
+            else close (unitExports next) (unitBootScopes next)
 
-preparedWith :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> (ModuleExports, Map.Map ModuleKey Scope) -> PreparedUnit
-preparedWith aliases dependencyExports boots modules (ownExports, bootScopes) =
+preparedWith :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> UnitExports -> PreparedUnit
+preparedWith aliases dependencyExports boots modules UnitExports {unitExports = ownExports, unitBootScopes = bootScopes, unitModuleScopes = scopes} =
   PreparedUnit
     { preparedModules = modules,
       preparedBoots = boots,
       preparedOwnExports = ownExports,
       preparedVisibleExports = bootScopesOnly bootScopes <> aliases (ownExports <> dependencyExports),
+      preparedModuleScopes = scopes,
       preparedWarnings = False
     }
 
@@ -198,7 +203,18 @@ builtinTermName name (Builtins scope) =
 -- only for a change that keeps the top-level declarations and the export
 -- lists of the modules, such as a change to the expressions of quotes.
 mapPreparedModules :: (ModuleUnit -> ModuleUnit) -> PreparedUnit -> PreparedUnit
-mapPreparedModules change prepared = prepared {preparedModules = map change (preparedModules prepared)}
+mapPreparedModules change prepared =
+  prepared
+    { preparedModules = modules,
+      preparedModuleScopes = map (unitScopes (preparedVisibleExports prepared)) modules
+    }
+  where
+    modules = map change (preparedModules prepared)
+
+-- | The scopes of a module against the exports that it can see.
+unitScopes :: ModuleExports -> ModuleUnit -> ModuleScopes
+unitScopes exports unit =
+  moduleScopes (moduleUnitPackage unit) exports (moduleUnitExtensions unit) (moduleUnitAst unit)
 
 -- | Resolve a prepared unit against the scopes its modules can see: what
 -- the unit's own modules export, on top of what its dependencies export.
@@ -219,7 +235,7 @@ mapPreparedModules change prepared = prepared {preparedModules = map change (pre
 -- an "unbound" error that hides the cause.
 resolvePreparedUnit :: Builtins -> PreparedUnit -> Either ResolveFailure ResolvedUnit
 resolvePreparedUnit builtinScope prepared =
-  resolveUnit (preparedWarnings prepared) builtinScope (preparedVisibleExports prepared) (preparedBoots prepared) (preparedModules prepared)
+  resolveUnit (preparedWarnings prepared) builtinScope (preparedVisibleExports prepared) (preparedBoots prepared) (zip (preparedModules prepared) (preparedModuleScopes prepared))
 
 -- | The key of a resolved module: its package and its name.
 resolvedModuleKey :: ResolvedModule -> ModuleKey
@@ -242,12 +258,13 @@ selectResolvedModules keys unit =
 -- Thus their declarations name the entities of the real modules. A module
 -- of the unit with a boot file must export each name of the boot file.
 -- The boot files give no warnings.
-resolveUnit :: Bool -> Builtins -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> Either ResolveFailure ResolvedUnit
-resolveUnit findWarnings (Builtins builtinScope) exports bootUnits packageModules
+resolveUnit :: Bool -> Builtins -> ModuleExports -> [ModuleUnit] -> [(ModuleUnit, ModuleScopes)] -> Either ResolveFailure ResolvedUnit
+resolveUnit findWarnings (Builtins builtinScope) exports bootUnits scopedModules
   | not (null spliceErrors) = Left (ResolveFailure spliceErrors spliceModules)
   | null errors = Right (ResolvedUnit modules boots)
   | otherwise = Left (ResolveFailure errors modules)
   where
+    packageModules = map fst scopedModules
     spliceChecks = map (topLevelSpliceErrors . moduleUnitAst) packageModules
     spliceErrors = concatMap fst spliceChecks
     spliceModules =
@@ -255,10 +272,10 @@ resolveUnit findWarnings (Builtins builtinScope) exports bootUnits packageModule
         (\unit (_, modu) -> ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu [] [])
         packageModules
         spliceChecks
-    step warnings currentNextLocal unit =
-      resolveModule warnings builtinScope (moduleUnitPackage unit) exports (moduleUnitExtensions unit) (moduleUnitSpliceUses unit) (moduleUnitGroupStarts unit) currentNextLocal (moduleUnitAst unit)
-    (nextLocal, resolved) = mapAccumL (step findWarnings) 0 packageModules
-    (_, resolvedBootUnits) = mapAccumL (step False) nextLocal (map withoutBootBodies bootUnits)
+    step warnings currentNextLocal (unit, scopes) =
+      resolveModule warnings builtinScope (moduleUnitPackage unit) exports (moduleUnitExtensions unit) (moduleUnitSpliceUses unit) (moduleUnitGroupStarts unit) currentNextLocal scopes (moduleUnitAst unit)
+    (nextLocal, resolved) = mapAccumL (step findWarnings) 0 scopedModules
+    (_, resolvedBootUnits) = mapAccumL (step False) nextLocal [(unit, unitScopes exports unit) | unit <- map withoutBootBodies bootUnits]
     errors =
       concatMap (\(moduleErrors, _, _, _) -> moduleErrors) resolved
         <> concatMap (\(moduleErrors, _, _, _) -> moduleErrors) resolvedBootUnits
@@ -412,15 +429,15 @@ ownPackageImport exports unit importDecl =
         <> [entry | isSourceImport importDecl, entry <- matchingBootEntries (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports]
     )
 
-resolveModule :: Bool -> Scope -> Package -> ModuleExports -> [Extension] -> Set.Set GlobalName -> [Int] -> Int -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning]))
-resolveModule findWarnings builtinScope package exports extensions spliceUses groupStarts nextLocal modu =
+resolveModule :: Bool -> Scope -> Package -> ModuleExports -> [Extension] -> Set.Set GlobalName -> [Int] -> Int -> ModuleScopes -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning]))
+resolveModule findWarnings builtinScope package exports extensions spliceUses groupStarts nextLocal scopes modu =
   let (imports', importErrors) = resolveModuleImports package exports (moduleImports modu)
-      (scope, topLevelScope) = moduleScopeWithTopLevel builtinScope package exports extensions modu
+      (scope, topLevelScope) = moduleScopeWithTopLevel builtinScope scopes
       -- Each declaration group, with the number of its declarations and
       -- its scope. The last group sees all the declarations.
       groupSizes = declarationGroupSizes groupStarts (length (moduleDecls modu))
       groupScopes =
-        zip groupSizes (moduleGroupScopes builtinScope package exports extensions modu (init (drop 1 (scanl (+) 0 groupSizes))) <> [(scope, topLevelScope)])
+        zip groupSizes (moduleGroupScopes builtinScope scopes (init (drop 1 (scanl (+) 0 groupSizes))) <> [(scope, topLevelScope)])
       info =
         (moduleInfo builtinScope extensions modu)
           { moduleInfoWarnings = findWarnings,
@@ -438,7 +455,7 @@ resolveModule findWarnings builtinScope package exports extensions spliceUses gr
         | visibleScope <- scope : Map.elems (scopeQualifiedModules scope),
           EntityGlobal global <- Map.elems (scopeTerms visibleScope)
         ]
-      resolvedExports = resolveExportList exports (ModuleUnit package extensions modu spliceUses groupStarts)
+      resolvedExports = resolveModuleExportList scopes
       exportErrors = maybe [] (concatMap resolvedExportErrors) resolvedExports
       resolvedTree = resolveModuleHeadMembers resolvedExports (resolvedModuleTree modu imports' decls')
       warnings

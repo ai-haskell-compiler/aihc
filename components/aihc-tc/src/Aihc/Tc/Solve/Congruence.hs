@@ -24,8 +24,6 @@ import Aihc.Tc.Types hiding (typeShape)
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, when)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (get)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
 import Data.List qualified as List
@@ -93,7 +91,7 @@ proveFromEqualitiesDirect written left right
   | sameType left right = pure (Just (Refl (reflexiveWitness left right)))
   | null written = pure Nothing
   | otherwise = do
-      state <- lift get
+      state <- getTcState
       family <- isTypeFamilyTyCon
       let rigid tyCon = case tciFlavor <$> stateTyCon (tyConKey tyCon) state of
             Just DataTyCon -> True
@@ -152,26 +150,55 @@ proveFromEqualitiesDirect written left right
       case connectedProof closed closedComponents left right of
         Just proof -> pure (Just proof)
         Nothing -> do
-          (expandedVertices, expandedClosed, expandedProof) <- expand context expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed closedComponents
-          case expandedProof of
+          given <- givenClosure context graph
+          case given >>= \closure -> connectedProof (givenClosureGraph closure) (givenClosureComponents closure) left right of
             Just proof -> pure (Just proof)
-            Nothing
-              | null kindRewrites -> pure Nothing
-              | otherwise -> do
-                  -- A kind argument can also be equal by a kind equality
-                  -- of the givens, which has no evidence (see
-                  -- 'givenKindProof'). The closure tries this rule only
-                  -- when all other rules fail. A proof that a projection
-                  -- of a given gives must take precedence, because the
-                  -- System FC lint checks the kinds of its endpoints.
-                  --
-                  -- The rewrite uses the equalities that
-                  -- 'Aihc.Tc.Kind.refineGivenKind' uses: a given equality
-                  -- of kind variables, as @k ~ (a -> r)@ of a GADT match,
-                  -- also equates two kinds.
-                  let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindRewrites))
-                  lenientClosed <- closeWithProjections lenient expandedVertices expandedClosed
-                  pure (connectedProof lenientClosed (components lenientClosed) left right)
+            Nothing -> expandFor context vertices closed closedComponents kindRewrites kinds kindEnv
+    -- The closure of the givens alone, with the family reductions of their
+    -- subterms. Each edge of it is a proof from the givens, thus it can
+    -- prove each wanted that it connects. The solver proves many wanteds
+    -- from one set of givens, and the current declaration keeps the
+    -- closure for the next wanted. Without it, each wanted reduced and
+    -- closed the givens again. In @harpie@, the matcher of the pattern
+    -- synonym @(:<)@ has 20 given equalities, and their reductions give
+    -- about 1000 vertices. Givens with meta variables can change, thus
+    -- they get no closure.
+    givenClosure context graph
+      | any typeMentionsMeta (concat [[a, b] | (a, b, _) <- equalities]) = pure Nothing
+      | otherwise = do
+          known <- lookupGivenClosure equalities
+          case known of
+            Just closure -> pure (Just closure)
+            Nothing -> do
+              let vertices = Map.elems (Map.unions (map subterms (concat [[a, b] | (a, b, _) <- equalities])))
+              closed <- closeWithProjections context vertices graph
+              (_, expandedClosed, expandedComponents, _) <- expand context Nothing expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed (components closed)
+              let closure = GivenClosure expandedClosed expandedComponents
+              recordGivenClosure equalities closure
+              pure (Just closure)
+    -- The closure for one wanted, with the family reductions of its
+    -- vertices.
+    expandFor context vertices closed closedComponents kindRewrites kinds kindEnv = do
+      (expandedVertices, expandedClosed, _, expandedProof) <- expand context (Just (left, right)) expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed closedComponents
+      case expandedProof of
+        Just proof -> pure (Just proof)
+        Nothing
+          | null kindRewrites -> pure Nothing
+          | otherwise -> do
+              -- A kind argument can also be equal by a kind equality
+              -- of the givens, which has no evidence (see
+              -- 'givenKindProof'). The closure tries this rule only
+              -- when all other rules fail. A proof that a projection
+              -- of a given gives must take precedence, because the
+              -- System FC lint checks the kinds of its endpoints.
+              --
+              -- The rewrite uses the equalities that
+              -- 'Aihc.Tc.Kind.refineGivenKind' uses: a given equality
+              -- of kind variables, as @k ~ (a -> r)@ of a GADT match,
+              -- also equates two kinds.
+              let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindRewrites))
+              lenientClosed <- closeWithProjections lenient expandedVertices expandedClosed
+              pure (connectedProof lenientClosed (components lenientClosed) left right)
     -- Add the family reductions of the vertices to the closed graph, and
     -- close it again.
     --
@@ -188,8 +215,10 @@ proveFromEqualitiesDirect written left right
     -- reduction. Only then does @PackingByStrip lowerC upperC measC pack@
     -- reduce. Thus the expansion starts again while it finds a new
     -- variable that is equal to a type without a family, up to
-    -- 'expansionRounds' times.
-    expand context rounds previous initial vertices closed closedComponents = do
+    -- 'expansionRounds' times. The expansion stops early when it connects
+    -- the target, if there is one. The result has the components of the
+    -- graph and the proof of the target.
+    expand context target rounds previous initial vertices closed closedComponents = do
       family <- isTypeFamilyTyCon
       let rootOf ty = fst <$> Map.lookup (typeShape ty) closedComponents
           -- The vertices that are not variables, by the roots of their
@@ -208,6 +237,14 @@ proveFromEqualitiesDirect written left right
           -- type is sufficient. Otherwise, the rules go only to the types of
           -- the first expansion. Each expansion adds new reduced forms, and
           -- a rule to each of them made the rules grow fast.
+          --
+          -- Two such types can have the same size, but different kind
+          -- arguments. The GADT matches of @handle@ in @lsp@ give @m ~
+          -- 'Custom \@CS \@t s@ and @t ~ 'Not@. Then @m@ is also equal to
+          -- @'Custom \@CS \@'Not s@. Only the second type lets @Handler
+          -- \@CS \@t m@ reduce, because the rewrite of @m@ does not change
+          -- the kind arguments. Thus the rule goes to the type with the
+          -- fewest type variables, kind arguments included.
           stated = Set.fromList (concat [[(typeShape a, typeShape b), (typeShape b, typeShape a)] | (a, b, _) <- equalities])
           equalTypes =
             [ (variable, equal, plain)
@@ -225,7 +262,7 @@ proveFromEqualitiesDirect written left right
             | (variable, equal, plain) <- equalTypes,
               (other, proof) <- case plain of
                 [] -> [candidate | candidate@(other, _) <- equal, Set.member (typeShape other) initial]
-                _ -> [List.minimumBy (comparing (Map.size . subterms . fst)) plain],
+                _ -> [List.minimumBy (comparing (\(other, _) -> (Map.size (subterms other), length (typeVariableUniques other)))) plain],
               not (Set.member (typeShape variable, typeShape other) stated)
             ]
           -- The variables that are equal to a type without a family. Only
@@ -236,7 +273,7 @@ proveFromEqualitiesDirect written left right
             TcTyVar _ -> True
             _ -> False
       if rounds <= 0 || maybe False (plainVariables `Set.isSubsetOf`) previous
-        then pure (vertices, closed, Nothing)
+        then pure (vertices, closed, closedComponents, Nothing)
         else do
           -- The reductions of a subterm depend only on the rules and the
           -- subterm. Without meta variables, they are the same for each
@@ -247,11 +284,18 @@ proveFromEqualitiesDirect written left right
           -- A later expansion can give a new reduction only to a vertex
           -- that mentions a new variable of 'plainVariables'. The graph
           -- has the reductions of the other vertices already.
+          --
+          -- A later expansion also searches only the vertices of the
+          -- givens and of the wanted, not the reduced forms that an
+          -- earlier expansion added. A cycle of givens such as @s ~ Eval
+          -- (IncAt 0 st)@ and @st ~ Eval (SetDims ds ls s)@ of @harpie@
+          -- gives many large reduced forms. The search of each of them
+          -- gave more and larger forms, and the type check did not stop.
           let searched = case previous of
                 Nothing -> vertices
                 Just before ->
                   let new = plainVariables `Set.difference` before
-                   in [vertex | vertex <- vertices, any (`Set.member` new) (Map.keys (subterms vertex))]
+                   in [vertex | vertex <- vertices, Set.member (typeShape vertex) initial, any (`Set.member` new) (Map.keys (subterms vertex))]
               missing = [vertex | vertex <- searched, not (Map.member vertex known)]
           found <-
             if null missing
@@ -266,9 +310,9 @@ proveFromEqualitiesDirect written left right
               expandedVertices = Map.elems (Map.unions (map subterms (vertices <> concat [[a, b] | (a, b, _) <- reductions])))
           expandedClosed <- closeWithProjections context expandedVertices expanded
           let expandedComponents = components expandedClosed
-          case connectedProof expandedClosed expandedComponents left right of
-            Just proof -> pure (expandedVertices, expandedClosed, Just proof)
-            Nothing -> expand context (rounds - 1) (Just plainVariables) initial expandedVertices expandedClosed expandedComponents
+          case target >>= \(targetLeft, targetRight) -> connectedProof expandedClosed expandedComponents targetLeft targetRight of
+            Just proof -> pure (expandedVertices, expandedClosed, expandedComponents, Just proof)
+            Nothing -> expand context target (rounds - 1) (Just plainVariables) initial expandedVertices expandedClosed expandedComponents
     -- A projection only adds an edge when its two outer types are
     -- connected, and most pairs of vertices never are. Thus the
     -- projections of a pair are made only when the closure connects the
@@ -623,6 +667,13 @@ reduceRewrittenWith context equalities = do
     -- @harpie@ is stuck, but it reduces when the givens @ds ~ '[0]@ and
     -- @s ~ ...@ rewrite its arguments. A chain of such rewrites can
     -- prove an equality, thus the search keeps such a rule too.
+    --
+    -- A rewrite can put in a variable that a different rule rewrites. The
+    -- given @st ~ Eval (SetDims ds ls s)@ of @harpie@ reduces only after
+    -- @ls@ becomes @Eval (GetLastPositions ds s)@ and then @ds@ becomes
+    -- @'[0]@. One pass in the order of the rules does not rewrite the
+    -- second @ds@ when the rule of @ds@ comes first. Thus the rules apply
+    -- again, up to 'rewriteDepth' passes, as in the search.
     notIntoStuckFamily family (from, to, _)
       | mentionsFamily family from || not (mentionsFamily family to) = pure True
       | otherwise = do
@@ -631,10 +682,19 @@ reduceRewrittenWith context equalities = do
             then pure True
             else do
               let otherVariableRules = [other | other@(otherFrom, _, _) <- rules, isVariable otherFrom, not (sameType otherFrom from)]
-                  rewritten = List.foldl' (\current other -> fst (rewrite other current)) to otherVariableRules
-              if sameType rewritten to
-                then pure False
-                else not . familyHead family <$> reduceTypeFamilies rewritten
+                  pass current = List.foldl' (\rewritten other -> fst (rewrite other rewritten)) current otherVariableRules
+                  passes count current
+                    | count <= (0 :: Int) = pure False
+                    | otherwise = do
+                        let rewritten = pass current
+                        if sameType rewritten current
+                          then pure False
+                          else do
+                            reducedRewritten <- reduceTypeFamilies rewritten
+                            if familyHead family reducedRewritten
+                              then passes (count - 1) rewritten
+                              else pure True
+              passes rewriteDepth to
     isVariable ty = case ty of
       TcTyVar _ -> True
       _ -> False
