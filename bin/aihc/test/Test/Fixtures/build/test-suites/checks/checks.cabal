@@ -11,6 +11,16 @@ library
   build-depends: base
   default-language: Haskell2010
 
+-- Only the test suite pass uses this library.
+library helper
+  exposed-modules: Helper
+  hs-source-dirs: helper
+  build-depends:
+    base,
+    checks,
+
+  default-language: Haskell2010
+
 test-suite pass
   type: exitcode-stdio-1.0
   main-is: Pass.hs
@@ -23,6 +33,7 @@ test-suite pass
   build-depends:
     base,
     checks,
+    checks:helper,
     plain,
 
   default-language: Haskell2010
