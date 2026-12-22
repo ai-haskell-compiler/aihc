@@ -6329,6 +6329,13 @@ registerTypeFamilyDeclHeaderWith sharedKinds classKindNames maybeKindScheme fami
             pure (foldr (KFun . paramKind) resultKind paramInfos)
           else tyConKindFromParamsWith (paramKindEnv kindParams) paramInfos (typeFamilyResultKindType familyDecl)
       familyTyCon <- mkDeclaredTyCon familyBinder familyName arity
+      -- Without a signature, a parameter that a later parameter kind or
+      -- the result kind uses is a visible dependent binder, as for a data
+      -- type (see 'registerDataDeclHeader'). In @type family P (tag ::
+      -- Type) :: Maybe (R tag)@, each use of @P@ gives @tag@ its argument.
+      dependent <- case maybeKindScheme of
+        Just _ -> pure []
+        Nothing -> dependentParams paramInfos inferredKind
       let declaredKind = maybe inferredKind typeSchemeBody maybeKindScheme
       storeTyConInfo
         TyConInfo
@@ -6340,7 +6347,7 @@ registerTypeFamilyDeclHeaderWith sharedKinds classKindNames maybeKindScheme fami
             -- at every result kind. They are binders of the declaration,
             -- as they are for a data type, so the scheme keeps them.
             -- The marks of the visible dependent binders stay with them.
-            tciKindScheme = specifiedScheme (map paramTyVar kindParams) (maybe [] visibleDependentMarks maybeKindScheme) declaredKind,
+            tciKindScheme = specifiedScheme (map paramTyVar kindParams <> map snd dependent) (maybe (map (uncurry visibleDependentPred) dependent) visibleDependentMarks maybeKindScheme) declaredKind,
             tciFlavor = TypeFamilyTyCon,
             tciTypeSynonym = Nothing,
             tciInjectivity = typeFamilyInjectivePositions familyDecl
