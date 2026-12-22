@@ -8835,11 +8835,14 @@ convertCoercionAtKind expectedKind coercion =
       -- sides have different kind arguments, and when the application keeps
       -- kind arguments that the visible arguments do not give, as the
       -- promoted @'Custom \@t s@. Otherwise the arguments give the kinds.
+      -- The proofs include one for each visible dependent binder, as the
+      -- @k@ of @data V k (a :: k)@. The proof of the visible argument
+      -- replaces it.
       ordered <-
         if null kindProofs
           then liftEither (tyConArguments env tyCon (length types) (\variable -> (\kind -> (CoRefl kind, [])) <$> kindVarToType env tyCon types expectedKind variable) converted)
           else do
-            variables <- liftEither (extraKindVarsCovering env tyCon (length types) [])
+            variables <- liftEither (extraKindVarsCovering env tyCon 0 [])
             if length kindProofs == length variables
               then do
                 proofsConverted <- mapM convertCoercion kindProofs

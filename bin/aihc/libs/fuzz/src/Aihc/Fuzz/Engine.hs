@@ -1,4 +1,5 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE TupleSections #-}
 
 -- | The loop of the fuzzer.
 --
@@ -61,11 +62,15 @@ data Settings = Settings
     settingsRuns :: !(Maybe Int),
     -- | Stop after the round in which this time ends.
     settingsMaxTime :: !(Maybe NominalDiffTime),
-    -- | Receives the progress after each round.
-    settingsProgress :: !(Progress -> IO ()),
-    -- | Receives an action that gives the progress at any time, also in a
-    -- round.
+    -- | Receives the number of the files that are longer than the largest
+    -- length, if there are such files. The fuzzer uses only their start.
+    settingsCutInputs :: !(Int -> IO ()),
+    -- | Receives an action that gives the progress of 'fuzz' at any time,
+    -- also in a round and while the first inputs run.
     settingsStarted :: !(IO Progress -> IO ()),
+    -- | Receives an action that gives the progress of 'cullCorpus' at any
+    -- time: the files that are done, and all the files.
+    settingsCullStarted :: !(IO (Int, Int) -> IO ()),
     -- | Receives each new failure.
     settingsFound :: !(FoundFailure -> IO ())
   }
@@ -131,7 +136,6 @@ fuzz settings =
       ioError (userError "The program fails for each first input. Give an input that the program accepts with --seeds")
     let loop !number = do
           progress <- currentProgress state
-          settingsProgress settings progress
           let left = maybe roundSize (subtract (progressInputs progress)) (settingsRuns settings)
               late = maybe False (<= progressElapsed progress) (settingsMaxTime settings)
           if left <= 0 || late
@@ -246,8 +250,8 @@ merge state depth outcome =
           _ <- addTrace (stateSeenFailures state) trace
           unless known $ do
             modifyIORef' (stateSignatures state) (Set.insert (failureSignature failure))
-            smaller <- shrinkFailure state input failure
-            saveFailure state smaller failure
+            (smaller, smallerFailure) <- shrinkFailure state input failure
+            saveFailure state smaller smallerFailure
 
 fuzzRound :: State -> Seed -> Int -> IO ()
 fuzzRound state seed size = do
@@ -278,11 +282,19 @@ fuzzRound state seed size = do
 loadInputs :: State -> IO ()
 loadInputs state = do
   let settings = stateSettings state
-      limit = BS.take (mutateMaxLength (settingsMutate settings))
+      limit = mutateMaxLength (settingsMutate settings)
+      -- Give the start of the file, and whether the file is too long.
+      readInput path = do
+        input <- BS.readFile path
+        let !start = BS.take limit input
+            !long = BS.length input > limit
+        pure (start, long)
   -- A description of a failure is not an input.
   failures <- inputFiles (settingsFailures settings) >>= mapM BS.readFile . filter ((/= descriptionExtension) . takeExtension)
   files <- concat <$> mapM inputFiles (settingsCorpus settings : settingsSeedInputs settings)
-  inputs <- mapM (fmap limit . BS.readFile) files
+  (inputs, tooLong) <- unzip <$> mapM readInput files
+  let cut = length (filter id tooLong)
+  when (cut > 0) (settingsCutInputs settings cut)
   let ordered = Set.toList (Set.fromList [(BS.length input, input) | input <- if null inputs then [BS.empty] else inputs])
   -- A failure of an earlier run that still occurs is not a new failure.
   statuses <- parallel state runTarget failures
@@ -342,22 +354,26 @@ trimInput target input = do
       status <- runTarget target bytes
       if status == RunPassed then Just <$> readTrace (targetCounters target) else pure Nothing
 
--- | Remove the parts of the input that the failure does not need. Each run
--- with a timeout takes the full time limit, so such an input stays as it
--- is.
-shrinkFailure :: State -> ByteString -> Failure -> IO ByteString
+-- | Remove the parts of the input that the failure does not need. Give the
+-- shorter input and its failure. The text of this failure can have other
+-- numbers than the text of the original failure. Each run with a timeout
+-- takes the full time limit, so such an input stays as it is.
+shrinkFailure :: State -> ByteString -> Failure -> IO (ByteString, Failure)
 shrinkFailure state input failure =
   case stateTargets state of
-    target : _ | failureKind failure /= FailureTimeout -> go target input
-    _ -> pure input
-  where
-    go target bytes = do
-      smaller <- shrinkInput (fmap sameFailure . runTarget target) bytes
-      if BS.length smaller < BS.length bytes then go target smaller else pure smaller
-    sameFailure status =
-      case status of
-        RunFailed other -> failureSignature other == failureSignature failure
-        RunPassed -> False
+    target : _ | failureKind failure /= FailureTimeout -> do
+      latest <- newIORef failure
+      let accepts bytes = do
+            status <- runTarget target bytes
+            case status of
+              RunFailed other | failureSignature other == failureSignature failure -> True <$ writeIORef latest other
+              _ -> pure False
+          go bytes = do
+            smaller <- shrinkInput accepts bytes
+            if BS.length smaller < BS.length bytes then go smaller else pure smaller
+      smallest <- go input
+      (,) smallest <$> readIORef latest
+    _ -> pure (input, failure)
 
 -- | Remove blocks while the test accepts the result. The first blocks have
 -- one sixteenth of the length, and the last blocks have one 1024th of the
@@ -410,7 +426,9 @@ cullCorpus settings =
     files <- inputFiles (settingsCorpus settings)
     inputs <- mapM (\path -> (,) path <$> BS.readFile path) files
     let ordered = sortOn (\(path, input) -> (BS.length input, path)) inputs
-    traces <- parallel state traceTwice (map snd ordered)
+    done <- newIORef 0
+    settingsCullStarted settings ((,length files) <$> readIORef done)
+    traces <- parallel state (\target input -> traceTwice target input <* atomicModifyIORef' done (\count -> (count + 1, ()))) (map snd ordered)
     let passed = [(path, trace) | ((path, _), Just trace) <- zip ordered traces]
         kept = IntSet.fromList (cull (map snd passed))
         removed = [path | (position, (path, _)) <- zip [0 ..] passed, IntSet.notMember position kept]
@@ -421,7 +439,10 @@ cullCorpus settings =
     traceTwice target input = do
       first <- traceOf target input
       second <- traceOf target input
-      pure (commonTrace <$> first <*> second)
+      -- A lazy result keeps the two traces of each input in memory.
+      pure $! case (first, second) of
+        (Just left, Just right) -> Just $! commonTrace left right
+        _ -> Nothing
     traceOf target input = do
       status <- runTarget target input
       if status == RunPassed then Just <$> readTrace (targetCounters target) else pure Nothing

@@ -69,10 +69,14 @@ where
 import Control.Exception.Base
 import GHC.IO (interruptible)
 import GHC.Internal.Base (Applicative (..), Functor (..), (.))
+import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), (.))
+import GHC.Internal.Data.Either (Either (..))
+import GHC.Internal.Data.Foldable (Foldable (..))
 import GHC.Internal.Exception.Type (ExceptionWithContext (..), NoBacktrace (..), WhileHandling (..), addExceptionContext, someExceptionContext)
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.IO.Exception (ioError)
 import GHC.Internal.IO.Throw (annotateIO, catchNoPropagate, rethrowIO)
 import GHC.Prim.IO (IO)
-import Prelude (Either (..), Maybe (..), foldr)
 
 -- | Run the action. If it raises an exception, give the exception with its
 -- context.

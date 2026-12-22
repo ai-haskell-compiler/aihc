@@ -35,7 +35,15 @@ import GHC.Prim.Read
     readLitChar,
     stringEqual,
   )
-import Prelude
+import GHC.Internal.Base (Maybe (..), (++))
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.List (repeat)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (Integral (..))
+import GHC.Internal.Show (Show (..))
+import GHC.Internal.Text.Read (lex)
 
 deriving stock instance Eq Number
 

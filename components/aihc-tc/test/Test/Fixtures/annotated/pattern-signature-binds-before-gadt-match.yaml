@@ -50,11 +50,11 @@ annotated:
     │    └─ type: T ty → T t → Maybe (:~: ty t); type-args: ty, t
     └─ type: K c
       Just Refl -> K new
-      │    │       └─ type: Field ty → K (Field ty); type-args: Field ty
+      │    │       └─ type: c → K c; type-args: c
       │    └─ type: :~: ty t; type-args: ty, t; evidence: given t ~ ty
       └─ type: Maybe (:~: ty t)
       _ -> K old
-      │    └─ type: Field ty → K (Field ty); type-args: Field ty
+      │    └─ type: c → K c; type-args: c
       └─ type: Maybe (:~: ty t)
 extensions: []
 modules:

@@ -11,11 +11,16 @@ module Type.Reflection.Literal
 where
 
 import Data.Proxy (Proxy (..))
+import GHC.Internal.Base (String)
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Show (Show (..))
 import GHC.TypeLits (KnownChar, KnownNat, KnownSymbol, Nat, Symbol, charVal, natVal, symbolVal)
 import GHC.Types (KindRep (..))
 import Type.Reflection.Internal (TypeRep (..), tyConModule, tyConPackage, typeRep)
 import Type.Reflection.Unsafe (mkTyCon)
-import Prelude (Char, Show (show), String)
 
 -- | Construct a type literal representation from its singleton dictionary.
 typeRepNat :: forall (n :: Nat). (KnownNat n) => TypeRep n

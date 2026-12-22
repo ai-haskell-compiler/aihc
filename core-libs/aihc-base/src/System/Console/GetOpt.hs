@@ -14,7 +14,17 @@ module System.Console.GetOpt
 where
 
 import Data.List (isPrefixOf, zipWith3)
-import Prelude
+import GHC.Internal.Base (Functor (..), Maybe (..), String, map, (++), (.))
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Foldable (Foldable (..), any, concatMap)
+import GHC.Internal.Data.OldList (lines, unlines)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.List (dropWhile, filter, replicate, takeWhile, zipWith3)
+import GHC.Internal.Num (Num (..))
 
 -- | One command-line option.
 --

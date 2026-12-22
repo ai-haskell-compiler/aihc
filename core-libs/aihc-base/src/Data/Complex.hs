@@ -17,7 +17,18 @@ import Data.Functor.Classes (Eq1 (..))
 import Foreign.Ptr (castPtr)
 import Foreign.Storable (Storable (..))
 import GHC.Float (Floating (..))
-import Prelude
+import GHC.Float (Floating (..), RealFloat (..))
+import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), (.), (<$>))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..), not, (&&), (||))
+import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Real (Fractional (..))
+import GHC.Internal.Show (Show (..), showParen, showString)
 
 infix 6 :+
 

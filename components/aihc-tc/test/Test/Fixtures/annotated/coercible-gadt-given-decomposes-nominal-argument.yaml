@@ -88,12 +88,12 @@ annotated:
   │       │        │    │           │         │         │              ││         │                  ││       │       └─ type: Eff (++ ('GHC.Types.: e 'GHC.Types.[]) localEs) (Identity a) → Eff localEs (Identity a); type-args: Identity a
   │       │        │    │           │         │         │              ││         │                  ││       └─ type: Eff localEs (Identity a) → Eff ('GHC.Types.: e es) (Identity a); type-args: Identity a
   │       │        │    │           │         │         │              ││         │                  │└─ type: ∀ r. Eff (++ ('GHC.Types.: e 'GHC.Types.[]) localEs) r → Eff localEs r
-  │       │        │    │           │         │         │              ││         │                  └─ type: (∀ r. Eff (++ ('GHC.Types.: e 'GHC.Types.[]) localEs) r → Eff localEs r) → Eff ('GHC.Types.: e es) (Identity a)
-  │       │        │    │           │         │         │              ││         └─ type: LocalEnv localEs → ((∀ r. Eff (++ ('GHC.Types.: e 'GHC.Types.[]) localEs) r → Eff localEs r) → Eff ('GHC.Types.: e es) (Identity a)) → Eff ('GHC.Types.: e es) (Identity a); type-args: ': e '[], ': e es, localEs, Identity a
+  │       │        │    │           │         │         │              ││         │                  └─ type: (∀ r. Eff (++ ('GHC.Types.: e 'GHC.Types.[]) localEs) r → Eff localEs r) → Eff ('GHC.Types.: e es) r
+  │       │        │    │           │         │         │              ││         └─ type: LocalEnv localEs → ((∀ r. Eff (++ ('GHC.Types.: e 'GHC.Types.[]) localEs) r → Eff localEs r) → Eff ('GHC.Types.: e es) r) → Eff ('GHC.Types.: e es) r; type-args: ': e '[], ': e es, localEs, r
   │       │        │    │           │         │         │              │└─ type: ∀ r. Eff localEs r → Eff ('GHC.Types.: e es) r
-  │       │        │    │           │         │         │              └─ type: (∀ r. Eff localEs r → Eff ('GHC.Types.: e es) r) → Eff ('GHC.Types.: e es) (Identity a)
-  │       │        │    │           │         │         └─ type: LocalEnv localEs → ((∀ r. Eff localEs r → Eff ('GHC.Types.: e es) r) → Eff ('GHC.Types.: e es) (Identity a)) → Eff ('GHC.Types.: e es) (Identity a); type-args: localEs, ': e es, Identity a
-  │       │        │    │           │         └─ type: Eff ('GHC.Types.: e es) (Identity a) → Eff es (Identity a); type-args: Identity a
+  │       │        │    │           │         │         │              └─ type: (∀ r. Eff localEs r → Eff ('GHC.Types.: e es) r) → Eff ('GHC.Types.: e es) r
+  │       │        │    │           │         │         └─ type: LocalEnv localEs → ((∀ r. Eff localEs r → Eff ('GHC.Types.: e es) r) → Eff ('GHC.Types.: e es) r) → Eff ('GHC.Types.: e es) r; type-args: localEs, ': e es, r
+  │       │        │    │           │         └─ type: Eff ('GHC.Types.: e es) r → Eff es r; type-args: r
   │       │        │    │           └─ type: Eff ('GHC.Types.: e es) a
   │       │        │    └─ type: Eff ('GHC.Types.: e es) a → Provider e (Eff localEs) r; type-args: e, Eff localEs, r, es, a; evidence: given Eff localEs ~ Eff es, given r ~ Identity a
   │       │        └─ type: LocalEnv localEs
@@ -112,12 +112,12 @@ annotated:
   │           │        │    │           │         │         │              ││         │                ││       │       └─ type: Eff (++ ps localEs) (Identity a) → Eff localEs (Identity a); type-args: Identity a
   │           │        │    │           │         │         │              ││         │                ││       └─ type: Eff localEs (Identity a) → Eff (++ ps es) (Identity a); type-args: Identity a
   │           │        │    │           │         │         │              ││         │                │└─ type: ∀ r. Eff (++ ps localEs) r → Eff localEs r
-  │           │        │    │           │         │         │              ││         │                └─ type: (∀ r. Eff (++ ps localEs) r → Eff localEs r) → Eff (++ ps es) (Identity a)
-  │           │        │    │           │         │         │              ││         └─ type: LocalEnv localEs → ((∀ r. Eff (++ ps localEs) r → Eff localEs r) → Eff (++ ps es) (Identity a)) → Eff (++ ps es) (Identity a); type-args: ps, ++ ps es, localEs, Identity a
+  │           │        │    │           │         │         │              ││         │                └─ type: (∀ r. Eff (++ ps localEs) r → Eff localEs r) → Eff (++ ps es) r
+  │           │        │    │           │         │         │              ││         └─ type: LocalEnv localEs → ((∀ r. Eff (++ ps localEs) r → Eff localEs r) → Eff (++ ps es) r) → Eff (++ ps es) r; type-args: ps, ++ ps es, localEs, r
   │           │        │    │           │         │         │              │└─ type: ∀ r. Eff localEs r → Eff (++ ps es) r
-  │           │        │    │           │         │         │              └─ type: (∀ r. Eff localEs r → Eff (++ ps es) r) → Eff (++ ps es) (Identity a)
-  │           │        │    │           │         │         └─ type: LocalEnv localEs → ((∀ r. Eff localEs r → Eff (++ ps es) r) → Eff (++ ps es) (Identity a)) → Eff (++ ps es) (Identity a); type-args: localEs, ++ ps es, Identity a
-  │           │        │    │           │         └─ type: Eff (++ ps es) (Identity a) → Eff es (Identity a); type-args: Identity a
+  │           │        │    │           │         │         │              └─ type: (∀ r. Eff localEs r → Eff (++ ps es) r) → Eff (++ ps es) r
+  │           │        │    │           │         │         └─ type: LocalEnv localEs → ((∀ r. Eff localEs r → Eff (++ ps es) r) → Eff (++ ps es) r) → Eff (++ ps es) r; type-args: localEs, ++ ps es, r
+  │           │        │    │           │         └─ type: Eff (++ ps es) r → Eff es r; type-args: r
   │           │        │    │           └─ type: Eff (++ ps es) a
   │           │        │    └─ type: Eff (++ ps es) a → ProviderList ps (Eff localEs) r; type-args: ps, Eff localEs, r, es, a; evidence: given Eff localEs ~ Eff es, given r ~ Identity a
   │           │        └─ type: LocalEnv localEs

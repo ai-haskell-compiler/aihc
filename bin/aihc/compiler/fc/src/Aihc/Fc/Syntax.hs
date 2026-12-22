@@ -248,7 +248,26 @@ data Expr
     -- arrow of the foreign type.
     ExForeignCall ForeignCall [Type] [Expr]
   deriving stock (Eq, Ord, Show, Read, Generic)
-  deriving anyclass (NFData)
+
+-- The driver evaluates each program after each pass, so the instances of
+-- the parts of an expression are explicit. A generic instance makes the
+-- representation of each node first.
+instance NFData Expr where
+  rnf expr =
+    case expr of
+      ExVar name -> name `seq` ()
+      ExLit literal ty -> rnf literal `seq` ty `seq` ()
+      ExApp function argument -> rnf function `seq` rnf argument
+      ExTyApp function ty -> ty `seq` rnf function
+      ExLam binder body -> binder `seq` rnf body
+      ExTyLam binder body -> binder `seq` rnf body
+      ExLet bind body -> rnf bind `seq` rnf body
+      ExRec binds body -> rnf binds `seq` rnf body
+      ExCase scrutinee binder (first :| rest) -> rnf scrutinee `seq` rnf binder `seq` rnf first `seq` rnf rest
+      ExAbsurd scrutinee ty -> ty `seq` rnf scrutinee
+      ExCast body coercion -> rnf coercion `seq` rnf body
+      ExCoercion coercion -> rnf coercion
+      ExForeignCall call types arguments -> rnf call `seq` rnf types `seq` rnf arguments
 
 -- | Construct a case. An empty alternative list gives an absurd expression.
 caseFromList :: Expr -> Maybe Binder -> Type -> [Alt] -> Expr
@@ -265,14 +284,18 @@ data ForeignCall = ForeignCall
     foreignCallType :: Type
   }
   deriving stock (Eq, Ord, Show, Read, Generic)
-  deriving anyclass (NFData)
+
+instance NFData ForeignCall where
+  rnf (ForeignCall name convention dependencies ty) = name `seq` rnf convention `seq` rnf dependencies `seq` ty `seq` ()
 
 data Bind = Bind
   { bindBinder :: Binder,
     bindRhs :: Expr
   }
   deriving stock (Eq, Ord, Show, Read, Generic)
-  deriving anyclass (NFData)
+
+instance NFData Bind where
+  rnf (Bind binder rhs) = binder `seq` rnf rhs
 
 data Alt = Alt
   { altCon :: AltCon,
@@ -281,14 +304,22 @@ data Alt = Alt
     altRhs :: Expr
   }
   deriving stock (Eq, Ord, Show, Read, Generic)
-  deriving anyclass (NFData)
+
+instance NFData Alt where
+  rnf (Alt con typeBinders binders rhs) = rnf con `seq` rnf typeBinders `seq` rnf binders `seq` rnf rhs
 
 data AltCon
   = AltData Name
   | AltLit Literal
   | AltDefault
   deriving stock (Eq, Ord, Show, Read, Generic)
-  deriving anyclass (NFData)
+
+instance NFData AltCon where
+  rnf con =
+    case con of
+      AltData name -> name `seq` ()
+      AltLit literal -> rnf literal
+      AltDefault -> ()
 
 -- | A literal. Integer, character, and address store the representation type.
 data Literal
@@ -296,7 +327,13 @@ data Literal
   | LitChar Type Char
   | LitAddr Type ByteString
   deriving stock (Eq, Ord, Show, Read, Generic)
-  deriving anyclass (NFData)
+
+instance NFData Literal where
+  rnf literal =
+    case literal of
+      LitInt ty value -> ty `seq` value `seq` ()
+      LitChar ty value -> ty `seq` value `seq` ()
+      LitAddr ty value -> ty `seq` value `seq` ()
 
 data Role
   = Nominal
@@ -325,7 +362,22 @@ data Coercion
   | CoTyConApp Name [Coercion]
   | CoAxiom Name [Type]
   deriving stock (Eq, Ord, Show, Read, Generic)
-  deriving anyclass (NFData)
+
+instance NFData Coercion where
+  rnf coercion =
+    case coercion of
+      CoVar name -> name `seq` ()
+      CoRefl ty -> ty `seq` ()
+      CoSym inner -> rnf inner
+      CoTrans left right -> rnf left `seq` rnf right
+      CoApp left right -> rnf left `seq` rnf right
+      CoFun left right -> rnf left `seq` rnf right
+      CoForAll binder body -> binder `seq` rnf body
+      CoNth index inner -> index `seq` rnf inner
+      CoLeft inner -> rnf inner
+      CoRight inner -> rnf inner
+      CoTyConApp name inners -> name `seq` rnf inners
+      CoAxiom name types -> name `seq` rnf types
 
 data Program = Program
   { programImports :: Imports,
@@ -511,7 +563,12 @@ data CallingConvention
   = Prim
   | CCall CCallSpec
   deriving stock (Eq, Ord, Show, Read, Generic)
-  deriving anyclass (NFData)
+
+instance NFData CallingConvention where
+  rnf convention =
+    case convention of
+      Prim -> ()
+      CCall spec -> rnf spec
 
 data CCallSpec = CCallSpec
   { ccallSymbol :: Text,

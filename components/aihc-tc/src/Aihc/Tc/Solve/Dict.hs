@@ -31,7 +31,7 @@ import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
-import Aihc.Tc.Monad (TcM, TcState (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTcState, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
+import Aihc.Tc.Monad (TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
@@ -113,7 +113,9 @@ solveDictWithGivensVisited visited givens ct0 = do
 -- failed attempt.
 restoreKeepingOverflow :: TcState -> TcM ()
 restoreKeepingOverflow saved =
-  modifyTcState (\state -> saved {tcsReductionOverflow = tcsReductionOverflow state, tcsFailedDicts = tcsFailedDicts state})
+  modifyTcState $ \state ->
+    let current = tcsTables state
+     in saved {tcsTables = (tcsTables saved) {tcsReductionOverflow = tcsReductionOverflow current, tcsFailedDicts = tcsFailedDicts current}}
 
 -- | The maximum number of nested reduction steps of one wanted, as the
 -- default of GHC's @-freduction-depth@.
@@ -336,7 +338,7 @@ solveNormalizedDictWith kindContext visited givens ct
         (Nothing, Nothing)
           | knownFailure -> pure (DictStuck ct)
           | otherwise -> do
-              overflowBefore <- getsTcState tcsReductionOverflow
+              overflowBefore <- getsTables tcsReductionOverflow
               (result, failed) <- withErrorTracking (solveClass className args' givens')
               case result of
                 DictSolved -> do
@@ -365,7 +367,7 @@ solveNormalizedDictWith kindContext visited givens ct
                             recordSolvedDict givens' predicate term
                       _ -> pure ()
                 DictStuck _ -> do
-                  overflowAfter <- getsTcState tcsReductionOverflow
+                  overflowAfter <- getsTables tcsReductionOverflow
                   when (overflowAfter == overflowBefore) (recordFailedDict givens' predicate)
               pure result
 

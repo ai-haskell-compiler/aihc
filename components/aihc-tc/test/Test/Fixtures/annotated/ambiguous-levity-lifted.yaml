@@ -1,0 +1,37 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, MagicHash, PolyKinds #-}
+  module Test where
+
+  import GHC.Prim (MutVar#, RealWorld, unsafeCoerce#)
+  import GHC.Types (Levity, RuntimeRep (BoxedRep), TYPE)
+
+  same :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). MutVar# RealWorld a -> MutVar# RealWorld a
+  same ref = ref
+  │    └─ type: GHC.Prim.MutVar# GHC.Prim.RealWorld a
+  └─ type: ∀ l a. GHC.Prim.MutVar# GHC.Prim.RealWorld a → GHC.Prim.MutVar# GHC.Prim.RealWorld a
+
+  cast :: a -> b
+  cast = unsafeCoerce# same
+  │      │             └─ type: GHC.Prim.MutVar# GHC.Prim.RealWorld () → GHC.Prim.MutVar# GHC.Prim.RealWorld (); type-args: 'Lifted, ()
+  │      └─ type: (GHC.Prim.MutVar# GHC.Prim.RealWorld () → GHC.Prim.MutVar# GHC.Prim.RealWorld ()) → a → b; type-args: 'BoxedRep 'Lifted, 'BoxedRep 'Lifted, MutVar# RealWorld () → MutVar# RealWorld (), a → b
+  └─ type: ∀ a b. a → b
+extensions:
+- DataKinds
+- MagicHash
+- PolyKinds
+modules:
+- |
+  {-# LANGUAGE DataKinds, MagicHash, PolyKinds #-}
+  module Test where
+
+  import GHC.Prim (MutVar#, RealWorld, unsafeCoerce#)
+  import GHC.Types (Levity, RuntimeRep (BoxedRep), TYPE)
+
+  same :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). MutVar# RealWorld a -> MutVar# RealWorld a
+  same ref = ref
+
+  cast :: a -> b
+  cast = unsafeCoerce# same
+reason: The levity of same is a kind argument of MutVar#, and nothing determines it. GHC defaults it to Lifted.
+status: pass

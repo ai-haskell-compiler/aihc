@@ -13,7 +13,18 @@ import Text.ParserCombinators.ReadP
   ( ReadP,
     readS_to_P,
   )
-import Prelude
+import GHC.Internal.Base (Maybe (..), String, (++), (.))
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..), not, (&&))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Show (Show (..), showChar, showParen, showString, shows)
+import GHC.Internal.Text.Read (lex, readParen, reads)
+import GHC.Prim.Read (ReadS)
 
 -- | A version with a branch and tags.
 -- 'Ord' compares only the branch.

@@ -9,9 +9,10 @@ module GHC.Internal.Event.Manager
   )
 where
 
+import GHC.Internal.Classes (Eq (..))
 import GHC.Internal.Event.Unique (Unique)
-import System.Posix.Types (Fd)
-import Prelude (Eq, Show)
+import GHC.Internal.Show (Show (..))
+import GHC.Internal.System.Posix.Types (Fd)
 
 -- | The key of a descriptor registration.
 data FdKey = FdKey

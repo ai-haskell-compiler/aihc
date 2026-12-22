@@ -4,4 +4,4 @@ module Control.Monad.Fail
   )
 where
 
-import Prelude (MonadFail (..))
+import GHC.Internal.Control.Monad.Fail (MonadFail (..))

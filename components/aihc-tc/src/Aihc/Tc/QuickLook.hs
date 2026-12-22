@@ -41,41 +41,51 @@ import Data.Map.Strict qualified as Map
 -- caller emits afterwards. An ordinary meta-variable is never bound here,
 -- so a polytype cannot leak into one.
 quickLookUnify :: IntSet -> TcType -> TcType -> TcM ()
-quickLookUnify instantiationVariables expectedType actualType = do
-  -- A given can say what a rigid variable of the expected type is: in the
-  -- branch @SCons@ of @case sList :: SList xs of@, the given @xs ~ (x1 ':
-  -- xs1)@ makes the expected @NP g xs@ the type @NP g (x1 ': xs1)@. Only
-  -- that form matches the result @NP f (x ': ys)@ of @(:*)@. The ordinary
-  -- wanted equality still relates the two types, and its proof uses the
-  -- given.
-  -- Only a variable that a given equates with a constructor application
-  -- is rewritten. A rewrite of one variable to another variable gives no
-  -- new shape to match.
-  allRewrites <- getGivenPredicates >>= givenRewrites
-  let rewrites = [(from, to) | (from@(TcTyVar _), to@(TcTyCon _ (_ : _))) <- allRewrites]
-      rewrite = if null rewrites then id else applyGivenSubst rewrites
-  go (null rewrites) rewrite False expectedType False actualType
+quickLookUnify instantiationVariables expectedType actualType =
+  go False expectedType False actualType
   where
+    -- A given can say what a rigid variable of the expected type is: in the
+    -- branch @SCons@ of @case sList :: SList xs of@, the given @xs ~ (x1 ':
+    -- xs1)@ makes the expected @NP g xs@ the type @NP g (x1 ': xs1)@. Only
+    -- that form matches the result @NP f (x ': ys)@ of @(:*)@. The ordinary
+    -- wanted equality still relates the two types, and its proof uses the
+    -- given.
+    --
+    -- Only a variable that a given equates with a constructor application
+    -- is rewritten. A rewrite of one variable to another variable gives no
+    -- new shape to match.
+    --
+    -- The rewrite applies only where the two types have different shapes.
+    -- Otherwise an instantiation variable gets a type that is not the
+    -- written one. Under the given @k ~ Type@, the expected @W c x@ with @x
+    -- :: LoT (k -> Type)@ would give the kind argument @Type -> Type@, and
+    -- @x@ does not have the kind @LoT (Type -> Type)@.
+    rewriteExpected ty = do
+      allRewrites <- getGivenPredicates >>= givenRewrites
+      let rewrites = [(from, to) | (from@(TcTyVar _), to@(TcTyCon _ (_ : _))) <- allRewrites]
+      pure (if null rewrites then ty else applyGivenSubst rewrites ty)
+
     -- A side is settled when it is a part of a type that this function
     -- zonked and reduced, and that type has no meta variable. A bind
     -- cannot change such a part, so a zonk and a reduction of the part
     -- give the part back. Without this, each level of a decomposition
     -- walks all of each part again: the work for a balanced type of
     -- size n is n log n, with a lookup at each type constructor.
-    --
-    -- A given rewrite can change a part that has no meta variable. Thus,
-    -- with a given rewrite, no side is settled.
-    go noRewrites rewrite expectedSettled expected actualSettled actual = do
+    go = goWith False
+
+    -- The flag says that the expected type is the result of a rewrite. A
+    -- second rewrite of one type does not occur, thus a given that contains
+    -- its own variable cannot cause a loop.
+    goWith rewritten expectedSettled expected actualSettled actual = do
       expected' <-
         if expectedSettled
           then pure expected
-          else rewrite <$> (zonkType expected >>= reduceTypeFamilies)
+          else zonkType expected >>= reduceTypeFamilies
       actual' <-
         if actualSettled
           then pure actual
           else zonkType actual >>= reduceTypeFamilies
-      let below = go noRewrites rewrite
-          -- The decomposition of these shapes gives the parts of the two
+      let -- The decomposition of these shapes gives the parts of the two
           -- types as they are. For other shapes, it makes new types.
           sameParts =
             case (expected', actual') of
@@ -83,7 +93,7 @@ quickLookUnify instantiationVariables expectedType actualType = do
               (TcFunTy {}, TcFunTy {}) -> True
               (TcAppTy {}, TcAppTy {}) -> True
               _ -> False
-          settledBelow settled ty = sameParts && (settled || (noRewrites && not (kindMentionsMeta ty)))
+          settledBelow settled ty = sameParts && (settled || not (kindMentionsMeta ty))
           expectedBelow = settledBelow expectedSettled expected'
           actualBelow = settledBelow actualSettled actual'
       case (expected', actual') of
@@ -101,12 +111,16 @@ quickLookUnify instantiationVariables expectedType actualType = do
         (TcMetaTv _, _) -> pure ()
         (_, TcMetaTv _) -> pure ()
         (TcForAllTy leftVar leftBody, TcForAllTy rightVar rightBody) ->
-          below False leftBody False (applySubst (Map.singleton (tvUnique rightVar) (TcTyVar leftVar)) rightBody)
+          go False leftBody False (applySubst (Map.singleton (tvUnique rightVar) (TcTyVar leftVar)) rightBody)
         (TcQualTy leftPredicates leftBody, TcQualTy rightPredicates rightBody)
-          | length leftPredicates == length rightPredicates -> below False leftBody False rightBody
+          | length leftPredicates == length rightPredicates -> go False leftBody False rightBody
         _ -> do
           children <- decomposeNominalEquality expected' actual'
-          mapM_ (mapM_ (\(left, right) -> below expectedBelow left actualBelow right)) children
+          case children of
+            Just pairs -> mapM_ (\(left, right) -> go expectedBelow left actualBelow right) pairs
+            Nothing -> unless (rewritten || sameType expected' actual') $ do
+              other <- rewriteExpected expected'
+              unless (sameType other expected') (goWith True False other actualSettled actual')
 
     isInstantiationVariable (Unique key) = IntSet.member key instantiationVariables
 

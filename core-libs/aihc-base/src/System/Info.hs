@@ -16,9 +16,12 @@ module System.Info
 where
 
 import Data.Version (Version (..))
+import GHC.Internal.Base (String)
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
 import System.Info.Arch (arch)
 import System.Info.OS (os)
-import Prelude
 
 -- | The name of the compiler that the program was compiled with.
 compilerName :: String

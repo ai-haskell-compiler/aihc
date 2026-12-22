@@ -97,8 +97,8 @@ import Aihc.Tc.Types
     TelescopeParam (..),
     kindTelescope,
     telescopeArguments,
+    isVisibleDependentPred,
     visibleDependentBinders,
-    visibleDependentPred,
     pattern BoxedRep,
     pattern KConstraint,
     pattern KFun,
@@ -399,13 +399,12 @@ convertKindScheme env scheme@(ForAll tyVars predicates body) = do
   -- The kind gives the parameters in the order of 'kindTelescope'. The
   -- kind variables before the first visible argument come first.
   let dependent = visibleDependentBinders scheme
-      marks = [visibleDependentPred position binder | (position, binder) <- dependent]
       bindersEnv = withTyVars tyVars env
       (leading, telescope) = span isKind (kindTelescope scheme)
       isKind parameter = case parameter of
         TelescopeKind _ -> True
         TelescopeVisible _ -> False
-  convertedPredicates <- mapM (convertPred bindersEnv) (filter (`notElem` marks) predicates)
+  convertedPredicates <- mapM (convertPred bindersEnv) (filter (not . isVisibleDependentPred) predicates)
   binders <- mapM (tyVarBinder bindersEnv) [variable | TelescopeKind variable <- leading]
   convertedBody <- telescopeKind bindersEnv dependent telescope body
   pure (foldr TyForAll (evidenceArrows bindersEnv body convertedPredicates convertedBody) binders)

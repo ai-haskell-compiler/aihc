@@ -4,10 +4,18 @@
 module System.CPUTime (getCPUTime, cpuTimePrecision) where
 
 import Foreign.C.Types (CClock (..))
+import GHC.Internal.Base (Monad (..))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Enum (Bounded (..))
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.IO.Exception (ioError)
 import GHC.Internal.IO.Types (ioError, unsupportedOperation)
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (Integral (..))
 import System.CPUTime.Clock (clock)
 import System.IO.Error (ioeSetLocation)
-import Prelude (Bounded (..), IO, Integer, Integral (..), return, (*), (==))
 
 -- | Return the CPU time that this process has used.
 getCPUTime :: IO Integer

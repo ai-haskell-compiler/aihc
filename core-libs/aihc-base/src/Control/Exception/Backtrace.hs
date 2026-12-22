@@ -10,7 +10,9 @@ module Control.Exception.Backtrace
   )
 where
 
-import Prelude
+import GHC.Internal.Base (Monad (..))
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.IO (IO (..))
 
 -- | A mechanism that collects a backtrace when an exception is thrown.
 data BacktraceMechanism

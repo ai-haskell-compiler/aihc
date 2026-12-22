@@ -5,9 +5,9 @@ module Aihc.Fc.StrictField
 where
 
 import Aihc.Fc.Name
-import Aihc.Fc.Size (isLiftedType)
+import Aihc.Fc.Size (isLiftedExpr)
 import Aihc.Fc.Syntax
-import Aihc.Fc.TypeOf (TypeEnv (..), exprType)
+import Aihc.Fc.TypeOf (TypeEnv (..))
 import Aihc.Fc.Views (collectSpine, functionArity, isConstructorName)
 import Data.Either (rights)
 import Data.List.NonEmpty qualified as NE
@@ -79,7 +79,7 @@ strictFieldNames env selected = go Set.empty
                     Just name <- [variable argument],
                     selected name,
                     Set.notMember name evaluated,
-                    maybe False (isLiftedType env) (exprType env (ExVar name))
+                    isLiftedExpr env (ExVar name) == Just True
                   ]
            in fields <> go evaluated headExpr <> foldMap (go evaluated) values
         _ -> Set.empty

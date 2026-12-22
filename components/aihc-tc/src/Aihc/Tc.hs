@@ -215,7 +215,7 @@ typecheckModuleSccWithFacts config facts unit =
     [] -> checked
     _ ->
       let (checkedModules, interface) = typecheckWithFacts checkWithBoots facts (resolvedModules unit)
-          checkWithBoots state = typecheckModuleSccWithState config state {tcsBootInstances = tcInterfaceInstances bootInterface}
+          checkWithBoots state = typecheckModuleSccWithState config state {tcsDeclarations = (tcsDeclarations state) {tcsBootInstances = tcInterfaceInstances bootInterface}}
           diagnostics = bootAgreementDiagnostics checkedModules ownBoots bootDiagnostics bootInterface interface
        in -- After an error, the facts of the modules are not complete, and
           -- a comparison gives only more errors.
@@ -274,7 +274,7 @@ typecheckBoots :: TcConfig -> FactEnv -> [ResolvedModule] -> ([TcDiagnostic], Tc
 typecheckBoots config facts boots =
   case runTcM tcEnv initialState (tcBootModules boots <* finalizeDiagnostics) of
     Left abort -> ([internalAbortDiagnostic (tcAbortMessage abort)], emptyTcInterface)
-    Right ((), finalState) -> (reverse (tcsDiagnostics finalState), tcInterfaceDifference initialState finalState)
+    Right ((), finalState) -> (reverse (tcsDiagnostics (tcsDeclarations finalState)), tcInterfaceDifference initialState finalState)
   where
     initialState = initialTcState facts
     commonExtensions =
@@ -395,17 +395,18 @@ initialTcState :: FactEnv -> TcState
 initialTcState facts =
   initTcState
     { tcsNextUnique = factEnvUniqueBound facts,
-      tcsFacts = facts,
-      tcsInstances = instanceEnvFromList (tcInterfaceInstances imported),
-      tcsDataFamilyInstances = tcInterfaceDataFamilyInstanceMap imported,
-      tcsTypeFamilyInstances = tcInterfaceTypeFamilyInstanceMap imported,
-      tcsFamilyEquations = tcsFamilyEquations (setTypeFamilyInstances (tcInterfaceTypeFamilyInstanceMap imported) initTcState)
+      tcsDeclarations =
+        (setTypeFamilyInstances (tcInterfaceTypeFamilyInstanceMap imported) (tcsDeclarations initTcState))
+          { tcsFacts = facts,
+            tcsInstances = instanceEnvFromList (tcInterfaceInstances imported),
+            tcsDataFamilyInstances = tcInterfaceDataFamilyInstanceMap imported
+          }
     }
   where
     imported = factEnvExtra facts
 
 tcInterfaceDifference :: TcState -> TcState -> TcInterface
-tcInterfaceDifference initial state =
+tcInterfaceDifference initialState finalState =
   TcInterface
     { tcInterfaceTermMap = exportedGlobalTerms (newEntries (tcsGlobalTerms state) (tcsGlobalTerms initial)),
       tcInterfaceTyConMap = Map.withoutKeys (newEntries (tcsGlobalTyCons state) (tcsGlobalTyCons initial)) (tcsReplacedImports state),
@@ -420,9 +421,11 @@ tcInterfaceDifference initial state =
       tcInterfaceTypeFamilyInstanceMap = newEntries (tcsTypeFamilyInstances state) (tcsTypeFamilyInstances initial),
       tcInterfacePatSynMap = newEntries (tcsPatSyns state) (tcsPatSyns initial),
       tcInterfaceForeignImportMap = newEntries (tcsForeignImports state) (tcsForeignImports initial),
-      tcInterfaceUniqueBound = tcsNextUnique state
+      tcInterfaceUniqueBound = tcsNextUnique finalState
     }
   where
+    initial = tcsDeclarations initialState
+    state = tcsDeclarations finalState
     -- These tables only gain keys. Equal sizes thus mean no new facts.
     newEntries current previous
       | Map.size current == Map.size previous = Map.empty
@@ -438,7 +441,7 @@ exportedGlobalTerms = Map.mapMaybe binderScheme
 
 typecheckModuleSccWithState :: TcConfig -> TcState -> [ResolvedModule] -> ([Module], TcState)
 typecheckModuleSccWithState config st resolved =
-  case runTcM tcEnv (st {tcsDiagnostics = []}) (tcModuleScc resolved <* finalizeDiagnostics) of
+  case runTcM tcEnv (clearDiagnostics st) (tcModuleScc resolved <* finalizeDiagnostics) of
     Left abort ->
       ( case map (fromResolved . resolvedModuleSyntax) resolved of
           [] -> []
@@ -446,18 +449,9 @@ typecheckModuleSccWithState config st resolved =
         st
       )
     Right (annotatedModules, st') ->
-      let diags = reverse (tcsDiagnostics st')
+      let diags = reverse (tcsDiagnostics (tcsDeclarations st'))
           results = attachSccDiagnostics diags annotatedModules
-          nextState =
-            st'
-              { tcsDiagnostics = [],
-                tcsMetaSolutions = mempty,
-                tcsMetaSolutionCount = 0,
-                tcsSettledTypes = mempty,
-                tcsKindArgumentsRecords = mempty,
-                tcsTrackedKindMetas = mempty,
-                tcsEvBinds = Map.empty
-              }
+          nextState = forgetCheckResults st'
        in (results, nextState)
   where
     -- Each phase that belongs to one module uses the flags of that module.
@@ -471,25 +465,30 @@ typecheckModuleSccWithState config st resolved =
 
 typecheckModuleWithState :: TcConfig -> TcState -> ResolvedModule -> (Module, TcState)
 typecheckModuleWithState config st resolved =
-  case runTcM tcEnv (st {tcsDiagnostics = []}) (tcModule resolved <* finalizeDiagnostics) of
+  case runTcM tcEnv (clearDiagnostics st) (tcModule resolved <* finalizeDiagnostics) of
     Left abort ->
       ( annotateModuleDiagnostics [internalAbortDiagnostic (tcAbortMessage abort)] (fromResolved (resolvedModuleSyntax resolved)),
         st
       )
     Right (annotatedModule, st') ->
-      let diags = reverse (tcsDiagnostics st')
+      let diags = reverse (tcsDiagnostics (tcsDeclarations st'))
           result = annotateModuleDiagnostics diags annotatedModule
-          nextState =
-            st'
-              { tcsDiagnostics = [],
-                tcsMetaSolutions = mempty,
-                tcsMetaSolutionCount = 0,
-                tcsSettledTypes = mempty,
-                tcsKindArgumentsRecords = mempty,
-                tcsTrackedKindMetas = mempty,
-                tcsEvBinds = Map.empty
-              }
+          nextState = forgetCheckResults st'
        in (result, nextState)
   where
     tcEnv = setModuleExtensions enabledExtensions (emptyTcEnv config)
     enabledExtensions = resolvedModuleExtensions resolved
+
+clearDiagnostics :: TcState -> TcState
+clearDiagnostics state = state {tcsDeclarations = (tcsDeclarations state) {tcsDiagnostics = []}}
+
+-- | The state after a check without the parts that only the check needs.
+forgetCheckResults :: TcState -> TcState
+forgetCheckResults state =
+  (clearDiagnostics state)
+    { tcsMetaSolutions = mempty,
+      tcsMetaSolutionCount = 0,
+      tcsTables = (tcsTables state) {tcsSettledTypes = mempty, tcsKindArgumentsRecords = mempty},
+      tcsTrackedKindMetas = mempty,
+      tcsEvBinds = Map.empty
+    }
