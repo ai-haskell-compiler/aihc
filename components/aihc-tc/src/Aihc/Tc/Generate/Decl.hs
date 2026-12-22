@@ -5417,7 +5417,15 @@ registerClassDecl origin classDecl = do
   -- Constraint@ and @class C c w@, a method has the type @forall kw kt c
   -- w. ...@, and a visible type application gives @kw@ first, as in GHC.
   let signatureParams = case tciKindScheme <$> provisional of
-        Just (ForAll binders _ _) -> [ParamInfo (tvName binder) binder (tvKind binder) | binder <- binders]
+        -- A visible dependent binder is a class parameter, not a kind
+        -- parameter. An inferred binder, as @k@ in @forall {k}. [k] ->
+        -- Constraint@, takes no visible type application.
+        Just scheme@(ForAll binders _ _) ->
+          [ ParamInfo (tvName binder) binder (tvKind binder)
+          | binder <- binders,
+            tvUnique binder `notElem` map (tvUnique . snd) (visibleDependentBinders scheme),
+            tvUnique binder `notElem` map tvUnique (typeSchemeInferred scheme)
+          ]
         Nothing -> []
       kindParams =
         signatureParams
@@ -5425,8 +5433,9 @@ registerClassDecl origin classDecl = do
   paramInfos <- makeParamEnvWith (paramKindEnv kindParams) params
   -- The signature gives the kind of each parameter.
   case tciKindScheme <$> provisional of
-    Just (ForAll (_ : _) _ body) ->
-      zipWithM_ unifyKinds (takeVisibleArgumentKinds (length params) body) (map paramKind paramInfos)
+    Just scheme@(ForAll (_ : _) _ body)
+      | null (visibleDependentBinders scheme) ->
+          zipWithM_ unifyKinds (takeVisibleArgumentKinds (length params) body) (map paramKind paramInfos)
     _ -> pure ()
   let kindEnv = paramKindEnv kindParams
       paramTyVars = map paramTyVar paramInfos

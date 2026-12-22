@@ -336,7 +336,11 @@ standaloneKindSigToScheme ty = do
       else do
         body <- kindFromSurfaceType tyVarEnv bodyType
         let (nestedTyVars, body') = prenexKindForalls body
-        pure (specifiedScheme (implicitTyVars <> explicitTyVars <> nestedTyVars) [] body')
+        -- A binder written as @forall {k}@ is inferred, as in GHC: a
+        -- visible type application skips it.
+        let inferredTyVars = [tyVar | (binder, tyVar) <- zip explicitBinders explicitTyVars, tyVarBinderSpecificity binder == TyVarBInferred]
+            specifiedTyVars = [tyVar | (binder, tyVar) <- zip explicitBinders explicitTyVars, tyVarBinderSpecificity binder /= TyVarBInferred]
+        pure (Scheme inferredTyVars (implicitTyVars <> specifiedTyVars <> nestedTyVars) [] body')
   where
     zonkSignatureScheme (Scheme inferred specified predicates body) =
       Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> mapM zonkMark predicates <*> zonkKind body
