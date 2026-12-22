@@ -83,7 +83,7 @@ import Aihc.Tc.Syntax
 import Aihc.Tc.Syntax.Traverse (Walk (..), Walkable, collected, idWalk, runCollect, walk)
 import Aihc.Tc.TypeScheme (schemeToType)
 import Aihc.Tc.Types
-import Aihc.Tc.Unify (unifyDeferring, unifyDeferringUnderGivens)
+import Aihc.Tc.Unify (unifyDeferring, unifyDeferringUnderGivens, unifyTypes)
 import Aihc.Tc.Zonk (zonkImplicitParamPred, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, mfilter, when, zipWithM)
@@ -749,6 +749,19 @@ checkExpr expected expression = case expression of
         Just (inferRecordUpdateWith (Just expected) sp record fields >>= subsumeToExpected sp expected)
       EListComp _ body quals ->
         Just (checkListComp expected sp body quals >>= subsumeToExpected sp expected)
+      -- A record construction is the application of its constructor, so
+      -- the expected type goes to it as to an application. In @Ctx
+      -- {useDecode = decode} :: Ctx V@ with the field type @forall a. val
+      -- a => Int -> a@, the expected type gives @val@ before the check of
+      -- the field. The given @V a@ of the field then solves the wanted of
+      -- @decode@, as in GHC.
+      ERecordCon name fields wildcard ->
+        Just $ do
+          let constructionSpan = knownSourceSpan (nameSourceSpan name) <|> sp
+          application <- recordConApplication constructionSpan name fields wildcard
+          case application of
+            EApp {} -> checkApplicationSpine expected constructionSpan application >>= subsumeToExpected constructionSpan expected
+            _ -> inferExprAt constructionSpan application >>= subsumeToExpected constructionSpan expected
       _ -> Nothing
     -- The annotations keep their source spans for the spine, as
     -- 'inferExprAt' keeps them.
@@ -864,6 +877,32 @@ subsume sp actual expected =
 -- The givens @ShowOrd a@ prove the wanteds @Show a@ and @Ord a@.
 subsumeArgument :: Maybe SourceSpan -> TcType -> TcType -> TcM (TcType, TcWrapper, WantedConstraints)
 subsumeArgument sp binderTy actualArg
+  -- The actual argument type has only a context, and the binder has no
+  -- quantifier. The two bodies can still have meta variables, as the
+  -- existential @t0@ of a constructor field @(t0 -> m r) -> m ()@ against
+  -- @(HasCallStack => intro -> m r) -> m ()@. Unify the bodies first, as
+  -- the deep skolemization of GHC does. A failed unification changes
+  -- nothing, and the equality of the function types reports it.
+  --
+  -- A binder that is a meta variable gets no unification here. In @apply
+  -- (join o1)@ with @apply :: (a -> b) -> a -> b@ and @join o1 :: (x ~ y
+  -- => r) -> r@, the meta variable of @a@ must take the qualified type.
+  | contextOnly,
+    not (isMetaVariable binderTy),
+    (_, _, actualBody) <- sigmaParts actualArg,
+    actualBody /= binderTy = do
+      saved <- getTcState
+      unified <- unifyTypes binderTy actualBody
+      case unified of
+        Right () -> do
+          binderTy' <- zonkType binderTy
+          actualArg' <- zonkType actualArg
+          if snd3 (sigmaParts actualArg') == [] || third3 (sigmaParts actualArg') /= binderTy'
+            then pure (binderTy, WpHole, mempty)
+            else subsumeArgument sp binderTy' actualArg'
+        _ -> do
+          putTcState saved
+          pure (binderTy, WpHole, mempty)
   | otherContext = do
       boundary <- getUniqueBoundary
       skolemized <- skolemizeSigmaType actualArg
@@ -891,11 +930,19 @@ subsumeArgument sp binderTy actualArg
         ((expectedBinders, expectedPredicates, expectedBody), (actualBinders, actualPredicates, actualBody)) ->
           let renaming = Map.fromList [(tvUnique actualBinder, TcTyVar expectedBinder) | (expectedBinder, actualBinder) <- zip expectedBinders actualBinders]
               rename = applySubst renaming
-           in isPolyType binderTy
-                && isPolyType actualArg
+           in isPolyType actualArg
                 && length expectedBinders == length actualBinders
                 && rename actualBody == expectedBody
                 && rename (TcQualTy actualPredicates actualBody) /= TcQualTy expectedPredicates expectedBody
+    contextOnly =
+      case sigmaParts actualArg of
+        ([], _ : _, _) -> not (isPolyType binderTy)
+        _ -> False
+    isMetaVariable ty = case ty of
+      TcMetaTv _ -> True
+      _ -> False
+    snd3 (_, middle, _) = middle
+    third3 (_, _, final) = final
     sigmaParts ty = case ty of
       TcForAllTy binder body -> let (binders, predicates, inner) = sigmaParts body in (binder : binders, predicates, inner)
       TcQualTy predicates body -> let (binders, more, inner) = sigmaParts body in (binders, predicates <> more, inner)
@@ -1043,7 +1090,13 @@ inferCase sp scrutinee alts = do
 -- | Record construction is constructor application with the arguments in
 -- field declaration order.
 inferRecordCon :: Maybe SourceSpan -> Name -> [RecordField Expr] -> Bool -> TcM (Expr, TcType, WantedConstraints)
-inferRecordCon sp name fields wildcard = do
+inferRecordCon sp name fields wildcard =
+  recordConApplication sp name fields wildcard >>= inferExprAt sp
+
+-- | The application of a constructor that a record construction is. The
+-- arguments are the fields in the order of the constructor.
+recordConApplication :: Maybe SourceSpan -> Name -> [RecordField Expr] -> Bool -> TcM Expr
+recordConApplication sp name fields wildcard = do
   -- The resolver expands a record wildcard into puns, so one that survives
   -- means the constructor's fields were not in scope.
   when wildcard $
@@ -1052,7 +1105,7 @@ inferRecordCon sp name fields wildcard = do
   -- under the synonym's own name, so both heads expand the same way.
   head' <- lookupRecordHead name
   args <- orderRecordFields sp head' fields missingField
-  inferExprAt sp (foldl EApp (EVar name) args)
+  pure (foldl EApp (EVar name) args)
   where
     -- GHC rejects a construction that leaves out a strict field. A lazy
     -- field that the construction leaves out is bottom. An empty case
@@ -1870,11 +1923,16 @@ checkSpineSteps = go Nothing
                 _ -> instantiated
               instantiationCts = maybe [] snd (argPlanInstantiation plan)
           expectedArgTy <- zonkType (argPlanExpected plan)
-          (arg', argCts) <-
+          -- The equality of the argument stays apart from the constraints
+          -- of the argument. An append at each level of a nested application
+          -- would copy the constraints of all inner levels one more time.
+          (arg', argCts, argEqCts) <-
             if isPolyType expectedArgTy
-              then case argPlanArgument plan of
-                ArgDeferred arg -> checkHigherRankArgument sp expectedArgTy arg
-                ArgInferred boundary arg' argTy cts -> checkInferredHigherRankArgument sp boundary expectedArgTy arg' argTy cts
+              then do
+                (arg', cts) <- case argPlanArgument plan of
+                  ArgDeferred arg -> checkHigherRankArgument sp expectedArgTy arg
+                  ArgInferred boundary arg' argTy cts -> checkInferredHigherRankArgument sp boundary expectedArgTy arg' argTy cts
+                pure (arg', cts, mempty)
               else do
                 (arg', argTy, cts) <-
                   case argPlanArgument plan of
@@ -1885,7 +1943,7 @@ checkSpineSteps = go Nothing
                 -- A given equality can be what makes the argument fit, and
                 -- then FC needs the cast the proof carries. The annotation
                 -- is dropped again when the proof is reflexivity.
-                pure (annotateExprCast expectedArgTy ev arg', cts <> simpleWanted eqCt)
+                pure (annotateExprCast expectedArgTy ev arg', cts, simpleWanted eqCt)
           node <-
             if rebuildsInfix
               then case operand of
@@ -1896,7 +1954,7 @@ checkSpineSteps = go Nothing
                 EVar op' -> Just (op', arg')
                 _ -> Nothing
           (expr', moreCts) <- go operand' node steps
-          pure (expr', simpleWanteds (instantiationCts <> argPlanArrowCts plan) <> argCts <> moreCts)
+          pure (expr', simpleWanteds (instantiationCts <> argPlanArrowCts plan) <> argCts <> argEqCts <> moreCts)
 
 -- | Give the operator at the head of an application the form of a prefix
 -- variable. The instantiation annotation of the operator name moves to an

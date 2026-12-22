@@ -49,8 +49,9 @@ annotated:
   wrong f x = go x
     where
       go AE = AE
+            └─ error: couldn't match 'E with c
       go (AX a u) = AE
-                  └─ error: couldn't match A 'E with A c
+                  └─ error: couldn't match 'E with c
 extensions: []
 modules:
 - |

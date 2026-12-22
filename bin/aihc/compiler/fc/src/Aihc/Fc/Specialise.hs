@@ -56,6 +56,7 @@ import Aihc.Fc.Size (exprSize, programSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (substType, substTypes, typeEnvFromProgram)
+import Aihc.Fc.Views (exprMentionsAny)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Occurrences qualified as Occurrences
@@ -160,11 +161,16 @@ specialiseTopProgram primPackage home program =
     -- Dictionary producers remain shared inputs. Their specialization would
     -- change the keys of calls that consume those dictionaries.
     candidates = Map.fromList [(valName declaration, (declaration, prefix, inner)) | DeclVal declaration <- programDecls program, Just (prefix, inner) <- [staticPrefix (valBody declaration)], Just result <- [instantiate (valType declaration) (map (TyVar . binderName) (prefixTypes prefix)) (length (prefixDictionaries prefix))], not (isDictionaryType result)]
+    -- A walk changes only the calls of the candidates and finds only these
+    -- calls. A body that names no candidate thus needs no walk.
+    onCaller :: (Monad m) => (Expr -> m Expr) -> Decl -> m Decl
+    onCaller action = onValue (\body -> if exprMentionsAny candidateNames body then action body else pure body)
+    candidateNames = Map.keysSet candidates
     rounds :: Int -> [Decl] -> State TopState [Decl]
     rounds 0 decls = pure decls
     rounds remaining decls = do
       current <- get
-      let full = execState (mapM_ (onValue (walkCalls (collect (const False)))) decls) MonoidMap.empty
+      let full = execState (mapM_ (onCaller (walkCalls (collect (const False)))) decls) MonoidMap.empty
           -- A function whose new prefixes do not fit its remaining copies
           -- gets copies for the types that its dictionaries name.
           crowded =
@@ -174,7 +180,10 @@ specialiseTopProgram primPackage home program =
                   (Occurrences.count [name | (key@(name, _), _) <- MonoidMap.toList full, Map.notMember key (topCopies current)])
               )
           reduced = topReduced current <> crowded
-          calls = execState (mapM_ (onValue (walkCalls (collect (`Set.member` reduced)))) decls) MonoidMap.empty
+          -- Without a reduced function, a second walk finds the same calls.
+          calls
+            | Set.null reduced = full
+            | otherwise = execState (mapM_ (onCaller (walkCalls (collect (`Set.member` reduced)))) decls) MonoidMap.empty
           requests = List.sortOn (\(key, count) -> (negate count, key)) (MonoidMap.toList calls)
           unseen = filter (\(key, _) -> Map.notMember key (topCopies current)) requests
       put current {topReduced = reduced}
@@ -182,7 +191,7 @@ specialiseTopProgram primPackage home program =
       if null copies
         then pure decls
         else do
-          rewritten <- mapM (onValue (walkCalls rewrite)) (decls <> copies)
+          rewritten <- mapM (onCaller (walkCalls rewrite)) (decls <> copies)
           rounds (remaining - 1) rewritten
     collect :: (Name -> Bool) -> Map.Map Name Expr -> Expr -> [Arg] -> State (MonoidMap (Name, [Arg]) (Sum Int)) Expr
     collect reduced aliases function arguments = do
@@ -266,13 +275,13 @@ specialiseTopProgram primPackage home program =
     partialRounds 0 decls = pure decls
     partialRounds remaining decls = do
       current <- get
-      let found = execState (mapM_ (onValue (walkCallsTyped partialCollect)) decls) Map.empty
+      let found = execState (mapM_ (onCaller (walkCallsTyped partialCollect)) decls) Map.empty
           unseen = [(key, binders) | (key, (binders, _)) <- List.sortOn (\(key, (_, count)) -> (negate count, key)) (Map.toList found), Map.notMember key (topPartial current)]
       copies <- concat <$> mapM (uncurry makePartialCopy) unseen
       if null copies
         then pure decls
         else do
-          rewritten <- mapM (onValue (walkCallsTyped partialRewrite)) (decls <> copies)
+          rewritten <- mapM (onCaller (walkCallsTyped partialRewrite)) (decls <> copies)
           partialRounds (remaining - 1) rewritten
     partialCollect :: Map.Map Name Binder -> Map.Map Name Expr -> Expr -> [Arg] -> State (Map.Map PartialKey ([Binder], Int)) Expr
     partialCollect typeScope aliases function arguments = do

@@ -144,12 +144,22 @@ digestChunks =
 -- file exists. The boot file is beside the source file of the module, as
 -- GHC requires. A boot file has no preprocessor other than CPP, also when
 -- the module has one.
-bootFileInfo :: HackageCabal.FileInfo -> IO (Maybe HackageCabal.FileInfo)
-bootFileInfo fileInfo = firstExisting ["hs-boot", "lhs-boot"]
+--
+-- The first argument is the root of the package. The output of a
+-- preprocessor is not in the source directory. Then the path of the module
+-- is the path of that output, and the name of the module is the path of
+-- its source file relative to the root. Thus the search uses the two
+-- locations.
+bootFileInfo :: FilePath -> HackageCabal.FileInfo -> IO (Maybe HackageCabal.FileInfo)
+bootFileInfo packageRoot fileInfo =
+  firstExisting
+    [ replaceExtension location extension
+    | location <- nub [HackageCabal.fileInfoPath fileInfo, packageRoot </> HackageCabal.fileInfoName fileInfo],
+      extension <- ["hs-boot", "lhs-boot"]
+    ]
   where
     firstExisting [] = pure Nothing
-    firstExisting (extension : rest) = do
-      let path = replaceExtension (HackageCabal.fileInfoPath fileInfo) extension
+    firstExisting (path : rest) = do
       exists <- doesFileExist path
       if exists
         then
@@ -157,7 +167,7 @@ bootFileInfo fileInfo = firstExisting ["hs-boot", "lhs-boot"]
             ( Just
                 fileInfo
                   { HackageCabal.fileInfoPath = path,
-                    HackageCabal.fileInfoName = replaceExtension (HackageCabal.fileInfoName fileInfo) extension,
+                    HackageCabal.fileInfoName = replaceExtension (HackageCabal.fileInfoName fileInfo) (drop 1 (takeExtension path)),
                     HackageCabal.fileInfoPreprocessor = Nothing
                   }
             )
@@ -265,7 +275,7 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
 -- diagnostics, every package header it included.
 preprocessInterfaceSource :: FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> Text -> IO (Text, [Diagnostic], Map FilePath Text)
 preprocessInterfaceSource headerDir packageRoot versions fileInfo source = do
-  environmentDirs <- cpathDirectories
+  environmentDirs <- (<>) <$> cpathDirectories <*> sdkIncludeDirectories
   drive environmentDirs M.empty (Cpp.preprocess cppConfig (TE.encodeUtf8 injectedSource))
   where
     -- The file is read from its path. CPP names it by its name, in its
@@ -361,6 +371,16 @@ cpathDirectories = do
   value <- lookupEnv "CPATH"
   pure [directory | directory <- maybe [] splitSearchPath value, not (null directory)]
 
+-- | The include directory of the SDK that the @SDKROOT@ environment
+-- variable names. On macOS, the C compiler takes the system headers from
+-- this directory, after the directories of @CPATH@. GHC runs the C
+-- preprocessor over a Haskell source, so a Haskell source can include a
+-- system header, as @sysexits.h@.
+sdkIncludeDirectories :: IO [FilePath]
+sdkIncludeDirectories = do
+  value <- lookupEnv "SDKROOT"
+  pure [root </> "usr" </> "include" | Just root <- [value], not (null root)]
+
 -- | Where the content of an @#include@ came from.
 data ResolvedInclude
   = IncludeFromFile !FilePath !BS.ByteString
@@ -373,7 +393,8 @@ resolveInclude headerDir environmentDirs packageRoot includeDirs currentFile req
   where
     -- A header of the package comes first.  The headers of the compiler
     -- come next, from the directory that the C compiles also read. The
-    -- directories of @CPATH@ answer the rest, as they do in the C compiler.
+    -- directories of @CPATH@ and of the SDK answer the rest, as they do in
+    -- the C compiler.
     compilerHeader = headerDir </> normalise (Cpp.includePath req)
     findFirst [] = do
       exists <- doesFileExist compilerHeader

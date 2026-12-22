@@ -137,7 +137,7 @@ timeConsumer (Just (NativeSteps clock ref)) consumed step action = do
 
 -- | Select one item, then encode its statements, with the time of each step.
 -- The selection is evaluated before the first statement goes to the object.
-emitItem :: (Ord register, Show error) => Maybe NativeSteps -> IORef Word64 -> ObjectBackend statement register error -> Object RealWorld -> Map.Map Symbol Signature -> Item -> ObjectState -> IO ObjectState
+emitItem :: (Ord register, Show error) => Maybe NativeSteps -> IORef Word64 -> ObjectBackend statement register error -> Object RealWorld -> Map.Map Symbol Signature -> Item -> SelectionState statement -> IO (SelectionState statement)
 {-# INLINEABLE emitItem #-}
 emitItem steps consumed backend object signatures item current = do
   (statements, next) <- timeConsumer steps consumed StepSelect (checked (selectNativeItem (obNative backend) signatures item current))
@@ -177,7 +177,7 @@ writeGrinObjectWith backend steps lint settings dumpPath gcProgram path = do
   finishStarted <- newIORef Nothing
   withDump $ \dump ->
     withObjectWriter debugSymbols path (obImage backend debugSymbols) $ \object -> do
-      state <- newIORef (initialObjectState native)
+      state <- newIORef (initialSelectionState native)
       let output signatures item = do
             when lint (checkLint (Lint.lintItem symbols item))
             dump item
@@ -265,7 +265,7 @@ writeGrinObjectPartsWith backend steps lint settings threads dumpPath gcProgram 
     -- With a dump, the part also keeps its items.
     writePart lowerPart = do
       object <- stToIO newObject
-      state <- newIORef (initialObjectState native)
+      state <- newIORef (initialSelectionState native)
       dumped <- newIORef []
       consumed <- newIORef 0
       value <- timeLowering steps consumed (lowerPart (object, state, dumped, consumed)) >>= either (\err -> ioError (userError (path <> ": " <> show err))) pure
@@ -306,7 +306,7 @@ runConcurrently threads actions = do
 -- collection. With one such collection for each function of a large
 -- module, the native stage of a module took minutes instead of seconds
 -- with many capabilities.
-storeState :: IORef ObjectState -> ObjectState -> IO ()
+storeState :: IORef (SelectionState statement) -> SelectionState statement -> IO ()
 storeState state next = writeIORef state $! next
 
 writeStatement :: ObjectBackend statement register error -> Object RealWorld -> statement -> IO ()

@@ -284,8 +284,8 @@
           },
           "kind": "class",
           "location": {
-            "end_column": 9,
-            "end_line": 57,
+            "end_column": 29,
+            "end_line": 55,
             "file": "src/Doc/Fixture.hs",
             "start_column": 1,
             "start_line": 49
@@ -718,8 +718,8 @@
           "doc": null,
           "head": "Named Shape",
           "location": {
-            "end_column": 6,
-            "end_line": 61,
+            "end_column": 17,
+            "end_line": 58,
             "file": "src/Doc/Fixture.hs",
             "start_column": 1,
             "start_line": 57
@@ -1243,8 +1243,8 @@
             },
             "kind": "class",
             "location": {
-              "end_column": 9,
-              "end_line": 57,
+              "end_column": 29,
+              "end_line": 55,
               "file": "src/Doc/Fixture.hs",
               "start_column": 1,
               "start_line": 49
