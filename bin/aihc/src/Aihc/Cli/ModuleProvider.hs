@@ -196,9 +196,10 @@ providerPackageRoot provider package = Map.lookup package (providerRoots provide
 -- selected dependency package that exposes a module of the name. A package that
 -- compiles in the graph writes it under its own output root, as an
 -- installed package holds it under its store directory.
-providerInterfacePaths :: ModuleProvider -> (Package -> Bool) -> Text -> [FilePath]
+-- Each path has the package unit and the module that it belongs to.
+providerInterfacePaths :: ModuleProvider -> (Package -> Bool) -> Text -> [((PackageId, Text), FilePath)]
 providerInterfacePaths provider selected name =
-  [ root </> moduleNameDirectory original </> interfaceFileName
+  [ ((identity, original), root </> moduleNameDirectory original </> interfaceFileName)
   | package <- filter selected (providerPackagesOf provider name),
     let (identity, original) = providerModuleOrigin provider (ModuleKey package name),
     Just root <- [Map.lookup identity (providerRoots provider)]
