@@ -56,6 +56,7 @@ module Aihc.Fc.Interface
     graftIndexed,
     graftMore,
     stripInterfaces,
+    stripImportedValues,
   )
 where
 
@@ -68,7 +69,7 @@ import Aihc.Fc.Rules (ruleHeadName)
 import Aihc.Fc.Simplify (isDictionaryType, isDictionaryValueBody, isInlinable, isTrivial)
 import Aihc.Fc.Size (exprSize)
 import Aihc.Fc.Syntax
-import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
+import Aihc.Fc.TypeOf (TypeEnv (..), typeEnvFromProgram)
 import Aihc.Fc.Views (exprValueNames)
 import Aihc.Resolve (PackageId)
 import Data.IntSet qualified as IntSet
@@ -767,9 +768,30 @@ graftWith index limit earlier program =
 -- module are its own, and the module emits them whether a value of it
 -- names them or not.
 stripInterfaces :: PackageId -> Grafted -> Program -> Program
-stripInterfaces primPackage grafted program = restrictProgram primPackage keep program
+stripInterfaces primPackage grafted program =
+  removeValues (typeEnvFromProgram primPackage program) (graftedExported grafted) program
+
+-- | Remove the given public values of other modules, as 'stripInterfaces'
+-- does, before the last passes of a plan. The import of each removed
+-- value gets the strict parameters that its body gives. Thus a demand
+-- pass that comes later knows the same strict arguments as before.
+stripImportedValues :: PackageId -> Set Name -> Program -> Program
+stripImportedValues primPackage removed program =
+  removeValues env {teStrictParameters = Map.union strictParameters (teStrictParameters env)} removed program
   where
-    removed = graftedExported grafted
+    env = typeEnvFromProgram primPackage program
+    strictParameters =
+      Map.fromList
+        [ (name, map isStrict demands)
+        | (name, Signature demands) <- Map.toList (Map.restrictKeys (topLevelSignatures env (programDecls program)) removed),
+          any isStrict demands
+        ]
+
+-- | Remove the given public values, and each private value and each rule
+-- that only they need. See 'stripInterfaces'.
+removeValues :: TypeEnv -> Set Name -> Program -> Program
+removeValues env removed program = restrictProgramWith env keep program
+  where
     values = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- programDecls program, Set.notMember (valName declaration) removed]
     -- The values that the module must keep: its public values, the values
     -- a kept rule names, and the private values that those reach.

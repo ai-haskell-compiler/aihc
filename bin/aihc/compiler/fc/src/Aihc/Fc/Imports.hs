@@ -23,6 +23,7 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf
   ( TypeEnv (..),
     emptyTypeEnv,
+    familyAxioms,
     typeEnvFromProgram,
     typeHead,
     unionTypeEnv,
@@ -158,7 +159,7 @@ addImportsOf available names program
         <> foldMap typeReferences (Map.lookup name (teSynonyms available))
         <> foldMap axiomReferences (Map.lookup name (teAxioms available))
         <> foldMap typeReferences (Map.lookup name (teBinders available))
-        <> Set.fromList (map axiomName (Map.findWithDefault [] name (teFamilyAxioms available)))
+        <> Set.fromList (map axiomName (maybe [] familyAxioms (Map.lookup name (teFamilyAxioms available))))
 
 -- | The names that the roots reach, without the names the program
 -- declares. The type of an import reaches the types and the axioms that

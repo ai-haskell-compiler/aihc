@@ -39,7 +39,7 @@ import Aihc.Fc.Demand (DemandReport (..), DemandRewrites (..), demandProgram)
 import Aihc.Fc.FullLaziness (floatRootLetsProgram, fullLazinessProgram)
 import Aihc.Fc.Imports (pruneImports)
 import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), inlineProgramWith)
-import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, graftMore, indexOffers)
+import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, graftMore, indexOffers, stripImportedValues)
 import Aihc.Fc.ListFusion (listFusionProgram)
 import Aihc.Fc.Name (Home, Name, Origin)
 import Aihc.Fc.Offers (Offers, emptyOffers)
@@ -151,6 +151,12 @@ data Pass
     -- simplifying walk in a phase. The walk copies a local function at a
     -- reducing site within the site limit. @Aihc.Fc.CallPattern@.
     PassCallPatterns !Int !Int
+  | -- | Remove the copies of the public values of other modules, with
+    -- the private values and the rules that only these copies need. No
+    -- pass that comes later can then copy such a value, and none walks
+    -- it. A whole program has no such copy, so the pass changes nothing
+    -- there. 'Aihc.Fc.Interface.stripImportedValues'.
+    PassStripImported
   deriving (Eq, Show)
 
 -- | The phase a pass runs in. Phases count down as GHC's do, from 2 to
@@ -171,6 +177,7 @@ passPhase pass =
     PassSuperSpecialise -> Nothing
     PassTopSpecialise -> Nothing
     PassSpecialise -> Nothing
+    PassStripImported -> Nothing
     PassCallPatterns phase _ -> Just phase
     PassInline _ _ phase -> Just phase
     PassSimplify phase -> Just phase
@@ -211,6 +218,7 @@ passName pass =
     PassSpecialise -> "specialise"
     PassCallPatterns phase _ -> "call patterns [" <> T.pack (show phase) <> "]"
     PassEtaExpand -> "eta expand"
+    PassStripImported -> "strip imported"
     PassInline policy _ phase -> "inline " <> policyName policy <> " [" <> T.pack (show phase) <> "]"
     PassSimplify phase -> "simplify [" <> T.pack (show phase) <> "]"
 
@@ -517,6 +525,13 @@ runProgramPass env pass before after program =
                 reportRemarks = []
               }
           )
+    PassStripImported ->
+      let imported = envImported env
+          stripped
+            | Set.null imported = program
+            | otherwise = stripImportedValues primPackage imported program
+          removed = length (programDecls program) - length (programDecls stripped)
+       in (stripped, PassReport (passName pass) before after (count removed "declarations removed") (passPhase pass) [])
     PassEtaExpand ->
       let (expanded, report) = etaExpandProgram primPackage roots program
        in ( expanded,

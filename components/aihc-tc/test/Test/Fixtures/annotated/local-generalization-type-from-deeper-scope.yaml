@@ -1,0 +1,16 @@
+extensions: []
+modules:
+- |
+  module Test where
+  class C a where
+    make :: a
+  instance C () where
+    make = ()
+  value :: ()
+  value = case \_ -> \_ -> \_ -> make of
+    v -> let g _ = v () () () in g ()
+typechecks: [true]
+status: pass
+reason: The type of make comes from the scope of the last lambda, and v has it
+  in its type. The local function g must not quantify it, so the signature of
+  value gives it the type ().
