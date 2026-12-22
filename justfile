@@ -7,15 +7,19 @@
 # The core libraries with test suites have no aihc.lock, so the test
 # commands do not give --locked.
 # -Wall -Werror makes each warning of the local packages an error.
-# The Cabal flag fuzz of aihc adds `aihc fuzz` and its tests.
 # AIHC_SPEC_PARTS=on runs the aihc spec suite in two processes, so that the
 # suite uses more of the cores (see bin/aihc/test/Spec.hs).
 aihc_warnings := "-Wall -Werror"
-aihc_test := "nix develop --quiet --command aihc test all -O1 --constraint 'aihc +fuzz' " + aihc_warnings + " --test-option=--hide-successes"
+aihc_test := "nix develop --quiet --command aihc test all -O1 " + aihc_warnings + " --test-option=--hide-successes"
 
 # Run all tests with hidden successes (1000 Hedgehog tests per property)
 test:
   TASTY_HEDGEHOG_TESTS=1000 TASTY_HEDGEHOG_SHRINKS=10000 AIHC_SPEC_PARTS=on {{aihc_test}}
+
+# Run the tests of `aihc fuzz`. They need the Cabal flag fuzz.
+# The command gives --locked: without it, aihc writes the flag to aihc.lock, and each later build then uses the flag.
+test-fuzz:
+  nix develop --quiet --command aihc test aihc --locked -O1 {{aihc_warnings}} --constraint 'aihc +fuzz' --test-option=--hide-successes --test-option=--pattern --test-option=/fuzz/
 
 # Replay a specific Hedgehog test case
 # Usage: just replay "<replay-string>"
@@ -47,6 +51,7 @@ check:
   nix develop --quiet --command scripts/update-wit-bindings.sh --check
   just core-libs-warnings
   TASTY_HEDGEHOG_TESTS=1000 AIHC_SPEC_PARTS=on {{aihc_test}}
+  just test-fuzz
 
 # Build aihc from this checkout. Then compile each core library with it, with -Wall -Werror.
 # The core libraries work only with the aihc of this checkout, not with the released aihc.
