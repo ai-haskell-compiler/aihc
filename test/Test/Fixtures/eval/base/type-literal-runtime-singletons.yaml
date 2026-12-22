@@ -20,21 +20,29 @@ modules:
     reifySymbol value = L.withSomeSSymbol value $ \(ss :: L.SSymbol s) ->
       L.withKnownSymbol ss (L.symbolVal (Proxy :: Proxy s))
 
-    nested :: Natural -> String -> (Natural, String)
-    nested value text = L.withSomeSNat value $ \(sn :: L.SNat n) ->
-      L.withKnownNat sn $ L.withSomeSSymbol text $ \(ss :: L.SSymbol s) ->
-        L.withKnownSymbol ss (N.natVal (Proxy :: Proxy n), L.symbolVal (Proxy :: Proxy s))
+    nested :: Integer -> String -> Maybe (Integer, Natural, String)
+    nested value text = L.withSomeSNat value $ \result -> case result of
+      Nothing -> Nothing
+      Just (sn :: L.SNat n) ->
+        L.withKnownNat sn $ L.withSomeSSymbol text $ \(ss :: L.SSymbol s) ->
+          L.withKnownSymbol ss (Just (L.fromSNat sn, N.natVal (Proxy :: Proxy n), L.symbolVal (Proxy :: Proxy s)))
 
     distinct :: Natural -> Natural -> (Natural, Natural)
     distinct first second = N.withSomeSNat first $ \(sn :: N.SNat n) ->
       N.withKnownNat sn $ N.withSomeSNat second $ \(sm :: N.SNat m) ->
         N.withKnownNat sm (N.natVal (Proxy :: Proxy n), N.natVal (Proxy :: Proxy m))
 
+    reifyChar :: Char -> Char
+    reifyChar value = case L.someCharVal value of
+      L.SomeChar proxy -> L.charVal proxy
+
     matches :: Bool
     matches =
       map reifyNat [0, 1, 42, 18446744073709551617] == [0, 1, 42, 18446744073709551617]
         && map reifySymbol ["", "hello", "λ"] == ["", "hello", "λ"]
-        && nested 7 "seven" == (7, "seven")
+        && map reifyChar "aλ" == "aλ"
+        && nested 7 "seven" == Just (7, 7, "seven")
+        && nested (-1) "negative" == Nothing
         && distinct 1 2 == (1, 2)
         && N.withKnownNat (N.natSing :: N.SNat 5) (N.natVal (Proxy :: Proxy 5)) == 5
         && L.withKnownSymbol (L.symbolSing :: L.SSymbol "known") (L.symbolVal (Proxy :: Proxy "known")) == "known"
@@ -43,4 +51,4 @@ output: |
 expression: |
   matches
 status: pass
-reason: Runtime singletons supply KnownNat and KnownSymbol dictionaries through the public modules.
+reason: Runtime singletons supply KnownNat, KnownSymbol, and KnownChar dictionaries through the public modules.
