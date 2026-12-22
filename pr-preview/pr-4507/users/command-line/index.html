@@ -1770,7 +1770,7 @@
 
 
 <h1 id="command-line">Command line<a class="headerlink" href="#command-line" title="Permanent link">&para;</a></h1>
-<p>The <code>aihc</code> executable has seven commands.</p>
+<p>The <code>aihc</code> executable has eight commands.</p>
 <table>
 <thead>
 <tr>
@@ -1786,6 +1786,10 @@
 <tr>
 <td><code>aihc coverage report TIX</code></td>
 <td>Show the program coverage of a run. See <a href="../coverage/">Program coverage</a>.</td>
+</tr>
+<tr>
+<td><code>aihc fuzz INPUT</code></td>
+<td>Find inputs that make an executable fail. See <a href="../fuzz/">Fuzz a program</a>.</td>
 </tr>
 <tr>
 <td><code>aihc install PACKAGE</code></td>
@@ -1809,8 +1813,6 @@
 </tr>
 </tbody>
 </table>
-<p>An <code>aihc</code> that is built with the Cabal flag <code>fuzz</code> also has the command <code>aihc fuzz INPUT</code>.
-See <a href="../fuzz/">Fuzz a program</a>.</p>
 <p>Use <code>aihc COMMAND --help</code> to get the full option list of each command.</p>
 <h2 id="inputs">Inputs<a class="headerlink" href="#inputs" title="Permanent link">&para;</a></h2>
 <p><code>INPUT</code> and <code>PACKAGE</code> accept these forms:</p>
