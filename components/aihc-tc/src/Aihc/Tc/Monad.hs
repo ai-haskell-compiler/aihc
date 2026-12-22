@@ -1189,21 +1189,28 @@ recordPlainSuperClasses tyCon plain =
 -- the representation again, and the check of the instance is quadratic in
 -- the number of constructors.
 isLargeType :: TcType -> Bool
-isLargeType ty = go largeTypeSize [ty] <= 0
+isLargeType ty = go largeTypeSize ty <= 0
   where
-    go budget pending
+    -- The number of nodes that are left after the walk of a type. The walk
+    -- stops at zero, and it allocates nothing.
+    go :: Int -> TcType -> Int
+    go budget current
       | budget <= 0 = budget
       | otherwise =
-          case pending of
-            [] -> budget
-            current : rest ->
-              case current of
-                TcTyConApp _ kindArguments arguments -> go (budget - 1) (kindArguments <> arguments <> rest)
-                TcFunTy argument result -> go (budget - 1) (argument : result : rest)
-                TcAppTy function argument -> go (budget - 1) (function : argument : rest)
-                TcForAllTy _ body -> go (budget - 1) (body : rest)
-                TcQualTy _ body -> go (budget - 1) (body : rest)
-                _ -> go (budget - 1) rest
+          case current of
+            TcTyConApp _ kindArguments arguments -> goList (goList (budget - 1) kindArguments) arguments
+            TcFunTy argument result -> go (go (budget - 1) argument) result
+            TcAppTy function argument -> go (go (budget - 1) function) argument
+            TcForAllTy _ body -> go (budget - 1) body
+            TcQualTy _ body -> go (budget - 1) body
+            _ -> budget - 1
+    goList :: Int -> [TcType] -> Int
+    goList budget types =
+      case types of
+        [] -> budget
+        first : rest
+          | budget <= 0 -> budget
+          | otherwise -> goList (go budget first) rest
 
 largeTypeSize :: Int
 largeTypeSize = 64
