@@ -4490,7 +4490,7 @@ test_installInterfaceParts getStore =
           assertBool (label <> ": the object of the importer is the object of a new build") (inPlace == new)
         usedType = "used :: Choice -> Choice"
         otherType = "other :: Choice -> Choice"
-        first = [usedType, "used x = x", otherType, "other x = x"]
+        first = [usedType, "used x = x", otherType, "other One = Two", "other Two = One"]
         noInline = "{-# NOINLINE used #-}"
         strictUsed = ["used One = Two", "used Two = One"]
     createDirectoryIfMissing True sourceDir
@@ -4514,7 +4514,7 @@ test_installInterfaceParts getStore =
           [1 ..]
           [ ("the first install compiles each module", first, ["A", "B"]),
             ("a new line compiles only its module", "-- A line." : first, ["A"]),
-            ("a new body of an unused value compiles only its module", [usedType, "used x = x", otherType, "other _ = One"], ["A"]),
+            ("a new body of an unused value compiles only its module", [usedType, "used x = x", otherType, "other One = One", "other Two = Two"], ["A"]),
             ("the interface stops the offer of a body", [usedType, noInline, "used _ = Two"], ["A", "B"]),
             ("the interface offers a strict parameter", [usedType, noInline] <> strictUsed, ["A", "B"]),
             ("the interface offers a rule", [usedType, noInline] <> strictUsed <> ["{-# RULES \"used\" forall x. used x = One #-}"], ["A", "B"]),
