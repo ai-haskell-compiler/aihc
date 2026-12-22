@@ -7025,7 +7025,9 @@ registerDataConstructors typeData origin dataDecl = do
       -- scope in the constructors, so an implicit parameter of kind @[x]@
       -- shares the @x@ of the declared kind.
       declaredResultKind <- case tciKindScheme info of
-        ForAll [] _ _ -> tcTypeKind (TcTyCon (tciTyCon info) (map TcTyVar writtenTyVars))
+        -- The result kind can be a synonym of a kind arrow, as @Effect@ in
+        -- @data Empty :: Effect@. Its arrows give parameters too.
+        ForAll [] _ _ -> tcTypeKind (TcTyCon (tciTyCon info) (map TcTyVar writtenTyVars)) >>= expandResultKindArrows
         -- The result kind can name a visible dependent binder. The written
         -- parameter at its position stands for it.
         scheme@(ForAll _ _ body) ->
@@ -7145,7 +7147,9 @@ registerNewtypeConstructor origin newtypeDecl = do
       -- the newtype head omits.
       let writtenTyVars = map paramTyVar writtenParamInfos
       declaredResultKind <- case tciKindScheme info of
-        ForAll [] _ _ -> tcTypeKind (TcTyCon (tciTyCon info) (map TcTyVar writtenTyVars))
+        -- The result kind can be a synonym of a kind arrow, as @Effect@ in
+        -- @data Empty :: Effect@. Its arrows give parameters too.
+        ForAll [] _ _ -> tcTypeKind (TcTyCon (tciTyCon info) (map TcTyVar writtenTyVars)) >>= expandResultKindArrows
         scheme@(ForAll _ _ body) ->
           let dependent =
                 Map.fromList
