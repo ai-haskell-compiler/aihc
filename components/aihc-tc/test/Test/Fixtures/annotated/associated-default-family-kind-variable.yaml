@@ -1,0 +1,48 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, PolyKinds, DataKinds, ConstraintKinds, MultiParamTypeClasses, FlexibleInstances, FlexibleContexts, KindSignatures, TypeOperators #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  data Rec (f :: u -> Type) (rs :: [u]) = R
+       └─ type: (u → Type) → [u] → Type   └─ type: ∀ u f rs. Rec f rs
+
+  class RecSubset record rs ss where
+  └─ class methods: rcastC ∷ ∀ k0 k1 record rs ss f. (RecSubset record rs ss, RecSubsetFCtx record f) ⇒ record f ss → record f rs
+    type RecSubsetFCtx record (f :: k -> Type) :: Constraint
+         └─ type: ((k0 → Type) → k1 → Type) → (k → Type) → GHC.Types.Constraint
+    type RecSubsetFCtx record f = ()
+    rcastC :: RecSubsetFCtx record f => record f ss -> record f rs
+
+  instance RecSubset Rec '[] ss where
+  └─ $fRecSubsetRec[]ss ∷ ∀ k0 ss. () ⇒ RecSubset Rec '[] ss [associated types: RecSubsetFCtx Rec a = CTuple0]
+    rcastC _ = R
+    │      │   └─ type: Rec f 'GHC.Types.[]; type-args: k0, f, '[]
+    │      └─ type: Rec f ss
+    └─ rcastC ∷ ∀ f. (RecSubsetFCtx Rec f) ⇒ Rec f ss → Rec f '[]
+
+  g :: Rec f ss -> Rec f '[]
+  g = rcastC
+  │   └─ type: Rec f ss → Rec f 'GHC.Types.[]; type-args: k0, [k0], Rec, '[], ss, f; evidence: $fRecSubsetRec[]ss @k0 @ss, $fCTuple0
+  └─ type: ∀ k0 f ss. Rec f ss → Rec f 'GHC.Types.[]
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, PolyKinds, DataKinds, ConstraintKinds, MultiParamTypeClasses, FlexibleInstances, FlexibleContexts, KindSignatures, TypeOperators #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  data Rec (f :: u -> Type) (rs :: [u]) = R
+
+  class RecSubset record rs ss where
+    type RecSubsetFCtx record (f :: k -> Type) :: Constraint
+    type RecSubsetFCtx record f = ()
+    rcastC :: RecSubsetFCtx record f => record f ss -> record f rs
+
+  instance RecSubset Rec '[] ss where
+    rcastC _ = R
+
+  g :: Rec f ss -> Rec f '[]
+  g = rcastC
+reason: The class parameters have no kind signatures, thus the kind variable k of the family is not a class parameter. The default equation binds k. The equation of the instance then matches a functor f of each kind, as in GHC.
+status: pass
