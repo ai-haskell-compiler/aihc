@@ -29,7 +29,7 @@ import Aihc.PackagePlan.Incompatibility
 import Aihc.PackagePlan.Lock
 import Aihc.PackagePlan.Project
 import Aihc.PackagePlan.Solver
-import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), parseInterfaceBytes)
+import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, parseInterfaceBytes)
 import Aihc.Parser.Syntax (ImportDecl (..), Module (..))
 import Control.Exception (IOException, bracket, try)
 import Control.Monad (forM_)
@@ -72,6 +72,7 @@ main =
       testCase "plans ghc-experimental from its standin without Hackage" test_plansGhcExperimentalStandin,
       testCase "maps the package of a boot library import to its standin" test_aliasesImportPackages,
       testCase "keeps the CPP lines of a literate source" test_literateSourceKeepsCppLines,
+      testCase "finds the boot file beside the source of a preprocessed module" test_preprocessedModuleBootFile,
       testCase "reads the code blocks of a literate source" test_literateSourceCodeBlocks,
       testCase "runs CPP on a .cpphs source without the CPP extension" test_cpphsSourceRunsCpp,
       testCase "explains a failed solve" test_explainsFailure,
@@ -750,6 +751,39 @@ test_aliasesImportPackages = do
     "the boot library import names the standin, and the other import is unchanged"
     [Just "aihc-template-haskell", Just "containers"]
     (map (fmap T.unpack . importDeclPackage) (moduleImports (parsedFileModule parsed)))
+
+-- | The output of a preprocessor is not in the source directory. The boot
+-- file of the module is beside the source file, and not beside the output.
+test_preprocessedModuleBootFile :: Assertion
+test_preprocessedModuleBootFile =
+  withTempDir "aihc-package-plan-boot" $ \directory -> do
+    let root = directory </> "package"
+        output = directory </> "preprocess" </> "src" </> "M.hs"
+        fileInfo =
+          FileInfo
+            { fileInfoPath = output,
+              fileInfoName = "src" </> "M.hsc",
+              fileInfoExtensions = [],
+              fileInfoCppOptions = [],
+              fileInfoIncludeDirs = [],
+              fileInfoLanguage = Nothing,
+              fileInfoDependencies = [],
+              fileInfoBuildTools = [],
+              fileInfoPreprocessor = Nothing,
+              fileInfoLiterateFilter = Nothing,
+              fileInfoLayoutChecks = CheckLayout,
+              fileInfoIgnoreAsserts = Nothing
+            }
+    createDirectoryIfMissing True (root </> "src")
+    createDirectoryIfMissing True (directory </> "preprocess" </> "src")
+    writeFile (root </> "src" </> "M.hsc") "module M where\n"
+    writeFile (root </> "src" </> "M.hs-boot") "module M where\n"
+    writeFile output "module M where\n"
+    boot <- bootFileInfo root fileInfo
+    assertEqual
+      "the boot file is the file in the source directory"
+      (Just (root </> "src" </> "M.hs-boot", "src" </> "M.hs-boot"))
+      (fmap (\info -> (fileInfoPath info, fileInfoName info)) boot)
 
 -- | GHC removes the bird tracks of a literate source before CPP, and keeps
 -- each line that starts with @#@. Thus CPP must remove the branch that
