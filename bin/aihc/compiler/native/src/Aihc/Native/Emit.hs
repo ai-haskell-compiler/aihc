@@ -137,12 +137,10 @@ timeConsumer (Just (NativeSteps clock ref)) consumed step action = do
 
 -- | Select one item, then encode its statements, with the time of each step.
 -- The selection is evaluated before the first statement goes to the object.
-emitItem :: (Ord register, Show error) => Maybe NativeSteps -> IORef Word64 -> ObjectBackend statement register error -> IORef (StubStatements statement) -> Object RealWorld -> Map.Map Symbol Signature -> Item -> ObjectState -> IO ObjectState
+emitItem :: (Ord register, Show error) => Maybe NativeSteps -> IORef Word64 -> ObjectBackend statement register error -> Object RealWorld -> Map.Map Symbol Signature -> Item -> ObjectState -> IO ObjectState
 {-# INLINEABLE emitItem #-}
-emitItem steps consumed backend stubs object signatures item current = do
-  known <- readIORef stubs
-  (statements, next, known') <- timeConsumer steps consumed StepSelect (checked (selectNativeItemWith (obNative backend) known signatures item current))
-  writeIORef stubs known'
+emitItem steps consumed backend object signatures item current = do
+  (statements, next) <- timeConsumer steps consumed StepSelect (checked (selectNativeItem (obNative backend) signatures item current))
   timeConsumer steps consumed StepEncode (mapM_ (writeStatement backend object) statements)
   case item of
     ItemFunction _ -> timeConsumer steps consumed StepSeal (seal object)
@@ -176,7 +174,6 @@ writeGrinObjectWith backend steps lint settings dumpPath gcProgram path = do
   -- The optional declaration pass repeats conversion without retention of bodies.
   symbols <- if lint then declarations else pure Map.empty
   consumed <- newIORef 0
-  stubs <- newIORef Map.empty
   finishStarted <- newIORef Nothing
   withDump $ \dump ->
     withObjectWriter debugSymbols path (obImage backend debugSymbols) $ \object -> do
@@ -185,7 +182,7 @@ writeGrinObjectWith backend steps lint settings dumpPath gcProgram path = do
             when lint (checkLint (Lint.lintItem symbols item))
             dump item
             current <- readIORef state
-            next <- emitItem steps consumed backend stubs object signatures item current
+            next <- emitItem steps consumed backend object signatures item current
             -- The state is evaluated before the store. See 'storeState'.
             storeState state next
       timeLowering steps consumed (lowerItems output)
@@ -271,8 +268,7 @@ writeGrinObjectPartsWith backend steps lint settings threads dumpPath gcProgram 
       state <- newIORef (initialObjectState native)
       dumped <- newIORef []
       consumed <- newIORef 0
-      stubs <- newIORef Map.empty
-      value <- timeLowering steps consumed (lowerPart (object, state, stubs, dumped, consumed)) >>= either (\err -> ioError (userError (path <> ": " <> show err))) pure
+      value <- timeLowering steps consumed (lowerPart (object, state, dumped, consumed)) >>= either (\err -> ioError (userError (path <> ": " <> show err))) pure
       timeStep steps StepFinish $ do
         current <- readIORef state
         finishNativeTo native (writeStatement backend object) current >>= checked
@@ -280,10 +276,10 @@ writeGrinObjectPartsWith backend steps lint settings threads dumpPath gcProgram 
         image <- stToIO (layoutObjectWith True object) >>= ObjectWriter.checked
         items <- reverse <$> readIORef dumped
         pure (image, value, items)
-    output (object, state, stubs, dumped, consumed) signatures item = do
+    output (object, state, dumped, consumed) signatures item = do
       when (isJust dumpPath) (modifyIORef' dumped (item :))
       current <- readIORef state
-      next <- emitItem steps consumed backend stubs object signatures item current
+      next <- emitItem steps consumed backend object signatures item current
       storeState state next
 
 -- | Run the actions on the given number of threads, each action on the
