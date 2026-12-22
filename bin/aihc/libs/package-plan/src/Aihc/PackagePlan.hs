@@ -50,6 +50,7 @@ module Aihc.PackagePlan
     packageSpecFromSource,
     parseSourcePackageDescription,
     parseSourcePackageDescriptionAt,
+    parseDescriptionsAhead,
   )
 where
 
@@ -97,6 +98,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (intercalate, isPrefixOf, sort, sortOn)
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
@@ -122,6 +124,7 @@ import System.Directory
 import System.Environment (lookupEnv)
 import System.FilePath (normalise, takeDirectory, (</>))
 import System.IO (hClose, openBinaryTempFile)
+import System.IO.Unsafe (unsafePerformIO)
 
 -- | One package of a plan, with the plans of its dependencies.
 data PackagePlan = PackagePlan
@@ -538,7 +541,9 @@ solveWithLock request inputs config localDirectories
             | otherwise -> pure (Map.lookup platform (lockPlatforms file))
       verified <-
         case entries of
-          Just locked | requestLockMode request /= LockUpdateAll -> Just <$> verifySolution inputs config (lockRecorded locked)
+          Just locked | requestLockMode request /= LockUpdateAll -> do
+            readRecorded (lockRecorded locked)
+            Just <$> verifySolution inputs config (lockRecorded locked)
           _ -> pure Nothing
       case (requestLockMode request, entries, verified) of
         (LockLocked, Nothing, _) ->
@@ -564,6 +569,15 @@ solveWithLock request inputs config localDirectories
         (_, Nothing, _) -> runSolve config
   where
     platform = uncurry platformKey (requestPlatform request)
+    -- The check of a lock reads the Cabal file of each package that the
+    -- lock names, one after the other. This parses them first, at the same
+    -- time.
+    readRecorded recorded =
+      parseDescriptionsAhead
+        [ inputsPinnedCandidates inputs name version revision
+            >>= mapM_ (inputsDescription inputs) . take 1 . filter ((== version) . candidateVersion)
+        | (name, (version, revision, _)) <- Map.toList recorded
+        ]
     runSolve solverConfig = do
       result <- solve inputs solverConfig
       case result of
@@ -995,7 +1009,7 @@ solverInputs request descriptions (Prefetcher prefetchSlots prefetched) localRoo
         Just parsed -> pure parsed
         Nothing -> do
           parsed <- parseSourcePackageDescriptionAt path
-          modifyIORef' descriptions (Map.insert path parsed)
+          atomicModifyIORef' descriptions (\others -> (Map.insert path parsed others, ()))
           pure parsed
 
 -- | Turn the solution into plan trees, one node per package, fetching the
@@ -1073,6 +1087,16 @@ buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution =
 downloadLimit :: Int
 downloadLimit = 8
 
+-- | Run actions that parse Cabal files, at the same time. The process
+-- keeps each parse, see 'parseDescriptionBytes'. A failure is ignored: the
+-- caller reads the files again and shows the failure.
+parseDescriptionsAhead :: [IO ()] -> IO ()
+parseDescriptionsAhead = concurrentlyIgnoringFailures parseLimit
+
+-- | How many Cabal files are parsed at the same time.
+parseLimit :: Int
+parseLimit = 16
+
 -- | Run the actions, at most the given number at a time, and wait for all
 -- of them. A failure of an action is ignored.
 concurrentlyIgnoringFailures :: Int -> [IO ()] -> IO ()
@@ -1136,11 +1160,32 @@ parseSourcePackageDescriptionAt sourcePath = do
   parsed <- parseDescriptionBytes cabalFile cabalBytes
   pure (cabalFile, parsed)
 
+-- | Parse the contents of a Cabal file. The label names the file in an
+-- error.
+--
+-- A plan asks for the same Cabal file many times: the project reads it,
+-- the solver reads it, and each check of the plan reads it. Thus this
+-- process parses each content one time. The key is the content and not the
+-- path, so a changed file always gives a new parse.
 parseDescriptionBytes :: String -> BS.ByteString -> IO Package
-parseDescriptionBytes label cabalBytes =
-  case parsePackageDescription cabalBytes of
-    Right parsed -> pure parsed
+parseDescriptionBytes label cabalBytes = do
+  known <- Map.lookup cabalBytes <$> readIORef parsedDescriptions
+  -- The table is lazy. It gets the parse before the parse runs, so a second
+  -- thread that asks for the same content gets the same value.
+  parsed <- case known of
+    Just parsed -> pure parsed
+    Nothing ->
+      atomicModifyIORef' parsedDescriptions $ \others ->
+        let table = LazyMap.insertWith (\_ first -> first) cabalBytes (parsePackageDescription cabalBytes) others
+         in (table, table Map.! cabalBytes)
+  case parsed of
+    Right description -> pure description
     Left err -> ioError (userError ("Failed to parse " <> label <> ": " <> err))
+
+-- | The parsed Cabal files of this process, by content.
+parsedDescriptions :: IORef (Map BS.ByteString (Either String Package))
+parsedDescriptions = unsafePerformIO (newIORef Map.empty)
+{-# NOINLINE parsedDescriptions #-}
 
 -- | The standin that provides a package name, under either the name of the
 -- boot library or the name of the standin itself.

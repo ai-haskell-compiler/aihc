@@ -74,7 +74,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BSC
 import Data.ByteString.Lazy qualified as LBS
 import Data.Char (isAsciiUpper, isDigit, isSpace, toLower)
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (dropWhileEnd, isPrefixOf, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -291,15 +291,21 @@ remember ref key value = do
 -- again, as it did before the first one.
 shared :: (Ord k) => Memo k v -> k -> IO v -> IO v
 shared ref key action = do
-  fresh <- newEmptyMVar
-  existing <-
-    atomicModifyIORef' ref $ \memo ->
-      case Map.lookup key memo of
-        Just answer -> (memo, Just answer)
-        Nothing -> (Map.insert key fresh memo, Nothing)
-  case existing of
+  -- Most questions have an answer already. A read of the memo is much less
+  -- work than a write, because all threads share the memo.
+  known <- Map.lookup key <$> readIORef ref
+  case known of
     Just answer -> readMVar answer >>= either throwIO pure
     Nothing -> do
+      fresh <- newEmptyMVar
+      existing <-
+        atomicModifyIORef' ref $ \memo ->
+          case Map.lookup key memo of
+            Just answer -> (memo, Just answer)
+            Nothing -> (Map.insert key fresh memo, Nothing)
+      maybe (fill fresh) (\answer -> readMVar answer >>= either throwIO pure) existing
+  where
+    fill fresh = do
       -- The variable is filled on each path, also when the thread gets an
       -- asynchronous exception. Otherwise a waiting thread waits forever.
       result <- mask $ \restore -> do

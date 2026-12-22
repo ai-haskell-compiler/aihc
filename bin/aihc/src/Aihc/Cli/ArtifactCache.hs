@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 module Aihc.Cli.ArtifactCache
   ( hashChunks,
     fileDigest,
@@ -8,6 +10,7 @@ module Aihc.Cli.ArtifactCache
   )
 where
 
+import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (forM)
@@ -16,7 +19,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isSpace)
-import Data.List (isPrefixOf, nub, sort)
+import Data.List (nub, sort)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -25,8 +28,9 @@ import System.Directory (XdgDirectory (XdgCache), canonicalizePath, createDirect
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (makeRelative, (<.>), (</>))
+import System.IO (IOMode (WriteMode), hClose, withFile)
 import System.IO.Unsafe (unsafePerformIO)
-import System.Process (proc, readCreateProcessWithExitCode)
+import System.Process (CreateProcess (..), StdStream (..), proc, waitForProcess, withCreateProcess)
 
 -- Each field has a length prefix to prevent ambiguous concatenation.
 hashChunks :: [BS.ByteString] -> String
@@ -152,42 +156,57 @@ toolchainIdentities = unsafePerformIO (newMVar Map.empty)
 
 probeToolchain :: FilePath -> [String] -> FilePath -> IO String
 probeToolchain compiler arguments archiver = do
-  compilerVersion <- versionText compiler
-  macros <- run compiler (arguments <> ["-dM", "-E", "-x", "c", "-"]) toolchainProbe
-  declarations <- run compiler (arguments <> ["-E", "-P", "-x", "c", "-"]) toolchainProbe
-  archiverVersion <- versionText archiver
+  -- The runs do not use each other, and each build waits for them. Thus
+  -- they run at the same time.
+  ((compilerVersion, archiverVersion), (macros, declarations)) <-
+    concurrently
+      (concurrently (versionText compiler) (versionText archiver))
+      ( concurrently
+          (run compiler (arguments <> ["-dM", "-E", "-x", "c", "-"]) toolchainProbe)
+          (run compiler (arguments <> ["-E", "-P", "-x", "c", "-"]) toolchainProbe)
+      )
   pure
     ( hashChunks
-        ( map
-            BS8.pack
-            [ "aihc-toolchain-1",
-              compilerVersion,
-              outcome (fmap (unlines . sort . lines) macros),
-              outcome declarations,
-              archiverVersion
-            ]
-        )
+        [ "aihc-toolchain-1",
+          compilerVersion,
+          outcome (fmap (BS8.unlines . sort . BS8.lines) macros),
+          outcome declarations,
+          archiverVersion
+        ]
     )
   where
-    run tool toolArguments input = do
-      (status, output, _) <- readCreateProcessWithExitCode (proc tool toolArguments) input
-      pure (status, output)
-    outcome (status, output) = show status <> "\n" <> output
+    outcome (status, output) = BS8.pack (show status) <> "\n" <> output
     versionText tool = do
-      (status, output) <- run tool ["--version"] ""
+      (status, output) <- run tool ["--version"] BS.empty
       case status of
-        ExitSuccess | not (null output) -> pure (unlines (filter keep (lines output)))
-        _ -> ("digest " <>) <$> fileDigest tool
-    keep line = not (any (`isPrefixOf` dropWhile isSpace line) ["InstalledDir:", "Host CPU:"])
+        ExitSuccess | not (BS.null output) -> pure (BS8.unlines (filter keep (BS8.lines output)))
+        _ -> ("digest " <>) . BS8.pack <$> fileDigest tool
+    keep line = not (any (`BS.isPrefixOf` BS8.dropWhile isSpace line) ["InstalledDir:", "Host CPU:"])
+
+-- | Run a tool with the input, and get its exit status and its output. The
+-- declarations of the standard headers are a long text, so the output is a
+-- byte string. The errors of the tool are not shown.
+run :: FilePath -> [String] -> BS.ByteString -> IO (ExitCode, BS.ByteString)
+run tool arguments input =
+  withFile "/dev/null" WriteMode $ \errors ->
+    withCreateProcess (proc tool arguments) {std_in = CreatePipe, std_out = CreatePipe, std_err = UseHandle errors} $ \standardInput standardOutput _ process ->
+      case (standardInput, standardOutput) of
+        (Just inputHandle, Just outputHandle) -> do
+          -- A tool that stops early does not read its input.
+          _ <- try (BS.hPut inputHandle input >> hClose inputHandle) :: IO (Either IOException ())
+          output <- BS.hGetContents outputHandle
+          status <- waitForProcess process
+          pure (status, output)
+        _ -> ioError (userError ("The compiler tool has no pipes: " <> tool))
 
 -- | The C source of the toolchain probe. It includes the standard headers
 -- that the target has. A header that a target does not have adds nothing.
 -- A header that stops with an error on a target, as @sys/mman.h@ of WASI
 -- does, gives the same error each time, and the exit status is a part of
 -- the identity.
-toolchainProbe :: String
+toolchainProbe :: BS.ByteString
 toolchainProbe =
-  unlines
+  BS8.unlines
     ( "#if defined(__has_include)"
         : concat
           [ ["#if __has_include(<" <> header <> ">)", "#include <" <> header <> ">", "#endif"]

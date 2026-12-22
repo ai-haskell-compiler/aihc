@@ -371,11 +371,16 @@ It builds in place under `<directory>/.aihc-target/<target>/<name>-<version>`, o
 In a build directory every unit keeps a stamp beside its artifacts: the digests of the inputs it was built from, the digests of the interfaces it wrote, and the size and content digest of each artifact file.
 A stamp records no modification time and no path of the build directory, the store, or the package source: each path is relative to one of these roots.
 Thus two builds of one plan give the same store, in each directory and at each time.
-A local package also keeps a times file beside each stamp, with the modification time of each file when its digest was taken, so that a later build reads a file again only when it changed.
-A store package keeps no times file.
+The build root also keeps `file-digests.cbor`, one table with the size, the modification time, and the digest of each file that the stamps of its packages name.
+A later build reads a file again only when its size or its modification time is not the one in the table.
+The table prevents work only: without it, the next build reads each file again.
+The store has no such table, because no build checks the stamps of a store package.
 The inputs of a unit are its sources, the scope and type interfaces of the modules it imports, and the instance facts of the units below it, in its package and in the packages it imports from.
 A later build parses the sources, walks the units in dependency order, and reuses a unit whose recorded inputs equal the current digests and whose artifacts are the recorded files.
 Everything else is rebuilt in place.
+At a level that optimizes, the stamp of a unit also names the optimizer interfaces that its objects were compiled with.
+When a unit below compiles in the same build, the desugar task of the unit checks these interfaces, because the unit below writes them only in its own desugar task.
+If one of them changed, the unit compiles again.
 No interface is encoded to learn its digest: source digests come from parsing, and artifact digests are taken from the bytes as they are written.
 Each package writes `digests.cbor` next to its manifest, from which consumers take the digests of its interfaces and find the facts artifact of each module.
 
