@@ -22,7 +22,6 @@ module GHC.Base
     (<**>),
     liftA,
     liftA3,
-    (=<<),
     ap,
     join,
     liftM,
@@ -53,7 +52,7 @@ where
 
 import Control.Applicative (liftA, liftA3, (<**>))
 import Control.Exception.Base (assert)
-import Control.Monad (ap, join, liftM, liftM2, liftM3, liftM4, liftM5, when, (=<<))
+import Control.Monad (ap, join, liftM, liftM2, liftM3, liftM4, liftM5, when)
 import Data.Semigroup.Internal (Monoid (..), Semigroup (..))
 import Data.Void (Void, absurd, vacuous)
 import GHC.Char (eqChar, neChar)

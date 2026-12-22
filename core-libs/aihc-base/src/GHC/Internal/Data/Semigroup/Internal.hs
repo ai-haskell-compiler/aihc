@@ -335,3 +335,31 @@ instance (Semigroup a) => Semigroup (IO a) where
 
 instance (Monoid a) => Monoid (IO a) where
   mempty = pure mempty
+
+instance (Monoid a) => Applicative ((,) a) where
+  pure value = (mempty, value)
+  (leftLog, function) <*> (rightLog, value) = (leftLog <> rightLog, function value)
+
+instance (Monoid a) => Monad ((,) a) where
+  (leftLog, value) >>= next =
+    case next value of
+      (rightLog, result) -> (leftLog <> rightLog, result)
+
+instance (Monoid a, Monoid b) => Applicative ((,,) a b) where
+  pure value = (mempty, mempty, value)
+  (leftA, leftB, function) <*> (rightA, rightB, value) = (leftA <> rightA, leftB <> rightB, function value)
+
+instance (Monoid a, Monoid b) => Monad ((,,) a b) where
+  (leftA, leftB, value) >>= next =
+    case next value of
+      (rightA, rightB, result) -> (leftA <> rightA, leftB <> rightB, result)
+
+instance (Monoid a, Monoid b, Monoid c) => Applicative ((,,,) a b c) where
+  pure value = (mempty, mempty, mempty, value)
+  (leftA, leftB, leftC, function) <*> (rightA, rightB, rightC, value) =
+    (leftA <> rightA, leftB <> rightB, leftC <> rightC, function value)
+
+instance (Monoid a, Monoid b, Monoid c) => Monad ((,,,) a b c) where
+  (leftA, leftB, leftC, value) >>= next =
+    case next value of
+      (rightA, rightB, rightC, result) -> (leftA <> rightA, leftB <> rightB, leftC <> rightC, result)
