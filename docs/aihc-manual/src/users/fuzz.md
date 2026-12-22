@@ -48,6 +48,7 @@ aihc fuzz exe:my-target --seeds test/inputs --dictionary words.dict
 
 The command builds the executable and fuzzes it until you press Ctrl-C.
 It shows the progress each five seconds, and each new failure at once.
+It also shows the progress while it runs the first inputs and while it does `--cull`.
 The exit code is 1 when the run found a failure.
 
 | Option | Meaning |
@@ -61,7 +62,7 @@ The exit code is 1 when the run found a failure.
 | `--max-time SECONDS` | Stop after this time. |
 | `--timeout MS` | The limit of the CPU time of one run. The default is 2000. |
 | `--memory MIB` | The limit of the heap of one run. The default is 1024. |
-| `--max-length BYTES` | The largest length of an input. The default is 4096. |
+| `--max-length BYTES` | The largest length of an input. The default is 4096. The fuzzer cuts a longer file, see [Long files](#long-files). |
 | `--cull` | Remove the files that the corpus does not need, and do not fuzz. |
 
 The command also has the options of `aihc build`.
@@ -102,6 +103,13 @@ Use `--cull` to keep only the files that the coverage needs:
 ```bash
 aihc fuzz exe:my-target --cull
 ```
+
+### Long files
+
+If a seed or a file of the corpus is longer than `--max-length`, the fuzzer uses only the start of the file.
+It writes a warning with the number of these files, and it does not change them.
+For many programs, such as a parser, a cut file is not a correct input.
+Thus, set `--max-length` to the length of your longest seed or more.
 
 ### Dictionary
 

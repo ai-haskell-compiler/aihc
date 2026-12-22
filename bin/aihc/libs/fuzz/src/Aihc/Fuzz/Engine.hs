@@ -61,8 +61,15 @@ data Settings = Settings
     settingsRuns :: !(Maybe Int),
     -- | Stop after the round in which this time ends.
     settingsMaxTime :: !(Maybe NominalDiffTime),
-    -- | Receives the progress after each round.
+    -- | Receives the progress after each round, and after each block of the
+    -- first inputs.
     settingsProgress :: !(Progress -> IO ()),
+    -- | Receives the progress of 'cullCorpus': the files that are done, all
+    -- the files, and the elapsed time.
+    settingsCullProgress :: !(Int -> Int -> NominalDiffTime -> IO ()),
+    -- | Receives the number of the files that are longer than the largest
+    -- length, if there are such files. The fuzzer uses only their start.
+    settingsCutInputs :: !(Int -> IO ()),
     -- | Receives an action that gives the progress at any time, also in a
     -- round.
     settingsStarted :: !(IO Progress -> IO ()),
@@ -278,11 +285,19 @@ fuzzRound state seed size = do
 loadInputs :: State -> IO ()
 loadInputs state = do
   let settings = stateSettings state
-      limit = BS.take (mutateMaxLength (settingsMutate settings))
+      limit = mutateMaxLength (settingsMutate settings)
+      -- Give the start of the file, and whether the file is too long.
+      readInput path = do
+        input <- BS.readFile path
+        let !start = BS.take limit input
+            !long = BS.length input > limit
+        pure (start, long)
   -- A description of a failure is not an input.
   failures <- inputFiles (settingsFailures settings) >>= mapM BS.readFile . filter ((/= descriptionExtension) . takeExtension)
   files <- concat <$> mapM inputFiles (settingsCorpus settings : settingsSeedInputs settings)
-  inputs <- mapM (fmap limit . BS.readFile) files
+  (inputs, tooLong) <- unzip <$> mapM readInput files
+  let cut = length (filter id tooLong)
+  when (cut > 0) (settingsCutInputs settings cut)
   let ordered = Set.toList (Set.fromList [(BS.length input, input) | input <- if null inputs then [BS.empty] else inputs])
   -- A failure of an earlier run that still occurs is not a new failure.
   statuses <- parallel state runTarget failures
@@ -290,6 +305,7 @@ loadInputs state = do
   forM_ (chunks roundSize (map snd ordered)) $ \chunk -> do
     outcomes <- parallel state (examine state) chunk
     mapM_ (merge state 0) outcomes
+    currentProgress state >>= settingsProgress settings
 
 chunks :: Int -> [a] -> [[a]]
 chunks size values =
@@ -414,7 +430,11 @@ cullCorpus settings =
     files <- inputFiles (settingsCorpus settings)
     inputs <- mapM (\path -> (,) path <$> BS.readFile path) files
     let ordered = sortOn (\(path, input) -> (BS.length input, path)) inputs
-    traces <- parallel state traceTwice (map snd ordered)
+    traces <- fmap concat . forM (zip [1 ..] (chunks roundSize (map snd ordered))) $ \(number, chunk) -> do
+      block <- parallel state traceTwice chunk
+      now <- getCurrentTime
+      settingsCullProgress settings (min (length files) (number * roundSize)) (length files) (diffUTCTime now (stateStart state))
+      pure block
     let passed = [(path, trace) | ((path, _), Just trace) <- zip ordered traces]
         kept = IntSet.fromList (cull (map snd passed))
         removed = [path | (position, (path, _)) <- zip [0 ..] passed, IntSet.notMember position kept]

@@ -31,6 +31,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe)
+import Data.Time.Clock (NominalDiffTime)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import GHC.Conc (getNumCapabilities)
@@ -137,7 +138,11 @@ runFuzz change options = do
             settingsSeedInputs = fuzzSeedInputs options,
             settingsRuns = fuzzRuns options,
             settingsMaxTime = fromIntegral <$> fuzzMaxTime options,
-            settingsProgress = showProgress lastLine,
+            settingsProgress = \progress -> showLine lastLine (progressElapsed progress) (renderProgress progress),
+            settingsCullProgress = \done total elapsed ->
+              showLine lastLine elapsed ("cull: " <> show done <> " of " <> show total <> " files"),
+            settingsCutInputs = \cut ->
+              hPutStrLn stderr ("Warning: the fuzzer uses only the first " <> show (fuzzMaxLength options) <> " bytes of each input. Input files that are longer: " <> show cut <> ". Use --max-length to change the limit"),
             settingsStarted = writeIORef latest . fmap Just,
             settingsFound = showFailure executable
           }
@@ -165,14 +170,15 @@ readDictionary path = do
     Right tokens -> pure tokens
     Left (line, reason) -> ioError (userError (path <> ":" <> show line <> ": " <> reason))
 
--- | Show the progress, but not more than one time in each five seconds.
-showProgress :: IORef Int -> Progress -> IO ()
-showProgress lastLine progress = do
+-- | Show a line of the progress, but not more than one time in each five
+-- seconds.
+showLine :: IORef Int -> NominalDiffTime -> String -> IO ()
+showLine lastLine elapsed line = do
   before <- readIORef lastLine
-  let now = floor (progressElapsed progress) `div` 5
+  let now = floor elapsed `div` 5
   when (now > before) $ do
     writeIORef lastLine now
-    hPutStrLn stderr (renderProgress progress)
+    hPutStrLn stderr line
 
 renderProgress :: Progress -> String
 renderProgress progress =
