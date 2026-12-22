@@ -1,0 +1,35 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE MagicHash, TypeApplications #-}
+    module Test where
+
+    import GHC.Types (KindRep, TyCon (..))
+    import GHC.Exts (Int (I#))
+    import Type.Reflection (tyConModule, tyConName, tyConPackage, typeRep, typeRepTyCon)
+    import Type.Reflection.Unsafe (mkTyCon, tyConFingerprint)
+
+    data Größe = Größe
+
+    kindOf :: TyCon -> KindRep
+    kindOf (TyCon _ _ _ _ _ kind) = kind
+
+    kindArguments :: TyCon -> Int
+    kindArguments (TyCon _ _ _ _ count _) = I# count
+
+    -- The fingerprint of the compiler is that of a constructor from mkTyCon.
+    sameFingerprint :: TyCon -> Bool
+    sameFingerprint con =
+      tyConFingerprint con
+        == tyConFingerprint (mkTyCon (tyConPackage con) (tyConModule con) (tyConName con) (kindArguments con) (kindOf con))
+
+    answer :: Bool
+    answer =
+      all sameFingerprint [typeRepTyCon (typeRep @Maybe), typeRepTyCon (typeRep @Größe)]
+        && tyConFingerprint (typeRepTyCon (typeRep @Maybe)) /= tyConFingerprint (typeRepTyCon (typeRep @Größe))
+output: |
+  True
+expression: |
+  answer
+status: pass
+reason: TyCon has the six fields of GHC, and the compiler and mkTyCon make the same fingerprint.

@@ -98,7 +98,7 @@ foldPrimitive name arguments = do
 isCheapPrimitive :: Text -> Bool
 isCheapPrimitive name =
   Map.member name table
-    && name `notElem` ["quotInt#", "remInt#", "quotWord#", "remWord#"]
+    && name `notElem` ["quotInt#", "remInt#", "divInt#", "quotWord#", "remWord#"]
 
 table :: Map Text (Signature, [PrimLiteral] -> Maybe PrimLiteral)
 table =
@@ -108,7 +108,7 @@ table =
         | (name, operation) <- [("+#", (+)), ("-#", (-)), ("*#", (*))]
         ],
         [ (name, ([Just intRep, Just intRep], intDivision operation))
-        | (name, operation) <- [("quotInt#", quot), ("remInt#", rem)]
+        | (name, operation) <- [("quotInt#", quot), ("remInt#", rem), ("divInt#", div)]
         ],
         [ (name, ([Just intRep, Just intRep], intBinary (fromBool operation)))
         | (name, operation) <- [("<#", (<)), ("<=#", (<=)), ("==#", (==)), ("/=#", (/=)), (">#", (>)), (">=#", (>=))]

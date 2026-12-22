@@ -38,14 +38,16 @@ module Data.Bifoldable
   )
 where
 
-import Control.Applicative (Alternative (..), Const (..))
 import Data.Kind (Type)
 import Data.Monoid (Monoid (..))
 import Data.Semigroup (Arg (..), Semigroup (..))
+import GHC.Internal.Base (Alternative (..), Applicative (..), Maybe (..), Monad (..))
 import GHC.Internal.Base (Applicative (..), Maybe (..), Monad (..), String, flip, id, (++), (.))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (Bool (..))
 import GHC.Internal.Data.Bool (Bool (..), not, (&&), (||))
 import GHC.Internal.Data.Either (Either (..))
+import GHC.Internal.Data.Functor.Const (Const (..))
 import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
 import GHC.Internal.Err (errorWithoutStackTrace)
 import GHC.Internal.Int (Int (..))

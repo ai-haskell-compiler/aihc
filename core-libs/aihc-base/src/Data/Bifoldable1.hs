@@ -6,12 +6,13 @@ module Data.Bifoldable1
   )
 where
 
-import Control.Applicative (Const (..))
 import Data.Bifoldable (Bifoldable (..))
 import Data.Kind (Type)
 import Data.Semigroup (Arg (..), Semigroup (..))
+import GHC.Internal.Base (Maybe (..))
 import GHC.Internal.Base (Maybe (..), id, (.))
 import GHC.Internal.Data.Either (Either (..))
+import GHC.Internal.Data.Functor.Const (Const (..))
 import GHC.Internal.Data.Semigroup.Internal (Semigroup (..))
 import GHC.Internal.Err (errorWithoutStackTrace)
 

@@ -27,6 +27,7 @@ where
 import Control.Category (Category (..), (<<<), (>>>))
 import Control.Monad.Fix (MonadFix (..))
 import Data.Kind (Type)
+import GHC.Internal.Base (Alternative (..), MonadPlus (..))
 import Prelude hiding (id, (.))
 
 infixr 5 <+>
@@ -225,3 +226,18 @@ instance (MonadFix m) => ArrowLoop (Kleisli m) where
   loop (Kleisli f) = Kleisli (fmap fst . mfix . f')
     where
       f' x y = f (x, snd y)
+
+-- GHC declares this instance beside 'Kleisli'. 
+instance (Alternative m) => Alternative (Kleisli m a) where
+  empty = Kleisli (const empty)
+  Kleisli f <|> Kleisli g = Kleisli (\x -> f x <|> g x)
+
+-- GHC declares these instances beside 'Kleisli'. 'Control.Arrow' cannot
+-- import this module, so they live beside 'MonadPlus'.
+instance (MonadPlus m) => MonadPlus (Kleisli m a)
+
+instance (MonadPlus m) => ArrowZero (Kleisli m) where
+  zeroArrow = Kleisli (const mzero)
+
+instance (MonadPlus m) => ArrowPlus (Kleisli m) where
+  Kleisli f <+> Kleisli g = Kleisli (\x -> f x `mplus` g x)
