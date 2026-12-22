@@ -5166,11 +5166,12 @@ static const AihcResume *aihc_replay_suspend(AihcCapability *capability,
 
    A function that takes its own frame reads the fields of that frame, and
    the parent of the frame is its continuation. Thus the frame is copied
-   above the forward frame. The entry of that frame is the code of the
-   function. For each other function, the frame is the continuation, and the
-   forward frame replaces it. */
+   above the forward frame. That frame is the highest live frame, because the
+   function pushed nothing yet. The compiler checks that it fits in one chunk
+   with the frames that the function pushes. For each other function, the
+   highest frame is the continuation, and the forward frame replaces it. */
 static void aihc_replay_grow(AihcCapability *capability, uint64_t stack_words,
-                             AihcBackendEntry code, uint64_t root_count,
+                             int own_frame, uint64_t root_count,
                              AihcSlot *roots) {
   if (stack_words == 0 ||
       capability->stack_next + stack_words * sizeof(AihcSlot) <=
@@ -5182,7 +5183,7 @@ static void aihc_replay_grow(AihcCapability *capability, uint64_t stack_words,
     aihc_fail("a stack growth without a continuation");
   }
   AihcValue *replacement;
-  if (aihc_value_info_table(top)->backend_entry == code) {
+  if (own_frame) {
     aihc_gc_frame_read(capability, top);
     uint64_t words = aihc_frame_words(top);
     AihcValue *parent = (AihcValue *)(uintptr_t)aihc_value_fields(top)[0];
@@ -5210,8 +5211,9 @@ static void aihc_replay_grow(AihcCapability *capability, uint64_t stack_words,
 /* The failed heap check or stack check of a function that can run again from
    its entry. The first replay slot is the code of the function, and its
    arguments follow. The info table is the table of the replay closure of the
-   function, which says which arguments are pointers. The high 16 bits of the
-   words are the words of the frames that the function pushes.
+   function, which says which arguments are pointers. The high 15 bits of the
+   words are the words of the frames that the function pushes. The bit below
+   them says that the function takes its own frame.
 
    When a tick or an asynchronous exception waits for the thread, the state
    of the function goes into a replay closure, and the result is a
@@ -5224,14 +5226,13 @@ const AihcResume *aihc_heap_collect_replay(AihcCapability *capability,
                                            const AihcInfo *info) {
   AihcSlot *slots = capability->replay_slots;
   uint64_t words = packed_words & ((UINT64_C(1) << 48) - 1);
-  uint64_t stack_words = packed_words >> 48;
+  int own_frame = ((packed_words >> 48) & 1) != 0;
+  uint64_t stack_words = packed_words >> 49;
   uint64_t argument_count = info->field_count - AIHC_REPLAY_FIRST_ARGUMENT;
   const uint8_t *is_pointer =
       info->field_is_pointer == NULL
           ? NULL
           : info->field_is_pointer + AIHC_REPLAY_FIRST_ARGUMENT;
-  AihcBackendEntry code;
-  memcpy(&code, slots, sizeof(code));
   AihcSlot roots[AIHC_REPLAY_ARGUMENT_LIMIT];
   uint64_t root_count = 0;
   for (uint64_t index = 0; index < argument_count; ++index) {
@@ -5281,7 +5282,7 @@ const AihcResume *aihc_heap_collect_replay(AihcCapability *capability,
     }
   }
   if (!suspend) {
-    aihc_replay_grow(capability, stack_words, code, root_count, roots);
+    aihc_replay_grow(capability, stack_words, own_frame, root_count, roots);
   }
   root_count = 0;
   for (uint64_t index = 0; index < argument_count; ++index) {

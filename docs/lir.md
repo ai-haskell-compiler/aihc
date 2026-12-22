@@ -895,11 +895,14 @@ The lowering keeps the control model of CPS-GRIN:
 - When such a reservation comes before the push of frames in the same
   function, it also checks the stack: the block after the heap check compares
   `%sp` plus the bytes of the frames with the stack limit. The two checks
-  share the slow block. The high 16 bits of its words give the words of the
+  share the slow block. The high 15 bits of its words give the words of the
   frames. The runtime then continues the stack in the next chunk, and the
   forward frame of that chunk takes the place of the continuation argument.
   For a function that takes its own frame, the runtime copies that frame into
-  the next chunk. The pushes after the check only add their bytes to `%sp`.
+  the next chunk. The bit below the high 15 bits tells the runtime about this
+  frame. The compiler makes no such check when that frame and the pushed
+  frames have more than 200 words. The pushes after the check only add their
+  bytes to `%sp`.
 - A continuation frame goes on the stack of the thread. A push without such
   a check adds the
   bytes of the frame to `%sp` and branches on whether the result is not

@@ -1701,8 +1701,15 @@ freshContext = do
 currentContext :: LowerM Context
 currentContext = gets stateContext >>= maybe (failWith (LowerUnsupportedExpression "internal: code without a context")) pure
 
+-- | Set the context of the code under construction.
+-- The room above the stack pointer is known only for the stack pointer that
+-- the check read, so a new stack pointer has no known room.
 setContext :: Context -> LowerM ()
-setContext context = modify' (\state -> state {stateContext = Just context})
+setContext context = modify' $ \state ->
+  state
+    { stateContext = Just context,
+      stateStackRoom = if fmap contextStack (stateContext state) == Just (contextStack context) then stateStackRoom state else 0
+    }
 
 -- | Compile one branch. The next branch starts with the context this branch
 -- started with.
@@ -3618,9 +3625,13 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
       wanted <- gets stateStackWanted
       -- The frames that the code pushes after the reservation need room in
       -- the stack chunk. The two checks share one cold path.
-      let (stackWords, packedWords) = case requiredWords of
+      -- When the runtime continues the stack in the next chunk, it copies the
+      -- own frame of the function there. The room thus contains that frame.
+      let ownWords = maybe 0 ((`div` 8) . snd) repush
+          ownBit = if ownWords > 0 then 1 else 0
+          (stackWords, packedWords) = case requiredWords of
             GrinLitValue (GrinLitInt _ requested)
-              | wanted > 0 && wanted <= stackCheckWordLimit -> (wanted, OperandLiteral (LitInt (requested + toInteger wanted * 2 ^ (48 :: Int))))
+              | wanted > 0 && ownWords + toInteger wanted <= stackCheckWordLimit -> (wanted, OperandLiteral (LitInt (requested + (2 * toInteger wanted + ownBit) * 2 ^ (48 :: Int))))
             _ -> (0, words')
       if stackWords == 0
         then terminate (Branch (typedOperand fits) (Target reserved []) (Target collect []))
@@ -4112,13 +4123,13 @@ pushFrame words' parent = do
     else do
       (frame, parent', pushed) <- pushStackFrame context words' parent
       setContext pushed
-      modify' (\state -> state {stateStackRoom = 0})
       pure (Typed frame Ptr, parent')
 
--- | The most words of frames that a reservation can check. A larger push
--- does its own check. The words must fit in the high bits of the word that
--- the collection gets, and in an empty stack chunk.
-stackCheckWordLimit :: Int
+-- | The most words of frames that a reservation can check, with the frame
+-- that the function takes. A function with more words checks each push. The
+-- words must fit in the high bits of the word that the collection gets, and
+-- in an empty stack chunk.
+stackCheckWordLimit :: Integer
 stackCheckWordLimit = 200
 
 -- | The words of the frames that an expression pushes on its longest path.

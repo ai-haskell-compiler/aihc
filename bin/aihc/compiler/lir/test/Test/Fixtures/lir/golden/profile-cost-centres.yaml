@@ -37,7 +37,7 @@ expected: |
     br %stack_fits_12, gc_reserved_8, gc_collect_7
 
   cold gc_collect_7:
-    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 562949953421312)
+    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 1125899906842624)
 
   gc_reserved_8:
     %sp_13 = ptr.add %sp_1, 16
