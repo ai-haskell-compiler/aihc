@@ -37,7 +37,7 @@ import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindCon
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
-import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassClosure)
+import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassClosure, superClassFuel)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchKinds)
 import Aihc.Tc.Types
@@ -729,8 +729,10 @@ solveNormalizedDictWith kindContext visited givens ct
             Just evidence -> pure (Just evidence)
             Nothing -> firstGivenOrSuperclassAsWritten visited' target rest
 
-    -- The search does not enter a class again, so that a cycle of
-    -- superclasses ends. A constraint tuple is the exception: its
+    -- The search enters a class at most 'superClassFuel' times in one
+    -- chain, as GHC does, so that a cycle of superclasses ends. In @class
+    -- (IsMany a b, Is b a) => Is a b@, the given @Is a b@ gives @Is b a@,
+    -- and that gives @IsMany b a@. A constraint tuple is the exception: its
     -- superclasses are its arguments, which are smaller. A nested tuple, as
     -- the reduct @(Member A r, (Member B r, ()))@ of the @Members@ family of
     -- polysemy, gives each of its components.
@@ -739,7 +741,7 @@ solveNormalizedDictWith kindContext visited givens ct
         ClassPred sourceClass _ -> do
           kinds <- getKinds
           let tuple = isConstraintTupleTyCon kinds sourceClass
-          if sourceClass `elem` classVisited && not tuple
+          if length (filter (== sourceClass) classVisited) >= superClassFuel && not tuple
             then pure Nothing
             else whenSuperClassCanGive sourceClass target $ do
               found <- normalizedSuperClasses sourcePredicate
@@ -778,7 +780,7 @@ solveNormalizedDictWith kindContext visited givens ct
     rewrittenSuperclassEvidence classVisited solveVisited rules target sourceEvidence sourcePredicate =
       case sourcePredicate of
         ClassPred sourceClass _
-          | sourceClass `elem` classVisited -> pure Nothing
+          | length (filter (== sourceClass) classVisited) >= superClassFuel -> pure Nothing
           | otherwise -> whenSuperClassCanGive sourceClass target $ do
               found <- normalizedSuperClasses sourcePredicate
               case found of
