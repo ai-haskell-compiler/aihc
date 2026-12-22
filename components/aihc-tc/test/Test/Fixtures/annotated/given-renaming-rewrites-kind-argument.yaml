@@ -1,0 +1,78 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, GADTs, TypeFamilies, StandaloneKindSignatures, RankNTypes, KindSignatures, MultiParamTypeClasses, FlexibleInstances #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data MT = Request | Notification
+       │    │         └─ type: MT
+       │    └─ type: MT
+       └─ type: Type
+  data Method (t :: MT) = MInit | MOther
+       └─ type: MT → Type │       └─ type: ∀ t. Method t
+                          └─ type: ∀ t. Method t
+
+  data TReq (m :: Method 'Request) = TReq
+       │                             └─ type: ∀ m. TReq m
+       └─ type: Method 'Request → Type
+  data TNot (m :: Method 'Notification) = TNot
+       │                                  └─ type: ∀ m. TNot m
+       └─ type: Method 'Notification → Type
+
+  type TMessage :: forall t. Method t -> Type
+  type family TMessage m where
+              └─ type: Method t → Type
+    TMessage (m :: Method 'Request) = TReq m
+    TMessage (m :: Method 'Notification) = TNot m
+
+  data R2 (m :: Method t) where
+       └─ type: Method t → Type
+    R2 :: R2 (m :: Method 'Request)
+    └─ type: ∀ t m m. ((Method t) ~ (Method 'Request), m ~ m) ⇒ R2 m
+
+  class HasId a where
+  └─ class methods: getId ∷ ∀ a. (HasId a) ⇒ a → ()
+    getId :: a -> ()
+  instance HasId (TReq m) where
+  └─ $fHasIdTReqm ∷ ∀ m. () ⇒ HasId (TReq m)
+    getId TReq = ()
+    │     │      └─ type: ()
+    │     └─ type: TReq m
+    └─ getId ∷ TReq m → ()
+
+  h4 :: forall t (m :: Method t). TMessage m -> R2 m -> ()
+  h4 mess R2 = getId mess
+  │  │    │    └─ type: TMessage m → (); type-args: TMessage m; evidence: cast($fHasIdTReqm @m, sym (HasId TMessage given m ~ m))
+  │  │    └─ type: R2 m; type-args: t, m, m; evidence: given Method t ~ Method 'Request, given m ~ m
+  │  └─ type: TMessage m
+  └─ type: ∀ t m. TMessage m → R2 m → ()
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, GADTs, TypeFamilies, StandaloneKindSignatures, RankNTypes, KindSignatures, MultiParamTypeClasses, FlexibleInstances #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data MT = Request | Notification
+  data Method (t :: MT) = MInit | MOther
+
+  data TReq (m :: Method 'Request) = TReq
+  data TNot (m :: Method 'Notification) = TNot
+
+  type TMessage :: forall t. Method t -> Type
+  type family TMessage m where
+    TMessage (m :: Method 'Request) = TReq m
+    TMessage (m :: Method 'Notification) = TNot m
+
+  data R2 (m :: Method t) where
+    R2 :: R2 (m :: Method 'Request)
+
+  class HasId a where
+    getId :: a -> ()
+  instance HasId (TReq m) where
+    getId TReq = ()
+
+  h4 :: forall t (m :: Method t). TMessage m -> R2 m -> ()
+  h4 mess R2 = getId mess
+reason: The match on R2 gives the kind equality of t and the renaming of m. The rewrite of the wanted needs the two rules together, thus TMessage reduces to TReq and the instance solves the wanted, as in GHC.
+status: pass

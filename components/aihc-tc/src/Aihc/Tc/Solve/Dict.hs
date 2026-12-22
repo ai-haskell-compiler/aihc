@@ -1624,8 +1624,12 @@ givenRewriteRuleSets givens = do
   oriented <- mapM orient equalities
   let familyRules = concat [rules | (rules, _, _) <- oriented]
       variableRules = concat [rules | (_, rules, _) <- oriented]
+      -- A renaming can change the kind of its variable too. With @m ~~
+      -- m1@ for @m :: Method t@ and @m1 :: Method 'Request@, the rewrite of
+      -- @TMessage \@t m@ to @TMessage \@'Request m1@ needs the rule of @t@
+      -- (see 'kindRules').
       renamingRules =
-        [ renamedFamilyRules renaming <> familyRules <> renaming
+        [ renamedFamilyRules renaming <> familyRules <> renaming <> concatMap (kindRules variableRules) renaming
         | renaming <- variableRenamings (concat [pairs | (_, _, pairs) <- oriented])
         ]
       renamedFamilyRules renaming =
