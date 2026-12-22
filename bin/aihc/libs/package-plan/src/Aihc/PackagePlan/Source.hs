@@ -144,12 +144,22 @@ digestChunks =
 -- file exists. The boot file is beside the source file of the module, as
 -- GHC requires. A boot file has no preprocessor other than CPP, also when
 -- the module has one.
-bootFileInfo :: HackageCabal.FileInfo -> IO (Maybe HackageCabal.FileInfo)
-bootFileInfo fileInfo = firstExisting ["hs-boot", "lhs-boot"]
+--
+-- The first argument is the root of the package. The output of a
+-- preprocessor is not in the source directory. Then the path of the module
+-- is the path of that output, and the name of the module is the path of
+-- its source file relative to the root. Thus the search uses the two
+-- locations.
+bootFileInfo :: FilePath -> HackageCabal.FileInfo -> IO (Maybe HackageCabal.FileInfo)
+bootFileInfo packageRoot fileInfo =
+  firstExisting
+    [ replaceExtension location extension
+    | location <- nub [HackageCabal.fileInfoPath fileInfo, packageRoot </> HackageCabal.fileInfoName fileInfo],
+      extension <- ["hs-boot", "lhs-boot"]
+    ]
   where
     firstExisting [] = pure Nothing
-    firstExisting (extension : rest) = do
-      let path = replaceExtension (HackageCabal.fileInfoPath fileInfo) extension
+    firstExisting (path : rest) = do
       exists <- doesFileExist path
       if exists
         then
@@ -157,7 +167,7 @@ bootFileInfo fileInfo = firstExisting ["hs-boot", "lhs-boot"]
             ( Just
                 fileInfo
                   { HackageCabal.fileInfoPath = path,
-                    HackageCabal.fileInfoName = replaceExtension (HackageCabal.fileInfoName fileInfo) extension,
+                    HackageCabal.fileInfoName = replaceExtension (HackageCabal.fileInfoName fileInfo) (drop 1 (takeExtension path)),
                     HackageCabal.fileInfoPreprocessor = Nothing
                   }
             )

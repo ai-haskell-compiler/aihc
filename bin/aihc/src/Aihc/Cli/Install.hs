@@ -4382,7 +4382,7 @@ parseSource warn headerDir root versions fileInfo = do
   -- after the resolve task took it.
   imports <- evaluate (force [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu])
   sourceImports <- evaluate (force [importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, isJust (importDeclSourcePragma importDecl)])
-  boot <- bootFileInfo fileInfo >>= traverse (parseBoot warn headerDir root versions name)
+  boot <- bootFileInfo root fileInfo >>= traverse (parseBoot warn headerDir root versions name)
   bootDiagnostics <- evaluate (force (foldMap snd boot))
   -- GHC reads the OPTIONS_GHC pragmas before CPP, because CPP can put
   -- line markers before them. A literate file has its pragmas in code
