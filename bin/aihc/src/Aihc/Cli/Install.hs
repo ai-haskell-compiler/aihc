@@ -5,7 +5,7 @@ module Aihc.Cli.Install
   ( InstallResult (..),
     InstallLocations (..),
     InstalledPackage (..),
-    archiveDigestPath,
+    archiveIdentityPath,
     archiveHasMembers,
     CompiledExecutable (..),
     ExecutableComponent (..),
@@ -107,7 +107,7 @@ import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
 import Aihc.Cli.DocArtifact (docArtifactDigest, docArtifactName, encodeModuleDocs, readModuleDocs)
 import Aihc.Doc.Comment (DocComment, collectDocComments, hasDocCommentMarker)
 import Aihc.Doc.Table (ModuleDocs, moduleDocs)
-import Aihc.Cli.ArtifactCache (compilerBuildIdentity, fileDigest, hashChunks, locateTool, sourceFilesHash, toolchainIdentity)
+import Aihc.Cli.ArtifactCache (compilerBuildIdentity, hashChunks, locateTool, sourceFilesHash, toolchainIdentity)
 import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
 import Aihc.Cli.BuildCache (BuildCache, CacheFile (..), CacheSettings, cacheKey, fetchStorePackage, finishBuild, lookupEntries, openBuildCache, publishEntry, recordHit, recordMiss, remoteStorePackages, restoreEntry, uploadStorePackage)
 import Aihc.Cli.BuildStamp
@@ -121,6 +121,7 @@ import Aihc.Cli.BuildStamp
     StampRoots,
     UnitStamp (..),
     filesMatchStamps,
+    knownFileDigest,
     newFileDigests,
     newStampRoots,
     packageDigestsPath,
@@ -162,6 +163,7 @@ import Aihc.Cli.ModuleProvider
     providerPackagesOf,
     providerModuleNames,
     providerReadInterface,
+    providerRoots,
     providerResolved,
     providerTyped,
     providerTypedDigests,
@@ -1071,7 +1073,10 @@ data PackageTaskContext = PackageTaskContext
     -- | See 'sharedSpliceOnce'.
     taskSpliceOnce :: !(FilePath -> IO FilePath -> IO FilePath),
     -- | The unit of each module of the package.
-    taskModuleUnits :: !(Map.Map Text UnitId)
+    taskModuleUnits :: !(Map.Map Text UnitId),
+    -- | Whether a later build can find the objects of the package in place.
+    -- The build of a store package makes each object one time.
+    taskReusesBackend :: !Bool
   }
 
 -- | Install a package with the progress on stderr, and name the store
@@ -1758,7 +1763,8 @@ newSessionCompiler reporter options adjust plan language = do
               taskSpliceLock = spliceLock,
               taskFinishedStaged = finishedStaged,
               taskSpliceOnce = spliceOnce,
-              taskModuleUnits = Map.empty
+              taskModuleUnits = Map.empty,
+              taskReusesBackend = False
             },
         sessionCompilerLanguage = language,
         sessionCompilerVersions = dependencyVersionsFromManifests [(installedName installed, installedVersion installed) | installed <- direct],
@@ -2463,7 +2469,7 @@ packageModuleBuild shared slot installed build =
       moduleBuildPlanLocals = planLocalsOf (slotClosure slot),
       moduleBuildPartitioned = atomically . putTMVar (slotUnits slot),
       moduleBuildFinished = \compiled -> do
-        built <- finishPackageBuild config build compiled
+        built <- finishPackageBuild (sharedFileDigests shared) config build compiled
         progressReport (compileProgress config) (ProgressDone item)
         when (buildImmutable build) $
           atomicModifyIORef' (sharedFinishedStaged shared) (\finished -> (Map.insert (takeFileName (buildPublishPath build)) (buildPath build) finished, ()))
@@ -3066,8 +3072,8 @@ packageLinkArguments :: NativeTarget -> HackageCabal.CCompileInfo -> [String]
 packageLinkArguments target = HackageCabal.cCompileLinkArguments (nativeTargetHasFrameworks target)
 
 -- | Archive the compiled modules of a package and write its manifest.
-finishPackageBuild :: ModuleCompileConfig -> PackageBuild -> CompiledPackageModules -> IO InstalledPackage
-finishPackageBuild config build compiled = do
+finishPackageBuild :: FileDigests -> ModuleCompileConfig -> PackageBuild -> CompiledPackageModules -> IO InstalledPackage
+finishPackageBuild digests config build compiled = do
   let target = compileTarget config
       verbose = compileVerbose config
       inputs = buildInputs build
@@ -3085,43 +3091,53 @@ finishPackageBuild config build compiled = do
     -- code of the package reaches the executable as System FC.
     wrappersChanged <- compileCapiWrappers config (capiStubOptions (buildFiles build) cCompileInfo) (not (buildImmutable build)) storePath (map sourceName parsed)
     moduleObjects <- moduleObjectPaths (not (compileLto config)) storePath target (map sourceName parsed)
-    -- The archive follows its objects and the C sources. Both are known
-    -- without reading the objects: a unit that wrote an object says so,
-    -- 'compileCapiWrappers' says when the wrapper objects changed, and the
-    -- C sources are hashed for the archive stamp.
+    -- The archive follows its objects and the C sources. The stamp of the C
+    -- sources is its own file, because 'startPackageCFiles' reads it before
+    -- the modules compile.
     archiveInputs <- archiveInputsHash config root dependencies inputs (buildHeaderHash build)
     let stampPath = storePath </> "lib" </> "archive.hash"
-    previous <- readStampText stampPath
+        identityPath = archiveIdentityPath storePath
+    -- A local package records the identity of its archive: the C sources and
+    -- the digest of each object. The digests are in the table of the install,
+    -- because the stamps of the units name the objects. Thus no step reads
+    -- the archive. A unit that compiled to the same object keeps the archive.
+    -- An archive that an interrupted build did not write again is found also.
+    -- A store package does not need the identity: the name of its directory
+    -- identifies its content.
+    identity <-
+      if buildImmutable build
+        then pure Nothing
+        else do
+          canonicalRoot <- canonicalizePath storePath
+          members <- forM moduleObjects $ \object -> do
+            let member = makeRelative storePath object
+            digest <- knownFileDigest digests (canonicalRoot </> member)
+            pure (T.pack member, digest)
+          pure (Just (stableHash (BS8.pack archiveInputs : concat [[TE.encodeUtf8 member, TE.encodeUtf8 digest] | (member, digest) <- members])))
+    previous <- readStampText identityPath
     archiveExists <- doesFileExist archive
-    let current = not (Set.null written) || wrappersChanged || not archiveExists || previous /= Just archiveInputs
-    -- A local package also records the digest of the bytes of its archive.
-    -- The link of an executable uses the digest to find that no input of
-    -- the link changed. A store package does not need it: the name of its
-    -- directory identifies its content.
-    let digestPath = archiveDigestPath storePath
-        recordDigest = unless (buildImmutable build) (fileDigest archive >>= BS8.writeFile digestPath . BS8.pack)
+    let current = case identity of
+          Nothing -> archiveExists && Set.null written && not wrappersChanged
+          Just _ -> archiveExists && previous == identity
     if current
-      then do
-        -- Remove the old digest first. Thus, a failed archive step never
-        -- leaves a digest that does not agree with the archive.
-        removeFileIfExists digestPath
+      then verbose ("Reuse archive: " <> archive)
+      else do
+        -- Remove the old identity first. Thus, a failed archive step never
+        -- leaves an identity that does not agree with the archive.
+        removeFileIfExists identityPath
         cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
         buildLibraryArchive target (compileLto config) verbose archive (moduleObjects <> cObjects)
         BS8.writeFile stampPath (BS8.pack archiveInputs)
-        recordDigest
-      else do
-        verbose ("Reuse archive: " <> archive)
-        -- An earlier aihc did not write the digest.
-        digestExists <- doesFileExist digestPath
-        unless digestExists recordDigest
+        forM_ identity (BS8.writeFile identityPath . BS8.pack)
   let manifest = packageBuildManifest config build (map sourceName parsed)
   writePackageManifest (packageManifestPath storePath) manifest
   pure (installedPackageOf build (InstallResult storePath (Set.toAscList written) (Set.toAscList reused)) manifest)
 
--- | The file that holds the SHA-256 digest of the archive of a local
--- package. The argument is the directory of the package.
-archiveDigestPath :: FilePath -> FilePath
-archiveDigestPath packageDirectory = packageDirectory </> "lib" </> "archive.sha256"
+-- | The file that holds the identity of the archive of a local package. It
+-- changes with each member of the archive. The argument is the directory of
+-- the package.
+archiveIdentityPath :: FilePath -> FilePath
+archiveIdentityPath packageDirectory = packageDirectory </> "lib" </> "archive.identity"
 
 removeFileIfExists :: FilePath -> IO ()
 removeFileIfExists path = do
@@ -3692,7 +3708,8 @@ partitionParsedModules graph shared build dependencies parsed = do
             taskSpliceLock = sharedSpliceLock shared,
             taskFinishedStaged = sharedFinishedStaged shared,
             taskSpliceOnce = sharedSpliceOnce shared,
-            taskModuleUnits = Map.fromList [(sourceName source, sourceUnitId unit) | unit <- units, source <- sourceUnitSources unit]
+            taskModuleUnits = Map.fromList [(sourceName source, sourceUnitId unit) | unit <- units, source <- sourceUnitSources unit],
+            taskReusesBackend = not temporary
           }
       localRuntimes unit = map (lookupRuntime runtimeMap) (sourceUnitDependencies unit)
       -- The units of all the dependencies. The map is shared: a union for
@@ -6096,10 +6113,9 @@ reuseTypeUnit config roots stampPath inputs = do
 -- | Write the stamp of a unit. The result is the files of the unit that the
 -- stamp names. It does not have the interfaces of the units below: an entry
 -- of the build cache must not replace the interface that a unit below wrote.
-writeUnitStamp :: StampRoots -> PendingStamp -> Maybe (Text, [FilePath], [FileStamp]) -> IO [FileStamp]
-writeUnitStamp roots pending backend = do
+writeUnitStamp :: StampRoots -> PendingStamp -> Maybe BackendStamp -> IO [FileStamp]
+writeUnitStamp roots pending backendStamp = do
   files <- stampFiles roots (pendingStampFrontendFiles pending)
-  backendStamp <- forM backend $ \(options, paths, headers) -> BackendStamp options <$> stampFiles roots paths <*> pure headers
   writeStamp
     (pendingStampPath pending)
     UnitStamp
@@ -6199,31 +6215,32 @@ runBackendUnit context runtime = do
       forM_ (compileObserver unitConfig) $ \observe ->
         forM_ (sourceUnitSources (runtimeUnit runtime)) $ \source ->
           observe (ObservedSource package (sourceName source) (sourceModulePath source))
-      interfaces <- readUnitInterfaces context runtime (map fcProgram (pendingFcModules backend))
-      (phaseTimings, capiOutputs, moduleTimes) <-
-        compileUnitFcModules
-          (taskPrimIdentity context)
-          config
-          (taskCapiStubOptions context)
-          (compileVerbose config)
-          (moduleOutputPaths storePath (compileTarget config))
-          (map snd interfaces)
-          backend
-      -- The interfaces the passes read: a change in one rebuilds the
-      -- objects of the unit. A header of a capi wrapper does not change
-      -- the objects of the unit, so 'compileCapiWrappers' records it.
-      externalFiles <- stampExternalFiles (taskStampRoots context) (sortOn id (nub (map fst interfaces)))
+      code <- backendCodeDigest context runtime backend
+      reused <- reuseBackendStamp context backend code
+      (backendStamp, phaseTimings, moduleTimes) <- case reused of
+        Just stamp -> do
+          compileVerbose config ("Reuse backend artifacts, because the System FC did not change: " <> T.unpack (unitLabel (runtimeUnit runtime)))
+          mapM_ (markStageReused (runtimeClock runtime)) [StageOptimize, StageGrin, StageNative]
+          pure (stamp, mempty, [])
+        Nothing -> do
+          interfaces <- readUnitInterfaces context runtime (map fcProgram (pendingFcModules backend))
+          (phaseTimings, capiOutputs, moduleTimes) <-
+            compileUnitFcModules
+              (taskPrimIdentity context)
+              config
+              (taskCapiStubOptions context)
+              (compileVerbose config)
+              (moduleOutputPaths storePath (compileTarget config))
+              (map snd interfaces)
+              backend
+          -- The interfaces the passes read: a change in one rebuilds the
+          -- objects of the unit. A header of a capi wrapper does not change
+          -- the objects of the unit, so 'compileCapiWrappers' records it.
+          externalFiles <- stampExternalFiles (taskStampRoots context) (sortOn id (nub (map fst interfaces)))
+          files <- stampFiles (taskStampRoots context) (unitBackendPaths config (runtimeUnit runtime) <> capiStubPaths (compileTarget config) capiOutputs)
+          pure (BackendStamp (T.pack (backendOptionsKey config)) code files externalFiles, phaseTimings, moduleTimes)
       forM_ (pendingStamp backend) $ \stamp -> do
-        files <-
-          writeUnitStamp
-            (taskStampRoots context)
-            stamp
-            ( Just
-                ( T.pack (backendOptionsKey config),
-                  unitBackendPaths config (runtimeUnit runtime) <> capiStubPaths (compileTarget config) capiOutputs,
-                  externalFiles
-                )
-            )
+        files <- writeUnitStamp (taskStampRoots context) stamp (Just backendStamp)
         publishToCache context (unitCacheKey context (runtimeUnit runtime) (pendingStampInputs stamp)) (pendingStampPath stamp) files
       ended <- stageClockNSec
       let unitPhases = withOtherTime started ended phaseTimings
@@ -6242,6 +6259,92 @@ runBackendUnit context runtime = do
       ended <- stageClockNSec
       atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> withOtherTime started ended mempty, ()))
 
+-- | The digest of what the backend of a unit makes its objects from, apart
+-- from the options and the interfaces that the search of
+-- 'readUnitInterfaces' finds later: the System FC of the unit, its capi
+-- wrappers, the interfaces where that search starts, and the packages and
+-- modules where it can go. A backend of a store package gets no digest,
+-- because no build makes the entry again in place.
+--
+-- The locations of the names are in the digest only when an output can have
+-- them. Thus a change of a comment gives the same digest.
+backendCodeDigest :: PackageTaskContext -> UnitRuntime -> PendingBackend -> IO Text
+backendCodeDigest context runtime backend
+  | not (taskReusesBackend context) = pure ""
+  | otherwise = do
+      starts <- filterM doesFileExist (sortOn id (nub (sourceInterfacePaths context unit)))
+      interfaces <- if compileModuleInterfaces config then stampExternalFiles (taskStampRoots context) starts else pure []
+      evaluate . T.pack . stableHash $
+        concat
+          [ map moduleDigest (pendingFcModules backend),
+            [ BS8.pack (show (pendingCapiStubs backend)),
+              BS8.pack (show interfaces),
+              BS8.pack (show [(packageIdText identity, takeFileName root) | (identity, root) <- Map.toAscList (providerRoots (taskModuleProvider context))]),
+              BS8.pack (show [name | name <- Map.keys (taskModuleUnits context), moduleIsBelow context unit name])
+            ]
+          ]
+  where
+    config = taskModuleCompileConfig context
+    unit = runtimeUnit runtime
+    outputHasLocations = compileInfoTableMap config || compileDebugSymbols config || compileRemarks config || compileKeepGrin config || compileKeepNative config
+    moduleDigest fcModule =
+      BS8.pack (stableHash [TE.encodeUtf8 (fcModuleName fcModule), BS8.pack (show (fcModuleHome fcModule)), BL.toStrict (Fc.encodeProgram (codeOf (fcProgram fcModule)))])
+    codeOf program
+      | outputHasLocations = program
+      | otherwise = program {Fc.programLocations = Map.empty}
+
+-- | The backend stamp of an earlier build whose objects are the objects
+-- that the backend of the unit would make again: the options and the digest
+-- of 'backendCodeDigest' are the same, and each object and each interface
+-- is still the recorded file. An observer needs the output of each phase,
+-- so its build compiles each unit.
+reuseBackendStamp :: PackageTaskContext -> PendingBackend -> Text -> IO (Maybe BackendStamp)
+reuseBackendStamp context backend code
+  | not (taskReusesBackend context) || isJust (compileObserver config) = pure Nothing
+  | otherwise = do
+      recorded <- maybe (pure Nothing) (readStamp . pendingStampPath) (pendingStamp backend)
+      case unitStampBackend =<< recorded of
+        Just stamp
+          | backendStampOptions stamp == T.pack (backendOptionsKey config),
+            backendStampCode stamp == code -> do
+              current <- filesMatchStamps (taskStampRoots context) (backendStampFiles stamp <> backendStampExternalFiles stamp)
+              pure (if current then Just stamp else Nothing)
+        _ -> pure Nothing
+  where
+    config = taskModuleCompileConfig context
+
+-- | Whether the unit of a module of the package is below a unit, or the
+-- module is not in the package.
+--
+-- A module of the package is read only when its unit is below the reader:
+-- its desugar task wrote the interface before the backend task of the
+-- reader started. A module that the unit sees through a boot file can be in
+-- a unit above. Its interface is not ready, or it is from an earlier build.
+-- A value of such a module stays an external call, as in GHC.
+moduleIsBelow :: PackageTaskContext -> SourceUnit -> Text -> Bool
+moduleIsBelow context unit name =
+  case Map.lookup name (taskModuleUnits context) of
+    Just (UnitId identifier) -> identifier `IntSet.member` sourceUnitBelow unit
+    Nothing -> True
+
+-- | Where the optimizer interfaces of the modules that a unit imports can
+-- be. Many values come from one module, so each module gives its path one
+-- time.
+sourceInterfacePaths :: PackageTaskContext -> SourceUnit -> [FilePath]
+sourceInterfacePaths context unit =
+  concatMap candidatePaths (nub (concatMap sourceDependencies (sourceUnitSources unit)))
+  where
+    config = taskModuleCompileConfig context
+    own = map sourceName (sourceUnitSources unit)
+    resolvePackage = taskResolvePackage context
+    candidatePaths dependency@(qualifier, name) =
+      [ outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name)
+      | importCanBeLocal (packageName resolvePackage) qualifier,
+        name `notElem` own,
+        moduleIsBelow context unit name
+      ]
+        <> providerInterfacePaths (taskModuleProvider context) (importSelects resolvePackage own dependency) name
+
 -- | Load interfaces for source imports and resolved FC value references.
 -- Follow only referenced bodies and rules, including hidden modules of transitive dependencies.
 -- A missing interface leaves the value as an external call.
@@ -6249,33 +6352,13 @@ runBackendUnit context runtime = do
 readUnitInterfaces :: PackageTaskContext -> UnitRuntime -> [Fc.Program] -> IO [(FilePath, Fc.Program)]
 readUnitInterfaces context runtime programs
   | not (compileModuleInterfaces config) = pure []
-  | otherwise = uncurry (load Set.empty [] initialPaths) (Fc.startInterfaceSearch (Fc.mergePrograms programs))
+  | otherwise = uncurry (load Set.empty [] (sourceInterfacePaths context unit)) (Fc.startInterfaceSearch (Fc.mergePrograms programs))
   where
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
     own = map sourceName (sourceUnitSources unit)
     provider = taskModuleProvider context
-    resolvePackage = taskResolvePackage context
-    candidatePaths dependency@(qualifier, name) =
-      [ outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name)
-      | importCanBeLocal (packageName resolvePackage) qualifier,
-        name `notElem` own,
-        localBelow name
-      ]
-        <> providerInterfacePaths provider (importSelects resolvePackage own dependency) name
     ownPackage = packageId (taskResolvePackage context)
-    -- A module of the package is read only when its unit is below this
-    -- one: its desugar task wrote the interface before this task started.
-    -- A module that the unit sees through a boot file can be in a unit
-    -- above. Its interface is not ready, or it is from an earlier build.
-    -- A value of such a module stays an external call, as in GHC.
-    localBelow name =
-      case Map.lookup name (taskModuleUnits context) of
-        Just (UnitId identifier) -> identifier `IntSet.member` sourceUnitBelow unit
-        Nothing -> True
-    -- Many values come from one module, so the modules come first, and
-    -- each module gives its path one time.
-    initialPaths = concatMap candidatePaths (nub (concatMap sourceDependencies (sourceUnitSources unit)))
     referencedPaths references =
       [ path
       | (identity, name) <-
@@ -6289,7 +6372,7 @@ readUnitInterfaces context runtime programs
             ),
         path <-
           if identity == ownPackage
-            then [outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name) | name `notElem` own, localBelow name]
+            then [outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name) | name `notElem` own, moduleIsBelow context unit name]
             else maybeToList (providerOriginInterfacePath provider identity name)
       ]
     -- Follow only bodies and rules that the unit can use. Each round reads

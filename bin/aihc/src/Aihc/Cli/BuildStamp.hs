@@ -45,6 +45,7 @@ module Aihc.Cli.BuildStamp
     stampExternalFiles,
     filesMatchStamps,
     rememberFileDigest,
+    knownFileDigest,
   )
 where
 
@@ -230,6 +231,10 @@ data UnitStamp = UnitStamp
 -- | The backend outputs of a unit and the options they were built with.
 data BackendStamp = BackendStamp
   { backendStampOptions :: !Text,
+    -- | The digest of the code that the backend compiled, or an empty text
+    -- for a store package. When it is the same, the objects are the same,
+    -- although the source of the unit changed.
+    backendStampCode :: !Text,
     backendStampFiles :: ![FileStamp],
     -- | The files outside the unit that its backend read, by path: the
     -- headers the capi wrappers included, and the optimizer interfaces of
@@ -328,16 +333,18 @@ instance Cbor ResolveStamp where
 
 instance Cbor BackendStamp where
   toCbor value =
-    cborArray 4
-      <> cborText "aihc-backendstamp-1"
+    cborArray 5
+      <> cborText "aihc-backendstamp-2"
       <> toCbor (backendStampOptions value)
+      <> toCbor (backendStampCode value)
       <> toCbor (backendStampFiles value)
       <> toCbor (backendStampExternalFiles value)
   fromCbor = do
-    expectArray 4
-    "aihc-backendstamp-1" <- getText
+    expectArray 5
+    "aihc-backendstamp-2" <- getText
     BackendStamp
       <$!> fromCbor
+        <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
 
@@ -482,6 +489,13 @@ fileState path = do
 fileTime :: FileDigests -> FilePath -> IO FileTime
 fileTime digests path =
   fileState path >>= maybe (ioError (userError ("The file " <> path <> " does not exist"))) (fileTimeAt digests path)
+
+-- | The digest of a file as it is now. The path is canonical and absolute,
+-- as the paths of the table are.
+knownFileDigest :: FileDigests -> FilePath -> IO Text
+knownFileDigest digests path = do
+  FileTime _ _ digest <- fileTime digests path
+  pure digest
 
 -- | The digest of a file with the size and the modification time that it
 -- has now. The caller reads the time before this function reads the bytes: a
