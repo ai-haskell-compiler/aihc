@@ -1,0 +1,34 @@
+annotated:
+- |-
+  {-# LANGUAGE QuantifiedConstraints, KindSignatures, RankNTypes, FlexibleContexts, UndecidableSuperClasses, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type, Coercible)
+
+  type Effect = (Type -> Type) -> Type -> Type
+       └─ type: Type
+
+  class (forall f g a. Coercible (e f a) (e g a)) => FirstOrder (e :: Effect)
+  └─ class methods:
+
+  newtype Tagged tag (e :: Effect) f a = Tag {unTag :: e f a}
+          │                              └─ type: ∀ tag e f a. e f a → Tagged tag e f a
+          └─ type: Type → ((Type → Type) → Type → Type) → (Type → Type) → Type → Type
+
+  instance (FirstOrder e) => FirstOrder (Tagged tag e)
+  └─ $fFirstOrderTaggedtage ∷ ∀ e tag. (FirstOrder e) ⇒ FirstOrder (Tagged tag e) [superclasses: Λf. Λg. Λa. coercible @Tagged tag e f a @Tagged tag e g a]
+extensions: []
+modules:
+- |
+  {-# LANGUAGE QuantifiedConstraints, KindSignatures, RankNTypes, FlexibleContexts, UndecidableSuperClasses, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type, Coercible)
+
+  type Effect = (Type -> Type) -> Type -> Type
+
+  class (forall f g a. Coercible (e f a) (e g a)) => FirstOrder (e :: Effect)
+
+  newtype Tagged tag (e :: Effect) f a = Tag {unTag :: e f a}
+
+  instance (FirstOrder e) => FirstOrder (Tagged tag e)
+reason: The newtype Tagged unwraps to e f a and e g a. The quantified superclass of FirstOrder e gives the Coercible constraint for that pair, as in GHC.
+status: pass

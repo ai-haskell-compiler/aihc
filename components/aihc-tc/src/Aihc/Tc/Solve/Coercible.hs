@@ -268,14 +268,18 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
             Just (rightFunction, rightArgument) <- splitApplication right,
             leftArgument == rightArgument -> do
               functions <- go edges visited True leftFunction rightFunction
-              if functions then pure True else viaGiven edges visited nested left right
-        -- The wanted that the caller solves is in its visited list, so
-        -- the callback does not loop on it.
-        _
-          | hasRigidHead left || hasRigidHead right -> do
-              solved <- solveNested left right
-              if solved then pure True else viaGiven edges visited nested left right
-        _ -> viaGiven edges visited nested left right
+              -- The functions can differ when a quantified given names
+              -- the two applications: @forall f g a. Coercible (e f a)
+              -- (e g a)@ solves @Coercible (e f a) (e g a)@.
+              if functions then pure True else viaNested edges visited nested left right
+        _ -> viaNested edges visited nested left right
+    -- The wanted that the caller solves is in its visited list, so the
+    -- callback does not loop on it.
+    viaNested edges visited nested left right
+      | hasRigidHead left || hasRigidHead right = do
+          solved <- solveNested left right
+          if solved then pure True else viaGiven edges visited nested left right
+      | otherwise = viaGiven edges visited nested left right
     -- A @Coercible@ given with a type variable side rewrites that variable,
     -- as in GHC. With the given @Coercible a (M k v)@, the wanted
     -- @Coercible a (M t v)@ becomes @Coercible (M k v) (M t v)@, and a
