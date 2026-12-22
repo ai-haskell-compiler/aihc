@@ -2244,7 +2244,7 @@ lookupKindSynonym tyCon = do
 kindSynonymIn :: TcState -> TyCon -> Maybe TypeSynonymInfo
 kindSynonymIn state tyCon
   | tyConNamespace tyCon == ResolutionNamespaceTerm = Nothing
-  | otherwise = stateTypeSynonym (tyConKey tyCon) state
+  | otherwise = stateTypeSynonym tyCon state
 
 defaultKindMetas :: TcType -> TcM TcType
 defaultKindMetas = settleKindMetas Nothing

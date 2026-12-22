@@ -189,7 +189,7 @@ applicationHead ty =
 isTypeFamilyTyCon :: TcM (TyCon -> Bool)
 isTypeFamilyTyCon = do
   state <- getTcState
-  pure (\tyCon -> maybe False ((== TypeFamilyTyCon) . tciFlavor) (stateTypeFamily (tyConKey tyCon) state))
+  pure (\tyCon -> maybe False ((== TypeFamilyTyCon) . tciFlavor) (stateTypeFamily tyCon state))
 
 -- | Whether a type is a saturated application of a type family that no
 -- equation reduces yet. The equality solver waits for such a type.
@@ -247,7 +247,7 @@ familyArgumentMentionsMeta :: TcM (TcType -> Bool)
 familyArgumentMentionsMeta = do
   state <- getTcState
   let familyArity tyCon =
-        case stateTypeFamily (tyConKey tyCon) state of
+        case stateTypeFamily tyCon state of
           Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)
           _ -> Nothing
       go ty =
@@ -269,7 +269,7 @@ leafOutsideFamilies :: TcM ((TcType -> Bool) -> TcType -> Bool)
 leafOutsideFamilies = do
   state <- getTcState
   let familyArity tyCon =
-        case stateTypeFamily (tyConKey tyCon) state of
+        case stateTypeFamily tyCon state of
           Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)
           _ -> Nothing
       occurs isTarget = go
