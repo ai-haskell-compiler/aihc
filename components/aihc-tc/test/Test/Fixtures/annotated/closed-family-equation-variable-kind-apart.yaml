@@ -1,0 +1,51 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, DataKinds, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data DK = DS | DT
+       │    │    └─ type: DK
+       │    └─ type: DK
+       └─ type: Type
+
+  data P (a :: Type) = P
+       │               └─ type: ∀ a. P a
+       └─ type: Type → Type
+  data R (a :: Type) = R
+       │               └─ type: ∀ a. R a
+       └─ type: Type → Type
+  data Pair a b = Pair a b
+       │          └─ type: ∀ a b. a → b → Pair a b
+       └─ type: Type → Type → Type
+
+  type family PARAM (k :: DK) a where
+              └─ type: DK → Type → Type
+    PARAM 'DT (t m) = t R
+    PARAM k a = a
+
+  f :: P (PARAM 'DT (Pair a b)) -> P (Pair a b)
+  f x = x
+  │ └─ type: P (PARAM 'DT (Pair a b))
+  └─ type: ∀ a b. P (PARAM 'DT (Pair a b)) → P (Pair a b)
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, DataKinds, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data DK = DS | DT
+
+  data P (a :: Type) = P
+  data R (a :: Type) = R
+  data Pair a b = Pair a b
+
+  type family PARAM (k :: DK) a where
+    PARAM 'DT (t m) = t R
+    PARAM k a = a
+
+  f :: P (PARAM 'DT (Pair a b)) -> P (Pair a b)
+  f x = x
+reason: The first equation gives t the kind (Type -> Type) -> Type. The type Pair a gives it the kind Type -> Type, thus the equation is apart and the second equation reduces the application, as in GHC.
+status: pass
