@@ -1,0 +1,22 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE FunctionalDependencies, PolyKinds #-}
+    module GHC.Records (HasField (..)) where
+    import GHC.Types (Type)
+    class HasField x r a | x r -> a where
+      getField :: r -> a
+  - |
+    {-# LANGUAGE DataKinds, TypeApplications, TypeFamilies #-}
+    module Test where
+    import GHC.Records (HasField (..))
+    data Unit = Unit
+    class H o where
+      data D o
+    instance H Unit where
+      data D Unit = DU { seen :: Unit, other :: Unit }
+    f :: D Unit -> Unit
+    f d = getField @"seen" d
+typechecks: [true, true]
+reason: The record type D Unit is an application of a data family. The instance of the family for Unit has the field seen, thus the solver makes the HasField dictionary from the constructors of the instance, as in GHC. Reduced from kdl-hs src/KDL/Decoder/Arrow.hs.
+status: pass
