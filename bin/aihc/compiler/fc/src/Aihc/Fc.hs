@@ -6,6 +6,7 @@ module Aihc.Fc
     renderProgram,
     renderProgramSections,
     encodeProgram,
+    encodeProgramWithoutLocations,
     decodeProgram,
     readProgramFile,
     writeProgramFile,
@@ -26,6 +27,10 @@ module Aihc.Fc
     InterfaceSearch,
     startInterfaceSearch,
     extendInterfaceSearch,
+    searchReach,
+    restrictInterface,
+    InterfacePart (..),
+    interfaceParts,
     InterfaceIndex,
     interfaceIndex,
     graftIndexed,
@@ -90,12 +95,12 @@ module Aihc.Fc
 where
 
 import Aihc.Fc.Arity (EtaReport (..), etaExpandProgram)
-import Aihc.Fc.Binary (decodeProgram, encodeProgram, interfaceFileName, programFileName, readProgramFile, writeProgramFile)
+import Aihc.Fc.Binary (decodeProgram, encodeProgram, encodeProgramWithoutLocations, interfaceFileName, programFileName, readProgramFile, writeProgramFile)
 import Aihc.Fc.Canonical (canonicalForeignCalls)
 import Aihc.Fc.Demand (DemandReport (..), DemandRewrites (..), demandProgram)
 import Aihc.Fc.Desugar (DesugarConfig (..), DesugarFacts (..), FactIndex, FcDesugarResult (..), RuntimeErrorFunctions (..), allPublicDesugarConfig, desugarModuleFc, desugarModuleFcWith, factIndex, moduleDesugarConfig, resolvedModuleOrigin, withBuiltinRuntimeErrors, withIgnoredAsserts)
 import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), growPolicy, inlineProgram, quickPolicy, shrinkPolicy)
-import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, InterfaceSearch, extendInterfaceSearch, startInterfaceSearch, InterfacePolicy (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, graftMore, interfaceIndex, moduleInterface, stripInterfaces)
+import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, InterfacePart (..), InterfaceSearch, extendInterfaceSearch, interfaceParts, restrictInterface, searchReach, startInterfaceSearch, InterfacePolicy (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, graftMore, interfaceIndex, moduleInterface, stripInterfaces)
 import Aihc.Fc.Lint (LintError (..), ModuleLoader, lintProgram, loadScopeClosure, storeModuleLoader)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name

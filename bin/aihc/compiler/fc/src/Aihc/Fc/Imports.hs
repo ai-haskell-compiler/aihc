@@ -4,12 +4,15 @@ module Aihc.Fc.Imports
     addTupleImports,
     axiomReferences,
     declReferences,
+    declReferencesWithEquality,
     declTopReferences,
     exprReferences,
     emptyImports,
+    importsForNames,
     importsForProgramLookup,
     missingImports,
     pruneImports,
+    reachedNames,
     referencesFromImports,
     restrictProgram,
     restrictProgramWith,
@@ -152,6 +155,37 @@ addImportsOf available names program
         name : rest
           | Set.member name done || known name -> close done rest
           | otherwise -> close (Set.insert name done) (Set.toList (referencesForName available name) <> rest)
+
+-- | The names that the roots reach in an environment, and the roots. The
+-- result has each name that 'restrictProgram' can keep for these roots.
+-- 'pruneImports' keeps a nominal equation when a name of its left side is
+-- in use, so each such name also reaches the equation.
+--
+-- The first argument alone makes an index, so share the partial
+-- application.
+reachedNames :: TypeEnv -> Set Name -> Set Name
+reachedNames available = close Set.empty . Set.toList
+  where
+    close done pending =
+      case pending of
+        [] -> done
+        name : rest
+          | Set.member name done -> close done rest
+          | otherwise -> close (Set.insert name done) (Map.findWithDefault [] name equations <> Set.toList (referencesForName available name) <> rest)
+    equations =
+      Map.fromListWith
+        (<>)
+        [ (reference, [name])
+        | (name, axiom) <- Map.toList (teAxioms available),
+          axiomRole axiom == Nominal,
+          reference <- Set.toList (typeReferences (axiomLeft axiom))
+        ]
+
+-- | The top-level names that 'restrictProgram' starts from for one
+-- declaration.
+declReferencesWithEquality :: TypeEnv -> Decl -> Set Name
+declReferencesWithEquality available =
+  declRefs (topWalksWithEquality (equalityRepNames (tePrimPackage available))) Set.empty
 
 -- | The names that the roots reach, without the names the program
 -- declares. The type of an import reaches the types and the axioms that

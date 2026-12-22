@@ -25,6 +25,8 @@
 --   an @INLINE@ value is in GHC.
 -- * 'startInterfaceSearch' and 'extendInterfaceSearch' find the
 --   interfaces that a unit must read.
+-- * 'restrictInterface' removes from each interface what the search did
+--   not reach, so that the objects of the unit do not depend on it.
 -- * 'graftIndexed' and 'graftMore' add the values and rules that a
 --   program reaches. Each declaration keeps its visibility.
 -- * 'stripInterfaces' removes them again, after the passes.
@@ -50,6 +52,10 @@ module Aihc.Fc.Interface
     InterfaceSearch,
     startInterfaceSearch,
     extendInterfaceSearch,
+    searchReach,
+    restrictInterface,
+    InterfacePart (..),
+    interfaceParts,
     InterfaceIndex,
     interfaceIndex,
     indexOffers,
@@ -61,7 +67,7 @@ module Aihc.Fc.Interface
 where
 
 import Aihc.Fc.Demand (Signature (..), isStrict, topLevelSignatures)
-import Aihc.Fc.Imports (declTopReferences, exprReferences, restrictProgram, restrictProgramWith)
+import Aihc.Fc.Imports (declReferencesWithEquality, declTopReferences, emptyImports, exprReferences, importsForNames, reachedNames, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
 import Aihc.Fc.Offers (Offers, unitOffers)
@@ -509,6 +515,89 @@ searchWalk name state@(search, references) =
             (exprValueNames (valBody first))
             (search {searchWalked = Set.insert name (searchWalked search)}, references <> foldMap (declTopReferences . DeclVal) declarations)
     _ -> state
+
+-- | The top-level values that a search reached. The program of the unit
+-- names them, or a body or a rule that such a graft can give names them.
+searchReach :: InterfaceSearch -> Set Name
+searchReach = Set.filter isTop . searchPending
+  where
+    isTop name =
+      case nameOrigin name of
+        OriginTop {} -> True
+        OriginLocal {} -> False
+
+-- | The part of an interface that a unit can use, from the values that
+-- its search reached. See 'searchReach'.
+--
+-- A unit reads only this part of each interface. Thus its objects depend
+-- on this part alone, and a change to another part of the interface does
+-- not change them. The digests of 'interfaceParts' cover this part.
+--
+-- * An offered value is in the part when the unit reached the value.
+-- * A rule is in the part when the unit reached a value of its left-hand
+--   side. The rule can fire only when the unit reached its head, but the
+--   inliner also asks for the rules that name a value.
+-- * The strict parameters of a value are in the part when the unit
+--   reached the value.
+restrictInterface :: PackageId -> Set Name -> Program -> Program
+restrictInterface primPackage reached program
+  | null kept && Map.null strict = Program emptyImports [] Map.empty
+  | otherwise = restricted {programImports = imports {importStrictParameters = Map.union strict (importStrictParameters imports)}}
+  where
+    kept = filter keep (programDecls program)
+    keep decl = maybe True (any (`Set.member` reached)) (declTriggers decl)
+    strict = Map.restrictKeys (importStrictParameters (programImports program)) reached
+    restricted
+      | null kept = Program emptyImports [] Map.empty
+      | otherwise = restrictProgram primPackage keep program
+    imports = programImports restricted
+
+-- | The values that bring a declaration of an interface into the part of
+-- a unit. A declaration without such values is always in the part.
+declTriggers :: Decl -> Maybe [Name]
+declTriggers decl =
+  case decl of
+    DeclVal declaration -> Just [valName declaration]
+    DeclRule rule -> Just (Set.toList (exprValueNames (ruleLhs rule)))
+    _ -> Nothing
+
+-- | One part of an interface, for a digest.
+data InterfacePart = InterfacePart
+  { -- | The part is in the restricted interface when the unit reached one
+    -- of these values, or always when there is no list. See
+    -- 'restrictInterface'.
+    partTriggers :: !(Maybe [Name]),
+    -- | A program with the declaration or the strict parameters alone.
+    partProgram :: Program,
+    -- | The names of the facts that the part reaches. 'interfaceParts'
+    -- gives the program of each one.
+    partFacts :: Set Name
+  }
+
+-- | The parts of an interface in their order, and the facts of each name
+-- that a part reaches, as a program of its imports.
+interfaceParts :: PackageId -> Program -> ([InterfacePart], Name -> Program)
+interfaceParts primPackage program = (declarations <> strictParameters, facts)
+  where
+    env = typeEnvFromProgram primPackage program
+    reached = reachedNames env
+    declarations =
+      [ InterfacePart
+          { partTriggers = declTriggers decl,
+            partProgram = Program emptyImports [decl] Map.empty,
+            partFacts = reached (declReferencesWithEquality env decl)
+          }
+      | decl <- programDecls program
+      ]
+    strictParameters =
+      [ InterfacePart
+          { partTriggers = Just [name],
+            partProgram = Program emptyImports {importStrictParameters = Map.singleton name strict} [] Map.empty,
+            partFacts = Set.empty
+          }
+      | (name, strict) <- Map.toAscList (importStrictParameters (programImports program))
+      ]
+    facts name = Program (importsForNames env (Set.singleton name)) [] Map.empty
 
 -- | The interfaces that a unit reads, in a form that each module of the
 -- unit can search. A unit builds this index one time. Each graft then

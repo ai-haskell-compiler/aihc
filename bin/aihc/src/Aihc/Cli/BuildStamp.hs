@@ -43,6 +43,7 @@ module Aihc.Cli.BuildStamp
     writeRecord,
     stampFiles,
     stampExternalFiles,
+    stampedPath,
     filesMatchStamps,
     rememberFileDigest,
   )

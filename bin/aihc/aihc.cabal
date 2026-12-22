@@ -246,6 +246,7 @@ library
     Aihc.Cli.Flatten
     Aihc.Cli.Hackage
     Aihc.Cli.Install
+    Aihc.Cli.InterfaceReach
     Aihc.Cli.LineEdit
     Aihc.Cli.Link
     Aihc.Cli.LiveHeap
