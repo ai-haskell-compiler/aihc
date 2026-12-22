@@ -4391,9 +4391,11 @@ test_installCompilesImportersOfInlinedBody getStore =
     _ <- installCached "first-build"
     writeA "pick _ y = y"
     _ <- installCached "second-build"
-    expected <- importerObject "build"
-    actual <- importerObject "second-build"
-    assertBool "the importer has the new body, although the cache has it with the old body" (actual == expected)
+    old <- importerObject "first-build"
+    new <- importerObject "second-build"
+    assertBool "the importer has the new body, although the cache has it with the old body" (new /= old)
+    inPlace <- importerObject "build"
+    assertBool "the two builds of the new body give the same object" (new == inPlace)
 
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read
