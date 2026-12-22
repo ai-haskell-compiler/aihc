@@ -32,10 +32,10 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 485
+- Packages that compile with aihc: 484
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 237
-- Packages whose test suites fail with aihc: 28
+- Packages whose test suites pass with aihc: 238
+- Packages whose test suites fail with aihc: 26
 - Packages whose test suites fail with GHC: 65
 
 ## Packages that compile with GHC
@@ -119,7 +119,7 @@ compile again the packages that failed with aihc, give the option
 | c2hs | 0.28.8 | pass | ghc fail |  |
 | cabal-debian | 5.5.1 | pass | - |  |
 | cabal-doctest | 1.0.13 | pass | none |  |
-| cabal-gild | 1.8.4.2 | pass | fail | In hspec-core-2.11.18: FC lint failed after simplify [0] Test.Hspec.Core.Extension.Item: |
+| cabal-gild | 1.8.4.2 | pass | pass |  |
 | cabal-rpm | 2.3.2 | pass | none |  |
 | cabal2nix | 2.21.3 | pass | - |  |
 | call-alloy | 0.6.0.3 | pass | ghc fail |  |
@@ -431,7 +431,7 @@ compile again the packages that failed with aihc, give the option
 | servant-lucid | 0.9.0.6 | pass | pass |  |
 | servant-server | 0.20.3.0 | pass | fail | test/Servant/Server/Internal/ContextSpec.hs:28:15: error: unsolved constraint HasContextEntry (': Char '[]) Bool |
 | servant-swagger | 1.2.3 | pass | ghc fail |  |
-| servant-swagger-ui | 0.3.5.5.0.1 | fail | - | iproute-1.8.2/iproute.cabal: withBinaryFile: does not exist (In iproute-1.8.2: No such file or directory) |
+| servant-swagger-ui | 0.3.5.5.0.1 | fail | - | src/FileEmbedLzma.hs:167:62: error: unbound term name ‘embedded’ |
 | shake | 0.19.9 | pass | ghc fail |  |
 | shake-ext | 3.1.1.0 | pass | none |  |
 | shakers | 0.0.50 | pass | none |  |
@@ -447,7 +447,7 @@ compile again the packages that failed with aihc, give the option
 | snap-core | 1.0.5.1 | pass | pass |  |
 | snap-server | 1.1.2.1 | pass | pass |  |
 | socks | 0.6.1 | pass | none |  |
-| some | 1.1 | pass | pass |  |
+| some | 1.1 | fail | - | In some-1.1: FC lint failed: |
 | split | 0.2.5.1 | pass | pass |  |
 | splitmix | 0.1.3.2 | pass | pass |  |
 | sqlite-simple | 0.4.19.0 | pass | pass |  |
@@ -549,7 +549,7 @@ compile again the packages that failed with aihc, give the option
 | xlsx | 1.3.0 | pass | fail | In smallcheck-1.2.2: FC lint failed after inline grow [2] Test.SmallCheck.Property.Result: |
 | xml-conduit | 1.10.1.0 | pass | ghc fail |  |
 | xmlhtml | 0.2.5.4 | pass | pass |  |
-| xss-sanitize | 0.3.7.2 | pass | fail | In hspec-core-2.11.18: FC lint failed after simplify [0] Test.Hspec.Core.Extension.Item: |
+| xss-sanitize | 0.3.7.2 | pass | pass |  |
 | yaml | 0.11.11.2 | pass | ghc fail |  |
 | yesod-auth-oauth2 | 0.8.0.0 | fail | - | The plan has packages with known defects: |
 | yesod-test | 1.7.0.3 | pass | pass |  |
