@@ -45,7 +45,7 @@ import Aihc.Tc.Constraint (CtOrigin (..), mkWantedCt)
 import Aihc.Tc.Deriving.Functorial (FieldUse, FunctionFields, fieldUse, fieldUseObligations, splitLastArgument)
 import Aihc.Tc.Deriving.References (DerivingReferences (..), StockClassLocation (..), UnliftedFieldReferences (..), referenceIdentity)
 import Aihc.Tc.Deriving.StockClass (StockMethods (..), StockObligations (..), generatesStockMethods, stockClassMethodsOf, stockClassObligationsOf)
-import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), TyConFlavor (..), TypeFamilyInstanceInfo (..), instanceEnvForClass)
+import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), TyConFlavor (..), TypeFamilyInstanceInfo (..), instanceEnvForClassArguments)
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
@@ -691,7 +691,7 @@ simplifyReducedPredicate kinds environment owner predicate
     matchingExisting =
       [ (instanceInfo, substitution)
       | ClassPred classTyCon _ <- [predicate],
-        instanceInfo <- instanceEnvForClass classTyCon (derivingEnvInstances environment),
+        instanceInfo <- instanceEnvForClassArguments classTyCon (predArguments predicate) (derivingEnvInstances environment),
         Just substitution <- [matchTypes (iiHead instanceInfo) (predArguments predicate)]
       ]
     matchingDerived =

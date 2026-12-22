@@ -1688,6 +1688,9 @@ unifyKinds = unifyKindsAt Nothing
 
 -- | Unify two kinds and report a mismatch at the given span.
 unifyKindsAt :: Maybe SourceSpan -> TcType -> TcType -> TcM ()
+-- Most pairs are 'Type' and 'Type'. They need no zonk and no lookup.
+unifyKindsAt _ expected@(TcTyConApp left _ _) actual@(TcTyConApp right _ _)
+  | left == right, KType <- expected, KType <- actual = pure ()
 unifyKindsAt sp expected actual = do
   expected' <- zonkKind expected >>= refineGivenKind
   actual' <- zonkKind actual >>= refineGivenKind
