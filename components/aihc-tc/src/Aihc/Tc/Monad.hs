@@ -1134,14 +1134,16 @@ promoteLevels solvedKey level state = goType IntSet.empty
               _ -> acc
         TcTyVar variable ->
           let Unique key = tvUnique variable
-              escaped'
-                | IntSet.notMember key bound,
-                  Just skolemLevel <- IntMap.lookup key (tcsSkolemLevels state),
-                  skolemLevel > level =
-                    IntMap.insertWith IntSet.union key (IntSet.singleton solvedKey) escaped
-                | otherwise = escaped
-           in goType bound (tvKind variable) (levels, escaped')
-        TcTyConApp _ kindArguments arguments -> foldr (goType bound) (foldr (goType bound) acc arguments) kindArguments
+              -- Most variables change nothing, and the pair stays the same
+              -- object then.
+              acc'
+                | Just skolemLevel <- IntMap.lookup key (tcsSkolemLevels state),
+                  skolemLevel > level,
+                  IntSet.notMember key bound =
+                    (levels, IntMap.insertWith IntSet.union key (IntSet.singleton solvedKey) escaped)
+                | otherwise = acc
+           in goType bound (tvKind variable) acc'
+        TcTyConApp _ kindArguments arguments -> goTypes bound kindArguments (goTypes bound arguments acc)
         TcArrowTy -> acc
         TcFunTy argument result -> goType bound argument (goType bound result acc)
         TcForAllTy variable body ->
@@ -1150,9 +1152,14 @@ promoteLevels solvedKey level state = goType IntSet.empty
         TcQualTy predicates body -> foldr (goPred bound) (goType bound body acc) predicates
         TcAppTy function argument -> goType bound function (goType bound argument acc)
         TcTyLit {} -> acc
+    goTypes bound types acc =
+      case types of
+        [] -> acc
+        [ty] -> goType bound ty acc
+        ty : rest -> goType bound ty (goTypes bound rest acc)
     goPred bound predicate acc =
       case predicate of
-        ClassPredApp _ kindArguments arguments -> foldr (goType bound) (foldr (goType bound) acc arguments) kindArguments
+        ClassPredApp _ kindArguments arguments -> goTypes bound kindArguments (goTypes bound arguments acc)
         EqPred left right -> goType bound left (goType bound right acc)
         QuantifiedPred variables antecedents consequent ->
           let bound' = foldr (\variable -> let Unique key = tvUnique variable in IntSet.insert key) bound variables
