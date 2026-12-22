@@ -228,6 +228,7 @@ module Aihc.Tc.Monad
     getTypeFamilyInstances,
     getTypeFamilyEquations,
     setTypeFamilyInstances,
+    updateTypeFamilyInstances,
     addClass,
     lookupClass,
     lookupClassByName,
@@ -272,6 +273,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (find)
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -867,8 +869,10 @@ data TcDeclarations = TcDeclarations
     tcsTypeFamilyInstances :: !(Map TcAxiomKey TypeFamilyInstanceInfo),
     -- | The same equations by the family of their left-hand side, so that
     -- a reduction reads the equations of one family without a walk over
-    -- every equation. 'setTypeFamilyInstances' keeps the two in step.
-    tcsFamilyEquations :: !(MonoidMap TyCon (Map TcAxiomKey TypeFamilyInstanceInfo)),
+    -- every equation. 'setTypeFamilyInstances' keeps the two in step. The
+    -- equations of an imported family are lazy, because a module sees many
+    -- families but reduces only a few of them.
+    tcsFamilyEquations :: !(Map TyCon (Map TcAxiomKey TypeFamilyInstanceInfo)),
     -- | Pattern synonyms in scope, keyed like their builder term.
     tcsPatSyns :: !(Map Entity PatSynInfo),
     -- | Record heads of the record pattern synonyms declared in the
@@ -970,7 +974,7 @@ initTcState =
             tcsConVisibleTyVars = Map.empty,
             tcsGivenBranchCount = 0,
             tcsTypeFamilyInstances = Map.empty,
-            tcsFamilyEquations = MonoidMap.empty,
+            tcsFamilyEquations = Map.empty,
             tcsPatSyns = Map.empty,
             tcsDeclaredRecordPatSyns = Map.empty,
             tcsDeclaredCompletePatSyns = Map.empty,
@@ -2045,35 +2049,46 @@ sameTypeFamilyEquation left right =
 
 insertTypeFamilyInstance :: TcAxiomKey -> TypeFamilyInstanceInfo -> TcM ()
 insertTypeFamilyInstance key instanceInfo =
-  modifyDeclarations $ \state ->
-    state
-      { tcsTypeFamilyInstances = Map.insert key instanceInfo (tcsTypeFamilyInstances state),
-        tcsFamilyEquations = case equationFamily instanceInfo of
-          Just family -> MonoidMap.adjust (Map.insert key instanceInfo) family (tcsFamilyEquations state)
-          Nothing -> tcsFamilyEquations state
-      }
+  modifyDeclarations (updateTypeFamilyInstances (Map.singleton key instanceInfo))
 
 getTypeFamilyInstances :: TcM [TypeFamilyInstanceInfo]
 getTypeFamilyInstances = getsDeclarations (Map.elems . tcsTypeFamilyInstances)
 
 -- | The equations of one type family, by axiom key.
 getTypeFamilyEquations :: TyCon -> TcM (Map TcAxiomKey TypeFamilyInstanceInfo)
-getTypeFamilyEquations tyCon = getsDeclarations (MonoidMap.get tyCon . tcsFamilyEquations)
+getTypeFamilyEquations tyCon = getsDeclarations (Map.findWithDefault Map.empty tyCon . tcsFamilyEquations)
 
 -- | Replace the type-family equations in scope, and index them by family.
 setTypeFamilyInstances :: Map TcAxiomKey TypeFamilyInstanceInfo -> TcDeclarations -> TcDeclarations
 setTypeFamilyInstances instances declarations =
   declarations
     { tcsTypeFamilyInstances = instances,
-      tcsFamilyEquations =
-        Map.foldrWithKey
-          ( \key info index -> case equationFamily info of
-              Just family -> MonoidMap.adjust (Map.insert key info) family index
-              Nothing -> index
-          )
-          MonoidMap.empty
-          instances
+      tcsFamilyEquations = LazyMap.map Map.fromDistinctAscList byFamily
     }
+  where
+    -- 'Map.fromListWith' puts each new entry in front. The walk goes from
+    -- the last key to the first key, so each list has ascending keys.
+    byFamily =
+      Map.fromListWith
+        (<>)
+        [ (family, [entry])
+        | entry@(_, info) <- Map.toDescList instances,
+          Just family <- [equationFamily info]
+        ]
+
+-- | Add type-family equations, or replace the equations that have the same
+-- keys. The index changes only for the families of these equations.
+updateTypeFamilyInstances :: Map TcAxiomKey TypeFamilyInstanceInfo -> TcDeclarations -> TcDeclarations
+updateTypeFamilyInstances changed declarations =
+  declarations
+    { tcsTypeFamilyInstances = Map.union changed (tcsTypeFamilyInstances declarations),
+      tcsFamilyEquations = Map.foldrWithKey addEquation (tcsFamilyEquations declarations) changed
+    }
+  where
+    addEquation key info index =
+      case equationFamily info of
+        Just family -> Map.insertWith (\_ equations -> Map.insert key info equations) family (Map.singleton key info) index
+        Nothing -> index
 
 -- | The family that an equation belongs to: the head of its left-hand side.
 equationFamily :: TypeFamilyInstanceInfo -> Maybe TyCon

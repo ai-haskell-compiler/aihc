@@ -1263,36 +1263,31 @@ defaultGlobalKindMetas :: GlobalStateKeys -> TcM ()
 defaultGlobalKindMetas initialKeys = do
   settleFamilyResultKindUses
   -- Replace each table before the next traversal can retain its old values.
-  defaultMap globalTyCons tcsGlobalTyCons (\table state -> state {tcsGlobalTyCons = table}) defaultTyConInfoKinds
-  defaultMap globalTerms tcsGlobalTerms (\table state -> state {tcsGlobalTerms = table}) defaultBinderKinds
-  defaultMap globalDataTypes tcsDataTypes (\table state -> state {tcsDataTypes = table}) defaultDataTypeKinds
-  defaultMap globalClasses tcsClasses (\table state -> state {tcsClasses = table}) defaultClassKinds
+  defaultMap globalTyCons tcsGlobalTyCons (\new state -> state {tcsGlobalTyCons = Map.union new (tcsGlobalTyCons state)}) defaultTyConInfoKinds
+  defaultMap globalTerms tcsGlobalTerms (\new state -> state {tcsGlobalTerms = Map.union new (tcsGlobalTerms state)}) defaultBinderKinds
+  defaultMap globalDataTypes tcsDataTypes (\new state -> state {tcsDataTypes = Map.union new (tcsDataTypes state)}) defaultDataTypeKinds
+  defaultMap globalClasses tcsClasses (\new state -> state {tcsClasses = Map.union new (tcsClasses state)}) defaultClassKinds
   currentInstances <- getsDeclarations tcsInstances
   let previousInstances = globalInstances initialKeys
   newInstances <- mapM defaultInstanceKinds (instanceEnvSince currentInstances previousInstances)
   let instances = foldr addInstanceEnv previousInstances newInstances
   modifyDeclarations (\state -> state {tcsInstances = instances})
-  defaultMap globalDataFamilyInstances tcsDataFamilyInstances (\table state -> state {tcsDataFamilyInstances = table}) defaultDataFamilyInstanceKinds
-  defaultMap globalTypeFamilyInstances tcsTypeFamilyInstances setTypeFamilyInstances defaultTypeFamilyInstanceKinds
-  defaultMap globalPatSyns tcsPatSyns (\table state -> state {tcsPatSyns = table}) defaultPatSynKinds
+  defaultMap globalDataFamilyInstances tcsDataFamilyInstances (\new state -> state {tcsDataFamilyInstances = Map.union new (tcsDataFamilyInstances state)}) defaultDataFamilyInstanceKinds
+  defaultMap globalTypeFamilyInstances tcsTypeFamilyInstances updateTypeFamilyInstances defaultTypeFamilyInstanceKinds
+  defaultMap globalPatSyns tcsPatSyns (\new state -> state {tcsPatSyns = Map.union new (tcsPatSyns state)}) defaultPatSynKinds
   where
-    defaultMap selectPrevious selectCurrent store transform = do
-      current <- getsDeclarations selectCurrent
-      defaulted <- traverseNewMap selectPrevious transform current
-      modifyDeclarations (store defaulted)
     -- Only the entries that this component added need defaulting. Restrict
-    -- the walk to them before the traversal.
+    -- the walk to them, and store only them.
     -- A table only ever gains entries, so one of the same size as the
     -- snapshot has nothing new in it and needs no walk at all. Most of
     -- these tables are untouched by most declaration groups, and they hold
     -- every entry the imported interfaces brought in.
-    traverseNewMap selectPrevious transform current
-      | Map.size current == Map.size previous = pure current
-      | otherwise = do
-          defaulted <- traverse transform (Map.difference current previous)
-          pure (Map.union defaulted current)
-      where
-        previous = selectPrevious initialKeys
+    defaultMap selectPrevious selectCurrent store transform = do
+      current <- getsDeclarations selectCurrent
+      let previous = selectPrevious initialKeys
+      unless (Map.size current == Map.size previous) $ do
+        defaulted <- traverse transform (Map.difference current previous)
+        modifyDeclarations (store defaulted)
     defaultPatSynKinds info = do
       scheme <- defaultTypeSchemeKinds (psiScheme info)
       required <- mapM defaultPredKinds (psiReqTheta info)
