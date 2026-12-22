@@ -109,7 +109,7 @@ import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.STM (TMVar, atomically, newEmptyTMVarIO, putTMVar, readTMVar)
 import Control.DeepSeq (force, rnf)
-import Control.Exception (bracket, evaluate, throwIO, try)
+import Control.Exception (IOException, SomeException, bracket, evaluate, fromException, throwIO, try)
 import Control.Monad (filterM, foldM, forM_, replicateM, unless, when)
 import Data.List (find, inits, nub, sortOn, transpose)
 import Data.Map.Strict qualified as Map
@@ -278,12 +278,15 @@ runFrontend options = do
               putStrLn ("skipped, a dependency failed: " <> root)
               pure (checked, totals)
             Just dependencies -> do
-              result <- try (runPackage options config jobs headerDirectory dependencies root)
+              result <- try (runPackage options (isJust needs) config jobs headerDirectory dependencies root)
               case result of
                 Right (package, times) -> pure (checked <> [package], totals <> times)
                 Left failure
-                  | isJust needs, ExitFailure _ <- failure -> pure (checked, totals)
-                  | otherwise -> throwIO failure
+                  | isJust needs, Just (ExitFailure _) <- fromException failure -> pure (checked, totals)
+                  | isJust needs, Just ioFailure <- fromException failure -> do
+                      putStrLn ("failed: " <> root <> ": " <> show (ioFailure :: IOException))
+                      pure (checked, totals)
+                  | otherwise -> throwIO (failure :: SomeException)
       )
       ([], mempty)
       roots
@@ -334,8 +337,9 @@ resolveFrontendTarget argument = do
         die (argument <> " is not an existing directory nor a Hackage package (NAME-VERSION)")
 
 -- | Run the four phases over one package against the packages before it.
-runPackage :: FrontendOptions -> ModuleCompileConfig -> Int -> FilePath -> [CheckedPackage] -> FilePath -> IO (CheckedPackage, PhaseTimes)
-runPackage options config jobs headerDirectory dependencies root = do
+-- The second argument is whether the package is a flat package of a corpus.
+runPackage :: FrontendOptions -> Bool -> ModuleCompileConfig -> Int -> FilePath -> [CheckedPackage] -> FilePath -> IO (CheckedPackage, PhaseTimes)
+runPackage options isFlat config jobs headerDirectory dependencies root = do
   (cabalFile, gpd) <- parseSourcePackageDescriptionAt root
   let plan =
         PackagePlan
@@ -353,7 +357,7 @@ runPackage options config jobs headerDirectory dependencies root = do
           }
   found <- readPackageInputs config plan
   -- A flat package does not need the results of its configure script.
-  let inputs = if isJust (frontendCorpus options) then found {inputConfigureScript = Nothing} else found
+  let inputs = if isFlat then found {inputConfigureScript = Nothing} else found
   let (name, version) = packageNameAndVersion gpd
       identity = name <> "-" <> version
       resolvePackage = Package name (PackageId identity)
@@ -608,7 +612,9 @@ timed action = do
 
 -- | The result, the time, and the allocated bytes of an action. A full
 -- collection runs before the action, thus the action does not pay for the
--- garbage of the work before it.
+-- garbage of the work before it. The runtime counts the bytes at a
+-- collection, thus a collection also runs before the last sample. Its time is
+-- not in the result.
 measured :: IO value -> IO (value, Word64, Word64)
 measured action = do
   enabled <- getRTSStatsEnabled
@@ -616,6 +622,7 @@ measured action = do
   performMajorGC
   before <- allocated
   (value, time) <- timed action
+  when enabled performMajorGC
   after <- allocated
   pure (value, time, after - before)
 
