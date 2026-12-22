@@ -36,6 +36,9 @@ _Static_assert(offsetof(AihcCapability, stack_limit) == 9 * sizeof(void *) + 16,
                "capability stack_limit ABI");
 _Static_assert(offsetof(AihcCapability, index) == 10 * sizeof(void *) + 16,
                "capability index ABI");
+_Static_assert(offsetof(AihcCapability, replay_slots) ==
+                   10 * sizeof(void *) + 24,
+               "capability replay_slots ABI");
 
 /* Five words, five bytes, one byte of padding, and a two-byte constructor
    index, rounded up to a word. This matches
@@ -5148,49 +5151,162 @@ const AihcResume *aihc_heap_collect(AihcCapability *capability, uint64_t words,
   return NULL;
 }
 
-/* The failed heap check of a function that can run again from its entry:
-   the replay helper passes the arguments of the function as roots. When a
-   tick or an asynchronous exception waits for the thread, the result is one,
-   and the runtime reserved the words of a replay closure. The helper then
-   puts the state of the function into the closure and calls
-   aihc_replay_suspend. Otherwise the call collects as aihc_heap_collect
-   does, and the result is zero. */
-int64_t aihc_heap_collect_replay(AihcCapability *capability, uint64_t words,
-                                 uint64_t root_count, AihcSlot *roots,
-                                 const AihcSrt *srt, uint64_t closure_words) {
-  int wanted = 0;
-  if (__atomic_load_n(&capability->interrupt, __ATOMIC_RELAXED) &&
-      aihc_take_interrupt(capability, capability->current_thread)) {
-    wanted = 1;
+static const AihcResume *aihc_replay_suspend(AihcCapability *capability,
+                                             AihcValue *closure);
+
+/* Continue the stack in the next chunk when the frames that a function
+   pushes do not fit in the current chunk. The function runs again from its
+   entry, so its highest live frame takes the place of the forward frame that
+   a push in compiled code gives as the parent.
+
+   A function that takes its own frame reads the fields of that frame, and
+   the parent of the frame is its continuation. Thus the frame is copied
+   above the forward frame. The entry of that frame is the code of the
+   function. For each other function, the frame is the continuation, and the
+   forward frame replaces it. */
+static void aihc_replay_grow(AihcCapability *capability, uint64_t stack_words,
+                             AihcBackendEntry code, uint64_t root_count,
+                             AihcSlot *roots) {
+  if (stack_words == 0 ||
+      capability->stack_next + stack_words * sizeof(AihcSlot) <=
+          capability->stack_limit) {
+    return;
   }
-  if (__atomic_load_n(&capability->context_switch, __ATOMIC_RELAXED)) {
-    wanted = 1;
+  AihcValue *top = aihc_top_live_frame(capability, root_count, roots);
+  if (top == NULL) {
+    aihc_fail("a stack growth without a continuation");
   }
-  if (wanted) {
-    if (aihc_top_live_frame(capability, root_count, roots) != NULL) {
+  AihcValue *replacement;
+  if (aihc_value_info_table(top)->backend_entry == code) {
+    aihc_gc_frame_read(capability, top);
+    uint64_t words = aihc_frame_words(top);
+    AihcValue *parent = (AihcValue *)(uintptr_t)aihc_value_fields(top)[0];
+    AihcValue *copy = aihc_stack_grow(capability, capability->stack_next,
+                                      words + stack_words, parent);
+    memcpy(copy, top, words * sizeof(AihcSlot));
+    copy->header &= ~AIHC_FRAME_PROCESSED;
+    aihc_value_fields(copy)[0] =
+        (AihcSlot)(uintptr_t)copy - AIHC_STACK_CHUNK_FORWARD_BYTES;
+    capability->stack_next = (uint8_t *)copy + words * sizeof(AihcSlot);
+    replacement = copy;
+  } else {
+    uint8_t *next = (uint8_t *)aihc_stack_grow(
+        capability, capability->stack_next, stack_words, top);
+    capability->stack_next = next;
+    replacement = (AihcValue *)(next - AIHC_STACK_CHUNK_FORWARD_BYTES);
+  }
+  for (uint64_t index = 0; index < root_count; ++index) {
+    if (aihc_untag(roots[index]) == top) {
+      roots[index] = (AihcSlot)(uintptr_t)replacement;
+    }
+  }
+}
+
+/* The failed heap check or stack check of a function that can run again from
+   its entry. The first replay slot is the code of the function, and its
+   arguments follow. The info table is the table of the replay closure of the
+   function, which says which arguments are pointers. The high 16 bits of the
+   words are the words of the frames that the function pushes.
+
+   When a tick or an asynchronous exception waits for the thread, the state
+   of the function goes into a replay closure, and the result is a
+   resumption. Otherwise the call collects as aihc_heap_collect does, and the
+   result is null. The helper then loads the arguments and the context, and
+   it enters the function again. */
+const AihcResume *aihc_heap_collect_replay(AihcCapability *capability,
+                                           uint64_t packed_words,
+                                           const AihcSrt *srt,
+                                           const AihcInfo *info) {
+  AihcSlot *slots = capability->replay_slots;
+  uint64_t words = packed_words & ((UINT64_C(1) << 48) - 1);
+  uint64_t stack_words = packed_words >> 48;
+  uint64_t argument_count = info->field_count - AIHC_REPLAY_FIRST_ARGUMENT;
+  const uint8_t *is_pointer =
+      info->field_is_pointer == NULL
+          ? NULL
+          : info->field_is_pointer + AIHC_REPLAY_FIRST_ARGUMENT;
+  AihcBackendEntry code;
+  memcpy(&code, slots, sizeof(code));
+  AihcSlot roots[AIHC_REPLAY_ARGUMENT_LIMIT];
+  uint64_t root_count = 0;
+  for (uint64_t index = 0; index < argument_count; ++index) {
+    if (is_pointer != NULL && is_pointer[index]) {
+      roots[root_count++] = slots[1 + index];
+    }
+  }
+  uint64_t closure_words = 1 + (uint64_t)info->field_count;
+  int suspend = 0;
+  /* A failed stack check alone needs no collection. */
+  int heap_fits = stack_words != 0 &&
+                  capability->heap_next <= capability->heap_limit &&
+                  words * (1 + AIHC_ERA_WORDS) * sizeof(AihcSlot) <=
+                      (size_t)(capability->heap_limit - capability->heap_next);
+  if (!heap_fits) {
+    int wanted = 0;
+    if (__atomic_load_n(&capability->interrupt, __ATOMIC_RELAXED) &&
+        aihc_take_interrupt(capability, capability->current_thread)) {
+      wanted = 1;
+    }
+    if (__atomic_load_n(&capability->context_switch, __ATOMIC_RELAXED)) {
+      wanted = 1;
+    }
+    if (wanted && aihc_top_live_frame(capability, root_count, roots) != NULL) {
       capability->safepoint_misses = 0;
       aihc_gc_refill(capability, closure_words, root_count, roots, srt);
-      return 1;
+      suspend = 1;
+    } else {
+      /* No root names a frame. A later heap check takes the message. */
+      if (wanted && capability->current_thread != NULL &&
+          capability->current_thread->pending_head != NULL) {
+        __atomic_store_n(&capability->interrupt, 1, __ATOMIC_SEQ_CST);
+      }
+      aihc_busy_check(capability, root_count, roots, srt);
+      aihc_gc_refill(capability, words, root_count, roots, srt);
+      if (wanted) {
+        /* The function makes its reservation again from its entry. A zero
+           heap limit makes that reservation fail again, and the thread then
+           loops without end. Thus this reservation gets the limit of the
+           nursery. The flags stay set, so the next refill sets the limit to
+           zero again, and a later heap check takes the tick or the
+           message. */
+        aihc_heap_limit_open(capability);
+      } else {
+        aihc_heap_limit_rearm(capability);
+      }
     }
-    /* No root names a frame. A later heap check takes the message. */
-    if (capability->current_thread != NULL &&
-        capability->current_thread->pending_head != NULL) {
-      __atomic_store_n(&capability->interrupt, 1, __ATOMIC_SEQ_CST);
-    }
-    /* The function makes its reservation again from its entry. A zero heap
-       limit makes that reservation fail again, and the thread then loops
-       without end. Thus this reservation gets the limit of the nursery. The
-       flags stay set, so the next refill sets the limit to zero again, and
-       a later heap check takes the tick or the message. */
-    aihc_busy_check(capability, root_count, roots, srt);
-    aihc_gc_refill(capability, words, root_count, roots, srt);
-    aihc_heap_limit_open(capability);
-    return 0;
   }
-  aihc_busy_check(capability, root_count, roots, srt);
-  aihc_gc_refill(capability, words, root_count, roots, srt);
-  aihc_heap_limit_rearm(capability);
-  return 0;
+  if (!suspend) {
+    aihc_replay_grow(capability, stack_words, code, root_count, roots);
+  }
+  root_count = 0;
+  for (uint64_t index = 0; index < argument_count; ++index) {
+    if (is_pointer != NULL && is_pointer[index]) {
+      slots[1 + index] = roots[root_count++];
+    }
+  }
+  if (!suspend) {
+    return NULL;
+  }
+  AihcValue *closure = aihc_gc_allocate(capability, closure_words);
+  closure->header = aihc_make_header(info);
+  closure->fields[0] = 0;
+  closure->fields[1] = slots[0];
+  closure->fields[AIHC_REPLAY_SRT_FIELD] = (AihcSlot)(uintptr_t)srt;
+  memcpy(&closure->fields[AIHC_REPLAY_FIRST_ARGUMENT], slots + 1,
+         argument_count * sizeof(AihcSlot));
+  return aihc_replay_suspend(capability, closure);
+}
+
+void aihc_replay_restore(AihcCapability *capability, const AihcValue *closure,
+                         AihcValue *continuation) {
+  const AihcInfo *info = aihc_value_info_table(closure);
+  uint64_t argument_count = info->field_count - AIHC_REPLAY_FIRST_ARGUMENT;
+  capability->replay_slots[0] = closure->fields[1];
+  memcpy(capability->replay_slots + 1,
+         &closure->fields[AIHC_REPLAY_FIRST_ARGUMENT],
+         argument_count * sizeof(AihcSlot));
+  capability->replay_slots[1 + closure->fields[0]] =
+      (AihcSlot)(uintptr_t)continuation;
 }
 
 /* The marker of a replay info table. Its counts are zero, so a walk of it
@@ -5201,11 +5317,11 @@ AihcSrt aihc_replay_srt;
    fields hold the code, the static reference table, and the arguments. The
    highest live frame among the arguments is the continuation of the
    function. */
-const AihcResume *aihc_replay_suspend(AihcCapability *capability,
-                                      AihcValue *closure) {
+static const AihcResume *aihc_replay_suspend(AihcCapability *capability,
+                                             AihcValue *closure) {
   const AihcInfo *info = aihc_value_info_table(closure);
   /* Only a pointer field can name the frame. */
-  AihcSlot pointers[256];
+  AihcSlot pointers[AIHC_REPLAY_ARGUMENT_LIMIT];
   uint64_t count = 0;
   for (uint64_t index = AIHC_REPLAY_FIRST_ARGUMENT; index < info->field_count;
        ++index) {

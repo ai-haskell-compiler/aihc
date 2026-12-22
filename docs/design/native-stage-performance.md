@@ -75,7 +75,7 @@ each step.
 
 ### 3.1 No copies of the evaluation fast paths at `-O0`
 
-The new option `lowerInlineForce` (`moduleInlineForce`) controls the copies.
+The new option `lowerInlineFastPaths` (`moduleInlineFastPaths`) controls the copies.
 At `-O0`, it is off. Then a force site has only the test for a value. Each
 other object goes to the force helper of the shape of the fields. The helper
 pushes the frame and calls `aihc_lir_eval`, which does the same work as the

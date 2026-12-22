@@ -320,15 +320,16 @@ The resumption at the top can continue later in these places:
   `throwTo`. When the thunk resumes, the thread does the wait again. A
   cancelled blackhole wait becomes an evaluation of the blackhole;
 - a replay reservation, where the state is the code and the arguments of
-  the function. The replay helper puts them into a replay closure. Field
+  the function. The runtime copies them from the replay slots of the
+  capability into a replay closure. Field
   zero of the closure is the index of the continuation argument. Field one
   is the code, field two is the static reference table of the function, and
   the arguments follow. One replay info table serves all functions of an
   argument shape in a unit. Its `srt` field is the runtime marker
   `aihc_replay_srt`, so the collector reads the table from field two (see
-  `aihc_object_srt`). The closure entry gives the argument that was the
-  continuation a new continuation, because the copies of the frames are at
-  new addresses.
+  `aihc_object_srt`). The closure entry puts the code and the arguments back
+  into the replay slots. The argument that was the continuation gets a new
+  continuation, because the copies of the frames are at new addresses.
 
 Another heap check cannot continue its computation later. At such a check,
 an interrupt waits for up to 64 heap checks for one of the places above.

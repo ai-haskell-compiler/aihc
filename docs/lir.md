@@ -858,13 +858,15 @@ The lowering keeps the control model of CPS-GRIN:
   WHNF tests, and case tests), the slow block is one `tailcall` of a shared
   helper `aihc_lir_collect_replay_<shape>`. It takes the context, the
   arguments of the function, the code of the function, the static reference
-  table of the function, and the words. The helper stores the pointer
-  arguments in its root array, calls `aihc_heap_collect_replay`, and enters
-  the function again with the relocated arguments. The function then makes
-  the reservation again. When the runtime suspends the thread, the helper
-  puts the code, the table, and the arguments into a replay closure. The
-  info table of the closure is `aihc_lir_replay_info_<shape>`, one for each
-  shape in the unit. A read from a frame that the entry popped ends the
+  table of the function, and the words. The helper stores the code and the
+  arguments in the replay slots of the capability and calls
+  `aihc_heap_collect_replay`. Then `aihc_lir_replay_entry_<shape>` loads the
+  relocated arguments from the slots and enters the function again. The
+  function then makes the reservation again. When the runtime suspends the
+  thread, it puts the code, the table, and the arguments into a replay
+  closure. The info table of the closure is `aihc_lir_replay_info_<shape>`,
+  one for each shape in the unit. A function with more than 128 arguments
+  does not use the slots, and its slow block collects. A read from a frame that the entry popped ends the
   replay, because a collection does not relocate that frame.
 - A reservation of a dynamic size compares the room below the heap limit
   in words with the size, and first tests that the heap pointer is not
@@ -890,7 +892,16 @@ The lowering keeps the control model of CPS-GRIN:
   `aihc_write_barrier_at` with the element index instead, so the runtime
   can mark the card of a large array. The call allocates nothing, so it
   needs no sync of the capability.
-- A continuation frame goes on the stack of the thread. The push adds the
+- When such a reservation comes before the push of frames in the same
+  function, it also checks the stack: the block after the heap check compares
+  `%sp` plus the bytes of the frames with the stack limit. The two checks
+  share the slow block. The high 16 bits of its words give the words of the
+  frames. The runtime then continues the stack in the next chunk, and the
+  forward frame of that chunk takes the place of the continuation argument.
+  For a function that takes its own frame, the runtime copies that frame into
+  the next chunk. The pushes after the check only add their bytes to `%sp`.
+- A continuation frame goes on the stack of the thread. A push without such
+  a check adds the
   bytes of the frame to `%sp` and branches on whether the result is not
   above the stack limit. When it is above, `aihc_stack_grow` gives the first
   frame of the next chunk and sets the stack limit to the end of that

@@ -58,7 +58,7 @@ lowerObservedProgram target gcStress entryName gcProgram = do
     program = gcGrinProgram gcProgram
     -- Abstract forwarding frames have info tables but no code entries.
     hasEntry function = Map.lookup (grinFunctionName function) (gcContinuationFrames gcProgram) /= Just ContinuationFrameForward
-    options = LowerOptions {lowerUnitKind = LibraryUnit, lowerExposeFunctions = True, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerFuzz = False, lowerProfileCostCentres = False, lowerInfoTableMap = False, lowerCopyContinuations = True, lowerInlineForce = True, lowerHeapEras = False, lowerSimplify = True}
+    options = LowerOptions {lowerUnitKind = LibraryUnit, lowerExposeFunctions = True, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerFuzz = False, lowerProfileCostCentres = False, lowerInfoTableMap = False, lowerCopyContinuations = True, lowerInlineFastPaths = True, lowerHeapEras = False, lowerSimplify = True}
     threadDoneInfo = Symbol "aihc_lir_thread_done_info"
     observedFunctionLabel name = pure (unSymbol (functionSymbol name))
     threadDoneTarget = Symbol "aihc_lir_thread_done_continuation"
@@ -114,10 +114,11 @@ lowerObservedProgram target gcStress entryName gcProgram = do
 -- run the function again without end, so a flag selects it every second
 -- time: the helper sets the flag before it enters the function again, and
 -- the reservation clears the flag and takes the collector path only when
--- the flag was clear.
+-- the flag was clear. The stack check that can follow the reservation keeps
+-- its branch.
 forceCollection :: Module -> Module
 forceCollection (Module items) =
-  Module (map collectorDeclaration (take 1 collectorDeclarations) <> [replayFlagItem | any usesReplay items] <> map forceItem items)
+  Module (map collectorDeclaration (take 1 collectorDeclarations) <> concat [[replayFlagItem, replayCollectorItem] | any usesReplay items] <> map forceItem items)
   where
     collectorDeclarations = filter isCollectorDeclaration items
     isCollectorDeclaration (ItemExternFunction external) =
@@ -125,6 +126,10 @@ forceCollection (Module items) =
     isCollectorDeclaration _ = False
     collectorDeclaration (ItemExternFunction external) = ItemExternFunction external {externFunctionName = Symbol "aihc_gc_collect", externFunctionSignature = Signature [Ptr, I64, I64, Ptr, Ptr] [] CConvention}
     collectorDeclaration item = item
+    -- The snapshot runtime collects with the arguments in the replay slots
+    -- as roots, and then calls the function of the runtime.
+    replayCollector = Symbol "aihc_snapshot_collect_replay"
+    replayCollectorItem = ItemExternFunction (ExternFunction replayCollector (Signature [Ptr, I64, Ptr, Ptr] [Ptr] CConvention))
     replayFlag = Symbol "aihc_test_replay_collected"
     replayFlagItem = ItemData (DataItem replayFlag Internal True 8 [DataInt I64 0])
     flagAddress = byteAddress (OperandLiteral (LitSymbol replayFlag)) 0
@@ -153,6 +158,7 @@ forceCollection (Module items) =
             Branch _ whenTrue whenFalse
               | targetLabel whenFalse `elem` collectors -> forced {blockTerminator = Jump whenFalse}
               | targetLabel whenTrue `elem` collectors -> forced {blockTerminator = Jump whenTrue}
+              | "stack_check" `T.isPrefixOf` unLabel (blockLabel block) -> forced
               | targetLabel whenFalse `elem` replays -> alternate whenTrue whenFalse
               | targetLabel whenTrue `elem` replays -> alternate whenFalse whenTrue
             _ -> forced
@@ -172,7 +178,7 @@ forceCollection (Module items) =
                 }
         setFlag block =
           case blockTerminator block of
-            TailCallIndirect {} -> block {blockInstructions = blockInstructions block <> [Instruction [] (Store I64 (OperandLiteral (LitInt 1)) flagAddress (byteAlignment 8))]}
+            TailCall symbol _ | "aihc_lir_replay_entry_" `T.isPrefixOf` unSymbol symbol -> block {blockInstructions = blockInstructions block <> [Instruction [] (Store I64 (OperandLiteral (LitInt 1)) flagAddress (byteAlignment 8))]}
             _ -> block
     forceItem item = item
     -- The forced collection takes no interrupt, so the result that says
@@ -180,7 +186,7 @@ forceCollection (Module items) =
     forceInstruction (Instruction results (Call (Symbol "aihc_heap_collect") arguments)) =
       Instruction [] (Call (Symbol "aihc_gc_collect") arguments) : [Instruction [result] (PtrFromInt (OperandLiteral (LitInt 0))) | result <- results]
     forceInstruction (Instruction results (Call (Symbol "aihc_heap_collect_replay") arguments)) =
-      Instruction [] (Call (Symbol "aihc_gc_collect") (take 5 arguments)) : [Instruction [result] (Binary Add I64 (OperandLiteral (LitInt 0)) (OperandLiteral (LitInt 0))) | result <- results]
+      [Instruction results (Call replayCollector arguments)]
     forceInstruction instruction@(Instruction _ (Call (Symbol "aihc_heap_allocate") (capability : _ : _ : arguments))) =
       [ Instruction [] (Call (Symbol "aihc_gc_collect") (capability : OperandLiteral (LitInt 0) : arguments)),
         instruction

@@ -216,13 +216,16 @@ data LowerOptions = LowerOptions
     -- tail calls. See 'copiedContinuations'. The copies make the code
     -- faster and larger.
     lowerCopyContinuations :: !Bool,
-    -- | Copy the fast paths of an evaluation into each force site: the walk
-    -- through indirections and evaluated thunks, and the direct entry of a
-    -- thunk that no thread claimed. Off, a force site only tests whether
-    -- the object is a value, and the force helper does the rest. See
-    -- 'compileIfWhnfWith' and 'compileForce'. The copies make the code
-    -- faster and larger, and they make the native stage slower.
-    lowerInlineForce :: !Bool,
+    -- | Copy the fast paths of the helpers into each site. A force site gets
+    -- the walk through indirections and evaluated thunks, and the direct
+    -- entry of a thunk that no thread claimed. An application gets the
+    -- direct entry of a closure that takes exactly its arguments. A return
+    -- gets the entry of the continuation. Off, a force site only tests
+    -- whether the object is a value, and a helper of the shape does the
+    -- rest. See 'compileIfWhnfWith', 'compileForce', and 'HelperReturn'.
+    -- The copies make the code faster and larger, and they make the native
+    -- stage slower.
+    lowerInlineFastPaths :: !Bool,
     -- | Give each heap object one more word after its other words: the era
     -- of its allocation, for the heap census by era. A build with
     -- @--profile@ asks for it in each unit and in the runtime, because the
@@ -252,8 +255,8 @@ data ModuleSettings = ModuleSettings
     moduleInfoTableMap :: !Bool,
     -- | See 'lowerCopyContinuations'.
     moduleCopyContinuations :: !Bool,
-    -- | See 'lowerInlineForce'.
-    moduleInlineForce :: !Bool,
+    -- | See 'lowerInlineFastPaths'.
+    moduleInlineFastPaths :: !Bool,
     -- | Give each private function a named symbol in the object, so that a
     -- profiler such as @perf@ can name it. The lowering does not read this
     -- setting. The object writers read it.
@@ -270,7 +273,7 @@ data ModuleSettings = ModuleSettings
 -- | No bounds checks, no profile, copies of continuations and of the fast
 -- paths of evaluation, the Lir simplifier, and no debug symbols.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleInlineForce = True, moduleDebugSymbols = False, moduleHeapEras = False, moduleSimplify = True, moduleFuzz = False}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleInlineFastPaths = True, moduleDebugSymbols = False, moduleHeapEras = False, moduleSimplify = True, moduleFuzz = False}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =
@@ -285,7 +288,7 @@ libraryOptions target settings =
       lowerProfileCostCentres = moduleProfileCostCentres settings,
       lowerInfoTableMap = moduleInfoTableMap settings,
       lowerCopyContinuations = moduleCopyContinuations settings,
-      lowerInlineForce = moduleInlineForce settings,
+      lowerInlineFastPaths = moduleInlineFastPaths settings,
       lowerHeapEras = moduleHeapEras settings,
       lowerSimplify = moduleSimplify settings
     }
@@ -307,7 +310,7 @@ lowerModule target settings =
 lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntry target profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerFuzz = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineForce = True, lowerHeapEras = False, lowerSimplify = True} runtimeOptions gcProgram
+  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerFuzz = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineFastPaths = True, lowerHeapEras = False, lowerSimplify = True} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry options []
@@ -550,6 +553,10 @@ data Helper
   | HelperExit
   | HelperCStringLength
   | HelperContinue ![Type]
+  | -- | A return of values of these types to a continuation, for a unit
+    -- that keeps no copy of the return at each site. See
+    -- 'lowerInlineFastPaths'.
+    HelperReturn ![Type]
   | -- | Apply one to 'grinApplyGroupLimit' argument groups to a function.
     -- Each argument says whether it is a root. See 'ApplyShape'.
     HelperApply ![ApplyShape]
@@ -566,10 +573,15 @@ data Helper
     -- relocated arguments. Each argument says whether it is a root. See
     -- 'Replay'.
     HelperCollectReplay ![(Type, Bool)]
-  | -- | The entry of a replay closure of a function with these arguments:
-    -- the state of a function that a context switch or an asynchronous
+  | -- | Enter a function with the arguments in the replay slots of the
+    -- capability. The collection helper goes there after a collection. The
+    -- runtime Lir unit goes there from the entry of a replay closure: the
+    -- state of a function that a context switch or an asynchronous
     -- exception interrupted at its replay reservation. See 'Replay'.
     HelperReplayEntry ![(Type, Bool)]
+  | -- | The entry of each replay closure. It puts the code and the
+    -- arguments of the closure into the replay slots.
+    HelperReplayClosure
   | -- | The slow branch of a WHNF test that pushes the frame of a
     -- continuation and evaluates the value. It takes the value, the info
     -- table of the frame, and the fields of the frame, which have these
@@ -586,12 +598,14 @@ helperSymbol helper =
     HelperExit -> "aihc_lir_exit"
     HelperCStringLength -> "aihc_lir_cstring_length"
     HelperContinue shape -> "aihc_lir_continue_" <> shapeName shape
+    HelperReturn shape -> "aihc_lir_return_" <> replayShapeName [(ty, True) | ty <- shape]
     HelperApply groups -> "aihc_lir_apply_" <> groupsName groups
     HelperApplyFrame groups -> "aihc_lir_apply_frame_" <> groupsName groups
     HelperContinueSlot -> "aihc_lir_continue_slot"
     HelperApplySlot -> "aihc_lir_apply_slot"
     HelperCollectReplay shape -> "aihc_lir_collect_replay_" <> replayShapeName shape
     HelperReplayEntry shape -> "aihc_lir_replay_entry_" <> replayShapeName shape
+    HelperReplayClosure -> "aihc_lir_replay_enter"
     HelperForce update shape ->
       "aihc_lir_force_"
         <> (case update of EvalUpdate -> ""; EvalSingleEntry -> "single_")
@@ -717,6 +731,12 @@ data LowerState = LowerState
     -- | How to run the function again from its entry, while the code so far
     -- has no effect. See 'Replay'.
     stateReplay :: !(Maybe Replay),
+    -- | The words of the frames that the code after the next reservation
+    -- pushes. See 'pushedFrameWords'.
+    stateStackWanted :: !Int,
+    -- | The bytes above the stack pointer that a check found in the stack
+    -- chunk. A push of a frame that fits needs no check of its own.
+    stateStackRoom :: !Integer,
     -- | The static reference tables that a function of the unit passes to
     -- the runtime. See 'lowerStaticReferenceTables'.
     stateSrtUses :: !(Set Symbol)
@@ -832,6 +852,8 @@ initialLowerState options env gcProgram =
       stateContext = Nothing,
       stateSafepoint = Nothing,
       stateReplay = Nothing,
+      stateStackWanted = 0,
+      stateStackRoom = 0,
       stateSrtUses = Set.empty
     }
   where
@@ -1205,6 +1227,7 @@ helperSignature helper = case helper of
   HelperEvalSingleEntry -> running [Ptr, Ptr]
   HelperResume -> signature [Ptr, Ptr] []
   HelperContinue shape -> running (Ptr : shape)
+  HelperReturn shape -> running (Ptr : shape)
   HelperApply groups -> running (Ptr : Ptr : map fst (concat groups))
   -- The frame stores its parent and the values of the groups. The applied
   -- function arrives after them.
@@ -1216,7 +1239,8 @@ helperSignature helper = case helper of
   -- function received them. The code of the function, its static reference
   -- table, and the words follow them.
   HelperCollectReplay shape -> running (map fst shape <> [Code, Ptr, I64])
-  HelperReplayEntry _ -> running [Ptr, Ptr]
+  HelperReplayEntry _ -> running []
+  HelperReplayClosure -> running [Ptr, Ptr]
   HelperForce _ shape -> running (Ptr : Ptr : shape)
   HelperCStringLength -> Signature [Ptr] [I64] CConvention
   where
@@ -1231,6 +1255,7 @@ sharedHelperSignature helper =
     HelperContinue shape | not (common shape) -> Nothing
     HelperApply [shape] | commonApply shape -> Just (helperSignature helper)
     HelperApply _ -> Nothing
+    HelperReturn _ -> Nothing
     HelperApplyFrame _ -> Nothing
     HelperCollectReplay _ -> Nothing
     HelperReplayEntry _ -> Nothing
@@ -1502,6 +1527,17 @@ capabilityStackLimitOffset target = capabilityProfileFrameOffset target + toInte
 capabilityIndexOffset :: LowerTarget -> Integer
 capabilityIndexOffset target = capabilityStackLimitOffset target + toInteger (lowerWordSize target)
 
+-- | The replay slots, after the position of the capability: the code of a
+-- function and its arguments. See 'HelperCollectReplay'.
+capabilityReplaySlotsOffset :: LowerTarget -> Integer
+capabilityReplaySlotsOffset target = capabilityIndexOffset target + 8
+
+-- | The most arguments of a function that can run again from its entry. The
+-- capability has a slot for each of them and for the code. See
+-- AIHC_REPLAY_ARGUMENT_LIMIT in the runtime.
+replayArgumentLimit :: Int
+replayArgumentLimit = 128
+
 -- | The nursery base follows the stack pointer.
 capabilityHeapStartOffset :: LowerTarget -> Integer
 capabilityHeapStartOffset target = 5 * toInteger (lowerWordSize target)
@@ -1668,8 +1704,9 @@ branchWith :: LowerM value -> LowerM value
 branchWith action = do
   context <- gets stateContext
   replay <- gets stateReplay
+  room <- gets stateStackRoom
   result <- action
-  modify' (\state -> state {stateContext = context, stateReplay = replay})
+  modify' (\state -> state {stateContext = context, stateReplay = replay, stateStackRoom = room})
   pure result
 
 -- | The code under construction can have an effect from here on, so the
@@ -2416,9 +2453,11 @@ lowerFunction env function = do
   -- A replay would count the edges of the function again, and the time of a
   -- collection would then change the counts. Thus code that counts edges
   -- continues after the collection.
-  modify' (\state -> state {stateReplay = if lowerFuzz (envOptions env) then Nothing else Just (fromMaybe replay frameReplay)})
+  -- The capability has a limited number of slots for the arguments.
+  let replayable current@(Replay _ arguments _) = if length arguments <= replayArgumentLimit then Just current else Nothing
+  modify' (\state -> state {stateStackRoom = 0, stateReplay = if lowerFuzz (envOptions env) then Nothing else replayable (fromMaybe replay frameReplay)})
   compileExpr ctx valueEnv (grinFunctionBody function)
-  modify' (\state -> state {stateContext = Nothing, stateReplay = Nothing})
+  modify' (\state -> state {stateContext = Nothing, stateReplay = Nothing, stateStackRoom = 0})
   finishFunction
     symbol
     (if lowerExposeFunctions (envOptions env) || grinFunctionName function `Set.member` envExportedFunctions env then Export else Internal)
@@ -2666,6 +2705,19 @@ isCompactResult expression = case expression of
 compileExpr :: FunctionCtx -> ValueEnv -> GrinExpr -> LowerM ()
 compileExpr ctx env expression =
   case expression of
+    -- A frame that only goes to an evaluation: the helper of a force site
+    -- pushes the frame and evaluates the value.
+    GrinBind [frame] (GrinStoreUnchecked node) (GrinCpsEval update _ value (GrinVarValue continuation))
+      | not (lowerInlineFastPaths (envOptions (ctxEnv ctx))),
+        isFrameNode (ctxEnv ctx) node,
+        continuation == frame,
+        value /= GrinVarValue frame -> do
+          object <- pointerValue ctx env value
+          fields <- mapM (materialize ctx env) (grinNodeFields node)
+          info <- nodeInfoSymbol (ctxEnv ctx) node
+          helper <- requireHelper (HelperForce update (map typedType fields))
+          running <- runningArguments
+          terminate (TailCall helper (running <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
     GrinBind vars value body -> do
       let liveEnv = case value of
             GrinForeignCallExpr {} -> Map.restrictKeys env (freeExprVars expression)
@@ -2677,6 +2729,9 @@ compileExpr ctx env expression =
             GrinFetch tag _ -> not (isFrameNode (ctxEnv ctx) (GrinNode tag []))
             _ -> False
       unless onlyReads endReplay
+      case value of
+        GrinEnsureHeap {} -> modify' (\state -> state {stateStackWanted = pushedFrameWords (ctxEnv ctx) body})
+        _ -> pure ()
       env' <- compileBinding ctx liveEnv vars value
       compileExpr ctx env' body
     GrinStoreRec {} -> unsupported "store-rec without a heap reservation"
@@ -2717,32 +2772,41 @@ compileExpr ctx env expression =
       let argumentShape value typed = (typedType typed, isPointerRuntimeRep (grinValueRuntimeRep value))
       apply <- requireHelper (HelperApply (zipWith (zipWith argumentShape) groups values))
       context <- currentContext
-      -- A closure that takes exactly these groups is entered here, with one
-      -- indirect call, so the call site has its own branch history. Any
-      -- other function goes to the apply helper of the shape.
-      header <- loadObjectInfo AnyRegion functionOperand
-      kind <- loadInfoByte "kind" (typedOperand header) infoObjectKindByte
-      arity <- loadInfoByte "arity" (typedOperand header) infoRemainingArityByte
-      closure <- emitValue "closure" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectClosure))))
-      saturated <- emitValue "saturated" I1 (Compare Eq I64 (typedOperand arity) (OperandLiteral (LitInt (toInteger (length groups)))))
-      fast <- emitValue "fast" I1 (Binary And I1 (typedOperand closure) (typedOperand saturated))
-      enterLabel <- freshLabel "apply_enter"
-      helperLabel <- freshLabel "apply_helper"
-      terminate (Branch (typedOperand fast) (Target enterLabel []) (Target helperLabel []))
-      beginColdBlock helperLabel []
-      terminate (TailCall apply (contextOperands context <> (functionOperand : continuationOperand : map typedOperand (concat values))))
-      beginBlock enterLabel []
-      entry <- loadInfoCode "entry" (typedOperand header) infoBackendEntryIndex
-      terminate
-        ( TailCallIndirect
-            (typedOperand entry)
-            (contextOperands context <> (functionOperand : continuationOperand : map typedOperand (concat values)))
-            (Signature (contextTypes <> (Ptr : Ptr : map typedType (concat values))) [] AihcConvention)
-        )
+      let callHelper = terminate (TailCall apply (contextOperands context <> (functionOperand : continuationOperand : map typedOperand (concat values))))
+      if not (lowerInlineFastPaths (envOptions (ctxEnv ctx)))
+        then callHelper
+        else do
+          -- A closure that takes exactly these groups is entered here, with one
+          -- indirect call, so the call site has its own branch history. Any
+          -- other function goes to the apply helper of the shape.
+          header <- loadObjectInfo AnyRegion functionOperand
+          kind <- loadInfoByte "kind" (typedOperand header) infoObjectKindByte
+          arity <- loadInfoByte "arity" (typedOperand header) infoRemainingArityByte
+          closure <- emitValue "closure" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectClosure))))
+          saturated <- emitValue "saturated" I1 (Compare Eq I64 (typedOperand arity) (OperandLiteral (LitInt (toInteger (length groups)))))
+          fast <- emitValue "fast" I1 (Binary And I1 (typedOperand closure) (typedOperand saturated))
+          enterLabel <- freshLabel "apply_enter"
+          helperLabel <- freshLabel "apply_helper"
+          terminate (Branch (typedOperand fast) (Target enterLabel []) (Target helperLabel []))
+          beginColdBlock helperLabel []
+          callHelper
+          beginBlock enterLabel []
+          entry <- loadInfoCode "entry" (typedOperand header) infoBackendEntryIndex
+          terminate
+            ( TailCallIndirect
+                (typedOperand entry)
+                (contextOperands context <> (functionOperand : continuationOperand : map typedOperand (concat values)))
+                (Signature (contextTypes <> (Ptr : Ptr : map typedType (concat values))) [] AihcConvention)
+            )
     GrinContinue continuation values -> do
       continuationOperand <- pointerValue ctx env continuation
       typedValues <- mapM (materialize ctx env) values
-      continueTransfer continuationOperand typedValues
+      if lowerInlineFastPaths (envOptions (ctxEnv ctx))
+        then continueTransfer continuationOperand typedValues
+        else do
+          helper <- requireHelper (HelperReturn (map typedType typedValues))
+          context <- currentContext
+          terminate (TailCall helper (contextOperands context <> (continuationOperand : map typedOperand typedValues)))
     GrinCpsRaise exception continuation -> do
       exceptionOperand <- pointerValue ctx env exception
       continuationOperand <- pointerValue ctx env continuation
@@ -2836,9 +2900,9 @@ compileIfWhnfWith ctx env value ready slow = do
   notValue <- emitValue "not_value" I1 (Compare Ne I64 (typedOperand needsEval) (OperandLiteral (LitInt 0)))
   -- Only a variable can take the target. Another value keeps the slow
   -- branch for an indirection. Without the fast paths of evaluation, a
-  -- variable keeps the slow branch too. See 'lowerInlineForce'.
+  -- variable keeps the slow branch too. See 'lowerInlineFastPaths'.
   let follows = case value of
-        GrinVarValue var | lowerInlineForce (envOptions (ctxEnv ctx)) -> Just var
+        GrinVarValue var | lowerInlineFastPaths (envOptions (ctxEnv ctx)) -> Just var
         _ -> Nothing
       env' = maybe env (\var -> Map.insert var (Typed (OperandVar current) Ptr) env) follows
   case follows of
@@ -2898,7 +2962,7 @@ compileIfWhnfWith ctx env value ready slow = do
 -- history for the entry of the thunk. Any other value, and a push that
 -- needs a new chunk, goes to a shared helper of the shape of the fields,
 -- which pushes the frame and evaluates the value. Without
--- 'lowerInlineForce', each object of the slow branch goes to that helper.
+-- 'lowerInlineFastPaths', each object of the slow branch goes to that helper.
 compileForce :: FunctionCtx -> ValueEnv -> GrinVar -> GrinEvalUpdate -> GrinNode -> GrinExpr -> LowerM ()
 compileForce ctx env var update node ready =
   compileIfWhnfWith ctx env (GrinVarValue var) ready $ \env' (headerWord, header) -> do
@@ -2909,8 +2973,8 @@ compileForce ctx env var update node ready =
     helper <- requireHelper (HelperForce update (map typedType fields))
     context <- currentContext
     -- Without the fast paths of evaluation, the helper does all the work.
-    -- See 'lowerInlineForce'.
-    if lowerInlineForce (envOptions (ctxEnv ctx))
+    -- See 'lowerInlineFastPaths'.
+    if lowerInlineFastPaths (envOptions (ctxEnv ctx))
       then compileForceEntry update context object info helper fields (headerWord, header)
       else terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
 
@@ -3229,16 +3293,6 @@ resumeTransfer capability resume = do
   helper <- requireHelper HelperResume
   terminate (TailCall helper [capability, resume])
 
--- | Call the collector of a failed heap check. An asynchronous exception can
--- interrupt the thread there. The runtime then gives a resumption, and the
--- code gives up its computation and transfers to it. Otherwise the code
--- continues in a new block.
--- | The words of a replay closure: the header, the index of the argument
--- that is the continuation, the code of the function, its static reference
--- table, and the arguments.
-replayClosureWords :: [(Type, Bool)] -> Integer
-replayClosureWords shape = toInteger replayArgumentSlot + toInteger (length shape)
-
 -- | The slot of the first argument in a replay closure. The slots before it
 -- hold the header, the index of the continuation, the code, and the static
 -- reference table. @AIHC_REPLAY_FIRST_ARGUMENT@ in the runtime is the same
@@ -3256,8 +3310,10 @@ replaySrtMarker = Symbol "aihc_replay_srt"
 -- are the index of the continuation, the code, the static reference table,
 -- and the arguments of the function. One table serves every function of the
 -- shape in the unit. The closure keeps the code and the static objects of the
--- function alive while its thread does not run. The identity of the table is
--- its entry, because no function owns the table.
+-- function alive while its thread does not run. No function owns the table, so
+-- its identity is the helper that enters a function with the arguments in the
+-- replay slots. The entry of the closure goes there. See
+-- @aihc_lir_replay_enter@ in the runtime.
 replayInfo :: [(Type, Bool)] -> LowerM Operand
 replayInfo shape = do
   target <- targetM
@@ -3265,7 +3321,8 @@ replayInfo shape = do
       byte = DataInt I8 . toInteger
   defined <- gets stateDefined
   unless (Set.member symbol defined) $ do
-    entry <- requireHelper (HelperReplayEntry shape)
+    enter <- requireHelper (HelperReplayEntry shape)
+    entry <- requireHelper HelperReplayClosure
     requireExternData replaySrtMarker
     bitmap <- internBitmap (BS.pack (replicate (replayArgumentSlot - 1) 0 <> [if root then 1 else 0 | (_, root) <- shape]))
     emitItem
@@ -3276,7 +3333,7 @@ replayInfo shape = do
               dataMutable = False,
               dataAlignment = toInteger (lowerWordSize target),
               dataFields =
-                [ DataCode (Just entry),
+                [ DataCode (Just enter),
                   maybe DataNull (`DataSymbol` 0) bitmap,
                   DataCode (Just entry),
                   DataSymbol replaySrtMarker 0,
@@ -3549,7 +3606,23 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
     -- reservation, because the cold path also reads those, and each entry
     -- of the function would then move every root to its new register.
     Just (Replay code arguments repush) -> do
-      terminate (Branch (typedOperand fits) (Target reserved []) (Target collect []))
+      wanted <- gets stateStackWanted
+      -- The frames that the code pushes after the reservation need room in
+      -- the stack chunk. The two checks share one cold path.
+      let (stackWords, packedWords) = case requiredWords of
+            GrinLitValue (GrinLitInt _ requested)
+              | wanted > 0 && wanted <= stackCheckWordLimit -> (wanted, OperandLiteral (LitInt (requested + toInteger wanted * 2 ^ (48 :: Int))))
+            _ -> (0, words')
+      if stackWords == 0
+        then terminate (Branch (typedOperand fits) (Target reserved []) (Target collect []))
+        else do
+          stackCheck <- freshLabel "stack_check"
+          terminate (Branch (typedOperand fits) (Target stackCheck []) (Target collect []))
+          beginBlock stackCheck []
+          end <- emitValue "sp_end" Ptr (PtrAdd (contextStack context) (OperandLiteral (LitInt (8 * toInteger stackWords))))
+          stackLimit <- loadStackLimit context
+          stackFits <- emitValue "stack_fits" I1 (Compare LeU Ptr (typedOperand end) stackLimit)
+          terminate (Branch (typedOperand stackFits) (Target reserved []) (Target collect []))
       beginColdBlock collect []
       endReplay
       -- The function runs again from its entry and counts its entry again.
@@ -3562,8 +3635,9 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
           stack <- emitValue "sp" Ptr (PtrAdd frame (OperandLiteral (LitInt bytes)))
           pure context {contextStack = typedOperand stack}
       srt <- useSrt ctx
-      terminate (TailCall helper (contextOperands replayContext <> [operand | (operand, _, _) <- arguments] <> [OperandLiteral (LitSymbol code), srt, words']))
+      terminate (TailCall helper (contextOperands replayContext <> [operand | (operand, _, _) <- arguments] <> [OperandLiteral (LitSymbol code), srt, packedWords]))
       beginBlock reserved []
+      modify' (\state -> state {stateStackRoom = 8 * toInteger stackWords})
       pure (Map.fromList [(var, Typed root Ptr) | (var, root) <- zip vars rootOperands] `Map.union` env)
     Nothing -> do
       parameters <- forM vars $ \var -> do
@@ -4018,9 +4092,43 @@ nodeRegion env node = if isFrameNode env node then StackRegion else HeapRegion
 pushFrame :: Int -> Operand -> LowerM (Typed, Operand)
 pushFrame words' parent = do
   context <- currentContext
-  (frame, parent', pushed) <- pushStackFrame context words' parent
-  setContext pushed
-  pure (Typed frame Ptr, parent')
+  room <- gets stateStackRoom
+  let bytes = 8 * toInteger words'
+  if bytes <= room
+    then do
+      end <- emitValue "sp" Ptr (PtrAdd (contextStack context) (OperandLiteral (LitInt bytes)))
+      setContext context {contextStack = typedOperand end}
+      modify' (\state -> state {stateStackRoom = room - bytes})
+      pure (Typed (contextStack context) Ptr, parent)
+    else do
+      (frame, parent', pushed) <- pushStackFrame context words' parent
+      setContext pushed
+      modify' (\state -> state {stateStackRoom = 0})
+      pure (Typed frame Ptr, parent')
+
+-- | The most words of frames that a reservation can check. A larger push
+-- does its own check. The words must fit in the high bits of the word that
+-- the collection gets, and in an empty stack chunk.
+stackCheckWordLimit :: Int
+stackCheckWordLimit = 200
+
+-- | The words of the frames that an expression pushes on its longest path.
+-- A frame that a force helper pushes does not count.
+pushedFrameWords :: LowerEnv -> GrinExpr -> Int
+pushedFrameWords env = go
+  where
+    go expression = case expression of
+      GrinBind [frame] (GrinStoreUnchecked node) (GrinCpsEval _ _ _ (GrinVarValue continuation))
+        | isFrameNode env node, continuation == frame, not (lowerInlineFastPaths (envOptions env)) -> 0
+      GrinBind _ (GrinStoreUnchecked node) body
+        | isFrameNode env node -> nodeWords node + go body
+      GrinBind _ _ body -> go body
+      GrinStoreRecUnchecked _ body -> go body
+      GrinIfWhnf (GrinVarValue var) ready (GrinBind [frame] (GrinStoreUnchecked node) (GrinCpsEval _ _ (GrinVarValue evaluated) (GrinVarValue continuation)))
+        | isFrameNode env node, evaluated == var, continuation == frame -> go ready
+      GrinIfWhnf _ ready slow -> max (go ready) (go slow)
+      GrinCase _ _ alternatives -> maximum (0 : map (go . grinAltRhs) alternatives)
+      _ -> 0
 
 -- | Push a frame on a stack with the stack pointer of the given context.
 -- Give back the frame, the parent to store in its field zero, and the
@@ -6237,6 +6345,14 @@ generateHelper env helper =
             (Signature (contextTypes <> (Ptr : shape)) [] AihcConvention)
         )
       finishFunction symbol Internal (contextParameters <> ((continuation, Ptr) : values)) [] AihcConvention
+    HelperReturn shape -> do
+      (context, contextParameters) <- freshContext
+      setContext context
+      continuation <- fresh "continuation"
+      values <- forM shape $ \ty -> (,ty) <$> fresh "value"
+      beginBlock (Label "entry") []
+      continueTransfer (OperandVar continuation) [Typed (OperandVar var) ty | (var, ty) <- values]
+      finishFunction symbol Internal (contextParameters <> ((continuation, Ptr) : values)) [] AihcConvention
     HelperApply [shape] -> do
       target <- targetM
       let word = toInteger (lowerWordSize target)
@@ -6363,81 +6479,48 @@ generateHelper env helper =
     -- The roots are the arguments of the function. Every other argument
     -- does not move. The function makes its reservation again when it runs.
     HelperCollectReplay shape -> do
+      target <- targetM
       (context, contextParameters) <- freshContext
-      values <- forM shape $ \(ty, root) -> (,ty,root) <$> fresh "value"
+      values <- forM shape $ \(ty, _) -> (,ty) <$> fresh "value"
       code <- fresh "code"
       srt <- fresh "srt"
       words' <- fresh "words"
       beginBlock (Label "entry") []
-      let roots = [OperandVar var | (var, _, True) <- values]
-          closureWords = replayClosureWords shape
-      array <-
-        if null roots
-          then pure (OperandLiteral LitNull)
-          else typedOperand <$> emitValue "roots" Ptr (StackAlloc (toInteger (8 * length roots)) (byteAlignment 8))
-      forM_ (zip [0 :: Int ..] roots) $ \(index, root) ->
-        storeSlot AnyRegion Ptr root array (toInteger (8 * index))
       capability <- capabilityOperand context
+      let slots = capabilityReplaySlotsOffset target
+      emit [] (Store Code (OperandVar code) (slotAddress AnyRegion capability slots) (byteAlignment 8))
+      forM_ (zip [1 :: Int ..] values) $ \(index, (value, ty)) ->
+        storeSlot AnyRegion ty (OperandVar value) capability (slots + toInteger (8 * index))
       storeContext capability context
-      -- The runtime gives one when a tick or an asynchronous exception
-      -- waits for this thread. It then reserved the words of a replay
-      -- closure, which holds the state of the function so it can continue
-      -- later.
-      suspend <- callRuntime "aihc_heap_collect_replay" [Ptr, I64, I64, Ptr, Ptr, I64] [I64] [capability, OperandVar words', OperandLiteral (LitInt (toInteger (length roots))), array, OperandVar srt, OperandLiteral (LitInt closureWords)]
-      relocated <- relocate array (0 :: Int) values
-      collected <- loadHeapContext capability context
-      suspended <- emitValue "suspended" I1 (Compare Ne I64 suspend (OperandLiteral (LitInt 0)))
+      info <- replayInfo shape
+      -- The runtime gives a resumption when a tick or an asynchronous
+      -- exception waits for this thread. It then put the slots into a
+      -- replay closure, which holds the state of the function so it can
+      -- continue later.
+      resume <- callRuntime "aihc_heap_collect_replay" [Ptr, I64, Ptr, Ptr] [Ptr] [capability, OperandVar words', OperandVar srt, info]
+      suspended <- emitValue "suspended" I1 (Compare Ne Ptr resume (OperandLiteral LitNull))
       suspendLabel <- freshLabel "suspend"
       enterLabel <- freshLabel "enter"
       terminate (Branch (typedOperand suspended) (Target suspendLabel []) (Target enterLabel []))
       beginColdBlock suspendLabel []
-      let closure = contextHeap collected
-      info <- replayInfo shape
-      storeSlot HeapRegion Ptr info closure 0
-      storeSlot HeapRegion I64 (OperandLiteral (LitInt (-1))) closure 8
-      -- The code slot is no pointer slot, so the high bytes of the slot do
-      -- not matter on a 32-bit target.
-      emit [] (Store Code (OperandVar code) (slotAddress HeapRegion closure 16) (byteAlignment 8))
-      storeSlot HeapRegion Ptr (OperandVar srt) closure 24
-      forM_ (zip [0 :: Int ..] (zip relocated values)) $ \(index, (value, (_, ty, _))) ->
-        storeSlot HeapRegion ty value closure (toInteger (8 * (replayArgumentSlot + index)))
-      eras <- eraWords
-      when (eras /= 0) $
-        storeEra closure (OperandLiteral (LitInt (8 * closureWords)))
-      next <- emitValue "hp" Ptr (PtrAdd closure (OperandLiteral (LitInt (8 * (closureWords + eras)))))
-      storeContext capability collected {contextHeap = typedOperand next}
-      resume <- callRuntime "aihc_replay_suspend" [Ptr, Ptr] [Ptr] [capability, closure]
       resumeTransfer capability resume
       beginBlock enterLabel []
-      terminate (TailCallIndirect (OperandVar code) (contextOperands collected <> relocated) (Signature (contextTypes <> [ty | (_, ty, _) <- values]) [] AihcConvention))
-      finishFunction symbol Internal (contextParameters <> [(var, ty) | (var, ty, _) <- values] <> [(code, Code), (srt, Ptr), (words', I64)]) [] AihcConvention
-      where
-        relocate array index values = case values of
-          [] -> pure []
-          (_, _, True) : rest -> do
-            moved <- loadSlot AnyRegion "value" Ptr array (toInteger (8 * index))
-            (typedOperand moved :) <$> relocate array (index + 1) rest
-          (var, _, False) : rest -> (OperandVar var :) <$> relocate array index rest
-    -- The runtime applies the closure to a new continuation. The argument
-    -- that was the continuation of the function gets it: the frames of an
-    -- AP_STACK thunk are copies at new addresses. The runtime stored the
-    -- index of that argument in field zero.
+      -- The runtime can continue the stack in the next chunk.
+      collected <- loadContext capability
+      enter <- requireHelper (HelperReplayEntry shape)
+      terminate (TailCall enter (contextOperands collected))
+      finishFunction symbol Internal (contextParameters <> values <> [(code, Code), (srt, Ptr), (words', I64)]) [] AihcConvention
     HelperReplayEntry shape -> do
+      target <- targetM
       (context, contextParameters) <- freshContext
-      closure <- fresh "closure"
-      continuation <- fresh "continuation"
       beginBlock (Label "entry") []
-      index <- loadSlot HeapRegion "index" I64 (OperandVar closure) 8
-      arguments <- forM (zip [0 :: Integer ..] shape) $ \(position, (ty, root)) -> do
-        value <- loadSlot HeapRegion "argument" ty (OperandVar closure) (8 * (toInteger replayArgumentSlot + position))
-        if root
-          then do
-            isContinuation <- emitValue "is_continuation" I1 (Compare Eq I64 (typedOperand index) (OperandLiteral (LitInt position)))
-            typedOperand <$> emitValue "argument" Ptr (Select Ptr (typedOperand isContinuation) (OperandVar continuation) (typedOperand value))
-          else pure (typedOperand value)
-      code <- emitValue "code" Code (Load Code (slotAddress HeapRegion (OperandVar closure) 16) (byteAlignment 8))
+      capability <- capabilityOperand context
+      let slots = capabilityReplaySlotsOffset target
+      arguments <- forM (zip [1 :: Int ..] shape) $ \(index, (ty, _)) ->
+        typedOperand <$> loadSlot AnyRegion "argument" ty capability (slots + toInteger (8 * index))
+      code <- emitValue "code" Code (Load Code (slotAddress AnyRegion capability slots) (byteAlignment 8))
       terminate (TailCallIndirect (typedOperand code) (contextOperands context <> arguments) (Signature (contextTypes <> map fst shape) [] AihcConvention))
-      finishFunction symbol Internal (contextParameters <> [(closure, Ptr), (continuation, Ptr)]) [] AihcConvention
+      finishFunction symbol Internal contextParameters [] AihcConvention
     -- See 'compileForce'.
     HelperForce update shape -> do
       (context, contextParameters) <- freshContext

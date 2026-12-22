@@ -147,6 +147,8 @@ A push writes the frame at the stack pointer and increases it.
 The frame fits when the new stack pointer is not above the stack limit.
 If the frame does not fit, `aihc_stack_grow` puts it at the start of the next chunk.
 Then the stack limit is the end of that chunk.
+A replay reservation also checks the room for the frames that the function pushes after it.
+If that check fails, `aihc_heap_collect_replay` continues the stack in the next chunk, and the function runs again.
 A new chunk comes from the C allocator, so a push never collects.
 The next minor collection scans each young chunk.
 Thus `aihc_stack_grow` charges the next chunk to the nursery, as a large object does.
@@ -1121,6 +1123,7 @@ It identifies collector blocks by their calls to `aihc_heap_collect`.
 It replaces those calls with `aihc_gc_collect` to force a collection instead of a block refill.
 A reservation whose slow path enters the function again through a replay helper takes that path every second time.
 The helper sets a flag before it enters the function again, and the reservation clears the flag.
+The helper calls `aihc_snapshot_collect_replay`, which collects with the arguments in the replay slots as roots.
 This transformation exists only in test code.
 Successful stress fixtures must report at least one collection.
 They can specify heap limits through `rts-arguments`.
