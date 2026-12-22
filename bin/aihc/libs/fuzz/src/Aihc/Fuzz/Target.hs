@@ -14,6 +14,7 @@ module Aihc.Fuzz.Target
     Failure (..),
     FailureKind (..),
     failureSignature,
+    failureHasMessage,
     renderFailureKind,
   )
 where
@@ -105,6 +106,12 @@ failureSignature failure =
   where
     mark character = if isDigit character then '#' else character
     digits text = if take 1 text == "#" then "#" else text
+
+-- | Whether the text of the failure can identify its defect. A signal
+-- usually gives no text. The text of a timeout is only what the program wrote
+-- before the endless loop.
+failureHasMessage :: Failure -> Bool
+failureHasMessage failure = failureKind failure /= FailureTimeout && not (BS.null (failureErrors failure))
 
 -- | Start the program and stop it after the action.
 withTarget :: TargetSpec -> (Target -> IO a) -> IO a
