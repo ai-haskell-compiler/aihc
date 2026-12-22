@@ -246,8 +246,8 @@ merge state depth outcome =
           _ <- addTrace (stateSeenFailures state) trace
           unless known $ do
             modifyIORef' (stateSignatures state) (Set.insert (failureSignature failure))
-            smaller <- shrinkFailure state input failure
-            saveFailure state smaller failure
+            (smaller, smallerFailure) <- shrinkFailure state input failure
+            saveFailure state smaller smallerFailure
 
 fuzzRound :: State -> Seed -> Int -> IO ()
 fuzzRound state seed size = do
@@ -342,22 +342,26 @@ trimInput target input = do
       status <- runTarget target bytes
       if status == RunPassed then Just <$> readTrace (targetCounters target) else pure Nothing
 
--- | Remove the parts of the input that the failure does not need. Each run
--- with a timeout takes the full time limit, so such an input stays as it
--- is.
-shrinkFailure :: State -> ByteString -> Failure -> IO ByteString
+-- | Remove the parts of the input that the failure does not need. Give the
+-- shorter input and its failure. The text of this failure can have other
+-- numbers than the text of the original failure. Each run with a timeout
+-- takes the full time limit, so such an input stays as it is.
+shrinkFailure :: State -> ByteString -> Failure -> IO (ByteString, Failure)
 shrinkFailure state input failure =
   case stateTargets state of
-    target : _ | failureKind failure /= FailureTimeout -> go target input
-    _ -> pure input
-  where
-    go target bytes = do
-      smaller <- shrinkInput (fmap sameFailure . runTarget target) bytes
-      if BS.length smaller < BS.length bytes then go target smaller else pure smaller
-    sameFailure status =
-      case status of
-        RunFailed other -> failureSignature other == failureSignature failure
-        RunPassed -> False
+    target : _ | failureKind failure /= FailureTimeout -> do
+      latest <- newIORef failure
+      let accepts bytes = do
+            status <- runTarget target bytes
+            case status of
+              RunFailed other | failureSignature other == failureSignature failure -> True <$ writeIORef latest other
+              _ -> pure False
+          go bytes = do
+            smaller <- shrinkInput accepts bytes
+            if BS.length smaller < BS.length bytes then go smaller else pure smaller
+      smallest <- go input
+      (,) smallest <$> readIORef latest
+    _ -> pure (input, failure)
 
 -- | Remove blocks while the test accepts the result. The first blocks have
 -- one sixteenth of the length, and the last blocks have one 1024th of the
@@ -421,7 +425,10 @@ cullCorpus settings =
     traceTwice target input = do
       first <- traceOf target input
       second <- traceOf target input
-      pure (commonTrace <$> first <*> second)
+      -- A lazy result keeps the two traces of each input in memory.
+      pure $! case (first, second) of
+        (Just left, Just right) -> Just $! commonTrace left right
+        _ -> Nothing
     traceOf target input = do
       status <- runTarget target input
       if status == RunPassed then Just <$> readTrace (targetCounters target) else pure Nothing

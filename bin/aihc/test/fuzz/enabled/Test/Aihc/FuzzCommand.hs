@@ -30,7 +30,7 @@ plantedDefect =
     "  'b' : rest -> case rest of",
     "    'u' : more -> case more of",
     "      'g' : end -> case end of",
-    "        '!' : _ -> error \"the defect\"",
+    "        '!' : _ -> error (\"the defect in \" ++ show (length input) ++ \" bytes\")",
     "        _ -> 4",
     "      _ -> 3",
     "    _ -> 2",
@@ -40,8 +40,9 @@ plantedDefect =
   ]
 
 -- | The fuzzer finds the input of the defect, and removes the bytes that the
--- failure does not need. The corpus and the failures depend on the random
--- seed, and not on the number of jobs.
+-- failure does not need. The description has the length of the input, so it
+-- must come from a run of the shorter input. The corpus and the failures
+-- depend on the random seed, and not on the number of jobs.
 --
 -- A change of the code generation can change the corpus, but not the
 -- result of the test: each of 12 seeds found the defect in less than 4096
@@ -68,6 +69,8 @@ test_fuzzPlantedDefect getStore =
           corpus <- sort <$> listDirectory (directory </> "corpus")
           failures <- filter ((/= ".txt") . takeExtension) <$> listDirectory (directory </> "failures")
           inputs <- mapM (BS8.readFile . ((directory </> "failures") </>)) failures
+          descriptions <- mapM (BS8.readFile . (<> ".txt") . ((directory </> "failures") </>)) failures
+          assertEqual "descriptions that agree with the shorter input" [True] (map (BS8.isInfixOf (BS8.pack "the defect in 4 bytes")) descriptions)
           pure (corpus, sort inputs)
     writeFile source (unlines plantedDefect)
     writeFile dictionary (unlines (map show ["b", "u", "g", "!"]))
