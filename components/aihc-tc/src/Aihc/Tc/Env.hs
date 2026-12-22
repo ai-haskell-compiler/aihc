@@ -75,7 +75,6 @@ import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types
 import Control.DeepSeq (NFData)
 import Data.Char (digitToInt, isDigit)
-import Data.List qualified as List
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -657,16 +656,14 @@ instanceEnvFromList instances =
     }
   where
     count = length instances
-    -- The oldest instance has position 0. The fold starts at the oldest
-    -- instance and puts each entry in front, so each list has the most
-    -- recent instance first.
-    byClass = snd (List.foldl' addEntry (0, Map.empty) (reverse instances))
-    addEntry :: (Int, Map GlobalName [(Int, InstanceInfo)]) -> InstanceInfo -> (Int, Map GlobalName [(Int, InstanceInfo)])
-    addEntry (position, classes) info =
-      let !entry = (position, info)
-          !next = position + 1
-          !classes' = Map.alter (\entries -> Just $! entry : fromMaybe [] entries) (tyConKey (iiClass info)) classes
-       in (next, classes')
+    -- The oldest instance has position 0. 'Map.fromListWith' puts each new
+    -- entry in front, so each list has the most recent instance first.
+    byClass =
+      Map.fromListWith
+        (<>)
+        [ (tyConKey (iiClass info), [(position, info)])
+        | (position, info) <- zip [0 ..] (reverse instances)
+        ]
     group entries =
       ClassInstances
         { classInstancesAll = map snd entries,
