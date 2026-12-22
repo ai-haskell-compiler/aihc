@@ -36,7 +36,7 @@ import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercible
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
-import Aihc.Tc.Solve.Family (irreduciblePred, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
+import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassClosure)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchKinds)
@@ -1653,17 +1653,41 @@ givenRewriteRuleSets givens = do
     -- Base 'SRInt@, which reduces to @tp ~ 'IntT@. Only that equality
     -- rewrites the wanted @Num (GroundValue tp)@ to @Num (GroundValue
     -- 'IntT)@. The proof names the givens as written.
+    --
+    -- The given @b ~ Body b P@ for @type Body b :: Type -> Type@ names @b@
+    -- in its own family application. It rewrites the application to @b@,
+    -- because the opposite direction makes a type larger. With the given
+    -- @Anno (T (Body b P)) ~ E@, the result @Anno (T b) ~ E@ rewrites the
+    -- wanted @HasLoc (Anno (T b))@. Each step makes the type smaller, thus
+    -- the rewrite repeats until @Body (Body b P) P@ also becomes @b@.
     substitutedEqualities equalities = do
       kindContext <- currentKindContext
       substitution <- fmap concat . sequence $
         [ do
             family <- isTypeFamilyApplication to
-            pure [(TcTyVar variable, to, proof) | not family]
+            cyclic <- isFamilyHeadedApplication to
+            pure $
+              if containsType (TcTyVar variable) to
+                then [(to, TcTyVar variable, Sym proof) | cyclic]
+                else [(TcTyVar variable, to, proof) | not family]
         | (left, right, given) <- equalities,
           (TcTyVar variable, to, proof) <- [(left, right, given), (right, left, Sym given)],
-          not (isTyVar to),
-          not (containsType (TcTyVar variable) to)
+          not (isTyVar to)
         ]
+      let folds = [rule | rule@(_, TcTyVar _, _) <- substitution]
+          fold ty
+            | null folds || sameType folded ty = (ty, Refl ty)
+            | otherwise = (result, Trans proof rest)
+            where
+              (folded, proof) = rewriteWithRules kindContext folds ty
+              (result, rest) = fold folded
+          substitute ty
+            | sameType substituted ty = (ty, Refl ty)
+            | null folds = (substituted, proof)
+            | otherwise = (result, Trans proof rest)
+            where
+              (substituted, proof) = rewriteWithRules kindContext substitution ty
+              (result, rest) = fold substituted
       if null substitution
         then pure []
         else fmap concat . sequence $
@@ -1676,8 +1700,8 @@ givenRewriteRuleSets givens = do
                   (left'', right'') `notElem` [(l, r) | (l, r, _) <- equalities]
                 ]
           | (left, right, proof) <- equalities,
-            let (left', leftProof) = rewriteWithRules kindContext substitution left
-                (right', rightProof) = rewriteWithRules kindContext substitution right,
+            let (left', leftProof) = substitute left
+                (right', rightProof) = substitute right,
             not (sameType left' left && sameType right' right)
           ]
     isTyVar ty =
@@ -1769,8 +1793,8 @@ givenRewriteRuleSets givens = do
         TcFunTy {} -> True
         _ -> False
     orient (left, right, proof) = do
-      leftIsFamily <- isTypeFamilyApplication left
-      rightIsFamily <- isTypeFamilyApplication right
+      leftIsFamily <- isFamilyHeadedApplication left
+      rightIsFamily <- isFamilyHeadedApplication right
       pure $ case (leftIsFamily, rightIsFamily) of
         (True, False) -> ([(left, right, proof)], skolemRule right left (Sym proof), [])
         (False, True) -> ([(right, left, Sym proof)], skolemRule left right proof, [])

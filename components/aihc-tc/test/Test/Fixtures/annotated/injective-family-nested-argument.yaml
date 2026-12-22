@@ -1,0 +1,17 @@
+extensions: [TypeFamilyDependencies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilyDependencies #-}
+  module Test where
+  type family X p a = r | r -> a
+  data N = N
+  data Q p = Q
+  data L a = L a
+  data FO p = FO p
+  nest :: Q p -> X p (L (X q (FO q))) -> N
+  nest = nest
+  f :: Q p -> X p (L (X p (FO p))) -> N
+  f = nest
+typechecks: [true]
+status: pass
+reason: The equality of the arguments of the outer X must also improve the inner X, which gives q.
