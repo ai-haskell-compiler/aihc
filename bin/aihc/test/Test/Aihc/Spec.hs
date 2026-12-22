@@ -88,6 +88,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Info qualified
 import System.Process (CreateProcess (..), createPipe, proc, readCreateProcessWithExitCode, readProcess, readProcessWithExitCode)
 import System.Timeout (timeout)
+import Test.Aihc.FuzzCommand (fuzzCommandTests)
 import Test.Aihc.SeedStore
   ( Sandbox (..),
     SeedStore,
@@ -206,6 +207,7 @@ tests =
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
                        testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedStore),
+                       testGroup "fuzz" (fuzzCommandTests coreStore),
                        testGroup
                          "splices"
                          [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),

@@ -7,10 +7,11 @@
 # The core libraries with test suites have no aihc.lock, so the test
 # commands do not give --locked.
 # -Wall -Werror makes each warning of the local packages an error.
+# The Cabal flag fuzz of aihc adds `aihc fuzz` and its tests.
 # AIHC_SPEC_PARTS=on runs the aihc spec suite in two processes, so that the
 # suite uses more of the cores (see bin/aihc/test/Spec.hs).
 aihc_warnings := "-Wall -Werror"
-aihc_test := "nix develop --quiet --command aihc test all -O1 " + aihc_warnings + " --test-option=--hide-successes"
+aihc_test := "nix develop --quiet --command aihc test all -O1 --constraint 'aihc +fuzz' " + aihc_warnings + " --test-option=--hide-successes"
 
 # Run all tests with hidden successes (1000 Hedgehog tests per property)
 test:

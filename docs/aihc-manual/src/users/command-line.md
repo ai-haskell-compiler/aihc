@@ -12,6 +12,9 @@ The `aihc` executable has seven commands.
 | `aihc repl` | Read Haskell inputs and evaluate each of them in one session. |
 | `aihc test INPUT` | Build the test suites of a Cabal package and run each of them. |
 
+An `aihc` that is built with the Cabal flag `fuzz` also has the command `aihc fuzz INPUT`.
+See [Fuzz a program](fuzz.md).
+
 Use `aihc COMMAND --help` to get the full option list of each command.
 
 ## Inputs

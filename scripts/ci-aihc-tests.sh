@@ -82,6 +82,7 @@ executables=(
   "aihc:test:hackage-fetch-spec"
   "aihc:test:package-plan-spec"
   "aihc:test:json-spec"
+  "aihc:test:fuzz-spec"
   "aihc-play:test:spec"
 )
 
@@ -146,9 +147,11 @@ prepare_build() {
   # -Wall -Werror makes each warning of the local packages an error. The
   # warning options do not change the compiled modules. Thus the commands
   # still share the store and the build root.
+  # The Cabal flag fuzz adds `aihc fuzz` and its tests. The flag does not
+  # change the main library.
   # The released aihc runs on one capability by default. +RTS -N gives it
   # all processors. GHCRTS does not change the default.
-  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}" -Wall -Werror +RTS -N -RTS)
+  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}" -Wall -Werror --constraint "aihc +fuzz" +RTS -N -RTS)
   # The link of the five executables with GNU ld takes about 45 s of each
   # build. lld is faster. The C compiler wrapper of Nix adds NIX_CFLAGS_LINK
   # to each link command. Only the build uses lld: the shards link the
@@ -296,10 +299,10 @@ shard() {
   build_manual "$bundle/aihc-dev-exe-aihc-dev" >"$work/manual.log" 2>&1 &
   local manual_pid=$!
   step "Run the aihc dev tests" run_suite "$bundle" aihc-dev:test:spec bin/aihc-dev || status=1
-  # The test suites of the hackage, hackage-fetch, package-plan, and json
-  # libraries.
+  # The test suites of the hackage, hackage-fetch, package-plan, json, and
+  # fuzz libraries.
   local library
-  for library in hackage hackage-fetch package-plan json; do
+  for library in hackage hackage-fetch package-plan json fuzz; do
     step "Run the aihc $library tests" run_suite "$bundle" "aihc:test:$library-spec" bin/aihc || status=1
   done
   step "Install the other core libraries" install_core_libraries "$bundle/aihc-exe-aihc" "$work/store" || status=1

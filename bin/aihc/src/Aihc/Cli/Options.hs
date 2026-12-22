@@ -23,6 +23,10 @@ module Aihc.Cli.Options
     parseCommandIO,
     parseCommandPure,
     parserInfo,
+    buildOptionsParser,
+    hsc2hsOption,
+    spliceOptionsParser,
+    warningOptionsParser,
   )
 where
 
@@ -397,8 +401,11 @@ data InstallOptions = InstallOptions
   }
   deriving (Eq, Show)
 
-parseCommandIO :: IO Command
-parseCommandIO = OA.execParser parserInfo
+-- | Parse the command line. The first parser gives the commands that only
+-- some executables have. The function makes the same type from the other
+-- commands.
+parseCommandIO :: OA.Parser a -> (Command -> a) -> IO a
+parseCommandIO extra run = OA.execParser (parserInfoWith ((run <$> commandParser) OA.<|> extra) run)
 
 parseCommandPure :: [String] -> Either String Command
 parseCommandPure args =
@@ -410,9 +417,12 @@ parseCommandPure args =
     OA.CompletionInvoked _ -> Left "completion invoked"
 
 parserInfo :: OA.ParserInfo Command
-parserInfo =
+parserInfo = parserInfoWith commandParser id
+
+parserInfoWith :: OA.Parser a -> (Command -> a) -> OA.ParserInfo a
+parserInfoWith commands run =
   OA.info
-    ((commandParser OA.<|> versionCommand) OA.<**> OA.helper)
+    ((commands OA.<|> (run <$> versionCommand)) OA.<**> OA.helper)
     ( OA.fullDesc
         <> OA.header "aihc - command-line interface for the aihc compiler"
     )
