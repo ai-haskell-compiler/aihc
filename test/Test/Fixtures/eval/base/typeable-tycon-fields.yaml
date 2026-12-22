@@ -23,12 +23,12 @@ modules:
       tyConFingerprint con
         == tyConFingerprint (mkTyCon (tyConPackage con) (tyConModule con) (tyConName con) (kindArguments con) (kindOf con))
 
-    answer :: [Bool]
+    answer :: Bool
     answer =
-      map sameFingerprint [typeRepTyCon (typeRep @Maybe), typeRepTyCon (typeRep @Größe)]
-        ++ [tyConFingerprint (typeRepTyCon (typeRep @Maybe)) /= tyConFingerprint (typeRepTyCon (typeRep @Größe))]
+      all sameFingerprint [typeRepTyCon (typeRep @Maybe), typeRepTyCon (typeRep @Größe)]
+        && tyConFingerprint (typeRepTyCon (typeRep @Maybe)) /= tyConFingerprint (typeRepTyCon (typeRep @Größe))
 output: |
-  [True,True,True]
+  True
 expression: |
   answer
 status: pass
