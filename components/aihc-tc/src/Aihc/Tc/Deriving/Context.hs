@@ -51,7 +51,7 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints)
 import Aihc.Tc.Solve.Dict (matchInstanceKinds)
-import Aihc.Tc.Solve.Family (reducePredFamilies)
+import Aihc.Tc.Solve.Family (reclassifyIrreduciblePred, reducePredFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
@@ -630,7 +630,10 @@ simplifyPredicates kinds environment owner = foldM step (Right [])
 -- for.
 simplifyPredicate :: TcKinds -> DerivingEnv -> TcDerivingPlan -> Pred -> TcM (Either Pred [Pred])
 simplifyPredicate kinds environment owner rawPredicate = do
-  predicate <- reducePredFamilies (forwardPredFamilies (derivingEnvForwarded environment) rawPredicate)
+  reduced <- reducePredFamilies (forwardPredFamilies (derivingEnvForwarded environment) rawPredicate)
+  -- A constraint with a family head can reduce to a class predicate, as
+  -- @VecElem V a@ with @type VecElem V = None@ reduces to @None a@.
+  predicate <- reclassifyIrreduciblePred reduced
   simplifyReducedPredicate kinds environment owner predicate
 
 simplifyReducedPredicate :: TcKinds -> DerivingEnv -> TcDerivingPlan -> Pred -> TcM (Either Pred [Pred])

@@ -1,4 +1,6 @@
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE PolyKinds #-}
+{-# LANGUAGE TypeOperators #-}
 
 -- | A class of types that have an identity and a composition.
 module GHC.Internal.Control.Category
@@ -8,7 +10,10 @@ module GHC.Internal.Control.Category
   )
 where
 
+import Data.Coerce (coerce)
 import Data.Kind (Type)
+import Data.Type.Equality ((:~:) (..), (:~~:) (..))
+import GHC.Internal.Data.Type.Coercion (Coercion (..))
 
 -- | A class of types that have an identity and an associative composition.
 -- The type @cat a b@ is a morphism from @a@ to @b@.
@@ -25,6 +30,18 @@ infixr 9 .
 instance Category (->) where
   id x = x
   (f . g) x = f (g x)
+
+instance Category (:~:) where
+  id = Refl
+  Refl . Refl = Refl
+
+instance Category (:~~:) where
+  id = HRefl
+  HRefl . HRefl = HRefl
+
+instance Category Coercion where
+  id = Coercion
+  (.) Coercion = coerce
 
 -- | Compose two morphisms from right to left.
 -- This is '(.)'.

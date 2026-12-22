@@ -21,7 +21,9 @@
 -- @t0@ and @t1@.
 module Aihc.Tc.Solve.FunDep
   ( improveFunDeps,
+    improveFunDepsEarly,
     superClassClosure,
+    superClassFuel,
     superClassEqualities,
     improveSuperClassEqualities,
     improveEntailedEquality,
@@ -41,7 +43,7 @@ import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (filterM, foldM, forM, forM_, void, when, zipWithM_)
+import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, zipWithM_)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
 import Data.Set qualified as Set
@@ -52,7 +54,24 @@ import Data.Set qualified as Set
 -- The result says whether improvement solved a meta variable, which means
 -- the constraints are worth another attempt.
 improveFunDeps :: [Pred] -> [Ct] -> TcM Bool
-improveFunDeps givens constraints = do
+improveFunDeps = improveFunDepsWith False
+
+-- | Improve constraints before the type of the enclosing expression is
+-- known.
+--
+-- GHC improves a wanted only when it solves the constraints of a complete
+-- binding. At that time, the context of the binding gave each meta variable
+-- its type, and a given solves a wanted that it matches. A meta variable
+-- of a determining parameter can thus still make the wanted equal to a
+-- given. An instance must not improve such a wanted. For @class C x xs ys
+-- | x ys -> xs@ with @instance C x (x ': xs) xs@ and the given @C x e
+-- e'@, the wanted @C x t0 t1@ has a determiner @t1@ that can become @e'@.
+-- The given then gives @t0 := e@, and the instance gives @t0 := x ': t1@.
+improveFunDepsEarly :: [Pred] -> [Ct] -> TcM Bool
+improveFunDepsEarly = improveFunDepsWith True
+
+improveFunDepsWith :: Bool -> [Pred] -> [Ct] -> TcM Bool
+improveFunDepsWith early givens constraints = do
   improvable <- concat <$> mapM constraintFunDeps constraints
   if null improvable
     then pure False
@@ -60,7 +79,7 @@ improveFunDeps givens constraints = do
       expandedGivens <- givenEqualityCopies <$> superClassClosure givens
       let siblings = map fst improvable
       before <- mapM (zonkPred . ctPred) constraints
-      forM_ improvable (uncurry (improveConstraint expandedGivens siblings 0))
+      forM_ improvable (uncurry (improveConstraint early expandedGivens siblings 0))
       after <- mapM (zonkPred . ctPred) constraints
       pure (before /= after)
 
@@ -262,7 +281,11 @@ superClassesOf predicate =
 constraintFunDeps :: Ct -> TcM [(Pred, ClassInfo)]
 constraintFunDeps constraint =
   case ctPred constraint of
-    ClassPred {} -> predicateFunDeps =<< zonkPred (ctPred constraint)
+    -- A wanted of a branch can still have a type family application that
+    -- reduces. The instance heads match the reduced parameter: with @type
+    -- instance WC (G old s a) ctxt = G ctxt s a@, the wanted @TR (QNested
+    -- s) (WC (G Agg t0 a) Val)@ selects @instance TR s (G ctxt s a)@.
+    ClassPred {} -> predicateFunDeps =<< reducePredFamilies =<< zonkPred (ctPred constraint)
     _ -> pure []
 
 -- | The class predicates that a class predicate entails, itself included,
@@ -291,13 +314,48 @@ predicateFunDeps predicate =
 --
 -- The depth counts the instance contexts that the improvement went
 -- through. See 'improveThroughContext'.
-improveConstraint :: [Pred] -> [Pred] -> Int -> Pred -> ClassInfo -> TcM ()
-improveConstraint givens siblings depth constraint info = do
+--
+-- An early improvement does not use the instances for a dependency while a
+-- given can still become equal to the constraint in the determining
+-- parameters. See 'improveFunDepsEarly'.
+improveConstraint :: Bool -> [Pred] -> [Pred] -> Int -> Pred -> ClassInfo -> TcM ()
+improveConstraint early givens siblings depth constraint info = do
   siblingPredicates <- mapM zonkPred siblings
   forM_ (ciFunDeps info) $ \dependency -> do
     forM_ (givens <> siblingPredicates) $ \other ->
       improveFromPredicate givens info dependency constraint other
-    improveFromInstances givens siblings depth info dependency constraint
+    waits <- if early then waitsForGiven givens info dependency constraint else pure False
+    unless waits (improveFromInstances givens siblings depth info dependency constraint)
+
+-- | Whether a meta variable of a determining parameter can still make the
+-- constraint equal to a given of the same class in those parameters.
+waitsForGiven :: [Pred] -> ClassInfo -> FunDep -> Pred -> TcM Bool
+waitsForGiven givens info dependency constraint = do
+  predicate <- zonkPred constraint
+  case predicate of
+    ClassPred _ arguments -> do
+      determinerPositions <- dependencyDeterminers info dependency
+      determiners <- atPositions determinerPositions <$> classDependencyArguments info arguments
+      fmap or . forM givens $ \given ->
+        case given of
+          ClassPred givenClass givenArguments
+            | tyConKey givenClass == tyConKey (ciTyCon info) -> do
+                givenDeterminers <- atPositions determinerPositions <$> classDependencyArguments info givenArguments
+                pure (not (sameTypes determiners givenDeterminers) && length determiners == length givenDeterminers && and (zipWith canBecome determiners givenDeterminers))
+          _ -> pure False
+    _ -> pure False
+  where
+    -- Only a meta variable of the constraint can change.
+    canBecome wanted given =
+      case (wanted, given) of
+        (TcMetaTv _, _) -> True
+        (TcTyConApp tyCon _ wantedArguments, TcTyConApp givenTyCon _ givenArguments) ->
+          tyCon == givenTyCon && length wantedArguments == length givenArguments && and (zipWith canBecome wantedArguments givenArguments)
+        (TcFunTy wantedArgument wantedResult, TcFunTy givenArgument givenResult) ->
+          canBecome wantedArgument givenArgument && canBecome wantedResult givenResult
+        (TcAppTy wantedFunction wantedArgument, TcAppTy givenFunction givenArgument) ->
+          canBecome wantedFunction givenFunction && canBecome wantedArgument givenArgument
+        _ -> sameType wanted given
 
 -- | Improve a wanted from another class constraint of the same class.
 improveFromPredicate :: [Pred] -> ClassInfo -> FunDep -> Pred -> Pred -> TcM ()
@@ -525,7 +583,7 @@ improveThroughContext givens siblings depth info instanceInfo arguments
                 before <- mapM zonkPred context
                 fresh <- filterM (fmap not . repeatsWanted) (filter predicateMentionsMeta before)
                 improvable <- concat <$> mapM predicateFunDeps fresh
-                forM_ improvable (uncurry (improveConstraint givens (siblings <> context) (depth + 1)))
+                forM_ improvable (uncurry (improveConstraint False givens (siblings <> context) (depth + 1)))
                 after <- mapM zonkPred context
                 when (before /= after && passes > 1) (improveContext (passes - 1))
           improveContext contextPassLimit

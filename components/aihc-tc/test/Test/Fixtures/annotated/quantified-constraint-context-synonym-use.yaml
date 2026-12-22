@@ -1,0 +1,35 @@
+annotated:
+- |-
+  {-# LANGUAGE QuantifiedConstraints, RankNTypes, ConstraintKinds, KindSignatures, MultiParamTypeClasses #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  class A token p
+  └─ class methods:
+  class Alt (p :: Type -> Type -> Type)
+  └─ class methods:
+
+  type Lexical token p = (forall x. Alt p => A token (p x x)) :: Constraint
+       └─ type: Type → (Type → Type → Type) → GHC.Types.Constraint
+
+  g :: Lexical t p => p a a -> ()
+  g _ = ()
+  │ │   └─ type: ()
+  │ └─ type: p a a
+  └─ type: ∀ t p a. (∀ x. (Alt p) ⇒ A t (p x x)) ⇒ p a a → ()
+extensions: []
+modules:
+- |
+  {-# LANGUAGE QuantifiedConstraints, RankNTypes, ConstraintKinds, KindSignatures, MultiParamTypeClasses #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+
+  class A token p
+  class Alt (p :: Type -> Type -> Type)
+
+  type Lexical token p = (forall x. Alt p => A token (p x x)) :: Constraint
+
+  g :: Lexical t p => p a a -> ()
+  g _ = ()
+reason: The synonym Lexical is a quantified constraint with a context. A qualified type has the kind of its body, thus the use of the synonym has the kind Constraint, as in GHC.
+status: pass

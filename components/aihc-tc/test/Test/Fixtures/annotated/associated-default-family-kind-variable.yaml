@@ -10,7 +10,7 @@ annotated:
   class RecSubset record rs ss where
   └─ class methods: rcastC ∷ ∀ k0 k1 record rs ss f. (RecSubset record rs ss, RecSubsetFCtx record f) ⇒ record f ss → record f rs
     type RecSubsetFCtx record (f :: k -> Type) :: Constraint
-         └─ type: ((k0 → Type) → k1 → Type) → (k → Type) → GHC.Types.Constraint
+         └─ type: ((k0 → Type) → k1 → Type) → (k0 → Type) → GHC.Types.Constraint
     type RecSubsetFCtx record f = ()
     rcastC :: RecSubsetFCtx record f => record f ss -> record f rs
 

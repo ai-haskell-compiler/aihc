@@ -467,97 +467,97 @@ memoryOperand (Amd64IndexedMemory base index count offset) = IndexedOperand (reg
 encodeInstruction :: Amd64Instruction -> [Item]
 encodeInstruction instruction =
   case instruction of
-    AmdRet -> bytes [0xc3]
-    AmdUd2 -> bytes [0x0f, 0x0b]
+    AmdRet -> bytes (Code 1 0xc3)
+    AmdUd2 -> bytes (Code 2 0x0b0f)
     AmdPush register -> encodePushPop False register
     AmdPop register -> encodePushPop True register
-    AmdPushMemory source -> encodeGroup False [0xff] 6 (memoryOperand source) []
-    AmdPopMemory destination -> encodeGroup False [0x8f] 0 (memoryOperand destination) []
-    AmdCall target -> relativeBranch [0xe8] X86Plt32 (SymbolName target)
-    AmdJmp (Amd64JumpLabel target) -> jump [0xe9] target
-    AmdJmp (Amd64JumpRegister register) -> encodeGroup True [0xff] 4 (RegisterOperand (registerInfo register)) []
-    AmdJe target -> jump [0x0f, 0x84] target
-    AmdJne target -> jump [0x0f, 0x85] target
+    AmdPushMemory source -> encodeGroup False (Code 1 0xff) 6 (memoryOperand source) noCode
+    AmdPopMemory destination -> encodeGroup False (Code 1 0x8f) 0 (memoryOperand destination) noCode
+    AmdCall target -> relativeBranch (Code 1 0xe8) X86Plt32 (SymbolName target)
+    AmdJmp (Amd64JumpLabel target) -> jump (Code 1 0xe9) target
+    AmdJmp (Amd64JumpRegister register) -> encodeGroup True (Code 1 0xff) 4 (RegisterOperand (registerInfo register)) noCode
+    AmdJe target -> jump (Code 2 0x840f) target
+    AmdJne target -> jump (Code 2 0x850f) target
     AmdMov destination source -> encodeMove destination source
     AmdStore destination source -> encodeStore destination source
-    AmdMovsxd destination source -> encodeRegisterSource True [0x63] destination source
-    AmdMovsxByte destination source -> encodeRegisterSource True [0x0f, 0xbe] destination source
-    AmdMovsxWord destination source -> encodeRegisterSource True [0x0f, 0xbf] destination source
-    AmdMovzx destination source -> encodeRegisterSource True [0x0f, 0xb6] destination source
-    AmdMovzxWord destination source -> encodeRegisterSource True [0x0f, 0xb7] destination source
+    AmdMovsxd destination source -> encodeRegisterSource True (Code 1 0x63) destination source
+    AmdMovsxByte destination source -> encodeRegisterSource True (Code 2 0xbe0f) destination source
+    AmdMovsxWord destination source -> encodeRegisterSource True (Code 2 0xbf0f) destination source
+    AmdMovzx destination source -> encodeRegisterSource True (Code 2 0xb60f) destination source
+    AmdMovzxWord destination source -> encodeRegisterSource True (Code 2 0xb70f) destination source
     AmdLea destination source -> encodeLea destination source
     AmdMovGot destination symbol -> encodeMovGot destination symbol
-    AmdAdd destination source -> encodeBinary [0x01] 0 destination source
-    AmdAdc destination source -> encodeBinary [0x11] 2 destination source
-    AmdSub destination source -> encodeBinary [0x29] 5 destination source
-    AmdAnd destination source -> encodeBinary [0x21] 4 destination source
-    AmdOr destination source -> encodeBinary [0x09] 1 destination source
-    AmdXor destination source -> encodeBinary [0x31] 6 destination source
-    AmdImul destination source -> encodeRegisterSource (registerWidth (registerInfo destination) == 64) [0x0f, 0xaf] destination source
+    AmdAdd destination source -> encodeBinary 0x01 0 destination source
+    AmdAdc destination source -> encodeBinary 0x11 2 destination source
+    AmdSub destination source -> encodeBinary 0x29 5 destination source
+    AmdAnd destination source -> encodeBinary 0x21 4 destination source
+    AmdOr destination source -> encodeBinary 0x09 1 destination source
+    AmdXor destination source -> encodeBinary 0x31 6 destination source
+    AmdImul destination source -> encodeRegisterSource (registerWidth (registerInfo destination) == 64) (Code 2 0xaf0f) destination source
     AmdCmp left right -> encodeCompare left right
     AmdCmpGot left symbol -> encodeGot 0x3b left symbol
     AmdCmpMemory width memory immediate -> encodeCompareMemory width (memoryOperand memory) immediate
-    AmdTest left right -> encodeRm (registerWidth register == 64) [0x85] (registerNumber register) (rmOperand left) False []
+    AmdTest left right -> encodeRm (registerWidth register == 64) (Code 1 0x85) (registerNumber register) (rmOperand left) False noCode
       where
         register = registerInfo right
-    AmdTestImmediate left mask -> encodeGroup False [0xf7] 0 (rmOperand left) (word32List (fromIntegral mask))
-    AmdShl destination -> encodeGroup True [0xd3] 4 (rmOperand destination) []
-    AmdShr destination -> encodeGroup True [0xd3] 5 (rmOperand destination) []
-    AmdShlImmediate destination count -> encodeGroup True [0xc1] 4 (rmOperand destination) [fromIntegral count]
-    AmdShrImmediate destination count -> encodeGroup True [0xc1] 5 (rmOperand destination) [fromIntegral count]
+    AmdTestImmediate left mask -> encodeGroup False (Code 1 0xf7) 0 (rmOperand left) (code32 (fromIntegral mask))
+    AmdShl destination -> encodeGroup True (Code 1 0xd3) 4 (rmOperand destination) noCode
+    AmdShr destination -> encodeGroup True (Code 1 0xd3) 5 (rmOperand destination) noCode
+    AmdShlImmediate destination count -> encodeGroup True (Code 1 0xc1) 4 (rmOperand destination) (code1 (fromIntegral count))
+    AmdShrImmediate destination count -> encodeGroup True (Code 1 0xc1) 5 (rmOperand destination) (code1 (fromIntegral count))
     AmdRotate leftward width destination count ->
       let opcode = case count of
             Nothing -> if width == 8 then 0xd2 else 0xd3
             Just 1 -> if width == 8 then 0xd0 else 0xd1
             Just _ -> if width == 8 then 0xc0 else 0xc1
           suffix = case count of
-            Just n | n /= 1 -> [fromIntegral n]
-            _ -> []
-       in bytes [0x66 | width == 16] <> encodeGroupWithWidth (width == 64) [opcode] (if leftward then 0 else 1) (RegisterOperand (registerInfo destination)) suffix (width == 8)
+            Just n | n /= 1 -> code1 (fromIntegral n)
+            _ -> noCode
+       in bytes (codeWhen (width == 16) 0x66) <> encodeGroupWithWidth (width == 64) (code1 opcode) (if leftward then 0 else 1) (RegisterOperand (registerInfo destination)) suffix (width == 8)
     AmdRorx destination source count ->
       let rd = registerInfo destination
           rn = registerInfo source
           byte1 = (if registerNumber rd < 8 then 0x80 else 0) .|. 0x40 .|. (if registerNumber rn < 8 then 0x20 else 0) .|. 3
           byte2 = (if registerWidth rd == 64 then 0x80 else 0) .|. 0x7b
           modrm = 0xc0 .|. (registerNumber rd .&. 7) `shiftL` 3 .|. (registerNumber rn .&. 7)
-       in bytes [0xc4, byte1, byte2, 0xf0, modrm, fromIntegral count]
-    AmdSarImmediate destination count -> encodeGroup True [0xc1] 7 (rmOperand destination) [fromIntegral count]
-    AmdNot destination -> encodeGroup True [0xf7] 2 (rmOperand destination) []
-    AmdMul source -> encodeGroup True [0xf7] 4 (rmOperand source) []
-    AmdDiv source -> encodeGroup True [0xf7] 6 (rmOperand source) []
-    AmdSet condition destination -> encodeGroupWithWidth False [0x0f, 0x90 + conditionCode condition] 0 (rmOperand destination) [] True
-    AmdRetImm count -> bytes [0xc2, fromIntegral count, fromIntegral (count `shiftR` 8)]
-    AmdCallRegister register -> encodeGroup False [0xff] 2 (RegisterOperand (registerInfo register)) []
-    AmdJcc condition target -> jump [0x0f, 0x80 + conditionCode condition] target
-    AmdCmov condition destination source -> encodeRegisterSource True [0x0f, 0x40 + conditionCode condition] destination source
-    AmdNeg destination -> encodeGroup True [0xf7] 3 (rmOperand destination) []
-    AmdSar destination -> encodeGroup True [0xd3] 7 (rmOperand destination) []
-    AmdIdiv source -> encodeGroup True [0xf7] 7 (rmOperand source) []
-    AmdImulWide source -> encodeGroup True [0xf7] 5 (rmOperand source) []
-    AmdCqo -> bytes [0x48, 0x99]
-    AmdStoreByte destination source -> encodeRm False [0x88] (registerNumber (registerInfo source)) (memoryOperand destination) True []
-    AmdStoreWord destination source -> bytes [0x66] <> encodeRm False [0x89] (registerNumber (registerInfo source)) (memoryOperand destination) False []
-    AmdMovqToXmm xmm source -> bytes [0x66] <> encodeRm True [0x0f, 0x6e] (fromIntegral xmm) (RegisterOperand (registerInfo source)) False []
-    AmdMovqFromXmm destination xmm -> bytes [0x66] <> encodeRm True [0x0f, 0x7e] (fromIntegral xmm) (RegisterOperand (registerInfo destination)) False []
-    AmdMovdToXmm xmm source -> bytes [0x66] <> encodeRm False [0x0f, 0x6e] (fromIntegral xmm) (RegisterOperand (registerInfo source)) False []
-    AmdMovdFromXmm destination xmm -> bytes [0x66] <> encodeRm False [0x0f, 0x7e] (fromIntegral xmm) (RegisterOperand (registerInfo destination)) False []
+       in bytes (codeOf [0xc4, byte1, byte2, 0xf0, modrm, fromIntegral count])
+    AmdSarImmediate destination count -> encodeGroup True (Code 1 0xc1) 7 (rmOperand destination) (code1 (fromIntegral count))
+    AmdNot destination -> encodeGroup True (Code 1 0xf7) 2 (rmOperand destination) noCode
+    AmdMul source -> encodeGroup True (Code 1 0xf7) 4 (rmOperand source) noCode
+    AmdDiv source -> encodeGroup True (Code 1 0xf7) 6 (rmOperand source) noCode
+    AmdSet condition destination -> encodeGroupWithWidth False (escaped (0x90 + conditionCode condition)) 0 (rmOperand destination) noCode True
+    AmdRetImm count -> bytes (codeOf [0xc2, fromIntegral count, fromIntegral (count `shiftR` 8)])
+    AmdCallRegister register -> encodeGroup False (Code 1 0xff) 2 (RegisterOperand (registerInfo register)) noCode
+    AmdJcc condition target -> jump (escaped (0x80 + conditionCode condition)) target
+    AmdCmov condition destination source -> encodeRegisterSource True (escaped (0x40 + conditionCode condition)) destination source
+    AmdNeg destination -> encodeGroup True (Code 1 0xf7) 3 (rmOperand destination) noCode
+    AmdSar destination -> encodeGroup True (Code 1 0xd3) 7 (rmOperand destination) noCode
+    AmdIdiv source -> encodeGroup True (Code 1 0xf7) 7 (rmOperand source) noCode
+    AmdImulWide source -> encodeGroup True (Code 1 0xf7) 5 (rmOperand source) noCode
+    AmdCqo -> bytes (Code 2 0x9948)
+    AmdStoreByte destination source -> encodeRm False (Code 1 0x88) (registerNumber (registerInfo source)) (memoryOperand destination) True noCode
+    AmdStoreWord destination source -> bytes (Code 1 0x66) <> encodeRm False (Code 1 0x89) (registerNumber (registerInfo source)) (memoryOperand destination) False noCode
+    AmdMovqToXmm xmm source -> bytes (Code 1 0x66) <> encodeRm True (Code 2 0x6e0f) (fromIntegral xmm) (RegisterOperand (registerInfo source)) False noCode
+    AmdMovqFromXmm destination xmm -> bytes (Code 1 0x66) <> encodeRm True (Code 2 0x7e0f) (fromIntegral xmm) (RegisterOperand (registerInfo destination)) False noCode
+    AmdMovdToXmm xmm source -> bytes (Code 1 0x66) <> encodeRm False (Code 2 0x6e0f) (fromIntegral xmm) (RegisterOperand (registerInfo source)) False noCode
+    AmdMovdFromXmm destination xmm -> bytes (Code 1 0x66) <> encodeRm False (Code 2 0x7e0f) (fromIntegral xmm) (RegisterOperand (registerInfo destination)) False noCode
     AmdFma double destination source addend -> encodeFma double destination source addend
-    AmdSse op double destination source -> bytes [if double then 0xf2 else 0xf3] <> encodeRm False [0x0f, sseOpcode op] (fromIntegral destination) (RegisterOperand (xmmRegister source)) False []
-    AmdUcomis double left right -> bytes [0x66 | double] <> encodeRm False [0x0f, 0x2e] (fromIntegral left) (RegisterOperand (xmmRegister right)) False []
-    AmdCvtsi2s double xmm source -> bytes [if double then 0xf2 else 0xf3] <> encodeRm True [0x0f, 0x2a] (fromIntegral xmm) (RegisterOperand (registerInfo source)) False []
-    AmdCvtts2si double destination xmm -> bytes [if double then 0xf2 else 0xf3] <> encodeRm True [0x0f, 0x2c] (registerNumber (registerInfo destination)) (RegisterOperand (xmmRegister xmm)) False []
-    AmdBitCount op destination source -> bytes [0xf3] <> encodeRegisterSource True [0x0f, bitCountOpcode op] destination source
+    AmdSse op double destination source -> bytes (code1 (if double then 0xf2 else 0xf3)) <> encodeRm False (escaped (sseOpcode op)) (fromIntegral destination) (RegisterOperand (xmmRegister source)) False noCode
+    AmdUcomis double left right -> bytes (codeWhen double 0x66) <> encodeRm False (Code 2 0x2e0f) (fromIntegral left) (RegisterOperand (xmmRegister right)) False noCode
+    AmdCvtsi2s double xmm source -> bytes (code1 (if double then 0xf2 else 0xf3)) <> encodeRm True (Code 2 0x2a0f) (fromIntegral xmm) (RegisterOperand (registerInfo source)) False noCode
+    AmdCvtts2si double destination xmm -> bytes (code1 (if double then 0xf2 else 0xf3)) <> encodeRm True (Code 2 0x2c0f) (registerNumber (registerInfo destination)) (RegisterOperand (xmmRegister xmm)) False noCode
+    AmdBitCount op destination source -> bytes (Code 1 0xf3) <> encodeRegisterSource True (escaped (bitCountOpcode op)) destination source
     AmdBmi2 op destination source mask -> encodeVex3 (bmi2Prefix op) 0xf5 destination source mask
     AmdMulx high low source -> encodeVex3 0x3 0xf6 high low source
     AmdAtomic op width destination source ->
       let byteForm = width == 1
           opcode = case op of
-            AmdCmpxchg -> [0x0f, if byteForm then 0xb0 else 0xb1]
-            AmdXchg -> [if byteForm then 0x86 else 0x87]
-            AmdXadd -> [0x0f, if byteForm then 0xc0 else 0xc1]
-          prefixes = [0xf0 | op /= AmdXchg] <> [0x66 | width == 2]
-       in bytes prefixes <> encodeRm (width == 8) opcode (registerNumber (registerInfo source)) (memoryOperand destination) byteForm []
-    AmdMfence -> bytes [0x0f, 0xae, 0xf0]
+            AmdCmpxchg -> escaped (if byteForm then 0xb0 else 0xb1)
+            AmdXchg -> code1 (if byteForm then 0x86 else 0x87)
+            AmdXadd -> escaped (if byteForm then 0xc0 else 0xc1)
+          prefixes = codeWhen (op /= AmdXchg) 0xf0 `followedBy` codeWhen (width == 2) 0x66
+       in bytes prefixes <> encodeRm (width == 8) opcode (registerNumber (registerInfo source)) (memoryOperand destination) byteForm noCode
+    AmdMfence -> bytes (Code 3 0xf0ae0f)
 
 -- | The @VEX.LZ.pp.0F38.W@ encoding of a three-operand BMI2 instruction:
 -- the two-byte escape @C4@, the inverted @R@, @X@, and @B@ bits with the
@@ -571,7 +571,7 @@ encodeFma double destination source addend =
       byte1 = inverted (destination >= 8) `shiftL` 7 .|. 1 `shiftL` 6 .|. inverted (addend >= 8) `shiftL` 5 .|. 0x02
       byte2 = (if double then 0x80 else 0) .|. (complement source .&. 0xf) `shiftL` 3 .|. 0x01
       modrm = 0xc0 .|. (destination .&. 7) `shiftL` 3 .|. addend .&. 7
-   in bytes (map fromIntegral [0xc4, byte1, byte2, 0xa9, modrm])
+   in bytes (codeOf (map fromIntegral [0xc4, byte1, byte2, 0xa9, modrm]))
 
 encodeVex3 :: Word8 -> Word8 -> Amd64Register -> Amd64Register -> Amd64Register -> [Item]
 encodeVex3 prefixCode opcode destination source mask =
@@ -583,7 +583,7 @@ encodeVex3 prefixCode opcode destination source mask =
       byte1 = inverted (destinationNumber >= 8) `shiftL` 7 .|. 1 `shiftL` 6 .|. inverted (maskNumber >= 8) `shiftL` 5 .|. 0x02
       byte2 = (if width64 then 0x80 else 0) .|. (complement sourceNumber .&. 0xf) `shiftL` 3 .|. prefixCode
       modrm = 0xc0 .|. (destinationNumber .&. 7) `shiftL` 3 .|. maskNumber .&. 7
-   in bytes [0xc4, byte1, byte2, opcode, modrm]
+   in bytes (codeOf [0xc4, byte1, byte2, opcode, modrm])
 
 -- | The implied prefix of a BMI2 operation: @F2@ for @pdep@, @F3@ for @pext@.
 bmi2Prefix :: Amd64Bmi2Op -> Word8
@@ -615,9 +615,9 @@ sseOpcode op =
 encodePushPop :: Bool -> Amd64Register -> [Item]
 encodePushPop popValue source =
   let register = registerInfo source
-      prefix = [0x41 | registerNumber register >= 8]
+      prefix = codeWhen (registerNumber register >= 8) 0x41
       opcode = (if popValue then 0x58 else 0x50) + registerNumber register .&. 7
-   in bytes (prefix <> [opcode])
+   in bytes (prefix `followedBy` code1 opcode)
 
 encodeMove :: Amd64Register -> Amd64MoveSource -> [Item]
 encodeMove destination source =
@@ -628,20 +628,20 @@ encodeMove destination source =
       | registerWidth destinationRegister == 64,
         signed <- toInteger (fromIntegral immediate :: Int64),
         signed >= -(bit 31) && signed < bit 31 ->
-          encodeGroup True [0xc7] 0 (RegisterOperand destinationRegister) (word32List (fromIntegral immediate))
+          encodeGroup True (Code 1 0xc7) 0 (RegisterOperand destinationRegister) (code32 (fromIntegral immediate))
       | otherwise ->
           let number = registerNumber destinationRegister
               prefix
-                | registerWidth destinationRegister == 64 = [rex True False False (number >= 8)]
-                | number >= 8 = [rex False False False True]
-                | otherwise = []
-              immediateBytes = if registerWidth destinationRegister == 64 then word64List (fromIntegral immediate) else word32List (fromIntegral immediate)
-           in bytes (prefix <> [0xb8 + number .&. 7] <> immediateBytes)
+                | registerWidth destinationRegister == 64 = code1 (rex True False False (number >= 8))
+                | number >= 8 = code1 (rex False False False True)
+                | otherwise = noCode
+              immediateBytes = if registerWidth destinationRegister == 64 then code64 (fromIntegral immediate) else code32 (fromIntegral immediate)
+           in joined (prefix `followedBy` code1 (0xb8 + number .&. 7)) immediateBytes
     Amd64MoveRegister sourceValue ->
       let sourceRegister = registerInfo sourceValue
-       in encodeRm (registerWidth destinationRegister == 64) [0x89] (registerNumber sourceRegister) (RegisterOperand destinationRegister) False []
+       in encodeRm (registerWidth destinationRegister == 64) (Code 1 0x89) (registerNumber sourceRegister) (RegisterOperand destinationRegister) False noCode
     Amd64MoveMemory memory ->
-      encodeRm (registerWidth destinationRegister == 64) [0x8b] (registerNumber destinationRegister) (memoryOperand memory) False []
+      encodeRm (registerWidth destinationRegister == 64) (Code 1 0x8b) (registerNumber destinationRegister) (memoryOperand memory) False noCode
   where
     destinationRegister = registerInfo destination
 
@@ -650,13 +650,13 @@ encodeStore destination source =
   case source of
     Amd64StoreRegister sourceValue ->
       let sourceRegister = registerInfo sourceValue
-       in encodeRm (registerWidth sourceRegister == 64) [0x89] (registerNumber sourceRegister) (memoryOperand destination) False []
-    Amd64StoreImmediate immediate -> encodeGroup True [0xc7] 0 (memoryOperand destination) (word32List (fromIntegral immediate))
+       in encodeRm (registerWidth sourceRegister == 64) (Code 1 0x89) (registerNumber sourceRegister) (memoryOperand destination) False noCode
+    Amd64StoreImmediate immediate -> encodeGroup True (Code 1 0xc7) 0 (memoryOperand destination) (code32 (fromIntegral immediate))
 
-encodeRegisterSource :: Bool -> [Word8] -> Amd64Register -> Amd64Rm -> [Item]
+encodeRegisterSource :: Bool -> Code -> Amd64Register -> Amd64Rm -> [Item]
 encodeRegisterSource width64 destinationOpcode destinationSource source =
   let destination = registerInfo destinationSource
-   in encodeRm width64 destinationOpcode (registerNumber destination) (rmOperand source) False []
+   in encodeRm width64 destinationOpcode (registerNumber destination) (rmOperand source) False noCode
 
 encodeMovGot :: Amd64Register -> Text -> [Item]
 encodeMovGot = encodeGot 0x8b
@@ -668,7 +668,7 @@ encodeGot opcode registerSource target =
   let register = registerInfo registerSource
       prefix = rex True (registerNumber register >= 8) False False
       modrm = ((registerNumber register .&. 7) `shiftL` 3) .|. 5
-   in [Bytes (BS.pack [prefix, opcode, modrm]), Apply (Fixup X86GotPcRelX (SymbolName target) (-4) 4 0)]
+   in bytes (codeOf [prefix, opcode, modrm]) <> [Apply (Fixup X86GotPcRelX (SymbolName target) (-4) 4 0)]
 
 encodeLea :: Amd64Register -> Amd64Address -> [Item]
 encodeLea destinationSource source =
@@ -676,28 +676,28 @@ encodeLea destinationSource source =
     Amd64RipAddress target ->
       let prefix = rex True (registerNumber destination >= 8) False False
           modrm = ((registerNumber destination .&. 7) `shiftL` 3) .|. 5
-       in [Bytes (BS.pack [prefix, 0x8d, modrm]), Apply (Fixup X86Pc32 (SymbolName target) (-4) 4 0)]
-    Amd64MemoryAddress memory -> encodeRm True [0x8d] (registerNumber destination) (memoryOperand memory) False []
+       in bytes (codeOf [prefix, 0x8d, modrm]) <> [Apply (Fixup X86Pc32 (SymbolName target) (-4) 4 0)]
+    Amd64MemoryAddress memory -> encodeRm True (Code 1 0x8d) (registerNumber destination) (memoryOperand memory) False noCode
   where
     destination = registerInfo destinationSource
 
-encodeBinary :: [Word8] -> Word8 -> Amd64Rm -> Amd64BinarySource -> [Item]
+encodeBinary :: Word8 -> Word8 -> Amd64Rm -> Amd64BinarySource -> [Item]
 encodeBinary opcode immediateGroup destination source =
   case source of
     Amd64BinaryRegister registerSource ->
       let sourceRegister = registerInfo registerSource
-       in encodeRm (registerWidth sourceRegister == 64) opcode (registerNumber sourceRegister) (rmOperand destination) False []
+       in encodeRm (registerWidth sourceRegister == 64) (code1 opcode) (registerNumber sourceRegister) (rmOperand destination) False noCode
     Amd64BinaryImmediate immediate -> encodeGroupImmediate immediateGroup (rmOperand destination) immediate
-    Amd64BinaryMemory memory -> registerFromMemory (map (+ 2) opcode) destination memory
+    Amd64BinaryMemory memory -> registerFromMemory (code1 (opcode + 2)) destination memory
 
 encodeCompare :: Amd64Rm -> Amd64BinarySource -> [Item]
 encodeCompare left right =
   case right of
     Amd64BinaryRegister source ->
       let register = registerInfo source
-       in encodeRm (registerWidth register == 64) [0x39] (registerNumber register) (rmOperand left) False []
+       in encodeRm (registerWidth register == 64) (Code 1 0x39) (registerNumber register) (rmOperand left) False noCode
     Amd64BinaryImmediate immediate -> encodeGroupImmediate 7 (rmOperand left) immediate
-    Amd64BinaryMemory memory -> registerFromMemory [0x3b] left memory
+    Amd64BinaryMemory memory -> registerFromMemory (Code 1 0x3b) left memory
 
 -- | @cmp m, imm@ at the width in bytes. A byte compare has an 8-bit
 -- constant. A wider compare uses the sign-extended 8-bit form when the
@@ -705,24 +705,24 @@ encodeCompare left right =
 encodeCompareMemory :: Int -> Operand -> Integer -> [Item]
 encodeCompareMemory width operand immediate =
   case width of
-    1 -> encodeGroup False [0x80] 7 operand [fromIntegral immediate]
-    2 -> bytes [0x66] <> sized (\value -> [fromIntegral value, fromIntegral (value `shiftR` 8)]) (fromIntegral immediate :: Int16)
-    4 -> sized (word32List . fromIntegral) (fromIntegral immediate :: Int32)
-    _ -> sized (word32List . fromIntegral) (fromIntegral immediate :: Int64)
+    1 -> encodeGroup False (Code 1 0x80) 7 operand (code1 (fromIntegral immediate))
+    2 -> bytes (Code 1 0x66) <> sized (\value -> codeOf [fromIntegral value, fromIntegral (value `shiftR` 8)]) (fromIntegral immediate :: Int16)
+    4 -> sized (code32 . fromIntegral) (fromIntegral immediate :: Int32)
+    _ -> sized (code32 . fromIntegral) (fromIntegral immediate :: Int64)
   where
     wide = width == 8
-    sized :: (Integral value) => (value -> [Word8]) -> value -> [Item]
+    sized :: (Integral value) => (value -> Code) -> value -> [Item]
     sized encodeWide value
-      | toInteger value >= -128 && toInteger value <= 127 = encodeGroup wide [0x83] 7 operand [fromIntegral value]
-      | otherwise = encodeGroup wide [0x81] 7 operand (encodeWide value)
+      | toInteger value >= -128 && toInteger value <= 127 = encodeGroup wide (Code 1 0x83) 7 operand (code1 (fromIntegral value))
+      | otherwise = encodeGroup wide (Code 1 0x81) 7 operand (encodeWide value)
 
 -- | The form @op reg, r/m@ of a binary instruction with a memory source.
-registerFromMemory :: [Word8] -> Amd64Rm -> Amd64Memory -> [Item]
+registerFromMemory :: Code -> Amd64Rm -> Amd64Memory -> [Item]
 registerFromMemory opcode destination memory =
   case destination of
     Amd64RmRegister target ->
       let register = registerInfo target
-       in encodeRm (registerWidth register == 64) opcode (registerNumber register) (memoryOperand memory) False []
+       in encodeRm (registerWidth register == 64) opcode (registerNumber register) (memoryOperand memory) False noCode
     Amd64RmMemory _ -> error "Aihc.Amd64.Assemble: binary instruction with two memory operands"
 
 -- | An arithmetic or logical instruction of opcode group 1 with an
@@ -731,8 +731,8 @@ registerFromMemory opcode destination memory =
 -- the 32-bit form @0x81@.
 encodeGroupImmediate :: Word8 -> Operand -> Integer -> [Item]
 encodeGroupImmediate group operand immediate
-  | signed >= -128 && signed <= 127 = encodeGroup width64 [0x83] group operand [fromIntegral immediate]
-  | otherwise = encodeGroup width64 [0x81] group operand (word32List (fromIntegral immediate))
+  | signed >= -128 && signed <= 127 = encodeGroup width64 (Code 1 0x83) group operand (code1 (fromIntegral immediate))
+  | otherwise = encodeGroup width64 (Code 1 0x81) group operand (code32 (fromIntegral immediate))
   where
     width64 = operandUses64Bits operand
     -- The operation reads the constant as a signed value of its width.
@@ -747,58 +747,64 @@ operandUses64Bits operand =
     MemoryOperand {} -> True
     IndexedOperand {} -> True
 
-encodeGroup :: Bool -> [Word8] -> Word8 -> Operand -> [Word8] -> [Item]
+encodeGroup :: Bool -> Code -> Word8 -> Operand -> Code -> [Item]
 encodeGroup width64 opcode group operand suffix = encodeGroupWithWidth width64 opcode group operand suffix False
 
-encodeGroupWithWidth :: Bool -> [Word8] -> Word8 -> Operand -> [Word8] -> Bool -> [Item]
+encodeGroupWithWidth :: Bool -> Code -> Word8 -> Operand -> Code -> Bool -> [Item]
 encodeGroupWithWidth width64 opcode group operand suffix forceByteRex = encodeRm width64 opcode group operand forceByteRex suffix
 
-encodeRm :: Bool -> [Word8] -> Word8 -> Operand -> Bool -> [Word8] -> [Item]
+-- | The bytes up to the end of the ModRM byte and the SIB byte are one
+-- part, and the displacement and the suffix are the other part. Neither part
+-- has more than eight bytes.
+encodeRm :: Bool -> Code -> Word8 -> Operand -> Bool -> Code -> [Item]
 encodeRm width64 opcode regField operand forceByteRex suffix =
   case operand of
     RegisterOperand register ->
-      let rexByte = rex width64 (regField >= 8) False (registerNumber register >= 8)
-          needRex = width64 || regField >= 8 || registerNumber register >= 8 || (forceByteRex && registerNumber register >= 4)
-          modrm = 0xc0 .|. (regField .&. 7) `shiftL` 3 .|. registerNumber register .&. 7
-       in bytes ([rexByte | needRex] <> opcode <> [modrm] <> suffix)
+      let number = registerNumber register
+          needRex = width64 || regField >= 8 || number >= 8 || (forceByteRex && number >= 4)
+          modrm = 0xc0 .|. (regField .&. 7) `shiftL` 3 .|. number .&. 7
+       in joined (start needRex (rex width64 (regField >= 8) False (number >= 8)) `followedBy` code1 modrm) suffix
     MemoryOperand base displacement ->
       let baseNumber = registerNumber base
           baseLow = baseNumber .&. 7
-          (mode, displacementBytes) :: (Word8, [Word8])
-            | displacement == 0 && baseLow /= 5 = (0, [])
-            | displacement >= -128 && displacement <= 127 = (1, [fromIntegral displacement])
-            | otherwise = (2, word32List (fromIntegral displacement))
-          actualDisplacement = if mode == 0 && baseLow == 5 then [0] else displacementBytes
-          actualMode = if mode == 0 && baseLow == 5 then 1 else mode
-          useSib = baseLow == 4
-          rm = if useSib then 4 else baseLow
-          modrm = fromIntegral actualMode `shiftL` 6 .|. (regField .&. 7) `shiftL` 3 .|. rm
-          sib = [0x24 .|. baseLow | useSib]
-          rexByte = rex width64 (regField >= 8) False (baseNumber >= 8)
-       in bytes ([rexByte | width64 || regField >= 8 || baseNumber >= 8 || (forceByteRex && regField >= 4)] <> opcode <> [modrm] <> sib <> actualDisplacement <> suffix)
+          needRex = width64 || regField >= 8 || baseNumber >= 8 || (forceByteRex && regField >= 4)
+          Displacement mode displacementBytes = encodeDisplacement baseLow displacement
+          modrm = mode `shiftL` 6 .|. (regField .&. 7) `shiftL` 3 .|. baseLow
+          sib = codeWhen (baseLow == 4) 0x24
+       in joined (start needRex (rex width64 (regField >= 8) False (baseNumber >= 8)) `followedBy` code1 modrm `followedBy` sib) (displacementBytes `followedBy` suffix)
     -- The index is never rsp, whose number in the index field means no
-    -- index. A base of rbp or r13 needs a displacement byte.
+    -- index.
     IndexedOperand base index count displacement ->
       let baseNumber = registerNumber base
           indexNumber = registerNumber index
           baseLow = baseNumber .&. 7
-          (mode, displacementBytes) :: (Word8, [Word8])
-            | displacement == 0 && baseLow /= 5 = (0, [])
-            | displacement >= -128 && displacement <= 127 = (1, [fromIntegral displacement])
-            | otherwise = (2, word32List (fromIntegral displacement))
+          needRex = width64 || regField >= 8 || indexNumber >= 8 || baseNumber >= 8 || (forceByteRex && regField >= 4)
+          Displacement mode displacementBytes = encodeDisplacement baseLow displacement
           modrm = mode `shiftL` 6 .|. (regField .&. 7) `shiftL` 3 .|. 4
           sib = fromIntegral count `shiftL` 6 .|. (indexNumber .&. 7) `shiftL` 3 .|. baseLow
-          rexByte = rex width64 (regField >= 8) (indexNumber >= 8) (baseNumber >= 8)
-       in bytes ([rexByte | width64 || regField >= 8 || indexNumber >= 8 || baseNumber >= 8 || (forceByteRex && regField >= 4)] <> opcode <> [modrm, sib] <> displacementBytes <> suffix)
+       in joined (start needRex (rex width64 (regField >= 8) (indexNumber >= 8) (baseNumber >= 8)) `followedBy` code1 modrm `followedBy` code1 sib) (displacementBytes `followedBy` suffix)
+  where
+    start needRex rexByte = codeWhen needRex rexByte `followedBy` opcode
 
-relativeBranch :: [Word8] -> FixupKind -> Name -> [Item]
-relativeBranch opcode kind target = [Bytes (BS.pack opcode), Apply (Fixup kind target (-4) 4 0)]
+-- | The mode field of a ModRM byte and the displacement bytes.
+data Displacement = Displacement !Word8 !Code
+
+-- | The shortest displacement for the low three bits of a base register. A
+-- base of rbp or r13 needs a displacement byte.
+encodeDisplacement :: Word8 -> Int64 -> Displacement
+encodeDisplacement baseLow displacement
+  | displacement == 0 && baseLow /= 5 = Displacement 0 noCode
+  | displacement >= -128 && displacement <= 127 = Displacement 1 (code1 (fromIntegral displacement))
+  | otherwise = Displacement 2 (code32 (fromIntegral displacement))
+
+relativeBranch :: Code -> FixupKind -> Name -> [Item]
+relativeBranch opcode kind target = bytes opcode <> [Apply (Fixup kind target (-4) 4 0)]
 
 -- | A @jmp@ or a @jcc@ with a 32-bit displacement. The object can make a
 -- jump to a private label short when it seals the function. A jump to a
 -- symbol, such as a trap stub, keeps the 32-bit displacement, so it
 -- reaches the whole object.
-jump :: [Word8] -> Name -> [Item]
+jump :: Code -> Name -> [Item]
 jump opcode target =
   case target of
     LocalName _ _ -> relativeBranch opcode X86Branch32 target
@@ -833,16 +839,47 @@ rex width register index base =
     .|. (if index then 2 else 0)
     .|. (if base then 1 else 0)
 
-bytes :: [Word8] -> [Item]
-bytes value = [Bytes (BS.pack value)]
+-- | At most eight bytes of an instruction, as their count and as a
+-- little-endian word. The bits above the count are zero. The object writes
+-- the word with one store, so an instruction needs no list of its bytes.
+data Code = Code !Int !Word64
 
-word32List :: Word32 -> [Word8]
-word32List value =
-  [ fromIntegral value,
-    fromIntegral (value `shiftR` 8),
-    fromIntegral (value `shiftR` 16),
-    fromIntegral (value `shiftR` 24)
-  ]
+noCode :: Code
+noCode = Code 0 0
 
-word64List :: Word64 -> [Word8]
-word64List value = word32List (fromIntegral value) <> word32List (fromIntegral (value `shiftR` 32))
+code1 :: Word8 -> Code
+code1 value = Code 1 (fromIntegral value)
+
+-- | One byte when the condition holds, and nothing otherwise.
+codeWhen :: Bool -> Word8 -> Code
+codeWhen condition value = if condition then code1 value else noCode
+
+-- | An opcode after the escape byte @0f@.
+escaped :: Word8 -> Code
+escaped value = Code 2 (0x0f .|. fromIntegral value `shiftL` 8)
+
+code32 :: Word32 -> Code
+code32 value = Code 4 (fromIntegral value)
+
+code64 :: Word64 -> Code
+code64 = Code 8
+
+-- | The bytes of a list with at most eight bytes.
+codeOf :: [Word8] -> Code
+codeOf = foldr (followedBy . code1) noCode
+
+-- | The bytes of both parts. The two parts have at most eight bytes.
+followedBy :: Code -> Code -> Code
+followedBy (Code count value) (Code count' value') = Code (count + count') (value .|. value' `shiftL` (8 * count))
+
+-- | The items of the bytes of an instruction, or of a part of it.
+bytes :: Code -> [Item]
+bytes (Code count value)
+  | count == 0 = []
+  | otherwise = [Word count value]
+
+-- | The items of two parts that together can have more than eight bytes.
+joined :: Code -> Code -> [Item]
+joined left@(Code count _) right@(Code count' _)
+  | count + count' <= 8 = bytes (left `followedBy` right)
+  | otherwise = bytes left <> bytes right

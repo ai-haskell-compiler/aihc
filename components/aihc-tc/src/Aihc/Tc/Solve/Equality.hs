@@ -98,20 +98,42 @@ alignProvedKinds left right
       | leftCon == rightCon,
         isKindedTyCon leftType == isKindedTyCon rightType,
         length leftArgs == length rightArgs = do
-          mapM_ (uncurry unifyOpen) (pairedKindArguments leftKinds rightKinds)
-          zipWithM_ go leftArgs rightArgs
+          -- A type family is not injective. Two applications of a family
+          -- with different arguments can be equal because the two reduce
+          -- to one type: @Apply (K f g) x@ and @Apply f (Apply g x)@. The
+          -- arguments at one position are then not equal types, and their
+          -- kinds can differ. Only the two applications have one kind.
+          -- The arguments after the family arity are the arguments of an
+          -- application spine, and they are related.
+          arity <- familyArity leftCon
+          case arity of
+            Just count
+              | not (and (zipWith sameType (take count leftArgs) (take count rightArgs))) -> do
+                  alignLeaves (TcTyConApp leftCon leftKinds (take count leftArgs)) (TcTyConApp rightCon rightKinds (take count rightArgs))
+                  zipWithM_ go (drop count leftArgs) (drop count rightArgs)
+            _ -> do
+              mapM_ (uncurry unifyOpen) (pairedKindArguments leftKinds rightKinds)
+              zipWithM_ go leftArgs rightArgs
     go (TcFunTy leftArg leftResult) (TcFunTy rightArg rightResult) =
       go leftArg rightArg >> go leftResult rightResult
     -- A partial application keeps the kind arguments of its constructor:
     -- @Const \@k a@ in @All (Const a)@.
     go (TcAppTy leftFunction leftArg) (TcAppTy rightFunction rightArg) =
       go leftFunction rightFunction >> go leftArg rightArg
-    go leftLeaf rightLeaf
+    go leftLeaf rightLeaf = alignLeaves leftLeaf rightLeaf
+    alignLeaves leftLeaf rightLeaf
       | sameType leftLeaf rightLeaf = pure ()
       | otherwise = do
           leftKind <- tcTypeKind leftLeaf >>= zonkType
           rightKind <- tcTypeKind rightLeaf >>= zonkType
           unifyOpen leftKind rightKind
+    -- The arity of a type family. A different type constructor gives
+    -- 'Nothing'.
+    familyArity tyCon = do
+      maybeInfo <- lookupTypeFamilyByIdentity tyCon
+      pure $ case maybeInfo of
+        Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)
+        _ -> Nothing
     unifyOpen leftKind rightKind = do
       leftKind' <- zonkType leftKind
       rightKind' <- zonkType rightKind
