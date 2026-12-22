@@ -4479,15 +4479,10 @@ test_installInterfaceParts getStore =
             (\config -> config {compileInfoTableMap = locations})
         importerObject name = BS.readFile (sandboxRoot sandbox </> name </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> "B" </> "B.o")
         writeA body = writeFile (sourceDir </> "A.hs") (unlines (["module A where", "data Choice = One | Two"] <> body))
-        edit locations root (index, (label, body, expected)) = do
+        edit locations root (label, body, expected) = do
           writeA body
           result <- installAt locations root
           assertEqual label expected (sort (installWrittenModules result))
-          let clean = root <> "-clean-" <> show (index :: Int)
-          _ <- installAt locations clean
-          inPlace <- importerObject root
-          new <- importerObject clean
-          assertBool (label <> ": the object of the importer is the object of a new build") (inPlace == new)
         usedType = "used :: Choice -> Choice"
         otherType = "other :: Choice -> Choice"
         first = [usedType, "used x = x", otherType, "other One = Two", "other Two = One"]
@@ -4510,26 +4505,31 @@ test_installInterfaceParts getStore =
     writeFile (sourceDir </> "B.hs") (unlines ["module B where", "import A", "result :: Choice -> Choice", "result x = used x"])
     mapM_
       (edit False "build")
-      ( zip
-          [1 ..]
-          [ ("the first install compiles each module", first, ["A", "B"]),
-            ("a new line compiles only its module", "-- A line." : first, ["A"]),
-            ("a new body of an unused value compiles only its module", [usedType, "used x = x", otherType, "other One = One", "other Two = Two"], ["A"]),
-            ("the interface stops the offer of a body", [usedType, noInline, "used _ = Two"], ["A", "B"]),
-            ("the interface offers a strict parameter", [usedType, noInline] <> strictUsed, ["A", "B"]),
-            ("the interface offers a rule", [usedType, noInline] <> strictUsed <> ["{-# RULES \"used\" forall x. used x = One #-}"], ["A", "B"]),
-            ("the interface offers a body", [usedType] <> strictUsed, ["A", "B"]),
-            ("the first source compiles the importer", first, ["A", "B"])
-          ]
-      )
+      [ ("the first install compiles each module", first, ["A", "B"]),
+        ("a new line compiles only its module", "-- A line." : first, ["A"]),
+        ("a new body of an unused value compiles only its module", [usedType, "used x = x", otherType, "other One = One", "other Two = Two"], ["A"])
+      ]
+    -- The importer did not compile again, so its object must be the object
+    -- of a new build of the present source.
+    kept <- importerObject "build"
+    _ <- installAt False "clean"
+    new <- importerObject "clean"
+    assertBool "the object that stays is the object of a new build" (kept == new)
+    mapM_
+      (edit False "build")
+      [ ("the interface stops the offer of a body", [usedType, noInline, "used _ = Two"], ["A", "B"]),
+        ("the interface offers a strict parameter", [usedType, noInline] <> strictUsed, ["A", "B"]),
+        ("the interface offers a rule", [usedType, noInline] <> strictUsed <> ["{-# RULES \"used\" forall x. used x = One #-}"], ["A", "B"]),
+        ("the interface offers a body", [usedType] <> strictUsed, ["A", "B"]),
+        ("the first source compiles the importer", first, ["A", "B"])
+      ]
+    returned <- importerObject "build"
+    assertBool "the first source gives the first object" (returned == kept)
     mapM_
       (edit True "locations")
-      ( zip
-          [1 ..]
-          [ ("the first install with locations compiles each module", first, ["A", "B"]),
-            ("a new line compiles the importer that has its locations", "-- A line." : first, ["A", "B"])
-          ]
-      )
+      [ ("the first install with locations compiles each module", first, ["A", "B"]),
+        ("a new line compiles the importer that has its locations", "-- A line." : first, ["A", "B"])
+      ]
 
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read
