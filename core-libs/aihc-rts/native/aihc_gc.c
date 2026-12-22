@@ -755,7 +755,10 @@ static int aihc_in_any_nursery(const AihcMachine *machine, const void *value) {
   return aihc_nursery_owner(machine, value) != NULL;
 }
 
-/* The copy table of a capability for the generation of a young original. */
+/* The copy table of a capability for the generation of a young original. The
+   original is in the local heap of the capability, because a capability
+   reaches no object of another local heap. Thus an original outside the
+   nursery of the capability is in its gen1. The verifier checks this. */
 static AihcCopyTable *aihc_copy_table_for(const AihcCapability *capability,
                                           const AihcValue *original) {
   AihcGcWork *work = &aihc_gc_works[capability->index];
@@ -8627,6 +8630,30 @@ static void aihc_verify_stacks(const AihcCapability *capability) {
   }
 }
 
+/* Each original in a copy table is in the local heap of the capability of
+   the table, and in the generation of the table. */
+static void aihc_verify_copy_tables(const AihcCapability *owner) {
+  const AihcGcWork *work = &aihc_gc_works[owner->index];
+  for (size_t slot = 0; slot < work->promoted_nursery.capacity; ++slot) {
+    const AihcValue *original = work->promoted_nursery.originals[slot];
+    if (original != NULL && !aihc_in_nursery(owner, original)) {
+      aihc_verify_fail("verifier: a copy table names an object outside the "
+                       "nursery of its capability",
+                       original);
+    }
+  }
+  for (size_t slot = 0; slot < work->promoted_gen1.capacity; ++slot) {
+    const AihcValue *original = work->promoted_gen1.originals[slot];
+    if (original != NULL &&
+        (aihc_region_kind(original) != AIHC_REGION_GEN1 ||
+         aihc_verify_owner(original) != (int64_t)owner->index)) {
+      aihc_verify_fail("verifier: a copy table names an object outside the "
+                       "gen1 of its capability",
+                       original);
+    }
+  }
+}
+
 static void aihc_gc_verify(AihcCapability *capability, uint64_t root_count,
                            AihcSlot *roots, const AihcSrt *srt,
                            const AihcCapability *local) {
@@ -8669,6 +8696,10 @@ static void aihc_gc_verify(AihcCapability *capability, uint64_t root_count,
   }
   if (fixed[0] + fixed[1] + fixed[2] != capability->machine->fixed_bytes) {
     aihc_fail("verifier: the fixed bytes are wrong");
+  }
+  for (uint64_t index = 0; index < capability->machine->capability_count;
+       ++index) {
+    aihc_verify_copy_tables(capability->machine->capabilities[index]);
   }
   aihc_verify_stacks(capability);
   aihc_visit_roots(capability, root_count, roots, aihc_verify_slot, NULL);
