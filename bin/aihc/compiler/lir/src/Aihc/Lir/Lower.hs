@@ -1322,12 +1322,18 @@ terminate terminator = do
 -- | Collect the blocks emitted since the last function into a function item.
 finishFunction :: Symbol -> Linkage -> [(Var, Type)] -> [Type] -> CallingConvention -> LowerM ()
 finishFunction symbol linkage parameters results convention = do
+  simplify <- gets stateSimplify
+  finishFunctionWith (if simplify then simplifyFunction else id) symbol linkage parameters results convention
+
+-- | 'finishFunction' with the given passes.
+finishFunctionWith :: (Function -> Function) -> Symbol -> Linkage -> [(Var, Type)] -> [Type] -> CallingConvention -> LowerM ()
+finishFunctionWith passes symbol linkage parameters results convention = do
   state <- get
   when (isJust (stateOpen state)) $ failWith (LowerUnsupportedExpression "internal: function finished with an open block")
   put state {stateBlocksRev = []}
   emitItem
     ( ItemFunction $
-        (if stateSimplify state then simplifyFunction else id)
+        passes
           Function
             { functionName = symbol,
               functionLinkage = linkage,
@@ -2190,7 +2196,10 @@ lowerEnterStub stub enter = do
   arguments <- zipWithM coerce parameters values
   terminate (TailCall (enterTarget enter) (contextOperands context <> arguments))
   -- Frame entries need only the frame and the supplied values after the context.
-  finishFunction stub Internal (contextParameters <> [(object, Ptr)] <> [(continuation, Ptr) | enterPassesContinuation enter] <> supplied) [] AihcConvention
+  -- Without a conversion, the stub has only loads and one tail call, and the
+  -- Lir passes find nothing to change.
+  let finish = if parameters == map typedType values then finishFunctionWith id else finishFunction
+  finish stub Internal (contextParameters <> [(object, Ptr)] <> [(continuation, Ptr) | enterPassesContinuation enter] <> supplied) [] AihcConvention
 
 -- | A continuation object kind for an entry or a harness: the info table,
 -- and the stub that enters the target function with the stored fields and
