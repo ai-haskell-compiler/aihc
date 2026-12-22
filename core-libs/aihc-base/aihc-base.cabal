@@ -268,12 +268,21 @@ library
     GHC.Internal.Char
     GHC.Internal.Classes
     GHC.Internal.Control.Category
+    GHC.Internal.Control.Monad.Fail
+    GHC.Internal.Control.Monad.Fix
+    GHC.Internal.Control.Monad.ST
+    GHC.Internal.Control.Monad.ST.Lazy
     GHC.Internal.Data.Bool
     GHC.Internal.Data.Either
+    GHC.Internal.Data.Foldable
     GHC.Internal.Data.Functor.Utils
     GHC.Internal.Data.Maybe
     GHC.Internal.Data.NonEmpty
+    GHC.Internal.Data.OldList
+    GHC.Internal.Data.Proxy
     GHC.Internal.Data.Semigroup.Internal
+    GHC.Internal.Data.Traversable
+    GHC.Internal.Data.Tuple
     GHC.Internal.Data.Type.Coercion
     GHC.Internal.Data.Type.Ord
     GHC.Internal.Enum
@@ -291,17 +300,30 @@ library
     GHC.Internal.Foreign.C.ConstPtr
     GHC.Internal.Foreign.Marshal.Unsafe
     GHC.Internal.Foreign.Storable
+    GHC.Internal.ForeignPtr
     GHC.Internal.IO
+    GHC.Internal.IO.Buffer
+    GHC.Internal.IO.BufferedIO
+    GHC.Internal.IO.Encoding
     GHC.Internal.IO.Encoding.Codec
+    GHC.Internal.IO.Encoding.Failure
     GHC.Internal.IO.Encoding.FailureMode
+    GHC.Internal.IO.Encoding.Latin1
+    GHC.Internal.IO.Encoding.Types
+    GHC.Internal.IO.Encoding.UTF16
+    GHC.Internal.IO.Encoding.UTF32
+    GHC.Internal.IO.Encoding.UTF8
     GHC.Internal.IO.Exception
+    GHC.Internal.IO.Handle.Internals
     GHC.Internal.IO.Handle.Read
     GHC.Internal.IO.IOMode
     GHC.Internal.IO.Throw
     GHC.Internal.IO.Types
     GHC.Internal.IO.Unsafe
+    GHC.Internal.IORef
     GHC.Internal.Int
     GHC.Internal.Integer
+    GHC.Internal.List
     GHC.Internal.MVar
     GHC.Internal.Num
     GHC.Internal.OrderingI
@@ -310,12 +332,16 @@ library
     GHC.Internal.Read
     GHC.Internal.Real
     GHC.Internal.Records
+    GHC.Internal.ST
+    GHC.Internal.STRef
     GHC.Internal.Show
     GHC.Internal.Stable
     GHC.Internal.StableName
     GHC.Internal.Stack
     GHC.Internal.Stack.CloneStack
     GHC.Internal.Stack.Types
+    GHC.Internal.Storable
+    GHC.Internal.Text.Read
     GHC.Internal.Traversable
     GHC.Internal.TypeError
     GHC.Internal.Unsafe.Coerce

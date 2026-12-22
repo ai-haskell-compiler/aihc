@@ -1,0 +1,417 @@
+{-# LANGUAGE BangPatterns #-}
+
+-- | The loop of the fuzzer.
+--
+-- The work goes in rounds. A round has three steps:
+--
+-- 1. Select the entries of the corpus that the round uses, and trim them.
+-- 2. Make the mutated inputs, and run each of them.
+-- 3. Look at the results in the order of the inputs. Add each input with
+--    novel coverage to the corpus.
+--
+-- Only step 3 changes the coverage and the corpus. The seed of each input
+-- comes from the number of its round and its position in the round. Thus
+-- the number of jobs does not change the result, and a run with the same
+-- seed gives the same corpus.
+module Aihc.Fuzz.Engine
+  ( Settings (..),
+    Progress (..),
+    FoundFailure (..),
+    fuzz,
+    cullCorpus,
+  )
+where
+
+import Aihc.Fuzz.Corpus
+import Aihc.Fuzz.Coverage
+import Aihc.Fuzz.Mutate (MutateSettings (..), mutate)
+import Aihc.Fuzz.Random (Seed, below, childSeed, runDraw)
+import Aihc.Fuzz.Target
+import Control.Concurrent.Async (forConcurrently_)
+import Control.Monad (filterM, foldM, forM, forM_, unless, when)
+import Crypto.Hash.SHA256 qualified as SHA256
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BS8
+import Data.IORef
+import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet qualified as IntSet
+import Data.List (sortOn)
+import Data.Set (Set)
+import Data.Set qualified as Set
+import Data.Time.Clock (NominalDiffTime, UTCTime, diffUTCTime, getCurrentTime)
+import Numeric (showHex)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeFile)
+import System.FilePath (takeExtension, (<.>), (</>))
+
+data Settings = Settings
+  { settingsTarget :: !TargetSpec,
+    settingsSeed :: !Seed,
+    -- | The number of programs that run at the same time.
+    settingsJobs :: !Int,
+    settingsMutate :: !MutateSettings,
+    -- | The directory with the inputs that have novel coverage.
+    settingsCorpus :: !FilePath,
+    -- | The directory with the inputs that make the program fail.
+    settingsFailures :: !FilePath,
+    -- | Files and directories with more first inputs. The fuzzer does not
+    -- change them.
+    settingsSeedInputs :: ![FilePath],
+    -- | Stop after this number of mutated inputs.
+    settingsRuns :: !(Maybe Int),
+    -- | Stop after the round in which this time ends.
+    settingsMaxTime :: !(Maybe NominalDiffTime),
+    -- | Receives the progress after each round.
+    settingsProgress :: !(Progress -> IO ()),
+    -- | Receives each new failure.
+    settingsFound :: !(FoundFailure -> IO ())
+  }
+
+data Progress = Progress
+  { -- | The mutated inputs up to now.
+    progressInputs :: !Int,
+    -- | All runs of the program: the runs of the mutated inputs, and the
+    -- runs that examine a novel input again or that trim an input.
+    progressRuns :: !Int,
+    progressCorpus :: !Int,
+    progressFavored :: !Int,
+    -- | The control-flow edges that the inputs used.
+    progressEdges :: !Int,
+    -- | The runs that failed, and the different failures.
+    progressFailedRuns :: !Int,
+    progressFailures :: !Int,
+    progressElapsed :: !NominalDiffTime
+  }
+
+data FoundFailure = FoundFailure
+  { foundPath :: !FilePath,
+    foundFailure :: !Failure
+  }
+
+data State = State
+  { stateSettings :: !Settings,
+    stateTargets :: ![Target],
+    stateCorpus :: !Corpus,
+    stateSeen :: !Seen,
+    -- | The edges of the runs that failed.
+    stateSeenFailures :: !Seen,
+    stateSignatures :: !(IORef (Set String)),
+    stateEdges :: !(IORef Int),
+    stateInputs :: !(IORef Int),
+    stateFailedRuns :: !(IORef Int),
+    stateTrimmed :: !(IORef IntSet.IntSet),
+    stateStart :: !UTCTime
+  }
+
+-- | What a run gives to the loop.
+data Outcome
+  = NothingNew
+  | -- | The input has novel coverage.
+    Novel !ByteString !Trace
+  | -- | The program failed. The failure is absent when its edges are not
+    -- new. The input is then not interesting.
+    Failing !(Maybe (ByteString, Failure, Trace))
+
+-- | The number of mutated inputs in one round. A larger round has less
+-- wait time between the jobs. A smaller round uses a new input earlier.
+roundSize :: Int
+roundSize = 512
+
+-- | Fuzz until a limit of the settings. Give the last progress.
+fuzz :: Settings -> IO Progress
+fuzz settings =
+  withState settings $ \state -> do
+    loadInputs state
+    size <- corpusSize (stateCorpus state)
+    when (size == 0) $
+      ioError (userError "The program fails for each first input. Give an input that the program accepts with --seeds")
+    let loop !number = do
+          progress <- currentProgress state
+          settingsProgress settings progress
+          let left = maybe roundSize (subtract (progressInputs progress)) (settingsRuns settings)
+              late = maybe False (<= progressElapsed progress) (settingsMaxTime settings)
+          if left <= 0 || late
+            then pure progress
+            else do
+              fuzzRound state (childSeed (settingsSeed settings) number) (min roundSize left)
+              loop (number + 1)
+    loop 0
+
+withState :: Settings -> (State -> IO a) -> IO a
+withState settings action = do
+  mapM_ (createDirectoryIfMissing True) [settingsCorpus settings, settingsFailures settings]
+  start <- getCurrentTime
+  withTargets (max 1 (settingsJobs settings)) [] $ \targets -> do
+    state <-
+      State settings targets
+        <$> newCorpus
+        <*> newSeen
+        <*> newSeen
+        <*> newIORef Set.empty
+        <*> newIORef 0
+        <*> newIORef 0
+        <*> newIORef 0
+        <*> newIORef IntSet.empty
+        <*> pure start
+    action state
+  where
+    withTargets :: Int -> [Target] -> ([Target] -> IO a) -> IO a
+    withTargets count targets use
+      | count == 0 = use targets
+      | otherwise = withTarget (settingsTarget settings) (\target -> withTargets (count - 1) (target : targets) use)
+
+currentProgress :: State -> IO Progress
+currentProgress state = do
+  now <- getCurrentTime
+  Progress
+    <$> readIORef (stateInputs state)
+    <*> (sum <$> mapM (readIORef . targetRuns) (stateTargets state))
+    <*> corpusSize (stateCorpus state)
+    <*> favoredCount (stateCorpus state)
+    <*> readIORef (stateEdges state)
+    <*> readIORef (stateFailedRuns state)
+    <*> (Set.size <$> readIORef (stateSignatures state))
+    <*> pure (diffUTCTime now (stateStart state))
+
+-- | Apply a function to each element, with one thread for each target. The
+-- results have the order of the elements.
+parallel :: State -> (Target -> a -> IO b) -> [a] -> IO [b]
+parallel state function elements = do
+  slots <- forM elements (\value -> (,) value <$> newIORef Nothing)
+  queue <- newIORef slots
+  forConcurrently_ (stateTargets state) $ \target -> do
+    let work = do
+          taken <- atomicModifyIORef' queue $ \waiting -> case waiting of
+            [] -> ([], Nothing)
+            slot : rest -> (rest, Just slot)
+          forM_ taken $ \(value, result) -> do
+            !new <- function target value
+            writeIORef result (Just new)
+            work
+    work
+  forM slots $ \(_, result) ->
+    readIORef result >>= maybe (ioError (userError "A job of the fuzzer gave no result")) pure
+
+-- | Run an input. An input with novel coverage runs a second time, and only
+-- the coverage of both runs counts. An input that fails must also fail in
+-- the second run.
+examine :: State -> Target -> ByteString -> IO Outcome
+examine state target input = do
+  status <- runTarget target input
+  case status of
+    RunPassed -> do
+      novel <- countersAreNovel (stateSeen state) (targetCounters target)
+      if not novel
+        then pure NothingNew
+        else do
+          first <- readTrace (targetCounters target)
+          again <- runTarget target input
+          second <- readTrace (targetCounters target)
+          pure (if again == RunPassed then Novel input (commonTrace first second) else NothingNew)
+    RunFailed _ -> do
+      trace <- edgesOnly <$> readTrace (targetCounters target)
+      new <- traceIsNovel (stateSeenFailures state) trace
+      if not new
+        then pure (Failing Nothing)
+        else do
+          again <- runTarget target input
+          pure $ case again of
+            RunPassed -> NothingNew
+            RunFailed failure -> Failing (Just (input, failure, trace))
+
+-- | Add the result of a run to the state. The depth is the number of
+-- mutations between a first input and this input.
+merge :: State -> Int -> Outcome -> IO ()
+merge state depth outcome =
+  case outcome of
+    NothingNew -> pure ()
+    Novel input trace -> do
+      -- An earlier result of the round can have the same coverage.
+      novel <- traceIsNovel (stateSeen state) trace
+      when novel $ do
+        edges <- addTrace (stateSeen state) trace
+        modifyIORef' (stateEdges state) (+ edges)
+        _ <- addEntry (stateCorpus state) depth input trace
+        writeInput (settingsCorpus (stateSettings state)) input
+    Failing found -> do
+      modifyIORef' (stateFailedRuns state) (+ 1)
+      forM_ found $ \(input, failure, trace) -> do
+        new <- traceIsNovel (stateSeenFailures state) trace
+        known <- Set.member (failureSignature failure) <$> readIORef (stateSignatures state)
+        when new $ do
+          _ <- addTrace (stateSeenFailures state) trace
+          unless known $ do
+            modifyIORef' (stateSignatures state) (Set.insert (failureSignature failure))
+            smaller <- shrinkFailure state input failure
+            saveFailure state smaller failure
+
+fuzzRound :: State -> Seed -> Int -> IO ()
+fuzzRound state seed size = do
+  let corpus = stateCorpus state
+      settings = stateSettings state
+  updateFavored corpus
+  picked <- pickEntries corpus (childSeed seed 0) size
+  trimEntries state (IntSet.toAscList (IntSet.fromList (map fst picked)))
+  mapM_ (markFuzzed corpus . fst) picked
+  entries <- corpusEntries corpus
+  let count = IntMap.size entries
+      parents = concat [replicate share number | (number, share) <- picked]
+      make (position, number) = runDraw (childSeed seed position) $ do
+        partner <- below count
+        mutate
+          (settingsMutate settings)
+          (if partner == number then Nothing else Just (entryInput (entries IntMap.! partner)))
+          (entryInput (entries IntMap.! number))
+  outcomes <- parallel state (\target task -> examine state target (make task)) (zip [1 ..] parents)
+  forM_ (zip parents outcomes) $ \(number, outcome) ->
+    merge state (entryDepth (entries IntMap.! number) + 1) outcome
+  modifyIORef' (stateInputs state) (+ length parents)
+
+-- | Run the first inputs: the corpus of an earlier run, the seed inputs,
+-- and the failures of an earlier run. Small inputs are first, so a small
+-- input gets into the corpus before a large input with the same coverage.
+-- Without a file, the first input is empty.
+loadInputs :: State -> IO ()
+loadInputs state = do
+  let settings = stateSettings state
+      limit = BS.take (mutateMaxLength (settingsMutate settings))
+  failures <- inputFiles (settingsFailures settings) >>= mapM BS.readFile
+  files <- concat <$> mapM inputFiles (settingsCorpus settings : settingsSeedInputs settings)
+  inputs <- mapM (fmap limit . BS.readFile) files
+  let ordered = Set.toList (Set.fromList [(BS.length input, input) | input <- if null inputs then [BS.empty] else inputs])
+  -- A failure of an earlier run that still occurs is not a new failure.
+  statuses <- parallel state runTarget failures
+  modifyIORef' (stateSignatures state) (Set.union (Set.fromList [failureSignature failure | RunFailed failure <- statuses]))
+  forM_ (chunks roundSize (map snd ordered)) $ \chunk -> do
+    outcomes <- parallel state (examine state) chunk
+    mapM_ (merge state 0) outcomes
+
+chunks :: Int -> [a] -> [[a]]
+chunks size values =
+  case splitAt size values of
+    ([], _) -> []
+    (chunk, rest) -> chunk : chunks size rest
+
+-- | The files of a directory and of the directories in it, in the order of
+-- their names. A description of a failure is not an input.
+inputFiles :: FilePath -> IO [FilePath]
+inputFiles path = do
+  directory <- doesDirectoryExist path
+  if directory
+    then listDirectory path >>= fmap concat . mapM (inputFiles . (path </>)) . sortOn id . filter ((/= descriptionExtension) . takeExtension)
+    else do
+      exists <- doesFileExist path
+      unless exists (ioError (userError ("The input " <> path <> " does not exist")))
+      pure [path]
+
+-- Trim
+
+-- | Trim the entries that had no trim. A shorter input runs faster, and a
+-- mutation of it has a larger effect.
+trimEntries :: State -> [Int] -> IO ()
+trimEntries state numbers = do
+  let corpus = stateCorpus state
+      directory = settingsCorpus (stateSettings state)
+  trimmed <- readIORef (stateTrimmed state)
+  let waiting = filter (`IntSet.notMember` trimmed) numbers
+  inputs <- mapM (fmap entryInput . lookupEntry corpus) waiting
+  results <- parallel state trimInput inputs
+  forM_ (zip3 waiting inputs results) $ \(number, old, new) ->
+    when (old /= new) $ do
+      replaceInput corpus number new
+      writeInput directory new
+      removeFile (directory </> inputName old)
+  modifyIORef' (stateTrimmed state) (IntSet.union (IntSet.fromList waiting))
+
+-- | Remove the parts of the input that do not change its trace.
+trimInput :: Target -> ByteString -> IO ByteString
+trimInput target input = do
+  original <- traceOf input
+  shrinkInput (\candidate -> (== original) <$> traceOf candidate) input
+  where
+    traceOf bytes = do
+      status <- runTarget target bytes
+      if status == RunPassed then Just <$> readTrace (targetCounters target) else pure Nothing
+
+-- | Remove the parts of the input that the failure does not need. Each run
+-- with a timeout takes the full time limit, so such an input stays as it
+-- is.
+shrinkFailure :: State -> ByteString -> Failure -> IO ByteString
+shrinkFailure state input failure =
+  case stateTargets state of
+    target : _ | failureKind failure /= FailureTimeout -> go target input
+    _ -> pure input
+  where
+    go target bytes = do
+      smaller <- shrinkInput (fmap sameFailure . runTarget target) bytes
+      if BS.length smaller < BS.length bytes then go target smaller else pure smaller
+    sameFailure status =
+      case status of
+        RunFailed other -> failureSignature other == failureSignature failure
+        RunPassed -> False
+
+-- | Remove blocks while the test accepts the result. The first blocks have
+-- one sixteenth of the length, and the last blocks have one 1024th of the
+-- length. These are the steps of the trim stage of AFL.
+shrinkInput :: (ByteString -> IO Bool) -> ByteString -> IO ByteString
+shrinkInput accepts input = foldM removeBlocks input (takeWhile (> 0) sizes)
+  where
+    power = until (>= BS.length input) (* 2) 1 :: Int
+    sizes = case filter (>= 1) [power `div` divisor | divisor <- [16, 32, 64, 128, 256, 512, 1024]] of
+      [] -> [1]
+      found -> found
+    removeBlocks bytes size = go bytes 0
+      where
+        go !current !position
+          | position >= BS.length current = pure current
+          | otherwise = do
+              let candidate = BS.take position current <> BS.drop (position + size) current
+              accepted <- accepts candidate
+              if accepted then go candidate position else go current (position + size)
+
+-- Files
+
+writeInput :: FilePath -> ByteString -> IO ()
+writeInput directory input = BS.writeFile (directory </> inputName input) input
+
+-- | The name of the file of an input: the start of its SHA-256 hash.
+inputName :: ByteString -> FilePath
+inputName input = concatMap hex (BS.unpack (BS.take 8 (SHA256.hash input)))
+  where
+    hex byte = (if byte < 16 then "0" else "") <> showHex byte ""
+
+descriptionExtension :: String
+descriptionExtension = ".txt"
+
+saveFailure :: State -> ByteString -> Failure -> IO ()
+saveFailure state input failure = do
+  let directory = settingsFailures (stateSettings state)
+      path = directory </> inputName input
+  writeInput directory input
+  BS.writeFile (path <.> drop 1 descriptionExtension) (BS8.pack (renderFailureKind (failureKind failure) <> "\n\n") <> failureErrors failure)
+  settingsFound (stateSettings state) (FoundFailure path failure)
+
+-- | Remove the files of the corpus that the coverage does not need. Give
+-- the number of files before and after. An input that fails stays, because
+-- it is not part of the coverage.
+cullCorpus :: Settings -> IO (Int, Int)
+cullCorpus settings =
+  withState settings $ \state -> do
+    files <- inputFiles (settingsCorpus settings)
+    inputs <- mapM (\path -> (,) path <$> BS.readFile path) files
+    let ordered = sortOn (\(path, input) -> (BS.length input, path)) inputs
+    traces <- parallel state traceTwice (map snd ordered)
+    let passed = [(path, trace) | ((path, _), Just trace) <- zip ordered traces]
+        kept = IntSet.fromList (cull (map snd passed))
+        removed = [path | (position, (path, _)) <- zip [0 ..] passed, IntSet.notMember position kept]
+    mapM_ removeFile removed
+    left <- filterM doesFileExist files
+    pure (length files, length left)
+  where
+    traceTwice target input = do
+      first <- traceOf target input
+      second <- traceOf target input
+      pure (commonTrace <$> first <*> second)
+    traceOf target input = do
+      status <- runTarget target input
+      if status == RunPassed then Just <$> readTrace (targetCounters target) else pure Nothing

@@ -14,6 +14,8 @@ module Aihc.Resolve.Scope
     exportedTypes,
     Builtins (..),
     builtins,
+    builtinTerm,
+    builtinType,
     moduleExportsFromList,
     moduleExportsWithOrigins,
     moduleExportKeys,
@@ -133,6 +135,7 @@ import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData)
 import Data.Char (isDigit, isUpper)
 import Data.List qualified as List
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, mapMaybe, maybeToList)
 import Data.Monoid (Sum)
@@ -282,16 +285,83 @@ exportedTypes (Exports scope) = scopeTypes scope
 -- | The names that every module sees without an import: the terms that
 -- desugared syntax applies, such as @fromInteger@, the types of primitive
 -- literals, the list constructor @:@ and the equality type @~@.
-newtype Builtins = Builtins Scope
+--
+-- The builtins keep the scope of each module, in order of priority. A unit
+-- uses only some names of them, and a union of the scopes copies all the
+-- names for each unit. The other fields keep the results for the names that
+-- the syntax uses most.
+data Builtins = Builtins
+  { builtinScopes :: [Scope],
+    -- | The resolution of each name in 'builtinSyntaxTermNames'.
+    builtinSyntaxTerms :: LazyMap.Map Text Resolution,
+    -- | The resolution of the type @Integer@.
+    builtinIntegerType :: Resolution
+  }
 
 -- | The builtins that some modules export, read as the given package
 -- sees them. A module that is not visible, or that more than one package
 -- defines, adds nothing.
 builtins :: Package -> ModuleExports -> [Text] -> Builtins
-builtins currentPackage visibleExports names =
-  Builtins (foldr (unionScope . lookupOne) emptyScope names)
+builtins currentPackage visibleExports names = found
   where
-    lookupOne name = lookupImportedModule currentPackage Nothing name visibleExports
+    found =
+      Builtins
+        { builtinScopes = [lookupImportedModule currentPackage Nothing name visibleExports | name <- names],
+          builtinSyntaxTerms = LazyMap.fromSet (`builtinTerm` found) builtinSyntaxTermNames,
+          builtinIntegerType = builtinType "Integer" found
+        }
+
+-- | The entity of a term name of the builtins. The first module that
+-- exports the name gives the entity.
+builtinTerm :: Text -> Builtins -> Resolution
+builtinTerm name = firstBuiltin name scopeTerms
+
+-- | The same as 'builtinTerm', for type names.
+builtinType :: Text -> Builtins -> Resolution
+builtinType name = firstBuiltin name scopeTypes
+
+firstBuiltin :: Text -> (Scope -> Map.Map Text Entity) -> Builtins -> Resolution
+firstBuiltin name entries wired =
+  case mapMaybe (Map.lookup name . entries) (builtinScopes wired) of
+    entity : _ -> Found entity
+    [] -> NotFound "unbound"
+
+-- | The terms that the syntax applies.
+builtinSyntaxTermNames :: Set Text
+builtinSyntaxTermNames =
+  Set.fromList
+    [ "fromInteger",
+      "fromRational",
+      "fromString",
+      "fromList",
+      "fromListN",
+      "toList",
+      "getField",
+      "fromLabel",
+      "negate",
+      "staticForm",
+      "==",
+      ">=",
+      "-",
+      ">>=",
+      ">>",
+      "return",
+      "fail",
+      "mfix",
+      "guard",
+      "fmap",
+      "<*>",
+      "enumFrom",
+      "enumFromThen",
+      "enumFromTo",
+      "enumFromThenTo",
+      "arr",
+      ">>>",
+      "first",
+      "app",
+      "|||",
+      "loop"
+    ]
 
 moduleExportsFromList :: [(ModuleKey, Exports)] -> ModuleExports
 moduleExportsFromList entries = moduleExportsFromScopes [(key, scope) | (key, Exports scope) <- entries]
@@ -611,7 +681,7 @@ resolvedExportTerm export name =
    in Map.lookup name (scopeTerms scope)
 
 exportedScopeFor :: ModuleScopes -> Maybe [ExportSpec] -> Scope
-exportedScopeFor ModuleScopes {scopesModule = modu, scopesOwn = ownScope, scopesImported = imported, scopesTopLevel = topLevel, scopesImports = importScopes} =
+exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, scopesOwn = ownScope, scopesImported = imported, scopesTopLevel = topLevel, scopesImports = importScopes} =
   withExportedMethodClasses . withoutConflicts . \case
     Nothing -> withInstanceFamilies ownScope
     Just specs -> withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (List.foldl' unionScope emptyScope (map exportSpecScope specs))))
@@ -625,11 +695,33 @@ exportedScopeFor ModuleScopes {scopesModule = modu, scopesOwn = ownScope, scopes
     withExportedMethodClasses scope =
       scope
         { scopeMethodClasses =
-            Map.restrictKeys
-              (Map.unions (map methodClasses (ownScope : imported : Map.elems (scopeQualifiedModules imported))))
-              (Set.fromList (Map.elems (scopeTerms scope)))
-              `Map.difference` listedMethodClasses scope
+            Map.fromList
+              [ entry
+              | entry@(method, _) <- ownEntries <> importedEntries,
+                Map.notMember method listed
+              ]
         }
+      where
+        listed = listedMethodClasses scope
+        (ownEntities, importedEntities) = List.partition isOwnEntity (Map.elems (scopeTerms scope))
+        ownClasses = methodClasses ownScope
+        ownEntries = [(method, resolvedClass) | method <- ownEntities, Just resolvedClass <- [Map.lookup method ownClasses]]
+        -- Most modules export only their own terms. Then the methods of the
+        -- imports are not necessary.
+        importedEntries
+          | null importedEntities = []
+          | otherwise =
+              Map.toList
+                ( Map.restrictKeys
+                    (Map.unions (map methodClasses (ownScope : imported : Map.elems (scopeQualifiedModules imported))))
+                    (Set.fromList importedEntities)
+                )
+    -- A class and its methods have the same defining module. Thus, the own
+    -- scope has the class of each method that the module declares.
+    isOwnEntity entity =
+      case entity of
+        EntityGlobal global -> globalNameModule global == moduleKey modu && globalNamePackage global == packageId package
+        _ -> False
     -- The own names and the imported names. The top-level scope also has
     -- the own names qualified by the name of the module.
     availableScope = topLevel {scopeQualifiedModules = scopeQualifiedModules imported}
@@ -956,15 +1048,17 @@ selectTypeWithMembers name scope members =
     fieldOnlyLabels = Set.fromList [member | (member, _, _) <- fieldOnlyFields]
     bundledAssociatedTypes =
       [member | member <- associatedTypeMembers name scope, member `Set.member` memberSet]
-    knownMembers =
-      Set.fromList
-        ( existingConstructors
-            <> concat (Map.elems (scopeRecordFields scope))
-            <> concat (Map.elems (scopeMethods scope))
-            <> bundledAssociatedTypes
-        )
-    bundledPatternSynonyms =
-      List.nub [member | member <- members, member `Set.notMember` knownMembers, Map.member member (scopeTerms scope)]
+    -- The members that the type itself does not have. Almost all items have
+    -- none. Only the other items need the fields and the methods of all the
+    -- types in the scope.
+    foreignMembers =
+      List.nub [member | member <- members, member `Set.notMember` ownMembers, Map.member member (scopeTerms scope)]
+    ownMembers = Set.fromList (allTypeMembers name scope)
+    bundledPatternSynonyms
+      | null foreignMembers = []
+      | otherwise = filter (`Set.notMember` otherMembers) foreignMembers
+    otherMembers =
+      Set.fromList (concat (Map.elems (scopeRecordFields scope)) <> concat (Map.elems (scopeMethods scope)))
     bundledConstructors
       | Map.member name (scopeConstructors scope) || not (null bundledPatternSynonyms) =
           Map.singleton name (existingConstructors <> bundledPatternSynonyms)
@@ -1425,16 +1519,16 @@ dataConDeclRecordFields dataConDecl =
 -- driver decided for the module; 'moduleImportsImplicitPrelude' reads them
 -- rather than the module's pragmas.
 --
--- The builtin scope comes from the caller. The resolver does not know which
+-- The builtins come from the caller. The resolver does not know which
 -- module defines a builtin name.
-moduleScope :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> Scope
+moduleScope :: Builtins -> Package -> ModuleExports -> [Extension] -> Module -> Scope
 moduleScope wired packageId exports extensions modu =
   fst (moduleScopeWithTopLevel wired (moduleScopes packageId exports extensions modu))
 
 -- | The names in scope inside one module, as 'moduleScope' gives them, and
 -- the names of the declarations and the imports of the module only. The
 -- second scope does not have the builtin names.
-moduleScopeWithTopLevel :: Scope -> ModuleScopes -> (Scope, Scope)
+moduleScopeWithTopLevel :: Builtins -> ModuleScopes -> (Scope, Scope)
 moduleScopeWithTopLevel wired scopes =
   (withSyntaxScopes wired (scopesTopLevel scopes), scopesTopLevel scopes)
 
@@ -1444,7 +1538,7 @@ moduleScopeWithTopLevel wired scopes =
 -- imports and only the declarations of its own group and of the groups
 -- above it, as in GHC. Thus, a constructor that a later group declares
 -- does not make a name of an earlier group ambiguous.
-moduleGroupScopes :: Scope -> ModuleScopes -> [Int] -> [(Scope, Scope)]
+moduleGroupScopes :: Builtins -> ModuleScopes -> [Int] -> [(Scope, Scope)]
 moduleGroupScopes wired ModuleScopes {scopesPackage = package, scopesExtensions = extensions, scopesModule = modu, scopesImported = imported} ends =
   [ (withSyntaxScopes wired topLevel, topLevel)
   | end <- ends,
@@ -1455,7 +1549,7 @@ moduleGroupScopes wired ModuleScopes {scopesPackage = package, scopesExtensions 
 
 -- | A top-level scope with the names that the syntax and the builtins
 -- give.
-withSyntaxScopes :: Scope -> Scope -> Scope
+withSyntaxScopes :: Builtins -> Scope -> Scope
 withSyntaxScopes wired topLevel =
   topLevel
     `unionScope` implicitSyntaxScope wired
@@ -1467,15 +1561,17 @@ qualifiedOwnScope :: Module -> Scope -> Scope
 qualifiedOwnScope modu unqualifiedOwnScope =
   insertQualifiedModule (moduleKey modu) unqualifiedOwnScope unqualifiedOwnScope
 
--- | The names from the builtin scope that the syntax reaches without an
+-- | The names from the builtins that the syntax reaches without an
 -- import.
 --
 -- The list constructor @:@ is an ordinary infix constructor. The empty list
 -- is built-in syntax and needs no scope entry. Equality syntax uses the type
 -- @~@. Imported and local names shadow these names.
-implicitSyntaxScope :: Scope -> Scope
+implicitSyntaxScope :: Builtins -> Scope
 implicitSyntaxScope wired =
-  selectTerm ":" wired `unionScope` selectType "~" wired
+  select (selectTerm ":") `unionScope` select (selectType "~")
+  where
+    select one = foldr (unionScope . one) emptyScope (builtinScopes wired)
 
 -- | The scopes that the imports and the declarations of one module make.
 --

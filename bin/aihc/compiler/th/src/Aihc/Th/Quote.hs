@@ -33,6 +33,7 @@
 -- outside the subset stays as it is.
 module Aihc.Th.Quote
   ( moduleHasQuote,
+    resolvedModuleHasQuote,
     quoteAlias,
     quoteImports,
     quoteLibraryModules,
@@ -74,7 +75,31 @@ import Prettyprinter.Render.Text (renderStrict)
 
 -- | Whether a module has an expression quote or a name quote.
 moduleHasQuote :: Module -> Bool
-moduleHasQuote = not . null . moduleQuotes
+moduleHasQuote = any hasQuote . moduleDecls
+  where
+    -- The search stops at the first quote.
+    hasQuote :: forall value. (Data value) => value -> Bool
+    hasQuote value =
+      case eqT @value @Expr of
+        Just Refl
+          | isQuote value -> True
+        _ -> or (gmapQ hasQuote value)
+    isQuote expr =
+      case expr of
+        ETHExpQuote {} -> True
+        ETHNameQuote {} -> True
+        ETHTypeNameQuote {} -> True
+        ETHTypeQuote {} -> True
+        ETHDeclQuote {} -> True
+        ETHPatQuote {} -> True
+        ETHTypedQuote {} -> True
+        _ -> False
+
+-- | Whether a resolved module has an expression quote or a name quote. The
+-- result is the same as the result of 'moduleHasQuote' for the parsed form
+-- of the module, and this function does not use a generic walk.
+resolvedModuleHasQuote :: R.Module -> Bool
+resolvedModuleHasQuote = not . null . resolvedModuleQuotes
 
 -- | The alias of the modules that the new expressions refer to.
 quoteAlias :: Text
@@ -164,8 +189,18 @@ data ResolvedQuote
 -- is the parsed form, and the second module is the resolved form of the
 -- same module. The result is the parsed form with the new expressions. A
 -- quote in an expression quote stays, with the quote that contains it.
+--
+-- The resolver keeps the declarations and their order. The generic walk of
+-- a parsed declaration costs much more than the walk of its resolved form.
+-- Thus, the resolved form selects the declarations that the function
+-- changes.
 desugarModuleQuotes :: Module -> R.Module -> Module
-desugarModuleQuotes = desugarQuotes Set.empty Set.empty
+desugarModuleQuotes modu resolved =
+  modu {moduleDecls = zipWith desugarDecl (moduleDecls modu) (R.moduleDecls resolved)}
+  where
+    desugarDecl parsedDecl resolvedDecl
+      | null (resolvedModuleQuotes resolvedDecl) = parsedDecl
+      | otherwise = desugarQuotes Set.empty Set.empty parsedDecl resolvedDecl
 
 -- | Change each quote of a splice body that is in the subset. The second
 -- body is the parsed form, and the third body is the same body that the

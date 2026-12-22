@@ -1,6 +1,6 @@
 module Main (main) where
 
-import Counter (count)
+import Helper (countLine)
 import Letters (letters)
 import Paths_checks (getDataFileName)
 import Plain (plainNote)
@@ -12,6 +12,6 @@ main :: IO ()
 main = do
   arguments <- getArgs
   expected <- readFile =<< getDataFileName "expected.txt"
-  putStrLn ("count " ++ show (count (take letters "abcdef")) ++ " expected " ++ takeWhile (/= '\n') expected)
+  putStrLn (countLine (take letters "abcdef") ++ " expected " ++ takeWhile (/= '\n') expected)
   putStrLn =<< plainNote
   mapM_ putStrLn arguments

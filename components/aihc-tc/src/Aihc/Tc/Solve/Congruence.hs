@@ -25,6 +25,7 @@ import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, when)
 import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -145,13 +146,14 @@ proveFromEqualitiesDirect written left right
       let kindRewrites = [(a, b) | (a, b, _) <- equalities] <> kindEqualities
       let context = KindContext kinds kindEnv Nothing
       closed <- closeWithProjections context vertices graph
-      case connectedProof closed (components closed) left right of
+      let closedComponents = components closed
+      case connectedProof closed closedComponents left right of
         Just proof -> pure (Just proof)
         Nothing -> do
           given <- givenClosure context graph
           case given >>= \closure -> connectedProof (givenClosureGraph closure) (givenClosureComponents closure) left right of
             Just proof -> pure (Just proof)
-            Nothing -> expandFor context vertices closed kindRewrites kinds kindEnv
+            Nothing -> expandFor context vertices closed closedComponents kindRewrites kinds kindEnv
     -- The closure of the givens alone, with the family reductions of their
     -- subterms. Each edge of it is a proof from the givens, thus it can
     -- prove each wanted that it connects. The solver proves many wanteds
@@ -170,15 +172,15 @@ proveFromEqualitiesDirect written left right
             Nothing -> do
               let vertices = Map.elems (Map.unions (map subterms (concat [[a, b] | (a, b, _) <- equalities])))
               closed <- closeWithProjections context vertices graph
-              (_, expandedClosed) <- expand context Nothing expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed
-              let closure = GivenClosure expandedClosed (components expandedClosed)
+              (_, expandedClosed, expandedComponents, _) <- expand context Nothing expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed (components closed)
+              let closure = GivenClosure expandedClosed expandedComponents
               recordGivenClosure equalities closure
               pure (Just closure)
     -- The closure for one wanted, with the family reductions of its
     -- vertices.
-    expandFor context vertices closed kindRewrites kinds kindEnv = do
-      (expandedVertices, expandedClosed) <- expand context (Just (left, right)) expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed
-      case connectedProof expandedClosed (components expandedClosed) left right of
+    expandFor context vertices closed closedComponents kindRewrites kinds kindEnv = do
+      (expandedVertices, expandedClosed, _, expandedProof) <- expand context (Just (left, right)) expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed closedComponents
+      case expandedProof of
         Just proof -> pure (Just proof)
         Nothing
           | null kindRewrites -> pure Nothing
@@ -214,10 +216,15 @@ proveFromEqualitiesDirect written left right
     -- reduce. Thus the expansion starts again while it finds a new
     -- variable that is equal to a type without a family, up to
     -- 'expansionRounds' times. The expansion stops early when it connects
-    -- the target, if there is one.
-    expand context target rounds previous initial vertices closed = do
+    -- the target, if there is one. The result has the components of the
+    -- graph and the proof of the target.
+    expand context target rounds previous initial vertices closed closedComponents = do
       family <- isTypeFamilyTyCon
-      let closedComponents = components closed
+      let rootOf ty = fst <$> Map.lookup (typeShape ty) closedComponents
+          -- The vertices that are not variables, by the roots of their
+          -- components. Only a vertex in the component of a variable can be
+          -- equal to it.
+          byRoot = Map.fromListWith (flip (<>)) [(root, [other]) | other <- vertices, not (isVariable other), Just root <- [rootOf other]]
           -- The search of 'reduceRewritten' uses each equality in the two
           -- directions. Thus an equality that a given already states, in
           -- either direction, is not derived again. In @matrixMatrix@ of
@@ -244,8 +251,8 @@ proveFromEqualitiesDirect written left right
             | variable@(TcTyVar _) <- vertices,
               let equal =
                     [ (other, proof)
-                    | other <- vertices,
-                      not (isVariable other),
+                    | Just root <- [rootOf variable],
+                      other <- Map.findWithDefault [] root byRoot,
                       Just proof <- [componentProof closedComponents variable other]
                     ]
                   plain = [candidate | candidate@(other, _) <- equal, not (mentionsFamily family other)]
@@ -266,7 +273,7 @@ proveFromEqualitiesDirect written left right
             TcTyVar _ -> True
             _ -> False
       if rounds <= 0 || maybe False (plainVariables `Set.isSubsetOf`) previous
-        then pure (vertices, closed)
+        then pure (vertices, closed, closedComponents, Nothing)
         else do
           -- The reductions of a subterm depend only on the rules and the
           -- subterm. Without meta variables, they are the same for each
@@ -302,39 +309,73 @@ proveFromEqualitiesDirect written left right
           let expanded = List.foldl' addGiven closed reductions
               expandedVertices = Map.elems (Map.unions (map subterms (vertices <> concat [[a, b] | (a, b, _) <- reductions])))
           expandedClosed <- closeWithProjections context expandedVertices expanded
-          case target >>= \(targetLeft, targetRight) -> connectedProof expandedClosed (components expandedClosed) targetLeft targetRight of
-            Just _ -> pure (expandedVertices, expandedClosed)
-            Nothing -> expand context target (rounds - 1) (Just plainVariables) initial expandedVertices expandedClosed
+          let expandedComponents = components expandedClosed
+          case target >>= \(targetLeft, targetRight) -> connectedProof expandedClosed expandedComponents targetLeft targetRight of
+            Just proof -> pure (expandedVertices, expandedClosed, expandedComponents, Just proof)
+            Nothing -> expand context target (rounds - 1) (Just plainVariables) initial expandedVertices expandedClosed expandedComponents
     -- A projection only adds an edge when its two outer types are
     -- connected, and most pairs of vertices never are. Thus the
     -- projections of a pair are made only when the closure connects the
     -- pair, and the closure runs again with them. The result is the same
     -- as with the projections of all pairs, without the cost of each pair.
-    closeWithProjections context graphVertices = go Set.empty []
+    closeWithProjections context graphVertices start = do
+      splitting <- IntSet.fromList . map fst <$> filterM (\(_, ty) -> isApplicationSplit ty ty) (zip [0 :: Int ..] graphVertices)
+      closeWithSplits splitting start
       where
-        numberedVertices = zip [0 :: Int ..] graphVertices
-        go done projections current = do
-          let closed = closeGraph context graphVertices projections current
-              found = components closed
-              rootOf ty = fst <$> Map.lookup (typeShape ty) found
-              groups =
-                Map.elems
-                  ( Map.fromListWith
-                      (flip (<>))
-                      [(root, [(index, ty)]) | (index, ty) <- numberedVertices, Just root <- [rootOf ty]]
-                  )
-              fresh =
-                [ ((leftIndex, rightIndex), (a, b))
-                | group <- groups,
-                  (leftIndex, a) : rest <- List.tails group,
-                  (rightIndex, b) <- rest,
-                  not (Set.member (leftIndex, rightIndex) done)
-                ]
-          if null fresh
-            then pure closed
-            else do
-              new <- concat <$> traverse (projection . snd) fresh
-              go (List.foldl' (flip Set.insert) done (map fst fresh)) (projections <> new) closed
+        closeWithSplits splitting = go Set.empty []
+          where
+            numberedVertices = zip [0 :: Int ..] graphVertices
+            indexed = IntMap.fromList numberedVertices
+            go done projections current = do
+              let closed = closeGraph context graphVertices projections current
+                  found = components closed
+                  rootOf ty = fst <$> Map.lookup (typeShape ty) found
+                  groups =
+                    Map.elems
+                      ( Map.fromListWith
+                          (flip (<>))
+                          [(root, [(index, ty)]) | (index, ty) <- numberedVertices, Just root <- [rootOf ty]]
+                      )
+                  fresh =
+                    [ ((leftIndex, rightIndex), (indexed IntMap.! leftIndex, indexed IntMap.! rightIndex))
+                    | group <- groups,
+                      (leftIndex, rightIndex) <- Set.toAscList (Set.fromList (projectable group)),
+                      not (Set.member (leftIndex, rightIndex) done)
+                    ]
+                  -- The pairs of one component whose projections can add an
+                  -- edge. 'projection' gives nothing for the other pairs.
+                  -- A pair of two applications of one constructor, with
+                  -- connected arguments and the same kind arguments, gives
+                  -- only projections that are connected already. In
+                  -- @matrixMatrix@ of @lapack@, one component has more than
+                  -- a thousand vertices, and almost all pairs are of this
+                  -- type.
+                  projectable group =
+                    let classified = [(index, projectionClass index ty) | (index, ty) <- group]
+                        free = [index | (index, FreeProjection) <- classified]
+                        headed = [index | (index, HeadedProjection {}) <- classified]
+                        byKey = Map.elems (Map.fromListWith (flip (<>)) [(key, [(signature, index)]) | (index, HeadedProjection key signature) <- classified])
+                        arrows = [[(signature, index) | (index, ArrowProjection signature) <- classified]]
+                        crossPairs members =
+                          let buckets = Map.elems (Map.fromListWith (flip (<>)) [(signature, [index]) | (signature, index) <- members])
+                           in [(min a b, max a b) | bucket : rest <- List.tails buckets, a <- bucket, b <- concat rest]
+                     in [(min a b, max a b) | a <- free, b <- free <> headed, a /= b]
+                          <> concatMap crossPairs (byKey <> arrows)
+                  part ty = maybe (Left (typeShape ty)) Right (rootOf ty)
+                  projectionClass index ty
+                    | IntSet.member index splitting = FreeProjection
+                    | otherwise = case ty of
+                        TcAppTy {} -> FreeProjection
+                        TcTyConApp tyCon kindArguments arguments
+                          | null kindArguments || not (null arguments) ->
+                              HeadedProjection (tyCon, length arguments) (map part arguments, map typeShape kindArguments)
+                        TcFunTy argument result -> ArrowProjection (map part [argument, result], [])
+                        _ -> NoProjection
+              if null fresh
+                then pure closed
+                else do
+                  new <- concat <$> traverse (projection . snd) fresh
+                  go (List.foldl' (flip Set.insert) done (map fst fresh)) (projections <> new) closed
     projection (a, b) = case (a, b) of
       -- A family application with extra arguments splits as an
       -- application, as 'isApplicationSplit' tells.
@@ -1252,18 +1293,41 @@ closeGraph context vertices projections = loop
           keyed = IntMap.toList indexed
           wild = [index | (index, vertex) <- keyed, constructorKey vertex == Just Nothing || applicationKey vertex == Just Nothing]
           groups key = Map.elems (Map.fromListWith (<>) [(found, [index]) | (index, vertex) <- keyed, Just (Just found) <- [key vertex]])
-          grouped =
-            [ (min a b, max a b)
-            | group <- groups constructorKey <> groups applicationKey,
-              a : rest <- List.tails group,
-              b <- rest
+          -- A pair of two vertices with one root is known to be connected.
+          -- Thus a group is split into buckets by root, and only pairs of
+          -- different buckets are tested. One edge to an earlier bucket
+          -- is sufficient to connect a bucket. Thus each bucket gets a
+          -- link: the first pair of the link that is congruent adds an
+          -- edge. The link tries the first vertices of the two buckets
+          -- first, and then each pair with an earlier bucket. In
+          -- @matrixMatrix@ of @lapack@, a closure has about 2000 vertices.
+          -- An edge for each congruent pair gave about 70000 edges in one
+          -- round, and each edge needed a walk of the graph.
+          --
+          -- The closure stops when no link adds an edge. Then no pair of
+          -- different buckets is congruent, as when each pair is tested.
+          -- Thus the components are the same.
+          byRoot indices = Map.elems (Map.fromListWith (flip (<>)) [(rootId index, [index]) | index <- indices])
+          bucketLinks buckets = case buckets of
+            (first : _) : _ ->
+              [ (first, start) : [(a, b) | a <- bucket, b <- concat earlier]
+              | (earlier, bucket@(start : _)) <- zip (List.inits buckets) buckets,
+                not (null earlier)
+              ]
+            _ -> []
+          grouped = concatMap (bucketLinks . byRoot) (groups constructorKey <> groups applicationKey)
+          allByRoot = Map.fromListWith (flip (<>)) [(rootId index, [index]) | index <- IntMap.keys indexed]
+          withWild =
+            [ [(a, b) | b <- bucket]
+            | a <- wild,
+              (root, bucket) <- Map.toList allByRoot,
+              root /= rootId a
             ]
-          withWild = [(min a b, max a b) | a <- wild, b <- IntMap.keys indexed, a /= b]
-       in [ (left, right, leftNumber, rightNumber, constructorTest leftConstructor rightConstructor, applicationTest leftConstructor rightConstructor leftApplication rightApplication)
-          | (a, b) <- Set.toAscList (Set.fromList (grouped <> withWild)),
-            let (left, leftNumber, leftConstructor, leftApplication) = indexed IntMap.! a
-                (right, rightNumber, rightConstructor, rightApplication) = indexed IntMap.! b
-          ]
+          candidate (a, b) =
+            let (left, leftNumber, leftConstructor, leftApplication) = indexed IntMap.! min a b
+                (right, rightNumber, rightConstructor, rightApplication) = indexed IntMap.! max a b
+             in (left, right, leftNumber, rightNumber, constructorTest leftConstructor rightConstructor, applicationTest leftConstructor rightConstructor leftApplication rightApplication)
+       in map (map candidate) (grouped <> withWild)
     loop graph =
       case List.foldl' project (List.foldl' extend (False, graph) (pairsOf rootId)) numberedProjections of
         (False, _) -> graph
@@ -1292,14 +1356,15 @@ closeGraph context vertices projections = loop
           | otherwise = case proof outerLeft outerRight of
               Nothing -> (changed, current)
               Just outerProof -> (True, addProof left right (select outerProof) current)
-        extend (changed, current) (left, right, leftNumber, rightNumber, constructorParts, applicationParts)
-          | bothKnownConnected leftNumber rightNumber = (changed, current)
-          | not (maybe False (all maybeConnected) constructorParts || maybe False (all maybeConnected) applicationParts) = (changed, current)
-          | connected found left right = (changed, current)
-          | otherwise =
-              case congruence context proof left right of
-                Nothing -> (changed, current)
-                Just congruent -> (True, addProof left right congruent current)
+        extend (changed, current) link =
+          case listToMaybe (mapMaybe congruentPair link) of
+            Nothing -> (changed, current)
+            Just (left, right, congruent) -> (True, addProof left right congruent current)
+        congruentPair (left, right, leftNumber, rightNumber, constructorParts, applicationParts)
+          | bothKnownConnected leftNumber rightNumber = Nothing
+          | not (maybe False (all maybeConnected) constructorParts || maybe False (all maybeConnected) applicationParts) = Nothing
+          | connected found left right = Nothing
+          | otherwise = (left,right,) <$> congruence context proof left right
 
 -- | Congruence permits equality under a family as well as under a data type.
 -- This rule does not project equality out of a family application.
@@ -1475,3 +1540,18 @@ applyGivenSubst givens ty = foldr applyOne ty givens
         IrredPred constraint -> IrredPred (applyOne equality constraint)
         QuantifiedPred variables antecedents consequent ->
           QuantifiedPred variables (map (applyOnePred equality) antecedents) (applyOnePred equality consequent)
+
+-- | The kind of projection that a vertex can give with another vertex of
+-- its component. See 'closeWithProjections'.
+data ProjectionClass
+  = -- | An application, or a family application that splits as one. It
+    -- can give a projection with each constructor application.
+    FreeProjection
+  | -- | An application of a constructor, by the constructor and the number
+    -- of arguments, with the roots of the arguments and the shapes of the
+    -- kind arguments.
+    HeadedProjection (TyCon, Int) ([Either TypeShape TypeShape], [TypeShape])
+  | -- | A function type, with the roots of its parts.
+    ArrowProjection ([Either TypeShape TypeShape], [TypeShape])
+  | -- | A type that gives no projection.
+    NoProjection

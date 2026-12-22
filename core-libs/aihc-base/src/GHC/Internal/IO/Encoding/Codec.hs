@@ -10,7 +10,7 @@ where
 
 import GHC.Internal.Data.Maybe (Maybe (..))
 import GHC.Internal.IO (IO, throwIO)
-import GHC.IO.Encoding.Types (BufferCodec, TextEncoding (..))
+import GHC.Internal.IO.Encoding.Types (BufferCodec, TextEncoding (..))
 import GHC.Internal.Base (String, (++))
 import GHC.Internal.IO.Types (IOErrorType (..), IOException (..))
 
