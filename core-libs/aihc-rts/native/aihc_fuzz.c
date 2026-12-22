@@ -24,7 +24,9 @@
 
 /* setitimer and siginfo need a POSIX feature level under -std=c11 on
    Linux. */
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
 #define _DEFAULT_SOURCE
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
 #define _DARWIN_C_SOURCE
 
 #include "aihc_runtime.h"
