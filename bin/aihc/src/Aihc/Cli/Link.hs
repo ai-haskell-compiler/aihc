@@ -522,9 +522,9 @@ newtype Lld = Lld
 -- have different LLDs, the identity is that of the LLD on the path. Then a
 -- change of the other LLD does not link the executable again.
 --
--- The Clang of Nix leaves the dynamic linker and the run path to the wrapper
--- of its linker. Thus the LLD must have a wrapper for the same C library.
--- An LLD with no wrapper gives an executable that cannot start on NixOS. See
+-- The Clang of Nix leaves the run path to the wrapper of its linker. Thus the
+-- LLD must have a wrapper for the same C library. An LLD with no wrapper gives
+-- an executable that does not find the shared libraries of Nix. See
 -- 'nixWrapperLibc'.
 --
 -- An argument of a package that selects a linker has priority. A link of
