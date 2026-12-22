@@ -24,7 +24,7 @@ import Aihc.Tc.Deriving.Strategy (checkDerivingStrategy, defaultStockFallback, i
 import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkSurfaceType, defaultKindMetas, freeTypeVars, freshKindMeta, instanceHeadArguments, makeParamEnv, surfaceContextToPreds, takeVisibleArgumentKinds, tcTypeKind, unifyKinds, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkSurfaceType, defaultKindMetas, freeTypeVars, freshKindMeta, instanceHeadArguments, isWildcardContext, makeParamEnv, surfaceContextToPreds, takeVisibleArgumentKinds, tcTypeKind, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Syntax
@@ -442,7 +442,7 @@ checkStandaloneDerivingPlan extensions writtenDecl =
               classKindSubst <- Map.fromList <$> mapM (\tyVar -> (,) (tvUnique tyVar) <$> freshKindMeta) (ciKindTyVars classInfo)
               let classParamKinds = map (applySubst classKindSubst . tvKind) (ciTyVars classInfo)
               checkedHead <- zipWithM (checkSurfaceType tvEnv) headArguments classParamKinds
-              checkedContext <- surfaceContextToPreds tvEnv (standaloneDerivingContext derivingDecl)
+              checkedContext <- surfaceContextToPreds tvEnv (if wildcardContext then [] else standaloneDerivingContext derivingDecl)
               targetKind <- zonkKind (maybe (typeKind kinds) snd (unsnoc classParamKinds))
               familyInstance <- standaloneFamilyInstance checkedHead
               targetFlavor <- case familyInstance of
@@ -464,9 +464,11 @@ checkStandaloneDerivingPlan extensions writtenDecl =
               dataType <- case familyInstance of
                 Just info -> Just . instantiateFamilyInstanceFields info headTypes <$> familyInstanceDataType info
                 Nothing -> standaloneTargetDataType headTypes
-              pure (Just ((mkDerivingPlan kinds classSpan strategy classInfo tyVars headTypes dataType (TcDerivingExplicitContext context) methods) {tcDerivingStockFallback = fallback, tcDerivingStandalone = True}))
+              pure (Just ((mkDerivingPlan kinds classSpan strategy classInfo tyVars headTypes dataType (if wildcardContext then TcDerivingInferContext else TcDerivingExplicitContext context) methods) {tcDerivingStockFallback = fallback, tcDerivingStandalone = True}))
   where
     derivingDecl = bindViaForall writtenDecl
+    -- The context @_ =>@ or @(_) =>@ asks for the inferred context.
+    wildcardContext = isWildcardContext (standaloneDerivingContext derivingDecl)
     implicitParam name = do
       rawTyVar <- freshSkolemTv name
       kind <- freshKindMeta
