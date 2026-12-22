@@ -727,15 +727,20 @@ convertTupleType tvEnv flavor arguments =
 
 -- | A boxed tuple with no expected kind is a pair of types or a tuple of
 -- constraints, as in @type C a = (Eq a, Show a)@. The kinds of the
--- components decide: when each of them is a constraint the tuple is a
--- constraint tuple, and otherwise each component has to be a type.
+-- components decide: when one of them is a constraint the tuple is a
+-- constraint tuple, as in GHC, and each component has to be a constraint.
+-- Otherwise each component has to be a type.
 convertBoxedTupleType :: TvKindEnv -> [Type] -> TcM (TcType, TcType)
 convertBoxedTupleType tvEnv arguments = do
   kinds <- getKinds
   converted <- mapM convertComponent arguments
   componentKinds <- mapM (zonkKind . snd) converted
-  if all (== constraintKind kinds) componentKinds
-    then constraintTupleType (map fst converted)
+  if any (== constraintKind kinds) componentKinds
+    then do
+      -- A component of an open kind is a constraint too, as the
+      -- application of a family whose result kind is not known yet.
+      zipWithM_ (\argument kind -> unifyKindsAt (surfaceTypeSpan argument) (constraintKind kinds) kind) arguments componentKinds
+      constraintTupleType (map fst converted)
     else do
       zipWithM_ (\argument kind -> unifyKindsAt (surfaceTypeSpan argument) (typeKind kinds) kind) arguments componentKinds
       dataTupleType Boxed (map fst converted)
