@@ -21,7 +21,7 @@ Then correct the failures on top of the refactor.
 | `relational-query-HDBC-0.7.2.1` | `unsolved constraint ToSql SqlValue ([Char], [Char])` and 30 more | Template Haskell | `reify` gives `[Char]` for an instance head that says `String` | T7 |
 | `proxied-0.3.2` (part 1) | `kind mismatch: expected Meta, got k` (66 times) | `aihc-base` | `Datatype`, `Constructor` and `Selector` have the parameter kind `Meta`, not `k` | T8 |
 | `proxied-0.3.2` (part 2) | `resolved term missing from type environment: "a"` | tc | A term equation cannot bind the variable of `forall a ->` | T6 |
-| `kind-generics-0.5.0.0` | `kind mismatch: expected j, got k` | tc | A heterogeneous given gives a kind equality that has no evidence | T5, T5b |
+| `kind-generics-0.5.0.0` | `kind mismatch: expected j, got k` | tc | A kind parameter of a GADT result gives no equality at its other positions | T5, T5b |
 | `SciBaseTypes-0.1.1.0` | `unsolved constraint Coercible x (zeroMonoid x)` | tc | The `Coercible` solver does not unwrap a newtype in a given | T3b |
 | `generic-data-surgery-0.3.0.0` | `unsolved constraint Coercible (Lazify (Rep a) x) (Rep a x)` | tc | The `Coercible` solver does not use a given at a partial application | T4 |
 | `type-level-show-0.3.0` | `unsolved constraint SSymbol (ConsSymbol ch t0) ~ SSymbol (ConsSymbol ch "")` | tc | `ConsSymbol` has no improvement rule | T2 |
@@ -200,7 +200,7 @@ GHC rewrites `Lazify (Rep a)` to `Arborify l`, and then `Arborify l` to `Rep a`,
 AIHC uses the `Coercible` given only for a wanted pair that is equal to it.
 The given relates two partial applications. The wanted applies both to `x`.
 
-### 4.5 T5 and T5b: a heterogeneous given gives a kind equality without evidence (kind-generics)
+### 4.5 T5 and T5b: a constructor has no equality for a kind parameter (kind-generics)
 
 ```haskell
 {-# LANGUAGE GADTs, PolyKinds, DataKinds, RankNTypes #-}
@@ -216,12 +216,12 @@ main = pure ()
 
 Error: `could not match k with j`.
 T5 is the same, with `f :: forall j k (a :: k). P' j a -> j -> k` and `f P' x = x`.
-The match on `P'` gives the given `a1 ~ a` with `a1 :: j` and `a :: k`.
-This given is heterogeneous. It also gives the kind equality `j ~ k`.
-GHC gets the evidence of `j ~ k` from the given (`KindCo`).
-AIHC uses such a kind equality only to rewrite kinds, and it has no evidence.
-See `Kind.refineGivenKind` and `Congruence.givenKindProof`.
-Thus the solver cannot use `j ~ k` for a wanted type equality.
+In GHC, `P'` has the equality `j ~ k`, because `k` is a kind parameter of `P'`.
+AIHC gave `k` to the position `j`, and it gave `a` the heterogeneous equality `a1 ~ a`.
+Thus the solver had no given `j ~ k` for a wanted type equality.
+
+This is corrected in `Generate/Decl.rejigIndices`: a kind parameter claims its variable first.
+The package needed more corrections, because a given rewrote kind arguments that must stay as written.
 
 ### 4.6 T6: a term equation cannot bind the variable of `forall a ->` (proxied part 2)
 
@@ -296,7 +296,7 @@ With an implication status, T1 becomes "a contradictory given makes the implicat
 The earlier analysis (December 20) gave the same concept as finding 1.
 The GADT fixes #4403, #4405, #4418 and #4429 each changed the branch heuristics.
 
-### 5.2 One set of canonical givens for all equalities (T3b, T4, T5)
+### 5.2 One set of canonical givens for all equalities (T3b, T4)
 
 AIHC has at least six mechanisms that read given equalities:
 
@@ -311,11 +311,12 @@ AIHC has at least six mechanisms that read given equalities:
 
 Each mechanism sees a different form of the same givens.
 Thus a given that one mechanism understands can be invisible to another mechanism.
-T3b, T4 and T5 are examples:
+T3b and T4 are examples:
 
 - T3b: the `Coercible` graph does not normalize a given edge.
 - T4: the `Coercible` graph does not rewrite under an application.
-- T5: a kind equality is only in the kind rewriter, not in the equality solver.
+
+T5 does not need this set. Its cause was in the constructor type (see section 4.5).
 
 GHC has one inert set of canonical equalities.
 Each canonical equality has a role (nominal or representational) and evidence.
@@ -352,7 +353,7 @@ The December 20 analysis found that the `visibleDependentPred` marks also limit 
 | Table of built-in families | T2 | Small |
 | Visibility flag on the quantifier | T6 | Medium |
 | Levels and an implication tree with a status | T1 | Large |
-| One set of canonical givens, with roles and kind evidence | T3b, T4, T5 | Large |
+| One set of canonical givens, with roles and kind evidence | T3b, T4 | Large |
 
 ## 6. Suggested order
 
@@ -369,7 +370,7 @@ The December 20 analysis found that the `visibleDependentPred` marks also limit 
    Start with nominal equalities: move `Solve/Equality`, `Solve/Dict` and `Kind.refineGivenKind` to it.
    Then add the role, and make `Coercible` a representational equality with evidence.
    Then correct T3b and T4.
-   Then split heterogeneous givens with kind evidence, and correct T5.
+   Then split heterogeneous givens with kind evidence.
    This needs a kind coercion in System FC.
 5. `refactor(tc)`: a visibility flag on `TcForAllTy`.
    Replace the `visibleDependentPred` marks and `checkedSigRequiredPositions`.

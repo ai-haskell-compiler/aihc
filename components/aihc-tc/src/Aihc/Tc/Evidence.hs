@@ -143,8 +143,9 @@ data Coercion
   | -- | Lift through a type constructor. The argument types are the left
     -- side, and they determine the implicit kind arguments. The first list
     -- has one proof for each visible argument. The second list has one
-    -- proof for each implicit kind argument, in the order of the kind
-    -- scheme. An empty second list makes each kind argument reflexive.
+    -- proof for each variable of the kind scheme, in the order of the
+    -- scheme. A visible dependent binder is such a variable too. An empty
+    -- second list makes each kind argument reflexive.
     TyConAppCo !TyCon ![TcType] ![Coercion] ![Coercion]
   | -- | Congruence for a type application.
     AppCo !Coercion !Coercion

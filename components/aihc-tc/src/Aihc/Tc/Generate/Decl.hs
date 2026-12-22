@@ -7977,13 +7977,21 @@ rejigGadtResult declaredResTy writtenResTy =
 -- therefore gets @b :: k2@ rather than @b :: k@, and the kind equality
 -- @k2 ~ k@ joins the index equality @b ~ a@, so a match at two different
 -- kinds still instantiates the constructor.
+--
+-- The kind parameters of the data type come before the positions, as in
+-- GHC. Thus a kind parameter claims its variable first, and each variable
+-- belongs to one kind parameter at most. In @P :: forall k (a :: k). P k a@
+-- for @data P j (a :: k)@, the variable @k@ is the kind parameter. The
+-- position @j@ gets a fresh universal variable and the equality @j ~ k@.
+-- In @E :: forall k (a :: k) (b :: k). E a b@ for @data E (a :: k1) (b ::
+-- k2)@, the variable @k@ is @k1@, and @b@ gets the equality @k2 ~ k@.
 rejigIndices :: [TyVarId] -> [(TyVarId, TcType)] -> TcM ([TyVarId], [Pred])
 rejigIndices initialClaimed indices = do
   -- Read the kind parameters from all claimed indices first. An earlier
   -- index can have a kind that only a later index fixes, as the @[x]@ of
   -- @Zero :: Index (x ': xs) x@ for @data Index :: [x] -> x -> Type@.
   initialKindParams <- foldM claimIndex Map.empty (claimedIndices (map tvUnique initialClaimed) indices)
-  go initialKindParams initialClaimed indices
+  go initialKindParams initialKindParams initialClaimed indices
   where
     claimedIndices _ [] = []
     claimedIndices seen ((param, writtenArg) : rest) =
@@ -7996,9 +8004,25 @@ rejigIndices initialClaimed indices = do
       declaredKind <- zonkKind (tvKind param)
       writtenKind <- zonkKind (tvKind tyVar)
       pure $
-        if fixesKindParam declaredKind writtenKind
+        if fixesKindParam declaredKind writtenKind || sharesKindVariable kindParams declaredKind writtenKind
           then kindParams
           else claimKindParams kindParams declaredKind writtenKind
+
+    -- The kind of the index gives a kind parameter a variable that another
+    -- kind parameter has.
+    sharesKindVariable kindParams declaredKind writtenKind =
+      not (distinctValues (Map.elems (claimKindParams kindParams declaredKind writtenKind)))
+    distinctValues values =
+      let uniques = [tvUnique tyVar | TcTyVar tyVar <- values]
+       in length (nub uniques) == length uniques
+
+    -- A variable index is the universal variable of its position only if
+    -- the variable is not a different kind parameter, and only if the kind
+    -- of the index agrees with the claimed kind parameters.
+    ownsVariable kindOwners param declaredKind tyVar writtenKind =
+      and [owner == tvUnique param | (owner, TcTyVar value) <- Map.toList kindOwners, tvUnique value == tvUnique tyVar]
+        && not (fixesKindParam declaredKind writtenKind)
+        && not (sharesKindVariable kindOwners declaredKind writtenKind)
 
     -- A variable index can fix a kind parameter of the data type to a type
     -- that is not a variable. In @IsNot :: C (m :: Method D 'N)@ for @type
@@ -8013,15 +8037,17 @@ rejigIndices initialClaimed indices = do
         TcTyVar _ -> True
         _ -> False
 
-    go _ _ [] = pure ([], [])
-    go kindParams claimed ((param, writtenArg) : rest) = do
-      fixed <- case writtenArg of
-        TcTyVar tyVar -> fixesKindParam <$> zonkKind (tvKind param) <*> zonkKind (tvKind tyVar)
+    go _ _ _ [] = pure ([], [])
+    go kindOwners kindParams claimed ((param, writtenArg) : rest) = do
+      owned <- case writtenArg of
+        TcTyVar tyVar -> do
+          declaredKind <- zonkKind (tvKind param)
+          ownsVariable kindOwners param declaredKind tyVar <$> zonkKind (tvKind tyVar)
         _ -> pure False
       (universal, predicates, kindParams') <- case writtenArg of
         TcTyVar tyVar
           | tvUnique tyVar `notElem` map tvUnique claimed,
-            not fixed -> do
+            owned -> do
               declaredKind <- zonkKind (tvKind param)
               writtenKind <- zonkKind (tvKind tyVar)
               pure (tyVar, [], claimKindParams kindParams declaredKind writtenKind)
@@ -8042,7 +8068,7 @@ rejigIndices initialClaimed indices = do
       let kindParams''
             | tvUnique universal == tvUnique param = kindParams'
             | otherwise = Map.insert (tvUnique param) (TcTyVar universal) kindParams'
-      (universals, restPredicates) <- go kindParams'' (universal : claimed) rest
+      (universals, restPredicates) <- go kindOwners kindParams'' (universal : claimed) rest
       pure (universal : universals, predicates <> restPredicates)
 
     -- Bind each open meta of a written kind to the part of the declared

@@ -1687,10 +1687,21 @@ unifyKinds :: TcType -> TcType -> TcM ()
 unifyKinds = unifyKindsAt Nothing
 
 -- | Unify two kinds and report a mismatch at the given span.
+--
+-- The given equalities rewrite the two kinds only where the kinds differ.
+-- Thus a meta variable gets the kind as it is written. Under the given @j ~
+-- k@, the kind argument of @P' \@k0 j a@ with @a :: k@ is @k@, not @j@. A
+-- type application in System FC has no kind cast, thus @a@ must have the
+-- kind that the argument gives.
 unifyKindsAt :: Maybe SourceSpan -> TcType -> TcType -> TcM ()
 unifyKindsAt sp expected actual = do
-  expected' <- zonkKind expected >>= refineGivenKind
-  actual' <- zonkKind actual >>= refineGivenKind
+  expected' <- zonkKind expected
+  actual' <- zonkKind actual
+  unifyZonkedKindsAt sp expected' actual'
+
+-- | Unify two zonked kinds. See 'unifyKindsAt'.
+unifyZonkedKindsAt :: Maybe SourceSpan -> TcType -> TcType -> TcM ()
+unifyZonkedKindsAt sp expected' actual' =
   case (expected', actual') of
     -- Two open kinds become one variable, and the unique that survives
     -- decides which settling rule reaches it. A tracked kind meta is one
@@ -1708,14 +1719,12 @@ unifyKindsAt sp expected actual = do
       if leftTracked && not rightTracked
         then bindKindMetaAt sp right expected'
         else bindKindMetaAt sp left actual'
-    (TcMetaTv unique, kind) -> bindKindMetaAt sp unique kind
-    (kind, TcMetaTv unique) -> bindKindMetaAt sp unique kind
+    (TcMetaTv unique, kind) -> kindInScopeOf unique kind >>= bindKindMetaAt sp unique
+    (kind, TcMetaTv unique) -> kindInScopeOf unique kind >>= bindKindMetaAt sp unique
     (TcTyVar left, TcTyVar right)
       | left == right -> pure ()
-    (TcTyVar {}, kind)
-      | isConcreteRuntimeRep kind -> pure ()
-    (kind, TcTyVar {})
-      | isConcreteRuntimeRep kind -> pure ()
+    (TcTyVar {}, _) -> refineOr (if isConcreteRuntimeRep actual' then pure () else differentForms)
+    (_, TcTyVar {}) -> refineOr (if isConcreteRuntimeRep expected' then pure () else differentForms)
     -- The kind arguments unify when both sides have them. A bare
     -- constructor that no use site kinded agrees with every kinding.
     (TcTyConApp left leftKinds leftArguments, TcTyConApp right rightKinds rightArguments)
@@ -1744,20 +1753,42 @@ unifyKindsAt sp expected actual = do
       | leftVar == rightVar -> unifyKindsAt sp leftBody rightBody
     (TcQualTy leftPredicates leftBody, TcQualTy rightPredicates rightBody)
       | leftPredicates == rightPredicates -> unifyKindsAt sp leftBody rightBody
+    _ -> refineOr differentForms
+  where
+    -- Unify the kinds that the given equalities rewrite. If they rewrite
+    -- nothing, do the other action.
+    refineOr otherwiseAction = do
+      refinedExpected <- refineGivenKind expected'
+      refinedActual <- refineGivenKind actual'
+      if refinedExpected /= expected' || refinedActual /= actual'
+        then unifyZonkedKindsAt sp refinedExpected refinedActual
+        else otherwiseAction
+    -- A meta variable of an outer scope cannot have a variable of an inner
+    -- scope in its solution. The given equalities can rewrite such a
+    -- variable to one of the outer scope.
+    kindInScopeOf unique kind = do
+      TcLevel level <- readMetaTvLevel unique
+      escapes <- or <$> mapM (fmap (> level) . readSkolemLevel) (kindVariables kind)
+      if escapes then refineGivenKind kind else pure kind
+    kindVariables kind = case kind of
+      TcTyVar tyVar -> [tyVar]
+      TcTyConApp _ kindArguments arguments -> concatMap kindVariables (kindArguments <> arguments)
+      TcFunTy argument result -> kindVariables argument <> kindVariables result
+      TcAppTy function argument -> kindVariables function <> kindVariables argument
+      _ -> []
     -- A kind can have a type family application, as the @TYPE (Rep a)@ of
     -- @Raw :: forall (a :: Type) -> TYPE (Rep a)@. The equations of the
     -- family rewrite it before the kinds disagree.
-    _ -> do
+    differentForms = do
       reducedExpected <- reduceTypeFamilies expected'
       reducedActual <- reduceTypeFamilies actual'
       if reducedExpected /= expected' || reducedActual /= actual'
         then unifyKindsAt sp reducedExpected reducedActual
         else mismatch
-  where
     mismatch = do
-      expected' <- zonkKind expected >>= refineGivenKind
-      actual' <- zonkKind actual >>= refineGivenKind
-      emitError sp (KindMismatch expected' actual')
+      refinedExpected <- zonkKind expected' >>= refineGivenKind
+      refinedActual <- zonkKind actual' >>= refineGivenKind
+      emitError sp (KindMismatch refinedExpected refinedActual)
     -- Unify @function argument@ with @tyConHead lastArgument@.
     splitApplication function argument tyConHead lastArgument = do
       argumentKind <- tcTypeKind argument >>= zonkKind
@@ -2421,8 +2452,15 @@ tcTypeKind ty =
     TcQualTy _ _ -> typeKind <$> getKinds
     TcAppTy function argument -> tcTypeKind function >>= (`applyArgument` argument)
   where
+    -- A given equality rewrites the kind only when the kind is not a
+    -- function kind. Otherwise the result kind would lose its written
+    -- form: under the given @k ~ j@, the kind @LoT (k -> Type)@ of an
+    -- argument would become @LoT (j -> Type)@.
     applyArgument functionKind argument = do
-      functionKind' <- zonkKind functionKind >>= refineGivenKind
+      zonkedKind <- zonkKind functionKind
+      functionKind' <- case zonkedKind of
+        TcFunTy {} -> pure zonkedKind
+        _ -> refineGivenKind zonkedKind
       case functionKind' of
         -- An argument without a meta variable has a kind without one. If
         -- the parameter kind also has no meta variable, the unification of
