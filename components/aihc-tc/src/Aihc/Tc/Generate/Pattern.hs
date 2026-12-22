@@ -83,8 +83,6 @@ import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, unless, when)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (get, put)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
@@ -573,18 +571,18 @@ checkPatternCore sp pat scrutTy =
         -- os ls s) ~ 'True@ then no longer had the form of the given that
         -- proves it. Only an equality that the unifier cannot solve goes to
         -- the solver.
-        before <- lift get
+        before <- getTcState
         let viewFunctionTy = TcFunTy scrutTy innerTy
         unified <- unifyTypes viewTy viewFunctionTy
         result <- case unified of
           Right () -> do
             bindEvidence (ctEvVar eqCt) (EvCoercion (Refl viewFunctionTy))
             pure EqSolved
-          Left _ -> lift (put before) >> solveEquality eqCt
+          Left _ -> putTcState before >> solveEquality eqCt
         solved <-
           case result of
             EqSolved -> pure True
-            _ -> False <$ lift (put before)
+            _ -> False <$ putTcState before
         -- A signature has its foralls in prenex form. Thus @unF :: F ->
         -- (forall a. a -> a)@ has the type @forall a. F -> a -> a@, and the
         -- view instantiates @a@. GHC keeps the forall in the result, and a
@@ -698,12 +696,12 @@ checkTypeSigPattern sp inner tyAnn scrutTy = do
           }
     equalSigPattern boundTyVars sigTy = do
       eqCt <- wantedEq sp scrutTy sigTy
-      before <- lift get
+      before <- getTcState
       result <- solveEquality eqCt
       solved <-
         case result of
           EqSolved -> pure True
-          _ -> False <$ lift (put before)
+          _ -> False <$ putTcState before
       -- A given can make the two types differ after the solution. In
       -- @Right (a :: x)@ with the scrutinee type @r .! l@ and the given @r
       -- .! l ~ t@, the signature binds @x@ to @t@. The binder then needs a
@@ -1216,11 +1214,11 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
                 -- also prove the equality. That given is not in scope
                 -- yet, thus an equality that is not solved now stays a
                 -- wanted of the pattern, as before.
-                before <- lift get
+                before <- getTcState
                 result <- solveEquality scrutCt
                 case result of
                   EqSolved -> pure []
-                  _ -> [scrutCt] <$ lift (put before)
+                  _ -> [scrutCt] <$ putTcState before
               else pure [scrutCt]
       let Scheme inferred _ _ _ = scheme
           ForAll schemeTyVars _ schemeBody = scheme

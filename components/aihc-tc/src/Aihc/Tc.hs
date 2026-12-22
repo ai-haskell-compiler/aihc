@@ -452,6 +452,7 @@ typecheckModuleSccWithState config st resolved =
             st'
               { tcsDiagnostics = [],
                 tcsMetaSolutions = mempty,
+                tcsMetaSolutionCount = 0,
                 tcsSettledTypes = mempty,
                 tcsKindArgumentsRecords = mempty,
                 tcsTrackedKindMetas = mempty,
@@ -482,6 +483,7 @@ typecheckModuleWithState config st resolved =
             st'
               { tcsDiagnostics = [],
                 tcsMetaSolutions = mempty,
+                tcsMetaSolutionCount = 0,
                 tcsSettledTypes = mempty,
                 tcsKindArgumentsRecords = mempty,
                 tcsTrackedKindMetas = mempty,

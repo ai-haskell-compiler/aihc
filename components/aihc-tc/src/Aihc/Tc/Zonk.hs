@@ -21,12 +21,10 @@ where
 import Aihc.Tc.Constraint (EqProvenance (..), TypeTrace (..))
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..))
 import Aihc.Tc.Kind (defaultKindMetas, kindMentionsMeta, kindNeedsZonkIn, zonkKind)
-import Aihc.Tc.Monad (TcM, TcState (..), getKinds, isLargeType, lookupSettledType, readMetaTv, readMetaTvKind, recordSettledType, writeMetaTv)
+import Aihc.Tc.Monad (TcM, TcState (..), getKinds, getTcState, getsTcState, isLargeType, lookupSettledType, modifyTcState, readMetaTv, readMetaTvKind, recordSettledType, writeMetaTv)
 import Aihc.Tc.Tidy (tidyDiagnostic)
 import Aihc.Tc.Types
 import Control.Monad (when, (>=>))
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (get, gets, modify')
 import Data.IntMap.Strict qualified as IntMap
 import Data.Text qualified as T
 
@@ -56,7 +54,7 @@ zonkImplicitParamPred predicate = do
 -- The zonk then gives the object of the table.
 zonkType :: TcType -> TcM TcType
 zonkType ty = do
-  state <- lift get
+  state <- getTcState
   let large = isLargeType ty
   case if large then lookupSettledType state ty else Nothing of
     Just settled -> pure settled
@@ -109,7 +107,7 @@ rebuildZonkedType ty = case ty of
     case mSol of
       Nothing -> pure ty
       Just sol -> do
-        state <- lift get
+        state <- getTcState
         -- A settled solution needs neither a new type nor another store write.
         if typeNeedsZonkIn state sol
           then do
@@ -128,7 +126,7 @@ rebuildZonkedType ty = case ty of
 -- | Zonk a predicate, giving it back as it is when nothing changes.
 zonkPred :: Pred -> TcM Pred
 zonkPred predicate = do
-  state <- lift get
+  state <- getTcState
   if predNeedsZonkIn state predicate then rebuildZonkedPred predicate else pure predicate
 
 rebuildZonkedPred :: Pred -> TcM Pred
@@ -149,7 +147,7 @@ zonkTyVar tv = do
 -- a module/interface boundary after kind constraints have been solved.
 defaultTypeKinds :: TcType -> TcM TcType
 defaultTypeKinds ty = do
-  state <- lift get
+  state <- getTcState
   if typeNeedsDefaultKindsIn state ty
     then do
       settled <- rebuildDefaultTypeKinds ty
@@ -254,7 +252,7 @@ defaultPredKinds predicate =
 
 defaultTyVarKinds :: TyVarId -> TcM TyVarId
 defaultTyVarKinds tv = do
-  state <- lift get
+  state <- getTcState
   if kindNeedsDefaultIn state (tvKind tv)
     then do
       kind <- defaultKindMetas (tvKind tv) >>= zonkKind
@@ -306,9 +304,9 @@ zonkProvenance provenance = do
 finalizeDiagnostics :: TcM ()
 finalizeDiagnostics = do
   kinds <- getKinds
-  diagnostics <- lift (gets tcsDiagnostics)
+  diagnostics <- getsTcState tcsDiagnostics
   zonked <- mapM zonkDiagnostic diagnostics
-  lift (modify' (\state -> state {tcsDiagnostics = map (tidyDiagnostic kinds) zonked}))
+  modifyTcState (\state -> state {tcsDiagnostics = map (tidyDiagnostic kinds) zonked})
   where
     zonkDiagnostic diagnostic = do
       kind <- zonkErrorKind (diagKind diagnostic)

@@ -140,9 +140,10 @@ data FrontendOptions = FrontendOptions
     frontendCorpus :: !(Maybe FilePath),
     -- | Stop after name resolution.
     frontendResolveOnly :: !Bool,
-    -- | How many times to resolve each package. The time is the minimum.
+    -- | How many times to resolve and to check each package. The time is
+    -- the minimum.
     frontendIterations :: !Int,
-    -- | How many of the slowest units of the resolve phase to print.
+    -- | How many of the slowest units of the last phase to print.
     frontendSlowest :: !Int,
     -- | The target whose headers the preprocessor and CPP see; the host
     -- when not given.
@@ -167,10 +168,15 @@ data PhaseTimes = PhaseTimes
     parseNs :: !Word64,
     resolveNs :: !Word64,
     typecheckNs :: !Word64,
+    -- | The time of the type checker alone. The type check phase also has
+    -- the assembly of the interfaces.
+    checkerNs :: !Word64,
     -- | The bytes that one resolution allocates, or zero without @+RTS -T@.
     resolveBytes :: !Word64,
-    -- | The resolve time of each unit.
-    resolveUnitNs :: ![(Text, Word64)]
+    -- | The bytes that one type check allocates, or zero without @+RTS -T@.
+    typecheckBytes :: !Word64,
+    -- | The time of each unit in the last phase.
+    unitNs :: ![(Text, Word64)]
   }
 
 instance Semigroup PhaseTimes where
@@ -180,12 +186,14 @@ instance Semigroup PhaseTimes where
         parseNs = parseNs left + parseNs right,
         resolveNs = resolveNs left + resolveNs right,
         typecheckNs = typecheckNs left + typecheckNs right,
+        checkerNs = checkerNs left + checkerNs right,
         resolveBytes = resolveBytes left + resolveBytes right,
-        resolveUnitNs = resolveUnitNs left <> resolveUnitNs right
+        typecheckBytes = typecheckBytes left + typecheckBytes right,
+        unitNs = unitNs left <> unitNs right
       }
 
 instance Monoid PhaseTimes where
-  mempty = PhaseTimes 0 0 0 0 0 []
+  mempty = PhaseTimes 0 0 0 0 0 0 0 []
 
 -- | A unit after name resolution: what the units above it import from it
 -- and the resolved modules the type checker takes.
@@ -293,7 +301,7 @@ runFrontend options = do
   when (length roots > 1) $ do
     putStrLn ("total, " <> show (length checked) <> " of " <> show (length roots) <> " packages")
     reportTimes totals
-  forM_ (take (frontendSlowest options) (sortOn (Down . snd) (resolveUnitNs totals))) $ \(label, time) ->
+  forM_ (take (frontendSlowest options) (sortOn (Down . snd) (unitNs totals))) $ \(label, time) ->
     putStrLn (padLeft 12 (renderDuration time) <> "  " <> T.unpack label)
 
 -- | The packages of a corpus directory: the source directory of each
@@ -384,24 +392,22 @@ runPackage options isFlat config jobs headerDirectory dependencies root = do
     let units = sourceModuleUnits (packageName resolvePackage) sources
         dependencyExports = mconcat (map checkedExports dependencies)
     _ <- evaluate dependencyExports
-    runs <- replicateM (max 1 (frontendIterations options)) (measured (resolveUnits jobs resolvePackage dependencyExports units))
-    let resolved = concat (take 1 [result | ((result, _), _, _) <- runs])
-        resolveTime = minimum [time | (_, time, _) <- runs]
-        allocated = minimum [bytes | (_, _, bytes) <- runs]
-        unitTimes = zipWith (\unit times -> (identity <> ":" <> unitLabel unit, minimum times)) units (transpose [times | ((_, times), _, _) <- runs])
-    -- A lazy part of these values keeps all the syntax trees of the package.
-    evaluate (rnf (unitTimes, resolveTime, allocated))
+    let measureUnits = measuredUnits (max 1 (frontendIterations options)) [identity <> ":" <> unitLabel unit | unit <- units]
+    (resolved, resolveTime, resolveAllocated, resolveUnitTimes) <- measureUnits (resolveUnits jobs resolvePackage dependencyExports units)
     reportPhase "resolve" resolveTime (show (length units) <> " " <> plural (length units) "unit")
     stopOnFailure loader [] (concatMap resolvedUnitErrors resolved) []
     -- Type check: every unit, in dependency order, against the interfaces
     -- of what it imports.
     let primIdentity = packagePrimIdentity resolvePackage dependencyExports
-        dependencyTypes = Map.unions (map checkedTypes dependencies)
+        -- Two packages can have a module with the same name, and a module can
+        -- import both with package imports.
+        dependencyTypes = Map.unionsWith (\left right -> mergeTcInterfaces (configMergeCheck config) [left, right]) (map checkedTypes dependencies)
         dependencyInstanceFacts = mergeTcInterfaces (configMergeCheck config) (map checkedInstanceFacts dependencies)
-        dependencyInstanceProviders = Map.unions (map checkedInstanceProviders dependencies)
-    (checked, typecheckTime) <-
-      if frontendResolveOnly options then pure ([], 0) else timed (typecheckUnits jobs config resolvePackage primIdentity dependencyTypes dependencyInstanceFacts dependencyInstanceProviders resolved)
-    unless (frontendResolveOnly options) (reportPhase "typecheck" typecheckTime "")
+        dependencyInstanceProviders = Map.unionsWith Set.union (map checkedInstanceProviders dependencies)
+    _ <- evaluate (rnf (dependencyTypes, dependencyInstanceFacts, dependencyInstanceProviders))
+    (checked, typecheckTime, typecheckAllocated, typecheckUnitTimes) <-
+      if frontendResolveOnly options then pure ([], 0, 0, []) else measureUnits (typecheckUnits jobs config resolvePackage primIdentity dependencyTypes dependencyInstanceFacts dependencyInstanceProviders resolved)
+    unless (frontendResolveOnly options) (reportPhase "typecheck" typecheckTime (checkerTime (sum (map snd typecheckUnitTimes))))
     stopOnFailure loader [] [] [diagnostic | unit <- checked, diagnostic@(_, TcDiagnostic {diagSeverity = TcError}) <- checkedUnitDiagnostics unit]
     let exposedNames = Set.fromList (HackageCabal.collectLibraryExposedModules gpd)
         ownExports =
@@ -432,8 +438,10 @@ runPackage options isFlat config jobs headerDirectory dependencies root = do
             parseNs = parseTime,
             resolveNs = resolveTime,
             typecheckNs = typecheckTime,
-            resolveBytes = allocated,
-            resolveUnitNs = unitTimes
+            checkerNs = sum (map snd typecheckUnitTimes),
+            resolveBytes = resolveAllocated,
+            typecheckBytes = typecheckAllocated,
+            unitNs = if frontendResolveOnly options then resolveUnitTimes else typecheckUnitTimes
           }
       )
 
@@ -492,7 +500,8 @@ resolveUnits jobs resolvePackage dependencyExports units = do
   _ <- runTaskGraph jobs (map task units)
   unzip <$> mapM (atomically . readTMVar . unitResult results) units
 
--- | Type check every unit, each once the units it imports are checked. The
+-- | Type check every unit, each once the units it imports are checked.
+-- The second result is the time of each unit in the type checker. The
 -- interfaces a unit sees are assembled exactly as an install assembles
 -- them: the imported modules' interfaces, the instance closure of the
 -- units below, and the instances of the dependency packages whose modules
@@ -506,7 +515,7 @@ typecheckUnits ::
   TcInterface ->
   Map.Map Text (Set.Set InstanceProvider) ->
   [ResolvedSourceUnit] ->
-  IO [CheckedUnit]
+  IO ([CheckedUnit], [Word64])
 typecheckUnits jobs config resolvePackage primIdentity dependencyTypes dependencyInstanceFacts dependencyInstanceProviders resolvedUnits = do
   let units = map resolvedUnit resolvedUnits
       kinds = primKinds primIdentity
@@ -516,7 +525,7 @@ typecheckUnits jobs config resolvePackage primIdentity dependencyTypes dependenc
   let task resolvedOne =
         let unit = resolvedUnit resolvedOne
          in unitTask TaskTypeCheck unit $ do
-              below <- readBelow results unit
+              below <- map fst <$> readBelow results unit
               let sources = sourceUnitSources unit
                   unitNames = map sourceModuleName sources
                   importedNames = nub (concatMap sourceDependencyNames sources)
@@ -556,14 +565,19 @@ typecheckUnits jobs config resolvePackage primIdentity dependencyTypes dependenc
                         checkedUnitInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownFacts],
                         checkedUnitDiagnostics = diagnostics
                       }
+              -- The time of a unit is the time of the type checker alone. The
+              -- phase also has the assembly of the interfaces.
+              _ <- evaluate importedFacts
+              started <- stageClockNSec
               _ <- evaluate (length diagnostics)
               -- Dependencies already forced their facts. Force only the new
               -- facts, then the strict maps that select and combine them.
               _ <- evaluate (force checkedInterface)
+              ended <- stageClockNSec
               _ <- evaluate checked
-              atomically (putTMVar (unitResult results unit) checked)
+              atomically (putTMVar (unitResult results unit) (checked, ended - started))
   _ <- runTaskGraph jobs (map task resolvedUnits)
-  mapM (atomically . readTMVar . unitResult results) units
+  unzip <$> mapM (atomically . readTMVar . unitResult results) units
 
 -- | One result slot per unit, by unit identity.
 unitResults :: [SourceUnit] -> IO (Map.Map UnitId (TMVar value))
@@ -626,6 +640,24 @@ measured action = do
   after <- allocated
   pure (value, time, after - before)
 
+-- | The part of the type check phase that is the type checker itself.
+checkerTime :: Word64 -> String
+checkerTime time = renderDuration time <> " in the type checker"
+
+-- | Do the work of one phase for the units of a package a number of times.
+-- The result is the results of the units, the minimum time, the minimum
+-- allocation, and the label and the minimum time of each unit.
+measuredUnits :: Int -> [Text] -> IO ([value], [Word64]) -> IO ([value], Word64, Word64, [(Text, Word64)])
+measuredUnits iterations labels action = do
+  runs <- replicateM iterations (measured action)
+  let results = concat (take 1 [result | ((result, _), _, _) <- runs])
+      time = minimum [runTime | (_, runTime, _) <- runs]
+      allocated = minimum [bytes | (_, _, bytes) <- runs]
+      unitTimes = zip labels (map minimum (transpose [times | ((_, times), _, _) <- runs]))
+  -- A lazy part of these values keeps all the syntax trees of the package.
+  evaluate (rnf (time, allocated, unitTimes))
+  pure (results, time, allocated, unitTimes)
+
 reportPhase :: String -> Word64 -> String -> IO ()
 reportPhase phase nanoseconds detail = do
   putStrLn ("  " <> padRight 11 phase <> padLeft 10 (renderDuration nanoseconds) <> (if null detail then "" else "  " <> detail))
@@ -635,8 +667,10 @@ reportTimes :: PhaseTimes -> IO ()
 reportTimes times = do
   reportPhase "preprocess" (preprocessNs times) ""
   reportPhase "parse" (parseNs times) ""
-  reportPhase "resolve" (resolveNs times) (if resolveBytes times == 0 then "" else show (resolveBytes times `div` 1000000) <> " MB allocated")
-  reportPhase "typecheck" (typecheckNs times) ""
+  reportPhase "resolve" (resolveNs times) (allocation (resolveBytes times))
+  reportPhase "typecheck" (typecheckNs times) (checkerTime (checkerNs times) <> "  " <> allocation (typecheckBytes times))
+  where
+    allocation bytes = if bytes == 0 then "" else show (bytes `div` 1000000) <> " MB allocated"
 
 padRight :: Int -> String -> String
 padRight width text = text <> replicate (width - length text) ' '
