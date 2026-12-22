@@ -5083,7 +5083,7 @@ desugarConstructorWrappers = do
 
 -- | The wrapper function of one data constructor. It has the checked type
 -- of the constructor. A use of the constructor in another module calls the
--- wrapper, so the wrapper is public, as each constructor is.
+-- wrapper, so the wrapper is public when the constructor is public.
 desugarConstructorWrapper :: DataConInfo -> ValueM Decl
 desugarConstructorWrapper info = do
   let (package, moduleName') = dciOrigin info
@@ -5097,10 +5097,12 @@ desugarConstructorWrapper info = do
     dictionaries <- mapM freshDictionaryBinder predicates
     body <- constructorWrapperBody constructor info bodyType types (map (ExVar . binderName) dictionaries) Nothing
     wrapperType <- convertCheckedType constructorType
+    env <- gets vsConvertEnv
+    let visibilities = exportedVis env ResolutionNamespaceTerm (dciName info) : map (exportedFieldVis env) (mapMaybe dcfiLabel (dciFields info))
     pure
       ( DeclVal
           ValDecl
-            { valVis = Pub,
+            { valVis = if Pub `elem` visibilities then Pub else Private,
               valInline = InlineDefault,
               valName = constructorWrapperName constructor,
               valType = wrapperType,

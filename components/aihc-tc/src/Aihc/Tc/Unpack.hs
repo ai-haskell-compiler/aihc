@@ -4,6 +4,7 @@
 -- registered. An importer reads the stored layout.
 module Aihc.Tc.Unpack
   ( decideConstructorRepresentations,
+    unpackableConstructor,
   )
 where
 

@@ -100,6 +100,7 @@ module Aihc.Tc
     applySubstRep,
     repHasUnpack,
     repLeaves,
+    unpackableConstructor,
     DataConSourceForm (..),
     dataConArgTypes,
     dataFamilyAxiomKey,
@@ -156,6 +157,7 @@ import Aihc.Tc.Syntax.FromResolved (FromResolved (..))
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes, schemeToType)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Types
+import Aihc.Tc.Unpack (unpackableConstructor)
 import Aihc.Tc.Wiring (mkTcKinds)
 import Aihc.Tc.Zonk (finalizeDiagnostics)
 import Data.List qualified as List

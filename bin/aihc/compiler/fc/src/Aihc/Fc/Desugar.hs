@@ -58,6 +58,7 @@ import Aihc.Tc
     tcModuleDiagnostics,
     tcModuleSuccess,
     typeFamilyAxiomKey,
+    unpackableConstructor,
   )
 import Aihc.Tc.Annotations (TcInstanceAnnotation (..), TcModuleIdentity (..))
 import Aihc.Tc.Env (DataConSourceForm (..), TypeSynonymInfo (..))
@@ -183,7 +184,7 @@ moduleDesugarConfig kinds prim package moduleName' exports =
   DesugarConfig
     { primPackageId = prim,
       desugarKinds = kinds,
-      exportedNames = exportedLocalNames package moduleName' exports,
+      exportedNames = Set.union (compilerVisibleNames moduleName') <$> exportedLocalNames package moduleName' exports,
       runtimeErrorFunctions = noRuntimeErrorFunctions,
       desugarCoverage = Nothing,
       ignoredAssertFunction = Nothing
@@ -194,6 +195,24 @@ moduleDesugarConfig kinds prim package moduleName' exports =
 allPublicDesugarConfig :: TcKinds -> PackageId -> DesugarConfig
 allPublicDesugarConfig kinds prim =
   DesugarConfig {primPackageId = prim, desugarKinds = kinds, exportedNames = Nothing, runtimeErrorFunctions = noRuntimeErrorFunctions, desugarCoverage = Nothing, ignoredAssertFunction = Nothing}
+
+-- | The names of one module that the compiler builds references to on its
+-- own, from whatever module it is desugaring, and that the export list of
+-- the module therefore cannot hide.
+--
+-- @Type.Reflection@ keeps the representation of @TypeRep@ out of its export
+-- list, yet 'Aihc.Fc.Desugar.Value.desugarTypeRepresentation' builds one for
+-- every derived @Typeable@ instance, so the constructor belongs to the
+-- interface of the module whatever the list says. This is the whole of the
+-- set, not an excerpt: every other name that the Typeable and literal
+-- machinery reaches for is one that its own module already exports.
+--
+-- Getting this wrong is quiet. A name that belongs here and is missing
+-- becomes an undefined symbol at link time, not a compiler diagnostic.
+compilerVisibleNames :: Text -> Set (ResolutionNamespace, Text)
+compilerVisibleNames moduleName'
+  | moduleName' `elem` ["Type.Reflection", "Type.Reflection.Internal"] = Set.singleton (ResolutionNamespaceTerm, "TypeRep")
+  | otherwise = Set.empty
 
 data HeaderSource
   = HeaderTerm !(Entity, TypeScheme)
@@ -1094,7 +1113,10 @@ convertFamilyConstructor bindersEnv instanceInfo representationType info = do
             convertType constructorEnv (TcTyCon (dfiiRepresentationTyCon instanceInfo) arguments)
       _ -> Right representationType
   replaced <- replaceResultType (conType declaration) result
-  pure declaration {conType = replaced}
+  -- A module that uses a data instance builds and matches its constructor
+  -- by name, so the constructor stays public, as the tables of the instance
+  -- must be.
+  pure declaration {conVis = Pub, conType = replaced}
 
 lookupBindingType :: (Entity -> Maybe TcBindingResult) -> PackageId -> Text -> Text -> Either String TcType
 lookupBindingType bindings package moduleName' name =
@@ -1157,7 +1179,13 @@ convertDataType env info = do
   let bindersEnv = withTyVars tyVars env
   binders <- mapM (tyVarBinder bindersEnv) tyVars
   result <- convertKind bindersEnv (dtiResultKind info)
-  constructors <- mapM (convertConstructor env) (dtiConstructors info)
+  converted <- mapM (convertConstructor env) (dtiConstructors info)
+  -- A strict field in another module can unpack this constructor, also
+  -- when the export list hides it. That module then builds and matches the
+  -- constructor, so the constructor stays public, as its tables must be.
+  let constructors = case unpackableConstructor info of
+        Just _ -> [constructor {conVis = Pub} | constructor <- converted]
+        Nothing -> converted
   pure
     ( DeclType
         TypeDecl
@@ -1188,14 +1216,28 @@ convertConstructor env info = do
       result
   let constructorType = foldr TyForAll body binders
       (package, moduleName') = dciOrigin info
+      -- A record update in another module rebuilds the constructor and
+      -- names only its fields, so a constructor with an exported field
+      -- selector is public even when the export list hides its name.
+      fieldVisible =
+        or
+          [ exportedFieldVis env label == Pub
+          | Just label <- map dcfiLabel (dciFields info)
+          ]
+      -- Built-in syntax such as @(,)@ or @[]@ has no name that an export
+      -- list could mention, and the compiler references it from any
+      -- module, so it stays public.
+      constructorVis =
+        case dciSourceForm info of
+          SyntaxDataCon -> Pub
+          UnboxedTupleDataCon -> Pub
+          UnboxedSumDataCon {} -> Pub
+          _
+            | fieldVisible -> Pub
+            | otherwise -> exportedVis env ResolutionNamespaceTerm (dciName info)
   pure
     ConDecl
-      { -- A constructor is public, also when the export list hides it.
-        -- Another module can name a hidden constructor in many ways: a
-        -- splice with the result of @reify@, a strict field that unpacks
-        -- the constructor, an update of a record, and a data instance.
-        -- That module needs the info table of the constructor.
-        conVis = Pub,
+      { conVis = constructorVis,
         conName = Name (dciName info) SortDataConstructor (OriginTop package moduleName'),
         conType = constructorType,
         conRepresentation = case dciSourceForm info of

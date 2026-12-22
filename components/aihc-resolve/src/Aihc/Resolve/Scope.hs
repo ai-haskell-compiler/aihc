@@ -75,6 +75,7 @@ module Aihc.Resolve.Scope
     importItemTypeName,
     allTypeMembers,
     fieldSelectorName,
+    isFieldSelectorOf,
     fieldOnlyName,
     lookupFieldOnlyCandidates,
     duplicateFieldSelectors,
@@ -1430,6 +1431,12 @@ lookupFieldOnlyCandidates label scope =
   ]
   where
     prefix = "$fld:" <> label <> ":"
+
+-- | Whether a top-level name is the selector of a duplicate record field
+-- with this label, or of a field without a selector function.
+isFieldSelectorOf :: Text -> Text -> Bool
+isFieldSelectorOf label name =
+  ("$sel:" <> label <> ":") `T.isPrefixOf` name || ("$fld:" <> label <> ":") `T.isPrefixOf` name
 
 -- | The duplicate record fields of a module, each with its selector name.
 -- A label is a duplicate when more than one declaration declares it.
