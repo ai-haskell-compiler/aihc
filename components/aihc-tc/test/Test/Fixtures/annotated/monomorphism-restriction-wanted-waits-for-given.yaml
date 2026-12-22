@@ -1,0 +1,66 @@
+annotated:
+- |-
+  {-# LANGUAGE FlexibleInstances, UndecidableInstances, MultiParamTypeClasses, ScopedTypeVariables, KindSignatures #-}
+  module Test where
+
+  data P n = P
+       │     └─ type: ∀ n. P n
+       └─ type: Type → Type
+
+  class S a
+  └─ class methods:
+
+  class L a n
+  └─ class methods:
+
+  class K a n where
+  └─ class methods: val ∷ ∀ a n. (K a n) ⇒ P n → a
+    val :: P n -> a
+
+  instance (S a, L a n) => K a n where
+  └─ $fKan ∷ ∀ a n. (S a, L a n) ⇒ K a n
+    val = val
+    │     └─ type: P n → a; type-args: a, n; evidence: $fKan @a @n (given S a, given L a n)
+    └─ val ∷ P n → a
+
+  class Q a where
+  └─ class methods: same ∷ ∀ a. (Q a) ⇒ a → a → a
+    same :: a -> a -> a
+
+  f :: forall n a. (Q a, K a n) => P n -> a -> a
+  f p x = same x n
+  │ │ │   └─ type: a → a → a; type-args: a; evidence: given Q a
+  │ │ └─ type: a
+  │ └─ type: P n
+  └─ type: ∀ n a. (Q a, K a n) ⇒ P n → a → a
+    where
+      n = val p
+      │   └─ type: P n → a; type-args: a, n; evidence: given K a n
+      └─ type: a
+extensions: []
+modules:
+- |
+  {-# LANGUAGE FlexibleInstances, UndecidableInstances, MultiParamTypeClasses, ScopedTypeVariables, KindSignatures #-}
+  module Test where
+
+  data P n = P
+
+  class S a
+
+  class L a n
+
+  class K a n where
+    val :: P n -> a
+
+  instance (S a, L a n) => K a n where
+    val = val
+
+  class Q a where
+    same :: a -> a -> a
+
+  f :: forall n a. (Q a, K a n) => P n -> a -> a
+  f p x = same x n
+    where
+      n = val p
+reason: The wanted K a0 n of the restricted binding n waits for the given K a n. The instance of K does not reduce it, as in GHC.
+status: pass

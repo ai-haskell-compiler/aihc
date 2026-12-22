@@ -1,0 +1,69 @@
+annotated:
+- |-
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FunctionalDependencies, FlexibleInstances, GADTs, KindSignatures, PolyKinds, ScopedTypeVariables, TypeApplications, TypeOperators #-}
+  module Test where
+
+  import GHC.Types (Type)
+  data Unit = Unit
+       │      └─ type: ()
+       └─ type: Type
+  data Result a b = Miss a | Hit b
+       │            │        └─ type: ∀ a b. b → Result a b
+       │            └─ type: ∀ a b. a → Result a b
+       └─ type: Type → Type → Type
+  data W (f :: k -> Type) (xs :: [k]) = W
+       └─ type: (k → Type) → [k] → Type └─ type: ∀ k f xs. W f xs
+
+  class C x xs ys | xs x -> ys, xs ys -> x, x ys -> xs where
+  └─ class methods: c ∷ ∀ k0 x xs ys f. (C x xs ys) ⇒ W f xs → Result (W f ys) (f x); fundeps: xs x → ys, xs ys → x, x ys → xs
+    c :: W f xs -> Result (W f ys) (f x)
+
+  instance C x (x ': xs) xs where
+  └─ $fCx:xxsxs ∷ ∀ k0 x xs. () ⇒ C x (': x xs) xs
+    c _ = Miss W
+    │ │   │    └─ type: W f xs; type-args: k0, f, xs
+    │ │   └─ type: W f xs → Result (W f xs) (f x); type-args: W f xs, f x
+    │ └─ type: W f ('GHC.Types.: x xs)
+    └─ c ∷ ∀ f. W f (': x xs) → Result (W f xs) (f x)
+
+  f :: forall x e e' f. C x e e' => (W f e' -> Unit) -> W f e -> Unit
+  f h = go
+  │ └─ type: W f e' → ()
+  └─ type: ∀ k0 x e e' f. (C x e e') ⇒ (W f e' → ()) → W f e → ()
+    where
+      go failure = case c @x failure of
+      │  │         │    └─ type: W f e → Result (W f e') (f x); type-args: k0, x, e, e', f; evidence: given C x e e'
+      │  │         └─ type: ()
+      │  └─ type: W f e
+      └─ type: W f e → ()
+        Hit _ -> Unit
+        │   └─ type: f x
+        └─ type: Result (W f e') (f x)
+        Miss miss -> h miss
+        │    └─ type: W f e'
+        └─ type: Result (W f e') (f x)
+extensions: []
+modules:
+- |
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FunctionalDependencies, FlexibleInstances, GADTs, KindSignatures, PolyKinds, ScopedTypeVariables, TypeApplications, TypeOperators #-}
+  module Test where
+
+  import GHC.Types (Type)
+  data Unit = Unit
+  data Result a b = Miss a | Hit b
+  data W (f :: k -> Type) (xs :: [k]) = W
+
+  class C x xs ys | xs x -> ys, xs ys -> x, x ys -> xs where
+    c :: W f xs -> Result (W f ys) (f x)
+
+  instance C x (x ': xs) xs where
+    c _ = Miss W
+
+  f :: forall x e e' f. C x e e' => (W f e' -> Unit) -> W f e -> Unit
+  f h = go
+    where
+      go failure = case c @x failure of
+        Hit _ -> Unit
+        Miss miss -> h miss
+reason: The scrutinee gives the wanted C x t0 t1 before the context of the local binding gives t0 and t1. The determiner t1 can become e' of the given C x e e', thus the instance must not improve t0 at that time. GHC improves a wanted only when it solves the complete binding, and the given then solves this wanted. Reduced from oops src/Control/Monad/Oops.hs.
+status: pass

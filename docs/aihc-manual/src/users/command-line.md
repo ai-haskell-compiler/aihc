@@ -313,6 +313,24 @@ Give these options in the `ghc-options` field of a component, or in an `OPTIONS_
 The pragma of a module replaces the option of its component.
 If one place has the two options, the last option has the effect.
 
+## Linker
+
+AIHC links an executable through `clang`.
+
+On Linux, AIHC uses LLD if `ld.lld` is on the path.
+With the `clang` wrapper of Nix, the `ld.lld` must be a wrapper for the same C library.
+`llvmPackages.bintools` has this wrapper, and the `lld` package does not.
+If there is no applicable `ld.lld`, `clang` selects its default linker, which is usually GNU ld.
+GNU ld takes approximately five times longer for a large program.
+The two linkers give executables with different bytes, thus the linker is a part of the link stamp.
+The linker does not change the objects or the store.
+
+To select a linker, add `-fuse-ld` to the `ld-options` of the executable or of a library below it.
+For example, `ld-options: -fuse-ld=ld` selects the default linker of `clang`.
+AIHC then does not select LLD.
+
+On macOS and for WebAssembly, AIHC does not select a linker.
+
 ## Store and build root
 
 AIHC keeps installed libraries in a store.

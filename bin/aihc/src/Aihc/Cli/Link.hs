@@ -18,7 +18,7 @@ import Aihc.Cli.Install
     InstallResult (..),
     InstalledPackage (..),
     ModuleCompileConfig (..),
-    archiveDigestPath,
+    archiveIdentityPath,
     archiveHasMembers,
     buildEnvironmentIdentity,
     moduleObjectPaths,
@@ -33,6 +33,7 @@ import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompile
 import Aihc.Wasm (wasip3WorldPath)
 import Aihc.Wasm.Engine qualified as Engine
 import Control.Monad (filterM, forM, forM_, unless, when)
+import Data.ByteString qualified as BS
 import Data.Char (isSpace)
 import Data.List (isPrefixOf, isSuffixOf, nub, sortOn)
 import Data.Map.Strict qualified as Map
@@ -43,16 +44,20 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
 import System.Directory
-  ( copyFile,
+  ( canonicalizePath,
+    copyFile,
     createDirectoryIfMissing,
     doesDirectoryExist,
     doesFileExist,
     findExecutable,
+    getFileSize,
+    getModificationTime,
     listDirectory,
     makeAbsolute,
     removeFile,
   )
 import System.Exit (ExitCode (..))
+import System.Info qualified as System
 import System.Mem (performMajorGC)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 import GHC.Clock (getMonotonicTimeNSec)
@@ -135,9 +140,10 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
       -- have a stamp.
       stamped = not lto && not noLink
       stampPath = buildRoot </> "link.stamp"
+  lld <- if noLink then pure Nothing else preferredLld target (llvmLto target lto) linkArguments
   key <-
     if stamped
-      then linkStampKey compileConfig independence wasmImage output entry otherObjects archivePackages libraries (compiledRuntimeOptions executable)
+      then linkStampKey compileConfig independence wasmImage output entry otherObjects archivePackages libraries lld (compiledRuntimeOptions executable)
       else pure Nothing
   previous <- readLinkStamp stampPath
   outputExists <- doesFileExist output
@@ -182,8 +188,8 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
               let imageObjects = programObjects <> compiledModuleObjects executable <> [entry] <> compiledCObjects executable
                in if target == Wasm32Wasip3
                     then Engine.linkImage output imageObjects archives linkArguments
-                    else linkNativeImage target output libraries imageObjects archives
-            else linkExecutable target output libraries objects archives
+                    else linkNativeImage target output libraries lld imageObjects archives
+            else linkExecutable target output libraries lld objects archives
       finished <- getMonotonicTimeNSec
       -- The native link of a @--lto@ build is where LLVM optimizes the
       -- program, so its time is a step of its own.
@@ -197,15 +203,15 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
       forM_ key (TIO.writeFile stampPath . T.pack)
 
 -- | The key of the link stamp: a digest of every input of the link. The
--- inputs are the compiler and the tools, the options of the link, the
--- bytes of each object, and the identity of each archive. The entry object
--- follows from the options, so its path is in the key and its bytes are
--- not. The identity of a store archive is the name of its package
--- directory, which identifies its content. The identity of a local archive
--- is the digest that its package build recorded. If a local archive has
--- no digest, the link has no key, and it occurs each time.
-linkStampKey :: ModuleCompileConfig -> PositionIndependence -> Bool -> FilePath -> FilePath -> [FilePath] -> [InstalledPackage] -> LinkLibraries -> [Text] -> IO (Maybe String)
-linkStampKey compileConfig independence wasmImage output entry objects archivePackages libraries runtimeOptions = do
+-- inputs are the compiler and the tools, the LLD if the link uses it, the
+-- options of the link, the bytes of each object, and the identity of each
+-- archive. The entry object follows from the options, so its path is in the
+-- key and its bytes are not. The identity of a store archive is the name of
+-- its package directory, which identifies its content. The identity of a
+-- local archive is the one that its package build recorded. If a local
+-- archive has no identity, the link has no key, and it occurs each time.
+linkStampKey :: ModuleCompileConfig -> PositionIndependence -> Bool -> FilePath -> FilePath -> [FilePath] -> [InstalledPackage] -> LinkLibraries -> Maybe Lld -> [Text] -> IO (Maybe String)
+linkStampKey compileConfig independence wasmImage output entry objects archivePackages libraries lld runtimeOptions = do
   let target = compileTarget compileConfig
   environment <- buildEnvironmentIdentity target
   objectDigests <- forM objects $ \object ->
@@ -214,9 +220,9 @@ linkStampKey compileConfig independence wasmImage output entry objects archivePa
     if installedImmutable package
       then pure (Just ("store:" <> T.unpack (installedIdentity package)))
       else do
-        let digestPath = archiveDigestPath (packageRoot package)
-        exists <- doesFileExist digestPath
-        if exists then Just . ("local:" <>) . T.unpack <$> TIO.readFile digestPath else pure Nothing
+        let identityPath = archiveIdentityPath (packageRoot package)
+        exists <- doesFileExist identityPath
+        if exists then Just . ("local:" <>) . T.unpack <$> TIO.readFile identityPath else pure Nothing
   pure $ case sequence archiveIdentities of
     Nothing -> Nothing
     Just identities ->
@@ -224,8 +230,9 @@ linkStampKey compileConfig independence wasmImage output entry objects archivePa
         ( hashChunks
             ( map
                 (TE.encodeUtf8 . T.pack)
-                ( [ "aihc-link-stamp-1",
+                ( [ "aihc-link-stamp-2",
                     environment,
+                    maybe "default linker" lldIdentity lld,
                     renderNativeTarget target,
                     show independence,
                     show wasmImage,
@@ -344,12 +351,15 @@ runLinkExe options = do
   exists <- doesFileExist manifest
   unless exists (ioError (userError ("No link response file at " <> manifest)))
   decoded <- readLinkBundle manifest
-  LinkBundle {linkBundleTarget} <-
+  LinkBundle {linkBundleTarget, linkBundleArguments} <-
     either (ioError . userError . (("Invalid link bundle " <> manifest <> ": ") <>)) pure decoded
   when (linkBundleTarget == Wasm32Wasip3) (ioError (userError "AIHC does not support WASM link bundles"))
   createDirectoryIfMissing True (takeDirectory output)
   (compiler, hostArguments) <- backendCompiler linkBundleTarget
-  result <- readCreateProcessWithExitCode (proc compiler (hostArguments <> ["@link.args", "-o", output])) {cwd = Just bundle} ""
+  -- The bundle does not record the linker, because it depends on the tools
+  -- of the machine that links. A bundle of bitcode has the argument of LTO.
+  lld <- preferredLld linkBundleTarget ("-flto" `elem` linkBundleArguments) linkBundleArguments
+  result <- readCreateProcessWithExitCode (proc compiler (hostArguments <> lldArguments lld <> ["@link.args", "-o", output])) {cwd = Just bundle} ""
   checkToolResult compiler result
 
 -- | Put a package before the packages it depends on.
@@ -437,8 +447,8 @@ data LinkLibraries = LinkLibraries
 -- member search. A program with an input from @cxx-sources@ also links
 -- the C++ standard library of the target. The system libraries of the
 -- packages follow the archives.
-linkExecutable :: NativeTarget -> FilePath -> LinkLibraries -> [FilePath] -> [FilePath] -> IO ()
-linkExecutable Wasm32Wasip3 output LinkLibraries {linkCxxStdLib, linkArguments} objects archives = do
+linkExecutable :: NativeTarget -> FilePath -> LinkLibraries -> Maybe Lld -> [FilePath] -> [FilePath] -> IO ()
+linkExecutable Wasm32Wasip3 output LinkLibraries {linkCxxStdLib, linkArguments} _ objects archives = do
   when linkCxxStdLib (either (ioError . userError) (const (pure ())) (cxxStandardLibraryArguments Wasm32Wasip3))
   sysroot <- wasmSysroot
   world <- wasip3WorldPath
@@ -461,7 +471,7 @@ linkExecutable Wasm32Wasip3 output LinkLibraries {linkCxxStdLib, linkArguments} 
         <> ["-o", output]
     )
   runTool "wasm-tools" ["validate", output]
-linkExecutable target output libraries objects archives = do
+linkExecutable target output libraries preferred objects archives = do
   (compiler, hostArguments) <- backendCompiler target
   arguments <- either (ioError . userError) pure (nativeLinkArguments target libraries (objects <> archives))
   -- The link generates the code of a link-time optimized program in
@@ -471,15 +481,15 @@ linkExecutable target output libraries objects archives = do
   let lto = not (null (linkLtoArguments libraries))
   lld <- if llvmLto target lto then lldReadsBitcodeOf compiler else pure False
   let partitions = llvmLtoPartitionArguments target lto lld
-  runTool compiler (hostArguments <> arguments <> partitions <> ["-o", output])
+  runTool compiler (hostArguments <> lldArguments preferred <> arguments <> partitions <> ["-o", output])
 
 -- | Link the image of a native engine. The image is an executable that has
 -- each member of each archive, and that exports each global symbol. The
 -- native engine of the repl loads code that refers to any symbol of the
 -- packages, and finds the symbol with @dlsym@. Thus the link does not
 -- remove unreachable code, and it does not hide the symbols.
-linkNativeImage :: NativeTarget -> FilePath -> LinkLibraries -> [FilePath] -> [FilePath] -> IO ()
-linkNativeImage target output LinkLibraries {linkCxxStdLib, linkArguments} objects archives = do
+linkNativeImage :: NativeTarget -> FilePath -> LinkLibraries -> Maybe Lld -> [FilePath] -> [FilePath] -> IO ()
+linkNativeImage target output LinkLibraries {linkCxxStdLib, linkArguments} preferred objects archives = do
   (compiler, hostArguments) <- backendCompiler target
   cxxArguments <- if linkCxxStdLib then either (ioError . userError) pure (cxxStandardLibraryArguments target) else pure []
   let apple = target == AppleArm64
@@ -492,7 +502,67 @@ linkNativeImage target output LinkLibraries {linkCxxStdLib, linkArguments} objec
       dynamicLoader
         | apple = []
         | otherwise = ["-ldl"]
-  runTool compiler (hostArguments <> exports <> objects <> wholeArchives <> linkArguments <> ["-lm", "-lpthread"] <> dynamicLoader <> cxxArguments <> ["-o", output])
+  runTool compiler (hostArguments <> lldArguments preferred <> exports <> objects <> wholeArchives <> linkArguments <> ["-lm", "-lpthread"] <> dynamicLoader <> cxxArguments <> ["-o", output])
+
+-- | The LLD that an ELF link uses in place of the default linker of Clang.
+newtype Lld = Lld
+  { -- | The path, the size, and the modification time. The key of the link
+    -- stamp has it, thus a different LLD links the executable again.
+    lldIdentity :: String
+  }
+
+-- | The LLD of an ELF link, when @ld.lld@ is on the path. GNU ld uses one
+-- thread, and it takes five times longer than LLD for a large program.
+--
+-- The build examines only files and does not start a process. A process for
+-- each build would make a build with no change slower.
+--
+-- Clang looks for @ld.lld@ in its own directory before the path. If only
+-- that directory has an LLD, the link uses the default linker. If the two
+-- have different LLDs, the identity is that of the LLD on the path. Then a
+-- change of the other LLD does not link the executable again.
+--
+-- The Clang of Nix leaves the run path to the wrapper of its linker. Thus the
+-- LLD must have a wrapper for the same C library. An LLD with no wrapper gives
+-- an executable that does not find the shared libraries of Nix. See
+-- 'nixWrapperLibc'.
+--
+-- An argument of a package that selects a linker has priority. A link of
+-- bitcode selects its linker with 'lldReadsBitcodeOf'.
+preferredLld :: NativeTarget -> Bool -> [String] -> IO (Maybe Lld)
+preferredLld target bitcode arguments
+  | bitcode || not elf || any selectsLinker arguments = pure Nothing
+  | otherwise = do
+      (compiler, _) <- backendCompiler target
+      clang <- findExecutable compiler
+      lld <- findExecutable "ld.lld"
+      clangLibc <- maybe (pure Nothing) nixWrapperLibc clang
+      lldLibc <- maybe (pure Nothing) nixWrapperLibc lld
+      if clangLibc == lldLibc then mapM identify lld else pure Nothing
+  where
+    elf =
+      case target of
+        LinuxAmd64 -> True
+        Llvm -> System.os /= "darwin"
+        AppleArm64 -> False
+        Wasm32Wasip3 -> False
+    selectsLinker argument = any (`isPrefixOf` argument) ["-fuse-ld", "--ld-path"]
+    identify path = do
+      size <- getFileSize path
+      modified <- getModificationTime path
+      pure (Lld (show (path, size, modified)))
+
+-- | The C library of a tool with a wrapper of Nix. The wrapper records it in
+-- its package. A tool with no wrapper gives 'Nothing'.
+nixWrapperLibc :: FilePath -> IO (Maybe BS.ByteString)
+nixWrapperLibc tool = do
+  path <- canonicalizePath tool
+  let record = takeDirectory (takeDirectory path) </> "nix-support" </> "orig-libc"
+  exists <- doesFileExist record
+  if exists then Just <$> BS.readFile record else pure Nothing
+
+lldArguments :: Maybe Lld -> [String]
+lldArguments = maybe [] (const ["-fuse-ld=lld"])
 
 -- | Whether Clang finds an LLD that can read its bitcode; see
 -- 'lldReadsClangBitcode'. Clang with @-fuse-ld=lld@ runs the @ld.lld@ that

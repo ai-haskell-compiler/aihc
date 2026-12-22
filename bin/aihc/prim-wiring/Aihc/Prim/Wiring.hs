@@ -112,6 +112,7 @@ primTcWiring prim =
       tcWiringTypeLitFamilyModules = typeLitFamilyModules,
       tcWiringTypeErrorFamily = ("GHC.Internal.TypeError", "TypeError"),
       tcWiringHasFieldClass = ("GHC.Internal.Records", "HasField"),
+      tcWiringUnsatisfiableClass = ("GHC.Internal.TypeError", "Unsatisfiable"),
       tcWiringErrorMessageCons = ("Text", "ShowType", ":<>:", ":$$:")
     }
   where

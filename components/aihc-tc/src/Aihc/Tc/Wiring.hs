@@ -130,6 +130,10 @@ data TcWiring = TcWiring
     -- solver gives an instance of this class for a record field. Like the
     -- family above it needs no package.
     tcWiringHasFieldClass :: (Text, Text),
+    -- | The class @Unsatisfiable@, as a module name and a class name. A
+    -- given of this class gives the message of a wanted that has none.
+    -- Like the class above it needs no package.
+    tcWiringUnsatisfiableClass :: (Text, Text),
     -- | The constructors of @ErrorMessage@, in the order @Text@,
     -- @ShowType@, @:<>:@ and @:$$:@, so that a message can be rendered.
     tcWiringErrorMessageCons :: (Text, Text, Text, Text)

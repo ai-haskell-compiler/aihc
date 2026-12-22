@@ -564,6 +564,7 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
                     ]
                in if all (compatibleEquations family equation) blockers then Just (reduced, unmatched) else Nothing
           | tfiiClosed equation,
+            not (variableKindsApart equation patterns),
             couldUnifyAll family patterns arguments,
             couldUnifyAll family (equationKindPatterns equation) (pairedTargetKinds equation),
             maybe True (and . zipWith (couldUnify family) argumentKinds) (traverse kindOf patterns) ->
@@ -628,7 +629,32 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
             Just kinds -> Just kinds
             Nothing
               | any rigidMismatch pairs -> Nothing
-              | otherwise -> Just Map.empty
+              -- The kind of a bare poly-kinded constructor has the variable
+              -- of its declaration, and it can disagree with the kind that
+              -- a type variable gives. In @I (t a) = I t a@ against @b X@
+              -- with @b :: (k -> Type) -> Type@, the kind of @b@ gives the
+              -- kind of @a@, and the kind of the bare @X@ does not. Thus
+              -- the type variables alone give the kinds.
+              | otherwise ->
+                  let reliable = [pair | pair@(_, actual, _) <- pairs, isTyVar actual]
+                   in Just (fromMaybe Map.empty (matchTypes [patternKind | (patternKind, _, _) <- reliable] [actualKind | (_, _, actualKind) <- reliable]))
+    -- An equation whose patterns match is apart from the arguments when
+    -- the kind of one of its variables cannot become the kind of the type
+    -- that the variable matches. In @PARAM k (t m) = t R@ with @t ::
+    -- (Type -> Type) -> Type@, the type @Pair a b@ gives @t@ the type
+    -- @Pair a@ of the kind @Type -> Type@. No substitution makes the two
+    -- kinds equal, so the equation does not block the equations after it,
+    -- as in GHC.
+    variableKindsApart equation patterns =
+      case matchTypes patterns arguments of
+        Nothing -> False
+        Just substitution ->
+          or
+            [ not (couldUnify family (tvKind variable) actualKind)
+            | variable <- tfiiTyVars equation,
+              Just actual <- [Map.lookup (tvUnique variable) substitution],
+              Just actualKind <- [kindOf actual]
+            ]
     rigidMismatch (patternKind, actual, actualKind) =
       (isTyVar actual || closedKind actualKind || typeMentionsMeta actualKind)
         && not (typeMentionsMeta patternKind)

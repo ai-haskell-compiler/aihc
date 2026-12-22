@@ -46,6 +46,9 @@ import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (forM_, unless, void, zipWithM_)
+import Data.List (nubBy)
+import Data.Map.Strict qualified as Map
+import Data.Tuple (swap)
 
 -- | Improve the wanted predicates from the injectivity annotations of the
 -- families they mention, reading them in the light of the givens.
@@ -63,14 +66,34 @@ improveInjectivity givens wanteds = do
 -- | The equalities that the givens state, in both orientations, zonked and
 -- reduced so that they can be compared with the sides of a wanted.
 givenEqualities :: [Pred] -> TcM [(TcType, TcType)]
-givenEqualities givens = concat <$> mapM equality givens
+givenEqualities givens = do
+  stated <- concat <$> mapM equality givens
+  -- A given that gives a rigid variable its type rewrites the other
+  -- givens, and an equality between two applications of one constructor
+  -- gives the equalities of its arguments. With @as ~ a ': rest@ from
+  -- one GADT match and @ConnsOf as ~ x ': xs@ from another, the givens
+  -- also state @Conn a ~ x@.
+  let rewrite = applySubst (Map.fromList [(tvUnique variable, ty) | (TcTyVar variable, ty) <- stated <> map swap stated, not (typeMentionsTyVar variable ty)])
+  rewritten <- mapM (\(left, right) -> (,) <$> normalize (rewrite left) <*> normalize (rewrite right)) stated
+  parts <- concat <$> mapM components rewritten
+  let derived = [pair | pair <- rewritten <> parts, not (any (samePair pair) stated)]
+  pure (concatMap orientations (stated <> derived))
   where
     equality predicate = case predicate of
       EqPred rawLeft rawRight -> do
         left <- normalize rawLeft
         right <- normalize rawRight
-        pure [(left, right), (right, left)]
+        pure [(left, right)]
       _ -> pure []
+    orientations (left, right) = [(left, right), (right, left)]
+    samePair (left, right) (left', right') = sameType left left' && sameType right right'
+    components (left, right) = do
+      children <- decomposeNominalEquality left right
+      case children of
+        Just pairs -> do
+          normalized <- mapM (\(childLeft, childRight) -> (,) <$> normalize childLeft <*> normalize childRight) pairs
+          (normalized <>) . concat <$> mapM components normalized
+        Nothing -> pure []
 
 normalize :: TcType -> TcM TcType
 normalize ty = zonkType ty >>= reduceTypeFamilies >>= unsaturateFamilyApplication
@@ -102,7 +125,14 @@ improveTypes equalities rawLeft rawRight = do
   children <- decomposeNominalEquality left right
   forM_ (concat children) (uncurry (improveTypes equalities))
   where
-    readings ty = ty : [other | (one, other) <- equalities, sameType one ty]
+    -- The givens can equate a side with a family application through a
+    -- chain: with @sorted ~ S hs@ and @F sp ~ sorted@, the type @S hs@
+    -- also reads as @F sp@.
+    readings ty = reachable [ty] [ty]
+    reachable seen [] = reverse seen
+    reachable seen (current : pending) =
+      let next = nubBy sameType [other | (one, other) <- equalities, sameType one current, not (any (sameType other) seen)]
+       in reachable (reverse next <> seen) (pending <> next)
 
 -- | A saturated application of a type family that declares an injectivity
 -- annotation: its constructor, the argument positions the result

@@ -1,0 +1,17 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DuplicateRecordFields #-}
+  module T where
+  data A = A { leading :: A, x :: A }
+  data B = B { leading :: B, y :: B }
+- |
+  {-# LANGUAGE ImportQualifiedPost #-}
+  module Test where
+  import T qualified as A (A (..))
+  import T qualified as B (B (..))
+  f a = a{A.leading = a}
+  g b = b{B.leading = b}
+typechecks: [true, true]
+reason: The data types A and B of one module have the field leading. The qualifier A gives only the selector of A. The record has no known type, thus the name of the selector selects the data type, as in GHC. Reduced from kdl-hs src/KDL/Parser/Internal.hs.
+status: pass

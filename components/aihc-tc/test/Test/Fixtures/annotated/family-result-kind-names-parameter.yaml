@@ -1,0 +1,40 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, DataKinds, PolyKinds #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data Raw
+       └─ type: Type
+  data Sym
+       └─ type: Type
+  data Opt a = None | Some a
+       │       │      └─ type: ∀ a. a → Opt a
+       │       └─ type: ∀ a. Opt a
+       └─ type: Type → Type
+
+  type family Result (tag :: Type) :: k
+              └─ type: Type → k
+  type family Parse (tag :: Type) (str :: Sym) :: Opt (Result tag)
+              └─ type: Type → Sym → Opt (Result tag)
+
+  type instance Result Raw = Sym
+  type instance Parse Raw str = Some str
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, DataKinds, PolyKinds #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data Raw
+  data Sym
+  data Opt a = None | Some a
+
+  type family Result (tag :: Type) :: k
+  type family Parse (tag :: Type) (str :: Sym) :: Opt (Result tag)
+
+  type instance Result Raw = Sym
+  type instance Parse Raw str = Some str
+reason: The result kind of Parse names the parameter tag. Thus tag is a visible dependent binder, as in GHC, and the instance at Raw has the result kind Opt Sym.
+status: pass

@@ -86,7 +86,10 @@ matchOneWith mode = matchOne
       case Map.lookup (tvUnique tv) subst of
         Nothing -> Just (Map.insert (tvUnique tv) target subst)
         Just existing
-          | existing == target -> Just subst
+          -- A second occurrence of a variable must have the same type. A
+          -- bare constructor can have its kind arguments at one occurrence
+          -- only, as the @':@ of a family result against a written @':@.
+          | sameType existing target -> Just subst
           | otherwise -> Nothing
     matchOne subst (TcTyConApp tc kindArgs args, TcTyConApp targetTc targetKindArgs targetArgs)
       | tc == targetTc,

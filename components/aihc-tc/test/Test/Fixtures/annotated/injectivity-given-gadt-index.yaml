@@ -1,0 +1,76 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, TypeFamilyDependencies, DataKinds, KindSignatures, GADTs, TypeOperators, FlexibleContexts #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data HList (a :: [Type]) where
+       └─ type: [Type] → Type
+    HNil :: HList '[]
+    └─ type: ∀ a. (a ~ 'GHC.Types.[]) ⇒ HList a
+    HCons :: x -> HList xs -> HList (x ': xs)
+    └─ type: ∀ a x xs. (a ~ ('GHC.Types.: x xs)) ⇒ x → HList xs → HList a
+
+  class Cn a where
+  └─ class methods: closeConn ∷ ∀ a. (Cn a) ⇒ Conn a → ()
+    type Conn a = (conn :: Type) | conn -> a
+         └─ type: Type → Type
+    closeConn :: Conn a -> ()
+
+  type family ConnsOf (cs :: [Type]) = (conns :: [Type]) | conns -> cs where
+              └─ type: [Type] → [Type]
+    ConnsOf '[] = '[]
+    ConnsOf (c ': cs) = Conn c ': ConnsOf cs
+
+  data U (as :: [Type]) where
+       └─ type: [Type] → Type
+    UNil :: U '[]
+    └─ type: ∀ as. (as ~ 'GHC.Types.[]) ⇒ U as
+    UCons :: Cn a => U as -> U (a ': as)
+    └─ type: ∀ as a as. (as ~ ('GHC.Types.: a as), Cn a) ⇒ U as → U as
+
+  go :: U as -> HList (ConnsOf as) -> ()
+  go UNil HNil = ()
+  │  │    │      └─ type: ()
+  │  │    └─ type: HList (ConnsOf as); type-args: ConnsOf as; evidence: given ConnsOf as ~ '[]
+  │  └─ type: U as; type-args: as; evidence: given as ~ '[]
+  └─ type: ∀ as. U as → HList (ConnsOf as) → ()
+  go (UCons cons) (HCons x y) = case closeConn x of () -> go cons y
+  │   │     │      │     │ │    │    │              │     └─ type: U as → HList (ConnsOf as) → (); type-args: as
+  │   │     │      │     │ │    │    │              └─ type: ()
+  │   │     │      │     │ │    │    └─ type: Conn a → (); type-args: a; evidence: given Cn a
+  │   │     │      │     │ │    └─ type: ()
+  │   │     │      │     │ └─ type: HList xs
+  │   │     │      │     └─ type: x
+  │   │     │      └─ type: x → HList xs → HList (ConnsOf as); type-args: ConnsOf as, x, xs; evidence: given ConnsOf as ~ ': x xs
+  │   │     └─ type: U as
+  │   └─ type: U as → U as; type-args: as, a, as; evidence: given as ~ ': a as, given Cn a
+  └─ type: ∀ as. U as → HList (ConnsOf as) → ()
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, TypeFamilyDependencies, DataKinds, KindSignatures, GADTs, TypeOperators, FlexibleContexts #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data HList (a :: [Type]) where
+    HNil :: HList '[]
+    HCons :: x -> HList xs -> HList (x ': xs)
+
+  class Cn a where
+    type Conn a = (conn :: Type) | conn -> a
+    closeConn :: Conn a -> ()
+
+  type family ConnsOf (cs :: [Type]) = (conns :: [Type]) | conns -> cs where
+    ConnsOf '[] = '[]
+    ConnsOf (c ': cs) = Conn c ': ConnsOf cs
+
+  data U (as :: [Type]) where
+    UNil :: U '[]
+    UCons :: Cn a => U as -> U (a ': as)
+
+  go :: U as -> HList (ConnsOf as) -> ()
+  go UNil HNil = ()
+  go (UCons cons) (HCons x y) = case closeConn x of () -> go cons y
+reason: The match on UCons gives the list as a head and a tail. The match on HCons gives the same for ConnsOf as. Together they give Conn a ~ x, and the injective family Conn then solves Conn t0 ~ x, as in GHC.
+status: pass

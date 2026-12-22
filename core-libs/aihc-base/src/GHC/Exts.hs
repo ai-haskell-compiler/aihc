@@ -49,6 +49,7 @@ module GHC.Exts
     VecElem (..),
     Levity (..),
     Multiplicity (..),
+    FUN,
     UnliftedType,
     LiftedRep,
     UnliftedRep,
@@ -101,7 +102,7 @@ import GHC.Prim qualified as Prim (aihcAddWeakFinalizer#)
 import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcInfoSource#, compareInt#, dataToTagLarge#, dataToTagSmall#, divInt#, newDelayTVar#, stmAbort#, stmActive#, stmBegin#, stmCommit#)
 import GHC.Prim.PtrEq (eqStableName#, reallyUnsafePtrEquality, sameArray#, sameByteArray#, sameSmallArray#, unsafePtrEquality#)
 import GHC.Ptr (FunPtr (..), Ptr (..))
-import GHC.Types (Any, Bool (..), Coercible, Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), SPEC (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#, type (~~))
+import GHC.Types (Any, Bool (..), FUN, Coercible, Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), SPEC (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#, type (~~))
 import GHC.Word (Word (..))
 
 -- | An annotation for the SpecConstr optimization of GHC. aihc has no
