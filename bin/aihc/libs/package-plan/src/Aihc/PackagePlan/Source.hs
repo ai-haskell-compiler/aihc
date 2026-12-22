@@ -1,9 +1,11 @@
+{-# LANGUAGE PatternSynonyms #-}
+
 -- |
 -- Module      : Aihc.PackagePlan.Source
 -- Description : Load and parse one module of a planned package
 --
 -- Reads a source file the way the compiler front end does: BOM stripping,
--- bird-track unliterating, CPP with the emulated GHC's @MIN_VERSION_*@
+-- removal of literate markup, CPP with the emulated GHC's @MIN_VERSION_*@
 -- macros, and parsing with the extensions from the cabal file and the module
 -- header.
 module Aihc.PackagePlan.Source
@@ -22,6 +24,7 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Cpp (DependencyVersions, cabalMacrosHeader, cppMacrosFromOptions, injectSyntheticCppMacros)
 import Aihc.Hackage.Preprocessor (cppSourceExtension)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
+import Aihc.Hackage.Unlit (LayoutChecks (..), LiterateProblem (..), isLiterateFile, unlit)
 import Aihc.PackagePlan.Diagnostic (Diagnostic (..), DiagnosticSourceMap, diagnosticSourceMap)
 import Aihc.Parser (ParserConfig (..), ParserWarning, defaultConfig, parseModuleWithWarnings)
 import Aihc.Parser.Syntax
@@ -35,6 +38,7 @@ import Aihc.Parser.Syntax
     headerLanguageEdition,
     parseExtensionSettingName,
     parseLanguageEdition,
+    pattern SourceSpan,
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
 import Crypto.Hash.SHA256 qualified as SHA256
@@ -170,7 +174,8 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
   -- The suffix of the path that the file is read from decides whether the
   -- literate markup is still in it. A literate preprocessor writes a plain
   -- source, and the file keeps the name of the literate source.
-  let normalized = relativeLinePragmas packageRoot (normalizeSource (HackageCabal.fileInfoPath fileInfo) (TE.decodeUtf8With lenientDecode bytes))
+  let (program, literateDiagnostics) = normalizeSource fileInfo (TE.decodeUtf8With lenientDecode bytes)
+      normalized = relativeLinePragmas packageRoot program
       -- The extensions of the source as it stands, which decide whether CPP
       -- runs on it. A module turns CPP off with @{-# LANGUAGE NoCPP #-}@ the
       -- same way it turns off any other extension the cabal file enabled.
@@ -187,7 +192,7 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
   -- and so is the set.
   let extensions = if cppEnabled then extensionsOf source else normalizedExtensions
       (parseErrs, parserWarnings, modu) = parseInterfaceSourceWithErrors path extensions source
-      parseDiagnostics = map (uncurry (ParseDiagnostic path)) parseErrs
+      parseDiagnostics = literateDiagnostics <> map (uncurry (ParseDiagnostic path)) parseErrs
       sourceLines = diagnosticSourceMap path source
       dependencies = HackageCabal.fileInfoDependencies fileInfo
       deps =
@@ -205,6 +210,14 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
                     <> [ BS8.pack ("build-tools " <> show (sort (HackageCabal.fileInfoBuildTools fileInfo)))
                        | cppEnabled,
                          not (null (HackageCabal.fileInfoBuildTools fileInfo))
+                       ]
+                    -- A build that reports the layout of a literate source
+                    -- must not reuse a build that ignores it. For each
+                    -- other module, the digest is the same as before the
+                    -- field.
+                    <> [ BS8.pack "ignore-layout"
+                       | isLiterateFile (HackageCabal.fileInfoPath fileInfo),
+                         HackageCabal.fileInfoLayoutChecks fileInfo == IgnoreLayout
                        ]
                     -- The choice about assertions changes the System FC
                     -- of the module. Without a choice, the digest is the
@@ -417,32 +430,18 @@ ancestorDirs path =
       | n <- [length parts, length parts - 1 .. 1]
       ]
 
-normalizeSource :: FilePath -> Text -> Text
-normalizeSource path source =
-  let withoutBom = T.dropWhile (== '\xfeff') source
-   in if takeExtension path `elem` [".lhs", ".lhs-boot"]
-        then T.unlines (unlit (T.lines withoutBom))
-        else withoutBom
-
--- | Remove the literate markup of a source, as GHC's unlit does. The code
--- of a literate source is in bird-track lines (@> code@) and in the lines
--- between a @\\begin{code}@ line and a @\\end{code}@ line. A line that
--- starts with @#@ stays as it is, because CPP reads it after this step.
--- Each other line becomes empty, so the line numbers do not change.
-unlit :: [Text] -> [Text]
-unlit = go False
+-- | The program of a source file, and the errors in its literate markup.
+normalizeSource :: HackageCabal.FileInfo -> Text -> (Text, [Diagnostic])
+normalizeSource fileInfo source
+  | isLiterateFile (HackageCabal.fileInfoPath fileInfo) =
+      map problemDiagnostic <$> unlit (HackageCabal.fileInfoLayoutChecks fileInfo) withoutBom
+  | otherwise = (withoutBom, [])
   where
-    go _ [] = []
-    go inCode (line : rest)
-      | inCode && "\\end{code}" `T.isPrefixOf` line = "" : go False rest
-      | inCode = line : go True rest
-      | "\\begin{code}" `T.isPrefixOf` line = "" : go True rest
-      | otherwise = birdLine line : go False rest
-    birdLine line =
-      case T.uncons line of
-        Just ('>', code) -> code
-        Just ('#', _) -> line
-        _ -> ""
+    withoutBom = T.dropWhile (== '\xfeff') source
+    name = HackageCabal.fileInfoName fileInfo
+    problemDiagnostic problem =
+      let line = literateProblemLine problem
+       in ParseDiagnostic name (SourceSpan (T.pack name) line 1 line 1 0 0) (literateProblemMessage problem)
 
 -- | Change the package of each package-qualified import of a boot library
 -- to the standin of that library. A @build-depends@ entry on a boot
