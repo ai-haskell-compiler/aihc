@@ -11,9 +11,13 @@ the compiler. Thus, a fixed AIHC stage 0 with a warm store can build stage 1
 incrementally, and stage 1 already makes the final stage 2 binary. The
 section "Lower the iteration time" gives the details.
 
-The project does not use GHC. If GHC has a profiling or observability feature
-that we need, we port it to AIHC. The section "Observability to port from GHC"
-lists these features.
+The result that counts is the wall time of the stage 2 binary when it compiles
+AIHC at -O1. All stages use -O1 and the native backend.
+
+You can compile AIHC with GHC to find the cause of a performance problem, or
+to make a comparison. A binary from GHC does not give the result of a change.
+The result always comes from an AIHC that AIHC compiled. The section "Use of
+GHC" gives the rules.
 
 All numbers in this document come from an Apple M4 Pro (8 performance cores
 and 4 efficiency cores), at -O1, for apple-arm64, in November and December
@@ -28,15 +32,45 @@ iteration time and a different measurement.
 | --- | --- | --- | --- | --- |
 | Faster algorithm | A faster register allocator. Family axioms sorted once per family (PR #3765, -5.6% allocation). | The work that the compiler does | One incremental build of the compiler by stage 0 | Do it. Prove that the output does not change: the store archives must be byte-identical. |
 | Better optimization | Interface strictness facts (PR #3771, -25% allocation). Local dictionary specialisation (PR #3760, -17%). | The speed of each program that AIHC compiles, and also of AIHC | One incremental build by stage 0 and one self-compile by stage 1 | Do it. Measure the stage 2 binary. Also measure the cost of the new pass. |
-| Runtime system tuning | A larger allocation area (-A64m) | Only the RTS defaults | None | Do not do it. It helps only this benchmark. Correct the code that allocates. |
+| Runtime system tuning | A larger allocation area (-A64m) | Only the RTS defaults | None | Do it only with an argument for all programs. Refer to "Default RTS options". |
 
 Some changes are in two rows. A new optimization pass makes generated code
 faster, but the pass also adds compile work. Measure the net result on the
 self-compile.
 
 A fourth source is the runtime system code, for example the garbage collector
-or the heap lock. A change to that code is a correct improvement. A change to
-its default flags is tuning and is not permitted.
+or the heap lock. A change to that code is a correct improvement.
+
+### Rule for an optimization in -O1
+
+An -O1 pass costs compile time, and it makes the AIHC binary faster.
+Put an optimization in -O1 if, and only if, it decreases the wall time of the
+stage 2 self-compile. This rule also applies to the passes that -O1 has now.
+
+| Cost of the pass | Decrease from the faster binary | Decision |
+| ---: | ---: | --- |
+| 5 s | 10 s | Keep the pass in -O1 |
+| 5 s | 1 s | Remove the pass from -O1 |
+
+To test a pass, remove it from the -O1 plan in stage 1. Then build stage 2 and
+measure the stage 2 self-compile. This number contains the cost and the
+benefit.
+
+### Default RTS options
+
+Do not give special RTS options to AIHC. A measurement also uses the default
+options.
+
+You can propose a new default for all programs, for example a nursery of 8 MiB
+in place of 4 MiB. The PR must give an argument for the new default:
+
+- Give the advantages and the disadvantages.
+- Give the effect on the self-compile and on the programs of the `benchmarks`
+  submodule.
+- Give the effect on the peak memory and on the longest pause.
+- Give the effect on a machine with few cores and on a machine with many cores.
+- Correct the code that allocates too much first. A new default must not hide
+  such a defect.
 
 ## Measurement
 
@@ -58,6 +92,13 @@ Obey these rules for each measurement:
 - Measure the local-package step on a warm store. Set
   `AIHC_COMPILER_IDENTITY` to a fixed value, so that all variants use the same
   dependency store.
+- Set `AIHC_CACHE=off` for each measured build. The build cache can use a
+  remote store, for example R2. A build that reads artifacts from a cache does
+  not measure the compiler.
+- Also set `AIHC_CACHE=off` for each build with a fixed
+  `AIHC_COMPILER_IDENTITY`. The cache keys contain this identity. Two variants
+  with one identity use the same keys, and one variant then reads the
+  artifacts of the other variant from the shared cache.
 - Before you measure, delete all local package directories and the
   executable. If you delete only one directory, the build uses old objects and
   the result is wrong.
@@ -71,8 +112,21 @@ Obey these rules for each measurement:
   passes are forced: see the lines of each FC pass.
 - Do not trust a profile of all functions for small hot functions such as
   `compare`. Confirm with `sample` and with instruction counts.
-- Do not use GHC for a measurement or a profile. If AIHC does not have the
-  tool, add it to AIHC.
+- Do not give a number from a GHC-built compiler as the result of a change.
+
+### Use of GHC
+
+At this time, GHC optimizes better than AIHC. Thus, a GHC-built AIHC is a
+useful reference. Use GHC only for these tasks:
+
+- Find the cause of a performance problem, for example with a cost-centre
+  profile.
+- Compare the two binaries on the same input. If a stage is much slower in the
+  AIHC-built binary, the cause is in the optimizer or in the runtime system.
+  If the stage is slow in both binaries, the cause is in the algorithm.
+
+Confirm each result with an AIHC-built binary. The two compilers optimize
+different code, so a hot function in one binary can be cold in the other.
 
 ### The -O2 link benchmark
 
@@ -261,8 +315,9 @@ cost. Priority 1 tools give the largest gain for the smallest work.
 ## Observability to port from GHC
 
 Earlier sessions used GHC-built compilers for caller attribution and
-per-closure counts, because AIHC did not have these tools. We do not use GHC.
-Thus, AIHC must get each GHC feature below that we need. Priority 1 features
+per-closure counts, because AIHC did not have these tools. A GHC-built
+compiler does not show the cost of the code that AIHC makes. Thus, AIHC must
+get each GHC feature below that we need. Priority 1 features
 block optimization work now.
 
 | Priority | GHC feature | What it shows | AIHC now | Port |
@@ -291,7 +346,9 @@ AIHC profilers failed on that workload.
   byte-identical.
 - [ ] For an optimization, give the cost of the new pass and the net result.
 - [ ] Give the change in executable size.
-- [ ] Do not change RTS default flags to get the result.
+- [ ] For a new -O1 pass, show that the stage 2 self-compile is faster.
+- [ ] For a new RTS default, give the argument that "Default RTS options"
+  asks for.
 - [ ] Correct the optimizer, not the library code that is slow. A change in
   the caller only hides the defect.
 - [ ] Write each idea that you measured and rejected in the PR, with its
@@ -304,7 +361,5 @@ AIHC profilers failed on that workload.
   (step 7) is worth its complexity.
 - How well does the fast tier predict the full tier? Measure 5 to 10 past
   optimization PRs in both tiers.
-- Must the workload be the local step at -O1, or the local step at -O0? The
-  -O0 run is shorter, but it has less optimizer work.
 - Which machine is the reference: the M4 Pro or a Linux build server? The
   efficiency cores of the M4 Pro add noise to wall time.
