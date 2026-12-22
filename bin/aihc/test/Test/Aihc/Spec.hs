@@ -258,6 +258,7 @@ tests =
                        testCase "core-libs versions match the emulated GHC release" test_coreLibsMatchRelease,
                        testCase "selects Cabal source dirs by target architecture" (test_installArchSourceDirs primStore),
                        testCase "builds a Hackage release above a local package in place" (test_installHackageAboveLocal primStore),
+                       testCase "waits for a package that compiles below a store package" (test_installBelowStorePackage coreStore),
                        testCase "applies the warning flags to stored warnings and compiles no module again" (test_installStoredWarnings coreStore),
                        -- This one installs aihc-prim into an empty store on purpose: it is
                        -- the test that covers the install the seed store performs.
@@ -3798,6 +3799,60 @@ test_installHackageAboveLocal getStore = do
     plan <- planInstall reporter options
     result <- installPlanned reporter options id plan {planOrigin = PlanHackage}
     assertBool ("the release builds under the build root: " <> installStorePath result) ((buildRoot <> "/") `isPrefixOf` installStorePath result)
+
+-- | The store has @upper@, but not @lower@, which is below @upper@. The
+-- remote build cache can give such a store. The install takes @upper@ from
+-- the store and compiles @lower@ and @root@. The module of @root@ imports
+-- only @upper@, but the type of its value is in @lower@. Thus the type check
+-- of @root@ must wait for @lower@. Before, it did not wait, and the install
+-- stopped because @lower@ had no type facts. The three modules of @lower@
+-- compile one after the other, so the check of @root@ was always first.
+test_installBelowStorePackage :: IO SeedStore -> Assertion
+test_installBelowStorePackage getStore =
+  withSandbox getStore "aihc-install-below-store-package" $ \sandbox -> do
+    store <- sandboxStore sandbox "store"
+    let workspace = sandboxRoot sandbox </> "workspace"
+        targetStore = store </> nativeTargetStoreDirectory buildHostTarget
+        writePackage name dependencies modules = do
+          let directory = workspace </> name
+          createDirectoryIfMissing True directory
+          writeFile
+            (directory </> (name <> ".cabal"))
+            ( unlines
+                [ "cabal-version: 3.0",
+                  "name: " <> name,
+                  "version: 1.0.0",
+                  "build-type: Simple",
+                  "library",
+                  "  exposed-modules: " <> unwords (map fst modules),
+                  "  hs-source-dirs: .",
+                  "  build-depends: base" <> concatMap (", " <>) dependencies,
+                  "  default-language: Haskell2010"
+                ]
+            )
+          forM_ modules $ \(moduleName, body) ->
+            writeFile (directory </> (moduleName <> ".hs")) (unlines (("module " <> moduleName <> " where") : body))
+        options =
+          (InstallOptions (workspace </> "root") (Just store) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions)
+            { installImmutable = True,
+              installWorkspace = Just workspace
+            }
+        removeEntry name = do
+          entries <- filter ((name <> "-1.0.0-") `isPrefixOf`) <$> listDirectory targetStore
+          assertEqual ("store entries of " <> name) 1 (length entries)
+          forM_ entries (removeDirectoryRecursive . (targetStore </>))
+    writePackage
+      "lower"
+      []
+      [ ("First", ["newtype First = First Int deriving (Show)"]),
+        ("Second", ["import First", "newtype Second = Second First deriving (Show)"]),
+        ("Third", ["import Second", "newtype Third = Third Second deriving (Show)"])
+      ]
+    writePackage "upper" ["lower"] [("Upper", ["import First", "import Second", "import Third", "upper :: Third", "upper = Third (Second (First 7))"])]
+    writePackage "root" ["upper"] [("Root", ["import Upper", "root :: String", "root = show upper"])]
+    void (install options)
+    mapM_ removeEntry ["lower", "root"]
+    void (install options)
 
 test_installArchSourceDirs :: IO SeedStore -> Assertion
 test_installArchSourceDirs getStore = do
