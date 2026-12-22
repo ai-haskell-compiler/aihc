@@ -15,11 +15,13 @@ module Aihc.Fc.TypeOf
     typeOf,
     exprType,
     exprTypeWith,
+    exprTypeUnreduced,
     caseResultType,
     unfoldType,
     representationFromKind,
     repOf,
     viewForAll,
+    viewForAllUnreduced,
     viewFun,
     foreignTypeBody,
     foreignArgumentTypes,
@@ -1565,7 +1567,29 @@ exprType = exprTypeWith Map.empty
 
 -- | Get a checked FC expression type after a type substitution.
 exprTypeWith :: Map Name Type -> TypeEnv -> Expr -> Maybe Type
-exprTypeWith substitution env expression =
+exprTypeWith = exprTypeVia viewForAll
+
+-- | Get a type that is equal to the type of 'exprType', but that can keep
+-- synonyms and family applications that 'exprType' reduces.
+--
+-- 'exprType' reduces the full type of a function at each of its type
+-- arguments. A test of the type, such as the test for a lifted type, does
+-- not need that. Do not put this type in the program: use 'exprType' for
+-- that, so that the form of the type does not change.
+exprTypeUnreduced :: TypeEnv -> Expr -> Maybe Type
+exprTypeUnreduced = exprTypeVia viewForAllUnreduced Map.empty
+
+-- | 'viewForAll' that reduces a type only when it is not a quantified type
+-- already.
+viewForAllUnreduced :: TypeEnv -> Type -> Maybe (Binder, Type)
+viewForAllUnreduced env ty =
+  case ty of
+    TyForAll binder body -> Just (binder, body)
+    _ -> viewForAll env ty
+
+-- | 'exprTypeWith' with the given view of a quantified type.
+exprTypeVia :: (TypeEnv -> Type -> Maybe (Binder, Type)) -> Map Name Type -> TypeEnv -> Expr -> Maybe Type
+exprTypeVia quantified substitution env expression =
   case expression of
     ExVar name -> onType <$> (lookupBinderType env name <|> lookupHeaderType env name)
     ExLit _ ty -> Just (onType ty)
@@ -1575,22 +1599,22 @@ exprTypeWith substitution env expression =
       pure result
     ExTyApp function argument -> do
       functionType <- go function
-      (binder, body) <- viewForAll env functionType
+      (binder, body) <- quantified env functionType
       pure (substType (binderName binder) (onType argument) body)
     ExLam binder body -> do
       let named = onBinder binder
           inner = extendBinder env named
-      result <- exprTypeWith substitution inner body
+      result <- exprTypeVia quantified substitution inner body
       r1 <- repOf inner (binderType named)
       r2 <- repOf inner result
       pure (TyFun r1 r2 (binderType named) result)
     ExTyLam binder body ->
       let named = onBinder binder
           scoped = Map.delete (binderName binder) substitution
-       in TyForAll named <$> exprTypeWith scoped (extendBinder env named) body
-    ExLet binding body -> exprTypeWith substitution (extendBinder env (onBinder (bindBinder binding))) body
-    ExRec bindings body -> exprTypeWith substitution (List.foldl' extendBinder env (map (onBinder . bindBinder) bindings)) body
-    ExCase _ binder alternatives -> caseResultTypeWith substitution env binder alternatives
+       in TyForAll named <$> exprTypeVia quantified scoped (extendBinder env named) body
+    ExLet binding body -> exprTypeVia quantified substitution (extendBinder env (onBinder (bindBinder binding))) body
+    ExRec bindings body -> exprTypeVia quantified substitution (List.foldl' extendBinder env (map (onBinder . bindBinder) bindings)) body
+    ExCase _ binder alternatives -> caseResultTypeVia quantified substitution env binder alternatives
     ExAbsurd _ result -> Just (onType result)
     ExCast _ coercion -> onType . snd <$> coercionEndpoints env coercion
     ExCoercion coercion -> do
@@ -1602,9 +1626,9 @@ exprTypeWith substitution env expression =
   where
     onType = substTypes substitution
     onBinder binder = binder {binderType = onType (binderType binder)}
-    go = exprTypeWith substitution env
+    go = exprTypeVia quantified substitution env
     instantiate ty argument = do
-      (binder, body) <- viewForAll env ty
+      (binder, body) <- quantified env ty
       pure (substType (binderName binder) (onType argument) body)
     apply ty _ = do
       (_, _, _, result) <- viewFun env ty
@@ -1613,10 +1637,10 @@ exprTypeWith substitution env expression =
 -- | Get a case result type from its first alternative.
 -- Alternative type variables must not occur free in the result type.
 caseResultType :: TypeEnv -> Maybe Binder -> NE.NonEmpty Alt -> Maybe Type
-caseResultType = caseResultTypeWith Map.empty
+caseResultType = caseResultTypeVia viewForAll Map.empty
 
-caseResultTypeWith :: Map Name Type -> TypeEnv -> Maybe Binder -> NE.NonEmpty Alt -> Maybe Type
-caseResultTypeWith substitution env binder alternatives = do
+caseResultTypeVia :: (TypeEnv -> Type -> Maybe (Binder, Type)) -> Map Name Type -> TypeEnv -> Maybe Binder -> NE.NonEmpty Alt -> Maybe Type
+caseResultTypeVia quantified substitution env binder alternatives = do
   let first = NE.head alternatives
       onBinder current named = named {binderType = substTypes current (binderType named)}
       caseEnv = foldl extendBinder env (onBinder substitution <$> binder)
@@ -1624,7 +1648,7 @@ caseResultTypeWith substitution env binder alternatives = do
         (Map.delete (binderName named) current, extendBinder scopedEnv (onBinder current named))
       (scoped, typeEnv) = List.foldl' bindType (substitution, caseEnv) (altTypeBinders first)
       inner = List.foldl' extendBinder typeEnv (map (onBinder scoped) (altBinders first))
-  result <- exprTypeWith scoped inner (altRhs first)
+  result <- exprTypeVia quantified scoped inner (altRhs first)
   -- The type of the alternative can name an existential of the
   -- alternative only in a family argument, as @E (SRBase ('SRBV x w))@.
   -- Its reduced type @E ('BV w)@ is then a correct result type outside

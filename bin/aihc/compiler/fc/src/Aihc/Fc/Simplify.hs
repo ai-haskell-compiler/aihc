@@ -98,11 +98,11 @@ import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
 import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
-import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder)
+import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedExpr, isLiftedRepresentation, isLiftedType, isStrictBinder)
 import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
+import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, exprTypeUnreduced, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewForAllUnreduced, viewFun)
 import Aihc.Fc.Views (Arg, castedSpine, collectSpine, exprMentions, exprMentionsAny, exprValueNames, exprValueNamesIn, functionArity, isConstructorName, maxLocalUnique)
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
@@ -2090,7 +2090,7 @@ constructorArgumentsReady types = all ready
     ready argument =
       case argument of
         Left _ -> True
-        Right value -> isAtom value || maybe False (isLiftedType types) (exprType types value)
+        Right value -> isAtom value || isLiftedExpr types value == Just True
     isAtom value =
       case fst (peelCasts value) of
         ExVar _ -> True
@@ -2732,7 +2732,7 @@ lazyOccurrence env0 name = go env0 False
     -- counts as lazy.
     liftedArgument env argument
       | isTrivial argument = False
-      | otherwise = maybe True (isLiftedType env) (exprType env argument)
+      | otherwise = fromMaybe True (isLiftedExpr env argument)
 
 -- | Whether a name is a field of a constructor application that a let
 -- binds.
@@ -3937,7 +3937,7 @@ effectfulArgument env arg =
   case arg of
     Right value ->
       not (copiable env value)
-        && maybe False (not . isLiftedType (spEnv env)) (exprType (spEnv env) value)
+        && isLiftedExpr (spEnv env) value == Just False
         && isNothing (safePrimitiveCall (spEnv env) value)
     Left _ -> False
 
@@ -4154,7 +4154,7 @@ floatStrictArgument env headExpr args =
   case headExpr of
     ExVar name
       | any (either (const False) isChain) args,
-        Just headType <- exprType (spEnv env) headExpr,
+        Just headType <- exprTypeUnreduced (spEnv env) headExpr,
         Just evaluated <- evaluatedArguments name headType,
         (before, (_, Right argument) : after) <- break (\(strict, arg) -> either (const False) isChain arg && strict) (zip evaluated args),
         all (\(strict, arg) -> either (const True) (\value -> isTrivial value || isValue env value) arg || not strict) before -> do
@@ -4189,21 +4189,16 @@ floatStrictArgument env headExpr args =
               _ -> []
       pure (withFields (zip types (go types demands)) fields)
     -- The type of each value argument, and 'Nothing' for a type argument.
+    -- Only the representations of these types are read.
     argumentTypes ty remaining =
       case remaining of
         [] -> Just []
         Left argument : rest -> do
-          (binder, inner) <- quantified ty
+          (binder, inner) <- viewForAllUnreduced (spEnv env) ty
           (Nothing :) <$> argumentTypes (substType (binderName binder) argument inner) rest
         Right _ : rest -> do
           (_, _, argument, result) <- viewFun (spEnv env) ty
           (Just argument :) <$> argumentTypes result rest
-    -- Only the representation of an argument type is read, so the body of
-    -- a quantified type needs no reduction here.
-    quantified ty =
-      case ty of
-        TyForAll binder inner -> Just (binder, inner)
-        _ -> viewForAll (spEnv env) ty
 
 -- | Whether an argument type has a known representation that is not
 -- lifted. A representation variable can stand for a lifted one.
@@ -4374,7 +4369,7 @@ selectionCase env expr =
     ExCase {} ->
       cheapValueWords env expr == Just 0
         && all constantLeaf (caseLeaves expr)
-        && maybe False (isLiftedType (spEnv env)) (exprType (spEnv env) expr)
+        && isLiftedExpr (spEnv env) expr == Just True
     _ -> False
   where
     caseLeaves value =
@@ -4491,7 +4486,7 @@ cheapValueWords env expr =
       | isTrivial value = Just 0
       | otherwise = cheapValueWords env value
     unliftedOperand operand
-      | isTrivial operand = maybe False (not . isLiftedType (spEnv env)) (exprType (spEnv env) operand)
+      | isTrivial operand = isLiftedExpr (spEnv env) operand == Just False
       | otherwise = isJust (safePrimitiveCall (spEnv env) operand)
 
 -- | The library 'build' of the program: the value @build@ of
@@ -7435,7 +7430,7 @@ discardableScrutinee :: TypeEnv -> Expr -> Bool
 discardableScrutinee env scrutinee =
   case scrutinee of
     ExLit {} -> True
-    ExVar {} -> maybe False (not . isLiftedType env) (exprType env scrutinee)
+    ExVar {} -> isLiftedExpr env scrutinee == Just False
     _ -> isJust (safePrimitiveCall env scrutinee)
 
 -- | Merge the alternatives of a case that have the same right-hand side,
@@ -7916,7 +7911,7 @@ hasLazyWorkField env expr =
 lazyWorkField :: Simpl -> Expr -> Bool
 lazyWorkField env field =
   not (isCheapValue (spArity (spFixed env)) field)
-    && maybe False (isLiftedType (spEnv env)) (exprType (spEnv env) field)
+    && isLiftedExpr (spEnv env) field == Just True
 
 -- | Bind the lifted fields of a lazy constructor application that do work
 -- to lazy lets in front of it:
@@ -7975,7 +7970,7 @@ forcedFirst env0 name = go env0
     -- A let binder in front of the scrutinee is in the type environment
     -- of the walk, so a scrutinee that names it has a known type.
     safeScrutinee env scrutinee
-      | isTrivial scrutinee = maybe False (not . isLiftedType env) (exprType env scrutinee)
+      | isTrivial scrutinee = isLiftedExpr env scrutinee == Just False
       | otherwise = isJust (safePrimitiveCall env scrutinee)
 
 -- | The unlifted result type of a primitive call that is safe to run
@@ -8024,7 +8019,7 @@ unliftedValue evaluation env expr =
   where
     operand argument = isTrivial argument || isJust (unliftedValue evaluation env argument)
     unliftedOperand argument
-      | isTrivial argument = maybe False (not . isLiftedType env) (exprType env argument)
+      | isTrivial argument = isLiftedExpr env argument == Just False
       | otherwise = isJust (unliftedValue evaluation env argument)
     selection alternative =
       case alternative of
@@ -8813,7 +8808,7 @@ pureSelection env expr =
     _ -> False
   where
     safeScrutinee scrutinee
-      | isTrivial scrutinee = maybe False (not . isLiftedType env) (exprType env scrutinee)
+      | isTrivial scrutinee = isLiftedExpr env scrutinee == Just False
       | otherwise = isJust (safePrimitiveCall env scrutinee)
     selection alternative =
       case alternative of
