@@ -4362,6 +4362,8 @@ parseSource warn headerDir root versions fileInfo = do
   bytes <- BS.readFile (HackageCabal.fileInfoPath fileInfo)
   ParsedInterfaceFile
     { parsedFilePath = path,
+      parsedFileModuleName = headerName,
+      parsedFileImports = importDecls,
       parsedFileModule = modu,
       parsedFileParseDiagnostics = parseDiagnostics,
       parsedFileParserWarnings = parserWarnings,
@@ -4379,7 +4381,7 @@ parseSource warn headerDir root versions fileInfo = do
   -- the language edition and the module's own pragmas folded into one set.
   -- Name resolution and the type checker take that set as data, so neither
   -- reads the pragmas again.
-  let name = fromMaybe "Main" (moduleName modu)
+  let name = fromMaybe "Main" headerName
       -- The second parse starts from the text that the first parse read.
       -- The suspended parse keeps that text, so the source does not also
       -- keep the bytes of the file.
@@ -4394,8 +4396,8 @@ parseSource warn headerDir root versions fileInfo = do
       forceParserWarnings = evaluate (foldr seq () parserWarnings)
   -- The header fields are forced in full. A lazy tail would keep the tree
   -- after the resolve task took it.
-  imports <- evaluate (force [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu])
-  sourceImports <- evaluate (force [importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, isJust (importDeclSourcePragma importDecl)])
+  imports <- evaluate (force [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- importDecls])
+  sourceImports <- evaluate (force [importDeclModule importDecl | importDecl <- importDecls, isJust (importDeclSourcePragma importDecl)])
   boot <- bootFileInfo root fileInfo >>= traverse (parseBoot warn headerDir root versions name)
   bootDiagnostics <- evaluate (force (foldMap snd boot))
   -- GHC reads the OPTIONS_GHC pragmas before CPP, because CPP can put
@@ -4467,7 +4469,7 @@ parseBoot :: (String -> IO ()) -> FilePath -> FilePath -> DependencyVersions -> 
 parseBoot warn headerDir root versions name fileInfo = do
   bytes <- BS.readFile (HackageCabal.fileInfoPath fileInfo)
   ParsedInterfaceFile
-    { parsedFileModule = modu,
+    { parsedFileImports = importDecls,
       parsedFileParseDiagnostics = parseDiagnostics,
       parsedFileCppDiagnostics = cppDiagnostics,
       parsedFileExtensions = extensions,
@@ -4478,8 +4480,8 @@ parseBoot warn headerDir root versions name fileInfo = do
   mapM_ (warn . renderHumanDiagnostic) cppWarnings
   unless (null cppErrors) $
     ioError (userError ("Preprocess failed:\n" <> concatMap renderHumanDiagnostic cppErrors))
-  let imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu]
-      sourceImports = [importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, isJust (importDeclSourcePragma importDecl)]
+  let imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- importDecls]
+      sourceImports = [importDeclModule importDecl | importDecl <- importDecls, isJust (importDeclSourcePragma importDecl)]
       implicitPrelude = [(Nothing, "Prelude") | ImplicitPrelude `elem` extensions]
   boot <-
     evaluate

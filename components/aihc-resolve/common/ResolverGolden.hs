@@ -19,8 +19,8 @@ import Aihc.Parser
   ( ParserConfig (..),
     defaultConfig,
     formatParseErrors,
-    parseModule,
   )
+import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Syntax
   ( Extension,
     LanguageEdition (Haskell2010Edition),

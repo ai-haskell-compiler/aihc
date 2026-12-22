@@ -20,8 +20,8 @@ where
 import Aihc.Parser
   ( ParserConfig (..),
     defaultConfig,
-    parseModule,
   )
+import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
     LanguageEdition (Haskell2010Edition, Haskell98Edition),
