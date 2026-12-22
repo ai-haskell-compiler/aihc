@@ -4987,7 +4987,7 @@ unused name = not . occurs
 -- A coercion variable has an equality type. Nearly all binders have
 -- another type, and the function then does not walk the expression.
 usedInCoercion :: TypeEnv -> Binder -> Expr -> Bool
-usedInCoercion env binder body = canBeEquality env (binderType binder) && go body
+usedInCoercion env binder scope = canBeEquality env (binderType binder) && go scope
   where
     name = binderName binder
     go expr =
