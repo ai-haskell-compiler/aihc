@@ -16,6 +16,7 @@ module Aihc.Fc.Wired
     unboxedTupleArity,
     unboxedTupleDecl,
     maxUnboxedTupleArity,
+    passTypeNames,
   )
 where
 
@@ -80,6 +81,25 @@ liftedRepName package =
 unliftedRepName :: PackageId -> Name
 unliftedRepName package =
   wiredGhcTypes package "UnliftedRep" SortSynonym
+
+-- | The types and the constructors that a pass can put into a program that
+-- does not name them. An example is the larger unboxed tuple that a pass
+-- makes from two tuples. The pass first asks if the environment knows the
+-- name.
+--
+-- A unit keeps the facts of these names from the interfaces that it
+-- reads. A pass that asks for a name that is not here gets no fact from
+-- the interfaces, unless the unit reaches the name in a different way.
+passTypeNames :: PackageId -> [Name]
+passTypeNames package =
+  [Name text SortTypeConstructor (OriginTop package "GHC.Prim") | text <- ["Int#", "Word#"]]
+    <> [wiredGhcTypes package text SortDataConstructor | text <- ["IntRep", "WordRep", "BoxedRep", "Lifted", "TupleRep", ":", "[]"]]
+    <> [wiredGhcTypes package "Type" SortSynonym, liftedRepName package, unliftedRepName package]
+    <> [typeConstructor package, functionArrowConstructor package, runtimeRepConstructor package, levityConstructor package]
+    <> [ wiredGhcTypes package ("Tuple" <> T.pack (show arity) <> "#") sort
+       | arity <- [2 .. maxUnboxedTupleArity],
+         sort <- [SortTypeConstructor, SortDataConstructor]
+       ]
 
 -- | The largest unboxed tuple that @GHC.Types@ declares.
 maxUnboxedTupleArity :: Int

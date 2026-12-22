@@ -78,6 +78,7 @@ import Aihc.Fc.Size (exprSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv (..), typeEnvFromProgram, typeEnvFromPrograms)
 import Aihc.Fc.Views (exprValueNames)
+import Aihc.Fc.Wired (passTypeNames)
 import Aihc.Resolve (PackageId)
 import Data.IntSet qualified as IntSet
 import Data.List (partition, sortOn)
@@ -543,7 +544,7 @@ data InterfaceReach = InterfaceReach
 --
 -- The passes also ask for the facts of types and constructors. These
 -- start from the imports of the program and from the bodies and the rules
--- that can come in. One interface can name a type family while only a
+-- that can come in, and from 'passTypeNames'. One interface can name a type family while only a
 -- different interface has an equation of it, so the names come from all
 -- the interfaces together.
 interfaceReach :: PackageId -> [Program] -> InterfaceSearch -> InterfaceReach
@@ -560,7 +561,7 @@ interfaceReach primPackage interfaces search0 = InterfaceReach values names
       case nameOrigin name of
         OriginTop {} -> True
         OriginLocal {} -> False
-    names = reachedNames env (Set.unions [values, searchImported search0, declarationNames])
+    names = reachedNames env (Set.unions [values, searchImported search0, declarationNames, Set.fromList (passTypeNames primPackage)])
     declarationNames = foldMap (declReferencesWithEquality env) [decl | interface <- interfaces, decl <- programDecls interface, inReach values decl]
     -- A later program replaces the facts of an earlier one, and the first
     -- interface must give the facts of a name.
