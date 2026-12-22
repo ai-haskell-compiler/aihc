@@ -377,7 +377,8 @@ solveNormalizedDictWith kindContext visited givens ct
     -- The kinds of type variables count too, as in 'kindMentionsMeta'.
     mentionsAnyMeta predicate = kindMentionsMeta (TcQualTy [predicate] TcArrowTy)
 
-    solveClass className args' givens' = do
+    solveClass className rawArgs givens' = do
+      args' <- improveUnsatisfiable className rawArgs givens'
       coercibleClass <- isCoercibleClass className
       withDictClass <- (className ==) <$> wiredTyConIdentity tcWiringWithDictTyCon
       hasFieldClass <- (`isHasFieldClass` className) <$> getWiring
@@ -486,6 +487,22 @@ solveNormalizedDictWith kindContext visited givens ct
         Nothing -> pure (DictStuck ct)
 
     classArguments info arguments = Map.fromList (zip (map tvUnique (ciTyVars info)) arguments)
+
+    -- A wanted @Unsatisfiable msg@ with an unknown message, as the call
+    -- @unsatisfiable@ gives, takes the message of the innermost given of
+    -- the class. GHC solves each wanted in the scope of such a given.
+    improveUnsatisfiable className args zonkedGivens = do
+      unsatisfiableClass <- (`isUnsatisfiableClass` className) <$> getWiring
+      case args of
+        [message@TcMetaTv {}] | unsatisfiableClass -> do
+          outerGivens <- mapM zonkGivenPred =<< getGivenPredicates
+          closure <- superClassClosure (outerGivens <> zonkedGivens)
+          case reverse [given | ClassPred givenClass [given] <- closure, givenClass == className] of
+            given : _ -> do
+              deferred <- unifyDeferring (ctLoc ct) (ctOrigin ct) message given
+              if null deferred then mapM zonkType args else pure args
+            [] -> pure args
+        _ -> pure args
 
     givenDict visited' zonkedGivens className args =
       firstGivenOrSuperclass visited' (ClassPred className args) zonkedGivens
@@ -2014,6 +2031,14 @@ isHasFieldClass wiring tyCon =
   (tyConModuleName tyCon, tyConName tyCon) == tcWiringHasFieldClass wiring
     && tyConNamespace tyCon == ResolutionNamespaceType
     && tyConArity tyCon == 3
+
+-- | True for the class @Unsatisfiable@ of the wiring. See 'isHasFieldClass'
+-- for the rule that identifies it.
+isUnsatisfiableClass :: TcWiring -> TyCon -> Bool
+isUnsatisfiableClass wiring tyCon =
+  (tyConModuleName tyCon, tyConName tyCon) == tcWiringUnsatisfiableClass wiring
+    && tyConNamespace tyCon == ResolutionNamespaceType
+    && tyConArity tyCon == 1
 
 -- | Solve @HasField x r a@ for a field of a record type, as GHC does.
 --
