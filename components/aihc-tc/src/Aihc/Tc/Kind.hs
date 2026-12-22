@@ -57,6 +57,7 @@ module Aihc.Tc.Kind
     surfaceTypeSpan,
     zonkKind,
     kindNeedsZonkIn,
+    anyKindNeedsZonkIn,
     expandTcTypeSynonyms,
     kindMentionsMeta,
   )
@@ -2116,42 +2117,50 @@ zonkKind kind = do
 -- | Whether 'rebuildZonkedKind' would change anything in a kind: a solved
 -- meta-variable, a type synonym to expand, or an application that
 -- 'mkAppTy' normalises. The two walk the same shapes.
+--
+-- The functions are at the top level, and they take the state as an
+-- argument. Local functions would be new closures at each call.
 kindNeedsZonkIn :: TcKinds -> TcState -> TcType -> Bool
-kindNeedsZonkIn kinds state = goKind
-  where
-    goKind kind =
-      case kind of
-        TcArrowTy -> False
-        TcTyLit {} -> False
-        TcMetaTv (Unique key) -> IntMap.member key (tcsMetaSolutions state)
-        TcTyVar tyVar -> goKind (tvKind tyVar)
-        -- Most kinds are 'Type'. It needs no lookup of its constructor.
-        KType -> False
-        TcTyConApp tyCon kindArguments arguments
-          | not (isPlainKindTyCon kinds tyCon),
-            Just synonym <- kindSynonymIn state tyCon,
-            Just {} <- tsiBody synonym,
-            length arguments >= length (tsiParams synonym) ->
-              True
-          | otherwise -> any goKind kindArguments || any goKind arguments
-        TcKindedTyCon _ kindArguments -> any goKind kindArguments
-        TcFunTy argument result -> goKind argument || goKind result
-        TcForAllTy tyVar body -> goKind (tvKind tyVar) || goKind body
-        TcQualTy predicates body -> any goPred predicates || goKind body
-        TcAppTy function argument -> normalises function || goKind function || goKind argument
-    -- The shapes 'mkAppTy' rewrites rather than rebuilds.
-    normalises function = case function of
-      TcTyCon {} -> True
-      TcAppTy TcArrowTy _ -> True
-      _ -> False
-    goPred predicate =
-      case predicate of
-        ClassPredApp _ classKindArguments arguments -> any goKind (classKindArguments <> arguments)
-        EqPred left right -> goKind left || goKind right
-        IParamPred _ payload -> goKind payload
-        IrredPred constraint -> goKind constraint
-        QuantifiedPred variables antecedents consequent ->
-          any (goKind . tvKind) variables || any goPred antecedents || goPred consequent
+kindNeedsZonkIn kinds state kind =
+  case kind of
+    TcArrowTy -> False
+    TcTyLit {} -> False
+    TcMetaTv (Unique key) -> IntMap.member key (tcsMetaSolutions state)
+    TcTyVar tyVar -> kindNeedsZonkIn kinds state (tvKind tyVar)
+    -- Most kinds are 'Type'. It needs no lookup of its constructor.
+    KType -> False
+    TcTyConApp tyCon kindArguments arguments
+      | not (isPlainKindTyCon kinds tyCon),
+        Just synonym <- kindSynonymIn state tyCon,
+        Just {} <- tsiBody synonym,
+        length arguments >= length (tsiParams synonym) ->
+          True
+      | otherwise -> anyKindNeedsZonkIn kinds state kindArguments || anyKindNeedsZonkIn kinds state arguments
+    TcKindedTyCon _ kindArguments -> anyKindNeedsZonkIn kinds state kindArguments
+    TcFunTy argument result -> kindNeedsZonkIn kinds state argument || kindNeedsZonkIn kinds state result
+    TcForAllTy tyVar body -> kindNeedsZonkIn kinds state (tvKind tyVar) || kindNeedsZonkIn kinds state body
+    TcQualTy predicates body -> any (kindPredNeedsZonkIn kinds state) predicates || kindNeedsZonkIn kinds state body
+    -- The first two shapes are those that 'mkAppTy' rewrites.
+    TcAppTy TcTyCon {} _ -> True
+    TcAppTy (TcAppTy TcArrowTy _) _ -> True
+    TcAppTy function argument -> kindNeedsZonkIn kinds state function || kindNeedsZonkIn kinds state argument
+
+-- | Whether one kind of a list needs a zonk. See 'kindNeedsZonkIn'.
+anyKindNeedsZonkIn :: TcKinds -> TcState -> [TcType] -> Bool
+anyKindNeedsZonkIn kinds state list =
+  case list of
+    [] -> False
+    kind : rest -> kindNeedsZonkIn kinds state kind || anyKindNeedsZonkIn kinds state rest
+
+kindPredNeedsZonkIn :: TcKinds -> TcState -> Pred -> Bool
+kindPredNeedsZonkIn kinds state predicate =
+  case predicate of
+    ClassPredApp _ classKindArguments arguments -> anyKindNeedsZonkIn kinds state classKindArguments || anyKindNeedsZonkIn kinds state arguments
+    EqPred left right -> kindNeedsZonkIn kinds state left || kindNeedsZonkIn kinds state right
+    IParamPred _ payload -> kindNeedsZonkIn kinds state payload
+    IrredPred constraint -> kindNeedsZonkIn kinds state constraint
+    QuantifiedPred variables antecedents consequent ->
+      any (kindNeedsZonkIn kinds state . tvKind) variables || any (kindPredNeedsZonkIn kinds state) antecedents || kindPredNeedsZonkIn kinds state consequent
 
 -- | The kind variables of a synonym at one use, from the kinds of its
 -- arguments. The body keeps the kind arguments of its poly-kinded
