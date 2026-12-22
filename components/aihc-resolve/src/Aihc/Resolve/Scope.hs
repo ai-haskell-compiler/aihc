@@ -2090,7 +2090,11 @@ mergeScopes conflicts left right =
       scopeTermConflicts = conflicts (scopeTerms left) (scopeTermConflicts left) (scopeTerms right) (scopeTermConflicts right),
       scopeTypeConflicts = conflicts (scopeTypes left) (scopeTypeConflicts left) (scopeTypes right) (scopeTypeConflicts right),
       scopeConstructors = Map.unionWithKey sameTypeConstructors (scopeConstructors left) (scopeConstructors right),
-      scopeRecordFields = scopeRecordFields left `Map.union` scopeRecordFields right,
+      -- Two imports can give different fields of one constructor. The
+      -- module @module B (T, f) where@ gives only the field @f@ of the
+      -- constructor of @T@, and the module that declares @T@ gives all
+      -- fields. A record wildcard binds the fields of the two imports.
+      scopeRecordFields = Map.unionWith (\leftFields rightFields -> List.nub (leftFields <> rightFields)) (scopeRecordFields left) (scopeRecordFields right),
       scopeMethods = scopeMethods left `Map.union` scopeMethods right,
       scopeAssociatedTypes = scopeAssociatedTypes left `Map.union` scopeAssociatedTypes right,
       scopeFixities = scopeFixities left `Map.union` scopeFixities right,
