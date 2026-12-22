@@ -170,6 +170,8 @@ module Aihc.Tc.Monad
     isFailedDict,
     isFailedGivenProof,
     recordFailedGivenProof,
+    lookupGivenRewrites,
+    recordGivenRewrites,
     recordFailedDict,
     clearFailedDicts,
     recordReductionOverflow,
@@ -773,6 +775,10 @@ data TcState = TcState
     -- of each given equality, then the two sides of the wanted, all
     -- zonked. See 'isFailedGivenProof'.
     tcsFailedGivenProofs :: !(Set (Exact [TcType])),
+    -- | The rewrites of 'Aihc.Tc.Solve.Equality.givenRewrites' in the
+    -- current declaration, by the givens. No key has meta variables. See
+    -- 'lookupGivenRewrites'.
+    tcsGivenRewrites :: !(Map (Exact [Pred]) [(TcType, TcType)]),
     -- | Solutions for meta (unification) variables.
     tcsMetaSolutions :: !(IntMap TcType),
     -- | The number of entries in 'tcsMetaSolutions'. See
@@ -909,6 +915,7 @@ initTcState =
       tcsKindArgumentsRecords = Map.empty,
       tcsFailedDicts = Set.empty,
       tcsFailedGivenProofs = Set.empty,
+      tcsGivenRewrites = Map.empty,
       tcsMetaSolutions = IntMap.empty,
       tcsMetaSolutionCount = 0,
       tcsTrackedKindMetas = IntSet.empty,
@@ -1143,10 +1150,10 @@ reductionOverflowed predicate = getsTcState ((predicate `elem`) . tcsReductionOv
 
 -- | Give the next declaration the full fuel of functional dependency
 -- improvements, and forget a reduction overflow, the solved
--- dictionaries, the given reductions, and the failed given proofs of an
--- earlier declaration.
+-- dictionaries, the given reductions, the failed given proofs, and the
+-- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTcState (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTcState (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1293,6 +1300,20 @@ isFailedGivenProof key = getsTcState (Set.member (Exact key) . tcsFailedGivenPro
 recordFailedGivenProof :: [TcType] -> TcM ()
 recordFailedGivenProof key =
   modifyTcState (\s -> s {tcsFailedGivenProofs = Set.insert (Exact key) (tcsFailedGivenProofs s)})
+
+-- | The rewrites that an earlier call found for the same givens in the
+-- current declaration. The solver tries each wanted with the givens of
+-- its scope, and the rewrites of the givens are the same for each wanted.
+-- In @matrixMatrix@ of @lapack@, the solver made the rewrites of the same
+-- 84 given equalities more than 2000 times. The givens of a key have no
+-- meta variables, thus a later solution cannot change the rewrites.
+lookupGivenRewrites :: [Pred] -> TcM (Maybe [(TcType, TcType)])
+lookupGivenRewrites givens = getsTcState (Map.lookup (Exact givens) . tcsGivenRewrites)
+
+-- | Record a result for 'lookupGivenRewrites'.
+recordGivenRewrites :: [Pred] -> [(TcType, TcType)] -> TcM ()
+recordGivenRewrites givens rewrites =
+  modifyTcState (\s -> s {tcsGivenRewrites = Map.insert (Exact givens) rewrites (tcsGivenRewrites s)})
 
 -- | Forget all failed class wanteds.
 clearFailedDicts :: TcM ()
