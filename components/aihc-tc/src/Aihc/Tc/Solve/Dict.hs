@@ -36,7 +36,7 @@ import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercible
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
-import Aihc.Tc.Solve.Family (irreduciblePred, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
+import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassClosure)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchKinds)
@@ -1769,8 +1769,8 @@ givenRewriteRuleSets givens = do
         TcFunTy {} -> True
         _ -> False
     orient (left, right, proof) = do
-      leftIsFamily <- isTypeFamilyApplication left
-      rightIsFamily <- isTypeFamilyApplication right
+      leftIsFamily <- isFamilyHeadedApplication left
+      rightIsFamily <- isFamilyHeadedApplication right
       pure $ case (leftIsFamily, rightIsFamily) of
         (True, False) -> ([(left, right, proof)], skolemRule right left (Sym proof), [])
         (False, True) -> ([(right, left, Sym proof)], skolemRule left right proof, [])
