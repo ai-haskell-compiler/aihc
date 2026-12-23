@@ -92,12 +92,16 @@ restrictProgramWith available keep program =
 -- pass that copies a body from the interface of another module can bring
 -- a name that the program did not use before. This function finds such
 -- names.
-missingImports :: PackageId -> Program -> Set Name
-missingImports primPackage program = Set.filter (not . known) roots
+--
+-- The caller gives the declarations that can have such a name. A
+-- declaration that the pass did not change cannot have one, and the walk
+-- of it would find nothing.
+missingImports :: PackageId -> Program -> [Decl] -> Set Name
+missingImports primPackage program changed = Set.filter (not . known) roots
   where
     known = isDeclaredOrImported program
     walks = topWalksWithEquality (equalityRepNames primPackage)
-    roots = foldl' (declRefs walks) Set.empty (programDecls program)
+    roots = foldl' (declRefs walks) Set.empty changed
 
 -- | Whether a program declares a name or has an import for it.
 isDeclaredOrImported :: Program -> Name -> Bool

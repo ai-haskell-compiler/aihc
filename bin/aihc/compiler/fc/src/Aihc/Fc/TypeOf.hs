@@ -590,14 +590,17 @@ repOf env ty = do
 
 extendBinder :: TypeEnv -> Binder -> TypeEnv
 extendBinder env binder =
-  env {teBinders = Map.insert (binderName binder) (binderType binder) (teBinders env)}
+  let !binders = Map.insert (binderName binder) (binderType binder) (teBinders env)
+   in env {teBinders = binders}
 
 -- | Put binders in scope with one new environment.
 extendBinders :: TypeEnv -> [Binder] -> TypeEnv
 extendBinders env binders =
   case binders of
     [] -> env
-    _ -> env {teBinders = List.foldl' (\scope binder -> Map.insert (binderName binder) (binderType binder) scope) (teBinders env) binders}
+    _ ->
+      let !scope' = List.foldl' (\scope binder -> Map.insert (binderName binder) (binderType binder) scope) (teBinders env) binders
+       in env {teBinders = scope'}
 
 substType :: Name -> Type -> Type -> Type
 substType target replacement = go
