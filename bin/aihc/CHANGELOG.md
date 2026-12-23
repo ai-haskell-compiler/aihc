@@ -5,7 +5,7 @@
 New features:
 
 - Add the command `aihc fuzz`, a coverage-guided fuzzer for Haskell programs.
-  The Cabal flag `fuzz` removes the command from the executable.
+  The Cabal flag `fuzz` controls the command. If you set the flag to false, the executable does not contain it.
 - Add the prototype command `aihc flatten`.
   It writes the library of a package as plain Haskell, after its preprocessors and its Template Haskell splices.
   The result is correct only for the target, the dependency versions, and the flags of the build.
