@@ -1,0 +1,55 @@
+annotated:
+- |-
+  {-# LANGUAGE StandaloneDeriving, DerivingVia, PartialTypeSignatures #-}
+  module Test where
+
+  class C a where
+  └─ class methods: op ∷ ∀ a. (C a) ⇒ a → ()
+    op :: a -> ()
+
+  newtype W a = W a
+          │     └─ type: ∀ a. a → W a
+          └─ type: Type → Type
+
+  instance C a => C (W a) where
+  └─ $fCWa ∷ ∀ a. (C a) ⇒ C (W a)
+    op (W x) = op x
+    │   │ │    └─ type: a → (); type-args: a; evidence: given C a
+    │   │ └─ type: a
+    │   └─ type: W a
+    └─ op ∷ W a → ()
+
+  newtype N a = N a
+          │     └─ type: ∀ a. a → N a
+          └─ type: Type → Type
+
+  deriving via W a instance (_) => C (N a)
+  │                                └─ $fCNa ∷ ∀ a. (C a) ⇒ C (N a)
+  └─ deriving plans: via W a C (N a) [context: C a] [methods: op]
+
+  f :: C a => N a -> ()
+  f = op
+  │   └─ type: N a → (); type-args: N a; evidence: $fCNa @a (given C a)
+  └─ type: ∀ a. (C a) ⇒ N a → ()
+extensions: []
+modules:
+- |
+  {-# LANGUAGE StandaloneDeriving, DerivingVia, PartialTypeSignatures #-}
+  module Test where
+
+  class C a where
+    op :: a -> ()
+
+  newtype W a = W a
+
+  instance C a => C (W a) where
+    op (W x) = op x
+
+  newtype N a = N a
+
+  deriving via W a instance (_) => C (N a)
+
+  f :: C a => N a -> ()
+  f = op
+reason: The context (_) of a standalone deriving declaration asks for the inferred context. The instance gets the context C a, as in GHC.
+status: pass
