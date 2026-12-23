@@ -10,6 +10,11 @@ modules:
   f (Cons x) = x
   g :: Vec n -> Vec n -> Nat
   g Nil Nil = Z
+  class (a ~ Nat) => C a
+  data G a where { G1 :: C a => Nat -> G a; G2 :: G Type }
+  h :: G Type -> Nat
+  h (G1 Z) = Z
+  h G2 = Z
 annotated:
 - |-
   module Test where

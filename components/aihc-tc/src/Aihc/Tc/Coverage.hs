@@ -189,7 +189,29 @@ coverageWalk facts = w
         ETHTypeQuote {} -> nothing
         ETHPatQuote {} -> nothing
         ELetDecls decls body -> children (ELetDecls (mergeEquations decls) body)
+        ELambdaPats _ pats body -> underPatterns pats (go body)
+        EDo _ statements _ -> doStatements statements
         _ -> children expr
+
+    -- A statement runs only if the patterns of the statements before it
+    -- match.
+    doStatements statements =
+      case statements of
+        [] -> nothing
+        stmt : rest ->
+          case peelDoStmtSourceSpan stmt of
+            DoBind _ pat body -> inOrder [go body, underPatterns [pat] (doStatements rest)]
+            _ -> inOrder [go stmt, doStatements rest]
+
+    -- Another warning is for a pattern that can fail here.
+    underPatterns pats check =
+      inOrder
+        [ go pats,
+          inContext (\context -> context {contextModels = take modelLimit (concatMap (matchedModels pats) (contextModels context))}) check
+        ]
+    matchedModels pats model =
+      let (vars, start) = startMatch facts False (ScrutineeTypes []) (map patternType pats) model
+       in concat (concat (fst (matchClauses facts vars [Clause pats [] [[]]] start)))
 
     declaration children decl =
       case decl of

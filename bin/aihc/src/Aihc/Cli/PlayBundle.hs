@@ -103,7 +103,7 @@ data BundleStats = BundleStats
   deriving (Show)
 
 bundleMagic :: Text
-bundleMagic = "aihc-play-bundle-2"
+bundleMagic = "aihc-play-bundle-3"
 
 -- | Where the bytes of one fact are in the type section: the offset and
 -- the length.

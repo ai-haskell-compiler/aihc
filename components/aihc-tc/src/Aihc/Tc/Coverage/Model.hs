@@ -115,11 +115,14 @@ data Model = Model
     -- | The expressions of the program that have a variable. A second match
     -- on an equal expression gets the same variable.
     modelExprs :: ![(Expr, Var)],
-    modelTypes :: !TypeFacts
+    modelTypes :: !TypeFacts,
+    -- | Whether a match of the model has a constructor that the type maybe
+    -- does not permit. Then it is not known that the values exist.
+    modelUncertain :: !Bool
   }
 
 emptyModel :: Model
-emptyModel = Model 0 IntMap.empty Map.empty [] noTypeFacts
+emptyModel = Model 0 IntMap.empty Map.empty [] noTypeFacts False
 
 -- | Add the predicates of a signature.
 assumeInModel :: Facts -> [Pred] -> Model -> Model
@@ -277,10 +280,10 @@ takeCon facts con arguments var model
   | otherwise =
       case refineCon facts con arguments var model of
         (Impossible, _, _) -> Nothing
-        (_, fields, refined)
+        (verdict, fields, refined)
           -- The value can have no member of a @COMPLETE@ set now.
           | not (null (varRefused info)), inhabited facts recursionLimit refined var == Impossible -> Nothing
-          | otherwise -> Just (fields, refined)
+          | otherwise -> Just (fields, refined {modelUncertain = modelUncertain refined || verdict == Unknown})
   where
     info = varInfo var model
 
@@ -438,7 +441,8 @@ data Witness
 witnesses :: Facts -> [Var] -> Model -> [[Witness]]
 witnesses facts roots model =
   [ map (witness complete) roots
-  | complete <- instantiateAll facts roots model,
+  | not (modelUncertain model),
+    complete <- instantiateAll facts roots model,
     all (\var -> inhabited facts recursionLimit complete var == Possible) (IntMap.keys (modelVars complete))
   ]
 

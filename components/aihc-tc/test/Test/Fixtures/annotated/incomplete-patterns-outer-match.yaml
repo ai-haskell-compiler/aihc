@@ -10,6 +10,8 @@ modules:
   f x = case x of { J True -> True }
   g :: Bool -> Bool
   g x | x = True | otherwise = False where otherwise = True
+  h :: Bool -> Bool
+  h = \x@True -> case x of True -> x
 annotated:
 - |-
   module Test where
