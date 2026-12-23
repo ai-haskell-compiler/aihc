@@ -1,0 +1,17 @@
+extensions:
+- MultiParamTypeClasses
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE MultiParamTypeClasses, NoMonomorphismRestriction, RankNTypes #-}
+  module Test where
+  data Mark = Marked
+  data R k = R
+  class C a k where
+    op :: a -> R k -> Mark
+  rank :: (forall a. a -> R k -> Mark) -> R k -> Mark
+  rank _ _ = Marked
+  f = rank op
+typechecks: [false]
+reason: the wanted C a k0 mentions the variable a of the higher-rank argument, thus the context of f must not contain it
+status: pass

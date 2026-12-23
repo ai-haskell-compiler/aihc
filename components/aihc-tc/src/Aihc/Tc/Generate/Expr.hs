@@ -2217,11 +2217,16 @@ instantiateSigmaType = go []
       let (nested, inner) = consecutiveContexts body in (predicates <> nested, inner)
     consecutiveContexts ty = ([], ty)
 
+-- | Replace the quantified variables of a polytype with skolems. The
+-- skolems are in scope only in the argument that has this type. Thus their
+-- level is one below the current level, and an enclosing binding group does
+-- not abstract over a constraint that mentions them (see
+-- 'Aihc.Tc.Solve.partitionTrappedCts').
 skolemizeSigmaType :: TcType -> TcM ([TyVarId], [Pred], TcType)
 skolemizeSigmaType = go [] []
   where
     go skolems predicates (TcForAllTy binder body) = do
-      skolem <- setTyVarKind (tvKind binder) <$> freshSkolemTv (tvName binder)
+      skolem <- setTyVarKind (tvKind binder) <$> pushTcLevel (freshSkolemTv (tvName binder))
       go (skolems <> [skolem]) predicates (applySubst (Map.singleton (tvUnique binder) (TcTyVar skolem)) body)
     go skolems predicates (TcQualTy morePredicates body) = do
       -- The given @IP "x" a@ of @bindIP \@"x"@ is the implicit parameter

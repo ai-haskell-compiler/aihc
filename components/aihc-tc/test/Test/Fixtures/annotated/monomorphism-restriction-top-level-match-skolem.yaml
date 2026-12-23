@@ -1,0 +1,69 @@
+annotated:
+- |-
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, MultiParamTypeClasses #-}
+  module Test where
+  data Mark = Marked
+       │      └─ type: Mark
+       └─ type: Type
+  class Source m where
+  └─ class methods: source ∷ ∀ m. (Source m) ⇒ m
+    source :: m
+  instance Source Mark where
+  └─ $fSourceMark ∷ () ⇒ Source Mark
+    source = Marked
+    └─ source ∷ Mark
+  class C a k where
+  └─ class methods: op ∷ ∀ a k. (C a k) ⇒ a → k → Mark
+    op :: a -> k -> Mark
+  instance C a Mark where
+  └─ $fCaMark ∷ ∀ a. () ⇒ C a Mark
+    op _ x = x
+    │  │ └─ type: Mark
+    │  └─ type: a
+    └─ op ∷ a → Mark → Mark
+  data Box where
+       └─ type: Type
+    Box :: a -> Box
+    └─ type: ∀ a. a → Box
+  shared = source
+  │        └─ type: Mark; type-args: Mark; evidence: $fSourceMark
+  └─ type: Mark
+  f (Box x) = op x shared
+  │  │   │    └─ type: a → Mark → Mark; type-args: a, Mark; evidence: $fCaMark @a
+  │  │   └─ type: a
+  │  └─ type: a → Box; type-args: a
+  └─ type: Box → Mark
+  use :: Mark -> Mark -> Mark
+  use x _ = x
+  │   │ └─ type: Mark
+  │   └─ type: Mark
+  └─ type: Mark → Mark → Mark
+  fixed = use shared (f (Box Marked))
+  └─ type: Mark          └─ type: Mark → Box; type-args: Mark
+extensions:
+- FlexibleContexts
+- FlexibleInstances
+- GADTs
+- MultiParamTypeClasses
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, MultiParamTypeClasses #-}
+  module Test where
+  data Mark = Marked
+  class Source m where
+    source :: m
+  instance Source Mark where
+    source = Marked
+  class C a k where
+    op :: a -> k -> Mark
+  instance C a Mark where
+    op _ x = x
+  data Box where
+    Box :: a -> Box
+  shared = source
+  f (Box x) = op x shared
+  use :: Mark -> Mark -> Mark
+  use x _ = x
+  fixed = use shared (f (Box Marked))
+reason: the wanted C a s0 mentions the variable a of the match, thus it is not a part of the context of f, and it waits until a later use fixes the type s0 of the restricted binding
+status: pass

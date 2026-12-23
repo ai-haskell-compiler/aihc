@@ -1,0 +1,21 @@
+extensions:
+- FlexibleContexts
+- MultiParamTypeClasses
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, MultiParamTypeClasses, RankNTypes #-}
+  module Test where
+  data R a = R
+  data Mark = Marked
+  class C a k where
+    op :: R a -> R k -> Mark
+  rank :: (forall a. R a -> Mark) -> Mark
+  rank g = g R
+  f :: x -> x
+  f x = x
+    where
+      local z = rank (\r -> op r z)
+typechecks: [false]
+reason: the wanted C a k0 mentions the variable a of the higher-rank argument, thus the context of the local binding must not contain it
+status: pass
