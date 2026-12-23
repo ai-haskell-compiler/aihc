@@ -2969,11 +2969,6 @@ compileForce ctx env var update node ready =
 -- any other object.
 compileForceEntry :: GrinEvalUpdate -> Context -> Operand -> Symbol -> Symbol -> [Typed] -> (Typed, Typed) -> LowerM ()
 compileForceEntry update context object info helper fields (headerWord, header) = do
-  let frameWords = 1 + length fields
-      updateWords = case update of
-        EvalUpdate -> 3
-        EvalSingleEntry -> 0
-      stack = contextStack context
   thunkLabel <- freshLabel "force_thunk"
   stackLabel <- freshLabel "force_stack"
   enterLabel <- freshLabel "force_enter"
@@ -2988,6 +2983,22 @@ compileForceEntry update context object info helper fields (headerWord, header) 
   isThunk <- emitValue "thunk" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectThunk))))
   terminate (Branch (typedOperand isThunk) (Target stackLabel []) (Target helperLabel []))
   beginBlock stackLabel []
+  forceThunk update context object (OperandLiteral (LitSymbol info)) (map typedOperand fields `zip` map typedType fields) header enterLabel (Target helperLabel []) $ do
+    beginColdBlock helperLabel []
+    terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
+
+-- | Push the frame of a continuation and the update frame, and enter a
+-- thunk that no thread claimed. If the two frames do not fit in the stack
+-- chunk, or if the heap limit is below the heap pointer, control goes to
+-- the slow target. The action compiles the slow block, if the caller wants
+-- it between the check and the entry.
+forceThunk :: GrinEvalUpdate -> Context -> Operand -> Operand -> [(Operand, Type)] -> Typed -> Label -> Target -> LowerM () -> LowerM ()
+forceThunk update context object info fields header enterLabel slowTarget slowBlock = do
+  let frameWords = 1 + length fields
+      updateWords = case update of
+        EvalUpdate -> 3
+        EvalSingleEntry -> 0
+      stack = contextStack context
   end <- emitValue "sp" Ptr (PtrAdd stack (OperandLiteral (LitInt (8 * toInteger (frameWords + updateWords)))))
   stackLimit <- loadStackLimit context
   stackFits <- emitValue "stack_fits" I1 (Compare LeU Ptr (typedOperand end) stackLimit)
@@ -2998,13 +3009,10 @@ compileForceEntry update context object info helper fields (headerWord, header) 
   heapLimit <- loadHeapLimit context
   heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
   fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
-  terminate (Branch (typedOperand fits) (Target enterLabel []) (Target helperLabel []))
-  beginColdBlock helperLabel []
-  terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
+  terminate (Branch (typedOperand fits) (Target enterLabel []) slowTarget)
+  slowBlock
   beginBlock enterLabel []
-  storeSlot StackRegion Ptr (OperandLiteral (LitSymbol info)) stack 0
-  forM_ (zip [0 :: Int ..] fields) $ \(index, field) ->
-    storeSlot StackRegion (typedType field) (typedOperand field) stack (toInteger (8 * (index + 1)))
+  storeFrame info fields stack
   continuation <- case update of
     EvalSingleEntry -> pure stack
     EvalUpdate -> do
@@ -3022,6 +3030,13 @@ compileForceEntry update context object info helper fields (headerWord, header) 
         (contextOperands context {contextStack = typedOperand end} <> [object, continuation])
         (Signature (contextTypes <> [Ptr, Ptr]) [] AihcConvention)
     )
+
+-- | Store the info table and the fields of a frame.
+storeFrame :: Operand -> [(Operand, Type)] -> Operand -> LowerM ()
+storeFrame info fields frame = do
+  storeSlot StackRegion Ptr info frame 0
+  forM_ (zip [0 :: Int ..] fields) $ \(index, (field, ty)) ->
+    storeSlot StackRegion ty field frame (toInteger (8 * (index + 1)))
 
 -- | The order of two byte ranges of one length, as minus one, zero, or one,
 -- with the sign of @memcmp@. The loop compares eight bytes at a time while
@@ -6514,7 +6529,76 @@ generateHelper env helper =
       value <- fresh "value"
       info <- fresh "info"
       fields <- forM shape $ \ty -> (,ty) <$> fresh "field"
+      let stored = [(OperandVar field, ty) | (field, ty) <- fields]
+          stack = contextStack context
+          int = OperandLiteral . LitInt
+          kindIs name kind code = emitValue name I1 (Compare Eq I64 (typedOperand kind) (int code))
+      current <- fresh "current"
       beginBlock (Label "entry") []
+      terminate (Jump (Target (Label "check") [OperandVar value]))
+      -- The object is not a value here. A thunk that no thread claimed is
+      -- the most frequent object.
+      beginBlock (Label "check") [(current, Ptr)]
+      (headerWord, header) <- loadObjectHeaderDependent HeapRegion (OperandVar current)
+      tag <- emitValue "tag" I64 (Binary And I64 (typedOperand headerWord) (int 3))
+      untagged <- emitValue "untagged" I1 (Compare Eq I64 (typedOperand tag) (int 0))
+      terminate (Branch (typedOperand untagged) (Target (Label "object") []) (Target (Label "tagged") []))
+      beginBlock (Label "object") []
+      kind <- loadInfoByte "kind" (typedOperand header) infoObjectKindByte
+      isThunk <- kindIs "thunk" kind (toInteger runtimeObjectThunk)
+      terminate (Branch (typedOperand isThunk) (Target (Label "thunk") []) (Target (Label "other") []))
+      beginBlock (Label "thunk") []
+      forceThunk update context (OperandVar current) (OperandVar info) stored header (Label "enter") (Target (Label "slow") [OperandVar current]) (pure ())
+      beginBlock (Label "other") []
+      isIndirection <- kindIs "indirection" kind runtimeObjectIndirection
+      terminate (Branch (typedOperand isIndirection) (Target (Label "follow") []) (Target (Label "slow") [OperandVar current]))
+      beginBlock (Label "follow") []
+      next <- loadSlotDependent HeapRegion "next" Ptr (OperandVar current) 8
+      terminate (Jump (Target (Label "target") [typedOperand next]))
+      -- Bit zero alone marks a claimed or an evaluated thunk. The fence
+      -- gives the order of the header and field zero, as in 'compileIfWhnf'.
+      beginBlock (Label "tagged") []
+      claimed <- kindIs "claimed" tag 1
+      terminate (Branch (typedOperand claimed) (Target (Label "owner") []) (Target (Label "slow") [OperandVar current]))
+      beginBlock (Label "owner") []
+      emit [] (Fence Acquire)
+      word <- loadSlotDependent HeapRegion "word" Ptr (OperandVar current) 8
+      (_, wordInfo) <- loadObjectHeaderDependent HeapRegion (typedOperand word)
+      wordKind <- loadInfoByte "word_kind" (typedOperand wordInfo) infoObjectKindByte
+      isThread <- kindIs "thread" wordKind runtimeObjectThread
+      isQueue <- kindIs "queue" wordKind runtimeObjectBlackholeQueue
+      owned <- emitValue "owned" I1 (Binary Or I1 (typedOperand isThread) (typedOperand isQueue))
+      terminate (Branch (typedOperand owned) (Target (Label "slow") [OperandVar current]) (Target (Label "target") [typedOperand word]))
+      -- The test of the target reads the header word without a mask, as in
+      -- 'compileIfWhnf'.
+      target <- fresh "target"
+      beginBlock (Label "target") [(target, Ptr)]
+      targetWord <- loadSlotDependent HeapRegion "header_word" I64 (OperandVar target) 0
+      targetInfo <- emitValue "header" Ptr (PtrFromInt (typedOperand targetWord))
+      needsEval <- loadInfoByte "needs_eval" (typedOperand targetInfo) infoNeedsEvalByte
+      isValue <- kindIs "value" needsEval 0
+      terminate (Branch (typedOperand isValue) (Target (Label "value") []) (Target (Label "check") [OperandVar target]))
+      -- The code of the frame reads its fields from the stack. The frame
+      -- goes to the stack pointer, and the entry pops it. Thus it is in the
+      -- current chunk, and the stack limit stays correct. The push grows
+      -- nothing, so the value needs no safepoint, as a value that the
+      -- function itself finds.
+      beginBlock (Label "value") []
+      end <- emitValue "end" Ptr (PtrAdd stack (int (8 * toInteger (1 + length fields))))
+      stackLimit <- loadStackLimit context
+      fits <- emitValue "stack_fits" I1 (Compare LeU Ptr (typedOperand end) stackLimit)
+      terminate (Branch (typedOperand fits) (Target (Label "return") []) (Target (Label "slow") [OperandVar target]))
+      beginBlock (Label "return") []
+      storeFrame (OperandVar info) stored stack
+      code <- loadInfoCode "entry" (OperandVar info) infoBackendEntryIndex
+      terminate
+        ( TailCallIndirect
+            (typedOperand code)
+            (contextOperands context <> [stack, OperandVar target])
+            (Signature (contextTypes <> [Ptr, Ptr]) [] AihcConvention)
+        )
+      slow <- fresh "object"
+      beginColdBlock (Label "slow") [(slow, Ptr)]
       -- The first field of the frame is its parent continuation.
       let given = case fields of
             (field, _) : _ -> OperandVar field
@@ -6526,7 +6610,7 @@ generateHelper env helper =
       eval <- requireHelper $ case update of
         EvalUpdate -> HelperEval
         EvalSingleEntry -> HelperEvalSingleEntry
-      terminate (TailCall eval (contextOperands pushed <> [OperandVar value, frame]))
+      terminate (TailCall eval (contextOperands pushed <> [OperandVar slow, frame]))
       finishFunction symbol Internal (contextParameters <> [(value, Ptr), (info, Ptr)] <> fields) [] AihcConvention
     _ -> failWith (LowerUnsupportedExpression "internal: shared helper requested a local definition")
   where
