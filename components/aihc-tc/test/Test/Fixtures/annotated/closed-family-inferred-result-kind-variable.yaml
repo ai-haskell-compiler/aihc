@@ -4,13 +4,14 @@ modules:
   {-# LANGUAGE DataKinds, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, TypeOperators, UndecidableInstances #-}
   module Test where
   import GHC.Types (Type)
-  type F :: forall (m :: Type -> Type) a. a -> m a
-  type family F x
+  type T :: forall (m :: Type -> Type) a. a -> m a -> Type
+  data T x y
+  type family Ap (f :: k1 -> k2 -> Type) (x :: k1) :: k2
   type family G x where
-    G x = F x
+    G x = Ap T x
   type W :: k -> Type
   data W a = W
-  g :: forall r m (x :: r). W (G x :: m r) -> W (F x :: m r)
+  g :: forall r m (x :: r). W (G x :: m r) -> W (Ap (T :: r -> m r -> Type) x)
   g x = x
 typechecks: [true]
 status: pass
