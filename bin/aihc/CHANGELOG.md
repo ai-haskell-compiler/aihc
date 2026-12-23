@@ -39,8 +39,6 @@ Corrections:
   Before, a thread could wait for a change that was already there.
 - Do the work of a partial application of an imported function one time.
 - Do not run the failure of an unlifted match before the match.
-- Give the first generation of the heap a maximum size when a program has several capabilities.
-  This decreases the memory and the pauses of some programs.
 - Keep the store entries of a `--profile` build apart from the other entries.
 - Build the C archive of a package again when a header of the package changes.
 - Give the C options of `ghc-options` to the C compiler.
