@@ -165,6 +165,8 @@ writeImage debugSymbols image payloads = do
       sectionHeaderOffset = alignUp 8 (sectionStringOffset + fromIntegral (BS.length (snd sectionStrings)))
       sectionCount = 1 + length sectionNames
       pieceOf role offset = maybe (0, 0) (\(start, index) -> (index, offset - start)) (pieceAt role offset)
+  -- A piece with a reserved index would give its symbols a wrong section.
+  when (pieceCount > maximumPieces) (Left (ObjectSizeOverflow "ELF piece count"))
   -- The bytes of the pieces go to the output as they are. The bytes of
   -- each relocation section are made only when the output reaches them, so
   -- the output never holds all the relocations at one time. The header and
@@ -299,7 +301,12 @@ splitSections image payloads =
       MonoidMap.fromList
         [(role, Set.singleton (symbolOffset symbol)) | symbol <- imageSymbols image, Just role <- [symbolSection symbol]]
     total = sum [Set.size offsets | (_, offsets) <- MonoidMap.toList starts]
-    stride = max 1 ((total + maximumPieces - 1) `div` maximumPieces)
+    -- Each image section can add one start at its offset zero. Each image
+    -- section also rounds its count of pieces up. The limit leaves space
+    -- for both.
+    sectionTotal = length (imageSections image)
+    limit = maximumPieces - sectionTotal
+    stride = max 1 ((total + sectionTotal + limit - 1) `div` limit)
     boundaries section =
       let size = imageSectionSize section
           offsets = Set.toAscList (Set.insert 0 (Set.filter (< size) (MonoidMap.get (imageSectionRole section) starts)))

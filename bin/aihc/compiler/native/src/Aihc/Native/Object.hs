@@ -309,6 +309,7 @@ data ObjectError
   | ObjectDisplacementOutOfRange !Text
   | ObjectInvalidFixup !FixupKind
   | ObjectInvalidInput !Text
+  | ObjectSizeOverflow !Text
   deriving (Eq, Show)
 
 ok :: Either ObjectError ()
