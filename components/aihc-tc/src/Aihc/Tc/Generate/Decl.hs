@@ -2249,10 +2249,12 @@ resolveForeignEntity capi declaredName entity =
     -- the @value@ keyword; under @ccall@ it would have to name a function.
     entityProblem resolved
       | foreignEntityIsValue resolved && not capi = Just "a value entity needs the capi calling convention"
-      | Just header <- foreignEntityHeader resolved, not (validHeaderName header) = Just "unsupported header file name in a foreign import entity"
+      | capi, Just header <- foreignEntityHeader resolved, not (validHeaderName header) = Just "unsupported header file name in a foreign import entity"
       | otherwise = Nothing
-    -- The header name is written into a generated C file, so it must be a
-    -- name an include directive can hold.
+    -- The header name of a @capi@ import is written into a generated C
+    -- file, so it must be a name an include directive can hold. A @ccall@
+    -- import does not use its header name, as in GHC, thus any name is
+    -- permitted there.
     validHeaderName header =
       not (T.null header) && T.all (\character -> not (isSpace character) && character `notElem` ['"', '\\', '>', '<']) header
     cIdentifier name =
@@ -8355,7 +8357,13 @@ checkedDataConInfo strictData origin@(originPackage, originModule) sourceForm ga
       if length sourceFields /= length argumentTypes
         then abortTc ("constructor metadata arity disagrees with checked type for " <> T.unpack constructorName)
         else do
-          let (universalTyVars, existentialTyVars) = partition (`typeMentionsTyVar` resultType) tyVars
+          -- The kind of a variable of the result type can be a kind
+          -- meta-variable that has a solution. In @newtype instance F p (a ::
+          -- j)@, the kind of @a@ is such a meta-variable, and its solution
+          -- is @j@. Thus the result type is zonked: it then names @j@, and
+          -- @j@ is a universal variable.
+          zonkedResultType <- zonkType resultType
+          let (universalTyVars, existentialTyVars) = partition (`typeMentionsTyVar` zonkedResultType) tyVars
           pure
             DataConInfo
               { dciName = constructorName,

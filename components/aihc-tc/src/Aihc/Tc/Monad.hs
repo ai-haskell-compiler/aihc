@@ -5,8 +5,10 @@ module Aihc.Tc.Monad
   ( -- * Monad
     TcM,
     runTcM,
+    TcAbort,
     abortTc,
     tcAbortMessage,
+    tcAbortDiagnostics,
 
     -- * State
     TcState (..),
@@ -368,8 +370,10 @@ getsDeclarations select = getsTcState (select . tcsDeclarations)
 modifyDeclarations :: (TcDeclarations -> TcDeclarations) -> TcM ()
 modifyDeclarations change = modifyTcState (\state -> state {tcsDeclarations = change (tcsDeclarations state)})
 
--- | Fatal abort (internal error, not a user-facing diagnostic).
-newtype TcAbort = TcAbort String
+-- | Fatal abort (internal error, not a user-facing diagnostic). It keeps the
+-- diagnostics that the checker gave before the abort, oldest first. An
+-- earlier error is frequently the cause of the abort.
+data TcAbort = TcAbort String [TcDiagnostic]
   deriving (Show)
 
 -- | Run the type checker computation.
@@ -380,10 +384,14 @@ runTcM env st m =
     TcAborted abort -> Left abort
 
 abortTc :: String -> TcM a
-abortTc msg = TcM $ \_ _ -> TcAborted (TcAbort msg)
+abortTc msg = TcM $ \_ state -> TcAborted (TcAbort msg (reverse (tcsDiagnostics (tcsDeclarations state))))
 
 tcAbortMessage :: TcAbort -> String
-tcAbortMessage (TcAbort msg) = msg
+tcAbortMessage (TcAbort msg _) = msg
+
+-- | The diagnostics that the checker gave before the abort, oldest first.
+tcAbortDiagnostics :: TcAbort -> [TcDiagnostic]
+tcAbortDiagnostics (TcAbort _ diagnostics) = diagnostics
 
 -- | The local typing environment (read-only within a scope).
 data TcEnv = TcEnv
