@@ -1,0 +1,59 @@
+extensions:
+  - DeriveGeneric
+modules:
+  - |
+    {-# LANGUAGE DeriveGeneric #-}
+    module Test where
+
+    import GHC.Generics
+
+    data Large a
+      = A Int
+      | B a
+      | C [a]
+      | D (Maybe [a])
+      | E
+      | F Int a [a]
+      | G {left :: !Int, right :: Bool}
+      | H (Either Int a)
+      | I (Large a)
+      deriving (Eq, Show, Generic, Generic1)
+
+    values :: [Large Char]
+    values =
+      [A 1, B 'b', C "c", D (Just "d"), E, F 2 'f' "ff", G 3 True, H (Right 'h'), I (B 'i')]
+
+    -- The path of a value in the sum, without a match on its fields.
+    path :: Large a -> String
+    path value =
+      case from value of
+        M1 (L1 (L1 (L1 _))) -> "A"
+        M1 (L1 (L1 (R1 _))) -> "B"
+        M1 (L1 (R1 (L1 _))) -> "C"
+        M1 (L1 (R1 (R1 _))) -> "D"
+        M1 (R1 (L1 (L1 _))) -> "E"
+        M1 (R1 (L1 (R1 _))) -> "F"
+        M1 (R1 (R1 (L1 _))) -> "G"
+        M1 (R1 (R1 (R1 (L1 _)))) -> "H"
+        M1 (R1 (R1 (R1 (R1 _)))) -> "I"
+
+    path1 :: Large a -> String
+    path1 value =
+      case from1 value of
+        M1 (L1 (L1 (R1 (M1 (M1 _))))) -> "B"
+        M1 (L1 (R1 (R1 (M1 (M1 _))))) -> "D"
+        _ -> "other"
+
+    result :: (String, Bool, Bool, String, String)
+    result =
+      ( concatMap path values,
+        map (to . from) values == values,
+        map (to1 . from1) values == values,
+        path (B undefined) <> path (I undefined),
+        path1 (B undefined) <> path1 (D undefined)
+      )
+expression: result
+output: |
+  ("ABCDEFGHI",True,True,"BI","BD")
+status: pass
+reason: a derived Generic instance of a datatype with many constructors does not evaluate a lazy field, and gives each constructor its path in the sum
