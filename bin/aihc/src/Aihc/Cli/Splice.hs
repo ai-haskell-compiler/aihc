@@ -83,7 +83,7 @@ import Aihc.Th.Splices (FactsAnswer, PackageFile (..), RunSplice, SpliceRequest 
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
 import Aihc.Wasm.Engine (engineGuestPath, linkSharedModule, loadNativeObjects, loadSharedModule, nativeLoaderPath, nativeSpliceImagePath, newNativeLoader, runClosure, runIndexedClosure, startGuest, tryRunNativeClosure, withEngine, withNativeEngine)
 import Control.Exception (catch)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
@@ -257,8 +257,6 @@ runSplicesFor settings origin withTools given action =
     root = spliceRequestBuildRoot request
     resultsPath = spliceResultsPath request
     docsPath = spliceDocsPath request (spliceRequestModule request)
-    dependentFilesPath = root </> dependentFilesName
-    dependentFilesName = "dependent-files.tree"
     -- A splice cannot use a module of the same dependency cycle. A failure
     -- names these modules, because the failure is often an unbound name of
     -- such a module.
@@ -275,7 +273,6 @@ runSplicesFor settings origin withTools given action =
       createDirectoryIfMissing True root
       removePathForcibly resultsPath
       removePathForcibly docsPath
-      removePathForcibly dependentFilesPath
       recorded <- case ownOrigin >>= Map.lookup (spliceRequestModule request) . originResults of
         Just path -> do
           exists <- doesFileExist path
@@ -283,14 +280,11 @@ runSplicesFor settings origin withTools given action =
         Nothing -> pure Nothing
       results <- newIORef Map.empty
       docs <- newIORef []
-      dependentFiles <- newIORef Set.empty
-      outcome <- maybe (runEngine results docs dependentFiles) (replay results docs) recorded
+      outcome <- maybe (runEngine results docs) (replay results docs) recorded
       trees <- readIORef results
       BS.writeFile resultsPath (encodeTree (TreeNode "Results" [TreeNode "Result" [TreeInteger (toInteger index), tree] | (index, tree) <- Map.toList trees]))
       entries <- readIORef docs
       unless (null entries) (BS.writeFile docsPath (encodeTree (docsTree (reverse entries))))
-      files <- readIORef dependentFiles
-      unless (Set.null files) (BS.writeFile dependentFilesPath (encodeTree (TreeNode "Files" (map (TreeString . T.pack) (Set.toAscList files)))))
       pure outcome
     -- The splice results of the build of the original package, with the
     -- package id of this package in place of the id of that package. The
@@ -307,16 +301,6 @@ runSplicesFor settings origin withTools given action =
         docBytes <- BS.readFile recordedDocs
         entries <- either (ioError . userError . T.unpack) pure (decodeTree docBytes >>= docsFromTree)
         writeIORef docs (reverse [(rename place, text) | (place, text) <- entries])
-      -- A change of a file changes the recorded results, so the copy also
-      -- depends on the files.
-      let recordedFiles = takeDirectory path </> dependentFilesName
-      filesExist <- doesFileExist recordedFiles
-      when filesExist $ do
-        fileBytes <- BS.readFile recordedFiles
-        tree <- either (ioError . userError . T.unpack) pure (decodeTree fileBytes)
-        case tree of
-          TreeNode "Files" files -> forM_ [T.unpack file | TreeString file <- files] (spliceRequestAddDependentFile request)
-          _ -> ioError (userError ("The file " <> recordedFiles <> " is not correct."))
       action $ \index _ _ _ -> do
         splice <- spliceAt request index
         tree <- maybe (ioError (userError ("The recorded results in " <> path <> " have no result for splice " <> show index <> "."))) pure (Map.lookup index renamed)
@@ -394,7 +378,7 @@ runSplicesFor settings origin withTools given action =
         TreeNode "NameG" [_, TreeNode "PkgName" [TreeString ownerPackage], TreeNode "ModName" [TreeString moduleName]] -> [(PackageId ownerPackage, moduleName)]
         TreeNode _ fields -> concatMap treeModules fields
         _ -> []
-    runEngine results docs dependentFiles = do
+    runEngine results docs = do
       engine <- either (ioError . userError) pure chosenEngine
       absolute <- absoluteRequest request
       createDirectoryIfMissing True (packageDirectory </> "src")
@@ -434,13 +418,7 @@ runSplicesFor settings origin withTools given action =
                 spliceEnvironmentWarn = \message ->
                   hPutStrLn stderr ("warning: Template Haskell in module " <> T.unpack (spliceRequestModule request) <> ": " <> T.unpack message),
                 spliceEnvironmentPutDoc = putDoc docs,
-                spliceEnvironmentGetDoc = getDoc docs,
-                -- A relative path starts at the directory of the package,
-                -- where a native splice runs.
-                spliceEnvironmentAddDependentFile = \path -> do
-                  let file = packageRoot </> path
-                  modifyIORef' dependentFiles (Set.insert file)
-                  spliceRequestAddDependentFile request file
+                spliceEnvironmentGetDoc = getDoc docs
               }
       withSpliceEngine engine settings withTools request packageDirectory packageRoot installed withOriginalFiles $ \runIndex ->
         action $ \index lookupName localFacts localFixity -> do

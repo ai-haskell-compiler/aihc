@@ -76,9 +76,7 @@ data SpliceEnvironment = SpliceEnvironment
     spliceEnvironmentPutDoc :: !(Tree -> Text -> IO ()),
     -- | The documentation that a splice of another module added at a
     -- location, for @getDoc@. The tree is as for 'spliceEnvironmentPutDoc'.
-    spliceEnvironmentGetDoc :: !(Tree -> IO (Maybe Text)),
-    -- | Keep the path of a file that a splice gave to @addDependentFile@.
-    spliceEnvironmentAddDependentFile :: !(FilePath -> IO ())
+    spliceEnvironmentGetDoc :: !(Tree -> IO (Maybe Text))
   }
 
 -- | Run the closure of the splice at a position of the request. The first
@@ -94,7 +92,7 @@ runSpliceClosure runClosure environment index lookupName localFacts localFixity 
       fixity global = localFixity global >>= maybe (spliceEnvironmentFixity environment global) (pure . Right)
   requests <- newIORef []
   let location = spliceLocation request (join (lookup index (zip [0 ..] (spliceRequestSpans request))))
-  outcome <- try (runClosure (answerRequest fromGuest toGuest lookupName reify fixity (spliceEnvironmentPutDoc environment) (spliceEnvironmentGetDoc environment) (spliceEnvironmentAddDependentFile environment) request location requests))
+  outcome <- try (runClosure (answerRequest fromGuest toGuest lookupName reify fixity (spliceEnvironmentPutDoc environment) (spliceEnvironmentGetDoc environment) request location requests))
   made <- reverse <$> readIORef requests
   forM_ [message | RequestReport False message <- made] (spliceEnvironmentWarn environment)
   -- A report of an error is the cause of a failure of the closure, so the
@@ -290,10 +288,9 @@ describeRequests made =
 -- The reply to @extsEnabled@ is a @[String]@ value with the name of each
 -- extension that is on in the module of the request. The reply to
 -- @putDoc@ has no bytes. The reply to @getDoc@ is a @Maybe String@ value.
--- The reply to @addDependentFile@ has no bytes.
 -- The reply to @reifyModule@ is an @Either String ModuleInfo@ value.
-answerRequest :: (Tree -> Tree) -> (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> (Tree -> Text -> IO ()) -> (Tree -> IO (Maybe Text)) -> (FilePath -> IO ()) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
-answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc addDependentFile request location requests bytes =
+answerRequest :: (Tree -> Tree) -> (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> (Tree -> Text -> IO ()) -> (Tree -> IO (Maybe Text)) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
+answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc request location requests bytes =
   case decodeTree bytes >>= requestFromTree . fromGuest of
     Right made -> do
       modifyIORef' requests (made :)
@@ -328,7 +325,6 @@ answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc addDepende
         RequestGetDoc place -> do
           found <- maybe (pure Nothing) getDoc (docKey place)
           pure (encodeTree (maybe (TreeNode "Nothing" []) (\text -> TreeNode "Just" [TreeString text]) found))
-        RequestAddDependentFile path -> BS.empty <$ addDependentFile path
     Left message -> ioError (userError (T.unpack message))
   where
     -- The location of documentation with the global name of its

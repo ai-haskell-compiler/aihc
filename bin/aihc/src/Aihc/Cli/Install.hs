@@ -657,11 +657,10 @@ data ResolveUnitResult = ResolveUnitResult
     -- | The digest of the code of the unit and of each module below it, for
     -- 'resolvedModuleCodeDigest'.
     resolveUnitCodeDigest :: !Text,
-    -- | The stamp inputs of a unit with a splice for what its splices run
-    -- and read: the code of the modules below the unit, and the files that
-    -- the splices gave to @addDependentFile@. The splice results are not
-    -- inputs of the stamps, and the type of a function does not show a
-    -- change of its body. The list is empty for a unit without a splice.
+    -- | The stamp input of a unit with a splice for the code that its
+    -- splices can run: the digest of the code of the modules below the
+    -- unit. The type of a function does not show a change of its body. The
+    -- list is empty for a unit without a splice.
     resolveUnitSpliceInputs :: ![(Text, Text)],
     -- | The parse diagnostics of the modules of the unit. A unit that
     -- reused its resolve artifacts did not parse its declarations, and
@@ -3548,8 +3547,7 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestNative = compileNativeSplices (moduleBuildConfig build),
                       spliceRequestStagedPackages = Map.empty,
                       spliceRequestOnce = \_ action -> action,
-                      spliceRequestDocs = \_ _ -> pure Nothing,
-                      spliceRequestAddDependentFile = \_ -> pure ()
+                      spliceRequestDocs = \_ _ -> pure Nothing
                     }
     _ -> pure Nothing
   where
@@ -4995,13 +4993,6 @@ runResolveUnit context runtimes runtime = do
       unitNames = map sourceName sources
       dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
   externalResolved <- externalResolvedFacts (taskModuleProvider context) resolvePackage unitNames dependencies
-  -- The recorded stamp names the files that the splices read. If the splices
-  -- now read different files, other inputs of the stamp also changed.
-  recordedFiles <-
-    if unitHasSplices
-      then maybe [] (recordedDependentFiles . resolveStampInputs) <$> readStamp (storePath </> unitResolveStampPath unit)
-      else pure []
-  recordedFileInputs <- dependentFileInputs context recordedFiles
   let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin (taskModuleProvider context) key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
       dependencyScopeHashes = byModuleFromList [(key, resolvedModuleScopeDigest facts) | (key, facts) <- externalResolved]
       availableExports = localReexportExports context (mconcat (map resolveUnitExports dependencyResults) <> dependencyExports)
@@ -5011,14 +5002,14 @@ runResolveUnit context runtimes runtime = do
       codeBelow =
         T.pack . stableHash . map TE.encodeUtf8 . Set.toAscList . Set.fromList $
           map resolveUnitCodeDigest dependencyResults <> map (resolvedModuleCodeDigest . snd) externalResolved
-      spliceInputsWith fileInputs = if unitHasSplices then ("code:below", codeBelow) : fileInputs else []
-      codeDigestWith fileInputs = T.pack (stableHash (map TE.encodeUtf8 (codeBelow : concat [[name, value] | (name, value) <- sourceHashes <> fileInputs])))
-      inputsWith fileInputs =
+      spliceInputs = [("code:below", codeBelow) | unitHasSplices]
+      codeDigest = T.pack (stableHash (map TE.encodeUtf8 (codeBelow : concat [[name, value] | (name, value) <- sourceHashes])))
+      inputs =
         sortOn fst $
           sourceHashes
             <> scopeInputs
             <> [docsFormatInput]
-            <> spliceInputsWith fileInputs
+            <> spliceInputs
             <> localReexportInputs context
             <> [("options:frontend", T.pack (frontendOptionsKey config))]
       resolvePath source = sourceModuleDirectory source </> "resolve.cbor"
@@ -5036,7 +5027,7 @@ runResolveUnit context runtimes runtime = do
         parsedModules <- timeStage (runtimeClock runtime) StageParse (takePackageModuleUnits resolvePackage sources)
         (if unitHasSplices then timeStage (runtimeClock runtime) StageSplice else id)
           (expandUnitSplices context runtimes unit availableExports bootUnits sources parsedModules)
-  let inputs = inputsWith recordedFileInputs
+  let cacheKeyOfUnit = resolveCacheKey context unit inputs
       reuseResolve = reuseResolveUnit (taskStampRoots context) storePath stampPath inputs resolvePackage (map resolvePath sources)
   -- The stamp check comes before the parse of the declarations. A stamp
   -- is written only after a resolve without parse errors, and its inputs
@@ -5045,7 +5036,7 @@ runResolveUnit context runtimes runtime = do
   -- declarations.
   reused <-
     if dependenciesSucceeded
-      then reuseResolve `orFromCache` reuseFromCache context (resolveCacheKey context unit inputs) stampPath reuseResolve
+      then reuseResolve `orFromCache` reuseFromCache context cacheKeyOfUnit stampPath reuseResolve
       else pure Nothing
   (result, typeInput) <- case reused of
     Just (unitExports, scopeHashes) -> do
@@ -5060,17 +5051,16 @@ runResolveUnit context runtimes runtime = do
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
               resolveUnitScopeHashes = ownModules resolvePackage scopeHashes,
-              resolveUnitCodeDigest = codeDigestWith recordedFileInputs,
-              resolveUnitSpliceInputs = spliceInputsWith recordedFileInputs,
+              resolveUnitCodeDigest = codeDigest,
+              resolveUnitSpliceInputs = spliceInputs,
               resolveUnitParseDiagnostics = [],
               resolveUnitErrors = [],
               resolveUnitSuccess = True
             },
-          TypeInputDeferred bootUnits (fst <$> expand)
+          TypeInputDeferred bootUnits expand
         )
     Nothing -> do
-      (packageModules, dependentFiles) <- expand
-      fileInputs <- dependentFileInputs context dependentFiles
+      packageModules <- expand
       let parseSuccess = null parseDiagnostics
           prepared = prepareInstallUnit context availableExports bootUnits packageModules
           unitExports = preparedOwnExports prepared
@@ -5084,9 +5074,8 @@ runResolveUnit context runtimes runtime = do
             forM_ (zip sources packageModules) $ \(source, moduleUnit) ->
               BL.writeFile (storePath </> docsPath source) (encodeModuleDocs (sourceModuleDocs source (moduleUnitAst moduleUnit)))
             files <- stampFiles (taskStampRoots context) (map resolvePath sources <> map docsPath sources)
-            let newInputs = inputsWith fileInputs
-            writeStamp stampPath ResolveStamp {resolveStampInputs = newInputs, resolveStampScopes = Map.fromList digests, resolveStampFiles = files}
-            publishToCache context (resolveCacheKey context unit newInputs) stampPath files
+            writeStamp stampPath ResolveStamp {resolveStampInputs = inputs, resolveStampScopes = Map.fromList digests, resolveStampFiles = files}
+            publishToCache context cacheKeyOfUnit stampPath files
             pure (Map.fromList digests)
           else pure Map.empty
       -- The type-check task of the unit can start much later than this
@@ -5100,8 +5089,8 @@ runResolveUnit context runtimes runtime = do
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
               resolveUnitScopeHashes = ownModules resolvePackage scopeHashes,
-              resolveUnitCodeDigest = codeDigestWith fileInputs,
-              resolveUnitSpliceInputs = spliceInputsWith fileInputs,
+              resolveUnitCodeDigest = codeDigest,
+              resolveUnitSpliceInputs = spliceInputs,
               resolveUnitParseDiagnostics = parseDiagnostics,
               resolveUnitErrors = errors,
               resolveUnitSuccess = success
@@ -5121,20 +5110,6 @@ runResolveUnit context runtimes runtime = do
 -- unit without a splice again.
 docsFormatInput :: (Text, Text)
 docsFormatInput = ("docs:format", "1")
-
--- | The stamp inputs for the files that the splices of a unit gave to
--- @addDependentFile@. An input key is @file:@ and the path of the file. The
--- input of a file that the build cannot read has no digest.
-dependentFileInputs :: PackageTaskContext -> [FilePath] -> IO [(Text, Text)]
-dependentFileInputs context paths =
-  forM paths $ \path -> do
-    stamped <- try (stampExternalFiles (taskStampRoots context) [path])
-    let digest = either (\failure -> const "" (failure :: IOException)) (T.concat . map fileStampDigest) stamped
-    pure ("file:" <> T.pack path, digest)
-
--- | The files that the @file:@ inputs of a recorded stamp name.
-recordedDependentFiles :: [(Text, Text)] -> [FilePath]
-recordedDependentFiles inputs = [T.unpack path | (key, _) <- inputs, Just path <- [T.stripPrefix "file:" key]]
 
 -- | The path of the documentation artifact of a module of the package of
 -- the task, or of a package below it. The result is 'Nothing' for a
@@ -5163,18 +5138,13 @@ taskModuleDocs context package name =
 -- their own, only when a splice asks for the facts of a name of the
 -- module. The facts of the other modules come from the type facts of the
 -- units below.
---
--- The result also has the files that the splices gave to @addDependentFile@.
-expandUnitSplices :: PackageTaskContext -> Map.Map UnitId UnitRuntime -> SourceUnit -> ModuleExports -> [ModuleUnit] -> [SourceModule] -> [ModuleUnit] -> IO ([ModuleUnit], [FilePath])
+expandUnitSplices :: PackageTaskContext -> Map.Map UnitId UnitRuntime -> SourceUnit -> ModuleExports -> [ModuleUnit] -> [SourceModule] -> [ModuleUnit] -> IO [ModuleUnit]
 expandUnitSplices context runtimes unit availableExports bootUnits sources modules =
   case compileSplices config of
     Just run | any (isJust . sourceModuleSpliceRequest) sources -> do
       importedTypes <- unitImportedTypes context runtimes unit
-      dependentFiles <- newIORef Set.empty
-      let addFile path = modifyIORef' dependentFiles (Set.insert path)
-      expanded <- zipWithM (expand run addFile importedTypes) sources modules
-      (,) expanded . Set.toAscList <$> readIORef dependentFiles
-    _ -> pure (modules, [])
+      zipWithM (expand run importedTypes) sources modules
+    _ -> pure modules
   where
     config = taskModuleCompileConfig context
     resolvePackage = taskResolvePackage context
@@ -5239,7 +5209,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                   [] -> Nothing
           unique = foldr (\item rest -> item : filter (/= item) rest) []
        in unique [(name, package) | reference@(_, name) <- explicit <> implicit, Just package <- [importPackage reference]]
-    expand run addFile importedTypes source moduleUnit =
+    expand run importedTypes source moduleUnit =
       case sourceModuleSpliceRequest source of
         Nothing -> pure moduleUnit
         Just template -> do
@@ -5273,7 +5243,6 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                       if package == ownPackage && name == sourceModuleName source
                         then pure (Just (sourceModuleDocs source (moduleUnitAst moduleUnit)))
                         else taskModuleDocs context package name,
-                    spliceRequestAddDependentFile = addFile,
                     spliceRequestDependencies =
                       importedDependencies
                         (usedReferences <> concatMap sourceDependencies usedOwnModules)

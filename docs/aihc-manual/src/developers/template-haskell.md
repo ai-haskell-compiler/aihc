@@ -148,15 +148,14 @@ The key is the base image, the code of the splice, and the replies of the host.
 
 A splice runs the code of the modules below its module.
 The type of a function does not show a change of its body.
-Thus, a unit with a splice has more stamp inputs than other units.
-The resolve stamp and the type stamp of the unit both have these inputs:
-
-- `code:below` is the digest of the code of all modules below the unit. It has the sources of the modules of the package and of the local packages. It also has the C code of the local packages, and the names of the store entries of the other packages.
-- `file:PATH` is the digest of a file that a splice of the unit gave to `addDependentFile`. A relative path starts at the directory of the package.
+Thus, the resolve stamp and the type stamp of a unit with a splice have the input `code:below`.
+This input is the digest of the code of all modules below the unit.
+It has the sources of the modules of the package and of the local packages.
+It also has the C code of the local packages, and the names of the store entries of the other packages.
 
 A change of a comment below the unit also changes `code:below`, so the splices of the unit run again.
 If their results are the same, the units above are reused as before.
-If a splice reads a file and does not call `addDependentFile`, a change of the file does not run the splice again.
+If a splice reads a file, a change of the file does not run the splice again, also when the splice calls `addDependentFile`.
 
 ## Two platforms
 
