@@ -224,6 +224,7 @@ tests =
                            testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
+                           testCase "gives a new name to a variable that a pattern of a quote binds" (test_buildQuoteNewNames templateHaskellStore),
                            testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
                          ],
                        -- The --lto builds need core libraries built with the flag,
@@ -1274,6 +1275,33 @@ test_buildSpliceModeReusesStore getStore =
     (status, out, _) <- readProcessWithExitCode output [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "plain\n" out
+
+-- | As in GHC, a variable that a pattern of an expression quote binds gets
+-- a new name each time the quote runs. The function of the fixture calls
+-- itself in a splice of its quote. Thus, the result has one lambda
+-- expression for each run, and each lambda expression binds a different
+-- variable. Before, each run gave the same name with no module. Then, the
+-- inner variable hid the outer variables, and the program printed @-1@.
+-- @inline-c@ makes the call of its foreign function in this way.
+test_buildQuoteNewNames :: IO SeedStore -> Assertion
+test_buildQuoteNewNames getStore =
+  withBuildModuleSandbox getStore "aihc-quote-new-names" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/quote-new-names"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "renamed", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "renamed") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "7\n" out
+    assertEqual "stderr" "" err
 
 -- | A package can use a quote when @aihc-internal@, which has the quote
 -- library, is below one of its dependencies. The package @quote-below@
