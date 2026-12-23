@@ -214,6 +214,10 @@ static uint64_t reserved[MAX_CAPABILITIES];
 /* Whether the script promoted an object. Only a promotion makes a second
    copy of an object. */
 static int promoted_ever;
+/* The upper limit of gen1 that the script gave. A growth of the nursery sets
+   the default limit again, so each command sets the limit of the script. */
+static int gen1_limited;
+static uint64_t gen1_limit;
 static size_t command_index;
 static AihcValue **object_starts;
 static size_t object_start_count;
@@ -985,8 +989,8 @@ static void print_static_thunk(uint64_t slot) {
 }
 
 static int compare_object_addresses(const void *left, const void *right) {
-  uintptr_t first = (uintptr_t) * (AihcValue *const *)left;
-  uintptr_t second = (uintptr_t) * (AihcValue *const *)right;
+  uintptr_t first = (uintptr_t)*(AihcValue *const *)left;
+  uintptr_t second = (uintptr_t)*(AihcValue *const *)right;
   return first < second ? -1 : first > second;
 }
 
@@ -1467,6 +1471,7 @@ static void command_machine(char **tokens, size_t count) {
   current_srt = NULL;
   memset(reserved, 0, sizeof(reserved));
   promoted_ever = 0;
+  gen1_limited = 0;
   /* The model supplies external roots and excludes process startup objects. */
   for (uint64_t index = 0; index < 3; ++index) {
     aihc_rts_set_root(index, NULL);
@@ -2416,6 +2421,9 @@ static void run_command(char **tokens, size_t count) {
   if (capability == NULL) {
     fail("machine must come first");
   }
+  if (gen1_limited) {
+    capability->machine->gen1_maximum_bytes = gen1_limit;
+  }
   if (strcmp(name, "srt") == 0) {
     command_srt(tokens, count);
   } else if (strcmp(name, "current_srt") == 0) {
@@ -2428,7 +2436,8 @@ static void run_command(char **tokens, size_t count) {
     if (count != 2) {
       fail("gen1limit expects one argument");
     }
-    capability->machine->gen1_maximum_bytes = parse_unsigned(tokens[1]);
+    gen1_limited = 1;
+    gen1_limit = parse_unsigned(tokens[1]);
   } else if (strcmp(name, "gen2limit") == 0) {
     if (count != 2) {
       fail("gen2limit expects one argument");

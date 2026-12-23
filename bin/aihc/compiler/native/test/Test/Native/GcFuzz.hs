@@ -91,6 +91,7 @@ tests =
           testCase "promotes a global object that names a young thunk without a collection" (checkScript getDriver globalPromotionScript),
           testCase "grows the nursery after a local collection beside a young large array" (checkScript getDriver localGrowthScript),
           testCase "updates a gen2 referrer of a bridge survivor in a later local collection" (checkScript getDriver bridgeSurvivorScript),
+          testCase "promotes what an old object of a full gen1 names" (checkScript getDriver oldPromotionScript),
           testCase "keeps what a frame names when a pop passes the frame in a cycle" (checkScript getDriver passedFrameScript),
           testCase "promotes gen1 at a bridge collection with several capabilities" (checkScript getDriver bridgeGen1Script),
           testCase "copies a young thunk into the value of a global thunk without a collection" (checkScript getDriver globalUpdateScript),
@@ -286,6 +287,34 @@ bridgeSurvivorScript =
     CCollectGeneration 2,
     CHeap 1,
     CGen2Limit 0,
+    CFill 0,
+    CReserve 1
+  ]
+
+-- | Object 2 is in gen1 before the last collection, and objects 3 and 4 are
+-- new. Gen1 is at its upper limit, so the collection moves the old object 2
+-- into gen2. Object 2 names object 3, so object 3 must go into gen2 too. But
+-- a root names object 3 directly, and object 4 names object 2. If the
+-- collection visited the roots first, object 3 would be in gen1 before
+-- object 2 goes into gen2.
+oldPromotionScript :: [Command]
+oldPromotionScript =
+  [ CMachine 0 2 512 0,
+    CCapabilities 2,
+    CGen1Limit 0,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 2,
+    CNew 2 KNode [True] Nothing,
+    CRoot 0 (VHeap 2),
+    CFill 0,
+    CReserve 3,
+    CNew 3 KNode [] Nothing,
+    CNew 4 KNode [True] Nothing,
+    CSet 2 0 (VHeap 3),
+    CSet 4 0 (VHeap 2),
+    CRoot 0 (VHeap 3),
+    CRoot 1 (VHeap 4),
     CFill 0,
     CReserve 1
   ]
@@ -2243,7 +2272,10 @@ data Profile = Profile
     pDescentWeight :: Int,
     -- | How often a heap or a static reference in a field, an element, a
     -- root, or a frame carries a pointer tag.
-    pTagPercent :: Int
+    pTagPercent :: Int,
+    -- | The weight of a local collection among the collections at the end of
+    -- an epoch.
+    pLocalWeight :: Int
   }
 
 -- | A profile with every knob drawn at random.
@@ -2270,19 +2302,20 @@ genRandomProfile =
     <*> Gen.element [0, 2, 8, 200]
     <*> Gen.element [0, 1, 3]
     <*> Gen.element [0, 30, 100]
+    <*> Gen.element [1, 6, 30]
 
--- | The named profiles of the focused tests. Each one starves nothing but
--- weights one corner of the collector: deep stacks, many threads, the
--- static objects, the gen2 cycle, or the collections of one local heap at a
--- reservation that does not fit. The general property draws one of
--- them in a quarter of its cases.
-focusedProfiles :: [(String, Profile)]
+-- | The named profiles of the focused tests, with their weights. Each one
+-- starves nothing but weights one corner of the collector: deep stacks, many
+-- threads, the static objects, the gen2 cycle, or the collections of one
+-- local heap. A script has local collections only when it has several
+-- capabilities, so the last profile has a larger weight.
+focusedProfiles :: [(String, Int, Profile)]
 focusedProfiles =
-  [ ("deep stacks", base {pStackWeight = 12, pFrameMax = 200, pDescentWeight = 6, pOpsMax = 32, pThreadWeight = 1, pCollectPercent = 100}),
-    ("threads", base {pThreadWeight = 12, pMVarWeight = 3, pStackWeight = 4, pThunkWeight = 3, pOpsMax = 32}),
-    ("statics", base {pStaticPercent = 60, pThunkWeight = 3, pOpsMax = 16}),
-    ("cycles", base {pCollectPercent = 100, pOpsMax = 16, pStackWeight = 4, pThreadWeight = 2, pEpochMax = 6}),
-    ("local collections", base {pCollectPercent = 10, pFillPercent = 100, pRootPercent = 60, pEpochMax = 12})
+  [ ("deep stacks", 1, base {pStackWeight = 12, pFrameMax = 200, pDescentWeight = 6, pOpsMax = 32, pThreadWeight = 1, pCollectPercent = 100}),
+    ("threads", 1, base {pThreadWeight = 12, pMVarWeight = 3, pStackWeight = 4, pThunkWeight = 3, pOpsMax = 32}),
+    ("statics", 1, base {pStaticPercent = 60, pThunkWeight = 3, pOpsMax = 16}),
+    ("cycles", 1, base {pCollectPercent = 100, pOpsMax = 16, pStackWeight = 4, pThreadWeight = 2, pEpochMax = 6}),
+    ("local collections", 4, base {pCollectPercent = 100, pFillPercent = 100, pRootPercent = 60, pLocalWeight = 60, pEpochMax = 12, pOpsMax = 8})
   ]
   where
     base =
@@ -2306,11 +2339,12 @@ focusedProfiles =
           pThreadWeight = 3,
           pFrameMax = 8,
           pDescentWeight = 1,
-          pTagPercent = 20
+          pTagPercent = 20,
+          pLocalWeight = 1
         }
 
 genProfile :: Gen Profile
-genProfile = Gen.frequency ((3, genRandomProfile) : [(1, pure profile) | (_, profile) <- focusedProfiles])
+genProfile = Gen.frequency ((3, genRandomProfile) : [(weight, pure profile) | (_, weight, profile) <- focusedProfiles])
 
 percent :: Int -> Gen Bool
 percent p = (< p) <$> Gen.int (Range.constant 0 99)
@@ -2483,14 +2517,21 @@ genEpoch profile start = do
   -- A collection the script asks for names the oldest generation to copy,
   -- leaves the choice to a reservation that does not fit, or starts a gen2
   -- cycle after a gen1 collection.
-  collectCommand <- Gen.frequency [(1, pure CCollect), (3, CCollectGeneration <$> Gen.int (Range.constant 0 2)), (2, pure CCycle)]
-  let final = if collect then applyCommand collectCommand afterOps else afterOps
+  -- A reservation in a full nursery is the only local collection.
+  collectCommands <-
+    Gen.frequency
+      [ (1, pure [CCollect]),
+        (3, (\generation -> [CCollectGeneration generation]) <$> Gen.int (Range.constant 0 2)),
+        (2, pure [CCycle]),
+        (pLocalWeight profile, pure [CHeap heap, CFill 0, CReserve 1, CHeap 0])
+      ]
+  let final = if collect then applyCommands collectCommands afterOps else afterOps
       opWords = sum (zipWith commandWordsAt (scanl (flip applyCommand) afterInitial ops) ops)
   -- The operations reserve their words in the first nursery.
   let allocation
         | heap == 0 = fill <> [CReserve (blockWords + opWords)] <> newCommands
         | otherwise = [CHeap heap] <> fill <> [CReserve blockWords, CHeap 0, CReserve opWords, CHeap heap] <> newCommands <> [CHeap 0]
-  pure (allocation <> initial <> rooting <> ops <> [collectCommand | collect], final)
+  pure (allocation <> initial <> rooting <> ops <> (if collect then collectCommands else []), final)
   where
     newCommand identity (ShapeObject kind pointers) srt = CNew identity kind pointers srt
     newCommand identity (ShapeArray count) srt = CArray identity count srt

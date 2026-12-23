@@ -8606,6 +8606,16 @@ static void aihc_verify_value(AihcValue *value) {
           value);
     }
   }
+  /* With several capabilities, gen2 is global, so no plain object there
+     names an object of a local heap. */
+  if (aihc_verify_machine->machine->capability_count > 1 &&
+      aihc_verify_parent != NULL &&
+      aihc_region_kind(aihc_verify_parent) == AIHC_REGION_GEN2 &&
+      (aihc_value_kind(aihc_verify_parent) == AIHC_OBJECT_NODE ||
+       aihc_value_kind(aihc_verify_parent) == AIHC_OBJECT_CLOSURE) &&
+      aihc_verify_owner(value) >= 0) {
+    aihc_verify_fail("verifier: a global object names a local object", value);
+  }
   if (aihc_address_set_insert(&aihc_verify_seen, value)) {
     aihc_value_worklist_push(&aihc_verify_work, value);
   }
