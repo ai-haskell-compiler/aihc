@@ -344,27 +344,28 @@ expandDictionariesWith dictionary = substitute
 completeProgram :: Offers -> (Decl -> Bool) -> Program -> Program
 completeProgram offers changed program0
   | offersNull offers = program0
-  | otherwise = go program0 (filter changed (programDecls program0))
+  | otherwise = go program0 (missingFrom program0 (filter changed (programDecls program0)))
   where
     primPackage = tePrimPackage (offersEnv offers)
-    -- The declarations that can name a missing value: those that the pass
-    -- changed, and those that this function added.
-    go program candidates
+    missingFrom = missingImports primPackage
+    -- The names that the program does not have. An added declaration gives
+    -- the program one of them, and only its body can bring more. Thus each
+    -- declaration gets one walk.
+    go program missing
       | Set.null missing = program
       | null private = addImportsOf (offersEnv offers) missing program
       | otherwise =
-          go
-            program
-              { programDecls = programDecls program <> added,
-                programLocations =
-                  Map.union
-                    (programLocations program)
-                    (Map.fromList [(valName (offeredDecl value), location) | value <- private, Just location <- [offeredLocation value]])
-              }
-            (candidates <> added)
+          go completed (Set.difference missing (Set.fromList (map (valName . offeredDecl) private)) <> missingFrom completed added)
       where
+        completed =
+          program
+            { programDecls = programDecls program <> added,
+              programLocations =
+                Map.union
+                  (programLocations program)
+                  (Map.fromList [(valName (offeredDecl value), location) | value <- private, Just location <- [offeredLocation value]])
+            }
         added = map (DeclVal . offeredDecl) private
-        missing = missingImports primPackage program candidates
         private =
           [ value
           | name <- Set.toList missing,
