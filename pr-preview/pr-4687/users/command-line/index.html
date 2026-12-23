@@ -2430,6 +2430,7 @@ A stamp records SHA-256 digests and no time.</p>
   If no input changed and the executable exists, AIHC does not link the executable again.</li>
 <li><code>aihc run</code> writes a run stamp for a local package that has a lock file.
   The run stamp records the digests of the lock file, the project files, and each file of each local package.
+  In a development build of AIHC, it also records the digests of the core libraries and of the patches for Hackage releases.
   If no digest changed, <code>aihc run</code> starts the executable immediately.
   It does not make a plan, compile modules, or link.
   In this case, AIHC does not show the warnings of the earlier build again.
