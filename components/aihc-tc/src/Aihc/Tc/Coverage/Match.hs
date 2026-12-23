@@ -17,11 +17,12 @@ import Aihc.Resolve (Entity (..), GlobalName (..), ResolutionResult (..), Resolv
 import Aihc.Tc.Annotations (TcAnnotation (..), TcBinderAnnotation (..), TcOccurrence (..), TcPatternAnnotation (..), TcWrapped (..), typeAnnotation)
 import Aihc.Tc.Coverage.Model
 import Aihc.Tc.Coverage.Types
-import Aihc.Tc.Env (PatSynInfo (..))
+import Aihc.Tc.Env (DataConInfo (..), PatSynInfo (..))
 import Aihc.Tc.Syntax
 import Aihc.Tc.Syntax.Traverse (Walk (..), idWalk, walk)
 import Aihc.Tc.Types
 import Control.Applicative ((<|>))
+import Data.Char (isUpper)
 import Data.Functor.Identity (Identity (..))
 import Data.List qualified as List
 import Data.Text (Text)
@@ -31,6 +32,8 @@ import Data.Text qualified as T
 -- right-hand side. A clause without guards has one empty list.
 data Clause = Clause
   { clausePatterns :: ![Pattern],
+    -- | The bindings that the guards can use.
+    clauseBindings :: ![Decl],
     clauseGuards :: ![[GuardQualifier]]
   }
 
@@ -66,7 +69,7 @@ matchClause facts vars clause models =
   (bodies, limited (unmatched patterns <> rest))
   where
     patterns = overModels (matchPatterns facts (zip (clausePatterns clause) vars)) models
-    (rest, bodies) = List.mapAccumL guarded (matched patterns) (clauseGuards clause)
+    (rest, bodies) = List.mapAccumL guarded (map (bindSimpleLets facts (clauseBindings clause)) (matched patterns)) (clauseGuards clause)
     guarded current qualifiers =
       let outcome = overModels (matchGuards facts qualifiers) current
        in (unmatched outcome, matched outcome)
@@ -232,7 +235,12 @@ matchPattern facts pat var model =
     PCon name _ items -> matchNamed name [] (filter isField items)
     PInfix left name right -> matchNamed name [] [left, right]
     PList Nothing items -> matchList items
-    PList (Just match) items ->
+    PList (Just match) items
+      -- The conversion of a list to a list is the identity.
+      | Just (TcTyConApp tyCon _ _) <- modelType facts model var,
+        tyCon == kindsListTyCon (factKinds facts) ->
+          matchList items
+      | otherwise ->
       let (view, model') = applicationVar (EVar (listMatchToList match)) Nothing var model
        in matchPattern facts (PList Nothing items) view model'
     PView expr inner ->
@@ -376,12 +384,22 @@ scrutineeVar :: Facts -> Expr -> Model -> (Var, Model)
 scrutineeVar facts expr0 model =
   case plainExpr expr0 of
     EVar name
-      | Just entity <- resolvedNameEntity name,
+      | not (isConstructorName name),
+        Just entity <- resolvedNameEntity name,
         entity /= EntitySyntax,
         maybe True (null . tcOccTypeArgs) (nameTc name) ->
           case lookupAlias entity model of
             Just var -> (var, model)
             Nothing -> let (var, model') = freshVar (exprType expr0) model in (var, aliasVar entity var model')
+    expr
+      | (EVar name, items) <- applicationParts [] expr,
+        isConstructorName name,
+        Just con <- namedCon facts name (exprType expr0),
+        ShapeData info _ <- conShape con,
+        length (dciFields info) == length items ->
+          let (model', vars) = List.mapAccumL (\current item -> let (field, next) = scrutineeVar facts item current in (next, field)) model items
+              (var, known) = conVar con vars model'
+           in (var, setModelType facts (exprType expr0) var known)
     -- The scrutinee @(x, y)@ has the values of @x@ and @y@ as its items.
     ETuple _ _ flavor items
       | Just exprs <- sequence items ->
@@ -392,6 +410,18 @@ scrutineeVar facts expr0 model =
        in case lookupExpr key model of
             Just var -> (var, model)
             Nothing -> let (var, model') = freshVar (exprType expr0) model in (var, nameExpr key var model')
+
+isConstructorName :: Name -> Bool
+isConstructorName name = T.any (\character -> isUpper character || character == ':') (T.take 1 (nameText name))
+
+-- | The function and the arguments of an application.
+applicationParts :: [Expr] -> Expr -> (Expr, [Expr])
+applicationParts arguments expr =
+  case plainExpr expr of
+    EApp function argument -> applicationParts (argument : arguments) function
+    EInfix left name right -> (EVar name, left : right : arguments)
+    ETypeApp function _ -> applicationParts arguments function
+    plain -> (plain, arguments)
 
 -- | An expression without its wrappers.
 plainExpr :: Expr -> Expr

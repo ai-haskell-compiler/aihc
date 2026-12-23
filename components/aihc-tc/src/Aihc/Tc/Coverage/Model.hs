@@ -53,6 +53,7 @@ import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
+import Data.Text qualified as T
 
 -- | A variable of the model. It stands for one value.
 type Var = Int
@@ -472,7 +473,11 @@ instantiateAll facts vars model =
                 _ -> False
               declared
                 | all isLiteral (varRefused info) = Nothing
-                | otherwise = constructorsOf facts ty (varRefused info)
+                -- A program does not see the constructor of a type such as
+                -- @Int@.
+                | Just [con] <- constructors, T.isSuffixOf "#" (conName con), all ((/= conKey con) . conKey) (varRefused info) = Nothing
+                | otherwise = constructors
+              constructors = constructorsOf facts ty (varRefused info)
               -- A complete set gives examples, as the constructors of a
               -- data type do.
               members keys = traverse (member (fromMaybe [] declared)) [entity | ConNamed entity <- keys, ConNamed entity `Set.notMember` varRefusedKeys info]

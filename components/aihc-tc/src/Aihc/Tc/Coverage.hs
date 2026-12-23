@@ -15,7 +15,7 @@ import Aihc.Tc.Annotations (TcDictBinderAnnotation (..), TcInstanceAnnotation (.
 import Aihc.Tc.Coverage.Match
 import Aihc.Tc.Coverage.Model
 import Aihc.Tc.Coverage.Types
-import Aihc.Tc.Env (CompleteSet (..), DataFamilyInstanceInfo (..))
+import Aihc.Tc.Env (CompleteSet (..), DataFamilyInstanceInfo (..), TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Congruence (plainSuperClasses)
@@ -65,7 +65,7 @@ coverageFacts = do
         factPatSyn = join . run . lookupPatSynTarget,
         factCompleteSets = \member -> Map.findWithDefault [] member setIndex,
         factReduceType = \ty -> fromMaybe ty (run (reduceTypeFamilies ty)),
-        factIsTypeFamily = \tyCon -> isJust (stateTypeFamily tyCon state),
+        factIsTypeFamily = \tyCon -> (tciFlavor <$> stateTypeFamily tyCon state) == Just TypeFamilyTyCon,
         factPlainClass = plainClass,
         factKinds = kinds,
         factBoolTyCon = tcWiringBoolTyCon wiring
@@ -360,9 +360,9 @@ matchCheck facts w place location scrutinee clauses =
     checkedClauses = map toClause clauses
     runMatch vars = matchClauses facts vars checkedClauses
     toClause (pats, rhs) =
-      Clause pats $ case rhs of
-        UnguardedRhs {} -> [[]]
-        GuardedRhss _ _ guarded _ -> map guardedRhsGuards guarded
+      case rhs of
+        UnguardedRhs {} -> Clause pats [] [[]]
+        GuardedRhss _ _ guarded bindings -> Clause pats (concat bindings) (map guardedRhsGuards guarded)
     columnTypes =
       case scrutinee of
         ScrutineeExpr _ -> mergeTypes [Nothing] patternTypes
