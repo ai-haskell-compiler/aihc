@@ -1199,14 +1199,11 @@ lowerApplication env function argument = do
         publicEntryResultRep entry == ResultForwarded
           || publicEntryResultRep entry == (if length arguments == arity then resultRep else liftedResultRep) ->
           lowerImportedApplication env resultRep name entry arguments
-    -- An imported function with too few arguments is already a value. The
-    -- application stores a closure of its public entry, and so it does not
-    -- evaluate the global and apply it.
-    (_, (Fc.ExVar name, arguments@(_ : _)))
-      | Just entry <- importedEntry env name,
-        length arguments < length (publicEntryLayouts entry),
-        publicEntryResultRep entry == liftedResultRep ->
-          lowerImportedPartialApplication env name entry arguments
+    -- An imported function with too few arguments goes to the generic path.
+    -- A closure of its public entry is not correct here. The arity of the
+    -- entry comes from the type, and the code of the value can do work
+    -- between its arguments. Such a closure does this work in each call,
+    -- but the application shares it.
     -- A foreign call whose result is a function of more arguments, such as
     -- an @IO@ action applied to the state token, takes them in one call.
     (_, (Fc.ExForeignCall call types callArguments, arguments)) ->
@@ -1520,17 +1517,6 @@ declareImportedEntry env name entry = do
   globalName <- lookupGlobalName env name
   let extern = GrinExternFunction (publicEntryName entry) (concat (publicEntryLayouts entry)) (publicEntryResultRep entry) globalName
   modify' (\state -> state {lowerExternFunctions = Map.insert (publicEntryName entry) extern (lowerExternFunctions state)})
-
--- | A closure of the public entry of an imported value, with the first
--- arguments of the entry. An application of the closure gives the rest.
-lowerImportedPartialApplication :: LowerEnv -> Fc.Name -> PublicEntry -> [Fc.Expr] -> LowerM GrinExpr
-lowerImportedPartialApplication env name entry arguments = do
-  declareImportedEntry env name entry
-  let (supplied, remaining) = splitAt (length arguments) (publicEntryLayouts entry)
-  lowerArgumentGroups env arguments $ \groups -> do
-    when (map (map grinValueRuntimeRep) groups /= supplied) $
-      throwLower ("GRIN arguments do not match the public entry of " <> show name)
-    pure (GrinStore (GrinNode (GrinClosure (publicEntryName entry) remaining) (concat groups)))
 
 -- | Apply a function value in weak-head normal form to arguments. Each
 -- argument is one group, and one application takes all the groups, so that
@@ -1851,7 +1837,8 @@ stripLazyWrappers env expression =
 -- | The node an application allocates to when it needs no code of its own,
 -- with the operands that fill its fields: a constructor application, a
 -- saturated call of a known function with a lifted result, or a partial
--- application of a known function.
+-- application of a known function. An imported function is not a known
+-- function. See 'lowerApplication'.
 lazyNodeShape :: LowerEnv -> Fc.Expr -> LowerM (Maybe (GrinNodeTag, [(Bool, Fc.Expr)]))
 lazyNodeShape env expression =
   case collectApplications expression of
@@ -1883,17 +1870,6 @@ lazyNodeShape env expression =
                       Just (GrinThunk (localFunctionEntry function), map lazy (map Fc.ExVar (localFunctionCaptures function) <> arguments))
                 _ -> Nothing
             )
-      -- A partial application of an imported function is a closure of its
-      -- public entry. Each field must have the layout of its parameter, and
-      -- an operand of a lazy node is one lifted value.
-      | Just entry <- importedEntry env name,
-        publicEntryResultRep entry == liftedResultRep,
-        let layouts = publicEntryLayouts entry,
-        not (null arguments),
-        length arguments < length layouts,
-        all (== [liftedGrinRep]) (take (length arguments) layouts) -> do
-          declareImportedEntry env name entry
-          pure (Just (GrinClosure (publicEntryName entry) (drop (length arguments) layouts), map lazy arguments))
     _ -> pure Nothing
   where
     lazy operand = (False, operand)

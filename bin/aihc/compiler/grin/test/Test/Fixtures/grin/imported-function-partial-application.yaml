@@ -35,7 +35,9 @@ modules:
   import GHC.Prim
   data Box = Box Int#
   pick :: Box -> Box -> Box
-  pick first _ = first
+  pick first = let shared = work first in \_ -> shared
+  work :: Box -> Box
+  work (Box n) = Box (n +# 1#)
   unit :: Box
   unit = Box 1#
 - |
@@ -46,5 +48,5 @@ modules:
   partialInBody value = pick value
   partialAtTop :: Box -> Box
   partialAtTop = pick unit
-reason: an imported function with too few arguments becomes a closure of its public entry, with no eval and no apply
+reason: The arity of the public entry of an imported function comes from its type. The code of 'pick' does work between its two arguments. Thus an application to one argument evaluates and applies the function, and all calls of the result share the work. A closure of the public entry does the work in each call.
 status: pass
