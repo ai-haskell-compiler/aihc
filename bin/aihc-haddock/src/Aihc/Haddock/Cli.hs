@@ -121,6 +121,7 @@ runBuild options = do
   storeRoot' <- maybe defaultStoreRoot pure (buildStoreRoot options)
   let store = Store storeRoot'
       say message = when (buildVerbose options) (hPutStrLn stderr message)
+  patches <- packagePatchesPath
   planned <-
     planPackages
       PlanRequest
@@ -133,6 +134,7 @@ runBuild options = do
           requestWholePackages = Set.empty,
           requestWorkspaces = [],
           requestHackage = hackageSource,
+          requestPatches = Just patches,
           requestPlatform = (buildOS, buildArch),
           requestConstraints = [],
           requestCoreLibs = CoreLibsFlexible,

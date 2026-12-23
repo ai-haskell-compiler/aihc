@@ -280,6 +280,46 @@ message tells that the build will likely fail, and it gives the
 `--constraint` options that correct the plan. A plan from the lock file
 with `--locked` cannot change, so it only gets this message.
 
+## Patches for Hackage releases
+
+A few Hackage releases need the internals of GHC in some places. An example
+is `ghc-lib-parser`, which contains Cmm code and C code for the GHC runtime.
+aihc has a small patch for such a release, so `aihc install ghc-lib-parser`
+works with the release on Hackage.
+
+The patches are in `core-libs/aihc-data/patches`, thus a release executable
+contains them. Each release has a directory `NAME-VERSION` with unified
+diffs:
+
+- `cabal-DIGEST.patch` changes the Cabal file with the SHA-256 digest
+  `DIGEST`. The solver reads the patched file.
+- `source-DIGEST.patch` changes the files of the release archive with the
+  SHA-256 digest `DIGEST`. It does not change the Cabal file.
+
+The two files are separate, because the solver reads the Cabal file before
+aihc downloads the archive. If a digest is different, aihc does not apply the
+patch. For example, a new revision of the Cabal file needs a new patch. If
+the plan uses that revision, aihc shows a message. Each line of a patch must
+agree with the file, at the line number that the patch gives.
+
+The download cache does not change. aihc writes the patched copy to
+`~/.cache/aihc/hackage-patched`. The lock file has the digests of the
+original files, thus a Nix build can fetch them. The store fingerprint of the
+package includes the digest of the patches.
+
+To use each release with no change, give `--no-package-patches`.
+
+To add a patch, do these steps:
+
+1. Unpack the release and make a copy of it.
+2. Change the copy.
+3. Run `diff -u` for the Cabal file, and write the result to
+   `cabal-DIGEST.patch`. Use the paths `a/FILE` and `b/FILE`.
+4. Run `diff -u` for the other files, and write the result to
+   `source-DIGEST.patch`. The old path of a new file is `/dev/null`.
+5. Write a comment before the first diff that tells why the patch is
+   necessary.
+
 ## Lock file
 
 The lock file records a solved plan so that later builds reuse it instead of
