@@ -266,6 +266,11 @@ library
     GHC.Internal.Arr
     GHC.Internal.ArrayArray
     GHC.Internal.Base
+    GHC.Internal.Bignum.BigNat
+    GHC.Internal.Bignum.Integer
+    GHC.Internal.Bignum.Natural
+    GHC.Internal.Bignum.Primitives
+    GHC.Internal.Bignum.WordArray
     GHC.Internal.Bits
     GHC.Internal.ByteOrder
     GHC.Internal.Char
@@ -381,10 +386,14 @@ library
     GHC.Internal.InfoProv
     GHC.Internal.Int
     GHC.Internal.Integer
+    GHC.Internal.Integer.Logarithms
     GHC.Internal.Ix
     GHC.Internal.List
     GHC.Internal.MVar
+    GHC.Internal.Natural
     GHC.Internal.Num
+    GHC.Internal.Numeric
+    GHC.Internal.Numeric.Natural
     GHC.Internal.OrderingI
     GHC.Internal.OverloadedLabels
     GHC.Internal.Ptr
@@ -420,6 +429,8 @@ library
     GHC.Internal.Traversable
     GHC.Internal.Type.Reflection.Unsafe
     GHC.Internal.TypeError
+    GHC.Internal.TypeLits
+    GHC.Internal.TypeNats
     GHC.Internal.Unicode
     GHC.Internal.Unsafe.Coerce
     GHC.Internal.Utf8
