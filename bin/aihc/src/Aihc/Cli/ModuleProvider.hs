@@ -34,6 +34,7 @@ module Aihc.Cli.ModuleProvider
     providerInterfaceParts,
     providerReadInterface,
     moduleNameDirectory,
+    readTypeArtifactFile,
   )
 where
 
@@ -41,7 +42,7 @@ import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), packageDige
 import Aihc.Cli.InterfaceReach (InterfacePartIndex)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
-import Aihc.Cli.TypeArtifact (TypeArtifact (..), readTypeArtifactFile)
+import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Exports, ModuleKey (..), Package (..), PackageId (..))
@@ -102,9 +103,8 @@ data ResolvedModuleFacts = ResolvedModuleFacts
 
 -- | What the type phase of a consumer takes from a module.
 data TypedModuleFacts = TypedModuleFacts
-  { -- | The facts that the module declares. The field is lazy: a module of
-    -- a store package decodes its facts only when a lookup needs them.
-    typedModuleInterface :: TcInterface,
+  { -- | The facts that the module declares.
+    typedModuleInterface :: !TcInterface,
     -- | The module with its package, and the facts of each module that
     -- its facts can refer to.
     typedModuleReach :: !ModuleReach,
@@ -170,12 +170,8 @@ reachModules = foldl' visit Map.empty
 -- | The facts that a module declares, and the tables that the desugarer
 -- reads from them. The tables are lazy: the first unit that desugars a
 -- reference to the module makes them, and each later unit shares them.
---
--- The interface is also lazy. A check of a module needs the bound of each
--- module below it, but it reads the facts of only a few of them.
 data ModuleFacts = ModuleFacts
-  { moduleFactsUniqueBound :: !Int,
-    moduleFactsInterface :: TcInterface,
+  { moduleFactsInterface :: !TcInterface,
     moduleFactsIndex :: Fc.FactIndex
   }
 
@@ -295,9 +291,7 @@ newModuleProvider :: (TcInterface -> Fc.FactIndex) -> ProviderCache -> PackageLo
 newModuleProvider indexOf cache locator dependencies = do
   instanceMemo <- newMemo
   let digestsMemo = cacheDigests cache
-      moduleFacts artifact =
-        let interface = typeArtifactInterface artifact
-         in ModuleFacts (typeArtifactUniqueBound artifact) interface (indexOf interface)
+      moduleFacts interface = ModuleFacts interface (indexOf interface)
       factsMemo = cacheFacts cache
       sources =
         Map.fromList
@@ -377,7 +371,7 @@ newModuleProvider indexOf cache locator dependencies = do
       -- facts artifacts also holds these, by their path.
       moduleArtifact directory name = do
         let path = directory </> moduleNameDirectory name </> "type.cbor"
-        artifact <- factsMemo path (readTypeArtifactFile path)
+        artifact <- factsMemo path (readTypeArtifactFile path >>= \found -> evaluate (force (typeArtifactInterface found)) >> pure found)
         unless (typeArtifactModuleName artifact == name) (ioError (userError ("Type artifact module name does not match " <> path)))
         pure artifact
       typedAt identity source name =
@@ -391,14 +385,14 @@ newModuleProvider indexOf cache locator dependencies = do
               -- The modules of one module group import each other, so
               -- the reach takes their facts and not their reach.
               siblings <- forM (typeArtifactSiblings artifact) $ \sibling ->
-                (,) (sibling, identity) . moduleFacts <$> moduleArtifact directory sibling
+                (,) (sibling, identity) . moduleFacts . typeArtifactInterface <$> moduleArtifact directory sibling
               imports <- forM (typeArtifactImports artifact) $ \(importIdentity, importName) -> do
                 importSource <- locate importIdentity
                 typedModuleReach <$> typedAt importIdentity importSource importName
               let providers = Set.fromList (Map.findWithDefault [] name (typeArtifactInstanceProviders facts))
                   interface = typeArtifactInterface artifact
                   origin = (name, identity)
-                  reach = moduleReach origin ((origin, moduleFacts artifact) : siblings) imports
+                  reach = moduleReach origin ((origin, moduleFacts interface) : siblings) imports
               evaluate (force (TypedModuleFacts interface reach (moduleTypeDigest digests) (moduleFactsDigest digests) providers True))
       -- Many units of a package see the same providers.
       instanceFacts providers = instanceMemo providers $ do
@@ -427,10 +421,15 @@ newModuleProvider indexOf cache locator dependencies = do
         providerInterfaceParts = cacheInterfaceParts cache
       }
 
+readTypeArtifactFile :: FilePath -> IO TypeArtifact
+readTypeArtifactFile path = do
+  bytes <- BL.readFile path
+  either (ioError . userError . (("Invalid type artifact " <> path <> ": ") <>)) pure (decodeTypeArtifact bytes)
+
 moduleNameDirectory :: Text -> FilePath
 moduleNameDirectory = foldl (</>) "" . map T.unpack . T.splitOn "."
 
 instance NFData TypedModuleFacts where
-  -- The interface and the reach stay lazy, see 'typedModuleInterface'.
-  rnf (TypedModuleFacts _ reach typeDigest factsDigest providers success) =
-    rnf (reachOrigin reach) `seq` rnf typeDigest `seq` rnf factsDigest `seq` rnf providers `seq` rnf success
+  -- Each interface of the reach is in normal form when the reach gets it.
+  rnf (TypedModuleFacts interface reach typeDigest factsDigest providers success) =
+    rnf interface `seq` rnf (reachOrigin reach) `seq` rnf typeDigest `seq` rnf factsDigest `seq` rnf providers `seq` rnf success

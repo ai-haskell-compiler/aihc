@@ -57,7 +57,6 @@ module Aihc.Tc
     ModuleOrigin,
     FactEnv,
     emptyFactEnv,
-    factEnvFromBoundedModules,
     factEnvFromModules,
     factEnvFromInterface,
     factEnvInterface,

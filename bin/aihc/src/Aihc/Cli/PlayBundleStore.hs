@@ -18,7 +18,7 @@ where
 
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest)
 import Aihc.Cli.PlayBundle (BundleModule (..), encodeBundle)
-import Aihc.Cli.TypeArtifact (TypeArtifact (..), readTypeArtifactFile)
+import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Resolve (Package (..), PackageId (..))
 import Control.Monad (filterM, forM, unless)
 import Data.ByteString qualified as BS
@@ -73,7 +73,10 @@ storeBundle store = do
   interfaces <- fmap concat . forM ordered $ \(identity, manifest) -> do
     let directory = platform </> identity
     forM (packageManifestCompiledModules manifest) $ \name -> do
-      typeArtifactInterface <$> readTypeArtifactFile (directory </> moduleNameDirectory name </> "type.cbor")
+      let path = directory </> moduleNameDirectory name </> "type.cbor"
+      bytes <- BL.readFile path
+      artifact <- either (ioError . userError . (("Invalid type artifact " <> path <> ": ") <>)) pure (decodeTypeArtifact bytes)
+      pure (typeArtifactInterface artifact)
   let info = StoreBundleInfo {storeBundlePackages = map (T.pack . fst) ordered, storeBundleModules = length modules}
   pure (info, encodeBundle prim modules interfaces)
 

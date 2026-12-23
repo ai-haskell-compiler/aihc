@@ -2,11 +2,10 @@
 
 module Aihc.Cli.TypeArtifact
   ( TypeArtifact (..),
-    typeArtifact,
     decodeTypeArtifact,
-    readTypeArtifactFile,
-    TypeArtifactBytes (..),
     encodeTypeArtifact,
+    encodeTypeArtifactParts,
+    withoutUniqueBound,
     encodeTypeInterface,
     encodeTypeInterfaceBody,
     decodeTypeInterfaceBody,
@@ -46,7 +45,6 @@ import Aihc.Tc
     TypeFamilyInstanceInfo (..),
     TypeScheme (..),
     Unique (..),
-    emptyTcInterface,
     tcInterfaceClasses,
     tcInterfaceDataFamilyInstances,
     tcInterfaceDataTypes,
@@ -64,12 +62,10 @@ import Aihc.Tc
 import Aihc.Tc.Annotations (TcForeignAbiType (..), TcForeignCApi (..), TcForeignCApiKind (..), TcForeignEffect (..), TcForeignImportAnnotation (..), TcForeignImportInfo (..), TcForeignMarshal (..), TcForeignSafety (..), TcForeignTarget (..))
 import Aihc.Tc.Env (CType (..), PatSynDirection (..), PatSynInfo (..), Role (..), TypeSynonymInfo (..))
 import Aihc.Tc.Types (Exact (..), TyLit (..), mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
-import Control.Exception (throw)
 import Control.Monad (replicateM, unless, when, (<$!>))
 import Data.Array (Array, listArray, (!))
 import Data.Binary.Get qualified as Get
 import Data.Bits (testBit)
-import Data.ByteString qualified as BS
 import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Lazy qualified as BL
 import Data.IntMap.Strict (IntMap)
@@ -83,10 +79,7 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 
 data TypeArtifact = TypeArtifact
-  { -- | The unique bound of the interface. A consumer needs the bound of
-    -- each module below it, but the facts of only a few of them.
-    typeArtifactUniqueBound :: !Int,
-    typeArtifactModuleName :: !Text,
+  { typeArtifactModuleName :: !Text,
     typeArtifactInstanceProviders :: !(Map Text [(PackageId, Text)]),
     -- | The modules of other module groups that the module group of this
     -- module imports, each with its package. The facts of this module can
@@ -95,18 +88,10 @@ data TypeArtifact = TypeArtifact
     -- | The other modules of the module group of this module.
     typeArtifactSiblings :: ![Text],
     -- | The facts that the module declares. Each fact is in the artifact
-    -- of one module only. 'readTypeArtifactFile' does not decode this
-    -- field, thus a module whose facts no lookup reads costs only its
-    -- header.
+    -- of one module only.
     typeArtifactInterface :: TcInterface
   }
   deriving (Show)
-
--- | The artifact of the given module name, instance providers, imports,
--- siblings, and facts.
-typeArtifact :: Text -> Map Text [(PackageId, Text)] -> [(PackageId, Text)] -> [Text] -> TcInterface -> TypeArtifact
-typeArtifact name providers imports siblings interface =
-  TypeArtifact (tcInterfaceUniqueBound interface) name providers imports siblings interface
 
 -- | What a decoder resolves a reference against: the type constructors of
 -- the artifact and the parts numbered before the one being read.
@@ -115,52 +100,48 @@ data PartTable = PartTable
     tableParts :: !(IntMap InterfacePart)
   }
 
--- | The bytes of an artifact, and the parts of them that a digest covers.
-data TypeArtifactBytes = TypeArtifactBytes
-  { typeArtifactBytes :: BL.ByteString,
-    -- | The bytes without the unique bound.
-    --
-    -- The bound is the next unique of the type checker after the check. A
-    -- change to a body only, such as @f = g x@ to @f = id (g x)@, uses more
-    -- uniques. Thus it changes the bound, but not the facts. A digest of the
-    -- facts must not change in this case, or each importer compiles again.
-    --
-    -- An importer that a build reuses keeps the bound of the old facts. This
-    -- is safe: the bound only makes sure that a check starts its unique
-    -- supply above each unique of the facts that it imports, and the new
-    -- bound is also above the uniques of the new facts. Two imported facts
-    -- can have one unique, as two modules that import one module can already.
-    typeArtifactContentBytes :: BL.ByteString,
-    -- | The bytes of the facts only, also without the unique bound.
-    typeArtifactFactBytes :: BL.ByteString
-  }
+encodeTypeArtifact :: TypeArtifact -> BL.ByteString
+encodeTypeArtifact = fst . encodeTypeArtifactParts
 
-encodeTypeArtifact :: TypeArtifact -> TypeArtifactBytes
-encodeTypeArtifact artifact =
-  TypeArtifactBytes
-    { typeArtifactBytes =
-        Builder.toLazyByteString $
-          cborArray 9
-            <> cborText "aihc-type"
-            <> cborInt (typeArtifactUniqueBound artifact)
-            <> Builder.lazyByteString contentBytes,
-      typeArtifactContentBytes = contentBytes,
-      typeArtifactFactBytes = factBytes
-    }
+-- | The bytes of an artifact, and the bytes of its facts for a digest.
+-- The digest bytes are the interface without its unique bound, see
+-- 'withoutUniqueBound'.
+encodeTypeArtifactParts :: TypeArtifact -> (BL.ByteString, BL.ByteString)
+encodeTypeArtifactParts artifact =
+  ( Builder.toLazyByteString $
+      cborArray 7
+        <> cborText "aihc-type"
+        <> cborText (typeArtifactModuleName artifact)
+        <> encodeList encodeModuleProviders (Map.toAscList (typeArtifactInstanceProviders artifact))
+        <> encodeList encodeProvider (typeArtifactImports artifact)
+        <> encodeList cborText (typeArtifactSiblings artifact)
+        <> Builder.lazyByteString interfaceBytes,
+    withoutUniqueBound (typeArtifactInterface artifact) interfaceBytes
+  )
   where
-    contentBytes =
-      Builder.toLazyByteString $
-        cborText (typeArtifactModuleName artifact)
-          <> encodeList encodeModuleProviders (Map.toAscList (typeArtifactInstanceProviders artifact))
-          <> encodeList encodeProvider (typeArtifactImports artifact)
-          <> encodeList cborText (typeArtifactSiblings artifact)
-          <> Builder.lazyByteString factBytes
-    factBytes = encodeTypeInterface (typeArtifactInterface artifact)
+    interfaceBytes = encodeTypeInterface (typeArtifactInterface artifact)
     encodeModuleProviders (name, providers) = cborArray 2 <> cborText name <> encodeList encodeProvider providers
     encodeProvider (packageId, moduleName) = cborArray 2 <> putPackageId packageId <> cborText moduleName
 
--- | The type constructors, the parts, and the facts of an interface. The
--- bytes do not have the unique bound.
+-- | Remove the unique bound of an interface from the end of its encoded
+-- bytes. The bytes must end with the encoded interface, as an artifact
+-- and an interface do.
+--
+-- The bound is the next unique of the type checker after the check. A
+-- change to a body only, such as @f = g x@ to @f = id (g x)@, uses more
+-- uniques. Thus it changes the bound, but not the facts. A digest of the
+-- facts must not change in this case, or each importer compiles again.
+--
+-- An importer that a build reuses keeps the bound of the old facts. This
+-- is safe: the bound only makes sure that a check starts its unique
+-- supply above each unique of the facts that it imports, and the new
+-- bound is also above the uniques of the new facts. Two imported facts
+-- can have one unique, as two modules that import one module can already.
+withoutUniqueBound :: TcInterface -> BL.ByteString -> BL.ByteString
+withoutUniqueBound interface bytes = BL.take (BL.length bytes - BL.length bound) bytes
+  where
+    bound = Builder.toLazyByteString (cborInt (tcInterfaceUniqueBound interface))
+
 encodeTypeInterface :: TcInterface -> BL.ByteString
 encodeTypeInterface interface =
   let tyCons = Set.toAscList (interfaceTyCons interface)
@@ -179,67 +160,46 @@ encodeTypeInterfaceBody tyConTable interface =
    in encodeList (putPart index) parts <> putInterface index interface
 
 -- | The inverse of 'encodeTypeInterfaceBody', against the type
--- constructor table of the caller. The unique bound of the result is 0,
--- because the bytes do not have it.
+-- constructor table of the caller.
 decodeTypeInterfaceBody :: Array Int TyCon -> BL.ByteString -> Either String TcInterface
-decodeTypeInterfaceBody tyCons bytes =
-  case Get.runGetOrFail (getPartTable tyCons >>= getInterface) bytes of
+decodeTypeInterfaceBody = runInterface
+
+decodeTypeArtifact :: BL.ByteString -> Either String TypeArtifact
+decodeTypeArtifact bytes =
+  case Get.runGetOrFail getArtifact bytes of
     Left (_, _, message) -> Left message
-    Right (remaining, _, interface)
-      | BL.null remaining -> Right interface
+    Right (remaining, _, artifact)
+      | BL.null remaining -> Right artifact
       | otherwise -> Left "invalid trailing data"
 
--- | Decode an artifact and all of its facts.
-decodeTypeArtifact :: BL.ByteString -> Either String TypeArtifact
-decodeTypeArtifact bytes = do
-  (header, facts) <- decodeHeader bytes
-  interface <- decodeFacts (typeArtifactUniqueBound header) facts
-  pure header {typeArtifactInterface = interface}
-
--- | Read an artifact. The function reads all the bytes and decodes the
--- header. It decodes the facts when a lookup needs them. An error in the
--- header or in the facts gives the path of the file.
-readTypeArtifactFile :: FilePath -> IO TypeArtifact
-readTypeArtifactFile path = do
-  bytes <- BS.readFile path
-  (header, facts) <- either (ioError . invalid) pure (decodeHeader (BL.fromStrict bytes))
-  pure header {typeArtifactInterface = either (throw . invalid) id (decodeFacts (typeArtifactUniqueBound header) facts)}
-  where
-    invalid message = userError ("Invalid type artifact " <> path <> ": " <> message)
-
--- | The artifact without its facts, and the bytes of the facts.
-decodeHeader :: BL.ByteString -> Either String (TypeArtifact, BL.ByteString)
-decodeHeader bytes =
-  case Get.runGetOrFail getHeader bytes of
-    Left (_, _, message) -> Left message
-    Right (facts, _, header) -> Right (header, facts)
-
-getHeader :: Get.Get TypeArtifact
-getHeader = do
-  expectArray 9
+getArtifact :: Get.Get TypeArtifact
+getArtifact = do
+  expectArray 7
   expectText "aihc-type"
-  typeArtifactUniqueBound <- getInt
   typeArtifactModuleName <- getText
   typeArtifactInstanceProviders <- Map.fromList <$!> getList getModuleProviders
   typeArtifactImports <- getList getProvider
   typeArtifactSiblings <- getList getText
-  pure TypeArtifact {typeArtifactUniqueBound, typeArtifactModuleName, typeArtifactInstanceProviders, typeArtifactImports, typeArtifactSiblings, typeArtifactInterface = emptyTcInterface}
+  tyCons <- getList getTyConDefinition
+  let tyConTable = listArray (0, length tyCons - 1) tyCons
+  interfaceBytes <- Get.getRemainingLazyByteString
+  typeArtifactInterface <- either fail pure (runInterface tyConTable interfaceBytes)
+  pure TypeArtifact {typeArtifactModuleName, typeArtifactInstanceProviders, typeArtifactImports, typeArtifactSiblings, typeArtifactInterface}
   where
     getModuleProviders = expectArray 2 >> ((,) <$!> getText <*!> getList getProvider)
     getProvider = expectArray 2 >> ((,) <$!> getPackageId <*!> getText)
 
--- | The inverse of 'encodeTypeInterface', with the unique bound of the facts.
-decodeFacts :: Int -> BL.ByteString -> Either String TcInterface
-decodeFacts uniqueBound bytes =
-  case Get.runGetOrFail (getList getTyConDefinition) bytes of
+-- | The interface part of an artifact. It is decoded on its own because the
+-- type constructor table comes before it.
+runInterface :: Array Int TyCon -> BL.ByteString -> Either String TcInterface
+runInterface tyCons bytes =
+  case Get.runGetOrFail (getPartTable tyCons >>= getInterface) bytes of
     Left (_, _, message) -> Left message
-    Right (interfaceBytes, _, tyCons) -> do
-      interface <- decodeTypeInterfaceBody (listArray (0, length tyCons - 1) tyCons) interfaceBytes
-      pure interface {tcInterfaceUniqueBound = uniqueBound}
+    Right (_, _, interface) -> Right interface
 
 putInterface :: PartIndex -> TcInterface -> Builder.Builder
 putInterface table interface =
-  cborArray 9
+  cborArray 10
     <> encodeList (putTerm table) (tcInterfaceTerms interface)
     <> encodeList (putTyConInfo table) (tcInterfaceTyCons interface)
     <> encodeList (putDataTypeInfo table) (tcInterfaceDataTypes interface)
@@ -249,20 +209,36 @@ putInterface table interface =
     <> encodeList (putTypeFamilyInstanceInfo table) (tcInterfaceTypeFamilyInstances interface)
     <> encodeList (putPatSynInfo table) (tcInterfacePatSyns interface)
     <> encodeList (putForeignImport table) (tcInterfaceForeignImports interface)
+    <> cborInt (tcInterfaceUniqueBound interface)
 
 getInterface :: PartTable -> Get.Get TcInterface
 getInterface table = do
-  expectArray 9
+  length' <- getArrayLength
   terms <- getList (getTerm table)
   tyCons <- getList (getTyConInfo table)
   dataTypes <- getList (getDataTypeInfo table)
   classes <- getList (getClassInfo table)
   instances <- getList (getInstanceInfo table)
   dataFamilyInstances <- getList (getDataFamilyInstanceInfo table)
-  typeFamilyInstances <- getList (getTypeFamilyInstanceInfo table)
-  patSyns <- getList (getPatSynInfo table)
-  foreignImports <- getList (getForeignImport table)
-  pure (tcInterfaceFromLists 0 terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports)
+  typeFamilyInstances <-
+    if length' >= 7
+      then getList (getTypeFamilyInstanceInfo table)
+      else pure []
+  patSyns <-
+    if length' >= 8
+      then getList (getPatSynInfo table)
+      else pure []
+  foreignImports <-
+    if length' >= 9
+      then getList (getForeignImport table)
+      else pure []
+  uniqueBound <-
+    if length' >= 10
+      then getInt
+      else pure 0
+  when (length' < 6 || length' > 10) $
+    fail ("unsupported type interface array length: " <> show length')
+  pure (tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports)
 
 putForeignImport :: PartIndex -> (Entity, TcForeignImportInfo) -> Builder.Builder
 putForeignImport table (key, info) = cborArray 2 <> putTermKey key <> putForeignImportInfo table info

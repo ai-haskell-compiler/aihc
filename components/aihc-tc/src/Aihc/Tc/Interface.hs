@@ -29,7 +29,6 @@ module Aihc.Tc.Interface
     emptyFactEnv,
     factEnvFromInterface,
     factEnvFromModules,
-    factEnvFromBoundedModules,
     factEnvWithBoots,
     factEnvHasModule,
     factEnvUniqueBound,
@@ -339,13 +338,6 @@ factEnvFromInterface interface = mkFactEnv Map.empty interface (tcInterfaceUniqu
 factEnvFromModules :: Map.Map ModuleOrigin TcInterface -> TcInterface -> FactEnv
 factEnvFromModules modules extra =
   mkFactEnv modules extra (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (tcInterfaceUniqueBound extra) modules)
-
--- | As 'factEnvFromModules', with a number above each unique in the facts of
--- the modules. This does not evaluate the interface of a module. A lookup
--- evaluates only the interface that it reads.
-factEnvFromBoundedModules :: Int -> Map.Map ModuleOrigin TcInterface -> TcInterface -> FactEnv
-factEnvFromBoundedModules bound modules extra =
-  mkFactEnv modules extra (max bound (tcInterfaceUniqueBound extra))
 
 -- | Add the facts of boot files to an environment. Each interface has the
 -- facts that the boot file of one module declares. The facts of a module

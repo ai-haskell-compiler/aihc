@@ -206,7 +206,7 @@ import Aihc.Cli.TaskGraph
   )
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
 import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, warningAction)
-import Aihc.Cli.TypeArtifact (TypeArtifact (..), TypeArtifactBytes (..), encodeTypeArtifact, readTypeArtifactFile, typeArtifact)
+import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts, withoutUniqueBound)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
 import Aihc.Fc qualified as Fc
 import Aihc.Fc.Coverage qualified as Coverage
@@ -323,7 +323,6 @@ import Aihc.Tc
     DataFamilyInstanceInfo (..),
     DataTypeInfo (..),
     DerivingReference (..),
-    FactEnv,
     InstanceInfo (..),
     MergeCheck (..),
     ModuleOrigin,
@@ -336,7 +335,7 @@ import Aihc.Tc
     TypeFamilyInstanceInfo (..),
     derivingReferenceList,
     emptyTcInterface,
-    factEnvFromBoundedModules,
+    factEnvFromModules,
     factEnvInterface,
     factEnvWithBoots,
     mergeTcInterfaces,
@@ -546,10 +545,8 @@ byModuleFromList entries =
     [(name, Map.singleton package value) | (ModuleKey package name, value) <- entries]
 
 -- | The facts of the modules of one package.
--- The map does not evaluate a value: the facts of a module that reused its
--- artifacts stay without a decode.
 ownModules :: Package -> Map.Map Text value -> ByModule value
-ownModules package = MonoidMap.fromMapWith (LazyMap.singleton package)
+ownModules package = MonoidMap.fromMapWith (Map.singleton package)
 
 -- | Left-biased, as 'Map.union' is: where two maps hold a fact for the same
 -- module of the same package, the left one wins.
@@ -5723,7 +5720,12 @@ unitImportedTypes context runtimes unit = do
   let reaches = importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped
   -- A splice needs one interface, so this merges the facts of each module
   -- that the unit can refer to.
-  pure (factEnvInterface (factEnvOfModules (reachModules reaches) importedInstanceInterface))
+  pure $
+    factEnvInterface
+      ( factEnvFromModules
+          (Map.map moduleFactsInterface (reachModules reaches))
+          importedInstanceInterface
+      )
 
 -- | The instance facts that a unit sees from the units below it and from
 -- the dependency packages, and the modules that declare these instances.
@@ -5767,14 +5769,6 @@ importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts exte
     externalProviders = Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped]
     belowDependencies = IntSet.unions [sourceUnitBelow (runtimeUnit (lookupRuntime runtimes dependency)) | dependency <- sourceUnitDependencies unit]
     topFacts = [facts | (UnitId dependency, facts) <- zip (sourceUnitDependencies unit) dependencyFacts, not (dependency `IntSet.member` belowDependencies)]
-
--- | The facts of the given modules, and the extra facts. The result does
--- not evaluate the interface of a module.
-factEnvOfModules :: Map.Map ModuleOrigin ModuleFacts -> TcInterface -> FactEnv
-factEnvOfModules modules =
-  factEnvFromBoundedModules
-    (Map.foldl' (\bound facts -> max bound (moduleFactsUniqueBound facts)) 0 modules)
-    (LazyMap.map moduleFactsInterface modules)
 
 -- | The reach of each module that the modules of a unit import. Every
 -- package that holds an imported module contributes its module: the keys
@@ -5980,13 +5974,13 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             -- No merge of the imported facts: a lookup finds a fact in the
             -- interface of the module that declares it. The instances are the
             -- extra facts, because an instance search reads all of them.
-            importedFacts = factEnvOfModules importedModules importedInstanceInterface
+            importedFacts = factEnvFromModules (Map.map moduleFactsInterface importedModules) importedInstanceInterface
             indexOf = Fc.factIndex (primKinds primIdentity) primIdentity
             ownOrigin name = (name, packageId resolvePackage) :: ModuleOrigin
-            unitReach unitModules =
+            unitReach interfaces =
               ownModules
                 resolvePackage
-                ( let own = [(ownOrigin name, ModuleFacts bound interface (indexOf interface)) | (name, (bound, interface)) <- zip unitNames unitModules]
+                ( let own = [(ownOrigin name, ModuleFacts interface (indexOf interface)) | (name, interface) <- zip unitNames interfaces]
                    in Map.fromList [(name, moduleReach (ownOrigin name) own importedReaches) | name <- unitNames]
                 )
             checkUnit = do
@@ -6048,11 +6042,12 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             artifacts <- mapM (readTypeArtifactFile . (storePath </>) . typePath) sources
             factsArtifact <- readTypeArtifactFile (storePath </> factsPath)
             let ownFacts = typeArtifactInterface factsArtifact
+                interfaces = map typeArtifactInterface artifacts
             Just
               <$> evaluate
                 UnitFacts
-                  { unitFactsTypes = ownModules resolvePackage (LazyMap.fromList (zip unitNames (map typeArtifactInterface artifacts))),
-                    unitFactsReach = unitReach [(typeArtifactUniqueBound artifact, typeArtifactInterface artifact) | artifact <- artifacts],
+                  { unitFactsTypes = ownModules resolvePackage (Map.fromList (zip unitNames interfaces)),
+                    unitFactsReach = unitReach interfaces,
                     unitFactsOwnInstanceInterface = ownFacts,
                     unitFactsInstanceInterface = Nothing,
                     unitFactsInstanceProviders = Set.fromList (concat (Map.elems (typeArtifactInstanceProviders factsArtifact))),
@@ -6100,14 +6095,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                         LazyMap.union
                           (LazyMap.map moduleFactsIndex importedModules)
                           (LazyMap.map indexOf (Map.union unitBootFacts inheritedBoots)),
-                      Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts importedInstanceInterface),
-                      -- The imported instances do not include those of the boot
-                      -- files, and those of a module that only the result of a
-                      -- splice names.
-                      Fc.desugarFactsInstances =
-                        indexOf (tcInterfaceInstanceFacts importedInstanceInterface)
-                          : map (indexOf . tcInterfaceInstanceFacts) (Map.elems (Map.difference (Map.union unitBootFacts inheritedBoots) importedModules))
-                            <> map moduleFactsIndex (Map.elems (reachModules (map (typedModuleReach . snd) exactTyped)))
+                      Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts importedInstanceInterface)
                     }
                 (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId resolvePackage) unitNames checkedInterface
                 -- The instances go to each unit above this one, and so do the
@@ -6154,9 +6142,9 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   -- The artifact names the providers of each module of the unit,
                   -- so a consumer finds the facts the module sees without the
                   -- closure in memory.
-                  let factsBytes = encodeTypeArtifact (typeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] ownInstanceInterface)
+                  let factsBytes = encodeTypeArtifact (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] ownInstanceInterface)
                   createDirectoryIfMissing True (takeDirectory (storePath </> factsPath))
-                  BL.writeFile (storePath </> factsPath) (typeArtifactBytes factsBytes)
+                  BL.writeFile (storePath </> factsPath) factsBytes
                   -- The file holds each warning, and it does not depend on the
                   -- warning flags. The report applies the flags.
                   when (taskWarnings context) $
@@ -6165,7 +6153,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   -- this one, so it changes with any of them.
                   -- The digest leaves out the unique bound, because a
                   -- change to a body only changes it.
-                  pure (typeHashes, T.pack (stableHash [BL.toStrict (typeArtifactContentBytes factsBytes), BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
+                  pure (typeHashes, T.pack (stableHash [BL.toStrict (withoutUniqueBound ownInstanceInterface factsBytes), BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
                 | otherwise -> pure (Map.empty, "")
             let unitSet = Set.fromList unitNames
                 -- A unit with warnings also gets a stamp. The install reports
@@ -6262,7 +6250,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               evaluate
                 UnitFacts
                   { unitFactsTypes = ownModules resolvePackage (Map.fromList (zip unitNames unitTypes)),
-                    unitFactsReach = unitReach [(tcInterfaceUniqueBound interface, interface) | interface <- unitTypes],
+                    unitFactsReach = unitReach unitTypes,
                     unitFactsOwnInstanceInterface = ownInstanceInterface,
                     unitFactsInstanceInterface = Just completeInstanceInterface,
                     unitFactsInstanceProviders = instanceProviders,
@@ -8918,12 +8906,12 @@ writeTypeArtifact :: (String -> IO ()) -> (SourceModule -> FilePath) -> [(Packag
 writeTypeArtifact verbose artifactPath imports unitNames source interface = do
   let path = artifactPath source
       name = sourceModuleName source
-      bytes = encodeTypeArtifact (typeArtifact name Map.empty imports (filter (/= name) unitNames) interface)
+      (artifactBytes, digestBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports (filter (/= name) unitNames) interface)
   createDirectoryIfMissing True (takeDirectory path)
-  BL.writeFile path (typeArtifactBytes bytes)
+  BL.writeFile path artifactBytes
   verbose ("Write type interface: " <> T.unpack name)
-  -- The digest bytes have no unique bound, see 'typeArtifactContentBytes'.
-  pure (name, T.pack (stableHash [BL.toStrict (typeArtifactFactBytes bytes)]))
+  -- The digest bytes have no unique bound, see 'withoutUniqueBound'.
+  pure (name, T.pack (stableHash [BL.toStrict digestBytes]))
 
 -- | Write the resolve artifact of a module and return the digest of the
 -- scope inside it, taken from the bytes as written.
@@ -8937,8 +8925,16 @@ writeArtifact verbose exports package path source = do
   verbose ("Write resolve context: " <> T.unpack name)
   pure (name, T.pack (stableHash [BL.toStrict scopeBytes]))
 
+-- | Read a type artifact and report its path if the bytes are not valid.
+readTypeArtifactFile :: FilePath -> IO TypeArtifact
+readTypeArtifactFile path = BL.readFile path >>= readTypeArtifact path
+
+readTypeArtifact :: FilePath -> BL.ByteString -> IO TypeArtifact
+readTypeArtifact path bytes =
+  either (ioError . userError . (("Invalid type artifact " <> path <> ": ") <>)) pure (decodeTypeArtifact bytes)
+
 stableHash :: [BS.ByteString] -> String
 stableHash = hashChunks
 
 packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-75"
+packageArtifactFormatVersion = "aihc-artifacts-74"
