@@ -840,7 +840,8 @@ withBuildModuleSandbox getStore prefix action = do
 -- not stop the guest. A static thunk that a closure evaluated keeps its
 -- value after collections between the closures. A module of the package
 -- includes @sys/mman.h@ for its constants, and a module reads declarations
--- that the WASI libc leaves out.
+-- that the WASI libc leaves out. The C types with the width of a pointer have
+-- the 32-bit size of the target.
 test_engineClosures :: IO (Maybe SeedStore) -> Assertion
 test_engineClosures getStore =
   withEngineFixture getStore [] "closures" $ \engine -> do
@@ -868,6 +869,8 @@ test_engineClosures getStore =
     assertEqual "PROT_READ | PROT_WRITE" ["3"] memoryMap
     wasiHeaders <- run "wasiHeaders"
     assertEqual "sun_path, struct winsize, SCM_RIGHTS, and &pthread_exit" ["[108,8,1,4]"] wasiHeaders
+    cTypeSizes <- run "cTypeSizes"
+    assertEqual "the sizes of CLong, CIntPtr, and CSize" ["[4,4,4]"] cTypeSizes
 
 -- | A closure runs a Template Haskell computation in the guest and sends
 -- its result. The compiler decodes the message and converts it to the

@@ -63,6 +63,7 @@ module Aihc.Tc.Kind
     anyKindNeedsZonkIn,
     expandTcTypeSynonyms,
     kindMentionsMeta,
+    predicateKindsMentionMeta,
   )
 where
 
@@ -2437,19 +2438,22 @@ kindMentionsMeta kind =
     TcTyConApp _ kindArguments arguments -> any kindMentionsMeta kindArguments || any kindMentionsMeta arguments
     TcFunTy argument result -> kindMentionsMeta argument || kindMentionsMeta result
     TcForAllTy tyVar body -> kindMentionsMeta (tvKind tyVar) || kindMentionsMeta body
-    TcQualTy predicates body -> any predicateMentions predicates || kindMentionsMeta body
+    TcQualTy predicates body -> any predicateKindsMentionMeta predicates || kindMentionsMeta body
     TcAppTy function argument -> kindMentionsMeta function || kindMentionsMeta argument
-  where
-    predicateMentions predicate =
-      case predicate of
-        ClassPredApp _ classKindArguments arguments -> any kindMentionsMeta (classKindArguments <> arguments)
-        EqPred left right -> kindMentionsMeta left || kindMentionsMeta right
-        IParamPred _ payload -> kindMentionsMeta payload
-        IrredPred constraint -> kindMentionsMeta constraint
-        QuantifiedPred variables antecedents consequent ->
-          any (kindMentionsMeta . tvKind) variables
-            || any predicateMentions antecedents
-            || predicateMentions consequent
+
+-- | 'kindMentionsMeta' for a predicate. Unlike 'predicateMentionsMeta', it
+-- also looks at the kind of each type variable.
+predicateKindsMentionMeta :: Pred -> Bool
+predicateKindsMentionMeta predicate =
+  case predicate of
+    ClassPredApp _ classKindArguments arguments -> any kindMentionsMeta classKindArguments || any kindMentionsMeta arguments
+    EqPred left right -> kindMentionsMeta left || kindMentionsMeta right
+    IParamPred _ payload -> kindMentionsMeta payload
+    IrredPred constraint -> kindMentionsMeta constraint
+    QuantifiedPred variables antecedents consequent ->
+      any (kindMentionsMeta . tvKind) variables
+        || any predicateKindsMentionMeta antecedents
+        || predicateKindsMentionMeta consequent
 
 freshKindMeta :: TcM TcType
 freshKindMeta = do
