@@ -55,5 +55,15 @@ annotated:
   h G2 = Z
   │ └─ type: G Type; type-args: Type; evidence: given Type ~ Type
   └─ type: G Type → Nat
+  data V
+       └─ type: Type
+  newtype N = N V
+          │   └─ type: V → N
+          └─ type: Type
+  k :: N -> Nat
+  k x = case x of {}
+  │ │   └─ type: Nat
+  │ └─ type: N
+  └─ type: N → Nat
 reason: a constructor that the type excludes gives no warning, and one that the type permits does
 status: pass
