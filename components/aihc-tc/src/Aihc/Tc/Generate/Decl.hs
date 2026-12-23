@@ -180,7 +180,7 @@ import Aihc.Tc.Wiring (BuiltinDataCon (..), builtinDataCon)
 import Aihc.Tc.Zonk (defaultPartialSchemeKinds, defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
 import Aihc.Tc.Zonk qualified as Zonk
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
+import Control.Monad (filterM, foldM, forM, forM_, mapAndUnzipM, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
 import Data.Char (isAlpha, isAlphaNum, isSpace, ord)
 import Data.Either (partitionEithers)
 import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
@@ -243,10 +243,11 @@ data CheckedSig = CheckedSig
     -- wildcard, as in @_ => a@. Then the binding is inferred, with the
     -- signature as the shape of its type.
     checkedSigExtraConstraints :: !Bool,
-    -- | The argument positions of the visible binders of the signature, as
-    -- position 0 of @forall a -> a -> Int@. An equation binds each of
-    -- these arguments with a wildcard pattern.
-    checkedSigRequiredPositions :: ![Int]
+    -- | The argument positions of the visible binders of the signature,
+    -- with the names of the binders, as position 0 and @a@ of @forall a ->
+    -- a -> Int@. An equation binds each of these arguments with a
+    -- wildcard pattern or a variable pattern.
+    checkedSigRequiredPositions :: ![(Int, Text)]
   }
   deriving (Show)
 
@@ -3550,10 +3551,11 @@ checkUserSig userSig = do
         checkedSigRequiredPositions = requiredTypeArgumentPositions (userSigType userSig)
       }
 
--- | The argument positions of the visible binders of a signature. A
--- visible binder, as @bean@ in @forall bean -> Typeable bean => r bean ->
--- C@, takes one argument position, as an arrow does.
-requiredTypeArgumentPositions :: Type -> [Int]
+-- | The argument positions of the visible binders of a signature, with
+-- the names of the binders. A visible binder, as @bean@ in @forall bean ->
+-- Typeable bean => r bean -> C@, takes one argument position, as an arrow
+-- does.
+requiredTypeArgumentPositions :: Type -> [(Int, Text)]
 requiredTypeArgumentPositions = go 0
   where
     go position ty =
@@ -3562,8 +3564,7 @@ requiredTypeArgumentPositions = go 0
         TParen inner -> go position inner
         TContext _ inner -> go position inner
         TForall (ForallTelescope ForallVisible binders) inner ->
-          let count = length binders
-           in [position .. position + count - 1] <> go (position + count) inner
+          zip [position ..] (map tyVarBinderName binders) <> go (position + length binders) inner
         TForall _ inner -> go position inner
         TFun _ _ result -> go (position + 1) result
         _ -> []
@@ -4812,8 +4813,9 @@ tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
   let scheme = checkedSigScheme sig
   -- The type checker opens the visible binders of the signature with the
   -- other binders. Thus the equations do not bind them, and their
-  -- patterns go away. Only a wildcard can bind a visible binder here.
-  matches <- mapM (dropRequiredTypeArguments (checkedSigRequiredPositions sig)) matchesWithTypeArguments
+  -- patterns go away. A variable pattern gives its name to the type
+  -- variable of the binder in its equation.
+  (matches, matchAliases) <- mapAndUnzipM (dropRequiredTypeArguments (checkedSigRequiredPositions sig)) matchesWithTypeArguments
   ((skolems, sigPreds, sigTy, matches'), failed) <-
     withErrorTracking $ do
       -- Open the scheme with skolems (not metas) for checking.
@@ -4821,10 +4823,21 @@ tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
       (argTys, resTy, arityMatches, arityCts) <- splitMatchType sigTy matches
       -- Check each equation against the signature types. The explicit
       -- forall variables scope over the equations.
+      let scoped = scopedSigTyVars (checkedSigScopedNames sig) skolems
+          -- The type variable of a visible binder, by the name of the
+          -- binder.
+          binderTyVar name =
+            Map.lookup name scoped <|> ((\tyVar -> (tyVar, tvKind tyVar)) <$> find ((== name) . tvName) skolems)
+          withAliases aliases
+            | null aliases = id
+            | otherwise = withImpliedScopedTyVars (Map.fromList [(alias, tyVar) | (alias, name) <- aliases, Just tyVar <- [binderTyVar name]])
       results <-
         withGivenPredicates sigPreds $
-          withScopedTyVars (scopedSigTyVars (checkedSigScopedNames sig) skolems) $
-            mapM (tcMatchEquation (Just (TypeSignatureOrigin (checkedSigName sig) (checkedSigSpan sig))) argTys resTy) arityMatches
+          withScopedTyVars scoped $
+            zipWithM
+              (\aliases -> withAliases aliases . tcMatchEquation (Just (TypeSignatureOrigin (checkedSigName sig) (checkedSigSpan sig))) argTys resTy)
+              matchAliases
+              arityMatches
       let allWanteds = simpleWanteds arityCts <> foldMap snd results
       solveBodyConstraintsWithGivens sigPreds allWanteds
       pure (skolems, sigPreds, sigTy, map fst results)
@@ -4840,28 +4853,42 @@ tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
       pure (Just matches', [TcBindingResult key displayName zonkedTy])
 
 -- | Remove the patterns at the positions of the visible binders of a
--- signature. A pattern other than a wildcard gives an error.
-dropRequiredTypeArguments :: [Int] -> Match -> TcM Match
-dropRequiredTypeArguments [] match = pure match
+-- signature. The second result has each variable pattern at such a
+-- position, with the name of its binder. As in GHC, the variable names
+-- the type argument in the types of the equation: in @f :: forall a -> a
+-- -> a@ and @f t x = (x :: t)@, the name @t@ is the type variable @a@. A
+-- pattern that is not a wildcard or a variable gives an error.
+dropRequiredTypeArguments :: [(Int, Text)] -> Match -> TcM (Match, [(Text, Text)])
+dropRequiredTypeArguments [] match = pure (match, [])
 dropRequiredTypeArguments positions match = do
   let indexed = zip [0 ..] (matchPats match)
-  forM_ indexed $ \(position, pattern') ->
-    when (position `elem` positions && not (isWildcardPattern pattern')) $
-      emitError
-        (patternSpan pattern' <|> knownSourceSpan (matchSourceSpan match))
-        (OtherError "unsupported: a required type argument can only have a wildcard pattern")
+      required = [(binder, pattern') | (position, pattern') <- indexed, Just binder <- [lookup position positions]]
+  aliases <- fmap catMaybes . forM required $ \(binder, pattern') ->
+    case binderPattern pattern' of
+      Just Nothing -> pure Nothing
+      Just (Just alias) -> pure (Just (alias, binder))
+      Nothing -> do
+        -- The pattern goes away, thus the error is at the equation.
+        emitError
+          (knownSourceSpan (matchSourceSpan match) <|> patternSpan pattern')
+          (OtherError "unsupported: a required type argument can only have a wildcard pattern or a variable pattern")
+        pure Nothing
   pure
-    match
-      { matchPats = [pattern' | (position, pattern') <- indexed, position `notElem` positions],
-        matchHeadForm = MatchHeadPrefix
-      }
+    ( match
+        { matchPats = [pattern' | (position, pattern') <- indexed, isNothing (lookup position positions)],
+          matchHeadForm = MatchHeadPrefix
+        },
+      aliases
+    )
   where
-    isWildcardPattern pattern' =
+    -- The variable of a variable pattern, or no variable for a wildcard.
+    binderPattern pattern' =
       case pattern' of
-        PSourceSpan _ inner -> isWildcardPattern inner
-        PParen inner -> isWildcardPattern inner
-        PWildcard -> True
-        _ -> False
+        PSourceSpan _ inner -> binderPattern inner
+        PParen inner -> binderPattern inner
+        PWildcard -> Just Nothing
+        PVar name -> Just (Just (unqualifiedNameText name))
+        _ -> Nothing
 
 -- | Type-check a function without a type signature (infer).
 tcFunctionInfer :: Entity -> Text -> [Match] -> TcM (Maybe [Match], [TcBindingResult])
