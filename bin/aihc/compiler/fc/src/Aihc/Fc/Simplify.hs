@@ -3573,16 +3573,20 @@ hasLocalCandidate = go
 -- known value or a shared primitive call of the outer name is not the
 -- inner one.
 shadowNames :: [Name] -> Simpl -> Simpl
-shadowNames allNames env
-  | null allNames = env
-  -- Each name in the maps below, other than 'spDone', is a name in scope,
+shadowNames names env
+  -- Each name in the scope maps, other than 'spDone', is a name in scope,
   -- and the type environment has each name in scope. Thus a binder with
   -- a new name removes nothing. This is the usual case, because the
   -- binders that nest in a tidied program have different names.
-  | null names =
-      if any (`Map.member` spDone env) allNames
-        then env {spDone = List.foldl' (flip Map.delete) (spDone env) allNames}
-        else env
+  | any (`Map.member` teBinders (spEnv env)) names = removeNames names env
+  | any (`Map.member` spDone env) names = env {spDone = List.foldl' (flip Map.delete) (spDone env) names}
+  | otherwise = env
+
+-- | 'shadowNames' for a list with a name that is in scope. This is a
+-- function of its own, because its strict bindings run before a guard.
+-- They must not run for the usual binder, which removes nothing.
+removeNames :: [Name] -> Simpl -> Simpl
+removeNames allNames env
   -- The maps keep their object when they hold none of the names, and the
   -- environment then keeps its own.
   | sameObject evaluated (spEvaluated env)
