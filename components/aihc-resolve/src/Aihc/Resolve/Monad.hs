@@ -27,6 +27,11 @@ module Aihc.Resolve.Monad
     withExpressionQuote,
     withStaticOperand,
     isStaticOuterLocal,
+    withOpenGroupLocals,
+    StaticLocalUse (..),
+    staticLocalUse,
+    closeGroupLocals,
+    closedLocals,
     withProcCommand,
     withArrowTail,
     isCommandLocal,
@@ -41,6 +46,7 @@ import Aihc.Resolve.Scope
 import Aihc.Resolve.Span
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Types
+import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -59,6 +65,10 @@ data ResolveEnv = ResolveEnv
     -- | The local binders in scope at the innermost @static@ form. The
     -- operand of a @static@ form must be closed, thus it cannot use them.
     envStaticOuterLocals :: !(Set.Set LocalId),
+    -- | The binders of the @let@ and @where@ groups that the resolver is
+    -- in. The resolver does not know if such a binder is closed until the
+    -- end of its group.
+    envOpenGroupLocals :: !(Set.Set LocalId),
     -- | The scope at the start of the innermost @proc@ expression.
     envProcScope :: !(Maybe Scope),
     -- | One pair for each arrow that the resolver is in: the scope at the
@@ -98,7 +108,15 @@ data ResolveState = ResolveState
     stateWarnings :: ![ResolveWarning],
     -- | The resolved declarations of each @let@ and @where@ group, most
     -- recent first. The warnings about unused local bindings use them.
-    stateLocalGroups :: [[R.Decl]]
+    stateLocalGroups :: [[R.Decl]],
+    -- | The closed local binders. A binder is closed if a @let@ or @where@
+    -- group binds it and each free variable of its binding is closed. The
+    -- operand of a @static@ form can use a closed binder.
+    stateClosedLocals :: !(Set.Set LocalId),
+    -- | The uses, in the operand of a @static@ form, of a binder of
+    -- 'envOpenGroupLocals'. The end of the group of the binder accepts or
+    -- refuses each use.
+    statePendingStaticUses :: ![(LocalId, Maybe SourceSpan)]
   }
 
 -- | The state monad of the resolver. Each step runs before the next one,
@@ -142,8 +160,8 @@ runResolveM scope moduleInfo nextLocal action =
 -- order, and the resolved declarations of each local group.
 runResolveMWithWarnings :: Scope -> ModuleInfo -> Int -> ResolveM a -> (Int, [ResolveError], [ResolveWarning], [[R.Decl]], a)
 runResolveMWithWarnings scope moduleInfo nextLocal action =
-  let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envSpan = Nothing, envInExpressionQuote = False, envStaticOuterLocals = Set.empty, envProcScope = Nothing, envArrowTails = []}
-      initialState = ResolveState {stateNextLocal = nextLocal, stateErrors = [], stateWarnings = [], stateLocalGroups = []}
+  let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envSpan = Nothing, envInExpressionQuote = False, envStaticOuterLocals = Set.empty, envOpenGroupLocals = Set.empty, envProcScope = Nothing, envArrowTails = []}
+      initialState = ResolveState {stateNextLocal = nextLocal, stateErrors = [], stateWarnings = [], stateLocalGroups = [], stateClosedLocals = Set.empty, statePendingStaticUses = []}
       (result, finalState) =
         case unResolveM action initialEnv initialState of
           (# value, state #) -> (value, state)
@@ -287,6 +305,49 @@ withStaticOperand =
 isStaticOuterLocal :: LocalId -> ResolveM Bool
 isStaticOuterLocal localId = asks (Set.member localId . envStaticOuterLocals)
 
+-- | Resolve the bindings of a @let@ or @where@ group with the given
+-- binders.
+withOpenGroupLocals :: Set.Set LocalId -> ResolveM a -> ResolveM a
+withOpenGroupLocals binders =
+  local (\env -> env {envOpenGroupLocals = Set.union binders (envOpenGroupLocals env)})
+
+-- | What the operand of a @static@ form can do with a local binder from
+-- outside the operand.
+data StaticLocalUse
+  = -- | The binder is closed, thus the operand can use it.
+    StaticLocalClosed
+  | -- | The group of the binder is not complete. The use is in
+    -- 'statePendingStaticUses'.
+    StaticLocalPending
+  | -- | The binder is not closed, thus the operand cannot use it.
+    StaticLocalOpen
+
+-- | Find if the operand of a @static@ form can use a local binder from
+-- outside the operand. The span is the span of the use.
+staticLocalUse :: Maybe SourceSpan -> LocalId -> ResolveM StaticLocalUse
+staticLocalUse span' localId =
+  ResolveM $ \env state ->
+    if Set.member localId (stateClosedLocals state)
+      then (# StaticLocalClosed, state #)
+      else
+        if Set.member localId (envOpenGroupLocals env)
+          then (# StaticLocalPending, state {statePendingStaticUses = (localId, span') : statePendingStaticUses state} #)
+          else (# StaticLocalOpen, state #)
+
+-- | The closed local binders.
+closedLocals :: ResolveM (Set.Set LocalId)
+closedLocals = gets stateClosedLocals
+
+-- | Complete a @let@ or @where@ group. The first set has the binders of
+-- the group, and the second set has its closed binders. The result has
+-- the pending uses of the binders that are not closed.
+closeGroupLocals :: Set.Set LocalId -> Set.Set LocalId -> ResolveM [(LocalId, Maybe SourceSpan)]
+closeGroupLocals binders closed =
+  ResolveM $ \_ state ->
+    let (own, others) = List.partition (\(localId, _) -> Set.member localId binders) (statePendingStaticUses state)
+        refused = filter (\(localId, _) -> Set.notMember localId closed) own
+     in (# refused, state {stateClosedLocals = Set.union closed (stateClosedLocals state), statePendingStaticUses = others} #)
+
 -- | Resolve the pattern and the command of a @proc@ expression. The
 -- current scope is the scope outside the expression.
 withProcCommand :: ResolveM a -> ResolveM a
@@ -359,7 +420,10 @@ freshLocal =
 withResetLocalSupply :: ResolveM a -> ResolveM a
 withResetLocalSupply action = do
   savedNextLocal <- gets stateNextLocal
-  modify' (\state -> state {stateNextLocal = 0})
+  -- The action gives the numbers of the closed binders to new binders.
+  -- Thus the action starts with no closed binders.
+  savedClosedLocals <- gets stateClosedLocals
+  modify' (\state -> state {stateNextLocal = 0, stateClosedLocals = Set.empty})
   result <- action
-  modify' (\state -> state {stateNextLocal = savedNextLocal})
+  modify' (\state -> state {stateNextLocal = savedNextLocal, stateClosedLocals = savedClosedLocals})
   pure result
