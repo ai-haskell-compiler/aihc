@@ -67,7 +67,8 @@ Only the collector fuzz driver uses more than one capability.
 An immutable original stays as it is, and an unclaimed thunk becomes an indirection to its copy.
 A value that reaches a mutable object or a claimed thunk runs an escape collection.
 The escape collection is a local collection that moves the young graph of that value into gen2 first.
-It keeps the other survivors local, and it copies gen1 only when the graph reaches gen1.
+It keeps the other survivors local.
+It copies gen1 when the graph reaches gen1, or when a usual collection copies gen1.
 When the graph reaches a blackhole queue, the collection moves every young survivor into gen2, because the global queues of a thread must come before its young queues.
 `unsafeFreezeByteArray#` gives a byte array a frozen info table, and `unsafeThawByteArray#` gives back the mutable one.
 A promotion copies a frozen byte array, because no thread writes it. A mutable byte array still runs the collection.
@@ -82,6 +83,7 @@ When the promotion needs a collection, the store site spills its roots, collects
 A store safepoint ends a heap reservation, because the collection resets the nursery.
 A put into a global `MVar` promotes its value, and `tryPutMVar#`, `makeStableName#`, and the boxed-array copies give a sentinel that makes the caller collect at its store safepoint.
 A waiter or a blackhole queue of a global object is allocated in gen2, and a name record of a stable name is always global.
+A weak object is global with several capabilities, and `aihcWeakNew#` also gives a sentinel. The escape collection then moves only the young graph of the key, the value, and the finalizers.
 Transactions are optimistic: a transaction logs its reads and its writes, and a read sees the newest write of the transaction.
 The commit checks that each read still holds, promotes each written value of a global variable, and then applies the writes.
 A commit whose reads no longer hold makes `atomically` run the transaction again, and so does an abort with such a read.
