@@ -5,19 +5,22 @@
 -- 'insertRefCounts' changes a GRIN function so that each counted variable is
 -- owned, and each path consumes each owned reference exactly one time. The
 -- pass runs before CPS conversion. The interpreter obeys the operations and
--- frees each object whose count gets to zero. No compiler pass uses this
--- module.
+-- frees each object whose count gets to zero. A build with
+-- @--reference-counts@ gives the operations to the native code. See
+-- docs/reference-counts.md.
 --
 -- The operations are primitive calls with these names:
 --
 -- * @aihcDup#@ adds one reference for each argument.
 -- * @aihcDrop#@ removes one reference for each argument.
 -- * @aihcOpen#@ consumes its first argument, a node that a case or a fetch
---   took apart. The other arguments are the fields that the program uses. If
---   the node is unique, its fields move out. If not, the used fields get a
+--   took apart. The arguments before the literal 'openSeparator' are the
+--   fields that the program uses, and the arguments after it are the other
+--   counted fields. If the node is unique, the used fields move out and the
+--   other fields lose their reference. If not, the used fields get a
 --   reference and the node loses one.
 -- * @aihcFetch#@ consumes a node and gives all its fields. It replaces a fetch
---   in tail position.
+--   in tail position. 'insertProgramRefCounts' makes none.
 -- * @aihcFrame#@ comes directly before a bind. Its arguments are the
 --   references that the continuation of the bind owns. An exception that
 --   passes the bind drops them.
@@ -26,6 +29,8 @@
 -- that 'primitiveConsumes' names.
 module Aihc.Grin.RefCount
   ( insertRefCounts,
+    insertProgramRefCounts,
+    openSeparator,
     primitiveConsumes,
     dupPrimitive,
     dropPrimitive,
@@ -35,7 +40,10 @@ module Aihc.Grin.RefCount
   )
 where
 
+import Aihc.Grin.Analysis (maximumProgramVarUnique)
+import Aihc.Grin.Anf (normalizeGrinProgram)
 import Aihc.Grin.Syntax
+import Control.Monad.Trans.State.Strict (State, evalState, get, put)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
@@ -74,6 +82,64 @@ controlPrimitives =
     "raiseIO#"
   ]
 
+-- | The literal between the used fields and the other fields of an
+-- @aihcOpen#@.
+openSeparator :: GrinValue
+openSeparator = GrinLitValue (GrinLitInt IntRep 0)
+
+-- | Insert the operations into each function of a program, for a backend. The
+-- pass declares the operations as primitives of the program.
+insertProgramRefCounts :: GrinProgram -> GrinProgram
+insertProgramRefCounts source =
+  program
+    { grinFunctions = map insertRefCounts (evalState (mapM nameFunction (grinFunctions program)) (1 + maximumProgramVarUnique program)),
+      grinPrimitives =
+        grinPrimitives program
+          <> [(GrinVar name unique (TupleRep []), 1) | (name, unique) <- zip [dupPrimitive, dropPrimitive, openPrimitive, framePrimitive] [-2100000001, -2100000002 ..]]
+    }
+  where
+    program = normalizeGrinProgram source
+    nameFunction function = do
+      let vars = case grinFunctionResultRep function of
+            ResultRep rep -> Just (runtimeRepComponents rep)
+            ResultForwarded -> Nothing
+      body <- nameTail vars (grinFunctionBody function)
+      pure function {grinFunctionBody = body}
+
+-- | Give names to the results of each operation in tail position that
+-- borrows its operands, so that the drops can come after it. The names are
+-- unique in the program.
+nameTail :: Maybe [GrinRep] -> GrinExpr -> State Int GrinExpr
+nameTail expected expression =
+  case expression of
+    GrinPrimitiveCall _ name _
+      | name `elem` controlPrimitives || name `elem` suspendingPrimitives -> pure expression
+      | otherwise -> named
+    GrinForeignCallExpr {} -> named
+    GrinFetch {} -> named
+    GrinBind vars value body -> GrinBind vars <$> nameTail (bound vars value) value <*> nameTail expected body
+    GrinStoreRec bindings body -> GrinStoreRec bindings <$> nameTail expected body
+    GrinCase scrutinee binder alternatives ->
+      GrinCase scrutinee binder
+        <$> mapM (\alternative -> (\rhs -> alternative {grinAltRhs = rhs}) <$> nameTail expected (grinAltRhs alternative)) alternatives
+    _ -> pure expression
+  where
+    -- An operation that is the value of a bind has names already.
+    bound vars value =
+      case value of
+        GrinPrimitiveCall {} -> Nothing
+        GrinForeignCallExpr {} -> Nothing
+        GrinFetch {} -> Nothing
+        _ -> Just (map grinVarRuntimeRep vars)
+    named =
+      case expected of
+        Nothing -> pure expression
+        Just reps -> do
+          unique <- get
+          put (unique + length reps)
+          let vars = [GrinVar "rc_result" index rep | (index, rep) <- zip [unique ..] reps]
+          pure (GrinBind vars expression (GrinConstant (map GrinVarValue vars)))
+
 insertRefCounts :: GrinFunction -> GrinFunction
 insertRefCounts function =
   function {grinFunctionBody = buildOwned (count (grinFunctionBody function)) (countedVars (grinFunctionParameters function))}
@@ -97,6 +163,14 @@ operation :: Text -> [GrinVar] -> GrinExpr -> GrinExpr
 operation name vars body
   | null vars = body
   | otherwise = GrinBind [] (GrinPrimitiveCall (TupleRep []) name (map GrinVarValue vars)) body
+
+-- | Consume a node. A node without a used field needs only a drop.
+open :: GrinVar -> [GrinVar] -> [GrinVar] -> GrinExpr -> GrinExpr
+open node used unused body
+  | null used = operation dropPrimitive [node] body
+  | otherwise = GrinBind [] (GrinPrimitiveCall (TupleRep []) openPrimitive (map GrinVarValue (node : used) <> separated)) body
+  where
+    separated = if null unused then [] else openSeparator : map GrinVarValue unused
 
 isCounted :: GrinVar -> Bool
 isCounted var =
@@ -208,8 +282,9 @@ countBorrowing vars value operands body =
           | Set.member node bodyFree =
               operation dupPrimitive used (buildOwned body (kept <> Set.fromList used))
           | otherwise =
-              operation openPrimitive (node : used) (buildOwned body (Set.delete node kept <> Set.fromList used))
+              open node used unused (buildOwned body (Set.delete node kept <> Set.fromList used))
         used = Set.toList (results `Set.intersection` countedFree body)
+        unused = Set.toList (results `Set.difference` countedFree body)
 
 suspendingPrimitives :: [Text]
 suspendingPrimitives = ["takeMVar#", "readMVar#", "putMVar#", "yield#", "awaitIO#"]
@@ -263,7 +338,7 @@ countCase scrutinee binder alternatives =
         [var]
           | Set.member var owned ->
               case filter (`Set.member` countedFree rhs) (List.nub (var : aliases)) of
-                [] -> operation openPrimitive (var : used) (buildOwned rhs (others <> Set.fromList used))
+                [] -> open var used unused (buildOwned rhs (others <> Set.fromList used))
                 first : rest ->
                   -- The dup names the scrutinee, because each name has the
                   -- same value.
@@ -278,6 +353,7 @@ countCase scrutinee binder alternatives =
             _ -> (grinAltBinders alternative, [])
         aliases = filter isCounted (binder : defaultBinders)
         used = Set.toList (countedVars fieldBinders `Set.intersection` countedFree rhs)
+        unused = Set.toList (countedVars fieldBinders `Set.difference` countedFree rhs)
         -- A global or a literal. Each name that the alternative uses gets a
         -- reference of its own.
         borrowedScrutinee =

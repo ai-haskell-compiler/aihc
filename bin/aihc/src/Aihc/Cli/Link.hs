@@ -236,7 +236,7 @@ linkStampKey compileConfig independence wasmImage output entry objects archivePa
                     renderNativeTarget target,
                     show independence,
                     show wasmImage,
-                    show (compileProfile compileConfig),
+                    show (compileProfile compileConfig, compileReferenceCounts compileConfig),
                     show runtimeOptions,
                     show (linkCxxStdLib libraries),
                     show (linkArguments libraries),

@@ -474,8 +474,26 @@ uint8_t *aihc_host_map_regions(size_t count) {
   if (bytes > SIZE_MAX - alignment) {
     return NULL;
   }
+#if defined(AIHC_REFERENCE_COUNTED)
+  /* The address of an object tells whether it has a count. The next free
+     address only grows, so a mapping never needs a search. */
+  static uintptr_t next = AIHC_COUNTED_RANGE_START;
+  uintptr_t wanted = __atomic_fetch_add(&next, bytes + alignment,
+                                        __ATOMIC_RELAXED);
+  if (wanted + bytes + alignment > 2 * AIHC_COUNTED_RANGE_START) {
+    return NULL;
+  }
+  void *mapping = mmap((void *)wanted, bytes + alignment,
+                       PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1,
+                       0);
+  if (mapping != MAP_FAILED && mapping != (void *)wanted) {
+    aihc_fail("the kernel moved a heap mapping with reference counts");
+  }
+#else
   void *mapping = mmap(NULL, bytes + alignment, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#endif
   if (mapping == MAP_FAILED) {
     return NULL;
   }

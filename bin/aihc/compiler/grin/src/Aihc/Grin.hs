@@ -14,6 +14,7 @@ module Aihc.Grin
     cpsFunctionContinuations,
     cpsGrinProgram,
     toCpsGrin,
+    toCountedCpsGrin,
     GcGrinProgram,
     entryGcProgram,
     gcContinuationFrames,
@@ -60,6 +61,7 @@ import Aihc.Grin.Cps
     cpsFunctionContinuations,
     cpsGrinProgram,
     toCpsGrin,
+    toCountedCpsGrin,
   )
 import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, lowerGc)
 import Aihc.Grin.Lint (GrinLintError (..), lintCpsProgram, lintGcProgram, lintNodeArities, lintProgram)

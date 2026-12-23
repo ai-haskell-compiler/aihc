@@ -813,6 +813,10 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- Each unit has its own counter table and registers it with the
     -- runtime itself.
     compileTicky :: !Bool,
+    -- | Count the references to each heap object. The variable
+    -- @AIHC_REFERENCE_COUNTS@ asks for it. This is an experiment. See
+    -- docs/reference-counts.md.
+    compileReferenceCounts :: !Lower.HeapWord,
     -- | Put tick boxes in each module, and write the @.mix@ file of each
     -- module, as @--coverage@ asks. Only the programs and the local packages
     -- get the boxes. Their modules get no System FC passes, so no pass
@@ -1229,6 +1233,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
   buildIdentity <- unsafeInterleaveIO (wait identity)
   headerDirectory <- ensureCompilerHeaders target storeTargetRoot
   hsc2hs <- defaultHsc2hsLocator
+  referenceCounts <- environmentReferenceCounts
   let plan = optimizationPlan lto level
   pure
     ModuleCompileConfig
@@ -1246,6 +1251,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileProfileAllocations = False,
         compileProfile = False,
         compileTicky = False,
+        compileReferenceCounts = referenceCounts,
         compileCoverage = False,
         compileFuzz = False,
         compileDebugSymbols = False,
@@ -2366,7 +2372,7 @@ prepareExecutable shared graph slot = do
         _ <- compileCapiWrappers config (capiStubOptions files cCompileInfo) True outputRoot names
         _ <- compileSpliceForeignFiles config files cCompileInfo True outputRoot (compiledSources compiledModules)
         moduleObjects <- moduleObjectPaths (not (compileLto config)) outputRoot (compileTarget config) names
-        cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
+        cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileHeapWord config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
         atomically $
           putTMVar
             (executableSlotCompiled slot)
@@ -3050,7 +3056,7 @@ startPackageCFiles config build
       if archiveExists && previous == Just archiveInputs
         then pure Nothing
         else do
-          compiling <- async (compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (buildSourceRoot build) storePath (buildCCompileInfo build))
+          compiling <- async (compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileHeapWord config) (compileHeaderDirectory config) (compileVerbose config) (buildSourceRoot build) storePath (buildCCompileInfo build))
           pure (Just (wait compiling))
 
 installedPackageOf :: PackageBuild -> InstallResult -> PackageManifest -> InstalledPackage
@@ -3213,7 +3219,7 @@ finishPackageBuild digests config build compiled = do
         -- Remove the old identity first. Thus, a failed archive step never
         -- leaves an identity that does not agree with the archive.
         removeFileIfExists identityPath
-        cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
+        cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileLto config) (compileHeapWord config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
         buildLibraryArchive target (compileLto config) verbose archive (moduleObjects <> cObjects)
         BS8.writeFile stampPath (BS8.pack archiveInputs)
         forM_ identity (BS8.writeFile identityPath . BS8.pack)
@@ -4344,7 +4350,32 @@ packageOptionsKey config = stableHash (compilerKeyParts config <> optimizationKe
 -- cannot be in one program, and they need two store entries. A build
 -- without the flag adds nothing, so its keys stay the same.
 profileKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
-profileKeyParts config = ["profile" | compileProfile config]
+profileKeyParts config = ["profile" | compileProfile config] <> referenceCountsKeyParts config
+
+-- | The key part of a build with reference counts, which has an additional
+-- word in each object too.
+referenceCountsKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
+referenceCountsKeyParts config = [BS8.pack (show (compileReferenceCounts config)) | compileReferenceCounts config /= Lower.NoHeapWord]
+
+-- | The additional word of each heap object.
+compileHeapWord :: ModuleCompileConfig -> Lower.HeapWord
+compileHeapWord config
+  | compileReferenceCounts config /= Lower.NoHeapWord = compileReferenceCounts config
+  | compileProfile config = Lower.EraWord
+  | otherwise = Lower.NoHeapWord
+
+-- | The reference counts that the environment asks for: @1@ for the counts,
+-- and @check@ for counts that the runtime checks.
+environmentReferenceCounts :: IO Lower.HeapWord
+environmentReferenceCounts = do
+  value <- lookupEnv "AIHC_REFERENCE_COUNTS"
+  case value of
+    Nothing -> pure Lower.NoHeapWord
+    Just "" -> pure Lower.NoHeapWord
+    Just "0" -> pure Lower.NoHeapWord
+    Just "1" -> pure Lower.CountWord
+    Just "check" -> pure Lower.CheckedCountWord
+    Just other -> ioError (userError ("AIHC_REFERENCE_COUNTS must be 0, 1, or check: " <> other))
 
 -- | The key part of a build that writes the flat source text. The build
 -- must parse and expand each module, so a store entry or a cached unit of
@@ -4457,7 +4488,7 @@ backendOptionsKey config =
         <> ["coverage" | compileCoverage config]
         <> interfaceKeyParts config
         <> ["fuzz" | compileFuzz config]
-        <> ["profile" | compileProfile config]
+        <> profileKeyParts config
         <> ["remarks" | compileRemarks config]
         <> ["debug-symbols" | compileDebugSymbols config]
         <> ["info-table-map" | compileInfoTableMap config]
@@ -7537,7 +7568,7 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     -- into each force site. At @-O1@, the two copies took more time to
     -- compile than they saved in the compiler. See
     -- 'Lower.lowerInlineForce'.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config == O2) (compileOptimization config `elem` [O2, Os]) (compileDebugSymbols config) (compileProfile config) (compileOptimization config /= O0) (compileFuzz config)
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config == O2) (compileOptimization config `elem` [O2, Os]) (compileDebugSymbols config) (compileProfile config) (compileReferenceCounts config) (compileOptimization config /= O0) (compileFuzz config)
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An
@@ -7620,7 +7651,7 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
       when keepGrin $ do
         writeGrinFile (outputGrinPath paths) plainProgram
         verbose ("Write GRIN: " <> T.unpack name)
-      cpsProgram <- either (ioError . userError . ("CPS-GRIN generation failed: " <>) . show) pure (Grin.toCpsGrin plainProgram)
+      cpsProgram <- either (ioError . userError . ("CPS-GRIN generation failed: " <>) . show) pure ((if compileReferenceCounts config == Lower.NoHeapWord then Grin.toCpsGrin else Grin.toCountedCpsGrin) plainProgram)
       when keepGrin $ do
         writeGrinFile (outputCpsGrinPath paths) (Grin.cpsGrinProgram cpsProgram)
         verbose ("Write CPS-GRIN: " <> T.unpack name)
@@ -7799,15 +7830,15 @@ removeFileIfPresent path = do
 -- program; see 'llvmLtoArguments'.
 --
 -- A @--profile@ build gives each heap object an era word. The C sources
--- then get the define of 'Lower.heapErasCArguments', and the Lir sources
--- get the constant of 'Lower.heapErasRuntimeUnit'. Only the runtime reads
+-- then get the define of 'Lower.heapWordCArguments', and the Lir sources
+-- get the constant of 'Lower.heapWordRuntimeUnit'. Only the runtime reads
 -- them. The store keeps the packages of such a build apart, because the
 -- name of the store entry has the profile: see 'profileKeyParts'.
-compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
-compilePackageCFiles target level lto heapEras headerDirectory verbose packageRoot storePath info
+compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> Lower.HeapWord -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
+compilePackageCFiles target level lto heapWord headerDirectory verbose packageRoot storePath info
   | not (hasForeignCompiles info) && null (HackageCabal.cCompileLirSources info) = pure []
   | otherwise = do
-      (compiler, compiles) <- foreignCompiles target level lto heapEras headerDirectory packageRoot storePath info
+      (compiler, compiles) <- foreignCompiles target level lto heapWord headerDirectory packageRoot storePath info
       unless (null (HackageCabal.cCompileCxxSources info)) $
         either (ioError . userError) (const (pure ())) (cxxStandardLibraryArguments target)
       let objectRoot = storePath </> "cbits"
@@ -7823,7 +7854,7 @@ compilePackageCFiles target level lto heapEras headerDirectory verbose packageRo
       lirObjects <- forM (HackageCabal.cCompileLirSources info) $ \source -> do
         exists <- doesFileExist source
         unless exists (ioError (userError ("Lir source is absent: " <> source)))
-        lirModule <- (if heapEras then Lower.heapErasRuntimeUnit else id) <$> (either (ioError . userError . Lir.renderLoadError) pure =<< Lir.loadModule source)
+        lirModule <- Lower.heapWordRuntimeUnit heapWord <$> (either (ioError . userError . Lir.renderLoadError) pure =<< Lir.loadModule source)
         -- A unit of constants alone is there to be included by the others
         -- and has no object.
         if lirModuleDefinesCode lirModule
@@ -7849,8 +7880,8 @@ hasForeignCompiles info = not (null (HackageCabal.cCompileSources info) && null 
 
 -- | The C compiler driver, and its runs for the C, C++, and assembly
 -- sources of a package.
-foreignCompiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO (FilePath, [ForeignCompile])
-foreignCompiles target level lto heapEras headerDirectory packageRoot storePath info = do
+foreignCompiles :: NativeTarget -> OptimizationLevel -> Bool -> Lower.HeapWord -> FilePath -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO (FilePath, [ForeignCompile])
+foreignCompiles target level lto heapWord headerDirectory packageRoot storePath info = do
   (compiler, targetArguments) <- backendCompiler target
   sysrootIncludes <- wasmSysrootIncludeArguments target
   let includeArguments =
@@ -7873,7 +7904,7 @@ foreignCompiles target level lto heapEras headerDirectory packageRoot storePath 
           <> ltoArguments
           <> cOptions
           <> handwrittenCOverrideArguments level
-          <> [argument | heapEras, argument <- Lower.heapErasCArguments]
+          <> Lower.heapWordCArguments heapWord
           <> includeArguments
           <> versionArguments
       cxxArguments source =
@@ -7935,7 +7966,7 @@ foreignHeadersHash config root storePath info
   where
     stampPath = storePath </> "foreign-headers.hash"
     list = do
-      (compiler, compiles) <- foreignCompiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) root storePath info
+      (compiler, compiles) <- foreignCompiles (compileTarget config) (compileOptimization config) (compileLto config) (compileHeapWord config) (compileHeaderDirectory config) root storePath info
       sources <- mapM (BS.readFile . foreignCompileSource) compiles
       let inputsHash = stableHash (BS8.pack (backendOptionsKey config) : BS8.pack (show [(foreignCompileSource compile, foreignCompileArguments compile) | compile <- compiles]) : sources)
       recorded <- fmap lines <$> readStampText stampPath

@@ -880,7 +880,7 @@ aihc_gen1_allocate_block(AihcCapability *capability, size_t bytes) {
       block->start =
           aihc_regions_acquire(AIHC_HEAP_BLOCK_REGIONS, AIHC_REGION_GEN1);
     }
-    block->next = block->start;
+    block->next = block->start + AIHC_COUNT_BYTES;
     block->limit = block->start + AIHC_HEAP_BLOCK_BYTES;
     block->link = NULL;
     if (target->last == NULL) {
@@ -981,7 +981,7 @@ static uint32_t aihc_size_class_words(unsigned size_class) {
 }
 
 static uint8_t *aihc_segment_slots(AihcSegment *segment) {
-  return (uint8_t *)segment + sizeof(AihcSegment);
+  return (uint8_t *)segment + sizeof(AihcSegment) + AIHC_COUNT_BYTES;
 }
 
 static size_t aihc_segment_slot_bytes(const AihcSegment *segment) {
@@ -1048,7 +1048,7 @@ static AihcSegment *aihc_segment_new(AihcCapability *capability,
   segment->epoch = capability->machine->gen2_epoch;
   segment->size_class = size_class;
   segment->slot_words = aihc_size_class_words(size_class);
-  segment->slot_count = (uint32_t)((AIHC_SEGMENT_BYTES - sizeof(AihcSegment)) /
+  segment->slot_count = (uint32_t)((AIHC_SEGMENT_BYTES - sizeof(AihcSegment) - AIHC_COUNT_BYTES) /
                                    aihc_segment_slot_bytes(segment));
   segment->slot_reciprocal =
       aihc_slot_reciprocal(aihc_segment_slot_bytes(segment));
@@ -2420,6 +2420,11 @@ static int aihc_thunk_is_evaluated(const AihcValue *thunk) {
 /* Whether a reference to an object can go to the object that field zero
    names: an indirection, or an evaluated thunk. */
 static int aihc_follows_to_field_zero(const AihcValue *value) {
+  /* A reference to the thunk and a reference to its value have different
+     counts, so a build with reference counts keeps the thunk. */
+  if (AIHC_REFERENCE_COUNTS) {
+    return 0;
+  }
   AihcSlot header = value->header;
   if ((header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING) {
     return aihc_thunk_is_evaluated(value);
@@ -2507,6 +2512,11 @@ aihc_copy(AihcGcContext *context, AihcValue *value, unsigned generation,
   context->capability->gc_copied_bytes[generation == 1 ? 1 : 2] += bytes;
   /* Most objects have a few words, and a call of memcpy costs more than
      the copy. */
+  if (AIHC_REFERENCE_COUNTS) {
+    /* The last word can hold the count of the next object. */
+    --words;
+    aihc_count_copy(copy, value);
+  }
   if (words <= 8) {
     AihcSlot *to = (AihcSlot *)copy;
     const AihcSlot *from = (const AihcSlot *)value;
@@ -2514,7 +2524,7 @@ aihc_copy(AihcGcContext *context, AihcValue *value, unsigned generation,
       to[index] = from[index];
     }
   } else {
-    memcpy(copy, value, bytes);
+    memcpy(copy, value, words * sizeof(AihcSlot));
   }
   value->header = (AihcSlot)(uintptr_t)copy | AIHC_HEADER_FORWARD |
                   (generation == 2 ? AIHC_HEADER_FORWARD_GEN2 : 0);
@@ -3242,7 +3252,7 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
        the free variables of an evaluated thunk are dead. */
     aihc_visit_slot(&object->fields[0], aihc_scan_slot, &scan);
   }
-  if (evaluated) {
+  if (evaluated && !AIHC_REFERENCE_COUNTS) {
     /* The collector keeps an evaluated thunk here: it is old, static, or
        named by an update frame. It becomes an indirection, which compiled
        code follows with one compare. A claim acts only on a thunk in the
@@ -3404,14 +3414,14 @@ static int aihc_generation_scan_pending(AihcGeneration *generation) {
       return 0;
     }
     generation->scan_block = generation->first;
-    generation->scan = generation->first->start;
+    generation->scan = generation->first->start + AIHC_COUNT_BYTES;
   }
   while (generation->scan == generation->scan_block->next) {
     if (generation->scan_block->link == NULL) {
       return 0;
     }
     generation->scan_block = generation->scan_block->link;
-    generation->scan = generation->scan_block->start;
+    generation->scan = generation->scan_block->start + AIHC_COUNT_BYTES;
   }
   return 1;
 }
@@ -5122,7 +5132,7 @@ static void aihc_mark_range(AihcCapability *capability, uint8_t *start,
   uint8_t *cursor = start;
   while (cursor < end) {
     AihcValue *object = (AihcValue *)cursor;
-    if (object->header == 0) {
+    if (object->header == 0 || aihc_is_count_word(object->header)) {
       cursor += sizeof(AihcSlot);
       continue;
     }
@@ -5157,11 +5167,11 @@ static void aihc_cycle_start(AihcCapability *capability, uint64_t root_count,
     AihcCapability *other = machine->capabilities[index];
     for (const AihcHeapBlock *block = other->gen1.first; block != NULL;
          block = block->link) {
-      aihc_mark_range(capability, block->start, block->next);
+      aihc_mark_range(capability, block->start + AIHC_COUNT_BYTES, block->next);
     }
     /* After a local collection, the nursery of another capability holds
        young objects, which the snapshot scans as it scans gen1. */
-    aihc_mark_range(capability, other->heap_start, other->heap_next);
+    aihc_mark_range(capability, aihc_heap_first(other), other->heap_next);
   }
   aihc_visit_roots(capability, root_count, roots, aihc_snapshot_root,
                    capability);
@@ -5780,6 +5790,29 @@ static void aihc_collect_follow(AihcCapability *capability, int follow,
    nurseries, and the remembered objects. A local collection without a stop
    does these steps before it takes the heap lock again, because no other
    capability reads this state. */
+#if defined(AIHC_REFERENCE_COUNT_CHECKS)
+/* Give the runtime each object of a range that the collection did not copy.
+   The counts must show that the object is dead. */
+static void aihc_note_dead_range(const uint8_t *start, const uint8_t *end) {
+  const uint8_t *cursor = start;
+  while (cursor < end) {
+    const AihcValue *object = (const AihcValue *)cursor;
+    if (object->header == 0 || aihc_is_count_word(object->header)) {
+      cursor += sizeof(AihcSlot);
+      continue;
+    }
+    if (aihc_header_is_forward(object->header)) {
+      cursor += sizeof(AihcSlot) *
+                aihc_value_words(aihc_header_forward(object->header));
+      continue;
+    }
+    uint64_t words = aihc_value_words(object);
+    aihc_count_note_dead(object, words);
+    cursor += sizeof(AihcSlot) * words;
+  }
+}
+#endif
+
 static void aihc_collect_finish_heaps(AihcGcContext *context,
                                       AihcHeapBlock **from1) {
   AihcCapability *capability = context->capability;
@@ -5790,11 +5823,18 @@ static void aihc_collect_finish_heaps(AihcGcContext *context,
   aihc_age_chunks(context);
   for (uint64_t index = 0; index < capability_count; ++index) {
     AihcCapability *other = machine->capabilities[index];
+#if defined(AIHC_REFERENCE_COUNT_CHECKS)
+    for (const AihcHeapBlock *block = from1[index]; block != NULL;
+         block = block->link) {
+      aihc_note_dead_range(block->start + AIHC_COUNT_BYTES, block->next);
+    }
+    aihc_note_dead_range(aihc_heap_first(other), other->heap_next);
+#endif
     aihc_blocks_recycle(other, from1[index]);
     if (only != NULL && other != only) {
       continue;
     }
-    other->heap_next = other->heap_start;
+    other->heap_next = aihc_heap_first(other);
     other->nursery_taken = other->nursery_block_bytes < other->nursery_bytes
                                ? other->nursery_block_bytes
                                : other->nursery_bytes;
@@ -7153,8 +7193,8 @@ static void aihc_nursery_acquire(AihcCapability *capability, size_t bytes) {
        alignment. */
     window->nursery_bytes = bytes;
     window->heap_start = machine->nursery_arena + index * stride;
-    window->heap_next = window->heap_start;
-    window->heap_alloc_base = window->heap_start;
+    window->heap_next = aihc_heap_first(window);
+    window->heap_alloc_base = window->heap_next;
     window->nursery_taken = window->nursery_block_bytes < bytes
                                 ? window->nursery_block_bytes
                                 : bytes;
@@ -7173,7 +7213,7 @@ void aihc_machine_set_capabilities(AihcCapability *capability, uint64_t count) {
   }
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     AihcCapability *each = machine->capabilities[index];
-    if (each->heap_next != each->heap_start) {
+    if (each->heap_next != aihc_heap_first(each)) {
       aihc_fail("a change of the capability count needs empty nurseries");
     }
   }
@@ -7365,7 +7405,7 @@ void aihc_gc_apply_options(AihcCapability *capability) {
     nursery = aihc_nursery_size(nursery);
   }
   if (nursery != 0 && nursery != capability->nursery_bytes &&
-      capability->heap_next == capability->heap_start) {
+      capability->heap_next == aihc_heap_first(capability)) {
     aihc_nursery_replace(capability, nursery);
   }
   if (aihc_rts_gen1_collections_set()) {
@@ -7391,6 +7431,10 @@ void aihc_gc_apply_options(AihcCapability *capability) {
 #if defined(__wasm__)
   capabilities = 1;
 #endif
+  /* The count operations are not atomic. */
+  if (AIHC_REFERENCE_COUNTS) {
+    capabilities = 1;
+  }
   if (capabilities > AIHC_CAPABILITY_MAX) {
     capabilities = AIHC_CAPABILITY_MAX;
   }
@@ -7403,7 +7447,7 @@ void aihc_gc_apply_options(AihcCapability *capability) {
 void aihc_gc_apply_limit(AihcCapability *capability) {
   if (capability->machine->heap_limit_enabled &&
       capability->nursery_bytes > capability->machine->heap_max_bytes &&
-      capability->heap_next == capability->heap_start) {
+      capability->heap_next == aihc_heap_first(capability)) {
     aihc_nursery_replace(capability,
                          capability->machine->heap_max_bytes == 0
                              ? 1
@@ -7510,7 +7554,7 @@ static int aihc_other_nurseries_used(const AihcCapability *capability) {
   const AihcMachine *machine = capability->machine;
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     const AihcCapability *other = machine->capabilities[index];
-    if (other != capability && other->heap_next != other->heap_start) {
+    if (other != capability && other->heap_next != aihc_heap_first(other)) {
       return 1;
     }
   }
@@ -7718,6 +7762,9 @@ static AihcValue *aihc_compact_adopt(AihcCapability *capability,
 }
 
 AihcValue *aihc_compact_new(AihcCapability *capability, uint64_t bytes) {
+  if (AIHC_REFERENCE_COUNTS) {
+    aihc_fail("a compact region has no reference counts");
+  }
   size_t capacity = aihc_compact_capacity(bytes, aihc_compact_prefix(1) +
                                                      sizeof(AihcCompactImage));
   AihcCompactBlock *first =
@@ -7887,6 +7934,9 @@ void *aihc_compact_get_next_block(AihcValue *compact, const void *previous,
 }
 
 void *aihc_compact_allocate_block(uint64_t bytes, const void *previous) {
+  if (AIHC_REFERENCE_COUNTS) {
+    aihc_fail("a compact region has no reference counts");
+  }
   int first = previous == NULL;
   AihcCompactBlock *before =
       aihc_compact_find_image(previous, AIHC_REGION_COMPACT_IMPORT);
@@ -8252,7 +8302,7 @@ static AihcValue *aihc_gc_allocate_global_unlocked(AihcCapability *capability,
   uint64_t slot_bytes = 0;
   uint8_t *object = aihc_gen2_allocate(capability, bytes, &slot_bytes);
   aihc_gen2_account(capability->machine, slot_bytes);
-  memset(object, 0, bytes);
+  memset(object, 0, bytes - AIHC_COUNT_BYTES);
   aihc_era_store(object, words);
   aihc_charge_fixed(capability, bytes);
   capability->heap_allocated_bytes += bytes;
@@ -8375,7 +8425,9 @@ static AihcValue *aihc_gc_allocate_pinned_block(AihcCapability *capability,
   if (offset != 0) {
     block->bytes |= AIHC_PINNED_ALIGNED;
   }
-  if (era_words != 0) {
+  if (AIHC_REFERENCE_COUNTS) {
+    aihc_era_store(object, 0);
+  } else if (era_words != 0) {
     *(AihcSlot *)(allocation + bytes - sizeof(AihcSlot)) =
         __atomic_load_n(&aihc_heap_era, __ATOMIC_RELAXED);
   }
@@ -8895,7 +8947,7 @@ static void aihc_walk_range(uint8_t *start, uint8_t *end,
   uint8_t *cursor = start;
   while (cursor < end) {
     AihcValue *object = (AihcValue *)cursor;
-    if (object->header == 0) {
+    if (object->header == 0 || aihc_is_count_word(object->header)) {
       /* The slop behind a thunk that an update turned into an indirection. */
       cursor += sizeof(AihcSlot);
       continue;
@@ -8929,10 +8981,10 @@ void aihc_gc_walk_objects(AihcCapability *capability, AihcObjectVisitor visitor,
   for (uint64_t index = 0; index < capability->machine->capability_count;
        ++index) {
     const AihcCapability *each = capability->machine->capabilities[index];
-    aihc_walk_range(each->heap_start, each->heap_next, visitor, context);
+    aihc_walk_range(aihc_heap_first(each), each->heap_next, visitor, context);
     for (const AihcHeapBlock *block = each->gen1.first; block != NULL;
          block = block->link) {
-      aihc_walk_range(block->start, block->next, visitor, context);
+      aihc_walk_range(block->start + AIHC_COUNT_BYTES, block->next, visitor, context);
     }
   }
   for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
@@ -8994,7 +9046,7 @@ static void aihc_heap_census(AihcCapability *capability) {
     const AihcCapability *each = machine->capabilities[index];
     for (const AihcHeapBlock *block = each->gen1.first; block != NULL;
          block = block->link) {
-      aihc_walk_range(block->start, block->next, aihc_census_object, NULL);
+      aihc_walk_range(block->start + AIHC_COUNT_BYTES, block->next, aihc_census_object, NULL);
     }
   }
   for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {

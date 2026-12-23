@@ -248,6 +248,7 @@ runFrontend options = do
             compileProfileAllocations = False,
             compileProfile = False,
             compileTicky = False,
+            compileReferenceCounts = NoHeapWord,
             compileCoverage = False,
             compileFuzz = False,
             compileDebugSymbols = False,

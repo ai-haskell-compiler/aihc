@@ -27,6 +27,9 @@ module Aihc.Lir.Lower
     defaultModuleSettings,
     heapErasCArguments,
     heapErasRuntimeUnit,
+    HeapWord (..),
+    heapWordCArguments,
+    heapWordRuntimeUnit,
     LowerTarget (..),
     HostKind (..),
     UnitKind (..),
@@ -79,6 +82,7 @@ import Aihc.Grin.Analysis (freeExprVars)
 import Aihc.Grin.Cps (ContinuationFrameKind (..), continuationFrameKindCode)
 import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, nodeWords)
 import Aihc.Grin.Primitive (uncheckedByteArrayPrimitive, uncheckedByteArrayWords)
+import Aihc.Grin.RefCount (dropPrimitive, dupPrimitive, framePrimitive, openPrimitive)
 import Aihc.Grin.Srt
 import Aihc.Grin.Syntax
 import Aihc.Lir.Inline (mergeTailCallees)
@@ -111,7 +115,7 @@ import Data.Functor.Const (Const (..))
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Monoid (Sum (..))
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
@@ -169,6 +173,21 @@ appleArm64Target = posixTarget64 {lowerPackedCStack = True}
 -- | The 32-bit WASI P3 target.
 wasip3Target :: LowerTarget
 wasip3Target = LowerTarget {lowerWordSize = 4, lowerHost = Wasip3Host, lowerPackedCStack = False}
+
+-- | The additional word of each heap object of a build.
+data HeapWord
+  = NoHeapWord
+  | -- | The era of the heap census. The word is the last word of the object.
+    EraWord
+  | -- | The count of the references. The word is before the header.
+    CountWord
+  | -- | A count word, and a call of the runtime for each count operation. The
+    -- runtime then counts the operations and reports each wrong one.
+    CheckedCountWord
+  deriving (Eq, Show)
+
+heapWordCounts :: HeapWord -> Bool
+heapWordCounts word = word `elem` [CountWord, CheckedCountWord]
 
 data LowerOptions = LowerOptions
   { lowerUnitKind :: !UnitKind,
@@ -229,6 +248,9 @@ data LowerOptions = LowerOptions
     -- runtime reads the size of each object. See 'storeEra' and
     -- docs/aihc-manual/src/developers/heap-eras.md.
     lowerHeapEras :: !Bool,
+    -- | What the additional word of each heap object is. With a count word,
+    -- the code obeys the operations of "Aihc.Grin.RefCount".
+    lowerHeapWord :: !HeapWord,
     -- | Run the Lir simplifier on each function. See
     -- 'Aihc.Lir.Simplify.simplifyFunction'. Its passes make the code
     -- faster and smaller. No later step needs them. A build at @-O0@ does
@@ -260,6 +282,8 @@ data ModuleSettings = ModuleSettings
     moduleDebugSymbols :: !Bool,
     -- | See 'lowerHeapEras'.
     moduleHeapEras :: !Bool,
+    -- | See 'lowerHeapWord'.
+    moduleHeapWord :: !HeapWord,
     -- | See 'lowerSimplify'.
     moduleSimplify :: !Bool,
     -- | See 'lowerFuzz'.
@@ -270,7 +294,7 @@ data ModuleSettings = ModuleSettings
 -- | No bounds checks, no profile, copies of continuations and of the fast
 -- paths of evaluation, the Lir simplifier, and no debug symbols.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleInlineForce = True, moduleDebugSymbols = False, moduleHeapEras = False, moduleSimplify = True, moduleFuzz = False}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleInlineForce = True, moduleDebugSymbols = False, moduleHeapEras = False, moduleHeapWord = NoHeapWord, moduleSimplify = True, moduleFuzz = False}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =
@@ -285,8 +309,10 @@ libraryOptions target settings =
       lowerProfileCostCentres = moduleProfileCostCentres settings,
       lowerInfoTableMap = moduleInfoTableMap settings,
       lowerCopyContinuations = moduleCopyContinuations settings,
-      lowerInlineForce = moduleInlineForce settings,
-      lowerHeapEras = moduleHeapEras settings,
+      -- The fast paths of evaluation have no count operations.
+      lowerInlineForce = moduleInlineForce settings && not (heapWordCounts (moduleHeapWord settings)),
+      lowerHeapEras = moduleHeapEras settings || moduleHeapWord settings /= NoHeapWord,
+      lowerHeapWord = moduleHeapWord settings,
       lowerSimplify = moduleSimplify settings
     }
 
@@ -307,7 +333,7 @@ lowerModule target settings =
 lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntry target profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerFuzz = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineForce = True, lowerHeapEras = False, lowerSimplify = True} runtimeOptions gcProgram
+  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerFuzz = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineForce = True, lowerHeapEras = False, lowerHeapWord = NoHeapWord, lowerSimplify = True} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry options []
@@ -471,6 +497,9 @@ data RuntimeEnter = RuntimeEnter
     enterSupplied :: ![Type],
     enterTargetParameters :: ![Type],
     enterPassesContinuation :: !Bool,
+    -- | The stored fields that are pointers, when the entry consumes a
+    -- reference to the object. See 'openStored'.
+    enterOpens :: !(Maybe [Bool]),
     -- | The target loads its fields from the frame.
     enterDirect :: !Bool
   }
@@ -678,6 +707,8 @@ data LowerState = LowerState
     stateProfileCostCentres :: !Bool,
     -- | See 'lowerHeapEras'.
     stateHeapEras :: !Bool,
+    -- | See 'lowerHeapWord'.
+    stateHeapWord :: !HeapWord,
     -- | See 'lowerSimplify'.
     stateSimplify :: !Bool,
     -- | The descriptor of each cost centre so far, by the name of the
@@ -822,6 +853,7 @@ initialLowerState options env gcProgram =
       stateProfileAllocations = lowerProfileAllocations options,
       stateProfileCostCentres = lowerProfileCostCentres options,
       stateHeapEras = lowerHeapEras options,
+      stateHeapWord = lowerHeapWord options,
       stateSimplify = lowerSimplify options,
       stateCostCentres = Map.empty,
       stateInfoTableMap = lowerInfoTableMap options,
@@ -1039,6 +1071,10 @@ lowerEnvironment options gcProgram =
                     enterSupplied = map repType (concat layouts),
                     enterTargetParameters = targetParameters name,
                     enterPassesContinuation = name `Set.notMember` continuationFunctions,
+                    enterOpens =
+                      if heapWordCounts (lowerHeapWord options) && not (null fields) && name `Set.notMember` continuationFunctions
+                        then Just (map isPointerRuntimeRep fields)
+                        else Nothing,
                     enterDirect = Map.member name frameEntries
                   }
         ThunkRuntimeInfo _ fields ->
@@ -1050,6 +1086,7 @@ lowerEnvironment options gcProgram =
                 enterSupplied = [],
                 enterTargetParameters = targetParameters name,
                 enterPassesContinuation = True,
+                enterOpens = Nothing,
                 enterDirect = Map.member name thunkEntries
               }
         _ -> Nothing
@@ -2191,11 +2228,13 @@ lowerEnterStub stub enter = do
   when (length parameters /= length values) $
     failWith (LowerUnsupportedExpression ("enter stub arity mismatch for " <> unSymbol (enterTarget enter) <> T.pack (": " <> show (length parameters) <> " parameters, " <> show (length (enterStored enter)) <> " stored, " <> show (length (enterSupplied enter)) <> " supplied, continuation " <> show (enterPassesContinuation enter))))
   arguments <- zipWithM coerce parameters values
+  forM_ (enterOpens enter) $ \roots ->
+    openStored (OperandVar object) [typedOperand value | (value, True) <- zip stored roots]
   terminate (TailCall (enterTarget enter) (contextOperands context <> arguments))
   -- Frame entries need only the frame and the supplied values after the context.
   -- Without a conversion, the stub has only loads and one tail call, and the
   -- Lir passes find nothing to change.
-  let finish = if parameters == map typedType values then finishFunctionWith id else finishFunction
+  let finish = if parameters == map typedType values && isNothing (enterOpens enter) then finishFunctionWith id else finishFunction
   finish stub Internal (contextParameters <> [(object, Ptr)] <> [(continuation, Ptr) | enterPassesContinuation enter] <> supplied) [] AihcConvention
 
 -- | A continuation object kind for an entry or a harness: the info table,
@@ -2234,6 +2273,7 @@ continuationInfoItems spec = lowerInfo info
                   enterSupplied = continuationSupplied spec,
                   enterTargetParameters = storedTypes <> continuationSupplied spec,
                   enterPassesContinuation = False,
+                  enterOpens = Nothing,
                   enterDirect = False
                 },
           infoFrameKind = Just (continuationFrame spec),
@@ -2735,7 +2775,8 @@ compileExpr ctx env expression =
         unsupported "continuation frame in a recursive store group"
       endReplay
       allocated <- forM bindings $ \(var, node) -> do
-        (object, _) <- allocateNode ctx env node
+        let inside = length [() | (_, member) <- bindings, GrinVarValue field <- grinNodeFields member, field == var]
+        (object, _) <- allocateNode ctx env (1 + toInteger inside) node
         pure (var, object)
       let env' = Map.fromList allocated `Map.union` env
       forM_ allocated $ \(var, object) ->
@@ -3412,7 +3453,7 @@ compileBinding ctx env vars expression =
           pure (Map.fromList bound `Map.union` env)
     GrinStore {} -> failWith (LowerUnsupportedExpression "store without a heap reservation")
     GrinStoreUnchecked node -> do
-      (object, parent) <- allocateNode ctx env node
+      (object, parent) <- allocateNode ctx env 1 node
       initializeFields ctx env object parent node
       bindResults [object]
     GrinEnsureHeap requiredWords roots
@@ -3477,7 +3518,7 @@ compileBinding ctx env vars expression =
                 stamp <- freshLabel "allocate_era"
                 terminate (Branch (typedOperand fits) (Target stamp []) (Target runtime []))
                 beginBlock stamp []
-                storeEra (contextHeap context) (typedOperand bytes)
+                storeHeapWord 1 (contextHeap context) (typedOperand bytes)
                 terminate (Jump inline)
               else terminate (Branch (typedOperand fits) inline (Target runtime []))
             beginColdBlock runtime []
@@ -3682,8 +3723,10 @@ bindVars env vars values
 -- For a frame, the result also gives the parent to store in field zero: the
 -- first field of the node, or the forward frame of a new chunk when the
 -- push started one. See 'pushStackFrame'.
-allocateNode :: FunctionCtx -> ValueEnv -> GrinNode -> LowerM (Typed, Maybe Operand)
-allocateNode ctx env node = do
+--
+-- The integer is the number of references to a new heap object.
+allocateNode :: FunctionCtx -> ValueEnv -> Integer -> GrinNode -> LowerM (Typed, Maybe Operand)
+allocateNode ctx env references node = do
   info <- nodeInfoSymbol (ctxEnv ctx) node
   let region = nodeRegion (ctxEnv ctx) node
   (object, parent) <-
@@ -3698,7 +3741,7 @@ allocateNode ctx env node = do
       else do
         profiling <- gets stateProfileAllocations
         when profiling (countAllocation info (grinNodeTag node) (nodeWords node))
-        object <- bumpAllocate (nodeWords node)
+        object <- bumpAllocate references (nodeWords node)
         pure (object, Nothing)
   storeSlot region Ptr (OperandLiteral (LitSymbol info)) (typedOperand object) 0
   -- The shared info table of an unsaturated constructor does not say how wide
@@ -4001,14 +4044,14 @@ profileFunctionName = T.map (\c -> if c < ' ' then ':' else c) . unFunctionName
 --
 -- With 'lowerHeapEras', the object takes one more word after the given
 -- words, and the era goes into that word.
-bumpAllocate :: Int -> LowerM Typed
-bumpAllocate words' = do
+bumpAllocate :: Integer -> Int -> LowerM Typed
+bumpAllocate references words' = do
   context <- currentContext
   eras <- eraWords
   next <- emitValue "hp" Ptr (PtrAdd (contextHeap context) (OperandLiteral (LitInt (8 * (toInteger words' + eras)))))
   setContext context {contextHeap = typedOperand next}
   when (eras /= 0) $
-    storeEra (contextHeap context) (OperandLiteral (LitInt (8 * toInteger words')))
+    storeHeapWord references (contextHeap context) (OperandLiteral (LitInt (8 * toInteger words')))
   pure (Typed (contextHeap context) Ptr)
 
 -- | The C arguments of the runtime of a build with 'lowerHeapEras'. The
@@ -4044,6 +4087,138 @@ storeEra object offset = do
   value <- loadSlot AnyRegion "era" I64 (OperandLiteral (LitSymbol era)) 0
   slot <- emitValue "era_slot" Ptr (PtrAdd object offset)
   storeSlot HeapRegion I64 (typedOperand value) (typedOperand slot) 0
+
+-- | The C arguments of the runtime for a heap word.
+heapWordCArguments :: HeapWord -> [String]
+heapWordCArguments word =
+  case word of
+    NoHeapWord -> []
+    EraWord -> heapErasCArguments
+    CountWord -> heapErasCArguments <> ["-DAIHC_REFERENCE_COUNTED"]
+    CheckedCountWord -> heapErasCArguments <> ["-DAIHC_REFERENCE_COUNTED", "-DAIHC_REFERENCE_COUNT_CHECKS"]
+
+-- | A runtime Lir unit for a heap word.
+heapWordRuntimeUnit :: HeapWord -> Module -> Module
+heapWordRuntimeUnit word lirModule =
+  case word of
+    NoHeapWord -> lirModule
+    EraWord -> heapErasRuntimeUnit lirModule
+    CountWord -> counted 1
+    CheckedCountWord -> counted 2
+  where
+    counted mode =
+      let Module items = heapErasRuntimeUnit lirModule
+       in Module (map (withMode mode) items)
+    withMode mode item = case item of
+      ItemConstant constant
+        | constantName constant == Symbol "AIHC_REFERENCE_COUNTS" -> ItemConstant constant {constantValue = ConstantInt mode}
+      _ -> item
+
+-- | Initialize the additional word of a new object: the count before the
+-- header, or the era at the byte offset. See 'lowerHeapWord'.
+storeHeapWord :: Integer -> Operand -> Operand -> LowerM ()
+storeHeapWord references object offset = do
+  counts <- countsReferences
+  if counts
+    then do
+      slot <- countSlot object
+      storeSlot AnyRegion I64 (OperandLiteral (LitInt (countOne * references))) slot 0
+    else storeEra object offset
+
+-- | Whether the unit obeys the count operations.
+countsReferences :: LowerM Bool
+countsReferences = gets (heapWordCounts . stateHeapWord)
+
+whenM :: LowerM Bool -> LowerM () -> LowerM ()
+whenM condition action = condition >>= \holds -> when holds action
+
+-- | One reference in a count word. See AIHC_COUNT_ONE in
+-- core-libs/aihc-rts/native/aihc_runtime_internal.h.
+countOne :: Integer
+countOne = 4
+
+countSlot :: Operand -> LowerM Operand
+countSlot object = typedOperand <$> emitValue "count_slot" Ptr (PtrAdd object (OperandLiteral (LitInt (-8))))
+
+-- | Run an action for an object that has a count. The heap of a build with
+-- reference counts is in one range of addresses, so a shift gives the
+-- answer. A literal is a static object. The action gets the address of the
+-- count.
+whenHeapObject :: Operand -> (Operand -> LowerM ()) -> LowerM ()
+whenHeapObject object action =
+  case object of
+    OperandLiteral {} -> pure ()
+    _ -> do
+      word <- emitValue "object_word" I64 (PtrToInt object)
+      range <- emitValue "object_range" I64 (Binary ShrU I64 (typedOperand word) (OperandLiteral (LitInt 44)))
+      heap <- emitValue "object_counted" I1 (Compare Eq I64 (typedOperand range) (OperandLiteral (LitInt 1)))
+      counted <- freshLabel "counted"
+      done <- freshLabel "count_done"
+      terminate (Branch (typedOperand heap) (Target counted []) (Target done []))
+      beginBlock counted []
+      countSlot object >>= action
+      terminate (Jump (Target done []))
+      beginBlock done []
+
+-- | Whether each count operation is a call of the runtime.
+checksCounts :: LowerM Bool
+checksCounts = gets ((== CheckedCountWord) . stateHeapWord)
+
+dupReference :: Operand -> LowerM ()
+dupReference object = whenHeapObject object $ \slot -> do
+  checks <- checksCounts
+  if checks
+    then void (callRuntime "aihc_count_checked_dup" [Ptr] [] [object])
+    else do
+      count <- loadSlot AnyRegion "count" I64 slot 0
+      more <- emitValue "count" I64 (Binary Add I64 (typedOperand count) (OperandLiteral (LitInt countOne)))
+      storeSlot AnyRegion I64 (typedOperand more) slot 0
+
+dropReference :: Operand -> LowerM ()
+dropReference object = whenHeapObject object $ \slot -> do
+  checks <- checksCounts
+  if checks
+    then void (callRuntime "aihc_count_checked_drop" [Ptr] [] [object])
+    else do
+      count <- loadSlot AnyRegion "count" I64 slot 0
+      less <- emitValue "count" I64 (Binary Sub I64 (typedOperand count) (OperandLiteral (LitInt countOne)))
+      storeSlot AnyRegion I64 (typedOperand less) slot 0
+      zero <- emitValue "count_zero" I1 (Compare LtU I64 (typedOperand less) (OperandLiteral (LitInt countOne)))
+      free <- freshLabel "count_free"
+      kept <- freshLabel "count_kept"
+      terminate (Branch (typedOperand zero) (Target free []) (Target kept []))
+      beginColdBlock free []
+      _ <- callRuntime "aihc_count_zero" [Ptr] [] [object]
+      terminate (Jump (Target kept []))
+      beginBlock kept []
+
+-- | Consume a reference to an object whose fields the code read. The fields
+-- of a unique object move out: the code owns the used ones, and it drops the
+-- other ones. For a shared object, each used field gets a reference.
+openObject :: Operand -> [Operand] -> [Operand] -> LowerM ()
+openObject object used unused = whenHeapObject object $ \slot -> do
+  checks <- checksCounts
+  when checks (void (callRuntime "aihc_count_checked_open" [Ptr] [] [object]))
+  count <- loadSlot AnyRegion "count" I64 slot 0
+  unique <- emitValue "count_unique" I1 (Compare Eq I64 (typedOperand count) (OperandLiteral (LitInt countOne)))
+  moved <- freshLabel "open_unique"
+  shared <- freshLabel "open_shared"
+  opened <- freshLabel "opened"
+  terminate (Branch (typedOperand unique) (Target moved []) (Target shared []))
+  beginBlock moved []
+  storeSlot AnyRegion I64 (OperandLiteral (LitInt 0)) slot 0
+  mapM_ dropReference unused
+  terminate (Jump (Target opened []))
+  beginBlock shared []
+  less <- emitValue "count" I64 (Binary Sub I64 (typedOperand count) (OperandLiteral (LitInt countOne)))
+  storeSlot AnyRegion I64 (typedOperand less) slot 0
+  mapM_ dupReference used
+  terminate (Jump (Target opened []))
+  beginBlock opened []
+
+-- | The entry of a closure consumes a reference to it and owns its fields.
+openStored :: Operand -> [Operand] -> LowerM ()
+openStored object roots = openObject object roots []
 
 -- | The words that a reservation compares with the room of the nursery.
 -- With 'lowerHeapEras', each object of the reservation has one more word.
@@ -4527,8 +4702,155 @@ extendForeignResult foreignTy (Typed operand actual) =
 
 -- Primitives
 
+-- | A primitive, and the count operations that its use of the references
+-- needs. A primitive borrows its arguments, except the ones that
+-- 'Aihc.Grin.RefCount.primitiveConsumes' names, and the code owns its results.
 compilePrimitive :: FunctionCtx -> ValueEnv -> [GrinVar] -> GrinRep -> Text -> [GrinValue] -> LowerM ValueEnv
-compilePrimitive ctx env vars runtimeRep name arguments =
+compilePrimitive ctx env vars runtimeRep name arguments = do
+  counts <- countsReferences
+  if counts then compileCounted else plain
+  where
+    plain = compilePlainPrimitive ctx env vars runtimeRep name arguments
+    pointer = pointerValue ctx env
+    isPointer value = isPointerRuntimeRep (grinValueRuntimeRep value)
+    results env' = [typedOperand typed | var <- vars, isPointerRuntimeRep (grinVarRuntimeRep var), Just typed <- [Map.lookup var env']]
+    call symbol operands = void (callRuntime symbol (map fst operands) [] (map snd operands))
+    word value = materialize ctx env value >>= coerce I64
+    -- The flag of a compare and swap is one for a failure. The new value
+    -- goes into the object, or it does not. The result is one more
+    -- reference to the current value.
+    finishSwap expected replacement = do
+      env' <- plain
+      mapM_ dupReference (results env')
+      case vars of
+        flagVar : _ | Just flag <- Map.lookup flagVar env' -> do
+          failed <- emitValue "swap_failed" I1 (Compare Ne I64 (typedOperand flag) (OperandLiteral (LitInt 0)))
+          expectedOperand <- pointer expected
+          replacementOperand <- pointer replacement
+          dead <- emitValue "swap_dead" Ptr (Select Ptr (typedOperand failed) replacementOperand expectedOperand)
+          dropReference (typedOperand dead)
+        _ -> failWith (LowerUnsupportedExpression "compare and swap without a flag")
+      pure env'
+    replaces load = do
+      old <- load >>= coerce Ptr
+      env' <- plain
+      dropReference old
+      pure env'
+    arraySlot array index = do
+      base <- pointer array
+      offset <- word index
+      scaled <- emitValue "offset" I64 (Binary Shl I64 offset (OperandLiteral (LitInt 3)))
+      typedOperand <$> emitValue "slot" Ptr (PtrAdd base (typedOperand scaled))
+    compileCounted
+      | name == dupPrimitive = mapM_ (\value -> pointer value >>= dupReference) arguments >> pure env
+      | name == dropPrimitive = mapM_ (\value -> pointer value >>= dropReference) arguments >> pure env
+      | name == framePrimitive = pure env
+      | name == openPrimitive,
+        object : fields <- arguments = do
+          let isField value = case value of
+                GrinLitValue {} -> False
+                _ -> True
+              (used, rest) = span isField fields
+          objectOperand <- pointer object
+          usedOperands <- mapM pointer used
+          unusedOperands <- mapM pointer (drop 1 rest)
+          openObject objectOperand usedOperands unusedOperands
+          pure env
+      | name == "writeMutVar#",
+        [reference, _] <- arguments =
+          replaces (pointer reference >>= \base -> emitValue "old" I64 (LoadDependent I64 (heapAddress base mutVarContentsOffset)))
+      | name `elem` arrayStorePrimitives,
+        [array, index, _] <- arguments =
+          replaces (arraySlot array index >>= \slot -> emitValue "old" I64 (LoadDependent I64 (heapAddress slot arrayElementsOffset)))
+      | name == "casMutVar#", [_, expected, replacement] <- arguments = finishSwap expected replacement
+      | name `elem` arrayCasPrimitives, [_, _, expected, replacement] <- arguments = finishSwap expected replacement
+      | name == "tryPutMVar#",
+        [_, value] <- arguments = do
+          env' <- plain
+          case vars of
+            [flagVar] | Just flag <- Map.lookup flagVar env' -> do
+              full <- emitValue "put_failed" I1 (Compare Eq I64 (typedOperand flag) (OperandLiteral (LitInt 0)))
+              operand <- pointer value
+              dead <- emitValue "put_dead" Ptr (Select Ptr (typedOperand full) operand (OperandLiteral LitNull))
+              dropReference (typedOperand dead)
+            _ -> failWith (LowerUnsupportedExpression "tryPutMVar# without a flag")
+          pure env'
+      | name `elem` ["copyArray#", "copyMutableArray#", "copySmallArray#", "copySmallMutableArray#"],
+        [source, sourceOffset, target, targetOffset, count] <- arguments = do
+          operands <- sequence [(Ptr,) <$> pointer source, (I64,) <$> word sourceOffset, (Ptr,) <$> pointer target, (I64,) <$> word targetOffset, (I64,) <$> word count]
+          call "aihc_count_copy_elements" operands
+          plain
+      | name == "shrinkSmallMutableArray#",
+        [array, count] <- arguments = do
+          operands <- sequence [(Ptr,) <$> pointer array, (I64,) <$> word count]
+          call "aihc_count_drop_elements" operands
+          plain
+      -- The new array holds one more reference to each of its elements.
+      | name `elem` ["aihcInitArray#", "aihcInitArrayClone#", "aihcInitArrayFrozenClone#", "aihcInitArrayResize#"] = do
+          env' <- plain
+          forM_ (results env') $ \array -> call "aihc_count_dup_elements" [(Ptr, array)]
+          pure env'
+      | name `elem` countBorrowedResults = do
+          env' <- plain
+          mapM_ dupReference (results env')
+          pure env'
+      | isNothing (nativeRuntimePrimitiveCall name) || name `elem` countBorrowingCalls || not (any isPointer arguments || any (isPointerRuntimeRep . grinVarRuntimeRep) vars) = plain
+      -- The runtime can keep an argument in a way that no count shows. Thus
+      -- the program never frees the objects of any other runtime call.
+      | otherwise = do
+          forM_ (filter isPointer arguments) $ \value -> pointer value >>= stick
+          env' <- plain
+          mapM_ stick (results env')
+          pure env'
+    stick object = call "aihc_count_stick_object" [(Ptr, object)]
+
+-- | The primitives whose results are references that an object keeps, or that
+-- the caller keeps in an argument.
+countBorrowedResults :: [Text]
+countBorrowedResults =
+  ["readMutVar#", "tryReadMVar#"]
+    <> arrayLoadPrimitives
+    <> map fst byteArrayFreezePrimitives
+    <> map fst boxedArrayFreezePrimitives
+    <> identityPrimitives
+
+-- | The runtime calls that keep no argument and that give a new object, or a
+-- reference that moves out of an object.
+countBorrowingCalls :: [Text]
+countBorrowingCalls =
+  [ "newMutVar#",
+    "tryTakeMVar#",
+    "newPromptTag#",
+    "newByteArray#",
+    "newPinnedByteArray#",
+    "newAlignedPinnedByteArray#",
+    "aihcInitByteArray#",
+    "aihcInitByteArrayResize#",
+    "aihcByteArrayPinned#",
+    "aihcResizeByteArrayWords#",
+    "shrinkMutableByteArray#",
+    "compareByteArrays#",
+    "fetchAddIntArray#",
+    "fetchSubIntArray#",
+    "fetchAndIntArray#",
+    "fetchNandIntArray#",
+    "fetchOrIntArray#",
+    "fetchXorIntArray#",
+    "casIntArray#",
+    "aihcThreadStatus#",
+    "aihcThreadBound#",
+    "ioHandleDescriptor#",
+    "ioHandlePosition#",
+    "ioHandleSetPosition#",
+    "ioHandleSize#",
+    "ioOpenResultError#",
+    "takeIOResult#",
+    "aihcInfoSource#",
+    "aihcWeakState#"
+  ]
+
+compilePlainPrimitive :: FunctionCtx -> ValueEnv -> [GrinVar] -> GrinRep -> Text -> [GrinValue] -> LowerM ValueEnv
+compilePlainPrimitive ctx env vars runtimeRep name arguments =
   case (name, arguments) of
     ("compactGetFirstBlock#", [owner]) ->
       compactBlockResult "aihc_compact_get_first_block" [owner]
@@ -4549,7 +4871,7 @@ compilePrimitive ctx env vars runtimeRep name arguments =
     (_, [GrinLitValue (GrinLitInt _ size)])
       | name == uncheckedByteArrayPrimitive -> do
           let words' = uncheckedByteArrayWords size
-          array <- bumpAllocate (fromInteger words')
+          array <- bumpAllocate 1 (fromInteger words')
           let object = typedOperand array
               literal = OperandLiteral . LitInt
               info = Symbol "aihc_byte_array_info"
@@ -4630,7 +4952,8 @@ compilePrimitive ctx env vars runtimeRep name arguments =
           -- moves to the new end, and the old era word becomes zero, as in
           -- aihc_byte_array_shrink.
           eras <- eraWords
-          if eras /= 0
+          counts <- countsReferences
+          if eras /= 0 && not counts
             then do
               oldEnd <- emitValue "old_end" Ptr (PtrAdd object (typedOperand oldBytes))
               era <- loadSlot HeapRegion "era" I64 (typedOperand oldEnd) 0
@@ -6309,6 +6632,9 @@ generateHelper env helper =
       terminate (Branch (typedOperand isForwardFrame) (Target (Label "parent") []) (Target (Label "invalid") []))
       beginColdBlock (Label "parent") []
       parent <- loadSlot StackRegion "parent" Ptr (OperandVar current) 8
+      -- The values do not go through the captured fields of the frame, so
+      -- the frame gives up its references here.
+      whenM countsReferences (void (callRuntime "aihc_count_drop_frame" [Ptr] [] [OperandVar current]))
       terminate (Jump (Target (Label "loop") [typedOperand parent]))
       beginColdBlock (Label "invalid") []
       terminate (Trap "continuation has no entry")
@@ -6584,7 +6910,8 @@ applyPartial context function continuation header groups values slow = do
   storeSlot HeapRegion Ptr next object 0
   when (eras /= 0) $ do
     eraOffset <- emitValue "era_offset" I64 (Binary Add I64 (typedOperand totalBytes) (OperandLiteral (LitInt 8)))
-    storeEra object (typedOperand eraOffset)
+    storeHeapWord 1 object (typedOperand eraOffset)
+  whenM countsReferences $ whenHeapObject function (\_ -> void (callRuntime "aihc_count_open_all" [Ptr] [] [function]))
   terminate (Jump (Target copy [OperandLiteral (LitInt 8)]))
   offset <- fresh "offset"
   beginBlock copy [(offset, I64)]

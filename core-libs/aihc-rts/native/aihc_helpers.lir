@@ -18,6 +18,188 @@ include "aihc_object.lir"
 const @WORD_BITS = 64
 const @WORD_HIGH_BIT = 63
 
+extern func @aihc_count_dup_checked(i64) cc c
+extern func @aihc_count_enter(ptr) cc c
+extern func @aihc_count_enter_single(ptr) cc c
+extern func @aihc_count_follow(ptr, i64) cc c
+extern func @aihc_count_open_all(ptr) cc c
+extern func @aihc_count_reenter(ptr) cc c
+extern func @aihc_count_update(ptr, i64) -> i64 cc c
+
+; Whether an object has a count. The heap of a build with reference counts is
+; in one range of addresses.
+inline func @aihc_is_counted(%object: ptr) -> i1 {
+entry:
+  %word = ptr.to_int %object
+  %range = shr.u i64 %word, @AIHC_COUNTED_RANGE_SHIFT
+  %counted = eq i64 %range, 1
+  return %counted
+}
+
+inline func @aihc_count_dup_inline(%object: ptr) {
+entry:
+  %counted = call @aihc_is_counted(%object)
+  br %counted, add, done
+
+add:
+  %count = load i64 [%object + @AIHC_COUNT_OFFSET] align 8
+  %more = add i64 %count, @AIHC_COUNT_ONE
+  store i64 %more, [%object + @AIHC_COUNT_OFFSET] align 8
+  jump done
+
+done:
+  return
+}
+
+; Consume a reference to an evaluated thunk or an indirection, and own its
+; value. See aihc_count_follow in aihc_refcount.c.
+inline func @aihc_count_follow_inline(%thunk: ptr, %value: ptr) {
+entry:
+  %counts = ne i64 @AIHC_REFERENCE_COUNTS, 0
+  br %counts, mode, done
+
+mode:
+  %checks = ne i64 @AIHC_REFERENCE_COUNTS, 1
+  br %checks, checked, plain
+
+checked:
+  %value_word = ptr.to_int %value
+  call @aihc_count_follow(%thunk, %value_word)
+  jump done
+
+plain:
+  %counted = call @aihc_is_counted(%thunk)
+  br %counted, heap, shared
+
+heap:
+  %count = load i64 [%thunk + @AIHC_COUNT_OFFSET] align 8
+  %unique = lt.u i64 %count, @AIHC_COUNT_TWO
+  br %unique, move, less
+
+move:
+  store i64 0, [%thunk + @AIHC_COUNT_OFFSET] align 8
+  jump done
+
+less:
+  %rest = sub i64 %count, @AIHC_COUNT_ONE
+  store i64 %rest, [%thunk + @AIHC_COUNT_OFFSET] align 8
+  jump shared
+
+shared:
+  call @aihc_count_dup_inline(%value)
+  jump done
+
+done:
+  return
+}
+
+; An evaluation enters a thunk. The free variables move into the evaluation.
+inline func @aihc_count_enter_inline(%thunk: ptr) {
+entry:
+  %counts = ne i64 @AIHC_REFERENCE_COUNTS, 0
+  br %counts, mode, done
+
+mode:
+  %checks = ne i64 @AIHC_REFERENCE_COUNTS, 1
+  br %checks, checked, plain
+
+checked:
+  call @aihc_count_enter(%thunk)
+  jump done
+
+plain:
+  %counted = call @aihc_is_counted(%thunk)
+  br %counted, heap, done
+
+heap:
+  %count = load i64 [%thunk + @AIHC_COUNT_OFFSET] align 8
+  %bit = and i64 %count, @AIHC_COUNT_ENTERED
+  %entered = ne i64 %bit, 0
+  br %entered, again, first
+
+first:
+  %marked = or i64 %count, @AIHC_COUNT_ENTERED
+  store i64 %marked, [%thunk + @AIHC_COUNT_OFFSET] align 8
+  jump done
+
+again:
+  call @aihc_count_reenter(%thunk)
+  jump done
+
+done:
+  return
+}
+
+; An evaluation enters a thunk that gets no update.
+inline func @aihc_count_enter_single_inline(%thunk: ptr) {
+entry:
+  %counts = ne i64 @AIHC_REFERENCE_COUNTS, 0
+  br %counts, mode, done
+
+mode:
+  %checks = ne i64 @AIHC_REFERENCE_COUNTS, 1
+  br %checks, slow, plain
+
+plain:
+  %counted = call @aihc_is_counted(%thunk)
+  br %counted, heap, done
+
+heap:
+  %count = load i64 [%thunk + @AIHC_COUNT_OFFSET] align 8
+  %unique = eq i64 %count, @AIHC_COUNT_ONE
+  br %unique, move, slow
+
+move:
+  store i64 0, [%thunk + @AIHC_COUNT_OFFSET] align 8
+  jump done
+
+slow:
+  call @aihc_count_enter_single(%thunk)
+  jump done
+
+done:
+  return
+}
+
+; Whether the thunk of an update frame has no other reference. Otherwise the
+; thunk gets one more reference to the result.
+inline func @aihc_count_update_inline(%thunk: ptr, %result: ptr) -> i1 {
+entry:
+  %checks = ne i64 @AIHC_REFERENCE_COUNTS, 1
+  br %checks, checked, plain
+
+checked:
+  %result_word = ptr.to_int %result
+  %answer = call @aihc_count_update(%thunk, %result_word)
+  %checked_unique = ne i64 %answer, 0
+  jump done(%checked_unique)
+
+plain:
+  %counted = call @aihc_is_counted(%thunk)
+  br %counted, heap, shared
+
+heap:
+  %count = load i64 [%thunk + @AIHC_COUNT_OFFSET] align 8
+  %unique = lt.u i64 %count, @AIHC_COUNT_TWO
+  br %unique, move, less
+
+move:
+  store i64 0, [%thunk + @AIHC_COUNT_OFFSET] align 8
+  jump done(1)
+
+less:
+  %rest = sub i64 %count, @AIHC_COUNT_ONE
+  store i64 %rest, [%thunk + @AIHC_COUNT_OFFSET] align 8
+  jump shared
+
+shared:
+  call @aihc_count_dup_inline(%result)
+  jump done(0)
+
+done(%last: i1):
+  return %last
+}
+
 extern func @aihc_lir_take_resume(ptr, ptr, ptr) cc c
 
 extern func @aihc_apply_slow(ptr, ptr, i64, i64, ptr, ptr) -> ptr cc c
@@ -136,7 +318,11 @@ owned:
   %is_thread = eq i64 %word_kind, @AIHC_OBJECT_THREAD
   %is_queue = eq i64 %word_kind, @AIHC_OBJECT_BLACKHOLE_QUEUE
   %has_owner = or i1 %is_thread, %is_queue
-  br %has_owner, blackhole, loop(%word)
+  br %has_owner, blackhole, follow
+
+follow:
+  call @aihc_count_follow_inline(%current, %word)
+  jump loop(%word)
 
 inspect:
   %header = call @aihc_info_table_of_header(%header_word)
@@ -206,6 +392,7 @@ push(%update: ptr, %pushed_sp: ptr, %parent: ptr):
   store i64 %parent_word, [%update + 8] align 8
   %value_word = ptr.to_int %current
   store i64 %value_word, [%update + 16] align 8
+  call @aihc_count_enter_inline(%current)
   ; The entry writes nothing into the thunk. A pause claims it later, when
   ; the evaluation has not ended by then.
   %entry = call @aihc_info_entry(%header)
@@ -213,6 +400,7 @@ push(%update: ptr, %pushed_sp: ptr, %parent: ptr):
 
 indirection:
   %next = call @aihc_indirection_target(%current)
+  call @aihc_count_follow_inline(%current, %next)
   jump loop(%next)
 
 ; The waiter comes from the heap, and the thread gives control to the
@@ -312,6 +500,7 @@ inspect:
   }
 
 enter:
+  call @aihc_count_enter_single_inline(%value)
   %entry = call @aihc_info_entry(%header)
   tailcall.indirect %entry(%hp, %sp, %base, %value, %continuation) : (ptr, ptr, ptr, ptr, ptr)
 
@@ -594,8 +783,19 @@ field:
 done:
   %next_word = ptr.to_int %next_header
   store i64 %next_word, [%hp] align 8
-  %has_era = ne i64 @AIHC_ERA_WORDS, 0
-  br %has_era, era, fields
+  %has_extra = ne i64 @AIHC_ERA_WORDS, 0
+  br %has_extra, extra, fields
+
+extra:
+  %has_counts = ne i64 @AIHC_REFERENCE_COUNTS, 0
+  br %has_counts, count_word, era
+
+; The new object has one reference. The fields of the closure moved, or they
+; are shared.
+count_word:
+  store i64 @AIHC_COUNT_ONE, [%hp + @AIHC_COUNT_OFFSET] align 8
+  call @aihc_count_open_all(%current)
+  jump fields
 
 era:
   %era_value = load i64 [@aihc_heap_era] align 8
@@ -1000,6 +1200,22 @@ entry:
   %outer = ptr.from_int %outer_word
   %blackhole_word = load i64 [%frame + 16] align 8
   %blackhole = ptr.from_int %blackhole_word
+  %counts = ne i64 @AIHC_REFERENCE_COUNTS, 0
+  br %counts, count, state
+
+; A thunk that no other reference names gets no update.
+count:
+  %last = call @aihc_count_update_inline(%blackhole, %result)
+  br %last, unneeded, state
+
+unneeded:
+  %value_ready = call @aihc_result_ready(%result)
+  br %value_ready, return_result, evaluate_result
+
+evaluate_result:
+  tailcall @aihc_lir_eval(%hp, %sp, %base, %result, %outer)
+
+state:
   %header_word = call @aihc_object_header_word(%blackhole)
   %tag = and i64 %header_word, @AIHC_HEADER_TAG_MASK
   %unclaimed = eq i64 %tag, 0
@@ -1023,6 +1239,9 @@ update:
   store i64 %result_word, [%blackhole + 8] align 8
   %evaluated_word = or i64 %header_word, @AIHC_HEADER_EVALUATING
   store i64 %evaluated_word, [%blackhole] align 8
+  jump return_result
+
+return_result:
   ; A frame with an entry is in the chunk of the stack pointer: a chunk
   ; boundary has a forward frame, which goes to the continue helper.
   %outer_header = call @aihc_info_table(%outer)

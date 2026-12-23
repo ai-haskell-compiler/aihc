@@ -16,11 +16,13 @@ module Aihc.Grin.Cps
     cpsFunctionContinuations,
     cpsGrinProgram,
     toCpsGrin,
+    toCountedCpsGrin,
   )
 where
 
 import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, maximumProgramVarUnique)
 import Aihc.Grin.Anf (normalizeGrinProgram)
+import Aihc.Grin.RefCount (dropPrimitive, insertProgramRefCounts)
 import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad (foldM)
@@ -100,13 +102,23 @@ data CpsState = CpsState
     -- fetch. See 'rematerialize'.
     cpsFetchedFields :: !(Map GrinVar (GrinNodeTag, GrinVar, [GrinVar])),
     -- | The functions that never return. See 'neverReturns'.
-    cpsDiverging :: !(Set FunctionName)
+    cpsDiverging :: !(Set FunctionName),
+    -- | Whether the program has the operations of "Aihc.Grin.RefCount". Then
+    -- a generated function consumes each reference that it owns.
+    cpsCounted :: !Bool
   }
 
 type CpsM = StateT CpsState (Either CpsGrinError)
 
 toCpsGrin :: GrinProgram -> Either CpsGrinError CpsGrinProgram
-toCpsGrin sourceProgram = do
+toCpsGrin = toCpsGrinWith False
+
+-- | Insert the operations of "Aihc.Grin.RefCount", then convert to CPS.
+toCountedCpsGrin :: GrinProgram -> Either CpsGrinError CpsGrinProgram
+toCountedCpsGrin = toCpsGrinWith True . insertProgramRefCounts
+
+toCpsGrinWith :: Bool -> GrinProgram -> Either CpsGrinError CpsGrinProgram
+toCpsGrinWith counted sourceProgram = do
   (functions, finalState) <- runStateT (mapM transformFunction sourceFunctions) initialState
   let continuationFrames = cpsContinuationFramesState finalState
       (merged, continuations) =
@@ -143,7 +155,8 @@ toCpsGrin sourceProgram = do
           cpsComputationContinuations = Map.empty,
           cpsParameterOrder = Map.empty,
           cpsFetchedFields = Map.empty,
-          cpsDiverging = neverReturns sourceFunctions
+          cpsDiverging = neverReturns sourceFunctions,
+          cpsCounted = counted
         }
 
 -- | Put the body of a continuation function in the entry of its frame,
@@ -289,8 +302,9 @@ transformTail parent bound resultRep continuation expression =
       -- finds each frame below, because the call pushes none of its own.
       | GrinCall _ functionName arguments <- valueExpression -> do
           diverging <- gets cpsDiverging
+          let dead = Set.toList (freeExprVars body `Set.intersection` bound `Set.difference` Set.fromList resultVars)
           if Set.member functionName diverging
-            then pure (GrinCall (ResultRep cpsResultRep) functionName (arguments <> [continuation]))
+            then dropOwned dead (GrinCall (ResultRep cpsResultRep) functionName (arguments <> [continuation]))
             else reified
       | otherwise -> reified
       where
@@ -628,7 +642,10 @@ reifyContinuation parent bound resultRep outerContinuation resultVars body = do
 -- entry keeps one pointer in place of all of them.
 rematerialize :: Set GrinVar -> Set GrinVar -> GrinExpr -> CpsM (GrinExpr, Set GrinVar)
 rematerialize bound kept body = do
-  fetched <- cpsFetchedFields <$> get
+  counted <- gets cpsCounted
+  -- With reference counts, the continuation owns the fields, and the object
+  -- can be dead already.
+  fetched <- if counted then pure Map.empty else gets cpsFetchedFields
   let free = freeExprVars body `Set.intersection` bound
       byFetch =
         Map.fromListWith
@@ -703,12 +720,13 @@ makeCatchContinuation parent resultRep outerContinuation handler = do
   pointer <- freshVar "$cps_catch" liftedGrinRep
   capturedHandler <- freshVar "$cps_handler" (grinValueRuntimeRep handler)
   resultVars <- mapM (freshVar "$cps_catch_result") (runtimeRepComponents resultRep)
+  body <- dropOwned [capturedHandler] (GrinContinue (GrinVarValue parentContinuation) (map GrinVarValue resultVars))
   let catchFunction =
         GrinFunction
           { grinFunctionName = catchName,
             grinFunctionParameters = parentContinuation : capturedHandler : resultVars,
             grinFunctionResultRep = ResultRep resultRep,
-            grinFunctionBody = GrinContinue (GrinVarValue parentContinuation) (map GrinVarValue resultVars)
+            grinFunctionBody = body
           }
       catchNode =
         GrinNode
@@ -731,12 +749,13 @@ makePromptContinuation parent resultRep outerContinuation tag = do
   pointer <- freshVar "$cps_prompt" liftedGrinRep
   capturedTag <- freshVar "$cps_prompt_tag" (grinValueRuntimeRep tag)
   resultVars <- mapM (freshVar "$cps_prompt_result") (runtimeRepComponents resultRep)
+  body <- dropOwned [capturedTag] (GrinContinue (GrinVarValue parentContinuation) (map GrinVarValue resultVars))
   let promptFunction =
         GrinFunction
           { grinFunctionName = promptName,
             grinFunctionParameters = parentContinuation : capturedTag : resultVars,
             grinFunctionResultRep = ResultRep resultRep,
-            grinFunctionBody = GrinContinue (GrinVarValue parentContinuation) (map GrinVarValue resultVars)
+            grinFunctionBody = body
           }
       promptNode =
         GrinNode
@@ -744,6 +763,14 @@ makePromptContinuation parent resultRep outerContinuation tag = do
           [outerContinuation, tag]
   addContinuationFunction ContinuationFramePrompt promptFunction
   pure (pointer, promptNode)
+
+-- | Drop the references that a generated path does not use, in a program with
+-- reference counts.
+dropOwned :: [GrinVar] -> GrinExpr -> CpsM GrinExpr
+dropOwned vars body = do
+  counted <- gets cpsCounted
+  let owned = [GrinVarValue var | var <- vars, isPointerRuntimeRep (grinVarRuntimeRep var)]
+  pure (if counted && not (null owned) then GrinBind [] (GrinPrimitiveCall (TupleRep []) dropPrimitive owned) body else body)
 
 cpsResultRep :: GrinRep
 cpsResultRep = TupleRep []

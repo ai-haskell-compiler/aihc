@@ -47,6 +47,17 @@ const @AIHC_CAPABILITY_INDEX_OFFSET = 10 words + 16
 ; last word of an object. See docs/aihc-manual/src/developers/heap-eras.md.
 const @AIHC_ERA_WORDS = 0
 
+; The reference counts: zero for a build without counts, one for counts, and
+; two for counts that the runtime checks. A build with counts also sets
+; @AIHC_ERA_WORDS, but the word is the count, and it is before the header.
+; See docs/reference-counts.md.
+const @AIHC_REFERENCE_COUNTS = 0
+const @AIHC_COUNT_OFFSET = -8
+const @AIHC_COUNT_ENTERED = 1
+const @AIHC_COUNT_ONE = 4
+const @AIHC_COUNT_TWO = 8
+const @AIHC_COUNTED_RANGE_SHIFT = 44
+
 ; Two low header bits preserve the original info-table pointer. In a thunk,
 ; bit zero alone means claimed or evaluated: field zero names the owner or
 ; the value. Both bits mean that a claim is between its two stores. In a

@@ -4381,8 +4381,8 @@ evalRefCountedPrimitive name arguments continue
   | name == dupPrimitive = duplicateValues arguments >> continue []
   | name == dropPrimitive = releaseValues arguments >> continue []
   | name == openPrimitive,
-    node : used <- arguments =
-      openWith node used >> continue []
+    node : fields <- arguments =
+      openWith node (takeWhile (\field -> case field of RuntimeLit {} -> False; _ -> True) fields) >> continue []
   | name == fetchPrimitive,
     [node] <- arguments =
       openObject node >>= continue

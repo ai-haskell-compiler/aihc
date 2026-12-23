@@ -416,10 +416,141 @@ static inline uint8_t *aihc_byte_array_payload(const AihcByteArray *array) {
    incrementUserEra read and write it. */
 extern uint64_t aihc_heap_era;
 
+/* A build with --reference-counts counts the references to each heap object.
+   It has the reservations of a build with era words. But the word is before
+   the header of its object, at a fixed offset: the last word that an object
+   takes holds the count of the next object. Each range of objects starts
+   with one free word for the count of its first object. See
+   docs/reference-counts.md. */
+#if defined(AIHC_REFERENCE_COUNTED)
+#define AIHC_REFERENCE_COUNTS 1
+#define AIHC_COUNT_BYTES sizeof(AihcSlot)
+#else
+#define AIHC_REFERENCE_COUNTS 0
+#define AIHC_COUNT_BYTES ((size_t)0)
+#endif
+
+/* The count word. Bit zero marks a thunk that an evaluation entered: its free
+   variables moved into the evaluation. The count starts at bit two. The
+   count of an object that C code keeps in a way that the counts do not show
+   gets so large that it never becomes zero. */
+#define AIHC_COUNT_ENTERED UINT64_C(1)
+#define AIHC_COUNT_ONE UINT64_C(4)
+#define AIHC_COUNT_STICKY (UINT64_C(1) << 62)
+
+/* The regions of a build with reference counts are in one range of
+   addresses. An object outside the range is static, or C code owns it, and
+   it has no count. The shift of the address is the test. */
+#define AIHC_COUNTED_RANGE_SHIFT 44
+#define AIHC_COUNTED_RANGE_START (UINT64_C(1) << AIHC_COUNTED_RANGE_SHIFT)
+
+static inline int aihc_is_counted(AihcSlot slot) {
+  return AIHC_REFERENCE_COUNTS && (slot >> AIHC_COUNTED_RANGE_SHIFT) == 1;
+}
+
+static inline AihcSlot *aihc_count_of(const void *object) {
+  return (AihcSlot *)(uintptr_t)object - 1;
+}
+
+static inline void aihc_count_copy(void *copy, const void *object) {
+  *aihc_count_of(copy) = *aihc_count_of(object);
+}
+
+/* Whether a word of an object range is a count and not a header. An array
+   that shrinks leaves zeros between its new end and the count of the next
+   object. An info table is above the range of the counts. */
+static inline int aihc_is_count_word(AihcSlot word) {
+  return AIHC_REFERENCE_COUNTS && (word < AIHC_COUNTED_RANGE_START ||
+                                   word >= AIHC_COUNT_STICKY / 2);
+}
+
+/* The first address for an object in a nursery. */
+static inline uint8_t *aihc_heap_first(const AihcCapability *capability) {
+  return capability->heap_start + AIHC_COUNT_BYTES;
+}
+
+/* The counters of a build with AIHC_REFERENCE_COUNTS=check. */
+typedef struct {
+  uint64_t wrong;
+  uint64_t dups;
+  uint64_t drops;
+  uint64_t cascade_drops;
+  uint64_t opens;
+  uint64_t unique_opens;
+  uint64_t enters;
+  uint64_t reentries;
+  uint64_t follows;
+  uint64_t unique_updates;
+  uint64_t shared_updates;
+  uint64_t static_updates;
+  uint64_t frees;
+  uint64_t dead_objects;
+  uint64_t dead_words;
+  uint64_t sticky_words;
+  uint64_t leaked_objects;
+  uint64_t leaked_words[32];
+} AihcCountStatistics;
+
+/* See aihc_refcount.c, which defines these only in a build with reference
+   counts. A caller tests AIHC_REFERENCE_COUNTS with the preprocessor. */
+void aihc_count_zero(AihcValue *object);
+void aihc_count_open_all(AihcValue *object);
+void aihc_count_drop_frame(AihcValue *frame);
+void aihc_count_stick_frame(AihcValue *frame);
+void aihc_count_stick_object(AihcValue *object);
+void aihc_count_reenter(AihcValue *thunk);
+void aihc_count_follow(AihcValue *thunk, AihcSlot value);
+void aihc_count_enter(AihcValue *thunk);
+void aihc_count_enter_single(AihcValue *thunk);
+int64_t aihc_count_update(AihcValue *thunk, AihcSlot result);
+void aihc_count_copy_elements(const AihcValue *source, uint64_t source_offset,
+                              AihcValue *target, uint64_t target_offset,
+                              uint64_t count);
+void aihc_count_drop_elements(const AihcValue *array, uint64_t first);
+void aihc_count_dup_elements(const AihcValue *array);
+void aihc_count_checked_dup(AihcValue *object);
+void aihc_count_checked_drop(AihcValue *object);
+void aihc_count_checked_open(AihcValue *object);
+void aihc_count_dup_checked(AihcSlot slot);
+void aihc_count_drop_checked(AihcSlot slot);
+void aihc_count_note_dead(const AihcValue *object, uint64_t words);
+void aihc_count_report(void);
+
+static inline void aihc_count_add(AihcSlot slot, uint64_t count) {
+  if (aihc_is_counted(slot)) {
+    *aihc_count_of((void *)(uintptr_t)slot) += AIHC_COUNT_ONE * count;
+  }
+}
+
+static inline void aihc_count_dup(AihcSlot slot) { aihc_count_add(slot, 1); }
+
+static inline void aihc_count_drop(AihcSlot slot) {
+#if defined(AIHC_REFERENCE_COUNTED)
+  if (aihc_is_counted(slot)) {
+    AihcSlot *count = aihc_count_of((void *)(uintptr_t)slot);
+    *count -= AIHC_COUNT_ONE;
+    if (*count < AIHC_COUNT_ONE) {
+      aihc_count_zero((AihcValue *)(uintptr_t)slot);
+    }
+  }
+#else
+  (void)slot;
+#endif
+}
+
+/* Keep an object for ever. */
+static inline void aihc_count_stick(AihcSlot slot) {
+  if (aihc_is_counted(slot)) {
+    *aihc_count_of((void *)(uintptr_t)slot) |= AIHC_COUNT_STICKY;
+  }
+}
+
 /* Store the era in the era word of a new object of the given words, the
    era word included. A build without eras stores nothing. */
 static inline void aihc_era_store(void *object, uint64_t words) {
-  if (AIHC_ERA_WORDS != 0) {
+  if (AIHC_REFERENCE_COUNTS) {
+    *aihc_count_of(object) = AIHC_COUNT_ONE;
+  } else if (AIHC_ERA_WORDS != 0) {
     ((AihcSlot *)object)[words - 1] =
         __atomic_load_n(&aihc_heap_era, __ATOMIC_RELAXED);
   }
@@ -430,7 +561,7 @@ static inline void aihc_era_store(void *object, uint64_t words) {
    zero, which a heap walk skips. */
 static inline void aihc_era_move(void *object, uint64_t old_words,
                                  uint64_t new_words) {
-  if (AIHC_ERA_WORDS != 0 && old_words != new_words) {
+  if (AIHC_ERA_WORDS != 0 && !AIHC_REFERENCE_COUNTS && old_words != new_words) {
     AihcSlot *slots = (AihcSlot *)object;
     AihcSlot era = slots[old_words - 1];
     slots[old_words - 1] = 0;
@@ -463,6 +594,10 @@ typedef struct AihcPinnedBlock {
     AihcSlot next_slot;
   };
   uint64_t bytes;
+#if defined(AIHC_REFERENCE_COUNTED)
+  /* The last of these words is the count of the object. */
+  AihcSlot count[2];
+#endif
   AihcSlot object[];
 } AihcPinnedBlock;
 
@@ -495,7 +630,7 @@ static inline uint64_t aihc_pinned_offset(uint64_t alignment) {
   if (alignment <= AIHC_PINNED_NATURAL_ALIGNMENT) {
     return 0;
   }
-  uint64_t header = 2 * sizeof(AihcSlot) + 2 * sizeof(AihcSlot);
+  uint64_t header = sizeof(AihcPinnedBlock) + 2 * sizeof(AihcSlot);
   uint64_t before = header + sizeof(AihcSlot);
   return ((before + alignment - 1) & ~(alignment - 1)) - header;
 }
@@ -559,7 +694,7 @@ static inline AihcPinnedBlock *aihc_pinned_block_of(const AihcValue *object) {
 }
 
 _Static_assert(sizeof(AihcByteArray) == 16, "byte-array descriptor size");
-_Static_assert(offsetof(AihcPinnedBlock, object) == 16,
+_Static_assert(offsetof(AihcPinnedBlock, object) == 16 + 2 * AIHC_COUNT_BYTES,
                "pinned allocation metadata size");
 
 AihcValue *aihc_gc_allocate_pinned(AihcCapability *capability, uint64_t words);
@@ -786,7 +921,8 @@ static inline AihcRegionKind aihc_region_kind(const void *address) {
    word of a heap thunk moves to the era word of the indirection, which has
    two words without it. A static thunk has no era word. */
 static inline void aihc_era_indirection(void *object, uint64_t thunk_words) {
-  if (AIHC_ERA_WORDS != 0 && aihc_region_kind(object) != AIHC_REGION_OUTSIDE) {
+  if (AIHC_ERA_WORDS != 0 && !AIHC_REFERENCE_COUNTS &&
+      aihc_region_kind(object) != AIHC_REGION_OUTSIDE) {
     AihcSlot *slots = (AihcSlot *)object;
     AihcSlot era = slots[thunk_words];
     slots[thunk_words] = 0;

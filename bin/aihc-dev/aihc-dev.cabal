@@ -50,7 +50,6 @@ executable aihc-dev
     Aihc.Dev.Ticky
     Aihc.Grin.Fuzz
     Aihc.Grin.Interpret
-    Aihc.Grin.RefCount
     Aihc.Json.Decode
     Aihc.Json.Value
     Aihc.Testing.Extensions

@@ -253,7 +253,10 @@ shrink:
   %freed = sub i64 %old_bytes, %new_bytes
   %tail = ptr.add %array, %new_bytes
   %old_end = ptr.add %array, %old_bytes
-  %has_era = ne i64 @AIHC_ERA_WORDS, 0
+  %extra = ne i64 @AIHC_ERA_WORDS, 0
+  ; A count word at the end is the count of the next object.
+  %no_counts = eq i64 @AIHC_REFERENCE_COUNTS, 0
+  %has_era = and i1 %extra, %no_counts
   br %has_era, move_era, clear
 
 move_era:

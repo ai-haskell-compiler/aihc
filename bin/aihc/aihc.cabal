@@ -341,6 +341,7 @@ library
     Aihc.Grin.PointsTo
     Aihc.Grin.Pretty
     Aihc.Grin.Primitive
+    Aihc.Grin.RefCount
     Aihc.Grin.Simplify
     Aihc.Grin.Srt
     Aihc.Grin.Syntax
@@ -745,7 +746,6 @@ test-suite spec
   main-is: Spec.hs
   other-modules:
     Aihc.Grin.Interpret
-    Aihc.Grin.RefCount
     Aihc.Lir.Interpret
     Aihc.Testing.EvalFixture
     Aihc.Testing.ExceptionProgram

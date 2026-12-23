@@ -720,6 +720,9 @@ void aihc_runtime_statistics_report(void) {
     finish();
   }
   aihc_ticky_report();
+#if defined(AIHC_REFERENCE_COUNTED)
+  aihc_count_report();
+#endif
   if (aihc_hpc_finish != NULL) {
     void (*finish)(void) = aihc_hpc_finish;
     aihc_hpc_finish = NULL;
@@ -2260,6 +2263,9 @@ static AihcValue *aihc_copy_with_fields(AihcCapability *capability,
         field_is_pointer[original_count + index] ? roots[root_index++]
                                                  : fields[index];
   }
+#if defined(AIHC_REFERENCE_COUNTED)
+  aihc_count_open_all(value);
+#endif
   return copy;
 }
 
@@ -4009,6 +4015,7 @@ const AihcResume *aihc_mvar_read(AihcCapability *capability, void *opaque_mvar,
   aihc_write_barrier(capability, (AihcValue *)mvar);
   if (mvar->full) {
     AihcSlot value = mvar->value;
+    aihc_count_dup(value);
     aihc_object_unlock(machine);
     return aihc_resume_current_value(capability, continuation, value);
   }
@@ -4079,6 +4086,7 @@ const AihcResume *aihc_mvar_put(AihcCapability *capability, void *opaque_mvar,
   AihcMVarWaiter *reader;
   while ((reader = aihc_mvar_pop_waiter(capability, &mvar->readers_head,
                                         &mvar->readers_tail)) != NULL) {
+    aihc_count_dup(value);
     aihc_mvar_wake(capability, reader, 1, value);
   }
   AihcMVarWaiter *taker =
@@ -4154,6 +4162,7 @@ uint64_t aihc_mvar_try_put(AihcCapability *capability, void *opaque_mvar,
   AihcMVarWaiter *reader;
   while ((reader = aihc_mvar_pop_waiter(capability, &mvar->readers_head,
                                         &mvar->readers_tail)) != NULL) {
+    aihc_count_dup(value);
     aihc_mvar_wake(capability, reader, 1, value);
   }
   AihcMVarWaiter *taker =
@@ -4316,6 +4325,14 @@ static void aihc_wake_queue(AihcCapability *capability,
        is not the epoch of its thread. */
     if (aihc_waiter_live(thread, waiter->epoch)) {
       aihc_thread_unblock(capability, thread);
+#if defined(AIHC_REFERENCE_COUNTED)
+      /* The wait held a reference to the thunk. The thread gets one to the
+         value or to the exception. */
+      if (mode != AIHC_WAKE_EVAL) {
+        aihc_count_dup_checked(value);
+        aihc_count_drop_checked((AihcSlot)(uintptr_t)queue->thunk);
+      }
+#endif
       switch (mode) {
       case AIHC_WAKE_RAISE:
         aihc_suspend_raise(thread, (AihcValue *)(uintptr_t)value, continuation);
@@ -4367,6 +4384,11 @@ const AihcResume *aihc_block_on_blackhole(AihcCapability *capability,
   AihcThread *owner = blackhole ? aihc_thunk_owner(value, &queue) : NULL;
   if (owner == NULL) {
     AihcSlot result = blackhole ? value->fields[0] : given;
+#if defined(AIHC_REFERENCE_COUNTED)
+    if (blackhole) {
+      aihc_count_follow(value, result);
+    }
+#endif
     aihc_object_unlock(machine);
     aihc_suspend_result(current, continuation, result);
     return aihc_select_thread(capability, current);
@@ -5779,6 +5801,11 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
        variables. It always freezes. When the thread was about to raise a
        synchronous exception, the frozen work raises it again. */
     int claimed = aihc_thunk_claimed_by_current(capability, frozen);
+#if defined(AIHC_REFERENCE_COUNTED)
+    /* The free variables of an entered thunk moved into the evaluation, so
+       the thunk cannot go back to its code. */
+    claimed = claimed || aihc_is_counted((AihcSlot)(uintptr_t)frozen);
+#endif
     if ((resumable && (claimed || capability->machine->capability_count == 1 ||
                        aihc_value_is_young(capability->machine, frozen))) ||
         (claimed && kind == AIHC_RESUME_RAISE)) {
@@ -5983,6 +6010,10 @@ const AihcResume *aihc_raise(AihcCapability *capability, AihcValue *exception,
       if (info->field_count < 1) {
         aihc_fail("normal continuation has no parent");
       }
+#if defined(AIHC_REFERENCE_COUNTED)
+      aihc_count_drop_frame(continuation);
+      fields = aihc_value_fields_const(continuation);
+#endif
       continuation = (AihcValue *)(uintptr_t)fields[0];
       break;
     case AIHC_FRAME_CATCH: {
@@ -6018,10 +6049,28 @@ const AihcResume *aihc_raise(AihcCapability *capability, AihcValue *exception,
          as it is: the entry wrote nothing into it, and its free variables
          are intact. A thunk that another thread claimed or that another
          evaluation finished stays as it is. */
+#if defined(AIHC_REFERENCE_COUNTED)
+      /* The free variables of an entered thunk moved into the frames above,
+         which are gone. Thus a thunk that another reference names cannot go
+         back to its code. */
+      {
+        AihcSlot thunk = fields[1];
+        if (aihc_is_counted(thunk)
+                ? *aihc_count_of((void *)(uintptr_t)thunk) >= 2 * AIHC_COUNT_ONE
+                : aihc_thunk_claimed_by_current(capability,
+                                                (AihcValue *)(uintptr_t)thunk)) {
+          aihc_count_dup_checked((AihcSlot)(uintptr_t)exception);
+          exception =
+              aihc_update_with_raise(capability, continuation, exception);
+        }
+        aihc_count_drop_frame(continuation);
+      }
+#else
       if (aihc_thunk_claimed_by_current(capability,
                                         (AihcValue *)(uintptr_t)fields[1])) {
         exception = aihc_update_with_raise(capability, continuation, exception);
       }
+#endif
       continuation = (AihcValue *)(uintptr_t)fields[0];
       break;
     case AIHC_FRAME_PROMPT:
@@ -6030,6 +6079,9 @@ const AihcResume *aihc_raise(AihcCapability *capability, AihcValue *exception,
       if (info->field_count < 2) {
         aihc_fail("prompt continuation has an invalid layout");
       }
+#if defined(AIHC_REFERENCE_COUNTED)
+      aihc_count_drop_frame(continuation);
+#endif
       continuation = (AihcValue *)(uintptr_t)fields[0];
       break;
     case AIHC_FRAME_STOP:
@@ -6151,6 +6203,9 @@ const AihcResume *aihc_control0(AihcCapability *capability, AihcValue *tag,
       continue;
     }
     uint64_t frame_words = aihc_frame_words(frame);
+#if defined(AIHC_REFERENCE_COUNTED)
+    aihc_count_stick_frame(frame);
+#endif
     AihcValue *copy = aihc_gc_allocate(capability, frame_words);
     memcpy(copy, frame, frame_words * sizeof(AihcSlot));
     /* A pause can mark any frame. The copy goes on top of another stack

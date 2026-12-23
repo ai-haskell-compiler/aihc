@@ -226,7 +226,10 @@ shrink:
   %freed = mul i64 %dropped, 8
   %elements = ptr.add %tail, 16
   %old_end = ptr.add %elements, %freed
-  %has_era = ne i64 @AIHC_ERA_WORDS, 0
+  %extra = ne i64 @AIHC_ERA_WORDS, 0
+  ; A count word at the end is the count of the next object.
+  %no_counts = eq i64 @AIHC_REFERENCE_COUNTS, 0
+  %has_era = and i1 %extra, %no_counts
   br %has_era, move_era, clear
 
 move_era:
