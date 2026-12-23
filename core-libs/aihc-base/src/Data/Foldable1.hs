@@ -6,7 +6,9 @@
 module Data.Foldable1
   ( Foldable1 (..),
     foldr1,
+    foldr1',
     foldl1,
+    foldl1',
     intercalate1,
     foldrM1,
     foldlM1,
@@ -97,9 +99,17 @@ class (Foldable t) => Foldable1 (t :: Type -> Type) where
 foldr1 :: (Foldable1 t) => (a -> a -> a) -> t a -> a
 foldr1 = foldrMap1 id
 
+-- | Right-associative fold of a structure, strict in the accumulator.
+foldr1' :: (Foldable1 t) => (a -> a -> a) -> t a -> a
+foldr1' = foldrMap1' id
+
 -- | Left-associative fold of a structure.
 foldl1 :: (Foldable1 t) => (a -> a -> a) -> t a -> a
 foldl1 = foldlMap1 id
+
+-- | Left-associative fold of a structure, strict in the accumulator.
+foldl1' :: (Foldable1 t) => (a -> a -> a) -> t a -> a
+foldl1' = foldlMap1' id
 
 -- | Insert an @m@ between each pair of @t m@.
 intercalate1 :: (Foldable1 t, Semigroup m) => m -> t m -> m
