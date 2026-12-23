@@ -1,0 +1,26 @@
+extensions:
+- StaticPointers
+- TemplateHaskell
+modules:
+- |
+  module GHC.StaticPtr.Internal (staticForm) where
+  staticForm site value = value
+- |
+  {-# LANGUAGE StaticPointers, TemplateHaskell #-}
+  module Main where
+  quote n = [| static $(n) |]
+annotated:
+- |-
+  module GHC.StaticPtr.Internal (staticForm) where
+  staticForm site value = value
+  │          │    └─ v 1  └─ v 1
+  │          └─ v 0
+  └─ v GHC.StaticPtr.Internal
+- |-
+  {-# LANGUAGE StaticPointers, TemplateHaskell #-}
+  module Main where
+  quote n = [| static $(n) |]
+  │     └─ v 2 │        └─ v 2
+  └─ v Main    └─ v GHC.StaticPtr.Internal
+status: pass
+reason: A splice in the operand of a static form can use a local variable. The splice runs when the compiler compiles the module, thus its variables are not variables of the operand

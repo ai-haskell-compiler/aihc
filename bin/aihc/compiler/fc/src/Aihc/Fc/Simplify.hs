@@ -207,7 +207,7 @@ simplifyProgram primPackage phase siteLimit program =
       -- same number as a walk with one supply for all the declarations.
       supply = maxLocalUnique program + 1
       walk decl =
-        let (decl', final) = runState (simplifyDecl decl) (initialSimplState supply 0 unlimitedExemptAllowance)
+        let !(decl', final) = runState (simplifyDecl decl) (initialSimplState supply 0 unlimitedExemptAllowance)
          in (decl', ssRulesFired final)
       -- The threads share the facts of the program. They are evaluated
       -- first, so that no two threads evaluate the same fact.
@@ -1145,7 +1145,7 @@ simplifyExpr env0 expr =
   where
     -- Only a lambda, or the type lambdas and casts around it, keep the
     -- position that 'spEscapes' gives.
-    env
+    !env
       | spEscapes env0 || isLambdaHead expr = env0
       | otherwise = env0 {spEscapes = True}
 
@@ -1887,7 +1887,8 @@ joinEqualAlternatives types scrutinee binder alternatives
                       -- it evaluates such a name itself, see
                       -- 'evaluateStrictFieldNames'.
                       evaluatedNames = map binderName parameters <> [name | ExVar name <- [fst (peelCasts scrutinee)]]
-                      joinBody = evaluateStrictFieldNames typeEnv (`elem` evaluatedNames) (foldr ExLam (altRhs leader) parameters)
+                      !code = altRhs leader
+                      joinBody = evaluateStrictFieldNames typeEnv (`elem` evaluatedNames) (foldr ExLam code parameters)
                   pure (Just (ExLet (Bind (Binder joinName joinType) joinBody) (ExCase scrutinee binder alternatives')))
             _ -> pure Nothing
   where
@@ -4049,7 +4050,8 @@ rebuildOther env headExpr' args0 = do
   inner <- case speculated of
     Just result -> pure result
     Nothing -> bindApplication env headExpr' args'
-  pure (foldr ($) inner wrappers)
+  -- The state would hold a thunk of the result, and each use evaluates it.
+  pure $! foldr ($) inner wrappers
 
 -- | Decide a site of a candidate, and put a copy in place when the site
 -- is taken. The original is the application as it stands.
@@ -4339,7 +4341,7 @@ copiable env argument =
 -- thunk, and the call needs no strict let in front of the application.
 bindApplication :: Simpl -> Expr -> [Arg] -> SimplM Expr
 bindApplication env headExpr args =
-  pure (rebuildSpine headExpr (map (fmap (primitiveConstructor env)) args))
+  pure $! rebuildSpine headExpr (map (fmap (primitiveConstructor env)) args)
 
 -- | Move out of the arguments of an application each case that cannot
 -- fail and does not evaluate anything: a case on an evaluated variable
