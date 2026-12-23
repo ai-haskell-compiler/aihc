@@ -334,9 +334,12 @@ instance Monad TcM where
       TcAborted abort -> TcAborted abort
   (>>) = (*>)
 
--- | One part of the local environment.
+-- | One part of the local environment. The part is evaluated now. A lazy
+-- part allocates a thunk for each call, and the thunk keeps the full
+-- environment.
 asks :: (TcEnv -> a) -> TcM a
-asks select = TcM $ \env state -> TcDone (select env) state
+asks select = TcM $ \env state -> case select env of
+  !part -> TcDone part state
 
 -- | Run an action with a changed local environment.
 local :: (TcEnv -> TcEnv) -> TcM a -> TcM a
