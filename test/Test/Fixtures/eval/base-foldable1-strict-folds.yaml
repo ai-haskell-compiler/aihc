@@ -1,0 +1,15 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Foldable1 (foldl1', foldr1')
+    import Data.List.NonEmpty (NonEmpty (..))
+    import Prelude hiding (foldl1, foldr1)
+
+    main :: (Int, Int)
+    main = (foldl1' (-) (10 :| [3, 2]), foldr1' (-) (10 :| [3, 2]))
+output: |
+  (5,9)
+expression: main
+status: pass
+reason: foldl1' and foldr1' combine the elements from the left and from the right
