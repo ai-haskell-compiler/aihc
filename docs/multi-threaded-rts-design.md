@@ -1443,9 +1443,11 @@ of the claiming thread, the owner store and the header store, so the wait
 is short. No reader dereferences field zero in the state Claiming, so no
 reader sees the unused word. The slow path of the inline check,
 `aihc_lir_eval`, does this wait. The claim itself never waits for a reader.
-The object lock does not exclude the state: a collection without a stop
-claims at its end under the heap lock. Thus a runtime function that holds
-the object lock waits too.
+The object lock does not exclude the state: the entry of an AP_STACK thunk
+claims the thunk without a lock. Thus a runtime function that holds the
+object lock waits too. A collection without a stop claims at its end under
+the heap lock. With workers, the heap lock and the object lock are the same
+lock, so these claims do not cause a wait.
 
 The deletion barrier of an update is the one exception. It holds no lock,
 and it does not wait. It loads the header one time with acquire order. In
