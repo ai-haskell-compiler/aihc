@@ -106,7 +106,7 @@ import Control.Monad.Trans.State.Strict (StateT, get, gets, modify', put, runSta
 import Data.Bits (shiftR, xor, (.&.))
 import Data.ByteString qualified as BS
 import Data.Char (isDigit, ord)
-import Data.Foldable (fold, for_)
+import Data.Foldable (for_)
 import Data.Functor.Const (Const (..))
 import Data.List qualified as List
 import Data.Map.Strict (Map)
@@ -320,17 +320,18 @@ lowerProgramWithEntry options runtimeOptions gcProgram =
 -- | Supply each complete item to the consumer before conversion proceeds.
 lowerModuleTo :: (Monad m) => LowerTarget -> ModuleSettings -> (Map Symbol Signature -> Item -> m ()) -> GcGrinProgram -> m (Either LowerError ())
 lowerModuleTo target settings output gcProgram =
-  fmap (const ()) <$> consumeActions env output (initialLowerState options env gcProgram) (lowerUnitActions env (gcGrinProgram gcProgram))
+  fmap (const ()) <$> consumeActions True env output (initialLowerState options env gcProgram) (lowerUnitActions env (gcGrinProgram gcProgram))
   where
     options = libraryOptions target settings
     env = lowerEnvironment options gcProgram
 
 -- | Run the actions in order, and give each item to the consumer when its
 -- action ends. Then generate the helpers that the actions need, and give
--- the extern declarations. A part of a module does not generate helpers.
--- See 'lowerModulePartsTo'. The result is the final state.
-consumeActions :: (Monad m) => LowerEnv -> (Map Symbol Signature -> Item -> m ()) -> LowerState -> [LowerM ()] -> m (Either LowerError LowerState)
-consumeActions env output = consume Set.empty
+-- the extern declarations. The result is the final state. The flag is false
+-- for a part of a module, which only records the helpers that it needs. See
+-- 'lowerModulePartsTo'.
+consumeActions :: (Monad m) => Bool -> LowerEnv -> (Map Symbol Signature -> Item -> m ()) -> LowerState -> [LowerM ()] -> m (Either LowerError LowerState)
+consumeActions helpers env output = consume Set.empty
   where
     consume done state actions = case actions of
       action : rest -> case runStateT action state of
@@ -339,15 +340,15 @@ consumeActions env output = consume Set.empty
           mapM_ (output (stateCallSignatures next)) (reverse (stateItemsRev next))
           consume done next {stateItemsRev = []} rest
       [] ->
-        let pending = if isJust (stateDeferredReplays state) then Set.empty else stateHelpers state `Set.difference` done
+        let pending = if helpers then stateHelpers state `Set.difference` done else Set.empty
          in if Set.null pending
               then mapM_ (output (stateCallSignatures state)) (externItems state) >> pure (Right state)
               else consume (done <> pending) state (map (generateHelper env) (Set.toAscList pending))
 
 -- | The items that the code of one part names and that the module emits one
--- time for all its parts: the static reference tables, the helpers, and the
--- replay info tables. See 'lowerModulePartsTo'.
-data LowerPartUses = LowerPartUses !(Set Symbol) !(Set Helper) !(Set [(Type, Bool)])
+-- time for all its parts: the static reference tables and the helpers. See
+-- 'lowerModulePartsTo'.
+data LowerPartUses = LowerPartUses !(Set Symbol) !(Set Helper)
 
 -- | Whether 'lowerModulePartsTo' can lower a module with these settings.
 -- The profiles, the ticky counters, and the info table map keep one table
@@ -369,9 +370,9 @@ lowerPartitionable settings =
 -- the object that a consumer makes from them, do not depend on the number
 -- of capabilities that run them.
 --
--- The second function lowers the static reference tables, the helpers, and
--- the replay info tables. It runs after all the parts, because it emits only
--- the items that the parts name.
+-- The second function lowers the static reference tables and the helpers. It
+-- runs after all the parts, because it emits only the items that the parts
+-- name.
 --
 -- A part names a function, a table, a helper, or a static object of another
 -- part by its symbol. Two parts can make their own pointer bitmaps with the
@@ -387,18 +388,19 @@ lowerModulePartsTo target settings gcProgram
     env = lowerEnvironment options gcProgram
     actions = unitActions env (gcGrinProgram gcProgram)
     initial = initialLowerState options env gcProgram
-    runPart part output = fmap partUses <$> consumeActions env output initial {stateDeferredReplays = Just Set.empty} part
-    partUses state = LowerPartUses (stateSrtUses state) (stateHelpers state) (fold (stateDeferredReplays state))
+    runPart part output = fmap partUses <$> consumeActions False env output initial part
+    partUses state = LowerPartUses (stateSrtUses state) (stateHelpers state)
     runTables uses output =
       fmap (const ())
         <$> consumeActions
+          True
           env
           output
           initial
-            { stateSrtUses = Set.unions [names | LowerPartUses names _ _ <- uses],
-              stateHelpers = Set.unions [helpers | LowerPartUses _ helpers _ <- uses]
+            { stateSrtUses = Set.unions [names | LowerPartUses names _ <- uses],
+              stateHelpers = Set.unions [helpers | LowerPartUses _ helpers <- uses]
             }
-          (unitTables actions : [void (replayInfo shape) | shape <- Set.toAscList (Set.unions [shapes | LowerPartUses _ _ shapes <- uses])])
+          [unitTables actions]
 
 -- | The least GRIN code of a module that is lowered in parts, as
 -- 'grinExprSizeOf' counts it.
@@ -752,11 +754,7 @@ data LowerState = LowerState
     stateStackRoom :: !Integer,
     -- | The static reference tables that a function of the unit passes to
     -- the runtime. See 'lowerStaticReferenceTables'.
-    stateSrtUses :: !(Set Symbol),
-    -- | The shapes of the replay info tables that a part of a module names.
-    -- The module emits these tables and the helpers after all its parts.
-    -- Outside a part, there is no set. See 'lowerModulePartsTo'.
-    stateDeferredReplays :: !(Maybe (Set [(Type, Bool)]))
+    stateSrtUses :: !(Set Symbol)
   }
 
 -- | The entry of the function under construction and its arguments. While
@@ -871,8 +869,7 @@ initialLowerState options env gcProgram =
       stateReplay = Nothing,
       stateStackWanted = 0,
       stateStackRoom = 0,
-      stateSrtUses = Set.empty,
-      stateDeferredReplays = Nothing
+      stateSrtUses = Set.empty
     }
   where
     externs =
@@ -3332,10 +3329,7 @@ replayInfo shape = do
   let symbol = Symbol ("aihc_lir_replay_info_" <> replayShapeName shape)
       byte = DataInt I8 . toInteger
   defined <- gets stateDefined
-  deferred <- gets stateDeferredReplays
-  for_ deferred $ \shapes ->
-    modify' (\state -> state {stateDeferredReplays = Just (Set.insert shape shapes)})
-  unless (isJust deferred || Set.member symbol defined) $ do
+  unless (Set.member symbol defined) $ do
     enter <- requireHelper (HelperReplayEntry shape)
     entry <- requireHelper HelperReplayClosure
     requireExternData replaySrtMarker
