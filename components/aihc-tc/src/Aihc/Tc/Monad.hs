@@ -351,7 +351,8 @@ getTcState = TcM $ \_ state -> TcDone state state
 
 -- | One part of the current state.
 getsTcState :: (TcState -> a) -> TcM a
-getsTcState select = TcM $ \_ state -> TcDone (select state) state
+getsTcState select = TcM $ \_ state -> case select state of
+  !part -> TcDone part state
 
 -- | Replace the current state.
 putTcState :: TcState -> TcM ()
