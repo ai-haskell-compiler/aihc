@@ -224,6 +224,7 @@ tests =
                            testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore engineStore),
                            testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
+                           testCase "runs the actions of addModFinalizer after the last splice of a module" (test_buildModuleFinalizers templateHaskellStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
                            testCase "gives a new name to a variable that a pattern of a quote binds" (test_buildQuoteNewNames templateHaskellStore),
                            testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
@@ -1138,6 +1139,32 @@ test_buildSpliceLocalPackage getStore getEngineStore =
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "answer") [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "42\n" out
+    assertEqual "stderr" "" err
+
+-- | An action of @addModFinalizer@ runs one time, after the last splice of
+-- its module, as in GHC. The first splice of the fixture adds an action
+-- that reads the state of @getQ@. The second splice writes that state.
+-- Before, the action ran when the first splice completed. Thus, it did not
+-- get the state of the second splice, and the build failed. @inline-c@
+-- adds its C file in such an action.
+test_buildModuleFinalizers :: IO SeedStore -> Assertion
+test_buildModuleFinalizers getStore =
+  withBuildModuleSandbox getStore "aihc-module-finalizers" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/module-finalizers"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "finalized", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "finalized") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "1\n2\n" out
     assertEqual "stderr" "" err
 
 -- | A second build with no change reuses the artifacts of a module with
