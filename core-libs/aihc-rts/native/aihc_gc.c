@@ -442,6 +442,8 @@ typedef struct AihcGcWork {
      collection of the capability clears it, because it moves the value. */
   AihcSlot escape_value;
   int escape_reaches_gen1;
+  /* Whether the next collection fills old_objects. */
+  int record_old;
   /* The threads that a push moves to other capabilities, during the
      collection before the push. See aihc_promote_threads. */
   AihcThread **promote_threads;
@@ -475,7 +477,6 @@ typedef struct AihcGcWork {
      collection of the capability, when record_old asked for them. The
      next collection of the capability uses or clears them, because it
      moves the objects. */
-  int record_old;
   AihcValueWorklist old_objects;
 } AihcGcWork;
 
