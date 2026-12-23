@@ -309,6 +309,9 @@ struct AihcGcContext {
   /* Set when a copy table that the collection reads has an entry. Each
      young object it copies is then looked up first. See aihc_copy_young. */
   int promoted_lookup;
+  /* Whether the collection records the live objects of gen1. See
+     aihc_collect. */
+  int record_old;
   /* The worklists of the capability of the collection. */
   struct AihcGcWork *work;
   /* The number of the collection in the collection count. */
@@ -468,6 +471,12 @@ typedef struct AihcGcWork {
      does no work for the gen1 originals. */
   AihcCopyTable promoted_nursery;
   AihcCopyTable promoted_gen1;
+  /* The gen1 copies of the live objects that were in gen1 before the last
+     collection of the capability, when record_old asked for them. The
+     next collection of the capability uses or clears them, because it
+     moves the objects. */
+  int record_old;
+  AihcValueWorklist old_objects;
 } AihcGcWork;
 
 static AihcGcWork aihc_gc_works[AIHC_CAPABILITY_MAX];
@@ -475,6 +484,10 @@ static AihcGcWork aihc_gc_works[AIHC_CAPABILITY_MAX];
    graph of the escape value of its capability into gen2. See
    aihc_escape_collect. */
 #define AIHC_PROMOTE_ESCAPE 2
+/* The promote_all argument of a collection that moves only the graphs of
+   the recorded old objects of its capability into gen2. See
+   aihc_collect. */
+#define AIHC_PROMOTE_OLD 3
 /* The static objects the active gen2 cycle has marked. */
 static AihcAddressSet aihc_cycle_statics;
 static AihcSrtWorklist aihc_srt_worklist;
@@ -2559,6 +2572,15 @@ aihc_copy_young(AihcGcContext *context, AihcValue *value, unsigned generation,
   return aihc_copy(context, value, generation, owner);
 }
 
+/* Record the copy of a live gen1 object that stays in gen1, when the
+   collection asks for it. */
+static inline void aihc_record_old(AihcGcContext *context, AihcValue *copy,
+                                   unsigned where) {
+  if (__builtin_expect(context->record_old, 0) && where == 1) {
+    aihc_value_worklist_push(&context->work->old_objects, copy);
+  }
+}
+
 /* Whether a local collection leaves a young pinned block alone: the block
    belongs to the local heap of another capability. */
 static int aihc_pinned_foreign(const AihcGcContext *context,
@@ -2747,10 +2769,12 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
     }
     /* A survivor of gen1 goes to gen2, which has no owner, or back to the
        gen1 of the collecting capability in a local collection. */
-    return aihc_tag_pointer(aihc_copy_young(context, value, generation,
-                                            owner != NULL ? owner : capability,
-                                            where),
-                            tag);
+    AihcValue *copy = aihc_copy_young(
+        context, value, generation, owner != NULL ? owner : capability, where);
+    if (source == 1) {
+      aihc_record_old(context, copy, *where);
+    }
+    return aihc_tag_pointer(copy, tag);
   }
 }
 
@@ -2829,9 +2853,10 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
           if (generation > 2) {
             generation = 2;
           }
-          return aihc_tag_pointer(aihc_copy_young(context, value, generation,
-                                                  context->capability, where),
-                                  tag);
+          AihcValue *copy = aihc_copy_young(context, value, generation,
+                                            context->capability, where);
+          aihc_record_old(context, copy, *where);
+          return aihc_tag_pointer(copy, tag);
         }
       }
     }
@@ -5536,7 +5561,11 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
      that aged into gen2 would make every value that it later gets an
      escape: a lazy list that a thread produces then promotes each new
      cell. Thus gen1 keeps the local survivors, and a collection copies it
-     when it has also doubled since the last copy. */
+     when it has also doubled since the last copy, or when it is at its
+     upper limit. Without the limit, a thread with much live data would keep
+     all of it in gen1. Then each copy of gen1 would copy all of it in one
+     pause, and gen2 would not get to its limit, so no cycle would free the
+     dead objects. */
   unsigned generation =
       capability->gen1_age >= capability->machine->gen1_collections ? 1 : 0;
   if (capability->machine->capability_count > 1) {
@@ -5546,6 +5575,9 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
     }
     if (capability->gen1.bytes < limit) {
       generation = 0;
+    }
+    if (capability->gen1.bytes >= capability->machine->gen1_maximum_bytes) {
+      generation = 1;
     }
   }
   uint64_t limit = capability->machine->gen2_limit_bytes;
@@ -5606,6 +5638,9 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
                                 uint64_t root_count, AihcSlot *roots,
                                 const AihcSrt *srt);
 
+static int aihc_promote_is_young(const AihcMachine *machine,
+                                 const AihcValue *value);
+
 /* The census of a heap profile, after a full collection. */
 static void aihc_heap_census(AihcCapability *capability);
 
@@ -5628,14 +5663,41 @@ static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
                                 AihcSlot *roots, const AihcSrt *srt);
 
 /* The cost-centre profiler gives a sample in a collection its own cost
-   centre. */
+   centre.
+
+   A local collection of a gen1 that is at its upper limit records the live
+   objects that were in gen1 before. If much of gen1 is live, a second
+   collection moves the graphs of these old objects into gen2. It keeps the
+   other objects local. A promotion of all survivors would make the producer
+   of each lazy list global: the unevaluated tail of the list would be in
+   gen2, so the update of the tail, and of each later tail, would be an
+   escape. The tail of a list in production is new, so usually it is not an
+   old object, and no old object names it. The first collection finds the
+   live old objects, because a dead old cell of the list can name the
+   tail. */
 static void aihc_collect(AihcCapability *capability, AihcGcReason reason,
                          unsigned collected, int start_cycle, int promote_all,
                          int local, uint64_t root_count, AihcSlot *roots,
                          const AihcSrt *srt) {
   ++capability->profile_collecting;
+  AihcGcWork *work = &aihc_gc_works[capability->index];
+  uint64_t maximum = capability->machine->gen1_maximum_bytes;
+  work->record_old = local && collected == 1 && promote_all != 1 &&
+                     capability->machine->capability_count > 1 &&
+                     capability->gen1.bytes >= maximum;
   aihc_collect_marked(capability, reason, collected, start_cycle, promote_all,
                       local, root_count, roots, srt);
+  if (work->record_old) {
+    work->record_old = 0;
+    if (work->old_objects.count != 0 && capability->gen1.bytes >= maximum / 2) {
+      aihc_collect_marked(capability, reason, 1, 0, AIHC_PROMOTE_OLD, 1,
+                          root_count, roots, srt);
+    }
+    /* The list can be large, and it is not necessary until gen1 is at the
+       limit again. */
+    free(work->old_objects.items);
+    work->old_objects = (AihcValueWorklist){0};
+  }
   --capability->profile_collecting;
 }
 
@@ -5710,7 +5772,7 @@ static void aihc_collect_follow(AihcCapability *capability, int follow,
    does these steps before it takes the heap lock again, because no other
    capability reads this state. */
 static void aihc_collect_finish_heaps(AihcGcContext *context,
-                                      AihcHeapBlock **from1, int keep_local) {
+                                      AihcHeapBlock **from1) {
   AihcCapability *capability = context->capability;
   AihcMachine *machine = capability->machine;
   uint64_t capability_count = machine->capability_count;
@@ -5735,18 +5797,40 @@ static void aihc_collect_finish_heaps(AihcGcContext *context,
   }
   free(from1);
   for (uint64_t index = 0; index < capability_count; ++index) {
-    if (only == NULL || machine->capabilities[index] == only) {
-      aihc_gen1_note_used(machine->capabilities[index]);
+    AihcCapability *other = machine->capabilities[index];
+    if (only != NULL && other != only) {
+      continue;
     }
-  }
-  if (keep_local && collected == 1) {
-    only->gen1_limit_bytes =
-        only->gen1.bytes > UINT64_MAX / 2 ? UINT64_MAX : 2 * only->gen1.bytes;
+    aihc_gen1_note_used(other);
+    if (collected >= 1) {
+      other->gen1_limit_bytes = other->gen1.bytes > UINT64_MAX / 2
+                                    ? UINT64_MAX
+                                    : 2 * other->gen1.bytes;
+    }
   }
   for (size_t index = 0; index < context->kept_count; ++index) {
     aihc_remember_unique(capability, context->kept[index]);
   }
   free(context->kept);
+}
+
+/* Whether a thread of the capability has a young blackhole queue. The caller
+   holds the heap lock. */
+static int aihc_has_young_queue(const AihcCapability *capability) {
+  const AihcMachine *machine = capability->machine;
+  for (const AihcStack *stack = machine->stacks; stack != NULL;
+       stack = stack->next) {
+    if (stack->thread->capability != capability->index) {
+      continue;
+    }
+    for (const AihcBlackholeQueue *queue = stack->thread->queues; queue != NULL;
+         queue = queue->next) {
+      if (aihc_promote_is_young(machine, (const AihcValue *)queue)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
 }
 
 static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
@@ -5780,9 +5864,22 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     }
     promote_all = escape_value == 0 && promote_thread_count == 0;
   }
+  int promote_old = promote_all == AIHC_PROMOTE_OLD;
+  if (promote_old) {
+    /* The global queues of a thread must come before its young queues. A
+       promotion of a part of the graph can break this order, so with a young
+       queue every survivor goes into gen2. */
+    promote_all = aihc_has_young_queue(capability);
+    promote_old = !promote_all;
+  }
   for (uint64_t index = 0; index < capability_count; ++index) {
-    if (only == NULL || machine->capabilities[index] == only) {
-      aihc_gc_works[machine->capabilities[index]->index].escape_value = 0;
+    AihcCapability *other = machine->capabilities[index];
+    if (only == NULL || other == only) {
+      AihcGcWork *work = &aihc_gc_works[other->index];
+      work->escape_value = 0;
+      if (!promote_old) {
+        work->old_objects.count = 0;
+      }
     }
   }
   /* A bridge collection with several capabilities promotes every young
@@ -5846,18 +5943,19 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
      gen2 entry. Thus a later local collection would move the survivor and
      leave the referrer with a stale pointer. */
   int bridge_promotes = only == NULL && capability_count > 1;
-  AihcGcContext context = {.capability = capability,
-                           .work = &aihc_gc_works[capability->index],
-                           .number = capability->machine->gc_count,
-                           .collected = collected,
-                           .young_target = keep_local ? 1
-                                           : promote_all || bridge_promotes ||
-                                                   gen1_collections == 0
-                                               ? 2
-                                               : 1,
-                           .gen1_target = keep_local ? 1 : 2,
-                           .local = only,
-                           .concurrent = concurrent && only != NULL};
+  AihcGcContext context = {
+      .capability = capability,
+      .work = &aihc_gc_works[capability->index],
+      .number = capability->machine->gc_count,
+      .record_old = keep_local && aihc_gc_works[capability->index].record_old,
+      .collected = collected,
+      .young_target = keep_local ? 1
+                      : promote_all || bridge_promotes || gen1_collections == 0
+                          ? 2
+                          : 1,
+      .gen1_target = keep_local ? 1 : 2,
+      .local = only,
+      .concurrent = concurrent && only != NULL};
   AihcCapability *young = only != NULL            ? only
                           : capability_count == 1 ? capability
                                                   : NULL;
@@ -5925,12 +6023,12 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
       aihc_mark_static(context.work, aihc_kept_cafs[index]);
     }
   }
-  if (escape_value != 0 || promote_thread_count != 0) {
-    /* The young graph of the escape value goes into gen2 before any other
-       root is visited, so no object of it is in gen1 first. A gen2 copy
-       is scanned with gen2 as the floor of its referents. The targets of
-       a promotion of everything apply, so a frame that the graph reaches
-       also moves its referents. After that, the other survivors stay
+  if (escape_value != 0 || promote_thread_count != 0 || promote_old) {
+    /* The young graph of the escape value, or of each old object, goes into
+       gen2 before any other root is visited, so no object of it is in gen1
+       first. A gen2 copy is scanned with gen2 as the floor of its referents.
+       The targets of a promotion of everything apply, so a frame that the graph
+       reaches also moves its referents. After that, the other survivors stay
        local. */
     unsigned young_target = context.young_target;
     unsigned gen1_target = context.gen1_target;
@@ -5939,6 +6037,15 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     if (escape_value != 0) {
       unsigned where;
       (void)aihc_evacuate_at(&context, escape_value, 2, &where);
+    }
+    if (promote_old) {
+      AihcValueWorklist *old = &context.work->old_objects;
+      while (old->count != 0) {
+        AihcValue *object = old->items[--old->count];
+        unsigned where;
+        (void)aihc_evacuate_at(&context, (AihcSlot)(uintptr_t)object, 2,
+                               &where);
+      }
     }
     /* A thread that a push moves: the roots of its record and its stack. */
     for (uint64_t index = 0; index < promote_thread_count; ++index) {
@@ -6023,7 +6130,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     }
   }
   if (unlocked) {
-    aihc_collect_finish_heaps(&context, from1, keep_local);
+    aihc_collect_finish_heaps(&context, from1);
     from1 = NULL;
     aihc_heap_lock(machine);
     for (size_t index = 0; index < context.claim_count; index += 2) {
@@ -6041,7 +6148,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   aihc_sweep_stacks(&context);
   aihc_sweep_pinned(&context);
   if (from1 != NULL) {
-    aihc_collect_finish_heaps(&context, from1, keep_local);
+    aihc_collect_finish_heaps(&context, from1);
   }
   int follow = 0;
   if (collected == 1 && !capability->machine->gen2_cycle_active &&
@@ -7029,6 +7136,11 @@ static void aihc_nursery_acquire(AihcCapability *capability, size_t bytes) {
   machine->nursery_arena = aihc_regions_acquire_aligned(
       regions * machine->capability_count, regions, AIHC_REGION_NURSERY);
   machine->nursery_stride_bytes = stride;
+  /* Gen1 must have space for the survivors of some nurseries. Otherwise each
+     collection would copy gen1. */
+  machine->gen1_maximum_bytes = (uint64_t)bytes > AIHC_GEN1_MAXIMUM_BYTES / 2
+                                    ? 2 * (uint64_t)bytes
+                                    : AIHC_GEN1_MAXIMUM_BYTES;
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     AihcCapability *window = machine->capabilities[index];
     /* The heap limit and collector tests can use a smaller allocation

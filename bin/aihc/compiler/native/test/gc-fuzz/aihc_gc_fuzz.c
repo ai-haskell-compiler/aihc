@@ -27,6 +27,8 @@
      capabilities C       give the machine C capabilities
      gen2limit B          start a gen2 cycle at the next collection of
                           gen1 when gen2 has B bytes or more
+     gen1limit B          move the old objects into gen2 at a collection of
+                          a gen1 that has B bytes or more
      heap K               allocate the objects of later commands in the
                           nursery of capability K
      srt I O C e...       reference table I names O static objects and C
@@ -983,8 +985,8 @@ static void print_static_thunk(uint64_t slot) {
 }
 
 static int compare_object_addresses(const void *left, const void *right) {
-  uintptr_t first = (uintptr_t)*(AihcValue *const *)left;
-  uintptr_t second = (uintptr_t)*(AihcValue *const *)right;
+  uintptr_t first = (uintptr_t) * (AihcValue *const *)left;
+  uintptr_t second = (uintptr_t) * (AihcValue *const *)right;
   return first < second ? -1 : first > second;
 }
 
@@ -2422,6 +2424,11 @@ static void run_command(char **tokens, size_t count) {
     }
     link_srts();
     current_srt = srt_of(parse_signed(tokens[1]));
+  } else if (strcmp(name, "gen1limit") == 0) {
+    if (count != 2) {
+      fail("gen1limit expects one argument");
+    }
+    capability->machine->gen1_maximum_bytes = parse_unsigned(tokens[1]);
   } else if (strcmp(name, "gen2limit") == 0) {
     if (count != 2) {
       fail("gen2limit expects one argument");

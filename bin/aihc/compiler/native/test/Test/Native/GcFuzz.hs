@@ -798,6 +798,9 @@ data Model = Model
     -- | A script set the gen2 limit. A reservation can then collect gen1
     -- and start a gen2 cycle.
     mGen2Limit :: Bool,
+    -- | Whether the script set the upper limit of gen1. A reservation then
+    -- can collect gen1.
+    mGen1Limit :: Bool,
     -- | The capability that allocated each object. A young object belongs
     -- to the local heap of that capability, and a local collection of
     -- another capability leaves it alone.
@@ -861,6 +864,7 @@ emptyModel =
       mCapabilities = 1,
       mHeapIndex = 0,
       mGen2Limit = False,
+      mGen1Limit = False,
       mOwner = Map.empty,
       mAges = Map.empty,
       mPromoted = Set.empty,
@@ -1038,6 +1042,8 @@ data Command
   | -- | Start a gen2 cycle at the next collection of gen1 when gen2 has
     -- this many bytes or more.
     CGen2Limit Int
+  | -- | Set the upper limit of gen1 of each capability, in bytes.
+    CGen1Limit Int
   | -- | Allocate the objects of later commands in the nursery of this
     -- capability. Runtime operations allocate in the first nursery.
     CHeap Int
@@ -1094,6 +1100,7 @@ renderCommand command = unwords $ case command of
   CMachine globals roots bytes slice -> ["machine", show globals, show roots, show bytes, show slice]
   CCapabilities count -> ["capabilities", show count]
   CGen2Limit bytes -> ["gen2limit", show bytes]
+  CGen1Limit bytes -> ["gen1limit", show bytes]
   CHeap index -> ["heap", show index]
   CSrt index objects children -> ["srt", show index, show (length objects), show (length children)] <> map (('s' :) . show) objects <> map show children
   CCurrentSrt srt -> ["current_srt", renderSrt srt]
@@ -1163,6 +1170,7 @@ applyCommand command model = case command of
     | otherwise -> model {mStaticNodeSrts = setAt (slot - staticThunkCount) srt (mStaticNodeSrts model)}
   CCapabilities count -> model {mCapabilities = count}
   CGen2Limit _ -> model {mGen2Limit = True}
+  CGen1Limit _ -> model {mGen1Limit = True}
   CHeap index -> model {mHeapIndex = index}
   CFill _ -> model
   CReserve _ -> model
@@ -1905,7 +1913,7 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
                 -- from the bytes of gen2 too.
                 generations = case command of
                   CReserve _ | mGen2Limit model -> []
-                  _ -> generationProblems (mCapabilities model > 1) (escapeCollection model command || mayCollect model command) command report
+                  _ -> generationProblems (mCapabilities model > 1) (mGen1Limit model) (escapeCollection model command || mayCollect model command) command report
                 problems = generations <> checkReport scope checked report
                 -- The report says where each survivor lives. The model
                 -- takes the ages for the next report, and the snapshot of
@@ -1966,7 +1974,7 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
     -- explicit collection, and a reservation that empties every nursery.
     -- Otherwise a promoted nursery survivor could name a gen1 object of
     -- another capability.
-    generationProblems several escaped command report = case command of
+    generationProblems several gen1Limit escaped command report = case command of
       CCollectGeneration generation
         | rCollected report /= bridged generation -> ["collected generation " <> show (rCollected report) <> " instead of " <> show (bridged generation)]
       CCollectGeneration _ -> []
@@ -1992,7 +2000,7 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
           rCollected report /= bridged 0 ->
             ["a bridge reservation collected generation " <> show (rCollected report) <> " instead of " <> show (bridged 0)]
         | rBridge report -> []
-        | rCollected report /= 0 -> ["a reservation collected generation " <> show (rCollected report)]
+        | rCollected report > (if gen1Limit then 1 else 0) -> ["a reservation collected generation " <> show (rCollected report)]
         | otherwise -> []
       where
         bridged :: Int -> Int
@@ -2265,14 +2273,16 @@ genRandomProfile =
 
 -- | The named profiles of the focused tests. Each one starves nothing but
 -- weights one corner of the collector: deep stacks, many threads, the
--- static objects, or the gen2 cycle. The general property draws one of
+-- static objects, the gen2 cycle, or the collections of one local heap at a
+-- reservation that does not fit. The general property draws one of
 -- them in a quarter of its cases.
 focusedProfiles :: [(String, Profile)]
 focusedProfiles =
   [ ("deep stacks", base {pStackWeight = 12, pFrameMax = 200, pDescentWeight = 6, pOpsMax = 32, pThreadWeight = 1, pCollectPercent = 100}),
     ("threads", base {pThreadWeight = 12, pMVarWeight = 3, pStackWeight = 4, pThunkWeight = 3, pOpsMax = 32}),
     ("statics", base {pStaticPercent = 60, pThunkWeight = 3, pOpsMax = 16}),
-    ("cycles", base {pCollectPercent = 100, pOpsMax = 16, pStackWeight = 4, pThreadWeight = 2, pEpochMax = 6})
+    ("cycles", base {pCollectPercent = 100, pOpsMax = 16, pStackWeight = 4, pThreadWeight = 2, pEpochMax = 6}),
+    ("local collections", base {pCollectPercent = 10, pFillPercent = 100, pRootPercent = 60, pEpochMax = 12})
   ]
   where
     base =
@@ -2330,7 +2340,11 @@ genScript = do
   -- A small mark slice spreads a gen2 cycle over several collections.
   slice <- Gen.element [0, 64, 256, 4096]
   capabilities <- Gen.element [1, 1, 2, 3, 4]
-  let setup = [CMachine globals roots (8 * spaceWords) slice] <> [CCapabilities capabilities | capabilities > 1] <> srts <> staticSrts <> [current, CPush 1 FSStop]
+  -- With a small limit, the local collections of a script often move the old
+  -- objects of gen1 into gen2.
+  gen1Limit <- Gen.maybe (Gen.int (Range.linear 0 (8 * spaceWords)))
+  let limits = [CGen1Limit bytes | capabilities > 1, Just bytes <- [gen1Limit]]
+      setup = [CMachine globals roots (8 * spaceWords) slice] <> [CCapabilities capabilities | capabilities > 1] <> limits <> srts <> staticSrts <> [current, CPush 1 FSStop]
   epochCount <- Gen.int (Range.constant 1 (pEpochMax profile))
   epochs <- genEpochs profile (applyCommands setup emptyModel) epochCount
   pure (setup <> epochs)
