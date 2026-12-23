@@ -263,6 +263,7 @@ tests =
                        testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
                        testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody optimizedPrimStore),
                        testCase "compiles an importer only for a change to the part of an interface that it uses" (test_installInterfaceParts optimizedPrimStore),
+                       testCase "keeps an importer when a different interface still has the same facts of a name" (test_installInterfaceFacts optimizedPrimStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
                        testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
@@ -4658,6 +4659,58 @@ test_installInterfaceParts getStore =
       [ ("the first install with locations compiles each module", first, ["A", "B"]),
         ("a new line compiles the importer that has its locations", "-- A line." : first, ["A", "B"])
       ]
+
+-- | Two interfaces have the facts of one name of a third module: A and D
+-- have bodies that call @pick@ of P. The importer B uses only the body of
+-- D. When the body of A leaves its interface, the facts of @pick@ leave it
+-- too, but B still has the same facts from D. Before, B compiled again.
+--
+-- The second edit changes @pick@ itself: the facts of each copy change, and
+-- B must compile. After each edit, the object of B is the object of a new
+-- build.
+test_installInterfaceFacts :: IO SeedStore -> Assertion
+test_installInterfaceFacts getStore =
+  withSandbox getStore "aihc-install-interface-facts" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        sourceDir = sourceRoot </> "src"
+        options = InstallOptions sourceRoot (Just storeRoot) Nothing False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        installAt name = installWithConfig (quietProgress SystemIO.stderr) options {installBuildRoot = Just (sandboxRoot sandbox </> name)} id
+        importerObject name = BS.readFile (sandboxRoot sandbox </> name </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> "B" </> "B.o")
+        writeModule name imports body = writeFile (sourceDir </> name <> ".hs") (unlines (["module " <> name <> " where"] <> map ("import " <>) imports <> body))
+        writeP = writeModule "P" [] . (["data Choice = One | Two", "pick :: Choice -> Choice", "{-# NOINLINE pick #-}"] <>)
+        writeA pragmas = writeModule "A" ["P"] (["used :: Choice -> Choice", "used x = x", "other :: Choice -> Choice", "other x = pick x"] <> pragmas)
+        check label root expected = do
+          result <- installAt "build"
+          assertEqual label expected (sort (installWrittenModules result))
+          _ <- installAt root
+          kept <- importerObject "build"
+          new <- importerObject root
+          assertBool (label <> ": the object of the importer is the object of a new build") (kept == new)
+    createDirectoryIfMissing True sourceDir
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: P A D B",
+            "  hs-source-dirs: src",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude"
+          ]
+      )
+    writeP ["pick _ = One"]
+    writeA []
+    writeModule "D" ["P"] ["also :: Choice -> Choice", "also x = pick x"]
+    writeModule "B" ["P", "A", "D"] ["result :: Choice -> Choice", "result x = used (also x)"]
+    check "the first install compiles each module" "clean-1" ["A", "B", "D", "P"]
+    writeA ["{-# NOINLINE other #-}"]
+    check "a body that leaves an interface takes a second copy of the facts with it" "clean-2" ["A"]
+    writeP ["pick One = Two", "pick Two = One"]
+    check "new facts compile each module that uses them" "clean-3" ["A", "B", "D", "P"]
 
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read
