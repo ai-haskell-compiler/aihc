@@ -6149,15 +6149,20 @@ registerDataFamilyDeclHeaderWith sharedKinds maybeKindScheme familyDecl = do
   (kindParams, paramInfos) <- familyParamInfos maybeKindScheme params (dataFamilyDeclKind familyDecl)
   forM_ paramInfos $ \param ->
     forM_ (Map.lookup (paramName param) sharedKinds) (`unifyKinds` paramKind param)
-  inferredKind <- tyConKindFromParamsWith (paramKindEnv kindParams) paramInfos (dataFamilyDeclKind familyDecl)
+  -- An inline kind can quantify its own variables, as in @data family F ::
+  -- forall j. (j -> j -> Type) -> j -> forall k. k -> Type@. These variables
+  -- are kind parameters too, as for a data type (see
+  -- 'registerDataDeclHeader').
+  (nestedTyVars, inlineMarks, inferredKind) <- inlineDeclaredKind (paramKindEnv kindParams) paramInfos (dataFamilyDeclKind familyDecl)
   familyTyCon <- mkDeclaredTyCon familyBinder familyName arity
   let declaredKind = maybe inferredKind typeSchemeBody maybeKindScheme
+      kindTyVars = map paramTyVar kindParams <> maybe nestedTyVars (const []) maybeKindScheme
   storeTyConInfo
     TyConInfo
       { tciName = familyName,
         tciArity = arity,
         tciTyCon = familyTyCon,
-        tciKindScheme = specifiedScheme (map paramTyVar kindParams) [] declaredKind,
+        tciKindScheme = specifiedScheme kindTyVars (maybe inlineMarks (const []) maybeKindScheme) declaredKind,
         tciFlavor = DataFamilyTyCon,
         tciTypeSynonym = Nothing,
         tciInjectivity = Nothing
