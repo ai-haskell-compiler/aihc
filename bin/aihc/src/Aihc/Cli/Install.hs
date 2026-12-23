@@ -1888,6 +1888,7 @@ sessionFileInfo compiler path =
       HackageCabal.fileInfoDependencies = [],
       HackageCabal.fileInfoBuildTools = [],
       HackageCabal.fileInfoPreprocessor = Nothing,
+      HackageCabal.fileInfoC2hsHeader = Nothing,
       HackageCabal.fileInfoLiterateFilter = Nothing,
       HackageCabal.fileInfoLayoutChecks = CheckLayout,
       HackageCabal.fileInfoIgnoreAsserts = Nothing
@@ -8573,7 +8574,8 @@ hsc2hsArguments config cInfo file output macrosPath = do
 -- same flags, include directories, platform macros and @cabal_macros.h@
 -- that hsc2hs gets. c2hs writes the module, its @.chi@ file and its
 -- @.chs.h@ header beside the output. It finds the @.chi@ file of an
--- imported module under one of the import roots.
+-- imported module under one of the import roots. The header of the
+-- @x-c2hs-header@ field comes before the file, as Gtk2Hs gives it.
 --
 -- c2hs computes the sizes and the alignments of C types for the machine
 -- that it runs on. Cabal has the same limit.
@@ -8588,7 +8590,9 @@ c2hsArguments config cInfo file output macrosPath importRoots = do
     ( ["--cpp=" <> compiler, "--cppopts=-E"]
         <> map ("--cppopts=" <>) (cflags <> c2hsDialectArguments target <> options <> hostPlatformMacros target <> ["-include", macrosPath] <> map ("-I" <>) includeDirs)
         <> map ("--include=" <>) (nub importRoots)
-        <> ["--output-dir=" <> takeDirectory output, "--output=" <> takeFileName output, input]
+        <> ["--output-dir=" <> takeDirectory output, "--output=" <> takeFileName output]
+        <> maybeToList (HackageCabal.fileInfoC2hsHeader file)
+        <> [input]
     )
 
 -- | The C preprocessor arguments that make the glibc headers give the GNU C

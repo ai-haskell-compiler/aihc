@@ -3057,7 +3057,13 @@ tcInstanceDeclBodies (DeclInstance instanceDecl)
       let givens = map tcDictBinderPred (tcInstanceContextDicts annotation)
       classInfo <- lookupClass (tcInstanceClassTyCon annotation) >>= maybe (missingTypeInfo ("class " <> T.unpack classNameText)) pure
       schemes <- freshMethodSchemes classInfo headTys
-      let instanceScope = tyVarScope (tcInstanceTyVars annotation)
+      -- The kind generalization gives a name such as @k1@ to each kind
+      -- variable that it adds. The source does not have these variables, so
+      -- their names must not capture a @k1@ of a method signature.
+      let sourceNames =
+            map tyVarBinderName (instanceDeclForall instanceDecl)
+              <> concatMap freeTypeVars (instanceDeclHead instanceDecl : instanceDeclContext instanceDecl)
+          instanceScope = tyVarScope (filter ((`elem` sourceNames) . tvName) (tcInstanceTyVars annotation))
       items <-
         withScopedTyVars instanceScope $
           mapM (tcInstanceItemBody instanceScope schemes givens (instanceMethodSignatures (instanceDeclItems instanceDecl))) (instanceDeclItems instanceDecl)
