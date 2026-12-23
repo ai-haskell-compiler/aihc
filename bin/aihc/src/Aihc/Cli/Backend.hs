@@ -32,6 +32,7 @@ import Aihc.Native.Emit (NativeSteps)
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Monad (unless, when)
 import Data.ByteString.Lazy qualified as BL
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
@@ -140,15 +141,15 @@ compileGrinTo = compileGrinToFor Wasm.Static Nothing Nothing
 
 -- | 'compileGrinTo' with the code model of the WebAssembly target. The other
 -- targets do not read the code model. With a number of threads, the object
--- backends lower and encode the module in parts on these threads. See
+-- backends lower and encode a large module in parts on these threads. See
 -- 'Aihc.Native.Emit.writeGrinObjectPartsWith'. The object then depends on
 -- the module only, not on the number of threads. The other targets do not
 -- read the number. With a clock, the object backends add the time of each
 -- native step to it. The other targets do not read the clock.
 compileGrinToFor :: Wasm.CodeModel -> Maybe Int -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Llvm.CodeGoal -> NativeTarget -> Maybe FilePath -> GcGrinProgram -> FilePath -> FilePath -> IO Bool
 compileGrinToFor model parts steps lint settings goal target lirPath gcProgram sourcePath path = case target of
-  AppleArm64 -> maybe (Arm64.writeGrinObjectWith steps) (\threads -> \lint' settings' -> Arm64.writeGrinObjectPartsWith steps lint' settings' threads) parts lint settings lirPath gcProgram path >> pure False
-  LinuxAmd64 -> maybe (Amd64.writeGrinObjectWith steps) (\threads -> \lint' settings' -> Amd64.writeGrinObjectPartsWith steps lint' settings' threads) parts lint settings lirPath gcProgram path >> pure False
+  AppleArm64 -> fromMaybe (Arm64.writeGrinObjectWith steps lint settings lirPath gcProgram path) (parts >>= \threads -> Arm64.writeGrinObjectPartsWith steps lint settings threads lirPath gcProgram path) >> pure False
+  LinuxAmd64 -> fromMaybe (Amd64.writeGrinObjectWith steps lint settings lirPath gcProgram path) (parts >>= \threads -> Amd64.writeGrinObjectPartsWith steps lint settings threads lirPath gcProgram path) >> pure False
   Wasm32Wasip3 -> do
     let produce output = Lower.lowerModuleTo (lowerTargetFor target) settings (const output) gcProgram >>= either (ioError . userError . ("Lir generation failed: " <>) . show) pure
     Wasm.writeLirItems model lint produce lirPath sourcePath

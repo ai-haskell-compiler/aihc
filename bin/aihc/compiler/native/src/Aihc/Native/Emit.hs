@@ -226,7 +226,7 @@ writeGrinObjectWith backend steps lint settings dumpPath gcProgram path = do
       Nothing -> action (const (pure ()))
       Just dump -> withFile dump WriteMode $ \handle -> action (TIO.hPutStrLn handle . renderModule . Module . pure)
 
--- | 'writeGrinObjectWith' that divides a large module, on the given number of
+-- | 'writeGrinObjectWith' for a large module, on the given number of
 -- threads. The lowering divides the module into parts (see
 -- 'Lower.lowerModulePartsTo'). Each part goes to its own object in memory,
 -- on the next free thread. Then the images of the parts join into one
@@ -236,14 +236,15 @@ writeGrinObjectWith backend steps lint settings dumpPath gcProgram path = do
 --
 -- The Lir dump holds the items of each part, in the order of the parts.
 -- For a small module, with a Lir lint, or with settings that
--- 'Lower.lowerPartitionable' refuses, this is 'writeGrinObjectWith'. These
--- conditions do not depend on the number of threads either.
-writeGrinObjectPartsWith :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+-- 'Lower.lowerPartitionable' refuses, there is no action, and the caller
+-- uses 'writeGrinObjectWith'. These conditions do not depend on the number
+-- of threads either.
+writeGrinObjectPartsWith :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
 {-# INLINEABLE writeGrinObjectPartsWith #-}
 writeGrinObjectPartsWith backend steps lint settings threads dumpPath gcProgram path
   | not lint,
     Lower.lowerPartitionable settings,
-    Just (parts, tables) <- Lower.lowerModulePartsTo (obLowerTarget backend) settings gcProgram = do
+    Just (parts, tables) <- Lower.lowerModulePartsTo (obLowerTarget backend) settings gcProgram = Just $ do
       results <- runConcurrently threads [writePart (fmap (fmap Just) . part . output) | part <- parts]
       (tableImage, _, tableDump) <- writePart (fmap (fmap (const Nothing)) . tables [uses | (_, Just uses, _) <- results] . output)
       forM_ dumpPath $ \dump ->
@@ -256,7 +257,7 @@ writeGrinObjectPartsWith backend steps lint settings threads dumpPath gcProgram 
         image <- either (ioError . userError . (path <>) . (": " <>) . show) pure (mergeImages debugSymbols ([partImage | (partImage, _, _) <- results] <> [tableImage]))
         bytes <- ObjectWriter.checked (obImage backend debugSymbols image)
         writeObjectBytes path bytes
-  | otherwise = writeGrinObjectWith backend steps lint settings dumpPath gcProgram path
+  | otherwise = Nothing
   where
     native = obNative backend
     debugSymbols = Lower.moduleDebugSymbols settings
