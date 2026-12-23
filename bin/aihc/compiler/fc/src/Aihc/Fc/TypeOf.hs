@@ -35,6 +35,7 @@ module Aihc.Fc.TypeOf
     substType,
     substTypes,
     freshTypeVariableName,
+    headCanReduce,
     reduceType,
     reducedTypeHead,
     typesEqual,

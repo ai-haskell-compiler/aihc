@@ -104,7 +104,7 @@ import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize,
 import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, exprTypeUnreduced, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewForAllUnreduced, viewFun)
+import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, exprTypeUnreduced, extendBinder, extendBinders, freshTypeVariableName, headCanReduce, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewForAllUnreduced, viewFun)
 import Aihc.Fc.Views (Arg, castedSpine, collectSpine, constructorSpine, exprMentions, exprMentionsAny, exprValueNames, exprValueNamesIn, exprValuesIn, functionArity, isConstructorName, maxLocalUnique, spineHead)
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
@@ -3676,18 +3676,39 @@ peelCasts expr =
 constructorApplication :: TypeEnv -> Name -> [Type] -> Alt -> Maybe Expr
 constructorApplication env con scrutineeArgs alternative = do
   conType <- lookupHeaderType env con
-  let (foralls, result) = splitForAlls env conType
-      (_, resultArgs) = typeSpine (reduceType env result)
-  if length resultArgs /= length scrutineeArgs then Nothing else Just ()
-  let fixed = Map.fromList [(name, ty) | (TyVar name, ty) <- zip resultArgs scrutineeArgs]
-  typeArgs <- fill foralls (altTypeBinders alternative) fixed
+  let (foralls, resultArgs) = quantified conType
+  if sameLength resultArgs scrutineeArgs then Just () else Nothing
+  typeArgs <- fill foralls (altTypeBinders alternative) (zip resultArgs scrutineeArgs)
   Just (rebuildSpine (ExVar con) (map Left typeArgs <> map (Right . ExVar . binderName) (altBinders alternative)))
   where
+    -- The type binders of the constructor type, and the type arguments of
+    -- its result. The result of almost every constructor has a data type
+    -- at the head, so the type needs no reduction as a whole.
+    quantified ty =
+      case ty of
+        TyForAll binder body -> let (binders, arguments) = quantified body in (binder : binders, arguments)
+        TyFun _ _ _ body -> quantified body
+        _
+          | headCanReduce env ty -> let (binders, result) = splitForAlls env ty in (binders, snd (typeSpine (reduceType env result)))
+          | otherwise -> ([], snd (typeSpine ty))
+    sameLength left right =
+      case (left, right) of
+        (_ : left', _ : right') -> sameLength left' right'
+        ([], []) -> True
+        _ -> False
+    -- The type at the last argument that is the variable. An argument
+    -- that is not a variable can reduce to one.
+    fixedType name = List.foldl' (\found (argument, ty) -> if isVariable name argument then Just ty else found) Nothing
+    isVariable name argument =
+      case argument of
+        TyVar variable -> variable == name
+        _ | TyVar variable <- reduceType env argument -> variable == name
+        _ -> False
     fill foralls existentials fixed =
       case foralls of
         [] -> if null existentials then Just [] else Nothing
         binder : rest
-          | Just ty <- Map.lookup (binderName binder) fixed -> (ty :) <$> fill rest existentials fixed
+          | Just ty <- fixedType (binderName binder) fixed -> (ty :) <$> fill rest existentials fixed
           | existential : more <- existentials -> (TyVar (binderName existential) :) <$> fill rest more fixed
           | otherwise -> Nothing
 
