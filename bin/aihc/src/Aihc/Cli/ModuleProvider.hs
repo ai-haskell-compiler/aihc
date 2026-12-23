@@ -151,6 +151,11 @@ moduleReach origin own imports =
       ModuleReach origin own imports
 
 -- | The modules and each module below them, with their facts.
+--
+-- A visit of one module adds the facts of all the modules of its group.
+-- The other modules of the group are then known, and the function does not
+-- read their imports. Thus 'reachImports' of each module must have the
+-- imports of the full group, and not only of the module.
 reachModules :: [ModuleReach] -> Map ModuleOrigin ModuleFacts
 reachModules = foldl' visit Map.empty
   where
