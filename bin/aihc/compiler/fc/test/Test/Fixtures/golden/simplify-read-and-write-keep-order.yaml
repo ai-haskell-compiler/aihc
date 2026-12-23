@@ -1,0 +1,73 @@
+extensions:
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  module Test (writeFirst, readFirst) where
+
+  import GHC.Prim (Addr#, Int#, State#, indexIntOffAddr#, writeIntOffAddr#)
+
+  keep :: Int# -> State# s -> (# State# s, Int# #)
+  keep n s = (# s, n #)
+  {-# NOINLINE keep #-}
+
+  writeFirst :: Addr# -> State# s -> (# State# s, Int# #)
+  writeFirst p s = case writeIntOffAddr# p 0# 2# s of
+    s1 -> keep (indexIntOffAddr# p 0#) s1
+
+  readFirst :: Addr# -> State# s -> (# State# s, Int# #)
+  readFirst p s = case indexIntOffAddr# p 0# of
+    n -> case writeIntOffAddr# p 0# 2# s of
+      s1 -> (# s1, n #)
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    indexIntOffAddr# = 2.vindexIntOffAddr# :: FUN @cAddrRep @sLiftedRep tAddr# (FUN @cIntRep @cIntRep tInt# tInt#);
+    writeIntOffAddr# = 2.vwriteIntOffAddr# :: ∀(a : sType). FUN @cAddrRep @sLiftedRep tAddr# (FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c[] tRuntimeRep)) (tState# a) (tState# a))))
+
+  import headers
+    2.tAddr# :: tTYPE cAddrRep;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    2.tState# :: ∀(s : sType). tTYPE (cTupleRep (c[] tRuntimeRep));
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [3.cTuple2#] 3.tTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep))));
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cAddrRep :: tRuntimeRep;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    unboxed-tuple 3.cTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). FUN @r1 @sLiftedRep a1 (FUN @r2 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep)))) a2 (tTuple2# r1 r2 a1 a2));
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  val 1.vkeep noinline :: ∀(s : sType). FUN @cIntRep @sLiftedRep tInt# (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep cIntRep (c[] tRuntimeRep)))) (tState# s) (tTuple2# (cTupleRep (c[] tRuntimeRep)) cIntRep (tState# s) tInt#))
+    = Λ(s : sType). λ(x : tInt#) (y : tState# s).
+      cTuple2# @(cTupleRep (c[] tRuntimeRep)) @cIntRep @(tState# s) @tInt# y x
+
+  pub val 1.vwriteFirst :: ∀(s : sType). FUN @cAddrRep @sLiftedRep tAddr# (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep cIntRep (c[] tRuntimeRep)))) (tState# s) (tTuple2# (cTupleRep (c[] tRuntimeRep)) cIntRep (tState# s) tInt#))
+    = Λ(s : sType). λ(x : tAddr#) (y : tState# s).
+      let _case : tState# s =
+        prim writeIntOffAddr# @s x lit (0#cIntRep) :: tInt# lit (2#cIntRep) :: tInt# y;
+      vkeep @s (prim indexIntOffAddr# x lit (0#cIntRep) :: tInt#) _case
+
+  pub val 1.vreadFirst :: ∀(s : sType). FUN @cAddrRep @sLiftedRep tAddr# (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep cIntRep (c[] tRuntimeRep)))) (tState# s) (tTuple2# (cTupleRep (c[] tRuntimeRep)) cIntRep (tState# s) tInt#))
+    = Λ(s : sType). λ(x : tAddr#) (y : tState# s).
+      let _case : tInt# =
+        prim indexIntOffAddr# x lit (0#cIntRep) :: tInt#;
+      cTuple2# @(cTupleRep (c[] tRuntimeRep)) @cIntRep @(tState# s) @tInt# (prim writeIntOffAddr# @s x lit (0#cIntRep) :: tInt# lit (2#cIntRep) :: tInt# y) _case
+status: pass
+reason: The arguments of a call run from left to right. The write stays before the read in the first function, and the read stays before the write in the second one.

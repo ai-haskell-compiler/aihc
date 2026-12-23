@@ -2757,6 +2757,105 @@ lazyOccurrence env0 name = go env0 False
       | isTrivial argument = False
       | otherwise = fromMaybe True (isLiftedExpr env argument)
 
+-- | How the evaluation of an expression meets the one use of a name.
+data Meeting
+  = -- | The evaluation can go in front of the value or after it.
+    Passes
+  | -- | The evaluation comes to the use, and it did nothing before that
+    -- point that must stay after the value.
+    Meets
+  | -- | The evaluation does something that must stay after the value.
+    Blocks
+  deriving (Eq)
+
+-- | Whether the value of a strict let can move to its one use, which is
+-- not in a lazy position. The move puts the value after the work that the
+-- body does before the use. A call evaluates its strict arguments from
+-- left to right, so an argument in front of the use is such work too.
+--
+-- The work and the value must not depend on their order. If the value has
+-- an effect, the work can only be safe primitive calls: a read must not
+-- see the effect too early, and a failure must not prevent the effect. If
+-- the value has no effect, it can still read memory. Then the work can be
+-- anything that has no effect.
+--
+-- In @case writeAddr# p x s of s1 -> f (indexAddr# p) s1@, the write
+-- cannot move into the call, because the read is in front of it there.
+movesInOrder :: TypeEnv -> Name -> Expr -> Expr -> Bool
+movesInOrder env0 name value = (== Meets) . go env0
+  where
+    effect = usesStateToken env0 value
+    go env expr =
+      case expr of
+        ExVar var | var == name -> Meets
+        ExCast inner _ -> go env inner
+        ExTyApp function _ -> go env function
+        ExTyLam _ inner -> go env inner
+        ExLet (Bind binder rhs) inner
+          | isLiftedBinder env binder -> go (extendBinder env binder) inner
+          | otherwise -> go env rhs `andThen` go (extendBinder env binder) inner
+        ExRec binds inner -> go (extendBinders env (map bindBinder binds)) inner
+        ExCase scrutinee binder alternatives
+          | not (unused name scrutinee) -> go env scrutinee
+          | unused name expr -> work env expr
+          | effect -> Blocks
+          | otherwise ->
+              work env scrutinee
+                `andThen` branches [go (extendBinders env (maybe id (:) binder (altBinders alternative))) (altRhs alternative) | alternative <- NE.toList alternatives, not (unused name (altRhs alternative))]
+        ExApp {}
+          | not (unused name expr),
+            (function, arguments) <- collectSpine expr,
+            isTrivial function ->
+              inTurn env (rights arguments)
+        ExForeignCall _ _ arguments
+          | not (unused name expr) -> inTurn env arguments
+        _
+          | unused name expr -> work env expr
+          | otherwise -> Blocks
+    inTurn env = foldr (\argument rest -> operand env argument `andThen` rest) Passes
+    -- A lifted argument without the name is a thunk or a value.
+    operand env argument
+      | unused name argument, isLiftedExpr env argument == Just True = Passes
+      | otherwise = go env argument
+    -- An expression without the name, at a point where it is evaluated.
+    work env expr
+      | isTrivial expr, isLiftedExpr env expr == Just False = Passes
+      | isJust (safePrimitiveCall env expr) = Passes
+      | effect || usesStateToken env expr = Blocks
+      | otherwise = Passes
+    andThen Passes next = next
+    andThen first' _ = first'
+    branches meetings
+      | all (== Meets) meetings = Meets
+      | otherwise = Blocks
+
+-- | Whether an expression names a value whose type mentions a state token,
+-- or calls a primitive or a foreign function whose type mentions one. Only
+-- such an expression can have an effect. A name with no known type counts
+-- as such a value.
+usesStateToken :: TypeEnv -> Expr -> Bool
+usesStateToken = go
+  where
+    go env expr =
+      case expr of
+        ExVar {} -> maybe True (mentionsStateToken env) (exprType env expr)
+        ExLit {} -> False
+        ExCoercion {} -> False
+        ExLam binder inner -> go (extendBinder env binder) inner
+        ExTyLam binder inner -> go (extendBinder env binder) inner
+        ExLet (Bind binder rhs) inner -> go env rhs || go (extendBinder env binder) inner
+        ExRec binds inner ->
+          let env' = extendBinders env (map bindBinder binds)
+           in any (go env' . bindRhs) binds || go env' inner
+        ExCase scrutinee binder alternatives ->
+          go env scrutinee
+            || any (\alternative -> go (extendBinders env (altTypeBinders alternative <> maybe id (:) binder (altBinders alternative))) (altRhs alternative)) alternatives
+        ExApp function argument -> go env function || go env argument
+        ExTyApp function _ -> go env function
+        ExCast inner _ -> go env inner
+        ExForeignCall call _ arguments -> mentionsStateToken env (foreignCallType call) || any (go env) arguments
+        ExAbsurd scrutinee _ -> go env scrutinee
+
 -- | Whether a name is a field of a constructor application that a let
 -- binds.
 letConstructorField :: Name -> Expr -> Bool
@@ -5415,10 +5514,14 @@ mkLet env bind body
   -- stays where it is when its use is in a lazy position. In a lazy
   -- position, the value becomes a thunk. A lazy constructor argument
   -- that holds the value is then a thunk too, and not a constructor.
+  --
+  -- Such a value also stays where it is when its move changes the order
+  -- of a read and an effect. See 'movesInOrder'.
   | not lifted,
     Occurrences 1 _ <- uses,
     not (letConstructorField name body),
-    isJust (safePrimitiveCall (spEnv env) rhs) || not (lazyOccurrence (spEnv env) name body) = do
+    isJust (safePrimitiveCall (spEnv env) rhs)
+      || not (lazyOccurrence (spEnv env) name body) && movesInOrder (spEnv env) name rhs body = do
       before <- get
       copy <- freshenExpr rhs
       result <- foldSubstitutedPrimitives env (substExpr (Map.singleton name copy) body)
@@ -8164,6 +8267,8 @@ mentionsStateToken :: TypeEnv -> Type -> Bool
 mentionsStateToken env ty =
   case typeSpine (reduceType env ty) of
     (TyCon name, args) -> nameText name == "State#" || any (mentionsStateToken env) args
+    (TyFun _ _ argument result, args) -> any (mentionsStateToken env) (argument : result : args)
+    (TyForAll _ body, args) -> any (mentionsStateToken env) (body : args)
     (_, args) -> any (mentionsStateToken env) args
 
 -- | The primitives that cannot fail and read no memory. The arithmetic
