@@ -76,11 +76,19 @@ solveWanteds wanteds = solveWithImpls (wcSimple wanteds) (wcImplications wanteds
 -- the implication (see 'floatableWanteds'). In @p x (C c) = show (x, c)@,
 -- with @data C = forall c. Show c => C c@, the wanted @Show (a, c)@
 -- becomes the wanted @Show a@.
+--
+-- The reduction can give a meta variable a solution. The solver then
+-- solves all the wanteds again. In @p x (C c) = show (T x (read "1") c)@,
+-- with @instance (Fix m c, Show a) => Show (T a m c)@ and @instance (m ~
+-- Int) => Fix m c@, the reduction gives @m := Int@, and an instance then
+-- solves the wanted @Read m@.
 solveInferredWanteds :: WantedConstraints -> TcM SolveResult
 solveInferredWanteds wanteds = do
   result <- solveAtTop (wcSimple wanteds) (wcImplications wanteds)
-  (_, reduced) <- floatableWanteds (srImplications result)
-  pure (flattenImplications result {srImplications = reduced})
+  ((_, reduced), progress) <- withMetaProgress (floatableWanteds (srImplications result))
+  if progress
+    then solveInferredWanteds (WantedConstraints (srResidual result <> inertDicts (srInerts result)) reduced)
+    else pure (flattenImplications result {srImplications = reduced})
 
 -- | Solve wanted constraints together with implication constraints, at
 -- the top level of a binding. The wanteds of the implications that are not
