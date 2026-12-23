@@ -1,0 +1,31 @@
+annotated:
+- |-
+  {-# LANGUAGE DerivingVia, StandaloneDeriving, KindSignatures, FlexibleContexts, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type, Coercible)
+  data U = MkU
+       │   └─ type: U
+       └─ type: Type
+  class Sink (m :: Type -> Type) where
+  └─ class methods: yield ∷ ∀ m. (Sink m) ⇒ m U
+    yield :: m U
+  newtype W (n :: Type -> Type) (m :: Type -> Type) (a :: Type) = W (m a)
+          └─ type: (Type → Type) → (Type → Type) → Type → Type    └─ type: ∀ n m a. m a → W n m a
+  -- Only the given relates m U and n U.
+  deriving via (n :: Type -> Type) instance (Coercible (m U) (n U), Sink n) => Sink (W n m)
+  │                                                                            └─ $fSinkWnm ∷ ∀ m n. (Coercible (m U) (n U), Sink n) ⇒ Sink (W n m)
+  └─ deriving plans: via n Sink (W n m) [context: Coercible m U n U, Sink n] [methods: yield]
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DerivingVia, StandaloneDeriving, KindSignatures, FlexibleContexts, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type, Coercible)
+  data U = MkU
+  class Sink (m :: Type -> Type) where
+    yield :: m U
+  newtype W (n :: Type -> Type) (m :: Type -> Type) (a :: Type) = W (m a)
+  -- Only the given relates m U and n U.
+  deriving via (n :: Type -> Type) instance (Coercible (m U) (n U), Sink n) => Sink (W n m)
+reason: The context of the instance gives Coercible (m U) (n U). No newtype axiom relates the two types, thus only the given proves the cast of the method yield, as in GHC. Before the fix, the coercion search did not use the context, and the declaration failed with the message that deriving via cannot prove a safe coercion. Reduced from the deriving via instance of HasSink for the composition of two accessors in capability Capability.Sink.Internal.Strategies.
+status: pass

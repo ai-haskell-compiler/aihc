@@ -78,10 +78,8 @@ solveWithImpls wanteds impls = do
   if null (srImplications result)
     then pure result
     else do
-      before <- metaSolutionCount
-      remaining <- defaultEqualities (srImplications result)
-      after <- metaSolutionCount
-      if after /= before
+      (remaining, progress) <- withMetaProgress (defaultEqualities (srImplications result))
+      if progress
         then solveWithImpls (srResidual result <> inertDicts (srInerts result)) remaining
         else
           pure
@@ -97,11 +95,9 @@ solveWithImpls wanteds impls = do
 -- an escape, and 'solveImplication' reports it.
 defaultEqualities :: [Implication] -> TcM [Implication]
 defaultEqualities impls = do
-  before <- metaSolutionCount
-  retried <- withoutUntouchables (mapM solveImplication impls)
-  after <- metaSolutionCount
+  (retried, progress) <- withMetaProgress (withoutUntouchables (mapM solveImplication impls))
   let remaining = filter ((/= Solved) . implStatus) retried
-  if after /= before && not (null remaining)
+  if progress && not (null remaining)
     then defaultEqualities remaining
     else pure remaining
 
@@ -161,11 +157,9 @@ keepImplication impl inerts
 -- the loop continues.
 finish :: [Ct] -> InertSet -> TcM SolveResult
 finish stuck inerts = do
-  before <- metaSolutionCount
-  retried <- mapM solveImplication (inertImplications inerts)
-  after <- metaSolutionCount
+  (retried, progress) <- withMetaProgress (mapM solveImplication (inertImplications inerts))
   let remaining = foldr keepImplication inerts {inertImplications = []} retried
-  if after /= before
+  if progress
     then solveLoop (foldr addEq emptyWorkList stuck) remaining
     else
       pure

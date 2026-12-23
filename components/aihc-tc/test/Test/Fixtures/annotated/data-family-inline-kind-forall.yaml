@@ -1,0 +1,30 @@
+annotated:
+- |-
+  {-# LANGUAGE KindSignatures, PolyKinds, RankNTypes, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data family Flay :: forall j. (j -> j -> Type) -> j -> forall k. k -> Type
+              └─ type: (j → j → Type) → j → k → Type
+  newtype instance Flay p a b = Flay (p a a)
+                                └─ type: ∀ k0 k1 p a b. p a a → Flay p a b
+  unflay :: Flay p a b -> p a a
+  unflay (Flay x) = x
+  │       │    └─ type: p a a
+  │       └─ type: Flay p a b
+  └─ type: ∀ k0 k1 p a b. Flay p a b → p a a
+extensions:
+- KindSignatures
+- PolyKinds
+- RankNTypes
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE KindSignatures, PolyKinds, RankNTypes, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data family Flay :: forall j. (j -> j -> Type) -> j -> forall k. k -> Type
+  newtype instance Flay p a b = Flay (p a a)
+  unflay :: Flay p a b -> p a a
+  unflay (Flay x) = x
+reason: an inline kind of a data family can quantify its own kind variables, also after an arrow
+status: pass
