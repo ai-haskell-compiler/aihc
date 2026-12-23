@@ -1877,15 +1877,13 @@ The key is the base image, the code of the splice, and the replies of the host.<
 <h2 id="changes-that-run-a-splice-again">Changes that run a splice again<a class="headerlink" href="#changes-that-run-a-splice-again" title="Permanent link">&para;</a></h2>
 <p>A splice runs the code of the modules below its module.
 The type of a function does not show a change of its body.
-Thus, a unit with a splice has more stamp inputs than other units.
-The resolve stamp and the type stamp of the unit both have these inputs:</p>
-<ul>
-<li><code>code:below</code> is the digest of the code of all modules below the unit. It has the sources of the modules of the package and of the local packages. It also has the C code of the local packages, and the names of the store entries of the other packages.</li>
-<li><code>file:PATH</code> is the digest of a file that a splice of the unit gave to <code>addDependentFile</code>. A relative path starts at the directory of the package.</li>
-</ul>
+Thus, the resolve stamp and the type stamp of a unit with a splice have the input <code>code:below</code>.
+This input is the digest of the code of all modules below the unit.
+It has the sources of the modules of the package and of the local packages.
+It also has the C code of the local packages, and the names of the store entries of the other packages.</p>
 <p>A change of a comment below the unit also changes <code>code:below</code>, so the splices of the unit run again.
 If their results are the same, the units above are reused as before.
-If a splice reads a file and does not call <code>addDependentFile</code>, a change of the file does not run the splice again.</p>
+If a splice reads a file, a change of the file does not run the splice again, also when the splice calls <code>addDependentFile</code>.</p>
 <h2 id="two-platforms">Two platforms<a class="headerlink" href="#two-platforms" title="Permanent link">&para;</a></h2>
 <p>Splice code runs on <code>wasm32</code>.
 The result of a splice describes code for the target.</p>
