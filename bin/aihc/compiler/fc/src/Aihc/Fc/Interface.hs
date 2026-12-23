@@ -867,11 +867,12 @@ graftWith index limit earlier program =
       | otherwise = Map.lookup name (indexOffered index)
     exported name = maybe False ((== Pub) . valVis . offerDecl) (offered name)
     reached = Set.toList (foldMap startNames (programDecls program))
-    -- A rule of an earlier graft is in the program too. Only its head and
-    -- the values of its right-hand side start a graft. A rewrite needs no
-    -- body of the other values of its left-hand side. With these values, a
-    -- call of 'length' of @text@ would bring the bodies of @intersperse@
-    -- and @replicate@ into each module.
+    -- The rules of the program are the rules of the module and the rules
+    -- of the earlier grafts. Only the head of a rule and the values of its
+    -- right-hand side start a graft. A match only compares the other
+    -- values of the left-hand side, so it needs no body of them. With
+    -- these values, a call of 'length' of @text@ would bring the bodies of
+    -- @intersperse@ and @replicate@ into each module.
     startNames decl =
       case decl of
         DeclVal declaration | Set.member (valName declaration) fromInterfaces -> Set.empty
