@@ -66,7 +66,7 @@ import Data.Data (Data)
 import Data.Functor.Identity (Identity (..))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isNothing, maybeToList)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -390,8 +390,13 @@ desugarQuotesWith ownName dynamic outerBinders parsed resolved
             evalStateT (quotedDeclarations dynamic (outerBinders <> localBinders resolvedBody) resolvedBody) (quoteSplices parsedBody)
           -- GHC gives @[|| e ||]@ the type @Code m t@, with @t@ the type of
           -- @e@. 'typedQuoteResult' gives the body to the type checker.
+          --
+          -- A typed quote in a splice of a quote can use a variable that
+          -- the outer quote binds. The new expression of the outer quote
+          -- does not bind that variable, thus the body cannot be in it.
+          -- Such a quote gives its syntax tree alone.
           (TypedQuote parsedBody, ResolvedTypedQuote resolvedBody) ->
-            (\body -> typedQuoteResult parsedBody (call "unsafeCodeCoerce" [body]))
+            (\body -> (if usesEntity outerBinders resolvedBody then id else typedQuoteResult parsedBody) (call "unsafeCodeCoerce" [body]))
               <$> evalStateT (quoted dynamic (outerBinders <> localBinders resolvedBody) resolvedBody) (quoteSplices parsedBody)
           _ -> Left "the form of the quote"
     replace original _ =
@@ -902,6 +907,15 @@ spliced dynamic binders resolvedBody =
   StateT $ \case
     body : rest -> Right (EParen (desugarQuotes dynamic binders body resolvedBody), rest)
     [] -> Left "a splice"
+
+-- | Whether a resolved syntax tree uses or binds an entity of the set.
+usesEntity :: (RWalk.Walkable syntax) => Set Entity -> syntax -> Bool
+usesEntity entities syntax
+  | Set.null entities = False
+  | otherwise = any (`Set.member` entities) (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkName = visitName, RWalk.walkUnqualifiedName = visitBinder}) syntax)
+  where
+    visitName children name = RWalk.collected (maybeToList (R.resolvedNameEntity name)) *> children name
+    visitBinder children binder = RWalk.collected (maybeToList (R.resolvedBinderEntity binder)) *> children binder
 
 -- | The local binders of a resolved syntax tree.
 localBinders :: (RWalk.Walkable syntax) => syntax -> Set Entity

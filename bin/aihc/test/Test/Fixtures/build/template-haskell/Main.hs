@@ -17,7 +17,7 @@ import Data.Proxy (Proxy (..))
 import Data.Tuple (Solo (..))
 import Data.Word (Word8)
 import GHC.Generics (datatypeName, from)
-import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedParsed, typedSteps, typedWrap, warmType)
+import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedNested, typedOffset, typedParsed, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
 import Groups (groupAnswer, made, madeName)
@@ -797,6 +797,9 @@ main = do
   -- the imports of a module from reifyModule.
   quoteForms >>= putStrLn . unwords
   print importedModules
+  -- A typed quote in a typed splice of a typed quote uses a variable of
+  -- the outer quote.
+  print $$typedNested
 
 -- | A class with an associated type family and a method, for a
 -- declaration quote in a splice of this module.
