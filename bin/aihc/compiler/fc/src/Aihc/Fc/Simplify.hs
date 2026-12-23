@@ -2757,16 +2757,25 @@ lazyOccurrence env0 name = go env0 False
       | isTrivial argument = False
       | otherwise = fromMaybe True (isLiftedExpr env argument)
 
+-- | The work that an evaluation does, in the order of its strength.
+data Work
+  = -- | Nothing, an allocation, or safe primitive calls. It can go in
+    -- front of each value or after it.
+    FreeWork
+  | -- | Work without an effect. It can read memory, fail, or not end.
+    PureWork
+  | -- | Work that can have an effect.
+    EffectWork
+  deriving (Eq, Ord)
+
 -- | How the evaluation of an expression meets the one use of a name.
 data Meeting
-  = -- | The evaluation can go in front of the value or after it.
-    Passes
-  | -- | The evaluation comes to the use, and it did nothing before that
-    -- point that must stay after the value.
+  = -- | The expression does not have the name. It does this work.
+    Absent !Work
+  | -- | The value can move to the use.
     Meets
-  | -- | The evaluation does something that must stay after the value.
+  | -- | Work in front of the use must stay after the value.
     Blocks
-  deriving (Eq)
 
 -- | Whether the value of a strict let can move to its one use, which is
 -- not in a lazy position. The move puts the value after the work that the
@@ -2774,60 +2783,90 @@ data Meeting
 -- left to right, so an argument in front of the use is such work too.
 --
 -- The work and the value must not depend on their order. If the value has
--- an effect, the work can only be safe primitive calls: a read must not
--- see the effect too early, and a failure must not prevent the effect. If
--- the value has no effect, it can still read memory. Then the work can be
--- anything that has no effect.
+-- an effect, the work can only be free work: a read must not see the
+-- effect too early, and a failure must not prevent the effect. If the
+-- value has no effect, it can still read memory. Then the work must have
+-- no effect.
 --
 -- In @case writeAddr# p x s of s1 -> f (indexAddr# p) s1@, the write
 -- cannot move into the call, because the read is in front of it there.
+--
+-- The walk goes through each part of the body at most one time.
 movesInOrder :: TypeEnv -> Name -> Expr -> Expr -> Bool
-movesInOrder env0 name value = (== Meets) . go env0
+movesInOrder env0 name value body =
+  case go env0 body of
+    Meets -> True
+    _ -> False
   where
     effect = usesStateToken env0 value
+    allowed work = work == FreeWork || work == PureWork && not effect
     go env expr =
       case expr of
-        ExVar var | var == name -> Meets
+        ExVar var
+          | var == name -> Meets
+          | isLiftedExpr env expr == Just False -> Absent FreeWork
+          | otherwise -> Absent PureWork
+        ExLit {} -> Absent FreeWork
+        ExCoercion {} -> Absent FreeWork
+        -- A lambda is a value, and the name is not in a lazy position.
+        ExLam {} -> Absent FreeWork
         ExCast inner _ -> go env inner
-        ExTyApp function _ -> go env function
+        ExTyApp {} -> application env expr
+        ExApp {} -> application env expr
         ExTyLam _ inner -> go env inner
         ExLet (Bind binder rhs) inner
           | isLiftedBinder env binder -> go (extendBinder env binder) inner
           | otherwise -> go env rhs `andThen` go (extendBinder env binder) inner
         ExRec binds inner -> go (extendBinders env (map bindBinder binds)) inner
-        ExCase scrutinee binder alternatives
-          | not (unused name scrutinee) -> go env scrutinee
-          | unused name expr -> work env expr
-          | effect -> Blocks
-          | otherwise ->
-              work env scrutinee
-                `andThen` branches [go (extendBinders env (maybe id (:) binder (altBinders alternative))) (altRhs alternative) | alternative <- NE.toList alternatives, not (unused name (altRhs alternative))]
-        ExApp {}
-          | not (unused name expr),
-            (function, arguments) <- collectSpine expr,
-            isTrivial function ->
-              inTurn env (rights arguments)
-        ExForeignCall _ _ arguments
-          | not (unused name expr) -> inTurn env arguments
-        _
-          | unused name expr -> work env expr
-          | otherwise -> Blocks
-    inTurn env = foldr (\argument rest -> operand env argument `andThen` rest) Passes
-    -- A lifted argument without the name is a thunk or a value.
-    operand env argument
-      | unused name argument, isLiftedExpr env argument == Just True = Passes
-      | otherwise = go env argument
-    -- An expression without the name, at a point where it is evaluated.
-    work env expr
-      | isTrivial expr, isLiftedExpr env expr == Just False = Passes
-      | isJust (safePrimitiveCall env expr) = Passes
-      | effect || usesStateToken env expr = Blocks
-      | otherwise = Passes
-    andThen Passes next = next
-    andThen first' _ = first'
-    branches meetings
-      | all (== Meets) meetings = Meets
-      | otherwise = Blocks
+        ExCase scrutinee binder alternatives ->
+          go env scrutinee
+            `andThen` branches [go (extendBinders env (maybe id (:) binder (altBinders alternative))) (altRhs alternative) | alternative <- NE.toList alternatives]
+        ExForeignCall call _ arguments ->
+          inTurn env arguments `andThen'` callWork
+          where
+            callWork argumentWork
+              | argumentWork == FreeWork, safePrimitive env call arguments = FreeWork
+              | mentionsStateToken env (foreignCallType call) = EffectWork
+              | otherwise = PureWork
+        ExAbsurd scrutinee _ -> go env scrutinee
+    application env expr
+      | (ExVar con, _) <- collectSpine expr, isConstructorName con = inTurn env (rights arguments)
+      | null (rights arguments) = go env function
+      | isTrivial function = inTurn env (rights arguments) `andThen'` const callWork
+      | otherwise = Absent EffectWork `andThen` inTurn env (rights arguments)
+      where
+        (function, arguments) = collectSpine expr
+        callWork
+          | maybe True (mentionsStateToken env) (exprType env function)
+              || any (either (mentionsStateToken env) (const False)) arguments =
+              EffectWork
+          | otherwise = PureWork
+    -- The work of a call comes after the work of its arguments.
+    andThen' meeting callWork =
+      case meeting of
+        Absent work -> Absent (max work (callWork work))
+        _ -> meeting
+    inTurn env = foldr (\argument rest -> operand env argument `andThen` rest) (Absent FreeWork)
+    -- The call makes a thunk or a value of a lifted argument.
+    operand env argument =
+      case go env argument of
+        Absent _ | isLiftedExpr env argument == Just True -> Absent FreeWork
+        meeting -> meeting
+    andThen first' next =
+      case first' of
+        Absent work ->
+          case next of
+            Absent work' -> Absent (max work work')
+            Meets | allowed work -> Meets
+            _ -> Blocks
+        _ -> first'
+    -- An effect stays in front of the selection of an alternative.
+    branches meetings =
+      case [work | Absent work <- meetings] of
+        works
+          | length works == length meetings -> Absent (List.foldl' max FreeWork works)
+          | effect || or [True | Blocks <- meetings] -> Blocks
+          | otherwise -> Meets
 
 -- | Whether an expression names a value whose type mentions a state token,
 -- or calls a primitive or a foreign function whose type mentions one. Only
@@ -8261,6 +8300,20 @@ unliftedValue evaluation env expr =
         not (isLiftedType env resultType) =
           Just resultType
       | otherwise = Nothing
+
+-- | Whether a primitive call is safe to run early when its arguments are.
+-- See 'safePrimitiveCall', which also examines the arguments.
+safePrimitive :: TypeEnv -> ForeignCall -> [Expr] -> Bool
+safePrimitive env call arguments =
+  foreignCallConvention call == Prim
+    && (isSafePrimitive name || isSafeDivision name arguments)
+    && (name `elem` safeAddressPrimitives || not (mentionsStateType (foreignCallType call)))
+  where
+    name = nameText (foreignCallName call)
+    mentionsStateType ty =
+      case foreignSignature env ty of
+        Just (argumentTypes, resultType) -> any (mentionsState env) (resultType : argumentTypes)
+        Nothing -> True
 
 -- | Whether a type mentions a state token.
 mentionsStateToken :: TypeEnv -> Type -> Bool
