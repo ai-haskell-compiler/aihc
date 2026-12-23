@@ -1,0 +1,23 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (run, coerced) where
+
+  import GHC.Prim (unsafeCoerce#)
+  import GHC.Types (Bool (..))
+
+  -- A coercion to a lifted type evaluates its argument, so the function
+  -- is strict in the value that the case below the coercion takes apart.
+  coerced :: Bool -> Bool
+  coerced x = unsafeCoerce# (case x of { True -> 'a'; False -> 'b' })
+
+  run :: (Bool -> Bool) -> Bool
+  run f = coerced (f True)
+passes:
+- demand
+expected: |-
+  TODO
+status: pass
+reason: The demand analysis finds that 'coerced' evaluates its argument, although the case is below a coercion. Thus 'run' evaluates the argument before the call and makes no thunk for it.

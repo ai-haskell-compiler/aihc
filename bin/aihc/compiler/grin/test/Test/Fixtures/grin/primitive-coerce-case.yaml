@@ -1,0 +1,14 @@
+expected: |-
+  TODO
+extensions:
+- MagicHash
+source: |
+  module Test where
+  import GHC.Prim (unsafeCoerce#)
+
+  data Answer = Yes | No
+
+  convert :: Answer -> Answer
+  convert x = unsafeCoerce# (case x of { Yes -> 'y'; No -> 'n' })
+reason: a coercion to a lifted type evaluates its argument, so the lowering makes no thunk for the case
+status: pass
