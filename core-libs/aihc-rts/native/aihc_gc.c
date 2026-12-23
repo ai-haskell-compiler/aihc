@@ -5572,10 +5572,9 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
      escape: a lazy list that a thread produces then promotes each new
      cell. Thus gen1 keeps the local survivors, and a collection copies it
      when it has also doubled since the last copy, or when it is at its
-     upper limit. Without the limit, a thread with much live data would keep
-     all of it in gen1. Then each copy of gen1 would copy all of it in one
-     pause, and gen2 would not get to its limit, so no cycle would free the
-     dead objects. */
+     upper limit. The default is no upper limit. Thus a thread with much live
+     data keeps all of it in gen1, and each copy of gen1 copies all of it in
+     one pause. */
   unsigned generation =
       capability->gen1_age >= capability->machine->gen1_collections ? 1 : 0;
   if (capability->machine->capability_count > 1) {
@@ -7146,11 +7145,7 @@ static void aihc_nursery_acquire(AihcCapability *capability, size_t bytes) {
   machine->nursery_arena = aihc_regions_acquire_aligned(
       regions * machine->capability_count, regions, AIHC_REGION_NURSERY);
   machine->nursery_stride_bytes = stride;
-  /* Gen1 must have space for the survivors of some nurseries. Otherwise each
-     collection would copy gen1. */
-  machine->gen1_maximum_bytes = (uint64_t)bytes > AIHC_GEN1_MAXIMUM_BYTES / 2
-                                    ? 2 * (uint64_t)bytes
-                                    : AIHC_GEN1_MAXIMUM_BYTES;
+  machine->gen1_maximum_bytes = AIHC_GEN1_MAXIMUM_BYTES;
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     AihcCapability *window = machine->capabilities[index];
     /* The heap limit and collector tests can use a smaller allocation
