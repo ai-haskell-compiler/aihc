@@ -18,6 +18,45 @@ modules:
 passes:
 - demand
 expected: |-
-  TODO
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    unsafeCoerce# = 2.vunsafeCoerce# :: ∀(a : tRuntimeRep) (b : tRuntimeRep) (c : tTYPE a) (d : tTYPE b). FUN @a @b c d
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [3.cC#] 3.tChar :: sType;
+    2.tChar# :: tTYPE cWordRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cC# :: FUN @cWordRep @sLiftedRep tChar# tChar;
+    3.cFalse :: tBool;
+    3.cLifted :: tLevity;
+    3.cTrue :: tBool;
+    3.cWordRep :: tRuntimeRep
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vcoerced :: tBool → tBool
+    = λ(x : tBool).
+      prim unsafeCoerce# @sLiftedRep @sLiftedRep @tChar @tBool (case x of {
+        cTrue →
+          cC# lit ('a'#cWordRep) :: tChar#;
+        cFalse →
+          cC# lit ('b'#cWordRep) :: tChar#
+      })
+
+  pub val 1.vrun :: (tBool → tBool) → tBool
+    = λ(x : tBool → tBool).
+      let! _ as (argument : tBool) = x cTrue;
+      vcoerced argument
 status: pass
 reason: The demand analysis finds that 'coerced' evaluates its argument, although the case is below a coercion. Thus 'run' evaluates the argument before the call and makes no thunk for it.

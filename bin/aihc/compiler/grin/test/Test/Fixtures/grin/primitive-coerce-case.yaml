@@ -1,5 +1,22 @@
 expected: |-
-  TODO
+  scope 1 = "" Test
+
+  scope 2 = "aihc-prim" GHC.Types
+
+  pub constructor 1.Yes []
+
+  pub constructor 1.No%1 []
+
+  pub global 1.convert = (P1.$convert$p$p/1)
+
+  pub 1.$convert$p$p (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case_value :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+    case (case_value :: BoxedRep Lifted) as case_value%1 :: BoxedRep Lifted of
+      data 1.Yes ->
+        store (C2.C# ('y' :: WordRep))
+      data 1.No%1 ->
+        store (C2.C# ('n' :: WordRep))
 extensions:
 - MagicHash
 source: |
