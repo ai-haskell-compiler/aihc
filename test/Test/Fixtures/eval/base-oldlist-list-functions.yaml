@@ -1,0 +1,21 @@
+extensions:
+  - OverloadedStrings
+modules:
+  - |
+    module Test where
+
+    import GHC.OldList qualified as OldList
+    import Prelude
+
+    main :: IO ()
+    main = do
+      print (OldList.intersperse ',' "abc", OldList.length "abc")
+      print (OldList.find (> 'a') "abc", OldList.mapAccumL (\count _ -> (count + 1, count)) (0 :: Int) "abc")
+stdout: |
+  ("a,b,c",3)
+  (Just 'b',(3,[0,1,2]))
+output: |
+  ()
+expression: main
+status: pass
+reason: The functions of GHC.OldList accept only a list, thus an overloaded string literal has the type String
