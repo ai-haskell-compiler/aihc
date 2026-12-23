@@ -1,0 +1,54 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, DataKinds, PolyKinds, FlexibleContexts #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data NP (xs :: [Type]) = NP
+       │                   └─ type: ∀ xs. NP xs
+       └─ type: [Type] → Type
+  data SOP (xss :: [[Type]]) = SOP
+       │                       └─ type: ∀ xss. SOP xss
+       └─ type: [[Type]] → Type
+
+  type family Rep (s :: Type) :: Type
+              └─ type: Type → Type
+
+  type family ToNP s where
+              └─ type: Type → Type
+    ToNP (SOP '[xs]) = NP xs
+
+  gfromNP :: NP xs -> SOP '[xs]
+  gfromNP NP = SOP
+  │       │    └─ type: SOP ('GHC.Types.: xs 'GHC.Types.[]); type-args: ': xs '[]
+  │       └─ type: NP xs
+  └─ type: ∀ xs. NP xs → SOP ('GHC.Types.: xs 'GHC.Types.[])
+
+  f :: (Rep s ~ SOP '[xs], ToNP (Rep s) ~ rep) => proxy s -> rep -> SOP '[xs]
+  f _ p = gfromNP p
+  │ │ │   └─ type: NP xs → SOP ('GHC.Types.: xs 'GHC.Types.[]); type-args: xs
+  │ │ └─ type: rep
+  │ └─ type: proxy s
+  └─ type: ∀ s xs rep proxy. ((Rep s) ~ (SOP ('GHC.Types.: xs 'GHC.Types.[])), (ToNP (Rep s)) ~ rep) ⇒ proxy s → rep → SOP ('GHC.Types.: xs 'GHC.Types.[])
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, DataKinds, PolyKinds, FlexibleContexts #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data NP (xs :: [Type]) = NP
+  data SOP (xss :: [[Type]]) = SOP
+
+  type family Rep (s :: Type) :: Type
+
+  type family ToNP s where
+    ToNP (SOP '[xs]) = NP xs
+
+  gfromNP :: NP xs -> SOP '[xs]
+  gfromNP NP = SOP
+
+  f :: (Rep s ~ SOP '[xs], ToNP (Rep s) ~ rep) => proxy s -> rep -> SOP '[xs]
+  f _ p = gfromNP p
+reason: The given Rep s ~ SOP '[xs] changes the given ToNP (Rep s) ~ rep to NP xs ~ rep after a reduction, as in GHC. This part rewrites rep in the wanted rep ~ NP t0.
+status: pass

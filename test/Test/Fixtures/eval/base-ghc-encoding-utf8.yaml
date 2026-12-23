@@ -1,0 +1,40 @@
+extensions:
+  - MagicHash
+modules:
+  - |
+    module Test where
+
+    import Foreign.Marshal.Array (allocaArray, peekArray)
+    import GHC.Encoding.UTF8
+    import GHC.Exts (Ptr (..))
+    import GHC.Word (Word8)
+    import Prelude
+
+    text :: String
+    text = "a\0\xE9\x20AC\x1F600"
+
+    order :: String -> String -> Ordering
+    order left right = utf8CompareByteArray# (utf8EncodeByteArray# left) (utf8EncodeByteArray# right)
+
+    main :: IO ()
+    main = do
+      let size = utf8EncodedLength text
+      bytes <- allocaArray size $ \buffer -> utf8EncodePtr buffer text >> peekArray size buffer
+      print (bytes :: [Word8])
+      print (utf8DecodeByteArray# (utf8EncodeByteArray# text) == text)
+      print (utf8CountCharsByteArray# (utf8EncodeByteArray# text))
+      -- U+0000 has the bytes C0 80, but it is less than each other character.
+      print [order "\0" "a", order "a" "\0", order "" "\0", order "a\0" "a\0"]
+      -- The second byte, and then the third byte, is not a continuation byte.
+      print [utf8DecodeCharPtr (Ptr "\xC3\&A"#), utf8DecodeCharPtr (Ptr "\xE2\x82\&A"#)]
+stdout: |
+  [97,192,128,195,169,226,130,172,240,159,152,128]
+  True
+  5
+  [LT,GT,LT,EQ]
+  [('\NUL',1),('\NUL',2)]
+output: |
+  ()
+expression: main
+status: pass
+reason: GHC.Encoding.UTF8 encodes U+0000 as C0 80, compares in the order of the characters, and gives U+0000 for a malformed sequence, as in GHC

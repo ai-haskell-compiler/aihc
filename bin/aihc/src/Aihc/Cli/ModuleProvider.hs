@@ -29,6 +29,7 @@ module Aihc.Cli.ModuleProvider
     providerTypedDigests,
     providerInstanceFacts,
     interfaceInstanceProviders,
+    providerInterfaceParts,
     providerReadInterface,
     moduleNameDirectory,
     readTypeArtifactFile,
@@ -36,6 +37,7 @@ module Aihc.Cli.ModuleProvider
 where
 
 import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), packageDigestsPath, readStamp)
+import Aihc.Cli.InterfaceReach (InterfacePartIndex)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
@@ -78,8 +80,9 @@ data PackageSource
         graphTyped :: Text -> IO TypedModuleFacts,
         -- | The digests of 'graphTyped', without the facts.
         graphTypedDigests :: Text -> IO TypedModuleDigests,
-        -- | The instance facts the unit of the module declares itself.
-        graphOwnFacts :: Text -> IO TcInterface
+        -- | The instance facts that the units of the modules declare. Each
+        -- unit gives its facts one time.
+        graphOwnFacts :: [Text] -> IO [TcInterface]
       }
 
 -- | What the resolve phase of a consumer takes from a module.
@@ -151,14 +154,17 @@ data ModuleProvider = ModuleProvider
     providerRoots :: Map PackageId FilePath,
     providerReexports :: Map ModuleKey (PackageId, Text),
     -- | The instance facts of the given providers, merged as a unit merges
-    -- the facts of the units below it.
-    -- The second part is the modules that declare a fact of the first
-    -- part. The provider keeps the result for each set of providers.
-    providerInstanceFacts :: Set InstanceProvider -> IO (TcInterface, Set InstanceProvider),
+    -- the facts of the units below it. The provider keeps the result for
+    -- each set of providers.
+    providerInstanceFacts :: Set InstanceProvider -> IO TcInterface,
     -- | Decode an optimizer interface with the given action one time for
     -- each path. The caller reads only a file that exists, so the cache
     -- never holds an interface that a running unit has not written yet.
-    providerReadInterface :: FilePath -> IO Fc.Program -> IO Fc.Program
+    providerReadInterface :: FilePath -> IO Fc.Program -> IO Fc.Program,
+    -- | Read the digests of the parts of an optimizer interface with the
+    -- given action one time for each path. The rule for a file that a
+    -- running unit writes is that of 'providerReadInterface'.
+    providerInterfaceParts :: FilePath -> IO (Maybe InterfacePartIndex) -> IO (Maybe InterfacePartIndex)
   }
 
 -- | The modules that declare an instance or a family instance of an
@@ -225,12 +231,14 @@ data ProviderCache = ProviderCache
     -- | The key is the path of an optimizer interface. Each unit reads the
     -- interfaces of the modules it imports, and many units import one
     -- module, so the cache decodes each interface one time.
-    cacheInterfaces :: FilePath -> IO Fc.Program -> IO Fc.Program
+    cacheInterfaces :: FilePath -> IO Fc.Program -> IO Fc.Program,
+    -- | The key is the path of the digests of an optimizer interface.
+    cacheInterfaceParts :: FilePath -> IO (Maybe InterfacePartIndex) -> IO (Maybe InterfacePartIndex)
   }
 
 -- | An empty cache for the providers of one graph.
 newProviderCache :: IO ProviderCache
-newProviderCache = ProviderCache <$> newMemo <*> newMemo <*> newMemo <*> newMemo <*> newMemo
+newProviderCache = ProviderCache <$> newMemo <*> newMemo <*> newMemo <*> newMemo <*> newMemo <*> newMemo
 
 -- | The cache for one more graph, from a cache that an earlier graph used.
 -- The graph keeps the facts of the store packages, because a published
@@ -238,7 +246,7 @@ newProviderCache = ProviderCache <$> newMemo <*> newMemo <*> newMemo <*> newMemo
 -- table: the key of an interface is its path, and a later graph can write
 -- a different interface of the package that it builds at the same path.
 providerCacheForGraph :: ProviderCache -> IO ProviderCache
-providerCacheForGraph cache = (\interfaces -> cache {cacheInterfaces = interfaces}) <$> newMemo
+providerCacheForGraph cache = (\interfaces parts -> cache {cacheInterfaces = interfaces, cacheInterfaceParts = parts}) <$> newMemo <*> newMemo
 
 -- | A provider over the dependencies of a package, each with the modules
 -- it exposes and where its facts come from, and the locator for every
@@ -360,13 +368,14 @@ newModuleProvider indexOf cache locator dependencies = do
         interfaces <- forM (Map.toList byPackage) $ \(packageId', names) -> do
           source <- locate packageId'
           case source of
-            GraphPackage {graphOwnFacts} -> mapM graphOwnFacts names
+            GraphPackage {graphOwnFacts} -> graphOwnFacts names
             StorePackage directory -> do
               digests <- packageDigests directory
               let paths = nub [moduleFactsArtifact entry | name <- names, Just entry <- [Map.lookup name (packageDigestsModules digests)]]
               forM paths $ \path -> typeArtifactInterface <$> factsArtifact (directory </> path)
-        let merged = mergeTcInterfaces TrustMergedFacts (concat interfaces)
-        evaluate (force (merged, interfaceInstanceProviders merged))
+        -- The facts of each unit are complete, so the merge needs no walk
+        -- of the facts.
+        evaluate (mergeTcInterfaces TrustMergedFacts (concat interfaces))
   pure
     ModuleProvider
       { providerModules = modules,
@@ -376,7 +385,8 @@ newModuleProvider indexOf cache locator dependencies = do
         providerRoots = Map.mapMaybe sourceRoot packages,
         providerReexports = reexports,
         providerInstanceFacts = instanceFacts,
-        providerReadInterface = cacheInterfaces cache
+        providerReadInterface = cacheInterfaces cache,
+        providerInterfaceParts = cacheInterfaceParts cache
       }
 
 readTypeArtifactFile :: FilePath -> IO TypeArtifact

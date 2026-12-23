@@ -30,9 +30,8 @@ import Aihc.Parser
   ( ParseResult (..),
     ParserConfig (..),
     defaultConfig,
-    parseExpr,
-    parseModule,
   )
+import Aihc.Parser.Flat (parseExpr, parseModule)
 import Aihc.Parser.Syntax
   ( noSourceSpan, Decl (..),
     Expr,

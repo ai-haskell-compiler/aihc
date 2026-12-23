@@ -97,17 +97,18 @@ import Aihc.Resolve.Span
 import Aihc.Resolve.Syntax (primitiveFloatTypeName, primitiveLiteralTypeName, primitiveNumericTypeName)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.FromParser
-import Aihc.Resolve.Syntax.Traverse (Walkable, collectResolutions)
+import Aihc.Resolve.Syntax.Traverse (Walk (..), Walkable (..), collectResolutions, idWalk)
 import Aihc.Resolve.Types
 import Aihc.Resolve.Warning (WarningInput (..), moduleWarnings)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, mapAndUnzipM)
 import Data.Char (isAlpha, isUpper)
 import Data.Either (partitionEithers)
+import Data.Functor.Identity (Identity (..))
 import Data.List (find, mapAccumL)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Ratio (denominator, numerator)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -782,8 +783,7 @@ resolveDeclCore termDefinition decl =
       -- An implicit-parameter binding does not bind a term name.
       -- The type checker connects each use to its binding.
       (binderAnnotations, localScope) <- allocateLocalDeclBinders (fromMaybe [] mDecls)
-      expr' <- extendScope localScope (resolveExpr expr)
-      mDecls' <- traverse (extendScope localScope . resolveBoundDecls binderAnnotations Map.empty) mDecls
+      (expr', mDecls') <- extendScope localScope (resolveWhereGroup binderAnnotations (resolveExpr expr) mDecls)
       pure (R.DeclImplicitParam name expr' mDecls')
     DeclTypeSig names ty -> do
       ty' <- resolveType ty
@@ -1397,26 +1397,20 @@ resolveRhs = resolveRhsWith resolveExpr
 
 -- | Resolve a right-hand side. The function resolves its bodies, which are
 -- expressions or arrow commands.
-resolveRhsWith :: (body -> ResolveM resolved) -> Rhs body -> ResolveM (R.Rhs resolved)
+resolveRhsWith :: (Walkable resolved) => (body -> ResolveM resolved) -> Rhs body -> ResolveM (R.Rhs resolved)
 resolveRhsWith resolveBody rhs =
   case rhs of
     UnguardedRhs anns expr mDecls ->
       withEffectiveSpan (knownSourceSpan anns) $ do
         -- Pre-allocate where-clause binders so the body can reference them.
         (binderAnnotations, localScope) <- allocateLocalDeclBinders (fromMaybe [] mDecls)
-        expr' <- extendScope localScope (resolveBody expr)
-        mDecls' <- case mDecls of
-          Nothing -> pure Nothing
-          Just decls -> Just <$> extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
+        (expr', mDecls') <- extendScope localScope (resolveWhereGroup binderAnnotations (resolveBody expr) mDecls)
         pure (R.UnguardedRhs anns expr' mDecls')
     GuardedRhss anns guardedRhss mDecls ->
       withEffectiveSpan (knownSourceSpan anns) $ do
         -- Pre-allocate where-clause binders so guards can reference them.
         (binderAnnotations, localScope) <- allocateLocalDeclBinders (fromMaybe [] mDecls)
-        guardedRhss' <- extendScope localScope (mapM (resolveGuardedRhsWith resolveBody) guardedRhss)
-        mDecls' <- case mDecls of
-          Nothing -> pure Nothing
-          Just decls -> Just <$> extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
+        (guardedRhss', mDecls') <- extendScope localScope (resolveWhereGroup binderAnnotations (mapM (resolveGuardedRhsWith resolveBody) guardedRhss) mDecls)
         pure (R.GuardedRhss anns guardedRhss' mDecls')
 
 resolveGuardedRhs :: GuardedRhs Expr -> ResolveM (R.GuardedRhs R.Expr)
@@ -2128,7 +2122,7 @@ monadCompSyntaxVar name = do
 resolveCaseAlt :: CaseAlt Expr -> ResolveM (R.CaseAlt R.Expr)
 resolveCaseAlt = resolveCaseAltWith resolveExpr
 
-resolveCaseAltWith :: (body -> ResolveM resolved) -> CaseAlt body -> ResolveM (R.CaseAlt resolved)
+resolveCaseAltWith :: (Walkable resolved) => (body -> ResolveM resolved) -> CaseAlt body -> ResolveM (R.CaseAlt resolved)
 resolveCaseAltWith resolveBody alt =
   withEffectiveSpan (knownSourceSpan (caseAltSourceSpan alt)) $ do
     (patScope, pat') <- bindPattern (caseAltPattern alt)
@@ -2872,14 +2866,119 @@ declarationGroupSizes starts total =
     inner = Set.toAscList (Set.fromList [start | start <- starts, start > 0, start < total])
 
 resolveBoundDecls :: Map.Map Text Entity -> Map.Map Text Scope -> [Decl] -> ResolveM [R.Decl]
-resolveBoundDecls binderTargets signatureScopes decls = do
+resolveBoundDecls binderTargets signatureScopes decls =
+  fst <$> resolveBoundDeclsWith binderTargets signatureScopes decls
+
+-- | Resolve the declarations of a @let@ or @where@ group. The second
+-- result has the refused uses of a binder of the group in the operand of
+-- a @static@ form. The caller applies them to the syntax that it resolved
+-- before the group and that the binders of the group scope over.
+resolveBoundDeclsWith :: Map.Map Text Entity -> Map.Map Text Scope -> [Decl] -> ResolveM ([R.Decl], [StaticFailure])
+resolveBoundDeclsWith binderTargets signatureScopes decls = do
   fieldScope <- currentScope
   mixedErrors <- mixedImplicitParamErrors decls
   duplicateErrors <- duplicateValueErrors fieldScope decls
-  decls' <- resolveBindingGroup (\name -> Found <$> Map.lookup (unqualifiedNameOccurrence name) binderTargets) signatureScopes decls
+  let definition name = Found <$> Map.lookup (unqualifiedNameOccurrence name) binderTargets
+  info <- currentModuleInfo
+  (decls', failures) <-
+    if StaticPointers `elem` moduleInfoExtensions info
+      then resolveClosedBindingGroup fieldScope binderTargets definition signatureScopes decls
+      else (,[]) <$> resolveBindingGroup definition signatureScopes decls
   let group = zipWith (maybe id R.DeclError) (zipWith (<|>) mixedErrors duplicateErrors) decls'
   recordLocalGroup group
-  pure group
+  pure (group, failures)
+
+-- | Resolve the body of a @where@ group and then its declarations. The
+-- current scope has the binders of the group.
+--
+-- The body comes before the declarations, thus the resolver does not know
+-- if a binder is closed when it resolves the body. A use of a binder in
+-- the operand of a @static@ form is pending until the end of the group.
+resolveWhereGroup :: (Walkable body) => Map.Map Text Entity -> ResolveM body -> Maybe [Decl] -> ResolveM (body, Maybe [R.Decl])
+resolveWhereGroup binderTargets resolveBody mDecls =
+  case mDecls of
+    Nothing -> (,Nothing) <$> resolveBody
+    Just decls -> do
+      body <- withOpenGroupLocals (Set.fromList [localId | EntityLocal localId <- Map.elems binderTargets]) resolveBody
+      (decls', failures) <- resolveBoundDeclsWith binderTargets Map.empty decls
+      pure (applyStaticFailures failures body, Just decls')
+
+-- | A refused use of a local binder in the operand of a @static@ form:
+-- the binder, the span of the use, and the error.
+type StaticFailure = ((LocalId, Maybe SourceSpan), ResolveError)
+
+-- | Put the errors of the refused uses on the names of the uses.
+applyStaticFailures :: (Walkable a) => [StaticFailure] -> a -> a
+applyStaticFailures [] syntax = syntax
+applyStaticFailures failures syntax =
+  runIdentity (walk idWalk {walkResolution = Identity . apply} syntax)
+  where
+    apply result =
+      case result of
+        ResolutionOk Resolved {resolutionSpan = span', resolutionNamespace = ResolutionNamespaceTerm, resolutionTarget = EntityLocal localId}
+          | Just failure <- lookup (localId, span') failures -> ResolutionError failure
+        _ -> result
+
+-- | Resolve the declarations of a @let@ or @where@ group, and find the
+-- closed binders of the group. The operand of a @static@ form can use a
+-- closed binder.
+--
+-- As in GHC, a binder is closed if each free variable of its binding is
+-- closed. A top-level name is closed. A binder of a pattern, such as the
+-- argument of a function, is not closed. The bindings of the group can
+-- use one another, thus the closed binders are the largest set that
+-- obeys the rule.
+--
+-- A @static@ form in the group can use a binder of the group. The
+-- resolver does not know then if the binder is closed. Thus the use is
+-- pending until the end of the group. The second result has the refused
+-- uses.
+resolveClosedBindingGroup :: Scope -> Map.Map Text Entity -> TermDefinition -> Map.Map Text Scope -> [Decl] -> ResolveM ([R.Decl], [StaticFailure])
+resolveClosedBindingGroup scope binderTargets definition signatureScopes decls = do
+  let localTarget name = case Map.lookup (unqualifiedNameOccurrence name) binderTargets of
+        Just (EntityLocal localId) -> Just localId
+        _ -> Nothing
+      declBinders decl =
+        case snd (peelDeclSpan decl) of
+          DeclTypeSig names _ -> mapMaybe localTarget names
+          _ -> mapMaybe (localTarget . snd) (declBinderCandidates scope decl)
+      binders = map declBinders decls
+      groupBinders = Set.fromList (concat binders)
+  decls' <- withOpenGroupLocals groupBinders (resolveBindingGroup definition signatureScopes decls)
+  closedBefore <- closedLocals
+  let -- A local variable from outside the binding has its name in the
+      -- scope of the group. A binder in the binding is not in that scope.
+      isOuter (name, localId) =
+        Map.lookup name (scopeTerms scope) == Just (EntityLocal localId)
+          || Map.lookup name binderTargets == Just (EntityLocal localId)
+      outerUses decl' = filter isOuter (collectResolutions localTermUse decl')
+      uses = map (Set.fromList . map snd . outerUses) decls'
+      -- The free variables of each binder: the union for the declarations
+      -- that have the binder.
+      free = Map.fromListWith Set.union [(binder, used) | (declared, used) <- zip binders uses, binder <- declared]
+      keeps closed binder =
+        all (\used -> Set.member used closed || Set.member used closedBefore) (Set.toList (Map.findWithDefault Set.empty binder free))
+      shrink closed =
+        let closed' = Set.filter (keeps closed) closed
+         in if Set.size closed' == Set.size closed then closed else shrink closed'
+  refused <- closeGroupLocals groupBinders (shrink groupBinders)
+  failures <- mapM refuse refused
+  pure (map (applyStaticFailures failures) decls', failures)
+  where
+    localTermUse result =
+      case result of
+        ResolutionOk Resolved {resolutionIdentifier = IdentifierNamed name, resolutionNamespace = ResolutionNamespaceTerm, resolutionTarget = EntityLocal localId} -> Just (name, localId)
+        _ -> Nothing
+    refuse (localId, span') = do
+      let name = fromMaybe "" (listToMaybe [text | (text, EntityLocal found) <- Map.toList binderTargets, found == localId])
+      failure <- resolveFailure span' (IdentifierNamed name) ResolutionNamespaceTerm (openStaticOperandMessage name)
+      pure ((localId, span'), failure)
+
+-- | The message for a local variable that is not closed in the operand of
+-- a @static@ form.
+openStaticOperandMessage :: Text -> String
+openStaticOperandMessage name =
+  "the operand of a static form must be closed, but it uses the local variable " <> T.unpack name
 
 -- | The error of each implicit-parameter binding in a group that also has
 -- other declarations, in the order of the declarations.
@@ -3683,25 +3782,26 @@ resolveTermUse :: Name -> ResolveM R.Name
 resolveTermUse name = do
   sp <- currentSpan
   scope <- currentScope
-  resolved <- closedTermUse name (termUseResolution scope name)
+  resolved <- closedTermUse sp name (termUseResolution scope name)
   resolveNameTo sp ResolutionNamespaceTerm resolved name
 
 -- | Refuse a use of a local binder from outside the operand of the
 -- innermost @static@ form. Also refuse a use, in the arrow of a command,
 -- of a local binder of the @proc@ expression.
-closedTermUse :: Name -> Resolution -> ResolveM Resolution
-closedTermUse name resolved =
+closedTermUse :: Maybe SourceSpan -> Name -> Resolution -> ResolveM Resolution
+closedTermUse span' name resolved =
   case resolved of
     Found (EntityLocal localId) -> do
       outside <- isStaticOuterLocal localId
       commandLocal <- isCommandLocal (nameOccurrence name) localId
+      -- A closed binder from outside the operand is permitted.
+      use <- if outside then staticLocalUse span' localId else pure StaticLocalClosed
       pure $
-        if outside
-          then NotFound ("the operand of a static form must be closed, but it uses the local variable " <> T.unpack (nameOccurrence name))
-          else
-            if commandLocal
-              then NotFound ("the arrow of a command cannot use the variable " <> T.unpack (nameOccurrence name) <> ", because the proc expression binds it")
-              else resolved
+        case use of
+          StaticLocalOpen -> NotFound (openStaticOperandMessage (nameOccurrence name))
+          _
+            | commandLocal -> NotFound ("the arrow of a command cannot use the variable " <> T.unpack (nameOccurrence name) <> ", because the proc expression binds it")
+            | otherwise -> resolved
     _ -> pure resolved
 
 -- | The resolution of a term occurrence: the term of its 'ExactTerm' mark,
@@ -3718,7 +3818,7 @@ resolveTermUseAtName name = do
   sp <- currentSpan
   scope <- currentScope
   let nameSpan = knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan sp (nameOccurrence name)
-  resolved <- closedTermUse name (termUseResolution scope name)
+  resolved <- closedTermUse nameSpan name (termUseResolution scope name)
   resolveNameTo nameSpan ResolutionNamespaceTerm resolved name
 
 -- | Resolve the label of a record field in a record update. A field

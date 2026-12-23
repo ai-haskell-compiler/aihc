@@ -8,7 +8,8 @@ module Test.Resolver.Suite
   )
 where
 
-import Aihc.Parser (defaultConfig, parseModule)
+import Aihc.Parser (defaultConfig)
+import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Syntax (LanguageEdition (Haskell2010Edition), pattern SourceSpan)
 import Aihc.Resolve (Identifier (..), ModuleUnit (..), ResolveError (..), ResolveFailure (..), Resolved (..), ResolvedModule (..), prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModules, unnamedPackage)

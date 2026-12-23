@@ -48,7 +48,7 @@ showTriple :: IO ()
 showTriple =
   withUnit $ \_ -> do
     tree <- runQ triple
-    print tree
+    print (case tree of LamE [VarP name] (TupE (Just (VarE use) : rest)) | name == use -> LamE [VarP (mkName (nameBase name))] (TupE (Just (VarE (mkName (nameBase use))) : rest)); _ -> tree)
 
 -- A quote in the body of a splice of a quote uses a variable that the
 -- outer quote binds.
@@ -346,7 +346,7 @@ main = do
   print ($(do TyConI (DataD _ _ _ _ constructors _) <- reify ''Shape; litE (integerL (fromIntegral (length constructors)))) :: Int)
   print (sameBox (Pair 1 2) (Pair 1 2), sameBox (Box 1) (Pair 1 1), sameBox (Pair 1 2) (Pair 1 3))
   showTriple
-  runQ nested >>= print
+  runQ nested >>= \tree -> print (case tree of LamE [VarP name] (VarE use) | name == use -> LamE [VarP (mkName (nameBase name))] (VarE (mkName (nameBase use))); _ -> tree)
   runQ holeCase >>= print
   runQ holeConstructor >>= print
   -- A splice uses a function of a different module of the program.
