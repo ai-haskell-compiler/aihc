@@ -34,15 +34,15 @@ import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Canonicalize
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
-import Aihc.Tc.Solve.Dict (DictResult (..), couldMatchLater, reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens, splitTypeable)
+import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens, splitTypeable)
 import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality)
-import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, isTypeFamilyTyCon, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveFunDeps, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyInertSet)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
 import Aihc.Tc.Solve.Worklist
-import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, Unique, isUnknownConstraint, sameTyVar, sameType, tvName, typeMentionsMeta)
+import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyCon, TyVarId, Unique, isUnknownConstraint, sameTyVar, sameType, tvName, typeMentionsMeta)
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, unless, when)
@@ -251,7 +251,8 @@ floatableWanteds = floatAll [] []
                   -- As in GHC, an instance does not reduce a wanted that a
                   -- given can match later.
                   enclosing <- mapM zonkPred =<< getGivenPredicates
-                  let waitsForGiven = or [couldMatchLater givenArguments arguments | ClassPred givenClass givenArguments <- givens <> enclosing, givenClass == className]
+                  isFamily <- isTypeFamilyTyCon
+                  let waitsForGiven = or [and (zipWith (couldBecomeEqual isFamily) givenArguments arguments) | ClassPred givenClass givenArguments <- givens <> enclosing, givenClass == className]
                   reduced <- if waitsForGiven then pure Nothing else reduceByInstance ct
                   case reduced of
                     Nothing -> pure Nothing
@@ -278,6 +279,34 @@ floatableWanteds = floatAll [] []
             || not (null entailed)
         )
     isSkolemOf variable = any (sameTyVar variable)
+
+-- | Whether two types can become equal when their meta variables get
+-- types. A type variable is a skolem here, thus it equals only itself. The
+-- result is also 'True' for a family application, because it can reduce to
+-- each type.
+couldBecomeEqual :: (TyCon -> Bool) -> TcType -> TcType -> Bool
+couldBecomeEqual isFamily = go
+  where
+    go left right
+      | flexible left || flexible right = True
+      | otherwise =
+          case (left, right) of
+            (TcTyVar variable, TcTyVar variable') -> sameTyVar variable variable'
+            (TcTyVar {}, _) -> False
+            (_, TcTyVar {}) -> False
+            (TcTyLit literal, TcTyLit literal') -> literal == literal'
+            (TcTyConApp tyCon _ arguments, TcTyConApp tyCon' _ arguments')
+              | length arguments == length arguments' -> tyCon == tyCon' && and (zipWith go arguments arguments')
+            (TcFunTy argument result, TcFunTy argument' result') -> go argument argument' && go result result'
+            (TcAppTy function argument, TcAppTy function' argument') -> go function function' && go argument argument'
+            (TcFunTy {}, TcTyConApp {}) -> False
+            (TcTyConApp {}, TcFunTy {}) -> False
+            _ -> True
+    flexible ty =
+      case ty of
+        TcMetaTv _ -> True
+        TcTyConApp tyCon _ _ -> isFamily tyCon
+        _ -> False
 
 -- | Remove the wanteds with the given evidence variables from the
 -- implications. An implication with no other wanted is solved.
