@@ -176,7 +176,7 @@ import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Unpack (decideConstructorRepresentations)
 import Aihc.Tc.Validity (checkAssociatedInstanceIndices, checkDataFamilyInstanceOverlap, checkDefaultSignatureShape, checkFamilyEquationPatterns, checkInjectiveEquation, checkInstanceTermination, checkRoleAnnotation, checkSharedFieldResults)
-import Aihc.Tc.Wiring (BuiltinDataCon (..), builtinDataCon)
+import Aihc.Tc.Wiring (BuiltinDataCon (..), TcWiring (..), builtinDataCon)
 import Aihc.Tc.Zonk (defaultPartialSchemeKinds, defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
 import Aihc.Tc.Zonk qualified as Zonk
 import Control.Applicative ((<|>))
@@ -2806,7 +2806,7 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
               }
       checkedAnn <- case coercedPlan of
         Nothing -> pure instAnn
-        Just plan -> checkCoercedInstance origin solveInstanceSuperClass methodExpectedScheme methodSelectorTypes plan info context instAnn
+        Just plan -> checkCoercedInstance origin solveInstanceSuperClass (proveInstanceCoercible (ciName info)) methodExpectedScheme methodSelectorTypes plan info context instAnn
       pure (DeclInstance (instanceDecl {instanceDeclItems = items, instanceDeclTc = Just checkedAnn}))
 
 -- | The function that the body of a missing method calls. GHC calls
@@ -2909,6 +2909,17 @@ solveInstanceSuperClass className givens predicate = do
     Left (stuck, evidenceVariable) -> do
       reportUnsolvedDict stuck
       pure (EvVarTerm evidenceVariable)
+
+-- | Whether the givens prove that two types have the same representation.
+-- A failed proof keeps no unification.
+proveInstanceCoercible :: Text -> [Pred] -> TcType -> TcType -> TcM Bool
+proveInstanceCoercible className givens source target = do
+  coercible <- wiredTyConIdentity tcWiringCoercibleTyCon
+  saved <- saveTcSnapshot
+  result <- attemptInstanceConstraint className givens (ClassPred coercible [source, target])
+  case result of
+    Right _ -> pure True
+    Left _ -> False <$ restoreTcSnapshot saved
 
 -- | Solve a superclass of an instance through the single instance that
 -- matches it. Only the instance context uses the givens.
