@@ -1,0 +1,169 @@
+---
+extensions: []
+scope: module
+modules:
+- |
+  module Lib (Unit (..), Box (..), Result (..), Convert (..), convert, fast) where
+
+  data Unit = Unit
+
+  data Box a = Box a
+
+  data Result = Slow | Fast
+
+  class Convert a where
+    slow :: a -> Result
+    twice :: a -> Result
+
+  instance Convert Unit where
+    slow Unit = Slow
+    twice Unit = Slow
+
+  instance (Convert a) => Convert (Box a) where
+    slow (Box x) = slow x
+    twice (Box x) = twice x
+
+  {-# NOINLINE convert #-}
+  convert :: (Convert a) => a -> Result
+  convert x = slow x
+
+  {-# NOINLINE fast #-}
+  fast :: Box Unit -> Result
+  fast (Box Unit) = Fast
+
+  {-# RULES "convert/Box Unit" convert = fast #-}
+- |
+  module Test (use) where
+  import Lib (Box, Result, Unit, convert)
+
+  use :: Box Unit -> Result
+  use x = convert x
+passes:
+- inline: shrink
+expected: |-
+  scope 1 = "" Lib
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tUnit :: sType {
+    pub 1.cUnit :: tUnit
+  }
+
+  pub type 1.tBox (a : sType) :: sType {
+    pub 1.cBox :: ∀(a : sType). a → tBox a
+  }
+
+  pub type 1.tResult :: sType {
+    pub 1.cSlow :: tResult;
+    pub 1.cFast :: tResult
+  }
+
+  pub type 1.t$Dict$Convert (a : sType) :: sType {
+    pub 1.c$Dict$Convert :: ∀(a : sType). (a → tResult) → (a → tResult) → t$Dict$Convert a
+  }
+
+  pub val 1.vslow :: ∀(a : sType). t$Dict$Convert a → a → tResult
+    = Λ(a : sType). λ($dConvert : t$Dict$Convert a).
+      let! c$Dict$Convert ($cslow : a → tResult) (unused $ctwice : a → tResult) = $dConvert;
+      $cslow
+
+  pub val 1.vtwice :: ∀(a : sType). t$Dict$Convert a → a → tResult
+    = Λ(a : sType). λ($dConvert : t$Dict$Convert a).
+      let! c$Dict$Convert (unused $cslow : a → tResult) ($ctwice : a → tResult) = $dConvert;
+      $ctwice
+
+  pub val 1.v$fConvertUnit :: t$Dict$Convert tUnit
+    = c$Dict$Convert @tUnit v$fConvertUnit$cslow v$fConvertUnit$ctwice
+
+  val 1.v$fConvertUnit$cslow :: tUnit → tResult
+    = λ(x : tUnit).
+      let! cUnit = x;
+      cSlow
+
+  val 1.v$fConvertUnit$ctwice :: tUnit → tResult
+    = λ(x : tUnit).
+      let! cUnit = x;
+      cSlow
+
+  pub val 1.v$fConvertBoxa :: ∀(a : sType). t$Dict$Convert a → t$Dict$Convert (tBox a)
+    = Λ(a : sType). λ($dConvert : t$Dict$Convert a).
+      c$Dict$Convert @(tBox a) (v$fConvertBoxa$cslow @a $dConvert) (v$fConvertBoxa$ctwice @a $dConvert)
+
+  val 1.v$fConvertBoxa$cslow :: ∀(a : sType). t$Dict$Convert a → tBox a → tResult
+    = Λ(a : sType). λ($dConvert : t$Dict$Convert a) (x : tBox a).
+      let! cBox (x{1} : a) = x;
+      let! c$Dict$Convert ($cslow : a → tResult) (unused $ctwice : a → tResult) = $dConvert;
+      $cslow x{1}
+
+  val 1.v$fConvertBoxa$ctwice :: ∀(a : sType). t$Dict$Convert a → tBox a → tResult
+    = Λ(a : sType). λ($dConvert : t$Dict$Convert a) (x : tBox a).
+      let! cBox (x{1} : a) = x;
+      let! c$Dict$Convert (unused $cslow : a → tResult) ($ctwice : a → tResult) = $dConvert;
+      $ctwice x{1}
+
+  pub val 1.vconvert noinline :: ∀(a : sType). t$Dict$Convert a → a → tResult
+    = Λ(a : sType). λ($dConvert : t$Dict$Convert a) (x : a).
+      let! c$Dict$Convert ($cslow : a → tResult) (unused $ctwice : a → tResult) = $dConvert;
+      $cslow x
+
+  pub val 1.vfast noinline :: tBox tUnit → tResult
+    = λ(x : tBox tUnit).
+      let! cBox (_pat : tUnit) = x;
+      let! cUnit = _pat;
+      cFast
+
+  rule "convert/Box Unit"
+    vconvert @(tBox tUnit) (v$fConvertBoxa @tUnit v$fConvertUnit)
+   = vfast
+   :: tBox tUnit → tResult
+  scope 1 = "" Lib
+  scope 2 = "" Test
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [1.c$Dict$Convert] 1.t$Dict$Convert :: ∀(a : sType). sType;
+    constructors [1.cBox] 1.tBox :: ∀(a : sType). sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [1.cSlow, 1.cFast] 1.tResult :: sType;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [1.cUnit] 1.tUnit :: sType;
+    1.v$fConvertBoxa :: ∀(a : sType). t$Dict$Convert a → t$Dict$Convert (tBox a);
+    1.v$fConvertUnit :: t$Dict$Convert tUnit;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    1.vconvert :: ∀(a : sType). t$Dict$Convert a → a → tResult;
+    1.vfast :: tBox tUnit → tResult
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  import strict-parameters
+    1.vconvert [strict, lazy];
+    1.vfast [strict]
+
+  pub val 2.vuse :: tBox tUnit → tResult
+    = λ(x : tBox tUnit).
+      vfast x
+
+  rule "convert/Box Unit"
+    vconvert @(tBox tUnit) (v$fConvertBoxa @tUnit v$fConvertUnit)
+   = vfast
+   :: tBox tUnit → tResult
+status: pass
+reason: The left-hand side of the rule needs the dictionary of Convert for Box Unit. The desugarer gives this dictionary application a private value of Lib. The inliner puts the application back at each use, but only if the program has the value. Thus the graft must bring the value with the rule. If it does not, the rule keeps the name of the value and does not match the call in use.

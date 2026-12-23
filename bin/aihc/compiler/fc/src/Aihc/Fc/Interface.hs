@@ -772,8 +772,7 @@ data Offer = Offer
 
 data IndexedRule = IndexedRule
   { ruleSource :: !Int,
-    -- | The values that the right-hand side names, and the values of the
-    -- left-hand side that the inliner expands. See 'interfaceIndex'.
+    -- | The values that the rule brings. See 'ruleStartNames'.
     ruleNames :: Set Name
   }
 
@@ -783,7 +782,7 @@ interfaceIndex primPackage interfaces =
   InterfaceIndex
     { indexInterfaces = [IndexedInterface number interface (typeEnvFromProgram primPackage interface) | (number, interface) <- numbered],
       indexOffered = offeredValues,
-      indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (exprValueNames (ruleRhs rule) <> Set.filter expanded (exprValueNames (ruleLhs rule)))]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
+      indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (ruleStartNames offeredValues rule)]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
       indexStrictParameters = Map.unions [importStrictParameters (programImports interface) | interface <- interfaces],
       indexOffers = unitOffers primPackage interfaces (Map.map (\found -> (offerDecl found, offerNames found)) offeredValues)
     }
@@ -791,11 +790,6 @@ interfaceIndex primPackage interfaces =
     numbered = zip [0 ..] interfaces
     offeredValues = Map.unionsWith joinOffers [Map.fromList [(valName declaration, offer number declaration) | DeclVal declaration <- programDecls interface] | (number, interface) <- numbered]
     offer number declaration = Offer declaration (exprValueNames (valBody declaration)) [number]
-    -- The inliner puts the body of a constructor wrapper and of a
-    -- dictionary application at each use, also in a rule. Without the
-    -- body, the left-hand side keeps the name of the value, and then it
-    -- does not match a call that has the body.
-    expanded name = isConstructorWrapperName name || maybe False (isDictionaryApplication . offerDecl) (Map.lookup name offeredValues)
     -- The first interface gives the declaration.
     joinOffers first later = first {offerSources = offerSources first <> offerSources later}
 
@@ -874,15 +868,12 @@ graftWith index limit earlier program =
     exported name = maybe False ((== Pub) . valVis . offerDecl) (offered name)
     reached = Set.toList (foldMap startNames (programDecls program))
     -- The rules of the program are the rules of the module and the rules
-    -- of the earlier grafts. Only the head of a rule and the values of its
-    -- right-hand side start a graft. A match only compares the other
-    -- values of the left-hand side, so it needs no body of them. With
-    -- these values, a call of 'length' of @text@ would bring the bodies of
-    -- @intersperse@ and @replicate@ into each module.
+    -- of the earlier grafts. Only the head of a rule and its start names
+    -- start a graft, see 'ruleStartNames'.
     startNames decl =
       case decl of
         DeclVal declaration | Set.member (valName declaration) fromInterfaces -> Set.empty
-        DeclRule rule -> foldMap Set.singleton (ruleHeadName rule) <> exprValueNames (ruleRhs rule)
+        DeclRule rule -> foldMap Set.singleton (ruleHeadName rule) <> ruleStartNames (indexOffered index) rule
         _ -> declValueNames decl
     -- The values that come in, and the heads that a rule may have. A head
     -- is a name the program itself uses, a value that came in with an
@@ -1042,6 +1033,23 @@ removeValues env removed program = restrictProgramWith env keep program
         DeclVal declaration -> Set.member (valName declaration) reachable
         DeclRule rule -> keepsRule rule
         _ -> True
+
+-- | The values that a rule brings into a graft, other than its head.
+--
+-- The rewrite makes calls of the values that the right-hand side names.
+-- Most values of the left-hand side do not come in, because a match only
+-- compares their names. With all of them, a call of 'length' of @text@
+-- would bring the bodies of @intersperse@ and @replicate@ into each
+-- module.
+--
+-- The inliner puts the body of a constructor wrapper and of a dictionary
+-- application at each use, also in a rule. Without the body, the
+-- left-hand side keeps the name of the value. Then it does not match a
+-- call that has the body. Thus these values come in.
+ruleStartNames :: Map.Map Name Offer -> RuleDecl -> Set Name
+ruleStartNames offers rule = exprValueNames (ruleRhs rule) <> Set.filter expanded (exprValueNames (ruleLhs rule))
+  where
+    expanded name = isConstructorWrapperName name || maybe False (isDictionaryApplication . offerDecl) (Map.lookup name offers)
 
 -- | The value names that a declaration names.
 declValueNames :: Decl -> Set Name
