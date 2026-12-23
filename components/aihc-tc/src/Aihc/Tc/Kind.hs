@@ -28,6 +28,7 @@ module Aihc.Tc.Kind
     patSynSigToScheme,
     hasWildcardType,
     hasExtraConstraintsWildcard,
+    isWildcardContext,
     flattenSurfaceContext,
     splitSigma,
     explicitForallNames,
@@ -57,6 +58,7 @@ module Aihc.Tc.Kind
     unifyKindsAt,
     surfaceTypeSpan,
     zonkKind,
+    zonkKinds,
     kindNeedsZonkIn,
     anyKindNeedsZonkIn,
     expandTcTypeSynonyms,
@@ -71,7 +73,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, normalizeFamilyPred, occursOutsideFamilies, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reclassifyIrreduciblePred, reduceTypeFamilies, isTypeFamilyTyCon)
 import Aihc.Tc.Syntax
   ( ArrowKind (..),
     BuiltinCon (..),
@@ -228,6 +230,15 @@ hasExtraConstraintsWildcard :: Type -> Bool
 hasExtraConstraintsWildcard ty =
   let (_, context, _) = splitSigma ty
    in any isWildcardItem (flattenSurfaceContext context)
+
+-- | Whether a context is the one wildcard @_@ or @(_)@. A standalone
+-- deriving declaration with this context gets the inferred context, as a
+-- deriving clause gets it. GHC permits only this one wildcard there.
+isWildcardContext :: [Type] -> Bool
+isWildcardContext context =
+  case context of
+    [item] -> isWildcardItem item
+    _ -> False
 
 isWildcardItem :: Type -> Bool
 isWildcardItem ty =
@@ -1185,7 +1196,12 @@ captureAvoidingPred avoid substitution predicate =
     ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM go classKindArguments <*> mapM go arguments
     EqPred left right -> EqPred <$> go left <*> go right
     IParamPred name payload -> IParamPred name <$> go payload
-    IrredPred constraint -> IrredPred <$> go constraint
+    -- The substitution can give the constraint a class as its head. The
+    -- synonym @type Optic c s t a b = forall arr. (c arr) => Optic_ arr s t
+    -- a b@ of @linear-base@ is an example: @Optic Profunctor s t a b@ has
+    -- the constraint @Profunctor arr@. The constraint is then a class
+    -- predicate, as the same constraint in a written type.
+    IrredPred constraint -> reclassifyIrreduciblePred . IrredPred =<< go constraint
     QuantifiedPred variables antecedents consequent -> do
       (binders, inner) <-
         foldM
@@ -2143,6 +2159,17 @@ zonkKind kind = do
   kinds <- getKinds
   if kindNeedsZonkIn kinds state kind then rebuildZonkedKind kind else pure kind
 
+-- | Zonk each kind of a list. The result shares the longest end of the
+-- list that does not change.
+zonkKinds :: [TcType] -> TcM [TcType]
+zonkKinds list =
+  case list of
+    [] -> pure list
+    kind : rest -> do
+      kind' <- zonkKind kind
+      rest' <- zonkKinds rest
+      pure $! if sameObject kind kind' && sameObject rest rest' then list else kind' : rest'
+
 -- | Whether 'rebuildZonkedKind' would change anything in a kind: a solved
 -- meta-variable, a type synonym to expand, or an application that
 -- 'mkAppTy' normalises. The two walk the same shapes.
@@ -2215,6 +2242,9 @@ synonymKindSubstitution maybeScheme params arguments =
       pure (foldl add Map.empty (zip paramKinds argumentKinds))
     _ -> pure Map.empty
 
+-- | Zonk a kind that needs a zonk, see 'kindNeedsZonkIn'. A part that
+-- does not change stays the same object, but an application and a qualified
+-- kind are always new objects.
 rebuildZonkedKind :: TcType -> TcM TcType
 rebuildZonkedKind kind =
   case kind of
@@ -2235,31 +2265,39 @@ rebuildZonkedKind kind =
               pure zonked
             else pure solved
     TcTyVar tyVar -> do
-      kind' <- rebuildZonkedKind (tvKind tyVar)
-      pure (TcTyVar (setTyVarKind kind' tyVar))
+      tyVar' <- zonkVariable tyVar
+      pure $! if sameObject tyVar tyVar' then kind else TcTyVar tyVar'
     TcTyConApp tyCon kindArguments arguments -> do
-      let tyCon' = tyCon
-      maybeSynonym <- lookupKindSynonym tyCon'
+      maybeSynonym <- lookupKindSynonym tyCon
       case maybeSynonym of
         Just synonym
           | Just {} <- tsiBody synonym,
             length arguments >= length (tsiParams synonym) ->
-              rebuildZonkedKind =<< expandTcTypeSynonyms Set.empty (TcTyConApp tyCon' kindArguments arguments)
-        _ -> TcTyConApp tyCon' <$> mapM rebuildZonkedKind kindArguments <*> mapM rebuildZonkedKind arguments
-    TcKindedTyCon tyCon kindArguments -> TcKindedTyCon tyCon <$> mapM rebuildZonkedKind kindArguments
-    TcFunTy argument result -> TcFunTy <$> rebuildZonkedKind argument <*> rebuildZonkedKind result
+              rebuildZonkedKind =<< expandTcTypeSynonyms Set.empty kind
+        _ -> do
+          kindArguments' <- rebuildZonkedKinds kindArguments
+          arguments' <- rebuildZonkedKinds arguments
+          pure $! if sameObject kindArguments kindArguments' && sameObject arguments arguments' then kind else TcTyConApp tyCon kindArguments' arguments'
+    TcFunTy argument result -> do
+      argument' <- rebuildZonkedKind argument
+      result' <- rebuildZonkedKind result
+      pure $! if sameObject argument argument' && sameObject result result' then kind else TcFunTy argument' result'
     TcForAllTy tyVar body -> do
-      kind' <- rebuildZonkedKind (tvKind tyVar)
-      TcForAllTy (setTyVarKind kind' tyVar) <$> rebuildZonkedKind body
+      tyVar' <- zonkVariable tyVar
+      body' <- rebuildZonkedKind body
+      pure $! if sameObject tyVar tyVar' && sameObject body body' then kind else TcForAllTy tyVar' body'
     TcQualTy predicates body -> TcQualTy <$> mapM zonkKindPred predicates <*> rebuildZonkedKind body
     -- A solved meta-variable can make the function a type constructor:
     -- @f b@ with @f := []@ becomes @[b]@. 'mkAppTy' gives the same form as
     -- a kind that has the constructor from the start.
-    TcAppTy function argument -> mkAppTy <$> rebuildZonkedKind function <*> rebuildZonkedKind argument
+    TcAppTy function argument -> do
+      function' <- rebuildZonkedKind function
+      argument' <- rebuildZonkedKind argument
+      pure $! mkAppTy function' argument'
   where
     zonkKindPred predicate =
       case predicate of
-        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM rebuildZonkedKind classKindArguments <*> mapM rebuildZonkedKind arguments
+        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> rebuildZonkedKinds classKindArguments <*> rebuildZonkedKinds arguments
         EqPred left right -> EqPred <$> rebuildZonkedKind left <*> rebuildZonkedKind right
         IParamPred name payload -> IParamPred name <$> rebuildZonkedKind payload
         IrredPred constraint -> IrredPred <$> rebuildZonkedKind constraint
@@ -2268,7 +2306,19 @@ rebuildZonkedKind kind =
             <$> mapM zonkVariable variables
             <*> mapM zonkKindPred antecedents
             <*> zonkKindPred consequent
-    zonkVariable variable = setTyVarKind <$> rebuildZonkedKind (tvKind variable) <*> pure variable
+    zonkVariable variable = do
+      kind' <- rebuildZonkedKind (tvKind variable)
+      pure $! if sameObject kind' (tvKind variable) then variable else setTyVarKind kind' variable
+
+-- | Zonk each kind of a list. See 'zonkKinds'.
+rebuildZonkedKinds :: [TcType] -> TcM [TcType]
+rebuildZonkedKinds list =
+  case list of
+    [] -> pure list
+    kind : rest -> do
+      kind' <- rebuildZonkedKind kind
+      rest' <- rebuildZonkedKinds rest
+      pure $! if sameObject kind kind' && sameObject rest rest' then list else kind' : rest'
 
 -- | The synonym declaration of a type constructor in a kind, if it has one.
 --

@@ -57,6 +57,7 @@ module Aihc.Fc.Interface
     restrictInterface,
     InterfacePart (..),
     interfaceParts,
+    interfaceFactNames,
     InterfaceIndex,
     interfaceIndex,
     indexOffers,
@@ -76,7 +77,7 @@ import Aihc.Fc.Rules (ruleHeadName)
 import Aihc.Fc.Simplify (isDictionaryType, isDictionaryValueBody, isInlinable, isTrivial)
 import Aihc.Fc.Size (exprSize)
 import Aihc.Fc.Syntax
-import Aihc.Fc.TypeOf (TypeEnv (..), typeEnvFromProgram, typeEnvFromPrograms)
+import Aihc.Fc.TypeOf (TypeEnv (..), exprType, typeEnvFromProgram, typeEnvFromPrograms)
 import Aihc.Fc.Views (exprValueNames)
 import Aihc.Fc.Wired (passTypeNames)
 import Aihc.Resolve (PackageId)
@@ -88,6 +89,7 @@ import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
+import Data.Text qualified as T
 
 -- | What a module offers. Every limit is on the module itself: an
 -- interface is the same whatever reads it.
@@ -265,10 +267,32 @@ requestsCopy declaration =
 -- value as a root, and the object of the module defines its symbol.
 exposeInterfaceHelpers :: PackageId -> InterfacePolicy -> Program -> Program
 exposeInterfaceHelpers primPackage policy program =
-  program {programDecls = map expose (programDecls program)}
+  program {programDecls = concatMap expose (programDecls program)}
   where
-    env = typeEnvFromProgram primPackage program
-    values = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- programDecls program]
+    env = typeEnvFromProgram primPackage split
+    -- Each value takes its messages out of its body. Only a value that a
+    -- consumer copies keeps this form. See 'nameMessages'.
+    named =
+      let env0 = typeEnvFromProgram primPackage program
+       in Map.fromList
+            [ (valName declaration, result)
+            | DeclVal declaration <- programDecls program,
+              copiesValue Set.empty declaration,
+              let result = nameMessages env0 declaration,
+              not (null (snd result))
+            ]
+    split =
+      program
+        { programDecls =
+            [ decl'
+            | decl <- programDecls program,
+              decl' <- case decl of
+                DeclVal declaration
+                  | Just (declaration', messages) <- Map.lookup (valName declaration) named -> map DeclVal (declaration' : messages)
+                _ -> [decl]
+            ]
+        }
+    values = Map.fromList [(valName declaration, maybe declaration fst (Map.lookup (valName declaration) named)) | DeclVal declaration <- programDecls program]
     privateConstructors = Set.fromList [conName constructor | DeclType declaration <- programDecls program, constructor <- typeCons declaration, conVis constructor == Private]
     bodySize declaration = exprSize env (valBody declaration)
     -- A private constructor does not refuse a copy here: the step makes
@@ -312,25 +336,97 @@ exposeInterfaceHelpers primPackage policy program =
     -- The bodies that a consumer can copy: each value that the interface
     -- offers when it is public, and each private value that such a body
     -- brings.
-    copiedBodies =
-      [ valBody declaration
+    copiedValues =
+      [ declaration
       | declaration <- Map.elems values,
         if valVis declaration == Pub || Set.member (valName declaration) exposed
           then offered declaration
           else Set.member (valName declaration) visited
       ]
     exposedConstructors =
-      Set.intersection privateConstructors (foldMap exprReferences copiedBodies)
+      Set.intersection privateConstructors (foldMap (exprReferences . valBody) copiedValues)
+    copiedNames = Set.fromList (map valName copiedValues)
     expose decl =
       case decl of
-        DeclVal declaration | Set.member (valName declaration) exposed -> DeclVal declaration {valVis = Pub}
+        DeclVal declaration
+          | Set.member name copiedNames,
+            Just (declaration', messages) <- Map.lookup name named ->
+              DeclVal (exposeValue declaration') : map DeclVal messages
+          | otherwise -> [DeclVal (exposeValue declaration)]
+          where
+            name = valName declaration
         DeclType declaration
           | any ((`Set.member` exposedConstructors) . conName) (typeCons declaration) ->
-              DeclType declaration {typeCons = map exposeConstructor (typeCons declaration)}
-        _ -> decl
+              [DeclType declaration {typeCons = map exposeConstructor (typeCons declaration)}]
+        _ -> [decl]
+    exposeValue declaration
+      | Set.member (valName declaration) exposed = declaration {valVis = Pub}
+      | otherwise = declaration
     exposeConstructor constructor
       | Set.member (conName constructor) exposedConstructors = constructor {conVis = Pub}
       | otherwise = constructor
+
+-- | Take the messages of the run-time errors out of the body of a value.
+--
+-- A match that can fail calls a function such as @patError@ with a string
+-- that has the line numbers of the match. In a body that a consumer
+-- copies, a new line above the match would change the interface, and each
+-- consumer would compile again. Thus each such call becomes a public
+-- value of the module, and the body names the value:
+--
+-- > f$fail1 :: forall a. a = \@a -> patError @a "File.hs:(3,1)-(4,9)|function f"#
+--
+-- The interface gives only the name and the type of the value. The number
+-- counts the messages of one body, so a change of another value does not
+-- change the name. The type shows that the value diverges, see
+-- "Aihc.Fc.Diverge".
+nameMessages :: TypeEnv -> ValDecl -> (ValDecl, [ValDecl])
+nameMessages env declaration =
+  (declaration {valBody = body}, reverse messages)
+  where
+    (messages, body) = go [] (valBody declaration)
+    go found expr =
+      case expr of
+        ExApp (ExTyApp callee@(ExVar function) result) message@(ExLit (LitAddr _ _) _)
+          | Just (TyForAll binder (TyFun _ _ _ (TyVar variable))) <- exprType env (ExVar function),
+            variable == binderName binder ->
+              let name = messageName (length found + 1)
+                  value =
+                    ValDecl
+                      { valVis = Pub,
+                        valName = name,
+                        valType = TyForAll binder (TyVar variable),
+                        valBody = ExTyLam binder (ExApp (ExTyApp callee (TyVar variable)) message),
+                        valInline = InlineNever NeverActive
+                      }
+               in (value : found, ExTyApp (ExVar name) result)
+        ExVar {} -> (found, expr)
+        ExLit {} -> (found, expr)
+        ExCoercion {} -> (found, expr)
+        ExApp function argument ->
+          let (found1, function') = go found function
+              (found2, argument') = go found1 argument
+           in (found2, ExApp function' argument')
+        ExTyApp function ty -> (`ExTyApp` ty) <$> go found function
+        ExLam binder inner -> ExLam binder <$> go found inner
+        ExTyLam binder inner -> ExTyLam binder <$> go found inner
+        ExLet bind inner ->
+          let (found1, bind') = goBind found bind
+           in ExLet bind' <$> go found1 inner
+        ExRec binds inner ->
+          let (found1, binds') = List.mapAccumL goBind found binds
+           in ExRec binds' <$> go found1 inner
+        ExCase scrutinee binder alternatives ->
+          let (found1, scrutinee') = go found scrutinee
+           in ExCase scrutinee' binder <$> List.mapAccumL goAlternative found1 alternatives
+        ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> go found scrutinee
+        ExCast inner coercion -> (`ExCast` coercion) <$> go found inner
+        ExForeignCall call types arguments -> ExForeignCall call types <$> List.mapAccumL go found arguments
+    goBind found bind = (\rhs -> bind {bindRhs = rhs}) <$> go found (bindRhs bind)
+    goAlternative found alternative = (\rhs -> alternative {altRhs = rhs}) <$> go found (altRhs alternative)
+    messageName number =
+      let name = valName declaration
+       in name {nameText = nameText name <> "$fail" <> T.pack (show number)}
 
 -- | Whether a value is a dictionary constructor application.
 --
@@ -604,12 +700,20 @@ withValueTypes :: [Decl] -> Imports -> Imports
 withValueTypes decls imports =
   imports {importHeaders = Map.union (Map.fromList [(valName declaration, valType declaration) | DeclVal declaration <- decls]) (importHeaders imports)}
 
+-- | The names for which an interface has facts: its imports, and the types
+-- of the values that it offers.
+interfaceFactNames :: Program -> Set Name
+interfaceFactNames program = importedNames (withValueTypes (programDecls program) (programImports program))
+
 -- | One part of an interface, for a digest.
 data InterfacePart = InterfacePart
   { -- | The part is in the restricted interface only when one of these
     -- names is in the reach, or always when there is no list. See
     -- 'restrictInterface'.
     partTriggers :: !(Maybe [Name]),
+    -- | Whether the part holds the facts of its one trigger. Each
+    -- interface whose bodies name the trigger has such a part.
+    partIsFact :: !Bool,
     -- | A program with one declaration, or with the facts of one name.
     partProgram :: Program
   }
@@ -623,12 +727,12 @@ data InterfacePart = InterfacePart
 -- the unit never saw the name of the equation.
 interfaceParts :: Program -> [InterfacePart]
 interfaceParts program =
-  [InterfacePart (declTriggers decl) (Program emptyImports [decl] Map.empty) | decl <- programDecls program]
-    <> [factsPart (name : equationNames axiom) name | (name, axiom) <- Map.toAscList (importAxioms imports)]
-    <> [factsPart [name] name | name <- Set.toAscList (importedNames imports), Map.notMember name (importAxioms imports)]
+  [InterfacePart (declTriggers decl) False (Program emptyImports [decl] Map.empty) | decl <- programDecls program]
+    <> [factsPart (name : equationNames axiom) False name | (name, axiom) <- Map.toAscList (importAxioms imports)]
+    <> [factsPart [name] True name | name <- Set.toAscList (importedNames imports), Map.notMember name (importAxioms imports)]
   where
     imports = withValueTypes (programDecls program) (programImports program)
-    factsPart triggers name = InterfacePart (Just triggers) (Program (restrictImports (Set.singleton name) imports) [] Map.empty)
+    factsPart triggers isFact name = InterfacePart (Just triggers) isFact (Program (restrictImports (Set.singleton name) imports) [] Map.empty)
 
 -- | The interfaces that a unit reads, in a form that each module of the
 -- unit can search. A unit builds this index one time. Each graft then

@@ -259,6 +259,7 @@ runFrontend options = do
             compileCodeModel = Wasm.Static,
             compileHeaderDirectory = headerDirectory,
             compileHsc2hs = hsc2hs,
+            compilePackagePatches = True,
             compileVerbose = when (frontendVerbose options) . hPutStrLn stderr,
             compilePrintTimings = Nothing,
             compileTimingReport = Nothing,
@@ -358,6 +359,7 @@ runPackage options isFlat config jobs headerDirectory dependencies root = do
             planDescription = gpd,
             planOrigin = PlanLocal,
             planRevision = Nothing,
+            planPatchDigest = Nothing,
             planFlags = mkFlagAssignment [],
             planSubLibraries = Set.empty,
             planDependencyPlans = [],
@@ -381,7 +383,7 @@ runPackage options isFlat config jobs headerDirectory dependencies root = do
       directory <- runConfigureScript config scratch inputs
       (configured, cInfo) <- configurePackage root name inputs directory
       preprocessPackage config versions root scratch [] (inputConfigureScript inputs) [] "" cInfo configured
-    let preprocessed = length (filter (isJust . HackageCabal.fileInfoPreprocessor) (inputSources inputs))
+    preprocessed <- length . filter (isJust . HackageCabal.fileInfoPreprocessor) <$> inputSources inputs
     reportPhase "preprocess" preprocessTime (show preprocessed <> " " <> plural preprocessed "file")
     let loader = excerptSourceLoader headerDirectory root versions files
     -- Parse: every module, in parallel, forced to the last leaf.

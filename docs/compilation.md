@@ -591,7 +591,7 @@ Cross-module Haskell values use `eval` and `apply`. Constructor tests inspect co
 
 A saturated call of an imported value is a direct call of the public entry of that value. The declared type of the value gives the entry: one parameter group for each arrow after the quantifiers, and the result after the last arrow. The module that declares the value and each module that imports it calculate the same entry from the type. Thus no module needs more facts from another module. The name of the entry contains the runtime layouts of its parameters and its result. If two modules do not agree on the layouts, the link fails.
 
-The module that declares a public value exports its public entry. If the code of the value has the shape of the entry, the entry is that code. If not, the module emits a wrapper that evaluates the value and applies it to the arguments. A partial application of an imported value still uses `eval` and `apply`.
+The module that declares a public value exports its public entry. If the code of the value has the shape of the entry, the entry is that code. If not, the module emits a wrapper that evaluates the value and applies it to the arguments. A partial application of an imported value uses `eval` and `apply`. A closure of the public entry is not correct there, because the code of the value can do work between its arguments, and the partial application shares that work.
 
 The object does not need constructor, primitive, reachability, defined-symbol, or required-symbol metadata in a separate file.
 
@@ -640,6 +640,8 @@ Foreign libraries and linker options come from package configuration. They do no
 ## Library archives
 
 After all module objects exist, compile C sources from the Cabal `c-sources` field, and C++ sources from the `cxx-sources` field with the `cxx-options` of the package. Put the module objects and the C and C++ objects in `lib/lib{pkg_name}.a`. Create the native archive symbol index.
+
+The key of the archive of a local package has the digest of each file that these sources include. The C compiler lists the files with `-MM`. The build keeps the list in `foreign-headers.hash`, so a build with no change does not start the C compiler. The splice key of the package has the same digest.
 
 A package with `cxx-sources` records in its manifest that its objects need the C++ standard library. An executable that links such a package, directly or through a link bundle, links that library: `libc++` on macOS and `libstdc++` on Linux, the way GHC's virtual `system-cxx-std-lib` package does. The WASI sysroot of the `wasm32-wasip3` target supplies libc only, so a package with C++ sources is refused there; `text` is the one package that needs this, and the target turns its `simdutf` flag off instead (see `targetFlagOverrides` in `Aihc.Hackage.Cabal`), so it validates UTF-8 with its C and Haskell routines. The same override turns the `pure-haskell` flag of `text` on, because its remaining C routines take character counts as `size_t`, which is narrower than an `Int` on `wasm32`.
 

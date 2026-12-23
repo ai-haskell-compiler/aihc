@@ -95,6 +95,11 @@ extra-source-files:
   test/Test/Fixtures/build/splice-own-library/app/Main.hs
   test/Test/Fixtures/build/splice-own-library/splice-own-library.cabal
   test/Test/Fixtures/build/splice-own-library/src/Answer.hs
+  test/Test/Fixtures/build/splice-reexported-module/quoter/quoter.cabal
+  test/Test/Fixtures/build/splice-reexported-module/quoter/src/Quoter/Number.hs
+  test/Test/Fixtures/build/splice-reexported-module/user/app/Main.hs
+  test/Test/Fixtures/build/splice-reexported-module/user/numbers/Numbers.hs
+  test/Test/Fixtures/build/splice-reexported-module/user/user.cabal
   test/Test/Fixtures/build/stm-deadlock/app/Main.hs
   test/Test/Fixtures/build/stm-deadlock/stm-deadlock.cabal
   test/Test/Fixtures/build/stm-descriptor-wake/app/Main.hs
@@ -276,6 +281,7 @@ library
     Aihc.Fc
     Aihc.Fc.Arity
     Aihc.Fc.Binary
+    Aihc.Fc.ByteBuffer
     Aihc.Fc.CallPattern
     Aihc.Fc.Canonical
     Aihc.Fc.ConstantLift
@@ -618,6 +624,7 @@ library package-plan
 
   other-modules:
     Aihc.PackagePlan.EmbeddedCoreLibs
+    Aihc.PackagePlan.Patch
 
   hs-source-dirs: libs/package-plan/src
   build-depends:

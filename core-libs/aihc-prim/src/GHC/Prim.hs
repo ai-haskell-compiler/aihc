@@ -185,6 +185,7 @@ module GHC.Prim
     tryTakeMVar#,
     tryPutMVar#,
     tryReadMVar#,
+    fetchAddWordAddr#,
     fetchAddIntArray#,
     fetchSubIntArray#,
     fetchAndIntArray#,
@@ -1669,6 +1670,8 @@ foreign import prim indexWord64OffAddr# :: Addr# -> Int# -> Word64#
 foreign import prim sizeofArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). Array# a -> Int#
 
 foreign import prim sizeofMutableArray# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)) d. MutableArray# d a -> Int#
+
+foreign import prim fetchAddWordAddr# :: Addr# -> Word# -> State# d -> (# State# d, Word# #)
 
 foreign import prim fetchAddIntArray# :: MutableByteArray# d -> Int# -> Int# -> State# d -> (# State# d, Int# #)
 

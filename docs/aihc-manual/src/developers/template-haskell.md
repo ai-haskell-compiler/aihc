@@ -144,6 +144,26 @@ Execution is deterministic.
 Thus, the compiler can keep the result of a splice in a cache.
 The key is the base image, the code of the splice, and the replies of the host.
 
+## Changes that run a splice again
+
+A splice runs the code of the modules below its module.
+The type of a function does not show a change of its body.
+Thus, the resolve stamp and the type stamp of a unit with a splice have the input `code:below`.
+This input is the digest of the code of all modules below the unit.
+It has the sources of the modules of the package and of the local packages.
+It also has the C code of the local packages, and the names of the store entries of the other packages.
+
+A change of a comment below the unit also changes `code:below`, so the splices of the unit run again.
+If their results are the same, the units above are reused as before.
+
+A splice can also read a file.
+Thus, the two stamps have the input `file:PATH` for each file that a splice of the unit gave to `addDependentFile`.
+This input is the digest of the file.
+A relative path starts at the directory of the package.
+An absent file and a directory have no digest.
+Thus, the splices run again when the file is added or removed, but a change in a directory does not run them again.
+If a splice reads a file and does not call `addDependentFile`, a change of the file does not run the splice again.
+
 ## Two platforms
 
 Splice code runs on `wasm32`.

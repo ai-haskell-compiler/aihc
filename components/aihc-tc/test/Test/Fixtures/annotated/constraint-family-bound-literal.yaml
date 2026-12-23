@@ -38,8 +38,18 @@ annotated:
   type family TypeError a where
               └─ type: ErrorMessage → b
 - |-
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, KindSignatures, StandaloneKindSignatures #-}
+  module GHC.TypeNats where
+  import GHC.Prim.Natural (Natural)
+  import GHC.Types (Constraint)
+  type KnownNat :: Natural -> Constraint
+  class KnownNat n where
+  └─ class methods: natSing ∷ ∀ n. (KnownNat n) ⇒ Natural
+    natSing :: Natural
+- |-
   {-# LANGUAGE AllowAmbiguousTypes, ConstraintKinds, DataKinds, KindSignatures, ScopedTypeVariables, StandaloneKindSignatures, TypeApplications, TypeFamilies, TypeOperators, UndecidableInstances #-}
   module Test where
+  import GHC.TypeNats (KnownNat (..))
   import Data.Type.Bool (If)
   import Data.Type.Ord (Compare, OrdCond)
   import GHC.Prim.Natural (Natural)
@@ -48,10 +58,6 @@ annotated:
   data Word64 = W64
        │        └─ type: Word64
        └─ type: Type
-  type KnownNat :: Natural -> Constraint
-  class KnownNat n where
-  └─ class methods: natSing ∷ ∀ n. (KnownNat n) ⇒ Natural
-    natSing :: Natural
   type family NatNumMaxBound ty :: Natural
               └─ type: Type → GHC.Prim.Natural.Natural
   type instance NatNumMaxBound Word64 = 18446744073709551615
@@ -63,7 +69,7 @@ annotated:
     NatWithinBound ty n = If (NatInBoundOf ty n) (() ~ ()) (TypeError ('Text "Natural " ':<>: 'ShowType n ':<>: 'Text " is out of bounds for " ':<>: 'ShowType ty))
   natValWord64 :: forall n. (KnownNat n, NatWithinBound Word64 n) => Word64
   natValWord64 = W64
-  └─ type: ∀ n. (KnownNat n, NatWithinBound Word64 n) ⇒ Word64
+  └─ type: ∀ n. (GHC.TypeNats.KnownNat n, NatWithinBound Word64 n) ⇒ Word64
   three :: Word64
   three = natValWord64 @3
   │       └─ type: Word64; type-args: 3; evidence: knownliteral @3 3, equality @() @()
@@ -111,17 +117,23 @@ modules:
   type TypeError :: forall b. ErrorMessage -> b
   type family TypeError a where
 - |
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, KindSignatures, StandaloneKindSignatures #-}
+  module GHC.TypeNats where
+  import GHC.Prim.Natural (Natural)
+  import GHC.Types (Constraint)
+  type KnownNat :: Natural -> Constraint
+  class KnownNat n where
+    natSing :: Natural
+- |
   {-# LANGUAGE AllowAmbiguousTypes, ConstraintKinds, DataKinds, KindSignatures, ScopedTypeVariables, StandaloneKindSignatures, TypeApplications, TypeFamilies, TypeOperators, UndecidableInstances #-}
   module Test where
+  import GHC.TypeNats (KnownNat (..))
   import Data.Type.Bool (If)
   import Data.Type.Ord (Compare, OrdCond)
   import GHC.Prim.Natural (Natural)
   import GHC.TypeError (ErrorMessage (..), TypeError)
   import GHC.Types (Bool (..), Constraint)
   data Word64 = W64
-  type KnownNat :: Natural -> Constraint
-  class KnownNat n where
-    natSing :: Natural
   type family NatNumMaxBound ty :: Natural
   type instance NatNumMaxBound Word64 = 18446744073709551615
   type family NatInBoundOf ty (n :: Natural) :: Bool where

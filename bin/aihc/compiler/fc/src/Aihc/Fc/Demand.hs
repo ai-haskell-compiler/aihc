@@ -102,9 +102,8 @@ module Aihc.Fc.Demand
   )
 where
 
-import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
-import Aihc.Fc.Size (isLiftedType, isStrictBinder)
+import Aihc.Fc.Size (isLiftedRepresentation, isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, coercionEndpoints, exprType, extendBinder, extendBinders, foreignArgumentTypes, lookupHeaderType, reduceType, reducedTypeHead, repOf, substType, typeEnvFromProgram, viewForAll, viewForAllUnreduced, viewFun)
@@ -220,7 +219,7 @@ demandProgram primPackage rewrites program =
       -- not tidy the program again.
       if strictLets == 0 && strictArguments == 0
         then (program, report)
-        else (tidyProgram (addTupleImports program {programDecls = decls}), report)
+        else (tidyProgram program {programDecls = decls}, report)
 
 -- * Signatures
 
@@ -987,7 +986,17 @@ demandExpr env ty expr =
     ExForeignCall call tys arguments -> do
       results <- traverse (demandExpr env Nothing) arguments
       let argumentTypes = foreignArgumentTypes (envTypes env) (foreignCallType call)
-          strict = mconcat [set | ((_, set), argumentType) <- zip results argumentTypes, isUnliftedType (envTypes env) argumentType]
+          strict
+            | evaluatesCoerced = foldMap snd results
+            | otherwise = mconcat [set | ((_, set), argumentType) <- zip results argumentTypes, isUnliftedType (envTypes env) argumentType]
+          -- An @unsafeCoerce#@ to a lifted type evaluates its argument,
+          -- but the declared type of the argument has any representation.
+          evaluatesCoerced
+            | foreignCallConvention call == Prim,
+              nameText (foreignCallName call) == "unsafeCoerce#",
+              _ : targetRep : _ <- tys =
+                isLiftedRepresentation (envTypes env) targetRep
+            | otherwise = False
       pure (ExForeignCall call tys (map fst results), strict)
 
 -- | What every branch evaluates. No branch evaluates nothing.

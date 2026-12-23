@@ -11,6 +11,7 @@
 -- and the improvement rules. A new rule of a family goes into its record.
 module Aihc.Tc.TypeLitFamily
   ( typeLitFamilyModules,
+    typeLitClassModules,
     TypeLitValue (..),
     BuiltinFamily (..),
     ArgumentView (..),
@@ -34,6 +35,13 @@ import Data.Text qualified as T
 -- module name of GHC's @ghc-internal@.
 typeLitFamilyModules :: [Text]
 typeLitFamilyModules = ["GHC.TypeNats", "GHC.TypeLits", "Data.Type.Ord", "GHC.Internal.Data.Type.Ord"]
+
+-- | The modules that declare the classes of the type-level literals:
+-- @KnownNat@, @KnownSymbol@ and @KnownChar@. A class of one of these names
+-- declared anywhere else is an ordinary class. Like the families, these
+-- carry no package.
+typeLitClassModules :: [Text]
+typeLitClassModules = ["GHC.TypeNats", "GHC.TypeLits"]
 
 -- | What a built-in family application reduces to.
 data TypeLitValue

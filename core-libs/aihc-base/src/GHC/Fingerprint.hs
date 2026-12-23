@@ -14,16 +14,19 @@ module GHC.Fingerprint
     fingerprintData,
     fingerprintString,
     fingerprintFingerprints,
+    getFileHash,
   )
 where
 
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.Char (ord)
+import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peekByteOff)
 import GHC.Fingerprint.Type (Fingerprint (..))
 import GHC.List (foldl')
 import GHC.Word (Word64, Word8)
+import System.IO (IOMode (..), hGetBuf, withBinaryFile)
 import Prelude hiding (foldl')
 
 -- | The fingerprint GHC uses as a unit for combining. It is not the
@@ -37,7 +40,26 @@ fingerprintString = foldl' mixChar start
 
 -- | The fingerprint of a block of memory.
 fingerprintData :: Ptr Word8 -> Int -> IO Fingerprint
-fingerprintData address size = go start 0
+fingerprintData = mixData start
+
+-- | The fingerprint of the content of a file. It is equal to the fingerprint
+-- of a block of memory with the same bytes.
+getFileHash :: FilePath -> IO Fingerprint
+getFileHash path =
+  withBinaryFile path ReadMode $ \handle ->
+    allocaBytes chunkSize $ \buffer ->
+      let go accumulator = do
+            count <- hGetBuf handle buffer chunkSize
+            if count == 0
+              then pure accumulator
+              else mixData accumulator buffer count >>= go
+       in go start
+  where
+    chunkSize = 4096
+
+-- | Add the bytes of a block of memory to a fingerprint.
+mixData :: Fingerprint -> Ptr Word8 -> Int -> IO Fingerprint
+mixData initial address size = go initial 0
   where
     go accumulator offset =
       if offset >= size

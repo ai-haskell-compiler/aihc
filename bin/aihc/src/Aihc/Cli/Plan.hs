@@ -75,7 +75,8 @@ planPackageRows options = do
           planUpdatePackages = planCommandUpdatePackages options,
           planCoreLibs = planCommandCoreLibs options,
           planAllowKnownBad = planCommandAllowKnownBad options,
-          planKeepIncompatible = planCommandKeepIncompatible options
+          planKeepIncompatible = planCommandKeepIncompatible options,
+          planPackagePatches = planCommandPackagePatches options
         }
       (cabalPlatformForTarget (planCommandTarget options))
       project

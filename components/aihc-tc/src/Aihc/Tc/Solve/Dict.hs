@@ -19,6 +19,7 @@ module Aihc.Tc.Solve.Dict
     classFieldTypes,
     mostSpecificInstances,
     matchInstanceKinds,
+    typeLitClassSort,
   )
 where
 
@@ -38,7 +39,7 @@ import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindCon
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
-import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassClosure, superClassFuel)
+import Aihc.Tc.Solve.FunDep (improveFromGivens, improveFunDeps, improveSuperClassEqualities, superClassClosure, superClassFuel)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchKinds)
 import Aihc.Tc.Types
@@ -383,47 +384,55 @@ solveNormalizedDictWith kindContext visited givens ct
       coercibleClass <- isCoercibleClass className
       withDictClass <- (className ==) <$> wiredTyConIdentity tcWiringWithDictTyCon
       hasFieldClass <- (`isHasFieldClass` className) <$> getWiring
+      literalSort <- (`typeLitClassSort` className) <$> getWiring
       givenEvidence <- givenDict (ctPred ct : visited) givens' className args'
       case givenEvidence of
         Just evidence -> do
           bindEvidence (ctEvVar ct) evidence
           pure DictSolved
-        Nothing ->
-          case (tyConName className, args') of
-            (_, [constraintType, methodType]) | withDictClass -> tryWithDict className constraintType methodType
-            (_, [left, right]) | coercibleClass -> do
-              info <- lookupClass className
-              solved <- case info of
-                Just classInfo
-                  | null (ciMethods classInfo),
-                    null (ciSuperClassTypes classInfo) -> do
-                      -- A Coercible superclass of a given is a given
-                      -- too: @class Coercible a (Old a) => Newtype a@
-                      -- gives @Coercible (Old a) a@ by symmetry.
-                      closure <- superClassClosure givens'
-                      direct <- solveCoercible className closure (nestedCoercible className givens') left right
-                      if direct
-                        then pure True
-                        else solveCoercibleFromGivens className closure left right
-                _ -> pure False
-              if solved
-                then do
-                  bindEvidence (ctEvVar ct) (EvCoercible className left right)
-                  pure DictSolved
-                else pure (DictStuck ct)
-            ("Typeable", [ty]) -> do
-              result <- solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
-              case result of
-                DictSolved -> pure DictSolved
-                DictStuck _ -> tryTypeable className ty
-            ("KnownNat", [ty]) -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' "KnownNat" isNatLiteral ty
-            ("KnownSymbol", [ty]) -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' "KnownSymbol" isSymbolLiteral ty
-            ("KnownChar", [ty]) -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' "KnownChar" isCharLiteral ty
-            ("HasField", _)
-              | hasFieldClass -> do
-                  solved <- solveHasField ct className args'
-                  if solved then pure DictSolved else solveFromInstances className args' givens'
-            _ -> solveFromInstances className args' givens'
+        Nothing -> do
+          -- A functional dependency with a given can solve a meta
+          -- variable of the wanted. The given then solves the wanted, and
+          -- no instance has to match it. See 'improveFromGivens'.
+          improved <- improveFromGivens givens' (ClassPred className args')
+          if improved
+            then mapM zonkType args' >>= \improvedArgs -> solveClass className improvedArgs givens'
+            else solveWithoutGiven className args' givens' coercibleClass withDictClass hasFieldClass literalSort
+
+    solveWithoutGiven className args' givens' coercibleClass withDictClass hasFieldClass literalSort =
+      case (tyConName className, args') of
+        (_, [constraintType, methodType]) | withDictClass -> tryWithDict className constraintType methodType
+        (_, [left, right]) | coercibleClass -> do
+          info <- lookupClass className
+          solved <- case info of
+            Just classInfo
+              | null (ciMethods classInfo),
+                null (ciSuperClassTypes classInfo) -> do
+                  -- A Coercible superclass of a given is a given
+                  -- too: @class Coercible a (Old a) => Newtype a@
+                  -- gives @Coercible (Old a) a@ by symmetry.
+                  closure <- superClassClosure givens'
+                  direct <- solveCoercible className closure (nestedCoercible className givens') left right
+                  if direct
+                    then pure True
+                    else solveCoercibleFromGivens className closure left right
+            _ -> pure False
+          if solved
+            then do
+              bindEvidence (ctEvVar ct) (EvCoercible className left right)
+              pure DictSolved
+            else pure (DictStuck ct)
+        ("Typeable", [ty]) -> do
+          result <- solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
+          case result of
+            DictSolved -> pure DictSolved
+            DictStuck _ -> tryTypeable className ty
+        (_, [ty]) | Just matchesSort <- literalSort -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' matchesSort ty
+        ("HasField", _)
+          | hasFieldClass -> do
+              solved <- solveHasField ct className args'
+              if solved then pure DictSolved else solveFromInstances className args' givens'
+        _ -> solveFromInstances className args' givens'
 
     -- A stuck given can be equal to the stuck wanted only through a chain
     -- of given equalities and reductions. With the givens @s ~ 'R r@, @'R
@@ -646,10 +655,10 @@ solveNormalizedDictWith kindContext visited givens ct
           equalities <- allGivenEqualities givens''
           outside <- tyVarOccursOutsideFamilies
           let rules = concatMap (variableRewrite outside) equalities
-          if null rules then pure Nothing else searchStuck rules stuck
+          if null rules then pure Nothing else searchStuck rules [(0 :: Int, constraint, evidence) | (constraint, evidence) <- stuck]
       where
         searchStuck _ [] = pure Nothing
-        searchStuck rules ((constraint, evidence) : rest) = do
+        searchStuck rules ((depth, constraint, evidence) : rest) = do
           let (rewritten, proof) = rewriteWithRules kindContext rules constraint
           if sameType rewritten constraint
             then searchStuck rules rest
@@ -660,7 +669,25 @@ solveNormalizedDictWith kindContext visited givens ct
                 if samePredicate normalized target
                   then pure (Just castEvidence)
                   else superclassEvidence [] visited' target castEvidence normalized
-              maybe (searchStuck rules rest) (pure . Just) found
+              case found of
+                Just _ -> pure found
+                Nothing -> do
+                  -- The reduced constraint can have stuck superclasses of
+                  -- its own, and a different given equality can rewrite
+                  -- them. In @hcpure@ of @nthese@, two matches give @xs ~
+                  -- (y ': ys)@ and @ys ~ (z ': zs)@. The superclass @AllF c
+                  -- xs@ of the given @All c xs@ reduces to @(c y, All c
+                  -- ys)@ after the first rewrite. The superclass @AllF c
+                  -- ys@ of its component reduces to @(c z, All c zs)@ only
+                  -- after the second rewrite. A rule can put a family of
+                  -- its variable in the result, as @ys ~ (Head ys ': Tail
+                  -- ys)@ does. Thus the search has the fuel of the
+                  -- superclass search.
+                  deeper <-
+                    if depth + 1 >= superClassFuel
+                      then pure []
+                      else stuckGivenConstraints [] (normalized, castEvidence)
+                  searchStuck rules (rest <> [(depth + 1, next, nextEvidence) | (next, nextEvidence) <- deeper])
         variableRewrite outside (left, right, proof) =
           case (left, right) of
             (TcTyVar tyVar, _) | not (outside tyVar right) -> [(left, right, proof)]
@@ -969,6 +996,13 @@ solveNormalizedDictWith kindContext visited givens ct
     -- another needs to select its instance. This has no effect on a
     -- context without metas or without functional dependencies.
     --
+    -- An equality superclass of a constraint of the context can fix a meta
+    -- variable too, as for a wanted of a binding (see
+    -- 'improveSuperClassEqualities'). In @(EitherNoPar1 b1 b2 l r) =>
+    -- Functor (l :*: r)@ of @linear-base@, the head does not bind @b1@ and
+    -- @b2@. The class @(b1 ~ NoPar1 l, b2 ~ NoPar1 r) => EitherNoPar1 b1 b2
+    -- l r@ gives them.
+    --
     -- An equality of the context can also fix a meta variable through
     -- injectivity, read with the givens: the context @n ~ 1 + m0@ with the
     -- given @n ~ 1 + m@ gives @m0 ~ m@, as in GHC.
@@ -989,8 +1023,9 @@ solveNormalizedDictWith kindContext visited givens ct
           | rounds <= 0 || (null cts && null equalities) = pure ()
           | otherwise = do
               changed <- improveFunDeps givens cts
+              superClass <- improveSuperClassEqualities givens cts
               injective <- if null equalities then pure False else improveInjectivity givens equalities
-              when (changed || injective) (improveRounds (rounds - 1) cts equalities)
+              when (changed || superClass || injective) (improveRounds (rounds - 1) cts equalities)
         reclassify predicate =
           case predicate of
             IrredPred {} -> reclassifyIrreduciblePred =<< zonkPred predicate
@@ -1146,8 +1181,8 @@ solveNormalizedDictWith kindContext visited givens ct
         TcQualTy _ body -> mentionsFamily isFamily body
         _ -> False
 
-    tryTypeLitOrGivens visited' zonkedGivens className args classNameText matchesSort ty = do
-      result <- tryTypeLit classNameText matchesSort ty
+    tryTypeLitOrGivens visited' zonkedGivens className args matchesSort ty = do
+      result <- tryTypeLit className matchesSort ty
       case result of
         DictSolved -> pure DictSolved
         DictStuck _ -> solveThroughGivenEqualities visited' zonkedGivens className args
@@ -1156,12 +1191,12 @@ solveNormalizedDictWith kindContext visited givens ct
     -- is a literal of the matching sort. The dictionary carries the
     -- literal's value, which the desugarer builds; nothing here needs the
     -- class declaration beyond where it comes from.
-    tryTypeLit classNameText matchesSort ty = do
+    tryTypeLit className matchesSort ty = do
       zonked <- zonkType ty
       case zonked of
         TcTyLit literal
           | matchesSort literal -> do
-              classOrigin <- maybe Nothing ciOrigin <$> lookupClassByName classNameText
+              classOrigin <- maybe Nothing ciOrigin <$> lookupClass className
               bindEvidence (ctEvVar ct) (EvTypeLit classOrigin zonked literal)
               pure DictSolved
         _ -> pure (DictStuck ct)
@@ -1176,10 +1211,13 @@ solveNormalizedDictWith kindContext visited givens ct
             ]
       case [(className, helper) | (constructor, className, helper) <- literalClasses, sameType kind (TcTyCon constructor [])] of
         (className, helper) : _ -> do
+          wiring <- getWiring
           info <- lookupClassByName className
           evidence <- case info of
-            Just classInfo -> solveSubPred [ctPred ct] (ClassPred (ciTyCon classInfo) [ty])
-            Nothing -> pure Nothing
+            -- A class of the same name from a different module is not the
+            -- class of the literals.
+            Just classInfo | isJust (typeLitClassSort wiring (ciTyCon classInfo)) -> solveSubPred [ctPred ct] (ClassPred (ciTyCon classInfo) [ty])
+            _ -> pure Nothing
           case evidence of
             Just singleton -> do
               origin <- maybe Nothing ciOrigin <$> lookupClassByName "Typeable"
@@ -2012,6 +2050,25 @@ isDefaultedImplicitParam predicate =
 --
 -- An unsolved call-stack parameter is not an error. It gets the empty call
 -- stack, as in GHC.
+-- | The sort of literal that a class of the type-level literals takes:
+-- @KnownNat@, @KnownSymbol@ or @KnownChar@ of the wiring. The result is
+-- 'Nothing' for each other class.
+--
+-- The module, name, namespace, and arity identify the class, as for
+-- 'isHasFieldClass'. A user class with the name @KnownNat@ in a different
+-- module is not this class. Its instances solve its wanteds.
+typeLitClassSort :: TcWiring -> TyCon -> Maybe (TyLit -> Bool)
+typeLitClassSort wiring tyCon
+  | tyConModuleName tyCon `elem` tcWiringTypeLitClassModules wiring,
+    tyConNamespace tyCon == ResolutionNamespaceType,
+    tyConArity tyCon == 1 =
+      case tyConName tyCon of
+        "KnownNat" -> Just isNatLiteral
+        "KnownSymbol" -> Just isSymbolLiteral
+        "KnownChar" -> Just isCharLiteral
+        _ -> Nothing
+  | otherwise = Nothing
+
 isNatLiteral :: TyLit -> Bool
 isNatLiteral literal = case literal of
   TyLitNat {} -> True

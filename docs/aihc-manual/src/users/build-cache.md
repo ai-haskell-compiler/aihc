@@ -378,8 +378,10 @@ Each command takes `--store DIR` for the cache of a different store and `--dir D
   One user can put incorrect artifacts in the builds of a different user.
   Let only CI write to a shared remote store.
 - The key has the inputs that the stamp check of a build root uses, and no other inputs.
-  For example, a Template Haskell splice can read a file with `runIO`.
+  For example, a Template Haskell splice can read a file with `runIO` and not call `addDependentFile`.
   If this file changes, the key does not change, as the stamp check of a build root does not see the change.
+- A new build root does not find a unit in the cache if a splice of the unit calls `addDependentFile`.
+  Only the stamp of an earlier build names the files that are in the key.
 - The local cache keeps units only.
   AIHC makes the archive of a local package and links each executable again in each build root.
 - A store package from the remote store still needs its Hackage release.

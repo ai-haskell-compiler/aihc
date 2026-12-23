@@ -42,7 +42,6 @@ import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelSignatures)
 import Aihc.Fc.Diverge (Diverging, divergingValues)
 import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
-import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Offers (OfferedValue (..), Offers (..), completeProgram, emptyOffers, expandWrappersWith, isDictionaryApplication, isDictionaryFunction, offeredDiverging)
 import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks)
@@ -282,11 +281,7 @@ inlineProgramWith primPackage config offers unfoldings program =
       decls = rebuildDecls lifted final
       result =
         complete
-          ( tidyProgram
-              ( addTupleImports
-                  program {programDecls = decls}
-              )
-          )
+          (tidyProgram program {programDecls = decls})
       -- Only a pass that takes offered bodies can bring a new name.
       complete
         | policyOfferedBodies (inlinePolicy config) = completeProgram offers changed

@@ -896,15 +896,38 @@ allGivenEqualities predicates = do
   reduced <- concat <$> traverse reducedGivenEquality written
   let equalities = distinctEqualities (sharedVariableEqualities (distinctEqualities (written <> reduced)))
   stuck <- concat <$> traverse (stuckGivenConstraints []) roots
-  if null stuck
+  family <- isTypeFamilyTyCon
+  let stuckSides = [equality | equality@(left, right, _) <- equalities, familyHead family left || familyHead family right]
+  if null stuck && null stuckSides
     then pure equalities
     else do
       kinds <- getKinds
       reduceConstraint <- reduceRewritten equalities
-      derived <- concat <$> traverse (rewrittenEqualities kinds reduceConstraint) stuck
-      pure (distinctEqualities (equalities <> derived))
+      derived <- concat <$> traverse (rewrittenEqualities kinds reduceConstraint rewriteDepth) stuck
+      sides <- concat <$> traverse (rewrittenSides reduceConstraint) stuckSides
+      pure (distinctEqualities (equalities <> derived <> sides))
   where
-    rewrittenEqualities kinds reduceConstraint (constraint, evidence) = do
+    -- A side of a given equality can be a stuck family application that
+    -- reduces after the other givens rewrite it, as GHC rewrites each
+    -- given with the given equalities. In @hcpure@ of @nthese@, a match
+    -- on @SList xs@ gives @xs ~ (y ': ys)@, and a match on @SList (Tail
+    -- xs)@ gives @Tail xs ~ (z ': zs)@. The rewritten side @Tail (y ':
+    -- ys)@ reduces to @ys@. Thus @ys ~ (z ': zs)@ is an equality of the
+    -- givens too.
+    --
+    -- The new side must have no family. A reduct with a family can
+    -- mention the variable of the other side, as @st ~ Set ds l s@ can
+    -- reduce to @st ~ (Stuck st ': Tl st)@. A rewrite with such an
+    -- equality does not end.
+    rewrittenSides reduceConstraint (left, right, proof) = do
+      family <- isTypeFamilyTyCon
+      lefts <- if familyHead family left then reduceConstraint left else pure []
+      rights <- if familyHead family right then reduceConstraint right else pure []
+      pure $
+        [(left', right, Trans (Sym step) proof) | (_, left', step) <- lefts, not (mentionsFamily family left'), not (sameType left' right)]
+          <> [(left, right', Trans proof step) | (_, right', step) <- rights, not (mentionsFamily family right'), not (sameType left right')]
+    rewrittenEqualities :: TcKinds -> (TcType -> TcM [(TcType, TcType, Coercion)]) -> Int -> (TcType, EvTerm) -> TcM [(TcType, TcType, Coercion)]
+    rewrittenEqualities kinds reduceConstraint fuel (constraint, evidence) = do
       -- A given such as @SameShapeAs '[] ys@ can also reduce as it
       -- stands, without a rewrite. The System FC lint compares the types
       -- up to the same reductions, so the evidence needs no cast.
@@ -920,7 +943,17 @@ allGivenEqualities predicates = do
                in case constraintTypeToPred kinds reduced of
                     Just equality@(EqPred left right) ->
                       pure [(left, right, EvidenceCo equality (EvSuperClass cast Nothing (IrredPred reduced) [reduced] 0))]
-                    Just classPredicate@ClassPred {} -> givenEqualities [] (classPredicate, cast)
+                    -- The class can have stuck superclasses of its own. In
+                    -- @htrans@ of @nthese@, the given @AllZipN (Prod NThese)
+                    -- c xs ys@ reduces to @AllZip c xs ys@. Its superclass
+                    -- @SameShapeAs xs ys@ reduces only after a match gives
+                    -- @xs ~ (x ': xs')@. The fuel stops a class that gives
+                    -- a stuck superclass again without an end.
+                    Just classPredicate@ClassPred {} -> do
+                      direct' <- givenEqualities [] (classPredicate, cast)
+                      deeper <- if fuel <= 0 then pure [] else stuckGivenConstraints [] (classPredicate, cast)
+                      nested <- concat <$> traverse (rewrittenEqualities kinds reduceConstraint (fuel - 1)) deeper
+                      pure (direct' <> nested)
                     _ -> pure []
           )
           (directReductions <> rewritten)

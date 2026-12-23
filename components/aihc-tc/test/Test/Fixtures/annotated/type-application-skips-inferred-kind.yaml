@@ -7,17 +7,23 @@ extensions:
 - TypeApplications
 modules:
 - |
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, KindSignatures, StandaloneKindSignatures #-}
+  module GHC.TypeNats where
+  import GHC.Prim.Natural (Natural)
+  import GHC.Types (Constraint)
+  type KnownNat :: Natural -> Constraint
+  class KnownNat n where
+    natSing :: Natural
+- |
   {-# LANGUAGE DataKinds, KindSignatures, PolyKinds, ScopedTypeVariables, StandaloneKindSignatures, TypeApplications #-}
   module Test where
+  import GHC.TypeNats (KnownNat (..))
   import GHC.Prim.Natural (Natural)
   import GHC.Types (Constraint)
   -- The kind of t is left to inference, as base writes it. Its kind
   -- variable is an inferred binder of the constructor -- GHC's
   -- @Proxy :: forall {k} (t :: k). Proxy t@ -- so @Proxy \@n@ applies to t.
   data Proxy t = Proxy
-  type KnownNat :: Natural -> Constraint
-  class KnownNat n where
-    natSing :: Natural
   natVal :: forall n proxy. KnownNat n => proxy n -> Natural
   natVal _ = natSing @n
   name :: forall n. KnownNat n => Natural

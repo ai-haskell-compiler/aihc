@@ -4232,7 +4232,26 @@ const AihcResume *aihc_await_io(AihcCapability *capability,
   return aihc_schedule(capability);
 }
 
-/* Field zero of a thunk with bit zero names its owner thread, a blackhole
+/* The header of a thunk that is not in the state Claiming. The object lock
+   does not exclude that state: a collection without a stop claims at its end
+   under the heap lock. The claiming worker does two stores and takes no lock
+   between them, so the wait is short, and the caller can hold the object
+   lock. */
+static AihcSlot aihc_thunk_settled_header(const AihcValue *thunk) {
+  unsigned spins = 0;
+  for (;;) {
+    AihcSlot header = __atomic_load_n(&thunk->header, __ATOMIC_ACQUIRE);
+    if ((header & AIHC_HEADER_TAG_MASK) != AIHC_HEADER_TAG_MASK) {
+      return header;
+    }
+    if (++spins >= 1024) {
+      aihc_host_sleep_ns(1000);
+      spins = 0;
+    }
+  }
+}
+
+/* Field zero of a thunk with bit zero alone names its owner thread, a blackhole
    queue of its owner, or the value. A thread record and a queue have kinds
    that no Haskell value has. */
 static AihcThread *aihc_thunk_owner(const AihcValue *thunk,
@@ -4343,13 +4362,11 @@ const AihcResume *aihc_block_on_blackhole(AihcCapability *capability,
   AihcMachine *machine = capability->machine;
   aihc_object_lock(machine);
   AihcBlackholeQueue *queue = NULL;
-  AihcThread *owner = aihc_value_kind(value) == AIHC_OBJECT_BLACKHOLE
-                          ? aihc_thunk_owner(value, &queue)
-                          : NULL;
+  int blackhole =
+      (aihc_thunk_settled_header(value) & AIHC_HEADER_EVALUATING) != 0;
+  AihcThread *owner = blackhole ? aihc_thunk_owner(value, &queue) : NULL;
   if (owner == NULL) {
-    AihcSlot result = aihc_value_kind(value) == AIHC_OBJECT_BLACKHOLE
-                          ? value->fields[0]
-                          : given;
+    AihcSlot result = blackhole ? value->fields[0] : given;
     aihc_object_unlock(machine);
     aihc_suspend_result(current, continuation, result);
     return aihc_select_thread(capability, current);
@@ -4459,7 +4476,7 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
       continue;
     }
     AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
-    AihcSlot header = __atomic_load_n(&thunk->header, __ATOMIC_ACQUIRE);
+    AihcSlot header = aihc_thunk_settled_header(thunk);
     if (aihc_value_info_table(thunk)->object_kind == AIHC_OBJECT_INDIRECTION) {
       /* Another evaluation finished the thunk, and a collection made it an
          indirection. Field zero is the value. */
@@ -4489,7 +4506,7 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
     }
     AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
     AihcBlackholeQueue *queue = NULL;
-    AihcSlot header = __atomic_load_n(&thunk->header, __ATOMIC_ACQUIRE);
+    AihcSlot header = aihc_thunk_settled_header(thunk);
     if ((header & AIHC_HEADER_EVALUATING) != 0 &&
         aihc_thunk_owner(thunk, &queue) == current && queue == NULL) {
       /* No collection ran since the claim, so the free variables are
@@ -4676,10 +4693,7 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
     }
   }
   aihc_object_lock(machine);
-  header = __atomic_load_n(&object->header, __ATOMIC_ACQUIRE);
-  if ((header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_TAG_MASK) {
-    aihc_fail("attempted to update a thunk in the state Claiming");
-  }
+  header = aihc_thunk_settled_header(object);
   AihcBlackholeQueue *queue = NULL;
   if ((header & AIHC_HEADER_EVALUATING) != 0) {
     (void)aihc_thunk_owner(object, &queue);

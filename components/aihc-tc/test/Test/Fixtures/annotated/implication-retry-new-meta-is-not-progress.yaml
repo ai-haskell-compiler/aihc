@@ -1,0 +1,78 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, TypeFamilies, GADTs, PolyKinds, KindSignatures, TypeOperators, UndecidableInstances, UndecidableSuperClasses, FlexibleContexts, MultiParamTypeClasses #-}
+  module Test where
+
+  import GHC.Types (Type, Constraint)
+
+  type family Head (xs :: [a]) :: a where
+              └─ type: [a] → a
+    Head (x : xs) = x
+
+  type family Tail (xs :: [a]) :: [a] where
+              └─ type: [a] → [a]
+    Tail (x : xs) = xs
+
+  type family SameShapeAs (xs :: [a]) (ys :: [b]) :: Constraint where
+              └─ type: [a] → [b] → GHC.Types.Constraint
+    SameShapeAs '[] ys = (ys ~ '[])
+    SameShapeAs (x : xs) ys = (ys ~ (Head ys : Tail ys), SameShapeAs xs (Tail ys))
+
+  class (SameShapeAs xs ys) => AllZip (xs :: [a]) (ys :: [b])
+  └─ class methods:
+
+  data Unit = Unit
+       │      └─ type: ()
+       └─ type: Type
+
+  type family G (u :: Type) :: [a] -> [b] -> Constraint
+              └─ type: Type → [a] → [b] → GHC.Types.Constraint
+
+  type instance G Unit = AllZip
+
+  data T :: [k] -> Type where
+       └─ type: [k] → Type
+    Here :: T (a : as)
+    └─ type: ∀ k $parameter a as. ($parameter ~ ('GHC.Types.: a as)) ⇒ T $parameter
+    There :: T as -> T (a : as)
+    └─ type: ∀ k $parameter a as. ($parameter ~ ('GHC.Types.: a as)) ⇒ T as → T $parameter
+
+  trans :: (G Unit xs ys) => T xs -> T ys
+  trans Here = Here
+  trans (There fas) = There (trans fas)
+                             └─ error: unsolved constraint AllZip as Tail ys
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, TypeFamilies, GADTs, PolyKinds, KindSignatures, TypeOperators, UndecidableInstances, UndecidableSuperClasses, FlexibleContexts, MultiParamTypeClasses #-}
+  module Test where
+
+  import GHC.Types (Type, Constraint)
+
+  type family Head (xs :: [a]) :: a where
+    Head (x : xs) = x
+
+  type family Tail (xs :: [a]) :: [a] where
+    Tail (x : xs) = xs
+
+  type family SameShapeAs (xs :: [a]) (ys :: [b]) :: Constraint where
+    SameShapeAs '[] ys = (ys ~ '[])
+    SameShapeAs (x : xs) ys = (ys ~ (Head ys : Tail ys), SameShapeAs xs (Tail ys))
+
+  class (SameShapeAs xs ys) => AllZip (xs :: [a]) (ys :: [b])
+
+  data Unit = Unit
+
+  type family G (u :: Type) :: [a] -> [b] -> Constraint
+
+  type instance G Unit = AllZip
+
+  data T :: [k] -> Type where
+    Here :: T (a : as)
+    There :: T as -> T (a : as)
+
+  trans :: (G Unit xs ys) => T xs -> T ys
+  trans Here = Here
+  trans (There fas) = There (trans fas)
+reason: The function trans has a type error, because no given gives AllZip for the tails. The solver must report the error. Before the correction, the type check did not end. Each new attempt of the branch gave solutions to new kind variables, and the solver took these solutions as progress.
+status: pass

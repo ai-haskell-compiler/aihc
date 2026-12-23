@@ -21,10 +21,13 @@
 -- @t0@ and @t1@.
 module Aihc.Tc.Solve.FunDep
   ( improveFunDeps,
+    improveFromGivens,
     improveFunDepsEarly,
     superClassClosure,
     superClassFuel,
     superClassEqualities,
+    improveSuperClassEqualities,
+    improveEntailedEquality,
     dependencyEqualities,
   )
 where
@@ -33,18 +36,40 @@ import Aihc.Tc.Constraint (Ct (..))
 import Aihc.Tc.Env (ClassInfo (..), FunDep (..), InstanceInfo (..))
 import Aihc.Tc.FunDep (atPositions, classDependencyArguments, dependencyDeterminers)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, lookupClass, useFunDepFuel)
+import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, getTcState, lookupClass, putTcState, useFunDepFuel)
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Equality (givenRewrites, rewriteByGivens)
-import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies)
+import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, zipWithM_)
+import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, zipWithM_, (<=<))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
 import Data.Set qualified as Set
+
+-- | Improve one wanted class predicate against the givens only. The result
+-- says whether the improvement solved a meta variable.
+--
+-- GHC improves a wanted against the givens before it looks at the
+-- instances. With the given @FuncToGen s u@ and @class FuncToGen s t | s
+-- -> t@, the wanted @FuncToGen s t0@ gets @t0 := u@, and the given then
+-- solves it. Without this step, the instance @b ~ b' => FuncToGen b b'@
+-- matches the wanted and gives @t0 := s@.
+improveFromGivens :: [Pred] -> Pred -> TcM Bool
+improveFromGivens givens predicate = do
+  before <- zonkPred predicate
+  improvable <- predicateFunDeps before
+  if null improvable
+    then pure False
+    else do
+      expandedGivens <- givenEqualityCopies <$> superClassClosure givens
+      forM_ improvable $ \(entailed, info) ->
+        forM_ (ciFunDeps info) $ \dependency ->
+          forM_ expandedGivens (improveFromPredicate givens info dependency entailed)
+      after <- zonkPred predicate
+      pure (before /= after)
 
 -- | Improve the given dictionary constraints against each other, the givens
 -- in scope, and the instances of their classes.
@@ -151,6 +176,67 @@ superClassEqualities constraints = do
   predicates <- mapM (zonkPred . ctPred) constraints
   closure <- superClassClosure [predicate | predicate@ClassPred {} <- predicates]
   pure [predicate | predicate@EqPred {} <- closure]
+
+-- | A wanted class constraint entails the equality superclasses of its
+-- class, so each of them must hold too. Unifying the two sides of one can
+-- solve a meta variable that no instance and no functional dependency
+-- determines, as GHC does with the superclasses of a wanted. The class
+-- @is ~ '[i] => HasSingleIndex is i@ is an example: a wanted
+-- @HasSingleIndex '[x] t0@ entails @'[x] ~ '[t0]@, which gives @t0 := x@.
+-- The equalities are for improvement only and carry no evidence. A side
+-- that does not unify leaves every meta variable as it was.
+--
+-- The givens rewrite such an equality, as they rewrite each wanted equality
+-- in GHC. With the class @(B r ~ b) => C b r@ and the given @C (S a) r@, the
+-- wanted @C (S t0) r@ entails @B r ~ S t0@. The given entails @B r ~ S a@.
+-- Thus the equality becomes @S a ~ S t0@, which gives @t0 := a@.
+improveSuperClassEqualities :: [Pred] -> [Ct] -> TcM Bool
+improveSuperClassEqualities givens dictionaries = do
+  entailed <- superClassEqualities dictionaries
+  improved <- or <$> mapM improveEntailedEquality entailed
+  if improved || null entailed || null givens
+    then pure improved
+    else do
+      rewrites <- givenRewrites givens
+      if null rewrites
+        then pure False
+        else or <$> mapM (improveRewritten rewrites) entailed
+  where
+    improveRewritten rewrites predicate =
+      case predicate of
+        EqPred left right -> do
+          left' <- zonkType left
+          right' <- zonkType right
+          rewrittenLeft <- rewriteByGivens rewrites left'
+          rewrittenRight <- rewriteByGivens rewrites right'
+          if sameType left' rewrittenLeft && sameType right' rewrittenRight
+            then pure False
+            else improveEntailedEquality (EqPred rewrittenLeft rewrittenRight)
+        _ -> pure False
+
+-- | Unify the two sides of an equality that a wanted entails. The equality
+-- carries no evidence. A side that does not unify leaves every meta
+-- variable as it was.
+improveEntailedEquality :: Pred -> TcM Bool
+improveEntailedEquality predicate =
+  case predicate of
+    EqPred left right -> do
+      left' <- zonkType left
+      right' <- zonkType right
+      if sameType left' right' || not (typeMentionsMeta left' || typeMentionsMeta right')
+        then pure False
+        else do
+          saved <- getTcState
+          result <- unifyTypes left' right'
+          case result of
+            Right () -> do
+              left'' <- zonkType left'
+              right'' <- zonkType right'
+              pure (left'' /= left' || right'' /= right')
+            Left _ -> do
+              putTcState saved
+              pure False
+    _ -> pure False
 
 -- | The equalities that the functional dependencies of the givens entail
 -- for the class constraints.
@@ -348,7 +434,16 @@ improveFromPredicate givens info dependency constraint other =
                   else do
                     rewrites <- givenRewrites givens
                     let rewrite = map (applyGivenSubst rewrites) . determiners
-                    pure (not (null rewrites) && sameTypes (rewrite arguments') (rewrite otherArguments'))
+                    if not (null rewrites) && sameTypes (rewrite arguments') (rewrite otherArguments')
+                      then pure True
+                      else do
+                        -- A type family application can reduce to the same
+                        -- type on the two sides although its arguments
+                        -- differ. With @type instance LabelOf (CC ref) =
+                        -- CCLabel@, the determiners @LabelOf (CC t0)@ and
+                        -- @LabelOf (CC ref)@ are both @CCLabel@.
+                        let reduce = mapM (reduceTypeFamilies <=< zonkType) . rewrite
+                        sameTypes <$> reduce arguments' <*> reduce otherArguments'
               when equal $
                 improveEqualities givens (determined dependency arguments') (determined dependency otherArguments')
             _ -> pure ()
