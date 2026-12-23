@@ -6,11 +6,9 @@ module Data.Functor.Product
   )
 where
 
-import Control.Monad.Fix (MonadFix (..))
 import Control.Monad.Zip (MonadZip (..))
 import Data.Foldable (Foldable (..))
 import Data.Functor.Classes (Eq1 (..), Ord1 (..), Read1 (..), Show1 (..))
-import Data.Kind (Type)
 import Data.Monoid (Monoid (..))
 import Data.Traversable (Traversable (..))
 import GHC.Internal.Base (Alternative (..))
@@ -31,7 +29,9 @@ import GHC.Internal.Num (Num (..))
 import GHC.Internal.Read (Read (..))
 import GHC.Internal.Show (Show (..), showChar, showParen, showString)
 import GHC.Internal.Text.Read (lex, readParen)
+import GHC.Prim.MonadFix (MonadFix (..))
 import GHC.Prim.Read (ReadS)
+import GHC.Types (Type)
 
 -- | The product of two functors.
 -- A 'Pair' holds one value of each functor.

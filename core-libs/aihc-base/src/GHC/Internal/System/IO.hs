@@ -101,7 +101,6 @@ module GHC.Internal.System.IO
   )
 where
 
-import Control.Monad.Fix (mfix)
 import GHC.Internal.Data.Bits ((.|.))
 import GHC.Internal.Data.IORef (IORef, atomicModifyIORef', newIORef)
 import GHC.Internal.Data.List (break, elem, reverse)
@@ -110,6 +109,7 @@ import GHC.Internal.Foreign.C.Error (eEXIST, eINTR, errnoToIOError, getErrno)
 import GHC.Internal.Foreign.C.String (CString)
 import GHC.Internal.Foreign.C.Types (CInt (..))
 import GHC.Internal.IO (catch, mask_, onException, unsafePerformIO)
+import GHC.Prim.MonadFix (MonadFix (mfix))
 import GHC.Internal.IO.Encoding
   ( TextEncoding,
     char8,
@@ -124,24 +124,24 @@ import GHC.Internal.IO.Encoding
     utf8,
     utf8_bom,
   )
-import GHC.Internal.IO.Handle
-import GHC.Internal.IO.Handle.FD (fdToHandle')
-import GHC.Internal.IO.Handle.Text (hGetBuf, hGetBufNonBlocking, hGetBufSome, hGetChar, hGetContents, hGetContents', hGetLine, hPutBuf, hPutBufNonBlocking, hPutChar, hPutStr, hPutStrLn, hWaitForInput)
-import GHC.Internal.IO.IOMode (IOMode (..))
-import GHC.Internal.IO.StdHandles (openBinaryFile, openFile, stderr, stdin, stdout, withBinaryFile, withFile)
-import GHC.Internal.IO.Types (IOErrorType (..), IOException (..), ioError)
-import GHC.Internal.System.Posix.Internals (c_getpid, c_unlink, o_CREAT, o_EXCL, o_RDWR, withFilePath)
-import GHC.Internal.System.Posix.Types (CMode (..))
-import GHC.Internal.IO.Handle.Text (hGetChar, hGetContents, hGetLine, hPutStr)
 import GHC.Internal.Base (Monad (..), String, pure, (++))
 import GHC.Internal.Char (Char (..))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Data.Bool (Bool (..), otherwise, (||))
-import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.IO (FilePath, IO (..))
+import GHC.Internal.IO.Handle
+import GHC.Internal.IO.Handle.FD (fdToHandle')
+import GHC.Internal.IO.Handle.Text (hGetBuf, hGetBufNonBlocking, hGetBufSome, hGetChar, hGetContents, hGetContents', hGetLine, hPutBuf, hPutBufNonBlocking, hPutChar, hPutStr, hPutStrLn, hWaitForInput)
+import GHC.Internal.IO.Handle.Text (hGetChar, hGetContents, hGetLine, hPutStr)
+import GHC.Internal.IO.IOMode (IOMode (..))
+import GHC.Internal.IO.StdHandles (openBinaryFile, openFile, stderr, stdin, stdout, withBinaryFile, withFile)
+import GHC.Internal.IO.Types (IOErrorType (..), IOException (..), ioError)
+import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Num (Num (..))
 import GHC.Internal.Read (Read (..))
 import GHC.Internal.Show (Show (..))
+import GHC.Internal.System.Posix.Internals (c_getpid, c_unlink, o_CREAT, o_EXCL, o_RDWR, withFilePath)
+import GHC.Internal.System.Posix.Types (CMode (..))
 import GHC.Internal.Text.Read (read)
 
 -- | Create a private temporary file with a read-write handle.

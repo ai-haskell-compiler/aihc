@@ -70,20 +70,21 @@ module GHC.Internal.Data.List.NonEmpty
   )
 where
 
-import Control.Monad.Fix (MonadFix (..), fix)
-import GHC.Internal.Data.Foldable (Foldable (foldMap, foldr, null))
-import GHC.Internal.Err (errorWithoutStackTrace)
 import GHC.Internal.Base (Alternative (many))
 import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), Monad (..), (++), (.))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
-import GHC.Internal.Data.Bool (Bool (..))
-import GHC.Internal.Data.NonEmpty (NonEmpty (..))
 import GHC.Internal.Control.Monad.Fix ()
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Foldable (Foldable (foldMap, foldr, null))
+import GHC.Internal.Data.Function (fix)
+import GHC.Internal.Data.NonEmpty (NonEmpty (..))
 import GHC.Internal.Data.Semigroup.Internal (Semigroup (..))
 import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Err (errorWithoutStackTrace)
 import GHC.Internal.Int (Int)
 import GHC.Internal.Num (Num (..))
 import GHC.Internal.Show (Show (..), showParen, showString)
+import GHC.Prim.MonadFix (MonadFix (..))
 
 infixr 5 <|
 

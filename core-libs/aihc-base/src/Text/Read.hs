@@ -35,15 +35,9 @@ where
 
 import Data.Either (Either (..))
 import Data.Maybe (Maybe (..))
-import GHC.Read
-  ( Read (..),
-    ReadS,
-    lexP,
-    parens,
-    readListDefault,
-    readListPrecDefault,
-    readParen,
-  )
+import GHC.Internal.Read (Read (..), readListDefault, readListPrecDefault)
+import GHC.Internal.Text.Read (readParen)
+import GHC.Prim.Read (ReadS, lexP, parens)
 import GHC.Read.Lex (Lexeme (..))
 import Text.ParserCombinators.ReadP (skipSpaces)
 import Text.ParserCombinators.ReadPrec
