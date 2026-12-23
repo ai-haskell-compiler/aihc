@@ -771,10 +771,14 @@ solveWantedWithGivens skolems givenPredicates givenEqualities ct = case ctPred c
         case parts of
           Just wanteds -> concat <$> mapM (solveWantedWithGivens skolems givenPredicates givenEqualities) wanteds
           Nothing -> deferOrReport skolems givenPredicates stuck
-  quantified@QuantifiedPred {} -> do
-    kinds <- getKinds
-    let rewrittenGivens = map (rewritePred kinds givenEqualities) givenPredicates
-    result <- solveDictWithGivens rewrittenGivens (ct {ctPred = rewritePred kinds givenEqualities quantified})
+  QuantifiedPred {} -> do
+    -- The givens stay as the source writes them. The evidence of a given
+    -- names its predicate, and the desugarer binds the dictionary of the
+    -- given by that predicate. With the givens @e ~ F s@ and @forall a. C e
+    -- a@, the evidence must name @forall a. C e a@, not @forall a. C (F s)
+    -- a@. The dictionary solver uses the given equalities and casts the
+    -- evidence.
+    result <- solveDictWithGivens givenPredicates ct
     case result of
       DictSolved -> pure []
       DictStuck stuck -> deferOrReport skolems givenPredicates stuck
