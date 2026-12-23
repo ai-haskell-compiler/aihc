@@ -1796,6 +1796,9 @@ unifyZonkedKindsAt sp expected' actual' =
       if leftTracked && not rightTracked
         then bindKindMetaAt sp right expected'
         else bindKindMetaAt sp left actual'
+      leftKind <- readMetaTvKind left >>= zonkKind
+      rightKind <- readMetaTvKind right >>= zonkKind
+      unifyRepresentation leftKind rightKind
     (TcMetaTv unique, kind) -> bindToKind unique kind
     (kind, TcMetaTv unique) -> bindToKind unique kind
     (TcTyVar left, TcTyVar right)
@@ -1860,9 +1863,10 @@ unifyZonkedKindsAt sp expected' actual' =
       case metaKind of
         KTYPE (TcMetaTv {}) -> tcTypeKind kind >>= zonkKind >>= unifyRepresentation metaKind
         _ -> pure ()
-    unifyRepresentation metaKind solutionKind =
-      case (metaKind, solutionKind) of
-        (KTYPE open, KTYPE representation) -> unifyKindsAt sp open representation
+    unifyRepresentation left right =
+      case (left, right) of
+        (KTYPE open@TcMetaTv {}, KTYPE representation) -> unifyKindsAt sp open representation
+        (KTYPE representation, KTYPE open@TcMetaTv {}) -> unifyKindsAt sp open representation
         _ -> pure ()
     -- A meta variable of an outer scope cannot have a variable of an inner
     -- scope in its solution. The given equalities can rewrite such a
