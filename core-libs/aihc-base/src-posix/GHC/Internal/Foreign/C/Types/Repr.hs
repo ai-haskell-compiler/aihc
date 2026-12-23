@@ -9,8 +9,8 @@ module GHC.Internal.Foreign.C.Types.Repr
   )
 where
 
-import Data.Int (Int64)
-import Data.Word (Word64)
+import GHC.Internal.Int (Int64)
+import GHC.Internal.Word (Word64)
 
 -- | Representation of pointer-width C types on an LP64 platform.
 type CIntPtrRep = Int64
