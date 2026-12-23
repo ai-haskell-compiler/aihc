@@ -4259,13 +4259,16 @@ test_installStoredWarnings getStore = do
           case outcome of
             Right result -> do
               assertEqual (label <> ": written modules") [] (installWrittenModules result)
-              assertEqual (label <> ": reused modules") ["Demo"] (installReusedModules result)
+              assertEqual (label <> ": reused modules") ["Demo", "Quiet"] (sort (installReusedModules result))
             Left err -> assertFailure (label <> ": unexpected error: " <> show err)
     (first, firstOutput) <- run []
     case first of
-      Right result -> assertEqual "first install: written modules" ["Demo"] (installWrittenModules result)
+      Right result -> assertEqual "first install: written modules" ["Demo", "Quiet"] (sort (installWrittenModules result))
       Left err -> assertFailure ("first install: unexpected error: " <> show err)
     assertBool ("first install shows the warning:\n" <> firstOutput) (shown `isInfixOf` firstOutput && warning `isInfixOf` firstOutput)
+    -- The pragma of the module hides one warning. It cannot show the other
+    -- one, because the command line does not show it.
+    assertBool ("the OPTIONS_GHC pragma hides the warning of its module:\n" <> firstOutput) (not ("src/Quiet.hs:" `isInfixOf` firstOutput))
     (hidden, hiddenOutput) <- run [WarningDisable "deriving-defaults"]
     reused "hidden warning" hidden
     assertBool ("-Wno-deriving-defaults hides the warning:\n" <> hiddenOutput) (not (warning `isInfixOf` hiddenOutput))
@@ -4281,6 +4284,7 @@ test_installStoredWarnings getStore = do
     (again, againOutput) <- run []
     reused "stored warning" again
     assertBool ("a reused module shows its stored warning:\n" <> againOutput) (warning `isInfixOf` againOutput)
+    assertBool ("a reused module keeps its hidden warning:\n" <> againOutput) (not ("src/Quiet.hs:" `isInfixOf` againOutput))
 
 -- A Hackage release that depends on a local package cannot go into the
 -- store, because the local package changes. It builds in place under the

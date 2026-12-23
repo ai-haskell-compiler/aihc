@@ -206,7 +206,7 @@ import Aihc.Cli.TaskGraph
     runTaskGraphWithSlots,
   )
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
-import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, warningAction)
+import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, reportAction)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts, withoutUniqueBound)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
 import Aihc.Fc qualified as Fc
@@ -216,7 +216,7 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Cpp (cabalMacrosHeader)
 import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName, versionToList)
 import Aihc.Hackage.Package qualified as HackagePackage
-import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, moduleIgnoreAsserts, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
+import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, moduleIgnoreAsserts, moduleWarningOptions, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
 import Aihc.Hackage.Source (HackageSource)
 import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Lir.Lower qualified as Lower
@@ -481,6 +481,9 @@ data SourceModule = SourceModule
     -- of its component and from its own @OPTIONS_GHC@ pragmas. With
     -- 'Nothing', the optimization level decides. See 'ignoresAsserts'.
     sourceModuleIgnoreAsserts :: !(Maybe Bool),
+    -- | The options for warnings from the @OPTIONS_GHC@ pragmas of the
+    -- module.
+    sourceModuleWarningOptions :: ![Text],
     -- | The parse diagnostics of the module and of its boot file.
     sourceModuleParseDiagnostics :: [Diagnostic],
     -- | The warnings of the parser for the module, in source order.
@@ -4084,7 +4087,7 @@ finishModules build runtimes parsed = do
       selected =
         [ (action, warning)
         | warning <- concatMap typeUnitWarnings typeResults,
-          let action = warningAction (compileWarningOptions config) (warningFlag warning),
+          let action = reportAction (compileWarningOptions config) warning,
           action /= WarningHidden
         ]
   frontendFailure <- renderFrontendFailure loadSource parseDiagnostics resolveDiagnostics typeDiagnostics
@@ -4627,12 +4630,11 @@ parseSource warn headerDir root versions fileInfo = do
   -- lines, thus the text after the unlit pass is the source of its
   -- pragmas. The choice is forced now, so the module does not keep the
   -- bytes of the file.
-  ignoreAsserts <-
-    evaluate . force $
-      moduleIgnoreAsserts (HackageCabal.fileInfoIgnoreAsserts fileInfo) $
-        if takeExtension (HackageCabal.fileInfoPath fileInfo) == ".lhs"
-          then sourceText
-          else TE.decodeUtf8With lenientDecode bytes
+  let pragmaText
+        | takeExtension (HackageCabal.fileInfoPath fileInfo) == ".lhs" = sourceText
+        | otherwise = TE.decodeUtf8With lenientDecode bytes
+  ignoreAsserts <- evaluate (force (moduleIgnoreAsserts (HackageCabal.fileInfoIgnoreAsserts fileInfo) pragmaText))
+  warningOptions <- evaluate (force (moduleWarningOptions pragmaText))
   load <-
     if examinedEarly
       then do
@@ -4677,6 +4679,7 @@ parseSource warn headerDir root versions fileInfo = do
           sourceModuleImportedBoots = [],
           sourceModuleExtensions = extensions,
           sourceModuleIgnoreAsserts = ignoreAsserts,
+          sourceModuleWarningOptions = warningOptions,
           sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
           sourceModuleParserWarnings = parserWarnings,
           sourceModuleDocs = moduleDocs (HackageCabal.fileInfoName fileInfo) extensions sourceText,
@@ -6064,9 +6067,20 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   -- the real module is above this unit, thus no other unit
                   -- reports the error first.
                   checkedDiagnostics = bootDiagnostics <> concatMap tcModuleDiagnostics (fst checked)
-                  resolverWarnings = either (const []) (concatMap resolvedModuleWarnings . resolvedModules) resolved
+                  -- The two lists of modules have the same order.
+                  names = either (const []) (map (fromMaybe "Main" . R.moduleName . resolvedModuleSyntax) . resolvedModules) resolved
+                  warnings =
+                    [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning) (warningOptionsOf name)
+                    | (name, modu) <- zip names (either (const []) resolvedModules resolved),
+                      warning <- resolvedModuleWarnings modu
+                    ]
+                      <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic))) (warningOptionsOf name)
+                         | (name, modu) <- zip names (fst checked),
+                           diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- tcModuleDiagnostics modu
+                         ]
               _ <- evaluate (length checkedDiagnostics)
-              pure (checked, checkedDiagnostics, resolverWarnings, bootFacts)
+              pure (checked, checkedDiagnostics, warnings, bootFacts)
+            warningOptionsOf name = concat [sourceModuleWarningOptions source | source <- sources, sourceModuleName source == name]
             -- The facts of the boot files of the units below. They give the
             -- modules that the imported facts can name and that no unit below
             -- checked yet.
@@ -6135,7 +6149,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               putTMVar (runtimeDesugarInput runtime) (pure (pure Nothing))
             pure Nothing
             | otherwise -> do
-            ((checkedModules, newInterface), diagnostics, resolverWarnings, unitBootFacts) <- checkUnit
+            ((checkedModules, newInterface), diagnostics, checkWarnings, unitBootFacts) <- checkUnit
             let checkedInterface = shareTcInterface newInterface
                 -- The desugarer finds an imported fact in the tables of the
                 -- module that declares it. The extra tables hold the facts that
@@ -6163,19 +6177,12 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 -- @entry@, do not help.
                 unitWarnings = taskWarnings context && not (any ((== entryModuleName) . sourceModuleName) sources)
                 warnings =
-                  [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning)
+                  [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning) (sourceModuleWarningOptions source)
                   | unitWarnings,
                     source <- sources,
                     warning <- sourceModuleParserWarnings source
                   ]
-                    <> [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning)
-                       | unitWarnings,
-                         warning <- resolverWarnings
-                       ]
-                    <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
-                       | unitWarnings,
-                         diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
-                       ]
+                    <> (if unitWarnings then checkWarnings else [])
                 success = resolveSuccess && dependencySuccess && typeSuccess
             (ownTypeHashes, factsDigest) <-
               if
@@ -9228,4 +9235,4 @@ stableHash :: [BS.ByteString] -> String
 stableHash = hashChunks
 
 packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-76"
+packageArtifactFormatVersion = "aihc-artifacts-75"

@@ -59,6 +59,22 @@ The message names the flag and the option that made it an error.
 src/Demo.hs:10:13: error: [-Wderiving-defaults, -Werror=deriving-defaults] ...
 ```
 
+## Warning options of a module
+
+AIHC also reads the `-W` options and the option `-w` in the `OPTIONS_GHC` pragmas of a module.
+AIHC applies them to the warnings of this module, after the options of the command line.
+
+```haskell
+{-# OPTIONS_GHC -Wno-incomplete-patterns #-}
+```
+
+These options can hide a warning, and they can stop a warning from being an error.
+They cannot show a warning that the command line hides.
+They also cannot make a warning an error.
+Thus a pragma with `-Werror` does not stop a build.
+
+A parser from Happy has the option `-w` in such a pragma, so AIHC shows no warnings for it.
+
 ## Warning groups
 
 A group name selects many flags at one time.
@@ -152,6 +168,4 @@ Thus these statements are true:
 ## Limits
 
 - AIHC does not read warning options from the `ghc-options` field of a `.cabal` file.
-- AIHC does not read warning options from an `OPTIONS_GHC` pragma.
-  Thus AIHC also shows warnings for a parser from Happy, which has the option `-w` in such a pragma.
 - AIHC shows the warnings of the C preprocessor each time. The `-W` options do not control them.
