@@ -160,6 +160,8 @@ A splice can also read a file.
 Thus, the two stamps have the input `file:PATH` for each file that a splice of the unit gave to `addDependentFile`.
 This input is the digest of the file.
 A relative path starts at the directory of the package.
+An absent file and a directory have no digest.
+Thus, the splices run again when the file is added or removed, but a change in a directory does not run them again.
 If a splice reads a file and does not call `addDependentFile`, a change of the file does not run the splice again.
 
 ## Two platforms
