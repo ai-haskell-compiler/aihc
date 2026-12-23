@@ -75,6 +75,7 @@ import System.Directory
     listDirectory,
     removeDirectoryRecursive,
     removeFile,
+    setModificationTime,
     setOwnerExecutable,
     setOwnerReadable,
     setOwnerWritable,
@@ -225,6 +226,7 @@ tests =
                            testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
                            testCase "runs a splice that calls a function of a module that a library of its package gives again" (test_buildSpliceReexportedModule templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
+                           testCase "runs the splices of a module again when the code that they run changes" (test_buildSpliceRunsAgain templateHaskellStore engineStore),
                            testCase "runs the actions of addModFinalizer after the last splice of a module" (test_buildModuleFinalizers templateHaskellStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
                            testCase "gives a new name to a variable that a pattern of a quote binds" (test_buildQuoteNewNames templateHaskellStore),
@@ -264,11 +266,13 @@ tests =
                        testCase "installs the runtime as the aihc-rts package" (test_installRuntimePackage primStore),
                        testCase "gives the runtime of a profile build its own store entry" (test_installProfileRuntimeEntry primStore),
                        testCase "resolves an include of an RTS header" (test_installRtsHeaderInclude coreStore),
+                       testCase "compiles a C source again when a header of the package changes" (test_installCSourceHeader coreStore),
                        testCase "defines the GHC version macros for a C source" (test_installCSourceGhcVersion coreStore),
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
                        testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
                        testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody optimizedPrimStore),
                        testCase "compiles an importer only for a change to the part of an interface that it uses" (test_installInterfaceParts optimizedPrimStore),
+                       testCase "keeps the object of a module after a new comment" (test_installKeepsObject optimizedPrimStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
                        testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
@@ -952,7 +956,7 @@ test_buildSplices getStore getEngineStore = do
           withSandboxedSplices
       (status, out, err) <- readProcessWithExitCode output [] ""
       assertEqual "exit status" ExitSuccess status
-      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (414,12) (414,177)\nMain (417,28) (417,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nsignature fixity signature right signature kept\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n(Groups.Made,Groups.Made)\n[\"Bool\"]\n[\"Bool\"]\n(True,True,True,True)\nkind QuotedKinded data\nrecord Just\nProxy\nkind signature Box data unpack Box role Box family Pick synonym Pair pattern signature Boxed pattern Boxed negated negate halves 1 % 2 view rec\n([\"Data.Kind\",\"Helper\",\"Language.Haskell.TH\",\"Language.Haskell.TH.Syntax\",\"Prelude\"],True)\n" out
+      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (414,12) (414,177)\nMain (417,28) (417,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nsignature fixity signature right signature kept\ngo 2 quotedEmpty 2 quotedSize 2 stacked 2\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n(Groups.Made,Groups.Made)\n[\"Bool\"]\n[\"Bool\"]\n(True,True,True,True)\nkind QuotedKinded data\nrecord Just\nProxy\nkind signature Box data unpack Box role Box family Pick synonym Pair pattern signature Boxed pattern Boxed negated negate halves 1 % 2 view rec\n([\"Data.Kind\",\"Helper\",\"Language.Haskell.TH\",\"Language.Haskell.TH.Syntax\",\"Prelude\"],True)\n42\n" out
       assertEqual "stderr" "" err
 
 -- | The test command runs the splices of the packages of a test suite, as
@@ -1239,6 +1243,88 @@ test_buildReusesSpliceModule getStore =
     assertEqual "stdout" "7\n" out
     count <- length . lines <$> readFile runs
     assertEqual "the number of splice runs" 1 count
+
+-- | A build runs the splices of a module again after a change of the code
+-- that they run. Each change is in the body of a function and keeps its
+-- type. Before, the stamps of the module had only the types and the
+-- documentation of its imports, so the program kept the old results.
+--
+-- The first number of the output shows the change of the imported module.
+-- The second number shows the change of a module of a local package, which
+-- the module with the splices does not import. The splices run in the
+-- engine, and its image must have the new code of that package. The engine
+-- store holds the core libraries of the engine, as in
+-- 'test_buildSpliceLocalPackage'.
+test_buildSpliceRunsAgain :: IO SeedStore -> IO (Maybe SeedStore) -> Assertion
+test_buildSpliceRunsAgain getStore getEngineStore =
+  withBuildModuleSandbox getStore "aihc-splice-again" $ \sandbox _fixtureRoot storeRoot options -> do
+    engineStore <- getEngineStore
+    forM_ engineStore $ \store -> copyWritable (seedStoreRoot store) storeRoot
+    let root = sandboxRoot sandbox </> "source"
+        outputDirectory = sandboxRoot sandbox </> "bin"
+        user = root </> "user"
+        helperSource = root </> "helper" </> "src" </> "Helper.hs"
+        package name = ["cabal-version: 3.0", "name: " <> name, "version: 0.1.0.0", "build-type: Simple"]
+        writeGen one =
+          writeFile (user </> "app" </> "Gen.hs") . unlines $
+            [ "{-# LANGUAGE TemplateHaskell #-}",
+              "module Gen (power, helped) where",
+              "import Helper (helper)",
+              "import Language.Haskell.TH",
+              "power :: Int -> Q Exp",
+              "power 0 = [| const " <> one <> " |]",
+              "power n = [| \\x -> x * $(power (n - 1)) x |]",
+              "helped :: Q Exp",
+              "helped = litE (integerL (helper 5))"
+            ]
+        writeHelper added =
+          writeFile helperSource (unlines ["module Helper (helper) where", "helper :: Integer -> Integer", "helper n = n + " <> added])
+        expectOutput change expected = do
+          void $
+            buildWithConfig
+              (quietProgress SystemIO.stdout)
+              options
+                { buildInput = user,
+                  buildSourceDirectories = [],
+                  buildPackageConstraints = [],
+                  buildOutput = Just outputDirectory
+                }
+              (withNativeSplices [(mkPackageName "user", Nothing)])
+          (status, out, _) <- readProcessWithExitCode (outputDirectory </> "answer") [] ""
+          assertEqual ("exit status " <> change) ExitSuccess status
+          assertEqual ("stdout " <> change) expected out
+    createDirectoryIfMissing True (user </> "app")
+    createDirectoryIfMissing True (takeDirectory helperSource)
+    writeFile (user </> "user.cabal") . unlines $
+      package "user"
+        <> [ "executable answer",
+             "  main-is: Main.hs",
+             "  other-modules: Gen",
+             "  hs-source-dirs: app",
+             "  build-depends: base, helper, template-haskell",
+             "  default-language: Haskell2010"
+           ]
+    writeFile (root </> "helper" </> "helper.cabal") . unlines $
+      package "helper"
+        <> [ "library",
+             "  exposed-modules: Helper",
+             "  hs-source-dirs: src",
+             "  build-depends: base",
+             "  default-language: Haskell2010"
+           ]
+    writeFile (user </> "app" </> "Main.hs") . unlines $
+      [ "{-# LANGUAGE TemplateHaskell #-}",
+        "module Main (main) where",
+        "import Gen",
+        "main :: IO ()",
+        "main = print ($(power 3) (3 :: Int), $(helped) :: Int)"
+      ]
+    writeGen "1"
+    writeHelper "0"
+    expectOutput "of the first build" "(27,5)\n"
+    writeGen "2"
+    writeHelper "1"
+    expectOutput "after a change of the imported module and of the local package" "(54,6)\n"
 
 -- | A splice adds declarations to the top level of its module with
 -- @addTopDecls@, as @inline-c@ does for its foreign imports. The result of
@@ -4307,6 +4393,42 @@ test_installRtsHeaderInclude getStore =
     result <- install (InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
     assertEqual "written modules" ["Demo"] (installWrittenModules result)
 
+-- | A change of only a header compiles the C source that includes it again.
+-- Before, the key of the archive had only the C sources, so the archive of
+-- a local package kept the old code.
+test_installCSourceHeader :: IO SeedStore -> Assertion
+test_installCSourceHeader getStore =
+  withSandbox getStore "aihc-install-c-source-header" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        cbits = sourceRoot </> "cbits"
+    createDirectoryIfMissing True (sourceRoot </> "src")
+    createDirectoryIfMissing True cbits
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: Demo",
+            "  hs-source-dirs: src",
+            "  c-sources: cbits/value.c",
+            "  build-depends: base",
+            "  default-language: Haskell2010"
+          ]
+      )
+    writeFile (sourceRoot </> "src" </> "Demo.hs") "module Demo where\n"
+    writeFile (cbits </> "value.c") "#include \"value.h\"\nint demo_value(void) { return DEMO_VALUE; }\n"
+    target <- hostBackendTarget
+    let archiveWith value = do
+          writeFile (cbits </> "value.h") ("#define DEMO_VALUE " <> show (value :: Int) <> "\n")
+          result <- install (InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
+          BS.readFile (installStorePath result </> "lib" </> "libdemo.a")
+    old <- archiveWith 1
+    new <- archiveWith 2
+    assertBool "the archive has the new value" (old /= new)
+
 -- | GHC gives @ghcversion.h@ to the compile of each C source, so C code
 -- sees @__GLASGOW_HASKELL__@. @old-time@ puts all of @cbits/timeUtils.c@
 -- in a condition on this macro, and its Haskell imports the functions of
@@ -4816,6 +4938,53 @@ test_installInterfaceParts getStore =
       [ ("the first install with locations compiles each module", first, ["A", "B"]),
         ("a new line compiles the importer that has its locations", "-- A line." : first, ["A", "B"])
       ]
+
+-- | A new comment does not change the code of a module, so the module keeps
+-- its object. The test gives the object an old modification time, and a new
+-- object does not have that time.
+--
+-- A build that stops can leave a new object below an old stamp. The test
+-- writes different bytes to the object. Then the next build must make the
+-- object again, although the code is the same.
+test_installKeepsObject :: IO SeedStore -> Assertion
+test_installKeepsObject getStore =
+  withSandbox getStore "aihc-install-keeps-object" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        buildRoot = sandboxRoot sandbox </> "build"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just buildRoot) False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        object = buildRoot </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> "A" </> "A.o"
+        oldTime = UTCTime (fromGregorian 2001 1 1) 0
+        installA body = do
+          writeFile (sourceRoot </> "A.hs") (unlines (["module A where", "data Choice = One | Two"] <> body))
+          void (installWithConfig (quietProgress SystemIO.stderr) options id)
+          BS.readFile object
+        code = ["turn :: Choice -> Choice", "turn One = Two", "turn Two = One"]
+    createDirectoryIfMissing True sourceRoot
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: A",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude"
+          ]
+      )
+    first <- installA code
+    setModificationTime object oldTime
+    commented <- installA ("-- A comment." : code)
+    keptTime <- getModificationTime object
+    assertEqual "a new comment keeps the object" oldTime keptTime
+    assertBool "the object has the same bytes" (commented == first)
+    BS.writeFile object "the object of a build that stopped"
+    repaired <- installA ("-- A different comment." : code)
+    assertBool "an object that does not agree with its stamp is made again" (repaired == first)
+    changed <- installA ["turn :: Choice -> Choice", "turn _ = Two"]
+    assertBool "a new body gives a new object" (changed /= first)
 
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read

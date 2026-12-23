@@ -14,6 +14,8 @@ module Aihc.Cli.ModuleProvider
     TypedModuleFacts (..),
     TypedModuleDigests (..),
     ModuleReach (..),
+    moduleReach,
+    reachModules,
     ModuleFacts (..),
     newModuleProvider,
     newProviderCache,
@@ -58,7 +60,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import System.FilePath ((</>))
+import System.FilePath (takeFileName, (</>))
 import System.IO.Unsafe (unsafeInterleaveIO)
 
 -- | The package and module that declare an instance.
@@ -91,6 +93,10 @@ data ResolvedModuleFacts = ResolvedModuleFacts
     -- its artifacts needs only the digest.
     resolvedModuleScope :: Exports,
     resolvedModuleScopeDigest :: !Text,
+    -- | The digest of the code that a splice runs when it uses the module:
+    -- the sources of the module and of each module below it. The name of a
+    -- store entry identifies the code of a store package.
+    resolvedModuleCodeDigest :: !Text,
     -- | Whether the module resolved. A module from the store did.
     resolvedModuleSuccess :: !Bool
   }
@@ -126,12 +132,40 @@ data TypedModuleDigests = TypedModuleDigests
   }
 
 -- | A module and the facts that it can refer to: its own facts, and the
--- facts of each module below it in the import graph. The map has one
+-- facts of each module below it in the import graph. There is one
 -- interface for each module, and all consumers share that interface.
+--
+-- The value is a node of the import graph. A map of all the modules below,
+-- for each module, is quadratic in the number of modules. Thus only a unit
+-- that is checked makes that map, with 'reachModules'.
 data ModuleReach = ModuleReach
   { reachOrigin :: !ModuleOrigin,
-    reachModules :: !(Map ModuleOrigin ModuleFacts)
+    -- | The facts of the modules of the module group of this module.
+    reachOwn :: ![(ModuleOrigin, ModuleFacts)],
+    -- | The modules of other module groups that this group imports.
+    reachImports :: ![ModuleReach]
   }
+
+-- | A node with its lists in weak head normal form, so that it keeps
+-- nothing else alive.
+moduleReach :: ModuleOrigin -> [(ModuleOrigin, ModuleFacts)] -> [ModuleReach] -> ModuleReach
+moduleReach origin own imports =
+  foldr (\(name, facts) rest -> name `seq` facts `seq` rest) () own `seq`
+    foldr seq () imports `seq`
+      ModuleReach origin own imports
+
+-- | The modules and each module below them, with their facts.
+--
+-- A visit of one module adds the facts of all the modules of its group.
+-- The other modules of the group are then known, and the function does not
+-- read their imports. Thus 'reachImports' of each module must have the
+-- imports of the full group, and not only of the module.
+reachModules :: [ModuleReach] -> Map ModuleOrigin ModuleFacts
+reachModules = foldl' visit Map.empty
+  where
+    visit known reach
+      | Map.member (reachOrigin reach) known = known
+      | otherwise = foldl' visit (foldl' (\modules (origin, facts) -> Map.insert origin facts modules) known (reachOwn reach)) (reachImports reach)
 
 -- | The facts that a module declares, and the tables that the desugarer
 -- reads from them. The tables are lazy: the first unit that desugars a
@@ -238,7 +272,18 @@ data ProviderCache = ProviderCache
 
 -- | An empty cache for the providers of one graph.
 newProviderCache :: IO ProviderCache
-newProviderCache = ProviderCache <$> newMemo <*> newMemo <*> newMemo <*> newMemo <*> newMemo <*> newMemo
+newProviderCache = ProviderCache <$> newPathMemo <*> newModuleMemo <*> newModuleMemo <*> newPathMemo <*> newPathMemo <*> newPathMemo
+
+-- | A memo table with a path as its key. The paths of a store have a long
+-- common prefix, and a comparison of two keys reads all of it. Thus the
+-- table keeps the keys as texts and not as strings.
+newPathMemo :: IO (FilePath -> IO value -> IO value)
+newPathMemo = (. T.pack) <$> newMemo
+
+-- | A memo table with a module name and the directory of its package as its
+-- key. See 'newPathMemo'.
+newModuleMemo :: IO ((Text, FilePath) -> IO value -> IO value)
+newModuleMemo = (. fmap T.pack) <$> newMemo
 
 -- | The cache for one more graph, from a cache that an earlier graph used.
 -- The graph keeps the facts of the store packages, because a published
@@ -246,7 +291,7 @@ newProviderCache = ProviderCache <$> newMemo <*> newMemo <*> newMemo <*> newMemo
 -- table: the key of an interface is its path, and a later graph can write
 -- a different interface of the package that it builds at the same path.
 providerCacheForGraph :: ProviderCache -> IO ProviderCache
-providerCacheForGraph cache = (\interfaces parts -> cache {cacheInterfaces = interfaces, cacheInterfaceParts = parts}) <$> newMemo <*> newMemo
+providerCacheForGraph cache = (\interfaces parts -> cache {cacheInterfaces = interfaces, cacheInterfaceParts = parts}) <$> newPathMemo <*> newPathMemo
 
 -- | A provider over the dependencies of a package, each with the modules
 -- it exposes and where its facts come from, and the locator for every
@@ -321,7 +366,7 @@ newModuleProvider indexOf cache locator dependencies = do
                 artifact <- either (ioError . userError . (("Invalid resolve artifact " <> path <> ": ") <>)) pure (decodeResolveArtifact bytes)
                 unless (resolveArtifactModuleName artifact == name) (ioError (userError ("Resolve artifact module name does not match " <> path)))
                 evaluate (force (resolveArtifactExports artifact))
-              pure (ResolvedModuleFacts scope (moduleScopeDigest digests) True)
+              pure (ResolvedModuleFacts scope (moduleScopeDigest digests) (T.pack (takeFileName directory)) True)
       typed key@(ModuleKey package name) = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
         source <- locate identity
@@ -358,10 +403,8 @@ newModuleProvider indexOf cache locator dependencies = do
               let providers = Set.fromList (Map.findWithDefault [] name (typeArtifactInstanceProviders facts))
                   interface = typeArtifactInterface artifact
                   origin = (name, identity)
-                  reach =
-                    Map.insert origin (moduleFacts interface) $
-                      Map.union (Map.fromList siblings) (Map.unions (map reachModules imports))
-              evaluate (force (TypedModuleFacts interface (ModuleReach origin reach) (moduleTypeDigest digests) (moduleFactsDigest digests) providers True))
+                  reach = moduleReach origin ((origin, moduleFacts interface) : siblings) imports
+              evaluate (force (TypedModuleFacts interface reach (moduleTypeDigest digests) (moduleFactsDigest digests) providers True))
       -- Many units of a package see the same providers.
       instanceFacts providers = instanceMemo providers $ do
         let byPackage = Map.fromListWith (<>) [(packageId', [name]) | (packageId', name) <- Set.toList providers]
@@ -399,5 +442,5 @@ moduleNameDirectory = foldl (</>) "" . map T.unpack . T.splitOn "."
 
 instance NFData TypedModuleFacts where
   -- Each interface of the reach is in normal form when the reach gets it.
-  rnf (TypedModuleFacts interface (ModuleReach origin reach) typeDigest factsDigest providers success) =
-    rnf interface `seq` rnf origin `seq` Map.size reach `seq` rnf typeDigest `seq` rnf factsDigest `seq` rnf providers `seq` rnf success
+  rnf (TypedModuleFacts interface reach typeDigest factsDigest providers success) =
+    rnf interface `seq` rnf (reachOrigin reach) `seq` rnf typeDigest `seq` rnf factsDigest `seq` rnf providers `seq` rnf success

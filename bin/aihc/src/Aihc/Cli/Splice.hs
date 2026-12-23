@@ -132,7 +132,8 @@ withSpliceOptions options config =
       { settingsNativeTarget = nativeEngineTarget (compileTarget config),
         settingsNativePackages = spliceNativePackages options,
         settingsSandboxing = spliceSandboxing options,
-        settingsNativeLevel = (compileOptimization config, compileLto config)
+        settingsNativeLevel = (compileOptimization config, compileLto config),
+        settingsPackagePatches = compilePackagePatches config
       }
     Nothing
     config
@@ -152,7 +153,9 @@ data SpliceSettings = SpliceSettings
     -- store key of a package has them, so the native program then uses
     -- the packages of that build again. With a different level, each
     -- splice package builds all its dependencies again at that level.
-    settingsNativeLevel :: !(OptimizationLevel, Bool)
+    settingsNativeLevel :: !(OptimizationLevel, Bool),
+    -- | Whether the plans patch Hackage releases, as the plan of the module.
+    settingsPackagePatches :: !Bool
   }
 
 -- | Where the splices of a module run.
@@ -203,7 +206,7 @@ spliceConfig settings origin config =
 -- splice to the action. The action runs the splices in the order of the
 -- request.
 runSplices :: SpliceRequest -> (RunSplice -> IO a) -> IO a
-runSplices = runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault, settingsNativeLevel = (O0, False)} Nothing id
+runSplices = runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault, settingsNativeLevel = (O0, False), settingsPackagePatches = True} Nothing id
 
 -- | The original package of a splice package. The splice package has
 -- copies of modules of the original package.
@@ -798,7 +801,7 @@ buildImage settings withTools request = do
           buildTimingReport = Nothing,
           buildOutput = Just (spliceRequestBuildRoot request </> "image.wasm"),
           buildExecutables = [],
-          buildPlanOptions = splicePlanOptions request
+          buildPlanOptions = splicePlanOptions settings request
         }
       -- The build takes the store packages that the build of the module
       -- finished and did not publish yet, as the install of the splice
@@ -849,7 +852,7 @@ nativeProgramOptions settings target request directory =
       buildTimingReport = Nothing,
       buildOutput = Just (spliceRequestBuildRoot request </> "bin"),
       buildExecutables = [nativeGuestName],
-      buildPlanOptions = splicePlanOptions request
+      buildPlanOptions = splicePlanOptions settings request
     }
 
 -- | The options that install the splice package: for a shared module of
@@ -881,7 +884,7 @@ packageOptions settings engine request directory =
       installTimingReport = Nothing,
       installTarget = engineTarget engine,
       installWorkspace = Nothing,
-      installPlanOptions = splicePlanOptions request
+      installPlanOptions = splicePlanOptions settings request
     }
   where
     level = case engine of
@@ -898,12 +901,13 @@ packageOptions settings engine request directory =
 -- passed the check for packages with known defects and the check for
 -- known incompatibilities, or which the user accepted. Thus these builds
 -- do not do the checks again.
-splicePlanOptions :: SpliceRequest -> PlanOptions
-splicePlanOptions request =
+splicePlanOptions :: SpliceSettings -> SpliceRequest -> PlanOptions
+splicePlanOptions settings request =
   defaultPlanOptions
     { planUseLock = False,
       planAllowKnownBad = True,
       planKeepIncompatible = True,
+      planPackagePatches = settingsPackagePatches settings,
       planConstraints = spliceRequestPlanConstraints request,
       planPins = Map.fromList [(mkPackageName (T.unpack name), (versionFromList version, revision)) | (name, version, revision) <- spliceRequestPlanPins request],
       planLocalPackages = Map.fromList [(mkPackageName (T.unpack name), directory) | (name, directory) <- spliceRequestPlanLocals request]

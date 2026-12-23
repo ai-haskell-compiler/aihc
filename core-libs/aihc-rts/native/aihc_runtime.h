@@ -25,6 +25,9 @@
 #endif
 #define AIHC_NURSERY_BLOCK_BYTES (UINT64_C(32) << 10)
 #define AIHC_GEN1_COLLECTIONS UINT64_C(1)
+/* The upper limit of the gen1 of a capability in a program with several
+   capabilities. See aihc_choose_generation. */
+#define AIHC_GEN1_MAXIMUM_BYTES (UINT64_C(128) << 20)
 #ifndef AIHC_GEN2_MINIMUM_BYTES
 #define AIHC_GEN2_MINIMUM_BYTES (UINT64_C(8) << 20)
 #endif
@@ -651,6 +654,10 @@ struct AihcMachine {
      capability. Zero copies the survivors of the nursery into gen2
      directly. */
   uint64_t gen1_collections;
+  /* The upper limit of the gen1 of each capability, when the machine has
+     several capabilities. At the limit, a collection moves the old objects
+     into gen2. See aihc_collect. */
+  uint64_t gen1_maximum_bytes;
   /* The -R budget of barrier work between two collections of a capability,
      in bytes. */
   uint64_t barrier_budget;

@@ -105,7 +105,7 @@ import Aihc.Cabal (HookedBuildInfo (..), parseHookedBuildInfo, parseValue)
 import Aihc.Cabal qualified as Cabal
 import Aihc.Cbor (decodeCbor)
 import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
-import Aihc.Cli.DocArtifact (docArtifactDigest, docArtifactName, encodeModuleDocs, readModuleDocs)
+import Aihc.Cli.DocArtifact (docArtifactName, encodeModuleDocs, readModuleDocs)
 import Aihc.Doc.Table (ModuleDocs, moduleDocs)
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity, hashChunks, locateTool, sourceFilesHash, toolchainIdentity)
 import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
@@ -155,6 +155,7 @@ import Aihc.Cli.ModuleProvider
     TypedModuleFacts (..),
     interfaceInstanceProviders,
     moduleNameDirectory,
+    moduleReach,
     newModuleProvider,
     newProviderCache,
     providerCacheForGraph,
@@ -170,6 +171,7 @@ import Aihc.Cli.ModuleProvider
     providerResolved,
     providerTyped,
     providerTypedDigests,
+    reachModules,
   )
 import Aihc.Cli.OptimizationPlan (OptimizationPlan (..), optimizationPlan)
 import Aihc.Cli.Options (InstallOptions (..), PlanOptions (..))
@@ -239,6 +241,7 @@ import Aihc.PackagePlan
     parseConstraint,
     parseSourcePackageDescriptionAt,
     planBuildContext,
+    packagePatchesPath,
     planPackages,
     solvePackages,
     sourceTreeDigest,
@@ -658,6 +661,14 @@ data ResolveUnitResult = ResolveUnitResult
     -- unit above it compiles.
     resolveUnitExports :: ModuleExports,
     resolveUnitScopeHashes :: !(ByModule Text),
+    -- | The digest of the code of the unit and of each module below it, for
+    -- 'resolvedModuleCodeDigest'.
+    resolveUnitCodeDigest :: !Text,
+    -- | The stamp input of a unit with a splice for the code that its
+    -- splices can run: the digest of the code of the modules below the
+    -- unit. The type of a function does not show a change of its body. The
+    -- list is empty for a unit without a splice.
+    resolveUnitSpliceInputs :: ![(Text, Text)],
     -- | The parse diagnostics of the modules of the unit. A unit that
     -- reused its resolve artifacts did not parse its declarations, and
     -- its stamp shows that the parse has no diagnostics.
@@ -709,7 +720,11 @@ data UnitFacts = UnitFacts
     -- | Each module of the unit with the facts that it can refer to.
     unitFactsReach :: !(ByModule ModuleReach),
     unitFactsOwnInstanceInterface :: !TcInterface,
-    unitFactsInstanceInterface :: !TcInterface,
+    -- | The instance facts of the unit and of the units below it. A unit
+    -- that reused its artifacts does not have them: a merge for each such
+    -- unit is quadratic in the number of units. See
+    -- 'importedInstanceFacts'.
+    unitFactsInstanceInterface :: !(Maybe TcInterface),
     -- | The modules whose instances the unit sees, as a consumer in the
     -- same graph takes them.
     unitFactsInstanceProviders :: !(Set.Set InstanceProvider),
@@ -833,6 +848,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- builds of one command share one locator, so that hsc2hs is found
     -- and downloaded one time. See "Aihc.Cli.BuiltinTool".
     compileHsc2hs :: Hsc2hsLocator,
+    -- | Whether the plan of the build patches Hackage releases. The builds
+    -- of the splices do the same, so that they use the same packages.
+    compilePackagePatches :: !Bool,
     compileVerbose :: String -> IO (),
     -- | Where the timing lines of @--print-timings@ go. Nothing when the
     -- build prints no timings: then no step is forced only to time it.
@@ -1175,6 +1193,7 @@ plannedConfig reporter options adjust plan = do
               compileRemarks = installRemarks options,
               compileKeepGrin = installKeepGrin options,
               compileKeepNative = installKeepNative options,
+              compilePackagePatches = planPackagePatches (installPlanOptions options),
               compileLint = installLint options,
               compileCheckPrimBounds = installCheckPrimBounds options,
               compileNoCode = installNoCode options,
@@ -1237,6 +1256,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileCodeModel = Wasm.Static,
         compileHeaderDirectory = headerDirectory,
         compileHsc2hs = hsc2hs,
+        compilePackagePatches = True,
         compileVerbose = const (pure ()),
         compilePrintTimings = Nothing,
         compileTimingReport = Nothing,
@@ -1406,6 +1426,7 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
     if platform == (buildOS, buildArch)
       then hostPkgConfigModules
       else pure Nothing
+  patches <- if planPackagePatches options then Just <$> packagePatchesPath else pure Nothing
   pure . maybe id withProject project $
     PlanRequest
       { requestRoots = [],
@@ -1417,6 +1438,7 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
         requestWholePackages = Set.empty,
         requestWorkspaces = workspaces,
         requestHackage = hackage,
+        requestPatches = patches,
         requestPlatform = platform,
         requestConstraints = concat constraints,
         requestCoreLibs = planCoreLibs options,
@@ -1675,6 +1697,9 @@ data PackageBuild = PackageBuild
     -- | The include directories outside the package that its library
     -- names. See 'externalIncludeDirs'.
     buildExternalIncludeDirs :: ![FilePath],
+    -- | The digest of the headers that the foreign sources can include: the
+    -- headers of the dependencies, and for a local package also its own
+    -- headers. See 'foreignHeadersHash'.
     buildHeaderHash :: !String,
     buildReexports :: !(Map.Map Text (Text, Text)),
     -- | The aliases of local modules that the modules of the package see.
@@ -2416,9 +2441,11 @@ preparePackage shared graph slot = do
       else prepareLocalPackage config reinstall (locationBuildRoot locations) dependencies headerPackages plan inputs configured tools
   let identity = PackageId (packageManifestUnitId (installedManifest installed))
       package = Package (installedName installed) identity
-      source = case build of
-        Nothing -> StorePackage (installStorePath (installedResult installed))
-        Just graphBuild -> graphPackageSource package (buildPath graphBuild) (slotUnits slot)
+  source <- case build of
+    Nothing -> pure (StorePackage (installStorePath (installedResult installed)))
+    Just graphBuild -> do
+      code <- packageCodeKey config graphBuild
+      pure (graphPackageSource package code (buildPath graphBuild) (slotUnits slot))
   atomically $
     putTMVar
       (slotPrepared slot)
@@ -2590,8 +2617,11 @@ publishSlot shared slot = do
 
 -- | The facts of the modules of a package that compiles in the graph,
 -- from the results of its units.
-graphPackageSource :: Package -> FilePath -> TMVar (Map.Map Text UnitRuntime) -> PackageSource
-graphPackageSource package outputRoot unitsVar =
+--
+-- The code argument is the code of the package that its modules do not
+-- have, see 'packageCodeKey'.
+graphPackageSource :: Package -> PackageCode -> FilePath -> TMVar (Map.Map Text UnitRuntime) -> PackageSource
+graphPackageSource package code outputRoot unitsVar =
   GraphPackage
     { graphOutputRoot = outputRoot,
       graphResolved = \name -> do
@@ -2605,6 +2635,9 @@ graphPackageSource package outputRoot unitsVar =
           ResolvedModuleFacts
             { resolvedModuleScope = scope,
               resolvedModuleScopeDigest = fromMaybe "" (lookup package (byModuleLookupName name (resolveUnitScopeHashes result))),
+              resolvedModuleCodeDigest = case code of
+                StoreCode entry -> entry
+                LocalCode foreignCode -> T.pack (stableHash [TE.encodeUtf8 foreignCode, TE.encodeUtf8 (resolveUnitCodeDigest result)]),
               resolvedModuleSuccess = resolveUnitSuccess result
             },
       graphTyped = \name -> do
@@ -2614,7 +2647,7 @@ graphPackageSource package outputRoot unitsVar =
         pure
           TypedModuleFacts
             { typedModuleInterface = fromMaybe emptyTcInterface (lookup package (byModuleLookupName name (unitFactsTypes facts))),
-              typedModuleReach = fromMaybe (ModuleReach (name, packageId package) Map.empty) (lookup package (byModuleLookupName name (unitFactsReach facts))),
+              typedModuleReach = fromMaybe (moduleReach (name, packageId package) [] []) (lookup package (byModuleLookupName name (unitFactsReach facts))),
               typedModuleTypeDigest = fromMaybe "" (lookup package (byModuleLookupName name (typeUnitHashes result))),
               typedModuleFactsDigest = typeUnitFactsDigest result,
               typedModuleInstanceProviders = unitFactsInstanceProviders facts,
@@ -2651,6 +2684,25 @@ graphPackageSource package outputRoot unitsVar =
         pure
         (Map.lookup name units)
 
+-- | The code of a package of the graph, for 'resolvedModuleCodeDigest'.
+data PackageCode
+  = -- | The name of the store entry, which identifies all the code. A build
+    -- that finds the package in the store gets the same name.
+    StoreCode !Text
+  | -- | The digest of the foreign code of a local package. It is empty when
+    -- the package has no such code.
+    LocalCode !Text
+
+-- | The code of a package that builds. A splice can call the C code of a
+-- local package through its modules.
+packageCodeKey :: ModuleCompileConfig -> PackageBuild -> IO PackageCode
+packageCodeKey config build
+  | buildImmutable build = pure (StoreCode (T.pack (takeFileName (buildPublishPath build))))
+  | null (HackageCabal.cCompileSources info <> HackageCabal.cCompileCxxSources info <> HackageCabal.cCompileAsmSources info <> HackageCabal.cCompileLirSources info) = pure (LocalCode "")
+  | otherwise = LocalCode . T.pack <$> archiveInputsHash config (buildSourceRoot build) (buildDependencies build) (buildInputs build) (buildHeaderHash build)
+  where
+    info = inputCCompileInfo (buildInputs build)
+
 data PackageInputs = PackageInputs
   { inputCabalFile :: !FilePath,
     inputDescription :: !Cabal.Package,
@@ -2659,6 +2711,9 @@ data PackageInputs = PackageInputs
     inputContext :: !HackageCabal.BuildContext,
     -- | The cabal file revision of a Hackage release.
     inputRevision :: !(Maybe Int),
+    -- | The digest of the patches of a Hackage release, see
+    -- 'planPatchDigest'.
+    inputPatchDigest :: !(Maybe String),
     -- | Find the source files of the package. The search reads the
     -- directories of the package, and a package that the store has does
     -- not need its sources.
@@ -2707,6 +2762,7 @@ readPackageInputs config plan = do
         inputDescription = gpd,
         inputContext = context,
         inputRevision = planRevision plan,
+        inputPatchDigest = planPatchDigest plan,
         inputSources = applyToFiles <$> HackageCabal.collectLibraryFilesIn context gpd root,
         inputCCompileInfo = cCompileInfo,
         inputConfigureScript = configureScript,
@@ -2946,6 +3002,8 @@ preparePackageBuild config packageDirectory unitIdentity immutable buildPath pub
   files <- preprocessPackage config dependencyVersions root buildPath (nub [takeDirectory buildPath, takeDirectory publishPath]) (inputConfigureScript inputs) toolDirectories headerHash cCompileInfo sourceFiles
   reexports <- either (ioError . userError) pure (packageReexports unitIdentity inputs dependencies)
   localReexports <- either (ioError . userError) pure (packageLocalReexports unitIdentity inputs reexports)
+  -- The name of a store entry already identifies the headers of the package.
+  localHeaderHash <- if immutable then pure "" else foreignHeadersHash config root buildPath cCompileInfo
   let build =
         PackageBuild
           { buildSourceRoot = root,
@@ -2959,7 +3017,7 @@ preparePackageBuild config packageDirectory unitIdentity immutable buildPath pub
             buildFiles = files,
             buildCCompileInfo = cCompileInfo,
             buildExternalIncludeDirs = externalIncludeDirs root configured configuredCInfo,
-            buildHeaderHash = headerHash,
+            buildHeaderHash = headerHash <> localHeaderHash,
             buildReexports = reexports,
             buildLocalReexports = localReexports,
             buildDependencies = dependencies,
@@ -4102,7 +4160,8 @@ dependencyPrimIdentity resolvePackage dependencies =
 -- The fingerprint is a function of the plan: the package name and version,
 -- the cabal flags and revision the plan decided, the compiler, the target,
 -- and the identities of the dependencies. It does not read the sources of
--- a Hackage release, because a release never changes. It reads the sources
+-- a Hackage release, because a release never changes. When aihc patches the
+-- release, the digest of the patches is a part of it. It reads the sources
 -- of a core library, because @AIHC_CORE_LIBS_ROOT@ can give one compiler
 -- different core-libs sources. It reads the flags that pkg-config gave for
 -- the @pkgconfig-depends@ of the package, because they come from the host,
@@ -4143,6 +4202,7 @@ storePackageIdentityFrom config dependencyIdentities inputs = do
                   : packageSubLibrariesKey inputs
                     <> inputPkgConfigKey inputs
                     <> maybe [] (pure . T.pack) (inputSourceDigest inputs)
+                    <> maybe [] (pure . T.pack . ("patches " <>)) (inputPatchDigest inputs)
                     <> sortOn id dependencyIdentities
               )
           )
@@ -4192,8 +4252,10 @@ archiveInputsHash config root dependencies inputs headerHash = do
   let cInputs = inputCCompileInfo inputs
   lirSources <- lirSourceFiles (HackageCabal.cCompileLirSources cInputs)
   sourceHash <- sourceFilesHash root (inputCabalFile inputs : HackageCabal.cCompileSources cInputs <> HackageCabal.cCompileCxxSources cInputs <> HackageCabal.cCompileAsmSources cInputs <> lirSources)
+  -- A build without code compiles no C source. It must also work without a
+  -- sysroot.
   cSysrootArguments <-
-    if null (HackageCabal.cCompileSources cInputs) && null (HackageCabal.cCompileCxxSources cInputs) && null (HackageCabal.cCompileAsmSources cInputs)
+    if compileNoCode config || (null (HackageCabal.cCompileSources cInputs) && null (HackageCabal.cCompileCxxSources cInputs) && null (HackageCabal.cCompileAsmSources cInputs))
       then pure []
       else wasmSysrootIncludeArguments (compileTarget config)
   -- The C sources include the headers configure wrote.
@@ -5103,18 +5165,23 @@ runResolveUnit context runtimes runtime = do
       unitNames = map sourceName sources
       dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
   externalResolved <- externalResolvedFacts (taskModuleProvider context) resolvePackage unitNames dependencies
-  docsInputs <- unitDocsInputs context unit dependencies
   let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin (taskModuleProvider context) key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
       dependencyScopeHashes = byModuleFromList [(key, resolvedModuleScopeDigest facts) | (key, facts) <- externalResolved]
       availableExports = localReexportExports context (mconcat (map resolveUnitExports dependencyResults) <> dependencyExports)
       availableScopeHashes = localReexportFacts context (byModuleUnions (map resolveUnitScopeHashes dependencyResults ++ [dependencyScopeHashes]))
       scopeInputs = dependencyInputs "scope:" resolvePackage unitNames dependencies availableScopeHashes
       sourceHashes = unitSourceHashes sources
+      codeBelow =
+        T.pack . stableHash . map TE.encodeUtf8 . Set.toAscList . Set.fromList $
+          map resolveUnitCodeDigest dependencyResults <> map (resolvedModuleCodeDigest . snd) externalResolved
+      spliceInputs = [("code:below", codeBelow) | unitHasSplices]
+      codeDigest = T.pack (stableHash (map TE.encodeUtf8 (packageIdText (packageId resolvePackage) : codeBelow : concat [[name, value] | (name, value) <- sourceHashes])))
       inputs =
         sortOn fst $
           sourceHashes
             <> scopeInputs
-            <> docsInputs
+            <> [docsFormatInput]
+            <> spliceInputs
             <> localReexportInputs context
             <> [("options:frontend", taskFrontendOptionsKey context)]
       resolvePath source = sourceModuleDirectory source </> "resolve.cbor"
@@ -5156,6 +5223,8 @@ runResolveUnit context runtimes runtime = do
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
               resolveUnitScopeHashes = ownModules resolvePackage scopeHashes,
+              resolveUnitCodeDigest = codeDigest,
+              resolveUnitSpliceInputs = spliceInputs,
               resolveUnitParseDiagnostics = [],
               resolveUnitErrors = [],
               resolveUnitSuccess = True
@@ -5192,6 +5261,8 @@ runResolveUnit context runtimes runtime = do
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
               resolveUnitScopeHashes = ownModules resolvePackage scopeHashes,
+              resolveUnitCodeDigest = codeDigest,
+              resolveUnitSpliceInputs = spliceInputs,
               resolveUnitParseDiagnostics = parseDiagnostics,
               resolveUnitErrors = errors,
               resolveUnitSuccess = success
@@ -5206,42 +5277,11 @@ runResolveUnit context runtimes runtime = do
     unit = runtimeUnit runtime
     unitHasSplices = isJust (compileSplices config) && any (isJust . sourceModuleSpliceRequest) (sourceUnitSources unit)
 
--- | The stamp inputs of a unit for the documentation of the modules that
--- it imports. A splice can read that documentation with @getDoc@. Thus a
--- unit with a splice has one input for each such module, and a change of
--- a documentation comment in the module runs the splices of the unit
--- again. A unit without a splice has only the format of the documentation
--- artifact as an input, so a change of only a comment does not compile
--- it again.
---
--- The caller must have the resolve results of the units below the unit
--- and of the modules that it imports from other packages. Their
--- documentation artifacts are then complete.
-unitDocsInputs :: PackageTaskContext -> SourceUnit -> [(Maybe Text, Text)] -> IO [(Text, Text)]
-unitDocsInputs context unit dependencies
-  | not (any (isJust . sourceModuleSpliceRequest) sources) = pure [format]
-  | otherwise = do
-      digests <- forM (nub (ownKeys <> externalKeys)) $ \(package, name) -> do
-        digest <- maybe (pure "") docArtifactDigest (moduleDocsPath context package name)
-        pure ("docs:" <> packageIdText package <> ":" <> name, digest)
-      pure (format : digests)
-  where
-    format = ("docs:format", "1")
-    sources = sourceUnitSources unit
-    unitNames = map sourceName sources
-    own = taskResolvePackage context
-    provider = taskModuleProvider context
-    ownKeys =
-      [ (packageId own, name)
-      | source <- sources,
-        name <- sourceLocalDependencyNames (packageName own) source,
-        name `notElem` unitNames,
-        name `Map.member` taskModuleUnits context
-      ]
-    externalKeys =
-      [ providerModuleOrigin provider key
-      | key <- externalModuleKeys provider own unitNames dependencies
-      ]
+-- | The stamp inputs of a unit that every unit has for the format of the
+-- documentation artifact. A change of only a comment does not compile a
+-- unit without a splice again.
+docsFormatInput :: (Text, Text)
+docsFormatInput = ("docs:format", "1")
 
 -- | The path of the documentation artifact of a module of the package of
 -- the task, or of a package below it. The result is 'Nothing' for a
@@ -5695,14 +5735,14 @@ unitImportedTypes context runtimes unit = do
       dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
   externalTyped <- externalTypedFacts provider resolvePackage unitNames dependencies
   dependencyFacts <- mapM typeUnitFacts dependencyResults
-  (importedInstanceInterface, _) <- importedInstanceFacts provider runtimes unit dependencyFacts externalTyped
+  (importedInstanceInterface, _) <- importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped
   let reaches = importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped
   -- A splice needs one interface, so this merges the facts of each module
   -- that the unit can refer to.
   pure $
     factEnvInterface
       ( factEnvFromModules
-          (Map.map moduleFactsInterface (Map.unions (map reachModules reaches)))
+          (Map.map moduleFactsInterface (reachModules reaches))
           importedInstanceInterface
       )
 
@@ -5717,17 +5757,34 @@ unitImportedTypes context runtimes unit = do
 -- modules that the unit imports, which can be in packages below the
 -- dependencies. A provider gives all the facts of its unit. Thus, when a
 -- dependency sees each of these providers, it has all of these facts.
-importedInstanceFacts :: ModuleProvider -> Map.Map UnitId UnitRuntime -> SourceUnit -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (TcInterface, Set.Set InstanceProvider)
-importedInstanceFacts provider runtimes unit dependencyFacts externalTyped = do
-  external <-
-    if any (Set.isSubsetOf externalProviders . unitFactsInstanceProviders) topFacts
-      then pure []
-      else pure <$> providerInstanceFacts provider externalProviders
-  pure
-    ( mergeTcInterfaces TrustMergedFacts (external <> map unitFactsInstanceInterface topFacts),
-      Set.unions (externalProviders : map unitFactsInstanceProviders topFacts)
-    )
+--
+-- A dependency that is checked in this build has all the instance facts
+-- that it sees. If each such dependency has them, a merge of a few
+-- interfaces is sufficient. If one of them reused its artifacts, the merge
+-- takes the own facts of each unit below.
+importedInstanceFacts :: ModuleProvider -> Map.Map UnitId UnitRuntime -> Package -> SourceUnit -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (TcInterface, Set.Set InstanceProvider)
+importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped =
+  case mapM unitFactsInstanceInterface topFacts of
+    Just complete -> do
+      external <-
+        if any (Set.isSubsetOf externalProviders . unitFactsInstanceProviders) topFacts
+          then pure []
+          else pure <$> providerInstanceFacts provider externalProviders
+      pure (mergeTcInterfaces TrustMergedFacts (external <> complete), providers)
+    Nothing -> do
+      external <- providerInstanceFacts provider (Set.difference providers belowModules)
+      below <- readDependencyResults runtimeTypeResult runtimes unitsBelow
+      own <- mapM (fmap unitFactsOwnInstanceInterface . typeUnitFacts) below
+      pure (mergeTcInterfaces TrustMergedFacts (external : own), providers)
   where
+    providers = Set.unions (externalProviders : map unitFactsInstanceProviders topFacts)
+    unitsBelow = map UnitId (IntSet.toAscList (sourceUnitBelow unit))
+    belowModules =
+      Set.fromList
+        [ (packageId resolvePackage, sourceName source)
+        | identifier <- unitsBelow,
+          source <- sourceUnitSources (runtimeUnit (lookupRuntime runtimes identifier))
+        ]
     externalProviders = Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped]
     belowDependencies = IntSet.unions [sourceUnitBelow (runtimeUnit (lookupRuntime runtimes dependency)) | dependency <- sourceUnitDependencies unit]
     topFacts = [facts | (UnitId dependency, facts) <- zip (sourceUnitDependencies unit) dependencyFacts, not (dependency `IntSet.member` belowDependencies)]
@@ -5811,7 +5868,6 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
   -- a reused unit are read only when a unit above needs them. Thus a
   -- build with no change reads no facts.
   externalDigests <- externalTypedDigests provider resolvePackage unitNames dependencies
-  docsInputs <- unitDocsInputs context unit dependencies
   -- The result of a splice can name a module that the unit does not
   -- import, with its package. The check needs the facts of that module.
   --
@@ -5857,7 +5913,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             <> factsInputs
             <> packageFactsInputs
             <> exactInputs
-            <> docsInputs
+            <> [docsFormatInput]
+            <> resolveUnitSpliceInputs resolvedOutput
             <> localReexportInputs context
             <> [ ("options:frontend", taskFrontendOptionsKey context),
                  ("options:extensions", T.pack (show (map sourceModuleExtensions sources)))
@@ -5918,16 +5975,21 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       factsTask reusedStamp = do
         externalTyped <- externalTypedFacts provider resolvePackage unitNames dependencies
         dependencyFacts <- mapM typeUnitFacts dependencyResults
-        (importedInstanceInterface, importedInstanceProviders) <- importedInstanceFacts provider runtimes unit dependencyFacts externalTyped
+        -- A reused unit has its instances in its artifact. It needs the
+        -- instances from below only when it checks a boot file.
+        instanceFacts <-
+          (if isJust reusedStamp then unsafeInterleaveIO else id) $
+            importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped
         let
+            (importedInstanceInterface, importedInstanceProviders) = instanceFacts
             -- The modules that the unit imports, and the modules that the result
             -- of a splice names. The facts of the unit can refer to the facts of
             -- these modules and of the modules below them.
             importedReaches =
               importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped
                 <> map (typedModuleReach . snd) exactTyped
-            importedModules = Map.unions (map reachModules importedReaches)
-            importedOrigins = Set.toAscList (Set.fromList [(package', name') | ModuleReach (name', package') _ <- importedReaches])
+            importedModules = reachModules importedReaches
+            importedOrigins = Set.toAscList (Set.fromList [(package', name') | (name', package') <- map reachOrigin importedReaches])
             -- No merge of the imported facts: a lookup finds a fact in the
             -- interface of the module that declares it. The instances are the
             -- extra facts, because an instance search reads all of them.
@@ -5937,8 +5999,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             unitReach interfaces =
               ownModules
                 resolvePackage
-                ( let modules = Map.union (Map.fromList [(ownOrigin name, ModuleFacts interface (indexOf interface)) | (name, interface) <- zip unitNames interfaces]) importedModules
-                   in Map.fromList [(name, ModuleReach (ownOrigin name) modules) | name <- unitNames]
+                ( let own = [(ownOrigin name, ModuleFacts interface (indexOf interface)) | (name, interface) <- zip unitNames interfaces]
+                   in Map.fromList [(name, moduleReach (ownOrigin name) own importedReaches) | name <- unitNames]
                 )
             checkUnit = do
               let resolved =
@@ -6006,7 +6068,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   { unitFactsTypes = ownModules resolvePackage (Map.fromList (zip unitNames interfaces)),
                     unitFactsReach = unitReach interfaces,
                     unitFactsOwnInstanceInterface = ownFacts,
-                    unitFactsInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownFacts],
+                    unitFactsInstanceInterface = Nothing,
                     unitFactsInstanceProviders = Set.fromList (concat (Map.elems (typeArtifactInstanceProviders factsArtifact))),
                     unitFactsBootFacts = passedBoots reusedBootFacts
                   }
@@ -6025,7 +6087,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           { unitFactsTypes = MonoidMap.empty,
                             unitFactsReach = MonoidMap.empty,
                             unitFactsOwnInstanceInterface = emptyTcInterface,
-                            unitFactsInstanceInterface = importedInstanceInterface,
+                            unitFactsInstanceInterface = Just importedInstanceInterface,
                             unitFactsInstanceProviders = importedInstanceProviders,
                             unitFactsBootFacts = Map.empty
                           },
@@ -6209,7 +6271,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   { unitFactsTypes = ownModules resolvePackage (Map.fromList (zip unitNames unitTypes)),
                     unitFactsReach = unitReach unitTypes,
                     unitFactsOwnInstanceInterface = ownInstanceInterface,
-                    unitFactsInstanceInterface = completeInstanceInterface,
+                    unitFactsInstanceInterface = Just completeInstanceInterface,
                     unitFactsInstanceProviders = instanceProviders,
                     unitFactsBootFacts = passedBoots unitBootFacts
                   }
@@ -6325,10 +6387,9 @@ reuseTypeUnit config backendOptions roots stampPath inputs = do
 -- | Write the stamp of a unit. The result is the files of the unit that the
 -- stamp names. It does not have the interfaces of the units below: an entry
 -- of the build cache must not replace the interface that a unit below wrote.
-writeUnitStamp :: StampRoots -> PendingStamp -> Maybe (Text, [FilePath], [FileStamp]) -> IO [FileStamp]
-writeUnitStamp roots pending backend = do
+writeUnitStamp :: StampRoots -> PendingStamp -> Maybe BackendStamp -> IO [FileStamp]
+writeUnitStamp roots pending backendStamp = do
   files <- stampFiles roots (pendingStampFrontendFiles pending)
-  backendStamp <- forM backend $ \(options, paths, headers) -> BackendStamp options <$> stampFiles roots paths <*> pure headers
   writeStamp
     (pendingStampPath pending)
     UnitStamp
@@ -6435,36 +6496,46 @@ runBackendUnit context runtime = do
           interfaces
             | recordsReach context = [(path, Fc.restrictInterface reach interface) | (path, interface) <- offered]
             | otherwise = offered
-      (phaseTimings, capiOutputs, moduleTimes) <-
-        compileUnitFcModules
-          (taskPrimIdentity context)
-          config
-          (taskCapiStubOptions context)
-          (compileVerbose config)
-          (moduleOutputPaths storePath (compileTarget config))
-          (map snd interfaces)
-          backend
       -- The interfaces the passes read: a change in one rebuilds the
       -- objects of the unit. A header of a capi wrapper does not change
       -- the objects of the unit, so 'compileCapiWrappers' records it.
       let externalPaths = map fst interfaces
+          reachValues = reachedValues (Fc.reachNames reach)
       externalFiles <- stampExternalFiles (taskStampRoots context) externalPaths
-      when (recordsReach context) $ do
-        let values = reachedValues (Fc.reachNames reach)
-        digests <- forM (zip externalPaths externalFiles) $ \(path, file) ->
-          fmap ((fileStampKey file,) . reachDigest values) <$> readInterfaceParts context path file
-        writeRecord (storePath </> unitReachPath (runtimeUnit runtime)) (UnitReach values (Map.fromList (catMaybes digests)))
+      reachDigests <-
+        if recordsReach context
+          then forM (zip externalPaths externalFiles) $ \(path, file) ->
+            fmap ((fileStampKey file,) . reachDigest reachValues) <$> readInterfaceParts context path file
+          else pure []
+      let unitReach = UnitReach reachValues (Map.fromList (catMaybes reachDigests))
+          code = backendCodeDigest context externalFiles unitReach backend
+      reused <- reuseBackendStamp context backend code
+      (backendStamp, phaseTimings, moduleTimes) <- case reused of
+        Just stamp -> do
+          compileVerbose config ("Reuse backend artifacts, because the System FC did not change: " <> T.unpack (unitLabel (runtimeUnit runtime)))
+          mapM_ (markStageReused (runtimeClock runtime)) [StageOptimize, StageGrin, StageNative]
+          -- The recorded stamp can name old interface files that gave the
+          -- unit the same parts.
+          pure (stamp {backendStampExternalFiles = externalFiles}, mempty, [])
+        Nothing -> do
+          (phaseTimings, capiOutputs, moduleTimes) <-
+            compileUnitFcModules
+              (taskPrimIdentity context)
+              config
+              (taskCapiStubOptions context)
+              (compileVerbose config)
+              (moduleOutputPaths storePath (compileTarget config))
+              (map snd interfaces)
+              backend
+          when (recordsReach context) $
+            writeRecord (storePath </> unitReachPath (runtimeUnit runtime)) unitReach
+          files <-
+            stampFiles
+              (taskStampRoots context)
+              (unitBackendPaths config (runtimeUnit runtime) <> [unitReachPath (runtimeUnit runtime) | recordsReach context] <> capiStubPaths (compileTarget config) capiOutputs)
+          pure (BackendStamp (taskBackendOptionsKey context) code files externalFiles, phaseTimings, moduleTimes)
       forM_ (pendingStamp backend) $ \stamp -> do
-        files <-
-          writeUnitStamp
-            (taskStampRoots context)
-            stamp
-            ( Just
-                ( T.pack (backendOptionsKey config),
-                  unitBackendPaths config (runtimeUnit runtime) <> [unitReachPath (runtimeUnit runtime) | recordsReach context] <> capiStubPaths (compileTarget config) capiOutputs,
-                  externalFiles
-                )
-            )
+        files <- writeUnitStamp (taskStampRoots context) stamp (Just backendStamp)
         publishToCache context (unitCacheKey context (runtimeUnit runtime) (pendingStampInputs stamp)) (pendingStampPath stamp) files
       ended <- stageClockNSec
       let unitPhases = withOtherTime started ended phaseTimings
@@ -6482,6 +6553,65 @@ runBackendUnit context runtime = do
     _ -> do
       ended <- stageClockNSec
       atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> withOtherTime started ended mempty, ()))
+
+-- | The digest of all that 'compileUnitFcModules' makes the outputs of a
+-- unit from, apart from the options: the System FC of the unit, the parts
+-- of the interfaces that the unit can use, in their order, the text of the
+-- capi wrappers, and the identity of @aihc-prim@. The options, the target, and the identity of the
+-- compiler are in 'backendOptionsKey'.
+--
+-- An interface without a digest of its parts gives the digest of its file.
+-- The source locations are in the digest only when an output can have them.
+-- Thus a change to a comment gives the same digest. The names of the local
+-- variables and their numbers are in the digest. Thus the digest can change
+-- when the object does not.
+--
+-- A store package gets an empty digest, because no build makes its outputs
+-- again in place. The outputs of a build with @--lto@ are not the outputs of
+-- the backend, so it gets no digest also.
+backendCodeDigest :: PackageTaskContext -> [FileStamp] -> UnitReach -> PendingBackend -> Text
+backendCodeDigest context interfaces reach backend
+  | not (taskWarnings context) || compileLto config = ""
+  | otherwise =
+      T.pack . stableHash $
+        concatMap moduleParts (pendingFcModules backend)
+          <> concatMap interfaceParts interfaces
+          <> [BS8.pack (show (pendingCapiStubs backend)), TE.encodeUtf8 (packageIdText (taskPrimIdentity context))]
+  where
+    config = taskModuleCompileConfig context
+    withLocations = compileOutputsHaveLocations config || compileDebugSymbols config
+    moduleParts fcModule =
+      [ TE.encodeUtf8 (fcModuleName fcModule),
+        BS8.pack (show (fcModuleHome fcModule)),
+        TE.encodeUtf8 (bytesDigest ((if withLocations then Fc.encodeProgram else Fc.encodeProgramWithoutLocations) (fcProgram fcModule)))
+      ]
+    interfaceParts file =
+      [ BS8.pack (show (fileStampKey file)),
+        case Map.lookup (fileStampKey file) (unitReachDigests reach) of
+          Just digest | not withLocations -> "parts:" <> digest
+          _ -> "file:" <> TE.encodeUtf8 (fileStampDigest file)
+      ]
+
+-- | The backend stamp of an earlier build, when the backend would make the
+-- same outputs again: the options and the digest of 'backendCodeDigest'
+-- are the same, and each output is still the recorded file. A build that
+-- stopped can leave a new object below an old stamp. Then the file does not
+-- agree with the stamp, and the unit compiles. An observer needs the result
+-- of each phase, so its build compiles each unit.
+reuseBackendStamp :: PackageTaskContext -> PendingBackend -> Text -> IO (Maybe BackendStamp)
+reuseBackendStamp context backend code
+  | T.null code || isJust (compileObserver config) = pure Nothing
+  | otherwise = do
+      recorded <- maybe (pure Nothing) (readStamp . pendingStampPath) (pendingStamp backend)
+      case unitStampBackend =<< recorded of
+        Just stamp
+          | backendStampOptions stamp == taskBackendOptionsKey context,
+            backendStampCode stamp == code -> do
+              current <- filesMatchStamps (taskStampRoots context) (backendStampFiles stamp)
+              pure (if current then Just stamp else Nothing)
+        _ -> pure Nothing
+  where
+    config = taskModuleCompileConfig context
 
 -- | Load interfaces for source imports and resolved FC value references.
 -- Follow only referenced bodies and rules, including hidden modules of transitive dependencies.
@@ -7548,86 +7678,20 @@ removeFileIfPresent path = do
 -- name of the store entry has the profile: see 'profileKeyParts'.
 compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
 compilePackageCFiles target level lto heapEras headerDirectory verbose packageRoot storePath info
-  | null (HackageCabal.cCompileSources info) && null (HackageCabal.cCompileCxxSources info) && null (HackageCabal.cCompileAsmSources info) && null (HackageCabal.cCompileLirSources info) = pure []
+  | not (hasForeignCompiles info) && null (HackageCabal.cCompileLirSources info) = pure []
   | otherwise = do
-      (compiler, targetArguments) <- backendCompiler target
-      sysrootIncludes <- wasmSysrootIncludeArguments target
+      (compiler, compiles) <- foreignCompiles target level lto heapEras headerDirectory packageRoot storePath info
       unless (null (HackageCabal.cCompileCxxSources info)) $
         either (ioError . userError) (const (pure ())) (cxxStandardLibraryArguments target)
-      let includeArguments =
-            sysrootIncludes
-              <> ["-I" <> directory | directory <- HackageCabal.cCompileIncludeDirs info]
-              <> ["-I" <> headerDirectory]
-              -- A source is named relative to the package root, and a
-              -- header relative to its directory, so that the objects do
-              -- not depend on where the package and the store are.
-              <> filePrefixMapArguments [packageRoot, storePath, headerDirectory]
-          -- GHC gives @ghcversion.h@ to each compile of a C or C++ source.
-          -- Thus a source such as @cbits/timeUtils.c@ of @old-time@ sees
-          -- @__GLASGOW_HASKELL__@.
-          versionArguments = ["-include", headerDirectory </> "ghcversion.h"]
-          ltoArguments = llvmLtoArguments target lto
-          objectRoot = storePath </> "cbits"
+      let objectRoot = storePath </> "cbits"
       createDirectoryIfMissing True objectRoot
-      -- The sources are independent, and a package such as @crypton@ has
-      -- many. Thus the compiles run in parallel, with a maximum of one tool
-      -- for each capability, as 'preprocessPackage' does.
-      capabilities <- getNumCapabilities
-      limit <- newQSem (max 1 capabilities)
-      let forEach sources action = mapConcurrently (bracket_ (waitQSem limit) (signalQSem limit) . action) sources
-      cObjects <- forEach (HackageCabal.cCompileSources info) $ \source -> do
+      objects <- forEachForeignCompile compiles $ \compile -> do
+        let source = foreignCompileSource compile
+            object = objectRoot </> cObjectFileName (makeRelative packageRoot source)
         exists <- doesFileExist source
-        unless exists (ioError (userError ("C source is absent: " <> source)))
-        let object = objectRoot </> cObjectFileName (makeRelative packageRoot source)
-        verbose ("Compile C source: " <> source)
-        runTool
-          compiler
-          ( targetArguments
-              <> handwrittenCArguments level
-              <> ltoArguments
-              <> HackageCabal.cCompileCcOptions info
-              <> HackageCabal.cCompileGhcCcOptions info
-              <> handwrittenCOverrideArguments level
-              <> [argument | heapEras, argument <- Lower.heapErasCArguments]
-              <> includeArguments
-              <> versionArguments
-              <> ["-c", source, "-o", object]
-          )
-        pure object
-      cxxObjects <- forEach (HackageCabal.cCompileCxxSources info) $ \source -> do
-        exists <- doesFileExist source
-        unless exists (ioError (userError ("C++ source is absent: " <> source)))
-        let object = objectRoot </> cObjectFileName (makeRelative packageRoot source)
-            language = cxxSourceLanguage source
-            options
-              | foreignLanguageIsCxx language = HackageCabal.cCompileCxxOptions info <> HackageCabal.cCompileGhcCxxOptions info
-              | otherwise = HackageCabal.cCompileCcOptions info <> HackageCabal.cCompileGhcCcOptions info
-        verbose ("Compile C++ source: " <> source)
-        runTool
-          compiler
-          ( targetArguments
-              <> handwrittenCArguments level
-              <> ltoArguments
-              <> options
-              <> handwrittenCOverrideArguments level
-              <> includeArguments
-              <> versionArguments
-              <> ["-x", foreignLanguageName language, "-c", source, "-o", object]
-          )
-        pure object
-      -- The assembly has no LLVM bitcode form, so it gets no LTO arguments.
-      asmObjects <- forEach (HackageCabal.cCompileAsmSources info) $ \source -> do
-        exists <- doesFileExist source
-        unless exists (ioError (userError ("Assembly source is absent: " <> source)))
-        let object = objectRoot </> cObjectFileName (makeRelative packageRoot source)
-        verbose ("Assemble source: " <> source)
-        runTool
-          compiler
-          ( targetArguments
-              <> HackageCabal.cCompileCcOptions info
-              <> includeArguments
-              <> ["-c", source, "-o", object]
-          )
+        unless exists (ioError (userError (foreignCompileKind compile <> " source is absent: " <> source)))
+        verbose ("Compile " <> foreignCompileKind compile <> " source: " <> source)
+        runTool compiler (foreignCompileArguments compile <> ["-c", source, "-o", object])
         pure object
       lirObjects <- forM (HackageCabal.cCompileLirSources info) $ \source -> do
         exists <- doesFileExist source
@@ -7642,7 +7706,146 @@ compilePackageCFiles target level lto heapEras headerDirectory verbose packageRo
             compileLirObject lto target (dropExtension (takeFileName object)) lirModule objectRoot object
             pure (Just object)
           else pure Nothing
-      pure (cObjects <> cxxObjects <> asmObjects <> catMaybes lirObjects)
+      pure (objects <> catMaybes lirObjects)
+
+-- | One run of the C compiler driver for a foreign source of a package.
+data ForeignCompile = ForeignCompile
+  { foreignCompileKind :: !String,
+    foreignCompileSource :: !FilePath,
+    -- | The arguments without the source and the output.
+    foreignCompileArguments :: ![String]
+  }
+
+-- | Whether the package has sources for the C compiler driver.
+hasForeignCompiles :: HackageCabal.CCompileInfo -> Bool
+hasForeignCompiles info = not (null (HackageCabal.cCompileSources info) && null (HackageCabal.cCompileCxxSources info) && null (HackageCabal.cCompileAsmSources info))
+
+-- | The C compiler driver, and its runs for the C, C++, and assembly
+-- sources of a package.
+foreignCompiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO (FilePath, [ForeignCompile])
+foreignCompiles target level lto heapEras headerDirectory packageRoot storePath info = do
+  (compiler, targetArguments) <- backendCompiler target
+  sysrootIncludes <- wasmSysrootIncludeArguments target
+  let includeArguments =
+        sysrootIncludes
+          <> ["-I" <> directory | directory <- HackageCabal.cCompileIncludeDirs info]
+          <> ["-I" <> headerDirectory]
+          -- A source is named relative to the package root, and a
+          -- header relative to its directory, so that the objects do
+          -- not depend on where the package and the store are.
+          <> filePrefixMapArguments [packageRoot, storePath, headerDirectory]
+      -- GHC gives @ghcversion.h@ to each compile of a C or C++ source.
+      -- Thus a source such as @cbits/timeUtils.c@ of @old-time@ sees
+      -- @__GLASGOW_HASKELL__@.
+      versionArguments = ["-include", headerDirectory </> "ghcversion.h"]
+      ltoArguments = llvmLtoArguments target lto
+      cOptions = HackageCabal.cCompileCcOptions info <> HackageCabal.cCompileGhcCcOptions info
+      cArguments =
+        targetArguments
+          <> handwrittenCArguments level
+          <> ltoArguments
+          <> cOptions
+          <> handwrittenCOverrideArguments level
+          <> [argument | heapEras, argument <- Lower.heapErasCArguments]
+          <> includeArguments
+          <> versionArguments
+      cxxArguments source =
+        let language = cxxSourceLanguage source
+            options
+              | foreignLanguageIsCxx language = HackageCabal.cCompileCxxOptions info <> HackageCabal.cCompileGhcCxxOptions info
+              | otherwise = cOptions
+         in targetArguments
+              <> handwrittenCArguments level
+              <> ltoArguments
+              <> options
+              <> handwrittenCOverrideArguments level
+              <> includeArguments
+              <> versionArguments
+              <> ["-x", foreignLanguageName language]
+      -- The assembly has no LLVM bitcode form, so it gets no LTO arguments.
+      asmArguments = targetArguments <> HackageCabal.cCompileCcOptions info <> includeArguments
+  pure
+    ( compiler,
+      [ForeignCompile "C" source cArguments | source <- HackageCabal.cCompileSources info]
+        <> [ForeignCompile "C++" source (cxxArguments source) | source <- HackageCabal.cCompileCxxSources info]
+        <> [ForeignCompile "assembly" source asmArguments | source <- HackageCabal.cCompileAsmSources info]
+    )
+
+-- | Do an action for each compile. The sources are independent, and a
+-- package such as @crypton@ has many. Thus the actions run in parallel,
+-- with a maximum of one tool for each capability, as 'preprocessPackage'
+-- does.
+forEachForeignCompile :: [ForeignCompile] -> (ForeignCompile -> IO a) -> IO [a]
+forEachForeignCompile compiles action = do
+  capabilities <- getNumCapabilities
+  limit <- newQSem (max 1 capabilities)
+  mapConcurrently (bracket_ (waitQSem limit) (signalQSem limit) . action) compiles
+
+-- | The digest of the files that the foreign sources of a local package
+-- include, without the headers of the system. It is empty when there are
+-- no such files.
+--
+-- The C compiler gives the list of the files, so the list has the files
+-- that a macro names and the headers that the configure script wrote. A
+-- file in the package directory keeps the list with the digest of each
+-- file. Thus, a build with no change does not start the C compiler. The
+-- digest must be known before the C sources compile, because it is a part
+-- of the key of the splices that can call them.
+--
+-- If the C compiler gives no list, the digest is empty. The compile of the
+-- source then reports the error. A build without code can continue.
+foreignHeadersHash :: ModuleCompileConfig -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO String
+foreignHeadersHash config root storePath info
+  | not (hasForeignCompiles info) = pure ""
+  | otherwise = do
+      listed <- try list
+      case listed of
+        Right headers -> digestOf headers
+        Left (failure :: IOException) -> do
+          compileVerbose config ("No list of the included files: " <> show failure)
+          removeFileIfExists stampPath
+          pure ""
+  where
+    stampPath = storePath </> "foreign-headers.hash"
+    list = do
+      (compiler, compiles) <- foreignCompiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) root storePath info
+      sources <- mapM (BS.readFile . foreignCompileSource) compiles
+      let inputsHash = stableHash (BS8.pack (backendOptionsKey config) : BS8.pack (show [(foreignCompileSource compile, foreignCompileArguments compile) | compile <- compiles]) : sources)
+      recorded <- fmap lines <$> readStampText stampPath
+      current <- case recorded of
+        Just (first : headers) | first == inputsHash -> do
+          let entries = [(drop 1 header, hash) | line <- headers, let (hash, header) = break (== ' ') line]
+          digests <- mapM (fileHash . fst) entries
+          pure (if digests == map (Just . snd) entries then Just entries else Nothing)
+        _ -> pure Nothing
+      case current of
+        Just entries -> pure entries
+        Nothing -> do
+          createDirectoryIfMissing True storePath
+          -- Assembly in a @.s@ file has no preprocessor step.
+          included <- forEachForeignCompile (filter ((/= ".s") . takeExtension . foreignCompileSource) compiles) $ \compile -> do
+            let source = foreignCompileSource compile
+                dependency = storePath </> "foreign-headers-" <> map (\c -> if c == '/' then '-' else c) (cObjectFileName (makeRelative root source)) <.> "d"
+            runTool compiler (foreignCompileArguments compile <> ["-MM", "-MF", dependency, source])
+            text <- T.unpack . TE.decodeUtf8With lenientDecode <$> BS.readFile dependency
+            removeFile dependency
+            own <- canonicalizePath source
+            filter (/= own) <$> mapM canonicalizePath (parseDependencyFile text)
+          entries <- forM (sortOn id (nub (concat included))) $ \header -> (,) header . stableHash . pure <$> BS.readFile header
+          writeFile stampPath (unlines (inputsHash : [hash <> " " <> header | (header, hash) <- entries]))
+          pure entries
+    fileHash path = do
+      exists <- doesFileExist path
+      if exists then Just . stableHash . pure <$> BS.readFile path else pure Nothing
+    -- The digest has no absolute path, because it goes into stamps that
+    -- other build roots use.
+    digestOf [] = pure ""
+    digestOf entries = do
+      roots <- mapM canonicalizePath [storePath, root]
+      let name path = case [relative | directory <- roots, let relative = makeRelative directory path, isRelative relative] of
+            relative : _ -> relative
+            [] -> takeFileName path
+      pure (stableHash (concat [[TE.encodeUtf8 (T.pack (name path)), BS8.pack hash] | (path, hash) <- entries]))
 
 -- | A language that the C compiler driver compiles.
 data ForeignLanguage = LanguageC | LanguageCxx | LanguageObjectiveC | LanguageObjectiveCxx

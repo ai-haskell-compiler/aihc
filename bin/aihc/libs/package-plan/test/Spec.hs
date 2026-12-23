@@ -90,6 +90,7 @@ main =
       testCase "plans an executable of a local root as a tool of its test suite" test_plansOwnExecutableTool,
       testCase "refuses a plan with a package that has known defects" test_refusesKnownBadPackage,
       testCase "package lock fixtures" test_packageLockFixtures,
+      testCase "patches of a Hackage release" test_releasePatches,
       testCase "parses a project file" test_parsesProjectFile,
       testCase "plans the packages and targets of a project" test_plansProject,
       testCase "plans each component of a project package with tests: True" test_plansWholeProjectPackages,
@@ -702,6 +703,7 @@ test_plansGhcExperimentalStandin =
             requestHackage = Nothing,
             requestPlatform = (Linux, X86_64),
             requestConstraints = [],
+            requestPatches = Nothing,
             requestCoreLibs = CoreLibsStrict,
             requestPins = Map.empty,
             requestLockFile = Nothing,
@@ -1201,6 +1203,7 @@ test_refusesKnownBadPackage =
               requestHackage = Nothing,
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestPatches = Nothing,
               requestCoreLibs = CoreLibsFlexible,
               requestPins = Map.empty,
               requestLockFile = Nothing,
@@ -1248,6 +1251,7 @@ test_plansBuildTools =
               requestHackage = Just (hackageSourceFor queries),
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestPatches = Nothing,
               requestCoreLibs = CoreLibsFlexible,
               requestPins = Map.empty,
               requestLockFile = Nothing,
@@ -1319,6 +1323,7 @@ test_plansOwnExecutableTool =
               requestHackage = Just (hackageSourceFor queries),
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestPatches = Nothing,
               requestCoreLibs = CoreLibsFlexible,
               requestPins = Map.empty,
               requestLockFile = Nothing,
@@ -1373,6 +1378,7 @@ test_plansLocalPackages =
               requestHackage = Just (hackageSourceFor queries),
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestPatches = Nothing,
               requestCoreLibs = CoreLibsFlexible,
               requestPins = Map.empty,
               requestLockFile = Just lockFile,
@@ -1451,6 +1457,7 @@ test_packageLockFixtures =
               requestHackage = Just (hackageSourceFor queries),
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestPatches = Nothing,
               requestCoreLibs = CoreLibsFlexible,
               requestPins = Map.empty,
               requestLockFile = case root of
@@ -1549,6 +1556,108 @@ test_packageLockFixtures =
     checkHackageBootLibraryVersion (directory </> "boot") queries
     checkSolveWithoutArchives (testCache directory) (directory </> "solve")
 
+-- | A patch changes the Cabal file that the solver reads and a copy of the
+-- release. The Cabal file of dep needs a package that does not exist, so
+-- the plan fails without the patch. The download and the digests in the
+-- lock stay as Hackage gives them, because a Nix build fetches the original
+-- files with these digests.
+test_releasePatches :: Assertion
+test_releasePatches =
+  withTempDir "aihc-release-patches" $ \directory -> do
+    let cache = testCache directory
+        archive = hackageDownloadDir cache </> "dep-1.0"
+        patches = directory </> "patches"
+        root = directory </> "root"
+        lockFile = directory </> lockFileName
+        archiveDigest = replicate 64 'c'
+        cabalDigest = "2bb23aade5d15b534be480aa36d7186ca55b64c03ac810a38bc5fca4126157f1"
+        original = cabalFile "dep" "1.0" [] ["build-depends: base, nowhere", "exposed-modules: Dep"]
+        source = "module Dep where\nanswer :: Int\nanswer = 41"
+        writeRevision contents = writeFile (hackageQueryDir cache </> "cabal" </> "dep-1.0-latest.cabal") contents
+    createDirectoryIfMissing True (hackageQueryDir cache </> "versions")
+    createDirectoryIfMissing True (hackageQueryDir cache </> "cabal")
+    writeFile (hackageQueryDir cache </> "versions" </> "dep.json") "{\"1.0\":\"normal\"}"
+    writeRevision original
+    createDirectoryIfMissing True archive
+    writeFile (archive </> "dep.cabal") original
+    writeFile (archive </> "Dep.hs") source
+    writeFile (archive </> ".complete") archiveDigest
+    createDirectoryIfMissing True root
+    writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base, dep"])
+    createDirectoryIfMissing True (patches </> "dep-1.0")
+    writeFile (patches </> "dep-1.0" </> ("cabal-" <> cabalDigest <> ".patch")) $
+      unlines
+        [ "A comment before the diff.",
+          "--- a/dep.cabal",
+          "+++ b/dep.cabal",
+          "@@ -7 +7 @@",
+          "-  build-depends: base, nowhere",
+          "+  build-depends: base"
+        ]
+    writeFile (patches </> "dep-1.0" </> ("source-" <> archiveDigest <> ".patch")) $
+      unlines
+        [ "--- a/Dep.hs",
+          "+++ b/Dep.hs",
+          "@@ -1,3 +1,3 @@",
+          "-module Dep where",
+          "+module Dep (answer) where",
+          " answer :: Int",
+          "-answer = 41",
+          "\\ No newline at end of file",
+          "+answer = 42",
+          "--- /dev/null",
+          "+++ b/cbits/dep.c",
+          "@@ -0,0 +1 @@",
+          "+int dep;"
+        ]
+    let plan patchDirectory = do
+          offline <- newOfflineHackageSource cache (const (pure ()))
+          planPackages
+            PlanRequest
+              { requestRoots = [RootLocal root],
+                requestGoals = [],
+                requestExecutables = Nothing,
+                requestTestSuites = False,
+                requestCheckBuildTools = True,
+                requestProjectPackages = Map.empty,
+                requestWholePackages = Set.empty,
+                requestWorkspaces = [],
+                requestHackage = Just offline,
+                requestPlatform = (Linux, X86_64),
+                requestConstraints = [],
+                requestPatches = patchDirectory,
+                requestCoreLibs = CoreLibsFlexible,
+                requestPins = Map.empty,
+                requestLockFile = Just lockFile,
+                requestLockMode = LockUpdateAll,
+                requestAllowKnownBad = False,
+                requestPkgConfigModules = Nothing,
+                requestVerbose = const (pure ())
+              }
+        planFails what patchDirectory = do
+          result <- try (plan patchDirectory)
+          case result of
+            Right _ -> assertFailure (what <> " must not get a plan")
+            Left err -> assertBool (show err) ("nowhere" `isInfixOf` show (err :: IOException))
+    planned <- plan (Just patches)
+    let dep = plannedPlans planned Map.! mkPackageName "dep"
+    patchedSource <- readFile (planSourcePath dep </> "Dep.hs")
+    assertEqual "the patched module" "module Dep (answer) where\nanswer :: Int\nanswer = 42\n" patchedSource
+    readFile (planSourcePath dep </> "cbits" </> "dep.c") >>= assertEqual "the new file" "int dep;\n"
+    readFile (planCabalFile dep) >>= assertBool "the patched Cabal file" . not . isInfixOf "nowhere"
+    readFile (archive </> "Dep.hs") >>= assertEqual "the downloaded module" source
+    lock <- readLockFile lockFile
+    case lock of
+      Just (Right file) ->
+        assertEqual
+          "the digests of dep"
+          [(Just archiveDigest, Just cabalDigest)]
+          [(lockArchiveDigest entry, lockCabalDigest entry) | entry <- concat (Map.elems (lockPlatforms file)), lockName entry == mkPackageName "dep"]
+      other -> assertFailure ("expected a valid lock, got " <> show other)
+    planFails "the release with no patches" Nothing
+    writeRevision (original <> "\n")
+    planFails "a revision that the patch is not for" (Just patches)
+
 -- The newest ghc-boot-th needs the Template Haskell AST of a newer
 -- ghc-internal, but its bounds accept the emulated one. The plan must take
 -- the version of the emulated release.
@@ -1583,6 +1692,7 @@ checkHackageBootLibraryVersion directory queries = do
           requestHackage = Just (hackageSourceFor queries),
           requestPlatform = (Linux, X86_64),
           requestConstraints = [],
+          requestPatches = Nothing,
           requestCoreLibs = CoreLibsFlexible,
           requestPins = Map.empty,
           requestLockFile = Nothing,
@@ -1626,6 +1736,7 @@ checkSolveWithoutArchives cache directory = do
           requestHackage = Just source,
           requestPlatform = (Linux, X86_64),
           requestConstraints = [],
+          requestPatches = Nothing,
           requestCoreLibs = CoreLibsFlexible,
           requestPins = Map.empty,
           requestLockFile = Nothing,
@@ -1733,6 +1844,7 @@ test_plansProject =
               requestHackage = Nothing,
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestPatches = Nothing,
               requestCoreLibs = CoreLibsFlexible,
               requestPins = Map.empty,
               requestLockFile = Nothing,
@@ -1825,6 +1937,7 @@ test_plansWholeProjectDependency =
               requestHackage = Nothing,
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestPatches = Nothing,
               requestCoreLibs = CoreLibsFlexible,
               requestPins = Map.empty,
               requestLockFile = Nothing,
@@ -1861,6 +1974,7 @@ test_coreLibsMode =
               requestHackage = Nothing,
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestPatches = Nothing,
               requestCoreLibs = mode,
               requestPins = Map.empty,
               requestLockFile = Nothing,
@@ -1905,6 +2019,7 @@ writeWholeProjectFixture directory = do
         requestHackage = Nothing,
         requestPlatform = (Linux, X86_64),
         requestConstraints = [],
+        requestPatches = Nothing,
         requestCoreLibs = CoreLibsFlexible,
         requestPins = Map.empty,
         requestLockFile = Nothing,
