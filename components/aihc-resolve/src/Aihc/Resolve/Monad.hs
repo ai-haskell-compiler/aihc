@@ -273,7 +273,14 @@ inExpressionQuote = asks envInExpressionQuote
 -- | Resolve the body of an expression quote (with 'True'), or a splice in
 -- that body (with 'False').
 withExpressionQuote :: Bool -> ResolveM a -> ResolveM a
-withExpressionQuote inQuote = local (\env -> env {envInExpressionQuote = inQuote})
+withExpressionQuote inQuote =
+  local $ \env ->
+    env
+      { envInExpressionQuote = inQuote,
+        -- A splice runs when the compiler compiles the module. Its
+        -- variables are not variables of the operand of a @static@ form.
+        envStaticOuterLocals = if inQuote then envStaticOuterLocals env else Set.empty
+      }
 
 -- | Resolve the operand of a @static@ form. The local binders of the
 -- current scope are outside the operand, thus the operand cannot use them.
