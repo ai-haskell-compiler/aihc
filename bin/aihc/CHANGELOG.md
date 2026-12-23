@@ -37,6 +37,10 @@ Corrections:
   Before, `Data.Text.Foreign.fromPtr0` of `text` could read memory before the program wrote it.
 - Keep the reads of a nested STM transaction that stops.
   Before, a thread could wait for a change that was already there.
+- Give the correct result to each thread that waits for the same lazy value.
+  Before, an asynchronous exception, for example from `timeout`, could give the other threads a wrong value.
+- Raise the exception of a lazy value in each thread that evaluates it.
+  Before, a program with several capabilities could stop with a crash.
 - Do the work of a partial application of an imported function one time.
 - Do not run the failure of an unlifted match before the match.
 - Keep the store entries of a `--profile` build apart from the other entries.
