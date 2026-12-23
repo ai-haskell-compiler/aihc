@@ -165,7 +165,6 @@ writeImage debugSymbols image payloads = do
       sectionHeaderOffset = alignUp 8 (sectionStringOffset + fromIntegral (BS.length (snd sectionStrings)))
       sectionCount = 1 + length sectionNames
       pieceOf role offset = maybe (0, 0) (\(start, index) -> (index, offset - start)) (pieceAt role offset)
-  when (sectionCount >= 0xff00) (Left (ObjectSizeOverflow "ELF section count"))
   -- The bytes of the pieces go to the output as they are. The bytes of
   -- each relocation section are made only when the output reaches them, so
   -- the output never holds all the relocations at one time. The header and
@@ -190,7 +189,7 @@ writeImage debugSymbols image payloads = do
         zipWithM_ (\index (_, symbol) -> writeNamedSymbol buffer (symbolAt index) pieceOf symbolStringIndexes symbol) [namedStart ..] namedSymbols
         writeBytes buffer (at stringOffset) (snd symbolStrings)
         writeBytes buffer (at sectionStringOffset) (snd sectionStrings)
-        -- Index zero is the null section header, which is all zeros.
+        writeNullSectionHeader buffer (headerAt 0) sectionCount sectionStringTableIndex
         zipWithM_ (\index placed -> writePieceSectionHeader buffer (headerAt index) sectionStringIndexes placed) [1 ..] placedPieces
         zipWithM_ (\index section -> writeRelocationSectionHeader buffer (headerAt index) sectionStringIndexes symbolTableIndex section) [fromIntegral (1 + pieceCount) ..] placedRelocations
         let tableAt = headerAt (fromIntegral (1 + pieceCount + relocationSectionCount))
@@ -266,12 +265,24 @@ data Piece = Piece
     pieceRelocations :: !Relocations
   }
 
--- | The most sections of one kind that an object holds. The pieces and
--- their relocation sections must stay below the 0xff00 section indexes
--- that ELF gives without the extended numbering. Past this count,
--- neighbouring atoms share one piece.
+-- | The most pieces that an object holds. Past this count, neighbouring
+-- atoms share one piece. A linker then keeps an atom that nothing reaches
+-- when it keeps the neighbour. One such atom can be a dictionary that
+-- reaches most of a package, so the count must be more than the atoms of a
+-- usual large module.
+--
+-- A symbol gives the index of its section in 16 bits, and the indexes from
+-- 'reservedSectionIndex' have a special meaning. The pieces come first in
+-- the section table, and only pieces hold symbols. Thus this count is the
+-- only limit. The header uses the extended numbering for the other
+-- sections. See 'writeHeader'.
 maximumPieces :: Int
-maximumPieces = 16000
+maximumPieces = reservedSectionIndex - 1
+
+-- | The first section index that a 16-bit field cannot name
+-- (@SHN_LORESERVE@).
+reservedSectionIndex :: Int
+reservedSectionIndex = 0xff00
 
 -- | Divide each image section at the offsets of its defined symbols.
 splitSections :: Image -> [BL.ByteString] -> [Piece]
@@ -452,6 +463,10 @@ zeros :: ByteString
 zeros = BS.replicate 4096 0
 {-# NOINLINE zeros #-}
 
+-- | The file header. A section count or an index of the section names that
+-- is too large for its 16-bit field is in the null section header. The
+-- field then has the value that says so: zero for the count, and
+-- @SHN_XINDEX@ for the index.
 writeHeader :: MutableByteArray s -> Word64 -> Int -> Word32 -> ST s ()
 writeHeader buffer sectionHeaderOffset sectionCount sectionStringIndex = do
   writeBytes buffer 0 (BS.pack [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0])
@@ -461,8 +476,16 @@ writeHeader buffer sectionHeaderOffset sectionCount sectionStringIndex = do
   write64 buffer 40 sectionHeaderOffset
   write16 buffer 52 64
   write16 buffer 58 64
-  write16 buffer 60 (fromIntegral sectionCount)
-  write16 buffer 62 (fromIntegral sectionStringIndex)
+  write16 buffer 60 (if sectionCount >= reservedSectionIndex then 0 else fromIntegral sectionCount)
+  write16 buffer 62 (if fromIntegral sectionStringIndex >= reservedSectionIndex then 0xffff else fromIntegral sectionStringIndex)
+
+-- | The null section header. It is all zeros, but it holds the section
+-- count and the index of the section names that the file header cannot
+-- hold.
+writeNullSectionHeader :: MutableByteArray s -> Int -> Int -> Word32 -> ST s ()
+writeNullSectionHeader buffer offset sectionCount sectionStringIndex = do
+  when (sectionCount >= reservedSectionIndex) (write64 buffer (offset + 32) (fromIntegral sectionCount))
+  when (fromIntegral sectionStringIndex >= reservedSectionIndex) (write32 buffer (offset + 40) sectionStringIndex)
 
 writeRelocation :: MutableByteArray s -> Int -> Word64 -> FixupKind -> (Word32, Int64) -> ST s ()
 writeRelocation buffer offset relocationOffset' kind (symbolIndex, addend) = do

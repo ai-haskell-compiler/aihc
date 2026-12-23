@@ -641,8 +641,12 @@ readElf bytes = do
   fileType <- required "header" (word16At bytes 16)
   unless (fileType == 1) (Left "The ELF file is not a relocatable object.")
   headerOffset <- required "header" (word64At bytes 40)
-  headerCount <- required "header" (word16At bytes 60)
-  namesIndex <- required "header" (word16At bytes 62)
+  -- A section count or an index of the section names that is too large for
+  -- the header is in the null section header.
+  shortCount <- required "header" (word16At bytes 60)
+  shortNamesIndex <- required "header" (word16At bytes 62)
+  headerCount <- if shortCount == 0 then required "section header" (word64At bytes (fromIntegral headerOffset + 32)) else pure (fromIntegral shortCount)
+  namesIndex <- if shortNamesIndex == 0xffff then required "section header" (word32At bytes (fromIntegral headerOffset + 40)) else pure (fromIntegral shortNamesIndex)
   rawSections <- forM [0 .. fromIntegral headerCount - 1] $ \index -> do
     let offset = fromIntegral headerOffset + 64 * index
     name <- required "section header" (word32At bytes offset)
