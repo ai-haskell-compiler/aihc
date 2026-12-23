@@ -4866,16 +4866,6 @@ betaReduce env expr args =
           let appEnv = env {spEscapes = True}
           expr' <- simplifyExpr (noOneShot appEnv) expr
           rebuildApp appEnv expr' args
-      -- The body of an alias is a call of another function. The method
-      -- @>>=@ of @IO@ is such an alias of @bindIO@. Its arguments are
-      -- simplified already too, and only the arguments that the body of
-      -- the alias gives are simplified.
-      | not (null args),
-        (ExVar name, headArgs) <- collectSpine expr,
-        plainFunction name -> do
-          let appEnv = env {spEscapes = True}
-          headArgs' <- simplifyArgs (noOneShot appEnv) headArgs
-          rebuildApp appEnv (ExVar name) (headArgs' <> args)
       | otherwise -> simplifyExpr env (rebuildSpine expr args)
   where
     bindingHead current =
@@ -4884,11 +4874,6 @@ betaReduce env expr args =
         ExCase {} -> True
         ExRec {} -> True
         _ -> False
-    -- A top-level function that 'simplifyApp' handles in no special way.
-    plainFunction name =
-      case nameOrigin name of
-        OriginLocal {} -> False
-        _ -> not (isConstructorName name) && Map.notMember name (spDiverging (spFixed env))
 
 -- | Whether 'constantCallPattern' may specialise a value with a pragma.
 -- A value that a pragma asks to keep, or to copy only in some phases,
