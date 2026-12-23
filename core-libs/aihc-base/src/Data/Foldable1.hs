@@ -25,7 +25,6 @@ import Data.Functor.Compose (Compose (..))
 import Data.Functor.Identity (Identity (..))
 import Data.Functor.Product qualified as Functor
 import Data.Functor.Sum qualified as Functor
-import Data.Kind (Type)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Monoid (Alt (..))
 import Data.Ord (Down (..))
@@ -38,6 +37,7 @@ import GHC.Internal.Data.Semigroup.Internal (Dual (..), Product (..), Semigroup 
 import GHC.Internal.Data.Semigroup.Internal (Semigroup (..))
 import GHC.Internal.List (reverse)
 import GHC.Tuple (Solo (..))
+import GHC.Types (Type)
 
 -- | Non-empty data structures that can be folded.
 --

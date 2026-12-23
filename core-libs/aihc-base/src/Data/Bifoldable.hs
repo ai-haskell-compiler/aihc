@@ -38,7 +38,6 @@ module Data.Bifoldable
   )
 where
 
-import Data.Kind (Type)
 import Data.Monoid (Monoid (..))
 import Data.Semigroup (Arg (..))
 import GHC.Generics (K1 (..))
@@ -56,6 +55,7 @@ import GHC.Internal.Int (Int (..))
 import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Integer (Integer)
 import GHC.Internal.Num (Num (..))
+import GHC.Types (Type)
 
 -- | 'Bifoldable' identifies foldable structures with two different varieties
 -- of elements.

@@ -15,20 +15,20 @@ module GHC.Stats
   )
 where
 
-import Data.Int (Int64)
-import Data.Word (Word32, Word64)
 import GHC.IO.Exception (IOErrorType (UnsupportedOperation), IOException (IOError), ioError)
 import GHC.Internal.Base (Maybe (..), Monad (..))
 import GHC.Internal.Classes (Eq (..))
 import GHC.Internal.Data.Bool (Bool (..))
 import GHC.Internal.IO (IO (..))
 import GHC.Internal.Int (Int (..))
+import GHC.Internal.Int (Int64)
 import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Integer (Integer)
 import GHC.Internal.Num (Num (..))
 import GHC.Internal.Read (Read (..))
 import GHC.Internal.Real (fromIntegral)
 import GHC.Internal.Show (Show (..))
+import GHC.Internal.Word (Word32, Word64)
 
 -- | Time values from the RTS, in nanoseconds.
 type RtsTime = Int64

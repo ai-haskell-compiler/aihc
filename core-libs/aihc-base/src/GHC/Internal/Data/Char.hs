@@ -38,9 +38,9 @@ module GHC.Internal.Data.Char
   )
 where
 
-import GHC.Internal.Char (chr)
 import GHC.Internal.Base (ord)
 import GHC.Internal.Char (Char (..))
+import GHC.Internal.Char (chr)
 import GHC.Internal.Classes (Ord (..))
 import GHC.Internal.Data.Bool (Bool (..), (&&))
 import GHC.Internal.Err (errorWithoutStackTrace)
@@ -48,9 +48,9 @@ import GHC.Internal.Int (Int (..))
 import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Integer (Integer)
 import GHC.Internal.Num (Num (..))
-import GHC.Read (lexLitChar, readLitChar)
 import GHC.Internal.Show (intToDigit, showLitChar)
 import GHC.Internal.Unicode
+import GHC.Prim.Read (lexLitChar, readLitChar)
 
 -- | Convert a hexadecimal digit character to its value.
 -- The function accepts @0@ to @9@, @a@ to @f@, and @A@ to @F@.

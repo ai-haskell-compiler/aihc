@@ -39,14 +39,13 @@ module GHC.Internal.Control.Monad
   )
 where
 
-import Control.Monad.Fail (MonadFail (..))
-import GHC.Internal.Data.Functor (void)
-import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), flip, id, (<$>), (=<<))
 import GHC.Internal.Base (Alternative (..), MonadPlus (..))
+import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), flip, id, (<$>), (=<<))
 import GHC.Internal.Classes (Ord (..))
 import GHC.Internal.Control.Monad.Fail (MonadFail (..))
 import GHC.Internal.Data.Bool (Bool (..))
 import GHC.Internal.Data.Foldable (Foldable (..), forM_, mapM_, msum, sequence_)
+import GHC.Internal.Data.Functor (void)
 import GHC.Internal.Data.Traversable (Traversable (..), forM)
 import GHC.Internal.Int (Int (..))
 import GHC.Internal.Integer (Integer (..))
