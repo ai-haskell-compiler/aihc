@@ -1578,6 +1578,9 @@ The transitions are:
   update wakes the waiters with `Raise exception continuation`. An
   asynchronous exception updates it with an `AP_STACK` thunk of the frozen
   frames, and the update wakes the waiters with `Eval thunk continuation`.
+  Another thread can enter the frozen raise or the `AP_STACK` thunk after
+  the update, and the entry clears its fields. Thus the update reads the
+  exception before it stores the thunk.
   For a thunk in the state Thunk, nothing is written. For a thunk that a
   duplicate evaluated, nothing is written either. Field zero keeps a stale
   owner, which no reader loads while bit zero is clear and the next claim
