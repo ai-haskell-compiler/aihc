@@ -419,15 +419,15 @@ evaluateGrin mode environment output name program =
                 Left problem -> pure (Left (EvalFixture.EvaluationError problem))
                 Right optimized ->
                   case lintProgram optimized of
-                    [] -> do
-                      result <- run unwrapResult optimized optimized
-                      if evalBindingIsIo name program
-                        then pure result
-                        else runRefCounted unwrapResult (bindingName name optimized) optimized result
+                    [] -> run unwrapResult optimized optimized
                     problems -> pure (Left (EvalFixture.EvaluationError ("GRIN lint error after the points-to rewrites: " <> show problems)))
         ([], Right _) -> pure (Left (EvalFixture.EvaluationError ("missing evaluation binding " <> T.unpack name)))
-    run unwrapResult named whole =
-      fmap unwrapResult . classifyResult <$> interpreter streams (bindingName name named) whole
+    run unwrapResult named whole = do
+      let binding = bindingName name named
+      result <- fmap unwrapResult . classifyResult <$> interpreter streams binding whole
+      if evalBindingIsIo name program
+        then pure result
+        else runRefCounted unwrapResult binding whole result
     -- Run the program again with reference counts, which must not change the
     -- result. A program with side effects would do them two times, so only a
     -- pure fixture runs again.
@@ -442,7 +442,7 @@ evaluateGrin mode environment output name program =
             | actual == expected -> expected
             | otherwise -> Left (EvalFixture.EvaluationError ("the result with reference counts is different: " <> show actual))
             where
-              actual = fmap unwrapResult (classifyResult (fst <$> counted))
+              actual = fmap unwrapResult (classifyResult (either (Left . InterpretRaisedException) Right . fst =<< counted))
     streams = ProgramStreams {programStdin = stdin, programStdout = output, programStderr = stderr}
     interpreter
       | evalBindingIsIo name program = interpretProgramIoBinding

@@ -43,7 +43,11 @@ runRefCount options = do
   hFlush stdout
   case result of
     Left problem -> failWith (show problem)
-    Right (_, report) -> TIO.putStr (renderReport report)
+    Right (outcome, report) -> do
+      TIO.putStr (renderReport report)
+      case outcome of
+        Left exception -> failWith ("the program raised an exception: " <> T.unpack exception)
+        Right _ -> pure ()
   where
     streams = ProgramStreams {programStdin = stdin, programStdout = stdout, programStderr = stderr}
     isMain name =

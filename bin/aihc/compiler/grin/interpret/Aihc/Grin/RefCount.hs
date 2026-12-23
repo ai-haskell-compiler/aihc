@@ -2,7 +2,7 @@
 
 -- | An experiment: explicit reference counts in strict GRIN.
 --
--- 'insertRefCounts' changes a GRIN program so that each counted variable is
+-- 'insertRefCounts' changes a GRIN function so that each counted variable is
 -- owned, and each path consumes each owned reference exactly one time. The
 -- pass runs before CPS conversion. The interpreter obeys the operations and
 -- frees each object whose count gets to zero. No compiler pass uses this
@@ -74,11 +74,8 @@ controlPrimitives =
     "raiseIO#"
   ]
 
-insertRefCounts :: GrinProgram -> GrinProgram
-insertRefCounts program = program {grinFunctions = map insertFunction (grinFunctions program)}
-
-insertFunction :: GrinFunction -> GrinFunction
-insertFunction function =
+insertRefCounts :: GrinFunction -> GrinFunction
+insertRefCounts function =
   function {grinFunctionBody = buildOwned (count (grinFunctionBody function)) (countedVars (grinFunctionParameters function))}
 
 -- | An expression, its free counted variables, and the expression with
@@ -161,6 +158,9 @@ count expression =
     GrinBind vars value body -> countBind vars value (count body)
     GrinStoreRec bindings body -> countStoreRec bindings (count body)
     GrinCase scrutinee binder alternatives -> countCase scrutinee binder alternatives
+    -- Lowering makes no update before CPS conversion. The interpreter reports
+    -- this call as unsupported.
+    GrinUpdate pointer value -> count (GrinPrimitiveCall (TupleRep []) "update" [pointer, value])
     _ -> Counted Set.empty (const expression)
 
 -- | The operands of an operation that runs in one step and does not transfer

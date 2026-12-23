@@ -34,6 +34,7 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int16, Int32, Int64, Int8)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Sequence (Seq, ViewL (..), (|>))
@@ -384,20 +385,31 @@ interpretProgramIoBinding = interpretProgramBindingWith runIOValue
 -- | Insert reference counts into the program and interpret it, as
 -- 'interpretProgramBinding' does, or as 'interpretProgramIoBinding' does when
 -- the flag is set. Each object goes away when its count gets to zero.
-interpretRefCounted :: Bool -> ProgramStreams -> Text -> GrinProgram -> IO (Either InterpretError (Text, RefCountReport))
-interpretRefCounted runsAction streams name program = withMachine streams (insertRefCounts program) $ \initial -> do
-  let machine = initial {machineRefCounts = Just (emptyRefCounts (machineNextLocation initial))}
-  evaluateBinding action machine
+interpretRefCounted :: Bool -> ProgramStreams -> Text -> GrinProgram -> IO (Either InterpretError (Either Text Text, RefCountReport))
+interpretRefCounted runsAction streams name program = withMachine streams program $ \initial -> do
+  let machine =
+        initial
+          { -- The map is lazy, so the pass changes only the functions that run.
+            machineFunctions = LazyMap.map insertRefCounts (machineFunctions initial),
+            machineRefCounts = Just (emptyRefCounts (machineNextLocation initial))
+          }
+  evaluateBinding (action `catchE` raised) machine
   where
     action = do
       value <- lookupBinding name
       forced <- forceValue value
       result <- if runsAction then runIOValue forced else pure forced
+      finish Right result
+    raised failure =
+      case failure of
+        EvalRaised exception -> finish Left exception
+        EvalInterpret _ -> throwE failure
+    finish wrap result = do
       rendered <- renderRawValueM result
       pending <- maybe [] refPending <$> getsMachine machineRefCounts
       releaseValues (result : pending)
       report <- refCountReport
-      pure (rendered, report)
+      pure (wrap rendered, report)
 
 interpretProgramBindingWith :: (RuntimeValue -> EvalM RuntimeValue) -> ProgramStreams -> Text -> GrinProgram -> IO (Either InterpretError Text)
 interpretProgramBindingWith enterValue streams name program =
@@ -697,7 +709,7 @@ evalTransferPrimitive "readMVar#" [mvarValue] continue = do
     Nothing -> do
       owner <- getsMachine machineCurrentThread
       stack <- getsMachine machineControlStack
-      let waiter = MVarValueWaiter (\value -> ThreadAction owner stack (continue [value]))
+      let waiter = valueWaiter owner stack continue
       writeMVarState identifier mvar {grinMVarReaders = grinMVarReaders mvar |> waiter}
       scheduleNextThread
 evalTransferPrimitive "takeMVar#" [mvarValue] continue = do
@@ -706,7 +718,7 @@ evalTransferPrimitive "takeMVar#" [mvarValue] continue = do
     Nothing -> do
       owner <- getsMachine machineCurrentThread
       stack <- getsMachine machineControlStack
-      let waiter = MVarValueWaiter (\value -> ThreadAction owner stack (continue [value]))
+      let waiter = valueWaiter owner stack continue
       writeMVarState identifier mvar {grinMVarTakers = grinMVarTakers mvar |> waiter}
       scheduleNextThread
     Just value -> do
@@ -912,6 +924,12 @@ emptyMVarPlaceholder = intRuntimeValue 0
 
 enqueueThreadAction :: ThreadAction -> EvalM ()
 enqueueThreadAction = pushThread
+
+-- | A thread that waits for the value of an MVar. The frame owns the value
+-- from its delivery until the thread runs.
+valueWaiter :: RuntimeValue -> [ControlEntry] -> ScheduledContinuation -> MVarValueWaiter
+valueWaiter owner stack continue =
+  MVarValueWaiter (\value -> ThreadAction owner (ControlFrame [value] : stack) (popFrame >>= continue))
 
 enqueueValueWaiter :: RuntimeValue -> MVarValueWaiter -> EvalM ()
 enqueueValueWaiter value (MVarValueWaiter resume) = pushThread (resume value)
@@ -3774,11 +3792,16 @@ lookupForeignFunction foreignCall = do
         (InterpretForeignLookupError symbol (T.intercalate " " [T.pack (displayException err) | Left err <- take 1 results]))
   where
     symbol = grinForeignCallSymbol foreignCall
-    -- A whole program calls the C wrapper of a capi import. If the
-    -- interpreter does not link the wrapper, it calls the C function.
+    -- A whole program calls the C wrappers of the capi imports of aihc-base,
+    -- which the interpreter does not link. The import of each function in
+    -- this list has the C type of the function, so a direct call is correct.
+    -- For all other wrappers, the C type is not known here.
     cFunction =
       case T.breakOnEnd "_c__" symbol of
-        (prefix, function) | "aihc_capi_" `T.isPrefixOf` prefix -> [T.replace "__" "_" function]
+        (prefix, function)
+          | "aihc_capi_aihc_mbase_" `T.isPrefixOf` prefix,
+            function `elem` ["dup", "dup2", "ftruncate", "isatty", "lseek"] ->
+              [function]
         _ -> []
 
 tryForeign :: IO value -> IO (Either SomeException value)
@@ -4368,7 +4391,7 @@ evalRefCountedPrimitive name arguments continue
       raiseScheduled exception
   | name `elem` ["fork#", "yield#", "awaitIO#", "newMVar#", "readMVar#", "takeMVar#", "putMVar#", "newPromptTag#", "prompt#", "aihcControl0#", "maskAsyncExceptions#", "maskUninterruptible#", "unmaskAsyncExceptions#", "killThread#", "aihcResume#"] =
       evalTransferPrimitive name arguments continue
-  | name `elem` ["catch#", "runRW#", "keepAlive#", "seq#", "newDelayTVar#"]
+  | name `elem` ["catch#", "runRW#", "keepAlive#", "seq#", "newDelayTVar#", "update"]
       || any (`T.isInfixOf` name) ["ompact", "stm", "TVar", "aihcWeak"] =
       throwInterpret (InterpretRefCountUnsupported name)
   | otherwise = do
