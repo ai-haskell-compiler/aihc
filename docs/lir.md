@@ -914,7 +914,8 @@ The lowering keeps the control model of CPS-GRIN:
   of zero words before each push, so that reservation can be the next one.
   A push whose frame only goes to an evaluation gets no reservation:
   `aihc_lir_eval` and `aihc_lir_eval_single_entry` collect at their entry
-  when `%hp` is above the heap limit.
+  when `%hp` is above the heap limit. When `aihc_lir_eval_pushed` finds a
+  value, it pops the frame again, and the next reservation collects.
 - The slow branch of a WHNF test that pushes a frame and evaluates the value
   enters a thunk directly. When the value is a thunk with no tag bits and
   the frame and the update frame fit in the stack chunk, the branch pushes
@@ -922,9 +923,18 @@ The lowering keeps the control model of CPS-GRIN:
   evaluation pushes no update frame. Any other value, and a push that needs
   a new chunk, goes to a shared helper `aihc_lir_force_<shape>`. It takes the
   value, the info table of the frame, and the fields of the frame. The
-  helper pushes the frame and tail-calls the evaluation helper. The test,
+  helper pushes the frame and tail-calls `aihc_lir_eval_pushed`, or
+  `aihc_lir_eval_single_entry` for a single-entry evaluation. The test,
   the cold blocks that follow indirections and evaluated thunks, and the
   ready branch stay in the function.
+- `aihc_lir_eval_pushed` evaluates an object with the frame that the caller
+  pushed last. It follows indirections and evaluated thunks. When the target
+  is a value, it tail-calls the code of the frame. The frame is at the top
+  of the stack, so this path does not compare the chunk of the frame with
+  the stack limit. The path is not a safepoint. When the object is a thunk
+  that no thread claimed, and the update frame fits in the chunk, the helper
+  pushes the update frame and enters the thunk. Each other object, and a
+  heap pointer above the heap limit before a thunk, goes to `aihc_lir_eval`.
 - A continue helper enters a frame: the frame becomes `%sp`. That pops the
   frame and every frame above it. When the end of the chunk of the frame
   differs from the stack limit, the frame is in a lower chunk, and a cold

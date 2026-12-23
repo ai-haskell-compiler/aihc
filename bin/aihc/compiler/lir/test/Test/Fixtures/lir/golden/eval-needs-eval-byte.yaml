@@ -17,7 +17,7 @@ expected: |
 
   extern func @aihc_lir_continue_p(ptr, ptr, ptr, ptr, ptr)
 
-  extern func @aihc_lir_eval(ptr, ptr, ptr, ptr, ptr)
+  extern func @aihc_lir_eval_pushed(ptr, ptr, ptr, ptr, ptr)
 
   extern func @aihc_stack_grow(ptr, ptr, i64, ptr) -> ptr cc c
 
@@ -188,7 +188,7 @@ expected: |
   stack_pushed_111(%frame_115: ptr, %sp_116: ptr, %parent_117: ptr):
     store ptr %info_105, [%frame_115] align 8 region stack
     store ptr %parent_117, [%frame_115 + 8] align 8 region stack
-    tailcall @aihc_lir_eval(%hp_101, %sp_116, %base_103, %value_104, %frame_115)
+    tailcall @aihc_lir_eval_pushed(%hp_101, %sp_116, %base_103, %value_104, %frame_115)
   }
 status: pass
 reason: |
