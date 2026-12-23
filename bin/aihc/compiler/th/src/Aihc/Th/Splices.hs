@@ -674,13 +674,26 @@ spliceModuleText request =
           importDeclAs = Nothing,
           importDeclSpec = Nothing
         }
+    -- The closure of the last splice also runs the actions that the
+    -- splices of the module added with @addModFinalizer@.
+    lastIndex = length (spliceRequestSplices request) - 1
     closure index splice =
       vsep
-        [ pretty (spliceClosureName index) <> " :: Aihc.TH.Splice.SpliceClosure",
-          pretty (spliceClosureName index) <> " =",
-          indent 2 ("Aihc.TH.Splice." <> runner),
-          indent 4 (pretty (parenthesized (locateNestedSplices request body)))
-        ]
+        ( [ pretty (spliceClosureName index) <> " :: Aihc.TH.Splice.SpliceClosure",
+            pretty (spliceClosureName index) <> " ="
+          ]
+            <> if index == lastIndex
+              then
+                [ indent 2 "Aihc.TH.Splice.lastSplice",
+                  indent 4 ("(Aihc.TH.Splice." <> runner),
+                  indent 8 (pretty (parenthesized (locateNestedSplices request body))),
+                  indent 4 ")"
+                ]
+              else
+                [ indent 2 ("Aihc.TH.Splice." <> runner),
+                  indent 4 (pretty (parenthesized (locateNestedSplices request body)))
+                ]
+        )
       where
         (runner, body) =
           case splice of
