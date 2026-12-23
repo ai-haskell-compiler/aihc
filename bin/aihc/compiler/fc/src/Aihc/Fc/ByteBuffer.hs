@@ -1,0 +1,119 @@
+-- | A buffer of CBOR items that grows.
+--
+-- An encoder that writes many small items puts them directly in a buffer.
+-- A builder makes some heap objects for each item, and a buffer makes none.
+-- The bytes are the same as the bytes of "Aihc.Cbor".
+module Aihc.Fc.ByteBuffer
+  ( ByteBuffer,
+    newByteBuffer,
+    byteBufferBytes,
+    putWord,
+    putInt,
+    putInteger,
+    putBytes,
+    putText,
+  )
+where
+
+import Aihc.Cbor (cborInteger)
+import Control.Monad (when)
+import Data.Bits (shiftR)
+import Data.ByteString qualified as BS
+import Data.ByteString.Builder qualified as Builder
+import Data.ByteString.Internal qualified as BSI
+import Data.ByteString.Lazy qualified as BL
+import Data.ByteString.Unsafe qualified as BSU
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.Text (Text)
+import Data.Text.Encoding qualified as TE
+import Data.Word (Word64, Word8)
+import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
+import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Ptr (Ptr, castPtr, plusPtr)
+import Foreign.Storable (peekElemOff, pokeByteOff, pokeElemOff)
+
+-- | The memory, and two counts outside the heap objects: the number of
+-- bytes in use, and the number of bytes in the memory.
+data ByteBuffer = ByteBuffer !(IORef (ForeignPtr Word8)) !(ForeignPtr Int)
+
+newByteBuffer :: IO ByteBuffer
+newByteBuffer = do
+  let capacity = 256
+  memory <- BSI.mallocByteString capacity >>= newIORef
+  counts <- mallocForeignPtrArray 2
+  withForeignPtr counts $ \pointer -> do
+    pokeElemOff pointer 0 0
+    pokeElemOff pointer 1 capacity
+  pure (ByteBuffer memory counts)
+
+-- | A copy of the bytes in the buffer.
+byteBufferBytes :: ByteBuffer -> IO BS.ByteString
+byteBufferBytes (ByteBuffer memory counts) = do
+  used <- withForeignPtr counts (`peekElemOff` 0)
+  bytes <- readIORef memory
+  BSI.create used $ \target -> withForeignPtr bytes $ \source -> copyBytes target source used
+
+-- | Give the action the place for a number of new bytes. The action must
+-- write all of them.
+append :: ByteBuffer -> Int -> (Ptr Word8 -> IO ()) -> IO ()
+append (ByteBuffer memory counts) size write =
+  withForeignPtr counts $ \pointer -> do
+    used <- peekElemOff pointer 0
+    capacity <- peekElemOff pointer 1
+    let end = used + size
+    when (end > capacity) $ do
+      let larger = max end (2 * capacity)
+      old <- readIORef memory
+      new <- BSI.mallocByteString larger
+      withForeignPtr old $ \source -> withForeignPtr new $ \target -> copyBytes target source used
+      writeIORef memory new
+      pokeElemOff pointer 1 larger
+    bytes <- readIORef memory
+    withForeignPtr bytes $ \target -> write (target `plusPtr` used)
+    pokeElemOff pointer 0 end
+{-# INLINE append #-}
+
+-- | Write the major type and the value of an item, in the shortest form.
+putMajor :: ByteBuffer -> Word8 -> Word64 -> IO ()
+putMajor buffer major value
+  | value < 24 = append buffer 1 $ \target -> pokeByteOff target 0 (major * 32 + fromIntegral value)
+  | value <= 255 = sized 24 1
+  | value <= 65535 = sized 25 2
+  | value <= 4294967295 = sized 26 4
+  | otherwise = sized 27 8
+  where
+    sized form count =
+      append buffer (count + 1) $ \target -> do
+        pokeByteOff target 0 (major * 32 + form)
+        bigEndian target count
+    bigEndian :: Ptr Word8 -> Int -> IO ()
+    bigEndian target count = go 1
+      where
+        go offset =
+          when (offset <= count) $ do
+            pokeByteOff target offset (fromIntegral (value `shiftR` (8 * (count - offset))) :: Word8)
+            go (offset + 1)
+
+putWord :: ByteBuffer -> Word64 -> IO ()
+putWord buffer = putMajor buffer 0
+
+putInt :: ByteBuffer -> Int -> IO ()
+putInt buffer value
+  | value >= 0 = putMajor buffer 0 (fromIntegral value)
+  | otherwise = putMajor buffer 1 (fromIntegral (-1 - value))
+
+putInteger :: ByteBuffer -> Integer -> IO ()
+putInteger buffer value = putRaw buffer (BL.toStrict (Builder.toLazyByteString (cborInteger value)))
+
+putBytes :: ByteBuffer -> BS.ByteString -> IO ()
+putBytes buffer bytes = putMajor buffer 2 (fromIntegral (BS.length bytes)) *> putRaw buffer bytes
+
+putText :: ByteBuffer -> Text -> IO ()
+putText buffer text = putMajor buffer 3 (fromIntegral (BS.length bytes)) *> putRaw buffer bytes
+  where
+    bytes = TE.encodeUtf8 text
+
+putRaw :: ByteBuffer -> BS.ByteString -> IO ()
+putRaw buffer bytes =
+  BSU.unsafeUseAsCStringLen bytes $ \(source, size) ->
+    append buffer size $ \target -> copyBytes target (castPtr source) size
