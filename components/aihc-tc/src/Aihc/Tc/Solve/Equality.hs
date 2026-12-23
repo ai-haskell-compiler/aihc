@@ -72,7 +72,8 @@ solveGivenEquality givens ct = case ctPred ct of
         -- compares the reduced sides up to their kinds, so align them too:
         -- @Same NP@ reduces to @NP \@k@, and the proof of @NP \@k ~ NP
         -- \@k1@ must make @k@ be @k1@.
-        alignProvedKinds provedLeft provedRight
+        unless (sameObject left' provedLeft && sameObject right' provedRight) $
+          alignProvedKinds provedLeft provedRight
         bindEvidence (ctEvVar ct) (EvCoercion proof)
         pure True
       Nothing -> pure False
@@ -91,9 +92,12 @@ solveGivenEquality givens ct = case ctPred ct of
 -- in a heterogeneous given @a :~~: b@.
 alignProvedKinds :: TcType -> TcType -> TcM ()
 alignProvedKinds left right
+  -- One object has the same kinds as itself.
+  | sameObject left right = pure ()
   | typeMentionsMeta left || typeMentionsMeta right = go left right
   | otherwise = pure ()
   where
+    go leftType rightType | sameObject leftType rightType = pure ()
     go leftType@(TcTyConApp leftCon leftKinds leftArgs) rightType@(TcTyConApp rightCon rightKinds rightArgs)
       | leftCon == rightCon,
         isKindedTyCon leftType == isKindedTyCon rightType,
@@ -134,7 +138,7 @@ alignProvedKinds left right
       pure $ case maybeInfo of
         Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)
         _ -> Nothing
-    unifyOpen leftKind rightKind = do
+    unifyOpen leftKind rightKind = unless (sameObject leftKind rightKind) $ do
       leftKind' <- zonkType leftKind
       rightKind' <- zonkType rightKind
       unless (sameType leftKind' rightKind' || not (typeMentionsMeta leftKind' || typeMentionsMeta rightKind')) $
@@ -207,7 +211,8 @@ solveWithNoGivens ct = case ctPred ct of
     -- The same steps as a proof in 'solveGivenEquality'.
     reflexive left right provedLeft provedRight = do
       alignProvedKinds left right
-      alignProvedKinds provedLeft provedRight
+      unless (sameObject left provedLeft && sameObject right provedRight) $
+        alignProvedKinds provedLeft provedRight
       bindEvidence (ctEvVar ct) (EvCoercion (Refl (reflexiveWitness provedLeft provedRight)))
       pure EqSolved
 
