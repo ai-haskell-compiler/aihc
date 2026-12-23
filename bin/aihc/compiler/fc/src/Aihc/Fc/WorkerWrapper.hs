@@ -955,6 +955,7 @@ splitFunction takesApart types self declaredType workerName demands function =
             let components = zipWith3 Component componentTypes reps products
                 flat = concat [maybe [(ty, rep)] shapeFields shape | Component ty rep shape <- components]
                 count = T.pack (show (length flat))
+                -- 'passTypeNames' has the unboxed tuples.
                 returnedCon = wiredGhcTypes primPackage ("Tuple" <> count <> "#") SortDataConstructor
                 returnedTyCon = wiredGhcTypes primPackage ("Tuple" <> count <> "#") SortTypeConstructor
                 returnedArguments = map snd flat <> map fst flat
@@ -989,6 +990,7 @@ splitFunction takesApart types self declaredType workerName demands function =
           | otherwise -> Just ReturnField
         _ -> do
           let size = T.pack (show (length fields))
+              -- 'passTypeNames' has the unboxed tuples.
               tupleCon = wiredGhcTypes primPackage ("Tuple" <> size <> "#") SortDataConstructor
               tupleType = wiredGhcTypes primPackage ("Tuple" <> size <> "#") SortTypeConstructor
           _ <- lookupHeaderType env tupleCon

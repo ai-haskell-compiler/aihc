@@ -1938,6 +1938,7 @@ rangeAlternatives types scrutinee binder alternatives
     nameText intName == "Int#",
     Just (rep, run, rhs) <- listToMaybe (mapMaybe longestRun groups),
     -- The program must know the word type that the test uses.
+    -- 'passTypeNames' has the names that this pass makes.
     Just _ <- lookupHeaderType types (Name "Word#" SortTypeConstructor (OriginTop (tePrimPackage types) "GHC.Prim")) = do
       valueName <- case (binder, scrutinee) of
         (Just named, _) -> pure (binderName named)
@@ -2312,6 +2313,7 @@ nestedComponentCase env scrutinee binder alternatives
     flat <- before <> fields <> after,
     Just reps <- traverse (repOf types . binderType) flat,
     count <- T.pack (show (length flat)),
+    -- 'passTypeNames' has the unboxed tuples.
     newCon <- wiredGhcTypes (tePrimPackage types) ("Tuple" <> count <> "#") SortDataConstructor,
     newTyCon <- wiredGhcTypes (tePrimPackage types) ("Tuple" <> count <> "#") SortTypeConstructor,
     isJust (lookupHeaderType types newCon),
@@ -5627,6 +5629,7 @@ mkLet env bind body
             passedRhs = bindRhs inner
         _ -> (passed, scope, expr)
     package = tePrimPackage (spEnv env)
+    -- 'passTypeNames' has these two names.
     intTypeName = Name "Int#" SortTypeConstructor (OriginTop package "GHC.Prim")
     intRepName = wiredGhcTypes package "IntRep" SortDataConstructor
     intType = TyCon intTypeName
