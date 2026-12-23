@@ -1,0 +1,76 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (P (..), L (..), move) where
+
+  import GHC.Prim ((+#))
+  import GHC.Types (Int (..))
+
+  data P a = P !a !a
+
+  data L = L Int Int
+
+  step :: Int -> Int -> L
+  step x y = L x y
+  {-# NOINLINE step #-}
+
+  move :: P Int -> Int -> Int -> L
+  move (P dx dy) (I# x) (I# y) =
+    step (case dx of I# r -> I# (x +# r)) (case dy of I# r -> I# (y +# r))
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tP (a : sType) :: sType {
+    pub strict [0, 1] 1.cP :: ∀(a : sType). a → a → tP a
+  }
+
+  pub type 1.tL :: sType {
+    pub 1.cL :: tInt → tInt → tL
+  }
+
+  pub val 1.v$WP :: ∀(a : sType). a → a → tP a
+    = Λ(a : sType). λ(_strict_field : a) (_strict_field{1} : a).
+      let! _ = _strict_field;
+      let! _ = _strict_field{1};
+      cP @a _strict_field _strict_field{1}
+
+  val 1.vstep noinline :: tInt → tInt → tL
+    = λ(x : tInt) (y : tInt).
+      cL x y
+
+  pub val 1.vmove :: tP tInt → tInt → tInt → tL
+    = λ(x : tP tInt) (y : tInt) (z : tInt).
+      let! cP (dx : tInt) (dy : tInt) = x;
+      let! cI# (x{1} : tInt#) = y;
+      let! cI# (y{1} : tInt#) = z;
+      let! cI# (r : tInt#) = dx;
+      let! cI# (r{1} : tInt#) = dy;
+      vstep (cI# (prim +# x{1} r)) (cI# (prim +# y{1} r{1}))
+status: pass
+reason: Both arguments of the call take apart an evaluated strict field, and both cases bind the same name. The cases move around the call, so the second case gets a fresh name. With the same name, the second case captures the variable of the first argument, and the program adds dy to both coordinates.
