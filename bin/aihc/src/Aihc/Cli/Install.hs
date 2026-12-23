@@ -1681,6 +1681,9 @@ data PackageBuild = PackageBuild
     -- | The include directories outside the package that its library
     -- names. See 'externalIncludeDirs'.
     buildExternalIncludeDirs :: ![FilePath],
+    -- | The digest of the headers that the foreign sources can include: the
+    -- headers of the dependencies, and for a local package also its own
+    -- headers. See 'foreignHeadersHash'.
     buildHeaderHash :: !String,
     buildReexports :: !(Map.Map Text (Text, Text)),
     -- | The aliases of local modules that the modules of the package see.
@@ -2978,6 +2981,8 @@ preparePackageBuild config packageDirectory unitIdentity immutable buildPath pub
   files <- preprocessPackage config dependencyVersions root buildPath (nub [takeDirectory buildPath, takeDirectory publishPath]) (inputConfigureScript inputs) toolDirectories headerHash cCompileInfo sourceFiles
   reexports <- either (ioError . userError) pure (packageReexports unitIdentity inputs dependencies)
   localReexports <- either (ioError . userError) pure (packageLocalReexports unitIdentity inputs reexports)
+  -- The name of a store entry already identifies the headers of the package.
+  localHeaderHash <- if immutable then pure "" else foreignHeadersHash config root buildPath cCompileInfo
   let build =
         PackageBuild
           { buildSourceRoot = root,
@@ -2991,7 +2996,7 @@ preparePackageBuild config packageDirectory unitIdentity immutable buildPath pub
             buildFiles = files,
             buildCCompileInfo = cCompileInfo,
             buildExternalIncludeDirs = externalIncludeDirs root configured configuredCInfo,
-            buildHeaderHash = headerHash,
+            buildHeaderHash = headerHash <> localHeaderHash,
             buildReexports = reexports,
             buildLocalReexports = localReexports,
             buildDependencies = dependencies,
@@ -7537,86 +7542,20 @@ removeFileIfPresent path = do
 -- name of the store entry has the profile: see 'profileKeyParts'.
 compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
 compilePackageCFiles target level lto heapEras headerDirectory verbose packageRoot storePath info
-  | null (HackageCabal.cCompileSources info) && null (HackageCabal.cCompileCxxSources info) && null (HackageCabal.cCompileAsmSources info) && null (HackageCabal.cCompileLirSources info) = pure []
+  | not (hasForeignCompiles info) && null (HackageCabal.cCompileLirSources info) = pure []
   | otherwise = do
-      (compiler, targetArguments) <- backendCompiler target
-      sysrootIncludes <- wasmSysrootIncludeArguments target
+      (compiler, compiles) <- foreignCompiles target level lto heapEras headerDirectory packageRoot storePath info
       unless (null (HackageCabal.cCompileCxxSources info)) $
         either (ioError . userError) (const (pure ())) (cxxStandardLibraryArguments target)
-      let includeArguments =
-            sysrootIncludes
-              <> ["-I" <> directory | directory <- HackageCabal.cCompileIncludeDirs info]
-              <> ["-I" <> headerDirectory]
-              -- A source is named relative to the package root, and a
-              -- header relative to its directory, so that the objects do
-              -- not depend on where the package and the store are.
-              <> filePrefixMapArguments [packageRoot, storePath, headerDirectory]
-          -- GHC gives @ghcversion.h@ to each compile of a C or C++ source.
-          -- Thus a source such as @cbits/timeUtils.c@ of @old-time@ sees
-          -- @__GLASGOW_HASKELL__@.
-          versionArguments = ["-include", headerDirectory </> "ghcversion.h"]
-          ltoArguments = llvmLtoArguments target lto
-          objectRoot = storePath </> "cbits"
+      let objectRoot = storePath </> "cbits"
       createDirectoryIfMissing True objectRoot
-      -- The sources are independent, and a package such as @crypton@ has
-      -- many. Thus the compiles run in parallel, with a maximum of one tool
-      -- for each capability, as 'preprocessPackage' does.
-      capabilities <- getNumCapabilities
-      limit <- newQSem (max 1 capabilities)
-      let forEach sources action = mapConcurrently (bracket_ (waitQSem limit) (signalQSem limit) . action) sources
-      cObjects <- forEach (HackageCabal.cCompileSources info) $ \source -> do
+      objects <- forEachForeignCompile compiles $ \compile -> do
+        let source = foreignCompileSource compile
+            object = objectRoot </> cObjectFileName (makeRelative packageRoot source)
         exists <- doesFileExist source
-        unless exists (ioError (userError ("C source is absent: " <> source)))
-        let object = objectRoot </> cObjectFileName (makeRelative packageRoot source)
-        verbose ("Compile C source: " <> source)
-        runTool
-          compiler
-          ( targetArguments
-              <> handwrittenCArguments level
-              <> ltoArguments
-              <> HackageCabal.cCompileCcOptions info
-              <> HackageCabal.cCompileGhcCcOptions info
-              <> handwrittenCOverrideArguments level
-              <> [argument | heapEras, argument <- Lower.heapErasCArguments]
-              <> includeArguments
-              <> versionArguments
-              <> ["-c", source, "-o", object]
-          )
-        pure object
-      cxxObjects <- forEach (HackageCabal.cCompileCxxSources info) $ \source -> do
-        exists <- doesFileExist source
-        unless exists (ioError (userError ("C++ source is absent: " <> source)))
-        let object = objectRoot </> cObjectFileName (makeRelative packageRoot source)
-            language = cxxSourceLanguage source
-            options
-              | foreignLanguageIsCxx language = HackageCabal.cCompileCxxOptions info <> HackageCabal.cCompileGhcCxxOptions info
-              | otherwise = HackageCabal.cCompileCcOptions info <> HackageCabal.cCompileGhcCcOptions info
-        verbose ("Compile C++ source: " <> source)
-        runTool
-          compiler
-          ( targetArguments
-              <> handwrittenCArguments level
-              <> ltoArguments
-              <> options
-              <> handwrittenCOverrideArguments level
-              <> includeArguments
-              <> versionArguments
-              <> ["-x", foreignLanguageName language, "-c", source, "-o", object]
-          )
-        pure object
-      -- The assembly has no LLVM bitcode form, so it gets no LTO arguments.
-      asmObjects <- forEach (HackageCabal.cCompileAsmSources info) $ \source -> do
-        exists <- doesFileExist source
-        unless exists (ioError (userError ("Assembly source is absent: " <> source)))
-        let object = objectRoot </> cObjectFileName (makeRelative packageRoot source)
-        verbose ("Assemble source: " <> source)
-        runTool
-          compiler
-          ( targetArguments
-              <> HackageCabal.cCompileCcOptions info
-              <> includeArguments
-              <> ["-c", source, "-o", object]
-          )
+        unless exists (ioError (userError (foreignCompileKind compile <> " source is absent: " <> source)))
+        verbose ("Compile " <> foreignCompileKind compile <> " source: " <> source)
+        runTool compiler (foreignCompileArguments compile <> ["-c", source, "-o", object])
         pure object
       lirObjects <- forM (HackageCabal.cCompileLirSources info) $ \source -> do
         exists <- doesFileExist source
@@ -7631,7 +7570,146 @@ compilePackageCFiles target level lto heapEras headerDirectory verbose packageRo
             compileLirObject lto target (dropExtension (takeFileName object)) lirModule objectRoot object
             pure (Just object)
           else pure Nothing
-      pure (cObjects <> cxxObjects <> asmObjects <> catMaybes lirObjects)
+      pure (objects <> catMaybes lirObjects)
+
+-- | One run of the C compiler driver for a foreign source of a package.
+data ForeignCompile = ForeignCompile
+  { foreignCompileKind :: !String,
+    foreignCompileSource :: !FilePath,
+    -- | The arguments without the source and the output.
+    foreignCompileArguments :: ![String]
+  }
+
+-- | Whether the package has sources for the C compiler driver.
+hasForeignCompiles :: HackageCabal.CCompileInfo -> Bool
+hasForeignCompiles info = not (null (HackageCabal.cCompileSources info) && null (HackageCabal.cCompileCxxSources info) && null (HackageCabal.cCompileAsmSources info))
+
+-- | The C compiler driver, and its runs for the C, C++, and assembly
+-- sources of a package.
+foreignCompiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO (FilePath, [ForeignCompile])
+foreignCompiles target level lto heapEras headerDirectory packageRoot storePath info = do
+  (compiler, targetArguments) <- backendCompiler target
+  sysrootIncludes <- wasmSysrootIncludeArguments target
+  let includeArguments =
+        sysrootIncludes
+          <> ["-I" <> directory | directory <- HackageCabal.cCompileIncludeDirs info]
+          <> ["-I" <> headerDirectory]
+          -- A source is named relative to the package root, and a
+          -- header relative to its directory, so that the objects do
+          -- not depend on where the package and the store are.
+          <> filePrefixMapArguments [packageRoot, storePath, headerDirectory]
+      -- GHC gives @ghcversion.h@ to each compile of a C or C++ source.
+      -- Thus a source such as @cbits/timeUtils.c@ of @old-time@ sees
+      -- @__GLASGOW_HASKELL__@.
+      versionArguments = ["-include", headerDirectory </> "ghcversion.h"]
+      ltoArguments = llvmLtoArguments target lto
+      cOptions = HackageCabal.cCompileCcOptions info <> HackageCabal.cCompileGhcCcOptions info
+      cArguments =
+        targetArguments
+          <> handwrittenCArguments level
+          <> ltoArguments
+          <> cOptions
+          <> handwrittenCOverrideArguments level
+          <> [argument | heapEras, argument <- Lower.heapErasCArguments]
+          <> includeArguments
+          <> versionArguments
+      cxxArguments source =
+        let language = cxxSourceLanguage source
+            options
+              | foreignLanguageIsCxx language = HackageCabal.cCompileCxxOptions info <> HackageCabal.cCompileGhcCxxOptions info
+              | otherwise = cOptions
+         in targetArguments
+              <> handwrittenCArguments level
+              <> ltoArguments
+              <> options
+              <> handwrittenCOverrideArguments level
+              <> includeArguments
+              <> versionArguments
+              <> ["-x", foreignLanguageName language]
+      -- The assembly has no LLVM bitcode form, so it gets no LTO arguments.
+      asmArguments = targetArguments <> HackageCabal.cCompileCcOptions info <> includeArguments
+  pure
+    ( compiler,
+      [ForeignCompile "C" source cArguments | source <- HackageCabal.cCompileSources info]
+        <> [ForeignCompile "C++" source (cxxArguments source) | source <- HackageCabal.cCompileCxxSources info]
+        <> [ForeignCompile "assembly" source asmArguments | source <- HackageCabal.cCompileAsmSources info]
+    )
+
+-- | Do an action for each compile. The sources are independent, and a
+-- package such as @crypton@ has many. Thus the actions run in parallel,
+-- with a maximum of one tool for each capability, as 'preprocessPackage'
+-- does.
+forEachForeignCompile :: [ForeignCompile] -> (ForeignCompile -> IO a) -> IO [a]
+forEachForeignCompile compiles action = do
+  capabilities <- getNumCapabilities
+  limit <- newQSem (max 1 capabilities)
+  mapConcurrently (bracket_ (waitQSem limit) (signalQSem limit) . action) compiles
+
+-- | The digest of the files that the foreign sources of a local package
+-- include, without the headers of the system. It is empty when there are
+-- no such files.
+--
+-- The C compiler gives the list of the files, so the list has the files
+-- that a macro names and the headers that the configure script wrote. A
+-- file in the package directory keeps the list with the digest of each
+-- file. Thus, a build with no change does not start the C compiler. The
+-- digest must be known before the C sources compile, because it is a part
+-- of the key of the splices that can call them.
+--
+-- If the C compiler gives no list, the digest is empty. The compile of the
+-- source then reports the error. A build without code can continue.
+foreignHeadersHash :: ModuleCompileConfig -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO String
+foreignHeadersHash config root storePath info
+  | not (hasForeignCompiles info) = pure ""
+  | otherwise = do
+      listed <- try list
+      case listed of
+        Right headers -> digestOf headers
+        Left (failure :: IOException) -> do
+          compileVerbose config ("No list of the included files: " <> show failure)
+          removeFileIfExists stampPath
+          pure ""
+  where
+    stampPath = storePath </> "foreign-headers.hash"
+    list = do
+      (compiler, compiles) <- foreignCompiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) root storePath info
+      sources <- mapM (BS.readFile . foreignCompileSource) compiles
+      let inputsHash = stableHash (BS8.pack (backendOptionsKey config) : BS8.pack (show [(foreignCompileSource compile, foreignCompileArguments compile) | compile <- compiles]) : sources)
+      recorded <- fmap lines <$> readStampText stampPath
+      current <- case recorded of
+        Just (first : headers) | first == inputsHash -> do
+          let entries = [(drop 1 header, hash) | line <- headers, let (hash, header) = break (== ' ') line]
+          digests <- mapM (fileHash . fst) entries
+          pure (if digests == map (Just . snd) entries then Just entries else Nothing)
+        _ -> pure Nothing
+      case current of
+        Just entries -> pure entries
+        Nothing -> do
+          createDirectoryIfMissing True storePath
+          -- Assembly in a @.s@ file has no preprocessor step.
+          included <- forEachForeignCompile (filter ((/= ".s") . takeExtension . foreignCompileSource) compiles) $ \compile -> do
+            let source = foreignCompileSource compile
+                dependency = storePath </> "foreign-headers-" <> map (\c -> if c == '/' then '-' else c) (cObjectFileName (makeRelative root source)) <.> "d"
+            runTool compiler (foreignCompileArguments compile <> ["-MM", "-MF", dependency, source])
+            text <- T.unpack . TE.decodeUtf8With lenientDecode <$> BS.readFile dependency
+            removeFile dependency
+            own <- canonicalizePath source
+            filter (/= own) <$> mapM canonicalizePath (parseDependencyFile text)
+          entries <- forM (sortOn id (nub (concat included))) $ \header -> (,) header . stableHash . pure <$> BS.readFile header
+          writeFile stampPath (unlines (inputsHash : [hash <> " " <> header | (header, hash) <- entries]))
+          pure entries
+    fileHash path = do
+      exists <- doesFileExist path
+      if exists then Just . stableHash . pure <$> BS.readFile path else pure Nothing
+    -- The digest has no absolute path, because it goes into stamps that
+    -- other build roots use.
+    digestOf [] = pure ""
+    digestOf entries = do
+      roots <- mapM canonicalizePath [storePath, root]
+      let name path = case [relative | directory <- roots, let relative = makeRelative directory path, isRelative relative] of
+            relative : _ -> relative
+            [] -> takeFileName path
+      pure (stableHash (concat [[TE.encodeUtf8 (T.pack (name path)), BS8.pack hash] | (path, hash) <- entries]))
 
 -- | A language that the C compiler driver compiles.
 data ForeignLanguage = LanguageC | LanguageCxx | LanguageObjectiveC | LanguageObjectiveCxx
