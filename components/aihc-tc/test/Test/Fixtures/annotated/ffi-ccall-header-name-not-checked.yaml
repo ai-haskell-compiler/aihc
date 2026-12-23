@@ -1,0 +1,33 @@
+annotated:
+- |-
+  module Test where
+
+  import GHC.Prim (Int32#)
+
+  data Int32 = I32# Int32#
+       │       └─ type: GHC.Prim.Int32# → Int32
+       └─ type: Type
+  newtype CInt = CInt Int32
+          │      └─ type: Int32 → CInt
+          └─ type: Type
+  data IO a
+       └─ type: Type → Type
+
+  foreign import ccall unsafe "dir\\c.h open_it" openIt :: CInt -> IO CInt
+  └─ type: CInt → IO CInt
+extensions:
+- ForeignFunctionInterface
+- MagicHash
+modules:
+- |
+  module Test where
+
+  import GHC.Prim (Int32#)
+
+  data Int32 = I32# Int32#
+  newtype CInt = CInt Int32
+  data IO a
+
+  foreign import ccall unsafe "dir\\c.h open_it" openIt :: CInt -> IO CInt
+reason: A ccall import does not use its header name, thus a header name with a backslash is accepted, as in GHC.
+status: pass

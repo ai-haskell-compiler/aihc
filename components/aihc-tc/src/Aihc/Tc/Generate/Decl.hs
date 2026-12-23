@@ -2249,10 +2249,12 @@ resolveForeignEntity capi declaredName entity =
     -- the @value@ keyword; under @ccall@ it would have to name a function.
     entityProblem resolved
       | foreignEntityIsValue resolved && not capi = Just "a value entity needs the capi calling convention"
-      | Just header <- foreignEntityHeader resolved, not (validHeaderName header) = Just "unsupported header file name in a foreign import entity"
+      | capi, Just header <- foreignEntityHeader resolved, not (validHeaderName header) = Just "unsupported header file name in a foreign import entity"
       | otherwise = Nothing
-    -- The header name is written into a generated C file, so it must be a
-    -- name an include directive can hold.
+    -- The header name of a @capi@ import is written into a generated C
+    -- file, so it must be a name an include directive can hold. A @ccall@
+    -- import does not use its header name, as in GHC, thus any name is
+    -- permitted there.
     validHeaderName header =
       not (T.null header) && T.all (\character -> not (isSpace character) && character `notElem` ['"', '\\', '>', '<']) header
     cIdentifier name =
