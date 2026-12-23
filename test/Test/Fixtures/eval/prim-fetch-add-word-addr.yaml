@@ -1,0 +1,31 @@
+extensions:
+  - MagicHash
+  - UnboxedTuples
+modules:
+  - |
+    module Test where
+
+    import Foreign.Marshal.Alloc (alloca)
+    import Foreign.Storable (peek, poke)
+    import GHC.Exts (Ptr (..), Word (..), fetchAddWordAddr#)
+    import GHC.IO (IO (..))
+    import Prelude
+
+    fetchAdd :: Ptr Word -> Word -> IO Word
+    fetchAdd (Ptr address) (W# value) =
+      IO (\state -> case fetchAddWordAddr# address value state of (# next, old #) -> (# next, W# old #))
+
+    main :: IO ()
+    main = alloca $ \counter -> do
+      poke counter (maxBound - 1)
+      first <- fetchAdd counter 5
+      second <- fetchAdd counter 1
+      final <- peek counter
+      print (first, second, final)
+stdout: |
+  (18446744073709551614,3,4)
+output: |
+  ()
+expression: main
+status: pass
+reason: fetchAddWordAddr# gives the old value of the word, stores the sum, and wraps at the word size

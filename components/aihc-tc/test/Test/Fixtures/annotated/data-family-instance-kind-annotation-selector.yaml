@@ -1,0 +1,28 @@
+annotated:
+- |-
+  {-# LANGUAGE KindSignatures, PolyKinds, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data family Flay (p :: j -> j -> Type) (a :: j) (b :: k) :: Type
+              └─ type: (j → j → Type) → j → k → Type
+  newtype instance Flay p (a :: j) (b :: j) = Flay { unflay :: p a b }
+                                              └─ type: ∀ j p a b. p a b → Flay p a b
+  get :: Flay p a b -> p a b
+  get = unflay
+  │     └─ type: Flay p a b → p a b; type-args: k0, p, a, b
+  └─ type: ∀ k0 p a b. Flay p a b → p a b
+extensions:
+- KindSignatures
+- PolyKinds
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE KindSignatures, PolyKinds, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data family Flay (p :: j -> j -> Type) (a :: j) (b :: k) :: Type
+  newtype instance Flay p (a :: j) (b :: j) = Flay { unflay :: p a b }
+  get :: Flay p a b -> p a b
+  get = unflay
+reason: a field of a data family instance has a selector when the instance head gives a parameter a kind annotation
+status: pass

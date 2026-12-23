@@ -48,6 +48,7 @@ module GHC.Conc.Sync
     setUncaughtExceptionHandler,
     getUncaughtExceptionHandler,
     reportError,
+    sharedCAF,
   )
 where
 
@@ -56,6 +57,8 @@ import Control.Applicative (Alternative (..))
 import Control.Concurrent.MVar (modifyMVar_, withMVar)
 import Control.Monad (MonadPlus (..), ap, liftM2)
 import Data.Int (Int64)
+import Foreign.Ptr (Ptr, castPtr)
+import Foreign.StablePtr (castPtrToStablePtr, castStablePtrToPtr, deRefStablePtr, freeStablePtr, newStablePtr)
 import GHC.Exception (Exception (..), SomeException)
 import GHC.IO (IO (..), catch, mask)
 import GHC.IO.Exception (AsyncException (ThreadKilled), BlockedIndefinitelyOnMVar (..), BlockedIndefinitelyOnSTM (..))
@@ -531,3 +534,20 @@ enableAllocationLimit = return ()
 -- On aihc, this operation does nothing.
 disableAllocationLimit :: IO ()
 disableAllocationLimit = return ()
+
+-- | Share one value between all copies of a library in a process.
+--
+-- The action is a C function that keeps one pointer for the process. If it has
+-- no pointer, it stores its argument and gives it back. If it has a pointer,
+-- it gives that pointer. Thus, each copy of the library gets the first value.
+sharedCAF :: a -> (Ptr a -> IO (Ptr a)) -> IO a
+sharedCAF value getOrSet =
+  mask $ \_ -> do
+    own <- newStablePtr value
+    let ownPointer = castPtr (castStablePtrToPtr own)
+    shared <- getOrSet ownPointer
+    if shared == ownPointer
+      then return value
+      else do
+        freeStablePtr own
+        deRefStablePtr (castPtrToStablePtr (castPtr shared))

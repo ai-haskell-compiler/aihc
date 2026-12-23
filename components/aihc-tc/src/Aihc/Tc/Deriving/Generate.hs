@@ -31,7 +31,7 @@ import Aihc.Tc.Deriving.StockClass (StockClass (..), StockMethods (..), StockObl
 import Aihc.Tc.Deriving.Strategy (isGeneratedStockClass)
 import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..), repHasUnpack)
 import Aihc.Tc.Error (TcErrorKind (..))
-import Aihc.Tc.Kind (zonkKind)
+import Aihc.Tc.Kind (isWildcardContext, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan,
@@ -254,7 +254,13 @@ generatePlan kinds references primPackage unlifted origin sourceDecl plan =
       case sourceDecl of
         DeclStandaloneDeriving derivingDecl -> do
           binders <- standaloneViaBinders plan
-          pure (Just (fromMaybe (standaloneDerivingForall derivingDecl) binders, standaloneDerivingContext derivingDecl, standaloneDerivingHead derivingDecl))
+          -- A wildcard context has no syntax of its own. The inferred
+          -- context of the plan replaces it.
+          let written = standaloneDerivingContext derivingDecl
+              surfaceContext
+                | isWildcardContext written = mapM (surfacePred (genSpan gen)) context
+                | otherwise = Just written
+          pure (surfaceContext <&> \headerContext -> (fromMaybe (standaloneDerivingForall derivingDecl) binders, headerContext, standaloneDerivingHead derivingDecl))
         _ -> do
           kindBinders <- openKindBinders plan context
           writtenKinds <- familyArgumentKinds plan
