@@ -2791,9 +2791,14 @@ data Meeting
 -- In @case writeAddr# p x s of s1 -> f (indexAddr# p) s1@, the write
 -- cannot move into the call, because the read is in front of it there.
 --
+-- In @case writeAddr# p x s of s1 -> f p s1@, the write can move into the
+-- call only if @f@ takes two arguments. If it takes one, the program
+-- evaluates @f p@ before the state token argument, and that can read
+-- memory or fail.
+--
 -- The walk goes through each part of the body at most one time.
-movesInOrder :: TypeEnv -> Name -> Expr -> Expr -> Bool
-movesInOrder env0 name value body =
+movesInOrder :: (Name -> Maybe Int) -> TypeEnv -> Name -> Expr -> Expr -> Bool
+movesInOrder arities env0 name value body =
   case go env0 body of
     Meets -> True
     _ -> False
@@ -2829,18 +2834,36 @@ movesInOrder env0 name value body =
               | mentionsStateToken env (foreignCallType call) = EffectWork
               | otherwise = PureWork
         ExAbsurd scrutinee _ -> go env scrutinee
-    application env expr
-      | (ExVar con, _) <- collectSpine expr, isConstructorName con = inTurn env (rights arguments)
-      | null (rights arguments) = go env function
-      | isTrivial function = inTurn env (rights arguments) `andThen'` const callWork
-      | otherwise = Absent EffectWork `andThen` inTurn env (rights arguments)
+    application env expr =
+      case castedSpine expr of
+        (function, rights -> arguments)
+          | null arguments -> go env function
+          | ExVar con <- function, isConstructorName con -> inTurn env arguments
+          | otherwise -> calledHead env function `andThen` called env (headArity function) False arguments
+    -- A function that takes arguments does no work before it has them. The
+    -- program evaluates any other function before the arguments.
+    calledHead env function =
+      case function of
+        ExVar var | var /= name -> Absent FreeWork
+        _ -> go env function
+    headArity function =
+      case function of
+        ExVar var -> fromMaybe 0 (arities var)
+        _ -> castedFunctionArity function
+    -- The rest of the arguments of a call. When the function lacks no
+    -- argument, the call so far does work before the next argument runs.
+    -- That work can have an effect if the call has a state token.
+    called env arity hasState arguments =
+      case arguments of
+        [] -> Absent callWork
+        argument : rest
+          | arity > 0 -> next
+          | otherwise -> Absent callWork `andThen` next
+          where
+            next = operand env argument `andThen` called env (arity - 1) (hasState || isStateArgument env argument) rest
       where
-        (function, arguments) = collectSpine expr
-        callWork
-          | maybe True (mentionsStateToken env) (exprType env function)
-              || any (either (mentionsStateToken env) (const False)) arguments =
-              EffectWork
-          | otherwise = PureWork
+        callWork = if hasState then EffectWork else PureWork
+    isStateArgument env argument = maybe True (mentionsStateToken env) (exprType env argument)
     -- The work of a call comes after the work of its arguments.
     andThen' meeting callWork =
       case meeting of
@@ -5560,7 +5583,7 @@ mkLet env bind body
     Occurrences 1 _ <- uses,
     not (letConstructorField name body),
     isJust (safePrimitiveCall (spEnv env) rhs)
-      || not (lazyOccurrence (spEnv env) name body) && movesInOrder (spEnv env) name rhs body = do
+      || not (lazyOccurrence (spEnv env) name body) && movesInOrder (arityInScope env) (spEnv env) name rhs body = do
       before <- get
       copy <- freshenExpr rhs
       result <- foldSubstitutedPrimitives env (substExpr (Map.singleton name copy) body)
