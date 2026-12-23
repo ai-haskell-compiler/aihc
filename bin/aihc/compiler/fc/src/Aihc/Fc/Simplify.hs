@@ -8979,14 +8979,14 @@ renameExpr renaming supply0 expr =
             Renamed rhss supply2 ->
               case renameExpr inner supply2 body of
                 Renamed body' supply3 -> Renamed (ExRec (zipWith Bind binders rhss) body') supply3
-    ExCase scrutinee binder (first NE.:| rest) ->
+    ExCase scrutinee binder (alternative NE.:| rest) ->
       case renameExpr renaming supply0 scrutinee of
         Renamed scrutinee' supply1 ->
           let alternatives binder' inner supply2 =
-                case renameAlt inner supply2 first of
-                  Renamed first' supply3 ->
+                case renameAlt inner supply2 alternative of
+                  Renamed alternative' supply3 ->
                     case renameEach (renameAlt inner) supply3 rest of
-                      Renamed rest' supply4 -> Renamed (ExCase scrutinee' binder' (first' NE.:| rest')) supply4
+                      Renamed rest' supply4 -> Renamed (ExCase scrutinee' binder' (alternative' NE.:| rest')) supply4
            in case binder of
                 Nothing -> alternatives Nothing renaming supply1
                 Just named ->
