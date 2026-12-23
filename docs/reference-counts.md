@@ -4,8 +4,14 @@ This document gives the results of an experiment.
 The question is: can AIHC use reference counts in place of its garbage collector?
 Finalizers, weak references, STM, and compact regions are not part of the experiment.
 
-The experiment changes only the GRIN interpreter.
-The native backends and the runtime system do not use reference counts.
+The experiment has two parts:
+
+- The GRIN interpreter frees each object whose count gets to zero.
+  This part shows that the counts are correct, and it finds the cycles.
+- Native programs can do all count operations, but the garbage collector still frees the memory.
+  This part measures the cost of the counts. See "Native programs" below.
+
+A normal build does not use reference counts.
 
 ## Design
 
@@ -86,9 +92,80 @@ In 36 of these runs, some objects leaked.
   The first five programs made no object with the bit.
   But each program that uses a handle makes some.
 - The cost is approximately one to three count updates for each object, and more if a program reads shared data.
-  The experiment does not measure time.
+- In native code, the counts make `aihc` approximately two times slower.
+  The garbage collector uses only 13% to 18% of the time of `aihc`.
+  Thus, reference counts with this design cannot be faster than the collector.
 - Many thunks are unique.
   Such a thunk needs no update, and its memory is immediately available again.
+
+## Native programs
+
+The environment variable `AIHC_REFERENCE_COUNTS` selects the counts when `aihc` compiles a program:
+
+| Value | Program |
+| --- | --- |
+| not set, or `0` | The normal program |
+| `1` | The compiled code does the count operations inline. |
+| `check` | Each operation calls the runtime, which finds the wrong counts and the leaks. |
+
+Each object has one more word, its count, directly before its header.
+All counted objects are in one range of addresses, so one shift and one comparison find a static object.
+The collector still runs and frees the memory.
+When it finds a dead object in a checked program, it compares the count with zero.
+
+### Correctness
+
+A checked `aihc` compiled `aihc-prim` with `-O0`:
+
+| Number | Value |
+| --- | ---: |
+| Wrong counts | 0 |
+| Freed objects | 318,680,204 |
+| `dup`, `drop`, and `open` operations | 5,557,913,808 |
+| Leaked objects | 8,033,679 |
+| Leaked words | 41,545,124 |
+
+The leak is 332 MB of the 12.2 GB that the program allocated.
+A leaked object is a dead object with a count above zero.
+Most leaked objects are nodes of `Data.Map` and `Data.IntMap`.
+The cause of these leaks is not known.
+In small programs, the leaks came from top-level values, STM records, and closures without fields.
+The collector can free a top-level value that the program does not use again, but a count cannot show this.
+
+### Cost
+
+Two builds of `aihc` with `-O1` compiled the same packages with one capability.
+The difference between the builds is only the counts.
+The CPU time includes the C compilers that `aihc` starts.
+Each time is the minimum of the runs.
+
+| Package | Runs | CPU time without counts | CPU time with counts | Factor |
+| --- | ---: | ---: | ---: | ---: |
+| `aihc-prim`, `-O0` | 3 | 17.4 s | 32.8 s | 1.9 |
+| `splitmix`, `-O1` | 3 | 2.9 s | 5.6 s | 1.9 |
+| `parsec`, `-O1` | 2 without, 3 with | 17.8 s | 45.3 s | 2.6 |
+| `text`, `-O1` | 1 | 77.5 s | 142.6 s | 1.8 |
+
+| Package | GC time without counts | Allocation | Maximum live memory |
+| --- | ---: | ---: | ---: |
+| `aihc-prim` | 2.5 s | 9.5 GB to 12.2 GB | 441 MB to 676 MB |
+| `splitmix` | 0.5 s | 2.4 GB to 3.1 GB | 112 MB to 177 MB |
+| `parsec` | 2.3 s | 14.1 GB to 17.8 GB | 259 MB to 402 MB |
+| `text` | 8.5 s | 43.1 GB to 54.3 GB | 390 MB to 531 MB |
+
+A profile of the `parsec` compile shows where the additional 26 s go.
+The runtime functions that free objects use approximately 4 s.
+Almost all of the other time is in the compiled code, which does the count operations inline.
+
+The collector still runs in these programs, so they pay for both systems.
+But a system without the collector saves at most the GC time.
+It also needs an allocator with free lists, which is slower than the present allocation.
+
+### Limits of the native part
+
+- The counts are not atomic. Use one capability.
+- The target `wasm32-wasip3` and the option `--no-pie` do not support the counts.
+- The macOS target was not tested.
 
 ## Limits
 
