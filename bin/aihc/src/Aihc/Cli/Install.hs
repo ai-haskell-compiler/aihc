@@ -6146,10 +6146,9 @@ reuseTypeUnit config roots stampPath inputs = do
 -- | Write the stamp of a unit. The result is the files of the unit that the
 -- stamp names. It does not have the interfaces of the units below: an entry
 -- of the build cache must not replace the interface that a unit below wrote.
-writeUnitStamp :: StampRoots -> PendingStamp -> Maybe (Text, [FilePath], [FileStamp]) -> IO [FileStamp]
-writeUnitStamp roots pending backend = do
+writeUnitStamp :: StampRoots -> PendingStamp -> Maybe BackendStamp -> IO [FileStamp]
+writeUnitStamp roots pending backendStamp = do
   files <- stampFiles roots (pendingStampFrontendFiles pending)
-  backendStamp <- forM backend $ \(options, paths, headers) -> BackendStamp options <$> stampFiles roots paths <*> pure headers
   writeStamp
     (pendingStampPath pending)
     UnitStamp
@@ -6256,36 +6255,45 @@ runBackendUnit context runtime = do
           interfaces
             | recordsReach context = [(path, Fc.restrictInterface reach interface) | (path, interface) <- offered]
             | otherwise = offered
-      (phaseTimings, capiOutputs, moduleTimes) <-
-        compileUnitFcModules
-          (taskPrimIdentity context)
-          config
-          (taskCapiStubOptions context)
-          (compileVerbose config)
-          (moduleOutputPaths storePath (compileTarget config))
-          (map snd interfaces)
-          backend
       -- The interfaces the passes read: a change in one rebuilds the
       -- objects of the unit. A header of a capi wrapper does not change
       -- the objects of the unit, so 'compileCapiWrappers' records it.
       let externalPaths = map fst interfaces
+          reachValues = reachedValues (Fc.reachNames reach)
       externalFiles <- stampExternalFiles (taskStampRoots context) externalPaths
-      when (recordsReach context) $ do
-        let values = reachedValues (Fc.reachNames reach)
-        digests <- forM (zip externalPaths externalFiles) $ \(path, file) ->
-          fmap ((fileStampKey file,) . reachDigest values) <$> readInterfaceParts context path file
-        writeRecord (storePath </> unitReachPath (runtimeUnit runtime)) (UnitReach values (Map.fromList (catMaybes digests)))
+      reachDigests <-
+        if recordsReach context
+          then forM (zip externalPaths externalFiles) $ \(path, file) ->
+            fmap ((fileStampKey file,) . reachDigest reachValues) <$> readInterfaceParts context path file
+          else pure []
+      let unitReach = UnitReach reachValues (Map.fromList (catMaybes reachDigests))
+          code = backendCodeDigest context externalFiles unitReach backend
+      reused <- reuseBackendStamp context backend code
+      (backendStamp, phaseTimings, moduleTimes) <- case reused of
+        Just stamp -> do
+          compileVerbose config ("Reuse backend artifacts, because the System FC did not change: " <> T.unpack (unitLabel (runtimeUnit runtime)))
+          -- The recorded stamp can name old interface files that gave the
+          -- unit the same parts.
+          pure (stamp {backendStampExternalFiles = externalFiles}, mempty, [])
+        Nothing -> do
+          (phaseTimings, capiOutputs, moduleTimes) <-
+            compileUnitFcModules
+              (taskPrimIdentity context)
+              config
+              (taskCapiStubOptions context)
+              (compileVerbose config)
+              (moduleOutputPaths storePath (compileTarget config))
+              (map snd interfaces)
+              backend
+          when (recordsReach context) $
+            writeRecord (storePath </> unitReachPath (runtimeUnit runtime)) unitReach
+          files <-
+            stampFiles
+              (taskStampRoots context)
+              (unitBackendPaths config (runtimeUnit runtime) <> [unitReachPath (runtimeUnit runtime) | recordsReach context] <> capiStubPaths (compileTarget config) capiOutputs)
+          pure (BackendStamp (T.pack (backendOptionsKey config)) code files externalFiles, phaseTimings, moduleTimes)
       forM_ (pendingStamp backend) $ \stamp -> do
-        files <-
-          writeUnitStamp
-            (taskStampRoots context)
-            stamp
-            ( Just
-                ( T.pack (backendOptionsKey config),
-                  unitBackendPaths config (runtimeUnit runtime) <> [unitReachPath (runtimeUnit runtime) | recordsReach context] <> capiStubPaths (compileTarget config) capiOutputs,
-                  externalFiles
-                )
-            )
+        files <- writeUnitStamp (taskStampRoots context) stamp (Just backendStamp)
         publishToCache context (unitCacheKey context (runtimeUnit runtime) (pendingStampInputs stamp)) (pendingStampPath stamp) files
       ended <- stageClockNSec
       let unitPhases = withOtherTime started ended phaseTimings
@@ -6303,6 +6311,65 @@ runBackendUnit context runtime = do
     _ -> do
       ended <- stageClockNSec
       atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> withOtherTime started ended mempty, ()))
+
+-- | The digest of all that 'compileUnitFcModules' makes the outputs of a
+-- unit from, apart from the options: the System FC of the unit, the parts
+-- of the interfaces that the unit can use, in their order, and the text of
+-- the capi wrappers. The options, the target, and the identity of the
+-- compiler are in 'backendOptionsKey'.
+--
+-- An interface without a digest of its parts gives the digest of its file.
+-- The source locations are in the digest only when an output can have them.
+-- Thus a change to a comment gives the same digest. The names of the local
+-- variables and their numbers are in the digest. Thus the digest can change
+-- when the object does not.
+--
+-- A store package gets an empty digest, because no build makes its outputs
+-- again in place. The outputs of a build with @--lto@ are not the outputs of
+-- the backend, so it gets no digest also.
+backendCodeDigest :: PackageTaskContext -> [FileStamp] -> UnitReach -> PendingBackend -> Text
+backendCodeDigest context interfaces reach backend
+  | not (taskWarnings context) || compileLto config = ""
+  | otherwise =
+      T.pack . stableHash $
+        concatMap moduleParts (pendingFcModules backend)
+          <> concatMap interfaceParts interfaces
+          <> [BS8.pack (show (pendingCapiStubs backend))]
+  where
+    config = taskModuleCompileConfig context
+    withLocations = compileOutputsHaveLocations config || compileDebugSymbols config
+    moduleParts fcModule =
+      [ TE.encodeUtf8 (fcModuleName fcModule),
+        BS8.pack (show (fcModuleHome fcModule)),
+        TE.encodeUtf8 (bytesDigest ((if withLocations then Fc.encodeProgram else Fc.encodeProgramWithoutLocations) (fcProgram fcModule)))
+      ]
+    interfaceParts file =
+      [ BS8.pack (show (fileStampKey file)),
+        case Map.lookup (fileStampKey file) (unitReachDigests reach) of
+          Just digest | not withLocations -> "parts:" <> digest
+          _ -> "file:" <> TE.encodeUtf8 (fileStampDigest file)
+      ]
+
+-- | The backend stamp of an earlier build, when the backend would make the
+-- same outputs again: the options and the digest of 'backendCodeDigest'
+-- are the same, and each output is still the recorded file. A build that
+-- stopped can leave a new object below an old stamp. Then the file does not
+-- agree with the stamp, and the unit compiles. An observer needs the result
+-- of each phase, so its build compiles each unit.
+reuseBackendStamp :: PackageTaskContext -> PendingBackend -> Text -> IO (Maybe BackendStamp)
+reuseBackendStamp context backend code
+  | T.null code || isJust (compileObserver config) = pure Nothing
+  | otherwise = do
+      recorded <- maybe (pure Nothing) (readStamp . pendingStampPath) (pendingStamp backend)
+      case unitStampBackend =<< recorded of
+        Just stamp
+          | backendStampOptions stamp == T.pack (backendOptionsKey config),
+            backendStampCode stamp == code -> do
+              current <- filesMatchStamps (taskStampRoots context) (backendStampFiles stamp)
+              pure (if current then Just stamp else Nothing)
+        _ -> pure Nothing
+  where
+    config = taskModuleCompileConfig context
 
 -- | Load interfaces for source imports and resolved FC value references.
 -- Follow only referenced bodies and rules, including hidden modules of transitive dependencies.

@@ -75,6 +75,7 @@ import System.Directory
     listDirectory,
     removeDirectoryRecursive,
     removeFile,
+    setModificationTime,
     setOwnerExecutable,
     setOwnerReadable,
     setOwnerWritable,
@@ -263,6 +264,7 @@ tests =
                        testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
                        testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody optimizedPrimStore),
                        testCase "compiles an importer only for a change to the part of an interface that it uses" (test_installInterfaceParts optimizedPrimStore),
+                       testCase "keeps the object of a module after a new comment" (test_installKeepsObject optimizedPrimStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
                        testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
@@ -4658,6 +4660,53 @@ test_installInterfaceParts getStore =
       [ ("the first install with locations compiles each module", first, ["A", "B"]),
         ("a new line compiles the importer that has its locations", "-- A line." : first, ["A", "B"])
       ]
+
+-- | A new comment does not change the code of a module, so the module keeps
+-- its object. The test gives the object an old modification time, and a new
+-- object does not have that time.
+--
+-- A build that stops can leave a new object below an old stamp. The test
+-- writes different bytes to the object. Then the next build must make the
+-- object again, although the code is the same.
+test_installKeepsObject :: IO SeedStore -> Assertion
+test_installKeepsObject getStore =
+  withSandbox getStore "aihc-install-keeps-object" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        buildRoot = sandboxRoot sandbox </> "build"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just buildRoot) False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        object = buildRoot </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> "A" </> "A.o"
+        oldTime = UTCTime (fromGregorian 2001 1 1) 0
+        installA body = do
+          writeFile (sourceRoot </> "A.hs") (unlines (["module A where", "data Choice = One | Two"] <> body))
+          void (installWithConfig (quietProgress SystemIO.stderr) options id)
+          BS.readFile object
+        code = ["turn :: Choice -> Choice", "turn One = Two", "turn Two = One"]
+    createDirectoryIfMissing True sourceRoot
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: A",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude"
+          ]
+      )
+    first <- installA code
+    setModificationTime object oldTime
+    commented <- installA ("-- A comment." : code)
+    keptTime <- getModificationTime object
+    assertEqual "a new comment keeps the object" oldTime keptTime
+    assertBool "the object has the same bytes" (commented == first)
+    BS.writeFile object "the object of a build that stopped"
+    repaired <- installA ("-- A different comment." : code)
+    assertBool "an object that does not agree with its stamp is made again" (repaired == first)
+    changed <- installA ["turn :: Choice -> Choice", "turn _ = Two"]
+    assertBool "a new body gives a new object" (changed /= first)
 
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read
