@@ -223,7 +223,9 @@ tests =
                            testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
                            testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore engineStore),
                            testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
+                           testCase "runs a splice that calls a function of a module that a library of its package gives again" (test_buildSpliceReexportedModule templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
+                           testCase "runs the splices of a module again when the code that they run changes" (test_buildSpliceRunsAgain templateHaskellStore engineStore),
                            testCase "runs the actions of addModFinalizer after the last splice of a module" (test_buildModuleFinalizers templateHaskellStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
                            testCase "gives a new name to a variable that a pattern of a quote binds" (test_buildQuoteNewNames templateHaskellStore),
@@ -1111,6 +1113,33 @@ test_buildSpliceOwnLibrary getStore =
     assertEqual "stdout" "42\n" out
     assertEqual "stderr" "" err
 
+-- | A library can give a module of a dependency again with the field
+-- @reexported-modules@, as the library of @shroom@ gives
+-- @Data.Shroom.Class.TH@ of @shroom-class@. A splice of a different
+-- component of the package can call a function of that module. The
+-- component depends on the library and not on the dependency. Before, the
+-- splice package did not depend on the package of the module, and the
+-- splice did not find the module.
+test_buildSpliceReexportedModule :: IO SeedStore -> Assertion
+test_buildSpliceReexportedModule getStore =
+  withBuildModuleSandbox getStore "aihc-splice-reexported-module" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-reexported-module"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot </> "user",
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "user", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "answer") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "42\n" out
+    assertEqual "stderr" "" err
+
 -- | A splice can call a function of a different local package. The
 -- package user is beside the package quoter, so the plan takes quoter
 -- from its directory. Before, the build of the splice package looked for
@@ -1211,6 +1240,88 @@ test_buildReusesSpliceModule getStore =
     assertEqual "stdout" "7\n" out
     count <- length . lines <$> readFile runs
     assertEqual "the number of splice runs" 1 count
+
+-- | A build runs the splices of a module again after a change of the code
+-- that they run. Each change is in the body of a function and keeps its
+-- type. Before, the stamps of the module had only the types and the
+-- documentation of its imports, so the program kept the old results.
+--
+-- The first number of the output shows the change of the imported module.
+-- The second number shows the change of a module of a local package, which
+-- the module with the splices does not import. The splices run in the
+-- engine, and its image must have the new code of that package. The engine
+-- store holds the core libraries of the engine, as in
+-- 'test_buildSpliceLocalPackage'.
+test_buildSpliceRunsAgain :: IO SeedStore -> IO (Maybe SeedStore) -> Assertion
+test_buildSpliceRunsAgain getStore getEngineStore =
+  withBuildModuleSandbox getStore "aihc-splice-again" $ \sandbox _fixtureRoot storeRoot options -> do
+    engineStore <- getEngineStore
+    forM_ engineStore $ \store -> copyWritable (seedStoreRoot store) storeRoot
+    let root = sandboxRoot sandbox </> "source"
+        outputDirectory = sandboxRoot sandbox </> "bin"
+        user = root </> "user"
+        helperSource = root </> "helper" </> "src" </> "Helper.hs"
+        package name = ["cabal-version: 3.0", "name: " <> name, "version: 0.1.0.0", "build-type: Simple"]
+        writeGen one =
+          writeFile (user </> "app" </> "Gen.hs") . unlines $
+            [ "{-# LANGUAGE TemplateHaskell #-}",
+              "module Gen (power, helped) where",
+              "import Helper (helper)",
+              "import Language.Haskell.TH",
+              "power :: Int -> Q Exp",
+              "power 0 = [| const " <> one <> " |]",
+              "power n = [| \\x -> x * $(power (n - 1)) x |]",
+              "helped :: Q Exp",
+              "helped = litE (integerL (helper 5))"
+            ]
+        writeHelper added =
+          writeFile helperSource (unlines ["module Helper (helper) where", "helper :: Integer -> Integer", "helper n = n + " <> added])
+        expectOutput change expected = do
+          void $
+            buildWithConfig
+              (quietProgress SystemIO.stdout)
+              options
+                { buildInput = user,
+                  buildSourceDirectories = [],
+                  buildPackageConstraints = [],
+                  buildOutput = Just outputDirectory
+                }
+              (withNativeSplices [(mkPackageName "user", Nothing)])
+          (status, out, _) <- readProcessWithExitCode (outputDirectory </> "answer") [] ""
+          assertEqual ("exit status " <> change) ExitSuccess status
+          assertEqual ("stdout " <> change) expected out
+    createDirectoryIfMissing True (user </> "app")
+    createDirectoryIfMissing True (takeDirectory helperSource)
+    writeFile (user </> "user.cabal") . unlines $
+      package "user"
+        <> [ "executable answer",
+             "  main-is: Main.hs",
+             "  other-modules: Gen",
+             "  hs-source-dirs: app",
+             "  build-depends: base, helper, template-haskell",
+             "  default-language: Haskell2010"
+           ]
+    writeFile (root </> "helper" </> "helper.cabal") . unlines $
+      package "helper"
+        <> [ "library",
+             "  exposed-modules: Helper",
+             "  hs-source-dirs: src",
+             "  build-depends: base",
+             "  default-language: Haskell2010"
+           ]
+    writeFile (user </> "app" </> "Main.hs") . unlines $
+      [ "{-# LANGUAGE TemplateHaskell #-}",
+        "module Main (main) where",
+        "import Gen",
+        "main :: IO ()",
+        "main = print ($(power 3) (3 :: Int), $(helped) :: Int)"
+      ]
+    writeGen "1"
+    writeHelper "0"
+    expectOutput "of the first build" "(27,5)\n"
+    writeGen "2"
+    writeHelper "1"
+    expectOutput "after a change of the imported module and of the local package" "(54,6)\n"
 
 -- | A splice adds declarations to the top level of its module with
 -- @addTopDecls@, as @inline-c@ does for its foreign imports. The result of
