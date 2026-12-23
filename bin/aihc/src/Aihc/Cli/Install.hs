@@ -6368,8 +6368,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           -- refers to that name from a different module. Thus, the
                           -- name must be public.
                           quotedNames =
-                            MonoidMap.fromListWith
-                              Set.union
+                            MonoidMap.fromList
                               [ (home, quotedModuleNames (fromMaybe (packageIdText (packageId resolvePackage)) (compileQuotePackageId config)) home checked)
                               | checked <- checkedModules,
                                 let home = fromMaybe "Main" (TcSyntax.moduleName checked)
@@ -6379,8 +6378,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           -- constructor. An example is Size of the package text.
                           -- Thus, each constructor must be public.
                           constructorNames =
-                            MonoidMap.fromListWith
-                              Set.union
+                            MonoidMap.fromList
                               [ (home, Set.singleton (ResolutionNamespaceTerm, dciName constructor))
                               | dataType <- Map.elems (tcInterfaceDataTypeMap checkedInterface),
                                 constructor <- dtiConstructors dataType,
