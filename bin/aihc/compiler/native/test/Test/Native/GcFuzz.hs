@@ -2341,8 +2341,8 @@ genScript = do
   slice <- Gen.element [0, 64, 256, 4096]
   capabilities <- Gen.element [1, 1, 2, 3, 4]
   -- With a small limit, the local collections of a script often move the old
-  -- objects of gen1 into gen2.
-  gen1Limit <- Gen.maybe (Gen.int (Range.linear 0 (8 * spaceWords)))
+  -- objects of gen1 into gen2. With zero, each of them does.
+  gen1Limit <- Gen.element [Nothing, Just 0, Just 0, Just 64, Just 256, Just 4096]
   let limits = [CGen1Limit bytes | capabilities > 1, Just bytes <- [gen1Limit]]
       setup = [CMachine globals roots (8 * spaceWords) slice] <> [CCapabilities capabilities | capabilities > 1] <> limits <> srts <> staticSrts <> [current, CPush 1 FSStop]
   epochCount <- Gen.int (Range.constant 1 (pEpochMax profile))
