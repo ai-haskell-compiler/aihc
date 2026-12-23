@@ -8,6 +8,35 @@ modules:
   data Atom (k :: TYPE r) = Con (V k)
   type family F (a :: Atom (k :: Type)) :: Type where
     F ('Con i) = ()
-expected: ''
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tV (r : tRuntimeRep) (k : tTYPE r) :: sType {
+    pub 1.cV :: ∀(r : tRuntimeRep) (k : tTYPE r). tV r k
+  }
+
+  pub type 1.tAtom (r : tRuntimeRep) (k : tTYPE r) :: sType {
+    pub 1.cCon :: ∀(r : tRuntimeRep) (k : tTYPE r). tV r k → tAtom r k
+  }
+
+  pub type 1.tF (k : sType) (a : tAtom sLiftedRep k) :: sType @N @N {}
+
+  axiom 1.$ax$F$17 (k0 : sType) (i : tV sLiftedRep k0) : tF k0 (cCon sLiftedRep k0 i) ~N tUnit
 status: pass
 reason: The kind of i has an open representation as a kind argument. The equation gives it the default LiftedRep.

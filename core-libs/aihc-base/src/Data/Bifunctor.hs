@@ -8,6 +8,7 @@ module Data.Bifunctor
 where
 
 import Data.Kind (Type)
+import GHC.Generics (K1 (..))
 import GHC.Internal.Base (Functor (..), id, (.))
 import GHC.Internal.Data.Either (Either (..))
 import GHC.Internal.Data.Functor.Const (Const (..))
@@ -51,3 +52,6 @@ instance Bifunctor ((,,,,,,) x y z w v) where
 
 instance Bifunctor Const where
   bimap onFirst _ (Const value) = Const (onFirst value)
+
+instance Bifunctor (K1 i) where
+  bimap onFirst _ (K1 value) = K1 (onFirst value)
