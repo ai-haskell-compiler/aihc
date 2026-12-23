@@ -14,6 +14,7 @@ module Aihc.Tc.Coverage (checkModuleCoverage) where
 import Aihc.Tc.Annotations (TcDictBinderAnnotation (..), TcInstanceAnnotation (..), TcInstanceMethodAnnotation (..), renderTcType)
 import Aihc.Tc.Coverage.Match
 import Aihc.Tc.Coverage.Model
+import Aihc.Tc.Coverage.Quick
 import Aihc.Tc.Coverage.Types
 import Aihc.Tc.Env (CompleteSet (..), DataFamilyInstanceInfo (..), TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
@@ -36,7 +37,8 @@ import Data.Text qualified as T
 checkModuleCoverage :: Module -> TcM ()
 checkModuleCoverage modu = do
   facts <- coverageFacts
-  mapM_ report (runCheck (walk (coverageWalk facts) modu {moduleDecls = mergeEquations (moduleDecls modu)}) (Context [emptyModel] Nothing) [])
+  let doubtful = filter (hasDoubtfulMatch facts (completeAlone facts . maybe [] argumentTypes)) (mergeEquations (moduleDecls modu))
+  mapM_ report (runCheck (walk (coverageWalk facts) doubtful) (Context [emptyModel] Nothing) [])
   where
     report (Finding location message) =
       emitWarning (Just "incomplete-patterns") location (OtherError (T.unpack message))
@@ -290,58 +292,6 @@ isTypePattern pat =
     PTypeSyntax _ _ -> True
     _ -> False
 
--- The syntax tree has one declaration for each equation of a function.
-
--- | Merge the equations of each function into one declaration.
-mergeEquations :: [Decl] -> [Decl]
-mergeEquations = mergeAdjacent merge
-  where
-    merge first second =
-      case (peelDeclSourceSpan first, peelDeclSourceSpan second) of
-        (DeclValue left, DeclValue right) | Just value <- mergeValues left right -> Just (replaceValue value first)
-        _ -> Nothing
-    replaceValue value decl =
-      case decl of
-        DeclSourceSpan location inner -> DeclSourceSpan location (replaceValue value inner)
-        DeclTc ty inner -> DeclTc ty (replaceValue value inner)
-        DeclError err inner -> DeclError err (replaceValue value inner)
-        _ -> DeclValue value
-
-mergeInstanceItems :: [InstanceDeclItem] -> [InstanceDeclItem]
-mergeInstanceItems = mergeAdjacent merge
-  where
-    merge first second =
-      case (first, second) of
-        (InstanceItemSourceSpan location inner, _) -> InstanceItemSourceSpan location <$> merge inner second
-        (_, InstanceItemSourceSpan _ inner) -> merge first inner
-        (InstanceItemBind info left, InstanceItemBind _ right) -> InstanceItemBind info <$> mergeValues left right
-        _ -> Nothing
-
-mergeClassItems :: [ClassDeclItem] -> [ClassDeclItem]
-mergeClassItems = mergeAdjacent merge
-  where
-    merge first second =
-      case (first, second) of
-        (ClassItemSourceSpan location inner, _) -> ClassItemSourceSpan location <$> merge inner second
-        (_, ClassItemSourceSpan _ inner) -> merge first inner
-        (ClassItemDefault info left, ClassItemDefault _ right) -> ClassItemDefault info <$> mergeValues left right
-        _ -> Nothing
-
-mergeValues :: ValueDecl -> ValueDecl -> Maybe ValueDecl
-mergeValues left right =
-  case (left, right) of
-    (FunctionBind name matches, FunctionBind other more)
-      | unqualifiedNameText name == unqualifiedNameText other -> Just (FunctionBind name (matches <> more))
-    _ -> Nothing
-
--- | Merge each item with the items after it. The function gives the merged
--- item, or 'Nothing' for two items that do not belong together.
-mergeAdjacent :: (a -> a -> Maybe a) -> [a] -> [a]
-mergeAdjacent merge = foldr step []
-  where
-    step item (next : rest) | Just merged <- merge item next = merged : rest
-    step item rest = item : rest
-
 data Scrutinee
   = ScrutineeExpr !Expr
   | -- | The known types of the arguments. The list can be too short.
@@ -369,28 +319,11 @@ matchCheck facts w place location scrutinee clauses =
   where
     checkedClauses = map toClause clauses
     runMatch vars = matchClauses facts vars checkedClauses
-    toClause (pats, rhs) =
-      case rhs of
-        UnguardedRhs {} -> Clause pats [] [[]]
-        GuardedRhss _ _ guarded bindings -> Clause pats (concat bindings) (map guardedRhsGuards guarded)
     columnTypes =
       case scrutinee of
-        ScrutineeExpr _ -> mergeTypes [Nothing] patternTypes
-        ScrutineeTypes known -> mergeTypes known patternTypes
-    patternTypes = map (listToMaybe . mapMaybe patternType) (List.transpose (map fst clauses))
-    mergeTypes (left : lefts) (right : rights) = (right <|> left) : mergeTypes lefts rights
-    mergeTypes [] rights = rights
-    mergeTypes lefts [] = lefts
-
-    -- Most matches are complete also without the models of the context.
-    -- This test does not use these models.
-    complete =
-      any (\(pats, rhs) -> all alwaysMatches pats && rhsAlwaysMatches rhs) (reverse clauses)
-        || null (snd (uncurry runMatch (startMatch facts (null clauses) (ScrutineeTypes []) columnTypes emptyModel)))
-    rhsAlwaysMatches rhs =
-      case rhs of
-        UnguardedRhs {} -> True
-        GuardedRhss _ _ guarded _ -> any (all guardAlwaysHolds . guardedRhsGuards) guarded
+        ScrutineeExpr _ -> typesOfColumns [Nothing] clauses
+        ScrutineeTypes known -> typesOfColumns known clauses
+    complete = any clauseAlwaysMatches clauses || completeWithTypes facts columnTypes clauses
 
     clauseWalk context (pats, rhs) models rest =
       let inside check = runCheck (withModels (concat models) check) context
@@ -407,6 +340,32 @@ matchCheck facts w place location scrutinee clauses =
               )
               rest
               (zip guarded models)
+
+toClause :: ([Pattern], Rhs Expr) -> Clause
+toClause (pats, rhs) =
+  case rhs of
+    UnguardedRhs _ _ _ bindings -> Clause pats (concat bindings) [[]]
+    GuardedRhss _ _ guarded bindings -> Clause pats (concat bindings) (map guardedRhsGuards guarded)
+
+-- | The type of each column, from the patterns or from the known types.
+typesOfColumns :: [Maybe TcType] -> [([Pattern], Rhs Expr)] -> [Maybe TcType]
+typesOfColumns known clauses = merge known (map (listToMaybe . mapMaybe patternType) (List.transpose (map fst clauses)))
+  where
+    merge (left : lefts) (right : rights) = (right <|> left) : merge lefts rights
+    merge [] rights = rights
+    merge lefts [] = lefts
+
+-- | Whether the clauses match all values without the models of the context.
+-- The known types are the argument types of a function.
+completeAlone :: Facts -> [Maybe TcType] -> [([Pattern], Rhs Expr)] -> Bool
+completeAlone facts types clauses =
+  completeWithTypes facts (typesOfColumns (columns types (map fst clauses)) clauses) clauses
+
+completeWithTypes :: Facts -> [Maybe TcType] -> [([Pattern], Rhs Expr)] -> Bool
+completeWithTypes facts columnTypes clauses =
+  null (snd (matchClauses facts vars (map toClause clauses) model))
+  where
+    (vars, model) = startMatch facts (null clauses) (ScrutineeTypes []) columnTypes emptyModel
 
 -- | The variables of a match, and the model that has them.
 startMatch :: Facts -> Bool -> Scrutinee -> [Maybe TcType] -> Model -> ([Var], Model)

@@ -5,13 +5,32 @@ modules:
   module Test where
   import GHC.Types (Type)
   data Nat = Z | S Nat
-  data Vec (n :: Nat) where { Nil :: Vec Z; Cons :: Vec n -> Vec (S n) }
-  f :: Vec (S n) -> Vec n
+  data Vec (n :: Nat) where { Nil :: Vec 'Z; Cons :: Vec n -> Vec ('S n) }
+  f :: Vec ('S n) -> Vec n
   f (Cons x) = x
   g :: Vec n -> Vec n -> Nat
   g Nil Nil = Z
 annotated:
 - |-
-  TODO
+  module Test where
+  import GHC.Types (Type)
+  data Nat = Z | S Nat
+       │     │   └─ type: Nat → Nat
+       │     └─ type: Nat
+       └─ type: Type
+  data Vec (n :: Nat) where { Nil :: Vec 'Z; Cons :: Vec n -> Vec ('S n) }
+       └─ type: Nat → Type    │              └─ type: ∀ n n. (n ~ ('S n)) ⇒ Vec n → Vec n
+                              └─ type: ∀ n. (n ~ 'Z) ⇒ Vec n
+  f :: Vec ('S n) -> Vec n
+  f (Cons x) = x
+  │  │    └─ type: Vec n
+  │  └─ type: Vec n → Vec ('S n); type-args: 'S n, n; evidence: given 'S n ~ 'S n
+  └─ type: ∀ n. Vec ('S n) → Vec n
+  g :: Vec n -> Vec n -> Nat
+  g Nil Nil = Z
+  ││ │   └─ type: Vec n; type-args: n; evidence: given n ~ 'Z
+  ││ └─ type: Vec n; type-args: n; evidence: given n ~ 'Z
+  └─ type: ∀ n. Vec n → Vec n → Nat
+  └─ warning: incomplete patterns in an equation for g. No pattern matches these values of types Vec n, Vec n: (Cons _) _
 reason: a constructor that the type excludes gives no warning, and one that the type permits does
 status: pass

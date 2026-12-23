@@ -277,7 +277,10 @@ takeCon facts con arguments var model
   | otherwise =
       case refineCon facts con arguments var model of
         (Impossible, _, _) -> Nothing
-        (_, fields, refined) -> Just (fields, refined)
+        (_, fields, refined)
+          -- The value can have no member of a @COMPLETE@ set now.
+          | not (null (varRefused info)), inhabited facts recursionLimit refined var == Impossible -> Nothing
+          | otherwise -> Just (fields, refined)
   where
     info = varInfo var model
 
@@ -373,8 +376,9 @@ recursionLimit = 4
 inhabited :: Facts -> Int -> Model -> Var -> Verdict
 inhabited facts fuel model var
   | not (varForced info) = Possible
+  -- As in GHC, this test also applies to a value with a known constructor.
+  | any (all excluded) (refusedSets facts ty (varRefused info)) = Impossible
   | not (null (varCons info)) = Possible
-  | any (`isSubset` varRefusedKeys info) completeSets = Impossible
   | fuel <= 0 = Possible
   | otherwise =
       case constructorsOf facts ty (varRefused info) of
@@ -385,8 +389,12 @@ inhabited facts fuel model var
   where
     info = varInfo var model
     ty = modelType facts model var
-    completeSets = refusedSets facts ty (varRefused info)
-    isSubset members refused = all (`Set.member` refused) members
+    excluded key = key `Set.member` varRefusedKeys info || any (otherDataCon key . fst) (varCons info)
+    -- A value has only one constructor of its data type.
+    otherDataCon key known =
+      case (key, conShape known) of
+        (ConNamed entity, ShapeData {}) -> key /= conKey known && isNothing (factPatSyn facts entity)
+        _ -> False
     notRefused con = conKey con `Set.notMember` varRefusedKeys info
     verdictOf con = conVerdict facts fuel con var model
     best verdicts =

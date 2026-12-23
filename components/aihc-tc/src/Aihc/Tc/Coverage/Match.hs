@@ -25,6 +25,7 @@ import Control.Applicative ((<|>))
 import Data.Char (isUpper)
 import Data.Functor.Identity (Identity (..))
 import Data.List qualified as List
+import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -126,20 +127,30 @@ boolCon :: Facts -> Text -> Maybe Con
 boolCon facts name =
   List.find ((== name) . conName) =<< dataConstructors facts (TcTyConApp (factBoolTyCon facts) [] [])
 
--- | A binding such as @y = x@ gives the value of @x@ to @y@.
+-- | A binding such as @y = x@ gives the value of @x@ to @y@. When the group
+-- also binds @x@, that binding goes first.
 bindSimpleLets :: Facts -> [Decl] -> Model -> Model
-bindSimpleLets facts decls model = List.foldl' bind model decls
+bindSimpleLets facts decls model
+  | null bindings = model
+  | otherwise = snd (List.foldl' bind ([], model) bindings)
   where
-    bind current decl =
-      case peelDecl decl of
-        DeclValue (FunctionBind name [Match {matchPats = [], matchRhs = UnguardedRhs _ _ body Nothing}]) -> alias name body
-        DeclValue (PatternBind _ pat (UnguardedRhs _ _ body Nothing)) | Just name <- variable pat -> alias name body
-        _ -> current
-      where
-        alias name body =
-          case resolvedBinderEntity name of
-            Just entity -> let (var, current') = scrutineeVar facts body current in aliasVar entity var current'
-            Nothing -> current
+    bindings = [(entity, body) | (name, body) <- mapMaybe (simpleBinding . peelDecl) decls, Just entity <- [resolvedBinderEntity name]]
+    bind (done, current) (entity, body)
+      | entity `elem` done = (done, current)
+      | otherwise =
+          let (done', before) = case plainExpr body of
+                EVar name
+                  | Just target <- resolvedNameEntity name,
+                    Just targetBody <- lookup target bindings ->
+                      bind (entity : done, current) (target, targetBody)
+                _ -> (entity : done, current)
+              (var, after) = scrutineeVar facts body before
+           in (done', aliasVar entity var after)
+    simpleBinding decl =
+      case decl of
+        DeclValue (FunctionBind name [Match {matchPats = [], matchRhs = UnguardedRhs _ _ body Nothing}]) -> Just (name, body)
+        DeclValue (PatternBind _ pat (UnguardedRhs _ _ body Nothing)) | Just name <- variable pat -> Just (name, body)
+        _ -> Nothing
     variable pat =
       case pat of
         PSourceSpan _ inner -> variable inner
