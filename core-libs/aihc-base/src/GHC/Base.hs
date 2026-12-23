@@ -30,6 +30,8 @@ module GHC.Base
     mapM,
     sequence,
     eqString,
+    unpackAppendCString#,
+    unpackNBytes#,
     inline,
     noinline,
     lazy,
@@ -51,6 +53,7 @@ import Control.Exception.Base (assert)
 import Control.Monad (ap, join, liftM, liftM2, liftM3, liftM4, liftM5, when)
 import Data.Semigroup.Internal (Monoid (..), Semigroup (..))
 import Data.Void (Void, absurd, vacuous)
+import GHC.CString (unpackAppendCString#, unpackNBytes#)
 import GHC.Char (eqChar, neChar)
 import GHC.Exception.Type (Exception (toException))
 import GHC.IO (IO (..), unIO)

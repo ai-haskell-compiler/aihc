@@ -187,6 +187,7 @@ tests =
                        testCase "hides the base of an executable that does not name base" (test_buildHiddenBase coreStore),
                        testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
                        testCase "keeps the dependency of a module that it imports with and without a SOURCE pragma" (test_buildBootAndNormalImport coreStore),
+                       testCase "does the work of an imported function when a partial application is evaluated" (test_buildImportedPartialApplication coreStore),
                        testCase "gives the reexports of a sub-library to the other components of its package" (test_buildSubLibraryReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
@@ -217,11 +218,16 @@ tests =
                        testGroup
                          "splices"
                          [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
+                           testCase "compiles and links the foreign source files that a splice adds" (test_buildSpliceForeignSource templateHaskellStore),
+                           testCase "adds the declarations of addTopDecls to the top level of a module" (test_buildTopLevelDeclarations templateHaskellStore),
                            testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
                            testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore engineStore),
                            testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
+                           testCase "runs a splice that calls a function of a module that a library of its package gives again" (test_buildSpliceReexportedModule templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
+                           testCase "runs the actions of addModFinalizer after the last splice of a module" (test_buildModuleFinalizers templateHaskellStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
+                           testCase "gives a new name to a variable that a pattern of a quote binds" (test_buildQuoteNewNames templateHaskellStore),
                            testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
                          ],
                        -- The --lto builds need core libraries built with the flag,
@@ -1023,6 +1029,33 @@ test_buildNativeSplices getStore =
     assertEqual "stdout" "64\n3\nLabel \"text\"\n5\nFirst 4\n[7,1,1]\n2\n(True,False)\n" out
     assertEqual "stderr" "" err
 
+-- | A splice adds a foreign source file to its module, as @inline-c@ does.
+-- The library of the fixture adds a C file with @addForeignSource@. The
+-- file uses the include directory and the @cc-options@ of the library. The
+-- executable writes a C++ file at a path from @addTempFile@ and adds it
+-- with @addForeignFilePath@. The file uses the @cxx-options@ of the
+-- executable. Before, the splice runner did not support @addTempFile@ and
+-- @addForeignFilePath@.
+test_buildSpliceForeignSource :: IO SeedStore -> Assertion
+test_buildSpliceForeignSource getStore =
+  withBuildModuleSandbox getStore "aihc-splice-foreign-source" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-foreign-source"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "splice-foreign-source", Nothing), (mkPackageName "scaled", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "scaled") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "41\n15\n" out
+    assertEqual "stderr" "" err
+
 -- | The file of a splice location starts at the package directory, also
 -- when the input path of the package is not normal. Before, the root
 -- @./P@ was not a prefix of the source file @P/app/Main.hs@. Thus, the
@@ -1030,6 +1063,10 @@ test_buildNativeSplices getStore =
 -- package directory, and quickCheckAll could not read the file. The test
 -- uses a dot at the end of the path, because the test cannot change the
 -- current directory.
+--
+-- A splice also gets the root directory of its package from
+-- @getPackageRoot@, and reads the Cabal file there. Before, the splice
+-- runner did not support @getPackageRoot@.
 test_buildSpliceSourceFile :: IO SeedStore -> Assertion
 test_buildSpliceSourceFile getStore =
   withBuildModuleSandbox getStore "aihc-splice-source-file" $ \sandbox _fixtureRoot _storeRoot options -> do
@@ -1047,7 +1084,7 @@ test_buildSpliceSourceFile getStore =
         (withNativeSplices [(mkPackageName "located", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "located") [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\n" out
+    assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\ncabal-version: 3.0\n" out
     assertEqual "stderr" "" err
 
 -- | An executable can have the name of its package, as the executable
@@ -1071,6 +1108,33 @@ test_buildSpliceOwnLibrary getStore =
           }
         (withNativeSplices [(mkPackageName "splice-own-library", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "splice-own-library") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "42\n" out
+    assertEqual "stderr" "" err
+
+-- | A library can give a module of a dependency again with the field
+-- @reexported-modules@, as the library of @shroom@ gives
+-- @Data.Shroom.Class.TH@ of @shroom-class@. A splice of a different
+-- component of the package can call a function of that module. The
+-- component depends on the library and not on the dependency. Before, the
+-- splice package did not depend on the package of the module, and the
+-- splice did not find the module.
+test_buildSpliceReexportedModule :: IO SeedStore -> Assertion
+test_buildSpliceReexportedModule getStore =
+  withBuildModuleSandbox getStore "aihc-splice-reexported-module" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-reexported-module"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot </> "user",
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "user", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "answer") [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "42\n" out
     assertEqual "stderr" "" err
@@ -1107,6 +1171,32 @@ test_buildSpliceLocalPackage getStore getEngineStore =
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "answer") [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "42\n" out
+    assertEqual "stderr" "" err
+
+-- | An action of @addModFinalizer@ runs one time, after the last splice of
+-- its module, as in GHC. The first splice of the fixture adds an action
+-- that reads the state of @getQ@. The second splice writes that state.
+-- Before, the action ran when the first splice completed. Thus, it did not
+-- get the state of the second splice, and the build failed. @inline-c@
+-- adds its C file in such an action.
+test_buildModuleFinalizers :: IO SeedStore -> Assertion
+test_buildModuleFinalizers getStore =
+  withBuildModuleSandbox getStore "aihc-module-finalizers" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/module-finalizers"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "finalized", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "finalized") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "1\n2\n" out
     assertEqual "stderr" "" err
 
 -- | A second build with no change reuses the artifacts of a module with
@@ -1149,6 +1239,32 @@ test_buildReusesSpliceModule getStore =
     assertEqual "stdout" "7\n" out
     count <- length . lines <$> readFile runs
     assertEqual "the number of splice runs" 1 count
+
+-- | A splice adds declarations to the top level of its module with
+-- @addTopDecls@, as @inline-c@ does for its foreign imports. The result of
+-- an expression splice refers to its added declaration, and a declaration
+-- below a declaration splice refers to the added declaration of that
+-- splice. A splice in the second equation of a function does not divide
+-- the equations. Before, the splice runner did not support @addTopDecls@.
+test_buildTopLevelDeclarations :: IO SeedStore -> Assertion
+test_buildTopLevelDeclarations getStore =
+  withBuildModuleSandbox getStore "aihc-top-level-declarations" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/top-level-declarations"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "declared", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "declared") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "42\n8\n5\n" out
+    assertEqual "stderr" "" err
 
 -- | A name that only a splice body uses is a use, as in GHC. The import
 -- of @lift@ and @varE@ is used only in splices, and the binding @helper@
@@ -1219,6 +1335,33 @@ test_buildSpliceModeReusesStore getStore =
     (status, out, _) <- readProcessWithExitCode output [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "plain\n" out
+
+-- | As in GHC, a variable that a pattern of an expression quote binds gets
+-- a new name each time the quote runs. The function of the fixture calls
+-- itself in a splice of its quote. Thus, the result has one lambda
+-- expression for each run, and each lambda expression binds a different
+-- variable. Before, each run gave the same name with no module. Then, the
+-- inner variable hid the outer variables, and the program printed @-1@.
+-- @inline-c@ makes the call of its foreign function in this way.
+test_buildQuoteNewNames :: IO SeedStore -> Assertion
+test_buildQuoteNewNames getStore =
+  withBuildModuleSandbox getStore "aihc-quote-new-names" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/quote-new-names"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "renamed", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "renamed") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "7\n" out
+    assertEqual "stderr" "" err
 
 -- | A package can use a quote when @aihc-internal@, which has the quote
 -- library, is below one of its dependencies. The package @quote-below@
@@ -2629,6 +2772,21 @@ test_buildBootAndNormalImport getStore =
     assertEqual "boot-and-normal-import exit status" ExitSuccess status
     assertEqual "boot-and-normal-import stdout" "42\n" stdout
     assertEqual "boot-and-normal-import stderr" "" stderr
+
+-- | The code of an imported function can do work between its arguments. A
+-- partial application of the function does this work when it is evaluated.
+-- It is not a closure that does the work in each call.
+test_buildImportedPartialApplication :: IO SeedStore -> Assertion
+test_buildImportedPartialApplication getStore =
+  withBuildPackageSandbox getStore "aihc-build-imported-partial-application" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/imported-partial-application"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot}
+    assertEqual "built executables" [binDirectory </> "imported-partial-application"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "imported-partial-application") [] ""
+    assertEqual "imported-partial-application exit status" ExitSuccess status
+    assertEqual "imported-partial-application stdout" "error: argument\n" stdout
+    assertEqual "imported-partial-application stderr" "" stderr
 
 -- | A reexport that a sub-library declares is visible to the components
 -- that depend on the sub-library. The package builds its libraries as one

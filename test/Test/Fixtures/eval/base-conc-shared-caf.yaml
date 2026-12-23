@@ -1,0 +1,28 @@
+modules:
+  - |
+    module Test where
+
+    import Data.IORef
+    import Foreign.Ptr (Ptr, nullPtr)
+    import GHC.Conc.Sync (sharedCAF)
+    import Prelude
+
+    -- | The behavior of the C functions that keep one pointer for the process.
+    getOrSet :: IORef (Ptr a) -> Ptr a -> IO (Ptr a)
+    getOrSet store pointer = do
+      stored <- readIORef store
+      if stored == nullPtr then pointer <$ writeIORef store pointer else pure stored
+
+    main :: IO ()
+    main = do
+      store <- newIORef nullPtr
+      first <- sharedCAF "first" (getOrSet store)
+      second <- sharedCAF "second" (getOrSet store)
+      print (first, second)
+stdout: |
+  ("first","first")
+output: |
+  ()
+expression: main
+status: pass
+reason: sharedCAF gives the first value that a process stores to each later caller

@@ -20,8 +20,8 @@ import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
-checkCoercedInstance :: (Text, Text) -> (Text -> [Pred] -> Pred -> TcM EvTerm) -> (ClassInfo -> [TcType] -> Text -> TcM TypeScheme) -> (ClassInfo -> [TcType] -> Text -> TcM (Maybe [TcType])) -> TcDerivingPlan -> ClassInfo -> [Pred] -> TcInstanceAnnotation -> TcM TcInstanceAnnotation
-checkCoercedInstance origin solve methodScheme selectorTypes original info context annotation = do
+checkCoercedInstance :: (Text, Text) -> (Text -> [Pred] -> Pred -> TcM EvTerm) -> ([Pred] -> TcType -> TcType -> TcM Bool) -> (ClassInfo -> [TcType] -> Text -> TcM TypeScheme) -> (ClassInfo -> [TcType] -> Text -> TcM (Maybe [TcType])) -> TcDerivingPlan -> ClassInfo -> [Pred] -> TcInstanceAnnotation -> TcM TcInstanceAnnotation
+checkCoercedInstance origin solve proveCoercible methodScheme selectorTypes original info context annotation = do
   let parameters = [(old, new) | old <- tcDerivingTyVars original, new <- tcInstanceTyVars annotation, tvName old == tvName new]
   oldKinds <- mapM (zonkKind . tvKind . fst) parameters
   newKinds <- mapM (zonkKind . tvKind . snd) parameters
@@ -76,7 +76,19 @@ checkCoercedInstance origin solve methodScheme selectorTypes original info conte
       -- proof between the two lets the derived method cast the dictionary.
       dictionaryProofs <- predicateProofs targetPredicates sourcePredicates
       proof <- case dictionaryProofs of
-        Just _ -> coercionBetween (tcInstanceAssociatedTypes annotation) source target
+        Just _ -> do
+          direct <- coercionBetween (tcInstanceAssociatedTypes annotation) source target
+          case direct of
+            Just coercion -> pure (Just (TcMethodProof coercion))
+            -- The context of the instance can give the proof, as in GHC.
+            -- In @deriving via t2 (t1 m) instance (forall x. Coercible (m
+            -- x) (t2 (t1 m) x), C (t2 (t1 m))) => C ((t2 :.: t1) m)@, only
+            -- the given relates @m x@ and @t2 (t1 m) x@. The solver then
+            -- proves @Coercible source target@ with the context and the
+            -- predicates of the method as givens.
+            Nothing -> do
+              proved <- proveCoercible (context <> targetPredicates) source target
+              pure (if proved then Just (TcMethodCoercible source target) else Nothing)
         Nothing -> pure Nothing
       case (proof, dictionaryProofs) of
         (Just coercion, Just dictionaryCasts) -> do

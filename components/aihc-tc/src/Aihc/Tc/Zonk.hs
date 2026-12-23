@@ -208,7 +208,8 @@ typeNeedsDefaultKindsIn :: TcKinds -> TcState -> TcType -> Bool
 typeNeedsDefaultKindsIn kinds state = go
   where
     go ty = case ty of
-      TcMetaTv {} -> False
+      -- A solved variable becomes its solution.
+      TcMetaTv (Unique key) -> IntMap.member key (tcsMetaSolutions state)
       TcArrowTy -> False
       TcTyLit {} -> False
       TcTyVar variable -> kindNeedsDefaultIn kinds state (tvKind variable)
@@ -233,7 +234,10 @@ kindNeedsDefaultIn kinds state kind = kindMentionsMeta kind || kindNeedsZonkIn k
 rebuildDefaultTypeKinds :: TcType -> TcM TcType
 rebuildDefaultTypeKinds ty =
   case ty of
-    TcMetaTv {} -> pure ty
+    -- A solved variable becomes its solution. The solution can be a kind:
+    -- the synonym @type KindOf (a :: k) = k@ gives the kind of its
+    -- argument as a type. A variable with no solution stays open.
+    TcMetaTv unique -> readMetaTv unique >>= maybe (pure ty) defaultTypeKinds
     TcArrowTy -> pure ty
     TcTyLit {} -> pure ty
     TcTyVar tv -> TcTyVar <$> defaultTyVarKinds tv

@@ -1,0 +1,40 @@
+annotated:
+- |-
+  {-# LANGUAGE FlexibleContexts, MultiParamTypeClasses, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Bool, Type)
+  type family B record :: Type
+              └─ type: Type → Type
+  data K record = K
+       │          └─ type: ∀ record. K record
+       └─ type: Type → Type
+  class (B record ~ backend) => C backend record where
+  └─ class methods: op ∷ ∀ backend record. (C backend record) ⇒ backend → K record
+    op :: backend -> K record
+  newtype S a = S Bool
+          │     └─ type: ∀ a. GHC.Types.Bool → S a
+          └─ type: Type → Type
+  f :: C (S a) record => Bool -> K record
+  f n = op (S n)
+  │ │   │   └─ type: GHC.Types.Bool → S a; type-args: a
+  │ │   └─ type: S a → K record; type-args: S a, record; evidence: given C S a record
+  │ └─ type: GHC.Types.Bool
+  └─ type: ∀ a record. (C (S a) record) ⇒ GHC.Types.Bool → K record
+extensions:
+- FlexibleContexts
+- MultiParamTypeClasses
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, MultiParamTypeClasses, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Bool, Type)
+  type family B record :: Type
+  data K record = K
+  class (B record ~ backend) => C backend record where
+    op :: backend -> K record
+  newtype S a = S Bool
+  f :: C (S a) record => Bool -> K record
+  f n = op (S n)
+reason: the givens rewrite an equality superclass of a wanted before it improves the wanted
+status: pass

@@ -591,7 +591,7 @@ Cross-module Haskell values use `eval` and `apply`. Constructor tests inspect co
 
 A saturated call of an imported value is a direct call of the public entry of that value. The declared type of the value gives the entry: one parameter group for each arrow after the quantifiers, and the result after the last arrow. The module that declares the value and each module that imports it calculate the same entry from the type. Thus no module needs more facts from another module. The name of the entry contains the runtime layouts of its parameters and its result. If two modules do not agree on the layouts, the link fails.
 
-The module that declares a public value exports its public entry. If the code of the value has the shape of the entry, the entry is that code. If not, the module emits a wrapper that evaluates the value and applies it to the arguments. A partial application of an imported value still uses `eval` and `apply`.
+The module that declares a public value exports its public entry. If the code of the value has the shape of the entry, the entry is that code. If not, the module emits a wrapper that evaluates the value and applies it to the arguments. A partial application of an imported value uses `eval` and `apply`. A closure of the public entry is not correct there, because the code of the value can do work between its arguments, and the partial application shares that work.
 
 The object does not need constructor, primitive, reachability, defined-symbol, or required-symbol metadata in a separate file.
 
