@@ -155,7 +155,12 @@ It also has the C code of the local packages, and the names of the store entries
 
 A change of a comment below the unit also changes `code:below`, so the splices of the unit run again.
 If their results are the same, the units above are reused as before.
-If a splice reads a file, a change of the file does not run the splice again, also when the splice calls `addDependentFile`.
+
+A splice can also read a file.
+Thus, the two stamps have the input `file:PATH` for each file that a splice of the unit gave to `addDependentFile`.
+This input is the digest of the file.
+A relative path starts at the directory of the package.
+If a splice reads a file and does not call `addDependentFile`, a change of the file does not run the splice again.
 
 ## Two platforms
 

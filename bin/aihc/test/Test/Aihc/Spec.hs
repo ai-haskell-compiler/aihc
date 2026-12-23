@@ -227,6 +227,7 @@ tests =
                            testCase "runs a splice that calls a function of a module that a library of its package gives again" (test_buildSpliceReexportedModule templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
                            testCase "runs the splices of a module again when the code that they run changes" (test_buildSpliceRunsAgain templateHaskellStore engineStore),
+                           testCase "runs the splices of a module again when a file of addDependentFile changes" (test_buildDependentFile templateHaskellStore),
                            testCase "runs the actions of addModFinalizer after the last splice of a module" (test_buildModuleFinalizers templateHaskellStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
                            testCase "gives a new name to a variable that a pattern of a quote binds" (test_buildQuoteNewNames templateHaskellStore),
@@ -1325,6 +1326,68 @@ test_buildSpliceRunsAgain getStore getEngineStore =
     writeGen "2"
     writeHelper "1"
     expectOutput "after a change of the imported module and of the local package" "(54,6)\n"
+
+-- | A build runs the splices of a module again after a change of a file
+-- that a splice gave to @addDependentFile@. The change is in no Haskell
+-- source. Before, the build ignored @addDependentFile@, so the program kept
+-- the old results.
+--
+-- The first number of the output is the result of the splice that reads the
+-- file. The second number is the result of a splice that runs the code of
+-- the module with the first splice. The path of the file is relative to the
+-- directory of the package.
+test_buildDependentFile :: IO SeedStore -> Assertion
+test_buildDependentFile getStore =
+  withBuildModuleSandbox getStore "aihc-dependent-file" $ \sandbox _fixtureRoot _storeRoot options -> do
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        outputDirectory = sandboxRoot sandbox </> "bin"
+        writeNumber = writeFile (sourceRoot </> "number.txt")
+        expectOutput change expected = do
+          void $
+            buildWithConfig
+              (quietProgress SystemIO.stdout)
+              options
+                { buildInput = sourceRoot,
+                  buildSourceDirectories = [],
+                  buildPackageConstraints = [],
+                  buildOutput = Just outputDirectory
+                }
+              (withNativeSplices [(mkPackageName "program", Nothing)])
+          (status, out, _) <- readProcessWithExitCode (outputDirectory </> "program") [] ""
+          assertEqual ("exit status " <> change) ExitSuccess status
+          assertEqual ("stdout " <> change) expected out
+    createDirectoryIfMissing True sourceRoot
+    writeFile (sourceRoot </> "program.cabal") . unlines $
+      [ "cabal-version: 3.0",
+        "name: program",
+        "version: 0.1.0.0",
+        "build-type: Simple",
+        "executable program",
+        "  main-is: Main.hs",
+        "  other-modules: Number",
+        "  build-depends: base, template-haskell",
+        "  default-language: Haskell2010"
+      ]
+    writeFile (sourceRoot </> "Number.hs") . unlines $
+      [ "{-# LANGUAGE TemplateHaskell #-}",
+        "module Number (number) where",
+        "import Language.Haskell.TH (integerL, litE, runIO)",
+        "import Language.Haskell.TH.Syntax (addDependentFile)",
+        "number :: Integer",
+        "number = $(addDependentFile \"number.txt\" >> runIO (readFile \"number.txt\") >>= litE . integerL . read)"
+      ]
+    writeFile (sourceRoot </> "Main.hs") . unlines $
+      [ "{-# LANGUAGE TemplateHaskell #-}",
+        "module Main (main) where",
+        "import Language.Haskell.TH.Syntax (lift)",
+        "import Number (number)",
+        "main :: IO ()",
+        "main = print (number, $(lift number) :: Integer)"
+      ]
+    writeNumber "1"
+    expectOutput "of the first build" "(1,1)\n"
+    writeNumber "2"
+    expectOutput "after a change of the file" "(2,2)\n"
 
 -- | A splice adds declarations to the top level of its module with
 -- @addTopDecls@, as @inline-c@ does for its foreign imports. The result of
