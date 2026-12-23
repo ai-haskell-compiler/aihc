@@ -76,13 +76,15 @@ expected: |-
           go : FUN @cIntRep @sLiftedRep tInt# (tST s tUnit) =
             λ(x{1} : tInt#).
               (λ(eta{2} : tState# s).
+                let s1 : tState# s =
+                  prim writeIntArray# @s x x{1} lit (7#cIntRep) :: tInt# eta{2};
                 case prim ==# x{1} y of {
                   1#cIntRep →
-                    (z ▷ axiom-co $ax$ST @s @tUnit) (prim writeIntArray# @s x x{1} lit (7#cIntRep) :: tInt# eta{2});
+                    (z ▷ axiom-co $ax$ST @s @tUnit) s1;
                   _ →
-                    ((go (prim +# x{1} lit (1#cIntRep) :: tInt#)) ▷ axiom-co $ax$ST @s @tUnit) (prim writeIntArray# @s x x{1} lit (7#cIntRep) :: tInt# eta{2})
+                    ((go (prim +# x{1} lit (1#cIntRep) :: tInt#)) ▷ axiom-co $ax$ST @s @tUnit) s1
                 }) ▷ sym (axiom-co $ax$ST @s @tUnit)
         } in
         ((go eta) ▷ axiom-co $ax$ST @s @tUnit) eta{1}) ▷ sym (axiom-co $ax$ST @s @tUnit)
 status: pass
-reason: The loop applies a case of two alternatives to the write of the state token. The application moves into each alternative, so the recursive call takes the state token in one call and builds no closure. The case still runs before the write, and only one alternative runs, so the write runs once.
+reason: The loop applies a case of two alternatives to the state token of the write. The application moves into each alternative, so the recursive call takes the state token and the loop builds no closure. The write stays in front of the case, because the program must write before it evaluates the unknown action.
