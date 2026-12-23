@@ -632,11 +632,10 @@ data InterfaceReach = InterfaceReach
 --
 -- The program of the unit names a reached value, or a body or a rule that
 -- a graft can give names it. A rule that comes into the program stays
--- there, and the next graft starts from all the values that the
--- declarations of the program name. See 'graftMore'. Thus the values of
--- the left-hand side of each rule that can come in are also reached. The
--- search itself does not follow them: no unit reads an interface only for
--- them.
+-- there, and it names the values of its left-hand side. Thus the values
+-- of the left-hand side of each rule that can come in are also reached.
+-- The search itself does not follow them: no unit reads an interface only
+-- for them.
 --
 -- The passes also ask for the facts of types and constructors. These
 -- start from the imports of the program and from the bodies and the rules
@@ -867,17 +866,17 @@ graftWith index limit earlier program =
       | Set.member name own = Nothing
       | otherwise = Map.lookup name (indexOffered index)
     exported name = maybe False ((== Pub) . valVis . offerDecl) (offered name)
-    reached =
-      Set.toList
-        ( foldMap
-            declValueNames
-            [ decl
-            | decl <- programDecls program,
-              case decl of
-                DeclVal declaration -> Set.notMember (valName declaration) fromInterfaces
-                _ -> True
-            ]
-        )
+    reached = Set.toList (foldMap startNames (programDecls program))
+    -- A rule of an earlier graft is in the program too. Only its head and
+    -- the values of its right-hand side start a graft. A rewrite needs no
+    -- body of the other values of its left-hand side. With these values, a
+    -- call of 'length' of @text@ would bring the bodies of @intersperse@
+    -- and @replicate@ into each module.
+    startNames decl =
+      case decl of
+        DeclVal declaration | Set.member (valName declaration) fromInterfaces -> Set.empty
+        DeclRule rule -> foldMap Set.singleton (ruleHeadName rule) <> exprValueNames (ruleRhs rule)
+        _ -> declValueNames decl
     -- The values that come in, and the heads that a rule may have. A head
     -- is a name the program itself uses, a value that came in with an
     -- interface, or a name that the body of such a value uses. An example
