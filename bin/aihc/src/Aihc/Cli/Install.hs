@@ -1052,6 +1052,10 @@ instance Monoid BackendPhaseTimings where
 
 data PackageTaskContext = PackageTaskContext
   { taskModuleCompileConfig :: !ModuleCompileConfig,
+    -- | 'frontendOptionsKey' and 'backendOptionsKey' of the config. They
+    -- are lazy, and all units of the package share them.
+    taskFrontendOptionsKey :: Text,
+    taskBackendOptionsKey :: Text,
     taskStorePath :: !FilePath,
     taskResolvePackage :: !Package,
     taskPrimIdentity :: !PackageId,
@@ -1752,6 +1756,8 @@ newSessionCompiler reporter options adjust plan language = do
       { sessionCompilerContext =
           PackageTaskContext
             { taskModuleCompileConfig = config,
+              taskFrontendOptionsKey = T.pack (frontendOptionsKey config),
+              taskBackendOptionsKey = T.pack (backendOptionsKey config),
               taskStorePath = outputRoot,
               taskResolvePackage = resolvePackage,
               taskPrimIdentity = primIdentity,
@@ -3704,6 +3710,8 @@ partitionParsedModules graph shared build dependencies parsed = do
       context =
         PackageTaskContext
           { taskModuleCompileConfig = config,
+            taskFrontendOptionsKey = T.pack (frontendOptionsKey config),
+            taskBackendOptionsKey = T.pack (backendOptionsKey config),
             taskStorePath = moduleBuildOutputRoot build,
             taskResolvePackage = resolvePackage,
             taskPrimIdentity = moduleBuildPrimIdentity build,
@@ -4978,7 +4986,7 @@ runResolveUnit context runtimes runtime = do
             <> scopeInputs
             <> docsInputs
             <> localReexportInputs context
-            <> [("options:frontend", T.pack (frontendOptionsKey config))]
+            <> [("options:frontend", taskFrontendOptionsKey context)]
       resolvePath source = sourceModuleDirectory source </> "resolve.cbor"
       docsPath source = sourceModuleDirectory source </> docArtifactName
       stampPath = storePath </> unitResolveStampPath unit
@@ -5691,7 +5699,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             <> exactInputs
             <> docsInputs
             <> localReexportInputs context
-            <> [ ("options:frontend", T.pack (frontendOptionsKey config)),
+            <> [ ("options:frontend", taskFrontendOptionsKey context),
                  ("options:extensions", T.pack (show (map sourceModuleExtensions sources)))
                ]
       typePath source = sourceModuleDirectory source </> "type.cbor"
@@ -5722,7 +5730,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       checksLater stamp = not settledBelow && not (null (externalFiles stamp))
       withExternalFiles stamp = withCurrentInterfaces context unit stamp (externalFiles stamp)
   let reuseType = do
-        recorded <- reuseTypeUnit config (taskStampRoots context) stampPath inputs
+        recorded <- reuseTypeUnit config (taskBackendOptionsKey context) (taskStampRoots context) stampPath inputs
         case recorded of
           Just stamp | not (checksLater stamp) -> withExternalFiles stamp
           _ -> pure recorded
@@ -6133,8 +6141,8 @@ runDesugarUnit runtime = do
 -- wanted, were built from the same inputs and are still the recorded files.
 -- The caller must also check the files outside the unit that its backend
 -- read, see 'backendStampExternalFiles'.
-reuseTypeUnit :: ModuleCompileConfig -> StampRoots -> FilePath -> [(Text, Text)] -> IO (Maybe UnitStamp)
-reuseTypeUnit config roots stampPath inputs = do
+reuseTypeUnit :: ModuleCompileConfig -> Text -> StampRoots -> FilePath -> [(Text, Text)] -> IO (Maybe UnitStamp)
+reuseTypeUnit config backendOptions roots stampPath inputs = do
   stamp <- readStamp stampPath
   case stamp of
     Just recorded | unitStampInputs recorded == inputs -> do
@@ -6144,7 +6152,7 @@ reuseTypeUnit config roots stampPath inputs = do
           then pure True
           else case unitStampBackend recorded of
             Just backend
-              | backendStampOptions backend == T.pack (backendOptionsKey config) ->
+              | backendStampOptions backend == backendOptions ->
                   filesMatchStamps roots (backendStampFiles backend)
             _ -> pure False
       pure (if frontendCurrent && backendCurrent then Just recorded else Nothing)
