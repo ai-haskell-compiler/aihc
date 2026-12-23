@@ -4581,9 +4581,7 @@ test_installCompilesImportersOfInlinedBody getStore =
 -- | An importer compiles again only when a part of an optimizer interface
 -- that it uses changes. The importer B uses only @used@ of the module A.
 -- Before, each change to the interface compiled B, also a new line in A or
--- a new body of @other@. The body of @used@ has a match that can fail, and
--- the message of the failure has the line number of the match. B copies the
--- body, but not the message.
+-- a new body of @other@.
 --
 -- The other edits change what the interface offers for @used@: a body, a
 -- strict parameter, and a rule. Before some of these edits, the interface
@@ -4615,7 +4613,7 @@ test_installInterfaceParts getStore =
           assertEqual label expected (sort (installWrittenModules result))
         usedType = "used :: Choice -> Choice"
         otherType = "other :: Choice -> Choice"
-        first = [usedType, "used One = Two", otherType, "other One = Two", "other Two = One"]
+        first = [usedType, "used x = x", otherType, "other One = Two", "other Two = One"]
         noInline = "{-# NOINLINE used #-}"
         strictUsed = ["used One = Two", "used Two = One"]
     createDirectoryIfMissing True sourceDir
@@ -4637,7 +4635,7 @@ test_installInterfaceParts getStore =
       (edit False "build")
       [ ("the first install compiles each module", first, ["A", "B"]),
         ("a new line compiles only its module", "-- A line." : first, ["A"]),
-        ("a new body of an unused value compiles only its module", [usedType, "used One = Two", otherType, "other One = One", "other Two = Two"], ["A"])
+        ("a new body of an unused value compiles only its module", [usedType, "used x = x", otherType, "other One = One", "other Two = Two"], ["A"])
       ]
     -- The importer did not compile again, so its object must be the object
     -- of a new build of the present source.

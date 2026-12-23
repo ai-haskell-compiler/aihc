@@ -1,0 +1,31 @@
+extensions:
+- MagicHash
+scope: module
+modules:
+- |
+  module Lib where
+  import GHC.Prim (Addr#)
+  import GHC.Types (Bool(..))
+  failed :: Addr# -> a
+  failed message = failed message
+  {-# NOINLINE failed #-}
+  used :: Bool -> Bool
+  used True = False
+  used False = failed "Lib.hs:9:1"#
+- |
+  module Test where
+  import GHC.Types (Bool(..))
+  import Lib (used)
+  result :: Bool -> Bool -> Bool
+  result x y =
+    case used x of
+      True -> y
+      False -> True
+passes:
+- inline: shrink
+expected: ''
+status: pass
+reason: |-
+  An importer must name the failure of a copied body, but it must not get the message.
+  The message of a failed match has line numbers, and they must not compile the importer again.
+  The type of the failure shows that the code after it does not run.
