@@ -216,16 +216,13 @@ data LowerOptions = LowerOptions
     -- tail calls. See 'copiedContinuations'. The copies make the code
     -- faster and larger.
     lowerCopyContinuations :: !Bool,
-    -- | Copy the fast paths of the helpers into each site. A force site gets
-    -- the walk through indirections and evaluated thunks, and the direct
-    -- entry of a thunk that no thread claimed. An application gets the
-    -- direct entry of a closure that takes exactly its arguments. A return
-    -- gets the entry of the continuation. Off, a force site only tests
-    -- whether the object is a value, and a helper of the shape does the
-    -- rest. See 'compileIfWhnfWith', 'compileForce', and 'HelperReturn'.
-    -- The copies make the code faster and larger, and they make the native
-    -- stage slower.
-    lowerInlineFastPaths :: !Bool,
+    -- | Copy the fast paths of an evaluation into each force site: the walk
+    -- through indirections and evaluated thunks, and the direct entry of a
+    -- thunk that no thread claimed. Off, a force site only tests whether
+    -- the object is a value, and the force helper does the rest. See
+    -- 'compileIfWhnfWith' and 'compileForce'. The copies make the code
+    -- faster and larger, and they make the native stage slower.
+    lowerInlineForce :: !Bool,
     -- | Give each heap object one more word after its other words: the era
     -- of its allocation, for the heap census by era. A build with
     -- @--profile@ asks for it in each unit and in the runtime, because the
@@ -255,8 +252,8 @@ data ModuleSettings = ModuleSettings
     moduleInfoTableMap :: !Bool,
     -- | See 'lowerCopyContinuations'.
     moduleCopyContinuations :: !Bool,
-    -- | See 'lowerInlineFastPaths'.
-    moduleInlineFastPaths :: !Bool,
+    -- | See 'lowerInlineForce'.
+    moduleInlineForce :: !Bool,
     -- | Give each private function a named symbol in the object, so that a
     -- profiler such as @perf@ can name it. The lowering does not read this
     -- setting. The object writers read it.
@@ -273,7 +270,7 @@ data ModuleSettings = ModuleSettings
 -- | No bounds checks, no profile, copies of continuations and of the fast
 -- paths of evaluation, the Lir simplifier, and no debug symbols.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleInlineFastPaths = True, moduleDebugSymbols = False, moduleHeapEras = False, moduleSimplify = True, moduleFuzz = False}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleInlineForce = True, moduleDebugSymbols = False, moduleHeapEras = False, moduleSimplify = True, moduleFuzz = False}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =
@@ -288,7 +285,7 @@ libraryOptions target settings =
       lowerProfileCostCentres = moduleProfileCostCentres settings,
       lowerInfoTableMap = moduleInfoTableMap settings,
       lowerCopyContinuations = moduleCopyContinuations settings,
-      lowerInlineFastPaths = moduleInlineFastPaths settings,
+      lowerInlineForce = moduleInlineForce settings,
       lowerHeapEras = moduleHeapEras settings,
       lowerSimplify = moduleSimplify settings
     }
@@ -310,7 +307,7 @@ lowerModule target settings =
 lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntry target profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerFuzz = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineFastPaths = True, lowerHeapEras = False, lowerSimplify = True} runtimeOptions gcProgram
+  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerFuzz = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineForce = True, lowerHeapEras = False, lowerSimplify = True} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry options []
@@ -553,10 +550,6 @@ data Helper
   | HelperExit
   | HelperCStringLength
   | HelperContinue ![Type]
-  | -- | A return of values of these types to a continuation, for a unit
-    -- that keeps no copy of the return at each site. See
-    -- 'lowerInlineFastPaths'.
-    HelperReturn ![Type]
   | -- | Apply one to 'grinApplyGroupLimit' argument groups to a function.
     -- Each argument says whether it is a root. See 'ApplyShape'.
     HelperApply ![ApplyShape]
@@ -598,7 +591,6 @@ helperSymbol helper =
     HelperExit -> "aihc_lir_exit"
     HelperCStringLength -> "aihc_lir_cstring_length"
     HelperContinue shape -> "aihc_lir_continue_" <> shapeName shape
-    HelperReturn shape -> "aihc_lir_return_" <> replayShapeName [(ty, True) | ty <- shape]
     HelperApply groups -> "aihc_lir_apply_" <> groupsName groups
     HelperApplyFrame groups -> "aihc_lir_apply_frame_" <> groupsName groups
     HelperContinueSlot -> "aihc_lir_continue_slot"
@@ -1227,7 +1219,6 @@ helperSignature helper = case helper of
   HelperEvalSingleEntry -> running [Ptr, Ptr]
   HelperResume -> signature [Ptr, Ptr] []
   HelperContinue shape -> running (Ptr : shape)
-  HelperReturn shape -> running (Ptr : shape)
   HelperApply groups -> running (Ptr : Ptr : map fst (concat groups))
   -- The frame stores its parent and the values of the groups. The applied
   -- function arrives after them.
@@ -1255,7 +1246,6 @@ sharedHelperSignature helper =
     HelperContinue shape | not (common shape) -> Nothing
     HelperApply [shape] | commonApply shape -> Just (helperSignature helper)
     HelperApply _ -> Nothing
-    HelperReturn _ -> Nothing
     HelperApplyFrame _ -> Nothing
     HelperCollectReplay _ -> Nothing
     HelperReplayEntry _ -> Nothing
@@ -2721,19 +2711,6 @@ isCompactResult expression = case expression of
 compileExpr :: FunctionCtx -> ValueEnv -> GrinExpr -> LowerM ()
 compileExpr ctx env expression =
   case expression of
-    -- A frame that only goes to an evaluation: the helper of a force site
-    -- pushes the frame and evaluates the value.
-    GrinBind [frame] (GrinStoreUnchecked node) (GrinCpsEval update _ value (GrinVarValue continuation))
-      | not (lowerInlineFastPaths (envOptions (ctxEnv ctx))),
-        isFrameNode (ctxEnv ctx) node,
-        continuation == frame,
-        value /= GrinVarValue frame -> do
-          object <- pointerValue ctx env value
-          fields <- mapM (materialize ctx env) (grinNodeFields node)
-          info <- nodeInfoSymbol (ctxEnv ctx) node
-          helper <- requireHelper (HelperForce update (map typedType fields))
-          running <- runningArguments
-          terminate (TailCall helper (running <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
     GrinBind vars value body -> do
       let liveEnv = case value of
             GrinForeignCallExpr {} -> Map.restrictKeys env (freeExprVars expression)
@@ -2788,41 +2765,32 @@ compileExpr ctx env expression =
       let argumentShape value typed = (typedType typed, isPointerRuntimeRep (grinValueRuntimeRep value))
       apply <- requireHelper (HelperApply (zipWith (zipWith argumentShape) groups values))
       context <- currentContext
-      let callHelper = terminate (TailCall apply (contextOperands context <> (functionOperand : continuationOperand : map typedOperand (concat values))))
-      if not (lowerInlineFastPaths (envOptions (ctxEnv ctx)))
-        then callHelper
-        else do
-          -- A closure that takes exactly these groups is entered here, with one
-          -- indirect call, so the call site has its own branch history. Any
-          -- other function goes to the apply helper of the shape.
-          header <- loadObjectInfo AnyRegion functionOperand
-          kind <- loadInfoByte "kind" (typedOperand header) infoObjectKindByte
-          arity <- loadInfoByte "arity" (typedOperand header) infoRemainingArityByte
-          closure <- emitValue "closure" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectClosure))))
-          saturated <- emitValue "saturated" I1 (Compare Eq I64 (typedOperand arity) (OperandLiteral (LitInt (toInteger (length groups)))))
-          fast <- emitValue "fast" I1 (Binary And I1 (typedOperand closure) (typedOperand saturated))
-          enterLabel <- freshLabel "apply_enter"
-          helperLabel <- freshLabel "apply_helper"
-          terminate (Branch (typedOperand fast) (Target enterLabel []) (Target helperLabel []))
-          beginColdBlock helperLabel []
-          callHelper
-          beginBlock enterLabel []
-          entry <- loadInfoCode "entry" (typedOperand header) infoBackendEntryIndex
-          terminate
-            ( TailCallIndirect
-                (typedOperand entry)
-                (contextOperands context <> (functionOperand : continuationOperand : map typedOperand (concat values)))
-                (Signature (contextTypes <> (Ptr : Ptr : map typedType (concat values))) [] AihcConvention)
-            )
+      -- A closure that takes exactly these groups is entered here, with one
+      -- indirect call, so the call site has its own branch history. Any
+      -- other function goes to the apply helper of the shape.
+      header <- loadObjectInfo AnyRegion functionOperand
+      kind <- loadInfoByte "kind" (typedOperand header) infoObjectKindByte
+      arity <- loadInfoByte "arity" (typedOperand header) infoRemainingArityByte
+      closure <- emitValue "closure" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectClosure))))
+      saturated <- emitValue "saturated" I1 (Compare Eq I64 (typedOperand arity) (OperandLiteral (LitInt (toInteger (length groups)))))
+      fast <- emitValue "fast" I1 (Binary And I1 (typedOperand closure) (typedOperand saturated))
+      enterLabel <- freshLabel "apply_enter"
+      helperLabel <- freshLabel "apply_helper"
+      terminate (Branch (typedOperand fast) (Target enterLabel []) (Target helperLabel []))
+      beginColdBlock helperLabel []
+      terminate (TailCall apply (contextOperands context <> (functionOperand : continuationOperand : map typedOperand (concat values))))
+      beginBlock enterLabel []
+      entry <- loadInfoCode "entry" (typedOperand header) infoBackendEntryIndex
+      terminate
+        ( TailCallIndirect
+            (typedOperand entry)
+            (contextOperands context <> (functionOperand : continuationOperand : map typedOperand (concat values)))
+            (Signature (contextTypes <> (Ptr : Ptr : map typedType (concat values))) [] AihcConvention)
+        )
     GrinContinue continuation values -> do
       continuationOperand <- pointerValue ctx env continuation
       typedValues <- mapM (materialize ctx env) values
-      if lowerInlineFastPaths (envOptions (ctxEnv ctx))
-        then continueTransfer continuationOperand typedValues
-        else do
-          helper <- requireHelper (HelperReturn (map typedType typedValues))
-          context <- currentContext
-          terminate (TailCall helper (contextOperands context <> (continuationOperand : map typedOperand typedValues)))
+      continueTransfer continuationOperand typedValues
     GrinCpsRaise exception continuation -> do
       exceptionOperand <- pointerValue ctx env exception
       continuationOperand <- pointerValue ctx env continuation
@@ -2916,9 +2884,9 @@ compileIfWhnfWith ctx env value ready slow = do
   notValue <- emitValue "not_value" I1 (Compare Ne I64 (typedOperand needsEval) (OperandLiteral (LitInt 0)))
   -- Only a variable can take the target. Another value keeps the slow
   -- branch for an indirection. Without the fast paths of evaluation, a
-  -- variable keeps the slow branch too. See 'lowerInlineFastPaths'.
+  -- variable keeps the slow branch too. See 'lowerInlineForce'.
   let follows = case value of
-        GrinVarValue var | lowerInlineFastPaths (envOptions (ctxEnv ctx)) -> Just var
+        GrinVarValue var | lowerInlineForce (envOptions (ctxEnv ctx)) -> Just var
         _ -> Nothing
       env' = maybe env (\var -> Map.insert var (Typed (OperandVar current) Ptr) env) follows
   case follows of
@@ -2978,7 +2946,7 @@ compileIfWhnfWith ctx env value ready slow = do
 -- history for the entry of the thunk. Any other value, and a push that
 -- needs a new chunk, goes to a shared helper of the shape of the fields,
 -- which pushes the frame and evaluates the value. Without
--- 'lowerInlineFastPaths', each object of the slow branch goes to that helper.
+-- 'lowerInlineForce', each object of the slow branch goes to that helper.
 compileForce :: FunctionCtx -> ValueEnv -> GrinVar -> GrinEvalUpdate -> GrinNode -> GrinExpr -> LowerM ()
 compileForce ctx env var update node ready =
   compileIfWhnfWith ctx env (GrinVarValue var) ready $ \env' (headerWord, header) -> do
@@ -2989,8 +2957,8 @@ compileForce ctx env var update node ready =
     helper <- requireHelper (HelperForce update (map typedType fields))
     context <- currentContext
     -- Without the fast paths of evaluation, the helper does all the work.
-    -- See 'lowerInlineFastPaths'.
-    if lowerInlineFastPaths (envOptions (ctxEnv ctx))
+    -- See 'lowerInlineForce'.
+    if lowerInlineForce (envOptions (ctxEnv ctx))
       then compileForceEntry update context object info helper fields (headerWord, header)
       else terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
 
@@ -4138,8 +4106,6 @@ pushedFrameWords :: LowerEnv -> GrinExpr -> Int
 pushedFrameWords env = go
   where
     go expression = case expression of
-      GrinBind [frame] (GrinStoreUnchecked node) (GrinCpsEval _ _ _ (GrinVarValue continuation))
-        | isFrameNode env node, continuation == frame, not (lowerInlineFastPaths (envOptions env)) -> 0
       GrinBind _ (GrinStoreUnchecked node) body
         | isFrameNode env node -> nodeWords node + go body
       GrinBind _ _ body -> go body
@@ -6364,14 +6330,6 @@ generateHelper env helper =
             (contextOperands entered <> (OperandVar current : [OperandVar var | (var, _) <- values]))
             (Signature (contextTypes <> (Ptr : shape)) [] AihcConvention)
         )
-      finishFunction symbol Internal (contextParameters <> ((continuation, Ptr) : values)) [] AihcConvention
-    HelperReturn shape -> do
-      (context, contextParameters) <- freshContext
-      setContext context
-      continuation <- fresh "continuation"
-      values <- forM shape $ \ty -> (,ty) <$> fresh "value"
-      beginBlock (Label "entry") []
-      continueTransfer (OperandVar continuation) [Typed (OperandVar var) ty | (var, ty) <- values]
       finishFunction symbol Internal (contextParameters <> ((continuation, Ptr) : values)) [] AihcConvention
     HelperApply [shape] -> do
       target <- targetM

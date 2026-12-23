@@ -6966,10 +6966,10 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     codeGoal = if compileOptimization config == Os then Llvm.SmallCode else Llvm.FastCode
     -- Only an @-O2@ build copies small continuations into their callers.
     -- The other levels do not, because the copies make the code larger. An
-    -- @-O0@ or @-O1@ build also does not copy the fast paths of evaluation,
-    -- application, and return into each site. At @-O1@, the two copies took more time to
+    -- @-O0@ or @-O1@ build also does not copy the fast paths of evaluation
+    -- into each force site. At @-O1@, the two copies took more time to
     -- compile than they saved in the compiler. See
-    -- 'Lower.lowerInlineFastPaths'.
+    -- 'Lower.lowerInlineForce'.
     lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config == O2) (compileOptimization config `elem` [O2, Os]) (compileDebugSymbols config) (compileProfile config) (compileOptimization config /= O0) (compileFuzz config)
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
