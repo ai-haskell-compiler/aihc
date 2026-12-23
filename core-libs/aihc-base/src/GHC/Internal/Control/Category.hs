@@ -10,10 +10,10 @@ module GHC.Internal.Control.Category
   )
 where
 
-import Data.Coerce (coerce)
-import Data.Kind (Type)
 import Data.Type.Equality ((:~:) (..), (:~~:) (..))
 import GHC.Internal.Data.Type.Coercion (Coercion (..))
+import GHC.Prim (coerce)
+import GHC.Types (Type)
 
 -- | A class of types that have an identity and an associative composition.
 -- The type @cat a b@ is a morphism from @a@ to @b@.

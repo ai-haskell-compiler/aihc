@@ -209,6 +209,7 @@ tests =
                        testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
                        testCase "runs the finalizer of a weak pointer after its key dies" (test_buildWeakPointers coreStore),
                        testCase "ends an STM wait at a commit of a variable that the transaction read" (test_buildStmSelectiveWake coreStore),
+                       testCase "gives an exception to each thread that evaluates its thunk" (test_buildSharedException coreStore),
                        testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                        testCase "uses LLD unless a package selects a linker" (test_buildLinker coreStore),
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
@@ -3757,6 +3758,66 @@ test_buildStmSelectiveWake getStore = do
           assertEqual "stm-selective-wake stderr" "" stderr
           assertEqual "stm-selective-wake exit status" ExitSuccess status
           assertEqual "stm-selective-wake stdout" "left\nleft after a commit\nleft after a commit\nLeft thread killed\ndone\n" stdout
+
+-- Many threads evaluate one thunk, and its evaluation throws. The runtime
+-- updates the thunk with a thunk that raises the exception again. Before,
+-- the thread that made the update read the exception back from that thunk,
+-- when another capability could already enter it and clear its fields. The
+-- handler then got a null exception, and the program stopped with a
+-- segmentation fault.
+test_buildSharedException :: IO SeedStore -> Assertion
+test_buildSharedException getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/shared-exception"
+  withSandbox getStore "aihc-build-shared-exception" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildCoverage = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildEngineImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "shared-exception"
+    assertEqual "built executables" [executable] outputs
+    result <- timeout (30 * 1000000) (readProcessWithExitCode executable ["+RTS", "-N4", "-RTS"] "")
+    case result of
+      Nothing -> assertFailure "shared-exception did not complete"
+      Just (status, stdout, stderr) -> do
+        assertEqual "shared-exception stderr" "" stderr
+        assertEqual "shared-exception exit status" ExitSuccess status
+        assertEqual "shared-exception stdout" "12000\n" stdout
 
 -- At a deadlock, the runtime raises an exception in the newest blocked
 -- thread. The fixture keeps its main thread with a stable pointer, as the

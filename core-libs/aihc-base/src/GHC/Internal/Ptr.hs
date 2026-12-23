@@ -16,12 +16,12 @@ module GHC.Internal.Ptr
   )
 where
 
-import Data.Kind (Type)
 import GHC.Classes (Eq (..), Ord (..))
 import GHC.Internal.Int (Int (..))
-import GHC.Prim (Addr#, Int#, Word#, addr2Int#, eqAddr#, int2Word#, ltAddr#, minusAddr#, nullAddr#, plusAddr#, quotWord#, remWord#, word2Int#, (-#))
 import GHC.Internal.Show (Show (..), ShowS, intToDigit)
+import GHC.Prim (Addr#, Int#, Word#, addr2Int#, eqAddr#, int2Word#, ltAddr#, minusAddr#, nullAddr#, plusAddr#, quotWord#, remWord#, word2Int#, (-#))
 import GHC.Types (Bool (..), Ordering (..))
+import GHC.Types (Type)
 
 -- | The element type is an ordinary lifted type, as in @base@. The kind
 -- signature keeps @Ptr@ monokinded: this module is @GHC2021@, so without it
