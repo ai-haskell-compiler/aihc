@@ -17,7 +17,8 @@ import Aihc.Fc (DemandRewrites (..), DesugarConfig, FcDesugarResult (..), Inline
 import Aihc.Fc.Interface (Grafted (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, interfaceIndex, moduleInterface, stripInterfaces)
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
-import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
+import Aihc.Parser (ParserConfig (..), defaultConfig)
+import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
     LanguageEdition (Haskell2010Edition, Haskell98Edition),
