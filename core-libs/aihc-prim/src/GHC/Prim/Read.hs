@@ -57,6 +57,11 @@ module GHC.Prim.Read
     list,
     readField,
     readSymField,
+    readConstructor,
+    readArgument,
+    readRecordField,
+    readSymRecordField,
+    readRecordEnd,
   )
 where
 
@@ -896,6 +901,80 @@ readSymField name parser = do
   expectP (Punc ")")
   expectP (Punc "=")
   parser
+
+-- The functions below read one constructor from left to right. The first
+-- parser gives the constructor, and each step applies the result to one more
+-- field. Thus a derived instance has no function that holds the fields before
+-- it, and its size is linear in the number of fields. They are NOINLINE,
+-- because a copy in each derived instance has no advantage: the lexer uses
+-- most of the time.
+--
+-- They are direct loops over the results. The same steps with '>>=' make a
+-- list and a function for each step, and are slower.
+
+-- | Read the name of a constructor, and give the constructor.
+{-# NOINLINE readConstructor #-}
+readConstructor :: String -> a -> ReadPrec a
+readConstructor name constructor =
+  ReadPrec (\_ input -> afterLexeme (Ident name) input (\rest -> [(constructor, rest)]))
+
+-- | Read one field of a prefix constructor.
+{-# NOINLINE readArgument #-}
+readArgument :: ReadPrec (a -> b) -> ReadPrec a -> ReadPrec b
+readArgument (ReadPrec functions) (ReadPrec parser) =
+  ReadPrec (\context input -> applyToResults (parser (intSucc context)) (functions context input))
+
+-- | Read one field of a record, after the given punctuation and the label.
+{-# NOINLINE readRecordField #-}
+readRecordField :: ReadPrec (a -> b) -> String -> String -> ReadPrec a -> ReadPrec b
+readRecordField (ReadPrec functions) punctuation label (ReadPrec parser) =
+  ReadPrec (\context input -> applyToResults field (functions context input))
+  where
+    field input =
+      afterLexeme (Punc punctuation) input (\atLabel ->
+        afterLexeme (Ident label) atLabel (\atEquals ->
+          afterLexeme (Punc "=") atEquals (parser minPrec)))
+
+-- | Read one field of a record that has a symbolic label.
+{-# NOINLINE readSymRecordField #-}
+readSymRecordField :: ReadPrec (a -> b) -> String -> String -> ReadPrec a -> ReadPrec b
+readSymRecordField functions punctuation label parser = do
+  function <- functions
+  expectP (Punc punctuation)
+  argument <- readSymField label (reset parser)
+  return (function argument)
+
+-- | Read the brace at the end of a record.
+{-# NOINLINE readRecordEnd #-}
+readRecordEnd :: ReadPrec a -> ReadPrec a
+readRecordEnd (ReadPrec parser) = ReadPrec (\context input -> endResults (parser context input))
+  where
+    endResults results =
+      case results of
+        [] -> []
+        (value, rest) : others ->
+          appendList (afterLexeme (Punc "}") rest (\end -> [(value, end)])) (endResults others)
+
+-- | Read one lexeme. If it is the given lexeme, continue with the rest of the
+-- input.
+afterLexeme :: Lexeme -> String -> (String -> [(a, String)]) -> [(a, String)]
+afterLexeme expected input continue =
+  case lexLexeme input of
+    [] -> []
+    (actual, rest) : _ ->
+      case sameLexeme expected actual of
+        True -> continue rest
+        False -> []
+
+-- | Apply each function to each value that the reader gives after it.
+applyToResults :: ReadS a -> [(a -> b, String)] -> [(b, String)]
+applyToResults _ [] = []
+applyToResults parser ((function, rest) : functions) = applyToValues (parser rest)
+  where
+    applyToValues values =
+      case values of
+        [] -> applyToResults parser functions
+        (value, end) : others -> (function value, end) : applyToValues others
 
 -- * Primitive helpers
 

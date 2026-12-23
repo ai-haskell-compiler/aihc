@@ -186,6 +186,8 @@ module Aihc.Tc.Monad
     recordFailedGivenProof,
     lookupGivenRewrites,
     recordGivenRewrites,
+    lookupGivenEqualities,
+    recordGivenEqualities,
     recordFailedDict,
     clearFailedDicts,
     recordReductionOverflow,
@@ -865,7 +867,10 @@ data TcTables = TcTables
     -- | The rewrites of 'Aihc.Tc.Solve.Equality.givenRewrites' in the
     -- current declaration, by the givens. No key has meta variables. See
     -- 'lookupGivenRewrites'.
-    tcsGivenRewrites :: !(Map (Exact [Pred]) [(TcType, TcType)])
+    tcsGivenRewrites :: !(Map (Exact [Pred]) [(TcType, TcType)]),
+    -- | The equalities of the givens that the solver found before in the
+    -- current declaration. See 'lookupGivenEqualities'.
+    tcsGivenEqualities :: !(Map (Exact [Pred]) [(TcType, TcType, Coercion)])
   }
   deriving (Show)
 
@@ -1002,7 +1007,8 @@ initTcState =
             tcsKindArgumentsRecords = Map.empty,
             tcsFailedDicts = Set.empty,
             tcsFailedGivenProofs = Set.empty,
-            tcsGivenRewrites = Map.empty
+            tcsGivenRewrites = Map.empty,
+            tcsGivenEqualities = Map.empty
           },
       tcsDeclarations =
         TcDeclarations
@@ -1237,7 +1243,7 @@ reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOve
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1405,6 +1411,21 @@ lookupGivenRewrites givens = getsTables (Map.lookup (Exact givens) . tcsGivenRew
 recordGivenRewrites :: [Pred] -> [(TcType, TcType)] -> TcM ()
 recordGivenRewrites givens rewrites =
   modifyTables (\s -> s {tcsGivenRewrites = Map.insert (Exact givens) rewrites (tcsGivenRewrites s)})
+
+-- | The equalities that some givens with no meta variable gave before in
+-- the current declaration. The solver proves many wanteds from one set of
+-- givens, and the equalities of the set are the same each time.
+--
+-- No type or kind in the givens, the equalities, or their proofs has a
+-- meta variable.
+-- Thus a later solution cannot change an entry.
+lookupGivenEqualities :: [Pred] -> TcM (Maybe [(TcType, TcType, Coercion)])
+lookupGivenEqualities givens = getsTables (Map.lookup (Exact givens) . tcsGivenEqualities)
+
+-- | Record a result for 'lookupGivenEqualities'.
+recordGivenEqualities :: [Pred] -> [(TcType, TcType, Coercion)] -> TcM ()
+recordGivenEqualities givens equalities =
+  modifyTables (\s -> s {tcsGivenEqualities = Map.insert (Exact givens) equalities (tcsGivenEqualities s)})
 
 -- | Forget all failed class wanteds.
 clearFailedDicts :: TcM ()

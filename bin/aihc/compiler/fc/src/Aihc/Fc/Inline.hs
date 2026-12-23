@@ -478,7 +478,7 @@ data Inliner = Inliner
     -- round.
     inArities :: !(Map Name Int),
     -- | The call arity of each value at the start of the round, by
-    -- 'topCallArities'. A copy made in the round can only remove a use
+    -- 'topCallAritiesFrom'. A copy made in the round can only remove a use
     -- or copy one with its arguments, so the arities hold for the round.
     inCallArities :: !(Map Name Int),
     -- | The uses of the top-level values in each body, for

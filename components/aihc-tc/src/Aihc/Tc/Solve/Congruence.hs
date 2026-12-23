@@ -16,7 +16,7 @@ where
 
 import Aihc.Tc.Env (ClassInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
 import Aihc.Tc.Evidence
-import Aihc.Tc.Kind (givenKindEqualities, rewriteGivenKind, tcTypeKind, typeVariableUniques)
+import Aihc.Tc.Kind (givenKindEqualities, predicateKindsMentionMeta, rewriteGivenKind, tcTypeKind, typeVariableUniques)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
@@ -891,7 +891,30 @@ rewriteDepth = 3
 -- this is an equality of the givens too. The evidence casts the given
 -- dictionary to the rewritten constraint.
 allGivenEqualities :: [Pred] -> TcM [(TcType, TcType, Coercion)]
-allGivenEqualities predicates = do
+allGivenEqualities predicates
+  | null predicates = pure []
+  | any predicateKindsMentionMeta predicates = collectGivenEqualities predicates
+  | otherwise = do
+      known <- lookupGivenEqualities predicates
+      case known of
+        Just equalities -> pure equalities
+        Nothing -> do
+          before <- getUniqueBoundary
+          equalities <- collectGivenEqualities predicates
+          after <- getUniqueBoundary
+          -- The reduction of a family can give a fresh kind meta-variable,
+          -- and each use of the equalities needs its own. The variable can
+          -- be only in a proof: a given can reduce to a class constraint
+          -- that mentions it, and a superclass equality of that constraint
+          -- does not. The givens have no meta variable. Thus, with no new
+          -- unique, no side and no proof has one.
+          when (before == after) $
+            recordGivenEqualities predicates equalities
+          pure equalities
+
+-- | The equalities of 'allGivenEqualities', without the table.
+collectGivenEqualities :: [Pred] -> TcM [(TcType, TcType, Coercion)]
+collectGivenEqualities predicates = do
   let roots = [(predicate, EvGiven predicate) | predicate <- predicates]
   written <- concat <$> traverse (givenEqualities []) roots
   reduced <- concat <$> traverse reducedGivenEquality written

@@ -1,10 +1,11 @@
-module Closures (greet, failing, tableSum, churn, memoryMap, wasiHeaders) where
+module Closures (greet, failing, tableSum, churn, memoryMap, wasiHeaders, cTypeSizes) where
 
 import Control.Exception (ErrorCall (..), throwIO)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Foreign.C.String (withCStringLen)
-import Foreign.C.Types (CChar)
+import Foreign.C.Types (CChar, CIntPtr, CLong, CSize)
 import Foreign.Ptr (Ptr)
+import Foreign.Storable (sizeOf)
 import MemoryMap (readWrite)
 import System.IO.Unsafe (unsafePerformIO)
 import WasiHeaders (wasiDeclarations)
@@ -54,3 +55,8 @@ memoryMap = send (show readWrite)
 -- | Send values from declarations that the WASI libc leaves out.
 wasiHeaders :: IO ()
 wasiHeaders = send (show wasiDeclarations)
+
+-- | The sizes of the C types that have the width of a pointer. WebAssembly
+-- has 32-bit pointers, so each size is 4.
+cTypeSizes :: IO ()
+cTypeSizes = send (show [sizeOf (0 :: CLong), sizeOf (0 :: CIntPtr), sizeOf (0 :: CSize)])
