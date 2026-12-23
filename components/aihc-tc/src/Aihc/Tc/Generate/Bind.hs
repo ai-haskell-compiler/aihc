@@ -1005,14 +1005,23 @@ data LocalResiduals = LocalResiduals
 partitionLocalResiduals :: Set.Set Entity -> Set.Set Entity -> Map Entity TcType -> [DeclGroup] -> [UnqualifiedName] -> SolveResult -> TcM LocalResiduals
 partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveResult = do
   isFamily <- isTypeFamilyTyCon
+  -- The monomorphism restriction does not apply to a binder with the
+  -- extra-constraints wildcard in its signature, as in GHC.
+  restrictedBinders' <- (`Set.difference` shapeKeys) <$> restrictedBinderKeys groups
+  -- As in GHC, the group can abstract over a wanted that a pattern branch
+  -- holds (see 'floatableWanteds'). A restricted group abstracts over no
+  -- constraint, thus each wanted of its implications stays there.
+  -- This step can give a meta variable a solution, thus it comes before the
+  -- zonk of the other residuals.
+  (leaving, implications) <-
+    if Set.null restrictedBinders'
+      then floatableWanteds (srImplications solveResult)
+      else pure ([], srImplications solveResult)
   solvedResiduals <- mapM zonkCtPred (srResidual solveResult <> inertDicts (srInerts solveResult))
   -- A stuck equality that the group cannot abstract over can have a part
   -- that it can abstract over. The parts keep fewer meta-variables
   -- monomorphic (see 'splitStuckEquality').
   splitResiduals <- mapM zonkCtPred . concat =<< mapM (splitUnabstractable isFamily) solvedResiduals
-  -- The monomorphism restriction does not apply to a binder with the
-  -- extra-constraints wildcard in its signature, as in GHC.
-  restrictedBinders' <- (`Set.difference` shapeKeys) <$> restrictedBinderKeys groups
   -- The monomorphism restriction applies to the type variables of the
   -- simplified constraints, as in GHC. The solver keeps a class wanted
   -- whole when it cannot solve all the context of its instance. With
@@ -1022,13 +1031,6 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
     if Set.null restrictedBinders'
       then pure splitResiduals
       else concat <$> mapM (simplifyByInstances reductionFuel) splitResiduals
-  -- As in GHC, the group can abstract over a wanted that a pattern branch
-  -- holds (see 'floatableWanteds'). A restricted group abstracts over no
-  -- constraint, thus each wanted of its implications stays there.
-  (leaving, implications) <-
-    if Set.null restrictedBinders'
-      then floatableWanteds (srImplications solveResult)
-      else pure ([], srImplications solveResult)
   floated <- filter (canAbstract isFamily . ctPred) <$> mapM zonkCtPred leaving
   let residualCts = simpleResidualCts <> floated
       floatedEvidence = map ctEvVar floated
