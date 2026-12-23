@@ -21,7 +21,7 @@ import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinC
 import Language.Haskell.TH
 import Hidden (hiddenValue)
 import Groups (groupAnswer, made, madeName)
-import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Kinded, Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile)
+import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Kinded, Linked (..), Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -743,8 +743,8 @@ main = do
   -- in the reify of the class and in the reify of the family. The
   -- instances of singletons-th substitute for this name.
   putStrLn $(do
-               ClassI (ClassD _ _ [KindedTV classVariable _ _] _ [OpenTypeFamilyD inClass]) _ <- reify ''Joined
-               FamilyI (OpenTypeFamilyD alone) _ <- reify ''Join
+               ClassI (ClassD _ _ [KindedTV classVariable _ _] _ [OpenTypeFamilyD inClass]) _ <- reify ''Linked
+               FamilyI (OpenTypeFamilyD alone) _ <- reify ''Link
                let kindsOf (TypeFamilyHead _ binders (KindSig result) _) = result : [kind | KindedTV _ _ kind <- binders]
                    kindsOf _ = []
                lift (show (map (map (== VarT classVariable) . kindsOf) [inClass, alone])))

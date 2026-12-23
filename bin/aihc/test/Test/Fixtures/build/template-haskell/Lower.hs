@@ -7,7 +7,7 @@
 
 -- | A module below "Helper". It has a splice of its own, so the splice
 -- package of "Main" compiles a module with a splice.
-module Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Joined (..), Keeper (..), Kinded, Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile, lowerValue) where
+module Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Kinded, Linked (..), Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile, lowerValue) where
 
 import qualified Data.Kind as Kind
 import Data.Proxy (Proxy)
@@ -49,8 +49,8 @@ class Keeper (a :: Kind.Type) where
 
 -- | A class with an associated family whose kind has the class variable,
 -- for the reify of a splice in "Main".
-class Joined a where
-  type Join (x :: a) (y :: a) :: a
+class Linked a where
+  type Link (x :: a) (y :: a) :: a
 
 -- | A poly-kinded data family with an instance at the kind 'Type', for the
 -- reify of a splice in "Main".

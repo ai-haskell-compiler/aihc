@@ -1034,10 +1034,12 @@ structuralDeclGroups associatedClasses declarations = concatMap flatten (strongl
         Just owner <- [Map.lookup global {globalNameNamespace = resolutionNamespace resolution} owners]
       ]
     flatten (AcyclicSCC (declaration, _, _)) = [[declaration]]
-    flatten (CyclicSCC group) =
-      [ [declaration | (declaration, _, _) <- flattenSCC component]
-      | component <- stronglyConnCompR [(declaration, index, filter (`Set.notMember` signedClasses) owned) | (declaration, index, owned) <- group]
-      ]
+    flatten (CyclicSCC group)
+      | any (\(_, index, _) -> index `Set.member` signedClasses) group =
+          [ [declaration | (declaration, _, _) <- flattenSCC component]
+          | component <- stronglyConnCompR [(declaration, index, filter (`Set.notMember` signedClasses) owned) | (declaration, index, owned) <- group]
+          ]
+      | otherwise = [[declaration | (declaration, _, _) <- group]]
     -- The class declarations that have a standalone kind signature.
     signedClasses =
       Set.fromList
