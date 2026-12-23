@@ -1074,6 +1074,8 @@ data PackageTaskContext = PackageTaskContext
     -- | The aliases of local modules that the modules of the package see.
     -- See 'packageLocalReexports'.
     taskLocalReexports :: !(Map.Map Text Text),
+    -- | The version of each dependency package of the package.
+    taskDependencyVersions :: !DependencyVersions,
     -- | Keep the warnings of each unit. This is set for a local package.
     taskWarnings :: !Bool,
     taskPackageRoot :: !FilePath,
@@ -1777,6 +1779,7 @@ newSessionCompiler reporter options adjust plan language = do
               taskResolvePackage = resolvePackage,
               taskPrimIdentity = primIdentity,
               taskLocalReexports = Map.empty,
+              taskDependencyVersions = dependencyVersionsFromManifests [(installedName installed, installedVersion installed) | installed <- direct],
               taskWarnings = False,
               taskPackageRoot = planSourcePath plan,
               taskModuleProvider = provider,
@@ -3882,6 +3885,7 @@ partitionParsedModules graph shared build dependencies parsed = do
             taskResolvePackage = resolvePackage,
             taskPrimIdentity = moduleBuildPrimIdentity build,
             taskLocalReexports = localReexports,
+            taskDependencyVersions = moduleBuildVersions build,
             -- A splice package holds copies of the modules of its original
             -- package. The original package gives their warnings.
             taskWarnings = moduleBuildWarnings build && isNothing (compileSpliceOrigin config),
@@ -5335,6 +5339,24 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
     importedDependencies references dependencies =
       let imported = Set.fromList [packageName package | (_, name) <- references, package <- providerPackagesOf (taskModuleProvider context) name]
        in [dependency | dependency@(name, _) <- dependencies, name `Set.member` imported || isJust (lookupCoreProvider (T.unpack name))]
+    -- The packages that have the modules of the list of imports, for the
+    -- imports that are reexports of a library of the package itself. A
+    -- library can give a module of a dependency again with the field
+    -- @reexported-modules@. A different component of the package can
+    -- import the module and not depend on that dependency. The splice
+    -- package is not the package itself, thus it must depend on the
+    -- package that has the original module.
+    reexportDependencies references =
+      nub
+        [ (packageName package, version)
+        | (qualifier, name) <- references,
+          importCanBeLocal (packageName resolvePackage) qualifier,
+          let (origin, original) = providerModuleOrigin (taskModuleProvider context) (ModuleKey resolvePackage name),
+          origin /= ownPackage,
+          package <- providerPackagesOf (taskModuleProvider context) original,
+          packageId package == origin,
+          Just version <- [Map.lookup (packageName package) (taskDependencyVersions context)]
+        ]
     -- The name and the package id of each module that the source of a
     -- module imports, with the implicit import of the Prelude. The imports
     -- that the compiler adds for the quotes are not in the source. A
@@ -5374,6 +5396,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                 [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- usedImports]
                   <> [(Nothing, "Prelude") | moduleUsesImplicitPrelude source]
               usedOwnModules = ownModulesOf (spliceRequestPackage template) usedReferences
+              allReferences = usedReferences <> concatMap sourceDependencies usedOwnModules
               request =
                 template
                   { spliceRequestSplices = splices,
@@ -5392,9 +5415,12 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                         then pure (Just (sourceModuleDocs source (moduleUnitAst moduleUnit)))
                         else taskModuleDocs context package name,
                     spliceRequestDependencies =
-                      importedDependencies
-                        (usedReferences <> concatMap sourceDependencies usedOwnModules)
-                        (nub (spliceRequestDependencies template <> concat [packageFileDependencies file | below <- usedOwnModules, Just file <- [Map.lookup (sourceModulePath below) (spliceRequestPackageFiles template)]]))
+                      nub
+                        ( importedDependencies
+                            allReferences
+                            (nub (spliceRequestDependencies template <> concat [packageFileDependencies file | below <- usedOwnModules, Just file <- [Map.lookup (sourceModulePath below) (spliceRequestPackageFiles template)]]))
+                            <> reexportDependencies allReferences
+                        )
                   }
           prefixFacts <- newIORef Map.empty
           let prefixInterface (prefix, starts) = do

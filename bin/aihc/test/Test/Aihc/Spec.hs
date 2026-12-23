@@ -223,6 +223,7 @@ tests =
                            testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
                            testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore engineStore),
                            testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
+                           testCase "runs a splice that calls a function of a module that a library of its package gives again" (test_buildSpliceReexportedModule templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
                            testCase "runs the splices of a module again when the code that they run changes" (test_buildSpliceRunsAgain templateHaskellStore engineStore),
                            testCase "runs the actions of addModFinalizer after the last splice of a module" (test_buildModuleFinalizers templateHaskellStore),
@@ -1109,6 +1110,33 @@ test_buildSpliceOwnLibrary getStore =
           }
         (withNativeSplices [(mkPackageName "splice-own-library", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "splice-own-library") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "42\n" out
+    assertEqual "stderr" "" err
+
+-- | A library can give a module of a dependency again with the field
+-- @reexported-modules@, as the library of @shroom@ gives
+-- @Data.Shroom.Class.TH@ of @shroom-class@. A splice of a different
+-- component of the package can call a function of that module. The
+-- component depends on the library and not on the dependency. Before, the
+-- splice package did not depend on the package of the module, and the
+-- splice did not find the module.
+test_buildSpliceReexportedModule :: IO SeedStore -> Assertion
+test_buildSpliceReexportedModule getStore =
+  withBuildModuleSandbox getStore "aihc-splice-reexported-module" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-reexported-module"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot </> "user",
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "user", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "answer") [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "42\n" out
     assertEqual "stderr" "" err
