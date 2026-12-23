@@ -19,7 +19,7 @@ import Aihc.Grin (lowerGc, parseProgram, renderParseError, toCpsGrin)
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value (Value)
 import Aihc.Lir.Lint (itemDataReferences, renderLintError, unreferencedDataErrors)
-import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), appleArm64Target, lowerModule, posixTarget64, wasip3Target)
+import Aihc.Lir.Lower (HeapWord (..), LowerTarget, ModuleSettings (..), appleArm64Target, lowerModule, posixTarget64, wasip3Target)
 import Aihc.Lir.Pretty (renderModule)
 import Aihc.Lir.Syntax (Module (..))
 import Aihc.Yaml (decodeYamlFile)
@@ -79,7 +79,7 @@ parseFixture =
     LowerFixture
       <$> D.field "program" D.text
       <*> pure target
-      <*> (ModuleSettings <$> D.fieldOr "check-prim-bounds" False D.bool <*> D.fieldOr "profile-allocations" False D.bool <*> D.fieldOr "ticky" False D.bool <*> D.fieldOr "profile-cost-centres" False D.bool <*> D.fieldOr "info-table-map" False D.bool <*> D.fieldOr "copy-continuations" True D.bool <*> D.fieldOr "inline-force" True D.bool <*> pure False <*> D.fieldOr "heap-eras" False D.bool <*> D.fieldOr "simplify" True D.bool <*> D.fieldOr "fuzz" False D.bool)
+      <*> (ModuleSettings <$> D.fieldOr "check-prim-bounds" False D.bool <*> D.fieldOr "profile-allocations" False D.bool <*> D.fieldOr "ticky" False D.bool <*> D.fieldOr "profile-cost-centres" False D.bool <*> D.fieldOr "info-table-map" False D.bool <*> D.fieldOr "copy-continuations" True D.bool <*> D.fieldOr "inline-force" True D.bool <*> pure False <*> D.fieldOr "heap-eras" False D.bool <*> pure NoHeapWord <*> D.fieldOr "simplify" True D.bool <*> D.fieldOr "fuzz" False D.bool)
       <*> D.field "expected" D.text
       <*> D.fieldOr "check-data-references" False D.bool
 

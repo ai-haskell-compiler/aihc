@@ -28,7 +28,7 @@ where
 import Aihc.Lir.Lint (LintError, lintModuleFor)
 import Aihc.Lir.RegAlloc (readCounts)
 import Aihc.Lir.Resolve (resolveConstants)
-import Aihc.Lir.Simplify (eliminateCommonSubexpressions, eliminateRedundantBlockParameters, simplifyBooleanBranches, simplifyMultiplications, simplifyRotations, simplifyWidths, threadConstantBranches)
+import Aihc.Lir.Simplify (eliminateCommonSubexpressions, eliminateDeadInstructions, eliminateRedundantBlockParameters, foldConstantBranches, simplifyBooleanBranches, simplifyMultiplications, simplifyRotations, simplifyWidths, threadConstantBranches)
 import Aihc.Lir.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad.Trans.State.Strict (State, runState, state)
@@ -49,8 +49,14 @@ import Data.Text qualified as T
 -- parameters that always receive one value first, so that the later passes
 -- see the values that the blocks share.
 prepareModule :: Integer -> Module -> Module
-prepareModule wordBytes = simplify . inlineModule . resolveConstants wordBytes
+prepareModule wordBytes = simplify . inlineModule . foldBranches . resolveConstants wordBytes
   where
+    -- Only a hand-written unit has a branch on a constant, and each such
+    -- unit has inline functions.
+    foldBranches lirModule@(Module items)
+      | hasInlineFunctions lirModule = Module [case item of ItemFunction function -> ItemFunction (dropDead (foldConstantBranches function)); _ -> item | item <- items]
+      | otherwise = lirModule
+    dropDead function = eliminateDeadInstructions (readCounts function) function
     simplify (Module items) = Module (map simplifyItem items)
     simplifyItem (ItemFunction function) =
       let shared = eliminateCommonSubexpressions (simplifyMultiplications (eliminateRedundantBlockParameters function))

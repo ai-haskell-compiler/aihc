@@ -7,6 +7,7 @@ module Aihc.Lir.Simplify
     duplicateInvariantLoads,
     splitConditionBranches,
     threadConstantBranches,
+    foldConstantBranches,
     simplifyRotations,
     simplifyWidths,
     simplifyMultiplications,
@@ -54,6 +55,38 @@ simplifyFunction function0 =
     step pass (function, counts) =
       let !function' = pass counts function
        in (function', if sameObject function function' then counts else readCounts function')
+
+-- | Remove the branches that the constants of a runtime unit decide, with the
+-- blocks that nothing can reach then. A unit tests the kind of its build,
+-- such as @AIHC_ERA_WORDS@, and a different build must not pay for the test.
+-- The pass runs after the constants have their values.
+foldConstantBranches :: Function -> Function
+foldConstantBranches function
+  | Map.null known = function
+  | otherwise = function {functionBlocks = [block | block <- folded, Set.member (blockLabel block) reached]}
+  where
+    known = foldl' learn Map.empty (concatMap blockInstructions (functionBlocks function))
+    learn values instruction =
+      case (instructionResults instruction, evaluate values (instructionOperation instruction)) of
+        ([result], Just value) -> Map.insert result value values
+        _ -> values
+    evaluate values operation =
+      case operation of
+        Compare Eq _ (OperandLiteral (LitInt left)) (OperandLiteral (LitInt right)) -> Just (left == right)
+        Compare Ne _ (OperandLiteral (LitInt left)) (OperandLiteral (LitInt right)) -> Just (left /= right)
+        Binary And I1 (OperandVar left) (OperandVar right) -> (&&) <$> Map.lookup left values <*> Map.lookup right values
+        _ -> Nothing
+    folded = map foldBlock (functionBlocks function)
+    foldBlock block =
+      case blockTerminator block of
+        Branch (OperandVar condition) whenTrue whenFalse
+          | Just value <- Map.lookup condition known -> block {blockTerminator = Jump (if value then whenTrue else whenFalse)}
+        _ -> block
+    targets = Map.fromList [(blockLabel block, map targetLabel (terminatorTargets (blockTerminator block))) | block <- folded]
+    reached = foldl' reach Set.empty (map blockLabel (take 1 folded))
+    reach done label
+      | Set.member label done = done
+      | otherwise = foldl' reach (Set.insert label done) (Map.findWithDefault [] label targets)
 
 -- | Drop each instruction whose results nothing reads and whose operation
 -- has no effect. A drop can make another instruction dead. Thus the pass

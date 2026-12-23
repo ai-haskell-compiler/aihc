@@ -70,6 +70,7 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (mkFlagAssignment, packageNameOf, packageNameText, showVersion)
 import Aihc.Hackage.Source (HackageSource (..))
 import Aihc.Hackage.Types (PackageSpec (..))
+import Aihc.Lir.Lower (HeapWord (NoHeapWord))
 import Aihc.Native (NativeTarget, defaultOptimizationLevel, hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.PackagePlan (DependencyVersions, PackagePlan (..), PlanOrigin (..), dependencyVersionsFromManifests, parseSourcePackageDescriptionAt)
 import Aihc.PackagePlan.Diagnostic (Diagnostic, DiagnosticSourceMap)
