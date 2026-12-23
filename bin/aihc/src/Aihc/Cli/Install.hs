@@ -6390,7 +6390,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           withSpliceNames name desugarConfig =
                             desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
                             where
-                              names = MonoidMap.get name (MonoidMap.unionWith Set.union quotedNames constructorNames)
+                              names = MonoidMap.get name (quotedNames <> constructorNames)
                       (fcModules, desugarNs) <-
                         measureTime
                           ( desugarCheckedModules
