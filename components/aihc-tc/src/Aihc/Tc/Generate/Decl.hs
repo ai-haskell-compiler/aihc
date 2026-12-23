@@ -2670,7 +2670,7 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
       kinds <- getKinds
       classInfo <- lookupClassNamed className
       info <- maybe (missingTypeInfo ("class " <> T.unpack classNameText)) pure classInfo
-      dictName <- lookupInstanceDictName origin (ciTyCon info) headTys
+      dictName <- lookupInstanceDictName origin (knownSourceSpan (nameSourceSpan className)) (ciTyCon info) headTys
       kindSubstitution <- instanceKindSubstitution info headTys
       let classSubstitution =
             Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip (ciTyVars info) headTys] <> kindSubstitution
@@ -6026,6 +6026,7 @@ registerInstanceDecl origin instanceDecl =
             iiHead = headTys,
             iiIncoherent = PragmaInstanceOverlap Incoherent `elem` map pragmaType (instanceDeclPragmas instanceDecl)
           }
+      mapM_ (addInstanceSpan origin dictName) (knownSourceSpan (nameSourceSpan className))
       pure [TcBindingResult (originTermKey origin dictName) dictName dictTy]
 
 predType :: Pred -> TcM TcType
@@ -6091,8 +6092,11 @@ allocateInstanceDictName origin className headTys = do
             else shortName <> "$" <> T.pack (show (Set.size taken))
     )
 
-lookupInstanceDictName :: (Text, Text) -> TyCon -> [TcType] -> TcM Text
-lookupInstanceDictName origin classTyCon headTys = do
+-- | The name of the registered instance with the class and the head. If
+-- more than one instance has the head, the place of the declaration
+-- selects one of them.
+lookupInstanceDictName :: (Text, Text) -> Maybe SourceSpan -> TyCon -> [TcType] -> TcM Text
+lookupInstanceDictName origin place classTyCon headTys = do
   instances <- getModuleInstances origin
   let matches info =
         instanceIsForClass classTyCon info
@@ -6100,7 +6104,10 @@ lookupInstanceDictName origin classTyCon headTys = do
           && isJust (matchTypes (iiHead info) headTys)
           && isJust (matchTypes headTys (iiHead info))
   matched <- filterM sameKinds (filter matches instances)
-  case listToMaybe matched of
+  atPlace <- case matched of
+    _ : _ : _ | isJust place -> filterM (fmap (== place) . getInstanceSpan origin . iiDictName) matched
+    _ -> pure []
+  case listToMaybe (atPlace <> matched) of
     Just info -> pure (iiDictName info)
     Nothing ->
       bootInstanceDictName origin classTyCon headTys

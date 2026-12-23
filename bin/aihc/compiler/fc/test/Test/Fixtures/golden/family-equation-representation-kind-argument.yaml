@@ -1,0 +1,13 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module Test where
+  import GHC.Types (TYPE, Type)
+  data V (k :: TYPE r) = V
+  data Atom (k :: TYPE r) = Con (V k)
+  type family F (a :: Atom (k :: Type)) :: Type where
+    F ('Con i) = ()
+expected: ''
+status: pass
+reason: The kind of i has an open representation as a kind argument. The equation gives it the default LiftedRep.

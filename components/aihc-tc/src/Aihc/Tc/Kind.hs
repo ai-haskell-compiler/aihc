@@ -2367,6 +2367,12 @@ settleKindMetas defer kind =
           kinds <- getKinds
           metaKind <- readMetaTvKind unique >>= zonkKind
           case (tracked, defer) of
+            -- A kind argument can be a representation or a levity. In @F
+            -- ('Var i) = 'Var i@ with @data V (k :: TYPE r)@, the kind of
+            -- @i@ is @V \@r k@. It settles as in @TYPE r@ below.
+            _
+              | KRuntimeRep <- metaKind -> settleMeta unique (liftedRep kinds)
+              | KLevity <- metaKind -> settleMeta unique (TcTyCon (kindsDataCon kinds "Lifted" 0) [])
             (False, _) -> pure kind
             -- A meta of a higher kind, as the @f :: Type -> Type@ of a bare
             -- poly-kinded constructor, cannot be 'Type'. It settles to
@@ -2410,6 +2416,7 @@ settleKindMetas defer kind =
     TcQualTy predicates body -> TcQualTy <$> mapM defaultKindPred predicates <*> recur body
     TcAppTy function argument -> TcAppTy <$> recur function <*> recur argument
   where
+    settleMeta unique value = writeMetaTv unique value >> pure value
     recur = settleKindMetas defer
     defaultKindPred predicate =
       case predicate of

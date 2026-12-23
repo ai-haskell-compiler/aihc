@@ -700,6 +700,24 @@ main = do
                      InstanceD _ _ _ items -> concatMap form items
                      _ -> []
                lift (unwords (concatMap form decls)))
+  -- The binding of a method with no argument has the name of the signature
+  -- of the method. The library singletons-th looks for that signature.
+  putStrLn $(do
+               decls <-
+                 [d|
+                   class QuotedJoin a where
+                     quotedJoin :: a -> a -> a
+                     quotedJoin = const
+
+                   instance QuotedJoin Bool where
+                     quotedJoin = (&&)
+                   |]
+               let methods decl = case decl of
+                     ClassD _ _ _ _ items -> items
+                     InstanceD _ _ _ items -> items
+                     _ -> []
+                   bound = [name | ValD (VarP name) _ _ <- concatMap methods decls]
+               lift ("methods " <> unwords (map show bound)))
   -- The reify of a class gives each method signature with no class
   -- variables and no class constraint, as GHC does. The deriveVia of
   -- deriving-compat uses these signatures in instances. The reify of a

@@ -675,7 +675,6 @@ isMetaTv :: TcType -> Bool
 isMetaTv ty =
   case ty of
     TcMetaTv _ -> True
-    TcArrowTy -> True
     _ -> False
 
 solveEqShapes :: Ct -> TcType -> TcType -> TcM EqResult
