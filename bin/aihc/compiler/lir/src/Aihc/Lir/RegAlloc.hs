@@ -164,7 +164,8 @@ allocateRegistersFor target signatures function =
           ]
     }
   where
-    -- The allocator keeps a set of registers in one word.
+    -- The allocator keeps a set of registers in one word. No target has more
+    -- than 62 registers, so the limit removes no register of a target.
     pool = take 62 (registersVolatile target <> registersPreserved target)
     registers = boxedArray (length pool) pool
     -- The pool is small, so a register finds its index by a walk, and a
@@ -179,7 +180,7 @@ allocateRegistersFor target signatures function =
     encoded = encodeFunction arguments (carrier (registersResult target)) signatures function
     spilled = [value | value <- elems (encDefinitions encoded), assigned ! value < 0]
     (assigned, used, callSaves, starts, ends) =
-      runAllocation encoded (length pool) (length (registersVolatile target)) (registersPreservedCost target) (registersPairedSaves target)
+      runAllocation encoded (length pool) (min (length pool) (length (registersVolatile target))) (registersPreservedCost target) (registersPairedSaves target)
 
 -- | The live interval of every value of the function, in name order.
 functionIntervals :: Function -> [Interval]

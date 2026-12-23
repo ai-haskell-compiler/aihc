@@ -1,0 +1,58 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FlexibleInstances, GADTs, MultiParamTypeClasses, PolyKinds, ScopedTypeVariables, StandaloneKindSignatures, TypeApplications, TypeFamilies, TypeOperators, UndecidableInstances #-}
+    module Test where
+    import GHC.Types (TYPE, Type, Constraint, RuntimeRep, type (~~))
+
+    data UE (a :: k) (b :: k) where
+      UR :: UE a a
+
+    class C (f :: TYPE rep) (g :: TYPE rep) where
+      prf :: UE f g
+
+    instance (x ~~ (a -> (fb :: Type)), y ~~ (a -> fb)) => C (x :: TYPE rep) (y :: TYPE rep) where
+      prf = UR
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tUE (k : sType) (a : k) (b : k) :: sType {
+    pub 1.cUR :: ∀(k : sType) (a : k) (b : k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tUE k a b)
+  }
+
+  pub type 1.t$Dict$C (rep : tRuntimeRep) (f : tTYPE rep) (g : tTYPE rep) :: sType {}
+
+  axiom 1.$ax$Dict$C (rep : tRuntimeRep) (f : tTYPE rep) (g : tTYPE rep) : t$Dict$C rep f g ~R tUE (tTYPE rep) f g
+
+  pub val 1.vprf :: ∀(rep : tRuntimeRep) (f : tTYPE rep) (g : tTYPE rep). t$Dict$C rep f g → tUE (tTYPE rep) f g
+    = Λ(rep : tRuntimeRep) (f : tTYPE rep) (g : tTYPE rep). λ($dC : t$Dict$C rep f g).
+      $dC ▷ axiom-co $ax$Dict$C @rep @f @g
+
+  pub val 1.v$fCxy :: ∀(rep : tRuntimeRep) (a : sType) (fb : sType) (x : tTYPE rep) (y : tTYPE rep). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (x ~ (a → fb)) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (y ~ (a → fb)) (t$Dict$C rep x y))
+    = Λ(rep : tRuntimeRep) (a : sType) (fb : sType) (x : tTYPE rep) (y : tTYPE rep). λ($co : x ~ (a → fb))
+    ($co{1} : y ~ (a → fb)).
+      (v$fCxy$cprf @rep @a @fb @x @y $co $co{1}) ▷ sym (axiom-co $ax$Dict$C @rep @x @y)
+
+  val 1.v$fCxy$cprf :: ∀(rep : tRuntimeRep) (a : sType) (fb : sType) (x : tTYPE rep) (y : tTYPE rep). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (x ~ (a → fb)) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (y ~ (a → fb)) (tUE (tTYPE rep) x y))
+    = Λ(rep : tRuntimeRep) (a : sType) (fb : sType) (x : tTYPE rep) (y : tTYPE rep). λ($co : x ~ (a → fb))
+    ($co{1} : y ~ (a → fb)).
+      (cUR @sType @(a → fb) @(a → fb) (coercion (refl (a → fb)))) ▷ tycon-co tUE (refl sType) (sym ($co)) (sym ($co{1}))
+status: pass
+reason: the given x ~~ (a -> fb) equates TYPE rep with Type, so the System FC lint accepts the constructor coercion that has x on one side and the function type on the other

@@ -267,7 +267,7 @@ data Meta
   | MetaSel (Maybe Symbol) SourceUnpackedness SourceStrictness DecidedStrictness
 
 -- | Class for datatypes that represent datatypes.
-class Datatype (d :: Meta) where
+class Datatype d where
   -- | The name of the datatype (unqualified).
   datatypeName :: t d (f :: k -> Type) (a :: k) -> String
 
@@ -288,7 +288,7 @@ instance (KnownSymbol n, KnownSymbol m, KnownSymbol p, KnownBool nt) => Datatype
   isNewtype _ = boolVal (Proxy :: Proxy nt)
 
 -- | Class for datatypes that represent data constructors.
-class Constructor (c :: Meta) where
+class Constructor c where
   -- | The name of the constructor.
   conName :: t c (f :: k -> Type) (a :: k) -> String
 
@@ -306,7 +306,7 @@ instance (KnownSymbol n, KnownFixityI f, KnownBool r) => Constructor ('MetaCons 
   conIsRecord _ = boolVal (Proxy :: Proxy r)
 
 -- | Class for datatypes that represent records.
-class Selector (s :: Meta) where
+class Selector s where
   -- | The name of the selector. It is empty for a field without a name.
   selName :: t s (f :: k -> Type) (a :: k) -> String
 

@@ -80,8 +80,9 @@ data PackageSource
         graphTyped :: Text -> IO TypedModuleFacts,
         -- | The digests of 'graphTyped', without the facts.
         graphTypedDigests :: Text -> IO TypedModuleDigests,
-        -- | The instance facts the unit of the module declares itself.
-        graphOwnFacts :: Text -> IO TcInterface
+        -- | The instance facts that the units of the modules declare. Each
+        -- unit gives its facts one time.
+        graphOwnFacts :: [Text] -> IO [TcInterface]
       }
 
 -- | What the resolve phase of a consumer takes from a module.
@@ -153,10 +154,9 @@ data ModuleProvider = ModuleProvider
     providerRoots :: Map PackageId FilePath,
     providerReexports :: Map ModuleKey (PackageId, Text),
     -- | The instance facts of the given providers, merged as a unit merges
-    -- the facts of the units below it.
-    -- The second part is the modules that declare a fact of the first
-    -- part. The provider keeps the result for each set of providers.
-    providerInstanceFacts :: Set InstanceProvider -> IO (TcInterface, Set InstanceProvider),
+    -- the facts of the units below it. The provider keeps the result for
+    -- each set of providers.
+    providerInstanceFacts :: Set InstanceProvider -> IO TcInterface,
     -- | Decode an optimizer interface with the given action one time for
     -- each path. The caller reads only a file that exists, so the cache
     -- never holds an interface that a running unit has not written yet.
@@ -202,9 +202,10 @@ providerPackageRoot provider package = Map.lookup package (providerRoots provide
 -- selected dependency package that exposes a module of the name. A package that
 -- compiles in the graph writes it under its own output root, as an
 -- installed package holds it under its store directory.
-providerInterfacePaths :: ModuleProvider -> (Package -> Bool) -> Text -> [FilePath]
+-- Each path has the package unit and the module that it belongs to.
+providerInterfacePaths :: ModuleProvider -> (Package -> Bool) -> Text -> [((PackageId, Text), FilePath)]
 providerInterfacePaths provider selected name =
-  [ root </> moduleNameDirectory original </> interfaceFileName
+  [ ((identity, original), root </> moduleNameDirectory original </> interfaceFileName)
   | package <- filter selected (providerPackagesOf provider name),
     let (identity, original) = providerModuleOrigin provider (ModuleKey package name),
     Just root <- [Map.lookup identity (providerRoots provider)]
@@ -367,13 +368,14 @@ newModuleProvider indexOf cache locator dependencies = do
         interfaces <- forM (Map.toList byPackage) $ \(packageId', names) -> do
           source <- locate packageId'
           case source of
-            GraphPackage {graphOwnFacts} -> mapM graphOwnFacts names
+            GraphPackage {graphOwnFacts} -> graphOwnFacts names
             StorePackage directory -> do
               digests <- packageDigests directory
               let paths = nub [moduleFactsArtifact entry | name <- names, Just entry <- [Map.lookup name (packageDigestsModules digests)]]
               forM paths $ \path -> typeArtifactInterface <$> factsArtifact (directory </> path)
-        let merged = mergeTcInterfaces TrustMergedFacts (concat interfaces)
-        evaluate (force (merged, interfaceInstanceProviders merged))
+        -- The facts of each unit are complete, so the merge needs no walk
+        -- of the facts.
+        evaluate (mergeTcInterfaces TrustMergedFacts (concat interfaces))
   pure
     ModuleProvider
       { providerModules = modules,
