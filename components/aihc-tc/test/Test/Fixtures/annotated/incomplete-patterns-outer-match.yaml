@@ -35,5 +35,13 @@ annotated:
   g x | x = True | otherwise = False where otherwise = True
   │ └─ type: GHC.Types.Bool                └─ type: GHC.Types.Bool
   └─ type: GHC.Types.Bool → GHC.Types.Bool
+  h :: Bool -> Bool
+  h = \x@True -> case x of True -> x
+  │   ││ │       │         └─ type: GHC.Types.Bool
+  │   ││ │       └─ type: GHC.Types.Bool
+  │   ││ └─ type: GHC.Types.Bool
+  │   │└─ type: GHC.Types.Bool
+  │   └─ type: GHC.Types.Bool → GHC.Types.Bool
+  └─ type: GHC.Types.Bool → GHC.Types.Bool
 reason: a match on a variable knows what the clauses above refused, and a guard knows a binding of its where clause
 status: pass

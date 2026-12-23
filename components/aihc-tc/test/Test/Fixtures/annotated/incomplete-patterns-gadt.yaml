@@ -37,5 +37,19 @@ annotated:
   ││ └─ type: Vec n; type-args: n; evidence: given n ~ 'Z
   └─ type: ∀ n. Vec n → Vec n → Nat
   └─ warning: incomplete patterns in an equation for g. No pattern matches these values of types Vec n, Vec n: (Cons _) _
+  class (a ~ Nat) => C a
+  └─ class methods:
+  data G a where { G1 :: C a => Nat -> G a; G2 :: G Type }
+       │           │                        └─ type: ∀ a. (a ~ Type) ⇒ G a
+       │           └─ type: ∀ a. (C a) ⇒ Nat → G a
+       └─ type: Type → Type
+  h :: G Type -> Nat
+  h (G1 Z) = Z
+  │  │  └─ type: Nat
+  │  └─ type: Nat → G Type; type-args: Type; evidence: given C Type
+  └─ type: G Type → Nat
+  h G2 = Z
+  │ └─ type: G Type; type-args: Type; evidence: given Type ~ Type
+  └─ type: G Type → Nat
 reason: a constructor that the type excludes gives no warning, and one that the type permits does
 status: pass
