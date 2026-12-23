@@ -54,6 +54,7 @@ isTypeLitFamilyModule name =
   case T.lengthWord8 name of
     12 -> name == "GHC.TypeNats" || name == "GHC.TypeLits"
     13 -> name == "Data.Type.Ord"
+    21 -> name == "GHC.Internal.TypeNats" || name == "GHC.Internal.TypeLits"
     26 -> name == "GHC.Internal.Data.Type.Ord"
     _ -> False
 
