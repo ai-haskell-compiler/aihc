@@ -646,10 +646,10 @@ solveNormalizedDictWith kindContext visited givens ct
           equalities <- allGivenEqualities givens''
           outside <- tyVarOccursOutsideFamilies
           let rules = concatMap (variableRewrite outside) equalities
-          if null rules then pure Nothing else searchStuck rules stuck
+          if null rules then pure Nothing else searchStuck rules [(0 :: Int, constraint, evidence) | (constraint, evidence) <- stuck]
       where
         searchStuck _ [] = pure Nothing
-        searchStuck rules ((constraint, evidence) : rest) = do
+        searchStuck rules ((depth, constraint, evidence) : rest) = do
           let (rewritten, proof) = rewriteWithRules kindContext rules constraint
           if sameType rewritten constraint
             then searchStuck rules rest
@@ -660,7 +660,25 @@ solveNormalizedDictWith kindContext visited givens ct
                 if samePredicate normalized target
                   then pure (Just castEvidence)
                   else superclassEvidence [] visited' target castEvidence normalized
-              maybe (searchStuck rules rest) (pure . Just) found
+              case found of
+                Just _ -> pure found
+                Nothing -> do
+                  -- The reduced constraint can have stuck superclasses of
+                  -- its own, and a different given equality can rewrite
+                  -- them. In @hcpure@ of @nthese@, two matches give @xs ~
+                  -- (y ': ys)@ and @ys ~ (z ': zs)@. The superclass @AllF c
+                  -- xs@ of the given @All c xs@ reduces to @(c y, All c
+                  -- ys)@ after the first rewrite. The superclass @AllF c
+                  -- ys@ of its component reduces to @(c z, All c zs)@ only
+                  -- after the second rewrite. A rule can put a family of
+                  -- its variable in the result, as @ys ~ (Head ys ': Tail
+                  -- ys)@ does. Thus the search has the fuel of the
+                  -- superclass search.
+                  deeper <-
+                    if depth + 1 >= superClassFuel
+                      then pure []
+                      else stuckGivenConstraints [] (normalized, castEvidence)
+                  searchStuck rules (rest <> [(depth + 1, next, nextEvidence) | (next, nextEvidence) <- deeper])
         variableRewrite outside (left, right, proof) =
           case (left, right) of
             (TcTyVar tyVar, _) | not (outside tyVar right) -> [(left, right, proof)]

@@ -39,10 +39,8 @@ annotated:
 
   trans :: (G Unit xs ys) => T xs -> T ys
   trans Here = Here
-               └─ error: expression has type T (': t1 t2), but expected T ys from the type signature for trans
   trans (There fas) = There (trans fas)
-                      │      └─ error: unsolved constraint AllZip as t0
-                      └─ error: couldn't match ys with ': t0 t1
+                             └─ error: unsolved constraint AllZip as Tail ys
 extensions: []
 modules:
 - |
