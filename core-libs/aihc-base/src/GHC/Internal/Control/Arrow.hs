@@ -83,7 +83,7 @@ instance Arrow (->) where
   (f &&& g) b = (f b, g b)
 
 -- | Kleisli arrows of a monad.
-newtype Kleisli m a b = Kleisli {runKleisli :: a -> m b}
+newtype Kleisli (m :: Type -> Type) a b = Kleisli {runKleisli :: a -> m b}
 
 instance (Functor m) => Functor (Kleisli m a) where
   fmap f (Kleisli g) = Kleisli (fmap f . g)

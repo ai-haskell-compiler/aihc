@@ -1,0 +1,15 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  class Functorial f where
+    type Dom f :: Type -> Type -> Type
+    type Cod f :: Type -> Type -> Type
+    lift :: Dom f a b -> Cod f (f a) (f b)
+  apply :: (Functorial f, Dom f ~ (->), Cod f ~ (->)) => (a -> b) -> f a -> f b
+  apply f x = lift f x
+typechecks: [true]
+status: pass
+reason: The wanted Dom f0 ~ (->) waits until f0 is f, and then the given proves it. The bare arrow is not a meta variable.

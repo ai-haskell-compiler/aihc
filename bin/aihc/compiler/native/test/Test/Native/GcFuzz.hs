@@ -85,6 +85,7 @@ tests =
           testCase "keeps a thread that a thunk update wakes in a cycle" (checkScript getDriver wokenWaiterScript),
           testCase "scans the frames of a kept thread whose MVar dies" (checkScript getDriver deadMVarScript),
           testCase "keeps what a stale static thunk names at a cycle snapshot" (checkScript getDriver staleStaticSnapshotScript),
+          testCase "keeps what a stale static thunk names at a second cycle" (checkScript getDriver staleStaticSecondCycleScript),
           testCase "keeps the MVar of a blocked thread that a claimed thunk keeps" (checkScript getDriver claimedOwnerMVarScript),
           testCase "keeps what a young waiter names at a cycle snapshot" (checkScript getDriver youngWaiterSnapshotScript),
           testCase "drops a freed object from the remembered set of another capability" (checkScript getDriver remotePurgeScript),
@@ -640,6 +641,38 @@ staleStaticSnapshotScript =
     CCollect,
     CCollect,
     CCollect
+  ]
+
+-- | The free variable of thunk 4 leads to node 3, then to static thunk 0,
+-- and then to node 2. Thunk 4 is in gen2 when the first cycle claims it.
+-- Then node 3 is not certainly live, so the model marks the static thunk
+-- stale. But a gen2 thunk keeps its free variables, and the marker follows
+-- them, so the static thunk and node 2 stay. The snapshot of the second
+-- cycle must reach node 2 too. The mark slice is small,
+-- so each cycle needs three commands.
+staleStaticSecondCycleScript :: [Command]
+staleStaticSecondCycleScript =
+  [ CMachine 0 1 128 64,
+    CSSrt 0 Nothing,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 8,
+    CNew 2 KNode [] Nothing,
+    CNew 3 KNode [True] Nothing,
+    CNew 4 KThunk [True] Nothing,
+    CSet 3 0 (VStatic 0),
+    CSet 4 0 (VHeap 3),
+    CRoot 0 (VHeap 4),
+    CSUpdate 0 (VHeap 2),
+    CCollectGeneration 1,
+    CCollectGeneration 1,
+    CPush 2 (FSUpdate 4),
+    CCycle,
+    CCycle,
+    CCycle,
+    CCycle,
+    CCycle,
+    CCycle
   ]
 
 -- | The initial thread blocks on an MVar, and only static thunk 0 names
@@ -2069,7 +2102,15 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
                 young =
                   [VHeap identity | (identity, age) <- Map.toList (rAges report), age < 2, Map.member identity (mHeap checked)]
                     <> concatMap (youngValue checked) (rYoung report)
-                live = snapshotLiveness young checked {mStaticThunks = mStaticThunks model}
+                --
+                -- A slot can be stale from an earlier command although the
+                -- collector kept it, for example through a free variable of
+                -- a claimed thunk. The report says what such a slot names.
+                -- The snapshot follows that value when it reaches the slot.
+                keptSlot slot SStale
+                  | Just (RInd actual) <- Map.lookup slot (rStatics report), value : _ <- youngValue checked actual = SInd value
+                keptSlot _ state = state
+                live = snapshotLiveness young checked {mStaticThunks = zipWith keptSlot [0 ..] (mStaticThunks model)}
                 reported = Map.keysSet (rAges report)
                 deadNow = Set.fromList [identity | (identity, age) <- Map.toList (rAges report), age == 2, not (Set.member identity (liveHeap live)), not (Set.member identity (liveInds live))]
                 snapshot

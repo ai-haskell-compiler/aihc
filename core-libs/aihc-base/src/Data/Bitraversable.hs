@@ -22,6 +22,7 @@ import Data.Bifunctor (Bifunctor (..))
 import Data.Functor.Identity (Identity (..))
 import Data.Monoid (Monoid (..))
 import Data.Semigroup (Arg (..))
+import GHC.Generics (K1 (..))
 import GHC.Internal.Base (Applicative (..), (<$>))
 import GHC.Internal.Base (Applicative (..), id, (.), (<$>))
 import GHC.Internal.Data.Either (Either (..))
@@ -116,3 +117,6 @@ instance Bitraversable Either where
 
 instance Bitraversable Const where
   bitraverse f _ (Const a) = Const <$> f a
+
+instance Bitraversable (K1 i) where
+  bitraverse f _ (K1 a) = K1 <$> f a
