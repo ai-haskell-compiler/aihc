@@ -1816,6 +1816,7 @@ AIHC uses the location that GHC uses.</p>
 <ul>
 <li>The type of the matched value. For example, some constructors of a GADT are not possible for a type.</li>
 <li>The clauses of the matches around a match. An inner match does not have to repeat an outer clause.</li>
+<li>The bindings of the <code>where</code> clause of the match, such as <code>otherwise = True</code>. The check does not use the bindings of a <code>let</code> expression.</li>
 <li>The strict fields of a constructor, and the types that have no value.</li>
 <li>The <code>COMPLETE</code> pragmas of the module and of each module that it imports, directly or indirectly.</li>
 </ul>
@@ -1841,7 +1842,8 @@ The <code>-W</code> options only select which of these warnings AIHC shows.</p>
 <h2 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h2>
 <ul>
 <li>AIHC does not read warning options from the <code>ghc-options</code> field of a <code>.cabal</code> file.</li>
-<li>AIHC does not read warning options from an <code>OPTIONS_GHC</code> pragma.</li>
+<li>AIHC does not read warning options from an <code>OPTIONS_GHC</code> pragma.
+  Thus AIHC also shows warnings for a parser from Happy, which has the option <code>-w</code> in such a pragma.</li>
 <li>AIHC shows the warnings of the C preprocessor each time. The <code>-W</code> options do not control them.</li>
 </ul>
 
