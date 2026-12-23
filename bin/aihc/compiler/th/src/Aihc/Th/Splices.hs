@@ -46,6 +46,7 @@ module Aihc.Th.Splices
     splicePackageId,
     spliceResultsPath,
     spliceDocsPath,
+    spliceForeignPath,
     spliceClosureName,
     spliceModuleText,
   )
@@ -63,7 +64,7 @@ import Aihc.Th.Walk (gmapM, gmapQ)
 import Aihc.Th.Wire (Tree)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM)
-import Control.Monad.Trans.State.Strict (State, evalState, execState, get, modify', put, state)
+import Control.Monad.Trans.State.Strict (State, evalState, execState, get, modify', put, runState, state)
 import Data.Char (isAlphaNum, toLower)
 import Data.Data (Data)
 import Data.Functor.Identity (runIdentity)
@@ -206,6 +207,10 @@ data SpliceResult
   | TypeResult Type
   | PatternResult Pattern
   | DeclarationResult [Decl]
+  | -- | The result of a splice that added declarations to the top level
+    -- of the module with @addTopDecls@: these declarations, then the
+    -- result. 'expandSplices' puts the declarations into the module.
+    AddedTopDecls [Decl] SpliceResult
   deriving (Eq, Show)
 
 -- | Each splice of a module, in source order. A splice in the body of a
@@ -265,28 +270,33 @@ quasiQuoteSplices = runIdentity . traverseSplicesAt expression typeSplice patter
 -- position of an atom. The result of a typed splice also keeps the type of
 -- its body: 'typedSpliceResult'. A type also gets parentheses. The declarations of a declaration splice take its
 -- position in the list of declarations. A splice with no result of its
--- kind stays.
+-- kind stays. The declarations of 'AddedTopDecls' do not go into the
+-- module: 'expandSplices' adds them.
 replaceModuleSplices :: [SpliceResult] -> Module -> Module
 replaceModuleSplices results modu = evalState (traverseSplices expression typeSplice patternSplice declaration modu) results
   where
     expression typed body =
       state $ \case
+        AddedTopDecls _ inner : rest -> runState (expression typed body) (inner : rest)
         ExpressionResult result : rest -> (EParen (maybe result (\original -> typedSpliceResult modu original result) typed), rest)
         _ : rest -> (unchanged typed body, rest)
         [] -> (unchanged typed body, [])
     unchanged typed body = maybe (ETHSplice body) ETHTypedSplice typed
     typeSplice body =
       state $ \case
+        AddedTopDecls _ inner : rest -> runState (typeSplice body) (inner : rest)
         TypeResult result : rest -> (TParen result, rest)
         _ : rest -> (TSplice body, rest)
         [] -> (TSplice body, [])
     patternSplice body =
       state $ \case
+        AddedTopDecls _ inner : rest -> runState (patternSplice body) (inner : rest)
         PatternResult result : rest -> (PParen result, rest)
         _ : rest -> (PSplice body, rest)
         [] -> (PSplice body, [])
-    declaration decl _ =
+    declaration decl body =
       state $ \case
+        AddedTopDecls _ inner : rest -> runState (declaration decl body) (inner : rest)
         DeclarationResult decls : rest -> (decls, rest)
         _ : rest -> ([decl], rest)
         [] -> ([decl], [])
@@ -327,6 +337,13 @@ firstSplicePosition modu =
 -- first result of each top-level declaration splice. Name resolution
 -- uses these positions, because a declaration does not see the
 -- declarations of the groups below it.
+--
+-- The declarations that a splice adds with @addTopDecls@ go above the
+-- top-level declaration that has the splice. Thus, they are in the
+-- declaration group of the splice, as in GHC, and the result of the
+-- splice can refer to them. If the splice is in an equation of a function,
+-- the declarations go above the first equation of the function. Thus, the
+-- equations of the function stay together.
 expandSplices :: (Monad m) => Int -> (Int -> [Decl] -> [Int] -> Module -> m SpliceResult) -> Module -> m (Module, [Int])
 expandSplices count runAt = go 0 0 []
   where
@@ -339,12 +356,32 @@ expandSplices count runAt = go 0 0 []
               let end = if isDeclaration then position else boundary
                   prefix = take end (moduleDecls modu)
               result <- runAt index prefix (filter (< end) (reverse starts)) modu
-              let (boundary', starts')
-                    | isDeclaration = (position + resultLength result, position : starts)
+              let added = addedTopDecls result
+                  (boundary', starts')
+                    | isDeclaration = (position + length added + resultLength result, position : starts)
                     | otherwise = (boundary, starts)
-              go (index + 1) boundary' starts' (replaceFirstSplice result modu)
+                  replaced = replaceFirstSplice result modu
+                  (above, below) = splitAt (firstEquation position (moduleDecls modu)) (moduleDecls replaced)
+              go (index + 1) boundary' starts' replaced {moduleDecls = above <> added <> below}
+    -- The position of the first equation of the function that has an
+    -- equation at a position. For a different declaration, the result is
+    -- the position.
+    firstEquation position decls =
+      case functionName (decls !! position) of
+        Just name -> position - length (takeWhile ((== Just name) . functionName) (reverse (take position decls)))
+        _ -> position
+    functionName decl =
+      case decl of
+        DeclSourceSpan _ inner -> functionName inner
+        DeclValue (FunctionBind name _) -> Just (unqualifiedNameText name)
+        _ -> Nothing
+    addedTopDecls result =
+      case result of
+        AddedTopDecls decls inner -> decls <> addedTopDecls inner
+        _ -> []
     resultLength result =
       case result of
+        AddedTopDecls _ inner -> resultLength inner
         DeclarationResult decls -> length decls
         ExpressionResult _ -> 0
         TypeResult _ -> 0
@@ -628,6 +665,12 @@ spliceResultsPath request = spliceRequestBuildRoot request </> "results.tree"
 -- the directory of its module in the directory of the package.
 spliceDocsPath :: SpliceRequest -> Text -> FilePath
 spliceDocsPath request moduleText = takeDirectory (spliceRequestBuildRoot request) </> T.unpack moduleText </> "docs.tree"
+
+-- | The file with the foreign source files that the splices of the module
+-- of a request added to the module, for example with @addForeignSource@.
+-- The build has no such file for a module with no foreign source file.
+spliceForeignPath :: SpliceRequest -> FilePath
+spliceForeignPath request = spliceRequestBuildRoot request </> "foreign.tree"
 
 -- | The name of the splice module. The package of the splice module is
 -- different for each original module, so one name is sufficient.
