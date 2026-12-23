@@ -1,0 +1,24 @@
+extensions: [DataKinds, PolyKinds, RankNTypes, TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, RankNTypes, TypeFamilies, UndecidableInstances, NoCUSKs #-}
+  module Test where
+  data N = Z
+  data Mb a = Ju a
+  data P (a :: k) = P
+  type family I (x :: a) :: a
+  type family F x where F x = 'Ju (I x)
+  g :: forall k (t :: k). P t -> P (F (I t))
+  g p = P
+  need :: forall k (x :: k). P ('Ju x) -> P ('Ju x)
+  need x = x
+  pick :: x -> P 'Z -> x
+  pick x _ = x
+  h :: P (F (I 'Z))
+  h = (\p -> pick (need (g p)) p) P
+typechecks: [true]
+status: pass
+reason: >-
+  The application F (I t) reduces before the type t and its kind are known.
+  The kind stays open in the reduced type. The use of p then gives t = 'Z,
+  and the kind becomes N also in the reduced type.

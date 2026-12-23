@@ -165,6 +165,10 @@ module Aihc.Tc.Monad
     lookupGivenClosure,
     lookupHeadReduction,
     recordHeadReduction,
+    withExactFamilyKinds,
+    needsExactFamilyKinds,
+    recordKindConflict,
+    observingKindConflict,
     lookupPlainSuperClasses,
     recordPlainSuperClasses,
     isLargeType,
@@ -825,6 +829,12 @@ data TcTables = TcTables
     -- application keeps them: @TypeError \@Constraint msg@ and
     -- @TypeError \@Type msg@ are two types. See 'lookupHeadReduction'.
     tcsHeadReductions :: !(Map (Exact TcType) TcType),
+    -- | Whether a family equation matches only when the kind arguments of
+    -- the application and of its arguments agree. See 'withExactFamilyKinds'.
+    tcsExactFamilyKinds :: !Bool,
+    -- | Whether a family reduction found kind arguments that do not agree.
+    -- See 'observingKindConflict'.
+    tcsKindConflict :: !Bool,
     -- | The classes of the current declaration whose superclasses are all
     -- plain, at each depth. See 'lookupPlainSuperClasses'.
     tcsPlainSuperClasses :: !(Map TyCon Bool),
@@ -986,6 +996,8 @@ initTcState =
             tcsGivenReductions = MonoidMap.empty,
             tcsGivenClosures = Map.empty,
             tcsHeadReductions = Map.empty,
+            tcsExactFamilyKinds = False,
+            tcsKindConflict = False,
             tcsPlainSuperClasses = Map.empty,
             tcsSettledTypes = Map.empty,
             tcsKindArgumentsRecords = Map.empty,
@@ -1248,6 +1260,43 @@ lookupHeadReduction ty = getsTables (Map.lookup (Exact ty) . tcsHeadReductions)
 recordHeadReduction :: TcType -> TcType -> TcM ()
 recordHeadReduction ty reduced =
   modifyTables (\s -> s {tcsHeadReductions = Map.insert (Exact ty) reduced (tcsHeadReductions s)})
+
+-- | Select how a family equation matches in the action.
+--
+-- The kind arguments of an application and those of its arguments can give
+-- two kinds for one kind variable of an equation. In @App \@(Type -> Type)
+-- f ('LoTA \@Type \@k t ts)@, the first gives @k1 := Type@ and the second
+-- gives @k1 := k@. A GADT match can prove @k ~ Type@, but the reduction
+-- has no evidence for it, and the axiom of System FC does not match. With
+-- exact kinds, such an equation does not match.
+withExactFamilyKinds :: Bool -> TcM a -> TcM a
+withExactFamilyKinds exact action = do
+  outer <- getsTables tcsExactFamilyKinds
+  modifyTables (\s -> s {tcsExactFamilyKinds = exact})
+  result <- action
+  modifyTables (\s -> s {tcsExactFamilyKinds = outer})
+  pure result
+
+-- | Whether 'withExactFamilyKinds' asks for exact kinds.
+needsExactFamilyKinds :: TcM Bool
+needsExactFamilyKinds = getsTables tcsExactFamilyKinds
+
+-- | Record a family reduction whose kind arguments do not agree.
+recordKindConflict :: TcM ()
+recordKindConflict = modifyTables (\s -> s {tcsKindConflict = True})
+
+-- | The result of the action, and whether a family reduction in it found
+-- kind arguments that do not agree. A result without such a conflict does
+-- not depend on 'withExactFamilyKinds'. Thus only such a result goes into
+-- the tables of reductions.
+observingKindConflict :: TcM a -> TcM (a, Bool)
+observingKindConflict action = do
+  outer <- getsTables tcsKindConflict
+  modifyTables (\s -> s {tcsKindConflict = False})
+  result <- action
+  conflict <- getsTables tcsKindConflict
+  modifyTables (\s -> s {tcsKindConflict = outer || conflict})
+  pure (result, conflict)
 
 -- | Whether the superclasses of the class are all plain, when an earlier
 -- solve in the current declaration found it. The congruence solver asks
