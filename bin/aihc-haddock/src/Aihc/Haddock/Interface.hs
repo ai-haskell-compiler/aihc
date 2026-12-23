@@ -61,8 +61,10 @@ instance ToJSON DocInterface where
         ExportRecordFields name members -> membersJson "fields" name members
         ExportMethods name members -> membersJson "methods" name members
         ExportAssociatedTypes name members -> membersJson "associated_types" name members
-        ExportFixity name (OperatorFixity assoc precedence) -> named "fixity" name ["associativity" .= assocText assoc, "precedence" .= precedence]
+        ExportFixity name fixity -> named "fixity" name (fixityJson fixity)
+        ExportTypeFixity name fixity -> named "type_fixity" name (fixityJson fixity)
         ExportMethodClass method resolvedClass -> object ["tag" .= ("method_class" :: Text), "method" .= entityJson method, "class" .= entityJson resolvedClass]
+      fixityJson (OperatorFixity assoc precedence) = ["associativity" .= assocText assoc, "precedence" .= precedence]
       membersJson tag name members = named tag name ["members" .= members]
       named tag name fields = object (["tag" .= (tag :: Text), "name" .= name] <> fields)
       entityJson entity = case entity of
@@ -83,9 +85,11 @@ instance FromJSON DocInterface where
           "fields" -> ExportRecordFields <$> name <*> obj .: "members"
           "methods" -> ExportMethods <$> name <*> obj .: "members"
           "associated_types" -> ExportAssociatedTypes <$> name <*> obj .: "members"
-          "fixity" -> ExportFixity <$> name <*> (OperatorFixity <$> (obj .: "associativity" >>= parseAssoc) <*> obj .: "precedence")
+          "fixity" -> ExportFixity <$> name <*> parseFixity obj
+          "type_fixity" -> ExportTypeFixity <$> name <*> parseFixity obj
           "method_class" -> ExportMethodClass <$> (obj .: "method" >>= parseEntity) <*> (obj .: "class" >>= parseEntity)
           _ -> fail "Unknown resolver export"
+      parseFixity obj = OperatorFixity <$> (obj .: "associativity" >>= parseAssoc) <*> obj .: "precedence"
       parseEntity = withObject "resolver entity" $ \obj -> do
         global <- obj .:? "global"
         local <- obj .:? "local"
