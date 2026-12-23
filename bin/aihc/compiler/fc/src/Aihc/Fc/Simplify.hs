@@ -1186,9 +1186,7 @@ localFunctionEnv :: Simpl -> Bind -> Expr -> Simpl
 localFunctionEnv env bind body
   | spEscapes env,
     parameters@(_ : _) <- valueParameters (bindRhs bind),
-    Occurrences uses _ <- occurrences name body,
-    uses > 0,
-    saturatedCalls name (length parameters) body == uses =
+    onlyCalledWith (length parameters) name body =
       env {spEscapes = False}
   | otherwise = env
   where
@@ -5209,7 +5207,12 @@ floatValueLets env expr =
 -- One walk answers the question, and it stops at the first occurrence
 -- that is not such a call. An occurrence in a coercion is not a call.
 onlyCalled :: Name -> Expr -> Bool
-onlyCalled name expr = go NoCall expr == SomeCalls
+onlyCalled = onlyCalledWith 1
+
+-- | 'onlyCalled', where each call has at least the given number of value
+-- arguments. The number is not zero.
+onlyCalledWith :: Int -> Name -> Expr -> Bool
+onlyCalledWith arity name expr = go NoCall expr == SomeCalls
   where
     go :: CallUses -> Expr -> CallUses
     go uses current = spine uses 0 current
@@ -5223,7 +5226,7 @@ onlyCalled name expr = go NoCall expr == SomeCalls
             ExCast body coercion -> spine (inCoercion uses coercion) values body
             ExVar var
               | var /= name -> uses
-              | values >= 1 -> SomeCalls
+              | values >= arity -> SomeCalls
               | otherwise -> OtherUse
             ExCoercion coercion -> inCoercion uses coercion
             ExLit {} -> uses
@@ -5242,7 +5245,7 @@ onlyCalled name expr = go NoCall expr == SomeCalls
 data CallUses
   = -- | No use.
     NoCall
-  | -- | Only calls with a value argument.
+  | -- | Only calls with enough value arguments.
     SomeCalls
   | -- | A use that is not such a call.
     OtherUse
@@ -8724,12 +8727,14 @@ freshenLets binds inner = peel (length binds) <$> freshenExpr (foldr ExLet inner
 -- | A copy of an expression with fresh binders, from the given unique
 -- on, and the next free unique.
 freshenExprFrom :: Int -> Expr -> (Expr, Int)
-freshenExprFrom supply expr = runState (renameExpr Map.empty expr) supply
+freshenExprFrom supply expr =
+  case renameExpr Map.empty supply expr of
+    Renamed result next -> (result, next)
 
 -- | Give every binder of an expression a name that no other binder of the
 -- program has. The copy can then go into any scope without a clash.
 freshenExpr :: Expr -> SimplM Expr
-freshenExpr expr = state (\st -> let (result, supply) = runState (renameExpr Map.empty expr) (ssSupply st) in (result, st {ssSupply = supply}))
+freshenExpr expr = state (\st -> let (result, supply) = freshenExprFrom (ssSupply st) expr in (result, st {ssSupply = supply}))
 
 -- | The right-hand side of a moved binder for one of its uses. See
 -- 'spDone'. The first use takes the right-hand side as it is, because the
@@ -8795,112 +8800,238 @@ keepDone (Bind binder rhs) body
   where
     name = binderName binder
 
-type FreshM = State Int
+-- | A renamed part, and the next free unique. The rename threads the
+-- supply as a value, so a step builds no closure.
+data Renamed a = Renamed !a !Int
 
-freshName :: Name -> FreshM Name
-freshName name = state (\supply -> (name {nameOrigin = OriginLocal (Unique supply)}, supply + 1))
+-- | A renamed binder, the names under it, and the next free unique.
+data RenamedBinder = RenamedBinder !Binder !(Map Name Name) !Int
 
-renameBinder :: Map Name Name -> Binder -> FreshM (Binder, Map Name Name)
-renameBinder renaming binder = do
-  ty <- renameType renaming (binderType binder)
-  name <- freshName (binderName binder)
-  pure (binder {binderName = name, binderType = ty}, Map.insert (binderName binder) name renaming)
+-- | Renamed binders, the names under them, and the next free unique.
+data RenamedBinders = RenamedBinders [Binder] !(Map Name Name) !Int
 
-renameBinders :: Map Name Name -> [Binder] -> FreshM ([Binder], Map Name Name)
-renameBinders renaming =
-  foldM
-    (\(done, current) binder -> (\(binder', next) -> (done <> [binder'], next)) <$> renameBinder current binder)
-    ([], renaming)
+-- | Rename the parts of a list from left to right.
+renameEach :: (Int -> a -> Renamed a) -> Int -> [a] -> Renamed [a]
+renameEach rename = go
+  where
+    go !supply parts =
+      case parts of
+        [] -> Renamed [] supply
+        part : rest ->
+          case rename supply part of
+            Renamed part' supply' ->
+              case go supply' rest of
+                Renamed rest' supply'' -> Renamed (part' : rest') supply''
+
+renameBinder :: Map Name Name -> Int -> Binder -> RenamedBinder
+renameBinder renaming supply0 binder =
+  case renameType renaming supply0 (binderType binder) of
+    Renamed ty supply ->
+      let name = binderName binder
+          fresh = name {nameOrigin = OriginLocal (Unique supply)}
+       in RenamedBinder binder {binderName = fresh, binderType = ty} (Map.insert name fresh renaming) (supply + 1)
+
+renameBinders :: Map Name Name -> Int -> [Binder] -> RenamedBinders
+renameBinders renaming supply binders =
+  case binders of
+    [] -> RenamedBinders [] renaming supply
+    binder : rest ->
+      case renameBinder renaming supply binder of
+        RenamedBinder binder' inner supply' ->
+          case renameBinders inner supply' rest of
+            RenamedBinders rest' final supply'' -> RenamedBinders (binder' : rest') final supply''
 
 renameUse :: Map Name Name -> Name -> Name
 renameUse renaming name = Map.findWithDefault name name renaming
 
-renameType :: Map Name Name -> Type -> FreshM Type
-renameType renaming ty =
-  case ty of
-    TyVar name -> pure (TyVar (renameUse renaming name))
-    TyCon {} -> pure ty
-    TyLit {} -> pure ty
-    TyApp function argument -> TyApp <$> renameType renaming function <*> renameType renaming argument
-    TyFun r1 r2 argument result ->
-      TyFun <$> renameType renaming r1 <*> renameType renaming r2 <*> renameType renaming argument <*> renameType renaming result
-    TyForAll binder body -> do
-      (binder', bodyRenaming) <- renameBinder renaming binder
-      TyForAll binder' <$> renameType bodyRenaming body
-    TyEq left right -> TyEq <$> renameType renaming left <*> renameType renaming right
+-- | Rename a type. A type that the rename does not change keeps its
+-- object. Nearly all types in a copy are such types.
+renameType :: Map Name Name -> Int -> Type -> Renamed Type
+renameType renaming supply0 ty0
+  | keepsType renaming ty0 = Renamed ty0 supply0
+  | otherwise = go renaming supply0 ty0
+  where
+    go names supply ty =
+      case ty of
+        TyVar name -> Renamed (TyVar (renameUse names name)) supply
+        TyCon {} -> Renamed ty supply
+        TyLit {} -> Renamed ty supply
+        TyApp function argument -> two names TyApp supply function argument
+        TyFun r1 r2 argument result ->
+          case go names supply r1 of
+            Renamed r1' supply1 ->
+              case go names supply1 r2 of
+                Renamed r2' supply2 -> two names (TyFun r1' r2') supply2 argument result
+        TyForAll binder body ->
+          case renameBinder names supply binder of
+            RenamedBinder binder' inner supply1 ->
+              case go inner supply1 body of
+                Renamed body' supply2 -> Renamed (TyForAll binder' body') supply2
+        TyEq left right -> two names TyEq supply left right
+    two names build supply left right =
+      case go names supply left of
+        Renamed left' supply1 ->
+          case go names supply1 right of
+            Renamed right' supply2 -> Renamed (build left' right') supply2
 
-renameCoercion :: Map Name Name -> Coercion -> FreshM Coercion
-renameCoercion renaming coercion =
+-- | Whether a rename does not change a type: the type has no binder, and
+-- no variable that the rename replaces.
+keepsType :: Map Name Name -> Type -> Bool
+keepsType renaming = go
+  where
+    go ty =
+      case ty of
+        TyVar name -> Map.notMember name renaming
+        TyCon {} -> True
+        TyLit {} -> True
+        TyApp function argument -> go function && go argument
+        TyFun r1 r2 argument result -> go r1 && go r2 && go argument && go result
+        TyForAll {} -> False
+        TyEq left right -> go left && go right
+
+renameCoercion :: Map Name Name -> Int -> Coercion -> Renamed Coercion
+renameCoercion renaming supply0 coercion =
   case coercion of
-    CoVar name -> pure (CoVar (renameUse renaming name))
-    CoRefl ty -> CoRefl <$> renameType renaming ty
-    CoSym inner -> CoSym <$> renameCoercion renaming inner
-    CoTrans left right -> CoTrans <$> renameCoercion renaming left <*> renameCoercion renaming right
-    CoApp left right -> CoApp <$> renameCoercion renaming left <*> renameCoercion renaming right
-    CoFun left right -> CoFun <$> renameCoercion renaming left <*> renameCoercion renaming right
-    CoForAll binder body -> do
-      (binder', bodyRenaming) <- renameBinder renaming binder
-      CoForAll binder' <$> renameCoercion bodyRenaming body
-    CoNth index inner -> CoNth index <$> renameCoercion renaming inner
-    CoLeft inner -> CoLeft <$> renameCoercion renaming inner
-    CoRight inner -> CoRight <$> renameCoercion renaming inner
-    CoTyConApp name inners -> CoTyConApp name <$> mapM (renameCoercion renaming) inners
-    CoAxiom name types -> CoAxiom name <$> mapM (renameType renaming) types
+    CoVar name -> Renamed (CoVar (renameUse renaming name)) supply0
+    CoRefl ty ->
+      case renameType renaming supply0 ty of
+        Renamed ty' supply -> Renamed (CoRefl ty') supply
+    CoSym inner -> one CoSym inner
+    CoTrans left right -> two CoTrans left right
+    CoApp left right -> two CoApp left right
+    CoFun left right -> two CoFun left right
+    CoForAll binder body ->
+      case renameBinder renaming supply0 binder of
+        RenamedBinder binder' inner supply1 ->
+          case renameCoercion inner supply1 body of
+            Renamed body' supply2 -> Renamed (CoForAll binder' body') supply2
+    CoNth index inner -> one (CoNth index) inner
+    CoLeft inner -> one CoLeft inner
+    CoRight inner -> one CoRight inner
+    CoTyConApp name inners ->
+      case renameEach (renameCoercion renaming) supply0 inners of
+        Renamed inners' supply -> Renamed (CoTyConApp name inners') supply
+    CoAxiom name types ->
+      case renameEach (renameType renaming) supply0 types of
+        Renamed types' supply -> Renamed (CoAxiom name types') supply
+  where
+    one build inner =
+      case renameCoercion renaming supply0 inner of
+        Renamed inner' supply -> Renamed (build inner') supply
+    two build left right =
+      case renameCoercion renaming supply0 left of
+        Renamed left' supply1 ->
+          case renameCoercion renaming supply1 right of
+            Renamed right' supply2 -> Renamed (build left' right') supply2
 
-renameLiteral :: Map Name Name -> Literal -> FreshM Literal
-renameLiteral renaming literal =
+renameLiteral :: Map Name Name -> Int -> Literal -> Renamed Literal
+renameLiteral renaming supply0 literal =
   case literal of
-    LitInt ty value -> (`LitInt` value) <$> renameType renaming ty
-    LitChar ty value -> (`LitChar` value) <$> renameType renaming ty
-    LitAddr ty value -> (`LitAddr` value) <$> renameType renaming ty
+    LitInt ty value -> typed (`LitInt` value) ty
+    LitChar ty value -> typed (`LitChar` value) ty
+    LitAddr ty value -> typed (`LitAddr` value) ty
+  where
+    typed build ty =
+      case renameType renaming supply0 ty of
+        Renamed ty' supply -> Renamed (build ty') supply
 
-renameExpr :: Map Name Name -> Expr -> FreshM Expr
-renameExpr renaming expr =
+-- | A copy of an expression with fresh binders, from the given unique on.
+renameExpr :: Map Name Name -> Int -> Expr -> Renamed Expr
+renameExpr renaming supply0 expr =
   case expr of
-    ExVar name -> pure (ExVar (renameUse renaming name))
-    ExLit literal ty -> ExLit <$> renameLiteral renaming literal <*> renameType renaming ty
-    ExApp function argument -> ExApp <$> renameExpr renaming function <*> renameExpr renaming argument
-    ExTyApp function ty -> ExTyApp <$> renameExpr renaming function <*> renameType renaming ty
-    ExLam binder body -> do
-      (binder', bodyRenaming) <- renameBinder renaming binder
-      ExLam binder' <$> renameExpr bodyRenaming body
-    ExTyLam binder body -> do
-      (binder', bodyRenaming) <- renameBinder renaming binder
-      ExTyLam binder' <$> renameExpr bodyRenaming body
-    ExLet bind body -> do
-      rhs <- renameExpr renaming (bindRhs bind)
-      (binder', bodyRenaming) <- renameBinder renaming (bindBinder bind)
-      ExLet (Bind binder' rhs) <$> renameExpr bodyRenaming body
-    ExRec binds body -> do
-      (binders, groupRenaming) <- renameBinders renaming (map bindBinder binds)
-      rhss <- mapM (renameExpr groupRenaming . bindRhs) binds
-      ExRec (zipWith Bind binders rhss) <$> renameExpr groupRenaming body
-    ExCase scrutinee binder alternatives -> do
-      scrutinee' <- renameExpr renaming scrutinee
-      (binder', caseRenaming) <- case binder of
-        Nothing -> pure (Nothing, renaming)
-        Just named -> do
-          (named', inner) <- renameBinder renaming named
-          pure (Just named', inner)
-      ExCase scrutinee' binder' <$> mapM (renameAlt caseRenaming) alternatives
-    ExAbsurd scrutinee resultType -> ExAbsurd <$> renameExpr renaming scrutinee <*> renameType renaming resultType
-    ExCast body coercion -> ExCast <$> renameExpr renaming body <*> renameCoercion renaming coercion
-    ExCoercion coercion -> ExCoercion <$> renameCoercion renaming coercion
-    ExForeignCall call types arguments -> do
+    ExVar name -> Renamed (ExVar (renameUse renaming name)) supply0
+    ExLit literal ty ->
+      case renameLiteral renaming supply0 literal of
+        Renamed literal' supply1 ->
+          case renameType renaming supply1 ty of
+            Renamed ty' supply2 -> Renamed (ExLit literal' ty') supply2
+    ExApp function argument ->
+      case renameExpr renaming supply0 function of
+        Renamed function' supply1 ->
+          case renameExpr renaming supply1 argument of
+            Renamed argument' supply2 -> Renamed (ExApp function' argument') supply2
+    ExTyApp function ty ->
+      case renameExpr renaming supply0 function of
+        Renamed function' supply1 ->
+          case renameType renaming supply1 ty of
+            Renamed ty' supply2 -> Renamed (ExTyApp function' ty') supply2
+    ExLam binder body ->
+      case renameBinder renaming supply0 binder of
+        RenamedBinder binder' inner supply1 ->
+          case renameExpr inner supply1 body of
+            Renamed body' supply2 -> Renamed (ExLam binder' body') supply2
+    ExTyLam binder body ->
+      case renameBinder renaming supply0 binder of
+        RenamedBinder binder' inner supply1 ->
+          case renameExpr inner supply1 body of
+            Renamed body' supply2 -> Renamed (ExTyLam binder' body') supply2
+    ExLet bind body ->
+      case renameExpr renaming supply0 (bindRhs bind) of
+        Renamed rhs supply1 ->
+          case renameBinder renaming supply1 (bindBinder bind) of
+            RenamedBinder binder' inner supply2 ->
+              case renameExpr inner supply2 body of
+                Renamed body' supply3 -> Renamed (ExLet (Bind binder' rhs) body') supply3
+    ExRec binds body ->
+      case renameBinders renaming supply0 (map bindBinder binds) of
+        RenamedBinders binders inner supply1 ->
+          case renameEach (renameExpr inner) supply1 (map bindRhs binds) of
+            Renamed rhss supply2 ->
+              case renameExpr inner supply2 body of
+                Renamed body' supply3 -> Renamed (ExRec (zipWith Bind binders rhss) body') supply3
+    ExCase scrutinee binder (first NE.:| rest) ->
+      case renameExpr renaming supply0 scrutinee of
+        Renamed scrutinee' supply1 ->
+          let alternatives binder' inner supply2 =
+                case renameAlt inner supply2 first of
+                  Renamed first' supply3 ->
+                    case renameEach (renameAlt inner) supply3 rest of
+                      Renamed rest' supply4 -> Renamed (ExCase scrutinee' binder' (first' NE.:| rest')) supply4
+           in case binder of
+                Nothing -> alternatives Nothing renaming supply1
+                Just named ->
+                  case renameBinder renaming supply1 named of
+                    RenamedBinder named' inner supply2 -> alternatives (Just named') inner supply2
+    ExAbsurd scrutinee resultType ->
+      case renameExpr renaming supply0 scrutinee of
+        Renamed scrutinee' supply1 ->
+          case renameType renaming supply1 resultType of
+            Renamed resultType' supply2 -> Renamed (ExAbsurd scrutinee' resultType') supply2
+    ExCast body coercion ->
+      case renameExpr renaming supply0 body of
+        Renamed body' supply1 ->
+          case renameCoercion renaming supply1 coercion of
+            Renamed coercion' supply2 -> Renamed (ExCast body' coercion') supply2
+    ExCoercion coercion ->
+      case renameCoercion renaming supply0 coercion of
+        Renamed coercion' supply -> Renamed (ExCoercion coercion') supply
+    ExForeignCall call types arguments ->
       -- The foreign type is closed. Its binders take fresh names so that
       -- no binder of the declaration repeats.
-      foreignType <- renameType Map.empty (foreignCallType call)
-      ExForeignCall call {foreignCallType = foreignType} <$> mapM (renameType renaming) types <*> mapM (renameExpr renaming) arguments
+      case renameType Map.empty supply0 (foreignCallType call) of
+        Renamed foreignType supply1 ->
+          case renameEach (renameType renaming) supply1 types of
+            Renamed types' supply2 ->
+              case renameEach (renameExpr renaming) supply2 arguments of
+                Renamed arguments' supply3 -> Renamed (ExForeignCall call {foreignCallType = foreignType} types' arguments') supply3
 
-renameAlt :: Map Name Name -> Alt -> FreshM Alt
-renameAlt renaming alternative = do
-  con <- case altCon alternative of
-    AltLit literal -> AltLit <$> renameLiteral renaming literal
-    other -> pure other
-  (typeBinders, typeRenaming) <- renameBinders renaming (altTypeBinders alternative)
-  (binders, rhsRenaming) <- renameBinders typeRenaming (altBinders alternative)
-  rhs <- renameExpr rhsRenaming (altRhs alternative)
-  pure (Alt con typeBinders binders rhs)
+renameAlt :: Map Name Name -> Int -> Alt -> Renamed Alt
+renameAlt renaming supply0 alternative =
+  case renamedCon of
+    Renamed con supply1 ->
+      case renameBinders renaming supply1 (altTypeBinders alternative) of
+        RenamedBinders typeBinders typeRenaming supply2 ->
+          case renameBinders typeRenaming supply2 (altBinders alternative) of
+            RenamedBinders binders rhsRenaming supply3 ->
+              case renameExpr rhsRenaming supply3 (altRhs alternative) of
+                Renamed rhs supply4 -> Renamed (Alt con typeBinders binders rhs) supply4
+  where
+    renamedCon =
+      case altCon alternative of
+        AltLit literal ->
+          case renameLiteral renaming supply0 literal of
+            Renamed literal' supply -> Renamed (AltLit literal') supply
+        other -> Renamed other supply0
 
 -- | Whether an expression only selects a value by safe tests: a case on a
 -- trivial unlifted value or on a safe primitive call, with literal and
