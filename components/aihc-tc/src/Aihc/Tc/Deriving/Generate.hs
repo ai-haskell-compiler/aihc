@@ -822,34 +822,23 @@ readItems gen constructors = do
     -- precedence context, because it consumes one lexeme.
     constructorParser constructor
       | null (dciFields constructor) =
-          pure (thenParse (expectConstructorName constructor) (returnParse (constructorExpr gen constructor)))
+          pure (constructorStart constructor)
       | otherwise = do
           fields <- fieldLocals gen "a" constructor
           let (precedence, parser) = constructorBody constructor fields
           pure (atPrecedence precedence parser)
 
     -- The precedence context of the alternative, and the parser inside it.
+    -- The parser reads the constructor and applies it to one field at a
+    -- time. With a function for each field, each function would hold all of
+    -- the fields before it, and the code of a record would grow with the
+    -- square of the number of fields.
     constructorBody constructor fields =
       case dciSourceForm constructor of
         RecordDataCon ->
           ( 11,
-            thenParse
-              (expectConstructorName constructor)
-              ( thenParse
-                  (expectPunc "{")
-                  (recordFields (zip (map dcfiLabel (dciFields constructor)) fields))
-              )
+            applyN gen (referenceExpr gen derivingReadRecordEnd) [foldl recordField (constructorStart constructor) (zip ("{" : repeat ",") (map dcfiLabel (dciFields constructor)))]
           )
-          where
-            recordFields pairs =
-              case pairs of
-                [] -> thenParse (expectPunc "}") result
-                (label, field) : rest ->
-                  bindParse
-                    (fieldParser label)
-                    field
-                    (if null rest then recordFields rest else thenParse (expectPunc ",") (recordFields rest))
-            result = returnParse (applyN gen (constructorExpr gen constructor) (map (localExpr gen) fields))
         InfixDataCon
           | [left, right] <- fields ->
               -- Without fixity information every infix constructor takes
@@ -863,23 +852,16 @@ readItems gen constructors = do
                       (bindParse stepReadPrec right (returnParse (applyN gen (constructorExpr gen constructor) (map (localExpr gen) fields))))
                   )
               )
-        _ ->
-          ( 10,
-            thenParse (expectConstructorName constructor) (prefixFields fields)
-          )
-          where
-            prefixFields remaining =
-              case remaining of
-                [] -> returnParse (applyN gen (constructorExpr gen constructor) (map (localExpr gen) fields))
-                field : rest -> bindParse stepReadPrec field (prefixFields rest)
-
-    -- A record field reads at the lowest precedence after its label.
-    fieldParser label =
-      case label of
-        Just text
-          | isSymbolic text -> applyN gen (referenceExpr gen derivingReadSymField) [stringExpr gen text, resetReadPrec]
-          | otherwise -> applyN gen (referenceExpr gen derivingReadField) [stringExpr gen text, resetReadPrec]
-        Nothing -> resetReadPrec
+        _ -> (10, foldl argument (constructorStart constructor) fields)
+    argument parser _ = applyN gen (referenceExpr gen derivingReadArgument) [parser, methodExpr gen "readPrec"]
+    recordField parser (punctuation, label) =
+      let text = fromMaybe "" label
+          reader = if isSymbolic text then derivingReadSymRecordField else derivingReadRecordField
+       in applyN gen (referenceExpr gen reader) [parser, stringExpr gen punctuation, stringExpr gen text, methodExpr gen "readPrec"]
+    -- The parser of the constructor name, which gives the constructor.
+    constructorStart constructor
+      | isSymbolic (dciName constructor) = thenParse (expectConstructorName constructor) (returnParse (constructorExpr gen constructor))
+      | otherwise = applyN gen (referenceExpr gen derivingReadConstructor) [stringExpr gen (dciName constructor), constructorExpr gen constructor]
 
     -- A symbolic constructor in prefix position keeps its parentheses,
     -- which lex as separate tokens.
@@ -901,7 +883,6 @@ readItems gen constructors = do
     atPrecedence precedence parser =
       applyN gen (referenceExpr gen derivingReadPrecContext) [intLiteral gen precedence, parser]
     stepReadPrec = applyN gen (referenceExpr gen derivingReadStep) [methodExpr gen "readPrec"]
-    resetReadPrec = applyN gen (referenceExpr gen derivingReadReset) [methodExpr gen "readPrec"]
     expectIdent = expectLexeme derivingLexemeIdent
     expectPunc = expectLexeme derivingLexemePunc
     expectLexeme select text =
