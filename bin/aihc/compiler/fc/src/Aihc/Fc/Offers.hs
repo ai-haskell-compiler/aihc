@@ -349,8 +349,8 @@ completeProgram offers changed program0
     primPackage = tePrimPackage (offersEnv offers)
     missingFrom = missingImports primPackage
     -- The names that the program does not have. An added declaration gives
-    -- the program one of them, and only its body can bring more. Thus each
-    -- declaration gets one walk.
+    -- the program one of them. Only the added declaration can bring more
+    -- names, so each declaration gets one walk.
     go program missing
       | Set.null missing = program
       | null private = addImportsOf (offersEnv offers) missing program
