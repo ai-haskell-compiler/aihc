@@ -1,4 +1,4 @@
-extensions: [DataKinds, GADTs, KindSignatures]
+extensions: [DataKinds, EmptyCase, GADTs, KindSignatures]
 warnings: [incomplete-patterns]
 modules:
 - |-
@@ -15,6 +15,10 @@ modules:
   h :: G Type -> Nat
   h (G1 Z) = Z
   h G2 = Z
+  data V
+  newtype N = N V
+  k :: N -> Nat
+  k x = case x of {}
 annotated:
 - |-
   module Test where

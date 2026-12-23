@@ -309,10 +309,13 @@ refuseCon facts con var model
 refineCon :: Facts -> Con -> [TcType] -> Var -> Model -> (Verdict, [Var], Model)
 refineCon facts con arguments var model =
   case conShape con of
-    ShapeData info _ ->
+    ShapeData info isNewtype ->
       let (verdict, types, typed) = instantiateDataCon facts info arguments (modelType facts model var) model
           (fields, extended) = freshVars (map Just types) typed
-          strict = [field | (field, fieldInfo) <- zip fields (dciFields info), dcfiStrict fieldInfo]
+          -- A newtype value and its field are the same value, thus an
+          -- evaluated newtype value has an evaluated field.
+          evaluated = isNewtype && varForced (varInfo var model)
+          strict = [field | (field, fieldInfo) <- zip fields (dciFields info), evaluated || dcfiStrict fieldInfo]
        in (verdict, fields, attach fields (List.foldl' (flip forceVar) extended strict))
     ShapePatSyn info -> plain (replicate (psiArity info) Nothing)
     ShapeTuple _ count ->
