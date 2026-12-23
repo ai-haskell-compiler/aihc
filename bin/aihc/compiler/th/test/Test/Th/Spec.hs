@@ -4,7 +4,8 @@
 -- surface syntax.
 module Test.Th.Spec (tests) where
 
-import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
+import Aihc.Parser (ParserConfig (..), defaultConfig)
+import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType, nameOccurrence)
@@ -1042,8 +1043,8 @@ spliceModuleTest = do
             spliceRequestDocs = \_ _ -> pure Nothing
           }
   assertEqual
-    "one closure for each splice"
-    "{-# LANGUAGE TemplateHaskell #-} module AihcSplice where import Data.List (sort) import qualified GHC.Internal.TH.Lib as AihcQuoteLibrary import qualified GHC.Internal.TH.Syntax as AihcQuoteLibrary import qualified GHC.Internal.TH.Lift as AihcQuoteLibrary import qualified Data.Maybe as AihcQuoteMaybe import qualified GHC.Err as AihcQuoteError import qualified GHC.Base as AihcQuoteBase import qualified Aihc.TH.Splice aihcSplice0 :: Aihc.TH.Splice.SpliceClosure aihcSplice0 = Aihc.TH.Splice.runExpressionSplice (a 1) aihcSplice1 :: Aihc.TH.Splice.SpliceClosure aihcSplice1 = Aihc.TH.Splice.runExpressionSplice (b) aihcSplice2 :: Aihc.TH.Splice.SpliceClosure aihcSplice2 = Aihc.TH.Splice.runDeclarationsSplice (g 2) aihcSplice3 :: Aihc.TH.Splice.SpliceClosure aihcSplice3 = Aihc.TH.Splice.runExpressionSplice (d $(Aihc.TH.Splice.locatedSplice \"Main.hs\" \"demo-0\" \"M\" 6 9 6 13 ((e)))) aihcSplice4 :: Aihc.TH.Splice.SpliceClosure aihcSplice4 = Aihc.TH.Splice.runTypeSplice (t) aihcSplice5 :: Aihc.TH.Splice.SpliceClosure aihcSplice5 = Aihc.TH.Splice.runDeclarationsSplice (h)"
+    "one closure for each splice, and the last closure runs the module finalizers"
+    "{-# LANGUAGE TemplateHaskell #-} module AihcSplice where import Data.List (sort) import qualified GHC.Internal.TH.Lib as AihcQuoteLibrary import qualified GHC.Internal.TH.Syntax as AihcQuoteLibrary import qualified GHC.Internal.TH.Lift as AihcQuoteLibrary import qualified Data.Maybe as AihcQuoteMaybe import qualified GHC.Err as AihcQuoteError import qualified GHC.Base as AihcQuoteBase import qualified Aihc.TH.Splice aihcSplice0 :: Aihc.TH.Splice.SpliceClosure aihcSplice0 = Aihc.TH.Splice.runExpressionSplice (a 1) aihcSplice1 :: Aihc.TH.Splice.SpliceClosure aihcSplice1 = Aihc.TH.Splice.runExpressionSplice (b) aihcSplice2 :: Aihc.TH.Splice.SpliceClosure aihcSplice2 = Aihc.TH.Splice.runDeclarationsSplice (g 2) aihcSplice3 :: Aihc.TH.Splice.SpliceClosure aihcSplice3 = Aihc.TH.Splice.runExpressionSplice (d $(Aihc.TH.Splice.locatedSplice \"Main.hs\" \"demo-0\" \"M\" 6 9 6 13 ((e)))) aihcSplice4 :: Aihc.TH.Splice.SpliceClosure aihcSplice4 = Aihc.TH.Splice.runTypeSplice (t) aihcSplice5 :: Aihc.TH.Splice.SpliceClosure aihcSplice5 = Aihc.TH.Splice.lastSplice (Aihc.TH.Splice.runDeclarationsSplice (h) )"
     (T.unwords (T.words (spliceModuleText request)))
 
 name :: Text -> Tree

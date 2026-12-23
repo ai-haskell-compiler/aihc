@@ -32,10 +32,10 @@ import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs
 import Aihc.Tc.Kind (closedDataKind, deferKindMetas, explicitForallNames, hasExtraConstraintsWildcard, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), implicationResiduals, solveConstraints, solveTree)
-import Aihc.Tc.Solve.Dict (DictResult (..), solveDictWithGivens)
+import Aihc.Tc.Solve.Dict (DictResult (..), couldMatchLater, reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon)
-import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassEqualities)
+import Aihc.Tc.Solve.FunDep (improveFunDeps, improveFunDepsEarly, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan,
@@ -907,7 +907,7 @@ prepareScrutinee constraints = do
   mapM_ prepare [constraint | constraint <- constraints, null (ctBranchGivens constraint)]
   givens <- getGivenPredicates
   let dictionaries = [constraint | constraint@Ct {ctPred = ClassPred {}} <- constraints]
-  improved <- if null dictionaries then pure False else improveFunDeps givens dictionaries
+  improved <- if null dictionaries then pure False else improveFunDepsEarly givens dictionaries
   -- An equality that waits for the givens of an argument, as the type of
   -- the argument @r@ of @r \\ d@ waits for the given @c@, also stays with
   -- the solver. The improvement can give @c@ its form, but a unification
@@ -1007,7 +1007,19 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   -- A stuck equality that the group cannot abstract over can have a part
   -- that it can abstract over. The parts keep fewer meta-variables
   -- monomorphic (see 'splitStuckEquality').
-  residualCts <- mapM zonkCtPred . concat =<< mapM (splitUnabstractable isFamily) solvedResiduals
+  splitResiduals <- mapM zonkCtPred . concat =<< mapM (splitUnabstractable isFamily) solvedResiduals
+  -- The monomorphism restriction does not apply to a binder with the
+  -- extra-constraints wildcard in its signature, as in GHC.
+  restrictedBinders' <- (`Set.difference` shapeKeys) <$> restrictedBinderKeys groups
+  -- The monomorphism restriction applies to the type variables of the
+  -- simplified constraints, as in GHC. The solver keeps a class wanted
+  -- whole when it cannot solve all the context of its instance. With
+  -- @instance C m => C (T i m)@, the wanted @C (T i0 m0)@ constrains only
+  -- @m0@, thus a restricted binder still generalizes @i0@.
+  residualCts <-
+    if Set.null restrictedBinders'
+      then pure splitResiduals
+      else concat <$> mapM (simplifyByInstances reductionFuel) splitResiduals
   -- An implication that is not solved goes to the enclosing scope. As in
   -- GHC, the group does not quantify a meta variable that it mentions: the
   -- enclosing scope can still fix it.
@@ -1015,9 +1027,6 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   -- The meta-variables of an enclosing scope are fixed for this group.
   -- See 'TcLevel'.
   envMetaVars <- filterM isOuterMeta (nubOrd (concatMap (predKindedMetaVars . ctPred) residualCts))
-  -- The monomorphism restriction does not apply to a binder with the
-  -- extra-constraints wildcard in its signature, as in GHC.
-  restrictedBinders' <- (`Set.difference` shapeKeys) <$> restrictedBinderKeys groups
   typeBinderInfos <- traverse (binderMetaInfo placeholders) binders
   -- Haskell 2010 rule 1 restricts a whole declaration group: when one
   -- binding of the group is a pattern binding or a binding without
@@ -1107,6 +1116,25 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
     zonkCtPred ct = do
       predicate <- zonkPred (ctPred ct)
       pure (ct {ctPred = predicate})
+    -- A chain of instance contexts is short. The limit stops a chain
+    -- that does not end.
+    reductionFuel = 20 :: Int
+    -- A given of the enclosing scope that can match the wanted after its
+    -- meta variables get types solves the wanted later. As in GHC, an
+    -- instance does not reduce such a wanted. In @f x = x < n where n =
+    -- intVal p@ with the given @K a n@, the wanted @K a0 n@ waits for
+    -- @a0 := a@. The instance @(S a, L a n) => K a n@ must not replace it
+    -- with @S a0@ and @L a0 n@.
+    simplifyByInstances fuel ct =
+      case ctPred ct of
+        ClassPred className arguments | fuel > 0, not (null (predKindedMetaVars (ctPred ct))) -> do
+          givens <- mapM zonkPred =<< getGivenPredicates
+          let waitsForGiven = or [couldMatchLater givenArguments arguments | ClassPred givenClass givenArguments <- givens, givenClass == className]
+          reduced <- if waitsForGiven then pure Nothing else reduceByInstance ct
+          case reduced of
+            Just parts -> concat <$> (mapM zonkCtPred parts >>= mapM (simplifyByInstances (fuel - 1)))
+            Nothing -> pure [ct]
+        _ -> pure [ct]
     splitUnabstractable isFamily ct =
       case ctPred ct of
         EqPred {} | not (canAbstract isFamily (ctPred ct)) -> splitStuckEquality ct
@@ -1305,7 +1333,7 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
     patternCts <-
       if null casts
         then pure solvedCts
-        else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = mempty} (simpleWanteds [ct | (_, _, ct) <- casts])
+        else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = mempty, pcScrutineeCts = []} (simpleWanteds [ct | (_, _, ct) <- casts])
     let castTypes = [(name, target) | (name, target, _) <- casts]
         bindings = [(name, fromMaybe ty (lookup name castTypes)) | (name, ty) <- patternBindings]
         escaping = [unqualifiedNameText name | (name, ty) <- bindings, escapes ty]

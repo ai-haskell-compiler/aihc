@@ -27,7 +27,8 @@ module Aihc.Native.Lir
     compileNativeItemTo,
     selectNativeItem,
     finishNativeTo,
-    initialObjectState,
+    SelectionState,
+    initialSelectionState,
     displaceSource,
     elideSlotReloadsWith,
     frameBytes,
@@ -156,8 +157,9 @@ data NativeBackend statement register error = NativeBackend
     -- statement can follow it. Without this function, the reload pass
     -- forgets all that it knows at each label.
     nbBranchTargets :: Maybe (statement -> Maybe ([Name], Bool)),
-    -- | Join adjacent statements during emission.
-    nbCombine :: statement -> statement -> Maybe statement,
+    -- | Join adjacent statements during emission, when the backend has a
+    -- pair to join.
+    nbCombine :: !(Maybe (statement -> statement -> Maybe statement)),
     nbRenderTraps :: [(Text, Int)] -> [statement],
     -- | A trampoline of one function: its local label and an unconditional
     -- branch to the trap stub with the given label. A backend whose
@@ -488,13 +490,24 @@ initialObjectState backend =
       objectFunctionTraps = Map.empty
     }
 
+-- | The state of the selection of one object.
+data SelectionState statement = SelectionState
+  { selectionObject :: !ObjectState,
+    -- | The statements of each shape of stub that the object has so far,
+    -- without the header of the function and the jump to the target.
+    selectionStubs :: !(Map StubShape [statement])
+  }
+
+initialSelectionState :: NativeBackend statement register error -> SelectionState statement
+initialSelectionState backend = SelectionState {selectionObject = initialObjectState backend, selectionStubs = Map.empty}
+
 -- | Consume each statement before selection proceeds to the next instruction.
 compileNativeTo :: (Monad m, Ord register) => Bool -> NativeBackend statement register error -> (statement -> m ()) -> m () -> Module -> m (Either error ())
 {-# INLINEABLE compileNativeTo #-}
 compileNativeTo lint backend output endFunction lirModule =
   case prepared of
     Left errors -> pure (Left (nbLintErrors backend errors))
-    Right _ -> go (initialObjectState backend) functions
+    Right _ -> go (initialSelectionState backend) functions
   where
     prepared = if lint then prepareCheckedModule wordBytes lirModule else Right (prepareModule wordBytes lirModule)
     Module items = fromRight (Module []) prepared
@@ -516,27 +529,98 @@ compileNativeTo lint backend output endFunction lirModule =
         either (pure . Left) (\next -> endFunction >> go next rest) result
 
 -- | Compile one item with the declarations available at its boundary.
-compileNativeItemTo :: (Monad m, Ord register) => NativeBackend statement register error -> (statement -> m ()) -> Map Symbol Signature -> Item -> ObjectState -> m (Either error ObjectState)
+compileNativeItemTo :: (Monad m, Ord register) => NativeBackend statement register error -> (statement -> m ()) -> Map Symbol Signature -> Item -> SelectionState statement -> m (Either error (SelectionState statement))
 {-# INLINEABLE compileNativeItemTo #-}
 compileNativeItemTo backend output signatures item state = case selectNativeItem backend signatures item state of
   Left err -> pure (Left err)
   Right (statements, next) -> mapM_ output statements >> pure (Right next)
 
--- | The statements of one item and the next object state. The selection of
+-- | The statements of one item and the next state. The selection of
 -- a function ends when the result is in weak head normal form. See
 -- 'selectFunction'.
-selectNativeItem :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Item -> ObjectState -> Either error ([statement], ObjectState)
+selectNativeItem :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Item -> SelectionState statement -> Either error ([statement], SelectionState statement)
 {-# INLINEABLE selectNativeItem #-}
 selectNativeItem backend signatures item state = case item of
-  ItemFunction function ->
-    fmap (\(statements, next) -> (statements, next {objectFunctionIndex = objectFunctionIndex state + 1})) (selectFunction backend signatures (objectFunctionIndex state) function state)
+  ItemFunction function -> selectNativeFunction backend signatures function state
   ItemData value -> Right (compileData backend value, state)
   ItemGlobal value -> Right (compileGlobal backend value, state)
   ItemInfoSources symbol -> Right (compileInfoSources backend symbol, state)
   _ -> Right ([], state)
 
-finishNativeTo :: (Monad m) => NativeBackend statement register error -> (statement -> m ()) -> ObjectState -> m (Either error ())
-finishNativeTo backend output state = case runStateT (renderTraps backend) state of
+-- | Select one function. Each shape of stub is selected one time. A later
+-- stub of the shape differs only in its name, its linkage, and its target.
+selectNativeFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Function -> SelectionState statement -> Either error ([statement], SelectionState statement)
+{-# INLINEABLE selectNativeFunction #-}
+selectNativeFunction backend signatures function (SelectionState object stubs) =
+  case stubShape signatures function of
+    Nothing -> do
+      (statements, next) <- selected
+      Right (statements, SelectionState next stubs)
+    Just (target, shape) -> case Map.lookup shape stubs of
+      Just body ->
+        -- The entry block takes one label number, and no statement names it.
+        let next = object {objectNextId = objectNextId object + 1, objectFunctionIndex = objectFunctionIndex object + 1, objectFunctionTraps = Map.empty}
+         in Right (header <> body <> [nbJump backend (SymbolName (nbSymbol backend target))], SelectionState next stubs)
+      Nothing -> do
+        (statements, next) <- selected
+        let body = List.init (drop (length header) statements)
+        Right (statements, SelectionState next (Map.insert shape body stubs))
+  where
+    header = functionHeader backend function
+    selected = do
+      (statements, next) <- selectFunction backend signatures (objectFunctionIndex object) function object
+      Right (statements, next {objectFunctionIndex = objectFunctionIndex object + 1})
+
+-- | What the selection reads of a stub. A number stands for each value, in
+-- the order of the definitions.
+data StubShape = StubShape
+  { -- | The types of the parameters.
+    _stubParameters :: ![Type],
+    -- | The loads. The number of the base is beside each address, and the
+    -- base in the address is null.
+    _stubLoads :: ![StubLoad],
+    -- | The arguments of the tail call.
+    _stubArguments :: ![Int],
+    -- | The values in the order of their names. The register allocator uses
+    -- this order when it has no other reason to prefer a value.
+    _stubNameOrder :: ![Int]
+  }
+  deriving (Eq, Ord)
+
+data StubLoad = StubLoad !Int !Type !Address !Alignment
+  deriving (Eq, Ord)
+
+-- | The target and the shape of a stub: a function that only loads values and
+-- gives them to one direct tail call. Almost half of the functions of a
+-- module are such entries of closures and frames, and they have few shapes.
+stubShape :: Map Symbol Signature -> Function -> Maybe (Symbol, StubShape)
+stubShape signatures function
+  | [block] <- functionBlocks function,
+    TailCall target arguments <- blockTerminator block,
+    functionConvention function == AihcConvention,
+    null (functionResults function),
+    null (blockParameters block),
+    -- The register allocator gives another weight to a cold block, and the
+    -- shape does not contain this property.
+    not (blockCold block),
+    maybe True ((== AihcConvention) . signatureConvention) (Map.lookup target signatures) =
+      let parameters = functionParameters function
+          number numbers operand = case operand of
+            OperandVar var -> Map.lookup var numbers
+            OperandLiteral _ -> Nothing
+          go !numbers loads [] = do
+            passed <- mapM (number numbers) arguments
+            Just (target, StubShape (map snd parameters) (reverse loads) passed (Map.elems numbers))
+          go !numbers loads (instruction : rest) = case instruction of
+            Instruction [result] (Load ty address alignment) -> do
+              base <- number numbers (addressBase address)
+              go (Map.insert result (Map.size numbers) numbers) (StubLoad base ty address {addressBase = OperandLiteral LitNull} alignment : loads) rest
+            _ -> Nothing
+       in go (Map.fromList (zip (map fst parameters) [0 ..])) [] (blockInstructions block)
+  | otherwise = Nothing
+
+finishNativeTo :: (Monad m) => NativeBackend statement register error -> (statement -> m ()) -> SelectionState statement -> m (Either error ())
+finishNativeTo backend output state = case runStateT (renderTraps backend) (selectionObject state) of
   Left err -> pure (Left err)
   Right (statements, _) -> mapM_ output statements >> pure (Right ())
 
@@ -708,69 +792,99 @@ selectFunction backend signatures index input state =
 -- value that its register already holds goes away. A statement that the
 -- backend can combine with the statement before it becomes part of it.
 releaseStatements :: NativeBackend statement register error -> [statement] -> [statement]
-releaseStatements backend statements = go IntMap.empty Nothing statements
+releaseStatements backend statements = maybe id combineAdjacent (nbCombine backend) (release segments (segmentStates (isJust (nbBranchTargets backend)) segments))
   where
-    known = maybe Map.empty (\targets -> labelSlots backend targets statements) (nbBranchTargets backend)
-    -- A label keeps what is true on each path to it.
-    effect held statement = case nbLabelName backend statement of
-      Just name | Just state <- Map.lookup name known -> (True, state)
-      _ -> slotStep held (nbAsCode backend statement)
-    go _ pending [] = maybe [] pure pending
-    go held pending (statement : rest) =
-      let (keep, next) = effect held statement
-       in next `seq`
-            if not keep
-              then go next pending rest
-              else case pending of
-                Nothing -> go next (Just statement) rest
-                Just previous -> case nbCombine backend previous statement of
-                  Just combined -> go next (Just combined) rest
-                  Nothing -> previous : go next (Just statement) rest
+    segments = splitSegments backend statements
+    release (Segment _ label steps : rest) (held : states) = maybe id (:) label (keepSteps held steps (release rest states))
+    release _ _ = []
+    keepSteps held steps after = case steps of
+      [] -> after
+      Step statement effect _ _ : rest ->
+        let SlotStep keep next = slotStep held effect
+         in if keep then statement : keepSteps next rest after else keepSteps next rest after
 
--- | What the reload pass knows at each local label of one function: what
--- is true on every path to the label. A path is the fall-through from the
--- statement before the label, or a branch to it. The walk starts with
--- nothing known for a label that only later branches go to, and repeats
--- until the result does not change. A label that the walk does not settle
--- on, and a label with no known path, gets nothing.
-labelSlots :: NativeBackend statement register error -> (statement -> Maybe ([Name], Bool)) -> [statement] -> Map Name (IntMap.IntMap Source)
-labelSlots backend targets statements
-  -- The walk keeps a state only for a local label, so a function with no
-  -- local label needs no walk.
-  | Set.null local = Map.empty
-  | otherwise = settle (8 :: Int) Map.empty
+-- | Join each statement with the statement before it when the function can.
+combineAdjacent :: (statement -> statement -> Maybe statement) -> [statement] -> [statement]
+combineAdjacent combine statements = case statements of
+  [] -> []
+  first : rest -> go first rest
   where
-    local = Set.fromList [name | statement <- statements, Just name@LocalName {} <- [nbLabelName backend statement]]
-    settle budget incoming
-      | budget <= 0 = Map.empty
+    go previous [] = [previous]
+    go previous (statement : rest) = case combine previous statement of
+      Just combined -> go combined rest
+      Nothing -> previous : go statement rest
+
+-- | A local label with the statements up to the next local label. The first
+-- segment of a function has no label, and its number is -1.
+data Segment statement = Segment !Int !(Maybe statement) ![Step statement]
+
+-- | A statement, what it does to the registers and the slots, the numbers of
+-- the local labels it can branch to, and whether the next statement can
+-- follow it.
+data Step statement = Step !statement !(Maybe SlotEffect) ![Int] !Bool
+
+splitSegments :: NativeBackend statement register error -> [statement] -> [Segment statement]
+splitSegments backend = go (-1) Nothing []
+  where
+    -- The steps of the open segment are in reverse order.
+    go number label steps statements = case statements of
+      [] -> [Segment number label (reverse steps)]
+      statement : rest -> case nbLabelName backend statement of
+        Just (LocalName number' _) -> Segment number label (reverse steps) : go number' (Just statement) [] rest
+        _ -> let !current = step statement in go number label (current : steps) rest
+    step statement = case nbBranchTargets backend >>= ($ statement) of
+      Just (names, continues) -> Step statement (nbAsCode backend statement) [number | LocalName number _ <- names] continues
+      Nothing -> Step statement (nbAsCode backend statement) [] True
+
+-- | What the reload pass knows at the start of each segment: what is true on
+-- every path to its label. A path is the fall-through from the statement
+-- before the label, or a branch to it. The walk starts with nothing known
+-- for a label that only later branches go to, and repeats until the result
+-- does not change. When the walk does not settle, or when the backend does
+-- not give the targets of its branches, a label gets nothing.
+--
+-- The result of a segment depends only on the state at its start. Thus a
+-- walk computes a segment again only if that state is not the state of the
+-- last walk.
+segmentStates :: Bool -> [Segment statement] -> [Held]
+segmentStates followsBranches segments
+  | not followsBranches = nothingKnown
+  | [_] <- segments = nothingKnown
+  | otherwise = settle (8 :: Int) IntMap.empty (map (const Nothing) segments)
+  where
+    nothingKnown = map (const IntMap.empty) segments
+    settle budget incoming before
+      | budget <= 0 = nothingKnown
       | otherwise =
-          let (states, incoming') = walk incoming
-           in if incoming' == incoming then states else settle (budget - 1) incoming'
-    -- One walk: the state at each label from the branches of the last walk,
-    -- and the branches of this walk.
-    walk incoming = loop (Just IntMap.empty) Map.empty Map.empty statements
+          let walked = walk incoming (Just IntMap.empty) segments before
+              incoming' = IntMap.unionsWith meet [branches | Walked _ branches _ <- walked]
+           in if incoming' == incoming then [start | Walked start _ _ <- walked] else settle (budget - 1) incoming' (map Just walked)
+    walk incoming current (Segment number _ steps : rest) (last' : before) =
+      let start = case (current, IntMap.lookup number incoming) of
+            (Just here, Just there) -> meet here there
+            (Just here, Nothing) -> here
+            (Nothing, Just there) -> there
+            (Nothing, Nothing) -> IntMap.empty
+          walked = case last' of
+            Just same@(Walked start' _ _) | start' == start -> same
+            _ -> walkSegment start steps
+          Walked _ _ end = walked
+       in walked : walk incoming end rest before
+    walk _ _ _ _ = []
+    walkSegment start = go IntMap.empty start
       where
-        loop _ states branches [] = (states, branches)
-        loop current states branches (statement : rest) =
-          case nbLabelName backend statement of
-            Just name
-              | Set.member name local ->
-                  let state = case (current, Map.lookup name incoming) of
-                        (Just here, Just there) -> meet here there
-                        (Just here, Nothing) -> here
-                        (Nothing, Just there) -> there
-                        (Nothing, Nothing) -> IntMap.empty
-                   in loop (Just state) (Map.insert name state states) branches rest
-            _ -> case current of
-              Nothing -> loop Nothing states branches rest
-              Just held ->
-                let (_, next) = slotStep held (nbAsCode backend statement)
-                 in case targets statement of
-                      Just (names, continues) ->
-                        let branches' = foldr (\name -> Map.insertWith meet name held) branches [name | name <- names, Set.member name local]
-                         in loop (if continues then Just next else Nothing) states branches' rest
-                      Nothing -> loop (Just next) states branches rest
+        go branches held steps = case steps of
+          [] -> Walked start branches (Just held)
+          Step _ effect targets continues : rest ->
+            let branches' = foldr (\target -> IntMap.insertWith meet target held) branches targets
+                SlotStep _ next = slotStep held effect
+             in if continues then go branches' next rest else Walked start branches' Nothing
     meet = IntMap.mergeWithKey (\_ left right -> if left == right then Just left else Nothing) (const IntMap.empty) (const IntMap.empty)
+
+-- | The result of the walk of one segment: the state at its start, the
+-- states that its branches give to their labels, and the state at its end
+-- when the next segment can follow it.
+data Walked = Walked !Held !(IntMap.IntMap Held) !(Maybe Held)
 
 -- | Put the result of the last instruction of a block in the register of
 -- the block parameter that a jump gives it to, when nothing else reads the
@@ -1039,11 +1153,15 @@ prepareFunction backend signatures index functionReads function = do
   prologue <- functionPrologue backend ctx
   pure
     ( ctx,
-      [nbSection backend TextSection, nbAlign backend (nbCodeAlign backend)]
-        <> [nbGlobal backend symbol | functionLinkage function == Export]
-        <> [nbLabel backend (SymbolName symbol)]
-        <> prologue
+      functionHeader backend function <> prologue
     )
+
+-- | The statements before the prologue of a function.
+functionHeader :: NativeBackend statement register error -> Function -> [statement]
+functionHeader backend function =
+  [nbSection backend TextSection, nbAlign backend (nbCodeAlign backend)]
+    <> [nbGlobal backend symbol | functionLinkage function == Export]
+    <> [nbLabel backend (SymbolName symbol)]
   where
     symbol = nbSymbol backend (functionName function)
 
@@ -1054,27 +1172,40 @@ elideSlotReloadsWith asCode = go IntMap.empty
   where
     go _ [] = []
     go held (statement : rest) =
-      let (keep, next) = slotStep held (asCode statement)
+      let SlotStep keep next = slotStep held (asCode statement)
        in if keep then statement : go next rest else go next rest
 
-slotStep :: IntMap.IntMap Source -> Maybe SlotEffect -> (Bool, IntMap.IntMap Source)
+-- | Where the contents of each register last came from.
+type Held = IntMap.IntMap Source
+
+-- | Whether the output keeps a statement, and the state after it.
+data SlotStep = SlotStep !Bool !Held
+
+slotStep :: Held -> Maybe SlotEffect -> SlotStep
 slotStep held effect = case effect of
-  Nothing -> (True, IntMap.empty)
-  Just Forgets -> (True, IntMap.empty)
+  Nothing -> SlotStep True IntMap.empty
+  Just Forgets -> SlotStep True IntMap.empty
   Just (LoadsSlot register offset) -> reads' register (FromSlot offset)
   Just (MovesRegister destination source)
-    | IntMap.lookup source held == Just (FromRegister destination) -> (False, held)
+    | IntMap.lookup source held == Just (FromRegister destination) -> SlotStep False held
     | otherwise -> reads' destination (FromRegister source)
   Just (StoresSlot register offset)
-    | IntMap.lookup register held == Just (FromSlot offset) -> (False, held)
-    | otherwise -> (True, IntMap.insert register (FromSlot offset) (IntMap.filter (/= FromSlot offset) held))
-  Just (WritesSlot offset) -> (True, IntMap.filter (/= FromSlot offset) held)
-  Just (Writes registers) -> (True, foldr invalidate held registers)
+    | IntMap.lookup register held == Just (FromSlot offset) -> SlotStep False held
+    | otherwise -> SlotStep True (IntMap.insert register (FromSlot offset) (forgetSource (FromSlot offset) held))
+  Just (WritesSlot offset) -> SlotStep True (forgetSource (FromSlot offset) held)
+  Just (Writes registers) -> SlotStep True (foldr invalidate held registers)
   where
     reads' register source
-      | IntMap.lookup register held == Just source = (False, held)
-      | otherwise = (True, IntMap.insert register source (invalidate register held))
-    invalidate register = IntMap.filter (/= FromRegister register) . IntMap.delete register
+      | IntMap.lookup register held == Just source = SlotStep False held
+      | otherwise = SlotStep True (IntMap.insert register source (invalidate register held))
+    invalidate register = forgetSource (FromRegister register) . IntMap.delete register
+
+-- | Remove the registers whose contents came from a source. Most of the time
+-- there is no such register, and the state stays as it is.
+forgetSource :: Source -> Held -> Held
+forgetSource source held
+  | IntMap.foldr (\other found -> other == source || found) False held = IntMap.filter (/= source) held
+  | otherwise = held
 
 functionLayout :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Function -> NativeM error (Layout register)
 functionLayout backend signatures function = do

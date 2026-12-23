@@ -50,8 +50,8 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints)
-import Aihc.Tc.Solve.Dict (matchInstanceKinds)
-import Aihc.Tc.Solve.Family (reducePredFamilies)
+import Aihc.Tc.Solve.Dict (matchInstanceKinds, typeLitClassSort)
+import Aihc.Tc.Solve.Family (reclassifyIrreduciblePred, reducePredFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
@@ -64,6 +64,7 @@ import Aihc.Tc.Syntax
     StandaloneDerivingDecl (..),
   )
 import Aihc.Tc.Types
+import Aihc.Tc.Wiring (TcWiring)
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, when)
@@ -630,11 +631,15 @@ simplifyPredicates kinds environment owner = foldM step (Right [])
 -- for.
 simplifyPredicate :: TcKinds -> DerivingEnv -> TcDerivingPlan -> Pred -> TcM (Either Pred [Pred])
 simplifyPredicate kinds environment owner rawPredicate = do
-  predicate <- reducePredFamilies (forwardPredFamilies (derivingEnvForwarded environment) rawPredicate)
-  simplifyReducedPredicate kinds environment owner predicate
+  reduced <- reducePredFamilies (forwardPredFamilies (derivingEnvForwarded environment) rawPredicate)
+  -- A constraint with a family head can reduce to a class predicate, as
+  -- @VecElem V a@ with @type VecElem V = None@ reduces to @None a@.
+  predicate <- reclassifyIrreduciblePred reduced
+  wiring <- getWiring
+  simplifyReducedPredicate wiring kinds environment owner predicate
 
-simplifyReducedPredicate :: TcKinds -> DerivingEnv -> TcDerivingPlan -> Pred -> TcM (Either Pred [Pred])
-simplifyReducedPredicate kinds environment owner predicate
+simplifyReducedPredicate :: TcWiring -> TcKinds -> DerivingEnv -> TcDerivingPlan -> Pred -> TcM (Either Pred [Pred])
+simplifyReducedPredicate wiring kinds environment owner predicate
   | isBareVariablePredicate (tcDerivingTyVars owner) predicate = pure (Right [predicate])
   -- A quantified obligation, such as the superclass of @Eq1@, is
   -- simplified under its binders, as GHC does. The residue that mentions
@@ -668,7 +673,8 @@ simplifyReducedPredicate kinds environment owner predicate
   -- that the 'Datatype' instance of Generic metadata needs. No instance
   -- head matches it.
   | ClassPred classTyCon [TcTyLit literal] <- predicate,
-    isKnownLiteral (tyConName classTyCon) literal =
+    Just matchesSort <- typeLitClassSort wiring classTyCon,
+    matchesSort literal =
       pure (Right [])
   | ClassPred typeableTyCon _ <- predicate,
     Just arguments <- typeableArguments predicate =
@@ -767,16 +773,6 @@ improveContextVariables instanceInfo substitution
     unbound = [variable | variable <- iiTyVars instanceInfo, tvUnique variable `Map.notMember` substitution, any ((variable `elem`) . predTyVars) (iiContext instanceInfo)]
     -- Each round can determine a variable that the next round needs.
     improvementRounds = length unbound + 1
-
--- | Whether the solver gives the class for the literal, as it does for
--- @KnownNat 3@, @KnownSymbol "name"@, and @KnownChar 'c'@.
-isKnownLiteral :: Text -> TyLit -> Bool
-isKnownLiteral className literal =
-  case (className, literal) of
-    ("KnownNat", TyLitNat _) -> True
-    ("KnownSymbol", TyLitSymbol _) -> True
-    ("KnownChar", TyLitChar _) -> True
-    _ -> False
 
 -- | The first alternative that succeeds, trying them in order.
 firstSuccessful :: (Monad m) => [m (Either error value)] -> m (Maybe value)

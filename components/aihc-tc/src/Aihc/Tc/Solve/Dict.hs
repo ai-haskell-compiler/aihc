@@ -8,6 +8,7 @@
 -- declarations.
 module Aihc.Tc.Solve.Dict
   ( solveDict,
+    couldMatchLater,
     solveDictWithGivens,
     DictResult (..),
     callStackOrigin,
@@ -18,6 +19,7 @@ module Aihc.Tc.Solve.Dict
     classFieldTypes,
     mostSpecificInstances,
     matchInstanceKinds,
+    typeLitClassSort,
   )
 where
 
@@ -25,19 +27,19 @@ import Aihc.Parser.Syntax (pattern SourceSpan)
 import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), fieldOnlyName, fieldSelectorName)
 import Aihc.Tc.Annotations (renderPred, renderTcType)
 import Aihc.Tc.Constraint
-import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), InstanceInfo (..), TyConInfo (..), classFieldTypes, superClassPred)
+import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind (..), TypeableTyCon (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
-import Aihc.Tc.Monad (TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
+import Aihc.Tc.Monad (TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getDataFamilyInstances, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
-import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassClosure)
+import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassClosure, superClassFuel)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchKinds)
 import Aihc.Tc.Types
@@ -377,10 +379,12 @@ solveNormalizedDictWith kindContext visited givens ct
     -- The kinds of type variables count too, as in 'kindMentionsMeta'.
     mentionsAnyMeta predicate = kindMentionsMeta (TcQualTy [predicate] TcArrowTy)
 
-    solveClass className args' givens' = do
+    solveClass className rawArgs givens' = do
+      args' <- improveUnsatisfiable className rawArgs givens'
       coercibleClass <- isCoercibleClass className
       withDictClass <- (className ==) <$> wiredTyConIdentity tcWiringWithDictTyCon
       hasFieldClass <- (`isHasFieldClass` className) <$> getWiring
+      literalSort <- (`typeLitClassSort` className) <$> getWiring
       givenEvidence <- givenDict (ctPred ct : visited) givens' className args'
       case givenEvidence of
         Just evidence -> do
@@ -414,9 +418,7 @@ solveNormalizedDictWith kindContext visited givens ct
               case result of
                 DictSolved -> pure DictSolved
                 DictStuck _ -> tryTypeable className ty
-            ("KnownNat", [ty]) -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' "KnownNat" isNatLiteral ty
-            ("KnownSymbol", [ty]) -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' "KnownSymbol" isSymbolLiteral ty
-            ("KnownChar", [ty]) -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' "KnownChar" isCharLiteral ty
+            (_, [ty]) | Just matchesSort <- literalSort -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' matchesSort ty
             ("HasField", _)
               | hasFieldClass -> do
                   solved <- solveHasField ct className args'
@@ -486,6 +488,22 @@ solveNormalizedDictWith kindContext visited givens ct
         Nothing -> pure (DictStuck ct)
 
     classArguments info arguments = Map.fromList (zip (map tvUnique (ciTyVars info)) arguments)
+
+    -- A wanted @Unsatisfiable msg@ with an unknown message, as the call
+    -- @unsatisfiable@ gives, takes the message of the innermost given of
+    -- the class. GHC solves each wanted in the scope of such a given.
+    improveUnsatisfiable className args zonkedGivens = do
+      unsatisfiableClass <- (`isUnsatisfiableClass` className) <$> getWiring
+      case args of
+        [message@TcMetaTv {}] | unsatisfiableClass -> do
+          outerGivens <- mapM zonkGivenPred =<< getGivenPredicates
+          closure <- superClassClosure (outerGivens <> zonkedGivens)
+          case reverse [given | ClassPred givenClass [given] <- closure, givenClass == className] of
+            given : _ -> do
+              deferred <- unifyDeferring (ctLoc ct) (ctOrigin ct) message given
+              if null deferred then mapM zonkType args else pure args
+            [] -> pure args
+        _ -> pure args
 
     givenDict visited' zonkedGivens className args =
       firstGivenOrSuperclass visited' (ClassPred className args) zonkedGivens
@@ -628,10 +646,10 @@ solveNormalizedDictWith kindContext visited givens ct
           equalities <- allGivenEqualities givens''
           outside <- tyVarOccursOutsideFamilies
           let rules = concatMap (variableRewrite outside) equalities
-          if null rules then pure Nothing else searchStuck rules stuck
+          if null rules then pure Nothing else searchStuck rules [(0 :: Int, constraint, evidence) | (constraint, evidence) <- stuck]
       where
         searchStuck _ [] = pure Nothing
-        searchStuck rules ((constraint, evidence) : rest) = do
+        searchStuck rules ((depth, constraint, evidence) : rest) = do
           let (rewritten, proof) = rewriteWithRules kindContext rules constraint
           if sameType rewritten constraint
             then searchStuck rules rest
@@ -642,7 +660,25 @@ solveNormalizedDictWith kindContext visited givens ct
                 if samePredicate normalized target
                   then pure (Just castEvidence)
                   else superclassEvidence [] visited' target castEvidence normalized
-              maybe (searchStuck rules rest) (pure . Just) found
+              case found of
+                Just _ -> pure found
+                Nothing -> do
+                  -- The reduced constraint can have stuck superclasses of
+                  -- its own, and a different given equality can rewrite
+                  -- them. In @hcpure@ of @nthese@, two matches give @xs ~
+                  -- (y ': ys)@ and @ys ~ (z ': zs)@. The superclass @AllF c
+                  -- xs@ of the given @All c xs@ reduces to @(c y, All c
+                  -- ys)@ after the first rewrite. The superclass @AllF c
+                  -- ys@ of its component reduces to @(c z, All c zs)@ only
+                  -- after the second rewrite. A rule can put a family of
+                  -- its variable in the result, as @ys ~ (Head ys ': Tail
+                  -- ys)@ does. Thus the search has the fuel of the
+                  -- superclass search.
+                  deeper <-
+                    if depth + 1 >= superClassFuel
+                      then pure []
+                      else stuckGivenConstraints [] (normalized, castEvidence)
+                  searchStuck rules (rest <> [(depth + 1, next, nextEvidence) | (next, nextEvidence) <- deeper])
         variableRewrite outside (left, right, proof) =
           case (left, right) of
             (TcTyVar tyVar, _) | not (outside tyVar right) -> [(left, right, proof)]
@@ -729,8 +765,10 @@ solveNormalizedDictWith kindContext visited givens ct
             Just evidence -> pure (Just evidence)
             Nothing -> firstGivenOrSuperclassAsWritten visited' target rest
 
-    -- The search does not enter a class again, so that a cycle of
-    -- superclasses ends. A constraint tuple is the exception: its
+    -- The search enters a class at most 'superClassFuel' times in one
+    -- chain, as GHC does, so that a cycle of superclasses ends. In @class
+    -- (IsMany a b, Is b a) => Is a b@, the given @Is a b@ gives @Is b a@,
+    -- and that gives @IsMany b a@. A constraint tuple is the exception: its
     -- superclasses are its arguments, which are smaller. A nested tuple, as
     -- the reduct @(Member A r, (Member B r, ()))@ of the @Members@ family of
     -- polysemy, gives each of its components.
@@ -739,7 +777,7 @@ solveNormalizedDictWith kindContext visited givens ct
         ClassPred sourceClass _ -> do
           kinds <- getKinds
           let tuple = isConstraintTupleTyCon kinds sourceClass
-          if sourceClass `elem` classVisited && not tuple
+          if length (filter (== sourceClass) classVisited) >= superClassFuel && not tuple
             then pure Nothing
             else whenSuperClassCanGive sourceClass target $ do
               found <- normalizedSuperClasses sourcePredicate
@@ -778,7 +816,7 @@ solveNormalizedDictWith kindContext visited givens ct
     rewrittenSuperclassEvidence classVisited solveVisited rules target sourceEvidence sourcePredicate =
       case sourcePredicate of
         ClassPred sourceClass _
-          | sourceClass `elem` classVisited -> pure Nothing
+          | length (filter (== sourceClass) classVisited) >= superClassFuel -> pure Nothing
           | otherwise -> whenSuperClassCanGive sourceClass target $ do
               found <- normalizedSuperClasses sourcePredicate
               case found of
@@ -1126,8 +1164,8 @@ solveNormalizedDictWith kindContext visited givens ct
         TcQualTy _ body -> mentionsFamily isFamily body
         _ -> False
 
-    tryTypeLitOrGivens visited' zonkedGivens className args classNameText matchesSort ty = do
-      result <- tryTypeLit classNameText matchesSort ty
+    tryTypeLitOrGivens visited' zonkedGivens className args matchesSort ty = do
+      result <- tryTypeLit className matchesSort ty
       case result of
         DictSolved -> pure DictSolved
         DictStuck _ -> solveThroughGivenEqualities visited' zonkedGivens className args
@@ -1136,12 +1174,12 @@ solveNormalizedDictWith kindContext visited givens ct
     -- is a literal of the matching sort. The dictionary carries the
     -- literal's value, which the desugarer builds; nothing here needs the
     -- class declaration beyond where it comes from.
-    tryTypeLit classNameText matchesSort ty = do
+    tryTypeLit className matchesSort ty = do
       zonked <- zonkType ty
       case zonked of
         TcTyLit literal
           | matchesSort literal -> do
-              classOrigin <- maybe Nothing ciOrigin <$> lookupClassByName classNameText
+              classOrigin <- maybe Nothing ciOrigin <$> lookupClass className
               bindEvidence (ctEvVar ct) (EvTypeLit classOrigin zonked literal)
               pure DictSolved
         _ -> pure (DictStuck ct)
@@ -1156,10 +1194,13 @@ solveNormalizedDictWith kindContext visited givens ct
             ]
       case [(className, helper) | (constructor, className, helper) <- literalClasses, sameType kind (TcTyCon constructor [])] of
         (className, helper) : _ -> do
+          wiring <- getWiring
           info <- lookupClassByName className
           evidence <- case info of
-            Just classInfo -> solveSubPred [ctPred ct] (ClassPred (ciTyCon classInfo) [ty])
-            Nothing -> pure Nothing
+            -- A class of the same name from a different module is not the
+            -- class of the literals.
+            Just classInfo | isJust (typeLitClassSort wiring (ciTyCon classInfo)) -> solveSubPred [ctPred ct] (ClassPred (ciTyCon classInfo) [ty])
+            _ -> pure Nothing
           case evidence of
             Just singleton -> do
               origin <- maybe Nothing ciOrigin <$> lookupClassByName "Typeable"
@@ -1622,8 +1663,12 @@ givenRewriteRuleSets givens = do
   oriented <- mapM orient equalities
   let familyRules = concat [rules | (rules, _, _) <- oriented]
       variableRules = concat [rules | (_, rules, _) <- oriented]
+      -- A renaming can change the kind of its variable too. With @m ~~
+      -- m1@ for @m :: Method t@ and @m1 :: Method 'Request@, the rewrite of
+      -- @TMessage \@t m@ to @TMessage \@'Request m1@ needs the rule of @t@
+      -- (see 'kindRules').
       renamingRules =
-        [ renamedFamilyRules renaming <> familyRules <> renaming
+        [ renamedFamilyRules renaming <> familyRules <> renaming <> concatMap (kindRules variableRules) renaming
         | renaming <- variableRenamings (concat [pairs | (_, _, pairs) <- oriented])
         ]
       renamedFamilyRules renaming =
@@ -1988,6 +2033,25 @@ isDefaultedImplicitParam predicate =
 --
 -- An unsolved call-stack parameter is not an error. It gets the empty call
 -- stack, as in GHC.
+-- | The sort of literal that a class of the type-level literals takes:
+-- @KnownNat@, @KnownSymbol@ or @KnownChar@ of the wiring. The result is
+-- 'Nothing' for each other class.
+--
+-- The module, name, namespace, and arity identify the class, as for
+-- 'isHasFieldClass'. A user class with the name @KnownNat@ in a different
+-- module is not this class. Its instances solve its wanteds.
+typeLitClassSort :: TcWiring -> TyCon -> Maybe (TyLit -> Bool)
+typeLitClassSort wiring tyCon
+  | tyConModuleName tyCon `elem` tcWiringTypeLitClassModules wiring,
+    tyConNamespace tyCon == ResolutionNamespaceType,
+    tyConArity tyCon == 1 =
+      case tyConName tyCon of
+        "KnownNat" -> Just isNatLiteral
+        "KnownSymbol" -> Just isSymbolLiteral
+        "KnownChar" -> Just isCharLiteral
+        _ -> Nothing
+  | otherwise = Nothing
+
 isNatLiteral :: TyLit -> Bool
 isNatLiteral literal = case literal of
   TyLitNat {} -> True
@@ -2015,6 +2079,14 @@ isHasFieldClass wiring tyCon =
     && tyConNamespace tyCon == ResolutionNamespaceType
     && tyConArity tyCon == 3
 
+-- | True for the class @Unsatisfiable@ of the wiring. See 'isHasFieldClass'
+-- for the rule that identifies it.
+isUnsatisfiableClass :: TcWiring -> TyCon -> Bool
+isUnsatisfiableClass wiring tyCon =
+  (tyConModuleName tyCon, tyConName tyCon) == tcWiringUnsatisfiableClass wiring
+    && tyConNamespace tyCon == ResolutionNamespaceType
+    && tyConArity tyCon == 1
+
 -- | Solve @HasField x r a@ for a field of a record type, as GHC does.
 --
 -- The label @x@ must be a symbol literal, and @r@ must be a data type with
@@ -2030,7 +2102,26 @@ solveHasField ct className args =
       recordTy' <- zonkType recordTy
       field <-
         case collectTypeApplications recordTy' of
-          (TcTyCon recordTyCon _, _) -> (>>= recordField label recordTy') <$> lookupDataType recordTyCon
+          (TcTyCon recordTyCon _, _) -> do
+            ordinary <- (>>= recordField label recordTy') <$> lookupDataType recordTyCon
+            case ordinary of
+              Just _ -> pure ordinary
+              Nothing -> do
+                -- An application of a data family is a record type when
+                -- one instance of the family matches it. The constructors
+                -- of that instance give the field.
+                kinds <- getKinds
+                instances <- getDataFamilyInstances
+                let fields =
+                      [ field
+                      | info <- instances,
+                        TcTyCon familyTyCon _ <- [dfiiFamilyType info],
+                        familyTyCon == recordTyCon,
+                        Just field <- [recordField label recordTy' (DataTypeInfo (dfiiFamilyName info) (dfiiRepresentationTyCon info) (dfiiTyVars info) (typeKind kinds) DataTyCon (dfiiConstructors info) [] Nothing False)]
+                      ]
+                pure $ case fields of
+                  [field] -> Just field
+                  _ -> Nothing
           _ -> pure Nothing
       visible <- case field of
         Just (_, _, selectors) -> or <$> mapM isTermVisible selectors

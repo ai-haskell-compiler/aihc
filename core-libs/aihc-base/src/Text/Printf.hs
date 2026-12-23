@@ -41,6 +41,7 @@ import GHC.Float qualified as Float (FFFormat (..), formatRealFloat)
 import GHC.Int (Int16, Int32, Int64, Int8)
 import GHC.Word (Word16, Word32, Word64, Word8)
 import Numeric (showIntAtBase)
+import Numeric.Natural (Natural)
 import System.IO (Handle, hPutStr, putStr)
 import Prelude
   ( Bool (..),
@@ -177,6 +178,9 @@ instance PrintfArg Word64 where
 
 instance PrintfArg Integer where
   formatArg = formatInteger
+
+instance PrintfArg Natural where
+  formatArg = formatInteger . toInteger
 
 instance PrintfArg Float where
   formatArg = formatRealFloat

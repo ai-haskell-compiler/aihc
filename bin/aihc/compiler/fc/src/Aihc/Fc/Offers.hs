@@ -338,26 +338,33 @@ expandDictionariesWith dictionary = substitute
 -- outside that module can name such a value, so the program gets its own
 -- declaration of it, as it does from a graft. See
 -- 'Aihc.Fc.Interface.stripInterfaces'.
-completeProgram :: Offers -> Program -> Program
-completeProgram offers program0
+--
+-- The predicate selects the declarations that the pass changed. See
+-- 'missingImports'.
+completeProgram :: Offers -> (Decl -> Bool) -> Program -> Program
+completeProgram offers changed program0
   | offersNull offers = program0
-  | otherwise = go program0
+  | otherwise = go program0 (filter changed (programDecls program0))
   where
     primPackage = tePrimPackage (offersEnv offers)
-    go program
+    -- The declarations that can name a missing value: those that the pass
+    -- changed, and those that this function added.
+    go program candidates
       | Set.null missing = program
       | null private = addImportsOf (offersEnv offers) missing program
       | otherwise =
           go
             program
-              { programDecls = programDecls program <> map (DeclVal . offeredDecl) private,
+              { programDecls = programDecls program <> added,
                 programLocations =
                   Map.union
                     (programLocations program)
                     (Map.fromList [(valName (offeredDecl value), location) | value <- private, Just location <- [offeredLocation value]])
               }
+            (candidates <> added)
       where
-        missing = missingImports primPackage program
+        added = map (DeclVal . offeredDecl) private
+        missing = missingImports primPackage program candidates
         private =
           [ value
           | name <- Set.toList missing,

@@ -10,6 +10,9 @@
 module Aihc.Th.Request
   ( Request (..),
     RequestName (..),
+    ForeignSourceLanguage (..),
+    foreignLanguageConstructor,
+    foreignLanguageFromConstructor,
     requestFromTree,
     requestName,
     globalNameTree,
@@ -52,6 +55,9 @@ data Request
     RequestReifyModule !Text !Text
   | -- | Give the source location of the splice.
     RequestLocation
+  | -- | Give the root directory of the package of the splice, for
+    -- @getPackageRoot@.
+    RequestPackageRoot
   | -- | Find a name in the scope of the splice, for @lookupTypeName@
     -- ('True') or @lookupValueName@ ('False'). The name has no package,
     -- and it can have a module qualifier.
@@ -65,7 +71,45 @@ data Request
   | -- | Give the documentation at a location, for @getDoc@. The tree is
     -- the location, a @DocLoc@ value.
     RequestGetDoc !Tree
+  | -- | Give the path of a new temporary file with a suffix, for
+    -- @addTempFile@.
+    RequestTempFile !Text
+  | -- | Add a foreign source file to the module, for @addForeignFilePath@
+    -- and @addForeignSource@: the language and the text of the file.
+    RequestForeignSource !ForeignSourceLanguage !Text
+  | -- | Add declarations to the top level of the module, for
+    -- @addTopDecls@. The tree is a @[Dec]@ value.
+    RequestTopDecls !Tree
   deriving (Eq, Show)
+
+-- | The language of a foreign source file that a splice adds to its
+-- module. The C compiler driver compiles each of these languages.
+data ForeignSourceLanguage
+  = ForeignC
+  | ForeignCxx
+  | ForeignObjectiveC
+  | ForeignObjectiveCxx
+  | ForeignAssembly
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | The name of the constructor of the Template Haskell type
+-- @ForeignSrcLang@ for a language. The wire format and the files of the
+-- build use this name.
+foreignLanguageConstructor :: ForeignSourceLanguage -> Text
+foreignLanguageConstructor language =
+  case language of
+    ForeignC -> "LangC"
+    ForeignCxx -> "LangCxx"
+    ForeignObjectiveC -> "LangObjc"
+    ForeignObjectiveCxx -> "LangObjcxx"
+    ForeignAssembly -> "LangAsm"
+
+-- | The language of the name of a constructor of @ForeignSrcLang@. The
+-- compiler has no JavaScript backend, and it does not link an object that
+-- a splice gives. Thus, @LangJs@ and @RawObject@ have no language.
+foreignLanguageFromConstructor :: Text -> Maybe ForeignSourceLanguage
+foreignLanguageFromConstructor name =
+  lookup name [(foreignLanguageConstructor language, language) | language <- [minBound .. maxBound]]
 
 -- | The name of a request for facts.
 data RequestName
@@ -100,11 +144,18 @@ requestFromTree tree =
     TreeNode "ReifyModule" [TreeNode "Module" [TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString name]]] ->
       Right (RequestReifyModule package name)
     TreeNode "Location" [] -> Right RequestLocation
+    TreeNode "PackageRoot" [] -> Right RequestPackageRoot
     TreeNode "LookupName" [TreeNode "True" [], name] -> RequestLookupName True <$> nameFromTree name
     TreeNode "LookupName" [TreeNode "False" [], name] -> RequestLookupName False <$> nameFromTree name
     TreeNode "Extensions" [] -> Right RequestExtensions
     TreeNode "PutDoc" [location, TreeString text] -> Right (RequestPutDoc location text)
     TreeNode "GetDoc" [location] -> Right (RequestGetDoc location)
+    TreeNode "TempFile" [TreeString suffix] -> Right (RequestTempFile suffix)
+    TreeNode "TopDecls" [declarations] -> Right (RequestTopDecls declarations)
+    TreeNode "ForeignSource" [TreeString language, TreeString text] ->
+      case foreignLanguageFromConstructor language of
+        Just found -> Right (RequestForeignSource found text)
+        Nothing -> Left ("The compiler does not support a foreign file of the language " <> language <> " in a splice. It supports LangC, LangCxx, LangObjc, LangObjcxx, and LangAsm.")
     TreeNode name _ -> Left ("The compiler does not know the splice request " <> name <> ".")
     _ -> Left "A splice request is not a constructor."
 

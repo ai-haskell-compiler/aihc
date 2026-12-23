@@ -5,9 +5,12 @@ module Aihc.Fc.Views
   ( Arg,
     isConstructorName,
     collectSpine,
+    spineHead,
+    constructorSpine,
     castedSpine,
     exprValueNames,
     exprValueNamesIn,
+    exprValuesIn,
     exprMentionsAny,
     exprMentions,
     maxLocalUnique,
@@ -18,9 +21,10 @@ where
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Tc.Types (Unique (..))
-import Data.Foldable (toList)
 import Data.List (foldl')
 import Data.List qualified as List
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
 
@@ -40,6 +44,22 @@ collectSpine = go []
         ExApp function argument -> go (Right argument : args) function
         ExTyApp function ty -> go (Left ty : args) function
         _ -> (expr, args)
+
+-- | The head of an application spine: the first part of 'collectSpine',
+-- without the list of the arguments.
+spineHead :: Expr -> Expr
+spineHead expr =
+  case expr of
+    ExApp function _ -> spineHead function
+    ExTyApp function _ -> spineHead function
+    _ -> expr
+
+-- | The constructor and the arguments of a constructor application.
+constructorSpine :: Expr -> Maybe (Name, [Arg])
+constructorSpine expr =
+  case spineHead expr of
+    ExVar con | isConstructorName con -> Just (con, snd (collectSpine expr))
+    _ -> Nothing
 
 -- | Collect an application spine through the casts on its head. A cast
 -- is erased in the lowered code, so it neither hides a call nor stands
@@ -89,6 +109,31 @@ exprValueNamesIn names = if Set.null names then const Set.empty else go Set.empt
         ExVar name
           | Set.member name names -> Set.insert name found
           | otherwise -> found
+        ExLit {} -> found
+        ExCoercion {} -> found
+        ExApp function argument -> go (go found function) argument
+        ExTyApp function _ -> go found function
+        ExLam _ body -> go found body
+        ExTyLam _ body -> go found body
+        ExLet bind body -> go (go found (bindRhs bind)) body
+        ExRec binds body -> go (foldl' (\used bind -> go used (bindRhs bind)) found binds) body
+        ExCase scrutinee _ alternatives -> foldl' (\used alternative -> go used (altRhs alternative)) (go found scrutinee) alternatives
+        ExAbsurd scrutinee _ -> go found scrutinee
+        ExCast body _ -> go found body
+        ExForeignCall _ _ arguments -> foldl' go found arguments
+
+-- | The entries of the map for the value-class names that an expression
+-- uses. This is @Map.restrictKeys entries (exprValueNames expr)@ without
+-- the set of the expression.
+exprValuesIn :: Map Name value -> Expr -> Map Name value
+exprValuesIn entries = if Map.null entries then const Map.empty else go Map.empty
+  where
+    go !found expr =
+      case expr of
+        ExVar name ->
+          case Map.lookup name entries of
+            Just value | Map.notMember name found -> Map.insert name value found
+            _ -> found
         ExLit {} -> found
         ExCoercion {} -> found
         ExApp function argument -> go (go found function) argument
@@ -171,7 +216,7 @@ maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
       TyCon name -> nameUnique acc name
       TyLit name _ -> nameUnique acc name
       TyApp function argument -> ty includeBinders (ty includeBinders acc function) argument
-      TyFun r1 r2 argument result -> many (ty includeBinders) acc [r1, r2, argument, result]
+      TyFun r1 r2 argument result -> ty includeBinders (ty includeBinders (ty includeBinders (ty includeBinders acc r1) r2) argument) result
       TyForAll bound body ->
         let withBinder = if includeBinders then nameUnique acc (binderName bound) else acc
          in ty includeBinders (ty includeBinders withBinder (binderType bound)) body
@@ -187,11 +232,11 @@ maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
       ExLet bound body -> expression (binding acc bound) body
       ExRec binds body -> expression (many binding acc binds) body
       ExAbsurd scrutinee resultType -> ty True (expression acc scrutinee) resultType
-      ExCase scrutinee bound alternatives -> many alternative (maybe id (flip (binder True)) bound (expression acc scrutinee)) (toList alternatives)
+      ExCase scrutinee bound alternatives -> List.foldl' alternative (List.foldl' (binder True) (expression acc scrutinee) bound) alternatives
       ExCast body proof -> coercion (expression acc body) proof
       ExForeignCall call types arguments -> many expression (many (ty True) (many dependency (ty True acc (foreignCallType call)) (foreignCallDependencies call)) types) arguments
     binding !acc value = expression (binder True acc (bindBinder value)) (bindRhs value)
-    alternative !acc value = expression (many (binder True) (patternUnique acc (altCon value)) (altTypeBinders value <> altBinders value)) (altRhs value)
+    alternative !acc value = expression (many (binder True) (many (binder True) (patternUnique acc (altCon value)) (altTypeBinders value)) (altBinders value)) (altRhs value)
     patternUnique !acc con = case con of
       AltData name -> nameUnique acc name
       AltLit value -> literal acc value

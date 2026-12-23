@@ -1,0 +1,47 @@
+extensions: [TypeOperators]
+modules:
+- |
+  module A where
+  data a :> b
+  data a + b
+  infixr 4 :>
+  infixr 4 +
+- |
+  module B where
+  data T = () :> ()
+  infixl 4 :>
+- |
+  module Main where
+  import B
+  import A
+  type Api = () :> () + ()
+annotated:
+- |-
+  module A where
+  data a :> b
+         └─ t A
+  data a + b
+         └─ t A
+  infixr 4 :>
+  infixr 4 +
+- |-
+  module B where
+  data T = () :> ()
+       │   │  │  └─ t Builtin ()
+       │   │  └─ v B
+       │   └─ t Builtin ()
+       └─ t B
+  infixl 4 :>
+- |-
+  module Main where
+  import B
+  import A
+  type Api = () :> () + ()
+       │     │  │  │  │ └─ t Builtin ()
+       │     │  │  │  └─ t A
+       │     │  │  └─ t Builtin ()
+       │     │  └─ t A
+       │     └─ t Builtin ()
+       └─ t Main
+status: pass
+reason: A type operator and a data constructor with the same name can have different fixities. The type chain uses the fixity of the type operator, thus the two right-associative operators of precedence 4 are not ambiguous.

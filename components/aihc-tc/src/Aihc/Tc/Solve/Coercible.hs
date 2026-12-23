@@ -62,8 +62,10 @@ solveCoercible coercibleClass rawGivens solveNested wantedLeft wantedRight = do
     normalizeRewrite (from, to) = (,) <$> (reduceTypeFamilies =<< zonkType from) <*> (reduceTypeFamilies =<< zonkType to)
 
 -- | The given equalities that rewrite a type family application or a rigid
--- type variable. For a family application, the other side must not be a
--- family application too, so that each rewrite goes in one direction.
+-- type variable. Each rewrite goes in one direction. When the two sides
+-- are family applications, as in @Lazify (Rep a) ~ Arborify l@, the left
+-- side becomes the right side. 'applyGivenSubst' applies each rewrite one
+-- time, thus two such givens cannot make a cycle.
 --
 -- A given equality with a rigid type variable side rewrites that variable
 -- too, as in GHC. In @instance (b ~ f c, w ~ K f a c) => C f w (a -> b)@
@@ -83,6 +85,7 @@ givenRewrites family givens =
         rewrite <- case (familyApplication left, familyApplication right) of
           (True, False) -> [(left, right)]
           (False, True) -> [(right, left)]
+          (True, True) | left /= right -> [(left, right)]
           _ -> []
       ]
     variableRewrites =
@@ -115,7 +118,7 @@ givenRewrites family givens =
 
 solveCoercibleWith :: [(TcType, TcType)] -> TyCon -> [Pred] -> (TcType -> TcType -> TcM Bool) -> TcType -> TcType -> TcM Bool
 solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft wantedRight = do
-  edges <- mapM normalizeEdge [(left, right) | ClassPred className [left, right] <- givens, className == coercibleClass]
+  edges <- concat <$> mapM givenEdges [(left, right) | ClassPred className [left, right] <- givens, className == coercibleClass]
   -- The solver does not unify a meta variable at a representational
   -- position, as in GHC. Only a nominal position gives the variable its
   -- type, as @MinQueue b@ against @MinQueue (Down a)@ does. Otherwise the
@@ -123,6 +126,23 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
   go edges [] False wantedLeft wantedRight
   where
     normalizeEdge (left, right) = (,) <$> normalize left <*> normalize right
+    -- A newtype side of a given unwraps, as in GHC. The given @Coercible
+    -- (m x) (N m x)@ with @newtype N m x = N x@ is also the given
+    -- @Coercible (m x) x@.
+    givenEdges (rawLeft, rawRight) = do
+      left <- normalize rawLeft
+      right <- normalize rawRight
+      lefts <- unwrappings [left]
+      rights <- unwrappings [right]
+      pure [(leftSide, rightSide) | leftSide <- lefts, rightSide <- rights]
+    -- A type and each type that it unwraps to. A recursive newtype can
+    -- unwrap to a type of the list, and the search stops there.
+    unwrappings seen@(current : _) = do
+      inner <- traverse normalize =<< representation current
+      case inner of
+        Just next | next `notElem` seen -> unwrappings (next : seen)
+        _ -> pure (reverse seen)
+    unwrappings [] = pure []
     normalize = reduceTypeFamilies . applyGivenSubst givenRewriteList <=< reduceTypeFamilies <=< zonkType
     go edges visited nested rawLeft rawRight = do
       left <- normalize rawLeft
@@ -251,14 +271,23 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
             Just (rightFunction, rightArgument) <- splitApplication right,
             leftArgument == rightArgument -> do
               functions <- go edges visited True leftFunction rightFunction
-              if functions then pure True else viaGiven edges visited nested left right
-        -- The wanted that the caller solves is in its visited list, so
-        -- the callback does not loop on it.
-        _
-          | hasRigidHead left || hasRigidHead right -> do
-              solved <- solveNested left right
-              if solved then pure True else viaGiven edges visited nested left right
-        _ -> viaGiven edges visited nested left right
+              -- The functions can differ when a quantified given names
+              -- the two applications: @forall f g a. Coercible (e f a)
+              -- (e g a)@ solves @Coercible (e f a) (e g a)@.
+              if functions then pure True else viaNested edges visited nested left right
+        _ -> viaNested edges visited nested left right
+    -- The wanted that the caller solves is in its visited list, so the
+    -- callback does not loop on it.
+    --
+    -- The relation is symmetric, as in GHC. Thus a quantified given also
+    -- solves the pair in the opposite order: @forall x. Coercible (m x)
+    -- (t m x)@ solves @Coercible (t m a) (m a)@.
+    viaNested edges visited nested left right
+      | hasRigidHead left || hasRigidHead right = do
+          solved <- solveNested left right
+          symmetric <- if solved then pure True else solveNested right left
+          if symmetric then pure True else viaGiven edges visited nested left right
+      | otherwise = viaGiven edges visited nested left right
     -- A @Coercible@ given with a type variable side rewrites that variable,
     -- as in GHC. With the given @Coercible a (M k v)@, the wanted
     -- @Coercible a (M t v)@ becomes @Coercible (M k v) (M t v)@, and a

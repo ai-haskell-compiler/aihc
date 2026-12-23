@@ -56,6 +56,7 @@ import Aihc.Fc.Size (exprSize, programSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (substType, substTypes, typeEnvFromProgram)
+import Aihc.Fc.Views (exprMentionsAny)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Occurrences qualified as Occurrences
@@ -63,7 +64,7 @@ import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
 import Control.Monad (zipWithM)
 import Control.DeepSeq (NFData (..))
-import Control.Monad.Trans.State.Strict (State, execState, get, modify', put, runState, state)
+import Control.Monad.Trans.State.Strict (State, get, modify', put, runState, state)
 import Data.Either (lefts, rights)
 import Data.List (foldl')
 import Data.List qualified as List
@@ -160,11 +161,25 @@ specialiseTopProgram primPackage home program =
     -- Dictionary producers remain shared inputs. Their specialization would
     -- change the keys of calls that consume those dictionaries.
     candidates = Map.fromList [(valName declaration, (declaration, prefix, inner)) | DeclVal declaration <- programDecls program, Just (prefix, inner) <- [staticPrefix (valBody declaration)], Just result <- [instantiate (valType declaration) (map (TyVar . binderName) (prefixTypes prefix)) (length (prefixDictionaries prefix))], not (isDictionaryType result)]
+    -- A walk changes only the calls of the candidates and finds only these
+    -- calls. A body that names no candidate thus needs no walk.
+    onCaller :: (Monad m) => (Expr -> m Expr) -> Decl -> m Decl
+    onCaller action = onValue (\body -> if exprMentionsAny candidateNames body then action body else pure body)
+    -- The calls of the candidates in all the bodies.
+    callsIn :: (Map.Map Name Binder -> Map.Map Name Expr -> Expr -> [Arg] -> found -> found) -> found -> [Decl] -> found
+    callsIn action = List.foldl' caller
+      where
+        caller found decl =
+          case decl of
+            DeclVal declaration
+              | exprMentionsAny candidateNames (valBody declaration) -> foldCalls action found (valBody declaration)
+            _ -> found
+    candidateNames = Map.keysSet candidates
     rounds :: Int -> [Decl] -> State TopState [Decl]
     rounds 0 decls = pure decls
     rounds remaining decls = do
       current <- get
-      let full = execState (mapM_ (onValue (walkCalls (collect (const False)))) decls) MonoidMap.empty
+      let full = callsIn (const (collect (const False))) MonoidMap.empty decls
           -- A function whose new prefixes do not fit its remaining copies
           -- gets copies for the types that its dictionaries name.
           crowded =
@@ -174,7 +189,10 @@ specialiseTopProgram primPackage home program =
                   (Occurrences.count [name | (key@(name, _), _) <- MonoidMap.toList full, Map.notMember key (topCopies current)])
               )
           reduced = topReduced current <> crowded
-          calls = execState (mapM_ (onValue (walkCalls (collect (`Set.member` reduced)))) decls) MonoidMap.empty
+          -- Without a reduced function, a second walk finds the same calls.
+          calls
+            | Set.null reduced = full
+            | otherwise = callsIn (const (collect (`Set.member` reduced))) MonoidMap.empty decls
           requests = List.sortOn (\(key, count) -> (negate count, key)) (MonoidMap.toList calls)
           unseen = filter (\(key, _) -> Map.notMember key (topCopies current)) requests
       put current {topReduced = reduced}
@@ -182,10 +200,10 @@ specialiseTopProgram primPackage home program =
       if null copies
         then pure decls
         else do
-          rewritten <- mapM (onValue (walkCalls rewrite)) (decls <> copies)
+          rewritten <- mapM (onCaller (walkCalls rewrite)) (decls <> copies)
           rounds (remaining - 1) rewritten
-    collect :: (Name -> Bool) -> Map.Map Name Expr -> Expr -> [Arg] -> State (MonoidMap (Name, [Arg]) (Sum Int)) Expr
-    collect reduced aliases function arguments = do
+    collect :: (Name -> Bool) -> Map.Map Name Expr -> Expr -> [Arg] -> MonoidMap (Name, [Arg]) (Sum Int) -> MonoidMap (Name, [Arg]) (Sum Int)
+    collect reduced aliases function arguments found =
       case function of
         ExVar name
           | Just (_, prefix, _) <- Map.lookup name candidates,
@@ -193,9 +211,8 @@ specialiseTopProgram primPackage home program =
             length arguments >= count,
             let key = staticArguments (staticTypes (reduced name) prefix) prefix (map (fmap (substExpr aliases)) (take count arguments)),
             staticKey Set.empty key ->
-              modify' (MonoidMap.adjust (+ 1) (name, key))
-        _ -> pure ()
-      pure (rebuildCall function arguments)
+              MonoidMap.adjust (+ 1) (name, key) found
+        _ -> found
     makeCopy :: (Name, [Arg]) -> State TopState [Decl]
     makeCopy key@(name, arguments) = do
       current <- get
@@ -266,20 +283,19 @@ specialiseTopProgram primPackage home program =
     partialRounds 0 decls = pure decls
     partialRounds remaining decls = do
       current <- get
-      let found = execState (mapM_ (onValue (walkCallsTyped partialCollect)) decls) Map.empty
+      let found = callsIn partialCollect Map.empty decls
           unseen = [(key, binders) | (key, (binders, _)) <- List.sortOn (\(key, (_, count)) -> (negate count, key)) (Map.toList found), Map.notMember key (topPartial current)]
       copies <- concat <$> mapM (uncurry makePartialCopy) unseen
       if null copies
         then pure decls
         else do
-          rewritten <- mapM (onValue (walkCallsTyped partialRewrite)) (decls <> copies)
+          rewritten <- mapM (onCaller (walkCallsTyped partialRewrite)) (decls <> copies)
           partialRounds (remaining - 1) rewritten
-    partialCollect :: Map.Map Name Binder -> Map.Map Name Expr -> Expr -> [Arg] -> State (Map.Map PartialKey ([Binder], Int)) Expr
-    partialCollect typeScope aliases function arguments = do
+    partialCollect :: Map.Map Name Binder -> Map.Map Name Expr -> Expr -> [Arg] -> Map.Map PartialKey ([Binder], Int) -> Map.Map PartialKey ([Binder], Int)
+    partialCollect typeScope aliases function arguments found =
       case partialCall typeScope aliases function arguments of
-        Just (key, binders, _) -> modify' (Map.insertWith (\_ (old, count) -> (old, count + 1)) key (binders, 1))
-        Nothing -> pure ()
-      pure (rebuildCall function arguments)
+        Just (key, binders, _) -> Map.insertWith (\_ (old, count) -> (old, count + 1)) key (binders, 1) found
+        Nothing -> found
     partialRewrite :: Map.Map Name Binder -> Map.Map Name Expr -> Expr -> [Arg] -> State TopState Expr
     partialRewrite typeScope aliases function arguments = do
       current <- get
@@ -605,6 +621,47 @@ walkCalls action = go Map.empty
       arguments' <- mapM (traverse (go aliases)) arguments
       action aliases function' arguments'
     forget binders aliases = foldr (Map.delete . binderName) aliases binders
+
+-- | Visit the calls that 'walkCalls' and 'walkCallsTyped' visit, in the
+-- same order, to find something. The walk makes no new expression.
+foldCalls :: (Map.Map Name Binder -> Map.Map Name Expr -> Expr -> [Arg] -> found -> found) -> found -> Expr -> found
+foldCalls action = go Map.empty Map.empty
+  where
+    go types aliases !found expr = case expr of
+      ExVar {} -> found
+      ExLit {} -> found
+      ExCoercion {} -> found
+      ExApp {} -> spine types aliases found expr
+      ExTyApp {} -> spine types aliases found expr
+      ExLam binder body -> go types (forget binder aliases) found body
+      ExTyLam binder body -> go (Map.insert (binderName binder) binder types) (forget binder aliases) found body
+      ExLet (Bind binder rhs) body ->
+        let argument = substExpr aliases rhs
+            inner = forget binder aliases
+            next
+              | isDictionaryType (binderType binder), staticKey Set.empty [Right argument] = Map.insert (binderName binder) argument inner
+              | otherwise = inner
+         in go types next (go types aliases found rhs) body
+      ExRec binds body ->
+        let inner = List.foldl' (flip (forget . bindBinder)) aliases binds
+         in go types inner (List.foldl' (\current bind -> go types inner current (bindRhs bind)) found binds) body
+      ExCase scrutinee binder alternatives ->
+        let inner = foldl' (flip forget) aliases binder
+            onAlt current alternative =
+              go
+                (List.foldl' (\scope typeBinder -> Map.insert (binderName typeBinder) typeBinder scope) types (altTypeBinders alternative))
+                (List.foldl' (flip forget) (List.foldl' (flip forget) inner (altTypeBinders alternative)) (altBinders alternative))
+                current
+                (altRhs alternative)
+         in foldl' onAlt (go types aliases found scrutinee) alternatives
+      ExAbsurd scrutinee _ -> go types aliases found scrutinee
+      ExCast body _ -> go types aliases found body
+      ExForeignCall _ _ arguments -> List.foldl' (go types aliases) found arguments
+    spine types aliases found expr =
+      let (function, arguments) = collectSpine expr
+          inside = List.foldl' (\current -> either (const current) (go types aliases current)) (go types aliases found function) arguments
+       in action types aliases function arguments inside
+    forget = Map.delete . binderName
 
 rebuildCall :: Expr -> [Arg] -> Expr
 rebuildCall = List.foldl' (\function argument -> either (ExTyApp function) (ExApp function) argument)

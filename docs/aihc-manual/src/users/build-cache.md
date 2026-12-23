@@ -80,6 +80,14 @@ These interfaces are not in the key.
 Thus a key can have more than one entry.
 AIHC tries the 8 most recently used entries of a key, and the stamp check accepts one or none of them.
 
+A unit uses only a part of each interface: the declarations of the values that it can reach.
+Each unit records these values and the digest of each part that it used.
+If an interface changed but the parts that the unit used did not, the stamp check accepts the unit.
+A new line in a module changes only the source locations in its interface.
+Thus the units that import the module do not compile again.
+A build with `--info-table-map`, `--lto`, `--keep-core`, or `--remarks` writes these locations, or keeps the full interface.
+Such a build compiles a unit again after each change to an interface that the unit read.
+
 ## Build procedure
 
 For each unit of a local package, AIHC does these steps:

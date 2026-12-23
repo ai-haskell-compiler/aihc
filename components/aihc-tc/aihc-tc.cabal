@@ -104,7 +104,7 @@ library
 
   hs-source-dirs: src
   build-depends:
-    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
+    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=10.0.0.0,
     aihc-resolve ==0.3.9,
     base >=4.16 && <5,
     containers >=0.6 && <0.9,
@@ -135,7 +135,7 @@ test-suite spec
 
   build-depends:
     aeson,
-    aihc-parser:{aihc-parser, data, generic, nfdata},
+    aihc-parser:{aihc-parser, data, flat, generic, nfdata},
     aihc-resolve ==0.3.9,
     aihc-tc,
     base >=4.16 && <5,
