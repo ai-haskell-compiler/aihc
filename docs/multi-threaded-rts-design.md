@@ -1415,6 +1415,15 @@ of the claiming thread, the owner store and the header store, so the wait
 is short. No reader dereferences field zero in the state Claiming, so no
 reader sees the unused word. The slow path of the inline check,
 `aihc_lir_eval`, does this wait. The claim itself never waits for a reader.
+The object lock does not exclude the state: a collection without a stop
+claims at its end under the heap lock. Thus a runtime function that holds
+the object lock waits too.
+
+The deletion barrier of an update is the one exception. It holds no lock,
+and it does not wait. It loads the header one time with acquire order. In
+the state Claiming, it shades the thunk as in the state Thunk: the free
+variables and the table, but not field zero. The claim deletes no pointer,
+and the owner is a thread that runs, which is a root.
 
 ### States
 

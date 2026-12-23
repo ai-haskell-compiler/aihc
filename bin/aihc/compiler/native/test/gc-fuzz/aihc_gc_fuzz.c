@@ -62,6 +62,10 @@
      fork T F A           new thread T whose stack starts with stop frame F,
                           and that applies A when it runs
      block T              block the running thread on blackholed thunk T
+     claiming T O         another worker is between the two stores of the
+                          claim of thunk T for thread O: the next command
+                          finds the state Claiming, and the worker ends the
+                          claim a short time later
      take M, read M       take or read MVar M on the running thread
      put M V              put V into MVar M on the running thread
      collect [G]          collect the generations up to G, or the nursery
@@ -111,6 +115,7 @@
 extern const AihcInfo aihc_indirection_info;
 
 #include <inttypes.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2376,6 +2381,53 @@ static void command_block(char **tokens, size_t count) {
   apply_resume(resume);
 }
 
+/* The claim that a worker of the command claiming ends. */
+static struct {
+  int active;
+  pthread_t worker;
+  AihcValue *thunk;
+  AihcThread *owner;
+} unfinished_claim;
+
+/* The two last stores of aihc_thunk_claim, after a delay. The next command
+   starts in this time, so it finds the state Claiming. */
+static void *finish_claim(void *unused) {
+  (void)unused;
+  aihc_host_sleep_ns(UINT64_C(20000000));
+  AihcValue *thunk = unfinished_claim.thunk;
+  AihcSlot header = __atomic_load_n(&thunk->header, __ATOMIC_RELAXED);
+  __atomic_store_n(&thunk->fields[0],
+                   (AihcSlot)(uintptr_t)unfinished_claim.owner,
+                   __ATOMIC_RELEASE);
+  __atomic_store_n(&thunk->header, header & ~AIHC_HEADER_CLAIMING,
+                   __ATOMIC_RELEASE);
+  return NULL;
+}
+
+/* Put a thunk into the state Claiming. Field zero is null, as in a thunk
+   that no pause claimed before. A thunk with a claim goes back to the
+   middle of that claim. */
+static void command_claiming(char **tokens, size_t count) {
+  if (count != 3) {
+    fail("claiming expects a thunk and a thread");
+  }
+  AihcValue *thunk = parse_object(tokens[1]);
+  AihcValue *owner = parse_object(tokens[2]);
+  if (aihc_value_info_table(thunk)->object_kind != AIHC_OBJECT_THUNK ||
+      aihc_value_kind(owner) != AIHC_OBJECT_THREAD) {
+    fail("claiming expects a thunk and a thread");
+  }
+  unfinished_claim.thunk = thunk;
+  unfinished_claim.owner = (AihcThread *)owner;
+  thunk->fields[0] = 0;
+  __atomic_store_n(&thunk->header, thunk->header | AIHC_HEADER_TAG_MASK,
+                   __ATOMIC_RELEASE);
+  if (pthread_create(&unfinished_claim.worker, NULL, finish_claim, NULL) != 0) {
+    fail("cannot start the worker of a claim");
+  }
+  unfinished_claim.active = 1;
+}
+
 /* Promote an object and store the result in a global, as an escape into a
    global object does. The promotion collects when the object reaches a
    mutable object. Afterwards the driver names each promoted thunk by its
@@ -2615,6 +2667,8 @@ static void run_command(char **tokens, size_t count) {
     command_fork(tokens, count);
   } else if (strcmp(name, "block") == 0) {
     command_block(tokens, count);
+  } else if (strcmp(name, "claiming") == 0) {
+    command_claiming(tokens, count);
   } else if (strcmp(name, "take") == 0 || strcmp(name, "read") == 0) {
     if (count != 2) {
       fail("take expects an MVar");
@@ -2731,7 +2785,12 @@ int main(int argc, char *const argv[]) {
       continue;
     }
     raise_collected = 0;
+    int claiming = unfinished_claim.active;
     run_command(tokens, count);
+    if (claiming) {
+      pthread_join(unfinished_claim.worker, NULL);
+      unfinished_claim.active = 0;
+    }
     if (raise_collected) {
       report_collection();
     }
