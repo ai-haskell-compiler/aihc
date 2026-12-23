@@ -16,6 +16,7 @@ New features:
 - Read each style of literate Haskell.
 - Support `getPackageRoot`, `addForeignSource`, and `addTopDecls` in a Template Haskell splice.
 - Run a splice again when its code or a file of `addDependentFile` changes.
+- Let two `aihc` processes unpack the same release at the same time.
 - Give c2hs the header of the `x-c2hs-header` field of a package.
 - Add more items to the base library, for example `FUN`, the `PrintfArg` instance of `Natural`, and the `Bifunctor` instance of `K1`.
 
