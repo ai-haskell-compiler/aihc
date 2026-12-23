@@ -854,9 +854,11 @@ data Frame = Frame
   deriving (Eq, Show)
 
 -- | A static thunk is unevaluated, evaluated to a value, or stale: a
--- collection freed its value because no code reached the slot. No command
--- names a stale slot again.
-data StaticThunk = SThunk | SInd Value | SStale
+-- collection can free its value because no code reached the slot. No command
+-- names a stale slot again. A stale slot keeps its last value, because the
+-- snapshot of a cycle scans the stack of a thread that nothing reaches. If
+-- such a stack names the slot, each cycle keeps the value.
+data StaticThunk = SThunk | SInd Value | SStale Value
   deriving (Eq, Show)
 
 data Model = Model
@@ -1674,7 +1676,9 @@ staleStatics full model
   | not full = model
   | otherwise =
       let live = liveStatics (liveness model)
-       in model {mStaticThunks = [if state /= SThunk && not (Set.member slot live) then SStale else state | (slot, state) <- zip [0 ..] (mStaticThunks model)]}
+          stale slot (SInd value) | not (Set.member slot live) = SStale value
+          stale _ state = state
+       in model {mStaticThunks = zipWith stale [0 ..] (mStaticThunks model)}
 
 applyCommands :: [Command] -> Model -> Model
 applyCommands commands model = foldl' (flip applyCommand) model commands
@@ -1790,7 +1794,7 @@ livenessFrom stacksAreRoots claimedFields extraRoots model = go initial (Live Se
                       SThunk -> fromSrt (mStaticThunkSrts model !! slot)
                       SInd target -> fromValue target
                       -- The generator keeps a stale slot out of every path.
-                      SStale -> []
+                      SStale _ -> []
                   | slot < staticRootedCount =
                       let node = slot - staticThunkCount
                        in concatMap fromValue (mStaticNodes model !! node) <> fromSrt (mStaticNodeSrts model !! node)
@@ -2063,13 +2067,25 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
                 -- and the cycle keeps its value. Thus the snapshot reads
                 -- the slots as they were before the command.
                 --
+                --
+                -- An earlier cycle can have marked a slot stale, but kept
+                -- its value, because the snapshot of that cycle reached the
+                -- slot through such a stack. This snapshot reaches the slot
+                -- through the same stack. Thus a stale slot that keeps its
+                -- value in the report is evaluated at the snapshot.
+                --
                 -- The young objects at the snapshot are roots of the
                 -- snapshot too: the objects that the report gives a young
                 -- generation, and the young waiters of the MVars.
+                kept slot (SStale value)
+                  | Just (RInd actual) <- Map.lookup slot (rStatics report),
+                    matchesValue (resolve checked value) actual =
+                      SInd value
+                kept _ state = state
                 young =
                   [VHeap identity | (identity, age) <- Map.toList (rAges report), age < 2, Map.member identity (mHeap checked)]
                     <> concatMap (youngValue checked) (rYoung report)
-                live = snapshotLiveness young checked {mStaticThunks = mStaticThunks model}
+                live = snapshotLiveness young checked {mStaticThunks = zipWith kept [0 ..] (mStaticThunks model)}
                 reported = Map.keysSet (rAges report)
                 deadNow = Set.fromList [identity | (identity, age) <- Map.toList (rAges report), age == 2, not (Set.member identity (liveHeap live)), not (Set.member identity (liveInds live))]
                 snapshot
@@ -2335,7 +2351,7 @@ checkReport scope model report =
     staticProblems = concatMap thunkProblem (zip [0 ..] (mStaticThunks model)) <> concatMap nodeProblem (zip [0 ..] (mStaticNodes model))
     thunkProblem (slot, state) = case (state, Map.lookup slot (rStatics report)) of
       (_, Nothing) -> ["static " <> show slot <> " is missing from the report"]
-      (SStale, _) -> []
+      (SStale _, _) -> []
       (SThunk, Just RThunk) -> []
       (SInd value, Just (RInd actual)) -> checkValues ("static " <> show slot) [deep value] [actual]
       (_, Just actual) -> ["static " <> show slot <> ": expected " <> show state <> " but the driver reported " <> show actual]
@@ -2699,7 +2715,7 @@ commandWords command = case command of
 -- collector reads the invalid target of a stale slot when any of them becomes
 -- live, so no script names them again.
 taintedStatics :: Model -> Set Int
-taintedStatics model = grow (Set.fromList [slot | (slot, SStale) <- zip [0 ..] (mStaticThunks model)])
+taintedStatics model = grow (Set.fromList [slot | (slot, SStale _) <- zip [0 ..] (mStaticThunks model)])
   where
     grow tainted =
       let next = Set.union tainted (Set.fromList [slot | slot <- [0 .. staticRootedCount - 1], leads tainted slot])
