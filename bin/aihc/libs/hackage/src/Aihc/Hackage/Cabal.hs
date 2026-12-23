@@ -226,6 +226,13 @@ data CCompileInfo = CCompileInfo
     cCompileInstallIncludes :: [FilePath],
     cCompileCcOptions :: [String],
     cCompileCxxOptions :: [String],
+    -- | The options that the @ghc-options@ give to the C compiler with
+    -- @-optc@. GHC compiles the C sources and the capi wrappers of a
+    -- component with them. The preprocessors do not get them.
+    cCompileGhcCcOptions :: [String],
+    -- | The options that the @ghc-options@ give to the C++ compiler with
+    -- @-optcxx@.
+    cCompileGhcCxxOptions :: [String],
     -- | The system libraries that an executable which links the package
     -- must also link, from @extra-libraries@.
     cCompileExtraLibraries :: [String],
@@ -317,6 +324,8 @@ cCompileInfoFromBuild spec packageRoot build = do
         cCompileInstallIncludes = installIncludes build,
         cCompileCcOptions = map T.unpack (ccOptions build),
         cCompileCxxOptions = map T.unpack (cxxOptions build),
+        cCompileGhcCcOptions = ghcOptionsCcOptions (map T.unpack (ghcOptions build)),
+        cCompileGhcCxxOptions = ghcOptionsCxxOptions (map T.unpack (ghcOptions build)),
         cCompileExtraLibraries = extraLibraries,
         cCompileExtraLibDirs = nub [packageRoot </> path | path <- extraLibDirs build],
         cCompileFrameworks = map T.unpack (frameworks build),
@@ -336,6 +345,8 @@ mergeCCompileInfo items =
       cCompileInstallIncludes = nub (concatMap cCompileInstallIncludes items),
       cCompileCcOptions = concatMap cCompileCcOptions items,
       cCompileCxxOptions = concatMap cCompileCxxOptions items,
+      cCompileGhcCcOptions = concatMap cCompileGhcCcOptions items,
+      cCompileGhcCxxOptions = concatMap cCompileGhcCxxOptions items,
       cCompileExtraLibraries = nub (concatMap cCompileExtraLibraries items),
       cCompileExtraLibDirs = nub (concatMap cCompileExtraLibDirs items),
       cCompileFrameworks = nub (concatMap cCompileFrameworks items),
@@ -823,6 +834,34 @@ ghcOptionsRuntimeOptions = go []
         | Just value <- stripPrefix (flag <> "=") opt -> go (words value) rest
         | opt == flag, value : after <- rest -> go (words value) after
         | otherwise -> go found rest
+
+-- | The options that @-optc@ gives to the C compiler, in the sequence of
+-- the options. GHC accepts @-optc<option>@, @-optc=<option>@, and
+-- @-optc <option>@.
+ghcOptionsCcOptions :: [String] -> [String]
+ghcOptionsCcOptions options = [value | (False, value) <- ghcOptionsCompilerOptions options]
+
+-- | The options that @-optcxx@ gives to the C++ compiler, in the sequence
+-- of the options. The forms are the forms of @-optc@.
+ghcOptionsCxxOptions :: [String] -> [String]
+ghcOptionsCxxOptions options = [value | (True, value) <- ghcOptionsCompilerOptions options]
+
+-- | The value of each @-optc@ and @-optcxx@ option. The flag is 'True' for
+-- @-optcxx@.
+ghcOptionsCompilerOptions :: [String] -> [(Bool, String)]
+ghcOptionsCompilerOptions opts = case opts of
+  [] -> []
+  opt : rest
+    | Just value <- stripPrefix "-optcxx" opt -> argument True value rest
+    | Just value <- stripPrefix "-optc" opt -> argument False value rest
+    | otherwise -> ghcOptionsCompilerOptions rest
+  where
+    -- An option with no value in it takes the next option as its value.
+    argument isCxx value rest = case (dropEquals value, rest) of
+      ("", next : after) -> (isCxx, next) : ghcOptionsCompilerOptions after
+      ("", []) -> []
+      (attached, _) -> (isCxx, attached) : ghcOptionsCompilerOptions rest
+    dropEquals value = fromMaybe value (stripPrefix "=" value)
 
 generatedPathsFileInfo :: FilePath -> FilePath -> FileInfo
 generatedPathsFileInfo packageRoot path =

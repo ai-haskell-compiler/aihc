@@ -43,6 +43,7 @@ module Aihc.Cli.Install
     sessionScope,
     sessionModuleDocs,
     capiWrapperObjects,
+    spliceForeignObjects,
     installTargetRoot,
     TargetRoot (..),
     newModuleCompileConfig,
@@ -358,7 +359,10 @@ import Aihc.Th.Flatten qualified as Flatten
 import Aihc.Th.Prepare (PreparedSplices (..), prepareSplices, resolveUnitQuotes)
 import Aihc.Th.Quote (moduleHasQuote, quoteImports, quoteLibraryModules, quotedModuleNames)
 import Aihc.Th.Reify (exportedFixity)
-import Aihc.Th.Splices (PackageFile (..), RunSplice, SpliceRequest (..), expandSplices, moduleHasTypedSplice, moduleSplices, spliceNameLookup, spliceResultsPath)
+import Aihc.Th.Request (ForeignSourceLanguage (..))
+import Aihc.Th.Run (foreignFilesFromTree, foreignFilesTree)
+import Aihc.Th.Splices (PackageFile (..), RunSplice, SpliceRequest (..), expandSplices, moduleHasTypedSplice, moduleSplices, spliceForeignPath, spliceNameLookup, spliceResultsPath)
+import Aihc.Th.Wire (decodeTree, encodeTree)
 import Aihc.Th.Walk (gmapQ)
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities, threadDelay)
@@ -1052,6 +1056,10 @@ instance Monoid BackendPhaseTimings where
 
 data PackageTaskContext = PackageTaskContext
   { taskModuleCompileConfig :: !ModuleCompileConfig,
+    -- | 'frontendOptionsKey' and 'backendOptionsKey' of the config. They
+    -- are lazy, and all units of the package share them.
+    taskFrontendOptionsKey :: Text,
+    taskBackendOptionsKey :: Text,
     taskStorePath :: !FilePath,
     taskResolvePackage :: !Package,
     taskPrimIdentity :: !PackageId,
@@ -1752,6 +1760,8 @@ newSessionCompiler reporter options adjust plan language = do
       { sessionCompilerContext =
           PackageTaskContext
             { taskModuleCompileConfig = config,
+              taskFrontendOptionsKey = T.pack (frontendOptionsKey config),
+              taskBackendOptionsKey = T.pack (backendOptionsKey config),
               taskStorePath = outputRoot,
               taskResolvePackage = resolvePackage,
               taskPrimIdentity = primIdentity,
@@ -2324,6 +2334,7 @@ prepareExecutable shared graph slot = do
   let finished compiledModules = do
         let names = map sourceName (compiledSources compiledModules)
         _ <- compileCapiWrappers config (capiStubOptions files cCompileInfo) True outputRoot names
+        _ <- compileSpliceForeignFiles config files cCompileInfo True outputRoot (compiledSources compiledModules)
         moduleObjects <- moduleObjectPaths (not (compileLto config)) outputRoot (compileTarget config) names
         cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
         atomically $
@@ -2645,7 +2656,10 @@ data PackageInputs = PackageInputs
     inputContext :: !HackageCabal.BuildContext,
     -- | The cabal file revision of a Hackage release.
     inputRevision :: !(Maybe Int),
-    inputSources :: ![HackageCabal.FileInfo],
+    -- | Find the source files of the package. The search reads the
+    -- directories of the package, and a package that the store has does
+    -- not need its sources.
+    inputSources :: !(IO [HackageCabal.FileInfo]),
     inputCCompileInfo :: !HackageCabal.CCompileInfo,
     -- | The configure script of a @build-type: Configure@ package.
     inputConfigureScript :: !(Maybe FilePath),
@@ -2668,7 +2682,6 @@ readPackageInputs config plan = do
       cabalFile = planCabalFile plan
       gpd = planDescription plan
   let context = planBuildContext (cabalPlatformForTarget (compileTarget config)) plan
-  files0 <- HackageCabal.collectLibraryFilesIn context gpd root
   configureScript <- case HackageCabal.packageBuildType gpd of
     HackageCabal.Configure -> do
       let script = root </> "configure"
@@ -2678,7 +2691,7 @@ readPackageInputs config plan = do
       pure (Just script)
     _ -> pure Nothing
   cCompileInfo0 <- either (ioError . userError . ((cabalFile <> ": ") <>)) pure (HackageCabal.collectLibraryCCompileInfoIn context gpd root)
-  (files, cCompileInfo, pkgConfigKey) <- applyPkgConfigDepends (reportLog config) (compileTarget config) cabalFile files0 cCompileInfo0
+  (applyToFiles, cCompileInfo, pkgConfigKey) <- applyPkgConfigDepends (reportLog config) (compileTarget config) cabalFile cCompileInfo0
   -- A core library counts as one also when the plan installs it from its
   -- directory, as @aihc install core-libs/aihc-prim@ does.
   sourceDigest <-
@@ -2691,7 +2704,7 @@ readPackageInputs config plan = do
         inputDescription = gpd,
         inputContext = context,
         inputRevision = planRevision plan,
-        inputSources = files,
+        inputSources = applyToFiles <$> HackageCabal.collectLibraryFilesIn context gpd root,
         inputCCompileInfo = cCompileInfo,
         inputConfigureScript = configureScript,
         inputAutogenIncludes = HackageCabal.collectLibraryAutogenIncludesIn context gpd,
@@ -2709,20 +2722,21 @@ readPackageInputs config plan = do
 -- header stops the build with its own error. Cabal also continues when a
 -- flag of the package can turn off the dependency.
 --
--- The third result is for the store key. The flags change what the package
+-- The first result adds the include directories to the sources. The third
+-- result is for the store key. The flags change what the package
 -- compiles and links, so a store entry built without them must not serve a
 -- build that has them. The key is empty when pkg-config does not run, thus
 -- the other packages keep their store keys.
-applyPkgConfigDepends :: (String -> IO ()) -> NativeTarget -> FilePath -> [HackageCabal.FileInfo] -> HackageCabal.CCompileInfo -> IO ([HackageCabal.FileInfo], HackageCabal.CCompileInfo, [Text])
-applyPkgConfigDepends report target cabalFile files cInfo
-  | null packages || not (targetRunsOnHost target) = pure (files, cInfo, [])
+applyPkgConfigDepends :: (String -> IO ()) -> NativeTarget -> FilePath -> HackageCabal.CCompileInfo -> IO ([HackageCabal.FileInfo] -> [HackageCabal.FileInfo], HackageCabal.CCompileInfo, [Text])
+applyPkgConfigDepends report target cabalFile cInfo
+  | null packages || not (targetRunsOnHost target) = pure (id, cInfo, [])
   | otherwise = do
       cflags <- query "--cflags"
       libs <- query "--libs"
       case (cflags, libs) of
         (Right compileFlags, Right linkFlags) -> do
-          let (flaggedFiles, flaggedInfo) = HackageCabal.applyPkgConfigFlags compileFlags linkFlags files cInfo
-          pure (flaggedFiles, flaggedInfo, [pkgConfigKey (Just (compileFlags, linkFlags))])
+          let apply files = HackageCabal.applyPkgConfigFlags compileFlags linkFlags files cInfo
+          pure (fst . apply, snd (apply []), [pkgConfigKey (Just (compileFlags, linkFlags))])
         (Left problem, _) -> warn problem
         (_, Left problem) -> warn problem
   where
@@ -2735,7 +2749,7 @@ applyPkgConfigDepends report target cabalFile files cInfo
         Right (ExitFailure _, _, errors) -> Left (unwords (lines errors))
     warn problem = do
       report (cabalFile <> ": warning: pkg-config gave no flags for " <> unwords packages <> ": " <> problem)
-      pure (files, cInfo, [pkgConfigKey Nothing])
+      pure (id, cInfo, [pkgConfigKey Nothing])
     pkgConfigKey result = T.pack (show (packages, result :: Maybe ([String], [String])))
 
 -- | Prepare an immutable package for the store, unless the store has it.
@@ -3095,7 +3109,9 @@ finishPackageBuild digests config build compiled = do
     let archive = storePath </> "lib" </> "lib" <> T.unpack packageNameText <> ".a"
     -- A @--lto@ archive holds the wrapper and C objects only: the Haskell
     -- code of the package reaches the executable as System FC.
-    wrappersChanged <- compileCapiWrappers config (capiStubOptions (buildFiles build) cCompileInfo) (not (buildImmutable build)) storePath (map sourceName parsed)
+    capiWrappersChanged <- compileCapiWrappers config (capiStubOptions (buildFiles build) cCompileInfo) (not (buildImmutable build)) storePath (map sourceName parsed)
+    foreignFilesChanged <- compileSpliceForeignFiles config (buildFiles build) cCompileInfo (not (buildImmutable build)) storePath parsed
+    let wrappersChanged = capiWrappersChanged || foreignFilesChanged
     moduleObjects <- moduleObjectPaths (not (compileLto config)) storePath target (map sourceName parsed)
     -- The archive follows its objects and the C sources. The stamp of the C
     -- sources is its own file, because 'startPackageCFiles' reads it before
@@ -3198,7 +3214,9 @@ sourceFileModuleName config packageRoot dependencies file = do
   sourceName . (\(source, _, _) -> source) <$> parseSource (reportLog config) (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
 
 -- | The objects of a set of modules: one for each module when the modules
--- have objects, and the objects of the capi wrappers of the package.
+-- have objects, the objects of the capi wrappers of the package, and the
+-- objects of the foreign source files that the splices of the package
+-- added.
 --
 -- The wrapper objects are found on disk rather than reported by the backend,
 -- because 'compileCapiWrappers' writes them for all the modules together, and
@@ -3209,8 +3227,9 @@ sourceFileModuleName config packageRoot dependencies file = do
 moduleObjectPaths :: Bool -> FilePath -> NativeTarget -> [Text] -> IO [FilePath]
 moduleObjectPaths withModuleObjects root target names = do
   capiObjects <- capiWrapperObjects root
+  foreignObjects <- spliceForeignObjects root
   moduleObjects <- filterM (fmap (> 0) . getFileSize) [outputObjectPath (paths name) | withModuleObjects, name <- names]
-  pure (sortOn id (moduleObjects <> capiObjects))
+  pure (sortOn id (moduleObjects <> capiObjects <> foreignObjects))
   where
     paths = moduleOutputPaths root target
 
@@ -3263,7 +3282,7 @@ compileCapiWrappers config options keepStamp root names = do
     else do
       arguments <- capiStubArguments target (compileOptimization config) (compileLto config) options (compileHeaderDirectory config)
       let inputsHash = stableHash (BS8.pack (show arguments) : concat [[TE.encodeUtf8 name, source] | (name, source) <- sources])
-      current <- capiWrapperStampCurrent stampPath inputsHash
+      current <- capiWrapperStampCurrent (capiWrapperObjects root) stampPath inputsHash
       if current
         then do
           verbose ("Reuse capi wrappers: " <> directory)
@@ -3311,14 +3330,14 @@ compileCapiWrappers config options keepStamp root names = do
 -- | Whether the wrapper objects below a stamp are current: the stamp names
 -- the same inputs, each header that it records has the same content, and
 -- the objects are there.
-capiWrapperStampCurrent :: FilePath -> String -> IO Bool
-capiWrapperStampCurrent stampPath inputsHash = do
+capiWrapperStampCurrent :: IO [FilePath] -> FilePath -> String -> IO Bool
+capiWrapperStampCurrent listObjects stampPath inputsHash = do
   exists <- doesFileExist stampPath
   if not exists
     then pure False
     else do
       recorded <- lines . BS8.unpack <$> BS.readFile stampPath
-      objects <- capiWrapperObjects (takeDirectory (takeDirectory stampPath))
+      objects <- listObjects
       case recorded of
         first : headers | first == inputsHash, not (null objects) -> allM headerCurrent headers
         _ -> pure False
@@ -3328,6 +3347,122 @@ capiWrapperStampCurrent stampPath inputsHash = do
       exists <- doesFileExist header
       if exists then (== hash) . stableHash . pure <$> BS.readFile header else pure False
     allM check = foldM (\ok item -> if ok then check item else pure False) True
+
+-- | The name of the file with the foreign source files of a module, in the
+-- directory of the module. The splices of the module added these files,
+-- for example with @addForeignSource@. The format is the format of
+-- 'foreignFilesTree'. Each module with splices has the file, also when it
+-- has no foreign source file. Thus, the stamp of its unit can name the
+-- file.
+spliceForeignFileName :: FilePath
+spliceForeignFileName = "th-foreign.tree"
+
+-- | The directory of the objects of the foreign source files of a package
+-- or an executable. A module name cannot have a hyphen, so no module
+-- directory has this name.
+spliceForeignDirectory :: FilePath -> FilePath
+spliceForeignDirectory root = root </> "th-foreign"
+
+-- | The objects that 'compileSpliceForeignFiles' wrote below a root.
+spliceForeignObjects :: FilePath -> IO [FilePath]
+spliceForeignObjects root = do
+  let directory = spliceForeignDirectory root
+  exists <- doesDirectoryExist directory
+  if exists
+    then sortOn id . map (directory </>) . filter (".th.o" `isSuffixOf`) <$> listDirectory directory
+    else pure []
+
+-- | Compile the foreign source files that the splices of the modules of a
+-- package or an executable added, and give 'True' when the objects
+-- changed.
+--
+-- Each file is a translation unit of its own, as with GHC: two files can
+-- have static definitions with the same name. A C file gets the
+-- @cc-options@ of the package, and a C++ file gets its @cxx-options@. All
+-- the files get the include directories of the package. These are the
+-- options of the @c-sources@ and of the capi wrappers of the package.
+--
+-- The stamp is the stamp of 'compileCapiWrappers'. It records the
+-- sources, the arguments, and the headers that the compiles read.
+compileSpliceForeignFiles :: ModuleCompileConfig -> [HackageCabal.FileInfo] -> HackageCabal.CCompileInfo -> Bool -> FilePath -> [SourceModule] -> IO Bool
+compileSpliceForeignFiles config files info keepStamp root modules = do
+  -- A module with no splice request has no splices in this build. An old
+  -- file of such a module is not current.
+  sources <- fmap concat . forM (sortOn id [sourceName source | source <- modules, isJust (sourceModuleSpliceRequest source)]) $ \name -> do
+    let path = root </> moduleNameDirectory name </> spliceForeignFileName
+    exists <- doesFileExist path
+    if not exists
+      then pure []
+      else do
+        bytes <- BS.readFile path
+        entries <- either (\message -> ioError (userError (path <> ": " <> T.unpack message))) pure (decodeTree bytes >>= foreignFilesFromTree)
+        pure [(T.unpack name <> "." <> show index, language, TE.encodeUtf8 text) | (index, (language, text)) <- zip [0 :: Int ..] entries]
+  exists <- doesDirectoryExist directory
+  if null sources
+    then do
+      when exists (removeDirectoryRecursive directory)
+      pure exists
+    else do
+      (compiler, _) <- backendCompiler target
+      let options = capiStubOptions files info
+          cxxOptions = options {capiStubCcOptions = HackageCabal.cCompileCxxOptions info}
+          -- The assembler has no optimization level and no LLVM bitcode.
+          assemblyOptions = options {capiStubCcOptions = HackageCabal.cCompileCcOptions info}
+      cArguments <- capiStubArguments target (compileOptimization config) (compileLto config) options (compileHeaderDirectory config)
+      cxxArguments <- capiStubArguments target (compileOptimization config) (compileLto config) cxxOptions (compileHeaderDirectory config)
+      assemblyArguments <- capiStubArguments target (compileOptimization config) False assemblyOptions (compileHeaderDirectory config)
+      let -- GHC gives @ghcversion.h@ to each compile of a C or C++ source.
+          versionArguments = ["-include", compileHeaderDirectory config </> "ghcversion.h"]
+          arguments language =
+            case language of
+              ForeignC -> cArguments <> versionArguments <> ["-x", "c"]
+              ForeignObjectiveC -> cArguments <> versionArguments <> ["-x", "objective-c"]
+              ForeignCxx -> cxxArguments <> versionArguments <> ["-x", "c++"]
+              ForeignObjectiveCxx -> cxxArguments <> versionArguments <> ["-x", "objective-c++"]
+              ForeignAssembly -> assemblyArguments <> ["-x", "assembler"]
+          suffix language =
+            case language of
+              ForeignC -> "c"
+              ForeignObjectiveC -> "m"
+              ForeignCxx -> "cpp"
+              ForeignObjectiveCxx -> "mm"
+              ForeignAssembly -> "s"
+          inputsHash = stableHash (concat [[BS8.pack stem, BS8.pack (show (arguments language)), text] | (stem, language, text) <- sources])
+      when (any (\(_, language, _) -> language `elem` [ForeignCxx, ForeignObjectiveCxx]) sources) $
+        either (ioError . userError) (const (pure ())) (cxxStandardLibraryArguments target)
+      current <- capiWrapperStampCurrent (spliceForeignObjects root) stampPath inputsHash
+      if current
+        then do
+          verbose ("Reuse foreign files of splices: " <> directory)
+          pure False
+        else do
+          when exists (removeDirectoryRecursive directory)
+          createDirectoryIfMissing True directory
+          recorded <- forM sources $ \(stem, language, text) -> do
+            let source = directory </> stem <.> suffix language
+                dependency = directory </> stem <.> "d"
+            BS.writeFile source text
+            verbose ("Compile foreign file of a splice: " <> source)
+            runTool
+              compiler
+              ( arguments language
+                  <> filePrefixMapArguments [directory]
+                  <> ["-MD", "-MF", dependency, "-c", source, "-o", directory </> stem <.> "th.o"]
+              )
+            dependencyText <- T.unpack . TE.decodeUtf8With lenientDecode <$> BS.readFile dependency
+            removeFile dependency
+            own <- canonicalizePath source
+            filter (/= own) <$> mapM canonicalizePath (parseDependencyFile dependencyText)
+          let headers = sortOn id (nub (concat recorded))
+          when keepStamp $ do
+            headerHashes <- mapM (\header -> (,) header . stableHash . pure <$> BS.readFile header) headers
+            writeFile stampPath (unlines (inputsHash : [hash <> " " <> header | (header, hash) <- headerHashes]))
+          pure True
+  where
+    target = compileTarget config
+    verbose = compileVerbose config
+    directory = spliceForeignDirectory root
+    stampPath = directory </> "inputs.hash"
 
 -- | The modules of one package, compiled in a graph: parse tasks at once,
 -- the unit tasks once the partition task has cut the modules into units,
@@ -3701,6 +3836,8 @@ partitionParsedModules graph shared build dependencies parsed = do
       context =
         PackageTaskContext
           { taskModuleCompileConfig = config,
+            taskFrontendOptionsKey = T.pack (frontendOptionsKey config),
+            taskBackendOptionsKey = T.pack (backendOptionsKey config),
             taskStorePath = moduleBuildOutputRoot build,
             taskResolvePackage = resolvePackage,
             taskPrimIdentity = moduleBuildPrimIdentity build,
@@ -3979,12 +4116,16 @@ storePackageIdentityFrom config dependencyIdentities inputs = do
       -- without code.
       -- So does hsc2hs, which computes its constants with the C compiler of
       -- the target.
-      usesPreprocessor = any (isJust . HackageCabal.fileInfoPreprocessor) (inputSources inputs)
-      usesSysroot = isJust (inputConfigureScript inputs) || usesPreprocessor || not (compileNoCode config || (null (HackageCabal.cCompileSources cInputs) && null (HackageCabal.cCompileCxxSources cInputs) && null (HackageCabal.cCompileAsmSources cInputs)))
+      usesPreprocessor = any (isJust . HackageCabal.fileInfoPreprocessor) <$> inputSources inputs
+      usesSysroot = isJust (inputConfigureScript inputs) || not (compileNoCode config || (null (HackageCabal.cCompileSources cInputs) && null (HackageCabal.cCompileCxxSources cInputs) && null (HackageCabal.cCompileAsmSources cInputs)))
   cSysrootArguments <-
-    if usesSysroot
-      then wasmSysrootIncludeArguments (compileTarget config)
-      else pure []
+    case compileTarget config of
+      Wasm32Wasip3 -> do
+        needed <- if usesSysroot then pure True else usesPreprocessor
+        if needed then wasmSysrootIncludeArguments Wasm32Wasip3 else pure []
+      -- The other targets have no sysroot. Thus the search for the sources
+      -- is not necessary.
+      _ -> pure []
   let fingerprint =
         stableHash
           ( map
@@ -4971,7 +5112,7 @@ runResolveUnit context runtimes runtime = do
             <> scopeInputs
             <> docsInputs
             <> localReexportInputs context
-            <> [("options:frontend", T.pack (frontendOptionsKey config))]
+            <> [("options:frontend", taskFrontendOptionsKey context)]
       resolvePath source = sourceModuleDirectory source </> "resolve.cbor"
       docsPath source = sourceModuleDirectory source </> docArtifactName
       stampPath = storePath </> unitResolveStampPath unit
@@ -5293,6 +5434,14 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           expanded <- withMVar (taskSpliceLock context) $ \() -> do
             staged <- readIORef (taskFinishedStaged context)
             run config request {spliceRequestStagedPackages = staged, spliceRequestOnce = taskSpliceOnce context} expandWith
+          -- The foreign source files that the splices added go to the
+          -- directory of the module, where the stamp of the unit names
+          -- them.
+          let foreignTarget = taskStorePath context </> sourceModuleDirectory source </> spliceForeignFileName
+          hasForeign <- doesFileExist (spliceForeignPath request)
+          foreignBytes <- if hasForeign then BS.readFile (spliceForeignPath request) else pure (encodeTree (foreignFilesTree []))
+          createDirectoryIfMissing True (takeDirectory foreignTarget)
+          BS.writeFile foreignTarget foreignBytes
           forM_ (compileFlatRoot config) $ \root ->
             writeFlatModule root config (taskModuleProvider context) ownPackage availableExports source (fst expanded)
           pure moduleUnit {moduleUnitAst = fst expanded, moduleUnitSpliceUses = preparedUses prepared, moduleUnitGroupStarts = snd expanded}
@@ -5684,7 +5833,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             <> exactInputs
             <> docsInputs
             <> localReexportInputs context
-            <> [ ("options:frontend", T.pack (frontendOptionsKey config)),
+            <> [ ("options:frontend", taskFrontendOptionsKey context),
                  ("options:extensions", T.pack (show (map sourceModuleExtensions sources)))
                ]
       typePath source = sourceModuleDirectory source </> "type.cbor"
@@ -5702,7 +5851,11 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
           path <- outputInterfacePath paths : [outputInterfaceDigestsPath paths | recordsReach context]
         ]
       warningsPath = unitWarningsPath unit
-      frontendFiles = factsPath : map typePath sources <> interfacePaths <> [warningsPath | taskWarnings context]
+      -- The splices of a module write its foreign source files. A unit
+      -- that is reused does not run its splices, so it must still have
+      -- these files: the end of the build compiles them.
+      foreignPaths = [sourceModuleDirectory source </> spliceForeignFileName | source <- sources, isJust (sourceModuleSpliceRequest source)]
+      frontendFiles = factsPath : map typePath sources <> interfacePaths <> foreignPaths <> [warningsPath | taskWarnings context]
       dependencySuccess = all typeUnitSuccess dependencyResults && all (typedDigestSuccess . snd) externalDigests
       resolveSuccess = resolveUnitSuccess resolvedOutput
       -- Whether the optimizer interfaces of the units below do not change
@@ -5715,7 +5868,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       checksLater stamp = not settledBelow && not (null (externalFiles stamp))
       withExternalFiles stamp = withCurrentInterfaces context unit stamp (externalFiles stamp)
   let reuseType = do
-        recorded <- reuseTypeUnit config (taskStampRoots context) stampPath inputs
+        recorded <- reuseTypeUnit config (taskBackendOptionsKey context) (taskStampRoots context) stampPath inputs
         case recorded of
           Just stamp | not (checksLater stamp) -> withExternalFiles stamp
           _ -> pure recorded
@@ -6126,8 +6279,8 @@ runDesugarUnit runtime = do
 -- wanted, were built from the same inputs and are still the recorded files.
 -- The caller must also check the files outside the unit that its backend
 -- read, see 'backendStampExternalFiles'.
-reuseTypeUnit :: ModuleCompileConfig -> StampRoots -> FilePath -> [(Text, Text)] -> IO (Maybe UnitStamp)
-reuseTypeUnit config roots stampPath inputs = do
+reuseTypeUnit :: ModuleCompileConfig -> Text -> StampRoots -> FilePath -> [(Text, Text)] -> IO (Maybe UnitStamp)
+reuseTypeUnit config backendOptions roots stampPath inputs = do
   stamp <- readStamp stampPath
   case stamp of
     Just recorded | unitStampInputs recorded == inputs -> do
@@ -6137,7 +6290,7 @@ reuseTypeUnit config roots stampPath inputs = do
           then pure True
           else case unitStampBackend recorded of
             Just backend
-              | backendStampOptions backend == T.pack (backendOptionsKey config) ->
+              | backendStampOptions backend == backendOptions ->
                   filesMatchStamps roots (backendStampFiles backend)
             _ -> pure False
       pure (if frontendCurrent && backendCurrent then Just recorded else Nothing)
@@ -7256,7 +7409,7 @@ capiStubOptions :: [HackageCabal.FileInfo] -> HackageCabal.CCompileInfo -> CapiS
 capiStubOptions files info =
   CapiStubOptions
     { capiStubIncludeDirs = nub (concatMap HackageCabal.fileInfoIncludeDirs files <> HackageCabal.cCompileIncludeDirs info),
-      capiStubCcOptions = HackageCabal.cCompileCcOptions info
+      capiStubCcOptions = HackageCabal.cCompileCcOptions info <> HackageCabal.cCompileGhcCcOptions info
     }
 
 -- | Public headers stay inside the package when its temporary directory moves.
@@ -7416,6 +7569,7 @@ compilePackageCFiles target level lto heapEras headerDirectory verbose packageRo
               <> handwrittenCArguments level
               <> ltoArguments
               <> HackageCabal.cCompileCcOptions info
+              <> HackageCabal.cCompileGhcCcOptions info
               <> handwrittenCOverrideArguments level
               <> [argument | heapEras, argument <- Lower.heapErasCArguments]
               <> includeArguments
@@ -7429,8 +7583,8 @@ compilePackageCFiles target level lto heapEras headerDirectory verbose packageRo
         let object = objectRoot </> cObjectFileName (makeRelative packageRoot source)
             language = cxxSourceLanguage source
             options
-              | foreignLanguageIsCxx language = HackageCabal.cCompileCxxOptions info
-              | otherwise = HackageCabal.cCompileCcOptions info
+              | foreignLanguageIsCxx language = HackageCabal.cCompileCxxOptions info <> HackageCabal.cCompileGhcCxxOptions info
+              | otherwise = HackageCabal.cCompileCcOptions info <> HackageCabal.cCompileGhcCcOptions info
         verbose ("Compile C++ source: " <> source)
         runTool
           compiler
@@ -7602,7 +7756,8 @@ withFileLock path action = do
 -- compiles. A @<package>.buildinfo@ the script writes is merged the way
 -- Cabal merges it.
 configurePackage :: FilePath -> Text -> PackageInputs -> Maybe FilePath -> IO ([HackageCabal.FileInfo], HackageCabal.CCompileInfo)
-configurePackage root packageName inputs configured =
+configurePackage root packageName inputs configured = do
+  files <- inputSources inputs
   case configured of
     Nothing -> pure (files, cInfo)
     Just buildDirectory -> do
@@ -7641,7 +7796,6 @@ configurePackage root packageName inputs configured =
             )
       pure (files', cInfo')
   where
-    files = inputSources inputs
     cInfo = inputCCompileInfo inputs
 
 -- | The command that runs a configure script for a target: the shell, since

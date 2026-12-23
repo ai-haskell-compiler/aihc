@@ -63,7 +63,7 @@ where
 
 import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Cli.Build (buildWithConfig)
-import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), capiWrapperObjects, installWithConfig, moduleObjectPaths)
+import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), capiWrapperObjects, installWithConfig, moduleObjectPaths, spliceForeignObjects)
 import Aihc.Cli.ModuleProvider (moduleNameDirectory, readTypeArtifactFile)
 import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), SpliceOptions (..), ThSandboxing (..), defaultPlanOptions)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest)
@@ -78,8 +78,8 @@ import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace 
 import Aihc.Th.Convert (typeResultFromTree)
 import Aihc.Th.Reify (exportedFixity)
 import Aihc.Th.Request (RequestName (..), requestName)
-import Aihc.Th.Run (SpliceEnvironment (..), convertResult, describeFailure, docsFromTree, docsTree, renamePackageId, resultTrees, runSpliceClosure, spliceAt)
-import Aihc.Th.Splices (FactsAnswer, PackageFile (..), RunSplice, SpliceRequest (..), spliceClosureName, spliceModuleName, spliceModuleText, splicePackageId, splicePackageName, splicePackageVersion, spliceDocsPath, spliceResultsPath)
+import Aihc.Th.Run (SpliceEnvironment (..), convertResult, describeFailure, docsFromTree, docsTree, foreignFilesFromTree, foreignFilesTree, renamePackageId, resultTrees, runSpliceClosure, spliceAt)
+import Aihc.Th.Splices (FactsAnswer, PackageFile (..), RunSplice, SpliceRequest (..), spliceClosureName, spliceModuleName, spliceModuleText, splicePackageId, splicePackageName, splicePackageVersion, spliceDocsPath, spliceForeignPath, spliceResultsPath)
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
 import Aihc.Wasm.Engine (engineGuestPath, linkSharedModule, loadNativeObjects, loadSharedModule, nativeLoaderPath, nativeSpliceImagePath, newNativeLoader, runClosure, runIndexedClosure, startGuest, tryRunNativeClosure, withEngine, withNativeEngine)
 import Control.Exception (catch)
@@ -257,6 +257,9 @@ runSplicesFor settings origin withTools given action =
     root = spliceRequestBuildRoot request
     resultsPath = spliceResultsPath request
     docsPath = spliceDocsPath request (spliceRequestModule request)
+    foreignPath = spliceForeignPath request
+    -- The directory of the files of @addTempFile@.
+    tempDirectory = root </> "temp"
     -- A splice cannot use a module of the same dependency cycle. A failure
     -- names these modules, because the failure is often an unbound name of
     -- such a module.
@@ -273,6 +276,8 @@ runSplicesFor settings origin withTools given action =
       createDirectoryIfMissing True root
       removePathForcibly resultsPath
       removePathForcibly docsPath
+      removePathForcibly foreignPath
+      removePathForcibly tempDirectory
       recorded <- case ownOrigin >>= Map.lookup (spliceRequestModule request) . originResults of
         Just path -> do
           exists <- doesFileExist path
@@ -280,16 +285,21 @@ runSplicesFor settings origin withTools given action =
         Nothing -> pure Nothing
       results <- newIORef Map.empty
       docs <- newIORef []
-      outcome <- maybe (runEngine results docs) (replay results docs) recorded
+      foreignFiles <- newIORef []
+      outcome <- maybe (runEngine results docs foreignFiles) (replay results docs foreignFiles) recorded
       trees <- readIORef results
       BS.writeFile resultsPath (encodeTree (TreeNode "Results" [TreeNode "Result" [TreeInteger (toInteger index), tree] | (index, tree) <- Map.toList trees]))
       entries <- readIORef docs
       unless (null entries) (BS.writeFile docsPath (encodeTree (docsTree (reverse entries))))
+      added <- readIORef foreignFiles
+      unless (null added) (BS.writeFile foreignPath (encodeTree (foreignFilesTree (reverse added))))
       pure outcome
     -- The splice results of the build of the original package, with the
     -- package id of this package in place of the id of that package. The
-    -- documentation of the module also comes from that build.
-    replay results docs path = do
+    -- documentation and the foreign source files of the module also come
+    -- from that build. Thus, the copy of the module in the splice package
+    -- links the same foreign code as the module.
+    replay results docs foreignFiles path = do
       bytes <- BS.readFile path
       recorded <- either (ioError . userError . T.unpack) pure (decodeTree bytes >>= resultTrees)
       let from = maybe (spliceRequestPackageId request) originPackageId ownOrigin
@@ -301,6 +311,12 @@ runSplicesFor settings origin withTools given action =
         docBytes <- BS.readFile recordedDocs
         entries <- either (ioError . userError . T.unpack) pure (decodeTree docBytes >>= docsFromTree)
         writeIORef docs (reverse [(rename place, text) | (place, text) <- entries])
+      let recordedForeign = takeDirectory path </> "foreign.tree"
+      foreignExists <- doesFileExist recordedForeign
+      when foreignExists $ do
+        foreignBytes <- BS.readFile recordedForeign
+        files <- either (ioError . userError . T.unpack) pure (decodeTree foreignBytes >>= foreignFilesFromTree)
+        writeIORef foreignFiles (reverse files)
       action $ \index _ _ _ -> do
         splice <- spliceAt request index
         tree <- maybe (ioError (userError ("The recorded results in " <> path <> " have no result for splice " <> show index <> "."))) pure (Map.lookup index renamed)
@@ -378,7 +394,17 @@ runSplicesFor settings origin withTools given action =
         TreeNode "NameG" [_, TreeNode "PkgName" [TreeString ownerPackage], TreeNode "ModName" [TreeString moduleName]] -> [(PackageId ownerPackage, moduleName)]
         TreeNode _ fields -> concatMap treeModules fields
         _ -> []
-    runEngine results docs = do
+    -- The path of a new file for @addTempFile@. A splice with a sandbox
+    -- cannot write a file.
+    tempFile engine counter suffix =
+      case engine of
+        WasmEngine ->
+          pure (Left ("A splice in the sandbox cannot write a file, so it cannot use `addTempFile' or `addForeignSource'. Run the splices of the package with no sandbox: --unsafe-disable-th-sandbox=" <> spliceRequestPackage request))
+        NativeEngine _ -> do
+          index <- atomicModifyIORef' counter (\next -> (next + 1, next :: Int))
+          createDirectoryIfMissing True tempDirectory
+          Right <$> makeAbsolute (tempDirectory </> "file" <> show index <.> T.unpack suffix)
+    runEngine results docs foreignFiles = do
       engine <- either (ioError . userError) pure chosenEngine
       absolute <- absoluteRequest request
       createDirectoryIfMissing True (packageDirectory </> "src")
@@ -407,6 +433,7 @@ runSplicesFor settings origin withTools given action =
       ghcInternal <- ghcInternalPackages packages
       storeFacts <- newReifier (Map.map snd packages)
       storeFixity <- newFixityReader (Map.map snd packages)
+      tempCounter <- newIORef 0
       let environment =
             SpliceEnvironment
               { spliceEnvironmentRequest = request,
@@ -418,7 +445,9 @@ runSplicesFor settings origin withTools given action =
                 spliceEnvironmentWarn = \message ->
                   hPutStrLn stderr ("warning: Template Haskell in module " <> T.unpack (spliceRequestModule request) <> ": " <> T.unpack message),
                 spliceEnvironmentPutDoc = putDoc docs,
-                spliceEnvironmentGetDoc = getDoc docs
+                spliceEnvironmentGetDoc = getDoc docs,
+                spliceEnvironmentTempFile = tempFile engine tempCounter,
+                spliceEnvironmentForeignSource = \language text -> Right <$> modifyIORef' foreignFiles ((language, text) :)
               }
       withSpliceEngine engine settings withTools request packageDirectory packageRoot installed withOriginalFiles $ \runIndex ->
         action $ \index lookupName localFacts localFixity -> do
@@ -484,13 +513,14 @@ withSpliceEngine engine settings withTools request packageDirectory packageRoot 
 --
 -- * The loader reads only the objects that the object writers of aihc
 --   make. The 'Llvm' target and the C compiler make other objects, such as
---   the objects of the @capi@ wrappers.
+--   the objects of the @capi@ wrappers and of the foreign source files
+--   that a splice of a copied module added.
 -- * With LTO, the modules have no objects. The link compiles their code.
 loadableObjects :: SpliceSettings -> NativeTarget -> SpliceRequest -> InstallResult -> IO (Maybe [FilePath])
 loadableObjects settings target request installed
   | target == Llvm || snd (settingsNativeLevel settings) = pure Nothing
   | otherwise = do
-      wrappers <- capiWrapperObjects root
+      wrappers <- (<>) <$> capiWrapperObjects root <*> spliceForeignObjects root
       if null wrappers
         then Just <$> moduleObjectPaths True root target (spliceModuleName : map fst (spliceRequestOwnModules request))
         else pure Nothing

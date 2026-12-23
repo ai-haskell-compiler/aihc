@@ -187,6 +187,17 @@ data Request
   | -- | Give the documentation that a splice of another module of the
     -- package added at a location. The reply is a @Maybe String@ value.
     GetDoc DocLoc
+  | -- | Give the path of a new temporary file with a suffix, for
+    -- @addTempFile@. The reply is an @Either String FilePath@ value.
+    TempFile String
+  | -- | Add a foreign source file to the module of the splice: the name of
+    -- the constructor of 'ForeignSrcLang', and the text of the file. The
+    -- compiler compiles the file and links it with the package of the
+    -- module. The reply is an @Either String ()@ value.
+    ForeignSource String String
+  | -- | Add declarations to the top level of the module of the splice, for
+    -- @addTopDecls@. The reply is empty.
+    TopDecls [Dec]
   deriving (Data)
 
 -- | Send a request and give the bytes of the reply.
@@ -354,9 +365,23 @@ instance Quasi Splice where
   -- splice cannot read the files of the build machine, so its result does
   -- not depend on the file.
   qAddDependentFile _ = pure ()
-  qAddTempFile _ = unsupported "addTempFile"
-  qAddTopDecls _ = unsupported "addTopDecls"
-  qAddForeignFilePath _ _ = unsupported "addForeignFilePath"
+
+  -- The compiler gives the path of the file. The splice writes the file,
+  -- so the splice must run with no sandbox.
+  qAddTempFile suffix = Splice (askFacts "addTempFile" (TempFile suffix) :: IO FilePath)
+  qAddTopDecls declarations = Splice (void (sendRequest (TopDecls declarations)))
+
+  -- The splice reads the file and sends its text. Thus, the compiler gets
+  -- the same data from a splice with a sandbox and from a splice with no
+  -- sandbox, and it does not read a path that a splice gives.
+  qAddForeignFilePath language path =
+    Splice $ do
+      contents <- try (readFile path >>= \text -> length text `seq` pure text)
+      case contents of
+        Right text -> askFacts "addForeignFilePath" (ForeignSource (show language) text) :: IO ()
+        Left (failure :: SomeException) -> do
+          report (Report True ("`addForeignFilePath' cannot read the file " ++ path ++ ": " ++ show failure))
+          fail "Template Haskell failure"
   qAddModFinalizer action = Splice (modifyIORef' modFinalizers (action :))
   qAddCorePlugin _ = unsupported "addCorePlugin"
   qIsExtEnabled extension = Splice (elem extension <$> enabledExtensions)
