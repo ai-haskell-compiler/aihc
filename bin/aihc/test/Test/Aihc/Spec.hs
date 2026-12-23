@@ -4805,7 +4805,7 @@ test_installInterfaceFacts getStore =
     target <- hostBackendTarget
     let sourceRoot = sandboxRoot sandbox </> "source"
         sourceDir = sourceRoot </> "src"
-        options = InstallOptions sourceRoot (Just storeRoot) Nothing False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        options = InstallOptions sourceRoot (Just storeRoot) Nothing False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
         installAt name = installWithConfig (quietProgress SystemIO.stderr) options {installBuildRoot = Just (sandboxRoot sandbox </> name)} id
         importerObject name = BS.readFile (sandboxRoot sandbox </> name </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> "B" </> "B.o")
         writeModule name imports body = writeFile (sourceDir </> name <> ".hs") (unlines (["module " <> name <> " where"] <> map ("import " <>) imports <> body))
