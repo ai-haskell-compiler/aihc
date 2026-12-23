@@ -182,6 +182,7 @@ primDerivingReferences prim =
       derivingIntPrimType = primType "Int#",
       derivingDataToTag = term "GHC.Prim" NameVarId "dataToTagLarge#",
       derivingIntLess = term "GHC.Prim" NameVarSym "<#",
+      derivingUnsafeCoerce = term "GHC.Prim" NameVarId "unsafeCoerce#",
       derivingIntMinus = term "GHC.Prim" NameVarSym "-#",
       derivingIntPlus = term "GHC.Prim" NameVarSym "+#",
       derivingIntTimes = term "GHC.Prim" NameVarSym "*#",
