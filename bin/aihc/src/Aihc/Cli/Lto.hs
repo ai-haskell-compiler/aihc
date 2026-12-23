@@ -123,7 +123,7 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       -- backend writes its object. Thus the backend writes it in parts, on
       -- all the capabilities. The object does not depend on their number.
       capabilities <- getNumCapabilities
-      lowered <- compileFcModules primPackage config probe verbose (const paths) (Just capabilities) [FcModule "program" Nothing pruned]
+      lowered <- compileFcModules primPackage config probe verbose (const paths) capabilities [FcModule "program" Nothing pruned]
       writeFile stampPath current
       finished <- getMonotonicTimeNSec
       forM_ (compilePrintTimings config) $ \printTimings ->

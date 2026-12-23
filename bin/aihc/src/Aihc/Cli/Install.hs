@@ -7198,7 +7198,7 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
           stripLive <- probe
           pure (fcModule {fcProgram = stripped}, ModuleFcTimes name graft passes (stripElapsed, stripLive))
         probed <- readIORef probeNs
-        lowered <- compileFcModules primPackage config noLiveProbe verbose outputPaths Nothing optimized
+        lowered <- compileFcModules primPackage config noLiveProbe verbose outputPaths capabilities optimized
         pure (optimizeElapsed - min optimizeElapsed probed, lowerGrinNs lowered, lowerNativeNs lowered, lowerNativeSteps lowered, times)
   -- The wrappers are part of the native phase: they are the last sources the
   -- backend writes for a unit. The finish of the package compiles the
@@ -7514,13 +7514,12 @@ instance Monoid LowerTimings where
 
 -- | Lower System FC modules to objects: GRIN, then Lir, then the object of
 -- the target. A module with no declarations gets an empty object. Returns
--- the time of each phase. With a number of threads, the object backends
--- write each module in parts on these threads. The modules of a package
--- compile at the same time, so they give none. The program of a
--- whole-program build is one large module, so it gives all the
--- capabilities. The object does not depend on the number. See
--- 'compileGrinToFor'.
-compileFcModules :: PackageId -> ModuleCompileConfig -> LiveProbe -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> Maybe Int -> [FcModule] -> IO LowerTimings
+-- the time of each phase. The object backends write a large module in
+-- parts, on the given number of threads. The modules of a package compile
+-- at the same time, but the last large modules of a build have most of the
+-- capabilities for themselves. The object does not depend on the number.
+-- See 'compileGrinToFor'.
+compileFcModules :: PackageId -> ModuleCompileConfig -> LiveProbe -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> Int -> [FcModule] -> IO LowerTimings
 compileFcModules primPackage config probe verbose outputPaths parts = foldM compileOne mempty
   where
     keepGrin = compileKeepGrin config
@@ -7580,7 +7579,7 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     writeModule steps name gcProgram = do
       let paths = outputPaths name
       createDirectoryIfMissing True (takeDirectory (outputObjectPath paths))
-      wroteSource <- compileGrinToFor (compileCodeModel config) parts steps (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
+      wroteSource <- compileGrinToFor (compileCodeModel config) (Just parts) steps (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
       when keepLir (verbose ("Write Lir: " <> T.unpack name))
       when wroteSource (verbose ("Write native source: " <> T.unpack name))
       when wroteSource $ do
@@ -7624,7 +7623,9 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
       when keepGrin $ do
         writeGrinFile (outputCpsGrinPath paths) (Grin.cpsGrinProgram cpsProgram)
         verbose ("Write CPS-GRIN: " <> T.unpack name)
-      let gcProgram = Grin.mergeIdenticalFunctions (Grin.lowerGc cpsProgram)
+      -- The program is evaluated here, so that its time is GRIN time and not
+      -- native time.
+      gcProgram <- evaluate (Grin.mergeIdenticalFunctions (Grin.lowerGc cpsProgram))
       when (compileLint config) $ do
         let gcErrors = Grin.lintGcProgram gcProgram
         unless (null gcErrors) (ioError (userError ("GC-GRIN lint failed in " <> T.unpack name <> ": " <> show gcErrors)))

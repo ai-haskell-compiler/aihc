@@ -106,7 +106,7 @@ import Control.Monad.Trans.State.Strict (StateT, get, gets, modify', put, runSta
 import Data.Bits (shiftR, xor, (.&.))
 import Data.ByteString qualified as BS
 import Data.Char (isDigit, ord)
-import Data.Foldable (for_)
+import Data.Foldable (fold, for_)
 import Data.Functor.Const (Const (..))
 import Data.List qualified as List
 import Data.Map.Strict (Map)
@@ -327,7 +327,8 @@ lowerModuleTo target settings output gcProgram =
 
 -- | Run the actions in order, and give each item to the consumer when its
 -- action ends. Then generate the helpers that the actions need, and give
--- the extern declarations. The result is the final state.
+-- the extern declarations. A part of a module does not generate helpers.
+-- See 'lowerModulePartsTo'. The result is the final state.
 consumeActions :: (Monad m) => LowerEnv -> (Map Symbol Signature -> Item -> m ()) -> LowerState -> [LowerM ()] -> m (Either LowerError LowerState)
 consumeActions env output = consume Set.empty
   where
@@ -338,14 +339,15 @@ consumeActions env output = consume Set.empty
           mapM_ (output (stateCallSignatures next)) (reverse (stateItemsRev next))
           consume done next {stateItemsRev = []} rest
       [] ->
-        let pending = stateHelpers state `Set.difference` done
+        let pending = if isJust (stateDeferredReplays state) then Set.empty else stateHelpers state `Set.difference` done
          in if Set.null pending
               then mapM_ (output (stateCallSignatures state)) (externItems state) >> pure (Right state)
               else consume (done <> pending) state (map (generateHelper env) (Set.toAscList pending))
 
--- | The static reference tables that the code of one part names. See
--- 'lowerModulePartsTo'.
-newtype LowerPartUses = LowerPartUses (Set Symbol)
+-- | The items that the code of one part names and that the module emits one
+-- time for all its parts: the static reference tables, the helpers, and the
+-- replay info tables. See 'lowerModulePartsTo'.
+data LowerPartUses = LowerPartUses !(Set Symbol) !(Set Helper) !(Set [(Type, Bool)])
 
 -- | Whether 'lowerModulePartsTo' can lower a module with these settings.
 -- The profiles, the ticky counters, and the info table map keep one table
@@ -355,63 +357,82 @@ lowerPartitionable :: ModuleSettings -> Bool
 lowerPartitionable settings =
   not (moduleProfileAllocations settings || moduleTicky settings || moduleProfileCostCentres settings || moduleInfoTableMap settings)
 
--- | Lower one module in parts that are independent of each other, thus
--- they can run at the same time. The first list holds the parts. Each part
--- has its own state. The function groups of the module go to the parts in
--- order, with approximately the same quantity of GRIN code in each part.
--- Only the GRIN code sets the number of parts (see 'partCount'). Thus the
--- parts, and the object that a consumer makes from them, do not depend on
--- the number of capabilities that run them. One more part holds the static objects, the info
--- tables, and the other items that are not functions. The second function
--- lowers the static reference tables. It runs after all the parts, because
--- it emits only the tables that the parts name.
+-- | Lower one large module in parts that are independent of each other, thus
+-- they can run at the same time. A small module gives 'Nothing', and the
+-- consumer lowers it with 'lowerModuleTo'. Only the module decides this.
 --
--- Each part makes its own helpers and its own pointer bitmaps, with the same
--- names as the helpers and the bitmaps of the other parts. A part names a
--- function, a table, or a static object of another part by its symbol. Thus
--- the consumer must keep the private symbols of each part apart, and must
--- let a part name a private symbol of another part. See
+-- The first list holds the parts. Each part has its own state. The first
+-- part holds the static objects, the info tables, and the other items that
+-- are not functions. It takes more time than each other part, so it starts
+-- first. The function groups of the module go to the other parts in order.
+-- See 'splitGroups'. Only the GRIN code sets the parts. Thus the parts, and
+-- the object that a consumer makes from them, do not depend on the number
+-- of capabilities that run them.
+--
+-- The second function lowers the static reference tables, the helpers, and
+-- the replay info tables. It runs after all the parts, because it emits only
+-- the items that the parts name.
+--
+-- A part names a function, a table, a helper, or a static object of another
+-- part by its symbol. Two parts can make their own pointer bitmaps with the
+-- same name. Thus the consumer must keep the private symbols of each part
+-- apart, and must let a part name a private symbol of another part. See
 -- 'Aihc.Native.Object.mergeImages'.
-lowerModulePartsTo :: (Monad m) => LowerTarget -> ModuleSettings -> GcGrinProgram -> ([(Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses)], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
-lowerModulePartsTo target settings gcProgram =
-  (map runPart (filter (not . null) (splitGroups (partCount (unitGroups actions)) (unitGroups actions)) <> [unitChecks actions <> unitObjects actions <> unitLiterals actions]), runTables)
+lowerModulePartsTo :: (Monad m) => LowerTarget -> ModuleSettings -> GcGrinProgram -> Maybe ([(Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses)], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
+lowerModulePartsTo target settings gcProgram
+  | sum (map weightedSize (unitGroups actions)) < partitionedModuleSize = Nothing
+  | otherwise = Just (map runPart ((unitChecks actions <> unitObjects actions <> unitLiterals actions) : splitGroups (unitGroups actions)), runTables)
   where
     options = libraryOptions target settings
     env = lowerEnvironment options gcProgram
     actions = unitActions env (gcGrinProgram gcProgram)
     initial = initialLowerState options env gcProgram
-    runPart part output = fmap (LowerPartUses . stateSrtUses) <$> consumeActions env output initial part
+    runPart part output = fmap partUses <$> consumeActions env output initial {stateDeferredReplays = Just Set.empty} part
+    partUses state = LowerPartUses (stateSrtUses state) (stateHelpers state) (fold (stateDeferredReplays state))
     runTables uses output =
-      fmap (const ()) <$> consumeActions env output initial {stateSrtUses = Set.unions [names | LowerPartUses names <- uses]} [unitTables actions]
+      fmap (const ())
+        <$> consumeActions
+          env
+          output
+          initial
+            { stateSrtUses = Set.unions [names | LowerPartUses names _ _ <- uses],
+              stateHelpers = Set.unions [helpers | LowerPartUses _ helpers _ <- uses]
+            }
+          (unitTables actions : [void (replayInfo shape) | shape <- Set.toAscList (Set.unions [shapes | LowerPartUses _ _ shapes <- uses])])
 
--- | The number of parts for the function groups of a module: one part for
--- each 'minimumPartSize' of GRIN code, and not more than 'maximumParts'.
--- Each part has its own copies of the helpers, thus a small module stays in
--- one part. The number comes only from the module, so that the object of a
--- module is the same on each machine.
-partCount :: [(Int, LowerM ())] -> Int
-partCount weighted = max 1 (min maximumParts (sum (map fst weighted) `div` minimumPartSize))
+-- | The least GRIN code of a module that is lowered in parts, as
+-- 'grinExprSizeOf' counts it.
+partitionedModuleSize :: Int
+partitionedModuleSize = 32768
 
--- | The most parts of one module. A machine with more capabilities than
--- this uses only this number of them for one module.
-maximumParts :: Int
-maximumParts = 16
+-- | An action with the name and the GRIN size of its function group.
+data Weighted = Weighted
+  { weightedName :: !Symbol,
+    weightedSize :: !Int,
+    weightedAction :: LowerM ()
+  }
 
--- | The least GRIN code in one part, as 'grinExprSizeOf' counts it.
-minimumPartSize :: Int
-minimumPartSize = 4096
-
--- | Divide the weighted actions in order into the given number of parts.
--- An action goes to the part of the weight before it, so each part gets
--- approximately the same weight.
-splitGroups :: Int -> [(Int, LowerM ())] -> [[LowerM ()]]
-splitGroups count weighted =
-  [[action | (part', action) <- indexed, part' == part] | part <- [0 .. parts - 1]]
+-- | Divide the function groups in order into parts. A part ends after a
+-- group whose name has a hash of zero, when the part has the least size. It
+-- also ends when it has two times the least size.
+--
+-- Thus the end of a part does not depend on the size of the parts before
+-- it. A change in one function changes its own part, and the parts after it
+-- until the next common end. The least size is a power of two, so it stays
+-- the same for almost each change of the module. It gives fewer than 32
+-- parts.
+splitGroups :: [Weighted] -> [[LowerM ()]]
+splitGroups weighted = go 0 [] weighted
   where
-    parts = max 1 count
-    total = max 1 (sum (map fst weighted))
-    befores = scanl (+) 0 (map fst weighted)
-    indexed = [(min (parts - 1) (before * parts `div` total), action) | (before, (_, action)) <- zip befores weighted]
+    least = last (takeWhile (<= max 2048 (sum (map weightedSize weighted) `div` 16)) (iterate (* 2) 2048))
+    go _ part [] = [reverse part | not (null part)]
+    go size part (group : rest)
+      | size' >= 2 * least || (size' >= least && endsPart (weightedName group)) = reverse part' : go 0 [] rest
+      | otherwise = go size' part' rest
+      where
+        size' = size + weightedSize group
+        part' = weightedAction group : part
+    endsPart (Symbol name) = T.foldl' (\hash char -> (hash * 31 + ord char) `mod` 1000003) 7 name `mod` 32 == 0
 
 lowerProgramItems :: LowerOptions -> [Text] -> GcGrinProgram -> LowerUnit -> LowerM ()
 lowerProgramItems options runtimeOptions gcProgram env = do
@@ -731,7 +752,11 @@ data LowerState = LowerState
     stateStackRoom :: !Integer,
     -- | The static reference tables that a function of the unit passes to
     -- the runtime. See 'lowerStaticReferenceTables'.
-    stateSrtUses :: !(Set Symbol)
+    stateSrtUses :: !(Set Symbol),
+    -- | The shapes of the replay info tables that a part of a module names.
+    -- The module emits these tables and the helpers after all its parts.
+    -- Outside a part, there is no set. See 'lowerModulePartsTo'.
+    stateDeferredReplays :: !(Maybe (Set [(Type, Bool)]))
   }
 
 -- | The entry of the function under construction and its arguments. While
@@ -846,7 +871,8 @@ initialLowerState options env gcProgram =
       stateReplay = Nothing,
       stateStackWanted = 0,
       stateStackRoom = 0,
-      stateSrtUses = Set.empty
+      stateSrtUses = Set.empty,
+      stateDeferredReplays = Nothing
     }
   where
     externs =
@@ -1819,7 +1845,7 @@ lowerUnitItems (LowerUnit env program) = sequence_ (lowerUnitActions env program
 lowerUnitActions :: LowerEnv -> GrinProgram -> [LowerM ()]
 lowerUnitActions env program =
   unitChecks actions
-    <> map snd (unitGroups actions)
+    <> map weightedAction (unitGroups actions)
     <> unitObjects actions
     <> [unitTables actions]
     <> unitLiterals actions
@@ -1835,7 +1861,7 @@ lowerUnitActions env program =
 data UnitActions = UnitActions
   { unitChecks :: ![LowerM ()],
     -- | Each function group, with the size of its GRIN code.
-    unitGroups :: ![(Int, LowerM ())],
+    unitGroups :: ![Weighted],
     -- | The static objects, the info tables, the callback pools, and the
     -- entries of the foreign exports.
     unitObjects :: ![LowerM ()],
@@ -1849,7 +1875,7 @@ unitActions env program@(GrinProgram _ _ _ _ functions _ _ _) =
   UnitActions
     { unitChecks = [mapM_ validateRuntimeRep (programRuntimeReps program), mapM_ validateSlotRep (programSlotReps program)],
       unitGroups =
-        [ (sum (map (grinExprSizeOf . grinFunctionBody) (function : members function <> copies)), lowerFunctionGroup env function (members function) copies)
+        [ Weighted (envSymbol env (grinFunctionName function)) (sum (map (grinExprSizeOf . grinFunctionBody) (function : members function <> copies))) (lowerFunctionGroup env function (members function) copies)
         | function <- functions,
           grinFunctionName function `Set.notMember` envForwardingFunctions env,
           grinFunctionName function `Set.notMember` grouped,
@@ -3306,7 +3332,10 @@ replayInfo shape = do
   let symbol = Symbol ("aihc_lir_replay_info_" <> replayShapeName shape)
       byte = DataInt I8 . toInteger
   defined <- gets stateDefined
-  unless (Set.member symbol defined) $ do
+  deferred <- gets stateDeferredReplays
+  for_ deferred $ \shapes ->
+    modify' (\state -> state {stateDeferredReplays = Just (Set.insert shape shapes)})
+  unless (isJust deferred || Set.member symbol defined) $ do
     enter <- requireHelper (HelperReplayEntry shape)
     entry <- requireHelper HelperReplayClosure
     requireExternData replaySrtMarker
