@@ -1,47 +1,8 @@
--- | Exit the program with an exit code.
+-- | This module re-exports "GHC.Internal.System.Exit". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module System.Exit
-  ( ExitCode (..),
-    exitWith,
-    exitFailure,
-    exitSuccess,
-    die,
+  ( module GHC.Internal.System.Exit,
   )
 where
 
-import Control.Exception (throwIO)
-import GHC.IO.Exception (ExitCode (..), ioError, userError)
-import GHC.IO.Handle.Text (hPutStr)
-import GHC.Internal.Base (Monad (..), String, (++))
-import GHC.Internal.Classes (Eq (..))
-import GHC.Internal.Data.Bool (Bool (..))
-import GHC.Internal.IO (IO (..))
-import GHC.Internal.IO.Exception (ioError, userError)
-import GHC.Internal.Integer (Integer (..))
-import GHC.Internal.Integer (Integer)
-import GHC.Internal.Num (Num (..))
-import System.IO (hPutStr, stderr)
-
--- | Stop the program with the given exit code.
--- It throws the code as an exception.
--- @ExitFailure 0@ is not valid and raises an 'IOError'.
-exitWith :: ExitCode -> IO a
-exitWith ExitSuccess = throwIO ExitSuccess
-exitWith code@(ExitFailure status) =
-  case status == 0 of
-    True -> ioError (userError "exitWith: invalid argument (ExitFailure 0)")
-    False -> throwIO code
-
--- | Stop the program with @ExitFailure 1@.
-exitFailure :: IO a
-exitFailure = exitWith (ExitFailure 1)
-
--- | Stop the program with 'ExitSuccess'.
-exitSuccess :: IO a
-exitSuccess = exitWith ExitSuccess
-
--- | Write the message and a newline to 'stderr'.
--- Then stop the program with @ExitFailure 1@.
-die :: String -> IO a
-die message = do
-  hPutStr stderr (message ++ "\n")
-  exitFailure
+import GHC.Internal.System.Exit

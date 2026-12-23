@@ -217,6 +217,9 @@ data Request
   | -- | Add declarations to the top level of the module of the splice, for
     -- @addTopDecls@. The reply is empty.
     TopDecls [Dec]
+  | -- | Keep the path of a file that the result of the splice depends on.
+    -- A change of the file runs the splice again. The reply is empty.
+    AddDependentFile FilePath
   deriving (Data)
 
 -- | Send a request and give the bytes of the reply.
@@ -391,10 +394,7 @@ instance Quasi Splice where
           report (Report True "The reply of the compiler to `getPackageRoot' is not valid.")
           fail "Template Haskell failure"
 
-  -- The build does not record the file as a dependency of the module. A
-  -- splice cannot read the files of the build machine, so its result does
-  -- not depend on the file.
-  qAddDependentFile _ = pure ()
+  qAddDependentFile path = Splice (void (sendRequest (AddDependentFile path)))
 
   -- The compiler gives the path of the file. The splice writes the file,
   -- so the splice must run with no sandbox.

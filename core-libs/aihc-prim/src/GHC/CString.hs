@@ -40,8 +40,16 @@ unpackLatin1From address index =
     code -> chrAt code : unpackLatin1From address (index +# 1#)
 
 -- | Unpack a NUL-terminated Latin-1 C string in front of a list.
+-- The loop makes each list cell. With 'unpackFoldrCString#', each character is
+-- a call of an unknown function, and each literal allocates that function.
 unpackAppendCString# :: Addr# -> [Char] -> [Char]
-unpackAppendCString# address = unpackFoldrCString# address (:)
+unpackAppendCString# address = appendLatin1From address 0#
+
+appendLatin1From :: Addr# -> Int# -> [Char] -> [Char]
+appendLatin1From address index suffix =
+  case byteAt address index of
+    0# -> suffix
+    code -> chrAt code : appendLatin1From address (index +# 1#) suffix
 
 -- | Fold over the characters of a NUL-terminated Latin-1 C string.
 unpackFoldrCString# :: Addr# -> (Char -> a -> a) -> a -> a
@@ -67,7 +75,15 @@ unpackUtf8From address index =
 
 -- | Unpack a NUL-terminated modified UTF-8 C string in front of a list.
 unpackAppendCStringUtf8# :: Addr# -> [Char] -> [Char]
-unpackAppendCStringUtf8# address = unpackFoldrCStringUtf8# address (:)
+unpackAppendCStringUtf8# address = appendUtf8From address 0#
+
+appendUtf8From :: Addr# -> Int# -> [Char] -> [Char]
+appendUtf8From address index suffix =
+  case byteAt address index of
+    0# -> suffix
+    leading ->
+      chrAt (utf8CodePoint address index leading)
+        : appendUtf8From address (index +# utf8Width leading) suffix
 
 -- | Fold over the characters of a NUL-terminated modified UTF-8 C string.
 unpackFoldrCStringUtf8# :: Addr# -> (Char -> a -> a) -> a -> a

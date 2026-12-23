@@ -1,0 +1,24 @@
+extensions:
+- ExistentialQuantification
+modules:
+- |
+  {-# LANGUAGE ExistentialQuantification #-}
+  module Test where
+  data Mark = Marked | Both Mark Mark
+  data Pair a b = Pair a b
+  class Markable a where
+    mark :: a -> Mark
+  instance Markable Mark where
+    mark x = x
+  instance Markable Box where
+    mark _ = Marked
+  instance (Markable a, Markable b) => Markable (Pair a b) where
+    mark (Pair x y) = Both (mark x) (mark y)
+  data Box = forall a. Markable a => Box a
+  both x (Box value) = mark (Pair x value)
+  left x (Box value) = Both (mark (Pair x value)) (right x (Box value))
+  right x (Box value) = Both (mark (Pair value x)) (left x (Box value))
+  use :: Box -> Mark
+  use box = Both (both Marked box) (Both (both box box) (Both (left Marked box) (right box box)))
+reason: an instance reduces a constraint of a top-level binding that mentions a skolem of the branch, and the binding abstracts over the part without the skolem
+status: pass

@@ -21,6 +21,7 @@
 -- @t0@ and @t1@.
 module Aihc.Tc.Solve.FunDep
   ( improveFunDeps,
+    improveFromGivens,
     improveFunDepsEarly,
     superClassClosure,
     superClassFuel,
@@ -47,6 +48,28 @@ import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, zipWithM_
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
 import Data.Set qualified as Set
+
+-- | Improve one wanted class predicate against the givens only. The result
+-- says whether the improvement solved a meta variable.
+--
+-- GHC improves a wanted against the givens before it looks at the
+-- instances. With the given @FuncToGen s u@ and @class FuncToGen s t | s
+-- -> t@, the wanted @FuncToGen s t0@ gets @t0 := u@, and the given then
+-- solves it. Without this step, the instance @b ~ b' => FuncToGen b b'@
+-- matches the wanted and gives @t0 := s@.
+improveFromGivens :: [Pred] -> Pred -> TcM Bool
+improveFromGivens givens predicate = do
+  before <- zonkPred predicate
+  improvable <- predicateFunDeps before
+  if null improvable
+    then pure False
+    else do
+      expandedGivens <- givenEqualityCopies <$> superClassClosure givens
+      forM_ improvable $ \(entailed, info) ->
+        forM_ (ciFunDeps info) $ \dependency ->
+          forM_ expandedGivens (improveFromPredicate givens info dependency entailed)
+      after <- zonkPred predicate
+      pure (before /= after)
 
 -- | Improve the given dictionary constraints against each other, the givens
 -- in scope, and the instances of their classes.
