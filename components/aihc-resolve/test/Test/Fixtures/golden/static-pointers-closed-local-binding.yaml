@@ -1,0 +1,54 @@
+extensions:
+- StaticPointers
+modules:
+- |
+  module GHC.StaticPtr.Internal (staticForm) where
+  staticForm site value = value
+- |
+  {-# LANGUAGE StaticPointers #-}
+  module Main where
+  inc x = x
+  closed = static f where f = inc
+  open y = static g where g = inc y
+  later = h where { h = static k; k = inc }
+  never y = h where { h = static k; k = y }
+annotated:
+- |-
+  module GHC.StaticPtr.Internal (staticForm) where
+  staticForm site value = value
+  │          │    └─ v 1  └─ v 1
+  │          └─ v 0
+  └─ v GHC.StaticPtr.Internal
+- |-
+  {-# LANGUAGE StaticPointers #-}
+  module Main where
+  inc x = x
+  │   │   └─ v 2
+  │   └─ v 2
+  └─ v Main
+  closed = static f where f = inc
+  └─ v Main│      └─ v 3  │   └─ v Main
+           │              └─ v 3
+           └─ v GHC.StaticPtr.Internal
+  open y = static g where g = inc y
+  │    │   │      │       │   │   └─ v 4
+  │    │   │      │       │   └─ v Main
+  │    │   │      │       └─ v 5
+  │    │   │      └─ v Error the operand of a static form must be closed, but it uses the local variable g
+  │    │   └─ v GHC.StaticPtr.Internal
+  │    └─ v 4
+  └─ v Main
+  later = h where { h = static k; k = inc }
+  │       └─ v 6    │   │      │  │   └─ v Main
+  └─ v Main         │   │      │  └─ v 7
+                    │   │      └─ v 7
+                    │   └─ v GHC.StaticPtr.Internal
+                    └─ v 6
+  never y = h where { h = static k; k = y }
+  │     │   └─ v 9    │   │      │  │   └─ v 8
+  │     └─ v 8        │   │      │  └─ v 10
+  └─ v Main           │   │      └─ v Error the operand of a static form must be closed, but it uses the local variable k
+                      │   └─ v GHC.StaticPtr.Internal
+                      └─ v 9
+status: pass
+reason: The operand of a static form can use a local binding that is closed, as in GHC. A local binding is closed if each of its free variables is closed. A binding that uses the argument of a function is not closed
