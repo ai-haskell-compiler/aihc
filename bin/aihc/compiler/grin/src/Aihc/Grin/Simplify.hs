@@ -71,10 +71,8 @@ import Control.Monad.Trans.State.Strict (State, evalState, state)
 import Data.Bifunctor (first)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List qualified as List
-import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -119,7 +117,7 @@ simplifyGrinProgram :: GrinProgram -> GrinProgram
 simplifyGrinProgram program00 =
   placeGrinAllocations program {grinFunctions = map simplifyFunction (grinFunctions program)}
   where
-    program0 = distributeKnownCases (inlineLeafCalls (callEvaluatedThunks program00))
+    program0 = distributeKnownCases (inlineLeafCalls program00)
     workers = boxWorkers program0
     -- The new workers join the program. A worker that no call names goes
     -- in the sweep that follows.
@@ -781,83 +779,6 @@ simplifyStoreRec env bindings body = allocate (forget (map fst bindings) env) co
                     (foldMap (freeNodeVars . snd) group <> restFree) `Set.difference` Set.fromList vars
                   )
                 else (rest', restFree)
-
--- * Evaluated thunks
-
--- | Call the function of a thunk directly when an evaluation is the only
--- use of the thunk. The thunk is then never built.
---
--- Two shapes qualify. In the first, each use of the pointer is an
--- evaluation, and no path runs two of them. In the second, the evaluation
--- comes immediately after the store. Later uses of the pointer then use
--- the result. In the two shapes, the code of the thunk runs at the same
--- point as before, and one time at most.
-callEvaluatedThunks :: GrinProgram -> GrinProgram
-callEvaluatedThunks program = program {grinFunctions = map function (grinFunctions program)}
-  where
-    function current = current {grinFunctionBody = fst (callThunks Map.empty (grinFunctionBody current))}
-
--- | How an expression uses a thunk.
-data ThunkUse
-  = -- | Each path evaluates it one time at most, and does nothing else.
-    EvaluatedOnce
-  | OtherUse
-  deriving (Eq)
-
--- | The rewritten expression, and the use of each thunk in scope. The map
--- gives the call that replaces the evaluation of a thunk, or 'Nothing'
--- when the thunk stays. That answer comes from the uses, so the uses must
--- not depend on it: only the rewritten expression reads it.
-callThunks :: LazyMap.Map GrinVar (Maybe (FunctionName, [GrinValue])) -> GrinExpr -> (GrinExpr, Map GrinVar ThunkUse)
-callThunks thunks expression =
-  case expression of
-    GrinBind [var] (GrinStore (GrinNode (GrinThunk name) fields)) (GrinBind [result] (GrinEval EvalUpdate runtimeRep (GrinVarValue evaluatedVar)) body)
-      | evaluatedVar == var,
-        result /= var,
-        isLiftedRuntimeRep runtimeRep ->
-          let (body', uses) = callThunks (hide [result, var] thunks) body
-           in ( GrinBind [result] (GrinCall (ResultRep runtimeRep) name fields) (GrinBind [var] (GrinConstant [GrinVarValue result]) body'),
-                inSequence (valueUses fields) (List.foldl' (flip Map.delete) uses [result, var])
-              )
-    GrinBind [var] (GrinStore node@(GrinNode (GrinThunk name) fields)) body ->
-      let (body', uses) = callThunks (LazyMap.insert var call thunks) body
-          call = if Map.lookup var uses == Just EvaluatedOnce then Just (name, fields) else Nothing
-       in ( if isJust call then body' else GrinBind [var] (GrinStore node) body',
-            inSequence (valueUses fields) (Map.delete var uses)
-          )
-    GrinBind vars value body ->
-      let (value', valueUse) = callThunks thunks value
-          (body', bodyUse) = callThunks (hide vars thunks) body
-       in (GrinBind vars value' body', inSequence valueUse (List.foldl' (flip Map.delete) bodyUse vars))
-    GrinStoreRec bindings body ->
-      let vars = map fst bindings
-          (body', bodyUse) = callThunks (hide vars thunks) body
-       in ( GrinStoreRec bindings body',
-            List.foldl' (flip Map.delete) (inSequence (valueUses (concatMap (grinNodeFields . snd) bindings)) bodyUse) vars
-          )
-    GrinCase scrutinee binder alternatives ->
-      let results = [callThunks (hide (binder : grinAltBinders alt) thunks) (grinAltRhs alt) | alt <- alternatives]
-          alternativeUse alt (_, uses) = List.foldl' (flip Map.delete) uses (binder : grinAltBinders alt)
-       in ( GrinCase scrutinee binder (zipWith (\alt (rhs, _) -> alt {grinAltRhs = rhs}) alternatives results),
-            inSequence (valueUses [scrutinee]) (Map.unionsWith eitherPath (zipWith alternativeUse alternatives results))
-          )
-    GrinEval EvalUpdate runtimeRep (GrinVarValue var)
-      | isLiftedRuntimeRep runtimeRep,
-        Just call <- LazyMap.lookup var thunks ->
-          ( case call of
-              Just (name, fields) -> GrinCall (ResultRep runtimeRep) name fields
-              Nothing -> expression,
-            Map.singleton var EvaluatedOnce
-          )
-    _
-      | LazyMap.null thunks -> (expression, Map.empty)
-      | otherwise -> (expression, otherUses (Set.toList (freeExprVars expression)))
-  where
-    hide vars known = List.foldl' (flip LazyMap.delete) known vars
-    otherUses vars = Map.fromList [(var, OtherUse) | var <- vars, LazyMap.member var thunks]
-    valueUses values = otherUses [var | GrinVarValue var <- values]
-    inSequence = Map.unionWith (\_ _ -> OtherUse)
-    eitherPath left right = if left == right then left else OtherUse
 
 -- * Leaf functions
 
