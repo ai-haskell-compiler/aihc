@@ -38,6 +38,8 @@ import Data.Monoid (Alt (..), Monoid (..))
 import Data.Proxy (Proxy (..))
 import Data.Semigroup (Semigroup (..))
 import GHC.Generics
+import GHC.Internal.Control.Category (Category)
+import qualified GHC.Internal.Control.Category as Category
 import GHC.Internal.Base (Functor (..), const)
 import GHC.Internal.Base (Functor (..), const, flip, (.))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
@@ -183,6 +185,10 @@ instance (Num a) => Num (Op a b) where
   abs (Op p) = Op (abs . p)
   signum (Op p) = Op (signum . p)
   fromInteger value = Op (const (fromInteger value))
+
+instance Category Op where
+  id = Op (\a -> a)
+  Op f . Op g = Op (\a -> g (f a))
 
 instance Contravariant (Op a) where
   contramap f (Op g) = Op (g . f)

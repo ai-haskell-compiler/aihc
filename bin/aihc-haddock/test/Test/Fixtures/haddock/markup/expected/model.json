@@ -212,8 +212,8 @@
           },
           "kind": "class",
           "location": {
-            "end_column": 7,
-            "end_line": 62,
+            "end_column": 19,
+            "end_line": 21,
             "file": "src/Markup.hs",
             "start_column": 1,
             "start_line": 19
@@ -689,8 +689,8 @@
           },
           "kind": "type_family",
           "location": {
-            "end_column": 8,
-            "end_line": 79,
+            "end_column": 15,
+            "end_line": 76,
             "file": "src/Markup.hs",
             "start_column": 1,
             "start_line": 75
@@ -1629,8 +1629,8 @@
             },
             "kind": "class",
             "location": {
-              "end_column": 7,
-              "end_line": 62,
+              "end_column": 19,
+              "end_line": 21,
               "file": "src/Markup.hs",
               "start_column": 1,
               "start_line": 19
@@ -1747,8 +1747,8 @@
             },
             "kind": "type_family",
             "location": {
-              "end_column": 8,
-              "end_line": 79,
+              "end_column": 15,
+              "end_line": 76,
               "file": "src/Markup.hs",
               "start_column": 1,
               "start_line": 75

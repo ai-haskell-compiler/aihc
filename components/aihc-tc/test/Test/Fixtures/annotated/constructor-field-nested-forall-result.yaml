@@ -1,0 +1,44 @@
+annotated:
+- |-
+  {-# LANGUAGE RankNTypes #-}
+  module Test where
+
+  newtype R p x = R x
+          │       └─ type: ∀ p x. x → R p x
+          └─ type: Type → Type → Type
+
+  data P s r = P (forall u. R s u -> (forall x. R r x -> R u x))
+       │       └─ type: ∀ s r. (∀ u x. R s u → R r x → R u x) → P s r
+       └─ type: Type → Type → Type
+
+  w :: R s u -> (forall x. R p x -> R q x)
+  w _ (R x) = R x
+  │ │  │ │    └─ type: x → R q x; type-args: q, x
+  │ │  │ └─ type: x
+  │ │  └─ type: R p x
+  │ └─ type: R s u
+  └─ type: ∀ s u p q x. R s u → R p x → R q x
+
+  proof :: P s r
+  proof = P w
+  │       └─ type: (∀ u x. R s u → R r x → R u x) → P s r; type-args: s, r
+  │       └─ type: ∀ u x. R s u → R r x → R u x
+  │       └─ type: R s u → R r x → R u x; type-args: s, u, r, u, x
+  └─ type: ∀ s r. P s r
+extensions: []
+modules:
+- |
+  {-# LANGUAGE RankNTypes #-}
+  module Test where
+
+  newtype R p x = R x
+
+  data P s r = P (forall u. R s u -> (forall x. R r x -> R u x))
+
+  w :: R s u -> (forall x. R p x -> R q x)
+  w _ (R x) = R x
+
+  proof :: P s r
+  proof = P w
+reason: A constructor field has the prenex form of a signature. Thus the binding w, whose signature has a forall in its result, can be the polytype field of P, as in GHC.
+status: pass

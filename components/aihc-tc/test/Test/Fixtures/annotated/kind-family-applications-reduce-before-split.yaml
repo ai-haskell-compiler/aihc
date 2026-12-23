@@ -1,0 +1,44 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, DataKinds, PolyKinds, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data N = Z
+       │   └─ type: N
+       └─ type: Type
+  data TInt = Pos N | Neg N
+       │      │       └─ type: N → TInt
+       │      └─ type: N → TInt
+       └─ type: Type
+
+  type family NegK k where
+              └─ type: Type → Type
+    NegK N = TInt
+    NegK TInt = TInt
+
+  type family Negate (x :: k) :: NegK k where
+              └─ type: k → NegK k
+    Negate (x :: N) = Negate ('Pos x)
+    Negate ('Pos x) = 'Neg x
+    Negate ('Neg x) = 'Pos x
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, DataKinds, PolyKinds, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data N = Z
+  data TInt = Pos N | Neg N
+
+  type family NegK k where
+    NegK N = TInt
+    NegK TInt = TInt
+
+  type family Negate (x :: k) :: NegK k where
+    Negate (x :: N) = Negate ('Pos x)
+    Negate ('Pos x) = 'Neg x
+    Negate ('Neg x) = 'Pos x
+reason: The right side Negate ('Pos x) has the kind NegK TInt and the equation needs NegK N. A family is not injective, thus the two kinds reduce to TInt before their arguments unify.
+status: pass

@@ -1749,7 +1749,8 @@ allocateQuoteTypeBinders decls = do
         scope''
           { scopeConstructors = declaredConstructors declared `Map.union` scopeConstructors scope'',
             scopeRecordFields = declaredRecordFields declared `Map.union` scopeRecordFields scope'',
-            scopeFixities = declaredFixities declared `Map.union` scopeFixities scope''
+            scopeFixities = declaredFixities declared `Map.union` scopeFixities scope'',
+            scopeTypeFixities = declaredFixities declared `Map.union` scopeTypeFixities scope''
           }
 
 -- | Resolve the splices in the unresolved body of a quote.
@@ -3839,7 +3840,12 @@ resolveInfixType ty = do
   operands <- traverse resolveType (flattenInfix split ty)
   scope <- currentScope
   ambient <- currentSpan
-  let operators = prepareInfix (resolveFixityName scope . fst) operands
+  -- A promoted operator with a tick names a data constructor, thus it has
+  -- the fixity of the term.
+  let fixityOf (name, promotion) = case promotion of
+        Unpromoted -> resolveTypeFixityName scope name
+        _ -> resolveFixityName scope name
+      operators = prepareInfix fixityOf operands
   case ambiguousInfixOp operators of
     Nothing -> rebuildInfix build <$> traverseOperators resolveOperator operators
     Just ambiguous -> buildLeftInfix build <$> traverseOperators (resolveAmbiguous ambient ambiguous) operators

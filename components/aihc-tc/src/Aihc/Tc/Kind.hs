@@ -35,6 +35,7 @@ module Aihc.Tc.Kind
     standaloneKindSigToScheme,
     completeHeaderKindScheme,
     prenexKindForalls,
+    prenexPolytype,
     surfaceContextToPreds,
     takeVisibleArgumentKinds,
     expandResultKindArrows,
@@ -70,7 +71,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, normalizeFamilyPred, occursOutsideFamilies, reduceTypeFamilies)
 import Aihc.Tc.Syntax
   ( ArrowKind (..),
     BuiltinCon (..),
@@ -347,7 +348,11 @@ standaloneKindSigToScheme ty = do
       else do
         body <- kindFromSurfaceType tyVarEnv bodyType
         let (nestedTyVars, body') = prenexKindForalls body
-        pure (specifiedScheme (implicitTyVars <> explicitTyVars <> nestedTyVars) [] body')
+        -- A binder written as @forall {k}@ is inferred, as in GHC: a
+        -- visible type application skips it.
+        let inferredTyVars = [tyVar | (binder, tyVar) <- zip explicitBinders explicitTyVars, tyVarBinderSpecificity binder == TyVarBInferred]
+            specifiedTyVars = [tyVar | (binder, tyVar) <- zip explicitBinders explicitTyVars, tyVarBinderSpecificity binder /= TyVarBInferred]
+        pure (Scheme inferredTyVars (implicitTyVars <> specifiedTyVars <> nestedTyVars) [] body')
   where
     zonkSignatureScheme (Scheme inferred specified predicates body) =
       Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> mapM zonkMark predicates <*> zonkKind body
@@ -738,15 +743,20 @@ convertTupleType tvEnv flavor arguments =
 
 -- | A boxed tuple with no expected kind is a pair of types or a tuple of
 -- constraints, as in @type C a = (Eq a, Show a)@. The kinds of the
--- components decide: when each of them is a constraint the tuple is a
--- constraint tuple, and otherwise each component has to be a type.
+-- components decide: when one of them is a constraint the tuple is a
+-- constraint tuple, as in GHC, and each component has to be a constraint.
+-- Otherwise each component has to be a type.
 convertBoxedTupleType :: TvKindEnv -> [Type] -> TcM (TcType, TcType)
 convertBoxedTupleType tvEnv arguments = do
   kinds <- getKinds
   converted <- mapM convertComponent arguments
   componentKinds <- mapM (zonkKind . snd) converted
-  if all (== constraintKind kinds) componentKinds
-    then constraintTupleType (map fst converted)
+  if any (== constraintKind kinds) componentKinds
+    then do
+      -- A component of an open kind is a constraint too, as the
+      -- application of a family whose result kind is not known yet.
+      zipWithM_ (\argument kind -> unifyKindsAt (surfaceTypeSpan argument) (constraintKind kinds) kind) arguments componentKinds
+      constraintTupleType (map fst converted)
     else do
       zipWithM_ (\argument kind -> unifyKindsAt (surfaceTypeSpan argument) (typeKind kinds) kind) arguments componentKinds
       dataTupleType Boxed (map fst converted)
@@ -1744,8 +1754,17 @@ unifyZonkedKindsAt sp expected' actual' =
     (TcTyConApp left leftKinds leftArguments, TcTyConApp right rightKinds rightArguments)
       | left == right,
         length leftArguments == length rightArguments -> do
-          mapM_ (uncurry (unifyKindsAt sp)) (pairedKindArguments leftKinds rightKinds)
-          zipWithM_ (unifyKindsAt sp) leftArguments rightArguments
+          -- A type family is not injective: @NegK Nat@ and @NegK TInt@ can
+          -- reduce to the same kind. Thus two applications of a family
+          -- with different arguments reduce before their arguments unify.
+          family <- if leftArguments == rightArguments then pure False else ($ left) <$> isTypeFamilyTyCon
+          reducedExpected <- if family then reduceTypeFamilies expected' else pure expected'
+          reducedActual <- if family then reduceTypeFamilies actual' else pure actual'
+          if reducedExpected /= expected' || reducedActual /= actual'
+            then unifyKindsAt sp reducedExpected reducedActual
+            else do
+              mapM_ (uncurry (unifyKindsAt sp)) (pairedKindArguments leftKinds rightKinds)
+              zipWithM_ (unifyKindsAt sp) leftArguments rightArguments
     (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
       unifyKindsAt sp leftArgument rightArgument >> unifyKindsAt sp leftResult rightResult
     (TcAppTy leftFunction leftArgument, TcAppTy rightFunction rightArgument) ->
@@ -2474,7 +2493,14 @@ tcTypeKind ty =
       foldM applyArgument initialKind arguments
     TcFunTy {} -> typeKind <$> getKinds
     TcForAllTy _ body -> tcTypeKind body
-    TcQualTy _ _ -> typeKind <$> getKinds
+    -- A qualified type is a function from its dictionaries, so its kind
+    -- is @Type@ also when the body is not lifted. When the body is a
+    -- constraint, the type is a quantified constraint with a context, as
+    -- @forall x. (x ~ ()) => C (p x)@, and its kind is @Constraint@.
+    TcQualTy _ body -> do
+      kinds <- getKinds
+      bodyKind <- tcTypeKind body >>= zonkKind
+      pure (if bodyKind == constraintKind kinds then bodyKind else typeKind kinds)
     TcAppTy function argument -> tcTypeKind function >>= (`applyArgument` argument)
   where
     -- A given equality rewrites the kind only when the kind is not a

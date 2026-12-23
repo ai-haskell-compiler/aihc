@@ -41,12 +41,12 @@ import Data.List (sortOn)
 import Data.Primitive.PrimArray
 import Data.Word (Word32, Word64, Word8)
 import Foreign.Ptr (Ptr, castPtr)
-import Foreign.Storable (peekByteOff, peekElemOff)
+import Foreign.Storable (peekByteOff)
 import GHC.Exts (RealWorld)
 
 -- | The number of counters. It is @AIHC_FUZZ_MAP_BYTES@ of the runtime.
 mapBytes :: Int
-mapBytes = 1 `shiftL` 18
+mapBytes = 1 `shiftL` 20
 
 -- | The bucket of a counter: one bit, or zero for an edge that did not run.
 bucket :: Word8 -> Word8
@@ -88,14 +88,12 @@ traceFromCounters counters =
 foldCounters :: Ptr Word8 -> (a -> Int -> Word8 -> IO a) -> a -> IO a
 foldCounters counters step = goWord 0
   where
-    words' = castPtr counters :: Ptr Word64
-    goWord !index !accumulator
-      | index >= mapBytes `div` 8 = pure accumulator
-      | otherwise = do
-          word <- peekElemOff words' index
-          if word == 0
-            then goWord (index + 1) accumulator
-            else goByte (8 * index) (8 * index + 8) accumulator >>= goWord (index + 1)
+    size = mapBytes `div` 8
+    goWord !start !accumulator = do
+      index <- fromIntegral <$> nextWord (castPtr counters) (fromIntegral start) (fromIntegral size)
+      if index >= size
+        then pure accumulator
+        else goByte (8 * index) (8 * index + 8) accumulator >>= goWord (index + 1)
     goByte !edge !end !accumulator
       | edge >= end = pure accumulator
       | otherwise = do
@@ -103,6 +101,10 @@ foldCounters counters step = goWord 0
           if count == 0
             then goByte (edge + 1) end accumulator
             else step accumulator edge count >>= goByte (edge + 1) end
+
+-- | The first word from the index that is not zero, or the size.
+foreign import ccall unsafe "aihc_fuzz_next_word"
+  nextWord :: Ptr Word64 -> Word64 -> Word64 -> IO Word64
 
 -- | The trace of the counters of a run.
 readTrace :: Ptr Word8 -> IO Trace
@@ -233,14 +235,14 @@ cull traces = runST $ do
   -- A map from each feature to a pair needs much more memory than these
   -- arrays, which have one element for each possible feature.
   counts <- newPrimArray featureSlots
-  setPrimArray counts 0 featureSlots (0 :: Int)
+  setPrimArray counts 0 featureSlots (0 :: Word32)
   firsts <- newPrimArray featureSlots
-  setPrimArray firsts 0 featureSlots (0 :: Int)
+  setPrimArray firsts 0 featureSlots (0 :: Word32)
   forM_ (IntMap.toList numbered) $ \(position, trace) ->
     forM_ (traceFeatures trace) $ \feature -> do
       let slot = featureSlot feature
       count <- readPrimArray counts slot
-      when (count == 0) (writePrimArray firsts slot position)
+      when (count == 0) (writePrimArray firsts slot (fromIntegral position))
       writePrimArray counts slot (count + 1)
   finalCounts <- unsafeFreezePrimArray counts
   finalFirsts <- unsafeFreezePrimArray firsts
@@ -253,7 +255,7 @@ cull traces = runST $ do
         if done /= 0
           then pure chosen
           else do
-            let position = indexPrimArray finalFirsts slot
+            let position = fromIntegral (indexPrimArray finalFirsts slot)
             forM_ (traceFeatures (numbered IntMap.! position)) cover
             pure (IntSet.insert position chosen)
   IntSet.toAscList <$> foldM select IntSet.empty (sortOn (\slot -> (indexPrimArray finalCounts slot, indexPrimArray finalFirsts slot)) used)
