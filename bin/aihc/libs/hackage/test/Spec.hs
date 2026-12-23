@@ -382,6 +382,17 @@ test_collectsCSources = do
     "expected cc-options from the cabal file"
     ["-std=c11"]
     (HC.cCompileCcOptions info)
+  -- GHC gives the values of @-optc@ to the C compiler, and the values of
+  -- @-optcxx@ to the C++ compiler. A package such as @pcre2@ defines the
+  -- macros of its C sources and of its capi imports only there.
+  assertEqual
+    "expected the -optc options of ghc-options"
+    ["-DEQUALS", "-DATTACHED", "-DSEPARATE"]
+    (HC.cCompileGhcCcOptions info)
+  assertEqual
+    "expected the -optcxx options of ghc-options"
+    ["-DCXX"]
+    (HC.cCompileGhcCxxOptions info)
   assertEqual
     "expected C++ sources from the cabal file"
     ["/pkg/cbits/fast.cpp"]
@@ -440,7 +451,7 @@ test_configureBuildInfo = do
   hooked <- case parseValue (parseHookedBuildInfo (BSC.pack "cc-options: -DHOOKED\ncpp-options: -DHOOKED_HS\ninclude-dirs: generated\n")) of
     Right parsed -> pure parsed
     Left errs -> assertFailure ("failed to parse test buildinfo: " <> show errs)
-  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] ["-DFROM_CABAL"] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing CheckLayout Nothing
+  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] ["-DFROM_CABAL"] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing CheckLayout Nothing
   cInfo <- expectRight (HC.collectLibraryCCompileInfo gpd "/pkg")
   (files, cInfo') <- expectRight (HC.applyHookedBuildInfo (cabalVersion gpd) "/build" hooked [HC.prependIncludeDirs ["/build/include"] file] cInfo)
   assertEqual "cpp options" [["-DFROM_CABAL", "-DHOOKED_HS"]] (map HC.fileInfoCppOptions files)
@@ -459,7 +470,7 @@ test_pkgconfigDepends = do
   gpd <- parseTestCabal pkgconfigDependsCabal
   cInfo <- expectRight (HC.collectLibraryCCompileInfo gpd "/pkg")
   assertEqual "pkg-config packages" ["libusb-1.0", "zlib"] (HC.cCompilePkgconfigDepends cInfo)
-  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] [] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing CheckLayout Nothing
+  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] [] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing CheckLayout Nothing
       (files, cInfo') =
         HC.applyPkgConfigFlags
           ["-I/usr/include/libusb-1.0", "-DUSB"]
@@ -838,6 +849,7 @@ cSourcesCabal =
       "  c-sources: cbits/helper.c",
       "  include-dirs: cbits",
       "  cc-options: -std=c11",
+      "  ghc-options: -Wall -optc=-DEQUALS -optc-DATTACHED -optc -DSEPARATE -optcxx=-DCXX -O2",
       "  x-aihc-lir-sources: lir/helpers.lir, lir/enter.lir, \"lir/with space.lir\"",
       "  default-language: Haskell2010",
       "  cxx-sources: cbits/fast.cpp",

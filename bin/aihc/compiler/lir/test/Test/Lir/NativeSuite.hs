@@ -110,6 +110,7 @@ tests backend = do
               testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend),
               testCase "keeps the costs of a sample when the cost-centre tree is full" (costCentreFullTreeTest backend),
               testCase "writes the info table map of a program to the eventlog" (infoTableMapEventlogTest backend),
+              testCase "grows the stack in a function that takes a large frame" (either (assertFailure . Grin.renderParseError) (programTest backend "K") (parseProgram largeFrameProgram)),
               testCase "keeps the era word of each object that compiled code makes or shrinks" (heapEraPartialTest backend)
             ]
         ]
@@ -676,6 +677,59 @@ heapEraPartialTest backend = do
             bands = [band | line <- sampleLines, [band, _] <- [words line]]
         assertBool ("the program has a census with bytes:\n" <> profile) (not (null bands))
         assertEqual ("the bands of the census:\n" <> profile) ["1"] (Set.toList (Set.fromList bands))
+
+-- | The second call to $step keeps 330 values in a frame. The code after
+-- that call takes the frame, makes an object with 150 of the values, and
+-- pushes a frame with the other 180. After a collection at that object, the
+-- code runs again above the frame that it takes. One stack chunk has no room
+-- for the two frames, so the pushed frame must go to the next chunk. The
+-- loop allocates 24 MB, so some of the collections occur at that object.
+largeFrameProgram :: Text
+largeFrameProgram =
+  T.unlines $
+    [ "primitive +# :: IntRep/2",
+      "constructor Nil/0 []",
+      "constructor Large/150 [" <> T.intercalate ", " (replicate 150 "IntRep") <> "]",
+      "foreign " <> putchar,
+      "pub global main = (P$main/[[]])",
+      "",
+      "$step (n :: IntRep) -> IntRep =",
+      "  constant (n :: IntRep)",
+      "",
+      "$main -> BoxedRep Lifted =",
+      "  call @(BoxedRep Lifted) $loop (20000 :: IntRep)",
+      "",
+      "$loop (k :: IntRep) -> BoxedRep Lifted =",
+      "  case (k :: IntRep) as tested :: IntRep of",
+      "    0 ->",
+      "      (out :: Int32Rep) <- foreign-call " <> putchar <> " with (75 :: Int32Rep)",
+      "      store (CNil)",
+      "    _ ->",
+      "      (n :: IntRep) <- call @IntRep $step (1 :: IntRep)"
+    ]
+      <> ["      " <> add ("x" <> number index) "n" (number index <> " :: IntRep") | index <- [1 .. 330]]
+      <> [ "      (a :: IntRep) <- call @IntRep $step (n :: IntRep)",
+           "      (large :: BoxedRep Lifted) <- store (CLarge " <> fields "x" [1 .. 150] <> ")",
+           "      (s0 :: IntRep) <- call @IntRep $step (0 :: IntRep)",
+           "      case (large :: BoxedRep Lifted) as object :: BoxedRep Lifted of",
+           "        data Large " <> fields "y" [1 .. 150] <> " ->"
+         ]
+      <> map ("          " <>) (sums "y" [1 .. 150] <> sums "x" [151 .. 330])
+      <> [ "          case (s330 :: IntRep) as total :: IntRep of",
+           -- The sum of the values from 2 to 331.
+           "            54945 ->",
+           "              " <> add "m" "k" "-1 :: IntRep",
+           "              call @(BoxedRep Lifted) $loop (m :: IntRep)",
+           "            _ ->",
+           "              store (CNil)"
+         ]
+  where
+    number :: Int -> Text
+    number = T.pack . show
+    putchar = "$ffi$putchar = unsafe \"putchar\" :: (int32) -> int32 ! pure"
+    fields name indexes = T.unwords ["(" <> name <> number index <> " :: IntRep)" | index <- indexes]
+    add result left right = "(" <> result <> " :: IntRep) <- primitive-call @IntRep +# (" <> left <> " :: IntRep) (" <> right <> ")"
+    sums name indexes = [add ("s" <> number index) ("s" <> number (index - 1)) (name <> number index <> " :: IntRep") | index <- indexes]
 
 -- | Build a list of cells. Each cell has a closure of $pair with one of its
 -- two arguments and a byte array of 64 bytes that shrinks to 16 bytes. The

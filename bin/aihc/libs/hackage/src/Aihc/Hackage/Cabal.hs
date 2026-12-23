@@ -184,6 +184,10 @@ data FileInfo = FileInfo
     -- The file at 'fileInfoPath' is that tool's input; a plain Haskell
     -- source has none.
     fileInfoPreprocessor :: Maybe Preprocessor,
+    -- | The C header that c2hs reads for each @.chs@ file of the component,
+    -- from its @x-c2hs-header@ field. The packages of Gtk2Hs use this field.
+    -- Their @.chs@ files do not include the header themselves.
+    fileInfoC2hsHeader :: Maybe FilePath,
     -- | The program that removes the literate markup of a literate source,
     -- when the @ghc-options@ of the component name one with @-pgmL@.
     -- Without it, aihc removes the markup as the unlit program of GHC does.
@@ -226,6 +230,13 @@ data CCompileInfo = CCompileInfo
     cCompileInstallIncludes :: [FilePath],
     cCompileCcOptions :: [String],
     cCompileCxxOptions :: [String],
+    -- | The options that the @ghc-options@ give to the C compiler with
+    -- @-optc@. GHC compiles the C sources and the capi wrappers of a
+    -- component with them. The preprocessors do not get them.
+    cCompileGhcCcOptions :: [String],
+    -- | The options that the @ghc-options@ give to the C++ compiler with
+    -- @-optcxx@.
+    cCompileGhcCxxOptions :: [String],
     -- | The system libraries that an executable which links the package
     -- must also link, from @extra-libraries@.
     cCompileExtraLibraries :: [String],
@@ -317,6 +328,8 @@ cCompileInfoFromBuild spec packageRoot build = do
         cCompileInstallIncludes = installIncludes build,
         cCompileCcOptions = map T.unpack (ccOptions build),
         cCompileCxxOptions = map T.unpack (cxxOptions build),
+        cCompileGhcCcOptions = ghcOptionsCcOptions (map T.unpack (ghcOptions build)),
+        cCompileGhcCxxOptions = ghcOptionsCxxOptions (map T.unpack (ghcOptions build)),
         cCompileExtraLibraries = extraLibraries,
         cCompileExtraLibDirs = nub [packageRoot </> path | path <- extraLibDirs build],
         cCompileFrameworks = map T.unpack (frameworks build),
@@ -336,6 +349,8 @@ mergeCCompileInfo items =
       cCompileInstallIncludes = nub (concatMap cCompileInstallIncludes items),
       cCompileCcOptions = concatMap cCompileCcOptions items,
       cCompileCxxOptions = concatMap cCompileCxxOptions items,
+      cCompileGhcCcOptions = concatMap cCompileGhcCcOptions items,
+      cCompileGhcCxxOptions = concatMap cCompileGhcCxxOptions items,
       cCompileExtraLibraries = nub (concatMap cCompileExtraLibraries items),
       cCompileExtraLibDirs = nub (concatMap cCompileExtraLibDirs items),
       cCompileFrameworks = nub (concatMap cCompileFrameworks items),
@@ -735,6 +750,7 @@ sourceFileInfo packageRoot build path =
       fileInfoDependencies = extractDependencies build,
       fileInfoBuildTools = nub [toolName tool | tool <- buildTools build],
       fileInfoPreprocessor = filePreprocessor path,
+      fileInfoC2hsHeader = extractC2hsHeader build,
       fileInfoLiterateFilter = literateFilter (map T.unpack (ghcOptions build)),
       fileInfoLayoutChecks = layoutChecksOption (map T.unpack (ghcOptions build)),
       fileInfoIgnoreAsserts = ignoreAssertsOption (map T.unpack (ghcOptions build))
@@ -824,6 +840,34 @@ ghcOptionsRuntimeOptions = go []
         | opt == flag, value : after <- rest -> go (words value) after
         | otherwise -> go found rest
 
+-- | The options that @-optc@ gives to the C compiler, in the sequence of
+-- the options. GHC accepts @-optc<option>@, @-optc=<option>@, and
+-- @-optc <option>@.
+ghcOptionsCcOptions :: [String] -> [String]
+ghcOptionsCcOptions options = [value | (False, value) <- ghcOptionsCompilerOptions options]
+
+-- | The options that @-optcxx@ gives to the C++ compiler, in the sequence
+-- of the options. The forms are the forms of @-optc@.
+ghcOptionsCxxOptions :: [String] -> [String]
+ghcOptionsCxxOptions options = [value | (True, value) <- ghcOptionsCompilerOptions options]
+
+-- | The value of each @-optc@ and @-optcxx@ option. The flag is 'True' for
+-- @-optcxx@.
+ghcOptionsCompilerOptions :: [String] -> [(Bool, String)]
+ghcOptionsCompilerOptions opts = case opts of
+  [] -> []
+  opt : rest
+    | Just value <- stripPrefix "-optcxx" opt -> argument True value rest
+    | Just value <- stripPrefix "-optc" opt -> argument False value rest
+    | otherwise -> ghcOptionsCompilerOptions rest
+  where
+    -- An option with no value in it takes the next option as its value.
+    argument isCxx value rest = case (dropEquals value, rest) of
+      ("", next : after) -> (isCxx, next) : ghcOptionsCompilerOptions after
+      ("", []) -> []
+      (attached, _) -> (isCxx, attached) : ghcOptionsCompilerOptions rest
+    dropEquals value = fromMaybe value (stripPrefix "=" value)
+
 generatedPathsFileInfo :: FilePath -> FilePath -> FileInfo
 generatedPathsFileInfo packageRoot path =
   FileInfo
@@ -836,6 +880,7 @@ generatedPathsFileInfo packageRoot path =
       fileInfoDependencies = [T.pack "base"],
       fileInfoBuildTools = [],
       fileInfoPreprocessor = Nothing,
+      fileInfoC2hsHeader = Nothing,
       fileInfoLiterateFilter = Nothing,
       fileInfoLayoutChecks = CheckLayout,
       fileInfoIgnoreAsserts = Nothing
@@ -1055,6 +1100,11 @@ extractExtraLibraries spec bi =
   case mapM (fieldPaths spec) (Map.findWithDefault [] (T.pack "extra-libraries") (extraFields bi)) of
     Right names -> Right (nub (concat names))
     Left diagnostic -> Left ("Invalid extra-libraries field: " <> T.unpack (renderDiagnostic diagnostic))
+
+-- | Extract the C header of the @x-c2hs-header@ field from a 'BuildInfo'.
+extractC2hsHeader :: BuildInfo -> Maybe FilePath
+extractC2hsHeader bi =
+  listToMaybe (concatMap (words . T.unpack . fieldText) (Map.findWithDefault [] (T.pack "x-c2hs-header") (extraFields bi)))
 
 -- | Extract the @ld-options@ of a 'BuildInfo'. The parser keeps the field
 -- as text. The options are separated by whitespace.

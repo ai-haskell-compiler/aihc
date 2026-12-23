@@ -36,45 +36,34 @@ module Text.Printf
   )
 where
 
-import Data.Char (chr, intToDigit, isDigit, ord, toUpper)
+import Data.Char (isDigit, toUpper)
 import GHC.Float qualified as Float (FFFormat (..), formatRealFloat)
 import GHC.Int (Int16, Int32, Int64, Int8)
+import GHC.Internal.Base (Maybe (..), String, id, map, (++), (.))
+import GHC.Internal.Base (ord)
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Char (chr)
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (Bool (..), otherwise)
+import GHC.Internal.Enum (Bounded (..))
+import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Internal.Float (Double, Float, RealFloat (..))
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.Integer (Integer)
+import GHC.Internal.List (replicate, reverse, span)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (Integral (..))
+import GHC.Internal.Show (Show (..), ShowS, showChar, showString)
+import GHC.Internal.Show (intToDigit)
+import GHC.Internal.System.IO
+import GHC.Internal.System.IO (putStr)
+import GHC.Internal.Word (Word (..))
+import GHC.Types (type (~))
 import GHC.Word (Word16, Word32, Word64, Word8)
 import Numeric (showIntAtBase)
-import System.IO (Handle, hPutStr, putStr)
-import Prelude
-  ( Bool (..),
-    Bounded (..),
-    Char,
-    Double,
-    Eq (..),
-    Float,
-    IO,
-    Int,
-    Integer,
-    Integral (..),
-    Maybe (..),
-    Num (..),
-    Ord (..),
-    RealFloat,
-    Show (..),
-    ShowS,
-    String,
-    Word,
-    errorWithoutStackTrace,
-    id,
-    map,
-    negate,
-    otherwise,
-    replicate,
-    reverse,
-    showChar,
-    showString,
-    span,
-    toInteger,
-    (++),
-    (.),
-  )
+import Numeric.Natural (Natural)
 
 -- | How a field that is narrower than its width is padded.
 data FormatAdjustment = LeftAdjust | ZeroPad
@@ -177,6 +166,9 @@ instance PrintfArg Word64 where
 
 instance PrintfArg Integer where
   formatArg = formatInteger
+
+instance PrintfArg Natural where
+  formatArg = formatInteger . toInteger
 
 instance PrintfArg Float where
   formatArg = formatRealFloat

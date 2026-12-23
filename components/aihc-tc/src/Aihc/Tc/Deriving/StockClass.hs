@@ -142,12 +142,14 @@ stockClasses =
             derivingReadParens,
             derivingReadPrecContext,
             derivingReadStep,
-            derivingReadReset,
             derivingReadAlternative,
             derivingReadFail,
             derivingReadExpect,
-            derivingReadField,
-            derivingReadSymField,
+            derivingReadConstructor,
+            derivingReadArgument,
+            derivingReadRecordField,
+            derivingReadSymRecordField,
+            derivingReadRecordEnd,
             derivingLexemeIdent,
             derivingLexemeSymbol,
             derivingLexemePunc
@@ -184,12 +186,12 @@ stockClasses =
     (extension "Generic" DeriveGeneric NewtypeNever)
       { stockClassObligations = NoObligations,
         stockClassMethods = Just StockGenericMethods,
-        stockClassReferences = derivingDataToTag : derivingIntLess : [select . derivingGeneric | select <- genericTermReferences]
+        stockClassReferences = derivingUnsafeCoerce : [select . derivingGeneric | select <- genericTermReferences]
       },
     (extension "Generic1" DeriveGeneric NewtypeNever)
       { stockClassObligations = NoObligations,
         stockClassMethods = Just StockGeneric1Methods,
-        stockClassReferences = derivingFmap : derivingDataToTag : derivingIntLess : [select . derivingGeneric | select <- genericTermReferences <> generic1TermReferences]
+        stockClassReferences = derivingFmap : derivingUnsafeCoerce : [select . derivingGeneric | select <- genericTermReferences <> generic1TermReferences]
       },
     (extension "Lift" DeriveLift NewtypeNever)
       { stockClassMethods = Just StockLiftMethods,

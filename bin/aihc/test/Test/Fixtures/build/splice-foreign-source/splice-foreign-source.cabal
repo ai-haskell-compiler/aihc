@@ -1,0 +1,30 @@
+cabal-version: 3.0
+name: splice-foreign-source
+version: 0.1.0.0
+build-type: Simple
+
+-- A splice of the library adds a C file to the library. The C file uses the
+-- include directory and the cc-options of the library.
+library
+  exposed-modules: Scale
+  hs-source-dirs: src
+  include-dirs: include
+  cc-options: -DSCALE_OFFSET=1
+  build-depends:
+    base,
+    template-haskell,
+
+  default-language: Haskell2010
+
+-- A splice of the executable writes a C++ file and adds it to the
+-- executable. The C++ file uses the cxx-options of the executable.
+executable scaled
+  main-is: Main.hs
+  hs-source-dirs: app
+  cxx-options: -DTRIPLE_FACTOR=3
+  build-depends:
+    base,
+    splice-foreign-source,
+    template-haskell,
+
+  default-language: Haskell2010

@@ -23,6 +23,8 @@ module Aihc.Th.Run
     resultTrees,
     docsTree,
     docsFromTree,
+    foreignFilesTree,
+    foreignFilesFromTree,
     renamePackageId,
     describeFailure,
   )
@@ -33,7 +35,7 @@ import Aihc.Resolve (OperatorFixity)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, patternResultFromTree, typeResultFromTree)
 import Aihc.Th.Reify (fixityTree, reifyConStrictness, reifyInfo, reifyRoles, reifyType)
-import Aihc.Th.Request (Request (..), RequestName (..), extensionsReply, globalNameTree, lookupNameReply, reportedFailure, requestFromTree, requestName)
+import Aihc.Th.Request (ForeignSourceLanguage, Request (..), RequestName (..), extensionsReply, foreignLanguageConstructor, foreignLanguageFromConstructor, globalNameTree, lookupNameReply, reportedFailure, requestFromTree, requestName)
 import Aihc.Th.Splices (FactsAnswer, LocalFacts, LocalFixity, NameLookup, ScopedName (..), Splice (..), SpliceRequest (..), SpliceResult (..))
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
 import Control.Applicative ((<|>))
@@ -76,7 +78,16 @@ data SpliceEnvironment = SpliceEnvironment
     spliceEnvironmentPutDoc :: !(Tree -> Text -> IO ()),
     -- | The documentation that a splice of another module added at a
     -- location, for @getDoc@. The tree is as for 'spliceEnvironmentPutDoc'.
-    spliceEnvironmentGetDoc :: !(Tree -> IO (Maybe Text))
+    spliceEnvironmentGetDoc :: !(Tree -> IO (Maybe Text)),
+    -- | Give the path of a new temporary file with a suffix, for
+    -- @addTempFile@, or the cause when the splice cannot write a file.
+    spliceEnvironmentTempFile :: !(Text -> IO (Either Text FilePath)),
+    -- | Keep a foreign source file that a splice added to the module: the
+    -- language and the text of the file. The result is the cause when the
+    -- host cannot compile a foreign source file.
+    spliceEnvironmentForeignSource :: !(ForeignSourceLanguage -> Text -> IO (Either Text ())),
+    -- | Keep the path of a file that a splice gave to @addDependentFile@.
+    spliceEnvironmentAddDependentFile :: !(FilePath -> IO ())
   }
 
 -- | Run the closure of the splice at a position of the request. The first
@@ -92,7 +103,7 @@ runSpliceClosure runClosure environment index lookupName localFacts localFixity 
       fixity global = localFixity global >>= maybe (spliceEnvironmentFixity environment global) (pure . Right)
   requests <- newIORef []
   let location = spliceLocation request (join (lookup index (zip [0 ..] (spliceRequestSpans request))))
-  outcome <- try (runClosure (answerRequest fromGuest toGuest lookupName reify fixity (spliceEnvironmentPutDoc environment) (spliceEnvironmentGetDoc environment) request location requests))
+  outcome <- try (runClosure (answerRequest fromGuest toGuest lookupName reify fixity (spliceEnvironmentPutDoc environment) (spliceEnvironmentGetDoc environment) (spliceEnvironmentTempFile environment) (spliceEnvironmentForeignSource environment) (spliceEnvironmentAddDependentFile environment) request location requests))
   made <- reverse <$> readIORef requests
   forM_ [message | RequestReport False message <- made] (spliceEnvironmentWarn environment)
   -- A report of an error is the cause of a failure of the closure, so the
@@ -101,7 +112,13 @@ runSpliceClosure runClosure environment index lookupName localFacts localFixity 
     (Just message, _) -> ioError (userError (T.unpack message))
     (Nothing, Left failure) -> ioError (userError ("splice " <> show index <> describeRequests made <> ": " <> describeFailure failure))
     (Nothing, Right [message]) -> do
-      tree <- either (ioError . userError . T.unpack) (pure . fromGuest) (decodeTree message)
+      resultTree <- either (ioError . userError . T.unpack) (pure . fromGuest) (decodeTree message)
+      -- The declarations of @addTopDecls@ go with the result of the
+      -- splice, so the file of splice results also has them.
+      let tree =
+            case [declarations | RequestTopDecls declarations <- made] of
+              [] -> resultTree
+              added -> TreeNode "AddedTopDecls" [TreeNode "TopDecls" added, resultTree]
       result <- either (ioError . userError . T.unpack) pure (convertResult splice tree)
       pure (tree, result)
     (Nothing, Right messages) -> ioError (userError ("a splice sent " <> show (length messages) <> " messages"))
@@ -119,11 +136,15 @@ spliceAt request index =
 -- | The result of a splice from its tree.
 convertResult :: Splice -> Tree -> Either Text SpliceResult
 convertResult splice tree =
-  case splice of
-    ExpressionSplice _ -> ExpressionResult <$> expressionFromTree tree
-    TypeSplice _ -> TypeResult <$> typeResultFromTree tree
-    PatternSplice _ -> PatternResult <$> patternResultFromTree tree
-    DeclarationSplice _ -> DeclarationResult <$> declarationsFromTree tree
+  case tree of
+    TreeNode "AddedTopDecls" [TreeNode "TopDecls" added, result] ->
+      AddedTopDecls . concat <$> mapM declarationsFromTree added <*> convertResult splice result
+    _ ->
+      case splice of
+        ExpressionSplice _ -> ExpressionResult <$> expressionFromTree tree
+        TypeSplice _ -> TypeResult <$> typeResultFromTree tree
+        PatternSplice _ -> PatternResult <$> patternResultFromTree tree
+        DeclarationSplice _ -> DeclarationResult <$> declarationsFromTree tree
 
 -- | The trees of a file of splice results, by the position of the splice.
 resultTrees :: Tree -> Either Text (Map Int Tree)
@@ -153,6 +174,26 @@ docsFromTree tree =
       case value of
         TreeNode "Doc" [place, TreeString text] -> Right (place, text)
         _ -> Left "The file of documentation is not correct."
+
+-- | The tree of a file of foreign source files: the language and the text
+-- of each file, in the order of addition.
+foreignFilesTree :: [(ForeignSourceLanguage, Text)] -> Tree
+foreignFilesTree files =
+  TreeNode "ForeignFiles" [TreeNode "ForeignFile" [TreeString (foreignLanguageConstructor language), TreeString text] | (language, text) <- files]
+
+-- | The entries of a file of foreign source files, as 'foreignFilesTree'
+-- gives them.
+foreignFilesFromTree :: Tree -> Either Text [(ForeignSourceLanguage, Text)]
+foreignFilesFromTree tree =
+  case tree of
+    TreeNode "ForeignFiles" entries -> mapM entry entries
+    _ -> Left "The file of foreign source files is not correct."
+  where
+    entry value =
+      case value of
+        TreeNode "ForeignFile" [TreeString language, TreeString text]
+          | Just found <- foreignLanguageFromConstructor language -> Right (found, text)
+        _ -> Left "The file of foreign source files is not correct."
 
 -- | Change the package id of the splice package to the package id of the
 -- original package, in each name of a tree from the splice. The first id
@@ -273,8 +314,15 @@ describeRequests made =
         RequestReport {} -> Nothing
         RequestReifyModule {} -> Nothing
         RequestLocation -> Nothing
+        RequestPackageRoot -> Nothing
         RequestLookupName {} -> Nothing
         RequestExtensions -> Nothing
+        RequestTempFile {} -> Nothing
+        RequestTopDecls {} -> Nothing
+        RequestForeignSource {} -> Nothing
+        RequestPutDoc {} -> Nothing
+        RequestGetDoc {} -> Nothing
+        RequestAddDependentFile {} -> Nothing
 
 -- | Do the request of a splice and give the bytes of the reply. Each
 -- request goes to the list. The reply to a report has no bytes. The reply
@@ -285,12 +333,17 @@ describeRequests made =
 -- @Either String Type@ value. A name that the compiler cannot
 -- find has no fixity declaration that the compiler knows, so it gives
 -- 'Nothing'. The reply to @location@ is the @Loc@ value of the splice.
+-- The reply to @getPackageRoot@ is a @FilePath@ value: the directory of
+-- the Cabal file of the package.
 -- The reply to @extsEnabled@ is a @[String]@ value with the name of each
 -- extension that is on in the module of the request. The reply to
 -- @putDoc@ has no bytes. The reply to @getDoc@ is a @Maybe String@ value.
 -- The reply to @reifyModule@ is an @Either String ModuleInfo@ value.
-answerRequest :: (Tree -> Tree) -> (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> (Tree -> Text -> IO ()) -> (Tree -> IO (Maybe Text)) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
-answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc request location requests bytes =
+-- The reply to @addTempFile@ is an @Either String FilePath@ value. The
+-- reply to a foreign source file is an @Either String ()@ value. The
+-- reply to @addDependentFile@ has no bytes.
+answerRequest :: (Tree -> Tree) -> (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> (Tree -> Text -> IO ()) -> (Tree -> IO (Maybe Text)) -> (Text -> IO (Either Text FilePath)) -> (ForeignSourceLanguage -> Text -> IO (Either Text ())) -> (FilePath -> IO ()) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
+answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc tempFile foreignSource addDependentFile request location requests bytes =
   case decodeTree bytes >>= requestFromTree . fromGuest of
     Right made -> do
       modifyIORef' requests (made :)
@@ -315,6 +368,7 @@ answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc request lo
           | otherwise ->
               pure (encodeReply (Left ("The compiler can only give the imports of the module of the splice, and " <> name <> " is a different module.")))
         RequestLocation -> pure (encodeTree location)
+        RequestPackageRoot -> pure (encodeTree (TreeString (T.pack (spliceRequestPackageRoot request))))
         RequestLookupName isType scoped ->
           let namespace = if isType then ResolutionNamespaceType else ResolutionNamespaceTerm
            in pure (encodeTree (toGuest (lookupNameReply scoped (lookupName namespace scoped))))
@@ -325,6 +379,10 @@ answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc request lo
         RequestGetDoc place -> do
           found <- maybe (pure Nothing) getDoc (docKey place)
           pure (encodeTree (maybe (TreeNode "Nothing" []) (\text -> TreeNode "Just" [TreeString text]) found))
+        RequestTopDecls {} -> pure BS.empty
+        RequestAddDependentFile path -> BS.empty <$ addDependentFile path
+        RequestTempFile suffix -> reply (fmap (TreeString . T.pack) <$> tempFile suffix)
+        RequestForeignSource language text -> reply (fmap (const (TreeNode "()" [])) <$> foreignSource language text)
     Left message -> ioError (userError (T.unpack message))
   where
     -- The location of documentation with the global name of its

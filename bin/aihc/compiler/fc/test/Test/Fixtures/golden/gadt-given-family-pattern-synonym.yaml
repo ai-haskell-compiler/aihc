@@ -1,0 +1,22 @@
+extensions:
+- GADTs
+- DataKinds
+- TypeFamilies
+- PatternSynonyms
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, TypeFamilies, PatternSynonyms #-}
+  module Test where
+  data P = A | B
+  data S (c :: P) where
+    SA :: S 'A
+    SB :: S 'B
+  type family X (c :: P)
+  type instance X 'B = [P]
+  pattern One :: a -> [a]
+  pattern One x = [x]
+  f :: S c -> X c -> P
+  f SB (One x) = x
+  f _ _ = A
+status: pass
+reason: The given c ~ 'B and the family equation prove X c ~ [P]. The call of the matcher casts the scrutinee with that proof.

@@ -45,7 +45,7 @@ import Aihc.Tc
     mkTcConfig,
     mkTyConWithNamespace,
   )
-import Aihc.Tc.TypeLitFamily (typeLitFamilyModules)
+import Aihc.Tc.TypeLitFamily (typeLitClassModules, typeLitFamilyModules)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -110,6 +110,7 @@ primTcWiring prim =
       tcWiringKindTyCon = types ResolutionNamespaceType,
       tcWiringKindDataCon = types ResolutionNamespaceTerm,
       tcWiringTypeLitFamilyModules = typeLitFamilyModules,
+      tcWiringTypeLitClassModules = typeLitClassModules,
       tcWiringTypeErrorFamily = ("GHC.Internal.TypeError", "TypeError"),
       tcWiringHasFieldClass = ("GHC.Internal.Records", "HasField"),
       tcWiringUnsatisfiableClass = ("GHC.Internal.TypeError", "Unsatisfiable"),
@@ -185,6 +186,7 @@ primDerivingReferences prim =
       derivingIntPrimType = primType "Int#",
       derivingDataToTag = term "GHC.Prim" NameVarId "dataToTagLarge#",
       derivingIntLess = term "GHC.Prim" NameVarSym "<#",
+      derivingUnsafeCoerce = term "GHC.Prim" NameVarId "unsafeCoerce#",
       derivingIntMinus = term "GHC.Prim" NameVarSym "-#",
       derivingIntPlus = term "GHC.Prim" NameVarSym "+#",
       derivingIntTimes = term "GHC.Prim" NameVarSym "*#",
@@ -204,12 +206,14 @@ primDerivingReferences prim =
       derivingReadParens = term readModule NameVarId "parens",
       derivingReadPrecContext = term readModule NameVarId "prec",
       derivingReadStep = term readModule NameVarId "step",
-      derivingReadReset = term readModule NameVarId "reset",
       derivingReadAlternative = term readModule NameVarSym "+++",
       derivingReadFail = term readModule NameVarId "pfail",
       derivingReadExpect = term readModule NameVarId "expectP",
-      derivingReadField = term readModule NameVarId "readField",
-      derivingReadSymField = term readModule NameVarId "readSymField",
+      derivingReadConstructor = term readModule NameVarId "readConstructor",
+      derivingReadArgument = term readModule NameVarId "readArgument",
+      derivingReadRecordField = term readModule NameVarId "readRecordField",
+      derivingReadSymRecordField = term readModule NameVarId "readSymRecordField",
+      derivingReadRecordEnd = term readModule NameVarId "readRecordEnd",
       derivingLexemeIdent = term readModule NameConId "Ident",
       derivingLexemeSymbol = term readModule NameConId "Symbol",
       derivingLexemePunc = term readModule NameConId "Punc",
@@ -349,7 +353,7 @@ coreStockClasses prim =
     coreClass "GHC.Generics" "Generic",
     coreClass "GHC.Generics" "Generic1",
     coreClass "Data.Data" "Data",
-    coreClass "GHC.Ix" "Ix"
+    coreClass "GHC.Internal.Ix" "Ix"
   ]
   where
     primClass = StockClassLocation (Just prim)

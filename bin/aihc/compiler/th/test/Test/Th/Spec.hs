@@ -4,15 +4,19 @@
 -- surface syntax.
 module Test.Th.Spec (tests) where
 
-import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
+import Aihc.Parser (ParserConfig (..), defaultConfig)
+import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType, nameOccurrence)
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, typeResultFromTree)
 import Aihc.Th.Flatten (FlatScope (..), flattenModule)
 import Aihc.Th.Request (Request (..), RequestName (..), reportedFailure, requestFromTree)
+import Aihc.Th.Run (SpliceEnvironment (..), runSpliceClosure)
 import Aihc.Th.Splices (Splice (..), SpliceRequest (..), SpliceResult (..), moduleSplices, replaceModuleSplices, spliceModuleText)
-import Aihc.Th.Wire (Tree (..), decodeTree)
+import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
+import Control.Exception (try)
+import Control.Monad (forM_)
 import Data.ByteString qualified as BS
 import Data.Either (isLeft)
 import Data.Map.Strict qualified as Map
@@ -20,6 +24,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Prettyprinter (Pretty, defaultLayoutOptions, layoutPretty, pretty)
 import Prettyprinter.Render.Text (renderStrict)
+import System.IO.Error (ioeGetErrorString)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
@@ -53,6 +58,7 @@ tests =
       testCase "names a construct that it does not support" unsupportedTest,
       testCase "decodes the requests of a splice" requestTest,
       testCase "finds and replaces the splices of a module" splicesTest,
+      testCase "gives the message of a splice that fails after a request" failedSpliceTest,
       testCase "writes the splice module" spliceModuleTest,
       testCase "writes the result of a splice as plain Haskell" flattenTest,
       testCase "names a splice name that no module exports" flattenProblemTest
@@ -1007,44 +1013,81 @@ splicesTest = do
         ([], Module {moduleDecls = [decl]}) -> pure decl
         other -> assertFailure ("expected one declaration, got " <> show other)
 
+-- | A request for the splices of a module of a small package.
+demoRequest :: Module -> SpliceRequest
+demoRequest modu =
+  SpliceRequest
+    { spliceRequestPackage = "demo",
+      spliceRequestPackageId = "demo-0",
+      spliceRequestModule = "M",
+      spliceRequestStoreRoot = "store",
+      spliceRequestBuildRoot = "build",
+      spliceRequestPackageBuildRoot = "build",
+      spliceRequestPackageRoot = ".",
+      spliceRequestDependencies = [("base", [4, 21, 2, 0])],
+      spliceRequestPlanConstraints = [],
+      spliceRequestPlanPins = [],
+      spliceRequestPlanLocals = [],
+      spliceRequestExtensions = [],
+      spliceRequestLanguage = Nothing,
+      spliceRequestPragmas = [EnableExtension TemplateHaskell],
+      spliceRequestEnabledExtensions = [TemplateHaskell],
+      spliceRequestImports = take 1 (moduleImports modu),
+      spliceRequestModuleImports = [],
+      spliceRequestPackageFiles = mempty,
+      spliceRequestOwnModules = [],
+      spliceRequestUnavailableImports = [],
+      spliceRequestSplices = moduleSplices modu,
+      spliceRequestOwnResults = [],
+      spliceRequestSourceFile = "Main.hs",
+      spliceRequestSpans = [],
+      spliceRequestNative = False,
+      spliceRequestStagedPackages = Map.empty,
+      spliceRequestOnce = \_ action -> action,
+      spliceRequestDocs = \_ _ -> pure Nothing,
+      spliceRequestAddDependentFile = \_ -> pure ()
+    }
+
+-- | A splice that fails after a request gives its own message. Before, the
+-- request to add or to give documentation had no case in the function that
+-- describes the requests. Thus, the message was an internal error of the
+-- compiler.
+failedSpliceTest :: IO ()
+failedSpliceTest = do
+  modu <- parseSpliceSource
+  let request = demoRequest modu
+      environment =
+        SpliceEnvironment
+          { spliceEnvironmentRequest = request,
+            spliceEnvironmentPackageIds = ("splice-0", "demo-0"),
+            spliceEnvironmentPrimPackage = Nothing,
+            spliceEnvironmentGhcInternal = const Nothing,
+            spliceEnvironmentFacts = \_ _ -> pure (Left "no facts"),
+            spliceEnvironmentFixity = \_ -> pure (Right Nothing),
+            spliceEnvironmentWarn = \_ -> pure (),
+            spliceEnvironmentPutDoc = \_ _ -> pure (),
+            spliceEnvironmentGetDoc = \_ -> pure Nothing,
+            spliceEnvironmentTempFile = \_ -> pure (Left "no files"),
+            spliceEnvironmentForeignSource = \_ _ -> pure (Left "no C compiler"),
+            spliceEnvironmentAddDependentFile = \_ -> pure ()
+          }
+      failAfter made answer = do
+        _ <- answer (encodeTree made)
+        ioError (userError "the cause")
+      messageAfter made = do
+        outcome <- try (runSpliceClosure (failAfter made) environment 0 (\_ _ -> Nothing) (\_ _ -> pure Nothing) (\_ -> pure Nothing))
+        pure (either ioeGetErrorString (const "no failure") outcome)
+      location = TreeNode "ModuleDoc" []
+  forM_ [TreeNode "PutDoc" [location, TreeString "text"], TreeNode "GetDoc" [location], TreeNode "AddDependentFile" [TreeString "file"]] $ \made ->
+    messageAfter made >>= assertEqual ("the message after " <> show made) "splice 0: the cause"
+
 spliceModuleTest :: IO ()
 spliceModuleTest = do
   modu <- parseSpliceSource
-  let request =
-        SpliceRequest
-          { spliceRequestPackage = "demo",
-            spliceRequestPackageId = "demo-0",
-            spliceRequestModule = "M",
-            spliceRequestStoreRoot = "store",
-            spliceRequestBuildRoot = "build",
-            spliceRequestPackageBuildRoot = "build",
-            spliceRequestPackageRoot = ".",
-            spliceRequestDependencies = [("base", [4, 21, 2, 0])],
-            spliceRequestPlanConstraints = [],
-            spliceRequestPlanPins = [],
-            spliceRequestPlanLocals = [],
-            spliceRequestExtensions = [],
-            spliceRequestLanguage = Nothing,
-            spliceRequestPragmas = [EnableExtension TemplateHaskell],
-            spliceRequestEnabledExtensions = [TemplateHaskell],
-            spliceRequestImports = take 1 (moduleImports modu),
-            spliceRequestModuleImports = [],
-            spliceRequestPackageFiles = mempty,
-            spliceRequestOwnModules = [],
-            spliceRequestUnavailableImports = [],
-            spliceRequestSplices = moduleSplices modu,
-            spliceRequestOwnResults = [],
-            spliceRequestSourceFile = "Main.hs",
-            spliceRequestSpans = [],
-            spliceRequestNative = False,
-            spliceRequestStagedPackages = Map.empty,
-            spliceRequestOnce = \_ action -> action,
-            spliceRequestDocs = \_ _ -> pure Nothing
-          }
   assertEqual
-    "one closure for each splice"
-    "{-# LANGUAGE TemplateHaskell #-} module AihcSplice where import Data.List (sort) import qualified GHC.Internal.TH.Lib as AihcQuoteLibrary import qualified GHC.Internal.TH.Syntax as AihcQuoteLibrary import qualified GHC.Internal.TH.Lift as AihcQuoteLibrary import qualified Data.Maybe as AihcQuoteMaybe import qualified GHC.Err as AihcQuoteError import qualified GHC.Base as AihcQuoteBase import qualified Aihc.TH.Splice aihcSplice0 :: Aihc.TH.Splice.SpliceClosure aihcSplice0 = Aihc.TH.Splice.runExpressionSplice (a 1) aihcSplice1 :: Aihc.TH.Splice.SpliceClosure aihcSplice1 = Aihc.TH.Splice.runExpressionSplice (b) aihcSplice2 :: Aihc.TH.Splice.SpliceClosure aihcSplice2 = Aihc.TH.Splice.runDeclarationsSplice (g 2) aihcSplice3 :: Aihc.TH.Splice.SpliceClosure aihcSplice3 = Aihc.TH.Splice.runExpressionSplice (d $(Aihc.TH.Splice.locatedSplice \"Main.hs\" \"demo-0\" \"M\" 6 9 6 13 ((e)))) aihcSplice4 :: Aihc.TH.Splice.SpliceClosure aihcSplice4 = Aihc.TH.Splice.runTypeSplice (t) aihcSplice5 :: Aihc.TH.Splice.SpliceClosure aihcSplice5 = Aihc.TH.Splice.runDeclarationsSplice (h)"
-    (T.unwords (T.words (spliceModuleText request)))
+    "one closure for each splice, and the last closure runs the module finalizers"
+    "{-# LANGUAGE TemplateHaskell #-} module AihcSplice where import Data.List (sort) import qualified GHC.Internal.TH.Lib as AihcQuoteLibrary import qualified GHC.Internal.TH.Syntax as AihcQuoteLibrary import qualified GHC.Internal.TH.Lift as AihcQuoteLibrary import qualified Data.Maybe as AihcQuoteMaybe import qualified GHC.Err as AihcQuoteError import qualified GHC.Base as AihcQuoteBase import qualified Aihc.TH.Splice aihcSplice0 :: Aihc.TH.Splice.SpliceClosure aihcSplice0 = Aihc.TH.Splice.runExpressionSplice (a 1) aihcSplice1 :: Aihc.TH.Splice.SpliceClosure aihcSplice1 = Aihc.TH.Splice.runExpressionSplice (b) aihcSplice2 :: Aihc.TH.Splice.SpliceClosure aihcSplice2 = Aihc.TH.Splice.runDeclarationsSplice (g 2) aihcSplice3 :: Aihc.TH.Splice.SpliceClosure aihcSplice3 = Aihc.TH.Splice.runExpressionSplice (d $(Aihc.TH.Splice.locatedSplice \"Main.hs\" \"demo-0\" \"M\" 6 9 6 13 ((e)))) aihcSplice4 :: Aihc.TH.Splice.SpliceClosure aihcSplice4 = Aihc.TH.Splice.runTypeSplice (t) aihcSplice5 :: Aihc.TH.Splice.SpliceClosure aihcSplice5 = Aihc.TH.Splice.lastSplice (Aihc.TH.Splice.runDeclarationsSplice (h) )"
+    (T.unwords (T.words (spliceModuleText (demoRequest modu))))
 
 name :: Text -> Tree
 name occurrence = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameS" []]

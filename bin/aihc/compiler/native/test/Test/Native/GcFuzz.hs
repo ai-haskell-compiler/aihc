@@ -41,7 +41,7 @@ import Data.Either (fromRight)
 import Data.Functor ((<&>))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.String (fromString)
@@ -85,21 +85,71 @@ tests =
           testCase "keeps a thread that a thunk update wakes in a cycle" (checkScript getDriver wokenWaiterScript),
           testCase "scans the frames of a kept thread whose MVar dies" (checkScript getDriver deadMVarScript),
           testCase "keeps what a stale static thunk names at a cycle snapshot" (checkScript getDriver staleStaticSnapshotScript),
+          testCase "keeps what a stale static thunk names at a second cycle" (checkScript getDriver staleStaticSecondCycleScript),
           testCase "keeps the MVar of a blocked thread that a claimed thunk keeps" (checkScript getDriver claimedOwnerMVarScript),
           testCase "keeps what a young waiter names at a cycle snapshot" (checkScript getDriver youngWaiterSnapshotScript),
           testCase "drops a freed object from the remembered set of another capability" (checkScript getDriver remotePurgeScript),
           testCase "promotes a global object that names a young thunk without a collection" (checkScript getDriver globalPromotionScript),
           testCase "grows the nursery after a local collection beside a young large array" (checkScript getDriver localGrowthScript),
           testCase "updates a gen2 referrer of a bridge survivor in a later local collection" (checkScript getDriver bridgeSurvivorScript),
+          testCase "promotes what an old object of a full gen1 names" (checkScript getDriver oldPromotionScript),
           testCase "keeps what a frame names when a pop passes the frame in a cycle" (checkScript getDriver passedFrameScript),
           testCase "promotes gen1 at a bridge collection with several capabilities" (checkScript getDriver bridgeGen1Script),
           testCase "copies a young thunk into the value of a global thunk without a collection" (checkScript getDriver globalUpdateScript),
+          testCase "updates a claimed thunk with an exception that names a passed evaluation" (checkScript getDriver passedRaiseScript),
           testCase "drops the stable name of a thunk that raised when its raise closure dies" (checkScript getDriver deadRaiseStableScript),
           testCase "scans the frames below a raise that collects" (checkScript getDriver raiseCollectionFramesScript),
           testCase "promotes a thunk that a raise updated" (checkScript getDriver raisedPromotionScript),
           testCase "skips the table of an evaluated thunk when the value of a static thunk dies" (checkScript getDriver evaluatedTableScript),
-          testCase "makes a waiter evaluate a thunk result that is not a value" (checkScript getDriver evaluatedResultScript)
+          testCase "makes a waiter evaluate a thunk result that is not a value" (checkScript getDriver evaluatedResultScript),
+          testCase "updates a thunk during the claim of another worker in a cycle" (checkScript getDriver claimingUpdateScript),
+          testCase "blocks on a thunk during the claim of another worker" (checkScript getDriver claimingBlockScript)
         ]
+
+-- | The initial thread updates thunk 2 of gen2 during a gen2 cycle, while
+-- another worker is between the two stores of a claim of thunk 2. The
+-- frames of 200 words keep the cycle active. Field zero of the thunk is
+-- null, so the barrier of the update must not read it. The update must wait
+-- for the end of the claim.
+claimingUpdateScript :: [Command]
+claimingUpdateScript =
+  [ CMachine 0 1 512 64,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 8,
+    CNew 2 KThunk [] Nothing,
+    CRoot 0 (VHeap 2),
+    CCollectGeneration 2,
+    CCollectGeneration 2
+  ]
+    <> [CPush fid (FSNormal (replicate 200 False) Nothing (replicate 200 (VWord 0))) | fid <- [10 .. 12]]
+    <> [ CCycle,
+         CPush 13 (FSUpdate 2),
+         CClaiming 2 initialThread,
+         CEnter 13 (Just (VStatic 12)),
+         CCollect
+       ]
+
+-- | The initial thread claims thunk 2, and thread 5 blocks on it while the
+-- claim is between its two stores. Thread 5 must wait for the end of the
+-- claim, and it then becomes a waiter of the initial thread.
+claimingBlockScript :: [Command]
+claimingBlockScript =
+  [ CMachine 0 0 512 0,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 32,
+    CNew 2 KThunk [] Nothing,
+    CNew 4 KClosure [] Nothing,
+    CPush 2 (FSUpdate 2),
+    CPush 3 (FSNormal [] Nothing []),
+    CFork 5 5 (VHeap 4),
+    CYield,
+    CPush 6 (FSNormal [] Nothing []),
+    CClaiming 2 initialThread,
+    CBlock 2,
+    CCollect
+  ]
 
 -- | Thread 5 waits for thunk 2, and the initial thread updates thunk 2
 -- with static thunk 0. Static thunk 0 is not a value, so the waiter must
@@ -290,6 +340,34 @@ bridgeSurvivorScript =
     CReserve 1
   ]
 
+-- | Object 2 is in gen1 before the last collection, and objects 3 and 4 are
+-- new. Gen1 is at its upper limit, so the collection moves the old object 2
+-- into gen2. Object 2 names object 3, so object 3 must go into gen2 too. But
+-- a root names object 3 directly, and object 4 names object 2. If the
+-- collection visited the roots first, object 3 would be in gen1 before
+-- object 2 goes into gen2.
+oldPromotionScript :: [Command]
+oldPromotionScript =
+  [ CMachine 0 2 512 0,
+    CCapabilities 2,
+    CGen1Limit 0,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 2,
+    CNew 2 KNode [True] Nothing,
+    CRoot 0 (VHeap 2),
+    CFill 0,
+    CReserve 3,
+    CNew 3 KNode [] Nothing,
+    CNew 4 KNode [True] Nothing,
+    CSet 2 0 (VHeap 3),
+    CSet 4 0 (VHeap 2),
+    CRoot 0 (VHeap 3),
+    CRoot 1 (VHeap 4),
+    CFill 0,
+    CReserve 1
+  ]
+
 -- | The update of static thunk 0 promotes a copy of object 2, and the root
 -- keeps the original. Forward frame 8 names the static thunk. The frames
 -- above it fill its chunk and start a new chunk, so the snapshot of the
@@ -352,6 +430,33 @@ globalUpdateScript =
     CReserve 2,
     CNew 3 KThunk [] Nothing,
     CEnter 3 (Just (VHeap 3)),
+    CCollect
+  ]
+
+-- | Two collections claim thunk 2 and move it into gen2. The evaluation of
+-- thunk 2 then evaluates the young thunk 3, which raises itself, as
+-- @let e = throw e@ does. The raise first passes the update frame of thunk
+-- 3, so that evaluation has ended. It then updates thunk 2 with an
+-- exception that names thunk 3, and this store copies thunk 3 into gen2.
+passedRaiseScript :: [Command]
+passedRaiseScript =
+  [ CMachine 0 2 128 0,
+    CCapabilities 2,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 4,
+    CNew 2 KThunk [] Nothing,
+    CNew 4 KClosure [] Nothing,
+    CRoot 0 (VHeap 2),
+    CPush 2 (FSCatch Nothing (VHeap 4)),
+    CPush 3 (FSUpdate 2),
+    CCollect,
+    CCollect,
+    CReserve 8,
+    CNew 3 KThunk [] Nothing,
+    CRoot 1 (VHeap 3),
+    CPush 4 (FSUpdate 3),
+    CRaise (VHeap 3),
     CCollect
   ]
 
@@ -536,6 +641,38 @@ staleStaticSnapshotScript =
     CCollect,
     CCollect,
     CCollect
+  ]
+
+-- | The free variable of thunk 4 leads to node 3, then to static thunk 0,
+-- and then to node 2. Thunk 4 is in gen2 when the first cycle claims it.
+-- Then node 3 is not certainly live, so the model marks the static thunk
+-- stale. But a gen2 thunk keeps its free variables, and the marker follows
+-- them, so the static thunk and node 2 stay. The snapshot of the second
+-- cycle must reach node 2 too. The mark slice is small,
+-- so each cycle needs three commands.
+staleStaticSecondCycleScript :: [Command]
+staleStaticSecondCycleScript =
+  [ CMachine 0 1 128 64,
+    CSSrt 0 Nothing,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 8,
+    CNew 2 KNode [] Nothing,
+    CNew 3 KNode [True] Nothing,
+    CNew 4 KThunk [True] Nothing,
+    CSet 3 0 (VStatic 0),
+    CSet 4 0 (VHeap 3),
+    CRoot 0 (VHeap 4),
+    CSUpdate 0 (VHeap 2),
+    CCollectGeneration 1,
+    CCollectGeneration 1,
+    CPush 2 (FSUpdate 4),
+    CCycle,
+    CCycle,
+    CCycle,
+    CCycle,
+    CCycle,
+    CCycle
   ]
 
 -- | The initial thread blocks on an MVar, and only static thunk 0 names
@@ -782,8 +919,13 @@ data Model = Model
     -- a thunk, which this model learns only from the report. The raise
     -- then updates the claimed thunk, and a later collection removes it,
     -- so the driver has no object for its name. The generator thus does
-    -- not name these thunks.
+    -- not name these thunks, and 'liveness' does not follow them. The
+    -- replay learns of each claim before the raise, so its set is empty.
     mUnwound :: Set Id,
+    -- | The thunks that only a 'possiblePause' claimed. In the run, such a
+    -- thunk can be without a claim. The replay learns of each collection,
+    -- so its set is empty.
+    mPossiblyClaimed :: Set Id,
     mStaticThunks :: [StaticThunk],
     mStaticThunkSrts :: [Maybe Int],
     mStaticNodes :: [[Value]],
@@ -798,6 +940,9 @@ data Model = Model
     -- | A script set the gen2 limit. A reservation can then collect gen1
     -- and start a gen2 cycle.
     mGen2Limit :: Bool,
+    -- | Whether the script set the upper limit of gen1. A reservation then
+    -- can collect gen1.
+    mGen1Limit :: Bool,
     -- | The capability that allocated each object. A young object belongs
     -- to the local heap of that capability, and a local collection of
     -- another capability leaves it alone.
@@ -852,6 +997,7 @@ emptyModel =
       mProcessed = Set.empty,
       mEntered = Set.empty,
       mUnwound = Set.empty,
+      mPossiblyClaimed = Set.empty,
       mStaticThunks = replicate staticThunkCount SThunk,
       mStaticThunkSrts = replicate staticThunkCount Nothing,
       mStaticNodes = replicate staticNodeCount (replicate staticNodeFields VNull),
@@ -861,6 +1007,7 @@ emptyModel =
       mCapabilities = 1,
       mHeapIndex = 0,
       mGen2Limit = False,
+      mGen1Limit = False,
       mOwner = Map.empty,
       mAges = Map.empty,
       mPromoted = Set.empty,
@@ -1038,6 +1185,8 @@ data Command
   | -- | Start a gen2 cycle at the next collection of gen1 when gen2 has
     -- this many bytes or more.
     CGen2Limit Int
+  | -- | Set the upper limit of gen1 of each capability, in bytes.
+    CGen1Limit Int
   | -- | Allocate the objects of later commands in the nursery of this
     -- capability. Runtime operations allocate in the first nursery.
     CHeap Int
@@ -1063,6 +1212,9 @@ data Command
   | CYield
   | CFork Id Fid Value
   | CBlock Id
+  | -- | Another worker is between the two stores of the claim of a thunk for
+    -- a thread. The next command finds the state Claiming.
+    CClaiming Id Id
   | CTake Id
   | CRead Id
   | CPut Id Value
@@ -1094,6 +1246,7 @@ renderCommand command = unwords $ case command of
   CMachine globals roots bytes slice -> ["machine", show globals, show roots, show bytes, show slice]
   CCapabilities count -> ["capabilities", show count]
   CGen2Limit bytes -> ["gen2limit", show bytes]
+  CGen1Limit bytes -> ["gen1limit", show bytes]
   CHeap index -> ["heap", show index]
   CSrt index objects children -> ["srt", show index, show (length objects), show (length children)] <> map (('s' :) . show) objects <> map show children
   CCurrentSrt srt -> ["current_srt", renderSrt srt]
@@ -1116,6 +1269,7 @@ renderCommand command = unwords $ case command of
   CYield -> ["yield"]
   CFork identity fid action -> ["fork", show identity, show fid, renderValue action]
   CBlock identity -> ["block", renderValue (VHeap identity)]
+  CClaiming thunk owner -> ["claiming", renderValue (VHeap thunk), renderValue (VHeap owner)]
   CTake identity -> ["take", renderValue (VHeap identity)]
   CRead identity -> ["read", renderValue (VHeap identity)]
   CPut identity value -> ["put", renderValue (VHeap identity), renderValue value]
@@ -1163,6 +1317,7 @@ applyCommand command model = case command of
     | otherwise -> model {mStaticNodeSrts = setAt (slot - staticThunkCount) srt (mStaticNodeSrts model)}
   CCapabilities count -> model {mCapabilities = count}
   CGen2Limit _ -> model {mGen2Limit = True}
+  CGen1Limit _ -> model {mGen1Limit = True}
   CHeap index -> model {mHeapIndex = index}
   CFill _ -> model
   CReserve _ -> model
@@ -1203,7 +1358,7 @@ applyCommand command model = case command of
     Just promotion ->
       let stored = model {mGlobals = setAt index (VHeap identity) (mGlobals model), mPromoted = Set.union (pSeen promotion) (mPromoted model)}
        in if pCollects promotion
-            then pause stored
+            then possiblePause stored
             else stored {mAges = foldr (`Map.insert` 2) (mAges model) (Set.toList (pReached promotion))}
   CPush fid spec -> pushFrame fid spec model
   CEnter fid value -> case Map.lookup fid (mFrames model) of
@@ -1226,6 +1381,8 @@ applyCommand command model = case command of
           let waiter = Waiter (mRunning model) top Nothing
            in schedule (pause model {mBlackholes = Map.insertWith (flip (<>)) thunk [waiter] (mBlackholes model)})
     _ -> failed
+  -- The claim ends during the next command, so the model has no such state.
+  CClaiming _ _ -> model
   CTake identity -> withMVar identity $ \mvar top -> case mvValue mvar of
     Nothing -> schedule (pause (storeMVar identity mvar {mvTakers = mvTakers mvar <> [Waiter (mRunning model) top Nothing]} model))
     Just value -> case mvPutters mvar of
@@ -1284,7 +1441,19 @@ runningTop model = thTop (threadOf (mRunning model) model)
 -- frame. A thunk that is claimed stays as it is. A collection is a pause of
 -- the running thread, because the other threads paused when they stopped.
 pause :: Model -> Model
-pause model = go (runningTop model) model
+pause model = (claimEvaluations model) {mPossiblyClaimed = Set.empty}
+
+-- | A pause that the generator expects, but that the run can leave out: a
+-- promotion does not collect when a reservation already made the object
+-- global.
+possiblePause :: Model -> Model
+possiblePause model = after {mPossiblyClaimed = mPossiblyClaimed model <> claimed}
+  where
+    after = claimEvaluations model
+    claimed = Set.fromList [thunk | (thunk, Object KThunk _ _ _ (Just _)) <- Map.toList (mHeap after), Just (Object KThunk _ _ _ Nothing) <- [Map.lookup thunk (mHeap model)]]
+
+claimEvaluations :: Model -> Model
+claimEvaluations model = go (runningTop model) model
   where
     running = mRunning model
     go Nothing current = current
@@ -1406,8 +1575,8 @@ continueInto thread fid value model = case enteredFrame fid model of
           updated = after {mHeap = Map.insert thunk (Ind result) (mHeap after), mBlackholes = Map.delete thunk (mBlackholes after)}
        in foldl' (\m waiter -> wakeWithResult waiter result m) updated waiters
 
--- | Whether a copy of the value reaches an unclaimed thunk that a live
--- update frame names.
+-- | Whether a copy of the value reaches a thunk that a live update frame
+-- names and that can be without a claim.
 reachesEvaluation :: Model -> Value -> Bool
 reachesEvaluation current result = case untagValue result of
   VHeap identity
@@ -1419,7 +1588,8 @@ reachesEvaluation current result = case untagValue result of
     evaluated =
       [ thunk
       | Frame {fKind = FUpdate, fFields = [VHeap thunk]} <- Map.elems (mFrames current),
-        Just (Object KThunk _ _ _ Nothing) <- [Map.lookup thunk (mHeap current)]
+        Just (Object KThunk _ _ _ owner) <- [Map.lookup thunk (mHeap current)],
+        isNothing owner || Set.member thunk (mPossiblyClaimed current)
       ]
 
 -- | Give a woken waiter its continuation and put its thread on the run
@@ -1500,7 +1670,10 @@ raise thread exception = go
           Just parent -> popAbove thread parent model
           Nothing -> model {mFailed = True}
         FUpdate -> case (fFields frame, fParent frame) of
-          ([VHeap thunk], Just parent) -> go parent (abandon thunk model)
+          -- The raise pops the frame before it updates the thunk. An
+          -- evaluation that the raise passed has ended, so its thunk is a
+          -- usual thunk again, and the exception can name it.
+          ([VHeap thunk], Just parent) -> go parent (abandon thunk (popAbove thread parent model))
           _ -> model {mFailed = True}
         FStop -> model {mFailed = True}
         _ -> maybe model {mFailed = True} (`go` model) (fParent frame)
@@ -1563,7 +1736,9 @@ data Item = IHeap Id | IFrame Fid | IStatic Int | ISrt Int
 --
 -- The collector can delete the free variables of a claimed thunk, so what
 -- only they reach is not certainly live. This liveness leaves them out.
--- 'possibleLiveness' keeps them, for the objects that can survive.
+-- 'possibleLiveness' keeps them, for the objects that can survive. In the
+-- same way, a raise can have replaced a thunk in 'mUnwound', and then the
+-- free variables and the table of the thunk are gone.
 liveness :: Model -> Live
 liveness = livenessFrom False False []
 
@@ -1627,9 +1802,14 @@ livenessFrom stacksAreRoots claimedFields extraRoots model = go initial (Live Se
       IHeap identity
         | Set.member identity (liveHeap live) || Set.member identity (liveInds live) -> go rest live seenSrts
         | otherwise -> case Map.lookup identity (mHeap model) of
+            Just object
+              | not claimedFields, Set.member identity (mUnwound model) -> go rest (keep object) seenSrts
             Just (Ind target) -> go (fromValue target <> rest) live {liveInds = Set.insert identity (liveInds live)} seenSrts
             Just object -> go (concatMap fromValue (children identity object) <> fromSrt (objectSrt object) <> rest) live {liveHeap = Set.insert identity (liveHeap live)} seenSrts
             Nothing -> error ("live object " <> show identity <> " is not in the model")
+        where
+          keep Ind {} = live {liveInds = Set.insert identity (liveInds live)}
+          keep _ = live {liveHeap = Set.insert identity (liveHeap live)}
       IFrame fid
         | Set.member fid (liveFrames live) -> go rest live seenSrts
         | otherwise -> case Map.lookup fid (mFrames model) of
@@ -1905,7 +2085,7 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
                 -- from the bytes of gen2 too.
                 generations = case command of
                   CReserve _ | mGen2Limit model -> []
-                  _ -> generationProblems (mCapabilities model > 1) (escapeCollection model command || mayCollect model command) command report
+                  _ -> generationProblems (mCapabilities model > 1) (mGen1Limit model) (escapeCollection model command || mayCollect model command) command report
                 problems = generations <> checkReport scope checked report
                 -- The report says where each survivor lives. The model
                 -- takes the ages for the next report, and the snapshot of
@@ -1922,7 +2102,15 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
                 young =
                   [VHeap identity | (identity, age) <- Map.toList (rAges report), age < 2, Map.member identity (mHeap checked)]
                     <> concatMap (youngValue checked) (rYoung report)
-                live = snapshotLiveness young checked {mStaticThunks = mStaticThunks model}
+                --
+                -- A slot can be stale from an earlier command although the
+                -- collector kept it, for example through a free variable of
+                -- a claimed thunk. The report says what such a slot names.
+                -- The snapshot follows that value when it reaches the slot.
+                keptSlot slot SStale
+                  | Just (RInd actual) <- Map.lookup slot (rStatics report), value : _ <- youngValue checked actual = SInd value
+                keptSlot _ state = state
+                live = snapshotLiveness young checked {mStaticThunks = zipWith keptSlot [0 ..] (mStaticThunks model)}
                 reported = Map.keysSet (rAges report)
                 deadNow = Set.fromList [identity | (identity, age) <- Map.toList (rAges report), age == 2, not (Set.member identity (liveHeap live)), not (Set.member identity (liveInds live))]
                 snapshot
@@ -1938,7 +2126,7 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
       where
         step before =
           let after = applyCommand command before
-           in if mFailed after && not (mFailed before) then error ("command " <> show index <> " fails its precondition: " <> renderCommand command) else after
+           in if mFailed after && not (mFailed before) then error ("command " <> show index <> " fails its precondition: " <> renderCommand command) else after {mUnwound = Set.empty, mPossiblyClaimed = Set.empty}
     collects _ (CReserve _) = True
     collects model command = mustCollect model command || freezesRaise model command || mayCollect model command
     -- A raise that updates a claimed thunk allocates the raise closure. A
@@ -1966,7 +2154,7 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
     -- explicit collection, and a reservation that empties every nursery.
     -- Otherwise a promoted nursery survivor could name a gen1 object of
     -- another capability.
-    generationProblems several escaped command report = case command of
+    generationProblems several gen1Limit escaped command report = case command of
       CCollectGeneration generation
         | rCollected report /= bridged generation -> ["collected generation " <> show (rCollected report) <> " instead of " <> show (bridged generation)]
       CCollectGeneration _ -> []
@@ -1992,7 +2180,7 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
           rCollected report /= bridged 0 ->
             ["a bridge reservation collected generation " <> show (rCollected report) <> " instead of " <> show (bridged 0)]
         | rBridge report -> []
-        | rCollected report /= 0 -> ["a reservation collected generation " <> show (rCollected report)]
+        | rCollected report > (if gen1Limit then 1 else 0) -> ["a reservation collected generation " <> show (rCollected report)]
         | otherwise -> []
       where
         bridged :: Int -> Int
@@ -2235,7 +2423,10 @@ data Profile = Profile
     pDescentWeight :: Int,
     -- | How often a heap or a static reference in a field, an element, a
     -- root, or a frame carries a pointer tag.
-    pTagPercent :: Int
+    pTagPercent :: Int,
+    -- | The weight of a local collection among the collections at the end of
+    -- an epoch.
+    pLocalWeight :: Int
   }
 
 -- | A profile with every knob drawn at random.
@@ -2262,17 +2453,20 @@ genRandomProfile =
     <*> Gen.element [0, 2, 8, 200]
     <*> Gen.element [0, 1, 3]
     <*> Gen.element [0, 30, 100]
+    <*> Gen.element [1, 6, 30]
 
--- | The named profiles of the focused tests. Each one starves nothing but
--- weights one corner of the collector: deep stacks, many threads, the
--- static objects, or the gen2 cycle. The general property draws one of
--- them in a quarter of its cases.
-focusedProfiles :: [(String, Profile)]
+-- | The named profiles of the focused tests, with their weights. Each one
+-- starves nothing but weights one corner of the collector: deep stacks, many
+-- threads, the static objects, the gen2 cycle, or the collections of one
+-- local heap. A script has local collections only when it has several
+-- capabilities, so the last profile has a larger weight.
+focusedProfiles :: [(String, Int, Profile)]
 focusedProfiles =
-  [ ("deep stacks", base {pStackWeight = 12, pFrameMax = 200, pDescentWeight = 6, pOpsMax = 32, pThreadWeight = 1, pCollectPercent = 100}),
-    ("threads", base {pThreadWeight = 12, pMVarWeight = 3, pStackWeight = 4, pThunkWeight = 3, pOpsMax = 32}),
-    ("statics", base {pStaticPercent = 60, pThunkWeight = 3, pOpsMax = 16}),
-    ("cycles", base {pCollectPercent = 100, pOpsMax = 16, pStackWeight = 4, pThreadWeight = 2, pEpochMax = 6})
+  [ ("deep stacks", 1, base {pStackWeight = 12, pFrameMax = 200, pDescentWeight = 6, pOpsMax = 32, pThreadWeight = 1, pCollectPercent = 100}),
+    ("threads", 1, base {pThreadWeight = 12, pMVarWeight = 3, pStackWeight = 4, pThunkWeight = 3, pOpsMax = 32}),
+    ("statics", 1, base {pStaticPercent = 60, pThunkWeight = 3, pOpsMax = 16}),
+    ("cycles", 1, base {pCollectPercent = 100, pOpsMax = 16, pStackWeight = 4, pThreadWeight = 2, pEpochMax = 6}),
+    ("local collections", 4, base {pCollectPercent = 100, pFillPercent = 100, pRootPercent = 60, pLocalWeight = 60, pEpochMax = 12, pOpsMax = 8})
   ]
   where
     base =
@@ -2296,11 +2490,12 @@ focusedProfiles =
           pThreadWeight = 3,
           pFrameMax = 8,
           pDescentWeight = 1,
-          pTagPercent = 20
+          pTagPercent = 20,
+          pLocalWeight = 1
         }
 
 genProfile :: Gen Profile
-genProfile = Gen.frequency ((3, genRandomProfile) : [(1, pure profile) | (_, profile) <- focusedProfiles])
+genProfile = Gen.frequency ((3, genRandomProfile) : [(weight, pure profile) | (_, weight, profile) <- focusedProfiles])
 
 percent :: Int -> Gen Bool
 percent p = (< p) <$> Gen.int (Range.constant 0 99)
@@ -2330,7 +2525,11 @@ genScript = do
   -- A small mark slice spreads a gen2 cycle over several collections.
   slice <- Gen.element [0, 64, 256, 4096]
   capabilities <- Gen.element [1, 1, 2, 3, 4]
-  let setup = [CMachine globals roots (8 * spaceWords) slice] <> [CCapabilities capabilities | capabilities > 1] <> srts <> staticSrts <> [current, CPush 1 FSStop]
+  -- With a small limit, the local collections of a script often move the old
+  -- objects of gen1 into gen2. With zero, each of them does.
+  gen1Limit <- Gen.element [Nothing, Just 0, Just 0, Just 64, Just 256, Just 4096]
+  let limits = [CGen1Limit bytes | capabilities > 1, Just bytes <- [gen1Limit]]
+      setup = [CMachine globals roots (8 * spaceWords) slice] <> [CCapabilities capabilities | capabilities > 1] <> limits <> srts <> staticSrts <> [current, CPush 1 FSStop]
   epochCount <- Gen.int (Range.constant 1 (pEpochMax profile))
   epochs <- genEpochs profile (applyCommands setup emptyModel) epochCount
   pure (setup <> epochs)
@@ -2469,14 +2668,21 @@ genEpoch profile start = do
   -- A collection the script asks for names the oldest generation to copy,
   -- leaves the choice to a reservation that does not fit, or starts a gen2
   -- cycle after a gen1 collection.
-  collectCommand <- Gen.frequency [(1, pure CCollect), (3, CCollectGeneration <$> Gen.int (Range.constant 0 2)), (2, pure CCycle)]
-  let final = if collect then applyCommand collectCommand afterOps else afterOps
+  -- A reservation in a full nursery is the only local collection.
+  collectCommands <-
+    Gen.frequency
+      [ (1, pure [CCollect]),
+        (3, (\generation -> [CCollectGeneration generation]) <$> Gen.int (Range.constant 0 2)),
+        (2, pure [CCycle]),
+        (pLocalWeight profile, pure [CHeap heap, CFill 0, CReserve 1, CHeap 0])
+      ]
+  let final = if collect then applyCommands collectCommands afterOps else afterOps
       opWords = sum (zipWith commandWordsAt (scanl (flip applyCommand) afterInitial ops) ops)
   -- The operations reserve their words in the first nursery.
   let allocation
         | heap == 0 = fill <> [CReserve (blockWords + opWords)] <> newCommands
         | otherwise = [CHeap heap] <> fill <> [CReserve blockWords, CHeap 0, CReserve opWords, CHeap heap] <> newCommands <> [CHeap 0]
-  pure (allocation <> initial <> rooting <> ops <> [collectCommand | collect], final)
+  pure (allocation <> initial <> rooting <> ops <> (if collect then collectCommands else []), final)
   where
     newCommand identity (ShapeObject kind pointers) srt = CNew identity kind pointers srt
     newCommand identity (ShapeArray count) srt = CArray identity count srt

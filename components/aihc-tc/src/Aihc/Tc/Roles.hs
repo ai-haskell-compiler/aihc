@@ -167,8 +167,9 @@ isRepresentationPredicate facts = predicatePosition facts []
 -- Both arguments of a @Coercible@ predicate are representation positions,
 -- as the role of @Coercible@ is representational. The argument of a class
 -- parameter with an explicit representational role is a representation
--- position, as in GHC. Any other predicate that mentions the variable makes
--- it nominal.
+-- position, as in GHC. The head variable of a constraint @c t@ is also a
+-- representation position. Any other predicate that mentions the variable
+-- makes it nominal.
 predicatePosition :: (Monad m) => RoleFacts m -> [(TyCon, Int)] -> TyVarId -> Pred -> m Bool
 predicatePosition facts visited variable predicate =
   case predicate of
@@ -189,7 +190,11 @@ predicatePosition facts visited variable predicate =
         else and <$> zipWithM checkArgument [0 ..] arguments
     EqPred left right -> pure (not (mentions variable left || mentions variable right))
     IParamPred _ payload -> pure (not (mentions variable payload))
-    IrredPred constraint -> pure (not (mentions variable constraint))
+    -- The head variable of @c t@ is a representation position, as in the
+    -- type application @f a@. The arguments stay nominal.
+    IrredPred constraint
+      | mentions variable constraint -> representationPosition facts visited variable constraint
+      | otherwise -> pure True
     QuantifiedPred {} -> pure False
 
 representationPosition :: (Monad m) => RoleFacts m -> [(TyCon, Int)] -> TyVarId -> TcType -> m Bool

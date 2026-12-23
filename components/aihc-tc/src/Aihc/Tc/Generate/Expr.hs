@@ -1923,11 +1923,16 @@ checkSpineSteps = go Nothing
                 _ -> instantiated
               instantiationCts = maybe [] snd (argPlanInstantiation plan)
           expectedArgTy <- zonkType (argPlanExpected plan)
-          (arg', argCts) <-
+          -- The equality of the argument stays apart from the constraints
+          -- of the argument. An append at each level of a nested application
+          -- would copy the constraints of all inner levels one more time.
+          (arg', argCts, argEqCts) <-
             if isPolyType expectedArgTy
-              then case argPlanArgument plan of
-                ArgDeferred arg -> checkHigherRankArgument sp expectedArgTy arg
-                ArgInferred boundary arg' argTy cts -> checkInferredHigherRankArgument sp boundary expectedArgTy arg' argTy cts
+              then do
+                (arg', cts) <- case argPlanArgument plan of
+                  ArgDeferred arg -> checkHigherRankArgument sp expectedArgTy arg
+                  ArgInferred boundary arg' argTy cts -> checkInferredHigherRankArgument sp boundary expectedArgTy arg' argTy cts
+                pure (arg', cts, mempty)
               else do
                 (arg', argTy, cts) <-
                   case argPlanArgument plan of
@@ -1938,7 +1943,7 @@ checkSpineSteps = go Nothing
                 -- A given equality can be what makes the argument fit, and
                 -- then FC needs the cast the proof carries. The annotation
                 -- is dropped again when the proof is reflexivity.
-                pure (annotateExprCast expectedArgTy ev arg', cts <> simpleWanted eqCt)
+                pure (annotateExprCast expectedArgTy ev arg', cts, simpleWanted eqCt)
           node <-
             if rebuildsInfix
               then case operand of
@@ -1949,7 +1954,7 @@ checkSpineSteps = go Nothing
                 EVar op' -> Just (op', arg')
                 _ -> Nothing
           (expr', moreCts) <- go operand' node steps
-          pure (expr', simpleWanteds (instantiationCts <> argPlanArrowCts plan) <> argCts <> moreCts)
+          pure (expr', simpleWanteds (instantiationCts <> argPlanArrowCts plan) <> argCts <> argEqCts <> moreCts)
 
 -- | Give the operator at the head of an application the form of a prefix
 -- variable. The instantiation annotation of the operator name moves to an
@@ -1979,12 +1984,48 @@ checkHigherRankArgument sp expectedTy arg
   | checksExpectedResult arg = do
       boundary <- getUniqueBoundary
       skolemized@(_, predicates, expectedBody) <- skolemizeSigmaType expectedTy
-      (arg', actualTy, argCts) <- withGivenPredicates predicates (checkExpr expectedBody arg)
+      givesEquality <- contextGivesEquality predicates
+      (arg', actualTy, argCts) <- givenEqualityArgumentScope givesEquality (withGivenPredicates predicates (checkExpr expectedBody arg))
       finishHigherRankArgument sp boundary expectedTy skolemized arg' actualTy argCts
   | otherwise = do
       boundary <- getUniqueBoundary
-      (arg', actualTy, argCts) <- inferExpr arg
+      -- The argument is in the scope of the givens of the polytype. Thus
+      -- its own meta variables get the level of that scope.
+      givesEquality <- contextGivesEquality (sigmaTypeContext expectedTy)
+      (arg', actualTy, argCts) <- givenEqualityArgumentScope givesEquality (inferExpr arg)
       checkInferredHigherRankArgument sp boundary expectedTy arg' actualTy argCts
+
+-- | The context of a polytype, below its quantifiers.
+sigmaTypeContext :: TcType -> [Pred]
+sigmaTypeContext ty =
+  case ty of
+    TcForAllTy _ body -> sigmaTypeContext body
+    TcQualTy predicates body -> predicates <> sigmaTypeContext body
+    _ -> []
+
+-- | The scope of an argument that is checked against a polytype. When the
+-- context of the polytype gives an equality, the argument is an
+-- implication with a given equality, as in GHC. Then the scope has a new
+-- level, and each meta variable of the enclosing scope is untouchable in
+-- it (see 'isUntouchableMeta'). The given can prove an equality that
+-- mentions such a meta variable, thus only the enclosing scope can fix it.
+-- In @withRefl t x :: r@ with @withRefl :: T w v -> (w ~ v => r) -> r@ and
+-- @x :: v@, the argument must not fix @r := v@. The enclosing scope can
+-- fix @r := w@, and the given then proves @v ~ w@.
+givenEqualityArgumentScope :: Bool -> TcM a -> TcM a
+givenEqualityArgumentScope givesEquality
+  | givesEquality = pushTcLevel . withGivenEqualityScope
+  | otherwise = id
+
+-- | Whether a context gives an equality. An equality of a type with
+-- itself gives no equality.
+contextGivesEquality :: [Pred] -> TcM Bool
+contextGivesEquality predicates = any givesEquality <$> mapM zonkPred predicates
+  where
+    givesEquality predicate =
+      case predicate of
+        EqPred left right -> left /= right
+        _ -> False
 
 -- | Whether a given is an equality. Only an equality can prove that two
 -- types that do not unify are equal.
@@ -2035,12 +2076,22 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
       then typeMentionsMeta <$> zonkType expectedBody
       else pure False
   let underGivens = not (null predicates) || any isEqualityGiven outerGivens
+  givesEquality <- contextGivesEquality predicates
+  -- An argument can be inferred before its expected type is known. Its
+  -- own meta variables are not older than the boundary, and they belong
+  -- to the scope of the argument. Thus they get the level of that scope
+  -- and stay touchable in it.
+  when givesEquality $ do
+    ownTy <- zonkType (TcQualTy (map ctPred (wcSimple argCts)) actualTy)
+    let Unique boundaryKey = boundary
+        own = [meta | meta@(Unique key) <- typeMetaVariables ownTy, key >= boundaryKey]
+    givenEqualityArgumentScope True (adoptMetaLevels own)
   deferred <-
     if unknownGivens
       then pure [(actualTy, expectedBody)]
       else
         if underGivens
-          then unifyDeferringUnderGivens sp actualTy expectedBody
+          then givenEqualityArgumentScope givesEquality (unifyDeferringUnderGivens sp actualTy expectedBody)
           else unifyDeferring sp (AppOrigin sp) actualTy expectedBody
   -- Under givens, a deferred equality can need them, as @StM m a ~ a@
   -- needs the given @Pure m a@. Then the argument gets a cast to the
@@ -2058,7 +2109,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
         if unknownGivens
           then ([], wcSimple argCts <> deferredCts)
           else partition isEqualityConstraint (wcSimple argCts <> deferredCts)
-  residualEqualities <- concat <$> mapM (solveEqualityConstraint predicates) equalityCts
+  residualEqualities <- givenEqualityArgumentScope givesEquality (concat <$> mapM (solveEqualityConstraint predicates) equalityCts)
   -- A functional dependency of a local given can fix a meta variable of
   -- the given: in @coerce (Magic k)@ of the reflection trick, the given
   -- @Reifies Skolem a0@ of the field of @Magic@ and the wanted @Reifies

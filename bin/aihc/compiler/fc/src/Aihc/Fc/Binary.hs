@@ -22,6 +22,7 @@
 -- decoded program is fully evaluated.
 module Aihc.Fc.Binary
   ( encodeProgram,
+    encodeProgramWithoutLocations,
     decodeProgram,
     readProgramFile,
     writeProgramFile,
@@ -30,19 +31,19 @@ module Aihc.Fc.Binary
   )
 where
 
-import Aihc.Cbor (cborBytes, cborInt, cborInteger, cborText, cborWord, getBytes, getInt, getInteger, getText, getWord)
+import Aihc.Cbor (getBytes, getInt, getInteger, getText, getWord)
+import Aihc.Fc.ByteBuffer
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Types (Unique (..))
-import Control.Monad (unless, (<$!>))
-import Control.Monad.Trans.State.Strict (State, gets, modify', runState)
+import Control.Monad (forM_, unless, (<$!>))
 import Data.Array (Array, bounds, listArray, (!))
 import Data.Binary.Get qualified as Get
 import Data.ByteString qualified as BS
-import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (chr, ord)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Ix (inRange)
 import Data.List.NonEmpty qualified as NE
@@ -54,6 +55,7 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath (takeDirectory)
+import System.IO.Unsafe (unsafePerformIO)
 
 -- | The text at the start of each file.
 formatMagic :: Text
@@ -105,365 +107,376 @@ data TypeKey
   | KeyLit !Int !TyLit
   deriving (Eq, Ord)
 
-data Tables = Tables
-  { tableTexts :: !(Map Text Int),
-    tableTextCount :: !Int,
-    tableTextItems :: !Builder.Builder,
-    tableNames :: !(Map Name Int),
-    tableNameCount :: !Int,
-    tableNameItems :: !Builder.Builder,
-    tableTypes :: !(Map TypeKey Int),
-    tableTypeCount :: !Int,
-    tableTypeItems :: !Builder.Builder
+-- | The state of one encoder. Each table has a map from an item to its
+-- index, and the bytes of its items in the order of the indices. The index
+-- of a new item is the size of the map.
+data Encoder = Encoder
+  { encoderTexts :: !(IORef (Map Text Int)),
+    encoderTextItems :: !ByteBuffer,
+    encoderNames :: !(IORef (Map Name Int)),
+    encoderNameItems :: !ByteBuffer,
+    encoderTypes :: !(IORef (Map TypeKey Int)),
+    encoderTypeItems :: !ByteBuffer,
+    encoderBody :: !ByteBuffer,
+    -- | Whether the bytes have the locations of the source.
+    encoderLocations :: !Bool
   }
-
-type Encode = State Tables
 
 -- | The bytes of a program.
 encodeProgram :: Program -> BL.ByteString
-encodeProgram program =
-  Builder.toLazyByteString $
-    cborText formatMagic
-      <> cborInt formatVersion
-      <> cborInt (tableTextCount tables)
-      <> tableTextItems tables
-      <> cborInt (tableNameCount tables)
-      <> tableNameItems tables
-      <> cborInt (tableTypeCount tables)
-      <> tableTypeItems tables
-      <> body
-  where
-    (body, tables) = runState (encodeBody program) emptyTables
-    emptyTables = Tables Map.empty 0 mempty Map.empty 0 mempty Map.empty 0 mempty
+encodeProgram = encodeProgramWith True
 
-encodeBody :: Program -> Encode Builder.Builder
-encodeBody program = do
-  imports <- encodeImports (programImports program)
-  decls <- encodeList encodeDecl (programDecls program)
-  locations <- encodeMap encodeLocation (programLocations program)
-  pure (imports <> decls <> locations)
+-- | The bytes of a program without the locations of the source, for a
+-- digest. Two programs that differ only in the locations have the same
+-- bytes.
+encodeProgramWithoutLocations :: Program -> BL.ByteString
+encodeProgramWithoutLocations = encodeProgramWith False
 
-encodeLocation :: SourceLocation -> Encode Builder.Builder
-encodeLocation location = do
-  file <- textIndex (locationFile location)
-  pure
-    ( cborInt file
-        <> cborInt (locationStartLine location)
-        <> cborInt (locationStartColumn location)
-        <> cborInt (locationEndLine location)
-        <> cborInt (locationEndColumn location)
-    )
+-- | An encoder writes to buffers that only this function can see. Thus the
+-- result depends only on the arguments.
+encodeProgramWith :: Bool -> Program -> BL.ByteString
+encodeProgramWith withLocations program = unsafePerformIO $ do
+  texts <- newIORef Map.empty
+  names <- newIORef Map.empty
+  types <- newIORef Map.empty
+  textItems <- newByteBuffer
+  nameItems <- newByteBuffer
+  typeItems <- newByteBuffer
+  body <- newByteBuffer
+  encodeBody (Encoder texts textItems names nameItems types typeItems body withLocations) program
+  header <- newByteBuffer
+  putText header formatMagic
+  putInt header formatVersion
+  let section table items = do
+        count <- newByteBuffer
+        readIORef table >>= putInt count . Map.size
+        (\size bytes -> [size, bytes]) <$> byteBufferBytes count <*> byteBufferBytes items
+  start <- byteBufferBytes header
+  textSection <- section texts textItems
+  nameSection <- section names nameItems
+  typeSection <- section types typeItems
+  end <- byteBufferBytes body
+  pure (BL.fromChunks (start : textSection <> nameSection <> typeSection <> [end]))
+{-# NOINLINE encodeProgramWith #-}
 
-encodeList :: (value -> Encode Builder.Builder) -> [value] -> Encode Builder.Builder
-encodeList encode values = do
-  items <- mapM encode values
-  pure (cborInt (length values) <> mconcat items)
+encodeBody :: Encoder -> Program -> IO ()
+encodeBody encoder program = do
+  encodeImports encoder (programImports program)
+  encodeList encoder encodeDecl (programDecls program)
+  encodeMap encoder encodeLocation (if encoderLocations encoder then programLocations program else Map.empty)
 
-textIndex :: Text -> Encode Int
-textIndex text = do
-  known <- gets (Map.lookup text . tableTexts)
-  case known of
+encodeLocation :: Encoder -> SourceLocation -> IO ()
+encodeLocation encoder location = do
+  textIndex encoder (locationFile location) >>= bodyInt encoder
+  bodyInt encoder (locationStartLine location)
+  bodyInt encoder (locationStartColumn location)
+  bodyInt encoder (locationEndLine location)
+  bodyInt encoder (locationEndColumn location)
+
+-- | Write an integer to the body.
+bodyInt :: Encoder -> Int -> IO ()
+bodyInt encoder = putInt (encoderBody encoder)
+
+-- | Write a tag to the body.
+bodyTag :: Encoder -> Word64 -> IO ()
+bodyTag encoder = putWord (encoderBody encoder)
+
+encodeList :: Encoder -> (Encoder -> value -> IO ()) -> [value] -> IO ()
+encodeList encoder encode values = do
+  bodyInt encoder (length values)
+  mapM_ (encode encoder) values
+
+textIndex :: Encoder -> Text -> IO Int
+textIndex encoder text = do
+  known <- readIORef (encoderTexts encoder)
+  case Map.lookup text known of
     Just index -> pure index
     Nothing -> do
-      index <- gets tableTextCount
-      modify' $ \tables ->
-        tables
-          { tableTexts = Map.insert text index (tableTexts tables),
-            tableTextCount = index + 1,
-            tableTextItems = tableTextItems tables <> cborText text
-          }
+      let index = Map.size known
+      writeIORef (encoderTexts encoder) $! Map.insert text index known
+      putText (encoderTextItems encoder) text
       pure index
 
-nameIndex :: Name -> Encode Int
-nameIndex name = do
-  known <- gets (Map.lookup name . tableNames)
-  case known of
+nameIndex :: Encoder -> Name -> IO Int
+nameIndex encoder name = do
+  known <- readIORef (encoderNames encoder)
+  case Map.lookup name known of
     Just index -> pure index
     Nothing -> do
-      text <- textIndex (nameText name)
-      origin <-
-        case nameOrigin name of
-          OriginLocal (Unique unique) -> pure (cborWord 0 <> cborInt unique)
-          OriginTop (PackageId package) moduleName -> do
-            packageIndex <- textIndex package
-            moduleIndex <- textIndex moduleName
-            pure (cborWord 1 <> cborInt packageIndex <> cborInt moduleIndex)
-      index <- gets tableNameCount
-      modify' $ \tables ->
-        tables
-          { tableNames = Map.insert name index (tableNames tables),
-            tableNameCount = index + 1,
-            tableNameItems = tableNameItems tables <> cborInt text <> cborWord (sortTag (nameSort name)) <> origin
-          }
+      let index = Map.size known
+          items = encoderNameItems encoder
+      writeIORef (encoderNames encoder) $! Map.insert name index known
+      text <- textIndex encoder (nameText name)
+      putInt items text
+      putWord items (sortTag (nameSort name))
+      case nameOrigin name of
+        OriginLocal (Unique unique) -> putWord items 0 *> putInt items unique
+        OriginTop (PackageId package) moduleName -> do
+          packageIndex <- textIndex encoder package
+          moduleIndex <- textIndex encoder moduleName
+          putWord items 1
+          putInt items packageIndex
+          putInt items moduleIndex
       pure index
 
 -- | The index of a type. The parts of the type get their indices first, so
 -- a type is in the table after its parts.
-typeIndex :: Type -> Encode Int
-typeIndex ty = do
+typeIndex :: Encoder -> Type -> IO Int
+typeIndex encoder ty = do
   key <-
     case ty of
-      TyVar name -> KeyVar <$> nameIndex name
-      TyCon name -> KeyCon <$> nameIndex name
-      TyApp function argument -> KeyApp <$> typeIndex function <*> typeIndex argument
-      TyFun r1 r2 argument result -> KeyFun <$> typeIndex r1 <*> typeIndex r2 <*> typeIndex argument <*> typeIndex result
-      TyForAll binder body -> KeyForAll <$> nameIndex (binderName binder) <*> typeIndex (binderType binder) <*> typeIndex body
-      TyEq left right -> KeyEq <$> typeIndex left <*> typeIndex right
-      TyLit kindName literal -> (`KeyLit` literal) <$> nameIndex kindName
-  known <- gets (Map.lookup key . tableTypes)
-  case known of
+      TyVar name -> KeyVar <$> nameIndex encoder name
+      TyCon name -> KeyCon <$> nameIndex encoder name
+      TyApp function argument -> do
+        functionIndex <- typeIndex encoder function
+        KeyApp functionIndex <$> typeIndex encoder argument
+      TyFun r1 r2 argument result -> do
+        r1Index <- typeIndex encoder r1
+        r2Index <- typeIndex encoder r2
+        argumentIndex <- typeIndex encoder argument
+        KeyFun r1Index r2Index argumentIndex <$> typeIndex encoder result
+      TyForAll binder body -> do
+        name <- nameIndex encoder (binderName binder)
+        kind <- typeIndex encoder (binderType binder)
+        KeyForAll name kind <$> typeIndex encoder body
+      TyEq left right -> do
+        leftIndex <- typeIndex encoder left
+        KeyEq leftIndex <$> typeIndex encoder right
+      TyLit kindName literal -> (`KeyLit` literal) <$> nameIndex encoder kindName
+  known <- readIORef (encoderTypes encoder)
+  case Map.lookup key known of
     Just index -> pure index
     Nothing -> do
-      item <- encodeTypeKey key
-      index <- gets tableTypeCount
-      modify' $ \tables ->
-        tables
-          { tableTypes = Map.insert key index (tableTypes tables),
-            tableTypeCount = index + 1,
-            tableTypeItems = tableTypeItems tables <> item
-          }
+      let index = Map.size known
+      writeIORef (encoderTypes encoder) $! Map.insert key index known
+      encodeTypeKey encoder key
       pure index
 
-encodeTypeKey :: TypeKey -> Encode Builder.Builder
-encodeTypeKey key =
+encodeTypeKey :: Encoder -> TypeKey -> IO ()
+encodeTypeKey encoder key =
   case key of
-    KeyVar name -> pure (cborWord 0 <> cborInt name)
-    KeyCon name -> pure (cborWord 1 <> cborInt name)
-    KeyApp function argument -> pure (cborWord 2 <> cborInt function <> cborInt argument)
-    KeyFun r1 r2 argument result -> pure (cborWord 3 <> cborInt r1 <> cborInt r2 <> cborInt argument <> cborInt result)
-    KeyForAll name kind body -> pure (cborWord 4 <> cborInt name <> cborInt kind <> cborInt body)
-    KeyEq left right -> pure (cborWord 5 <> cborInt left <> cborInt right)
+    KeyVar name -> tag 0 *> int name
+    KeyCon name -> tag 1 *> int name
+    KeyApp function argument -> tag 2 *> int function *> int argument
+    KeyFun r1 r2 argument result -> tag 3 *> int r1 *> int r2 *> int argument *> int result
+    KeyForAll name kind body -> tag 4 *> int name *> int kind *> int body
+    KeyEq left right -> tag 5 *> int left *> int right
     KeyLit kindName literal -> do
-      payload <-
-        case literal of
-          TyLitNat value -> pure (cborWord 0 <> cborInteger value)
-          TyLitSymbol text -> (\index -> cborWord 1 <> cborInt index) <$> textIndex text
-          TyLitChar character -> pure (cborWord 2 <> cborWord (fromIntegral (ord character)))
-      pure (cborWord 6 <> cborInt kindName <> payload)
+      tag 6
+      int kindName
+      case literal of
+        TyLitNat value -> tag 0 *> putInteger items value
+        TyLitSymbol text -> do
+          index <- textIndex encoder text
+          tag 1
+          int index
+        TyLitChar character -> tag 2 *> tag (fromIntegral (ord character))
+  where
+    items = encoderTypeItems encoder
+    tag = putWord items
+    int = putInt items
 
-encodeName :: Name -> Encode Builder.Builder
-encodeName name = cborInt <$> nameIndex name
+encodeName :: Encoder -> Name -> IO ()
+encodeName encoder name = nameIndex encoder name >>= bodyInt encoder
 
-encodeType :: Type -> Encode Builder.Builder
-encodeType ty = cborInt <$> typeIndex ty
+encodeType :: Encoder -> Type -> IO ()
+encodeType encoder ty = typeIndex encoder ty >>= bodyInt encoder
 
-encodeBinder :: Binder -> Encode Builder.Builder
-encodeBinder binder = do
-  name <- encodeName (binderName binder)
-  ty <- encodeType (binderType binder)
+encodeBinder :: Encoder -> Binder -> IO ()
+encodeBinder encoder binder = do
+  encodeName encoder (binderName binder)
+  encodeType encoder (binderType binder)
   -- The place in the source is a list of zero or one locations.
-  source <- encodeList encodeLocation (maybeToList (sourceNoteLocation (binderSource binder)))
-  pure (name <> ty <> source)
+  encodeList encoder encodeLocation (if encoderLocations encoder then maybeToList (sourceNoteLocation (binderSource binder)) else [])
 
-encodeImports :: Imports -> Encode Builder.Builder
-encodeImports imports =
-  mconcat
-    <$> sequence
-      [ encodeMap encodeType (importHeaders imports),
-        encodeMap encodeType (importSynonyms imports),
-        encodeMap encodeAxiomDecl (importAxioms imports),
-        encodeMap encodeType (importBinders imports),
-        encodeMap (pure . encodeConRepresentation) (importConRepresentations imports),
-        encodeMap (pure . encodeInts) (importConStrictFields imports),
-        encodeMap (encodeList encodeName) (importDataCons imports),
-        encodeMap (pure . encodeInts . map fromEnum) (importStrictParameters imports)
-      ]
+encodeImports :: Encoder -> Imports -> IO ()
+encodeImports encoder imports = do
+  encodeMap encoder encodeType (importHeaders imports)
+  encodeMap encoder encodeType (importSynonyms imports)
+  encodeMap encoder encodeAxiomDecl (importAxioms imports)
+  encodeMap encoder encodeType (importBinders imports)
+  encodeMap encoder encodeConRepresentation (importConRepresentations imports)
+  encodeMap encoder encodeInts (importConStrictFields imports)
+  encodeMap encoder (`encodeList` encodeName) (importDataCons imports)
+  encodeMap encoder (\inner -> encodeInts inner . map fromEnum) (importStrictParameters imports)
 
 -- | A map keyed by names, in the order of its keys. The decoder rebuilds
 -- the map from that order.
-encodeMap :: (value -> Encode Builder.Builder) -> Map Name value -> Encode Builder.Builder
-encodeMap encode = encodeList (\(name, value) -> (<>) <$> encodeName name <*> encode value) . Map.toAscList
+encodeMap :: Encoder -> (Encoder -> value -> IO ()) -> Map Name value -> IO ()
+encodeMap encoder encode values = do
+  bodyInt encoder (Map.size values)
+  forM_ (Map.toAscList values) $ \(name, value) -> encodeName encoder name *> encode encoder value
 
-encodeInts :: [Int] -> Builder.Builder
-encodeInts values = cborInt (length values) <> foldMap cborInt values
+encodeInts :: Encoder -> [Int] -> IO ()
+encodeInts encoder = encodeList encoder bodyInt
 
-encodeDecl :: Decl -> Encode Builder.Builder
-encodeDecl decl =
+encodeDecl :: Encoder -> Decl -> IO ()
+encodeDecl encoder decl =
   case decl of
-    DeclType declaration ->
-      mconcat
-        <$> sequence
-          [ pure (cborWord 0 <> cborWord (visTag (typeVis declaration))),
-            encodeName (typeName declaration),
-            encodeList encodeBinder (typeBinders declaration),
-            encodeType (typeResult declaration),
-            pure (cborInt (length (typeRoles declaration)) <> foldMap (cborWord . roleTag) (typeRoles declaration)),
-            encodeList encodeConDecl (typeCons declaration)
-          ]
-    DeclSynonym declaration ->
-      mconcat
-        <$> sequence
-          [ pure (cborWord 1 <> cborWord (visTag (synVis declaration))),
-            encodeName (synName declaration),
-            encodeList encodeBinder (synBinders declaration),
-            encodeType (synResult declaration),
-            encodeType (synBody declaration)
-          ]
-    DeclAxiom declaration -> (cborWord 2 <>) <$> encodeAxiomDecl declaration
-    DeclVal declaration ->
-      mconcat
-        <$> sequence
-          [ pure (cborWord 3 <> cborWord (visTag (valVis declaration))),
-            encodeName (valName declaration),
-            encodeType (valType declaration),
-            encodeExpr (valBody declaration),
-            pure (encodeInlineSpec (valInline declaration))
-          ]
-    DeclRule declaration ->
-      mconcat
-        <$> sequence
-          [ (\index -> cborWord 4 <> cborInt index) <$> textIndex (ruleName declaration),
-            pure (encodeActivation (ruleActivation declaration)),
-            encodeList encodeBinder (ruleTypeBinders declaration),
-            encodeList encodeBinder (ruleBinders declaration),
-            encodeType (ruleType declaration),
-            encodeExpr (ruleLhs declaration),
-            encodeExpr (ruleRhs declaration)
-          ]
+    DeclType declaration -> do
+      bodyTag encoder 0
+      bodyTag encoder (visTag (typeVis declaration))
+      encodeName encoder (typeName declaration)
+      encodeList encoder encodeBinder (typeBinders declaration)
+      encodeType encoder (typeResult declaration)
+      encodeList encoder (\inner -> bodyTag inner . roleTag) (typeRoles declaration)
+      encodeList encoder encodeConDecl (typeCons declaration)
+    DeclSynonym declaration -> do
+      bodyTag encoder 1
+      bodyTag encoder (visTag (synVis declaration))
+      encodeName encoder (synName declaration)
+      encodeList encoder encodeBinder (synBinders declaration)
+      encodeType encoder (synResult declaration)
+      encodeType encoder (synBody declaration)
+    DeclAxiom declaration -> bodyTag encoder 2 *> encodeAxiomDecl encoder declaration
+    DeclVal declaration -> do
+      bodyTag encoder 3
+      bodyTag encoder (visTag (valVis declaration))
+      encodeName encoder (valName declaration)
+      encodeType encoder (valType declaration)
+      encodeExpr encoder (valBody declaration)
+      encodeInlineSpec encoder (valInline declaration)
+    DeclRule declaration -> do
+      bodyTag encoder 4
+      textIndex encoder (ruleName declaration) >>= bodyInt encoder
+      encodeActivation encoder (ruleActivation declaration)
+      encodeList encoder encodeBinder (ruleTypeBinders declaration)
+      encodeList encoder encodeBinder (ruleBinders declaration)
+      encodeType encoder (ruleType declaration)
+      encodeExpr encoder (ruleLhs declaration)
+      encodeExpr encoder (ruleRhs declaration)
 
-encodeConDecl :: ConDecl -> Encode Builder.Builder
-encodeConDecl declaration =
-  mconcat
-    <$> sequence
-      [ pure (cborWord (visTag (conVis declaration))),
-        encodeName (conName declaration),
-        encodeType (conType declaration),
-        pure (encodeConRepresentation (conRepresentation declaration)),
-        pure (encodeInts (conStrictFields declaration))
-      ]
+encodeConDecl :: Encoder -> ConDecl -> IO ()
+encodeConDecl encoder declaration = do
+  bodyTag encoder (visTag (conVis declaration))
+  encodeName encoder (conName declaration)
+  encodeType encoder (conType declaration)
+  encodeConRepresentation encoder (conRepresentation declaration)
+  encodeInts encoder (conStrictFields declaration)
 
-encodeAxiomDecl :: AxiomDecl -> Encode Builder.Builder
-encodeAxiomDecl declaration =
-  mconcat
-    <$> sequence
-      [ pure (cborWord (visTag (axiomVis declaration))),
-        encodeName (axiomName declaration),
-        encodeList encodeBinder (axiomBinders declaration),
-        pure (cborWord (roleTag (axiomRole declaration))),
-        encodeType (axiomLeft declaration),
-        encodeType (axiomRight declaration)
-      ]
+encodeAxiomDecl :: Encoder -> AxiomDecl -> IO ()
+encodeAxiomDecl encoder declaration = do
+  bodyTag encoder (visTag (axiomVis declaration))
+  encodeName encoder (axiomName declaration)
+  encodeList encoder encodeBinder (axiomBinders declaration)
+  bodyTag encoder (roleTag (axiomRole declaration))
+  encodeType encoder (axiomLeft declaration)
+  encodeType encoder (axiomRight declaration)
 
-encodeConRepresentation :: ConRepresentation -> Builder.Builder
-encodeConRepresentation representation =
+encodeConRepresentation :: Encoder -> ConRepresentation -> IO ()
+encodeConRepresentation encoder representation =
   case representation of
-    HeapConstructor -> cborWord 0
-    UnboxedTupleConstructor -> cborWord 1
-    UnboxedSumConstructor alternative arity -> cborWord 2 <> cborInt alternative <> cborInt arity
+    HeapConstructor -> bodyTag encoder 0
+    UnboxedTupleConstructor -> bodyTag encoder 1
+    UnboxedSumConstructor alternative arity -> bodyTag encoder 2 *> bodyInt encoder alternative *> bodyInt encoder arity
 
-encodeActivation :: RuleActivation -> Builder.Builder
-encodeActivation activation =
+encodeActivation :: Encoder -> RuleActivation -> IO ()
+encodeActivation encoder activation =
   case activation of
-    AlwaysActive -> cborWord 0
-    ActiveAfter phase -> cborWord 1 <> cborInt phase
-    ActiveBefore phase -> cborWord 2 <> cborInt phase
-    NeverActive -> cborWord 3
+    AlwaysActive -> bodyTag encoder 0
+    ActiveAfter phase -> bodyTag encoder 1 *> bodyInt encoder phase
+    ActiveBefore phase -> bodyTag encoder 2 *> bodyInt encoder phase
+    NeverActive -> bodyTag encoder 3
 
-encodeInlineSpec :: InlineSpec -> Builder.Builder
-encodeInlineSpec spec =
+encodeInlineSpec :: Encoder -> InlineSpec -> IO ()
+encodeInlineSpec encoder spec =
   case spec of
-    InlineDefault -> cborWord 0
-    InlineAlways activation -> cborWord 1 <> encodeActivation activation
-    InlineWhenUseful activation -> cborWord 2 <> encodeActivation activation
-    InlineNever activation -> cborWord 3 <> encodeActivation activation
+    InlineDefault -> bodyTag encoder 0
+    InlineAlways activation -> bodyTag encoder 1 *> encodeActivation encoder activation
+    InlineWhenUseful activation -> bodyTag encoder 2 *> encodeActivation encoder activation
+    InlineNever activation -> bodyTag encoder 3 *> encodeActivation encoder activation
 
-encodeExpr :: Expr -> Encode Builder.Builder
-encodeExpr expr =
+encodeExpr :: Encoder -> Expr -> IO ()
+encodeExpr encoder expr =
   case expr of
-    ExVar name -> (cborWord 0 <>) <$> encodeName name
-    ExLit literal ty -> tagged 1 [encodeLiteral literal, encodeType ty]
-    ExApp function argument -> tagged 2 [encodeExpr function, encodeExpr argument]
-    ExTyApp function argument -> tagged 3 [encodeExpr function, encodeType argument]
-    ExLam binder body -> tagged 4 [encodeBinder binder, encodeExpr body]
-    ExTyLam binder body -> tagged 5 [encodeBinder binder, encodeExpr body]
-    ExLet bind body -> tagged 6 [encodeBind bind, encodeExpr body]
-    ExRec binds body -> tagged 7 [encodeList encodeBind binds, encodeExpr body]
-    ExAbsurd scrutinee resultType -> tagged 13 [encodeExpr scrutinee, encodeType resultType]
-    ExCase scrutinee (Just binder) (NE.toList -> alternatives) ->
-      tagged 8 [encodeExpr scrutinee, encodeBinder binder, encodeList encodeAlt alternatives]
+    ExVar name -> bodyTag encoder 0 *> encodeName encoder name
+    ExLit literal ty -> bodyTag encoder 1 *> encodeLiteral encoder literal *> encodeType encoder ty
+    ExApp function argument -> bodyTag encoder 2 *> encodeExpr encoder function *> encodeExpr encoder argument
+    ExTyApp function argument -> bodyTag encoder 3 *> encodeExpr encoder function *> encodeType encoder argument
+    ExLam binder body -> bodyTag encoder 4 *> encodeBinder encoder binder *> encodeExpr encoder body
+    ExTyLam binder body -> bodyTag encoder 5 *> encodeBinder encoder binder *> encodeExpr encoder body
+    ExLet bind body -> bodyTag encoder 6 *> encodeBind encoder bind *> encodeExpr encoder body
+    ExRec binds body -> bodyTag encoder 7 *> encodeList encoder encodeBind binds *> encodeExpr encoder body
+    ExAbsurd scrutinee resultType -> bodyTag encoder 13 *> encodeExpr encoder scrutinee *> encodeType encoder resultType
+    ExCase scrutinee (Just binder) (NE.toList -> alternatives) -> do
+      bodyTag encoder 8
+      encodeExpr encoder scrutinee
+      encodeBinder encoder binder
+      encodeList encoder encodeAlt alternatives
     ExCase scrutinee Nothing (NE.toList -> alternatives) ->
-      tagged 12 [encodeExpr scrutinee, encodeList encodeAlt alternatives]
-    ExCast body coercion -> tagged 9 [encodeExpr body, encodeCoercion coercion]
-    ExCoercion coercion -> tagged 10 [encodeCoercion coercion]
-    ExForeignCall call types arguments ->
-      tagged 11 [encodeForeignCall call, encodeList encodeType types, encodeList encodeExpr arguments]
+      bodyTag encoder 12 *> encodeExpr encoder scrutinee *> encodeList encoder encodeAlt alternatives
+    ExCast body coercion -> bodyTag encoder 9 *> encodeExpr encoder body *> encodeCoercion encoder coercion
+    ExCoercion coercion -> bodyTag encoder 10 *> encodeCoercion encoder coercion
+    ExForeignCall call types arguments -> do
+      bodyTag encoder 11
+      encodeForeignCall encoder call
+      encodeList encoder encodeType types
+      encodeList encoder encodeExpr arguments
 
-tagged :: Int -> [Encode Builder.Builder] -> Encode Builder.Builder
-tagged tag fields = (cborInt tag <>) . mconcat <$> sequence fields
+encodeBind :: Encoder -> Bind -> IO ()
+encodeBind encoder bind = encodeBinder encoder (bindBinder bind) *> encodeExpr encoder (bindRhs bind)
 
-encodeBind :: Bind -> Encode Builder.Builder
-encodeBind bind = (<>) <$> encodeBinder (bindBinder bind) <*> encodeExpr (bindRhs bind)
+encodeAlt :: Encoder -> Alt -> IO ()
+encodeAlt encoder alternative = do
+  encodeAltCon encoder (altCon alternative)
+  encodeList encoder encodeBinder (altTypeBinders alternative)
+  encodeList encoder encodeBinder (altBinders alternative)
+  encodeExpr encoder (altRhs alternative)
 
-encodeAlt :: Alt -> Encode Builder.Builder
-encodeAlt alternative =
-  mconcat
-    <$> sequence
-      [ encodeAltCon (altCon alternative),
-        encodeList encodeBinder (altTypeBinders alternative),
-        encodeList encodeBinder (altBinders alternative),
-        encodeExpr (altRhs alternative)
-      ]
-
-encodeAltCon :: AltCon -> Encode Builder.Builder
-encodeAltCon con =
+encodeAltCon :: Encoder -> AltCon -> IO ()
+encodeAltCon encoder con =
   case con of
-    AltData name -> (cborWord 0 <>) <$> encodeName name
-    AltLit literal -> (cborWord 1 <>) <$> encodeLiteral literal
-    AltDefault -> pure (cborWord 2)
+    AltData name -> bodyTag encoder 0 *> encodeName encoder name
+    AltLit literal -> bodyTag encoder 1 *> encodeLiteral encoder literal
+    AltDefault -> bodyTag encoder 2
 
-encodeLiteral :: Literal -> Encode Builder.Builder
-encodeLiteral literal =
+encodeLiteral :: Encoder -> Literal -> IO ()
+encodeLiteral encoder literal =
   case literal of
-    LitInt representation value -> (\ty -> cborWord 0 <> ty <> cborInteger value) <$> encodeType representation
-    LitChar representation value -> (\ty -> cborWord 1 <> ty <> cborWord (fromIntegral (ord value))) <$> encodeType representation
-    LitAddr representation value -> (\ty -> cborWord 2 <> ty <> cborBytes value) <$> encodeType representation
+    LitInt representation value -> bodyTag encoder 0 *> encodeType encoder representation *> putInteger (encoderBody encoder) value
+    LitChar representation value -> bodyTag encoder 1 *> encodeType encoder representation *> bodyTag encoder (fromIntegral (ord value))
+    LitAddr representation value -> bodyTag encoder 2 *> encodeType encoder representation *> putBytes (encoderBody encoder) value
 
-encodeCoercion :: Coercion -> Encode Builder.Builder
-encodeCoercion coercion =
+encodeCoercion :: Encoder -> Coercion -> IO ()
+encodeCoercion encoder coercion =
   case coercion of
-    CoVar name -> tagged 0 [encodeName name]
-    CoRefl ty -> tagged 1 [encodeType ty]
-    CoSym inner -> tagged 2 [encodeCoercion inner]
-    CoTrans left right -> tagged 3 [encodeCoercion left, encodeCoercion right]
-    CoApp left right -> tagged 4 [encodeCoercion left, encodeCoercion right]
-    CoFun left right -> tagged 5 [encodeCoercion left, encodeCoercion right]
-    CoForAll binder body -> tagged 6 [encodeBinder binder, encodeCoercion body]
-    CoNth index inner -> tagged 7 [pure (cborInt index), encodeCoercion inner]
-    CoLeft inner -> tagged 10 [encodeCoercion inner]
-    CoRight inner -> tagged 11 [encodeCoercion inner]
-    CoTyConApp name arguments -> tagged 8 [encodeName name, encodeList encodeCoercion arguments]
-    CoAxiom name types -> tagged 9 [encodeName name, encodeList encodeType types]
+    CoVar name -> bodyTag encoder 0 *> encodeName encoder name
+    CoRefl ty -> bodyTag encoder 1 *> encodeType encoder ty
+    CoSym inner -> bodyTag encoder 2 *> encodeCoercion encoder inner
+    CoTrans left right -> bodyTag encoder 3 *> encodeCoercion encoder left *> encodeCoercion encoder right
+    CoApp left right -> bodyTag encoder 4 *> encodeCoercion encoder left *> encodeCoercion encoder right
+    CoFun left right -> bodyTag encoder 5 *> encodeCoercion encoder left *> encodeCoercion encoder right
+    CoForAll binder body -> bodyTag encoder 6 *> encodeBinder encoder binder *> encodeCoercion encoder body
+    CoNth index inner -> bodyTag encoder 7 *> bodyInt encoder index *> encodeCoercion encoder inner
+    CoLeft inner -> bodyTag encoder 10 *> encodeCoercion encoder inner
+    CoRight inner -> bodyTag encoder 11 *> encodeCoercion encoder inner
+    CoTyConApp name arguments -> bodyTag encoder 8 *> encodeName encoder name *> encodeList encoder encodeCoercion arguments
+    CoAxiom name types -> bodyTag encoder 9 *> encodeName encoder name *> encodeList encoder encodeType types
 
-encodeForeignCall :: ForeignCall -> Encode Builder.Builder
-encodeForeignCall call =
-  mconcat
-    <$> sequence
-      [ encodeName (foreignCallName call),
-        encodeConvention (foreignCallConvention call),
-        encodeList encodeDependency (foreignCallDependencies call),
-        encodeType (foreignCallType call)
-      ]
+encodeForeignCall :: Encoder -> ForeignCall -> IO ()
+encodeForeignCall encoder call = do
+  encodeName encoder (foreignCallName call)
+  encodeConvention encoder (foreignCallConvention call)
+  encodeList encoder encodeDependency (foreignCallDependencies call)
+  encodeType encoder (foreignCallType call)
   where
-    encodeDependency dependency =
+    encodeDependency inner dependency =
       case dependency of
-        ForeignAxiom name -> (cborWord 0 <>) <$> encodeName name
-        ForeignConstructor name -> (cborWord 1 <>) <$> encodeName name
+        ForeignAxiom name -> bodyTag inner 0 *> encodeName inner name
+        ForeignConstructor name -> bodyTag inner 1 *> encodeName inner name
 
-encodeConvention :: CallingConvention -> Encode Builder.Builder
-encodeConvention convention =
+encodeConvention :: Encoder -> CallingConvention -> IO ()
+encodeConvention encoder convention =
   case convention of
-    Prim -> pure (cborWord 0)
+    Prim -> bodyTag encoder 0
     CCall spec -> do
-      symbol <- textIndex (ccallSymbol spec)
-      pure $
-        cborWord 1
-          <> cborInt symbol
-          <> cborWord (callTargetTag (ccallTarget spec))
-          <> cborWord (safetyTag (ccallSafety spec))
-          <> cborInt (length (ccallArgumentTypes spec))
-          <> foldMap (cborInt . fromEnum) (ccallArgumentTypes spec)
-          <> cborInt (fromEnum (ccallResultType spec))
-          <> cborWord (effectTag (ccallEffect spec))
+      bodyTag encoder 1
+      textIndex encoder (ccallSymbol spec) >>= bodyInt encoder
+      bodyTag encoder (callTargetTag (ccallTarget spec))
+      bodyTag encoder (safetyTag (ccallSafety spec))
+      encodeInts encoder (map fromEnum (ccallArgumentTypes spec))
+      bodyInt encoder (fromEnum (ccallResultType spec))
+      bodyTag encoder (effectTag (ccallEffect spec))
 
 -- * Tags of the enumerations
 

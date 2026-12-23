@@ -50,6 +50,9 @@ module Aihc.Tc.Types
     tyConKeepsKindArguments,
     isKindedTyCon,
     setTyConKeepsKindArguments,
+    tyConIsGenerative,
+    tyConIsMonokinded,
+    setTyConDeclaredFacts,
     kindedTyCon,
     reflexiveWitness,
     pairedKindArguments,
@@ -240,26 +243,27 @@ setTyVarKind kind (TyVarIdInternal name unique _) = TyVarIdInternal name unique 
 -- The constructor keeps its 'GlobalName' as one object, because most lookups
 -- of the checker use it as their key. The number is the arity.
 --
--- The last field tells whether an application of the constructor keeps
--- its kind arguments (see 'tyConKeepsKindArguments'). It is not part of
--- the identity: 'Eq', 'Ord', and 'Show' do not read it.
-data TyCon = TyConInternal !GlobalName !Int !Bool
+-- The last three fields are not part of the identity: 'Eq', 'Ord', and
+-- 'Show' do not read them. The first one tells whether an application of
+-- the constructor keeps its kind arguments (see 'tyConKeepsKindArguments').
+-- The others are 'tyConIsGenerative' and 'tyConIsMonokinded'.
+data TyCon = TyConInternal !GlobalName !Int !Bool !Bool !Bool
   deriving (Generic)
 
 -- | The checker shares the constructor object of a declaration, so most
 -- comparisons of equal constructors compare two pointers. See 'sameObject'.
 instance Eq TyCon where
-  left@(TyConInternal leftKey leftArity _) == right@(TyConInternal rightKey rightArity _) =
+  left@(TyConInternal leftKey leftArity _ _ _) == right@(TyConInternal rightKey rightArity _ _ _) =
     sameObject left right || (leftArity == rightArity && (sameObject leftKey rightKey || leftKey == rightKey))
 
 instance Ord TyCon where
-  compare left@(TyConInternal leftKey leftArity _) right@(TyConInternal rightKey rightArity _)
+  compare left@(TyConInternal leftKey leftArity _ _ _) right@(TyConInternal rightKey rightArity _ _ _)
     | sameObject left right = EQ
     | sameObject leftKey rightKey = compare leftArity rightArity
     | otherwise = compare leftKey rightKey <> compare leftArity rightArity
 
 instance Show TyCon where
-  showsPrec precedence (TyConInternal (GlobalName name packageId moduleName namespace) arity _) =
+  showsPrec precedence (TyConInternal (GlobalName name packageId moduleName namespace) arity _ _ _) =
     showParen (precedence > 10) $
       showString "TyConInternal "
         . showsPrec 11 name
@@ -285,12 +289,14 @@ instance Read TyCon where
             )
         <*> Read.step Read.readPrec
         <*> pure False
+        <*> pure False
+        <*> pure False
 
 instance NFData TyCon where
   rnf tyCon = tyCon `seq` ()
 
 pattern TyCon :: Text -> Int -> TyCon
-pattern TyCon {tyConName, tyConArity} <- TyConInternal (GlobalName tyConName _ _ _) tyConArity _
+pattern TyCon {tyConName, tyConArity} <- TyConInternal (GlobalName tyConName _ _ _) tyConArity _ _ _
 
 -- | Whether an application of the constructor keeps its kind arguments.
 -- A poly-kinded constructor keeps them (see 'hasInvisibleKindVariable'
@@ -298,12 +304,32 @@ pattern TyCon {tyConName, tyConArity} <- TyConInternal (GlobalName tyConName _ _
 -- when an application becomes saturated. A constructor that is built
 -- without its kind scheme does not keep them.
 tyConKeepsKindArguments :: TyCon -> Bool
-tyConKeepsKindArguments (TyConInternal _ _ keeps) = keeps
+tyConKeepsKindArguments (TyConInternal _ _ keeps _ _) = keeps
 
 -- | Set whether an application of the constructor keeps its kind arguments.
 setTyConKeepsKindArguments :: Bool -> TyCon -> TyCon
-setTyConKeepsKindArguments keeps (TyConInternal key arity _) =
-  TyConInternal key arity keeps
+setTyConKeepsKindArguments keeps tyCon@(TyConInternal key arity known generative monokinded)
+  | keeps == known = tyCon
+  | otherwise = TyConInternal key arity keeps generative monokinded
+
+-- | Whether an interface declares the constructor as neither a type family
+-- nor a type synonym. The result is 'False' when this is not known. Then a
+-- lookup of the declaration gives the answer.
+tyConIsGenerative :: TyCon -> Bool
+tyConIsGenerative (TyConInternal _ _ _ generative _) = generative
+
+-- | Whether an interface gives the constructor a kind with no kind
+-- variables. The result is 'False' when this is not known. Then a lookup
+-- of the declaration gives the answer.
+tyConIsMonokinded :: TyCon -> Bool
+tyConIsMonokinded (TyConInternal _ _ _ _ monokinded) = monokinded
+
+-- | Set 'tyConIsGenerative' and 'tyConIsMonokinded'. Use this only with the
+-- final declaration of the constructor: the kind of a constructor can get
+-- kind variables while the checker infers it.
+setTyConDeclaredFacts :: Bool -> Bool -> TyCon -> TyCon
+setTyConDeclaredFacts generative monokinded (TyConInternal key arity keeps _ _) =
+  TyConInternal key arity keeps generative monokinded
 
 {-# COMPLETE TyCon #-}
 
@@ -324,10 +350,10 @@ type TcKindEnv = Map GlobalName TypeScheme
 type KindLookup = GlobalName -> Maybe TypeScheme
 
 tyConPackageId :: TyCon -> PackageId
-tyConPackageId (TyConInternal key _ _) = globalNamePackage key
+tyConPackageId (TyConInternal key _ _ _ _) = globalNamePackage key
 
 tyConModuleName :: TyCon -> Text
-tyConModuleName (TyConInternal key _ _) = globalNameModule key
+tyConModuleName (TyConInternal key _ _ _ _) = globalNameModule key
 
 -- | A bare type constructor with these kind arguments. With no kind
 -- argument, it is the plain constructor.
@@ -401,13 +427,13 @@ hasInvisibleKindVariable scheme@(ForAll variables _ _) =
   any (`notElem` map snd (visibleDependentBinders scheme)) variables
 
 tyConNamespace :: TyCon -> ResolutionNamespace
-tyConNamespace (TyConInternal key _ _) = globalNameNamespace key
+tyConNamespace (TyConInternal key _ _ _ _) = globalNameNamespace key
 
 -- | The identity a type constructor is registered under: everything a
 -- 'TyCon' carries except its arity, which two constructors of one identity
 -- may differ in.
 tyConKey :: TyCon -> GlobalName
-tyConKey (TyConInternal key _ _) = key
+tyConKey (TyConInternal key _ _ _ _) = key
 
 mkTyConWithOrigin :: PackageId -> Text -> Text -> Int -> TyCon
 mkTyConWithOrigin packageId moduleName name arity =
@@ -415,7 +441,7 @@ mkTyConWithOrigin packageId moduleName name arity =
 
 mkTyConWithNamespace :: ResolutionNamespace -> PackageId -> Text -> Text -> Int -> TyCon
 mkTyConWithNamespace namespace packageId moduleName name arity =
-  TyConInternal (GlobalName name packageId moduleName namespace) arity False
+  TyConInternal (GlobalName name packageId moduleName namespace) arity False False False
 
 -- | Internal types. Kinds use this same representation.
 data TcType
@@ -1628,7 +1654,37 @@ predShape predicate =
 -- Two applications of one type constructor that both have kind arguments
 -- must also have the same kind arguments.
 sameType :: TcType -> TcType -> Bool
-sameType left right = typeShape left == typeShape right && sameKindArguments left right
+sameType left right =
+  sameObject left right || (sameTypeShape left right && sameKindArguments left right)
+
+-- | Whether two types have one 'typeShape'. The walk allocates nothing.
+sameTypeShape :: TcType -> TcType -> Bool
+sameTypeShape left right =
+  sameObject left right
+    || case (left, right) of
+      (TcTyVar leftVariable, TcTyVar rightVariable) -> sameTyVar leftVariable rightVariable
+      (TcMetaTv leftUnique, TcMetaTv rightUnique) -> leftUnique == rightUnique
+      (TcTyConApp leftTyCon _ leftArguments, TcTyConApp rightTyCon _ rightArguments) ->
+        leftTyCon == rightTyCon && sameTypeShapes leftArguments rightArguments
+      (TcArrowTy, TcArrowTy) -> True
+      (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
+        sameTypeShape leftArgument rightArgument && sameTypeShape leftResult rightResult
+      (TcForAllTy leftVariable leftBody, TcForAllTy rightVariable rightBody) ->
+        sameTyVar leftVariable rightVariable && sameTypeShape leftBody rightBody
+      (TcQualTy leftPredicates leftBody, TcQualTy rightPredicates rightBody) ->
+        map predShape leftPredicates == map predShape rightPredicates && sameTypeShape leftBody rightBody
+      (TcAppTy leftFunction leftArgument, TcAppTy rightFunction rightArgument) ->
+        sameTypeShape leftFunction rightFunction && sameTypeShape leftArgument rightArgument
+      (TcTyLit leftLiteral, TcTyLit rightLiteral) -> leftLiteral == rightLiteral
+      _ -> False
+
+sameTypeShapes :: [TcType] -> [TcType] -> Bool
+sameTypeShapes left right =
+  case (left, right) of
+    ([], []) -> True
+    (leftFirst : leftRest, rightFirst : rightRest) ->
+      sameTypeShape leftFirst rightFirst && sameTypeShapes leftRest rightRest
+    _ -> False
 
 -- | Whether the kind arguments of two types with the same shape agree
 -- where both types have them. The walk allocates nothing.
@@ -1979,4 +2035,10 @@ typeApplicationKindsWith kinds lookupKind tyCon arguments expectedKind = do
     matchKind quantifiedUniques (TcAppTy function argument) (TcTyConApp right actualKinds actualArguments@(_ : _)) =
       matchKind quantifiedUniques function (TcTyConApp right actualKinds (init actualArguments))
         <> matchKind quantifiedUniques argument (last actualArguments)
+    -- An actual kind can have the application form of a constructor
+    -- application. In @data L (f :: Type -> Type) (x :: f b)@ at @f := Any@,
+    -- the formal kind is @Any b@. The kind of the argument for @x@ is the
+    -- application of @Any@ to @Type@, and it gives @b@ its value.
+    matchKind quantifiedUniques formal@TcTyConApp {} (TcAppTy function argument)
+      | actual@TcTyConApp {} <- mkAppTy function argument = matchKind quantifiedUniques formal actual
     matchKind _ _ _ = Map.empty

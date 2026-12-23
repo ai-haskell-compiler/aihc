@@ -7,7 +7,7 @@
 {-# LANGUAGE TemplateHaskell #-}
 
 -- | A module of the program that the splices of "Main" use.
-module Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, fraction, helperValue, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedParsed, typedSteps, typedWrap, unsupportedSpliceMonad, warmType) where
+module Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, fraction, helperValue, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedNested, typedOffset, typedParsed, typedSteps, typedWrap, unsupportedSpliceMonad, warmType) where
 
 import Data.Proxy (Proxy)
 import Data.Ratio ((%))
@@ -91,6 +91,14 @@ typedOffset :: Int -> Code Q Int
 typedOffset k = [||(1 +) $$(unsafeCodeCoerce offset)||]
   where
     offset = litE (integerL (fromIntegral k))
+
+-- | A typed quote with a typed splice whose body has a typed quote. The
+-- inner quote uses a variable that the outer quote binds.
+typedNested :: Code Q Int
+typedNested = [||let base = 40 :: Int in $$(typedSuccessor [||base||]) + 1||]
+  where
+    typedSuccessor :: Code Q Int -> Code Q Int
+    typedSuccessor code = [||$$code + 1||]
 
 -- | A class with a method whose result type only the caller fixes.
 class Parsed a where

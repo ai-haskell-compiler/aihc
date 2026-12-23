@@ -14,7 +14,7 @@ annotated:
               └─ type: Kind → (Type → Type → Type → Type) → GHC.Types.Constraint
     Constraints 'Iso p = Pro p
   newtype Optic k s t a b = Optic (forall p i. Pro p => Constraints k p => p i a b -> p i s t)
-          │                 └─ type: ∀ k s t a b. (∀ p i. (Pro p) ⇒ (Constraints k p) ⇒ p i a b → p i s t) → Optic k s t a b
+          │                 └─ type: ∀ k s t a b. (∀ p i. (Pro p, Constraints k p) ⇒ p i a b → p i s t) → Optic k s t a b
           └─ type: Kind → Type → Type → Type → Type → Type
   newtype Re p s t i a b = Re (p i b a -> p i t s)
           │                └─ type: ∀ k0 k1 k2 p s t i a b. (p i b a → p i t s) → Re p s t i a b
@@ -22,7 +22,7 @@ annotated:
   getOptic :: Pro p => Optic k s t a b -> (Constraints k p => p i a b -> p i s t)
   getOptic (Optic o) = o
   │         │     │    └─ type: p i a b → p i s t; type-args: p, i; evidence: given Pro p, given Constraints k p
-  │         │     └─ type: ∀ p i. (Pro p) ⇒ (Constraints k p) ⇒ p i a b → p i s t
+  │         │     └─ type: ∀ p i. (Pro p, Constraints k p) ⇒ p i a b → p i s t
   │         └─ type: Optic k s t a b
   └─ type: ∀ p k s t a b i. (Pro p, Constraints k p) ⇒ Optic k s t a b → p i a b → p i s t
   unRe :: Re p s t i a b -> p i b a -> p i t s

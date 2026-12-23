@@ -1,0 +1,17 @@
+extensions: [TypeFamilies, TypeFamilyDependencies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, TypeFamilyDependencies #-}
+  module Test where
+  import GHC.Types (Type)
+  data Fun
+  data Arrow (p :: Type -> Type -> Type) = Arrow
+  type family Shape a = (r :: Type -> Type -> Type) | r -> a where
+    Shape Fun = (->)
+  infer :: Arrow (->) -> ()
+  infer arrow = back arrow (\_ -> ())
+  back :: Arrow (Shape a) -> (a -> ()) -> ()
+  back _ _ = ()
+typechecks: [true]
+status: pass
+reason: The result (->) of the injective family Shape determines the argument Fun.

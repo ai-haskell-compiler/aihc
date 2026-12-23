@@ -4,13 +4,18 @@ module Aihc.Fc.Imports
     addTupleImports,
     axiomReferences,
     declReferences,
+    declReferencesWithEquality,
     declTopReferences,
     exprReferences,
     emptyImports,
+    equationNames,
+    importedNames,
     importsForProgramLookup,
     missingImports,
     pruneImports,
+    reachedNames,
     referencesFromImports,
+    restrictImports,
     restrictProgram,
     restrictProgramWith,
     typeReferences,
@@ -157,6 +162,44 @@ addImportsOf available names program
           | Set.member name done || known name -> close done rest
           | otherwise -> close (Set.insert name done) (Set.toList (referencesForName available name) <> rest)
 
+-- | The names that the roots reach in an environment, and the roots. The
+-- result has each name that a pass can lead to from the roots:
+--
+-- * The names of the facts of a reached name.
+-- * The nominal equations that have a reached name on the left side.
+--   'pruneImports' keeps such an equation.
+-- * The constructors of a reached type. A pass can take a value of the
+--   type apart, although the program names no constructor of it.
+reachedNames :: TypeEnv -> Set Name -> Set Name
+reachedNames available = close Set.empty . Set.toList
+  where
+    close done pending =
+      case pending of
+        [] -> done
+        name : rest
+          | Set.member name done -> close done rest
+          | otherwise -> close (Set.insert name done) (Map.findWithDefault [] name equations <> Map.findWithDefault [] name (teDataCons available) <> Set.toList (referencesForName available name) <> rest)
+    equations =
+      Map.fromListWith
+        (<>)
+        [ (reference, [name])
+        | (name, axiom) <- Map.toList (teAxioms available),
+          reference <- equationNames axiom
+        ]
+
+-- | The names of the left side of a nominal equation. Each one brings the
+-- equation into the reach.
+equationNames :: AxiomDecl -> [Name]
+equationNames axiom
+  | axiomRole axiom == Nominal = Set.toList (typeReferences (axiomLeft axiom))
+  | otherwise = []
+
+-- | The top-level names that 'restrictProgram' starts from for one
+-- declaration.
+declReferencesWithEquality :: TypeEnv -> Decl -> Set Name
+declReferencesWithEquality available =
+  declRefs (topWalksWithEquality (equalityRepNames (tePrimPackage available))) Set.empty
+
 -- | The names that the roots reach, without the names the program
 -- declares. The type of an import reaches the types and the axioms that
 -- it mentions, so those become imports too.
@@ -243,6 +286,34 @@ importsForNames available names =
       importDataCons = Map.restrictKeys (teDataCons available) names,
       importStrictParameters = Map.restrictKeys (teStrictParameters available) names
     }
+
+-- | The imports of the given names.
+restrictImports :: Set Name -> Imports -> Imports
+restrictImports names imports =
+  Imports
+    { importHeaders = Map.restrictKeys (importHeaders imports) names,
+      importSynonyms = Map.restrictKeys (importSynonyms imports) names,
+      importAxioms = Map.restrictKeys (importAxioms imports) names,
+      importBinders = Map.restrictKeys (importBinders imports) names,
+      importConRepresentations = Map.restrictKeys (importConRepresentations imports) names,
+      importConStrictFields = Map.restrictKeys (importConStrictFields imports) names,
+      importDataCons = Map.restrictKeys (importDataCons imports) names,
+      importStrictParameters = Map.restrictKeys (importStrictParameters imports) names
+    }
+
+-- | Each name that has an import.
+importedNames :: Imports -> Set Name
+importedNames imports =
+  Set.unions
+    [ Map.keysSet (importHeaders imports),
+      Map.keysSet (importSynonyms imports),
+      Map.keysSet (importAxioms imports),
+      Map.keysSet (importBinders imports),
+      Map.keysSet (importConRepresentations imports),
+      Map.keysSet (importConStrictFields imports),
+      Map.keysSet (importDataCons imports),
+      Map.keysSet (importStrictParameters imports)
+    ]
 
 mergeImports :: Imports -> Imports -> Imports
 mergeImports preferred fallback =
@@ -489,12 +560,15 @@ insertTop name refs =
 -- unboxed tuple that the program did not use before, and the passes that
 -- follow need its type.
 --
--- The passes call this, and not 'pruneImports'. An import that no
--- declaration reaches any more does no harm to a pass, and a pass never
--- needs an import that 'pruneImports' would add: it adds the tuples only.
--- Thus the plan prunes one time, after its last pass. This walk puts only
--- the names of unboxed tuples in its set, so it costs much less than the
--- walk of 'pruneImports'.
+-- Only a pass that makes a tuple with 'Aihc.Fc.TypeOf.withUnboxedTuples'
+-- calls this. The other passes use only the names that the program
+-- declares or imports, and the walk of a program is not cheap. The inliner
+-- can copy a tuple with the body of a value of another module. It then
+-- adds the import with 'missingImports', as for each other name.
+--
+-- The pass does not call 'pruneImports'. An import that no declaration
+-- reaches any more does no harm to a pass. Thus the plan prunes one time,
+-- after its last pass.
 addTupleImports :: Program -> Program
 addTupleImports program
   | null newTuples = program

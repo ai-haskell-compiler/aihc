@@ -28,6 +28,7 @@ module Aihc.Tc.Kind
     patSynSigToScheme,
     hasWildcardType,
     hasExtraConstraintsWildcard,
+    isWildcardContext,
     flattenSurfaceContext,
     splitSigma,
     explicitForallNames,
@@ -35,6 +36,7 @@ module Aihc.Tc.Kind
     standaloneKindSigToScheme,
     completeHeaderKindScheme,
     prenexKindForalls,
+    prenexPolytype,
     surfaceContextToPreds,
     takeVisibleArgumentKinds,
     expandResultKindArrows,
@@ -56,9 +58,12 @@ module Aihc.Tc.Kind
     unifyKindsAt,
     surfaceTypeSpan,
     zonkKind,
+    zonkKinds,
     kindNeedsZonkIn,
+    anyKindNeedsZonkIn,
     expandTcTypeSynonyms,
     kindMentionsMeta,
+    predicateKindsMentionMeta,
   )
 where
 
@@ -69,7 +74,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, normalizeFamilyPred, occursOutsideFamilies, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reclassifyIrreduciblePred, reduceTypeFamilies, isTypeFamilyTyCon)
 import Aihc.Tc.Syntax
   ( ArrowKind (..),
     BuiltinCon (..),
@@ -226,6 +231,15 @@ hasExtraConstraintsWildcard :: Type -> Bool
 hasExtraConstraintsWildcard ty =
   let (_, context, _) = splitSigma ty
    in any isWildcardItem (flattenSurfaceContext context)
+
+-- | Whether a context is the one wildcard @_@ or @(_)@. A standalone
+-- deriving declaration with this context gets the inferred context, as a
+-- deriving clause gets it. GHC permits only this one wildcard there.
+isWildcardContext :: [Type] -> Bool
+isWildcardContext context =
+  case context of
+    [item] -> isWildcardItem item
+    _ -> False
 
 isWildcardItem :: Type -> Bool
 isWildcardItem ty =
@@ -1183,7 +1197,12 @@ captureAvoidingPred avoid substitution predicate =
     ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM go classKindArguments <*> mapM go arguments
     EqPred left right -> EqPred <$> go left <*> go right
     IParamPred name payload -> IParamPred name <$> go payload
-    IrredPred constraint -> IrredPred <$> go constraint
+    -- The substitution can give the constraint a class as its head. The
+    -- synonym @type Optic c s t a b = forall arr. (c arr) => Optic_ arr s t
+    -- a b@ of @linear-base@ is an example: @Optic Profunctor s t a b@ has
+    -- the constraint @Profunctor arr@. The constraint is then a class
+    -- predicate, as the same constraint in a written type.
+    IrredPred constraint -> reclassifyIrreduciblePred . IrredPred =<< go constraint
     QuantifiedPred variables antecedents consequent -> do
       (binders, inner) <-
         foldM
@@ -1449,9 +1468,17 @@ familyKindSchemeForUse info
 -- A use whose kind arguments are the kind variables of the family is the
 -- family at its own kind, as the left side of an equation of the family.
 -- Its result kind is the result kind of the family. Another use waits
--- until a use or an equation gives the result kind of the family. A use
--- that is still open when no use makes progress takes the result kind of
--- the family as it is.
+-- until a use or an equation gives the result kind of the family.
+--
+-- When no use makes progress, a use whose kind arguments are different type
+-- variables can give the result kind: its variables stand for the variables
+-- of the family. In @type family L a (x :: a) (y :: a) s where { L a x y 'T
+-- = y; L a x y 'F = x }@, each equation has its own @a@. The first one has
+-- the result kind @a@ of the equation, and the family has the result kind
+-- @a@ of its head.
+--
+-- A use that is then still open takes the result kind of the family as it
+-- is.
 settleFamilyResultKindUses :: TcM ()
 settleFamilyResultKindUses = do
   uses <- getsDeclarations tcsFamilyResultKindUses
@@ -1462,7 +1489,36 @@ settleFamilyResultKindUses = do
     settle uses = do
       results <- mapM settleUse uses
       let remaining = [use | (use, False) <- zip uses results]
-      if length remaining == length uses then pure remaining else settle remaining
+      if length remaining < length uses
+        then settle remaining
+        else do
+          (stuck, rest) <- breakM settleRenamedUse remaining
+          case rest of
+            _ : others -> settle (stuck <> others)
+            [] -> pure remaining
+    breakM check uses =
+      case uses of
+        [] -> pure ([], [])
+        use : others -> do
+          found <- check use
+          if found
+            then pure ([], uses)
+            else do
+              (before, rest) <- breakM check others
+              pure (use : before, rest)
+    settleRenamedUse use = do
+      useResult <- zonkKind (frkuUseResult use)
+      arguments <- mapM zonkKind (frkuArguments use)
+      let variables = [tvUnique variable | TcTyVar variable <- arguments]
+          renaming = Map.fromList (zip variables (map TcTyVar (frkuVariables use)))
+      case useResult of
+        TcMetaTv _ -> pure False
+        _
+          | length variables == length arguments,
+            Map.size renaming == length arguments -> do
+              unifyKinds (TcMetaTv (frkuFamilyResult use)) (applySubst renaming useResult)
+              pure True
+          | otherwise -> pure False
     settleUse use = do
       familyResult <- zonkKind (TcMetaTv (frkuFamilyResult use))
       arguments <- mapM zonkKind (frkuArguments use)
@@ -1741,8 +1797,11 @@ unifyZonkedKindsAt sp expected' actual' =
       if leftTracked && not rightTracked
         then bindKindMetaAt sp right expected'
         else bindKindMetaAt sp left actual'
-    (TcMetaTv unique, kind) -> kindInScopeOf unique kind >>= bindKindMetaAt sp unique
-    (kind, TcMetaTv unique) -> kindInScopeOf unique kind >>= bindKindMetaAt sp unique
+      leftKind <- readMetaTvKind left >>= zonkKind
+      rightKind <- readMetaTvKind right >>= zonkKind
+      unifyRepresentation leftKind rightKind
+    (TcMetaTv unique, kind) -> bindToKind unique kind
+    (kind, TcMetaTv unique) -> bindToKind unique kind
     (TcTyVar left, TcTyVar right)
       | left == right -> pure ()
     (TcTyVar {}, _) -> refineOr (if isConcreteRuntimeRep actual' then pure () else differentForms)
@@ -1794,6 +1853,22 @@ unifyZonkedKindsAt sp expected' actual' =
       if refinedExpected /= expected' || refinedActual /= actual'
         then unifyZonkedKindsAt sp refinedExpected refinedActual
         else otherwiseAction
+    -- The solution of a meta variable of the kind @TYPE r@ gives an open
+    -- @r@. With @data Atom d (k :: TYPE r)@ and the constructor @App ::
+    -- Atom d (k1 -> k2) -> Atom d k1 -> Atom d k2@, a use of @'App@ at @k2
+    -- := Type@ has the kind argument @r := LiftedRep@. No visible argument
+    -- gives it, and an equation that matches the kind arguments needs it.
+    bindToKind unique kind = do
+      kindInScopeOf unique kind >>= bindKindMetaAt sp unique
+      metaKind <- readMetaTvKind unique >>= zonkKind
+      case metaKind of
+        KTYPE (TcMetaTv {}) -> tcTypeKind kind >>= zonkKind >>= unifyRepresentation metaKind
+        _ -> pure ()
+    unifyRepresentation left right =
+      case (left, right) of
+        (KTYPE open@TcMetaTv {}, KTYPE representation) -> unifyKindsAt sp open representation
+        (KTYPE representation, KTYPE open@TcMetaTv {}) -> unifyKindsAt sp open representation
+        _ -> pure ()
     -- A meta variable of an outer scope cannot have a variable of an inner
     -- scope in its solution. The given equalities can rewrite such a
     -- variable to one of the outer scope.
@@ -2141,45 +2216,64 @@ zonkKind kind = do
   kinds <- getKinds
   if kindNeedsZonkIn kinds state kind then rebuildZonkedKind kind else pure kind
 
+-- | Zonk each kind of a list. The result shares the longest end of the
+-- list that does not change.
+zonkKinds :: [TcType] -> TcM [TcType]
+zonkKinds list =
+  case list of
+    [] -> pure list
+    kind : rest -> do
+      kind' <- zonkKind kind
+      rest' <- zonkKinds rest
+      pure $! if sameObject kind kind' && sameObject rest rest' then list else kind' : rest'
+
 -- | Whether 'rebuildZonkedKind' would change anything in a kind: a solved
 -- meta-variable, a type synonym to expand, or an application that
 -- 'mkAppTy' normalises. The two walk the same shapes.
+--
+-- The functions are at the top level, and they take the state as an
+-- argument. Local functions would be new closures at each call.
 kindNeedsZonkIn :: TcKinds -> TcState -> TcType -> Bool
-kindNeedsZonkIn kinds state = goKind
-  where
-    goKind kind =
-      case kind of
-        TcArrowTy -> False
-        TcTyLit {} -> False
-        TcMetaTv (Unique key) -> IntMap.member key (tcsMetaSolutions state)
-        TcTyVar tyVar -> goKind (tvKind tyVar)
-        -- Most kinds are 'Type'. It needs no lookup of its constructor.
-        KType -> False
-        TcTyConApp tyCon kindArguments arguments
-          | not (isPlainKindTyCon kinds tyCon),
-            Just synonym <- kindSynonymIn state tyCon,
-            Just {} <- tsiBody synonym,
-            length arguments >= length (tsiParams synonym) ->
-              True
-          | otherwise -> any goKind kindArguments || any goKind arguments
-        TcKindedTyCon _ kindArguments -> any goKind kindArguments
-        TcFunTy argument result -> goKind argument || goKind result
-        TcForAllTy tyVar body -> goKind (tvKind tyVar) || goKind body
-        TcQualTy predicates body -> any goPred predicates || goKind body
-        TcAppTy function argument -> normalises function || goKind function || goKind argument
-    -- The shapes 'mkAppTy' rewrites rather than rebuilds.
-    normalises function = case function of
-      TcTyCon {} -> True
-      TcAppTy TcArrowTy _ -> True
-      _ -> False
-    goPred predicate =
-      case predicate of
-        ClassPredApp _ classKindArguments arguments -> any goKind (classKindArguments <> arguments)
-        EqPred left right -> goKind left || goKind right
-        IParamPred _ payload -> goKind payload
-        IrredPred constraint -> goKind constraint
-        QuantifiedPred variables antecedents consequent ->
-          any (goKind . tvKind) variables || any goPred antecedents || goPred consequent
+kindNeedsZonkIn kinds state kind =
+  case kind of
+    TcArrowTy -> False
+    TcTyLit {} -> False
+    TcMetaTv (Unique key) -> IntMap.member key (tcsMetaSolutions state)
+    TcTyVar tyVar -> kindNeedsZonkIn kinds state (tvKind tyVar)
+    -- Most kinds are 'Type'. It needs no lookup of its constructor.
+    KType -> False
+    TcTyConApp tyCon kindArguments arguments
+      | not (isPlainKindTyCon kinds tyCon),
+        Just synonym <- kindSynonymIn state tyCon,
+        Just {} <- tsiBody synonym,
+        length arguments >= length (tsiParams synonym) ->
+          True
+      | otherwise -> anyKindNeedsZonkIn kinds state kindArguments || anyKindNeedsZonkIn kinds state arguments
+    TcKindedTyCon _ kindArguments -> anyKindNeedsZonkIn kinds state kindArguments
+    TcFunTy argument result -> kindNeedsZonkIn kinds state argument || kindNeedsZonkIn kinds state result
+    TcForAllTy tyVar body -> kindNeedsZonkIn kinds state (tvKind tyVar) || kindNeedsZonkIn kinds state body
+    TcQualTy predicates body -> any (kindPredNeedsZonkIn kinds state) predicates || kindNeedsZonkIn kinds state body
+    -- The first two shapes are those that 'mkAppTy' rewrites.
+    TcAppTy TcTyCon {} _ -> True
+    TcAppTy (TcAppTy TcArrowTy _) _ -> True
+    TcAppTy function argument -> kindNeedsZonkIn kinds state function || kindNeedsZonkIn kinds state argument
+
+-- | Whether one kind of a list needs a zonk. See 'kindNeedsZonkIn'.
+anyKindNeedsZonkIn :: TcKinds -> TcState -> [TcType] -> Bool
+anyKindNeedsZonkIn kinds state list =
+  case list of
+    [] -> False
+    kind : rest -> kindNeedsZonkIn kinds state kind || anyKindNeedsZonkIn kinds state rest
+
+kindPredNeedsZonkIn :: TcKinds -> TcState -> Pred -> Bool
+kindPredNeedsZonkIn kinds state predicate =
+  case predicate of
+    ClassPredApp _ classKindArguments arguments -> anyKindNeedsZonkIn kinds state classKindArguments || anyKindNeedsZonkIn kinds state arguments
+    EqPred left right -> kindNeedsZonkIn kinds state left || kindNeedsZonkIn kinds state right
+    IParamPred _ payload -> kindNeedsZonkIn kinds state payload
+    IrredPred constraint -> kindNeedsZonkIn kinds state constraint
+    QuantifiedPred variables antecedents consequent ->
+      any (kindNeedsZonkIn kinds state . tvKind) variables || any (kindPredNeedsZonkIn kinds state) antecedents || kindPredNeedsZonkIn kinds state consequent
 
 -- | The kind variables of a synonym at one use, from the kinds of its
 -- arguments. The body keeps the kind arguments of its poly-kinded
@@ -2205,6 +2299,9 @@ synonymKindSubstitution maybeScheme params arguments =
       pure (foldl add Map.empty (zip paramKinds argumentKinds))
     _ -> pure Map.empty
 
+-- | Zonk a kind that needs a zonk, see 'kindNeedsZonkIn'. A part that
+-- does not change stays the same object, but an application and a qualified
+-- kind are always new objects.
 rebuildZonkedKind :: TcType -> TcM TcType
 rebuildZonkedKind kind =
   case kind of
@@ -2225,31 +2322,39 @@ rebuildZonkedKind kind =
               pure zonked
             else pure solved
     TcTyVar tyVar -> do
-      kind' <- rebuildZonkedKind (tvKind tyVar)
-      pure (TcTyVar (setTyVarKind kind' tyVar))
+      tyVar' <- zonkVariable tyVar
+      pure $! if sameObject tyVar tyVar' then kind else TcTyVar tyVar'
     TcTyConApp tyCon kindArguments arguments -> do
-      let tyCon' = tyCon
-      maybeSynonym <- lookupKindSynonym tyCon'
+      maybeSynonym <- lookupKindSynonym tyCon
       case maybeSynonym of
         Just synonym
           | Just {} <- tsiBody synonym,
             length arguments >= length (tsiParams synonym) ->
-              rebuildZonkedKind =<< expandTcTypeSynonyms Set.empty (TcTyConApp tyCon' kindArguments arguments)
-        _ -> TcTyConApp tyCon' <$> mapM rebuildZonkedKind kindArguments <*> mapM rebuildZonkedKind arguments
-    TcKindedTyCon tyCon kindArguments -> TcKindedTyCon tyCon <$> mapM rebuildZonkedKind kindArguments
-    TcFunTy argument result -> TcFunTy <$> rebuildZonkedKind argument <*> rebuildZonkedKind result
+              rebuildZonkedKind =<< expandTcTypeSynonyms Set.empty kind
+        _ -> do
+          kindArguments' <- rebuildZonkedKinds kindArguments
+          arguments' <- rebuildZonkedKinds arguments
+          pure $! if sameObject kindArguments kindArguments' && sameObject arguments arguments' then kind else TcTyConApp tyCon kindArguments' arguments'
+    TcFunTy argument result -> do
+      argument' <- rebuildZonkedKind argument
+      result' <- rebuildZonkedKind result
+      pure $! if sameObject argument argument' && sameObject result result' then kind else TcFunTy argument' result'
     TcForAllTy tyVar body -> do
-      kind' <- rebuildZonkedKind (tvKind tyVar)
-      TcForAllTy (setTyVarKind kind' tyVar) <$> rebuildZonkedKind body
+      tyVar' <- zonkVariable tyVar
+      body' <- rebuildZonkedKind body
+      pure $! if sameObject tyVar tyVar' && sameObject body body' then kind else TcForAllTy tyVar' body'
     TcQualTy predicates body -> TcQualTy <$> mapM zonkKindPred predicates <*> rebuildZonkedKind body
     -- A solved meta-variable can make the function a type constructor:
     -- @f b@ with @f := []@ becomes @[b]@. 'mkAppTy' gives the same form as
     -- a kind that has the constructor from the start.
-    TcAppTy function argument -> mkAppTy <$> rebuildZonkedKind function <*> rebuildZonkedKind argument
+    TcAppTy function argument -> do
+      function' <- rebuildZonkedKind function
+      argument' <- rebuildZonkedKind argument
+      pure $! mkAppTy function' argument'
   where
     zonkKindPred predicate =
       case predicate of
-        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM rebuildZonkedKind classKindArguments <*> mapM rebuildZonkedKind arguments
+        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> rebuildZonkedKinds classKindArguments <*> rebuildZonkedKinds arguments
         EqPred left right -> EqPred <$> rebuildZonkedKind left <*> rebuildZonkedKind right
         IParamPred name payload -> IParamPred name <$> rebuildZonkedKind payload
         IrredPred constraint -> IrredPred <$> rebuildZonkedKind constraint
@@ -2258,7 +2363,19 @@ rebuildZonkedKind kind =
             <$> mapM zonkVariable variables
             <*> mapM zonkKindPred antecedents
             <*> zonkKindPred consequent
-    zonkVariable variable = setTyVarKind <$> rebuildZonkedKind (tvKind variable) <*> pure variable
+    zonkVariable variable = do
+      kind' <- rebuildZonkedKind (tvKind variable)
+      pure $! if sameObject kind' (tvKind variable) then variable else setTyVarKind kind' variable
+
+-- | Zonk each kind of a list. See 'zonkKinds'.
+rebuildZonkedKinds :: [TcType] -> TcM [TcType]
+rebuildZonkedKinds list =
+  case list of
+    [] -> pure list
+    kind : rest -> do
+      kind' <- rebuildZonkedKind kind
+      rest' <- rebuildZonkedKinds rest
+      pure $! if sameObject kind kind' && sameObject rest rest' then list else kind' : rest'
 
 -- | The synonym declaration of a type constructor in a kind, if it has one.
 --
@@ -2272,7 +2389,7 @@ lookupKindSynonym tyCon = do
 kindSynonymIn :: TcState -> TyCon -> Maybe TypeSynonymInfo
 kindSynonymIn state tyCon
   | tyConNamespace tyCon == ResolutionNamespaceTerm = Nothing
-  | otherwise = stateTypeSynonym (tyConKey tyCon) state
+  | otherwise = stateTypeSynonym tyCon state
 
 defaultKindMetas :: TcType -> TcM TcType
 defaultKindMetas = settleKindMetas Nothing
@@ -2307,6 +2424,12 @@ settleKindMetas defer kind =
           kinds <- getKinds
           metaKind <- readMetaTvKind unique >>= zonkKind
           case (tracked, defer) of
+            -- A kind argument can be a representation or a levity. In @F
+            -- ('Var i) = 'Var i@ with @data V (k :: TYPE r)@, the kind of
+            -- @i@ is @V \@r k@. It settles as in @TYPE r@ below.
+            _
+              | KRuntimeRep <- metaKind -> settleMeta unique (liftedRep kinds)
+              | KLevity <- metaKind -> settleMeta unique (TcTyCon (kindsDataCon kinds "Lifted" 0) [])
             (False, _) -> pure kind
             -- A meta of a higher kind, as the @f :: Type -> Type@ of a bare
             -- poly-kinded constructor, cannot be 'Type'. It settles to
@@ -2350,6 +2473,7 @@ settleKindMetas defer kind =
     TcQualTy predicates body -> TcQualTy <$> mapM defaultKindPred predicates <*> recur body
     TcAppTy function argument -> TcAppTy <$> recur function <*> recur argument
   where
+    settleMeta unique value = writeMetaTv unique value >> pure value
     recur = settleKindMetas defer
     defaultKindPred predicate =
       case predicate of
@@ -2377,19 +2501,22 @@ kindMentionsMeta kind =
     TcTyConApp _ kindArguments arguments -> any kindMentionsMeta kindArguments || any kindMentionsMeta arguments
     TcFunTy argument result -> kindMentionsMeta argument || kindMentionsMeta result
     TcForAllTy tyVar body -> kindMentionsMeta (tvKind tyVar) || kindMentionsMeta body
-    TcQualTy predicates body -> any predicateMentions predicates || kindMentionsMeta body
+    TcQualTy predicates body -> any predicateKindsMentionMeta predicates || kindMentionsMeta body
     TcAppTy function argument -> kindMentionsMeta function || kindMentionsMeta argument
-  where
-    predicateMentions predicate =
-      case predicate of
-        ClassPredApp _ classKindArguments arguments -> any kindMentionsMeta (classKindArguments <> arguments)
-        EqPred left right -> kindMentionsMeta left || kindMentionsMeta right
-        IParamPred _ payload -> kindMentionsMeta payload
-        IrredPred constraint -> kindMentionsMeta constraint
-        QuantifiedPred variables antecedents consequent ->
-          any (kindMentionsMeta . tvKind) variables
-            || any predicateMentions antecedents
-            || predicateMentions consequent
+
+-- | 'kindMentionsMeta' for a predicate. Unlike 'predicateMentionsMeta', it
+-- also looks at the kind of each type variable.
+predicateKindsMentionMeta :: Pred -> Bool
+predicateKindsMentionMeta predicate =
+  case predicate of
+    ClassPredApp _ classKindArguments arguments -> any kindMentionsMeta classKindArguments || any kindMentionsMeta arguments
+    EqPred left right -> kindMentionsMeta left || kindMentionsMeta right
+    IParamPred _ payload -> kindMentionsMeta payload
+    IrredPred constraint -> kindMentionsMeta constraint
+    QuantifiedPred variables antecedents consequent ->
+      any (kindMentionsMeta . tvKind) variables
+        || any predicateKindsMentionMeta antecedents
+        || predicateKindsMentionMeta consequent
 
 freshKindMeta :: TcM TcType
 freshKindMeta = do
