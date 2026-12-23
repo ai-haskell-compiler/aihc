@@ -2402,8 +2402,9 @@ static unsigned aihc_header_forward_generation(AihcSlot header) {
   return (header & AIHC_HEADER_FORWARD_GEN2) != 0 ? 2 : 1;
 }
 
-/* Whether a thunk with bit zero is evaluated: field zero is the value, and
-   not the owner. The owner is a thread record or a blackhole queue, and no
+/* Whether a thunk with bit zero alone is evaluated: field zero is the value,
+   and not the owner. The caller excludes the state Claiming, in which field
+   zero can be null. The owner is a thread record or a blackhole queue, and no
    Haskell value has those kinds. A queue can have moved in this collection,
    so its forwarding header is followed. A value can carry a tag. */
 static int aihc_thunk_is_evaluated(const AihcValue *thunk) {
@@ -4946,17 +4947,25 @@ static void aihc_shade_srt(AihcCapability *capability, const AihcSrt *srt) {
 
 /* The deletion barrier: before a store into an old object, the old values
    of its pointer fields are shaded, so the snapshot of the cycle keeps
-   what the store deletes. A thunk update deletes every field at once. */
+   what the store deletes. A thunk update deletes every field at once.
+
+   The barrier of an update holds no lock, so another worker can claim the
+   thunk now. The header is thus loaded one time, and it is an acquire load:
+   the state Claimed then publishes the owner in field zero. In the state
+   Claiming, field zero is in transition and can be null. The claim deletes
+   no pointer, so that state has the fields of the state Thunk. */
 static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
   if (!aihc_marks_object(object)) {
     return;
   }
-  AihcObjectKind kind = aihc_value_kind(object);
-  const AihcInfo *info = aihc_value_info_table(object);
+  AihcSlot header = __atomic_load_n(&object->header, __ATOMIC_ACQUIRE);
+  const AihcInfo *info =
+      (const AihcInfo *)(uintptr_t)(header & ~AIHC_HEADER_TAG_MASK);
+  AihcObjectKind kind = info->object_kind;
   if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
-      kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
+      kind == AIHC_OBJECT_THUNK) {
     /* The fields that aihc_mark_plain_object marks. */
-    if (kind == AIHC_OBJECT_BLACKHOLE) {
+    if ((header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING) {
       aihc_shade_old(capability, (AihcValue *)(uintptr_t)object->fields[0]);
       if (aihc_thunk_is_evaluated(object)) {
         return;

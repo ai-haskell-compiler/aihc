@@ -99,8 +99,55 @@ tests =
           testCase "scans the frames below a raise that collects" (checkScript getDriver raiseCollectionFramesScript),
           testCase "promotes a thunk that a raise updated" (checkScript getDriver raisedPromotionScript),
           testCase "skips the table of an evaluated thunk when the value of a static thunk dies" (checkScript getDriver evaluatedTableScript),
-          testCase "makes a waiter evaluate a thunk result that is not a value" (checkScript getDriver evaluatedResultScript)
+          testCase "makes a waiter evaluate a thunk result that is not a value" (checkScript getDriver evaluatedResultScript),
+          testCase "updates a thunk during the claim of another worker in a cycle" (checkScript getDriver claimingUpdateScript),
+          testCase "blocks on a thunk during the claim of another worker" (checkScript getDriver claimingBlockScript)
         ]
+
+-- | The initial thread updates thunk 2 of gen2 during a gen2 cycle, while
+-- another worker is between the two stores of a claim of thunk 2. The
+-- frames of 200 words keep the cycle active. Field zero of the thunk is
+-- null, so the barrier of the update must not read it. The update must wait
+-- for the end of the claim.
+claimingUpdateScript :: [Command]
+claimingUpdateScript =
+  [ CMachine 0 1 512 64,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 8,
+    CNew 2 KThunk [] Nothing,
+    CRoot 0 (VHeap 2),
+    CCollectGeneration 2,
+    CCollectGeneration 2
+  ]
+    <> [CPush fid (FSNormal (replicate 200 False) Nothing (replicate 200 (VWord 0))) | fid <- [10 .. 12]]
+    <> [ CCycle,
+         CPush 13 (FSUpdate 2),
+         CClaiming 2 initialThread,
+         CEnter 13 (Just (VStatic 12)),
+         CCollect
+       ]
+
+-- | The initial thread claims thunk 2, and thread 5 blocks on it while the
+-- claim is between its two stores. Thread 5 must wait for the end of the
+-- claim, and it then becomes a waiter of the initial thread.
+claimingBlockScript :: [Command]
+claimingBlockScript =
+  [ CMachine 0 0 512 0,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 32,
+    CNew 2 KThunk [] Nothing,
+    CNew 4 KClosure [] Nothing,
+    CPush 2 (FSUpdate 2),
+    CPush 3 (FSNormal [] Nothing []),
+    CFork 5 5 (VHeap 4),
+    CYield,
+    CPush 6 (FSNormal [] Nothing []),
+    CClaiming 2 initialThread,
+    CBlock 2,
+    CCollect
+  ]
 
 -- | Thread 5 waits for thunk 2, and the initial thread updates thunk 2
 -- with static thunk 0. Static thunk 0 is not a value, so the waiter must
@@ -1098,6 +1145,9 @@ data Command
   | CYield
   | CFork Id Fid Value
   | CBlock Id
+  | -- | Another worker is between the two stores of the claim of a thunk for
+    -- a thread. The next command finds the state Claiming.
+    CClaiming Id Id
   | CTake Id
   | CRead Id
   | CPut Id Value
@@ -1152,6 +1202,7 @@ renderCommand command = unwords $ case command of
   CYield -> ["yield"]
   CFork identity fid action -> ["fork", show identity, show fid, renderValue action]
   CBlock identity -> ["block", renderValue (VHeap identity)]
+  CClaiming thunk owner -> ["claiming", renderValue (VHeap thunk), renderValue (VHeap owner)]
   CTake identity -> ["take", renderValue (VHeap identity)]
   CRead identity -> ["read", renderValue (VHeap identity)]
   CPut identity value -> ["put", renderValue (VHeap identity), renderValue value]
@@ -1263,6 +1314,8 @@ applyCommand command model = case command of
           let waiter = Waiter (mRunning model) top Nothing
            in schedule (pause model {mBlackholes = Map.insertWith (flip (<>)) thunk [waiter] (mBlackholes model)})
     _ -> failed
+  -- The claim ends during the next command, so the model has no such state.
+  CClaiming _ _ -> model
   CTake identity -> withMVar identity $ \mvar top -> case mvValue mvar of
     Nothing -> schedule (pause (storeMVar identity mvar {mvTakers = mvTakers mvar <> [Waiter (mRunning model) top Nothing]} model))
     Just value -> case mvPutters mvar of
