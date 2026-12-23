@@ -95,7 +95,6 @@ import Aihc.Fc.Equivalence (alphaCorrespondence, alphaEquivalent)
 import Aihc.Fc.Facts qualified as Facts
 import Aihc.Fc.Facts (Facts, decideComparison, emptyFacts, factsMention, finiteValues, forgetNames, knownValue, learnAlternative, learnBinding, possibleLiteral)
 import Aihc.Fc.Fold (foldForeignCall)
-import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
 import Aihc.Fc.Remark (InlineReason (..))
@@ -214,7 +213,7 @@ simplifyProgram primPackage phase siteLimit program =
       shared = evaluateTypeEnv env `seq` evaluateSignatures (spSignatures (spFixed simpl)) `seq` callArities `seq` diverging
       walked = shared `seq` parallelMap walk (programDecls program)
       decls = map fst walked
-      result = tidyProgram (addTupleImports (floatBottoms env diverging program {programDecls = decls}))
+      result = tidyProgram (floatBottoms env diverging program {programDecls = decls})
    in (result, SimplifyReport (sum (map snd walked)))
 
 -- * Views of expressions
@@ -2757,6 +2756,169 @@ lazyOccurrence env0 name = go env0 False
     liftedArgument env argument
       | isTrivial argument = False
       | otherwise = fromMaybe True (isLiftedExpr env argument)
+
+-- | The work that an evaluation does, in the order of its strength.
+data Work
+  = -- | Nothing, an allocation, or safe primitive calls. It can go in
+    -- front of each value or after it.
+    FreeWork
+  | -- | Work without an effect. It can read memory, fail, or not end.
+    PureWork
+  | -- | Work that can have an effect.
+    EffectWork
+  deriving (Eq, Ord)
+
+-- | How the evaluation of an expression meets the one use of a name.
+data Meeting
+  = -- | The expression does not have the name. It does this work.
+    Absent !Work
+  | -- | The value can move to the use.
+    Meets
+  | -- | Work in front of the use must stay after the value.
+    Blocks
+
+-- | Whether the value of a strict let can move to its one use, which is
+-- not in a lazy position. The move puts the value after the work that the
+-- body does before the use. A call evaluates its strict arguments from
+-- left to right, so an argument in front of the use is such work too.
+--
+-- The work and the value must not depend on their order. If the value has
+-- an effect, the work can only be free work: a read must not see the
+-- effect too early, and a failure must not prevent the effect. If the
+-- value has no effect, it can still read memory. Then the work must have
+-- no effect.
+--
+-- In @case writeAddr# p x s of s1 -> f (indexAddr# p) s1@, the write
+-- cannot move into the call, because the read is in front of it there.
+--
+-- In @case writeAddr# p x s of s1 -> f p s1@, the write can move into the
+-- call only if @f@ takes two arguments. If it takes one, the program
+-- evaluates @f p@ before the state token argument, and that can read
+-- memory or fail.
+--
+-- The section "Order of evaluation" of @docs/system-fc.md@ gives the rules.
+--
+-- The walk goes through each part of the body at most one time.
+movesInOrder :: (Name -> Maybe Int) -> TypeEnv -> Name -> Expr -> Expr -> Bool
+movesInOrder arities env0 name value body =
+  case go env0 body of
+    Meets -> True
+    _ -> False
+  where
+    effect = usesStateToken env0 value
+    allowed work = work == FreeWork || work == PureWork && not effect
+    go env expr =
+      case expr of
+        ExVar var
+          | var == name -> Meets
+          | isLiftedExpr env expr == Just False -> Absent FreeWork
+          | otherwise -> Absent PureWork
+        ExLit {} -> Absent FreeWork
+        ExCoercion {} -> Absent FreeWork
+        -- A lambda is a value, and the name is not in a lazy position.
+        ExLam {} -> Absent FreeWork
+        ExCast inner _ -> go env inner
+        ExTyApp {} -> application env expr
+        ExApp {} -> application env expr
+        ExTyLam _ inner -> go env inner
+        ExLet (Bind binder rhs) inner
+          | isLiftedBinder env binder -> go (extendBinder env binder) inner
+          | otherwise -> go env rhs `andThen` go (extendBinder env binder) inner
+        ExRec binds inner -> go (extendBinders env (map bindBinder binds)) inner
+        ExCase scrutinee binder alternatives ->
+          go env scrutinee
+            `andThen` branches [go (extendBinders env (maybe id (:) binder (altBinders alternative))) (altRhs alternative) | alternative <- NE.toList alternatives]
+        ExForeignCall call _ arguments ->
+          inTurn env arguments `andThen'` callWork
+          where
+            callWork argumentWork
+              | argumentWork == FreeWork, safePrimitive env call arguments = FreeWork
+              | mentionsStateToken env (foreignCallType call) = EffectWork
+              | otherwise = PureWork
+        ExAbsurd scrutinee _ -> go env scrutinee
+    application env expr =
+      case castedSpine expr of
+        (function, rights -> arguments)
+          | null arguments -> go env function
+          | ExVar con <- function, isConstructorName con -> inTurn env arguments
+          | otherwise -> calledHead env function `andThen` called env (headArity function) False arguments
+    -- A function that takes arguments does no work before it has them. The
+    -- program evaluates any other function before the arguments.
+    calledHead env function =
+      case function of
+        ExVar var | var /= name -> Absent FreeWork
+        _ -> go env function
+    headArity function =
+      case function of
+        ExVar var -> fromMaybe 0 (arities var)
+        _ -> castedFunctionArity function
+    -- The rest of the arguments of a call. When the function lacks no
+    -- argument, the call so far does work before the next argument runs.
+    -- That work can have an effect if the call has a state token.
+    called env arity hasState arguments =
+      case arguments of
+        [] -> Absent callWork
+        argument : rest
+          | arity > 0 -> next
+          | otherwise -> Absent callWork `andThen` next
+          where
+            next = operand env argument `andThen` called env (arity - 1) (hasState || isStateArgument env argument) rest
+      where
+        callWork = if hasState then EffectWork else PureWork
+    isStateArgument env argument = maybe True (mentionsStateToken env) (exprType env argument)
+    -- The work of a call comes after the work of its arguments.
+    andThen' meeting callWork =
+      case meeting of
+        Absent work -> Absent (max work (callWork work))
+        _ -> meeting
+    inTurn env = foldr (\argument rest -> operand env argument `andThen` rest) (Absent FreeWork)
+    -- The call makes a thunk or a value of a lifted argument.
+    operand env argument =
+      case go env argument of
+        Absent _ | isLiftedExpr env argument == Just True -> Absent FreeWork
+        meeting -> meeting
+    andThen first' next =
+      case first' of
+        Absent work ->
+          case next of
+            Absent work' -> Absent (max work work')
+            Meets | allowed work -> Meets
+            _ -> Blocks
+        _ -> first'
+    -- An effect stays in front of the selection of an alternative.
+    branches meetings =
+      case [work | Absent work <- meetings] of
+        works
+          | length works == length meetings -> Absent (List.foldl' max FreeWork works)
+          | effect || or [True | Blocks <- meetings] -> Blocks
+          | otherwise -> Meets
+
+-- | Whether an expression names a value whose type mentions a state token,
+-- or calls a primitive or a foreign function whose type mentions one. Only
+-- such an expression can have an effect. A name with no known type counts
+-- as such a value.
+usesStateToken :: TypeEnv -> Expr -> Bool
+usesStateToken = go
+  where
+    go env expr =
+      case expr of
+        ExVar {} -> maybe True (mentionsStateToken env) (exprType env expr)
+        ExLit {} -> False
+        ExCoercion {} -> False
+        ExLam binder inner -> go (extendBinder env binder) inner
+        ExTyLam binder inner -> go (extendBinder env binder) inner
+        ExLet (Bind binder rhs) inner -> go env rhs || go (extendBinder env binder) inner
+        ExRec binds inner ->
+          let env' = extendBinders env (map bindBinder binds)
+           in any (go env' . bindRhs) binds || go env' inner
+        ExCase scrutinee binder alternatives ->
+          go env scrutinee
+            || any (\alternative -> go (extendBinders env (altTypeBinders alternative <> maybe id (:) binder (altBinders alternative))) (altRhs alternative)) alternatives
+        ExApp function argument -> go env function || go env argument
+        ExTyApp function _ -> go env function
+        ExCast inner _ -> go env inner
+        ExForeignCall call _ arguments -> mentionsStateToken env (foreignCallType call) || any (go env) arguments
+        ExAbsurd scrutinee _ -> go env scrutinee
 
 -- | Whether a name is a field of a constructor application that a let
 -- binds.
@@ -5417,10 +5579,14 @@ mkLet env bind body
   -- stays where it is when its use is in a lazy position. In a lazy
   -- position, the value becomes a thunk. A lazy constructor argument
   -- that holds the value is then a thunk too, and not a constructor.
+  --
+  -- Such a value also stays where it is when its move changes the order
+  -- of a read and an effect. See 'movesInOrder'.
   | not lifted,
     Occurrences 1 _ <- uses,
     not (letConstructorField name body),
-    isJust (safePrimitiveCall (spEnv env) rhs) || not (lazyOccurrence (spEnv env) name body) = do
+    isJust (safePrimitiveCall (spEnv env) rhs)
+      || not (lazyOccurrence (spEnv env) name body) && movesInOrder (arityInScope env) (spEnv env) name rhs body = do
       before <- get
       copy <- freshenExpr rhs
       result <- foldSubstitutedPrimitives env (substExpr (Map.singleton name copy) body)
@@ -7890,11 +8056,16 @@ isLiteralConstructor expr =
 -- an action of a @StateT@ over @ST@ that each branch runs.
 --
 -- A lazy argument gets a lazy let, which builds the thunk that the
--- partial application built. The partial application computes an
--- unlifted argument when it is built, and the let computes it at the
--- same point, so a primitive call that reads no state can have a let.
--- 'Nothing' means an argument has no type or is an unlifted value of
--- another form.
+-- partial application built. The let of the partial application is lazy
+-- too, so the program computes an unlifted argument when it evaluates the
+-- binder. An effect can run before that point, or the program can have no
+-- such point. A strict let in front runs at once. Thus only a primitive
+-- call that is safe to run early can have one, see 'safePrimitiveCall'. A
+-- read of memory can not: in @poke p x >> f (indexCharOffAddr# p 0#)@, it
+-- must see the write. The same rule holds for the strict lets around the
+-- application.
+-- 'Nothing' means an argument has no type, or an argument or a let is an
+-- unlifted value of another form.
 bindPartialArguments :: Simpl -> Expr -> SimplM (Maybe ([Bind], Expr))
 bindPartialArguments env expr0 = do
   expr <- freshenExpr expr0
@@ -7902,6 +8073,7 @@ bindPartialArguments env expr0 = do
       (headExpr, args) = collectSpine inner
   bound <- mapM argument args
   pure $ do
+    guard (all movable lets)
     pieces <- sequence bound
     Just (lets <> concatMap fst pieces, rebuildSpine headExpr (map snd pieces))
   where
@@ -7909,13 +8081,15 @@ bindPartialArguments env expr0 = do
       case current of
         ExLet bind inner -> let (lets, rest) = splitLets inner in (bind : lets, rest)
         _ -> ([], current)
+    movable (Bind binder value) =
+      isLiftedBinder (spEnv env) binder || isTrivial value || isJust (safePrimitiveCall (spEnv env) value)
     argument arg =
       case arg of
         Left ty -> pure (Just ([], Left ty))
         Right value
           | isAtomArgument value -> pure (Just ([], Right value))
           | Just ty <- exprType (spEnv env) value,
-            isLiftedType (spEnv env) ty || isJust (unliftedValue Forced (spEnv env) value) -> do
+            isLiftedType (spEnv env) ty || isJust (safePrimitiveCall (spEnv env) value) -> do
               name <- freshLocal (Name "argument" SortValue (OriginLocal (Unique 0)))
               pure (Just ([Bind (Binder name ty) value], Right (ExVar name)))
           | otherwise -> pure Nothing
@@ -8153,11 +8327,27 @@ unliftedValue evaluation env expr =
           Just resultType
       | otherwise = Nothing
 
+-- | Whether a primitive call is safe to run early when its arguments are.
+-- See 'safePrimitiveCall', which also examines the arguments.
+safePrimitive :: TypeEnv -> ForeignCall -> [Expr] -> Bool
+safePrimitive env call arguments =
+  foreignCallConvention call == Prim
+    && (isSafePrimitive name || isSafeDivision name arguments)
+    && (name `elem` safeAddressPrimitives || not (mentionsStateType (foreignCallType call)))
+  where
+    name = nameText (foreignCallName call)
+    mentionsStateType ty =
+      case foreignSignature env ty of
+        Just (argumentTypes, resultType) -> any (mentionsState env) (resultType : argumentTypes)
+        Nothing -> True
+
 -- | Whether a type mentions a state token.
 mentionsStateToken :: TypeEnv -> Type -> Bool
 mentionsStateToken env ty =
   case typeSpine (reduceType env ty) of
     (TyCon name, args) -> nameText name == "State#" || any (mentionsStateToken env) args
+    (TyFun _ _ argument result, args) -> any (mentionsStateToken env) (argument : result : args)
+    (TyForAll _ body, args) -> any (mentionsStateToken env) (body : args)
     (_, args) -> any (mentionsStateToken env) args
 
 -- | The primitives that cannot fail and read no memory. The arithmetic

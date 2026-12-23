@@ -85,7 +85,9 @@ data SpliceEnvironment = SpliceEnvironment
     -- | Keep a foreign source file that a splice added to the module: the
     -- language and the text of the file. The result is the cause when the
     -- host cannot compile a foreign source file.
-    spliceEnvironmentForeignSource :: !(ForeignSourceLanguage -> Text -> IO (Either Text ()))
+    spliceEnvironmentForeignSource :: !(ForeignSourceLanguage -> Text -> IO (Either Text ())),
+    -- | Keep the path of a file that a splice gave to @addDependentFile@.
+    spliceEnvironmentAddDependentFile :: !(FilePath -> IO ())
   }
 
 -- | Run the closure of the splice at a position of the request. The first
@@ -101,7 +103,7 @@ runSpliceClosure runClosure environment index lookupName localFacts localFixity 
       fixity global = localFixity global >>= maybe (spliceEnvironmentFixity environment global) (pure . Right)
   requests <- newIORef []
   let location = spliceLocation request (join (lookup index (zip [0 ..] (spliceRequestSpans request))))
-  outcome <- try (runClosure (answerRequest fromGuest toGuest lookupName reify fixity (spliceEnvironmentPutDoc environment) (spliceEnvironmentGetDoc environment) (spliceEnvironmentTempFile environment) (spliceEnvironmentForeignSource environment) request location requests))
+  outcome <- try (runClosure (answerRequest fromGuest toGuest lookupName reify fixity (spliceEnvironmentPutDoc environment) (spliceEnvironmentGetDoc environment) (spliceEnvironmentTempFile environment) (spliceEnvironmentForeignSource environment) (spliceEnvironmentAddDependentFile environment) request location requests))
   made <- reverse <$> readIORef requests
   forM_ [message | RequestReport False message <- made] (spliceEnvironmentWarn environment)
   -- A report of an error is the cause of a failure of the closure, so the
@@ -318,6 +320,9 @@ describeRequests made =
         RequestTempFile {} -> Nothing
         RequestTopDecls {} -> Nothing
         RequestForeignSource {} -> Nothing
+        RequestPutDoc {} -> Nothing
+        RequestGetDoc {} -> Nothing
+        RequestAddDependentFile {} -> Nothing
 
 -- | Do the request of a splice and give the bytes of the reply. Each
 -- request goes to the list. The reply to a report has no bytes. The reply
@@ -335,9 +340,10 @@ describeRequests made =
 -- @putDoc@ has no bytes. The reply to @getDoc@ is a @Maybe String@ value.
 -- The reply to @reifyModule@ is an @Either String ModuleInfo@ value.
 -- The reply to @addTempFile@ is an @Either String FilePath@ value. The
--- reply to a foreign source file is an @Either String ()@ value.
-answerRequest :: (Tree -> Tree) -> (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> (Tree -> Text -> IO ()) -> (Tree -> IO (Maybe Text)) -> (Text -> IO (Either Text FilePath)) -> (ForeignSourceLanguage -> Text -> IO (Either Text ())) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
-answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc tempFile foreignSource request location requests bytes =
+-- reply to a foreign source file is an @Either String ()@ value. The
+-- reply to @addDependentFile@ has no bytes.
+answerRequest :: (Tree -> Tree) -> (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> (Tree -> Text -> IO ()) -> (Tree -> IO (Maybe Text)) -> (Text -> IO (Either Text FilePath)) -> (ForeignSourceLanguage -> Text -> IO (Either Text ())) -> (FilePath -> IO ()) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
+answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc tempFile foreignSource addDependentFile request location requests bytes =
   case decodeTree bytes >>= requestFromTree . fromGuest of
     Right made -> do
       modifyIORef' requests (made :)
@@ -374,6 +380,7 @@ answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc tempFile f
           found <- maybe (pure Nothing) getDoc (docKey place)
           pure (encodeTree (maybe (TreeNode "Nothing" []) (\text -> TreeNode "Just" [TreeString text]) found))
         RequestTopDecls {} -> pure BS.empty
+        RequestAddDependentFile path -> BS.empty <$ addDependentFile path
         RequestTempFile suffix -> reply (fmap (TreeString . T.pack) <$> tempFile suffix)
         RequestForeignSource language text -> reply (fmap (const (TreeNode "()" [])) <$> foreignSource language text)
     Left message -> ioError (userError (T.unpack message))

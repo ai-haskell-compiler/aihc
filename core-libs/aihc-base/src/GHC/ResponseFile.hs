@@ -9,10 +9,20 @@ where
 
 import Control.Exception (IOException, catch)
 import Data.Char (isSpace)
+import GHC.Internal.Base (Applicative (..), Maybe (..), Monad (..), String, map, (++), (.), (<$>))
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bool (Bool (..), not, otherwise, (||))
+import GHC.Internal.Data.Foldable (Foldable (..), concat, concatMap)
+import GHC.Internal.Data.OldList (unlines)
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.List (filter, reverse)
+import GHC.Internal.Show (Show (..))
+import GHC.Internal.System.IO
+import GHC.Internal.System.IO (readFile)
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
-import System.IO (hPutStrLn, stderr)
-import Prelude
 
 -- | Get the process arguments and expand each response file once.
 getArgsWithResponseFiles :: IO [String]

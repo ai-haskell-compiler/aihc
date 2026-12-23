@@ -80,6 +80,9 @@ data Request
   | -- | Add declarations to the top level of the module, for
     -- @addTopDecls@. The tree is a @[Dec]@ value.
     RequestTopDecls !Tree
+  | -- | Keep the path of a file that the result of the splice depends on,
+    -- for @addDependentFile@.
+    RequestAddDependentFile !FilePath
   deriving (Eq, Show)
 
 -- | The language of a foreign source file that a splice adds to its
@@ -152,6 +155,7 @@ requestFromTree tree =
     TreeNode "GetDoc" [location] -> Right (RequestGetDoc location)
     TreeNode "TempFile" [TreeString suffix] -> Right (RequestTempFile suffix)
     TreeNode "TopDecls" [declarations] -> Right (RequestTopDecls declarations)
+    TreeNode "AddDependentFile" [TreeString path] -> Right (RequestAddDependentFile (T.unpack path))
     TreeNode "ForeignSource" [TreeString language, TreeString text] ->
       case foreignLanguageFromConstructor language of
         Just found -> Right (RequestForeignSource found text)

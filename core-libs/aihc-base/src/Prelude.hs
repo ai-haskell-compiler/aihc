@@ -166,9 +166,6 @@ import GHC.Err (error, errorWithoutStackTrace, undefined)
 import GHC.Float (Double, Float, Floating (..), RealFloat (..))
 import GHC.IO (FilePath, IO (..))
 import GHC.IO.Exception (IOError, ioError, userError)
-import GHC.IO.Handle.Text (hGetChar, hGetContents, hGetLine, hPutStr)
-import GHC.IO.IOMode (IOMode (..))
-import GHC.IO.StdHandles (openFile, stdin, stdout, withFile)
 import GHC.Int (Int (..))
 import GHC.Integer (Integer)
 import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), Monad (..), String, asTypeOf, const, flip, id, map, until, ($), ($!), (++), (.), (<$>), (=<<))
@@ -206,70 +203,4 @@ import GHC.Real
 import GHC.Show (Show (..), ShowS, showChar, showParen, showString, shows)
 import GHC.Types (type (~))
 import GHC.Word (Word (..))
-
--- | Write one character to standard output.
-putChar :: Char -> IO ()
-putChar character = putStr [character]
-
--- | Write a string to standard output.
--- It does not add a newline.
-putStr :: String -> IO ()
-putStr = hPutStr stdout
-
--- | Write a string to standard output, then write a newline.
-putStrLn :: String -> IO ()
-putStrLn characters = do
-  putStr characters
-  putChar '\n'
-
--- | Write the 'show' text of a value to standard output, then write a newline.
-print :: (Show a) => a -> IO ()
-print value = putStrLn (show value)
-
--- | Read one character from standard input.
--- It fails with an IO error at the end of the input.
-getChar :: IO Char
-getChar = hGetChar stdin
-
--- | Read one line from standard input.
--- The result does not include the newline.
--- It fails with an IO error at the end of the input.
-getLine :: IO String
-getLine = hGetLine stdin
-
--- | Read all of standard input as a string.
--- The string is lazy, so the program reads the input when it needs it.
-getContents :: IO String
-getContents = hGetContents stdin
-
--- | Give all of standard input to a function and write the result to standard output.
--- The input is lazy.
-interact :: (String -> String) -> IO ()
-interact function = do
-  input <- getContents
-  putStr (function input)
-
--- | Read the contents of a file as a string.
--- It fails with an IO error if the file cannot be opened.
-readFile :: FilePath -> IO String
-readFile path = openFile path ReadMode >>= hGetContents
-
--- | Write a string to a file.
--- This replaces the old contents of the file.
--- It makes the file if the file does not exist.
-writeFile :: FilePath -> String -> IO ()
-writeFile path text = withFile path WriteMode (`hPutStr` text)
-
--- | Write a string at the end of a file.
--- It makes the file if the file does not exist.
-appendFile :: FilePath -> String -> IO ()
-appendFile path text = withFile path AppendMode (`hPutStr` text)
-
--- | Parse a value from a string with 'read'.
--- If the string does not parse, the program fails with an error when it uses the value.
-readIO :: (Read a) => String -> IO a
-readIO text = return (read text)
-
--- | Read one line from standard input and parse a value from it.
-readLn :: (Read a) => IO a
-readLn = getLine >>= readIO
+import System.IO (appendFile, getChar, getContents, getLine, interact, print, putChar, putStr, putStrLn, readFile, readIO, readLn, writeFile)

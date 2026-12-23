@@ -16,6 +16,7 @@ module Aihc.Tc.Solve
   ( solveConstraints,
     solveWithImpls,
     solveWanteds,
+    solveInferredWanteds,
     solveTree,
     implicationResiduals,
     floatableWanteds,
@@ -69,26 +70,54 @@ solveConstraints wanteds = solveWithImpls wanteds []
 solveWanteds :: WantedConstraints -> TcM SolveResult
 solveWanteds wanteds = solveWithImpls (wcSimple wanteds) (wcImplications wanteds)
 
+-- | Solve the wanted constraints of a top-level binding without a
+-- signature. The binding can abstract over the constraints that stay. An
+-- instance reduces a wanted of an implication when a part of it can leave
+-- the implication (see 'floatableWanteds'). In @p x (C c) = show (x, c)@,
+-- with @data C = forall c. Show c => C c@, the wanted @Show (a, c)@
+-- becomes the wanted @Show a@.
+--
+-- The reduction can give a meta variable a solution. The solver then
+-- solves all the wanteds again. In @p x (C c) = show (T x (read "1") c)@,
+-- with @instance (Fix m c, Show a) => Show (T a m c)@ and @instance (m ~
+-- Int) => Fix m c@, the reduction gives @m := Int@, and an instance then
+-- solves the wanted @Read m@.
+solveInferredWanteds :: WantedConstraints -> TcM SolveResult
+solveInferredWanteds wanteds = do
+  result <- solveAtTop (wcSimple wanteds) (wcImplications wanteds)
+  ((_, reduced), progress) <- withMetaProgress (floatableWanteds (srImplications result))
+  if progress
+    then solveInferredWanteds (WantedConstraints (srResidual result <> inertDicts (srInerts result)) reduced)
+    else pure (flattenImplications result {srImplications = reduced})
+
 -- | Solve wanted constraints together with implication constraints, at
--- the top level of a binding. An implication that is not solved gets the
--- equality defaulting of GHC (see 'defaultEqualities'). The wanteds of the
--- implications that are still not solved are then in the inert set, each
--- with the givens of its implications.
+-- the top level of a binding. The wanteds of the implications that are not
+-- solved are then in the inert set, each with the givens of its
+-- implications.
 solveWithImpls :: [Ct] -> [Implication] -> TcM SolveResult
-solveWithImpls wanteds impls = do
+solveWithImpls wanteds impls = flattenImplications <$> solveAtTop wanteds impls
+
+flattenImplications :: SolveResult -> SolveResult
+flattenImplications result =
+  result
+    { srInerts = (srInerts result) {inertDicts = implicationResiduals (srImplications result) <> inertDicts (srInerts result)},
+      srImplications = []
+    }
+
+-- | Solve wanted constraints at the top level of a binding. An implication
+-- that is not solved gets the equality defaulting of GHC (see
+-- 'defaultEqualities'). The implications that are still not solved stay in
+-- 'srImplications'.
+solveAtTop :: [Ct] -> [Implication] -> TcM SolveResult
+solveAtTop wanteds impls = do
   result <- solveTree (WantedConstraints wanteds impls)
   if null (srImplications result)
     then pure result
     else do
       (remaining, progress) <- withMetaProgress (defaultEqualities (srImplications result))
       if progress
-        then solveWithImpls (srResidual result <> inertDicts (srInerts result)) remaining
-        else
-          pure
-            result
-              { srInerts = (srInerts result) {inertDicts = implicationResiduals remaining <> inertDicts (srInerts result)},
-                srImplications = []
-              }
+        then solveAtTop (srResidual result <> inertDicts (srInerts result)) remaining
+        else pure result {srImplications = remaining}
 
 -- | Solve the implications again, and let each meta variable get a
 -- solution. GHC does this at the top level: no other scope can fix an

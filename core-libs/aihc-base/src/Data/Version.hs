@@ -7,7 +7,8 @@ module Data.Version
   )
 where
 
-import Data.Char (isAlphaNum, isDigit, ord)
+import Data.Char (isAlphaNum, isDigit)
+import GHC.Internal.Base (ord)
 import GHC.Read ()
 import Text.ParserCombinators.ReadP
   ( ReadP,
