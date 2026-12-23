@@ -19,6 +19,7 @@ module Aihc.Tc.Solve.Dict
     classFieldTypes,
     mostSpecificInstances,
     matchInstanceKinds,
+    typeLitClassSort,
   )
 where
 
@@ -383,6 +384,7 @@ solveNormalizedDictWith kindContext visited givens ct
       coercibleClass <- isCoercibleClass className
       withDictClass <- (className ==) <$> wiredTyConIdentity tcWiringWithDictTyCon
       hasFieldClass <- (`isHasFieldClass` className) <$> getWiring
+      literalSort <- (`typeLitClassSort` className) <$> getWiring
       givenEvidence <- givenDict (ctPred ct : visited) givens' className args'
       case givenEvidence of
         Just evidence -> do
@@ -416,9 +418,7 @@ solveNormalizedDictWith kindContext visited givens ct
               case result of
                 DictSolved -> pure DictSolved
                 DictStuck _ -> tryTypeable className ty
-            ("KnownNat", [ty]) -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' "KnownNat" isNatLiteral ty
-            ("KnownSymbol", [ty]) -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' "KnownSymbol" isSymbolLiteral ty
-            ("KnownChar", [ty]) -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' "KnownChar" isCharLiteral ty
+            (_, [ty]) | Just matchesSort <- literalSort -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' matchesSort ty
             ("HasField", _)
               | hasFieldClass -> do
                   solved <- solveHasField ct className args'
@@ -1146,8 +1146,8 @@ solveNormalizedDictWith kindContext visited givens ct
         TcQualTy _ body -> mentionsFamily isFamily body
         _ -> False
 
-    tryTypeLitOrGivens visited' zonkedGivens className args classNameText matchesSort ty = do
-      result <- tryTypeLit classNameText matchesSort ty
+    tryTypeLitOrGivens visited' zonkedGivens className args matchesSort ty = do
+      result <- tryTypeLit className matchesSort ty
       case result of
         DictSolved -> pure DictSolved
         DictStuck _ -> solveThroughGivenEqualities visited' zonkedGivens className args
@@ -1156,12 +1156,12 @@ solveNormalizedDictWith kindContext visited givens ct
     -- is a literal of the matching sort. The dictionary carries the
     -- literal's value, which the desugarer builds; nothing here needs the
     -- class declaration beyond where it comes from.
-    tryTypeLit classNameText matchesSort ty = do
+    tryTypeLit className matchesSort ty = do
       zonked <- zonkType ty
       case zonked of
         TcTyLit literal
           | matchesSort literal -> do
-              classOrigin <- maybe Nothing ciOrigin <$> lookupClassByName classNameText
+              classOrigin <- maybe Nothing ciOrigin <$> lookupClass className
               bindEvidence (ctEvVar ct) (EvTypeLit classOrigin zonked literal)
               pure DictSolved
         _ -> pure (DictStuck ct)
@@ -1176,10 +1176,13 @@ solveNormalizedDictWith kindContext visited givens ct
             ]
       case [(className, helper) | (constructor, className, helper) <- literalClasses, sameType kind (TcTyCon constructor [])] of
         (className, helper) : _ -> do
+          wiring <- getWiring
           info <- lookupClassByName className
           evidence <- case info of
-            Just classInfo -> solveSubPred [ctPred ct] (ClassPred (ciTyCon classInfo) [ty])
-            Nothing -> pure Nothing
+            -- A class of the same name from a different module is not the
+            -- class of the literals.
+            Just classInfo | isJust (typeLitClassSort wiring (ciTyCon classInfo)) -> solveSubPred [ctPred ct] (ClassPred (ciTyCon classInfo) [ty])
+            _ -> pure Nothing
           case evidence of
             Just singleton -> do
               origin <- maybe Nothing ciOrigin <$> lookupClassByName "Typeable"
@@ -2012,6 +2015,25 @@ isDefaultedImplicitParam predicate =
 --
 -- An unsolved call-stack parameter is not an error. It gets the empty call
 -- stack, as in GHC.
+-- | The sort of literal that a class of the type-level literals takes:
+-- @KnownNat@, @KnownSymbol@ or @KnownChar@ of the wiring. The result is
+-- 'Nothing' for each other class.
+--
+-- The module, name, namespace, and arity identify the class, as for
+-- 'isHasFieldClass'. A user class with the name @KnownNat@ in a different
+-- module is not this class. Its instances solve its wanteds.
+typeLitClassSort :: TcWiring -> TyCon -> Maybe (TyLit -> Bool)
+typeLitClassSort wiring tyCon
+  | tyConModuleName tyCon `elem` tcWiringTypeLitClassModules wiring,
+    tyConNamespace tyCon == ResolutionNamespaceType,
+    tyConArity tyCon == 1 =
+      case tyConName tyCon of
+        "KnownNat" -> Just isNatLiteral
+        "KnownSymbol" -> Just isSymbolLiteral
+        "KnownChar" -> Just isCharLiteral
+        _ -> Nothing
+  | otherwise = Nothing
+
 isNatLiteral :: TyLit -> Bool
 isNatLiteral literal = case literal of
   TyLitNat {} -> True

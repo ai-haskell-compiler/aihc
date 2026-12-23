@@ -6,13 +6,19 @@ extensions:
 - TypeApplications
 modules:
 - |
-  {-# LANGUAGE DataKinds, KindSignatures, ScopedTypeVariables, StandaloneKindSignatures, TypeApplications #-}
-  module Test where
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, KindSignatures, StandaloneKindSignatures #-}
+  module GHC.TypeNats where
   import GHC.Prim.Natural (Natural)
-  import GHC.Types (Constraint, Type)
+  import GHC.Types (Constraint)
   type KnownNat :: Natural -> Constraint
   class KnownNat n where
     natSing :: Natural
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, ScopedTypeVariables, StandaloneKindSignatures, TypeApplications #-}
+  module Test where
+  import GHC.TypeNats (KnownNat (..))
+  import GHC.Prim.Natural (Natural)
+  import GHC.Types (Constraint, Type)
   natVal :: forall n proxy. KnownNat n => proxy n -> Natural
   natVal _ = natSing @n
   data Proxy (a :: k) = Proxy
