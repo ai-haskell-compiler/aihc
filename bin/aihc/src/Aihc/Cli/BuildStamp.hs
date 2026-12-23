@@ -235,6 +235,10 @@ data UnitStamp = UnitStamp
 -- | The backend outputs of a unit and the options they were built with.
 data BackendStamp = BackendStamp
   { backendStampOptions :: !Text,
+    -- | The digest of all that the search for the optimizer interfaces
+    -- started from. See 'backendStartDigest' of "Aihc.Cli.Install". It is
+    -- an empty text for a store package.
+    backendStampStart :: !Text,
     -- | The digest of all that the backend made the outputs from, apart
     -- from the options. See 'backendCodeDigest' of "Aihc.Cli.Install". It
     -- is an empty text for a store package.
@@ -246,7 +250,11 @@ data BackendStamp = BackendStamp
     -- files, so without them a changed header would leave a wrapper that
     -- calls the old C API in place, and a changed interface would leave
     -- an object that holds the body of a value that is gone.
-    backendStampExternalFiles :: ![FileStamp]
+    backendStampExternalFiles :: ![FileStamp],
+    -- | The modules whose optimizer interface the unit asked for and that
+    -- had none, by package unit and name. If one of the interfaces is there
+    -- later, the backend can make different outputs.
+    backendStampMissing :: ![(Text, Text)]
   }
   deriving (Eq, Show)
 
@@ -337,17 +345,21 @@ instance Cbor ResolveStamp where
 
 instance Cbor BackendStamp where
   toCbor value =
-    cborArray 5
-      <> cborText "aihc-backendstamp-2"
+    cborArray 7
+      <> cborText "aihc-backendstamp-3"
       <> toCbor (backendStampOptions value)
+      <> toCbor (backendStampStart value)
       <> toCbor (backendStampCode value)
       <> toCbor (backendStampFiles value)
       <> toCbor (backendStampExternalFiles value)
+      <> toCbor (backendStampMissing value)
   fromCbor = do
-    expectArray 5
-    "aihc-backendstamp-2" <- getText
+    expectArray 7
+    "aihc-backendstamp-3" <- getText
     BackendStamp
       <$!> fromCbor
+        <*!> fromCbor
+        <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
