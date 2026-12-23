@@ -6388,11 +6388,9 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                                 package == packageId resolvePackage
                               ]
                           withSpliceNames name desugarConfig =
-                            case MonoidMap.get name (MonoidMap.unionWith Set.union quotedNames constructorNames) of
-                              names
-                                | not (Set.null names) ->
-                                    desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
-                              _ -> desugarConfig
+                            desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
+                            where
+                              names = MonoidMap.get name (MonoidMap.unionWith Set.union quotedNames constructorNames)
                       (fcModules, desugarNs) <-
                         measureTime
                           ( desugarCheckedModules
