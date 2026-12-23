@@ -264,13 +264,14 @@ ready:
 ;
 ; The helper follows indirections and evaluated thunks. If the target is a
 ; value, control goes directly to the code of the frame, and the entry pops
-; the frame. This path is not a safepoint, as a value that the compiled code
-; finds itself is not one. The growth of the stack for the frame can put the
-; heap limit below the heap pointer. The next reservation then collects.
+; the frame. A thunk that no thread claimed gets its update frame here, if
+; the frame fits in the chunk. Each other state goes to @aihc_lir_eval.
 ;
-; A thunk that no thread claimed gets its update frame here, if the frame
-; fits in the chunk and the heap pointer is not above the heap limit. Each
-; other state goes to @aihc_lir_eval.
+; The two paths are safepoints, as the entry of @aihc_lir_eval is: they go to
+; @aihc_lir_eval when the heap pointer is above the heap limit. A loop that
+; allocates nothing and reads a value through an indirection has no other
+; safepoint. Without the check, an asynchronous exception or a pause of
+; another capability waits for the end of the loop.
 export func @aihc_lir_eval_pushed(%hp: ptr, %sp: ptr, %base: ptr, %value: ptr, %frame: ptr) {
 entry:
   jump check(%value)
@@ -339,7 +340,12 @@ target(%object: ptr):
   %object_header = ptr.from_int %object_header_word
   %needs_eval = load.invariant i8 [%object_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
   %ready = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_NONE
-  br %ready, enter, check(%object)
+  br %ready, value_heap, check(%object)
+
+value_heap:
+  %value_hp_limit = call @aihc_heap_limit(%base)
+  %value_heap_fits = le.u ptr %hp, %value_hp_limit
+  br %value_heap_fits, enter, other(%object)
 
 enter:
   %frame_header = call @aihc_info_table(%frame)
