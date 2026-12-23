@@ -4097,8 +4097,10 @@ archiveInputsHash config root dependencies inputs headerHash = do
   let cInputs = inputCCompileInfo inputs
   lirSources <- lirSourceFiles (HackageCabal.cCompileLirSources cInputs)
   sourceHash <- sourceFilesHash root (inputCabalFile inputs : HackageCabal.cCompileSources cInputs <> HackageCabal.cCompileCxxSources cInputs <> HackageCabal.cCompileAsmSources cInputs <> lirSources)
+  -- A build without code compiles no C source. It must also work without a
+  -- sysroot.
   cSysrootArguments <-
-    if null (HackageCabal.cCompileSources cInputs) && null (HackageCabal.cCompileCxxSources cInputs) && null (HackageCabal.cCompileAsmSources cInputs)
+    if compileNoCode config || (null (HackageCabal.cCompileSources cInputs) && null (HackageCabal.cCompileCxxSources cInputs) && null (HackageCabal.cCompileAsmSources cInputs))
       then pure []
       else wasmSysrootIncludeArguments (compileTarget config)
   -- The C sources include the headers configure wrote.
@@ -5018,7 +5020,7 @@ runResolveUnit context runtimes runtime = do
         T.pack . stableHash . map TE.encodeUtf8 . Set.toAscList . Set.fromList $
           map resolveUnitCodeDigest dependencyResults <> map (resolvedModuleCodeDigest . snd) externalResolved
       spliceInputs = [("code:below", codeBelow) | unitHasSplices]
-      codeDigest = T.pack (stableHash (map TE.encodeUtf8 (codeBelow : concat [[name, value] | (name, value) <- sourceHashes])))
+      codeDigest = T.pack (stableHash (map TE.encodeUtf8 (packageIdText (packageId resolvePackage) : codeBelow : concat [[name, value] | (name, value) <- sourceHashes])))
       inputs =
         sortOn fst $
           sourceHashes
