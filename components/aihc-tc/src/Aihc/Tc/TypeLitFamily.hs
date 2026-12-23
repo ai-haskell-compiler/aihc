@@ -11,6 +11,7 @@
 -- and the improvement rules. A new rule of a family goes into its record.
 module Aihc.Tc.TypeLitFamily
   ( typeLitFamilyModules,
+    isTypeLitFamilyModule,
     typeLitClassModules,
     TypeLitValue (..),
     BuiltinFamily (..),
@@ -27,6 +28,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Unsafe qualified as T (lengthWord8)
 
 -- | The modules that declare the built-in families. A family of one of
 -- these names declared anywhere else is an ordinary family. Like the
@@ -35,6 +37,18 @@ import Data.Text qualified as T
 -- module name of GHC's @ghc-internal@.
 typeLitFamilyModules :: [Text]
 typeLitFamilyModules = ["GHC.TypeNats", "GHC.TypeLits", "Data.Type.Ord", "GHC.Internal.Data.Type.Ord"]
+
+-- | Whether a name is in 'typeLitFamilyModules'. The two definitions must
+-- have the same names. System FC tests the head of each type that it
+-- reduces, so this test is explicit: most names fail the test of the
+-- length, which reads no byte and no top-level value.
+isTypeLitFamilyModule :: Text -> Bool
+isTypeLitFamilyModule name =
+  case T.lengthWord8 name of
+    12 -> name == "GHC.TypeNats" || name == "GHC.TypeLits"
+    13 -> name == "Data.Type.Ord"
+    26 -> name == "GHC.Internal.Data.Type.Ord"
+    _ -> False
 
 -- | The modules that declare the classes of the type-level literals:
 -- @KnownNat@, @KnownSymbol@ and @KnownChar@. A class of one of these names
