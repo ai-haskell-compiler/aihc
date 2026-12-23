@@ -10,6 +10,7 @@
 - Make less code for the derived instances of `Generic`, `Data`, and `Read`.
 - Correct many defects of type families, functional dependencies, `Coercible`, kinds, and given equalities.
   Most of them come from packages on Stackage and from `ghc-lib-parser`.
+- In a standalone deriving declaration, ignore the constructors that cannot have the type of the instance head.
 - Reject a constructor pattern with a wrong argument count.
 - Keep the diagnostics that come before an abort.
 

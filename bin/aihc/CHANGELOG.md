@@ -9,14 +9,15 @@ New features:
 - Add the prototype command `aihc flatten`.
   It writes the library of a package as plain Haskell, after its preprocessors and its Template Haskell splices.
   The result is correct only for the target, the dependency versions, and the flags of the build.
-- Apply patches of AIHC to Hackage releases that need the internals of GHC.
-  The first patches are for `ghc-lib-parser`.
+- Apply patches of AIHC to Hackage releases that do not compile without a change.
+  The first patches are for `ghc-lib-parser`, `cairo`, and `termbox-bindings-c`.
   The option `--no-package-patches` uses each release with no change.
 - Link with LLD on Linux when it is available.
 - Read each style of literate Haskell.
 - Support `getPackageRoot`, `addForeignSource`, and `addTopDecls` in a Template Haskell splice.
 - Run a splice again when its code or a file of `addDependentFile` changes.
-- Add more items to the base library, for example `FUN` and the `PrintfArg` instance of `Natural`.
+- Give c2hs the header of the `x-c2hs-header` field of a package.
+- Add more items to the base library, for example `FUN`, the `PrintfArg` instance of `Natural`, and the `Bifunctor` instance of `K1`.
 
 Compile time:
 
