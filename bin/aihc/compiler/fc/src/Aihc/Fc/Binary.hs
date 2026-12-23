@@ -22,6 +22,7 @@
 -- decoded program is fully evaluated.
 module Aihc.Fc.Binary
   ( encodeProgram,
+    encodeProgramWithoutLocations,
     decodeProgram,
     readProgramFile,
     writeProgramFile,
@@ -114,14 +115,25 @@ data Tables = Tables
     tableNameItems :: !Builder.Builder,
     tableTypes :: !(Map TypeKey Int),
     tableTypeCount :: !Int,
-    tableTypeItems :: !Builder.Builder
+    tableTypeItems :: !Builder.Builder,
+    -- | Whether the bytes have the locations of the source.
+    tableLocations :: !Bool
   }
 
 type Encode = State Tables
 
 -- | The bytes of a program.
 encodeProgram :: Program -> BL.ByteString
-encodeProgram program =
+encodeProgram = encodeProgramWith True
+
+-- | The bytes of a program without the locations of the source, for a
+-- digest. Two programs that differ only in the locations have the same
+-- bytes.
+encodeProgramWithoutLocations :: Program -> BL.ByteString
+encodeProgramWithoutLocations = encodeProgramWith False
+
+encodeProgramWith :: Bool -> Program -> BL.ByteString
+encodeProgramWith withLocations program =
   Builder.toLazyByteString $
     cborText formatMagic
       <> cborInt formatVersion
@@ -134,13 +146,14 @@ encodeProgram program =
       <> body
   where
     (body, tables) = runState (encodeBody program) emptyTables
-    emptyTables = Tables Map.empty 0 mempty Map.empty 0 mempty Map.empty 0 mempty
+    emptyTables = Tables Map.empty 0 mempty Map.empty 0 mempty Map.empty 0 mempty withLocations
 
 encodeBody :: Program -> Encode Builder.Builder
 encodeBody program = do
   imports <- encodeImports (programImports program)
   decls <- encodeList encodeDecl (programDecls program)
-  locations <- encodeMap encodeLocation (programLocations program)
+  withLocations <- gets tableLocations
+  locations <- encodeMap encodeLocation (if withLocations then programLocations program else Map.empty)
   pure (imports <> decls <> locations)
 
 encodeLocation :: SourceLocation -> Encode Builder.Builder
@@ -252,7 +265,8 @@ encodeBinder binder = do
   name <- encodeName (binderName binder)
   ty <- encodeType (binderType binder)
   -- The place in the source is a list of zero or one locations.
-  source <- encodeList encodeLocation (maybeToList (sourceNoteLocation (binderSource binder)))
+  withLocations <- gets tableLocations
+  source <- encodeList encodeLocation (if withLocations then maybeToList (sourceNoteLocation (binderSource binder)) else [])
   pure (name <> ty <> source)
 
 encodeImports :: Imports -> Encode Builder.Builder

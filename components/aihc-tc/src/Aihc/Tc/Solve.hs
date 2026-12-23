@@ -77,10 +77,8 @@ solveWithImpls wanteds impls = do
   if null (srImplications result)
     then pure result
     else do
-      before <- metaSolutionCount
-      remaining <- defaultEqualities (srImplications result)
-      after <- metaSolutionCount
-      if after /= before
+      (remaining, progress) <- withMetaProgress (defaultEqualities (srImplications result))
+      if progress
         then solveWithImpls (srResidual result <> inertDicts (srInerts result)) remaining
         else
           pure
@@ -96,11 +94,9 @@ solveWithImpls wanteds impls = do
 -- an escape, and 'solveImplication' reports it.
 defaultEqualities :: [Implication] -> TcM [Implication]
 defaultEqualities impls = do
-  before <- metaSolutionCount
-  retried <- withoutUntouchables (mapM solveImplication impls)
-  after <- metaSolutionCount
+  (retried, progress) <- withMetaProgress (withoutUntouchables (mapM solveImplication impls))
   let remaining = filter ((/= Solved) . implStatus) retried
-  if after /= before && not (null remaining)
+  if progress && not (null remaining)
     then defaultEqualities remaining
     else pure remaining
 
@@ -160,11 +156,9 @@ keepImplication impl inerts
 -- the loop continues.
 finish :: [Ct] -> InertSet -> TcM SolveResult
 finish stuck inerts = do
-  before <- metaSolutionCount
-  retried <- mapM solveImplication (inertImplications inerts)
-  after <- metaSolutionCount
+  (retried, progress) <- withMetaProgress (mapM solveImplication (inertImplications inerts))
   let remaining = foldr keepImplication inerts {inertImplications = []} retried
-  if after /= before
+  if progress
     then solveLoop (foldr addEq emptyWorkList stuck) remaining
     else
       pure
@@ -194,7 +188,7 @@ improveDictionaries inerts = do
   improved <-
     if improvedFunDeps
       then pure True
-      else improveSuperClassEqualities (inertDicts inerts)
+      else improveSuperClassEqualities givens (inertDicts inerts)
   if improved
     then solveLoop (foldr addDict emptyWorkList (inertDicts inerts)) inerts {inertDicts = []}
     else drained inerts
@@ -228,8 +222,47 @@ drained inerts
           improved <- if improvedInScope then pure True else anyM (improveWithBranchGivens givens entailed) stuck
           if improved
             then solveLoop (foldr addEq emptyWorkList stuck) inerts {inertEqs = []}
-            else finish stuck inerts {inertEqs = []}
+            else do
+              (rewritten, kept) <- rewriteStuckDictionaries (map ctPred stuck) (inertDicts inerts)
+              if null rewritten
+                then finish stuck inerts {inertEqs = []}
+                else solveLoop (foldr addDict (foldr addEq emptyWorkList stuck) rewritten) inerts {inertEqs = [], inertDicts = kept}
         else solveLoop (foldr addEq emptyWorkList progressed) inerts {inertEqs = stuck}
+
+-- | Rewrite the stuck dictionary wanteds with the stuck wanted equalities,
+-- as GHC lets a wanted equality rewrite a wanted dictionary. A wanted that
+-- equates a family application with another type rewrites that application
+-- in each dictionary. The result is the changed dictionaries and the other
+-- dictionaries.
+--
+-- GHC keeps a meta variable that equals a stuck family application as a
+-- meta variable. Here, the meta variable is the family application itself.
+-- Thus an instance head cannot match the type that a different wanted
+-- gives for the application.
+--
+-- The function @elim@ of @linear-base@ is an example. Its context is
+-- @(IsFunN a b f, f ~ FunN (NatToPeano n) a b, n ~ Arity b f)@. The
+-- argument @(,)@ gives the stuck wanted @FunN (NatToPeano n0) a (a, a) ~
+-- (t0 -> t1 -> (t0, t1))@. The wanted @IsFunN a (a, a) (FunN (NatToPeano
+-- n0) a (a, a))@ then becomes @IsFunN a (a, a) (t0 -> t1 -> (t0, t1))@. The
+-- instances of @IsFunN@ match the function type and give @t0 := a@ and @t1
+-- := a@. After that, each family application reduces.
+--
+-- The equality stays a wanted. If it has no solution, the solver reports it.
+rewriteStuckDictionaries :: [Pred] -> [Ct] -> TcM ([Ct], [Ct])
+rewriteStuckDictionaries equalities dictionaries = do
+  rewrites <- concat <$> mapM wantedRewrites equalities
+  if null rewrites
+    then pure ([], dictionaries)
+    else do
+      kinds <- getKinds
+      results <- mapM (rewriteOne kinds rewrites) dictionaries
+      pure ([ct | (ct, True) <- results], [ct | (ct, False) <- results])
+  where
+    rewriteOne kinds rewrites ct = do
+      predicate <- zonkPred (ctPred ct)
+      let rewritten = rewritePred kinds rewrites predicate
+      pure (ct {ctPred = rewritten}, rewritten /= predicate)
 
 -- | The equalities that the instances of a class give for the stuck family
 -- applications at the determined positions of its dictionary wanteds.
@@ -582,7 +615,7 @@ improveImplicationWanteds givenPredicates constraints = do
   improved <-
     if improvedFunDeps
       then pure True
-      else improveSuperClassEqualities constraints
+      else improveSuperClassEqualities givenPredicates constraints
   when improved (improveImplicationWanteds givenPredicates constraints)
 
 -- | Retry equalities after argument constraints solve meta variables.
@@ -694,10 +727,14 @@ solveWantedWithGivens skolems givenPredicates givenEqualities ct = case ctPred c
         case parts of
           Just wanteds -> concat <$> mapM (solveWantedWithGivens skolems givenPredicates givenEqualities) wanteds
           Nothing -> deferOrReport skolems givenPredicates stuck
-  quantified@QuantifiedPred {} -> do
-    kinds <- getKinds
-    let rewrittenGivens = map (rewritePred kinds givenEqualities) givenPredicates
-    result <- solveDictWithGivens rewrittenGivens (ct {ctPred = rewritePred kinds givenEqualities quantified})
+  QuantifiedPred {} -> do
+    -- The givens stay as the source writes them. The evidence of a given
+    -- names its predicate, and the desugarer binds the dictionary of the
+    -- given by that predicate. With the givens @e ~ F s@ and @forall a. C e
+    -- a@, the evidence must name @forall a. C e a@, not @forall a. C (F s)
+    -- a@. The dictionary solver uses the given equalities and casts the
+    -- evidence.
+    result <- solveDictWithGivens givenPredicates ct
     case result of
       DictSolved -> pure []
       DictStuck stuck -> deferOrReport skolems givenPredicates stuck

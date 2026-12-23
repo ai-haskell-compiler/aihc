@@ -113,7 +113,7 @@ where
 import Aihc.Fc.Demand (Demand (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, topLevelSignaturesWith, topValueNames)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (castedSpine, coercionVariables, collectSpine, exprValueNames, freshenExprFrom, isTrivial, maxLocalUnique, safePrimitiveCall, substExpr)
+import Aihc.Fc.Simplify (castedSpine, coercionVariables, collectSpine, exprValueNames, freshenExprFrom, isDictionaryValueBody, isTrivial, maxLocalUnique, safePrimitiveCall, substExpr)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
@@ -303,12 +303,18 @@ workerWrapperProgram primPackage home scope whole program =
       -- A member of a recursive group calls each other member that split
       -- through a copy of its wrapper. The worker of a member already
       -- calls itself through a copy of its own wrapper.
+      --
+      -- A dictionary is in the group of its methods, but it does not call
+      -- them: it holds them in its fields. A copy of a wrapper there puts
+      -- a lambda in the field. When that lambda names a dictionary of the
+      -- group, 'Aihc.Fc.Simplify.withoutKnownLoops' removes the dictionary
+      -- from the known values, and a method selection from it stays.
       workers = Map.fromList [(worker, original) | (original, (worker, _)) <- Map.toList wrappers]
       groupCalls declaration =
         let member = Map.findWithDefault (valName declaration) (valName declaration) workers
             others = [(name, wrapperBody) | name <- maybe [] Set.toList (Map.lookup member groups), name /= member, Just (_, wrapperBody) <- [Map.lookup name wrappers]]
             isWrapper = Map.member (valName declaration) wrappers
-         in if isWrapper || null others
+         in if isWrapper || isDictionaryValueBody (valBody declaration) || null others
               then pure declaration
               else (\body -> declaration {valBody = body}) <$> foldM (\current (name, wrapperBody) -> replaceCalls name wrapperBody current) (valBody declaration) others
       rewritten = parallelMap id [case decl of DeclVal declaration -> DeclVal (evalState (groupCalls declaration) supply1); _ -> decl | decl <- concat splits]
@@ -955,6 +961,7 @@ splitFunction takesApart types self declaredType workerName demands function =
             let components = zipWith3 Component componentTypes reps products
                 flat = concat [maybe [(ty, rep)] shapeFields shape | Component ty rep shape <- components]
                 count = T.pack (show (length flat))
+                -- 'passTypeNames' has the unboxed tuples.
                 returnedCon = wiredGhcTypes primPackage ("Tuple" <> count <> "#") SortDataConstructor
                 returnedTyCon = wiredGhcTypes primPackage ("Tuple" <> count <> "#") SortTypeConstructor
                 returnedArguments = map snd flat <> map fst flat
@@ -989,6 +996,7 @@ splitFunction takesApart types self declaredType workerName demands function =
           | otherwise -> Just ReturnField
         _ -> do
           let size = T.pack (show (length fields))
+              -- 'passTypeNames' has the unboxed tuples.
               tupleCon = wiredGhcTypes primPackage ("Tuple" <> size <> "#") SortDataConstructor
               tupleType = wiredGhcTypes primPackage ("Tuple" <> size <> "#") SortTypeConstructor
           _ <- lookupHeaderType env tupleCon

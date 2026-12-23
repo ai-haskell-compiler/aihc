@@ -414,7 +414,8 @@ rewritesOfGivens givens = do
                   not (isRigidVariable other)
                 ]
           rewrites <- concat <$> mapM (variableRewrite fixed) current
-          if null rewrites
+          familyRewrites <- concat <$> mapM familyRewrite current
+          if null rewrites && null familyRewrites
             then pure current
             else do
               let changed =
@@ -425,10 +426,43 @@ rewritesOfGivens givens = do
                       not (sameType left' left && sameType right' right)
                     ]
               reducedChanged <- traverse (\(left, right) -> (,) <$> reduceTypeFamilies left <*> reduceTypeFamilies right) changed
-              newParts <- concat <$> mapM (uncurry decompose) reducedChanged
+              unblocked <- concat <$> mapM (unblockedBy familyRewrites) current
+              newParts <- concat <$> mapM (uncurry decompose) (reducedChanged <> unblocked)
               let known (left, right, _) = any (\(left', right', _) -> sameType left left' && sameType right right') current
                   additions = [part | part@(left, right, _) <- newParts, not (sameType left right), not (known part)]
               if null additions then pure current else saturate (rounds - 1) (current <> additions)
+    -- A given can give a type to a family application that is an argument
+    -- of a family application of another given. The second application
+    -- can then reduce, as in GHC. In @instance (Rep s ~ SOP '[xs], RepNP s
+    -- ~ rep) => GenericNP s rep@ of @tuple-sop@, the second given reduces
+    -- to @ToNP (Rep s) ~ rep@. The first given changes it to @ToNP (SOP
+    -- '[xs]) ~ rep@, which reduces to @NP xs ~ rep@, and that rewrites
+    -- @rep@ in the wanted @rep ~ NP t0@. Only a given that reduces after
+    -- the rewrite gives a new part, and only when the new part fixes a
+    -- rigid variable. A new rewrite of a family application would replace
+    -- the written application in the solution of a meta variable.
+    familyRewrite (left, right, _) = do
+      leftIsFamily <- isTypeFamilyApplication left
+      rightIsFamily <- isTypeFamilyApplication right
+      pure $ case (leftIsFamily, rightIsFamily) of
+        (True, False) | not (containsType left right) -> [(left, right)]
+        (False, True) | not (containsType right left) -> [(right, left)]
+        _ -> []
+    unblockedBy familyRewrites (left, right, _) = do
+      let -- A given does not rewrite its own family application.
+          others = [rewrite | rewrite@(source, _) <- familyRewrites, not (sameType source left), not (sameType source right)]
+          left' = applyGivenSubst others left
+          right' = applyGivenSubst others right
+      if null others || (sameType left' left && sameType right' right)
+        then pure []
+        else do
+          reducedLeft <- reduceTypeFamilies left'
+          reducedRight <- reduceTypeFamilies right'
+          pure
+            [ (reducedLeft, reducedRight)
+            | not (sameType reducedLeft left' && sameType reducedRight right'),
+              isRigidVariable reducedLeft || isRigidVariable reducedRight
+            ]
     -- A rewrite of a rigid variable to a type that is not a family
     -- application. The type must not name a variable that a given fixes.
     -- The givens @s ~ G st@ and @st ~ Set ds l s@ make a cycle. If a

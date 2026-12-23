@@ -1,0 +1,114 @@
+annotated:
+- |-
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, ScopedTypeVariables, TypeApplications, TypeFamilies, UndecidableInstances #-}
+  module Test where
+
+  import GHC.Types (Type)
+
+  data Peano = Z | S Peano
+       │       │   └─ type: Peano → Peano
+       │       └─ type: Peano
+       └─ type: Type
+
+  data Pair a b = MkPair a b
+       │          └─ type: ∀ a b. a → b → Pair a b
+       └─ type: Type → Type → Type
+
+  data R a = MkR a
+       │     └─ type: ∀ a. a → R a
+       └─ type: Type → Type
+
+  type family Count (n :: Peano) (k :: Peano) :: Peano where
+              └─ type: Peano → Peano → Peano
+    Count 'Z k = k
+    Count ('S n) k = Count n ('S k)
+
+  type family FunN (n :: Peano) (a :: Type) (b :: Type) :: Type where
+              └─ type: Peano → Type → Type → Type
+    FunN 'Z a b = b
+    FunN ('S n) a b = a -> FunN n a b
+
+  type family Arity (b :: Type) (f :: Type) :: Peano where
+              └─ type: Type → Type → Peano
+    Arity b b = 'Z
+    Arity b (a -> f) = 'S (Arity b f)
+
+  class IsFunN a b f
+  └─ class methods:
+
+  instance IsFunN a b b
+  └─ $fIsFunNabb ∷ ∀ a b. () ⇒ IsFunN a b b
+
+  instance (IsFunN a b f, a' ~ a) => IsFunN a b (a' -> f)
+  └─ $fIsFunNab(->)a'f ∷ ∀ a b f a'. (IsFunN a b f, a' ~ a) ⇒ IsFunN a b (a' → f)
+
+  class Elim (n :: Peano) a b where
+  └─ class methods: elim' ∷ ∀ n a b. (Elim n a b) ⇒ FunN n a b → R a → b
+    elim' :: FunN n a b -> R a -> b
+
+  instance Elim ('S ('S 'Z)) a b where
+  └─ $fElimSSZab ∷ ∀ a b. () ⇒ Elim ('S ('S 'Z)) a b
+    elim' g (MkR x) = g x x
+    │     │  │   └─ type: a
+    │     │  └─ type: R a
+    │     └─ type: FunN ('S ('S 'Z)) a b
+    └─ elim' ∷ FunN ('S ('S 'Z)) a b → R a → b
+
+  elim :: forall (n :: Peano) a b f. (Elim (Count n 'Z) a b, IsFunN a b f, f ~ FunN (Count n 'Z) a b, n ~ Arity b f) => f -> R a -> b
+  elim f r = elim' @(Count n 'Z) f r
+  │    │ │   └─ type: FunN (Count n 'Z) a b → R a → b; type-args: Count n 'Z, a, b; evidence: given Elim Count n 'Z a b
+  │    │ └─ type: R a
+  │    └─ type: f
+  └─ type: ∀ n a b f. (Elim (Count n 'Z) a b, IsFunN a b f, f ~ (FunN (Count n 'Z) a b), n ~ (Arity b f)) ⇒ f → R a → b
+
+  dup2 :: R a -> (a, a)
+  dup2 r = elim (,) r
+  │    │   │    └─ type: a → a → (a, a); type-args: a, a
+  │    │   └─ type: FunN (Count ('S ('S (Arity (a, a) (a, a)))) 'Z) a (a, a) → R a → (a, a); type-args: 'S ('S (Arity (a, a) (a, a))), a, (a, a), FunN (Count ('S ('S (Arity (a, a) (a, a)))) 'Z) a (a, a); evidence: $fElimSSZab @a @(a, a), $fIsFunNab(->)a'f @a @(a, a) @a → (a, a) @a ($fIsFunNab(->)a'f @a @(a, a) @(a, a) @a ($fIsFunNabb @a @(a, a), refl a), refl a), refl FunN (Count ('S ('S (Arity (a, a) (a, a)))) 'Z) a (a, a), refl 'S ('S 'Z)
+  │    └─ type: R a
+  └─ type: ∀ a. R a → (a, a)
+extensions: []
+modules:
+- |
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, ScopedTypeVariables, TypeApplications, TypeFamilies, UndecidableInstances #-}
+  module Test where
+
+  import GHC.Types (Type)
+
+  data Peano = Z | S Peano
+
+  data Pair a b = MkPair a b
+
+  data R a = MkR a
+
+  type family Count (n :: Peano) (k :: Peano) :: Peano where
+    Count 'Z k = k
+    Count ('S n) k = Count n ('S k)
+
+  type family FunN (n :: Peano) (a :: Type) (b :: Type) :: Type where
+    FunN 'Z a b = b
+    FunN ('S n) a b = a -> FunN n a b
+
+  type family Arity (b :: Type) (f :: Type) :: Peano where
+    Arity b b = 'Z
+    Arity b (a -> f) = 'S (Arity b f)
+
+  class IsFunN a b f
+
+  instance IsFunN a b b
+
+  instance (IsFunN a b f, a' ~ a) => IsFunN a b (a' -> f)
+
+  class Elim (n :: Peano) a b where
+    elim' :: FunN n a b -> R a -> b
+
+  instance Elim ('S ('S 'Z)) a b where
+    elim' g (MkR x) = g x x
+
+  elim :: forall (n :: Peano) a b f. (Elim (Count n 'Z) a b, IsFunN a b f, f ~ FunN (Count n 'Z) a b, n ~ Arity b f) => f -> R a -> b
+  elim f r = elim' @(Count n 'Z) f r
+
+  dup2 :: R a -> (a, a)
+  dup2 r = elim (,) r
+reason: The argument (,) gives the wanted FunN (Count n0 'Z) a (a, a) ~ (t0 -> t1 -> (t0, t1)). This wanted rewrites the wanted IsFunN a (a, a) (FunN (Count n0 'Z) a (a, a)), and the instances of IsFunN then give t0 ~ a and t1 ~ a, as in GHC.
+status: pass

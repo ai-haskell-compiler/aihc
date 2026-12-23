@@ -273,7 +273,7 @@ resolvedOrigin modu = (fromMaybe (T.pack "Main") (R.moduleName (resolvedModuleSy
 typecheckBoots :: TcConfig -> FactEnv -> [ResolvedModule] -> ([TcDiagnostic], TcInterface)
 typecheckBoots config facts boots =
   case runTcM tcEnv initialState (tcBootModules boots <* finalizeDiagnostics) of
-    Left abort -> ([internalAbortDiagnostic (tcAbortMessage abort)], emptyTcInterface)
+    Left abort -> (abortDiagnostics abort, emptyTcInterface)
     Right ((), finalState) -> (reverse (tcsDiagnostics (tcsDeclarations finalState)), tcInterfaceDifference initialState finalState)
   where
     initialState = initialTcState facts
@@ -439,13 +439,16 @@ exportedGlobalTerms = Map.mapMaybe binderScheme
         TcIdBinder scheme _ -> Just scheme
         _ -> Nothing
 
+-- | The diagnostics of a check that aborted: the diagnostics before the
+-- abort, and then the abort. Thus an abort does not hide an earlier error.
+abortDiagnostics :: TcAbort -> [TcDiagnostic]
+abortDiagnostics abort = tcAbortDiagnostics abort <> [internalAbortDiagnostic (tcAbortMessage abort)]
+
 typecheckModuleSccWithState :: TcConfig -> TcState -> [ResolvedModule] -> ([Module], TcState)
 typecheckModuleSccWithState config st resolved =
   case runTcM tcEnv (clearDiagnostics st) (tcModuleScc resolved <* finalizeDiagnostics) of
     Left abort ->
-      ( case map (fromResolved . resolvedModuleSyntax) resolved of
-          [] -> []
-          first : rest -> annotateModuleDiagnostics [internalAbortDiagnostic (tcAbortMessage abort)] first : rest,
+      ( attachSccDiagnostics (abortDiagnostics abort) (map (fromResolved . resolvedModuleSyntax) resolved),
         st
       )
     Right (annotatedModules, st') ->
@@ -467,7 +470,7 @@ typecheckModuleWithState :: TcConfig -> TcState -> ResolvedModule -> (Module, Tc
 typecheckModuleWithState config st resolved =
   case runTcM tcEnv (clearDiagnostics st) (tcModule resolved <* finalizeDiagnostics) of
     Left abort ->
-      ( annotateModuleDiagnostics [internalAbortDiagnostic (tcAbortMessage abort)] (fromResolved (resolvedModuleSyntax resolved)),
+      ( annotateModuleDiagnostics (abortDiagnostics abort) (fromResolved (resolvedModuleSyntax resolved)),
         st
       )
     Right (annotatedModule, st') ->
@@ -487,7 +490,7 @@ forgetCheckResults :: TcState -> TcState
 forgetCheckResults state =
   (clearDiagnostics state)
     { tcsMetaSolutions = mempty,
-      tcsMetaSolutionCount = 0,
+      tcsLowestSolvedMeta = maxBound,
       tcsTables = (tcsTables state) {tcsSettledTypes = mempty, tcsKindArgumentsRecords = mempty},
       tcsTrackedKindMetas = mempty,
       tcsEvBinds = Map.empty

@@ -1,0 +1,110 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, TypeFamilies, GADTs, PolyKinds, KindSignatures, TypeOperators, UndecidableInstances, UndecidableSuperClasses, FlexibleContexts, FlexibleInstances, MultiParamTypeClasses, ScopedTypeVariables, RankNTypes, AllowAmbiguousTypes, ConstraintKinds #-}
+  module Test where
+
+  import GHC.Types (Type, Constraint)
+
+  type family AllF (c :: k -> Constraint) (xs :: [k]) :: Constraint where
+              └─ type: (k → GHC.Types.Constraint) → [k] → GHC.Types.Constraint
+    AllF _c ('[]) = ()
+    AllF c (x : xs) = (c x, All c xs)
+
+  class (AllF c xs) => All (c :: k -> Constraint) (xs :: [k])
+  └─ class methods:
+
+  instance All c ('[])
+  └─ $fAllc[] ∷ ∀ k0 c. () ⇒ All c '[] [superclasses: $fCTuple0]
+
+  instance (c x, All c xs) => All c (x : xs)
+  └─ $fAllc:xxs ∷ ∀ k0 c x xs. (c x, All c xs) ⇒ All c (': x xs) [superclasses: $fCTuple2c1c2 @c x @All c xs (given c x, given All c xs)]
+
+  data T :: (k -> Type) -> [k] -> Type where
+       └─ type: (k → Type) → [k] → Type
+    This :: f a -> T f (a : as)
+    └─ type: ∀ k f $parameter a as. ($parameter ~ ('GHC.Types.: a as)) ⇒ f a → T f $parameter
+    These :: f a -> T f as -> T f (a : as)
+    └─ type: ∀ k f $parameter a as. ($parameter ~ ('GHC.Types.: a as)) ⇒ f a → T f as → T f $parameter
+  type family Tail (xs :: [a]) :: [a] where
+              └─ type: [a] → [a]
+    Tail (x : xs) = xs
+
+  data Proxy (c :: k -> Constraint) = Proxy
+       │                              └─ type: ∀ k c. Proxy c
+       └─ type: (k → GHC.Types.Constraint) → Type
+
+  data S :: [k] -> Type where
+       └─ type: [k] → Type
+    N :: S '[]
+    └─ type: ∀ k $parameter. ($parameter ~ 'GHC.Types.[]) ⇒ S $parameter
+    C :: S (y : ys)
+    └─ type: ∀ k $parameter y ys. ($parameter ~ ('GHC.Types.: y ys)) ⇒ S $parameter
+
+  sing :: S xs
+  sing = sing
+  │      └─ type: S xs; type-args: k0, xs
+  └─ type: ∀ k0 xs. S xs
+
+  pureT :: forall k (c :: k -> Constraint) (xs :: [k]) (f :: k -> Type). (All c xs) => Proxy c -> (forall (a :: k). (c a) => f a) -> T f xs
+  pureT p fa = case sing :: S xs of
+  │     │ │    │    └─ type: S xs; type-args: k, xs
+  │     │ │    └─ type: T f xs
+  │     │ └─ type: ∀ a. (c a) ⇒ f a
+  │     └─ type: Proxy c
+  └─ type: ∀ k c xs f. (All c xs) ⇒ Proxy c → (∀ a. (c a) ⇒ f a) → T f xs
+    C -> case sing :: S (Tail xs) of
+    │    │    └─ type: S ys; type-args: k, ys
+    │    └─ type: T f xs
+    └─ type: S xs; type-args: k, xs, y, ys; evidence: given xs ~ ': y ys
+      N -> This fa
+      │    │    └─ type: f y; type-args: y; evidence: super[0](super[0](cast(given All c xs, All refl c given xs ~ ': y ys)))
+      │    └─ type: f y → T f xs; type-args: k, f, xs, y, '[]; evidence: trans (given xs ~ ': y ys) (: refl y trans (sym (Tail given xs ~ ': y ys)) (given Tail xs ~ '[]))
+      └─ type: S (Tail xs); type-args: k, Tail xs; evidence: given Tail xs ~ '[]
+      C -> These fa (pureT p fa)
+      │    │     │   └─ type: Proxy c → (∀ a. (c a) ⇒ f a) → T f ('GHC.Types.: y ys); type-args: k, c, ': y ys, f; evidence: $fAllc:xxs @k @c @y @ys (super[0](cast(super[0](super[1](cast(super[0](given All c xs), AllF refl c given xs ~ ': y ys))), AllF refl c trans (sym (Tail given xs ~ ': y ys)) (given Tail xs ~ ': y ys))), super[1](cast(super[0](super[1](cast(super[0](given All c xs), AllF refl c given xs ~ ': y ys))), AllF refl c trans (sym (Tail given xs ~ ': y ys)) (given Tail xs ~ ': y ys))))
+      │    │     │   └─ type: ∀ a. (c a) ⇒ f a
+      │    │     │   └─ type: f a; type-args: a; evidence: given c a
+      │    │     └─ type: f y; type-args: y; evidence: super[0](super[0](cast(given All c xs, All refl c given xs ~ ': y ys)))
+      │    └─ type: f y → T f ('GHC.Types.: y ys) → T f xs; type-args: k, f, xs, y, ': y ys; evidence: trans (given xs ~ ': y ys) (: refl y trans (sym (Tail given xs ~ ': y ys)) (given Tail xs ~ ': y ys))
+      └─ type: S (Tail xs); type-args: k, Tail xs, y, ys; evidence: given Tail xs ~ ': y ys
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, TypeFamilies, GADTs, PolyKinds, KindSignatures, TypeOperators, UndecidableInstances, UndecidableSuperClasses, FlexibleContexts, FlexibleInstances, MultiParamTypeClasses, ScopedTypeVariables, RankNTypes, AllowAmbiguousTypes, ConstraintKinds #-}
+  module Test where
+
+  import GHC.Types (Type, Constraint)
+
+  type family AllF (c :: k -> Constraint) (xs :: [k]) :: Constraint where
+    AllF _c ('[]) = ()
+    AllF c (x : xs) = (c x, All c xs)
+
+  class (AllF c xs) => All (c :: k -> Constraint) (xs :: [k])
+
+  instance All c ('[])
+
+  instance (c x, All c xs) => All c (x : xs)
+
+  data T :: (k -> Type) -> [k] -> Type where
+    This :: f a -> T f (a : as)
+    These :: f a -> T f as -> T f (a : as)
+  type family Tail (xs :: [a]) :: [a] where
+    Tail (x : xs) = xs
+
+  data Proxy (c :: k -> Constraint) = Proxy
+
+  data S :: [k] -> Type where
+    N :: S '[]
+    C :: S (y : ys)
+
+  sing :: S xs
+  sing = sing
+
+  pureT :: forall k (c :: k -> Constraint) (xs :: [k]) (f :: k -> Type). (All c xs) => Proxy c -> (forall (a :: k). (c a) => f a) -> T f xs
+  pureT p fa = case sing :: S xs of
+    C -> case sing :: S (Tail xs) of
+      N -> This fa
+      C -> These fa (pureT p fa)
+reason: >-
+  The first match gives xs ~ (y ': ys), and the second match gives Tail xs ~ (y1 ': ys1). The first given rewrites the stuck side Tail xs to Tail (y ': ys), which reduces to ys. Thus ys ~ (y1 ': ys1) is a given equality too, as in GHC. Before the correction, the solver did not rewrite a stuck side of a given equality, and the wanted All c (y1 ': ys1) had no solution.
+status: pass
