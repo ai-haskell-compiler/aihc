@@ -7074,10 +7074,12 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
    young graph of that value into gen2 and keeps the other survivors local,
    so the rest of the local heap does not become global. Otherwise each
    later store into an object of the old local heap escapes too. It copies
-   gen1 when the graph reaches gen1. It also copies gen1 when a usual
-   collection does this. Otherwise gen1 has no limit in a thread that
-   collects only for escapes. Without the values, for example after another
-   collection, it moves every young survivor into gen2. */
+   gen1 when the graph reaches gen1. Also, it collects each generation that
+   a usual collection collects at this time. Otherwise gen1 has no limit,
+   and no pause completes a late gen2 cycle, in a thread that collects only
+   for escapes. A full collection moves every young survivor into gen2, and
+   thus also the values. Without the values, for example after another
+   collection, a gen1 collection does the same. */
 void aihc_escape_collect(AihcCapability *capability, uint64_t root_count,
                          AihcSlot *roots, const AihcSrt *srt) {
   AihcGcWork *work = &aihc_gc_works[capability->index];
@@ -7086,9 +7088,11 @@ void aihc_escape_collect(AihcCapability *capability, uint64_t root_count,
     aihc_promote_all(capability, AIHC_GC_REASON_ESCAPE, root_count, roots, srt);
     return;
   }
-  int collect_gen1 =
-      work->escape_reaches_gen1 || aihc_choose_generation(capability, 0) != 0;
-  aihc_collect(capability, AIHC_GC_REASON_ESCAPE, collect_gen1 ? 1 : 0, 0,
+  unsigned collected = aihc_choose_generation(capability, 0);
+  if (collected == 0 && work->escape_reaches_gen1) {
+    collected = 1;
+  }
+  aihc_collect(capability, AIHC_GC_REASON_ESCAPE, collected, 0,
                AIHC_PROMOTE_ESCAPE, 1, root_count, roots, srt);
 }
 
