@@ -112,7 +112,8 @@ predNeedsZonkIn kinds state predicate = case predicate of
 --
 -- Only the parts that change are new. A part that does not change stays
 -- the same object, and the next comparison of the two types can stop at
--- it.
+-- it. The walk does not test each part first, because the test of the full
+-- type visited the parts already.
 rebuildZonkedType :: TcType -> TcM TcType
 rebuildZonkedType ty = case ty of
   TcArrowTy -> pure ty
@@ -133,48 +134,37 @@ rebuildZonkedType ty = case ty of
           else pure sol
   TcTyVar tv -> do
     tv' <- zonkTyVar tv
-    pure $! TcTyVar tv'
-  TcKindedTyCon tc kindArgs -> do
-    kindArgs' <- zonkKinds kindArgs
-    pure $! TcKindedTyCon tc kindArgs'
+    pure $! if sameObject tv tv' then ty else TcTyVar tv'
   TcTyConApp tc kindArgs args -> do
     kindArgs' <- zonkKinds kindArgs
-    args' <- zonkTypeParts args
-    pure $! TcTyConApp tc kindArgs' args'
+    args' <- rebuildZonkedTypes args
+    pure $! if sameObject kindArgs kindArgs' && sameObject args args' then ty else TcTyConApp tc kindArgs' args'
   TcFunTy a b -> do
-    a' <- zonkTypePart a
-    b' <- zonkTypePart b
-    pure $! TcFunTy a' b'
+    a' <- rebuildZonkedType a
+    b' <- rebuildZonkedType b
+    pure $! if sameObject a a' && sameObject b b' then ty else TcFunTy a' b'
   TcForAllTy tv body -> do
     tv' <- zonkTyVar tv
-    body' <- zonkTypePart body
-    pure $! TcForAllTy tv' body'
+    body' <- rebuildZonkedType body
+    pure $! if sameObject tv tv' && sameObject body body' then ty else TcForAllTy tv' body'
   TcQualTy preds body -> do
-    preds' <- mapM zonkPred preds
-    body' <- zonkTypePart body
+    preds' <- mapM rebuildZonkedPred preds
+    body' <- rebuildZonkedType body
     pure $! TcQualTy preds' body'
   TcAppTy f a -> do
-    f' <- zonkTypePart f
-    a' <- zonkTypePart a
+    f' <- rebuildZonkedType f
+    a' <- rebuildZonkedType a
     pure $! mkAppTy f' a'
-
--- | Zonk a part of a type. This is 'zonkType' without the table of the
--- settled types, because a part of a type is mostly small.
-zonkTypePart :: TcType -> TcM TcType
-zonkTypePart ty = do
-  state <- getTcState
-  kinds <- getKinds
-  if typeNeedsZonkIn kinds state ty then rebuildZonkedType ty else pure ty
 
 -- | Zonk each type of a list. The result shares the longest end of the
 -- list that does not change.
-zonkTypeParts :: [TcType] -> TcM [TcType]
-zonkTypeParts types =
+rebuildZonkedTypes :: [TcType] -> TcM [TcType]
+rebuildZonkedTypes types =
   case types of
     [] -> pure types
     ty : rest -> do
-      ty' <- zonkTypePart ty
-      rest' <- zonkTypeParts rest
+      ty' <- rebuildZonkedType ty
+      rest' <- rebuildZonkedTypes rest
       pure $! if sameObject ty ty' && sameObject rest rest' then types else ty' : rest'
 
 -- | Zonk a predicate, giving it back as it is when nothing changes.
@@ -187,13 +177,13 @@ zonkPred predicate = do
 rebuildZonkedPred :: Pred -> TcM Pred
 rebuildZonkedPred (ClassPredApp cls classKindArguments args) = do
   classKindArguments' <- zonkKinds classKindArguments
-  args' <- zonkTypeParts args
+  args' <- rebuildZonkedTypes args
   pure $! ClassPredApp cls classKindArguments' args'
-rebuildZonkedPred (EqPred a b) = EqPred <$> zonkTypePart a <*> zonkTypePart b
-rebuildZonkedPred (IParamPred name payload) = IParamPred name <$> zonkTypePart payload
-rebuildZonkedPred (IrredPred constraint) = IrredPred <$> zonkTypePart constraint
+rebuildZonkedPred (EqPred a b) = EqPred <$> rebuildZonkedType a <*> rebuildZonkedType b
+rebuildZonkedPred (IParamPred name payload) = IParamPred name <$> rebuildZonkedType payload
+rebuildZonkedPred (IrredPred constraint) = IrredPred <$> rebuildZonkedType constraint
 rebuildZonkedPred (QuantifiedPred variables antecedents consequent) =
-  QuantifiedPred <$> mapM zonkTyVar variables <*> mapM zonkPred antecedents <*> zonkPred consequent
+  QuantifiedPred <$> mapM zonkTyVar variables <*> mapM rebuildZonkedPred antecedents <*> rebuildZonkedPred consequent
 
 zonkTyVar :: TyVarId -> TcM TyVarId
 zonkTyVar tv = do
