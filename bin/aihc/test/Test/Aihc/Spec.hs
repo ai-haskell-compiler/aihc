@@ -221,6 +221,7 @@ tests =
                            testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore engineStore),
                            testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
+                           testCase "runs the splices of a module again when the code or a file that they use changes" (test_buildSpliceRunsAgain templateHaskellStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
                            testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
                          ],
@@ -1149,6 +1150,100 @@ test_buildReusesSpliceModule getStore =
     assertEqual "stdout" "7\n" out
     count <- length . lines <$> readFile runs
     assertEqual "the number of splice runs" 1 count
+
+-- | A build runs the splices of a module again after a change of the code
+-- that they run or of a file that they give to @addDependentFile@. Each
+-- change keeps all types the same. Before, the stamps of the module had
+-- only the types and the documentation of its imports, so the program kept
+-- the old results. The changes are in the imported module, in a module of
+-- a local package below it, and in the file. The module @Mid@ does not
+-- change with the file, but its splice result does, and the splice of
+-- @Main@ uses that result.
+test_buildSpliceRunsAgain :: IO SeedStore -> Assertion
+test_buildSpliceRunsAgain getStore =
+  withBuildModuleSandbox getStore "aihc-splice-again" $ \sandbox _fixtureRoot _storeRoot options -> do
+    let root = sandboxRoot sandbox </> "source"
+        outputDirectory = sandboxRoot sandbox </> "bin"
+        user = root </> "user"
+        helperSource = root </> "helper" </> "src" </> "Helper.hs"
+        package name = ["cabal-version: 3.0", "name: " <> name, "version: 0.1.0.0", "build-type: Simple"]
+        writeGen one =
+          writeFile (user </> "app" </> "Gen.hs") . unlines $
+            [ "{-# LANGUAGE TemplateHaskell #-}",
+              "module Gen (power, helped, fromFile) where",
+              "import Helper (helper)",
+              "import Language.Haskell.TH",
+              "import Language.Haskell.TH.Syntax (addDependentFile)",
+              "power :: Int -> Q Exp",
+              "power 0 = [| const " <> one <> " |]",
+              "power n = [| \\x -> x * $(power (n - 1)) x |]",
+              "helped :: Q Exp",
+              "helped = litE (integerL (helper 5))",
+              "fromFile :: Q Exp",
+              "fromFile = addDependentFile \"number.txt\" >> runIO (readFile \"number.txt\") >>= litE . integerL . read"
+            ]
+        writeHelper added =
+          writeFile helperSource (unlines ["module Helper (helper) where", "helper :: Integer -> Integer", "helper n = n + " <> added])
+        writeNumber = writeFile (user </> "number.txt")
+        expectOutput change expected = do
+          void $
+            buildWithConfig
+              (quietProgress SystemIO.stdout)
+              options
+                { buildInput = user,
+                  buildSourceDirectories = [],
+                  buildPackageConstraints = [],
+                  buildOutput = Just outputDirectory
+                }
+              (withNativeSplices [(mkPackageName "user", Nothing)])
+          (status, out, _) <- readProcessWithExitCode (outputDirectory </> "answer") [] ""
+          assertEqual ("exit status " <> change) ExitSuccess status
+          assertEqual ("stdout " <> change) expected out
+    createDirectoryIfMissing True (user </> "app")
+    createDirectoryIfMissing True (takeDirectory helperSource)
+    writeFile (user </> "user.cabal") . unlines $
+      package "user"
+        <> [ "executable answer",
+             "  main-is: Main.hs",
+             "  other-modules: Gen Mid",
+             "  hs-source-dirs: app",
+             "  build-depends: base, helper, template-haskell",
+             "  default-language: Haskell2010"
+           ]
+    writeFile (root </> "helper" </> "helper.cabal") . unlines $
+      package "helper"
+        <> [ "library",
+             "  exposed-modules: Helper",
+             "  hs-source-dirs: src",
+             "  build-depends: base",
+             "  default-language: Haskell2010"
+           ]
+    writeFile (user </> "app" </> "Mid.hs") . unlines $
+      [ "{-# LANGUAGE TemplateHaskell #-}",
+        "module Mid (mid) where",
+        "import Gen",
+        "mid :: Integer",
+        "mid = $(fromFile)"
+      ]
+    writeFile (user </> "app" </> "Main.hs") . unlines $
+      [ "{-# LANGUAGE TemplateHaskell #-}",
+        "module Main (main) where",
+        "import Gen",
+        "import Language.Haskell.TH (integerL, litE)",
+        "import Mid",
+        "main :: IO ()",
+        "main = print ($(power 3) (3 :: Int), $(helped) :: Int, $(litE (integerL mid)) :: Int)"
+      ]
+    writeGen "1"
+    writeHelper "0"
+    writeNumber "1"
+    expectOutput "of the first build" "(27,5,1)\n"
+    writeGen "2"
+    expectOutput "after a change of the imported module" "(54,5,1)\n"
+    writeHelper "1"
+    expectOutput "after a change of the local package" "(54,6,1)\n"
+    writeNumber "2"
+    expectOutput "after a change of the file" "(54,6,2)\n"
 
 -- | A name that only a splice body uses is a use, as in GHC. The import
 -- of @lift@ and @varE@ is used only in splices, and the binding @helper@

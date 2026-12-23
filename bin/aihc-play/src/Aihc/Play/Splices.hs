@@ -121,7 +121,9 @@ expandUserSplices session host package modu extensions
                 -- The playground has one module. The guest keeps the
                 -- documentation of that module.
                 spliceEnvironmentPutDoc = \_ _ -> pure (),
-                spliceEnvironmentGetDoc = \_ -> pure Nothing
+                spliceEnvironmentGetDoc = \_ -> pure Nothing,
+                -- The playground runs the splices in each build.
+                spliceEnvironmentAddDependentFile = \_ -> pure ()
               }
           -- The facts of a name of this module come from the declarations
           -- above the splice. The helper checks them one time for each
@@ -192,7 +194,8 @@ spliceRequestFor package ownModule modu extensions =
       spliceRequestNative = False,
       spliceRequestStagedPackages = Map.empty,
       spliceRequestOnce = \_ action -> action,
-      spliceRequestDocs = \_ _ -> pure Nothing
+      spliceRequestDocs = \_ _ -> pure Nothing,
+      spliceRequestAddDependentFile = \_ -> pure ()
     }
 
 -- | Compile the splice module of a request to assembly with the

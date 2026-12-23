@@ -1040,7 +1040,8 @@ spliceModuleTest = do
             spliceRequestNative = False,
             spliceRequestStagedPackages = Map.empty,
             spliceRequestOnce = \_ action -> action,
-            spliceRequestDocs = \_ _ -> pure Nothing
+            spliceRequestDocs = \_ _ -> pure Nothing,
+            spliceRequestAddDependentFile = \_ -> pure ()
           }
   assertEqual
     "one closure for each splice"

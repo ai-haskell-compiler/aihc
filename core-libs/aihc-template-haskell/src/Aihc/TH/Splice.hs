@@ -187,6 +187,9 @@ data Request
   | -- | Give the documentation that a splice of another module of the
     -- package added at a location. The reply is a @Maybe String@ value.
     GetDoc DocLoc
+  | -- | Keep the path of a file that the result of the splice depends on.
+    -- A change of the file runs the splice again. The reply is empty.
+    AddDependentFile FilePath
   deriving (Data)
 
 -- | Send a request and give the bytes of the reply.
@@ -350,10 +353,7 @@ instance Quasi Splice where
             fail "Template Haskell failure"
   qGetPackageRoot = unsupported "getPackageRoot"
 
-  -- The build does not record the file as a dependency of the module. A
-  -- splice cannot read the files of the build machine, so its result does
-  -- not depend on the file.
-  qAddDependentFile _ = pure ()
+  qAddDependentFile path = Splice (void (sendRequest (AddDependentFile path)))
   qAddTempFile _ = unsupported "addTempFile"
   qAddTopDecls _ = unsupported "addTopDecls"
   qAddForeignFilePath _ _ = unsupported "addForeignFilePath"

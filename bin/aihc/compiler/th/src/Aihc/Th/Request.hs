@@ -65,6 +65,9 @@ data Request
   | -- | Give the documentation at a location, for @getDoc@. The tree is
     -- the location, a @DocLoc@ value.
     RequestGetDoc !Tree
+  | -- | Keep the path of a file that the result of the splice depends on,
+    -- for @addDependentFile@.
+    RequestAddDependentFile !FilePath
   deriving (Eq, Show)
 
 -- | The name of a request for facts.
@@ -105,6 +108,7 @@ requestFromTree tree =
     TreeNode "Extensions" [] -> Right RequestExtensions
     TreeNode "PutDoc" [location, TreeString text] -> Right (RequestPutDoc location text)
     TreeNode "GetDoc" [location] -> Right (RequestGetDoc location)
+    TreeNode "AddDependentFile" [TreeString path] -> Right (RequestAddDependentFile (T.unpack path))
     TreeNode name _ -> Left ("The compiler does not know the splice request " <> name <> ".")
     _ -> Left "A splice request is not a constructor."
 
