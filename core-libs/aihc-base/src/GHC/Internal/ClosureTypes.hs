@@ -1,3 +1,5 @@
+{-# LANGUAGE DeriveGeneric #-}
+
 -- | The kinds of heap object in the GHC runtime system. The type is here so
 -- that "GHC.InfoProv" can name it. The ghc-internal package of GHC has the
 -- same module, and aihc-heap reads the type from it.
@@ -6,6 +8,7 @@ module GHC.Internal.ClosureTypes
   )
 where
 
+import GHC.Generics (Generic)
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Enum (Enum (..))
 import GHC.Internal.Show (Show (..))
@@ -79,4 +82,4 @@ data ClosureType
   | COMPACT_NFDATA
   | CONTINUATION
   | N_CLOSURE_TYPES
-  deriving (Enum, Eq, Ord, Show)
+  deriving (Enum, Eq, Ord, Show, Generic)

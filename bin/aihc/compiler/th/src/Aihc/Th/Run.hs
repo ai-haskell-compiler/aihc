@@ -312,6 +312,7 @@ describeRequests made =
         RequestReport {} -> Nothing
         RequestReifyModule {} -> Nothing
         RequestLocation -> Nothing
+        RequestPackageRoot -> Nothing
         RequestLookupName {} -> Nothing
         RequestExtensions -> Nothing
         RequestTempFile {} -> Nothing
@@ -327,6 +328,8 @@ describeRequests made =
 -- @Either String Type@ value. A name that the compiler cannot
 -- find has no fixity declaration that the compiler knows, so it gives
 -- 'Nothing'. The reply to @location@ is the @Loc@ value of the splice.
+-- The reply to @getPackageRoot@ is a @FilePath@ value: the directory of
+-- the Cabal file of the package.
 -- The reply to @extsEnabled@ is a @[String]@ value with the name of each
 -- extension that is on in the module of the request. The reply to
 -- @putDoc@ has no bytes. The reply to @getDoc@ is a @Maybe String@ value.
@@ -359,6 +362,7 @@ answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc tempFile f
           | otherwise ->
               pure (encodeReply (Left ("The compiler can only give the imports of the module of the splice, and " <> name <> " is a different module.")))
         RequestLocation -> pure (encodeTree location)
+        RequestPackageRoot -> pure (encodeTree (TreeString (T.pack (spliceRequestPackageRoot request))))
         RequestLookupName isType scoped ->
           let namespace = if isType then ResolutionNamespaceType else ResolutionNamespaceTerm
            in pure (encodeTree (toGuest (lookupNameReply scoped (lookupName namespace scoped))))

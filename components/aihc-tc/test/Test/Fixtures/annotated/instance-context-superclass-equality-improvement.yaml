@@ -1,0 +1,84 @@
+annotated:
+- |-
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, TypeFamilies, UndecidableInstances #-}
+  module Test where
+
+  import GHC.Types (Type)
+
+  data B = T | F
+       │   │   └─ type: B
+       │   └─ type: B
+       └─ type: Type
+
+  data X = MkX
+       │   └─ type: X
+       └─ type: Type
+
+  data W a = MkW a
+       │     └─ type: ∀ a. a → W a
+       └─ type: Type → Type
+
+  type family NoPar (l :: Type) :: B where
+              └─ type: Type → B
+    NoPar X = 'T
+
+  class (b ~ NoPar l) => E (b :: B) l where
+  └─ class methods: em ∷ ∀ b l. (E b l) ⇒ l → l
+    em :: l -> l
+
+  instance E 'T X where
+  └─ $fETX ∷ () ⇒ E 'T X [superclasses: refl 'T]
+    em x = x
+    │  └─ type: X
+    └─ em ∷ X → X
+
+  class C l where
+  └─ class methods: cm ∷ ∀ l. (C l) ⇒ l → l
+    cm :: l -> l
+
+  instance (E b l) => C (W l) where
+  └─ $fCWl ∷ ∀ b l. (E b l) ⇒ C (W l)
+    cm (MkW x) = MkW (em x)
+    │   │   │    │    └─ type: l → l; type-args: NoPar l, l; evidence: cast(given E b l, sym (E sym (super[0](given E b l)) refl l))
+    │   │   │    └─ type: l → W l; type-args: l
+    │   │   └─ type: l
+    │   └─ type: W l
+    └─ cm ∷ W l → W l
+
+  t :: W X -> W X
+  t = cm
+  │   └─ type: W X → W X; type-args: W X; evidence: $fCWl @NoPar X @X ($fETX)
+  └─ type: W X → W X
+extensions: []
+modules:
+- |
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, TypeFamilies, UndecidableInstances #-}
+  module Test where
+
+  import GHC.Types (Type)
+
+  data B = T | F
+
+  data X = MkX
+
+  data W a = MkW a
+
+  type family NoPar (l :: Type) :: B where
+    NoPar X = 'T
+
+  class (b ~ NoPar l) => E (b :: B) l where
+    em :: l -> l
+
+  instance E 'T X where
+    em x = x
+
+  class C l where
+    cm :: l -> l
+
+  instance (E b l) => C (W l) where
+    cm (MkW x) = MkW (em x)
+
+  t :: W X -> W X
+  t = cm
+reason: The head of the instance of C does not bind b. The equality superclass b ~ NoPar l of the context constraint E b l gives b ~ 'T, and the instance E 'T X then matches, as in GHC.
+status: pass

@@ -36,6 +36,7 @@ module Aihc.TH.Splice
     runTypeSplice,
     runPatternSplice,
     runDeclarationsSplice,
+    lastSplice,
 
     -- * Quasi-quotes
 
@@ -61,7 +62,7 @@ module Aihc.TH.Splice
 where
 
 import Control.Exception (SomeException, try)
-import Control.Monad (void)
+import Control.Monad (void, when)
 import Control.Monad.IO.Class (MonadIO (..))
 import Data.Bifunctor (first)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
@@ -103,8 +104,23 @@ runSplice :: (Data a) => Q a -> IO ()
 runSplice splice = do
   writeIORef locatedLocation Nothing
   result <- spliceAction (runQ splice)
-  spliceAction runModFinalizers
+  isLast <- readIORef lastSpliceRuns
+  when isLast (spliceAction runModFinalizers)
   withArrayLen (encodeTree result []) (flip engineSend)
+
+-- | Run the closure of the last splice of a module. The actions that the
+-- splices of the module added with 'qAddModFinalizer' run after the body
+-- of this splice. The compiler applies the function to the closure of the
+-- last splice of each splice module.
+lastSplice :: SpliceClosure -> SpliceClosure
+lastSplice closure = do
+  writeIORef lastSpliceRuns True
+  closure
+
+-- | True when the running splice is the last splice of the module.
+lastSpliceRuns :: IORef Bool
+lastSpliceRuns = unsafePerformIO (newIORef False)
+{-# NOINLINE lastSpliceRuns #-}
 
 -- | 'runSplice' for the body of an expression splice. The type makes sure
 -- that the body gives an expression.
@@ -172,6 +188,9 @@ data Request
   | -- | Give the source location of the splice. The reply is a 'Loc'
     -- value.
     Location
+  | -- | Give the root directory of the package of the splice. The reply
+    -- is a 'FilePath' value.
+    PackageRoot
   | -- | Find a name in the scope of the splice: a type constructor or a
     -- class ('True'), or a value ('False'). The name can have a module
     -- qualifier, as from @mkName@. The reply is a @Maybe Name@ value. A
@@ -252,19 +271,23 @@ locatedSplice file package moduleName startLine startColumn endLine endColumn bo
   runIO (writeIORef locatedLocation (Just (Loc file package moduleName (startLine, startColumn) (endLine, endColumn))))
   body
 
--- | The actions that the running splice added with 'qAddModFinalizer',
--- with the last one first.
+-- | The actions that the splices of the module added with
+-- 'qAddModFinalizer', with the last one first.
 modFinalizers :: IORef [Q ()]
 modFinalizers = unsafePerformIO (newIORef [])
 {-# NOINLINE modFinalizers #-}
 
--- | Run the actions that the splice added with 'qAddModFinalizer', in the
--- order of addition. An action can add more actions, and they run too.
+-- | Run the actions that the splices of the module added with
+-- 'qAddModFinalizer', in the order of addition. An action can add more
+-- actions, and they run too.
 --
--- GHC runs these actions after the type check of the module. The compiler
--- runs the splices before the type check, so a splice and its actions see
--- the same facts. Thus the actions run when the splice completes. The
--- usual action is a 'qPutDoc'. An error of an action is an error of the
+-- GHC runs these actions one time, after the type check of the module.
+-- The compiler runs the splices before the type check. Thus the actions
+-- run when the last splice of the module completes, and they see the
+-- facts that this splice sees. An action can use the state that all the
+-- splices of the module made with 'qPutQ'. For example, the action of
+-- @inline-c@ adds one C file with the code of all the splices. The usual
+-- action is a 'qPutDoc'. An error of an action is an error of the last
 -- splice.
 runModFinalizers :: Splice ()
 runModFinalizers = do
@@ -359,7 +382,14 @@ instance Quasi Splice where
           Nothing -> do
             report (Report True "The reply of the compiler to `location' is not valid.")
             fail "Template Haskell failure"
-  qGetPackageRoot = unsupported "getPackageRoot"
+  qGetPackageRoot =
+    Splice $ do
+      reply <- sendRequest PackageRoot
+      case decodeValue reply of
+        Just root -> pure (root :: FilePath)
+        Nothing -> do
+          report (Report True "The reply of the compiler to `getPackageRoot' is not valid.")
+          fail "Template Haskell failure"
 
   -- The build does not record the file as a dependency of the module. A
   -- splice cannot read the files of the build machine, so its result does

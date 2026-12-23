@@ -31,7 +31,7 @@ import Aihc.Tc.Generate.PatternBranch (patternSkolemSubstitution, solvePatternBr
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.Kind (closedDataKind, deferKindMetas, explicitForallNames, hasExtraConstraintsWildcard, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve (SolveResult (..), implicationResiduals, solveConstraints, solveTree)
+import Aihc.Tc.Solve (SolveResult (..), floatableWanteds, implicationResiduals, removeImplicationWanteds, solveConstraints, solveTree)
 import Aihc.Tc.Solve.Dict (DictResult (..), couldMatchLater, reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon)
@@ -495,7 +495,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
         decls' <- annotateLocalBindingDecls (Set.difference binderSet (Map.keysSet binderSchemes)) polyBinders (concatMap (renderGroup . fst) groupResults) >>= annotateRecursiveOccurrences polyBinders
         withReboundLocalBinders polyBinders $ do
           (bodyResult, bodyTy, bodyCts) <- body
-          pure (decls', bodyResult, bodyTy, WantedConstraints (localResidualOuterCts residuals) (srImplications solveResult) <> bodyCts)
+          pure (decls', bodyResult, bodyTy, WantedConstraints (localResidualOuterCts residuals) (localResidualImplications residuals) <> bodyCts)
       else do
         givenBranchesAfterGroup <- givenBranchCount
         bodyFirst <-
@@ -981,6 +981,8 @@ data LocalResiduals = LocalResiduals
     localResidualPreds :: MonoidMap Entity [Pred],
     -- | Constraints that the enclosing scope must solve.
     localResidualOuterCts :: [Ct],
+    -- | Implications that the enclosing scope must solve.
+    localResidualImplications :: [Implication],
     -- | Meta-variables that a retained constraint keeps monomorphic.
     --
     -- A constraint that the group cannot abstract over, such as an
@@ -1003,27 +1005,40 @@ data LocalResiduals = LocalResiduals
 partitionLocalResiduals :: Set.Set Entity -> Set.Set Entity -> Map Entity TcType -> [DeclGroup] -> [UnqualifiedName] -> SolveResult -> TcM LocalResiduals
 partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveResult = do
   isFamily <- isTypeFamilyTyCon
+  -- The monomorphism restriction does not apply to a binder with the
+  -- extra-constraints wildcard in its signature, as in GHC.
+  restrictedBinders' <- (`Set.difference` shapeKeys) <$> restrictedBinderKeys groups
+  -- As in GHC, the group can abstract over a wanted that a pattern branch
+  -- holds (see 'floatableWanteds'). A restricted group abstracts over no
+  -- constraint, thus each wanted of its implications stays there.
+  -- This step can give a meta variable a solution, thus it comes before the
+  -- zonk of the other residuals.
+  (leaving, implications) <-
+    if Set.null restrictedBinders'
+      then floatableWanteds (srImplications solveResult)
+      else pure ([], srImplications solveResult)
   solvedResiduals <- mapM zonkCtPred (srResidual solveResult <> inertDicts (srInerts solveResult))
   -- A stuck equality that the group cannot abstract over can have a part
   -- that it can abstract over. The parts keep fewer meta-variables
   -- monomorphic (see 'splitStuckEquality').
   splitResiduals <- mapM zonkCtPred . concat =<< mapM (splitUnabstractable isFamily) solvedResiduals
-  -- The monomorphism restriction does not apply to a binder with the
-  -- extra-constraints wildcard in its signature, as in GHC.
-  restrictedBinders' <- (`Set.difference` shapeKeys) <$> restrictedBinderKeys groups
   -- The monomorphism restriction applies to the type variables of the
   -- simplified constraints, as in GHC. The solver keeps a class wanted
   -- whole when it cannot solve all the context of its instance. With
   -- @instance C m => C (T i m)@, the wanted @C (T i0 m0)@ constrains only
   -- @m0@, thus a restricted binder still generalizes @i0@.
-  residualCts <-
+  simpleResidualCts <-
     if Set.null restrictedBinders'
       then pure splitResiduals
       else concat <$> mapM (simplifyByInstances reductionFuel) splitResiduals
+  floated <- filter (canAbstract isFamily . ctPred) <$> mapM zonkCtPred leaving
+  let residualCts = simpleResidualCts <> floated
+      floatedEvidence = map ctEvVar floated
+      isFloated ct = ctEvVar ct `elem` floatedEvidence
   -- An implication that is not solved goes to the enclosing scope. As in
   -- GHC, the group does not quantify a meta variable that it mentions: the
   -- enclosing scope can still fix it.
-  implicationMetas <- concatMap (predKindedMetaVars . ctPred) <$> mapM zonkCtPred (implicationResiduals (srImplications solveResult))
+  implicationMetas <- concatMap (predKindedMetaVars . ctPred) <$> mapM zonkCtPred (implicationResiduals (removeImplicationWanteds floatedEvidence implications))
   -- The meta-variables of an enclosing scope are fixed for this group.
   -- See 'TcLevel'.
   envMetaVars <- filterM isOuterMeta (nubOrd (concatMap (predKindedMetaVars . ctPred) residualCts))
@@ -1109,7 +1124,10 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   pure
     LocalResiduals
       { localResidualPreds = localPreds,
-        localResidualOuterCts = outer,
+        -- A wanted of an implication that no binder abstracts over is not a
+        -- simple wanted of the enclosing scope. It stays in its implication.
+        localResidualOuterCts = filter (not . isFloated) outer,
+        localResidualImplications = removeImplicationWanteds [ctEvVar ct | ct <- givenCts, isFloated ct] implications,
         localResidualMonoMetas = Set.toList (Set.fromList monoMetaVars <> constrainedMetaVars)
       }
   where

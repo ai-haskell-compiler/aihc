@@ -28,6 +28,7 @@ module Aihc.Tc.Kind
     patSynSigToScheme,
     hasWildcardType,
     hasExtraConstraintsWildcard,
+    isWildcardContext,
     flattenSurfaceContext,
     splitSigma,
     explicitForallNames,
@@ -228,6 +229,15 @@ hasExtraConstraintsWildcard :: Type -> Bool
 hasExtraConstraintsWildcard ty =
   let (_, context, _) = splitSigma ty
    in any isWildcardItem (flattenSurfaceContext context)
+
+-- | Whether a context is the one wildcard @_@ or @(_)@. A standalone
+-- deriving declaration with this context gets the inferred context, as a
+-- deriving clause gets it. GHC permits only this one wildcard there.
+isWildcardContext :: [Type] -> Bool
+isWildcardContext context =
+  case context of
+    [item] -> isWildcardItem item
+    _ -> False
 
 isWildcardItem :: Type -> Bool
 isWildcardItem ty =

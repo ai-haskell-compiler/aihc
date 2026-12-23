@@ -156,9 +156,9 @@ The scope digest and the type digest of a module do not include its documentatio
 Thus a change of only a comment does not compile the modules that import the module again.
 
 A unit with a splice is different, because the splice can call `getDoc`.
-Such a unit has one stamp input for the `docs.cbor` file of each module that it imports.
-The resolve stamp and the type stamp of the unit both have these inputs.
-A change of a comment in an imported module thus runs the splices of the unit again.
+Such a unit has a stamp input for the sources of all modules below it.
+See [Changes that run a splice again](template-haskell.md#changes-that-run-a-splice-again).
+A change of a comment in a module below the unit thus runs the splices of the unit again.
 
 ## Consumers
 
@@ -206,6 +206,5 @@ It will find the `>>>` examples in each comment, evaluate them in a repl session
 - The column check for `-- ^` is an emulation of the layout rule of GHC. It can disagree with GHC in unusual layouts. The comparison tests of `aihc-haddock` find such differences.
 - A comment before a method in an instance body has no owner. Haddock also does not show it.
 - `getDoc` with `InstDoc` does not find an orphan instance in a module that is not the module of the splice.
-- A unit with a splice has stamp inputs only for the modules that it imports directly. If a splice reads the documentation of a name that the unit gets through a re-export, a change of that comment does not run the splice again.
 - `:doc` does not show the documentation of a module, of an argument, or of an instance.
 - `aihc-haddock` has its own walk of the syntax tree in `Aihc.Haddock.Build`, because it makes a larger model. It shares only the collection and the claim functions with the compiler.
