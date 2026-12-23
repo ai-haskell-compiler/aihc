@@ -6368,7 +6368,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           -- refers to that name from a different module. Thus, the
                           -- name must be public.
                           quotedNames =
-                            Map.fromListWith
+                            MonoidMap.fromListWith
                               Set.union
                               [ (home, quotedModuleNames (fromMaybe (packageIdText (packageId resolvePackage)) (compileQuotePackageId config)) home checked)
                               | checked <- checkedModules,
@@ -6379,7 +6379,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           -- constructor. An example is Size of the package text.
                           -- Thus, each constructor must be public.
                           constructorNames =
-                            Map.fromListWith
+                            MonoidMap.fromListWith
                               Set.union
                               [ (home, Set.singleton (ResolutionNamespaceTerm, dciName constructor))
                               | dataType <- Map.elems (tcInterfaceDataTypeMap checkedInterface),
@@ -6388,8 +6388,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                                 package == packageId resolvePackage
                               ]
                           withSpliceNames name desugarConfig =
-                            case Map.lookup name (Map.unionWith Set.union quotedNames constructorNames) of
-                              Just names
+                            case MonoidMap.get name (MonoidMap.unionWith Set.union quotedNames constructorNames) of
+                              names
                                 | not (Set.null names) ->
                                     desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
                               _ -> desugarConfig
