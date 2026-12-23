@@ -480,14 +480,19 @@ stampFile roots base path = do
 
 -- | The size and the modification time of a file as it is now, or nothing
 -- when the file does not exist.
+--
+-- The two numbers are evaluated here. A thunk would keep the file status,
+-- which names a mutable object. With several capabilities, each write of
+-- such a thunk to a shared table needs a collection.
 fileState :: FilePath -> IO (Maybe (Integer, Int64))
 fileState path = do
   result <- try (getFileStatus path) :: IO (Either IOException FileStatus)
-  pure $ case result of
-    Right status
-      | isRegularFile status ->
-          Just (toInteger (fileSize status), truncate (modificationTimeHiRes status * 1000000000))
-    _ -> Nothing
+  case result of
+    Right status | isRegularFile status -> do
+      size <- evaluate (toInteger (fileSize status))
+      modified <- evaluate (truncate (modificationTimeHiRes status * 1000000000))
+      pure (Just (size, modified))
+    _ -> pure Nothing
 
 -- | The size, modification time and digest of a file as it is now.
 fileTime :: FileDigests -> FilePath -> IO FileTime
