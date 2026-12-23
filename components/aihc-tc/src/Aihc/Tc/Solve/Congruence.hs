@@ -15,7 +15,7 @@ where
 
 import Aihc.Tc.Env (ClassInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
 import Aihc.Tc.Evidence
-import Aihc.Tc.Kind (givenKindEqualities, rewriteGivenKind, tcTypeKind, typeVariableUniques)
+import Aihc.Tc.Kind (givenKindEqualities, kindMentionsMeta, predicateKindsMentionMeta, rewriteGivenKind, tcTypeKind, typeVariableUniques)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
@@ -23,7 +23,7 @@ import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types hiding (typeShape)
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, when)
+import Control.Monad (filterM, unless, when)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
 import Data.List qualified as List
@@ -890,7 +890,24 @@ rewriteDepth = 3
 -- this is an equality of the givens too. The evidence casts the given
 -- dictionary to the rewritten constraint.
 allGivenEqualities :: [Pred] -> TcM [(TcType, TcType, Coercion)]
-allGivenEqualities predicates = do
+allGivenEqualities predicates
+  | null predicates = pure []
+  | any predicateKindsMentionMeta predicates = collectGivenEqualities predicates
+  | otherwise = do
+      known <- lookupGivenEqualities predicates
+      case known of
+        Just equalities -> pure equalities
+        Nothing -> do
+          equalities <- collectGivenEqualities predicates
+          -- The reduction of a family can give a fresh kind meta-variable,
+          -- and each use of the equalities needs its own.
+          unless (or [kindMentionsMeta left || kindMentionsMeta right | (left, right, _) <- equalities]) $
+            recordGivenEqualities predicates equalities
+          pure equalities
+
+-- | The equalities of 'allGivenEqualities', without the table.
+collectGivenEqualities :: [Pred] -> TcM [(TcType, TcType, Coercion)]
+collectGivenEqualities predicates = do
   let roots = [(predicate, EvGiven predicate) | predicate <- predicates]
   written <- concat <$> traverse (givenEqualities []) roots
   reduced <- concat <$> traverse reducedGivenEquality written
