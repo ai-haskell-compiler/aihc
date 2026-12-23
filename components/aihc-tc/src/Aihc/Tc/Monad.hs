@@ -166,6 +166,8 @@ module Aihc.Tc.Monad
     lookupPlainSuperClasses,
     recordPlainSuperClasses,
     isLargeType,
+    largeTypeBudget,
+    largeTypeSize,
     lookupSettledType,
     recordSettledType,
     lookupKindArgumentsRecord,
@@ -1251,10 +1253,13 @@ recordPlainSuperClasses tyCon plain =
 -- the representation again, and the check of the instance is quadratic in
 -- the number of constructors.
 isLargeType :: TcType -> Bool
-isLargeType ty = go largeTypeSize ty <= 0
+isLargeType ty = largeTypeBudget largeTypeSize [ty] <= 0
+
+-- | The number of nodes that are left after the walk of some types. The
+-- walk stops at zero, and it allocates nothing.
+largeTypeBudget :: Int -> [TcType] -> Int
+largeTypeBudget = goList
   where
-    -- The number of nodes that are left after the walk of a type. The walk
-    -- stops at zero, and it allocates nothing.
     go :: Int -> TcType -> Int
     go budget current
       | budget <= 0 = budget
