@@ -126,8 +126,10 @@ where
 import Data.Foldable qualified as Foldable
 import Data.List (delete, deleteBy, deleteFirstsBy, dropWhileEnd, elemIndex, elemIndices, findIndex, findIndices, genericDrop, genericIndex, genericLength, genericReplicate, genericSplitAt, genericTake, group, groupBy, inits, insert, insertBy, intercalate, intersect, intersectBy, intersperse, isInfixOf, isPrefixOf, isSuffixOf, lines, nub, nubBy, partition, permutations, singleton, sort, sortBy, sortOn, stripPrefix, subsequences, tails, transpose, unfoldr, union, unionBy, unlines, unwords, unzip4, unzip5, unzip6, unzip7, words, zip4, zip5, zip6, zip7, zipWith4, zipWith5, zipWith6, zipWith7, (\\))
 import Data.Traversable qualified as Traversable
+import GHC.Internal.Base (Maybe)
+import GHC.Internal.Classes (Ordering)
+import GHC.Internal.Data.Bool (Bool)
 import GHC.List (all, and, any, break, concat, concatMap, cycle, drop, dropWhile, elem, filter, foldl, foldl', foldl1, foldl1', foldr, foldr1, head, init, iterate, iterate', last, length, lookup, map, maximum, minimum, notElem, null, or, product, repeat, replicate, reverse, scanl, scanl', scanl1, scanr, scanr1, span, splitAt, sum, tail, take, takeWhile, uncons, unsnoc, unzip, unzip3, zip, zip3, zipWith, zipWith3, (!!), (!?), (++))
-import Prelude (Bool, Maybe, Ordering)
 
 -- | The first element that satisfies the predicate.
 find :: (a -> Bool) -> [a] -> Maybe a

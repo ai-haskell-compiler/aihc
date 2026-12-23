@@ -52,7 +52,7 @@ module Text.ParserCombinators.ReadP
   )
 where
 
-import Control.Applicative (Alternative (empty, (<|>)))
+import GHC.Internal.Base (Alternative (empty, (<|>)))
 import Control.Monad (MonadPlus (..), liftM2, void)
 import Data.Char (isSpace)
 import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), String, id, (++), (.))
