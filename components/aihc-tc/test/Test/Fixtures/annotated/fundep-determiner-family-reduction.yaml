@@ -1,0 +1,57 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, DataKinds, KindSignatures, FunctionalDependencies, FlexibleContexts, FlexibleInstances, AllowAmbiguousTypes, ScopedTypeVariables, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data CC (ref :: Type) = SubFork
+       │                  └─ type: ∀ ref. CC ref
+       └─ type: Type → Type
+  data CCLabel
+       └─ type: Type
+  type family LabelOf (e :: Type) :: Type
+              └─ type: Type → Type
+  type instance LabelOf (CC ref) = CCLabel
+
+  data P (e :: Type) = P
+       │               └─ type: ∀ e. P e
+       └─ type: Type → Type
+
+  class FindBy dscr e r | dscr r -> e where
+  └─ class methods: findBy ∷ ∀ dscr e r. (FindBy dscr e r) ⇒ P e → r; fundeps: dscr r → e
+    findBy :: P e -> r
+
+  perform :: forall e r. FindBy (LabelOf e) e r => e -> r
+  perform = perform
+  │         └─ type: e → r; type-args: e, r; evidence: given FindBy LabelOf e e r
+  └─ type: ∀ e r. (FindBy (LabelOf e) e r) ⇒ e → r
+
+  sub :: forall ref r. FindBy (LabelOf (CC ref)) (CC ref) r => r
+  sub = perform SubFork
+  │     │       └─ type: CC ref; type-args: ref
+  │     └─ type: CC ref → r; type-args: CC ref, r; evidence: given FindBy LabelOf (CC ref) CC ref r
+  └─ type: ∀ ref r. (FindBy (LabelOf (CC ref)) (CC ref) r) ⇒ r
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, DataKinds, KindSignatures, FunctionalDependencies, FlexibleContexts, FlexibleInstances, AllowAmbiguousTypes, ScopedTypeVariables, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type)
+
+  data CC (ref :: Type) = SubFork
+  data CCLabel
+  type family LabelOf (e :: Type) :: Type
+  type instance LabelOf (CC ref) = CCLabel
+
+  data P (e :: Type) = P
+
+  class FindBy dscr e r | dscr r -> e where
+    findBy :: P e -> r
+
+  perform :: forall e r. FindBy (LabelOf e) e r => e -> r
+  perform = perform
+
+  sub :: forall ref r. FindBy (LabelOf (CC ref)) (CC ref) r => r
+  sub = perform SubFork
+reason: The determiners LabelOf (CC t0) and LabelOf (CC ref) both reduce to CCLabel. Thus the dependency gives CC t0 ~ CC ref from the given, as in GHC.
+status: pass
