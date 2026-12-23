@@ -120,7 +120,18 @@ divergesWith env known expr =
       case castedSpine expr of
         (ExVar name, args)
           | Just arity <- known name -> length (rights args) >= arity
+          | [Left _] <- args -> isBottomType (exprType env (ExVar name))
         _ -> False
+
+-- | Whether a type is @forall a. a@. No value has this type, thus an
+-- expression of this type diverges. An interface gives only the type of
+-- a value that raises the error of a failed match, and this test finds
+-- such a value in another module. See 'Aihc.Fc.Interface.exposeInterfaceHelpers'.
+isBottomType :: Maybe Type -> Bool
+isBottomType ty =
+  case ty of
+    Just (TyForAll binder (TyVar name)) -> name == binderName binder
+    _ -> False
 
 -- | Whether a call is a primitive that raises an exception.
 isRaise :: ForeignCall -> Bool
