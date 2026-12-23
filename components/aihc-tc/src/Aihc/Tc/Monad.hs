@@ -48,7 +48,7 @@ module Aihc.Tc.Monad
     inImplication,
     withGivenEqualityScope,
     withoutUntouchables,
-    metaSolutionCount,
+    withMetaProgress,
     forgetSkolemEscapes,
     setSkolemLevel,
     skolemEscapes,
@@ -751,9 +751,9 @@ data TcState = TcState
     tcsNextUnique :: !Int,
     -- | Solutions for meta (unification) variables.
     tcsMetaSolutions :: !(IntMap TcType),
-    -- | The number of entries in 'tcsMetaSolutions'. See
-    -- 'metaSolutionCount'.
-    tcsMetaSolutionCount :: !Int,
+    -- | The lowest key of the meta variables that got a solution since the
+    -- start of the current progress measurement. See 'withMetaProgress'.
+    tcsLowestSolvedMeta :: !Int,
     -- | The level of each meta-variable. See 'TcLevel'.
     tcsMetaLevels :: !(IntMap Int),
     -- | The level of each skolem that a scope below the top level made.
@@ -949,7 +949,7 @@ initTcState =
   TcState
     { tcsNextUnique = 0,
       tcsMetaSolutions = IntMap.empty,
-      tcsMetaSolutionCount = 0,
+      tcsLowestSolvedMeta = maxBound,
       tcsMetaLevels = IntMap.empty,
       tcsSkolemLevels = IntMap.empty,
       tcsEscapedSkolems = IntMap.empty,
@@ -1099,15 +1099,15 @@ getUniqueBoundary = Unique <$> getsTcState tcsNextUnique
 writeMetaTv :: Unique -> TcType -> TcM ()
 writeMetaTv (Unique key) ty = modifyTcState $ \s ->
   let solutions = IntMap.insert key ty (tcsMetaSolutions s)
-      count
-        | IntMap.member key (tcsMetaSolutions s) = tcsMetaSolutionCount s
-        | otherwise = tcsMetaSolutionCount s + 1
+      lowest
+        | IntMap.member key (tcsMetaSolutions s) = tcsLowestSolvedMeta s
+        | otherwise = min key (tcsLowestSolvedMeta s)
       levels = tcsMetaLevels s
    in case IntMap.lookup key levels of
         Just level ->
           let (levels', escaped) = promoteLevels key level s ty (levels, tcsEscapedSkolems s)
-           in s {tcsMetaSolutions = solutions, tcsMetaSolutionCount = count, tcsMetaLevels = levels', tcsEscapedSkolems = escaped}
-        Nothing -> s {tcsMetaSolutions = solutions, tcsMetaSolutionCount = count}
+           in s {tcsMetaSolutions = solutions, tcsLowestSolvedMeta = lowest, tcsMetaLevels = levels', tcsEscapedSkolems = escaped}
+        Nothing -> s {tcsMetaSolutions = solutions, tcsLowestSolvedMeta = lowest}
 
 -- | Move each open meta-variable of a solution, and the meta-variables of
 -- its kind, to the level of the solved meta-variable if its level is
@@ -1473,11 +1473,28 @@ readMetaTvLevel (Unique key) = getsTcState $ TcLevel . IntMap.findWithDefault 0 
 isOuterMeta :: Unique -> TcM Bool
 isOuterMeta unique = (<) <$> readMetaTvLevel unique <*> getTcLevel
 
--- | The number of meta variables with a solution. The solver uses it to
--- see progress. The state holds the number, because the size of the table
--- is a walk of all solutions of the module.
-metaSolutionCount :: TcM Int
-metaSolutionCount = getsTcState tcsMetaSolutionCount
+-- | Do an action, and say whether it made progress. The action made
+-- progress when it gave a solution to a meta variable that was there
+-- before the action.
+--
+-- The solver does a step again after progress. A meta variable that the
+-- action made is in no constraint from before the action. Thus its
+-- solution is not progress: the same step makes the same variable and
+-- the same solution again, without end. A failed search for a dictionary
+-- can leave such solutions for its new kind variables.
+--
+-- The state holds the lowest key of the new solutions. The size of the
+-- table of solutions is a walk of all solutions of the module, and that
+-- is too slow. An enclosing measurement sees the solutions of this one.
+withMetaProgress :: TcM a -> TcM (a, Bool)
+withMetaProgress action = do
+  boundary <- getsTcState tcsNextUnique
+  outer <- getsTcState tcsLowestSolvedMeta
+  modifyTcState $ \state -> state {tcsLowestSolvedMeta = maxBound}
+  result <- action
+  lowest <- getsTcState tcsLowestSolvedMeta
+  modifyTcState $ \state -> state {tcsLowestSolvedMeta = min outer lowest}
+  pure (result, lowest < boundary)
 
 -- | Forget the recorded escapes of skolems, after a report of them.
 forgetSkolemEscapes :: [TyVarId] -> TcM ()

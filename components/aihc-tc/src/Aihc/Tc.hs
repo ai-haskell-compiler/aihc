@@ -487,7 +487,7 @@ forgetCheckResults :: TcState -> TcState
 forgetCheckResults state =
   (clearDiagnostics state)
     { tcsMetaSolutions = mempty,
-      tcsMetaSolutionCount = 0,
+      tcsLowestSolvedMeta = maxBound,
       tcsTables = (tcsTables state) {tcsSettledTypes = mempty, tcsKindArgumentsRecords = mempty},
       tcsTrackedKindMetas = mempty,
       tcsEvBinds = Map.empty
