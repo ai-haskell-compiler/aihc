@@ -1062,6 +1062,10 @@ test_buildSpliceForeignSource getStore =
 -- package directory, and quickCheckAll could not read the file. The test
 -- uses a dot at the end of the path, because the test cannot change the
 -- current directory.
+--
+-- A splice also gets the root directory of its package from
+-- @getPackageRoot@, and reads the Cabal file there. Before, the splice
+-- runner did not support @getPackageRoot@.
 test_buildSpliceSourceFile :: IO SeedStore -> Assertion
 test_buildSpliceSourceFile getStore =
   withBuildModuleSandbox getStore "aihc-splice-source-file" $ \sandbox _fixtureRoot _storeRoot options -> do
@@ -1079,7 +1083,7 @@ test_buildSpliceSourceFile getStore =
         (withNativeSplices [(mkPackageName "located", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "located") [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\n" out
+    assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\ncabal-version: 3.0\n" out
     assertEqual "stderr" "" err
 
 -- | An executable can have the name of its package, as the executable
