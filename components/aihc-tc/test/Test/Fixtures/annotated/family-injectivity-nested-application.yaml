@@ -1,0 +1,21 @@
+extensions: [TypeFamilies, TypeFamilyDependencies]
+modules:
+- |
+  module Test where
+  import GHC.Types (Type)
+  data Mb a = No | Ju a
+  data Ch = Ch
+  data Some k = Some
+  class SingKind k where
+    type Demote k = (r :: Type) | r -> k
+    toSing :: Demote k -> Some k
+  instance SingKind Ch where { type Demote Ch = Ch ; toSing _ = Some }
+  instance SingKind a => SingKind (Mb a) where { type Demote (Mb a) = Mb (Demote a) ; toSing _ = Some }
+  f :: Mb Ch -> Ch
+  f y = case toSing y of Some -> Ch
+typechecks: [true]
+status: pass
+reason: >-
+  The injective family Demote has the instance Demote (Mb a) = Mb (Demote
+  a). The wanted equality of Demote k and Mb Ch gives k = Mb a with a new
+  open type a. The wanted equality of Demote a and Ch then gives a.
