@@ -140,6 +140,7 @@ As GHC does, the check uses these facts:
 
 - The type of the matched value. For example, some constructors of a GADT are not possible for a type.
 - The clauses of the matches around a match. An inner match does not have to repeat an outer clause.
+- The patterns of a lambda expression and of a `do` statement, for the code after them.
 - The bindings of the `where` clause of the match, such as `otherwise = True`. The check does not use the bindings of a `let` expression.
 - The strict fields of a constructor, and the types that have no value.
 - The `COMPLETE` pragmas of the module and of each module that it imports, directly or indirectly.
@@ -150,6 +151,7 @@ Thus these limits can hide a warning, but they cannot cause a false warning:
 - The check follows a maximum of 30 different cases for each match. GHC has the same default limit.
 - If AIHC cannot decide if a constructor is possible for a type, it gives no warning for that constructor.
   For example, this occurs for a type family that AIHC cannot reduce.
+  It also occurs for a constructor with a class context, if a superclass of the class is a type equality.
 - The flags `-Wincomplete-uni-patterns` and `-Woverlapping-patterns` of GHC have no effect at this time.
   Thus AIHC gives no warning for the pattern of a lambda expression or of a pattern binding.
 
