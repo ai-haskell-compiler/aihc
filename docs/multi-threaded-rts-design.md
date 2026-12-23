@@ -137,8 +137,11 @@ Thus a read of the variable finds the deadline of the timer.
 The capability keeps the earliest deadline of the reads of the top transaction that began last on it, with the number of its thread.
 The scheduler clears this value when a thread stops.
 If another thread used the capability between the begin and the retry, the retry waits until the earliest deadline of all the timers.
-The abort of a transaction adds the addresses of the variables that it read to a list of the capability, with the same owner thread as the earliest deadline.
-The reads of an aborted nested transaction go into the list too, so a retry in both branches of `orElse` waits for the variables of both branches.
+The abort of a top-level transaction adds the addresses of the variables that it read to a list of the capability, with the same owner thread as the earliest deadline.
+The abort of a nested transaction gives its reads to the read log of its parent, so a retry in both branches of `orElse` waits for the variables of both branches.
+The parent also validates these reads at its commit or abort, so it finds a commit that came after the abort of the nested transaction.
+The abort of a nested transaction validates only its own reads, because the end of the top-level transaction validates all of them.
+An asynchronous exception leaves the transaction without a validation, because it does not come from the reads and a second delivery does not occur.
 A commit with writes ends the wait of each transaction that read one of the written variables, and the other waits continue.
 The runtime keeps no watcher list on each `TVar`: the commit compares each written variable with the reads of each waiter.
 An old object does not move, so its address identifies the variable while the transaction waits.
@@ -1440,9 +1443,11 @@ of the claiming thread, the owner store and the header store, so the wait
 is short. No reader dereferences field zero in the state Claiming, so no
 reader sees the unused word. The slow path of the inline check,
 `aihc_lir_eval`, does this wait. The claim itself never waits for a reader.
-The object lock does not exclude the state: a collection without a stop
-claims at its end under the heap lock. Thus a runtime function that holds
-the object lock waits too.
+The object lock does not exclude the state: the entry of an AP_STACK thunk
+claims the thunk without a lock. Thus a runtime function that holds the
+object lock waits too. A collection without a stop claims at its end under
+the heap lock. With workers, the heap lock and the object lock are the same
+lock, so these claims do not cause a wait.
 
 The deletion barrier of an update is the one exception. It holds no lock,
 and it does not wait. It loads the header one time with acquire order. In

@@ -3696,7 +3696,9 @@ test_buildStmDescriptorWake getStore = do
 -- variable that it wrote. Before, each commit ended every wait, and each
 -- waiting transaction ran again. The fixture makes commits that must not
 -- end a wait, and then a commit that must end it. A lost wake stops the
--- program. The reads of an aborted orElse branch count too.
+-- program. The reads of an aborted orElse branch count too, also when the
+-- commit comes while the other branch runs. An asynchronous exception after
+-- that commit must leave the transaction.
 test_buildStmSelectiveWake :: IO SeedStore -> Assertion
 test_buildStmSelectiveWake getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/stm-selective-wake"
@@ -3750,7 +3752,7 @@ test_buildStmSelectiveWake getStore = do
         Just (status, stdout, stderr) -> do
           assertEqual "stm-selective-wake stderr" "" stderr
           assertEqual "stm-selective-wake exit status" ExitSuccess status
-          assertEqual "stm-selective-wake stdout" "left\ndone\n" stdout
+          assertEqual "stm-selective-wake stdout" "left\nleft after a commit\nleft after a commit\nLeft thread killed\ndone\n" stdout
 
 -- At a deadlock, the runtime raises an exception in the newest blocked
 -- thread. The fixture keeps its main thread with a stable pointer, as the
