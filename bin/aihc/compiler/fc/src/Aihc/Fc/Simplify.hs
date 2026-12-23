@@ -80,7 +80,6 @@ module Aihc.Fc.Simplify
 
     -- * Call arity
     localCredits,
-    topCallArities,
     topCallAritiesFrom,
     topUses,
     Use,
@@ -103,7 +102,7 @@ import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize,
 import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, exprTypeUnreduced, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewForAllUnreduced, viewFun)
+import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, exprTypeUnreduced, extendBinder, extendBinders, freshTypeVariableName, headCanReduce, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewForAllUnreduced, viewFun)
 import Aihc.Fc.Views (Arg, castedSpine, collectSpine, constructorSpine, exprMentions, exprMentionsAny, exprValueNames, exprValueNamesIn, exprValuesIn, functionArity, isConstructorName, maxLocalUnique, spineHead)
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
@@ -193,12 +192,19 @@ simplifyProgram primPackage phase siteLimit program =
             exprSizeAtMost env callPatternBodyLimit (valBody declaration)
           ]
       escaping = Set.fromList [valName declaration | DeclVal declaration <- programDecls program, valVis declaration == Pub] <> ruleValueNames (programDecls program)
-      callArities = topCallArities escaping (Map.elems bodies)
+      -- One analysis of each body gives the uses of the top-level values
+      -- and the credits of the local binders for a credit of zero. Most
+      -- values have that credit.
+      analyses = Map.map (first topUsesOf . callArityAnalysis (not . isConstructorName) 0 False) bodies
+      callArities = topCallAritiesFrom escaping (map fst (Map.elems analyses))
       simplifyDecl decl =
         case decl of
           DeclVal declaration ->
             let credit = Map.findWithDefault 0 (valName declaration) callArities
-             in (\body -> DeclVal declaration {valBody = body}) <$> (simplifyExpr (bodyEnv simpl credit (valBody declaration)) (valBody declaration) >>= shareAlternatives env)
+                credits
+                  | credit == 0, Just (_, found) <- Map.lookup (valName declaration) analyses = found
+                  | otherwise = localCredits credit (valBody declaration)
+             in (\body -> DeclVal declaration {valBody = body}) <$> (simplifyExpr (bodyEnv simpl credit credits) (valBody declaration) >>= shareAlternatives env)
           _ -> pure decl
       -- Each declaration gets its own walk, with its own supply from the
       -- same start. A local name only has to be unique in its own
@@ -3567,15 +3573,15 @@ hasLocalCandidate = go
 -- known value or a shared primitive call of the outer name is not the
 -- inner one.
 shadowNames :: [Name] -> Simpl -> Simpl
-shadowNames names env
-  | null names = env
+shadowNames allNames env
+  | null allNames = env
   -- Each name in the maps below, other than 'spDone', is a name in scope,
   -- and the type environment has each name in scope. Thus a binder with
   -- a new name removes nothing. This is the usual case, because the
   -- binders that nest in a tidied program have different names.
-  | not (any (`Map.member` teBinders (spEnv env)) names) =
-      if any (`Map.member` spDone env) names
-        then env {spDone = List.foldl' (flip Map.delete) (spDone env) names}
+  | null names =
+      if any (`Map.member` spDone env) allNames
+        then env {spDone = List.foldl' (flip Map.delete) (spDone env) allNames}
         else env
   -- The maps keep their object when they hold none of the names, and the
   -- environment then keeps its own.
@@ -3605,6 +3611,10 @@ shadowNames names env
           spFacts = facts
         }
   where
+    -- The names that are in scope. Only these can remove something, except
+    -- from 'spDone'. An alternative often binds many names, and few of
+    -- them are in scope.
+    names = filter (`Map.member` teBinders (spEnv env)) allNames
     !evaluated = List.foldl' (flip Set.delete) (spEvaluated env) names
     -- A known application that mentions one of the names is not the one
     -- under the binder. See 'Scoped'.
@@ -3620,7 +3630,7 @@ shadowNames names env
         then spLocalPartials env
         else Map.filterWithKey (\name rhs -> Set.notMember name shadowed && not (exprMentionsAny shadowed rhs)) (spLocalPartials env)
     !dictionaries = List.foldl' (flip Map.delete) (spLocalDictionaries env) names
-    !done = List.foldl' (flip Map.delete) (spDone env) names
+    !done = List.foldl' (flip Map.delete) (spDone env) allNames
     !cse = if Map.null (spCse env) then spCse env else Map.filter (`Set.notMember` shadowed) (spCse env)
     !excluded = List.foldl' (\current name -> MonoidMap.nullify (ExVar name) current) (spExcluded env) names
     !facts = forgetNames shadowed (spFacts env)
@@ -3848,18 +3858,39 @@ peelCasts expr =
 constructorApplication :: TypeEnv -> Name -> [Type] -> Alt -> Maybe Expr
 constructorApplication env con scrutineeArgs alternative = do
   conType <- lookupHeaderType env con
-  let (foralls, result) = splitForAlls env conType
-      (_, resultArgs) = typeSpine (reduceType env result)
-  if length resultArgs /= length scrutineeArgs then Nothing else Just ()
-  let fixed = Map.fromList [(name, ty) | (TyVar name, ty) <- zip resultArgs scrutineeArgs]
-  typeArgs <- fill foralls (altTypeBinders alternative) fixed
+  let (foralls, resultArgs) = quantified conType
+  if sameLength resultArgs scrutineeArgs then Just () else Nothing
+  typeArgs <- fill foralls (altTypeBinders alternative) (zip resultArgs scrutineeArgs)
   Just (rebuildSpine (ExVar con) (map Left typeArgs <> map (Right . ExVar . binderName) (altBinders alternative)))
   where
+    -- The type binders of the constructor type, and the type arguments of
+    -- its result. The result of almost every constructor has a data type
+    -- at the head, so the type needs no reduction as a whole.
+    quantified ty =
+      case ty of
+        TyForAll binder body -> let (binders, arguments) = quantified body in (binder : binders, arguments)
+        TyFun _ _ _ body -> quantified body
+        _
+          | headCanReduce env ty -> let (binders, result) = splitForAlls env ty in (binders, snd (typeSpine (reduceType env result)))
+          | otherwise -> ([], snd (typeSpine ty))
+    sameLength left right =
+      case (left, right) of
+        (_ : left', _ : right') -> sameLength left' right'
+        ([], []) -> True
+        _ -> False
+    -- The type at the last argument that is the variable. An argument
+    -- that is not a variable can reduce to one.
+    fixedType name = List.foldl' (\found (argument, ty) -> if isVariable name argument then Just ty else found) Nothing
+    isVariable name argument =
+      case argument of
+        TyVar variable -> variable == name
+        _ | TyVar variable <- reduceType env argument -> variable == name
+        _ -> False
     fill foralls existentials fixed =
       case foralls of
         [] -> if null existentials then Just [] else Nothing
         binder : rest
-          | Just ty <- Map.lookup (binderName binder) fixed -> (ty :) <$> fill rest existentials fixed
+          | Just ty <- fixedType (binderName binder) fixed -> (ty :) <$> fill rest existentials fixed
           | existential : more <- existentials -> (TyVar (binderName existential) :) <$> fill rest more fixed
           | otherwise -> Nothing
 
@@ -3977,10 +4008,10 @@ noOneShot env
 rhsEnv :: Simpl -> Name -> Simpl
 rhsEnv env name = env {spCredit = Map.findWithDefault 0 name (spCredits env), spInside = False, spCaseContext = Nothing, spTailCost = 0, spInScrutinee = False}
 
--- | The environment of a top-level body with the given credit: the
--- credits of its local binders come from one analysis of the body.
-bodyEnv :: Simpl -> Int -> Expr -> Simpl
-bodyEnv env credit body = env {spCredit = credit, spInside = False, spCredits = localCredits credit body, spCaseContext = Nothing, spWeight = 1, spTailCost = 0, spInScrutinee = False}
+-- | The environment of a top-level body with the given credit. The
+-- credits of its local binders come from 'localCredits'.
+bodyEnv :: Simpl -> Int -> Map Name Int -> Simpl
+bodyEnv env credit credits = env {spCredit = credit, spInside = False, spCredits = credits, spCaseContext = Nothing, spWeight = 1, spTailCost = 0, spInScrutinee = False}
 
 -- | Simplify an application. The head and the arguments are not in
 -- leading position, but what the application becomes is: a copy of the
@@ -8648,24 +8679,24 @@ isFunctionRhs expr =
     ExCast body _ -> isFunctionRhs body
     _ -> False
 
--- | The call arity of every top-level value in the bodies, except the
--- escaping ones, which another scope can use in any way: the exported
--- values of a module and the values a rewrite rule names.
-topCallArities :: Set Name -> [Expr] -> Map Name Int
-topCallArities escaping bodies = topCallAritiesFrom escaping (map topUses bodies)
-
 -- | The uses of the top-level values in one body. A caller that keeps
 -- the bodies across rounds keeps these too, and computes them again only
 -- for a body that changed.
 topUses :: Expr -> Map Name Use
-topUses body = Map.filterWithKey (\name _ -> isTop name) (fst (callArityAnalysis (not . isConstructorName) 0 False body))
+topUses body = topUsesOf (fst (callArityAnalysis (not . isConstructorName) 0 False body))
+
+-- | The uses of the top-level values, from the uses of all the names.
+topUsesOf :: Map Name Use -> Map Name Use
+topUsesOf = Map.filterWithKey (\name _ -> isTop name)
   where
     isTop candidate =
       case nameOrigin candidate of
         OriginTop {} -> True
         OriginLocal {} -> False
 
--- | 'topCallArities' from the 'topUses' of each body.
+-- | The call arity of every top-level value, from the 'topUses' of each
+-- body, except the escaping ones, which another scope can use in any way:
+-- the exported values of a module and the values a rewrite rule names.
 topCallAritiesFrom :: Set Name -> [Map Name Use] -> Map Name Int
 topCallAritiesFrom escaping uses =
   Map.map (\(Use args _ _) -> args) (List.foldl' (Map.unionWith (<>)) Map.empty uses) `Map.withoutKeys` escaping
