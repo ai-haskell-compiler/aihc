@@ -600,6 +600,9 @@ stubShape signatures function
     functionConvention function == AihcConvention,
     null (functionResults function),
     null (blockParameters block),
+    -- The register allocator gives another weight to a cold block, and the
+    -- shape does not contain this property.
+    not (blockCold block),
     maybe True ((== AihcConvention) . signatureConvention) (Map.lookup target signatures) =
       let parameters = functionParameters function
           number numbers operand = case operand of

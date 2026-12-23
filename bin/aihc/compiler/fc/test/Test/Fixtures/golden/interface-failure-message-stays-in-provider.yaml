@@ -1,0 +1,99 @@
+extensions:
+- MagicHash
+scope: module
+modules:
+- |
+  module Lib where
+  import GHC.Prim (Addr#)
+  import GHC.Types (Bool(..))
+  failed :: Addr# -> a
+  failed message = failed message
+  {-# NOINLINE failed #-}
+  used :: Bool -> Bool
+  used True = False
+  used False = failed "Lib.hs:9:1"#
+- |
+  module Test where
+  import GHC.Types (Bool(..))
+  import Lib (used)
+  result :: Bool -> Bool -> Bool
+  result x y =
+    case used x of
+      True -> y
+      False -> True
+passes:
+- inline: grow
+- simplify
+expected: |-
+  scope 1 = "" Lib
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    2.tAddr# :: tTYPE cAddrRep;
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cAddrRep :: tRuntimeRep;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cFalse :: tBool;
+    3.cLifted :: tLevity;
+    3.cTrue :: tBool
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vfailed noinline :: ∀(a : sType). FUN @cAddrRep @sLiftedRep tAddr# a
+    = Λ(a : sType). λ(x : tAddr#).
+      vfailed @a x
+
+  pub val 1.vused :: tBool → tBool
+    = λ(x : tBool).
+      case x of {
+        cTrue →
+          cFalse;
+        cFalse →
+          vused$fail1 @tBool
+      }
+
+  pub val 1.vused$fail1 noinline :: ∀(a : sType). a
+    = Λ(a : sType).
+      vfailed @a lit ("Lib.hs:9:1"#cAddrRep) :: tAddr#
+  scope 1 = "" Lib
+  scope 2 = "" Test
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cFalse :: tBool;
+    3.cLifted :: tLevity;
+    3.cTrue :: tBool;
+    1.vused$fail1 :: ∀(a : sType). a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 2.vresult :: tBool → tBool → tBool
+    = λ(x : tBool) (unused y : tBool).
+      case x of {
+        cTrue →
+          cTrue;
+        cFalse →
+          vused$fail1 @tBool
+      }
+status: pass
+reason: |-
+  An importer must name the failure of a copied body, but it must not get the message.
+  The message of a failed match has line numbers, and they must not compile the importer again.
+  The type of the failure shows that the code after it does not run.

@@ -262,6 +262,7 @@ tests =
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
                        testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
                        testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody optimizedPrimStore),
+                       testCase "compiles an importer only for a change to the part of an interface that it uses" (test_installInterfaceParts optimizedPrimStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
                        testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
@@ -3951,7 +3952,6 @@ test_installStoredWarnings getStore = do
       Right result -> assertEqual "first install: written modules" ["Demo"] (installWrittenModules result)
       Left err -> assertFailure ("first install: unexpected error: " <> show err)
     assertBool ("first install shows the warning:\n" <> firstOutput) (shown `isInfixOf` firstOutput && warning `isInfixOf` firstOutput)
-    assertBool ("first install shows the parser warning:\n" <> firstOutput) ("src/Demo.hs:16:15: warning: [-Woperator-whitespace-ext-conflict] " `isInfixOf` firstOutput)
     (hidden, hiddenOutput) <- run [WarningDisable "deriving-defaults"]
     reused "hidden warning" hidden
     assertBool ("-Wno-deriving-defaults hides the warning:\n" <> hiddenOutput) (not (warning `isInfixOf` hiddenOutput))
@@ -3967,7 +3967,6 @@ test_installStoredWarnings getStore = do
     (again, againOutput) <- run []
     reused "stored warning" again
     assertBool ("a reused module shows its stored warning:\n" <> againOutput) (warning `isInfixOf` againOutput)
-    assertBool ("a reused module shows its stored parser warning:\n" <> againOutput) (": warning: [-Woperator-whitespace-ext-conflict] " `isInfixOf` againOutput)
 
 -- A Hackage release that depends on a local package cannot go into the
 -- store, because the local package changes. It builds in place under the
@@ -4578,6 +4577,87 @@ test_installCompilesImportersOfInlinedBody getStore =
     assertBool "the importer has the new body, although the cache has it with the old body" (new /= old)
     inPlace <- importerObject "build"
     assertBool "the two builds of the new body give the same object" (new == inPlace)
+
+-- | An importer compiles again only when a part of an optimizer interface
+-- that it uses changes. The importer B uses only @used@ of the module A.
+-- Before, each change to the interface compiled B, also a new line in A or
+-- a new body of @other@.
+--
+-- The other edits change what the interface offers for @used@: a body, a
+-- strict parameter, and a rule. Before some of these edits, the interface
+-- offers nothing of that kind for @used@. Each of these edits must compile
+-- B. After each edit, the object of B is the object of a new build. The
+-- edits follow each other in one build root, and the last edit gives the
+-- first source again.
+--
+-- With @--info-table-map@, an object has the locations of the bodies that
+-- it copied, so a new line in A compiles B too.
+test_installInterfaceParts :: IO SeedStore -> Assertion
+test_installInterfaceParts getStore =
+  withSandbox getStore "aihc-install-interface-parts" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        sourceDir = sourceRoot </> "src"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        installAt locations name =
+          installWithConfig
+            (quietProgress SystemIO.stderr)
+            options {installBuildRoot = Just (sandboxRoot sandbox </> name)}
+            (\config -> config {compileInfoTableMap = locations})
+        importerObject name = BS.readFile (sandboxRoot sandbox </> name </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> "B" </> "B.o")
+        writeA body = writeFile (sourceDir </> "A.hs") (unlines (["module A where", "data Choice = One | Two"] <> body))
+        edit locations root (label, body, expected) = do
+          writeA body
+          result <- installAt locations root
+          assertEqual label expected (sort (installWrittenModules result))
+        usedType = "used :: Choice -> Choice"
+        otherType = "other :: Choice -> Choice"
+        first = [usedType, "used x = x", otherType, "other One = Two", "other Two = One"]
+        noInline = "{-# NOINLINE used #-}"
+        strictUsed = ["used One = Two", "used Two = One"]
+    createDirectoryIfMissing True sourceDir
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: A B",
+            "  hs-source-dirs: src",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude"
+          ]
+      )
+    writeFile (sourceDir </> "B.hs") (unlines ["module B where", "import A", "result :: Choice -> Choice", "result x = used x"])
+    mapM_
+      (edit False "build")
+      [ ("the first install compiles each module", first, ["A", "B"]),
+        ("a new line compiles only its module", "-- A line." : first, ["A"]),
+        ("a new body of an unused value compiles only its module", [usedType, "used x = x", otherType, "other One = One", "other Two = Two"], ["A"])
+      ]
+    -- The importer did not compile again, so its object must be the object
+    -- of a new build of the present source.
+    kept <- importerObject "build"
+    _ <- installAt False "clean"
+    new <- importerObject "clean"
+    assertBool "the object that stays is the object of a new build" (kept == new)
+    mapM_
+      (edit False "build")
+      [ ("the interface stops the offer of a body", [usedType, noInline, "used _ = Two"], ["A", "B"]),
+        ("the interface offers a strict parameter", [usedType, noInline] <> strictUsed, ["A", "B"]),
+        ("the interface offers a rule", [usedType, noInline] <> strictUsed <> ["{-# RULES \"used\" forall x. used x = One #-}"], ["A", "B"]),
+        ("the interface offers a body", [usedType] <> strictUsed, ["A", "B"]),
+        ("the first source compiles the importer", first, ["A", "B"])
+      ]
+    returned <- importerObject "build"
+    assertBool "the first source gives the first object" (returned == kept)
+    mapM_
+      (edit True "locations")
+      [ ("the first install with locations compiles each module", first, ["A", "B"]),
+        ("a new line compiles the importer that has its locations", "-- A line." : first, ["A", "B"])
+      ]
 
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read

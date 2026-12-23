@@ -1,0 +1,80 @@
+---
+extensions: []
+modules:
+- |
+  module Test (Step (..), Box (..)) where
+
+  data Box = Box Box
+
+  class Step a where
+    step :: a -> a
+    twice :: a -> a
+
+  instance Step Box where
+    step (Box x) = x
+    twice (Box x) = step (step x)
+passes:
+- worker-wrapper
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tBox :: sType {
+    pub 1.cBox :: tBox → tBox
+  }
+
+  pub type 1.t$Dict$Step (a : sType) :: sType {
+    pub 1.c$Dict$Step :: ∀(a : sType). (a → a) → (a → a) → t$Dict$Step a
+  }
+
+  pub val 1.vstep :: ∀(a : sType). t$Dict$Step a → a → a
+    = Λ(a : sType). λ($dStep : t$Dict$Step a).
+      let! c$Dict$Step ($cstep : a → a) (unused $ctwice : a → a) = $dStep;
+      $cstep
+
+  pub val 1.vtwice :: ∀(a : sType). t$Dict$Step a → a → a
+    = Λ(a : sType). λ($dStep : t$Dict$Step a).
+      let! c$Dict$Step (unused $cstep : a → a) ($ctwice : a → a) = $dStep;
+      $ctwice
+
+  pub val 1.v$fStepBox :: t$Dict$Step tBox
+    = c$Dict$Step @tBox v$fStepBox$cstep v$fStepBox$ctwice
+
+  val 1.v$fStepBox$cstep inline :: tBox → tBox
+    = λ(x : tBox).
+      let! cBox (x{1} : tBox) = x;
+      v$w$fStepBox$cstep x{1}
+
+  val 1.v$w$fStepBox$cstep :: tBox → tBox
+    = λ(x : tBox).
+      let x{1} : tBox =
+        cBox x;
+      let! cBox (x{2} : tBox) = x{1};
+      x{2}
+
+  val 1.v$fStepBox$ctwice inline :: tBox → tBox
+    = λ(x : tBox).
+      let! cBox (x{1} : tBox) = x;
+      v$w$fStepBox$ctwice x{1}
+
+  val 1.v$w$fStepBox$ctwice :: tBox → tBox
+    = λ(x : tBox).
+      let x{1} : tBox =
+        cBox x;
+      let! cBox (x{2} : tBox) = x{1};
+      vstep @tBox v$fStepBox (vstep @tBox v$fStepBox x{2})
+status: pass
+reason: A dictionary holds its methods in its fields and does not call them. The field keeps the name of a method that splits. A copy of the wrapper in the field is a lambda that can name the dictionary, and the dictionary is then not a known value.
