@@ -263,6 +263,7 @@ library
     GHC.IO.Handle.Lock.Descriptor
     GHC.IO.Runtime
     GHC.IO.Runtime.Open
+    GHC.Internal.Arr
     GHC.Internal.ArrayArray
     GHC.Internal.Base
     GHC.Internal.Bits
@@ -286,6 +287,7 @@ library
     GHC.Internal.Control.Monad.Zip
     GHC.Internal.Data.Bits
     GHC.Internal.Data.Bool
+    GHC.Internal.Data.Char
     GHC.Internal.Data.Either
     GHC.Internal.Data.Foldable
     GHC.Internal.Data.Function
@@ -300,6 +302,7 @@ library
     GHC.Internal.Data.Monoid
     GHC.Internal.Data.NonEmpty
     GHC.Internal.Data.OldList
+    GHC.Internal.Data.Ord
     GHC.Internal.Data.Proxy
     GHC.Internal.Data.STRef
     GHC.Internal.Data.Semigroup.Internal
@@ -308,6 +311,7 @@ library
     GHC.Internal.Data.Type.Coercion
     GHC.Internal.Data.Type.Ord
     GHC.Internal.Data.Unique
+    GHC.Internal.Data.Version
     GHC.Internal.Data.Void
     GHC.Internal.Debug.Trace
     GHC.Internal.Enum
@@ -372,10 +376,12 @@ library
     GHC.Internal.IO.Throw
     GHC.Internal.IO.Types
     GHC.Internal.IO.Unsafe
+    GHC.Internal.IOArray
     GHC.Internal.IORef
     GHC.Internal.InfoProv
     GHC.Internal.Int
     GHC.Internal.Integer
+    GHC.Internal.Ix
     GHC.Internal.List
     GHC.Internal.MVar
     GHC.Internal.Num
@@ -383,8 +389,10 @@ library
     GHC.Internal.OverloadedLabels
     GHC.Internal.Ptr
     GHC.Internal.Read
+    GHC.Internal.Read.Lex
     GHC.Internal.Real
     GHC.Internal.Records
+    GHC.Internal.ResponseFile
     GHC.Internal.ST
     GHC.Internal.STRef
     GHC.Internal.Show
@@ -404,11 +412,15 @@ library
     GHC.Internal.System.Posix.Internals
     GHC.Internal.System.Posix.Internals.Types
     GHC.Internal.System.Posix.Types
+    GHC.Internal.Text.ParserCombinators.ReadP
+    GHC.Internal.Text.ParserCombinators.ReadPrec
     GHC.Internal.Text.Read
+    GHC.Internal.Text.Read.Lex
     GHC.Internal.Text.Show
     GHC.Internal.Traversable
     GHC.Internal.Type.Reflection.Unsafe
     GHC.Internal.TypeError
+    GHC.Internal.Unicode
     GHC.Internal.Unsafe.Coerce
     GHC.Internal.Utf8
     GHC.Internal.Weak
