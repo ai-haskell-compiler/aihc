@@ -289,8 +289,16 @@ inlineProgramWith primPackage config offers unfoldings program =
           )
       -- Only a pass that takes offered bodies can bring a new name.
       complete
-        | policyOfferedBodies (inlinePolicy config) = completeProgram offers
+        | policyOfferedBodies (inlinePolicy config) = completeProgram offers changed
         | otherwise = id
+      -- The program has an import for each name of its own declarations.
+      -- Thus only a body that is not the body of the program can bring a
+      -- name. The passes keep the object of a body that does not change.
+      changed decl =
+        case decl of
+          DeclVal declaration
+            | Just before <- Map.lookup (valName declaration) (inDecls final) -> not (sameObject (valBody before) (valBody declaration))
+          _ -> False
       report =
         InlineReport
           { reportInlinedSites = inSites final,
@@ -1031,8 +1039,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                             Simpl
                               { spEnv = if takesOffers then inOfferEnv st else inEnv st,
                                 spInline = candidates,
-                                spLocals = Map.empty,
-                                spLocalUsers = MonoidMap.empty,
+                                spLocals = emptyScoped,
                                 spLocalArities = Map.empty,
                                 spLocalPartials = Map.empty,
                                 spLocalDictionaries = Map.empty,
@@ -1043,15 +1050,14 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                                 spEarlyMoves = True,
                                 spCredit = credit,
                                 spInside = False,
-                                spCredits = snd (callArityAnalysis credit False body),
+                                spCredits = localCredits credit body,
                                 spSpeculative = False,
                                 spLazyField = False,
                                 spCaseContext = Nothing,
                                 spWeight = 1,
                                 spTailCost = 0,
                                 spInScrutinee = False,
-                                spLocalCandidates = Map.empty,
-                                spCandidateUsers = MonoidMap.empty,
+                                spLocalCandidates = emptyScoped,
                                 spFacts = emptyFacts,
                                 spEscapes = True,
                                 spOfferSites = takesOffers,

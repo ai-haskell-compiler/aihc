@@ -3,30 +3,56 @@ expected: |-
 
   pub constructor 1.Box [IntRep]
 
-  pub global 1.pick = (P1.$pick$p_p$p/2)
+  primitive +# :: IntRep/2
+
+  pub global 1.pick = (P1.$pick/1)
+
+  pub global 1.work = (P1.$work$p$p/1)
 
   pub global 1.unit = (C1.Box (1 :: IntRep))
 
-  pub 1.$pick$p_p$p (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
-    eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+  1.$pick_closure (shared :: BoxedRep Lifted) (_pat :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (shared :: BoxedRep Lifted)
+
+  1.$pick (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    shared :: BoxedRep Lifted <-
+      store (F1.$work$p$p (x :: BoxedRep Lifted))
+    store (P1.$pick_closure/1 (shared :: BoxedRep Lifted))
+
+  pub 1.$pick$p_p$p (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    apply @(BoxedRep Lifted) global-ref 1.pick (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted)
+
+  pub 1.$work$p$p (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case_value :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+    n :: IntRep <-
+      fetch (C1.Box) (case_value :: BoxedRep Lifted)
+    argument :: IntRep <-
+      primitive-call @IntRep +# (n :: IntRep) (1 :: IntRep)
+    store (C1.Box (argument :: IntRep))
   scope 1 = "" Dependency
 
   scope 2 = "" Target
 
-  extern 1.$pick$p_p$p [BoxedRep Lifted, BoxedRep Lifted] -> BoxedRep Lifted for 1.pick
-
   pub global 2.partialInBody = (P2.$partialInBody/1)
 
-  pub global 2.partialAtTop = (P1.$pick$p_p$p/1 global-ref 1.unit)
+  pub global 2.partialAtTop = (F2.$partialInBody_pick_partial global-ref 1.unit)
+
+  2.$partialInBody_pick_partial (argument :: BoxedRep Lifted) -> BoxedRep Lifted =
+    function_whnf :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) global-ref 1.pick
+    apply @(BoxedRep Lifted) (function_whnf :: BoxedRep Lifted) (argument :: BoxedRep Lifted)
 
   2.$partialInBody (x :: BoxedRep Lifted) -> BoxedRep Lifted =
-    store (P1.$pick$p_p$p/1 (x :: BoxedRep Lifted))
+    call @(BoxedRep Lifted) 2.$partialInBody_pick_partial (x :: BoxedRep Lifted)
 
   pub 2.$partialInBody$p_p$p (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted) -> BoxedRep Lifted =
     apply @(BoxedRep Lifted) global-ref 2.partialInBody (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted)
 
   pub 2.$partialAtTop$p$p (argument :: BoxedRep Lifted) -> BoxedRep Lifted =
-    apply @(BoxedRep Lifted) global-ref 2.partialAtTop (argument :: BoxedRep Lifted)
+    function_whnf :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) global-ref 2.partialAtTop
+    apply @(BoxedRep Lifted) (function_whnf :: BoxedRep Lifted) (argument :: BoxedRep Lifted)
 extensions:
 - MagicHash
 modules:
@@ -35,7 +61,9 @@ modules:
   import GHC.Prim
   data Box = Box Int#
   pick :: Box -> Box -> Box
-  pick first _ = first
+  pick first = let shared = work first in \_ -> shared
+  work :: Box -> Box
+  work (Box n) = Box (n +# 1#)
   unit :: Box
   unit = Box 1#
 - |
@@ -46,5 +74,5 @@ modules:
   partialInBody value = pick value
   partialAtTop :: Box -> Box
   partialAtTop = pick unit
-reason: an imported function with too few arguments becomes a closure of its public entry, with no eval and no apply
+reason: The arity of the public entry of an imported function comes from its type. The code of 'pick' does work between its two arguments. Thus an application to one argument calls a function that evaluates and applies 'pick', and all calls of the result share the work. The two applications share that function. A closure of the public entry does the work in each call.
 status: pass
