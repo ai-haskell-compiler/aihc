@@ -1796,8 +1796,8 @@ unifyZonkedKindsAt sp expected' actual' =
       if leftTracked && not rightTracked
         then bindKindMetaAt sp right expected'
         else bindKindMetaAt sp left actual'
-    (TcMetaTv unique, kind) -> kindInScopeOf unique kind >>= bindKindMetaAt sp unique
-    (kind, TcMetaTv unique) -> kindInScopeOf unique kind >>= bindKindMetaAt sp unique
+    (TcMetaTv unique, kind) -> bindToKind unique kind
+    (kind, TcMetaTv unique) -> bindToKind unique kind
     (TcTyVar left, TcTyVar right)
       | left == right -> pure ()
     (TcTyVar {}, _) -> refineOr (if isConcreteRuntimeRep actual' then pure () else differentForms)
@@ -1849,6 +1849,21 @@ unifyZonkedKindsAt sp expected' actual' =
       if refinedExpected /= expected' || refinedActual /= actual'
         then unifyZonkedKindsAt sp refinedExpected refinedActual
         else otherwiseAction
+    -- The solution of a meta variable of the kind @TYPE r@ gives an open
+    -- @r@. With @data Atom d (k :: TYPE r)@ and the constructor @App ::
+    -- Atom d (k1 -> k2) -> Atom d k1 -> Atom d k2@, a use of @'App@ at @k2
+    -- := Type@ has the kind argument @r := LiftedRep@. No visible argument
+    -- gives it, and an equation that matches the kind arguments needs it.
+    bindToKind unique kind = do
+      kindInScopeOf unique kind >>= bindKindMetaAt sp unique
+      metaKind <- readMetaTvKind unique >>= zonkKind
+      case metaKind of
+        KTYPE (TcMetaTv {}) -> tcTypeKind kind >>= zonkKind >>= unifyRepresentation metaKind
+        _ -> pure ()
+    unifyRepresentation metaKind solutionKind =
+      case (metaKind, solutionKind) of
+        (KTYPE open, KTYPE representation) -> unifyKindsAt sp open representation
+        _ -> pure ()
     -- A meta variable of an outer scope cannot have a variable of an inner
     -- scope in its solution. The given equalities can rewrite such a
     -- variable to one of the outer scope.
