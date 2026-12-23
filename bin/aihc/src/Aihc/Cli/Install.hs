@@ -318,7 +318,8 @@ import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.Traverse qualified as RWalk
 import Aihc.Resolve.Types (exactTerm, exactType)
 import Aihc.Tc
-  ( ClassInfo (..),
+  ( CompleteSet (..),
+    ClassInfo (..),
     termKeysNamed,
     DataConInfo (..),
     DataFamilyInstanceInfo (..),
@@ -329,6 +330,7 @@ import Aihc.Tc
     ModuleOrigin,
     TcDiagnostic (..),
     TcErrorKind (..),
+    TcConfig (tcConfigCoverage),
     TcInterface (..),
     TcKinds,
     TcSeverity (..),
@@ -6055,7 +6057,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   checked =
                     either
                       (const ([], emptyTcInterface))
-                      (typecheckModuleSccWithFacts (primTcConfig primIdentity) (factEnvWithBoots bootFacts factsBelow))
+                      (typecheckModuleSccWithFacts (primTcConfig primIdentity) {tcConfigCoverage = taskWarnings context} (factEnvWithBoots bootFacts factsBelow))
                       resolved
                   -- An error in an imported boot file stops the unit. The unit of
                   -- the real module is above this unit, thus no other unit
@@ -6880,6 +6882,7 @@ selectInstanceProviders complete providers
           { tcInterfaceInstanceMap = Map.filter ((`Set.member` providers) . first PackageId . iiDictOrigin) (tcInterfaceInstanceMap complete),
             tcInterfaceDataFamilyInstanceMap = Map.filter ((`Set.member` providers) . tyConOrigin . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstanceMap complete),
             tcInterfaceTypeFamilyInstanceMap = Map.filter ((`Set.member` providers) . tfiiOrigin) (tcInterfaceTypeFamilyInstanceMap complete),
+            tcInterfaceCompleteSets = Set.filter ((`Set.member` providers) . completeSetOrigin) (tcInterfaceCompleteSets complete),
             tcInterfaceUniqueBound = tcInterfaceUniqueBound complete
           }
   where
@@ -8898,7 +8901,8 @@ moduleTypeInterface kinds supportTerms exports package interface = go
             tcInterfaceDataFamilyInstanceMap = Map.filter visibleDataFamilyInstance (tcInterfaceDataFamilyInstanceMap interface),
             tcInterfaceTypeFamilyInstanceMap = Map.filter visibleTypeFamilyInstance (tcInterfaceTypeFamilyInstanceMap interface),
             tcInterfacePatSynMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfacePatSynMap interface),
-            tcInterfaceForeignImportMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfaceForeignImportMap interface)
+            tcInterfaceForeignImportMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfaceForeignImportMap interface),
+            tcInterfaceCompleteSets = Set.filter ((== (packageId package, name)) . completeSetOrigin) (tcInterfaceCompleteSets interface)
           }
       where
         name = sourceModuleName source
@@ -9140,4 +9144,4 @@ stableHash :: [BS.ByteString] -> String
 stableHash = hashChunks
 
 packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-74"
+packageArtifactFormatVersion = "aihc-artifacts-76"

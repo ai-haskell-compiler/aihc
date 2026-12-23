@@ -46,7 +46,7 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Exports, ModuleKey (..), Package (..), PackageId (..))
-import Aihc.Tc (DataFamilyInstanceInfo (..), InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface, TypeFamilyInstanceInfo (..), mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
+import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
 import Control.DeepSeq (NFData (..), force)
 import Control.Exception (evaluate)
@@ -201,14 +201,15 @@ data ModuleProvider = ModuleProvider
     providerInterfaceParts :: FilePath -> IO (Maybe InterfacePartIndex) -> IO (Maybe InterfacePartIndex)
   }
 
--- | The modules that declare an instance or a family instance of an
--- interface.
+-- | The modules that declare an instance, a family instance or a
+-- @COMPLETE@ pragma of an interface.
 interfaceInstanceProviders :: TcInterface -> Set InstanceProvider
 interfaceInstanceProviders interface =
   Set.fromList
     ( map (first PackageId . iiDictOrigin) (tcInterfaceInstances interface)
         <> map (tyConOrigin . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstances interface)
         <> map tfiiOrigin (tcInterfaceTypeFamilyInstances interface)
+        <> map completeSetOrigin (Set.toList (tcInterfaceCompleteSets interface))
     )
   where
     first transform (left, right) = (transform left, right)

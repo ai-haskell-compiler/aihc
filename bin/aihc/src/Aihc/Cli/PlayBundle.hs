@@ -290,6 +290,9 @@ loadBundle bytes =
                 tcInterfaceTypeFamilyInstanceMap = byKey tcInterfaceTypeFamilyInstanceMap (indexTypeFamilyInstances index),
                 tcInterfacePatSynMap = byKey tcInterfacePatSynMap (indexPatSyns index),
                 tcInterfaceForeignImportMap = byKey tcInterfaceForeignImportMap (indexForeignImports index),
+                -- Only the check of incomplete patterns reads these facts, and
+                -- the playground does not run it.
+                tcInterfaceCompleteSets = Set.empty,
                 tcInterfaceUniqueBound = headerUniqueBound header
               }
           facts =

@@ -64,6 +64,10 @@ library
     Aihc.Tc.Zonk
 
   other-modules:
+    Aihc.Tc.Coverage
+    Aihc.Tc.Coverage.Match
+    Aihc.Tc.Coverage.Model
+    Aihc.Tc.Coverage.Types
     Aihc.Tc.Deriving
     Aihc.Tc.Deriving.Cast
     Aihc.Tc.Deriving.Coerce

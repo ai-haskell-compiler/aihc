@@ -154,6 +154,7 @@ flagGroup flag = fromMaybe GroupDefault (lookup flag groups)
         ("duplicate-exports", GroupDefault),
         ("missing-methods", GroupDefault),
         ("operator-whitespace-ext-conflict", GroupDefault),
+        ("incomplete-patterns", GroupAll),
         ("missing-signatures", GroupAll),
         ("name-shadowing", GroupAll),
         ("unused-imports", GroupAll),

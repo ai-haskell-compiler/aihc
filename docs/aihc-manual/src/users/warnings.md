@@ -87,6 +87,7 @@ AIHC gives these warnings at this time.
 | `deriving-defaults` | `default` | A `deriving` clause of a `newtype` has no strategy, and `DeriveAnyClass` and `GeneralizedNewtypeDeriving` are on at the same time. |
 | `duplicate-exports` | `default` | Two items of an export list export the same entity. Two `module` items that export the same entity give no warning. |
 | `missing-methods` | `default` | An instance declaration does not define a class method that has no default. |
+| `incomplete-patterns` | `all` | A value exists that no clause of a match accepts. See [Incomplete patterns](#incomplete-patterns). |
 | `missing-signatures` | `all` | A top-level binding has no type signature. The message gives the type that AIHC infers. |
 | `name-shadowing` | `all` | A local binder has the same name as a local binder, a top-level binding, or an unqualified import that is in scope. |
 | `unused-imports` | `all` | An import, or an item of an import list, gives no entity that the module uses or exports. |
@@ -107,6 +108,33 @@ Thus two bindings that only use each other are both unused.
 If two imports give the same entity, AIHC uses both imports.
 Thus AIHC gives `unused-imports` only for an import that gives no used entity.
 GHC can give a warning for one of the two imports.
+
+## Incomplete patterns
+
+The flag `incomplete-patterns` controls the check of these matches:
+
+- The equations of a function, and the clauses of `case`, `\case`, and `\cases`.
+- The guards of an equation, a clause, or a pattern binding.
+- The guards of a multi-way `if`.
+
+The message gives a maximum of four examples of values that no clause accepts.
+AIHC uses the location that GHC uses.
+
+As GHC does, the check uses these facts:
+
+- The type of the matched value. For example, some constructors of a GADT are not possible for a type.
+- The clauses of the matches around a match. An inner match does not have to repeat an outer clause.
+- The strict fields of a constructor, and the types that have no value.
+- The `COMPLETE` pragmas of the module and of each module that it imports, directly or indirectly.
+
+AIHC gives a warning only if it is sure that the value is possible.
+Thus these limits can hide a warning, but they cannot cause a false warning:
+
+- The check follows a maximum of 30 different cases for each match. GHC has the same default limit.
+- If AIHC cannot decide if a constructor is possible for a type, it gives no warning for that constructor.
+  For example, this occurs for a type family that AIHC cannot reduce.
+- The flags `-Wincomplete-uni-patterns` and `-Woverlapping-patterns` of GHC have no effect at this time.
+  Thus AIHC gives no warning for the pattern of a lambda expression or of a pattern binding.
 
 ## Warnings and the build cache
 
