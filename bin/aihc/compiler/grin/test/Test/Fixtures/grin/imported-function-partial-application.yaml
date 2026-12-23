@@ -36,20 +36,18 @@ expected: |-
 
   pub global 2.partialInBody = (P2.$partialInBody/1)
 
-  pub global 2.partialAtTop = (F2.$partialAtTop_thunk)
+  pub global 2.partialAtTop = (F2.$partialInBody_pick_partial global-ref 1.unit)
 
-  2.$partialInBody (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+  2.$partialInBody_pick_partial (argument :: BoxedRep Lifted) -> BoxedRep Lifted =
     function_whnf :: BoxedRep Lifted <-
       eval @(BoxedRep Lifted) global-ref 1.pick
-    apply @(BoxedRep Lifted) (function_whnf :: BoxedRep Lifted) (x :: BoxedRep Lifted)
+    apply @(BoxedRep Lifted) (function_whnf :: BoxedRep Lifted) (argument :: BoxedRep Lifted)
+
+  2.$partialInBody (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    call @(BoxedRep Lifted) 2.$partialInBody_pick_partial (x :: BoxedRep Lifted)
 
   pub 2.$partialInBody$p_p$p (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted) -> BoxedRep Lifted =
     apply @(BoxedRep Lifted) global-ref 2.partialInBody (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted)
-
-  2.$partialAtTop_thunk -> BoxedRep Lifted =
-    function_whnf :: BoxedRep Lifted <-
-      eval @(BoxedRep Lifted) global-ref 1.pick
-    apply @(BoxedRep Lifted) (function_whnf :: BoxedRep Lifted) global-ref 1.unit
 
   pub 2.$partialAtTop$p$p (argument :: BoxedRep Lifted) -> BoxedRep Lifted =
     function_whnf :: BoxedRep Lifted <-
@@ -76,5 +74,5 @@ modules:
   partialInBody value = pick value
   partialAtTop :: Box -> Box
   partialAtTop = pick unit
-reason: The arity of the public entry of an imported function comes from its type. The code of 'pick' does work between its two arguments. Thus an application to one argument evaluates and applies the function, and all calls of the result share the work. A closure of the public entry does the work in each call.
+reason: The arity of the public entry of an imported function comes from its type. The code of 'pick' does work between its two arguments. Thus an application to one argument calls a function that evaluates and applies 'pick', and all calls of the result share the work. The two applications share that function. A closure of the public entry does the work in each call.
 status: pass
