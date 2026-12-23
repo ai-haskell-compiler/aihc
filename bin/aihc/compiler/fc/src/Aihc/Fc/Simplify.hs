@@ -7888,11 +7888,16 @@ isLiteralConstructor expr =
 -- an action of a @StateT@ over @ST@ that each branch runs.
 --
 -- A lazy argument gets a lazy let, which builds the thunk that the
--- partial application built. The partial application computes an
--- unlifted argument when it is built, and the let computes it at the
--- same point, so a primitive call that reads no state can have a let.
--- 'Nothing' means an argument has no type or is an unlifted value of
--- another form.
+-- partial application built. The let of the partial application is lazy
+-- too, so the program computes an unlifted argument when it evaluates the
+-- binder. An effect can run before that point, or the program can have no
+-- such point. A strict let in front runs at once. Thus only a primitive
+-- call that is safe to run early can have one, see 'safePrimitiveCall'. A
+-- read of memory can not: in @poke p x >> f (indexCharOffAddr# p 0#)@, it
+-- must see the write. The same rule holds for the strict lets around the
+-- application.
+-- 'Nothing' means an argument has no type, or an argument or a let is an
+-- unlifted value of another form.
 bindPartialArguments :: Simpl -> Expr -> SimplM (Maybe ([Bind], Expr))
 bindPartialArguments env expr0 = do
   expr <- freshenExpr expr0
@@ -7900,6 +7905,7 @@ bindPartialArguments env expr0 = do
       (headExpr, args) = collectSpine inner
   bound <- mapM argument args
   pure $ do
+    guard (all movable lets)
     pieces <- sequence bound
     Just (lets <> concatMap fst pieces, rebuildSpine headExpr (map snd pieces))
   where
@@ -7907,13 +7913,15 @@ bindPartialArguments env expr0 = do
       case current of
         ExLet bind inner -> let (lets, rest) = splitLets inner in (bind : lets, rest)
         _ -> ([], current)
+    movable (Bind binder value) =
+      isLiftedBinder (spEnv env) binder || isTrivial value || isJust (safePrimitiveCall (spEnv env) value)
     argument arg =
       case arg of
         Left ty -> pure (Just ([], Left ty))
         Right value
           | isAtomArgument value -> pure (Just ([], Right value))
           | Just ty <- exprType (spEnv env) value,
-            isLiftedType (spEnv env) ty || isJust (unliftedValue Forced (spEnv env) value) -> do
+            isLiftedType (spEnv env) ty || isJust (safePrimitiveCall (spEnv env) value) -> do
               name <- freshLocal (Name "argument" SortValue (OriginLocal (Unique 0)))
               pure (Just ([Bind (Binder name ty) value], Right (ExVar name)))
           | otherwise -> pure Nothing
