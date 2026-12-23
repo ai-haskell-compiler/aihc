@@ -886,7 +886,8 @@ data Model = Model
     -- a thunk, which this model learns only from the report. The raise
     -- then updates the claimed thunk, and a later collection removes it,
     -- so the driver has no object for its name. The generator thus does
-    -- not name these thunks.
+    -- not name these thunks, and 'liveness' does not follow them. The
+    -- replay learns of each claim before the raise, so its set is empty.
     mUnwound :: Set Id,
     mStaticThunks :: [StaticThunk],
     mStaticThunkSrts :: [Maybe Int],
@@ -1684,7 +1685,9 @@ data Item = IHeap Id | IFrame Fid | IStatic Int | ISrt Int
 --
 -- The collector can delete the free variables of a claimed thunk, so what
 -- only they reach is not certainly live. This liveness leaves them out.
--- 'possibleLiveness' keeps them, for the objects that can survive.
+-- 'possibleLiveness' keeps them, for the objects that can survive. In the
+-- same way, a raise can have replaced a thunk in 'mUnwound', and then the
+-- free variables and the table of the thunk are gone.
 liveness :: Model -> Live
 liveness = livenessFrom False False []
 
@@ -1748,9 +1751,14 @@ livenessFrom stacksAreRoots claimedFields extraRoots model = go initial (Live Se
       IHeap identity
         | Set.member identity (liveHeap live) || Set.member identity (liveInds live) -> go rest live seenSrts
         | otherwise -> case Map.lookup identity (mHeap model) of
+            Just object
+              | not claimedFields, Set.member identity (mUnwound model) -> go rest (keep object) seenSrts
             Just (Ind target) -> go (fromValue target <> rest) live {liveInds = Set.insert identity (liveInds live)} seenSrts
             Just object -> go (concatMap fromValue (children identity object) <> fromSrt (objectSrt object) <> rest) live {liveHeap = Set.insert identity (liveHeap live)} seenSrts
             Nothing -> error ("live object " <> show identity <> " is not in the model")
+        where
+          keep Ind {} = live {liveInds = Set.insert identity (liveInds live)}
+          keep _ = live {liveHeap = Set.insert identity (liveHeap live)}
       IFrame fid
         | Set.member fid (liveFrames live) -> go rest live seenSrts
         | otherwise -> case Map.lookup fid (mFrames model) of
@@ -2059,7 +2067,7 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
       where
         step before =
           let after = applyCommand command before
-           in if mFailed after && not (mFailed before) then error ("command " <> show index <> " fails its precondition: " <> renderCommand command) else after
+           in if mFailed after && not (mFailed before) then error ("command " <> show index <> " fails its precondition: " <> renderCommand command) else after {mUnwound = Set.empty}
     collects _ (CReserve _) = True
     collects model command = mustCollect model command || freezesRaise model command || mayCollect model command
     -- A raise that updates a claimed thunk allocates the raise closure. A
