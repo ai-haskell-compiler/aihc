@@ -739,6 +739,15 @@ main = do
   putStrLn $(do
                ClassI (ClassD _ _ [KindedTV classVariable _ _] _ declarations) _ <- reify ''Keeper
                lift (show [(nameBase family, map (\(KindedTV variable _ _) -> variable == classVariable) familyBinders) | OpenTypeFamilyD (TypeFamilyHead family familyBinders _ _) <- declarations]))
+  -- The kinds of an associated family have the name of the class variable,
+  -- in the reify of the class and in the reify of the family. The
+  -- instances of singletons-th substitute for this name.
+  putStrLn $(do
+               ClassI (ClassD _ _ [KindedTV classVariable _ _] _ [OpenTypeFamilyD inClass]) _ <- reify ''Joined
+               FamilyI (OpenTypeFamilyD alone) _ <- reify ''Join
+               let kindsOf (TypeFamilyHead _ binders (KindSig result) _) = result : [kind | KindedTV _ _ kind <- binders]
+                   kindsOf _ = []
+               lift (show (map (map (== VarT classVariable) . kindsOf) [inClass, alone])))
   -- A quote gives kinds as GHC does: a result kind with a star, a
   -- parameter with a kind, an invisible parameter, a visible forall, a
   -- binder with a kind, and a type application.
