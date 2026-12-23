@@ -381,7 +381,9 @@ lowerPartitionable settings =
 -- 'Aihc.Native.Object.mergeImages'.
 lowerModulePartsTo :: (Monad m) => LowerTarget -> ModuleSettings -> GcGrinProgram -> Maybe ([(Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses)], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
 lowerModulePartsTo target settings gcProgram
-  | sum (map weightedSize (unitGroups actions)) < partitionedModuleSize = Nothing
+  -- The test reads only the program. The environment and the actions have a
+  -- cost, and 'lowerModuleTo' makes them again for a small module.
+  | sum (map (grinExprSizeOf . grinFunctionBody) (grinFunctions (gcGrinProgram gcProgram))) < partitionedModuleSize = Nothing
   | otherwise = Just (map runPart ((unitChecks actions <> unitObjects actions <> unitLiterals actions) : splitGroups (unitGroups actions)), runTables)
   where
     options = libraryOptions target settings
