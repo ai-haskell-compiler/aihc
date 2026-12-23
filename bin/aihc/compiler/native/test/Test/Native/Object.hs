@@ -223,9 +223,9 @@ manyAtoms =
         Amd64.amd64Section Amd64.DataSection
       ]
     middle = 20000 :: Int
-    atomName index = Amd64.SymbolName ("atom" <> T.pack (show index))
+    atomName index = "atom" <> T.pack (show index)
     atom index =
-      [ Amd64.Amd64Label (atomName index),
+      [ Amd64.amd64Label (atomName index),
         Amd64.amd64Bytes (if index == middle then "live atom" else "dead atom"),
         Amd64.amd64QuadSymbol undefinedName
       ]
