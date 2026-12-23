@@ -2722,8 +2722,10 @@ compileExpr ctx env expression =
             GrinFetch tag _ -> not (isFrameNode (ctxEnv ctx) (GrinNode tag []))
             _ -> False
       unless onlyReads endReplay
+      -- Only a replay reservation reads the words. The scan reads all the code
+      -- after the reservation, so the other reservations do not do it.
       case value of
-        GrinEnsureHeap {} -> modify' (\state -> state {stateStackWanted = pushedFrameWords (ctxEnv ctx) body})
+        GrinEnsureHeap {} -> modify' (\state -> state {stateStackWanted = if isJust (stateReplay state) then pushedFrameWords (ctxEnv ctx) body else 0})
         _ -> pure ()
       env' <- compileBinding ctx liveEnv vars value
       compileExpr ctx env' body
