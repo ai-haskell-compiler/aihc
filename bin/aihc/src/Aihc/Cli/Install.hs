@@ -1052,6 +1052,10 @@ instance Monoid BackendPhaseTimings where
 
 data PackageTaskContext = PackageTaskContext
   { taskModuleCompileConfig :: !ModuleCompileConfig,
+    -- | 'frontendOptionsKey' and 'backendOptionsKey' of the config. They
+    -- are lazy, and all units of the package share them.
+    taskFrontendOptionsKey :: Text,
+    taskBackendOptionsKey :: Text,
     taskStorePath :: !FilePath,
     taskResolvePackage :: !Package,
     taskPrimIdentity :: !PackageId,
@@ -1752,6 +1756,8 @@ newSessionCompiler reporter options adjust plan language = do
       { sessionCompilerContext =
           PackageTaskContext
             { taskModuleCompileConfig = config,
+              taskFrontendOptionsKey = T.pack (frontendOptionsKey config),
+              taskBackendOptionsKey = T.pack (backendOptionsKey config),
               taskStorePath = outputRoot,
               taskResolvePackage = resolvePackage,
               taskPrimIdentity = primIdentity,
@@ -2645,7 +2651,10 @@ data PackageInputs = PackageInputs
     inputContext :: !HackageCabal.BuildContext,
     -- | The cabal file revision of a Hackage release.
     inputRevision :: !(Maybe Int),
-    inputSources :: ![HackageCabal.FileInfo],
+    -- | Find the source files of the package. The search reads the
+    -- directories of the package, and a package that the store has does
+    -- not need its sources.
+    inputSources :: !(IO [HackageCabal.FileInfo]),
     inputCCompileInfo :: !HackageCabal.CCompileInfo,
     -- | The configure script of a @build-type: Configure@ package.
     inputConfigureScript :: !(Maybe FilePath),
@@ -2668,7 +2677,6 @@ readPackageInputs config plan = do
       cabalFile = planCabalFile plan
       gpd = planDescription plan
   let context = planBuildContext (cabalPlatformForTarget (compileTarget config)) plan
-  files0 <- HackageCabal.collectLibraryFilesIn context gpd root
   configureScript <- case HackageCabal.packageBuildType gpd of
     HackageCabal.Configure -> do
       let script = root </> "configure"
@@ -2678,7 +2686,7 @@ readPackageInputs config plan = do
       pure (Just script)
     _ -> pure Nothing
   cCompileInfo0 <- either (ioError . userError . ((cabalFile <> ": ") <>)) pure (HackageCabal.collectLibraryCCompileInfoIn context gpd root)
-  (files, cCompileInfo, pkgConfigKey) <- applyPkgConfigDepends (reportLog config) (compileTarget config) cabalFile files0 cCompileInfo0
+  (applyToFiles, cCompileInfo, pkgConfigKey) <- applyPkgConfigDepends (reportLog config) (compileTarget config) cabalFile cCompileInfo0
   -- A core library counts as one also when the plan installs it from its
   -- directory, as @aihc install core-libs/aihc-prim@ does.
   sourceDigest <-
@@ -2691,7 +2699,7 @@ readPackageInputs config plan = do
         inputDescription = gpd,
         inputContext = context,
         inputRevision = planRevision plan,
-        inputSources = files,
+        inputSources = applyToFiles <$> HackageCabal.collectLibraryFilesIn context gpd root,
         inputCCompileInfo = cCompileInfo,
         inputConfigureScript = configureScript,
         inputAutogenIncludes = HackageCabal.collectLibraryAutogenIncludesIn context gpd,
@@ -2709,20 +2717,21 @@ readPackageInputs config plan = do
 -- header stops the build with its own error. Cabal also continues when a
 -- flag of the package can turn off the dependency.
 --
--- The third result is for the store key. The flags change what the package
+-- The first result adds the include directories to the sources. The third
+-- result is for the store key. The flags change what the package
 -- compiles and links, so a store entry built without them must not serve a
 -- build that has them. The key is empty when pkg-config does not run, thus
 -- the other packages keep their store keys.
-applyPkgConfigDepends :: (String -> IO ()) -> NativeTarget -> FilePath -> [HackageCabal.FileInfo] -> HackageCabal.CCompileInfo -> IO ([HackageCabal.FileInfo], HackageCabal.CCompileInfo, [Text])
-applyPkgConfigDepends report target cabalFile files cInfo
-  | null packages || not (targetRunsOnHost target) = pure (files, cInfo, [])
+applyPkgConfigDepends :: (String -> IO ()) -> NativeTarget -> FilePath -> HackageCabal.CCompileInfo -> IO ([HackageCabal.FileInfo] -> [HackageCabal.FileInfo], HackageCabal.CCompileInfo, [Text])
+applyPkgConfigDepends report target cabalFile cInfo
+  | null packages || not (targetRunsOnHost target) = pure (id, cInfo, [])
   | otherwise = do
       cflags <- query "--cflags"
       libs <- query "--libs"
       case (cflags, libs) of
         (Right compileFlags, Right linkFlags) -> do
-          let (flaggedFiles, flaggedInfo) = HackageCabal.applyPkgConfigFlags compileFlags linkFlags files cInfo
-          pure (flaggedFiles, flaggedInfo, [pkgConfigKey (Just (compileFlags, linkFlags))])
+          let apply files = HackageCabal.applyPkgConfigFlags compileFlags linkFlags files cInfo
+          pure (fst . apply, snd (apply []), [pkgConfigKey (Just (compileFlags, linkFlags))])
         (Left problem, _) -> warn problem
         (_, Left problem) -> warn problem
   where
@@ -2735,7 +2744,7 @@ applyPkgConfigDepends report target cabalFile files cInfo
         Right (ExitFailure _, _, errors) -> Left (unwords (lines errors))
     warn problem = do
       report (cabalFile <> ": warning: pkg-config gave no flags for " <> unwords packages <> ": " <> problem)
-      pure (files, cInfo, [pkgConfigKey Nothing])
+      pure (id, cInfo, [pkgConfigKey Nothing])
     pkgConfigKey result = T.pack (show (packages, result :: Maybe ([String], [String])))
 
 -- | Prepare an immutable package for the store, unless the store has it.
@@ -3701,6 +3710,8 @@ partitionParsedModules graph shared build dependencies parsed = do
       context =
         PackageTaskContext
           { taskModuleCompileConfig = config,
+            taskFrontendOptionsKey = T.pack (frontendOptionsKey config),
+            taskBackendOptionsKey = T.pack (backendOptionsKey config),
             taskStorePath = moduleBuildOutputRoot build,
             taskResolvePackage = resolvePackage,
             taskPrimIdentity = moduleBuildPrimIdentity build,
@@ -3979,12 +3990,16 @@ storePackageIdentityFrom config dependencyIdentities inputs = do
       -- without code.
       -- So does hsc2hs, which computes its constants with the C compiler of
       -- the target.
-      usesPreprocessor = any (isJust . HackageCabal.fileInfoPreprocessor) (inputSources inputs)
-      usesSysroot = isJust (inputConfigureScript inputs) || usesPreprocessor || not (compileNoCode config || (null (HackageCabal.cCompileSources cInputs) && null (HackageCabal.cCompileCxxSources cInputs) && null (HackageCabal.cCompileAsmSources cInputs)))
+      usesPreprocessor = any (isJust . HackageCabal.fileInfoPreprocessor) <$> inputSources inputs
+      usesSysroot = isJust (inputConfigureScript inputs) || not (compileNoCode config || (null (HackageCabal.cCompileSources cInputs) && null (HackageCabal.cCompileCxxSources cInputs) && null (HackageCabal.cCompileAsmSources cInputs)))
   cSysrootArguments <-
-    if usesSysroot
-      then wasmSysrootIncludeArguments (compileTarget config)
-      else pure []
+    case compileTarget config of
+      Wasm32Wasip3 -> do
+        needed <- if usesSysroot then pure True else usesPreprocessor
+        if needed then wasmSysrootIncludeArguments Wasm32Wasip3 else pure []
+      -- The other targets have no sysroot. Thus the search for the sources
+      -- is not necessary.
+      _ -> pure []
   let fingerprint =
         stableHash
           ( map
@@ -4971,7 +4986,7 @@ runResolveUnit context runtimes runtime = do
             <> scopeInputs
             <> docsInputs
             <> localReexportInputs context
-            <> [("options:frontend", T.pack (frontendOptionsKey config))]
+            <> [("options:frontend", taskFrontendOptionsKey context)]
       resolvePath source = sourceModuleDirectory source </> "resolve.cbor"
       docsPath source = sourceModuleDirectory source </> docArtifactName
       stampPath = storePath </> unitResolveStampPath unit
@@ -5684,7 +5699,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             <> exactInputs
             <> docsInputs
             <> localReexportInputs context
-            <> [ ("options:frontend", T.pack (frontendOptionsKey config)),
+            <> [ ("options:frontend", taskFrontendOptionsKey context),
                  ("options:extensions", T.pack (show (map sourceModuleExtensions sources)))
                ]
       typePath source = sourceModuleDirectory source </> "type.cbor"
@@ -5715,7 +5730,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       checksLater stamp = not settledBelow && not (null (externalFiles stamp))
       withExternalFiles stamp = withCurrentInterfaces context unit stamp (externalFiles stamp)
   let reuseType = do
-        recorded <- reuseTypeUnit config (taskStampRoots context) stampPath inputs
+        recorded <- reuseTypeUnit config (taskBackendOptionsKey context) (taskStampRoots context) stampPath inputs
         case recorded of
           Just stamp | not (checksLater stamp) -> withExternalFiles stamp
           _ -> pure recorded
@@ -6126,8 +6141,8 @@ runDesugarUnit runtime = do
 -- wanted, were built from the same inputs and are still the recorded files.
 -- The caller must also check the files outside the unit that its backend
 -- read, see 'backendStampExternalFiles'.
-reuseTypeUnit :: ModuleCompileConfig -> StampRoots -> FilePath -> [(Text, Text)] -> IO (Maybe UnitStamp)
-reuseTypeUnit config roots stampPath inputs = do
+reuseTypeUnit :: ModuleCompileConfig -> Text -> StampRoots -> FilePath -> [(Text, Text)] -> IO (Maybe UnitStamp)
+reuseTypeUnit config backendOptions roots stampPath inputs = do
   stamp <- readStamp stampPath
   case stamp of
     Just recorded | unitStampInputs recorded == inputs -> do
@@ -6137,7 +6152,7 @@ reuseTypeUnit config roots stampPath inputs = do
           then pure True
           else case unitStampBackend recorded of
             Just backend
-              | backendStampOptions backend == T.pack (backendOptionsKey config) ->
+              | backendStampOptions backend == backendOptions ->
                   filesMatchStamps roots (backendStampFiles backend)
             _ -> pure False
       pure (if frontendCurrent && backendCurrent then Just recorded else Nothing)
@@ -7593,7 +7608,8 @@ withFileLock path action = do
 -- compiles. A @<package>.buildinfo@ the script writes is merged the way
 -- Cabal merges it.
 configurePackage :: FilePath -> Text -> PackageInputs -> Maybe FilePath -> IO ([HackageCabal.FileInfo], HackageCabal.CCompileInfo)
-configurePackage root packageName inputs configured =
+configurePackage root packageName inputs configured = do
+  files <- inputSources inputs
   case configured of
     Nothing -> pure (files, cInfo)
     Just buildDirectory -> do
@@ -7632,7 +7648,6 @@ configurePackage root packageName inputs configured =
             )
       pure (files', cInfo')
   where
-    files = inputSources inputs
     cInfo = inputCCompileInfo inputs
 
 -- | The command that runs a configure script for a target: the shell, since
