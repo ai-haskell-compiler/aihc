@@ -19,7 +19,7 @@ AIHC shows no warnings for this module, because you cannot change it.
 Each warning has a location, the name of its flag, a message, and the source line.
 
 ```text
-src/Demo.hs:13:15: warning: [-Woperator-whitespace-ext-conflict] The prefix operator `$` starts ...
+src/Demo.hs:10:13: warning: [-Wderiving-defaults] ...
 ```
 
 The name in the brackets is the flag that controls the warning.
@@ -87,7 +87,6 @@ AIHC gives these warnings at this time.
 | `deriving-defaults` | `default` | A `deriving` clause of a `newtype` has no strategy, and `DeriveAnyClass` and `GeneralizedNewtypeDeriving` are on at the same time. |
 | `duplicate-exports` | `default` | Two items of an export list export the same entity. Two `module` items that export the same entity give no warning. |
 | `missing-methods` | `default` | An instance declaration does not define a class method that has no default. |
-| `operator-whitespace-ext-conflict` | `default` | A prefix `$x` or `$$x` occurs while `TemplateHaskell` and `TemplateHaskellQuotes` are off, or a prefix `%x` occurs while `LinearTypes` is off. |
 | `missing-signatures` | `all` | A top-level binding has no type signature. The message gives the type that AIHC infers. |
 | `name-shadowing` | `all` | A local binder has the same name as a local binder, a top-level binding, or an unqualified import that is in scope. |
 | `unused-imports` | `all` | An import, or an item of an import list, gives no entity that the module uses or exports. |
@@ -97,6 +96,7 @@ AIHC gives these warnings at this time.
 | No flag | Only `everything` | An `UNPACK` pragma has no effect, or AIHC cannot derive an instance that the code requests. AIHC shows these warnings by default. |
 
 AIHC does not give the other warnings of GHC at this time.
+For example, AIHC does not give `operator-whitespace-ext-conflict`.
 If you give the name of such a flag, AIHC accepts the option, and the option has no effect.
 
 A name that starts with an underscore, such as `_unused`, gives no `unused-*-binds` warning and no `name-shadowing` warning.
