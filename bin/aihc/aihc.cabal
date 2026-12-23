@@ -623,6 +623,7 @@ library package-plan
 
   other-modules:
     Aihc.PackagePlan.EmbeddedCoreLibs
+    Aihc.PackagePlan.Patch
 
   hs-source-dirs: libs/package-plan/src
   build-depends:

@@ -277,7 +277,8 @@ data PlanCommandOptions = PlanCommandOptions
     planCommandUpdatePackages :: ![String],
     planCommandCoreLibs :: !CoreLibsMode,
     planCommandAllowKnownBad :: !Bool,
-    planCommandKeepIncompatible :: !Bool
+    planCommandKeepIncompatible :: !Bool,
+    planCommandPackagePatches :: !Bool
   }
   deriving (Eq, Show)
 
@@ -318,14 +319,16 @@ data PlanOptions = PlanOptions
     planAllowKnownBad :: !Bool,
     -- | Keep a plan with a known incompatibility. Without it, the plan
     -- gets the constraints that correct the incompatibilities.
-    planKeepIncompatible :: !Bool
+    planKeepIncompatible :: !Bool,
+    -- | Apply the patches of aihc to the Hackage releases that have them.
+    planPackagePatches :: !Bool
   }
   deriving (Eq, Show)
 
 -- | Take the lock as it is, or solve and write it. A library caller gets
 -- no project: only the command line looks for @cabal.project@.
 defaultPlanOptions :: PlanOptions
-defaultPlanOptions = PlanOptions [] False False [] ProjectIgnored True False Map.empty Map.empty CoreLibsFlexible False False
+defaultPlanOptions = PlanOptions [] False False [] ProjectIgnored True False Map.empty Map.empty CoreLibsFlexible False False True
 
 -- | Show or collect the shared build cache.
 data CacheOptions = CacheOptions
@@ -784,6 +787,7 @@ planCommandOptionsParser =
     <*> coreLibsOption
     <*> allowKnownBadOption
     <*> keepIncompatibleOption
+    <*> packagePatchesOption
 
 -- | Look for @cabal.project@ from the working directory up, unless an
 -- option names the project file or turns the project off.
@@ -935,6 +939,7 @@ planOptionsParser =
     <*> coreLibsOption
     <*> allowKnownBadOption
     <*> keepIncompatibleOption
+    <*> packagePatchesOption
 
 -- | The @--core-libs@ option of the commands that plan.
 coreLibsOption :: OA.Parser CoreLibsMode
@@ -956,6 +961,15 @@ allowKnownBadOption =
     ( OA.long "unsafe-allow-known-bad-libraries"
         <> OA.help "Accept a plan with a package that has known defects, for example cryptonite. Without this option, such a plan is an error. WARNING: These packages are not maintained or have known bugs"
     )
+
+-- | The @--no-package-patches@ option of the commands that plan.
+packagePatchesOption :: OA.Parser Bool
+packagePatchesOption =
+  not
+    <$> OA.switch
+      ( OA.long "no-package-patches"
+          <> OA.help "Use each Hackage release with no change. Without this option, aihc applies its own patches to the few releases that need the internals of GHC, for example ghc-lib-parser"
+      )
 
 -- | The @--keep-incompatible-constraints@ option of the commands that
 -- plan.

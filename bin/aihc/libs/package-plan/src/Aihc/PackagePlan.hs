@@ -40,6 +40,7 @@ module Aihc.PackagePlan
     coreProviders,
     coreProviderSourcePath,
     coreLibsFilePath,
+    packagePatchesPath,
     coreLibsEmbedded,
     sourceTreeDigest,
     aihcRtsProvider,
@@ -87,12 +88,13 @@ import Aihc.Hackage.Types (PackageSpec (..))
 import Aihc.Hackage.Util qualified as HackageUtil
 import Aihc.PackagePlan.EmbeddedCoreLibs (embeddedCoreLibs)
 import Aihc.PackagePlan.Lock
+import Aihc.PackagePlan.Patch
 import Aihc.PackagePlan.Solver
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
-import Control.Exception (IOException, SomeException, bracket_, displayException, throwIO, try)
-import Control.Monad (forM, forM_, unless, void, when)
+import Control.Exception (IOException, SomeException, bracket_, displayException, onException, throwIO, try)
+import Control.Monad (filterM, forM, forM_, unless, void, when)
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
@@ -101,7 +103,7 @@ import Data.List (intercalate, isPrefixOf, sort, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -110,7 +112,8 @@ import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Numeric (showHex)
 import System.Directory
-  ( XdgDirectory (XdgCache),
+  ( copyFile,
+    XdgDirectory (XdgCache),
     createDirectoryIfMissing,
     doesDirectoryExist,
     doesPathExist,
@@ -122,7 +125,7 @@ import System.Directory
     renameDirectory,
   )
 import System.Environment (lookupEnv)
-import System.FilePath (normalise, takeDirectory, (</>))
+import System.FilePath (normalise, takeDirectory, takeFileName, (</>))
 import System.IO (hClose, openBinaryTempFile)
 import System.IO.Unsafe (unsafePerformIO)
 
@@ -139,6 +142,9 @@ data PackagePlan = PackagePlan
     planOrigin :: !PlanOrigin,
     -- | The cabal file revision of a Hackage release.
     planRevision :: !(Maybe Int),
+    -- | The digest of the original archive and of the patches, when aihc
+    -- changes a Hackage release. See "Aihc.PackagePlan.Patch".
+    planPatchDigest :: !(Maybe String),
     -- | The flags the solver decided. Every other flag takes its default.
     planFlags :: !FlagAssignment,
     -- | Its sub-libraries that other packages of the plan or its selected
@@ -276,6 +282,10 @@ data PlanRequest = PlanRequest
     -- packages and the core libraries, and a package that they do not
     -- provide is a plan error.
     requestHackage :: !(Maybe HackageSource),
+    -- | The directory with the patches for Hackage releases, see
+    -- 'packagePatchesPath'. With 'Nothing', the plan uses each release
+    -- with no change.
+    requestPatches :: !(Maybe FilePath),
     requestPlatform :: !(OS, Arch),
     requestConstraints :: ![Constraint],
     requestCoreLibs :: !CoreLibsMode,
@@ -713,8 +723,6 @@ writeLock request solved solution = forM_ (requestLockFile request) $ \lockPath 
           archiveDigest <- known "archive" lockArchiveDigest archive
           cabalDigest <- known "cabal file" lockCabalDigest (hexDigest . snd <$> cabal)
           pure entry {lockArchiveDigest = archiveDigest, lockCabalDigest = cabalDigest}
-    hexDigest = concatMap hexByte . BS.unpack . SHA256.hash
-    hexByte byte = let digits = showHex byte "" in replicate (2 - length digits) '0' <> digits
 
 -- | Every build tool the plan needs must be one that aihc can supply.
 checkBuildTools :: PlanRequest -> SolverInputs IO -> SolverConfig -> Solution -> IO ()
@@ -994,10 +1002,10 @@ solverInputs request descriptions (Prefetcher prefetchSlots prefetched) localRoo
         CandidateCore path -> (,) 0 . snd <$> describeLocal path
         CandidateHackage -> do
           source <- requireHackage request
-          result <- hackageCabalFile source (unPackageName (candidateName candidate)) (candidateVersion candidate) (candidateRevision candidate)
+          result <- releaseCabalFile request source (unPackageName (candidateName candidate)) (candidateVersion candidate) (candidateRevision candidate)
           case result of
             Left problem -> ioError (userError problem)
-            Right (revision, bytes) ->
+            Right (revision, (_, bytes)) ->
               (,) revision
                 <$> parseDescriptionBytes
                   (unPackageName (candidateName candidate) <> "-" <> showVersion (candidateVersion candidate) <> " from Hackage")
@@ -1051,14 +1059,14 @@ buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution =
               (_, gpd) <- inputsDescription inputs (assignmentCandidate name assignment)
               let dependencyNames = withImplicitPrimDependency name (dependenciesOf name assignment gpd)
               dependencies <- mapM (build built (name : stack)) (sort dependencyNames)
-              (sourcePath, origin) <-
+              (sourcePath, origin, patchDigest) <-
                 case assignmentSource assignment of
-                  CandidateLocal path -> pure (path, PlanLocal)
-                  CandidateCore path -> pure (path, PlanCore)
+                  CandidateLocal path -> pure (path, PlanLocal, Nothing)
+                  CandidateCore path -> pure (path, PlanCore, Nothing)
                   CandidateHackage -> do
                     source <- requireHackage request
-                    path <- hackageDownload source PackageSpec {pkgName = unPackageName name, pkgVersion = showVersion (assignmentVersion assignment)}
-                    pure (path, PlanHackage)
+                    (path, digest) <- releaseSource request source (unPackageName name) (assignmentVersion assignment) (assignmentRevision assignment)
+                    pure (path, PlanHackage, digest)
               cabalFiles <- HackageUtil.findCabalFiles sourcePath
               cabalFile <-
                 case cabalFiles of
@@ -1074,6 +1082,7 @@ buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution =
                         planRevision = case assignmentSource assignment of
                           CandidateHackage -> Just (assignmentRevision assignment)
                           _ -> Nothing,
+                        planPatchDigest = patchDigest,
                         planFlags = assignmentFlags assignment,
                         planSubLibraries = assignmentSubLibraries assignment,
                         planDependencyPlans = dependencies,
@@ -1082,6 +1091,98 @@ buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution =
                       }
               modifyIORef' built (Map.insert name plan)
               pure plan
+
+-- | The Cabal file of a release at a revision, with the revision and the
+-- patch that aihc applied to it. The lock file has the digest of the
+-- original file, so 'writeLock' does not use this function.
+releaseCabalFile :: PlanRequest -> HackageSource -> String -> Version -> Maybe Int -> IO (Either String (Int, (Maybe BS.ByteString, BS.ByteString)))
+releaseCabalFile request source name version wantedRevision = do
+  result <- hackageCabalFile source name version wantedRevision
+  patches <- releasePatches request release
+  case (result, patches) of
+    (Right (revision, bytes), Just directory) -> do
+      found <- releasePatch directory release PatchCabal (hexDigest bytes)
+      pure $ case found of
+        Nothing -> Right (revision, (Nothing, bytes))
+        Just patch ->
+          case applyCabalPatch patch bytes of
+            Left problem -> Left ("The patch of aihc for the Cabal file of " <> release <> " does not apply: " <> problem)
+            Right patched -> Right (revision, (Just patch, patched))
+    _ -> pure (fmap (Nothing,) <$> result)
+  where
+    release = name <> "-" <> showVersion version
+
+-- | The patch directory of the request, if it has patches for the release
+-- @NAME-VERSION@.
+releasePatches :: PlanRequest -> String -> IO (Maybe FilePath)
+releasePatches request release =
+  case requestPatches request of
+    Nothing -> pure Nothing
+    Just directory -> do
+      exists <- hasReleasePatches directory release
+      pure (if exists then Just directory else Nothing)
+
+-- | The source directory of a release, and the digest of its patches. A
+-- release with no patch has the directory of the download. A release with a
+-- patch has a copy of that directory, and the download does not change. The
+-- copy has the patched Cabal file at the revision of the plan. The name of
+-- the copy has the digest of the original archive and of the patches, so a
+-- changed patch gives a new copy.
+releaseSource :: PlanRequest -> HackageSource -> String -> Version -> Int -> IO (FilePath, Maybe String)
+releaseSource request source name version revision = do
+  original <- hackageDownload source spec
+  patches <- releasePatches request release
+  case patches of
+    Nothing -> pure (original, Nothing)
+    Just directory -> do
+      cabal <- releaseCabalFile request source name version (Just revision)
+      (cabalPatch, cabalBytes) <- either failure (pure . snd) cabal
+      archive <- hackageArchiveDigest source spec
+      archiveDigest <- either (failure . ("The patches need the digest of the release archive. " <>)) pure archive
+      sourcePatch <- releasePatch directory release PatchSource archiveDigest
+      -- A new revision of a Cabal file has a new digest, and then the patch
+      -- does not apply. The message explains the build errors that follow.
+      unpatched <- filterM (hasPatchKind directory release) ([PatchCabal | isNothing cabalPatch] <> [PatchSource | isNothing sourcePatch])
+      forM_ unpatched $ \kind ->
+        hackageMessage source $
+          "aihc has a patch for "
+            <> release
+            <> ", but not for "
+            <> case kind of
+              PatchCabal -> "revision " <> show revision <> " of its Cabal file"
+              PatchSource -> "the archive with the SHA-256 digest " <> archiveDigest
+      case catMaybes [cabalPatch, sourcePatch] of
+        [] -> pure (original, Nothing)
+        _ -> do
+          let digest = sourceFilesDigest ([("archive", BS8.pack archiveDigest), ("cabal", cabalBytes)] <> [("source", patch) | Just patch <- [sourcePatch]])
+              copyName = release <> "-" <> take 16 digest
+              root = hackagePatchedRoot source </> copyName
+          publishDirectory root $ \copy -> do
+            hackageMessage source ("Applying the patches of aihc to " <> release)
+            copySourceTree original copy
+            forM_ sourcePatch $ \patch ->
+              applySourcePatch patch copy >>= either (failure . ("A patch does not apply. " <>)) pure
+            forM_ cabalPatch $ \_ -> do
+              cabalFiles <- HackageUtil.findCabalFiles copy
+              case cabalFiles of
+                [] -> failure ("No .cabal file found under " <> copy)
+                files -> BS.writeFile (HackageUtil.chooseBestCabalFile copy files) cabalBytes
+          pure (root, Just digest)
+  where
+    release = name <> "-" <> showVersion version
+    spec = PackageSpec {pkgName = name, pkgVersion = showVersion version}
+    failure :: String -> IO a
+    failure problem = ioError (userError ("Could not patch " <> release <> ": " <> problem))
+
+-- | Copy the files of a source tree. A name that starts with a dot is not a
+-- source, such as the marker of the download cache.
+copySourceTree :: FilePath -> FilePath -> IO ()
+copySourceTree from to = do
+  createDirectoryIfMissing True to
+  names <- filter (not . isPrefixOf ".") <$> listDirectory from
+  forM_ names $ \name -> do
+    directory <- doesDirectoryExist (from </> name)
+    (if directory then copySourceTree else copyFile) (from </> name) (to </> name)
 
 -- | How many releases 'buildPlans' downloads at the same time.
 downloadLimit :: Int
@@ -1325,6 +1426,11 @@ coreLibsFilePath relative = coreLibsPath path path
   where
     path = "core-libs" </> relative
 
+-- | The directory with the patches for Hackage releases. See
+-- "Aihc.PackagePlan.Patch".
+packagePatchesPath :: IO FilePath
+packagePatchesPath = coreLibsFilePath ("aihc-data" </> "patches")
+
 -- | The path under the directory that holds @core-libs@. A development
 -- build finds that directory with the marker, a path that must exist under
 -- it.
@@ -1351,33 +1457,42 @@ coreLibsPath relative marker = do
 -- | Write the core-libs sources of the executable to the cache, unless
 -- they are there, and give the directory that holds @core-libs@. The
 -- directory name is the hash of the sources, so two executables with the
--- same sources share one directory. The files go into a temporary
--- directory first and a rename publishes them, so that a process never
--- sees a part of the files.
+-- same sources share one directory.
 extractEmbeddedCoreLibs :: [(FilePath, BS.ByteString)] -> IO FilePath
 extractEmbeddedCoreLibs files = do
   cacheRoot <- (</> "core-libs") <$> getXdgDirectory XdgCache "aihc"
   let digest = take 16 (sourceFilesDigest files)
       root = cacheRoot </> digest
-  published <- doesDirectoryExist root
-  unless published $ do
-    createDirectoryIfMissing True cacheRoot
-    (temporaryRoot, handle) <- openBinaryTempFile cacheRoot (".tmp-" <> digest <> "-")
-    hClose handle
-    removeFile temporaryRoot
+  publishDirectory root $ \temporaryRoot ->
     forM_ files $ \(relative, bytes) -> do
       let path = temporaryRoot </> "core-libs" </> relative
       createDirectoryIfMissing True (takeDirectory path)
       BS.writeFile path bytes
+  pure root
+
+-- | Make a directory with the action, unless it is there. The name of the
+-- directory identifies its contents. The action writes into a temporary
+-- directory first and a rename publishes it, so that a process never sees a
+-- part of the files.
+publishDirectory :: FilePath -> (FilePath -> IO ()) -> IO ()
+publishDirectory root write = do
+  published <- doesDirectoryExist root
+  unless published $ do
+    let parent = takeDirectory root
+    createDirectoryIfMissing True parent
+    (temporaryRoot, handle) <- openBinaryTempFile parent (".tmp-" <> takeFileName root <> "-")
+    hClose handle
+    removeFile temporaryRoot
+    write temporaryRoot
+      `onException` (doesDirectoryExist temporaryRoot >>= \exists -> when exists (removeDirectoryRecursive temporaryRoot))
     result <- try (renameDirectory temporaryRoot root)
     case result of
       Right () -> pure ()
       Left err -> do
-        -- Another process can publish the same sources first.
+        -- Another process can publish the same directory first.
         removeDirectoryRecursive temporaryRoot
         other <- doesDirectoryExist root
         unless other (throwIO (err :: IOException))
-  pure root
 
 -- | The SHA-256 of each file under a directory, with its path relative to
 -- that directory, in hex. A core library is identified by its sources
