@@ -81,6 +81,7 @@ wall time then has large noise.
 | Number | How to get it | Noise | Use it for |
 | --- | --- | --- | --- |
 | Instructions | `/usr/bin/time -l` | Low, below 1% | The main result of each change |
+| Instructions on Linux | cachegrind without the ticker, see "Instruction counts with cachegrind" | Nearly zero | The main result of each change |
 | Allocated bytes | `AIHC_RTS_STATS=<file>` (JSON) | Nearly zero | Allocation work, and the GC cost that follows from it |
 | GC time and GC count | The same RTS statistics file | Medium | The GC part of the time |
 | GC work of each collection kind | The same RTS statistics file: `gc_copied_gen1_bytes`, `gc_copied_gen2_bytes`, `gc_minor_time_ns`, `gc_gen1_time_ns`, `gc_full_time_ns`, `gc_mark_time_ns`, `gc_sweep_time_ns`, `gc_marked_bytes`, `gc_swept_free_bytes` | Low for bytes, medium for time | The cause of a high GC part: the copy into gen1, the copy into gen2, or the gen2 cycles |
@@ -113,6 +114,78 @@ Obey these rules for each measurement:
 - Do not trust a profile of all functions for small hot functions such as
   `compare`. Confirm with `sample` and with instruction counts.
 - Do not give a number from a GHC-built compiler as the result of a change.
+
+### Instruction counts with cachegrind
+
+Two cachegrind runs of one binary can differ by 1% to 3%. The cause is the
+ticker of the runtime system. The ticker is an OS thread that starts when the
+program forks its second Haskell thread. Every 20 ms of real time, it asks
+for a context switch, and each switch costs instructions. Refer to "Context
+switches" in [multi-threaded-rts-design.md](multi-threaded-rts-design.md).
+
+A program under cachegrind is approximately 50 times slower. Thus, it gets
+many more ticks than a usual run. More load on the machine makes the run
+slower and gives more ticks again.
+
+The table gives the instruction counts of one binary for one input. The
+input is the frontend on `aihc-rts` and `aihc-prim` at `-N1`.
+
+| Ticker | Run 1 | Run 2 | Run 3 |
+| --- | ---: | ---: | ---: |
+| On | 41,598,520,729 | 42,812,782,344 | 42,449,104,274 |
+| Stopped | 41,069,769,722 | 41,068,817,149 | 41,068,789,526 |
+
+The four processes of runs 1 and 2 ran at the same time. The processes of
+run 3 ran one after the other. With the ticker stopped, the largest
+difference is below 0.003%.
+
+The runtime system has no option that stops the ticker. On Linux, use this
+library to stop it. Write the code to `notick.c`:
+
+```c
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <time.h>
+#include <unistd.h>
+
+static int (*real)(const struct timespec *, struct timespec *);
+
+/* The ticker sleeps for exactly 20 ms. Its thread stops here. */
+int nanosleep(const struct timespec *time, struct timespec *rest) {
+  if (time->tv_sec == 0 && time->tv_nsec == 20000000) {
+    for (;;) {
+      pause();
+    }
+  }
+  if (real == NULL) {
+    real = dlsym(RTLD_NEXT, "nanosleep");
+  }
+  return real(time, rest);
+}
+```
+
+Then build the library and count the instructions:
+
+```sh
+gcc -shared -fPIC -O1 notick.c -o notick.so -ldl
+LD_PRELOAD=$PWD/notick.so valgrind --tool=cachegrind \
+  --cachegrind-out-file=/dev/null PROGRAM ARGS +RTS -N1 -RTS
+```
+
+Obey these rules for the library:
+
+- Use it only to count instructions. Do not use it to measure time.
+- Use it only at `-N1`. This option is an exception to "Default RTS options".
+- Do not use it for a program that must have ticks. Without ticks, a long
+  computation can keep other Haskell threads from their work.
+- Do not use it for a program that sleeps for exactly 20 ms. The thread that
+  sleeps then stops.
+- If `AIHC_TICK_NS` changes in the runtime system, change the value in the
+  library.
+- If a count has the ticker, do not use a difference below 3% as a result.
+
+Allocated bytes do not have this problem. Their difference between two runs
+is approximately 0.001%, with the ticker or without it.
 
 ### Use of GHC
 
