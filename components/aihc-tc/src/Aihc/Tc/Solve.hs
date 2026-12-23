@@ -32,7 +32,7 @@ import Aihc.Tc.Solve.Canonicalize
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Dict (DictResult (..), reportUnsolvedDict, solveDict, solveDictWithGivens, splitTypeable)
-import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality)
+import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, rewriteByGivens, solveEquality)
 import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveFunDeps, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyInertSet)
@@ -189,7 +189,7 @@ improveDictionaries inerts = do
   improved <-
     if improvedFunDeps
       then pure True
-      else improveSuperClassEqualities (inertDicts inerts)
+      else improveSuperClassEqualities givens (inertDicts inerts)
   if improved
     then solveLoop (foldr addDict emptyWorkList (inertDicts inerts)) inerts {inertDicts = []}
     else drained inerts
@@ -202,10 +202,34 @@ improveDictionaries inerts = do
 -- @HasSingleIndex '[x] t0@ entails @'[x] ~ '[t0]@, which gives @t0 := x@.
 -- The equalities are for improvement only and carry no evidence. A side
 -- that does not unify leaves every meta variable as it was.
-improveSuperClassEqualities :: [Ct] -> TcM Bool
-improveSuperClassEqualities dictionaries = do
+--
+-- The givens rewrite such an equality, as they rewrite each wanted equality
+-- in GHC. With the class @(B r ~ b) => C b r@ and the given @C (S a) r@, the
+-- wanted @C (S t0) r@ entails @B r ~ S t0@. The given entails @B r ~ S a@.
+-- Thus the equality becomes @S a ~ S t0@, which gives @t0 := a@.
+improveSuperClassEqualities :: [Pred] -> [Ct] -> TcM Bool
+improveSuperClassEqualities givens dictionaries = do
   entailed <- superClassEqualities dictionaries
-  or <$> mapM improveEntailedEquality entailed
+  improved <- or <$> mapM improveEntailedEquality entailed
+  if improved || null entailed || null givens
+    then pure improved
+    else do
+      rewrites <- givenRewrites givens
+      if null rewrites
+        then pure False
+        else or <$> mapM (improveRewritten rewrites) entailed
+  where
+    improveRewritten rewrites predicate =
+      case predicate of
+        EqPred left right -> do
+          left' <- zonkType left
+          right' <- zonkType right
+          rewrittenLeft <- rewriteByGivens rewrites left'
+          rewrittenRight <- rewriteByGivens rewrites right'
+          if sameType left' rewrittenLeft && sameType right' rewrittenRight
+            then pure False
+            else improveEntailedEquality (EqPred rewrittenLeft rewrittenRight)
+        _ -> pure False
 
 -- | Unify the two sides of an equality that a wanted entails. The equality
 -- carries no evidence. A side that does not unify leaves every meta
@@ -653,7 +677,7 @@ improveImplicationWanteds givenPredicates constraints = do
   improved <-
     if improvedFunDeps
       then pure True
-      else improveSuperClassEqualities constraints
+      else improveSuperClassEqualities givenPredicates constraints
   when improved (improveImplicationWanteds givenPredicates constraints)
 
 -- | Retry equalities after argument constraints solve meta variables.
