@@ -1,10 +1,123 @@
-Give the marshaller of each RectangleInt argument. The c2hs of Gtk2Hs uses
-'with' when a hook gives no marshaller. The c2hs from Hackage has no default
-for a structure.
+Make the package work with the c2hs from Hackage. The package expects the c2hs
+of Gtk2Hs, which has these differences:
 
+- It uses 'with' for a Matrix argument or a RectangleInt argument that has no
+  marshaller. The c2hs from Hackage has no default for a structure.
+- It gives a foreign function 'Ptr Cairo' for a pointer newtype. The c2hs from
+  Hackage gives 'Cairo'. The hook 'foreign newtype nocode' gives 'Ptr Cairo',
+  and the source declares the newtype.
+- It always imports Foreign.Ptr. The c2hs from Hackage does not import it for
+  a pointer type of a different module.
+
+--- a/Graphics/Rendering/Cairo/Internal/Drawing/Cairo.chs
++++ b/Graphics/Rendering/Cairo/Internal/Drawing/Cairo.chs
+@@ -39,7 +39,7 @@
+ {#fun set_antialias      as setAntialias     { unCairo `Cairo', cFromEnum `Antialias' } -> `()'#}
+ {#fun get_antialias      as getAntialias     { unCairo `Cairo' } -> `Antialias' cToEnum#}
+ setDash context xs offset = withArrayLen (map (cFloatConv) xs) $ \len ptr ->
+-  {#call set_dash#} context ptr (cIntConv len) (cFloatConv offset)
++  {#call set_dash#} (unCairo context) ptr (cIntConv len) (cFloatConv offset)
+ {#fun set_fill_rule      as setFillRule      { unCairo `Cairo', cFromEnum `FillRule' } -> `()'#}
+ {#fun get_fill_rule      as getFillRule      { unCairo `Cairo' } -> `FillRule' cToEnum#}
+ {#fun set_line_cap       as setLineCap       { unCairo `Cairo', cFromEnum `LineCap' } -> `()'#}
+--- a/Graphics/Rendering/Cairo/Internal/Drawing/Paths.chs
++++ b/Graphics/Rendering/Cairo/Internal/Drawing/Paths.chs
+@@ -23,7 +23,8 @@
+ 
+ {#context lib="cairo" prefix="cairo"#}
+ 
+-{#pointer *path_t as CPath newtype#}
++{#pointer *path_t as CPath foreign newtype nocode#}
++newtype CPath = CPath (Ptr CPath)
+ unPath :: CPath -> Ptr CPath
+ unPath (CPath p) = p
+ 
+@@ -41,7 +42,7 @@
+ textPath c string =
+     withUTFString string $ \string' ->
+     {# call text_path #}
+-        c string'
++        (unCairo c) string'
+ {#fun rel_curve_to      as relCurveTo      { unCairo `Cairo', `Double', `Double', `Double', `Double', `Double', `Double' } -> `()'#}
+ {#fun rel_line_to       as relLineTo       { unCairo `Cairo', `Double', `Double' } -> `()'#}
+ {#fun rel_move_to       as relMoveTo       { unCairo `Cairo', `Double', `Double' } -> `()'#}
+--- a/Graphics/Rendering/Cairo/Internal/Drawing/Patterns.chs
++++ b/Graphics/Rendering/Cairo/Internal/Drawing/Patterns.chs
+@@ -44,7 +44,7 @@
+ {#fun pattern_get_extend            as patternGetExtend           { withPattern* `Pattern' } -> `Extend' cToEnum#}
+ {#fun pattern_set_filter            as patternSetFilter           { withPattern* `Pattern', cFromEnum `Filter' } -> `()'#}
+ {#fun pattern_get_filter            as patternGetFilter           { withPattern* `Pattern' } -> `Filter' cToEnum#}
+-{#fun pattern_set_matrix            as patternSetMatrix           { withPattern* `Pattern', `Matrix' } -> `()'#}
++{#fun pattern_set_matrix            as patternSetMatrix           { withPattern* `Pattern', with* `Matrix' } -> `()'#}
+ {#fun pattern_get_matrix            as patternGetMatrix           { withPattern* `Pattern', alloca- `Matrix' peek*} -> `()'#}
+ 
+ 
+--- a/Graphics/Rendering/Cairo/Internal/Drawing/Text.chs
++++ b/Graphics/Rendering/Cairo/Internal/Drawing/Text.chs
+@@ -26,10 +26,10 @@
+ selectFontFace c string slant weight =
+     withUTFString string $ \string' ->
+     {# call select_font_face #}
+-        c string' (cFromEnum slant) (cFromEnum weight)
++        (unCairo c) string' (cFromEnum slant) (cFromEnum weight)
+ 
+ {#fun set_font_size    as setFontSize    { unCairo `Cairo', `Double' } -> `()'#}
+-{#fun set_font_matrix  as setFontMatrix  { unCairo `Cairo', `Matrix' } -> `()'#}
++{#fun set_font_matrix  as setFontMatrix  { unCairo `Cairo', with* `Matrix' } -> `()'#}
+ {#fun get_font_matrix  as getFontMatrix  { unCairo `Cairo', alloca- `Matrix' peek*} -> `()'#}
+ {#fun set_font_options as setFontOptions { unCairo `Cairo',  withFontOptions* `FontOptions' } -> `()'#}
+ 
+@@ -37,7 +37,7 @@
+ showText c string =
+     withUTFString string $ \string' ->
+     {# call show_text #}
+-        c string'
++        (unCairo c) string'
+ 
+ {#fun font_extents     as fontExtents    { unCairo `Cairo', alloca- `FontExtents' peek* } -> `()'#}
+ 
+@@ -46,6 +46,6 @@
+     withUTFString string $ \string' ->
+     alloca $ \result -> do
+         {# call text_extents #}
+-            c string' result
++            (unCairo c) string' result
+         peek result
+ 
+--- a/Graphics/Rendering/Cairo/Internal/Drawing/Transformations.chs
++++ b/Graphics/Rendering/Cairo/Internal/Drawing/Transformations.chs
+@@ -23,8 +23,8 @@
+ {#fun translate          as translate        { unCairo `Cairo', `Double', `Double' } -> `()'#}
+ {#fun scale              as scale            { unCairo `Cairo', `Double', `Double' } -> `()'#}
+ {#fun rotate             as rotate           { unCairo `Cairo', `Double' } -> `()'#}
+-{#fun transform          as transform        { unCairo `Cairo', `Matrix' } -> `()'#}
+-{#fun set_matrix         as setMatrix        { unCairo `Cairo', `Matrix' } -> `()'#}
++{#fun transform          as transform        { unCairo `Cairo', with* `Matrix' } -> `()'#}
++{#fun set_matrix         as setMatrix        { unCairo `Cairo', with* `Matrix' } -> `()'#}
+ {#fun get_matrix         as getMatrix        { unCairo `Cairo', alloca- `Matrix' peek*} -> `()'#}
+ {#fun identity_matrix    as identityMatrix   { unCairo `Cairo' } -> `()'#}
+ {#fun user_to_device     as userToDevice     { unCairo `Cairo', withFloatConv* `Double' peekFloatConv*, withFloatConv* `Double' peekFloatConv* } -> `()'#}
+--- a/Graphics/Rendering/Cairo/Internal/Fonts/FontOptions.chs
++++ b/Graphics/Rendering/Cairo/Internal/Fonts/FontOptions.chs
+@@ -16,6 +16,7 @@
+ {#import Graphics.Rendering.Cairo.Types#}
+ 
+ import Foreign
++import qualified Foreign.Ptr as C2HSImp
+ import Foreign.C
+ 
+ {#context lib="cairo" prefix="cairo"#}
 --- a/Graphics/Rendering/Cairo/Internal/Region.chs
 +++ b/Graphics/Rendering/Cairo/Internal/Region.chs
-@@ -27,7 +27,7 @@
+@@ -18,6 +18,7 @@
+ {#import Graphics.Rendering.Cairo.Types#}
+ 
+ import Foreign
++import qualified Foreign.Ptr as C2HSImp
+ import Foreign.C
+ 
+ {#context lib="cairo" prefix="cairo"#}
+@@ -27,7 +28,7 @@
          {#call region_create_rectangles#} ptr (fromIntegral n) >>= mkRegion
  
  {#fun region_create                 as regionCreate             {} -> `Region' mkRegion*#}
@@ -13,7 +126,7 @@ for a structure.
  {#fun region_copy                   as regionCopy               { withRegion* `Region' } -> `Region' mkRegion*#}
  {#fun region_destroy                as regionDestroy            { withRegion* `Region' } -> `()'#}
  {#fun region_reference              as regionReference          { withRegion* `Region' } -> `()'#}
-@@ -37,16 +37,16 @@
+@@ -37,16 +38,16 @@
  {#fun region_get_rectangle          as regionGetRectangle       { withRegion* `Region', fromIntegral `Int', alloca- `RectangleInt' peek* } -> `()'#}
  {#fun region_is_empty               as regionIsEmpty            { withRegion* `Region' } -> `Bool' cToBool#}
  {#fun region_contains_point         as regionContainsPoint      { withRegion* `Region', fromIntegral `Int', fromIntegral `Int' } -> `Bool' cToBool#}
@@ -35,3 +148,54 @@ for a structure.
 +{#fun region_xor_rectangle          as regionXorRectangle       { withRegion* `Region', with* `RectangleInt' } -> `Status' cToEnum#}
  
  #endif
+--- a/Graphics/Rendering/Cairo/Internal/Surfaces/Surface.chs
++++ b/Graphics/Rendering/Cairo/Internal/Surfaces/Surface.chs
+@@ -16,6 +16,7 @@
+ {#import Graphics.Rendering.Cairo.Types#}
+ 
+ import Foreign
++import qualified Foreign.Ptr as C2HSImp
+ import Foreign.C
+ 
+ {#context lib="cairo" prefix="cairo"#}
+--- a/Graphics/Rendering/Cairo/Types.chs
++++ b/Graphics/Rendering/Cairo/Types.chs
+@@ -41,7 +41,7 @@
+   , FontOptions(..), withFontOptions, mkFontOptions
+   , Path, PathElement(..)
+ #if CAIRO_CHECK_VERSION(1,10,0)
+-  , RectangleInt(..)
++  , RectangleInt(..), RectangleIntPtr
+   , RegionOverlap(..)
+   , Region(..), withRegion, mkRegion
+ #endif
+@@ -81,7 +81,8 @@
+ type PixelData = Ptr CUChar
+ 
+ -- not visible
+-{#pointer *cairo_t as Cairo newtype#}
++{#pointer *cairo_t as Cairo foreign newtype nocode#}
++newtype Cairo = Cairo (Ptr Cairo)
+ unCairo (Cairo x) = x
+ 
+ -- | The medium to draw on.
+@@ -194,13 +195,16 @@
+ --
+ {#enum line_join_t as LineJoin {underscoreToCase} deriving(Eq,Show)#}
+ 
+-{#pointer *scaled_font_t as ScaledFont newtype#}
++{#pointer *scaled_font_t as ScaledFont foreign newtype nocode#}
++newtype ScaledFont = ScaledFont (Ptr ScaledFont)
+ unScaledFont (ScaledFont x) = x
+ 
+-{#pointer *font_face_t as FontFace newtype#}
++{#pointer *font_face_t as FontFace foreign newtype nocode#}
++newtype FontFace = FontFace (Ptr FontFace)
+ unFontFace (FontFace x) = x
+ 
+-{#pointer *glyph_t as Glyph newtype#}
++{#pointer *glyph_t as Glyph foreign newtype nocode#}
++newtype Glyph = Glyph (Ptr Glyph)
+ unGlyph (Glyph x) = x
+ 
+ {#pointer *text_extents_t as TextExtentsPtr -> TextExtents#}
