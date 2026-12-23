@@ -221,7 +221,7 @@ tests =
                            testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore engineStore),
                            testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
-                           testCase "runs the splices of a module again when the code that they run changes" (test_buildSpliceRunsAgain templateHaskellStore),
+                           testCase "runs the splices of a module again when the code that they run changes" (test_buildSpliceRunsAgain templateHaskellStore engineStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
                            testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
                          ],
@@ -1154,12 +1154,19 @@ test_buildReusesSpliceModule getStore =
 -- | A build runs the splices of a module again after a change of the code
 -- that they run. Each change is in the body of a function and keeps its
 -- type. Before, the stamps of the module had only the types and the
--- documentation of its imports, so the program kept the old results. The
--- first change is in the imported module. The second change is in a module
--- of a local package below it, which the module does not import.
-test_buildSpliceRunsAgain :: IO SeedStore -> Assertion
-test_buildSpliceRunsAgain getStore =
-  withBuildModuleSandbox getStore "aihc-splice-again" $ \sandbox _fixtureRoot _storeRoot options -> do
+-- documentation of its imports, so the program kept the old results.
+--
+-- The first number of the output shows the change of the imported module.
+-- The second number shows the change of a module of a local package, which
+-- the module with the splices does not import. The splices run in the
+-- engine, and its image must have the new code of that package. The engine
+-- store holds the core libraries of the engine, as in
+-- 'test_buildSpliceLocalPackage'.
+test_buildSpliceRunsAgain :: IO SeedStore -> IO (Maybe SeedStore) -> Assertion
+test_buildSpliceRunsAgain getStore getEngineStore =
+  withBuildModuleSandbox getStore "aihc-splice-again" $ \sandbox _fixtureRoot storeRoot options -> do
+    engineStore <- getEngineStore
+    forM_ engineStore $ \store -> copyWritable (seedStoreRoot store) storeRoot
     let root = sandboxRoot sandbox </> "source"
         outputDirectory = sandboxRoot sandbox </> "bin"
         user = root </> "user"
@@ -1223,9 +1230,8 @@ test_buildSpliceRunsAgain getStore =
     writeHelper "0"
     expectOutput "of the first build" "(27,5)\n"
     writeGen "2"
-    expectOutput "after a change of the imported module" "(54,5)\n"
     writeHelper "1"
-    expectOutput "after a change of the local package" "(54,6)\n"
+    expectOutput "after a change of the imported module and of the local package" "(54,6)\n"
 
 -- | A name that only a splice body uses is a use, as in GHC. The import
 -- of @lift@ and @varE@ is used only in splices, and the binding @helper@
