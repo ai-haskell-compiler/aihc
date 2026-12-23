@@ -421,7 +421,7 @@ word8At bytes offset
 
 wordAt :: Int -> ByteString -> Int -> Maybe Word64
 wordAt size bytes offset
-  | offset >= 0 && offset + size <= BS.length bytes =
+  | offset >= 0 && offset <= BS.length bytes - size =
       Just (foldl' (\value index -> value .|. (fromIntegral (BSU.unsafeIndex bytes (offset + index)) `shiftL` (8 * index))) 0 [0 .. size - 1])
   | otherwise = Nothing
 
