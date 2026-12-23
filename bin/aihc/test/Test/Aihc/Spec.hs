@@ -629,6 +629,9 @@ data InstallFixture = InstallFixture
     installFixtureGrin :: [(String, String)],
     installFixtureOptimization :: OptimizationLevel,
     installFixtureInput :: FilePath,
+    -- | Give the input as a relative path from the working directory, as a
+    -- user does with @aihc install .@.
+    installFixtureRelativeInput :: Bool,
     installFixtureImmutable :: Bool,
     installFixtureNoCode :: Bool,
     installFixtureReinstall :: Bool,
@@ -659,6 +662,7 @@ installFixture = D.objectWithExtraKeys $ do
         <*> D.fieldOr "expect-grin" [] (D.list (pair string string))
         <*> D.fieldOr "optimization" O0 (D.int >=> parseOptimization)
         <*> D.fieldOr "input" "." string
+        <*> D.fieldOr "relative-input" False D.bool
         <*> D.fieldOr "immutable" False D.bool
         <*> D.fieldOr "no-code" True D.bool
         <*> D.fieldOr "check-reinstall" False D.bool
@@ -708,8 +712,9 @@ testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name = d
         | otherwise = getPrimStore
   withSandbox getStore ("aihc-" <> name) $ \sandbox -> do
     store <- sandboxStore sandbox "store"
-    let input = if installFixtureInput fixture == "." then directory else directory </> installFixtureInput fixture
-        options =
+    let absoluteInput = if installFixtureInput fixture == "." then directory else directory </> installFixtureInput fixture
+    input <- if installFixtureRelativeInput fixture then relativeToCurrentDirectory absoluteInput else pure absoluteInput
+    let options =
           (InstallOptions input (Just store) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False True False False False Nothing buildHostTarget Nothing defaultPlanOptions)
             { installImmutable = installFixtureImmutable fixture,
               installOptimization = installFixtureOptimization fixture,

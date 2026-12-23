@@ -1178,7 +1178,7 @@ installPlanned reporter options adjust plan = do
 -- | The compile config and the locations of an install of a plan.
 plannedConfig :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> IO (ModuleCompileConfig, InstallLocations)
 plannedConfig reporter options adjust plan = do
-  storeRoot <- maybe defaultStoreRoot pure (installStoreRoot options)
+  storeRoot <- maybe defaultStoreRoot makeAbsolute (installStoreRoot options)
   let target = installTarget options
       targetDirectory = nativeTargetStoreDirectory target
       useColor = progressColor reporter
@@ -1186,7 +1186,9 @@ plannedConfig reporter options adjust plan = do
   let verbose message = when (installVerbose options) (report (ProgressLog message))
       printTimings = if installPrintTimings options then Just (report . ProgressLog) else Nothing
   report (ProgressPlan (planProgressItems [plan]))
-  buildRoot <- maybe (pure (defaultBuildRoot (planSourcePath plan))) pure (installBuildRoot options)
+  -- The build tools run in the package root, so the paths of their outputs
+  -- are absolute. See also 'planSourcePath'.
+  buildRoot <- maybe (pure (defaultBuildRoot (planSourcePath plan))) makeAbsolute (installBuildRoot options)
   levelConfig <- newModuleCompileConfig target (storeRoot </> targetDirectory) (installLto options) (installOptimization options)
   let config =
         adjust
