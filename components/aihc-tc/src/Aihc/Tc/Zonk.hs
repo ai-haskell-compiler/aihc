@@ -22,10 +22,10 @@ where
 import Aihc.Tc.Constraint (EqProvenance (..), TypeTrace (..))
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..))
 import Aihc.Tc.Kind (anyKindNeedsZonkIn, defaultKindMetas, kindMentionsMeta, kindNeedsZonkIn, zonkKind, zonkKinds)
-import Aihc.Tc.Monad (TcDeclarations (..), TcM, TcState (..), getKinds, getTcState, getsDeclarations, largeTypeBudget, largeTypeSize, lookupSettledType, modifyDeclarations, readMetaTv, readMetaTvKind, recordSettledType, writeMetaTv)
+import Aihc.Tc.Monad (TcDeclarations (..), TcM, TcState (..), getKinds, getTcState, getsDeclarations, isLargeType, lookupSettledType, modifyDeclarations, readMetaTv, readMetaTvKind, recordSettledType, writeMetaTv)
 import Aihc.Tc.Tidy (tidyDiagnostic)
 import Aihc.Tc.Types
-import Control.Monad (unless, (>=>))
+import Control.Monad (when, (>=>))
 import Data.IntMap.Strict qualified as IntMap
 import Data.Text qualified as T
 
@@ -57,56 +57,14 @@ zonkType :: TcType -> TcM TcType
 zonkType ty = do
   state <- getTcState
   kinds <- getKinds
-  -- Most types are small, and one walk is sufficient for them. The walk of
-  -- a large type stops early, and the table can then give the result.
-  case walkSmallType kinds state largeTypeSize ty of
-    budget
-      | budget < 0 -> rebuildZonkedType ty
-      | budget > 0 -> pure ty
-    _ -> case lookupSettledType state ty of
-      Just settled -> pure settled
-      Nothing
-        | typeNeedsZonkIn kinds state ty -> rebuildZonkedType ty
-        | otherwise -> do
-            unless (typeMentionsMeta ty) (recordSettledType ty)
-            pure ty
-
--- | Walk a type to find if it needs a zonk, but only while it is small. The
--- number is how many nodes the walk can still visit. The result is:
---
--- * -1 when the type needs a zonk, see 'typeNeedsZonkIn'
--- * 0 when the type is large, see 'isLargeType'
--- * a larger number when the type is small and needs no zonk
---
--- The walk allocates nothing. The kind of a type variable is not a part of
--- the size.
-walkSmallType :: TcKinds -> TcState -> Int -> TcType -> Int
-walkSmallType kinds state budget ty
-  | budget <= 0 = budget
-  | otherwise = case ty of
-      TcArrowTy -> budget - 1
-      TcTyLit {} -> budget - 1
-      TcMetaTv (Unique key)
-        | IntMap.member key (tcsMetaSolutions state) -> -1
-        | otherwise -> budget - 1
-      TcTyVar tv
-        | kindNeedsZonkIn kinds state (tvKind tv) -> -1
-        | otherwise -> budget - 1
-      TcTyConApp _ kindArgs args
-        | anyKindNeedsZonkIn kinds state kindArgs -> -1
-        | otherwise -> walkSmallTypes kinds state (largeTypeBudget (budget - 1) kindArgs) args
-      TcFunTy a b -> walkSmallType kinds state (walkSmallType kinds state (budget - 1) a) b
-      -- The other forms are rare.
-      _
-        | typeNeedsZonkIn kinds state ty -> -1
-        | otherwise -> largeTypeBudget budget [ty]
-
-walkSmallTypes :: TcKinds -> TcState -> Int -> [TcType] -> Int
-walkSmallTypes kinds state budget types
-  | budget <= 0 = budget
-  | otherwise = case types of
-      [] -> budget
-      ty : rest -> walkSmallTypes kinds state (walkSmallType kinds state budget ty) rest
+  let large = isLargeType ty
+  case if large then lookupSettledType state ty else Nothing of
+    Just settled -> pure settled
+    Nothing
+      | typeNeedsZonkIn kinds state ty -> rebuildZonkedType ty
+      | otherwise -> do
+          when (large && not (typeMentionsMeta ty)) (recordSettledType ty)
+          pure ty
 
 -- | Whether 'rebuildZonkedType' would change anything in a type: a solved
 -- meta-variable, a kind that 'zonkKind' rewrites, or an application that
