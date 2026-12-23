@@ -31,7 +31,7 @@ annotated:
   nested o1 o2 = join o1 (join o2 Eq)
   │      │  │    ││        └─ type: (x2 ~ y2) ⇒ Ord (Pr x1 x2) (Pr y1 y2)
   │      │  │    ││        └─ type: Ord x2 y2 → ((x2 ~ y2) ⇒ Ord (Pr x1 x2) (Pr y1 y2)) → Ord (Pr x1 x2) (Pr y1 y2); type-args: x2, y2, Pr x1 x2, Pr y1 y2
-  │      │  │    ││        └─ type: Ord (Pr y1 y2) (Pr y1 y2); type-args: Pr y1 y2, Pr y1 y2; evidence: refl Pr y1 y2
+  │      │  │    ││        └─ type: Ord (Pr x1 x2) (Pr y1 y2); type-args: Pr x1 x2, Pr y1 y2; evidence: sym (Pr given x1 ~ y1 given x2 ~ y2)
   │      │  │    └─ type: Ord x1 y1 → ((x1 ~ y1) ⇒ Ord (Pr x1 x2) (Pr y1 y2)) → Ord (Pr x1 x2) (Pr y1 y2); type-args: x1, y1, Pr x1 x2, Pr y1 y2
   │      │  │    └─ type: (x1 ~ y1) ⇒ Ord (Pr x1 x2) (Pr y1 y2)
   │      │  └─ type: Ord x2 y2
@@ -40,7 +40,7 @@ annotated:
   applied :: Ord x1 y1 -> Ord x2 y2 -> Ord (Pr x1 x2) (Pr y1 y2)
   applied o1 o2 = apply (join o1) (apply (join o2) Eq)
   │       │  │    ││      │         │││      └─ type: Ord x2 y2 → ((x2 ~ y2) ⇒ Ord (Pr x1 x2) (Pr y1 y2)) → Ord (Pr x1 x2) (Pr y1 y2); type-args: x2, y2, Pr x1 x2, Pr y1 y2
-  │       │  │    ││      │         └─ type: Ord (Pr y1 y2) (Pr y1 y2); type-args: Pr y1 y2, Pr y1 y2; evidence: refl Pr y1 y2
+  │       │  │    ││      │         └─ type: Ord (Pr x1 x2) (Pr y1 y2); type-args: Pr x1 x2, Pr y1 y2; evidence: sym (Pr given x1 ~ y1 given x2 ~ y2)
   │       │  │    ││      │         └─ type: (((x2 ~ y2) ⇒ Ord (Pr x1 x2) (Pr y1 y2)) → Ord (Pr x1 x2) (Pr y1 y2)) → ((x2 ~ y2) ⇒ Ord (Pr x1 x2) (Pr y1 y2)) → Ord (Pr x1 x2) (Pr y1 y2); type-args: (x2 ~ y2) ⇒ Ord (Pr x1 x2) (Pr y1 y2), Ord (Pr x1 x2) (Pr y1 y2)
   │       │  │    ││      │         └─ type: (x2 ~ y2) ⇒ Ord (Pr x1 x2) (Pr y1 y2)
   │       │  │    ││      └─ type: Ord x1 y1 → ((x1 ~ y1) ⇒ Ord (Pr x1 x2) (Pr y1 y2)) → Ord (Pr x1 x2) (Pr y1 y2); type-args: x1, y1, Pr x1 x2, Pr y1 y2

@@ -2077,6 +2077,15 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
       else pure False
   let underGivens = not (null predicates) || any isEqualityGiven outerGivens
   givesEquality <- contextGivesEquality predicates
+  -- An argument can be inferred before its expected type is known. Its
+  -- own meta variables are not older than the boundary, and they belong
+  -- to the scope of the argument. Thus they get the level of that scope
+  -- and stay touchable in it.
+  when givesEquality $ do
+    ownTy <- zonkType (TcQualTy (map ctPred (wcSimple argCts)) actualTy)
+    let Unique boundaryKey = boundary
+        own = [meta | meta@(Unique key) <- typeMetaVariables ownTy, key >= boundaryKey]
+    givenEqualityArgumentScope True (adoptMetaLevels own)
   deferred <-
     if unknownGivens
       then pure [(actualTy, expectedBody)]
