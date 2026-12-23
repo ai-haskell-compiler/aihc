@@ -1,0 +1,13 @@
+extensions:
+- RequiredTypeArguments
+modules:
+- |
+  {-# LANGUAGE RequiredTypeArguments #-}
+  module Main where
+  data Box a = Box a
+  box :: forall a -> a -> Box a
+  box t value = Box (value :: t)
+typechecks: [true]
+reason: the variable pattern t binds the visible binder a of the signature.
+  In the equation, the name t is the type variable a.
+status: pass

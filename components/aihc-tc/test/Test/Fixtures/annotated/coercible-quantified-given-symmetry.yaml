@@ -1,0 +1,32 @@
+annotated:
+- |-
+  {-# LANGUAGE QuantifiedConstraints, KindSignatures, RankNTypes, MagicHash #-}
+  module Test where
+  import GHC.Types (Type, Coercible)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  │        └─ type: a → b; type-args: 'BoxedRep 'Lifted, 'BoxedRep 'Lifted, a, b
+  └─ type: ∀ a b. (GHC.Types.Coercible a b) ⇒ a → b
+  newtype Wrap (t :: (Type -> Type) -> Type -> Type) (m :: Type -> Type) (a :: Type) = Wrap (m a)
+          └─ type: ((Type → Type) → Type → Type) → (Type → Type) → Type → Type         └─ type: ∀ t m a. m a → Wrap t m a
+  -- The given has m x on the left. The wanted has it on the right.
+  wrap :: (forall x. Coercible (m x) (t m x)) => t m a -> Wrap t m a
+  wrap = coerce
+  │      └─ type: t m a → Wrap t m a; type-args: t m a, Wrap t m a; evidence: coercible @t m a @Wrap t m a
+  └─ type: ∀ m t a. (∀ x. Coercible (m x) (t m x)) ⇒ t m a → Wrap t m a
+extensions: []
+modules:
+- |
+  {-# LANGUAGE QuantifiedConstraints, KindSignatures, RankNTypes, MagicHash #-}
+  module Test where
+  import GHC.Types (Type, Coercible)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  newtype Wrap (t :: (Type -> Type) -> Type -> Type) (m :: Type -> Type) (a :: Type) = Wrap (m a)
+  -- The given has m x on the left. The wanted has it on the right.
+  wrap :: (forall x. Coercible (m x) (t m x)) => t m a -> Wrap t m a
+  wrap = coerce
+reason: The relation Coercible is symmetric, as in GHC. The newtype Wrap unwraps, and the wanted Coercible (t m a) (m a) is the quantified given in the opposite order. Before the fix, the solver tried the quantified given in one order only, and wrap had an unsolved constraint. Reduced from the deriving via instance of HasSink for the composition of two accessors in capability Capability.Sink.Internal.Strategies.
+status: pass
