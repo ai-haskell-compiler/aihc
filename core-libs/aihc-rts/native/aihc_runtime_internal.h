@@ -460,8 +460,8 @@ static inline void aihc_count_copy(void *copy, const void *object) {
    that shrinks leaves zeros between its new end and the count of the next
    object. An info table is above the range of the counts. */
 static inline int aihc_is_count_word(AihcSlot word) {
-  return AIHC_REFERENCE_COUNTS && (word < AIHC_COUNTED_RANGE_START ||
-                                   word >= AIHC_COUNT_STICKY / 2);
+  return AIHC_REFERENCE_COUNTS &&
+         (word < AIHC_COUNTED_RANGE_START || word >= AIHC_COUNT_STICKY / 2);
 }
 
 /* The first address for an object in a nursery. */

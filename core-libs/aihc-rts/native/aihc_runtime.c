@@ -6057,8 +6057,8 @@ const AihcResume *aihc_raise(AihcCapability *capability, AihcValue *exception,
         AihcSlot thunk = fields[1];
         if (aihc_is_counted(thunk)
                 ? *aihc_count_of((void *)(uintptr_t)thunk) >= 2 * AIHC_COUNT_ONE
-                : aihc_thunk_claimed_by_current(capability,
-                                                (AihcValue *)(uintptr_t)thunk)) {
+                : aihc_thunk_claimed_by_current(
+                      capability, (AihcValue *)(uintptr_t)thunk)) {
           aihc_count_dup_checked((AihcSlot)(uintptr_t)exception);
           exception =
               aihc_update_with_raise(capability, continuation, exception);

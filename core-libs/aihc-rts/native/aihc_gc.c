@@ -1048,8 +1048,9 @@ static AihcSegment *aihc_segment_new(AihcCapability *capability,
   segment->epoch = capability->machine->gen2_epoch;
   segment->size_class = size_class;
   segment->slot_words = aihc_size_class_words(size_class);
-  segment->slot_count = (uint32_t)((AIHC_SEGMENT_BYTES - sizeof(AihcSegment) - AIHC_COUNT_BYTES) /
-                                   aihc_segment_slot_bytes(segment));
+  segment->slot_count =
+      (uint32_t)((AIHC_SEGMENT_BYTES - sizeof(AihcSegment) - AIHC_COUNT_BYTES) /
+                 aihc_segment_slot_bytes(segment));
   segment->slot_reciprocal =
       aihc_slot_reciprocal(aihc_segment_slot_bytes(segment));
   segment->cursor = 0;
@@ -8984,7 +8985,8 @@ void aihc_gc_walk_objects(AihcCapability *capability, AihcObjectVisitor visitor,
     aihc_walk_range(aihc_heap_first(each), each->heap_next, visitor, context);
     for (const AihcHeapBlock *block = each->gen1.first; block != NULL;
          block = block->link) {
-      aihc_walk_range(block->start + AIHC_COUNT_BYTES, block->next, visitor, context);
+      aihc_walk_range(block->start + AIHC_COUNT_BYTES, block->next, visitor,
+                      context);
     }
   }
   for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
@@ -9046,7 +9048,8 @@ static void aihc_heap_census(AihcCapability *capability) {
     const AihcCapability *each = machine->capabilities[index];
     for (const AihcHeapBlock *block = each->gen1.first; block != NULL;
          block = block->link) {
-      aihc_walk_range(block->start + AIHC_COUNT_BYTES, block->next, aihc_census_object, NULL);
+      aihc_walk_range(block->start + AIHC_COUNT_BYTES, block->next,
+                      aihc_census_object, NULL);
     }
   }
   for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
