@@ -22,6 +22,19 @@
 -- interface has a body, a rule, or strict parameters. Thus a later offer
 -- for such a value changes the digest.
 --
+-- An interface also has facts, such as a type, for each name that its
+-- bodies use. Thus many interfaces have the facts of one name. For each
+-- name, the first copy counts, so a second equal copy has no effect. When
+-- all copies of a name are equal, the interfaces that have a copy are not
+-- in the digest of the unit. Without this rule, a body that comes or goes
+-- compiles each unit that uses a name of the body. When two copies are
+-- different, the digest has the interface of each copy, because an
+-- interface comes into a program with its own copy.
+--
+-- The interfaces of store packages have no digests. When such an interface
+-- has the facts of a name, the unit does not compare the copies of that
+-- name, and each interface counts by itself.
+--
 -- The digests do not cover the locations of the source. An object has
 -- locations only in a build with @--info-table-map@, and such a build
 -- does not use these digests.
@@ -33,12 +46,14 @@ module Aihc.Cli.InterfaceReach
     interfacePartIndex,
     ReachedValues,
     reachedValues,
+    recordReach,
     reachDigest,
+    reachedFactsDigest,
     UnitReach (..),
   )
 where
 
-import Aihc.Cbor (Cbor (..), cborArray, cborBytes, cborText, expectArray, getArrayLength, getBytes, getText, (<*!>))
+import Aihc.Cbor (Cbor (..), cborArray, cborBytes, cborText, encodeCbor, expectArray, getArrayLength, getBytes, getText, (<*!>))
 import Aihc.Fc qualified as Fc
 import Control.Monad (replicateM, (<$!>))
 import Crypto.Hash.SHA256 qualified as SHA256
@@ -65,6 +80,8 @@ data PartDigest = PartDigest
   { -- | The values that bring the part into a unit, by module, or nothing
     -- for a part that each unit has.
     partValues :: !(Maybe ReachedValues),
+    -- | Whether the part has the facts of one name.
+    partFact :: !Bool,
     partDigest :: !BS.ByteString
   }
 
@@ -76,6 +93,7 @@ interfaceDigests fileDigest program =
     fileDigest
     [ PartDigest
         { partValues = Fc.partTriggers part >>= triggerNames,
+          partFact = Fc.partIsFact part,
           partDigest = SHA256.hashlazy (Fc.encodeProgramWithoutLocations (Fc.partProgram part))
         }
     | part <- Fc.interfaceParts program
@@ -109,7 +127,10 @@ data InterfacePartIndex = InterfacePartIndex
     indexDigests :: !(Array Int BS.ByteString),
     -- | The parts that each unit has.
     indexAlways :: !IntSet.IntSet,
-    indexValues :: !(Map.Map Text (Map.Map Text IntSet.IntSet))
+    -- | The declarations and the axioms.
+    indexValues :: !(Map.Map Text (Map.Map Text IntSet.IntSet)),
+    -- | The facts of each name.
+    indexFacts :: !(Map.Map Text (Map.Map Text IntSet.IntSet))
   }
 
 interfacePartIndex :: InterfaceDigests -> InterfacePartIndex
@@ -117,61 +138,124 @@ interfacePartIndex (InterfaceDigests fileDigest parts) =
   InterfacePartIndex
     { indexFileDigest = fileDigest,
       indexDigests = listArray (0, length parts - 1) (map partDigest parts),
-      indexAlways = IntSet.fromList [number | (number, PartDigest Nothing _) <- numbered],
-      indexValues =
-        Map.fromListWith
-          (Map.unionWith (<>))
-          [ (moduleName, Map.fromSet (const (IntSet.singleton number)) names)
-          | (number, PartDigest (Just values) _) <- numbered,
-            (moduleName, names) <- Map.toList values
-          ]
+      indexAlways = IntSet.fromList [number | (number, PartDigest Nothing _ _) <- numbered],
+      indexValues = partsBy False,
+      indexFacts = partsBy True
     }
   where
+    partsBy isFact =
+      Map.fromListWith
+        (Map.unionWith (<>))
+        [ (moduleName, Map.fromSet (const (IntSet.singleton number)) names)
+        | (number, PartDigest (Just values) fact _) <- numbered,
+          fact == isFact,
+          (moduleName, names) <- Map.toList values
+        ]
     numbered = zip [0 ..] parts
 
--- | The digest of the parts of an interface that a unit can use.
-reachDigest :: ReachedValues -> InterfacePartIndex -> BS.ByteString
-reachDigest reached index =
+-- | The digest of the parts of an interface that a unit can use, without
+-- the facts that 'reachedFactsDigest' covers.
+reachDigest :: UnitReach -> InterfacePartIndex -> BS.ByteString
+reachDigest reach index =
   SHA256.hash (BS.concat [indexDigests index ! number | number <- IntSet.toAscList used])
   where
-    used = IntSet.unions (indexAlways index : concat (Map.elems (Map.intersectionWith inModule (indexValues index) reached)))
-    inModule parts names = Map.elems (Map.restrictKeys parts names)
+    used =
+      IntSet.unions
+        ( indexAlways index
+            : chosen (indexValues index) (unitReachedValues reach)
+              <> chosen (indexValues index) (unitReachedStore reach)
+              <> chosen (indexFacts index) (unitReachedStore reach)
+        )
+    chosen parts names = concat (Map.elems (Map.intersectionWith (\inModule -> Map.elems . Map.restrictKeys inModule) parts names))
+
+-- | The digest of the facts of the names in 'unitReachedValues', over all
+-- the interfaces with digests that a unit read, in their order. The text
+-- is the name of the interface.
+reachedFactsDigest :: UnitReach -> [(Text, InterfacePartIndex)] -> BS.ByteString
+reachedFactsDigest reach interfaces =
+  SHA256.hashlazy (encodeCbor (Map.toAscList (Map.map copies found)))
+  where
+    found =
+      Map.fromListWith
+        (flip (<>))
+        [ ((moduleName, name), [(interface, [Bytes (indexDigests index ! number) | number <- IntSet.toAscList numbers])])
+        | (interface, index) <- interfaces,
+          (moduleName, names) <- Map.toAscList (Map.intersectionWith Map.restrictKeys (indexFacts index) (unitReachedValues reach)),
+          (name, numbers) <- Map.toAscList names
+        ]
+    copies facts =
+      case facts of
+        (_, first) : rest
+          | all ((== first) . snd) rest -> [("", first)]
+        _ -> facts
+
+newtype Bytes = Bytes BS.ByteString
+  deriving (Eq)
+
+instance Cbor Bytes where
+  toCbor (Bytes bytes) = cborBytes bytes
+  fromCbor = Bytes <$!> getBytes
+
+-- | The base and the path of a file stamp.
+type FileKey = (Text, Text)
 
 -- | What a unit used of the interfaces that it read.
 data UnitReach = UnitReach
   { unitReachedValues :: !ReachedValues,
+    -- | The reached names for which an interface without digests has facts.
+    unitReachedStore :: !ReachedValues,
+    -- | See 'reachedFactsDigest'.
+    unitReachFacts :: !BS.ByteString,
     -- | The digest of each interface with 'InterfaceDigests', by the base
     -- and the path of its file stamp.
-    unitReachDigests :: !(Map.Map (Text, Text) BS.ByteString)
+    unitReachDigests :: !(Map.Map FileKey BS.ByteString)
   }
+
+-- | The record of a unit that reached the given names and that read the
+-- given interfaces, in their order. An interface without digests has the
+-- names of its facts.
+recordReach :: Set Fc.Name -> [(FileKey, Either (Set Fc.Name) InterfacePartIndex)] -> UnitReach
+recordReach names interfaces =
+  reach
+    { unitReachFacts = reachedFactsDigest reach [(snd file, index) | (file, index) <- indexes],
+      unitReachDigests = Map.fromList [(file, reachDigest reach index) | (file, index) <- indexes]
+    }
+  where
+    indexes = [(file, index) | (file, Right index) <- interfaces]
+    (store, values) = Set.partition (`Set.member` Set.unions [facts | (_, Left facts) <- interfaces]) names
+    reach = UnitReach (reachedValues values) (reachedValues store) BS.empty Map.empty
 
 instance Cbor InterfaceDigests where
   toCbor (InterfaceDigests fileDigest parts) =
-    cborArray 3 <> cborText "aihc-interfacedigests-2" <> cborText fileDigest <> (cborArray (length parts) <> foldMap encodePart parts)
+    cborArray 3 <> cborText "aihc-interfacedigests-3" <> cborText fileDigest <> (cborArray (length parts) <> foldMap encodePart parts)
     where
-      encodePart part = cborArray 2 <> toCbor (fmap valueList (partValues part)) <> cborBytes (partDigest part)
+      encodePart part = cborArray 3 <> toCbor (fmap valueList (partValues part)) <> toCbor (partFact part) <> cborBytes (partDigest part)
   fromCbor = do
     expectArray 3
-    "aihc-interfacedigests-2" <- getText
+    "aihc-interfacedigests-3" <- getText
     fileDigest <- getText
     count <- getArrayLength
-    InterfaceDigests fileDigest <$!> replicateM count (expectArray 2 >> (PartDigest . fmap fromValueList <$!> fromCbor <*!> getBytes))
+    InterfaceDigests fileDigest <$!> replicateM count (expectArray 3 >> (PartDigest . fmap fromValueList <$!> fromCbor <*!> fromCbor <*!> getBytes))
 
 instance Cbor UnitReach where
-  toCbor (UnitReach values digests) =
-    cborArray 3
-      <> cborText "aihc-unitreach-1"
+  toCbor (UnitReach values store facts digests) =
+    cborArray 5
+      <> cborText "aihc-unitreach-2"
       <> toCbor (valueList values)
+      <> toCbor (valueList store)
+      <> cborBytes facts
       <> (cborArray (Map.size digests) <> foldMap encodeDigest (Map.toAscList digests))
     where
       encodeDigest (file, digest) = cborArray 2 <> toCbor file <> cborBytes digest
   fromCbor = do
-    expectArray 3
-    "aihc-unitreach-1" <- getText
+    expectArray 5
+    "aihc-unitreach-2" <- getText
     values <- fromValueList <$!> fromCbor
+    store <- fromValueList <$!> fromCbor
+    facts <- getBytes
     count <- getArrayLength
     digests <- replicateM count (expectArray 2 >> ((,) <$!> fromCbor <*!> getBytes))
-    pure (UnitReach values (Map.fromList digests))
+    pure (UnitReach values store facts (Map.fromList digests))
 
 valueList :: ReachedValues -> [(Text, [Text])]
 valueList = Map.toAscList . Map.map Set.toAscList

@@ -137,7 +137,7 @@ import Aihc.Cli.BuiltinTool (Hsc2hsLocator, defaultHsc2hsLocator)
 import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments, noCapiStubOptions)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget, compilerHeaderIdentity, ensureCompilerHeaders, hostPlatformMacros)
 import Aihc.Cli.Hackage (defaultHackageSource)
-import Aihc.Cli.InterfaceReach (InterfacePartIndex, UnitReach (..), indexFileDigest, interfaceDigests, interfacePartIndex, reachDigest, reachedValues)
+import Aihc.Cli.InterfaceReach (InterfacePartIndex, UnitReach (..), indexFileDigest, interfaceDigests, interfacePartIndex, reachDigest, reachedFactsDigest, recordReach)
 import Aihc.Cli.InterfaceTyCons (classInfoTyCons, dataTypeInfoTyCons, interfaceNonTermRootTyCons, interfaceTermTyCons, tyConInfoTyCons, typeSchemeTyCons, typeTyCons)
 import Aihc.Cli.LiveHeap (measureLiveHeap, renderLiveHeap)
 import Aihc.Cli.Memo (newMemo)
@@ -6271,10 +6271,9 @@ runBackendUnit context runtime = do
       let externalPaths = map fst interfaces
       externalFiles <- stampExternalFiles (taskStampRoots context) externalPaths
       when (recordsReach context) $ do
-        let values = reachedValues (Fc.reachNames reach)
-        digests <- forM (zip externalPaths externalFiles) $ \(path, file) ->
-          fmap ((fileStampKey file,) . reachDigest values) <$> readInterfaceParts context path file
-        writeRecord (storePath </> unitReachPath (runtimeUnit runtime)) (UnitReach values (Map.fromList (catMaybes digests)))
+        indexes <- forM (zip interfaces externalFiles) $ \((path, interface), file) ->
+          (fileStampKey file,) . maybe (Left (Fc.interfaceFactNames interface)) Right <$> readInterfaceParts context path file
+        writeRecord (storePath </> unitReachPath (runtimeUnit runtime)) (recordReach (Fc.reachNames reach) indexes)
       forM_ (pendingStamp backend) $ \stamp -> do
         files <-
           writeUnitStamp
@@ -6433,10 +6432,20 @@ withCurrentInterfaces context unit stamp files = do
         Just files' -> do
           let now = Map.fromList [(fileStampKey file, file) | file <- files']
               renewed = [Map.findWithDefault file (fileStampKey file) now | (file, _) <- matches]
-              result = stamp {unitStampBackend = (\backend -> backend {backendStampExternalFiles = renewed}) <$> unitStampBackend stamp}
-          writeStamp (taskStorePath context </> unitStampPath unit) result
-          compileVerbose config ("Reuse, because each changed optimizer interface gives the same parts: " <> T.unpack (unitLabel unit))
-          pure (Just result)
+          facts <- presentFacts reach renewed
+          if facts == Just (unitReachFacts reach) then Just <$> renewStamp renewed else pure Nothing
+    renewStamp renewed = do
+      let result = stamp {unitStampBackend = (\backend -> backend {backendStampExternalFiles = renewed}) <$> unitStampBackend stamp}
+      writeStamp (taskStorePath context </> unitStampPath unit) result
+      compileVerbose config ("Reuse, because each changed optimizer interface gives the same parts: " <> T.unpack (unitLabel unit))
+      pure result
+    -- The facts of the names of the unit, in all the interfaces that it
+    -- read. The provider reads the digests of an interface one time for
+    -- all the units.
+    presentFacts reach files' = do
+      indexes <- forM [file | file <- files', Map.member (fileStampKey file) (unitReachDigests reach)] $ \file ->
+        fmap (snd (fileStampKey file),) <$> readInterfaceParts context (stampedPath roots file) file
+      pure (reachedFactsDigest reach <$> sequence indexes)
     -- The stamp of the interface file as it is now, when the file gives
     -- the unit the same parts as before.
     samePart reach file =
@@ -6447,7 +6456,7 @@ withCurrentInterfaces context unit stamp files = do
           case stamped of
             Right [present] -> do
               parts <- readInterfaceParts context path present
-              pure (if fmap (reachDigest (unitReachedValues reach)) parts == Just digest then Just present else Nothing)
+              pure (if fmap (reachDigest reach) parts == Just digest then Just present else Nothing)
             Right _ -> pure Nothing
             Left (_ :: IOException) -> pure Nothing
       where
