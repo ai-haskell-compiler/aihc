@@ -163,7 +163,7 @@ withBuiltinRuntimeErrors scope config =
     errorFunction name =
       case builtinTermName name scope of
         Just global
-          | globalNameModule global == "Control.Exception.Base" -> Just global
+          | isExceptionBaseModule (globalNameModule global) -> Just global
         _ -> Nothing
 
 -- | Remove each use of @assert@ of @Control.Exception.Base@ from the
@@ -173,8 +173,15 @@ withIgnoredAsserts :: Builtins -> DesugarConfig -> DesugarConfig
 withIgnoredAsserts scope config =
   case builtinTermName "assert" scope of
     Just global
-      | globalNameModule global == "Control.Exception.Base" -> config {ignoredAssertFunction = Just global}
+      | isExceptionBaseModule (globalNameModule global) -> config {ignoredAssertFunction = Just global}
     _ -> config
+
+-- | True for the module that defines the runtime error functions and
+-- @assert@. The code of @Control.Exception.Base@ is in the hidden module
+-- with the name of GHC's @ghc-internal@, and the public module re-exports it.
+isExceptionBaseModule :: Text -> Bool
+isExceptionBaseModule moduleName =
+  moduleName == "Control.Exception.Base" || moduleName == "GHC.Internal.Control.Exception.Base"
 
 -- | The desugaring configuration of one module, with the visibility of its
 -- top-level names taken from the resolver export scope. A module that the

@@ -36,6 +36,9 @@ _Static_assert(offsetof(AihcCapability, stack_limit) == 9 * sizeof(void *) + 16,
                "capability stack_limit ABI");
 _Static_assert(offsetof(AihcCapability, index) == 10 * sizeof(void *) + 16,
                "capability index ABI");
+_Static_assert(offsetof(AihcCapability, replay_slots) ==
+                   10 * sizeof(void *) + 24,
+               "capability replay_slots ABI");
 
 /* Five words, five bytes, one byte of padding, and a two-byte constructor
    index, rounded up to a word. This matches
@@ -4230,10 +4233,10 @@ const AihcResume *aihc_await_io(AihcCapability *capability,
 }
 
 /* The header of a thunk that is not in the state Claiming. The object lock
-   does not exclude that state: a collection without a stop claims at its end
-   under the heap lock. The claiming worker does two stores and takes no lock
-   between them, so the wait is short, and the caller can hold the object
-   lock. */
+   does not exclude that state: the entry of an AP_STACK thunk claims without
+   a lock. See aihc_ap_stack_enter. The claiming worker does two stores and
+   takes no lock between them, so the wait is short, and the caller can hold the
+   object lock. */
 static AihcSlot aihc_thunk_settled_header(const AihcValue *thunk) {
   unsigned spins = 0;
   for (;;) {
@@ -5167,49 +5170,163 @@ const AihcResume *aihc_heap_collect(AihcCapability *capability, uint64_t words,
   return NULL;
 }
 
-/* The failed heap check of a function that can run again from its entry:
-   the replay helper passes the arguments of the function as roots. When a
-   tick or an asynchronous exception waits for the thread, the result is one,
-   and the runtime reserved the words of a replay closure. The helper then
-   puts the state of the function into the closure and calls
-   aihc_replay_suspend. Otherwise the call collects as aihc_heap_collect
-   does, and the result is zero. */
-int64_t aihc_heap_collect_replay(AihcCapability *capability, uint64_t words,
-                                 uint64_t root_count, AihcSlot *roots,
-                                 const AihcSrt *srt, uint64_t closure_words) {
-  int wanted = 0;
-  if (__atomic_load_n(&capability->interrupt, __ATOMIC_RELAXED) &&
-      aihc_take_interrupt(capability, capability->current_thread)) {
-    wanted = 1;
+static const AihcResume *aihc_replay_suspend(AihcCapability *capability,
+                                             AihcValue *closure);
+
+/* Continue the stack in the next chunk when the frames that a function
+   pushes do not fit in the current chunk. The function runs again from its
+   entry, so its highest live frame takes the place of the forward frame that
+   a push in compiled code gives as the parent.
+
+   A function that takes its own frame reads the fields of that frame, and
+   the parent of the frame is its continuation. Thus the frame is copied
+   above the forward frame. That frame is the highest live frame, because the
+   function pushed nothing yet. The compiler checks that it fits in one chunk
+   with the frames that the function pushes. For each other function, the
+   highest frame is the continuation, and the forward frame replaces it. */
+static void aihc_replay_grow(AihcCapability *capability, uint64_t stack_words,
+                             int own_frame, uint64_t root_count,
+                             AihcSlot *roots) {
+  if (stack_words == 0 ||
+      capability->stack_next + stack_words * sizeof(AihcSlot) <=
+          capability->stack_limit) {
+    return;
   }
-  if (__atomic_load_n(&capability->context_switch, __ATOMIC_RELAXED)) {
-    wanted = 1;
+  AihcValue *top = aihc_top_live_frame(capability, root_count, roots);
+  if (top == NULL) {
+    aihc_fail("a stack growth without a continuation");
   }
-  if (wanted) {
-    if (aihc_top_live_frame(capability, root_count, roots) != NULL) {
+  AihcValue *replacement;
+  if (own_frame) {
+    aihc_gc_frame_read(capability, top);
+    uint64_t words = aihc_frame_words(top);
+    AihcValue *parent = (AihcValue *)(uintptr_t)aihc_value_fields(top)[0];
+    AihcValue *copy = aihc_stack_grow(capability, capability->stack_next,
+                                      words + stack_words, parent);
+    memcpy(copy, top, words * sizeof(AihcSlot));
+    copy->header &= ~AIHC_FRAME_PROCESSED;
+    aihc_value_fields(copy)[0] =
+        (AihcSlot)(uintptr_t)copy - AIHC_STACK_CHUNK_FORWARD_BYTES;
+    capability->stack_next = (uint8_t *)copy + words * sizeof(AihcSlot);
+    replacement = copy;
+  } else {
+    uint8_t *next = (uint8_t *)aihc_stack_grow(
+        capability, capability->stack_next, stack_words, top);
+    capability->stack_next = next;
+    replacement = (AihcValue *)(next - AIHC_STACK_CHUNK_FORWARD_BYTES);
+  }
+  for (uint64_t index = 0; index < root_count; ++index) {
+    if (aihc_untag(roots[index]) == top) {
+      roots[index] = (AihcSlot)(uintptr_t)replacement;
+    }
+  }
+}
+
+/* The failed heap check or stack check of a function that can run again from
+   its entry. The first replay slot is the code of the function, and its
+   arguments follow. The info table is the table of the replay closure of the
+   function, which says which arguments are pointers. The high 15 bits of the
+   words are the words of the frames that the function pushes. The bit below
+   them says that the function takes its own frame.
+
+   When a tick or an asynchronous exception waits for the thread, the state
+   of the function goes into a replay closure, and the result is a
+   resumption. Otherwise the call collects as aihc_heap_collect does, and the
+   result is null. The helper then loads the arguments and the context, and
+   it enters the function again. */
+const AihcResume *aihc_heap_collect_replay(AihcCapability *capability,
+                                           uint64_t packed_words,
+                                           const AihcSrt *srt,
+                                           const AihcInfo *info) {
+  AihcSlot *slots = capability->replay_slots;
+  uint64_t words = packed_words & ((UINT64_C(1) << 48) - 1);
+  int own_frame = ((packed_words >> 48) & 1) != 0;
+  uint64_t stack_words = packed_words >> 49;
+  uint64_t argument_count = info->field_count - AIHC_REPLAY_FIRST_ARGUMENT;
+  const uint8_t *is_pointer =
+      info->field_is_pointer == NULL
+          ? NULL
+          : info->field_is_pointer + AIHC_REPLAY_FIRST_ARGUMENT;
+  AihcSlot roots[AIHC_REPLAY_ARGUMENT_LIMIT];
+  uint64_t root_count = 0;
+  for (uint64_t index = 0; index < argument_count; ++index) {
+    if (is_pointer != NULL && is_pointer[index]) {
+      roots[root_count++] = slots[1 + index];
+    }
+  }
+  uint64_t closure_words = 1 + (uint64_t)info->field_count;
+  int suspend = 0;
+  /* A failed stack check alone needs no collection. */
+  int heap_fits = stack_words != 0 &&
+                  capability->heap_next <= capability->heap_limit &&
+                  words * (1 + AIHC_ERA_WORDS) * sizeof(AihcSlot) <=
+                      (size_t)(capability->heap_limit - capability->heap_next);
+  if (!heap_fits) {
+    int wanted = 0;
+    if (__atomic_load_n(&capability->interrupt, __ATOMIC_RELAXED) &&
+        aihc_take_interrupt(capability, capability->current_thread)) {
+      wanted = 1;
+    }
+    if (__atomic_load_n(&capability->context_switch, __ATOMIC_RELAXED)) {
+      wanted = 1;
+    }
+    if (wanted && aihc_top_live_frame(capability, root_count, roots) != NULL) {
       capability->safepoint_misses = 0;
       aihc_gc_refill(capability, closure_words, root_count, roots, srt);
-      return 1;
+      suspend = 1;
+    } else {
+      /* No root names a frame. A later heap check takes the message. */
+      if (wanted && capability->current_thread != NULL &&
+          capability->current_thread->pending_head != NULL) {
+        __atomic_store_n(&capability->interrupt, 1, __ATOMIC_SEQ_CST);
+      }
+      aihc_busy_check(capability, root_count, roots, srt);
+      aihc_gc_refill(capability, words, root_count, roots, srt);
+      if (wanted) {
+        /* The function makes its reservation again from its entry. A zero
+           heap limit makes that reservation fail again, and the thread then
+           loops without end. Thus this reservation gets the limit of the
+           nursery. The flags stay set, so the next refill sets the limit to
+           zero again, and a later heap check takes the tick or the
+           message. */
+        aihc_heap_limit_open(capability);
+      } else {
+        aihc_heap_limit_rearm(capability);
+      }
     }
-    /* No root names a frame. A later heap check takes the message. */
-    if (capability->current_thread != NULL &&
-        capability->current_thread->pending_head != NULL) {
-      __atomic_store_n(&capability->interrupt, 1, __ATOMIC_SEQ_CST);
-    }
-    /* The function makes its reservation again from its entry. A zero heap
-       limit makes that reservation fail again, and the thread then loops
-       without end. Thus this reservation gets the limit of the nursery. The
-       flags stay set, so the next refill sets the limit to zero again, and
-       a later heap check takes the tick or the message. */
-    aihc_busy_check(capability, root_count, roots, srt);
-    aihc_gc_refill(capability, words, root_count, roots, srt);
-    aihc_heap_limit_open(capability);
-    return 0;
   }
-  aihc_busy_check(capability, root_count, roots, srt);
-  aihc_gc_refill(capability, words, root_count, roots, srt);
-  aihc_heap_limit_rearm(capability);
-  return 0;
+  if (!suspend) {
+    aihc_replay_grow(capability, stack_words, own_frame, root_count, roots);
+  }
+  root_count = 0;
+  for (uint64_t index = 0; index < argument_count; ++index) {
+    if (is_pointer != NULL && is_pointer[index]) {
+      slots[1 + index] = roots[root_count++];
+    }
+  }
+  if (!suspend) {
+    return NULL;
+  }
+  AihcValue *closure = aihc_gc_allocate(capability, closure_words);
+  closure->header = aihc_make_header(info);
+  closure->fields[0] = 0;
+  closure->fields[1] = slots[0];
+  closure->fields[AIHC_REPLAY_SRT_FIELD] = (AihcSlot)(uintptr_t)srt;
+  memcpy(&closure->fields[AIHC_REPLAY_FIRST_ARGUMENT], slots + 1,
+         argument_count * sizeof(AihcSlot));
+  return aihc_replay_suspend(capability, closure);
+}
+
+void aihc_replay_restore(AihcCapability *capability, const AihcValue *closure,
+                         AihcValue *continuation) {
+  const AihcInfo *info = aihc_value_info_table(closure);
+  uint64_t argument_count = info->field_count - AIHC_REPLAY_FIRST_ARGUMENT;
+  capability->replay_slots[0] = closure->fields[1];
+  memcpy(capability->replay_slots + 1,
+         &closure->fields[AIHC_REPLAY_FIRST_ARGUMENT],
+         argument_count * sizeof(AihcSlot));
+  capability->replay_slots[1 + closure->fields[0]] =
+      (AihcSlot)(uintptr_t)continuation;
 }
 
 /* The marker of a replay info table. Its counts are zero, so a walk of it
@@ -5220,11 +5337,11 @@ AihcSrt aihc_replay_srt;
    fields hold the code, the static reference table, and the arguments. The
    highest live frame among the arguments is the continuation of the
    function. */
-const AihcResume *aihc_replay_suspend(AihcCapability *capability,
-                                      AihcValue *closure) {
+static const AihcResume *aihc_replay_suspend(AihcCapability *capability,
+                                             AihcValue *closure) {
   const AihcInfo *info = aihc_value_info_table(closure);
   /* Only a pointer field can name the frame. */
-  AihcSlot pointers[256];
+  AihcSlot pointers[AIHC_REPLAY_ARGUMENT_LIMIT];
   uint64_t count = 0;
   for (uint64_t index = AIHC_REPLAY_FIRST_ARGUMENT; index < info->field_count;
        ++index) {
@@ -5706,6 +5823,9 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
   AihcValue *exception = thread->async_exception;
   aihc_write_barrier(capability, (AihcValue *)thread);
   thread->async_exception = NULL;
+  if (thread->transaction != NULL) {
+    thread->stm_retry_token = AIHC_STM_INTERRUPTED;
+  }
   return aihc_raise(capability, exception, segment);
 }
 
@@ -6392,6 +6512,7 @@ uint64_t aihc_stm_begin(AihcCapability *capability) {
     capability->stm_deadline = UINT64_MAX;
     capability->stm_read_count = 0;
     capability->stm_reads_unknown = 0;
+    capability->current_thread->stm_retry_token = 0;
   }
   uint64_t words = aihc_record_words(sizeof(AihcTransaction));
   AihcTransaction *transaction =
@@ -6435,28 +6556,25 @@ uint64_t aihc_tvar_write(AihcCapability *capability, AihcValue *variable,
   return 0;
 }
 
-/* Whether every read of a transaction and of its parents still sees the
-   value that it saw. */
+/* Whether every read in the log of a transaction still sees the value that
+   it saw. */
 static int aihc_transaction_valid(const AihcTransaction *transaction) {
-  for (; transaction != NULL; transaction = transaction->parent) {
-    for (const AihcTransactionWrite *read = transaction->reads; read != NULL;
-         read = read->next) {
-      if (__atomic_load_n(&read->variable->fields[1], __ATOMIC_ACQUIRE) !=
-          read->value) {
-        return 0;
-      }
+  for (const AihcTransactionWrite *read = transaction->reads; read != NULL;
+       read = read->next) {
+    if (__atomic_load_n(&read->variable->fields[1], __ATOMIC_ACQUIRE) !=
+        read->value) {
+      return 0;
     }
   }
   return 1;
 }
 
-/* Add the variables that an aborted transaction read to the reads of the
-   capability. A retry waits for a commit that writes one of them. The
-   reads of an aborted nested transaction count too: the left branch of
-   orElse can read a variable and retry, and a change of that variable can
-   let the branch succeed. A young variable can move, so its address does
-   not identify it. Then the retry waits for any commit, as when the reads
-   belong to another thread. See aihc_stm_wait_request. */
+/* Add the variables that an aborted top-level transaction read to the reads
+   of the capability. A retry waits for a commit that writes one of them.
+   The log has the reads of the nested transactions too. A young variable can
+   move, so its address does not identify it. Then the retry waits for any
+   commit, as when the reads belong to another thread. See
+   aihc_stm_wait_request. */
 static void aihc_stm_record_reads(AihcCapability *capability,
                                   const AihcTransaction *transaction) {
   if (capability->stm_deadline_thread != capability->current_thread->id ||
@@ -6485,25 +6603,6 @@ static void aihc_stm_record_reads(AihcCapability *capability,
   }
 }
 
-uint64_t aihc_stm_abort(AihcCapability *capability) {
-  AihcTransaction *transaction = capability->current_thread->transaction;
-  if (transaction == NULL) {
-    aihc_fail("STM abort outside a transaction");
-  }
-  aihc_object_lock(capability->machine);
-  int valid = aihc_transaction_valid(transaction);
-  aihc_stm_record_reads(capability, transaction);
-  /* The reads of a valid transaction hold at this commit count. A retry
-     that follows waits for a later commit. The count is a field of the
-     thread: a context switch can run another thread of this capability
-     before the wait, and an abort of that thread must not change it. */
-  capability->current_thread->stm_retry_token =
-      capability->machine->stm_commit_count;
-  aihc_object_unlock(capability->machine);
-  capability->current_thread->transaction = transaction->parent;
-  return (uint64_t)valid;
-}
-
 /* Put a log in front of another one. */
 static void aihc_log_prepend(AihcCapability *capability, AihcTransaction *owner,
                              AihcTransactionWrite **log,
@@ -6519,6 +6618,47 @@ static void aihc_log_prepend(AihcCapability *capability, AihcTransaction *owner,
   last->next = *log;
   aihc_write_barrier(capability, (AihcValue *)owner);
   *log = first;
+}
+
+/* The abort gives 1 when each read still holds. The abort of a nested
+   transaction drops its writes and gives its reads to its parent. The
+   result of the parent depends on them: when the left branch of orElse
+   retries, a change of a variable that it read can let it succeed. Thus
+   the parent must validate them at its own end. The nested abort does not
+   validate the reads of its parents, because the top-level transaction
+   does this at its end. Otherwise a transaction with many nested aborts
+   validates its first reads many times.
+
+   An asynchronous exception does not come from the reads. Its abort always
+   gives 1, because the caller drops the exception at 0, and the throwTo is
+   already done. */
+uint64_t aihc_stm_abort(AihcCapability *capability) {
+  AihcTransaction *transaction = capability->current_thread->transaction;
+  if (transaction == NULL) {
+    aihc_fail("STM abort outside a transaction");
+  }
+  aihc_object_lock(capability->machine);
+  AihcThread *thread = capability->current_thread;
+  int interrupted = thread->stm_retry_token == AIHC_STM_INTERRUPTED;
+  int valid = interrupted || aihc_transaction_valid(transaction);
+  if (transaction->parent != NULL) {
+    aihc_log_prepend(capability, transaction->parent,
+                     &transaction->parent->reads, transaction->reads);
+  } else {
+    aihc_stm_record_reads(capability, transaction);
+  }
+  /* The reads of a valid transaction hold at this commit count. A retry
+     that follows waits for a later commit. The count is a field of the
+     thread: a context switch can run another thread of this capability
+     before the wait, and an abort of that thread must not change it. If a
+     handler in the transaction caught an asynchronous exception, the reads
+     are not validated. The mark stays then, and a retry does not wait. */
+  if (!interrupted) {
+    thread->stm_retry_token = capability->machine->stm_commit_count;
+  }
+  aihc_object_unlock(capability->machine);
+  capability->current_thread->transaction = transaction->parent;
+  return (uint64_t)valid;
 }
 
 /* The commit gives 1 when it applied the writes, 0 when a read no longer

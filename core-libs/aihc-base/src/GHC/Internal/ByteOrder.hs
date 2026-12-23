@@ -8,7 +8,10 @@ module GHC.Internal.ByteOrder
 where
 
 import GHC.Generics (Generic)
-import Prelude
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Enum (Bounded (..), Enum (..))
+import GHC.Internal.Read (Read (..))
+import GHC.Internal.Show (Show (..))
 
 -- | The byte order of a machine.
 -- 'BigEndian' puts the most significant byte first.

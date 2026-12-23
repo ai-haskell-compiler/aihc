@@ -1461,14 +1461,20 @@ coreLibsPath relative marker = do
 extractEmbeddedCoreLibs :: [(FilePath, BS.ByteString)] -> IO FilePath
 extractEmbeddedCoreLibs files = do
   cacheRoot <- (</> "core-libs") <$> getXdgDirectory XdgCache "aihc"
-  let digest = take 16 (sourceFilesDigest files)
-      root = cacheRoot </> digest
+  let root = cacheRoot </> embeddedCoreLibsName
   publishDirectory root $ \temporaryRoot ->
     forM_ files $ \(relative, bytes) -> do
       let path = temporaryRoot </> "core-libs" </> relative
       createDirectoryIfMissing True (takeDirectory path)
       BS.writeFile path bytes
   pure root
+
+-- | The name of the directory for the sources in the executable. It is a
+-- constant, so one process hashes the sources only one time. The constant
+-- holds the name and not the sources.
+embeddedCoreLibsName :: FilePath
+embeddedCoreLibsName = take 16 (maybe "" sourceFilesDigest embeddedCoreLibs)
+{-# NOINLINE embeddedCoreLibsName #-}
 
 -- | Make a directory with the action, unless it is there. The name of the
 -- directory identifies its contents. The action writes into a temporary
