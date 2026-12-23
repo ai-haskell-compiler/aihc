@@ -194,13 +194,13 @@ conditionalBranches =
 
 -- | The defect is a limit on the sections of one ELF object. Past it,
 -- neighbouring atoms shared one section, so the linker kept an atom that
--- nothing reaches together with its neighbour. The object has 40,000 atoms
+-- nothing reaches together with its neighbour. The object has 33,000 atoms
 -- of data, each with a relocation, thus more than 65,279 sections. The
 -- program reaches only the atom in the middle.
 manyAtoms :: TestTree
 manyAtoms =
   testCase "the linker removes each dead atom of an ELF object with many atoms" $ do
-    bytes <- assembled (Amd64.assembleElf (code <> concatMap atom [1 .. 40000]))
+    bytes <- assembled (Amd64.assembleElf (code <> concatMap atom [1 .. 33000]))
     object <- either (assertFailure . T.unpack) pure (readLoadObject bytes)
     assertEqual "the undefined names that the loader reads" [undefinedName] (loadUndefinedNames object)
     when (hostNativeTarget == Just LinuxAmd64) $
@@ -215,14 +215,15 @@ manyAtoms =
         assertBool "an atom that nothing reaches is in the executable" (not ("dead atom" `BS.isInfixOf` executable))
   where
     code =
-      [ Amd64.amd64Section Amd64.TextSection,
+      [ Amd64.amd64Section Amd64.NoExecuteStackSection,
+        Amd64.amd64Section Amd64.TextSection,
         Amd64.amd64Global "main",
         Amd64.amd64Label "main",
         Amd64.amd64Instruction (Amd64.AmdMovGot Amd64.RAX (atomName middle)),
         Amd64.amd64Instruction Amd64.AmdRet,
         Amd64.amd64Section Amd64.DataSection
       ]
-    middle = 20000 :: Int
+    middle = 16500 :: Int
     atomName index = "atom" <> T.pack (show index)
     atom index =
       [ Amd64.amd64Label (atomName index),
