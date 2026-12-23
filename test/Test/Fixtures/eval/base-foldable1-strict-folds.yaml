@@ -6,10 +6,12 @@ modules:
     import Data.List.NonEmpty (NonEmpty (..))
     import Prelude hiding (foldl1, foldr1)
 
-    main :: (Int, Int)
-    main = (foldl1' (-) (10 :| [3, 2]), foldr1' (-) (10 :| [3, 2]))
-output: |
+    main :: IO ()
+    main = print (foldl1' (-) (10 :| [3, 2]) :: Int, foldr1' (-) (10 :| [3, 2]) :: Int)
+stdout: |
   (5,9)
+output: |
+  ()
 expression: main
 status: pass
 reason: foldl1' and foldr1' combine the elements from the left and from the right
