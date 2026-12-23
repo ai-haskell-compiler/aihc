@@ -235,6 +235,14 @@ data UnitStamp = UnitStamp
 -- | The backend outputs of a unit and the options they were built with.
 data BackendStamp = BackendStamp
   { backendStampOptions :: !Text,
+    -- | The digest of all that the search for the optimizer interfaces
+    -- started from. See 'backendStartDigest' of "Aihc.Cli.Install". It is
+    -- an empty text for a store package.
+    backendStampStart :: !Text,
+    -- | The digest of all that the backend made the outputs from, apart
+    -- from the options. See 'backendCodeDigest' of "Aihc.Cli.Install". It
+    -- is an empty text for a store package.
+    backendStampCode :: !Text,
     backendStampFiles :: ![FileStamp],
     -- | The files outside the unit that its backend read, by path: the
     -- headers the capi wrappers included, and the optimizer interfaces of
@@ -242,7 +250,11 @@ data BackendStamp = BackendStamp
     -- files, so without them a changed header would leave a wrapper that
     -- calls the old C API in place, and a changed interface would leave
     -- an object that holds the body of a value that is gone.
-    backendStampExternalFiles :: ![FileStamp]
+    backendStampExternalFiles :: ![FileStamp],
+    -- | The modules whose optimizer interface the unit asked for and that
+    -- had none, by package unit and name. If one of the interfaces is there
+    -- later, the backend can make different outputs.
+    backendStampMissing :: ![(Text, Text)]
   }
   deriving (Eq, Show)
 
@@ -333,16 +345,22 @@ instance Cbor ResolveStamp where
 
 instance Cbor BackendStamp where
   toCbor value =
-    cborArray 4
-      <> cborText "aihc-backendstamp-1"
+    cborArray 7
+      <> cborText "aihc-backendstamp-3"
       <> toCbor (backendStampOptions value)
+      <> toCbor (backendStampStart value)
+      <> toCbor (backendStampCode value)
       <> toCbor (backendStampFiles value)
       <> toCbor (backendStampExternalFiles value)
+      <> toCbor (backendStampMissing value)
   fromCbor = do
-    expectArray 4
-    "aihc-backendstamp-1" <- getText
+    expectArray 7
+    "aihc-backendstamp-3" <- getText
     BackendStamp
       <$!> fromCbor
+        <*!> fromCbor
+        <*!> fromCbor
+        <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
 
@@ -474,14 +492,19 @@ stampFile roots base path = do
 
 -- | The size and the modification time of a file as it is now, or nothing
 -- when the file does not exist.
+--
+-- The two numbers are evaluated here. A thunk would keep the file status,
+-- which names a mutable object. With several capabilities, each write of
+-- such a thunk to a shared table needs a collection.
 fileState :: FilePath -> IO (Maybe (Integer, Int64))
 fileState path = do
   result <- try (getFileStatus path) :: IO (Either IOException FileStatus)
-  pure $ case result of
-    Right status
-      | isRegularFile status ->
-          Just (toInteger (fileSize status), truncate (modificationTimeHiRes status * 1000000000))
-    _ -> Nothing
+  case result of
+    Right status | isRegularFile status -> do
+      size <- evaluate (toInteger (fileSize status))
+      modified <- evaluate (truncate (modificationTimeHiRes status * 1000000000))
+      pure (Just (size, modified))
+    _ -> pure Nothing
 
 -- | The size, modification time and digest of a file as it is now.
 fileTime :: FileDigests -> FilePath -> IO FileTime

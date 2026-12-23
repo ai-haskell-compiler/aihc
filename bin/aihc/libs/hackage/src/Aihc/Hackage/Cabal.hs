@@ -184,6 +184,10 @@ data FileInfo = FileInfo
     -- The file at 'fileInfoPath' is that tool's input; a plain Haskell
     -- source has none.
     fileInfoPreprocessor :: Maybe Preprocessor,
+    -- | The C header that c2hs reads for each @.chs@ file of the component,
+    -- from its @x-c2hs-header@ field. The packages of Gtk2Hs use this field.
+    -- Their @.chs@ files do not include the header themselves.
+    fileInfoC2hsHeader :: Maybe FilePath,
     -- | The program that removes the literate markup of a literate source,
     -- when the @ghc-options@ of the component name one with @-pgmL@.
     -- Without it, aihc removes the markup as the unlit program of GHC does.
@@ -746,6 +750,7 @@ sourceFileInfo packageRoot build path =
       fileInfoDependencies = extractDependencies build,
       fileInfoBuildTools = nub [toolName tool | tool <- buildTools build],
       fileInfoPreprocessor = filePreprocessor path,
+      fileInfoC2hsHeader = extractC2hsHeader build,
       fileInfoLiterateFilter = literateFilter (map T.unpack (ghcOptions build)),
       fileInfoLayoutChecks = layoutChecksOption (map T.unpack (ghcOptions build)),
       fileInfoIgnoreAsserts = ignoreAssertsOption (map T.unpack (ghcOptions build))
@@ -875,6 +880,7 @@ generatedPathsFileInfo packageRoot path =
       fileInfoDependencies = [T.pack "base"],
       fileInfoBuildTools = [],
       fileInfoPreprocessor = Nothing,
+      fileInfoC2hsHeader = Nothing,
       fileInfoLiterateFilter = Nothing,
       fileInfoLayoutChecks = CheckLayout,
       fileInfoIgnoreAsserts = Nothing
@@ -1094,6 +1100,11 @@ extractExtraLibraries spec bi =
   case mapM (fieldPaths spec) (Map.findWithDefault [] (T.pack "extra-libraries") (extraFields bi)) of
     Right names -> Right (nub (concat names))
     Left diagnostic -> Left ("Invalid extra-libraries field: " <> T.unpack (renderDiagnostic diagnostic))
+
+-- | Extract the C header of the @x-c2hs-header@ field from a 'BuildInfo'.
+extractC2hsHeader :: BuildInfo -> Maybe FilePath
+extractC2hsHeader bi =
+  listToMaybe (concatMap (words . T.unpack . fieldText) (Map.findWithDefault [] (T.pack "x-c2hs-header") (extraFields bi)))
 
 -- | Extract the @ld-options@ of a 'BuildInfo'. The parser keeps the field
 -- as text. The options are separated by whitespace.

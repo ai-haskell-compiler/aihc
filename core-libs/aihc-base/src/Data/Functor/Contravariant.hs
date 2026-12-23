@@ -33,21 +33,21 @@ where
 import Data.Functor.Compose (Compose (..))
 import Data.Functor.Product (Product (..))
 import Data.Functor.Sum (Sum (..))
-import Data.Kind (Type)
 import Data.Monoid (Alt (..), Monoid (..))
 import Data.Proxy (Proxy (..))
-import Data.Semigroup (Semigroup (..))
 import GHC.Generics
-import GHC.Internal.Control.Category (Category)
-import qualified GHC.Internal.Control.Category as Category
 import GHC.Internal.Base (Functor (..), const)
 import GHC.Internal.Base (Functor (..), const, flip, (.))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Control.Category (Category)
+import qualified GHC.Internal.Control.Category as Category
 import GHC.Internal.Data.Bool (Bool (..))
 import GHC.Internal.Data.Bool (Bool (..), (&&))
 import GHC.Internal.Data.Functor.Const (Const (..))
 import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
+import GHC.Internal.Data.Semigroup.Internal (Semigroup (..))
 import GHC.Internal.Num (Num (..))
+import GHC.Types (Type)
 
 -- | The class of contravariant functors.
 class Contravariant (f :: Type -> Type) where

@@ -335,8 +335,12 @@ continuationSize leaves continuation size =
 -- it grows exponentially with the depth of the nesting. Without a cap,
 -- the product passes the range of 'Int' and wraps to a small or negative
 -- number. A pass then takes a huge copy as a cheap one.
+--
+-- The value is 2 to the power of 40. It is a literal because each step of
+-- a measure reads it, and the compiler does not compute a power: the
+-- power stays a thunk, and each read then goes through an indirection.
 sizeCap :: Int
-sizeCap = 2 ^ (40 :: Int)
+sizeCap = 1099511627776
 
 -- | The product of two measures, at most 'sizeCap'. Each measure is at
 -- most 'sizeCap', so the test before the product prevents the overflow.

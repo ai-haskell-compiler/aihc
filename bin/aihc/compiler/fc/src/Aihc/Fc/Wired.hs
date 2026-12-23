@@ -115,7 +115,7 @@ unboxedTupleArity name =
   case nameOrigin name of
     OriginTop package moduleName
       | moduleName == ghcTypesModule,
-        nameSort name `elem` [SortTypeConstructor, SortDataConstructor],
+        nameSort name == SortTypeConstructor || nameSort name == SortDataConstructor,
         Just digits <- T.stripSuffix "#" =<< T.stripPrefix "Tuple" (nameText name),
         Right (arity, "") <- T.decimal digits,
         arity >= 2,

@@ -39,7 +39,6 @@ module GHC.RTS.Flags
   )
 where
 
-import Data.Word (Word32, Word64)
 import GHC.Err (errorWithoutStackTrace)
 import GHC.Float (Double)
 import GHC.Generics (Generic)
@@ -56,6 +55,7 @@ import GHC.Internal.Integer (Integer)
 import GHC.Internal.Num (Num (..))
 import GHC.Internal.Show (Show (..))
 import GHC.Internal.Word (Word (..))
+import GHC.Internal.Word (Word32, Word64)
 
 -- | Time in nanoseconds.
 type RtsTime = Word64

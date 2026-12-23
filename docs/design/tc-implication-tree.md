@@ -92,6 +92,11 @@ It stops when no solve changes a meta variable.
 The binding group and the top level solve their trees.
 Generalization uses the residual tree.
 A residual implication with an outer meta variable stops the quantification of that meta variable.
+A wanted that mentions no skolem below the binding group is an exception.
+As in GHC, the group can abstract over it, if the implications around it give no outer equality.
+Thus `p x (C c) = show x ++ show c` gets a type with the constraint `Show a` for `x`.
+An instance reduces a wanted that mentions such a skolem, if the givens solve each part with the skolem.
+Thus `p x (C c) = show (x, c)` gets the same constraint, for a local binding and for a top-level binding.
 
 At the top level of a binding, no scope can fix an untouchable meta variable.
 Thus the solver solves the residual implications again, with each meta variable touchable.

@@ -45,13 +45,13 @@ module GHC.Internal.Real
   )
 where
 
+import GHC.Internal.Base (modInt#, (.))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.Data.Bool (Bool (..), not, (&&))
 import GHC.Internal.Enum (Bounded (..), Enum (..))
 import GHC.Internal.Err (errorWithoutStackTrace)
-import GHC.Exception.Type (divZeroException, overflowException, ratioZeroDenomException, underflowException)
+import GHC.Internal.Exception.Type (divZeroException, overflowException, ratioZeroDenomException, underflowException)
 import GHC.Internal.Int (Int (..), Int16 (..), Int32 (..), Int64 (..), Int8 (..))
-import GHC.Internal.Base (modInt#, (.))
-import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.Integer (Integer (..), integerMul, integerQuotRem, integerRem, magnitudeRemWord#, wordToInteger)
 import GHC.Internal.Num (Num (..))
 import GHC.Prim
@@ -89,9 +89,9 @@ import GHC.Prim
     (<#),
     (==#),
   )
-import GHC.Prim.Real (Fractional (..), Ratio (..), Rational)
 import GHC.Internal.Show (Show (..), ShowS, showChar, showParen, showString)
 import GHC.Internal.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
+import GHC.Prim.Real (Fractional (..), Ratio (..), Rational)
 
 -- | Numbers that map to a ratio of integers.
 -- The type must also have 'Num' and 'Ord'.

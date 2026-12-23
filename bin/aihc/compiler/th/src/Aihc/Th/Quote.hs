@@ -66,7 +66,7 @@ import Data.Data (Data)
 import Data.Functor.Identity (Identity (..))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isNothing, maybeToList)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -392,8 +392,13 @@ desugarQuotesWith ownName dynamic outerBinders parsed resolved
               <$> evalStateT (quotedDeclarations dynamic (localBinders resolvedBody <> outerBinders) resolvedBody) (quoteSplices parsedBody)
           -- GHC gives @[|| e ||]@ the type @Code m t@, with @t@ the type of
           -- @e@. 'typedQuoteResult' gives the body to the type checker.
+          --
+          -- A typed quote in a splice of a quote can use a variable that
+          -- the outer quote binds. The new expression of the outer quote
+          -- does not bind that variable, thus the body cannot be in it.
+          -- Such a quote gives its syntax tree alone.
           (TypedQuote parsedBody, ResolvedTypedQuote resolvedBody) ->
-            (\body -> typedQuoteResult parsedBody (call "unsafeCodeCoerce" [withNewNames resolvedBody body]))
+            (\body -> (if usesEntity (Map.keysSet outerBinders) resolvedBody then id else typedQuoteResult parsedBody) (call "unsafeCodeCoerce" [withNewNames resolvedBody body]))
               <$> evalStateT (quoted dynamic (localBinders resolvedBody <> outerBinders) resolvedBody) (quoteSplices parsedBody)
           _ -> Left "the form of the quote"
     replace original _ =
@@ -911,6 +916,15 @@ spliced dynamic binders resolvedBody =
     body : rest -> Right (EParen (desugarQuotes dynamic binders body resolvedBody), rest)
     [] -> Left "a splice"
 
+-- | Whether a resolved syntax tree uses or binds an entity of the set.
+usesEntity :: (RWalk.Walkable syntax) => Set Entity -> syntax -> Bool
+usesEntity entities syntax
+  | Set.null entities = False
+  | otherwise = any (`Set.member` entities) (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkName = visitName, RWalk.walkUnqualifiedName = visitBinder}) syntax)
+  where
+    visitName children name = RWalk.collected (maybeToList (R.resolvedNameEntity name)) *> children name
+    visitBinder children binder = RWalk.collected (maybeToList (R.resolvedBinderEntity binder)) *> children binder
+
 -- | The binders that the quotes around a syntax tree bind. The value is
 -- true for a binder that has a name from @newName@.
 type QuoteBinders = Map Entity Bool
@@ -941,11 +955,25 @@ localBinders syntax = Map.fromSet (`Set.member` newNames) binders
 newNameBinders :: (RWalk.Walkable syntax) => syntax -> [(Entity, Text)]
 newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables syntax)
   where
-    kept = Set.fromList (map fst (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkDecl = visitDecl}) syntax))
+    kept = Set.fromList (map fst (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkDecl = visitDecl, RWalk.walkClassDeclItem = visitClassItem, RWalk.walkInstanceDeclItem = visitInstanceItem}) syntax))
     visitDecl children decl =
       case decl of
-        R.DeclValue (R.PatternBind _ pattern' _) -> RWalk.collected (patternVariables pattern') *> children decl
+        R.DeclValue valueDecl -> keptVariables valueDecl *> children decl
         _ -> children decl
+    -- A method with no argument, as in @(<>) = (++)@, is also a pattern
+    -- binding. Its name must agree with the name in the class.
+    visitClassItem children item =
+      case item of
+        R.ClassItemDefault valueDecl -> keptVariables valueDecl *> children item
+        _ -> children item
+    visitInstanceItem children item =
+      case item of
+        R.InstanceItemBind valueDecl -> keptVariables valueDecl *> children item
+        _ -> children item
+    keptVariables valueDecl =
+      case valueDecl of
+        R.PatternBind _ pattern' _ -> RWalk.collected (patternVariables pattern')
+        _ -> pure ()
     patternVariables :: (RWalk.Walkable tree) => tree -> [(Entity, Text)]
     patternVariables = RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkPattern = visitPattern, RWalk.walkExpr = visitExpr})
     -- As in GHC, a variable of a pattern quote keeps its name with no
@@ -1340,7 +1368,7 @@ quotedDeclarations dynamic binders decls = (\decls' -> call "sequenceQ" [EList d
 -- | The expressions that build the syntax tree of each declaration, as
 -- 'quotedDeclarations' does.
 quotedDeclarationList :: Set Text -> QuoteBinders -> [R.Decl] -> QuoteM [Expr]
-quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration decls
+quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration (joinEquations declValue R.DeclValue decls)
   where
     -- The head of a type family is a type in the resolved syntax, not a
     -- binder. Thus the binders of the quote do not have it.
@@ -1375,7 +1403,7 @@ quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration d
           | Just overlap <- instanceOverlap (R.instanceDeclPragmas instanceDecl) -> do
               context <- mapM (quotedType dynamic binders) (R.instanceDeclContext instanceDecl)
               instanceHead <- quotedType dynamic binders (R.instanceDeclHead instanceDecl)
-              items <- concat <$> mapM instanceItem (R.instanceDeclItems instanceDecl)
+              items <- concat <$> mapM instanceItem (joinEquations instanceItemValue R.InstanceItemBind (R.instanceDeclItems instanceDecl))
               pure [call "instanceWithOverlapD" [maybeExpression overlap, call "cxt" [EList context], instanceHead, EList items]]
         R.DeclStandaloneDeriving derivingDecl -> do
               strategy <- traverse derivingStrategy (R.standaloneDerivingStrategy derivingDecl)
@@ -1410,7 +1438,7 @@ quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration d
         R.DeclClass classDecl -> do
           context <- mapM (quotedType dynamic binders) (fromMaybe [] (R.classDeclContext classDecl))
           (name, parameters) <- typeHead (R.classDeclHead classDecl)
-          items <- concat <$> mapM classItem (R.classDeclItems classDecl)
+          items <- concat <$> mapM classItem (joinEquations classItemValue R.ClassItemDefault (R.classDeclItems classDecl))
           pure [call "classD" [call "cxt" [EList context], name, EList parameters, EList (map functionalDependency (R.classDeclFundeps classDecl)), EList items]]
         R.DeclStandaloneKindSig name kind -> (\kind' -> [call "kiSigD" [binderName name, kind']]) <$> quotedType dynamic binders kind
         R.DeclTypeSyn synonym -> do
@@ -1768,6 +1796,24 @@ quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration d
     signatures names ty = do
       ty' <- quotedType dynamic binders ty
       pure [call "sigD" [binderName name, ty'] | name <- names]
+    declValue decl =
+      case decl of
+        R.DeclSourceSpan _ inner -> declValue inner
+        R.DeclError _ inner -> declValue inner
+        R.DeclValue valueDecl -> Just valueDecl
+        _ -> Nothing
+    classItemValue item =
+      case item of
+        R.ClassItemSourceSpan _ inner -> classItemValue inner
+        R.ClassItemError _ inner -> classItemValue inner
+        R.ClassItemDefault valueDecl -> Just valueDecl
+        _ -> Nothing
+    instanceItemValue item =
+      case item of
+        R.InstanceItemSourceSpan _ inner -> instanceItemValue inner
+        R.InstanceItemError _ inner -> instanceItemValue inner
+        R.InstanceItemBind valueDecl -> Just valueDecl
+        _ -> Nothing
     valueDeclaration valueDecl =
       case valueDecl of
         -- A binding with no arguments is a value, as in GHC.
@@ -1788,6 +1834,37 @@ quotedDeclarationList dynamic outerBinders decls = concat <$> mapM declaration d
       pure (call "clause" [EList patterns', body, EList locals])
     rightSide = quotedRhs dynamic binders
     binderName name = dynamicName (R.unqualifiedNameText name)
+
+-- | Join the adjacent equations of one function into one binding.
+--
+-- The resolved syntax has one binding for each equation of a function. In
+-- Template Haskell, one @FunD@ has all the equations of a function. Two
+-- @FunD@ declarations with one name are two bindings of that name. Thus
+-- @go [] = z@ and @go (y : ys) = k y (go ys)@ become one @FunD@ with two
+-- clauses.
+--
+-- The first function gives the value binding of an item. The second
+-- function makes an item from a value binding.
+joinEquations :: (item -> Maybe R.ValueDecl) -> (R.ValueDecl -> item) -> [item] -> [item]
+joinEquations view build = go
+  where
+    go [] = []
+    go (item : rest) =
+      case view item of
+        Just (R.FunctionBind name matches)
+          | (more@(_ : _), others) <- sameFunction name rest ->
+              build (R.FunctionBind name (matches <> concat more)) : go others
+        _ -> item : go rest
+    -- The equations at the start of the list that bind the given name,
+    -- and the other items.
+    sameFunction name items =
+      case items of
+        item : rest
+          | Just (R.FunctionBind other matches) <- view item,
+            R.unqualifiedNameText other == R.unqualifiedNameText name ->
+              let (more, others) = sameFunction name rest
+               in (matches : more, others)
+        _ -> ([], items)
 
 -- | The syntax tree of a literal pattern. When the flag is true, the
 -- literal is negative. A literal of a sized primitive type, as @1#Int8@,

@@ -47,10 +47,10 @@ module GHC.Internal.IO.Handle.Internals
   )
 where
 
+import Data.Typeable.Internal (Typeable)
 import GHC.Internal.Data.Bool (Bool (..), (||))
 import GHC.Internal.Data.Maybe (Maybe (..), isJust)
-import Data.Typeable.Internal (Typeable)
-import GHC.Exception.Type (SomeException)
+import GHC.Internal.Exception.Type (SomeException)
 import GHC.Internal.IO (FilePath, IO, catchException, onException)
 import GHC.Internal.IO.Buffer
   ( Buffer (..),
@@ -68,24 +68,24 @@ import GHC.Internal.IO.Buffer
     writeCharBuf,
     writeWord8Buf,
   )
-import GHC.Internal.IO.Encoding.Types (TextEncoding)
-import GHC.Internal.IO.IOMode (IOMode (..))
-import GHC.Internal.IO.Unsafe (unsafePerformIO)
-import GHC.Internal.IORef (IORef, newIORef, readIORef, writeIORef)
-import GHC.Internal.Int (Int)
 import GHC.Internal.Base (Monad (..), String, ($), ($!), (++))
 import GHC.Internal.Classes (Ord (..))
 import GHC.Internal.Exception.Type (ExceptionWithContext (..))
+import GHC.Internal.IO.Encoding.Types (TextEncoding)
 import GHC.Internal.IO.Handle.Read (byteMode, characterBytes, fillIfEmpty, readChar)
+import GHC.Internal.IO.IOMode (IOMode (..))
 import GHC.Internal.IO.Throw (catchNoPropagate, rethrowIO)
-import GHC.Internal.IO.Types hiding (flushWriteBuffer)
 import GHC.Internal.IO.Types qualified as Buffered (emptyWriteBuffer, flushWriteBuffer, newBuffer)
-import GHC.Internal.Num (Num (..))
+import GHC.Internal.IO.Types hiding (flushWriteBuffer)
+import GHC.Internal.IO.Unsafe (unsafePerformIO)
+import GHC.Internal.IORef (IORef, newIORef, readIORef, writeIORef)
+import GHC.Internal.Int (Int)
 import GHC.Internal.MVar (MVar, addMVarFinalizer, newMVar, putMVar, takeMVar)
+import GHC.Internal.Num (Num (..))
 import GHC.Internal.Real (fromIntegral)
 import GHC.Internal.Show (Show (..))
-import GHC.Types (Char)
 import GHC.Internal.Word (Word8)
+import GHC.Types (Char)
 
 -- ---------------------------------------------------------------------
 -- Handle locking

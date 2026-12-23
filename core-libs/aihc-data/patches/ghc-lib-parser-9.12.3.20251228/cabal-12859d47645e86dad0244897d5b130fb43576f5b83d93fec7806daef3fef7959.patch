@@ -1,0 +1,62 @@
+Use the ghc-heap package in place of the copy in this package. The copy needs
+Cmm code and the heap layout of GHC. Replace the C files that need the GHC
+runtime.
+
+--- a/ghc-lib-parser.cabal
++++ b/ghc-lib-parser.cabal
+@@ -107,6 +107,7 @@
+     else
+         build-depends: Win32
+     build-depends:
++        ghc-heap,
+         base >= 4.19 && < 4.22,
+         ghc-prim > 0.2 && < 0.14,
+         containers >= 0.6.2.1 && < 0.8,
+@@ -163,16 +164,8 @@
+     default-extensions:
+         MonoLocalBinds
+         NoImplicitPrelude
+-    if impl(ghc >= 9.2.2)
+-      cmm-sources:
+-            libraries/ghc-heap/cbits/HeapPrim.cmm
+-    else
+-      c-sources:
+-            libraries/ghc-heap/cbits/HeapPrim.cmm
+     c-sources:
+-        compiler/cbits/genSym.c
+-        compiler/cbits/cutils.c
+-        compiler/cbits/keepCAFsForGHCi.c
++        compiler/cbits/aihc_shim.c
+     hs-source-dirs:
+         ghc-lib/stage0/libraries/ghc-boot/build
+         ghc-lib/stage0/compiler/build
+@@ -182,7 +175,6 @@
+         libraries/ghc-platform
+         libraries/ghc-boot-th
+         libraries/ghc-boot
+-        libraries/ghc-heap
+         libraries/ghci
+         compiler
+     autogen-modules:
+@@ -338,21 +330,6 @@
+         GHC.Driver.Plugins.External
+         GHC.Driver.Ppr
+         GHC.Driver.Session
+-        GHC.Exts.Heap
+-        GHC.Exts.Heap.ClosureTypes
+-        GHC.Exts.Heap.Closures
+-        GHC.Exts.Heap.Constants
+-        GHC.Exts.Heap.FFIClosures
+-        GHC.Exts.Heap.FFIClosures_ProfilingDisabled
+-        GHC.Exts.Heap.FFIClosures_ProfilingEnabled
+-        GHC.Exts.Heap.InfoTable
+-        GHC.Exts.Heap.InfoTable.Types
+-        GHC.Exts.Heap.InfoTableProf
+-        GHC.Exts.Heap.ProfInfo.PeekProfInfo
+-        GHC.Exts.Heap.ProfInfo.PeekProfInfo_ProfilingDisabled
+-        GHC.Exts.Heap.ProfInfo.PeekProfInfo_ProfilingEnabled
+-        GHC.Exts.Heap.ProfInfo.Types
+-        GHC.Exts.Heap.Utils
+         GHC.ForeignSrcLang
+         GHC.ForeignSrcLang.Type
+         GHC.Hs

@@ -8,9 +8,9 @@ module GHC.Internal.Traversable
   )
 where
 
-import Data.Kind (Type)
 import GHC.Internal.Base (Applicative, Functor (..), Monad, id, (.))
 import GHC.Internal.Foldable (Foldable)
+import GHC.Types (Type)
 
 -- | Structures that a function can walk through from left to right, with effects.
 -- An instance must define 'traverse' or 'sequenceA'.

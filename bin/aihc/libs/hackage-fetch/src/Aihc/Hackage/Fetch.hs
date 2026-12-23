@@ -8,7 +8,7 @@ module Aihc.Hackage.Fetch
   )
 where
 
-import Aihc.Hackage.Cache (HackageCache)
+import Aihc.Hackage.Cache (HackageCache (..))
 import Aihc.Hackage.Download (DownloadOptions (..), archiveDigestWithOptions, defaultDownloadOptions, downloadPackageWithOptions)
 import Aihc.Hackage.Query (HackageQueries, QueryOptions (..), QueryVersion (..), defaultQueryOptions, newHackageQueries, queriesCache, queryCabalFile, queryPackageVersions, queryShowMessage)
 import Aihc.Hackage.Source (HackageRelease (..), HackageSource (..))
@@ -47,7 +47,9 @@ hackageSourceWith downloadOptions queries =
       -- each one is fetched or revalidated as the plan needs it.
       hackageIndexState = round <$> getPOSIXTime,
       hackageDownload = downloadPackageWithOptions downloadOptions,
-      hackageArchiveDigest = archiveDigestWithOptions downloadOptions
+      hackageArchiveDigest = archiveDigestWithOptions downloadOptions,
+      hackagePatchedRoot = hackagePatchedDir (downloadCache downloadOptions),
+      hackageMessage = downloadMessage downloadOptions
     }
   where
     release version =

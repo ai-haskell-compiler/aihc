@@ -17,11 +17,11 @@ import Data.Proxy (Proxy (..))
 import Data.Tuple (Solo (..))
 import Data.Word (Word8)
 import GHC.Generics (datatypeName, from)
-import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedParsed, typedSteps, typedWrap, warmType)
+import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedNested, typedOffset, typedParsed, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
 import Groups (groupAnswer, made, madeName)
-import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Kinded, Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile)
+import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Kinded, Linked (..), Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -669,6 +669,55 @@ main = do
                      InfixD {} -> "fixity"
                      _ -> "other"
                lift (unwords (map form items)))
+  -- A declaration quote gives one FunD with all the equations of a
+  -- function: at the top level, in a where clause, in a class, and in an
+  -- instance. The library th-desugar keeps only the last FunD of a name.
+  putStrLn $(do
+               decls <-
+                 [d|
+                   quotedSum :: [Int] -> Int
+                   quotedSum = go
+                     where
+                       go [] = 0
+                       go (n : rest) = n + go rest
+
+                   quotedEmpty [] = True
+                   quotedEmpty (_ : _) = False
+
+                   class QuotedSized a where
+                     quotedSize :: [a] -> Int
+                     quotedSize [] = 0
+                     quotedSize (_ : rest) = quotedSize rest
+
+                   instance Stacked Bool where
+                     stacked True = 1
+                     stacked False = 0
+                   |]
+               let form decl = case decl of
+                     FunD name clauses -> (nameBase name <> " " <> show (length clauses)) : concat [concatMap form locals | Clause _ _ locals <- clauses]
+                     ValD _ _ locals -> concatMap form locals
+                     ClassD _ _ _ _ items -> concatMap form items
+                     InstanceD _ _ _ items -> concatMap form items
+                     _ -> []
+               lift (unwords (concatMap form decls)))
+  -- The binding of a method with no argument has the name of the signature
+  -- of the method. The library singletons-th looks for that signature.
+  putStrLn $(do
+               decls <-
+                 [d|
+                   class QuotedJoin a where
+                     quotedJoin :: a -> a -> a
+                     quotedJoin = const
+
+                   instance QuotedJoin Bool where
+                     quotedJoin = (&&)
+                   |]
+               let methods decl = case decl of
+                     ClassD _ _ _ _ items -> items
+                     InstanceD _ _ _ items -> items
+                     _ -> []
+                   bound = [name | ValD (VarP name) _ _ <- concatMap methods decls]
+               lift ("methods " <> unwords (map show bound)))
   -- The reify of a class gives each method signature with no class
   -- variables and no class constraint, as GHC does. The deriveVia of
   -- deriving-compat uses these signatures in instances. The reify of a
@@ -690,6 +739,15 @@ main = do
   putStrLn $(do
                ClassI (ClassD _ _ [KindedTV classVariable _ _] _ declarations) _ <- reify ''Keeper
                lift (show [(nameBase family, map (\(KindedTV variable _ _) -> variable == classVariable) familyBinders) | OpenTypeFamilyD (TypeFamilyHead family familyBinders _ _) <- declarations]))
+  -- The kinds of an associated family have the name of the class variable,
+  -- in the reify of the class and in the reify of the family. The
+  -- instances of singletons-th substitute for this name.
+  putStrLn $(do
+               ClassI (ClassD _ _ [KindedTV classVariable _ _] _ [OpenTypeFamilyD inClass]) _ <- reify ''Linked
+               FamilyI (OpenTypeFamilyD alone) _ <- reify ''Link
+               let kindsOf (TypeFamilyHead _ binders (KindSig result) _) = result : [kind | KindedTV _ _ kind <- binders]
+                   kindsOf _ = []
+               lift (show (map (map (== VarT classVariable) . kindsOf) [inClass, alone])))
   -- A quote gives kinds as GHC does: a result kind with a star, a
   -- parameter with a kind, an invisible parameter, a visible forall, a
   -- binder with a kind, and a type application.
@@ -797,6 +855,9 @@ main = do
   -- the imports of a module from reifyModule.
   quoteForms >>= putStrLn . unwords
   print importedModules
+  -- A typed quote in a typed splice of a typed quote uses a variable of
+  -- the outer quote.
+  print $$typedNested
 
 -- | A class with an associated type family and a method, for a
 -- declaration quote in a splice of this module.

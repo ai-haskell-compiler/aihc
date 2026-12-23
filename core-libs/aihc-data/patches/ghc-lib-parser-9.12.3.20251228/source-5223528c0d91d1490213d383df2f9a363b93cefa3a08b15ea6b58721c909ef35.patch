@@ -1,0 +1,27 @@
+Add the C file with the stand-ins for the GHC runtime.
+
+--- /dev/null
++++ b/compiler/cbits/aihc_shim.c
+@@ -0,0 +1,22 @@
++/* Stand-ins for the C files genSym.c, cutils.c, and keepCAFsForGHCi.c, and
++ * for the symbols of the GHC runtime that the package uses. The aihc runtime
++ * does not have these symbols. */
++#include <stddef.h>
++#include <stdint.h>
++#include <stdbool.h>
++uint64_t ghc_unique_counter64 = 0;
++int64_t ghc_unique_inc = 1;
++int64_t rts_isProfiled(void) { return 0; }
++int64_t rts_isDynamic(void) { return 0; }
++int64_t rts_isThreaded(void) { return 0; }
++int64_t rts_isDebugged(void) { return 0; }
++int64_t rts_isTracing(void) { return 0; }
++void ghc_lib_parser_enableTimingStats(void) {}
++void ghc_lib_parser_setHeapSize(int64_t size) { (void)size; }
++bool ghc_lib_parser_keepCAFsForGHCi(void) { return true; }
++#define SHARED(name) \
++  void *name(void *ptr) { static void *cell; if (cell == NULL) cell = ptr; return cell; }
++SHARED(getOrSetLibHSghcFastStringTable)
++SHARED(getOrSetLibHSghcGlobalHasPprDebug)
++SHARED(getOrSetLibHSghcGlobalHasNoDebugOutput)
++SHARED(getOrSetLibHSghcGlobalHasNoStateHack)

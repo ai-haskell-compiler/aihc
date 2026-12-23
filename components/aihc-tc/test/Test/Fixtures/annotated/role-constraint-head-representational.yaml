@@ -1,0 +1,13 @@
+extensions: [GADTs, PolyKinds, RoleAnnotations, StandaloneKindSignatures, ConstraintKinds]
+modules:
+- |
+  {-# LANGUAGE GADTs, PolyKinds, RoleAnnotations, StandaloneKindSignatures, ConstraintKinds #-}
+  module Test where
+  import GHC.Types (Constraint, Type)
+  type Witness :: (k -> Constraint) -> k -> Type
+  type role Witness representational nominal
+  data Witness c t where
+    MkWitness :: c t => Witness c t
+typechecks: [true]
+status: pass
+reason: The head variable of a constraint is a representation position, as in the type application f a.

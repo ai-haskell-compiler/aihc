@@ -1,0 +1,21 @@
+extensions:
+- ExistentialQuantification
+- TypeOperators
+modules:
+- |
+  {-# LANGUAGE ExistentialQuantification, TypeOperators #-}
+  module Test where
+  data Mark = Marked | Both Mark Mark
+  class Markable a where
+    mark :: a -> Mark
+  instance Markable Mark where
+    mark x = x
+  instance Markable Box where
+    mark _ = Marked
+  data Box = forall a. a ~ Mark => Box a
+  use :: Box -> Mark
+  use box = Both (both Marked box) (both box box)
+    where
+      both x (Box value) = Both (mark x) value
+reason: a given equality that only gives a type to a skolem of the branch does not keep the other constraints in the branch
+status: pass

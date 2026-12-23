@@ -16,8 +16,11 @@ module Aihc.Tc.Solve
   ( solveConstraints,
     solveWithImpls,
     solveWanteds,
+    solveInferredWanteds,
     solveTree,
     implicationResiduals,
+    floatableWanteds,
+    removeImplicationWanteds,
     SolveResult (..),
   )
 where
@@ -25,21 +28,22 @@ where
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (ClassInfo (..), FunDep (..))
 import Aihc.Tc.Error (TcErrorKind (..))
+import Aihc.Tc.Evidence (EvVar)
 import Aihc.Tc.Generalize (escapedSkolems)
 import Aihc.Tc.Kind (tcTypeKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Canonicalize
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
-import Aihc.Tc.Solve.Dict (DictResult (..), reportUnsolvedDict, solveDict, solveDictWithGivens, splitTypeable)
+import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens, splitTypeable)
 import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality)
-import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, isTypeFamilyTyCon, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveEntailedEquality, improveFunDeps, improveSuperClassEqualities, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyInertSet)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
 import Aihc.Tc.Solve.Worklist
-import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, Unique, isUnknownConstraint, sameType, tvName, typeMentionsMeta)
+import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyCon, TyVarId, Unique, isUnknownConstraint, sameTyVar, sameType, tvName, typeMentionsMeta)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, unless, when)
 import Data.List (nub, partition)
@@ -66,26 +70,54 @@ solveConstraints wanteds = solveWithImpls wanteds []
 solveWanteds :: WantedConstraints -> TcM SolveResult
 solveWanteds wanteds = solveWithImpls (wcSimple wanteds) (wcImplications wanteds)
 
+-- | Solve the wanted constraints of a top-level binding without a
+-- signature. The binding can abstract over the constraints that stay. An
+-- instance reduces a wanted of an implication when a part of it can leave
+-- the implication (see 'floatableWanteds'). In @p x (C c) = show (x, c)@,
+-- with @data C = forall c. Show c => C c@, the wanted @Show (a, c)@
+-- becomes the wanted @Show a@.
+--
+-- The reduction can give a meta variable a solution. The solver then
+-- solves all the wanteds again. In @p x (C c) = show (T x (read "1") c)@,
+-- with @instance (Fix m c, Show a) => Show (T a m c)@ and @instance (m ~
+-- Int) => Fix m c@, the reduction gives @m := Int@, and an instance then
+-- solves the wanted @Read m@.
+solveInferredWanteds :: WantedConstraints -> TcM SolveResult
+solveInferredWanteds wanteds = do
+  result <- solveAtTop (wcSimple wanteds) (wcImplications wanteds)
+  ((_, reduced), progress) <- withMetaProgress (floatableWanteds (srImplications result))
+  if progress
+    then solveInferredWanteds (WantedConstraints (srResidual result <> inertDicts (srInerts result)) reduced)
+    else pure (flattenImplications result {srImplications = reduced})
+
 -- | Solve wanted constraints together with implication constraints, at
--- the top level of a binding. An implication that is not solved gets the
--- equality defaulting of GHC (see 'defaultEqualities'). The wanteds of the
--- implications that are still not solved are then in the inert set, each
--- with the givens of its implications.
+-- the top level of a binding. The wanteds of the implications that are not
+-- solved are then in the inert set, each with the givens of its
+-- implications.
 solveWithImpls :: [Ct] -> [Implication] -> TcM SolveResult
-solveWithImpls wanteds impls = do
+solveWithImpls wanteds impls = flattenImplications <$> solveAtTop wanteds impls
+
+flattenImplications :: SolveResult -> SolveResult
+flattenImplications result =
+  result
+    { srInerts = (srInerts result) {inertDicts = implicationResiduals (srImplications result) <> inertDicts (srInerts result)},
+      srImplications = []
+    }
+
+-- | Solve wanted constraints at the top level of a binding. An implication
+-- that is not solved gets the equality defaulting of GHC (see
+-- 'defaultEqualities'). The implications that are still not solved stay in
+-- 'srImplications'.
+solveAtTop :: [Ct] -> [Implication] -> TcM SolveResult
+solveAtTop wanteds impls = do
   result <- solveTree (WantedConstraints wanteds impls)
   if null (srImplications result)
     then pure result
     else do
       (remaining, progress) <- withMetaProgress (defaultEqualities (srImplications result))
       if progress
-        then solveWithImpls (srResidual result <> inertDicts (srInerts result)) remaining
-        else
-          pure
-            result
-              { srInerts = (srInerts result) {inertDicts = implicationResiduals remaining <> inertDicts (srInerts result)},
-                srImplications = []
-              }
+        then solveAtTop (srResidual result <> inertDicts (srInerts result)) remaining
+        else pure result {srImplications = remaining}
 
 -- | Solve the implications again, and let each meta variable get a
 -- solution. GHC does this at the top level: no other scope can fix an
@@ -177,6 +209,144 @@ implicationResiduals = concatMap (residuals [])
       let givens = implGivens impl <> outer
        in map (\ct -> ct {ctBranchGivens = givens <> ctBranchGivens ct}) (wcSimple (implWanted impl))
             <> concatMap (residuals givens) (wcImplications (implWanted impl))
+
+-- | The wanteds of the implications that a binding group can abstract
+-- over, although a pattern branch holds them. The group is at the current
+-- level. The wanteds stay in the implications (see
+-- 'removeImplicationWanteds'). The second result is the implications.
+--
+-- This is the rule of GHC (@approximateWC@). A wanted can leave an
+-- implication if it mentions no skolem of a scope below the group. In @p x
+-- (C c) = show x ++ show c@, with @data C = forall c. Show c => C c@, the
+-- wanted @Show a@ for the type @a@ of @x@ can leave the branch.
+--
+-- The solver keeps a class wanted whole when it cannot solve all the
+-- context of its instance. The wanted @Show (a, c)@ mentions the skolem
+-- @c@, but its part @Show a@ does not. Thus an instance reduces such a
+-- wanted if the givens solve each part that mentions a skolem. The parts
+-- then replace the wanted in the implication.
+--
+-- No wanted leaves an implication with a given equality. The equality can
+-- change how the enclosing scope solves the wanted. An equality that only
+-- gives a type to a skolem of the implication is an exception, because a
+-- wanted that leaves the implication does not mention this skolem.
+floatableWanteds :: [Implication] -> TcM ([Ct], [Implication])
+floatableWanteds = floatAll [] []
+  where
+    floatAll skolems givens impls = do
+      results <- mapM (fromImplication skolems givens) impls
+      pure (concatMap fst results, map snd results)
+    fromImplication outerSkolems outerGivens impl = do
+      let skolems = implSkolems impl <> outerSkolems
+      blocked <- givesOuterEquality skolems (implGivens impl)
+      if blocked
+        then pure ([], impl)
+        else do
+          implicationGivens <- mapM (zonkPred . ctPred) (implGivens impl)
+          let givens = outerGivens <> implicationGivens
+          simple <- mapM (fromWanted skolems givens) (wcSimple (implWanted impl))
+          (floated, inner) <- floatAll skolems givens (wcImplications (implWanted impl))
+          pure
+            ( concatMap fst simple <> floated,
+              impl {implWanted = WantedConstraints (concatMap snd simple) inner}
+            )
+    -- The wanteds that can leave, and the wanteds that replace the wanted.
+    fromWanted skolems givens ct = do
+      blocked <- givesOuterEquality skolems (ctBranchGivens ct)
+      if blocked
+        then pure ([], [ct])
+        else do
+          before <- saveTcSnapshot
+          parts <- partsWithoutSkolem skolems givens reductionFuel ct
+          case parts of
+            Just wanteds -> pure (wanteds, wanteds)
+            Nothing -> ([], [ct]) <$ restoreTcSnapshot before
+    -- A chain of instance contexts is short. The limit stops a chain that
+    -- does not end.
+    reductionFuel = 20 :: Int
+    partsWithoutSkolem skolems givens fuel ct = do
+      predicate <- zonkPred (ctPred ct)
+      trapped <- mentionsSkolem skolems predicate
+      case predicate of
+        _ | not trapped -> pure (Just [ct])
+        ClassPred className arguments | fuel > 0 -> do
+          result <- solveDictWithGivens givens ct
+          case result of
+            DictSolved -> pure (Just [])
+            DictStuck _
+              | null (predMetaVars predicate) -> pure Nothing
+              | otherwise -> do
+                  -- As in GHC, an instance does not reduce a wanted that a
+                  -- given can match later.
+                  enclosing <- mapM zonkPred =<< getGivenPredicates
+                  isFamily <- isTypeFamilyTyCon
+                  let waitsForGiven = or [and (zipWith (couldBecomeEqual isFamily) givenArguments arguments) | ClassPred givenClass givenArguments <- givens <> enclosing, givenClass == className]
+                  reduced <- if waitsForGiven then pure Nothing else reduceByInstance ct
+                  case reduced of
+                    Nothing -> pure Nothing
+                    Just parts -> fmap concat . sequence <$> mapM (partsWithoutSkolem skolems givens (fuel - 1)) parts
+        _ -> pure Nothing
+    -- The implication of a local signature does not hold the variables of
+    -- the signature. Their level shows that they are below the group.
+    mentionsSkolem skolems predicate = do
+      let variables = predTyVars predicate
+      TcLevel level <- getTcLevel
+      below <- or <$> mapM (fmap (> level) . readSkolemLevel) variables
+      pure (below || any (`isSkolemOf` skolems) variables)
+    givesOuterEquality _ [] = pure False
+    givesOuterEquality skolems givens = do
+      equalities <- concat <$> mapM canonicalizeGiven givens
+      predicates <- mapM (zonkPred . ctPred) givens
+      entailed <- superClassEqualities givens
+      let isSkolem ty = case ty of
+            TcTyVar variable -> variable `isSkolemOf` skolems
+            _ -> False
+      pure
+        ( any isUnknownConstraint predicates
+            || any (\(left, right) -> not (isSkolem left || isSkolem right)) equalities
+            || not (null entailed)
+        )
+    isSkolemOf variable = any (sameTyVar variable)
+
+-- | Whether two types can become equal when their meta variables get
+-- types. A type variable is a skolem here, thus it equals only itself. The
+-- result is also 'True' for a family application, because it can reduce to
+-- each type.
+couldBecomeEqual :: (TyCon -> Bool) -> TcType -> TcType -> Bool
+couldBecomeEqual isFamily = go
+  where
+    go left right
+      | flexible left || flexible right = True
+      | otherwise =
+          case (left, right) of
+            (TcTyVar variable, TcTyVar variable') -> sameTyVar variable variable'
+            (TcTyVar {}, _) -> False
+            (_, TcTyVar {}) -> False
+            (TcTyLit literal, TcTyLit literal') -> literal == literal'
+            (TcTyConApp tyCon _ arguments, TcTyConApp tyCon' _ arguments')
+              | length arguments == length arguments' -> tyCon == tyCon' && and (zipWith go arguments arguments')
+            (TcFunTy argument result, TcFunTy argument' result') -> go argument argument' && go result result'
+            (TcAppTy function argument, TcAppTy function' argument') -> go function function' && go argument argument'
+            (TcFunTy {}, TcTyConApp {}) -> False
+            (TcTyConApp {}, TcFunTy {}) -> False
+            _ -> True
+    flexible ty =
+      case ty of
+        TcMetaTv _ -> True
+        TcTyConApp tyCon _ _ -> isFamily tyCon
+        _ -> False
+
+-- | Remove the wanteds with the given evidence variables from the
+-- implications. An implication with no other wanted is solved.
+removeImplicationWanteds :: [EvVar] -> [Implication] -> [Implication]
+removeImplicationWanteds [] = id
+removeImplicationWanteds evidence = concatMap remove
+  where
+    remove impl =
+      let wanteds = implWanted impl
+          simple = [ct | ct <- wcSimple wanteds, ctEvVar ct `notElem` evidence]
+          inner = removeImplicationWanteds evidence (wcImplications wanteds)
+       in [impl {implWanted = WantedConstraints simple inner} | not (null simple && null inner)]
 
 improveDictionaries :: InertSet -> TcM SolveResult
 improveDictionaries inerts = do

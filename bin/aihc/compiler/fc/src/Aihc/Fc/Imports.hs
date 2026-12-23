@@ -560,12 +560,15 @@ insertTop name refs =
 -- unboxed tuple that the program did not use before, and the passes that
 -- follow need its type.
 --
--- The passes call this, and not 'pruneImports'. An import that no
--- declaration reaches any more does no harm to a pass, and a pass never
--- needs an import that 'pruneImports' would add: it adds the tuples only.
--- Thus the plan prunes one time, after its last pass. This walk puts only
--- the names of unboxed tuples in its set, so it costs much less than the
--- walk of 'pruneImports'.
+-- Only a pass that makes a tuple with 'Aihc.Fc.TypeOf.withUnboxedTuples'
+-- calls this. The other passes use only the names that the program
+-- declares or imports, and the walk of a program is not cheap. The inliner
+-- can copy a tuple with the body of a value of another module. It then
+-- adds the import with 'missingImports', as for each other name.
+--
+-- The pass does not call 'pruneImports'. An import that no declaration
+-- reaches any more does no harm to a pass. Thus the plan prunes one time,
+-- after its last pass.
 addTupleImports :: Program -> Program
 addTupleImports program
   | null newTuples = program

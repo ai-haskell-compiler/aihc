@@ -124,7 +124,10 @@ expandUserSplices session host package modu extensions
                 spliceEnvironmentGetDoc = \_ -> pure Nothing,
                 -- The playground has no C compiler and no files.
                 spliceEnvironmentTempFile = \_ -> pure (Left "The playground cannot write a file, so a splice cannot use `addTempFile' or `addForeignSource'."),
-                spliceEnvironmentForeignSource = \_ _ -> pure (Left "The playground cannot compile a foreign source file.")
+                spliceEnvironmentForeignSource = \_ _ -> pure (Left "The playground cannot compile a foreign source file."),
+                -- The program of the playground has one source text and no
+                -- files.
+                spliceEnvironmentAddDependentFile = \_ -> pure ()
               }
           -- The facts of a name of this module come from the declarations
           -- above the splice. The helper checks them one time for each
@@ -195,7 +198,8 @@ spliceRequestFor package ownModule modu extensions =
       spliceRequestNative = False,
       spliceRequestStagedPackages = Map.empty,
       spliceRequestOnce = \_ action -> action,
-      spliceRequestDocs = \_ _ -> pure Nothing
+      spliceRequestDocs = \_ _ -> pure Nothing,
+      spliceRequestAddDependentFile = \_ -> pure ()
     }
 
 -- | Compile the splice module of a request to assembly with the

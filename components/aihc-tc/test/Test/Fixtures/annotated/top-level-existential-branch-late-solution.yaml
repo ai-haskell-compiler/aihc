@@ -1,0 +1,26 @@
+extensions:
+- ExistentialQuantification
+- FlexibleInstances
+- GADTs
+- MultiParamTypeClasses
+- UndecidableInstances
+modules:
+- |
+  {-# LANGUAGE ExistentialQuantification, FlexibleInstances, GADTs, MultiParamTypeClasses, UndecidableInstances #-}
+  module Test where
+  data Mark = Marked
+  data Triple a m c = Triple a m c
+  class Markable a where
+    mark :: a -> Mark
+  class Fix m c
+  instance (m ~ Mark) => Fix m c
+  instance (Fix m c, Markable a) => Markable (Triple a m c) where
+    mark (Triple x _ _) = mark x
+  class Source m where
+    source :: Mark -> m
+  instance Source Mark where
+    source x = x
+  data Box = forall a. Markable a => Box a
+  third x (Box value) = mark (Triple x (source Marked) value)
+reason: the reduction of a constraint of the branch gives a type variable a solution, and an instance then solves the other constraint of that variable
+status: pass
