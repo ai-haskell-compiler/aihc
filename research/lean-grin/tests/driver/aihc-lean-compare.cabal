@@ -7,26 +7,34 @@ synopsis: Results of the Haskell simplifier as Lean terms, for the research dire
 
 -- The module SimplifyUnderTest is a copy of Aihc.Grin.Simplify that exports
 -- all its functions. scripts/compare.sh writes it to the directory autogen.
+-- The module Aihc.Fc.Fold there has the three functions that the interpreter
+-- uses, so this program does not need the type checker.
 executable aihc-lean-compare
   main-is: Main.hs
   hs-source-dirs:
     exe
     autogen
     ../../../../bin/aihc/compiler/grin/src
+    ../../../../bin/aihc/compiler/grin/interpret
+    ../../../../bin/aihc/test-support
     ../../../../bin/aihc/src
 
   other-modules:
+    Aihc.Fc.Fold
     Aihc.Grin.Allocation
     Aihc.Grin.Analysis
     Aihc.Grin.Anf
     Aihc.Grin.Cps
     Aihc.Grin.Gc
     Aihc.Grin.Heap
+    Aihc.Grin.Interpret
     Aihc.Grin.Parser
     Aihc.Grin.Primitive
     Aihc.Grin.Syntax
+    Aihc.Testing.ForeignCall
     Aihc.Util.Occurrences
     Lean
+    Programs
     Random
     SimplifyUnderTest
 
@@ -40,7 +48,10 @@ executable aihc-lean-compare
     monoidmap,
     text,
     transformers,
+    unix,
 
+  c-sources: ../../../../bin/aihc/test-support/cbits/foreign_call.c
+  extra-libraries: ffi
   default-extensions: OverloadedStrings
   ghc-options: -Wall
   default-language: GHC2021

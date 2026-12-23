@@ -29,7 +29,7 @@ def sameResult (env : Env) (expression : GrinExpr) (expected : GrinExpr × List 
       == expected.2.map (fun x => (x.grinVarName, x.grinVarUnique))
   | none => false
 
-def sameUnfolding (function : GrinFunction) (expected : Option Unfolding) : Bool :=
-  same (functionUnfolding function) expected
+def sameUnfoldings (functions : List GrinFunction) (expected : List (Option Unfolding)) : Bool :=
+  same (functions.map functionUnfolding) expected
 
 end Compare

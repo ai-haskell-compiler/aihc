@@ -10,10 +10,19 @@ of the translated code.
 - The generated code has 24 types and 51 functions, without the equality tests.
   Lean accepts it without a manual change.
 - The generated and the Haskell functions gave the same result for 332 inputs.
-- Lean proves that `simplifyExpr` is correct for straight-line code. The proof
-  has no `sorry` and uses only the three standard axioms of Lean.
-- The study found one unwritten precondition of the simplifier. When it is
-  false, the simplifier gives a wrong program.
+- Lean proves that `simplifyExpr` is correct for code with binds, `case`,
+  stores, evaluations, and direct calls. The proof has no `sorry` and uses only
+  the three standard axioms of Lean.
+- The theorem includes 41 of the 86 function bodies in the fixtures. It includes
+  only 6 of the 32 bodies that the simplifier changes. Inlined calls and `apply`
+  are the largest missing parts.
+- The machine gives the same result as the Haskell interpreter for 219 programs.
+- The study found two unwritten preconditions of the simplifier. When one of
+  them is false, the simplifier gives a wrong program.
+
+The work had two milestones. The first one proved straight-line code. The second
+one added `case` and stores, the comparison with the interpreter, and the report
+of the included functions.
 
 AIHC had no Haskell-to-Lean translator before. This study wrote one, with about
 1800 lines of Haskell. It includes only the Haskell features that the simplifier
@@ -25,9 +34,9 @@ AIHC has no pass with the name "peephole". The simplifier has this function, so
 the study uses it. The first rule replaces `eval v` with `v` when `v` points at
 a value. `source/OPTIMIZATION.md` has the rule, an example, and the corner cases.
 
-### A precondition that the code does not state
+### Preconditions that the code does not state
 
-Each binder must have a new name. This program uses the name `x` two times:
+**New names.** Each binder must have a new name. This program uses the name `x` two times:
 
 ```text
 source                      result of the simplifier
@@ -47,6 +56,12 @@ for `envPointers`, and `Aihc.Grin.Anf` has a similar check.
 We found no way from Haskell source to this defect. `Aihc.Grin.Lower` gives a
 new number to each binder. But the lint does not check the rule, so a later pass
 could break it. The proof needs the precondition `Fresh` at this place.
+
+**The order of alternatives.** The interpreter takes the first alternative that
+matches. `selectAlternative` looks for a data alternative first, and then for a
+default alternative. The two differ when a default alternative stands before a
+data alternative. The fixtures have no such code, and the lint does not check
+it. `tests/Examples.lean` has an example.
 
 ## Experiment 2: the translation
 
@@ -71,7 +86,7 @@ each binder has a type.
 smaller, so Lean does not accept it as a total function. `partial_fixpoint`
 solves this. Lean gives an equation for the function, and a proof can use it.
 The cost is that each result has the type `Option`. The theorem
-`simplifyExpr_correct` proves that the function ends for straight-line code.
+`simplifyExpr_correct` proves that the function ends for the included code.
 
 ### Features without support
 
@@ -114,7 +129,8 @@ Until then, tests on equal inputs are the best evidence.
 
 The machine has 8 of the 29 forms of expressions, 5 kinds of cells, and 18
 rules. It took 230 lines. It was easy to write, because the Haskell interpreter
-already is an abstract machine with a heap, a stack, and blackholes.
+already is an abstract machine with a heap, a stack, and blackholes. The second
+milestone did not change the machine.
 
 These points needed a decision, because GRIN has no written semantics:
 
@@ -128,10 +144,29 @@ These points needed a decision, because GRIN has no written semantics:
 
 `model/README.md` has the full list of differences.
 
+### Agreement with the interpreter
+
+`tests/Compare/Runs.lean` has 219 programs, and the text that the Haskell
+interpreter prints for each result. The machine gives the same text for all of
+them. A larger set with 300 random programs also had no difference.
+
+We put four defects into the machine. The comparison finds all four:
+
+| Defect | Programs that differ |
+| --- | --- |
+| `eval` stops at an indirection | 101 |
+| A `case` does not bind its binder | 37 |
+| The result of a single-entry thunk can be a thunk | 1 |
+| A single-entry thunk stays a thunk | 1, an explicit program |
+
+The last two rows show that the random programs seldom have an error of a
+single-entry thunk. This is a test, and not a proof of agreement.
+
 ## Experiment 4: the correctness property
 
 `Refines` says: when the source has no runtime error, then the target has none,
-and the two have the same results and final heaps. A theorem from this is that
+and the two have the same results. Two results are the same when a relation
+between the addresses connects the values and the heaps. A theorem from this is that
 the two run for ever in the same cases. `proofs/README.md` compares this property
 with equal results, traces, and simulations.
 
@@ -139,31 +174,70 @@ A forward simulation alone is not sufficient. The target has fewer steps, so a
 simulation could hide a target that stops. The backward direction was cheap,
 because the machine is deterministic.
 
+The first milestone had equal heaps in this property. This is not possible with
+stores, because the simplifier removes cells and shares equal nodes. The relation
+permits two source nodes with one target node, and source cells without a target.
+A cell that can change must have one partner only.
+
+The cost of the relation is one new assumption, `PrimsRespect`: the result of a
+primitive operation does not depend on an address. A comparison of pointers, such
+as `reallyUnsafePtrEquality#`, does not have this property. The simplifier can
+change the result of such an operation.
+
 ## Experiment 5: the proofs
 
 | Theorem | Subject |
 | --- | --- |
 | `eval_rule_correct` | The rule, in the generated code |
 | `bindResults_ok` | The facts that the simplifier adds are true |
-| `simplifyExpr_correct` | The generated `simplifyExpr` on straight-line code |
-| `simplifyProgram_correct` | All straight-line functions at the same time |
+| `simplifyExpr_correct` | The generated `simplifyExpr` on code that passes `inFragment` |
+| `simplifyProgram_correct` | All function bodies that pass `inFragment`, at the same time |
 
-The model and the proofs have about 2500 lines. The rule itself needs about 100
-lines. Most lines are about binds, scopes, and whole programs.
+The model and the proofs have about 4600 lines. The first milestone had 2500.
+The rule for `eval` itself needs about 100 lines.
 
-39 of the 85 function bodies in the simplifier fixtures have only straight-line
-expressions. This count does not look at the other preconditions, so the theorem
-includes fewer bodies.
+The proofs of the first milestone compared the steps of the machine. This did not
+work well with two heaps, so the second milestone uses an evaluator with a limit
+on the depth of calls. The source and the target need the same limit, because in
+this class they enter the same functions and thunks. The machine is still the
+definition: `runs_iff` and `safe_iff` prove that the evaluator agrees with it.
+
+### How much code the theorem includes
+
+`tests/Coverage.lean` counts the fixtures, and the build prints this report:
+
+| Group | Function bodies |
+| --- | --- |
+| All | 86 |
+| Included | 41 |
+| Changed by the simplifier | 32 |
+| Changed and included | 6 |
+
+The other 45 bodies have these forms. One body can have more than one form.
+
+| Form | Bodies |
+| --- | --- |
+| An inlined call | 19 |
+| `apply` | 15 |
+| A call with a box worker | 4 |
+| `throw` | 3 |
+| A recursive store | 2 |
+| A binder that is not new | 2, from the program with the reused name |
+| A single-entry evaluation | 1 |
+
+The first number looks good, but the last number of the first table is more
+important. Most fixtures are tests of inlined calls and known applications, and
+the theorem does not include these rules. The fixtures are small programs for the
+tests, so the numbers do not describe the code of real packages.
 
 ### What is not proved
 
 | Part | What it needs |
 | --- | --- |
-| Stores | The simplifier removes unused stores and shares equal nodes. The addresses then change. The proof needs a relation between two heaps. |
-| `case` | An induction over alternatives. The machine already has the rule. |
-| Inlined calls and known applications | A proof that a substitution is correct |
+| Inlined calls and known applications | A proof that a substitution is correct. The target then enters fewer functions, so the equal limit of the evaluator is not sufficient. |
 | Box workers, and calls that move into a `case` | A relation between two programs |
-| Single-entry thunks | A heap relation, because the cell does not become `entered` |
+| Single-entry evaluation of a known thunk | The fact that no other code evaluates the thunk. The simplifier replaces the evaluation with a direct call. This is wrong if the thunk already has a value, because the target runs the function again. The analysis `Aihc.Grin.PointsTo` gives the fact, and the machine does not have it. |
+| Recursive stores, `apply`, and `throw` | New rules in the machine |
 | Termination of `simplifyExpr` for all code | A measure. The Haskell code has none. |
 
 ## Experiment 6: tests
@@ -171,10 +245,12 @@ includes fewer bodies.
 Tests are not proofs. They look for defects in the trusted parts.
 
 - `tests/Examples.lean` runs the machine and the rule: nodes, thunks, chains of
-  indirections, blackholes, bad addresses, and false facts.
+  indirections, blackholes, bad addresses, false facts, and shared nodes.
 - `tests/Compare` has the results of the Haskell functions. It has 86 function
   bodies, 86 unfoldings, and 160 random expressions. The simplifier changes 125
   of the 246 expressions.
+- `tests/Compare/Runs.lean` compares the machine with the interpreter, as
+  Experiment 3 shows.
 - `step?_iff` proves that the executable machine is the relation of the proofs.
 
 We also put defects into the generated code to see which check finds them:
@@ -185,14 +261,19 @@ We also put defects into the generated code to see which check finds them:
 | The rule ignores its condition | fail | fail | fail |
 | `forget` keeps known nodes | fail | **pass** | fail |
 | Wrong free variables of a bind | fail | fail | fail |
-| A known `case` takes the default alternative | **pass** | fail | pass |
+| A known `case` takes the default alternative | fail | fail | pass |
+| Two nodes with different constructors share a cell | fail | **pass** | **pass** |
+| An evaluation without a use disappears | fail | fail | fail |
 | A proof uses `sorry` | the axiom check fails | pass | pass |
 
 Two rows are important:
 
 - The fixtures do not find the defect in `forget`. The proofs find it.
-- The proofs do not find the defect in the `case` rule, because the theorem does
-  not include `case`.
+- Only the proofs find the defect in the shared nodes. The fixtures and the
+  random expressions do not show it.
+
+In the first milestone, the proofs did not find the defect in the `case` rule,
+because the theorem did not include `case`. Now they find it.
 
 The inputs compare Lean with Haskell. They find a defect of the translation. If
 the Haskell code itself has the defect, then the two agree, and only the proofs
@@ -217,9 +298,11 @@ Conclusions:
   other code passes. A reader must thus know what the theorem includes.
 - The proofs were too close to the form of the code at first. Now each generated
   function has one lemma that gives its meaning.
-- Coverage can become smaller without an error. For example, a new `store` in
-  most functions moves them out of `Straight`. A report with the number of
-  included functions would show this. The study has no such report.
+- Coverage can become smaller without an error. For example, a new `apply` in
+  most functions moves them out of the class. The report of `tests/Coverage.lean`
+  shows this. It does not fail, so a person must read it.
+
+We repeated the experiment after the second milestone, with the same results.
 
 ### A CI job
 
@@ -227,14 +310,14 @@ Conclusions:
 
 1. Build `aihc-lean` with the released `aihc`, and use the build cache.
 2. Translate, and compare with `generated/`.
-3. Run the Haskell simplifier on the test inputs, and compare with
-   `tests/Compare`.
+3. Run the Haskell simplifier and the Haskell interpreter on the test inputs,
+   and compare with `tests/Compare`.
 4. Run Lean on all files. This includes the axiom check.
 
 Automatic: steps 1 to 4. Manual and trusted: the tables of the translator,
 `runtime/Hs.lean`, and the model. A change of the interpreter must also change
-the model. No check finds a difference between them now. A comparison of the
-interpreter with `Grin.run` on the same programs would find many.
+the model. The comparison of step 3 finds many differences between them, but not
+all.
 
 Do not make the job a required check at first. A correct change of the
 simplifier can break a proof, and few contributors know Lean.
@@ -282,14 +365,15 @@ workers. The two methods can use the same machine.
 
 ### Proofs
 
-- *What did we prove?* The generated simplifier keeps the results, the heap, and
-  the termination of straight-line code.
-- *How difficult was it?* Moderate. Determinism and a frame theorem for the
-  stack made most proofs short.
-- *Which properties were difficult?* The free-variable sets, and the step from
-  one function to a full program with recursion.
-- *Can other proofs use this?* Yes. The machine, the bind theorems, `EnvOK`, and
-  `WholeProgram.lean` do not depend on the rule for `eval`.
+- *What did we prove?* The generated simplifier keeps the results and the
+  termination of the included code. The heaps agree up to the addresses.
+- *How difficult was it?* Moderate for straight-line code, and difficult for
+  stores. The relation between the heaps changed most proofs.
+- *Which properties were difficult?* The shared nodes. The facts of the simplifier
+  are about the source, but a shared pointer is a different address there. The
+  free-variable sets were also difficult.
+- *Can other proofs use this?* Yes. The machine, the evaluator, the heap relation,
+  and `WholeProgram.lean` do not depend on the simplifier.
 
 ### Maintenance
 
@@ -309,40 +393,45 @@ workers. The two methods can use the same machine.
 
 ## Recommendation
 
-Continue with one more milestone, and then decide.
+The method works for local rules, and it found real preconditions. But the
+theorem includes only 6 of the 32 bodies that the simplifier changes. The value
+for the compiler thus depends on the next milestone.
 
-**Next milestone: `case` and stores.** This includes the rules that removed
-stores and known cases use. Most function bodies need these two constructs.
+**Now, without more proofs.** Add two checks to the GRIN lint, or correct the
+simplifier: each binder is a new name, and a default alternative is the last one.
+These checks are cheap, and they also protect the other passes.
 
-1. Add `case` to the theorem.
-2. Replace the equal heaps in `Refines` with a relation between addresses.
-3. Compare the machine with the Haskell interpreter on the fixtures.
-4. Add a report that counts the functions that the theorem includes.
-5. Add the check of new binders to the GRIN lint, or correct `forget`. This is
-   useful without the proofs.
+**Next milestone: calls.**
 
-**Estimate.** The estimate is for one engineer who knows Lean and the compiler.
-It comes from the size of the proofs here, and it is not certain.
+1. Add `apply` to the machine and to the comparison with the interpreter.
+2. Prove that a substitution of the parameters is correct.
+3. Permit that the target enters fewer functions than the source.
+4. Add the inlined calls and the known applications to the class.
 
-| Work | Time |
-| --- | --- |
-| `case`, with the facts in alternatives | 1 week |
-| The heap relation and stores | 3 to 5 weeks |
-| The comparison with the interpreter, the report, and the CI job | 1 week |
+By the report, no more than 34 more bodies then come into the class. Some of them
+also have another form that stays outside.
+
+**Estimate.** The second milestone made the proofs about 2000 lines longer, and
+it changed most files. The next milestone has a similar size, because it also
+changes the base of the proofs. This is not certain.
 
 **Largest risks**
 
-1. The heap relation changes `Refines`, and thus most proofs that use it.
-2. The model and the interpreter can differ. The proofs cannot find this.
-3. The translator is trusted, and each new pass needs new features in it.
-4. The simplifier changes often. If each change needs a proof engineer, the
+1. An inlined call removes an entry of a function. The proof method uses the same
+   limit for the source and the target, so step 3 changes its base.
+2. The translator is trusted, and each new pass needs new features in it.
+3. The simplifier changes often. If each change needs a proof engineer, the
    proofs will stop the work on the compiler.
 
-**Stop the project** if the heap relation needs more than two months, or if more
-than one in three changes of the simplifier needs a new proof idea.
+**Stop the project** if the next milestone does not include more than half of
+the changed bodies. Also stop if more than one in three changes of the simplifier
+needs a new proof idea. Translation validation is then the better method for the
+large rules. It can use the same machine and the same relation.
 
 ## Open questions
 
 - Must GRIN have unique binders in all passes? The lint does not say it.
+- Must a default alternative be the last one? The lint does not say it.
 - Can `simplifyExpr` get a measure that shows its termination?
 - Is a node with a mutable field possible? Then `PrimsKeepNodes` is false.
+- Which guarantee does GRIN give for an operation that compares pointers?

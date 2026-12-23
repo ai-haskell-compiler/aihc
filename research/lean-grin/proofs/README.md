@@ -2,26 +2,34 @@
 
 | File | Contents |
 | --- | --- |
-| `Grin/Semantics.lean` | Determinism, and the evaluation of a `GrinBind` as two evaluations. |
+| `Grin/Semantics.lean` | Determinism of the machine. |
+| `Grin/Evaluator.lean` | An evaluator with a limit on the depth of calls. It agrees with the machine. |
+| `Grin/Executable.lean` | The executable machine agrees with the relation. |
 | `Grin/Heap.lean` | How a cell can change. |
+| `Grin/Relation.lean` | `HRel`: the relation between two heaps. Two evaluations that go on together. |
 | `Grin/Library.lean` | Membership in sets and lookup in maps. |
 | `Grin/Equality.lean` | The meaning of the generated `==` functions. |
-| `Grin/Executable.lean` | The executable machine agrees with the relation. |
 | `Grin/Invariant.lean` | `EnvOK`: the facts of the simplifier are true for a heap. |
-| `Grin/EvalRule.lean` | The rule for `eval`, without the simplifier around it. |
+| `Grin/EqualCode.lean` | One expression in two related states. |
 | `Grin/BindResults.lean` | The generated `bindResults` adds true facts only. |
-| `Grin/Refinement.lean` | The correctness property, and its composition. |
-| `Grin/WholeProgram.lean` | From function bodies to whole programs. |
-| `Grin/Simplify.lean` | The theorems about the generated `simplifyExpr`. |
+| `Grin/Fragment.lean` | `inFragment`: the test for the code that the theorem includes. |
+| `Grin/SimplifyCase.lean` | The selection of an alternative, and the facts in an alternative. |
+| `Grin/Simplify.lean` | The theorem about the generated `simplifyExpr`. |
+| `Grin/EvalRule.lean` | The rule for `eval`, without the simplifier around it. |
+| `Grin/Refinement.lean` | The correctness property. |
+| `Grin/WholeProgram.lean` | From function bodies to whole programs. This file has the last theorems. |
 
 ## The correctness property
 
-`Refines P ρ H e e'` compares a source `e` with a target `e'`. The two start in
-the same environment and the same heap. When the source is safe, then
+`Refines P ρ e H P' ρ' e' H'` compares a source `e` with a target `e'`. Each one
+has its program, its environment, and its heap. When the source is safe, then
 
 1. the target is safe,
-2. each result of the source is a result of the target, with the same heap,
-3. each result of the target is a result of the source, with the same heap.
+2. for each result of the source, the target has the same result,
+3. for each result of the target, the source has the same result.
+
+Two results are the same when a relation between the addresses connects them.
+"The relation between the heaps" describes this relation.
 
 ### Why this property
 
@@ -38,7 +46,7 @@ We compared three properties.
   source runs. The converse is also necessary: a target must not have a
   behavior that the source does not have.
 
-`Refines` compares complete evaluations, so it does not need a relation between
+`Refines` compares complete evaluations, so it does not say anything about the
 intermediate states. It includes part 1, so it also excludes new runtime
 errors. A safe evaluation ends or runs for ever, and `Refines.diverges` proves
 that the source runs for ever if and only if the target does. The machine is
@@ -50,45 +58,103 @@ the source has a runtime error. The simplifier removes an unused constant, and
 the constant could name an unbound variable. A program from the compiler has no
 such errors, but this spike does not prove that.
 
-### The heap
+### The relation between the heaps
 
-The property says that the final heaps are equal. This is stronger than
-necessary, and it is only possible because the subset has no `GrinStore`. The
-simplifier removes unused stores and shares equal nodes. Then the addresses of
-the other cells change. A property for these rules needs a relation between
-heaps, such as the memory injections of CompCert.
+The simplifier removes a store that the code does not use. It also shares nodes:
+a second store of the same constructor with the same variables becomes a copy of
+the first pointer. The target thus has fewer cells, and other addresses.
+
+`HRel R H H'` says that the relation `R` connects the cells of the two heaps:
+
+- Related cells have the same form, the same tag, and related fields.
+- Two source nodes can have the same partner. This permits the shared nodes.
+- A thunk has only one partner, in each direction. The same is true for a
+  blackhole, an entered thunk, and an indirection. An update of one
+  cell is thus an update of one other cell.
+- A source cell without a partner is garbage for the target.
+
+The final theorem says that such a relation exists between the final heaps, and
+that it connects the result values. An observer cannot see the difference if it
+does not compare addresses. This is the reason for the assumption
+`PrimsRespect` below. `tests/Examples.lean` has an operation that compares two
+pointers, and the simplifier changes its result.
 
 ## The theorems
 
 | Theorem | Statement |
 | --- | --- |
 | `eval_rule_correct` | When the rule applies and the facts are true, the source and the result of the generated `simplifyExpr` go to the same value and the same heap. It holds for both evaluation modes and for each stack. |
-| `simplifyExpr_correct` | For straight-line code, the generated `simplifyExpr` has a result. The result refines the source. |
-| `simplifyProgram_correct` | The simplification of all straight-line functions at the same time keeps the behavior of each expression. |
+| `bindResults_ok` | The facts that the generated `bindResults` adds are true. |
+| `simplifyExpr_correct` | For code that passes `inFragment`, the generated `simplifyExpr` has a result. Its evaluation is related to the evaluation of the source. |
+| `simplifyExpr_refines` | The same fact with `Refines`, for one expression in a program. |
+| `simplifyProgram_correct` | The simplification of all function bodies that pass `bodyInFragment` at the same time keeps the behavior of each expression. |
 
-Straight-line code (`Straight`) has constants, `eval` with an update, fetches,
-calls, primitive operations, and binds of these.
+### The code that the theorem includes
 
-The preconditions are:
+`inFragment` is a function to `Bool`. `tests/Coverage.lean` uses it to count the
+functions of the fixtures. The class has these forms:
 
-1. `EnvOK`: the facts in the `Env` are true. `bindResults_ok` proves that each
-   bind keeps this. At the start, only facts about globals are necessary.
-2. `Fresh`: each binder is a new name. This is part of `Straight`.
-3. `Direct`: the called functions have no unfolding and no box worker, so the
-   simplifier does not inline them.
-4. `PrimsKeepNodes`: a primitive operation does not change a node.
-5. `Safe`: the source has no runtime error.
+- constants, stores, fetches, primitive operations, and binds,
+- `eval` with an update,
+- calls of functions without an unfolding and without a box worker,
+- `case`, with data alternatives, literal alternatives, and a default.
+
+These forms are not in the class:
+
+| Form | Reason |
+| --- | --- |
+| A call of a function with an unfolding | The simplifier puts the body of the function there. The proof needs a theorem about substitution, and a relation for a different number of calls. |
+| `apply` | The machine does not have it. The rule for a known function changes it to a call. |
+| A box worker, and a field of a box from a `case` | These rules change what a function returns, or where a call is. |
+| A single-entry evaluation | When the thunk is known, the target calls its function directly. This is correct only if no other code evaluated the thunk before. Another pass proves this fact, and the machine does not know it. |
+| A recursive store, `throw`, and the other forms | The machine does not have them. |
+
+### Preconditions
+
+1. `inFragment`, which includes these conditions:
+   - Each binder is a new name.
+   - A default alternative is the last one.
+   - Each variable has a value.
+2. `EnvOK`: the facts in the `Env` are true. At the start of a program, only the
+   facts about globals are necessary (`Initial` and `StaticsOK`).
+3. `PrimsKeepNodes`: a primitive operation does not change a node.
+4. `PrimsRespect`: the result of a primitive operation does not depend on an
+   address.
+5. `Closed`: no pointer leaves the heap at the start.
+6. `Safe`: the source has no runtime error. This is a premise in `Refines`.
+
+`tests/Examples.lean` proves 3 and 4 for the operations on integers. Thus the
+assumptions do not make the theorem empty.
+
+The interpreter takes the first alternative that matches. The simplifier looks
+for a data alternative first, and then for a default. The two agree only if the
+default is the last one. This is true for all fixtures, but the lint does not
+check it.
 
 `simplifyProgram_correct` uses the definition `simplifyBody`, which is written
-by hand. It applies the generated `simplifyExpr` to each function body. The
-Haskell function `simplifyGrinProgram` also builds the `Env` and runs
-`Aihc.Grin.Anf`. These parts are not in the theorem.
+by hand. It applies the generated `simplifyExpr` to each function body in the
+class, and it does not change the other bodies. The Haskell function
+`simplifyGrinProgram` also builds the `Env` and runs `Aihc.Grin.Anf`. These parts
+are not in the theorem.
+
+## The method
+
+The proof does not compare steps of the machine. The evaluator `exec` has a
+limit on the depth of calls and thunks. In this class, the source and the target
+enter the same functions and the same thunks. Thus the same limit is sufficient
+for both. `runs_iff` and `safe_iff` connect the evaluator with the machine, so
+the theorems do not mention the evaluator.
+
+The simplifier has facts about the source variables. All facts are about the
+source heap. One more property, `Learns`, connects the simplified form of an
+expression with its result. For example, a store that becomes a constant gives a
+pointer at an equal node.
 
 ## How the proofs stay independent of the code form
 
 A proof that opens a generated definition breaks when the form of the Haskell
 code changes. Thus each generated function has one lemma that gives its
-meaning, for example `isEvaluated_reason` and `bindResults_added`. The other
+meaning, for example `isEvaluated_reason` and `selectAlternative_correct`. The other
 proofs use only this lemma.
 
 ## Trusted parts

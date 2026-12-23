@@ -25,11 +25,11 @@ This is not a part of the compiler, and CI does not run it.
 | `runtime/` | The Haskell library functions in Lean | By hand, trusted |
 | `model/` | The GRIN machine | By hand, trusted |
 | `proofs/` | The theorems and their explanation | By hand, checked by Lean |
-| `tests/` | Examples, the comparison with Haskell, and the axiom check | By hand. `aihc-lean-compare` writes `Compare/Fixtures.lean` and `Compare/Random.lean`. |
+| `tests/` | Examples, the comparison with Haskell, and the axiom check | By hand. `aihc-lean-compare` writes `Compare/Fixtures.lean`, `Compare/Random.lean`, and `Compare/Runs.lean`. |
 | `scripts/` | The commands below | By hand |
 
 Start with `source/OPTIMIZATION.md`, `model/README.md`, and `proofs/README.md`.
-The last theorem of `proofs/Grin/Simplify.lean` is the main result.
+The last theorem of `proofs/Grin/WholeProgram.lean` is the main result.
 
 ## Commands
 
@@ -39,7 +39,8 @@ You need `nix`. Check the proofs and the tests:
 research/lean-grin/scripts/lean.sh
 ```
 
-This takes about 20 seconds. The first run also gets Lean from the nixpkgs that
+This takes about one minute. It also prints how many functions of the fixtures the
+theorem includes. The first run also gets Lean from the nixpkgs that
 `flake.lock` pins.
 
 Write the generated code again after a change of the simplifier:
@@ -48,7 +49,8 @@ Write the generated code again after a change of the simplifier:
 research/lean-grin/scripts/regenerate.sh
 ```
 
-Run the Haskell simplifier again to get new test data:
+Run the Haskell simplifier and the Haskell interpreter again to get new test
+data:
 
 ```bash
 research/lean-grin/scripts/compare.sh
@@ -65,7 +67,8 @@ After that, a translation takes about 1.5 minutes.
 
 ## Limits
 
-- The main theorem includes straight-line code only. It does not include
-  `case`, stores, inlined functions, or box workers.
+- The main theorem includes binds, `case`, stores, evaluations, and direct
+  calls. It does not include inlined functions, `apply`, or box workers. It
+  includes 41 of the 86 function bodies in the fixtures.
 - The translator, `runtime/Hs.lean`, and the model are trusted.
 - The comparison with Haskell is a test, and not a proof.

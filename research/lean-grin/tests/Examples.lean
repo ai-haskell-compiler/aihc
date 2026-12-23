@@ -1,6 +1,7 @@
 import Grin.Run
 import Grin.Executable
-import Grin.Simplify
+import Compare.Run
+import Grin.WholeProgram
 
 /-!
 # Worked examples
@@ -177,22 +178,81 @@ def callOnce : GrinExpr :=
 
 #guard gives noFacts callTwice callOnce
 
-theorem callTwice_straight : Straight (fun _ => True) [("p", 0)] callTwice :=
-  .bind (.eval (by simp [use, var, ValueIn, key])) (by simp [Fresh, var, key]) <|
-  .bind (.eval (by simp [use, var, ValueIn, key, Scope.add])) (by simp [Fresh, var, key, Scope.add]) <|
-  .call trivial (by simp [use, var, ValueIn, key, Scope.add])
+/-- This program has no primitive operation, so the two assumptions about them
+are true. -/
+theorem program_keeps : program.PrimsKeepNodes := by
+  intro _ _ _ _ _ h; simp [program] at h
 
-/-- For each heap and each value of `p`, the simplified code has the behavior
-of the source. -/
-example (ρ : Rho) (H : Heap) (safe : Safe program ρ callTwice H) :
-    ∃ e' fv, simplifyExpr noFacts callTwice = some (e', fv) ∧ Safe program ρ e' H ∧
-      ∀ ws H', Runs program ρ callTwice H ws H' ↔ Runs program ρ e' H ws H' := by
-  obtain ⟨e', fv, result, _, correct⟩ :=
-    simplifyExpr_correct (P := program) (by intro _ _ _ _ _ h; simp [program] at h) callTwice_straight noFacts
-      (fun _ _ => ⟨by simp [noFacts], by simp [noFacts]⟩)
-      ⟨by simp [noFacts], by simp [noFacts]⟩
-  have refines := correct ρ H ⟨by simp [noFacts], by simp [noFacts], by simp [noFacts]⟩
-  exact ⟨e', fv, result, refines.safe safe, fun _ _ => refines.results safe⟩
+theorem program_respects : program.PrimsRespect := by
+  intro _ _ _ _ _ _ _ _ _ _ h; simp [program] at h
+
+/-- The two assumptions are also true for the operations on integers that
+`Compare/Run.lean` uses. -/
+theorem primitive_result (h : Compare.primitive name ws H = some (rs, H₁)) :
+    ∃ r a r' b n, ws = [.lit (.GrinLitInt r a), .lit (.GrinLitInt r' b)] ∧ rs = [.lit (.GrinLitInt .IntRep n)] ∧ H₁ = H := by
+  unfold Compare.primitive at h
+  split at h
+  · split at h <;> simp_all [eq_comm]
+  · simp at h
+
+theorem integers_keep (functions) (globals) : (Compare.program functions globals).PrimsKeepNodes := by
+  intro _ _ _ _ _ h
+  obtain ⟨_, _, _, _, _, _, _, rfl⟩ := primitive_result h
+  exact .refl _
+
+theorem integers_respect (functions) (globals) : (Compare.program functions globals).PrimsRespect := by
+  intro R H H' name ws ws' rs H₁ heap values h
+  obtain ⟨r, a, r', b, n, rfl, rfl, rfl⟩ := primitive_result h
+  match ws', values with
+  | [.lit _, .lit _], ⟨rfl, rfl, _⟩ =>
+    refine ⟨R, [.lit (.GrinLitInt .IntRep n)], H', ?_, .refl R, heap, rfl, trivial⟩
+    simp only [Compare.program, Compare.primitive] at h ⊢
+    split at h <;> simp_all
+
+/-- The scope that has the variable `p`. -/
+theorem noFacts_in : EnvIn noFacts [("p", 0)] :=
+  ⟨by simp [noFacts], by simp [noFacts], by simp [noFacts], by simp [noFacts]⟩
+
+theorem noFacts_ok : EnvOK program noFacts ρ H :=
+  ⟨by simp [noFacts], by simp [noFacts], by simp [noFacts], by simp [noFacts, StaticsOK]⟩
+
+/-- For each closed heap and each value of `p`, the simplified code has the
+behavior of the source. -/
+example (ρ : Rho) (H : Heap) (closed : Closed program ρ H) :
+    ∃ e' fv, simplifyExpr noFacts callTwice = some (e', fv) ∧ Refines program ρ callTwice H program ρ e' H :=
+  simplifyExpr_refines program_keeps program_respects (S := [("p", 0)]) (by decide +kernel) noFacts_in noFacts_ok closed
+
+/-! ## A case and stores
+
+The simplifier removes the second store, selects the alternative, and removes
+the fetch. The source has three cells more than its start, and the target has
+two. -/
+
+/-- The node of the constructor `Pair`. -/
+def pair (v w : GrinValue) : GrinNode := ⟨.GrinConstructor "Pair" 0, [v, w]⟩
+
+/-- `a <- store (Box p); b <- store (Box p); case b of Box x -> store (Pair a x)` -/
+def shared : GrinExpr :=
+  bind "a" (.GrinStore (box (use "p"))) <| bind "b" (.GrinStore (box (use "p"))) <|
+    .GrinCase (use "b") (var "c")
+      [⟨.GrinDataAlt "Unit" 0, [], .GrinConstant [use "b"]⟩,
+       ⟨.GrinDataAlt "Box" 0, [var "x"], bind "d" (.GrinStore (pair (use "a") (use "b"))) (.GrinStore (pair (use "d") (use "x")))⟩]
+
+#guard match simplifyExpr noFacts shared with
+  | some (e, _) =>
+    same (runIn (pointing 0) [node] shared)
+      (.result [.loc 4] [node, .node (.GrinConstructor "Box" 0) [.loc 0], .node (.GrinConstructor "Box" 0) [.loc 0],
+        .node (.GrinConstructor "Pair" 0) [.loc 1, .loc 2], .node (.GrinConstructor "Pair" 0) [.loc 3, .loc 0]]) &&
+    same (runIn (pointing 0) [node] e)
+      (.result [.loc 3] [node, .node (.GrinConstructor "Box" 0) [.loc 0],
+        .node (.GrinConstructor "Pair" 0) [.loc 1, .loc 1], .node (.GrinConstructor "Pair" 0) [.loc 2, .loc 0]])
+  | none => false
+
+/-- The theorem includes this code. The two results are not equal, but a
+relation between the addresses connects them. -/
+example (ρ : Rho) (H : Heap) (closed : Closed program ρ H) :
+    ∃ e' fv, simplifyExpr noFacts shared = some (e', fv) ∧ Refines program ρ shared H program ρ e' H :=
+  simplifyExpr_refines program_keeps program_respects (S := [("p", 0)]) (by decide +kernel) noFacts_in noFacts_ok closed
 
 /-! ## Without the conditions
 
@@ -219,9 +279,38 @@ def withX : Rho := Rho.empty.set (var "x") one
   | some (e, _) => same (runIn withX [] e) (.result [.lit (.GrinLitInt .IntRep 2)] [])
   | none => false
 
--- The same store is not in the result: `simplifyExpr` removes a store without
--- a use. The heaps of the source and the target thus differ. The theorem about
--- straight-line code has no stores for this reason.
-#guard gives noFacts (bind "q" (.GrinStore (box (int 1))) (.GrinConstant [int 2])) (.GrinConstant [int 2])
+-- The test finds the second use of the name.
+#guard !inFragment noFacts [("x", 0)] shadowed
+
+/-- A program with an operation that compares two pointers. This operation
+does not have the property `PrimsRespect`. GRIN has such an operation,
+`reallyUnsafePtrEquality#`. Its result has no guarantee in Haskell. -/
+def comparing : Program :=
+  { program with prim := fun _ ws H =>
+      match ws with
+      | [.loc a, .loc b] => some ([.lit (.GrinLitInt .IntRep (if a = b then 1 else 0))], H)
+      | _ => none }
+
+/-- `a <- store (Box 1); b <- store (Box 1); same a b` -/
+def compared : GrinExpr :=
+  bind "a" (.GrinStore (box (use "x"))) <| bind "b" (.GrinStore (box (use "x"))) <|
+    .GrinPrimitiveCall .IntRep "same" [use "a", use "b"]
+
+-- The source has two cells, and the target has one. The results differ.
+#guard same (run comparing 100 ⟨.run withX compared, [], []⟩) (.result [.lit (.GrinLitInt .IntRep 0)] [node, node])
+#guard match simplifyExpr noFacts compared with
+  | some (e, _) => same (run comparing 100 ⟨.run withX e, [], []⟩) (.result [.lit (.GrinLitInt .IntRep 1)] [node])
+  | none => false
+
+/-- A default alternative before a data alternative. The interpreter takes the
+first alternative that matches, and the simplifier takes the data alternative.
+The compiler puts the default alternative at the end. -/
+def defaultFirst : GrinExpr :=
+  bind "q" (.GrinStore (box (int 1))) <|
+    .GrinCase (use "q") (var "c") [⟨.GrinDefaultAlt, [], .GrinConstant [int 2]⟩, ⟨.GrinDataAlt "Box" 0, [⟨"x", 0, .IntRep⟩], .GrinConstant [int 3]⟩]
+
+#guard same (runIn Rho.empty [] defaultFirst) (.result [.lit (.GrinLitInt .IntRep 2)] [node])
+#guard gives noFacts defaultFirst (.GrinConstant [int 3])
+#guard !inFragment noFacts [] defaultFirst
 
 end Examples

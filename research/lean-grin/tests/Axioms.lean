@@ -1,6 +1,7 @@
 import Lean
 import Grin.Executable
-import Grin.Simplify
+import Grin.EvalRule
+import Grin.WholeProgram
 
 /-!
 # The axioms of the main theorems
@@ -27,5 +28,8 @@ elab "#standard_axioms " names:ident+ : command => liftTermElabM do
   Grin.bindResults_ok
   Grin.eval_rule_correct
   Grin.Refines.diverges
+  Grin.runs_iff
+  Grin.safe_iff
   Grin.simplifyExpr_correct
+  Grin.simplifyExpr_refines
   Grin.simplifyProgram_correct

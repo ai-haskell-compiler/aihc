@@ -1,6 +1,4 @@
-import Grin.Run
-import Grin.Semantics
-import Grin.Equality
+import Grin.Evaluator
 
 /-!
 # The executable machine is the relational machine
@@ -14,13 +12,6 @@ namespace Grin
 open Aihc.Grin.Syntax
 
 variable {P : Program}
-
-theorem fetched_iff : fetched tag c = some ws ↔ c = storedCell tag ws := by
-  constructor
-  · intro h
-    cases c <;> cases tag <;> simp_all [fetched, storedCell]
-  · rintro rfl
-    cases tag <;> simp [fetched, storedCell]
 
 theorem enter_iff : enter P f ws K H = some t ↔
     ∃ parameters body, P.functions f = some (parameters, body) ∧ parameters.length = ws.length ∧

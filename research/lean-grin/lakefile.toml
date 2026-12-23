@@ -26,13 +26,18 @@ name = "Proofs"
 srcDir = "proofs"
 globs = [
   "Grin.Semantics",
+  "Grin.Evaluator",
   "Grin.Executable",
   "Grin.Heap",
+  "Grin.Relation",
   "Grin.Library",
   "Grin.Invariant",
+  "Grin.EqualCode",
   "Grin.Equality",
   "Grin.EvalRule",
   "Grin.BindResults",
+  "Grin.Fragment",
+  "Grin.SimplifyCase",
   "Grin.Refinement",
   "Grin.WholeProgram",
   "Grin.Simplify",
@@ -41,4 +46,4 @@ globs = [
 [[lean_lib]]
 name = "Tests"
 srcDir = "tests"
-globs = ["Compare.Check", "Compare.Fixtures", "Compare.Random", "Examples", "Axioms"]
+globs = ["Compare.Check", "Compare.Fixtures", "Compare.Random", "Compare.Run", "Compare.Runs", "Coverage", "Examples", "Axioms"]

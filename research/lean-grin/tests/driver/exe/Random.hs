@@ -4,6 +4,11 @@
 -- small set, so that the rules apply often and binders can shadow.
 module Random
   ( randomExpressions,
+    Gen,
+    below,
+    choose,
+    pick,
+    upTo,
   )
 where
 

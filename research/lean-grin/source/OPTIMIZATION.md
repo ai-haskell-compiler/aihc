@@ -96,5 +96,6 @@ pointer.
 
 The translation includes all functions that `simplifyExpr` uses, and not only
 the rule. The pass has these other rules: known calls, known applications,
-known cases, box workers, store groups, and the removal of unused stores and
-constants. The proofs include the subset that `proofs/README.md` gives.
+known cases, box workers, store groups, shared nodes, and the removal of unused
+stores and constants. The proofs include the known cases, the shared nodes, and
+the removals. `proofs/README.md` gives the full class.

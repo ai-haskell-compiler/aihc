@@ -1,4 +1,4 @@
-import Grin.Invariant
+import Grin.Machine
 
 /-!
 # The generated equality tests
@@ -66,35 +66,3 @@ instance : LawfulBEq GrinLiteral where
     cases a <;> simp [GrinLiteral.beq]
 
 end Aihc.Grin.Syntax
-
-namespace Grin
-
-open Aihc.Grin.Syntax
-
-variable {P : Program}
-
-/-- Equal operands have equal values. The test ignores the runtime
-representation of a variable, and the value of a variable does so, too. -/
-theorem value_beq {v w : GrinValue} (same : (v == w) = true) : value P ρ v = value P ρ w := by
-  change v.beq w = true at same
-  cases v <;> cases w <;> simp only [GrinValue.beq, Bool.false_eq_true] at same
-  · exact congrArg ρ (beq_eq.mp same)
-  · rw [eq_of_beq same]
-  · rw [eq_of_beq same]
-
-theorem values_beq : ∀ {vs ws : List GrinValue}, (vs == ws) = true → values P ρ vs = values P ρ ws
-  | [], [], _ => rfl
-  | [], _ :: _, same | _ :: _, [], same => by simp at same
-  | v :: vs, w :: ws, same => by
-    rw [List.cons_beq_cons, Bool.and_eq_true] at same
-    simp only [values, value_beq same.1, values_beq same.2]
-
-/-- An expression that is equal to a constant is a constant with the same
-values. -/
-theorem constant_beq {e : GrinExpr} (same : (e == .GrinConstant vs) = true) :
-    ∃ us, e = .GrinConstant us ∧ ∀ ρ, values P ρ us = values P ρ vs := by
-  change e.beq _ = true at same
-  cases e <;> simp only [GrinExpr.beq, Bool.false_eq_true] at same
-  exact ⟨_, rfl, fun ρ => values_beq same⟩
-
-end Grin

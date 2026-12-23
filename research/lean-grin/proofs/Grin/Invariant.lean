@@ -5,9 +5,10 @@ import Grin.Library
 /-!
 # What the simplifier knows
 
-The simplifier carries an `Env`. The fields `envKnown`, `envEvaluated`, and
-`envStatics` make claims about the values of variables and globals.
-`EnvOK` says that these claims are true for one environment and one heap.
+The simplifier carries an `Env`. The fields `envKnown`, `envEvaluated`,
+`envPointers`, and `envStatics` make claims about the values of variables and
+globals. `EnvOK` says that these claims are true for one environment and one
+heap. This is always the heap of the source program.
 
 * `isEvaluated_whnf`: the test of the rule for `eval` is correct.
 * `EnvOK.later`: the claims stay true when the heap changes.
@@ -122,18 +123,28 @@ def Points (P : Program) (H : Heap) (ρ : Rho) (v : GrinValue) (n : GrinNode) : 
   ∃ a ws, value P ρ v = some (.loc a) ∧ values P ρ n.grinNodeFields = some ws ∧
     NodeAt H a n.grinNodeTag ws
 
-/-- The known nodes of an `Env` name only variables in scope, and the static
-nodes name no variables. -/
+/-- The node that a key of `envPointers` describes. -/
+def pointerNode (k : Hs.Text × List GrinVar) : GrinNode :=
+  ⟨.GrinConstructor k.1 0, k.2.map .GrinVarValue⟩
+
+/-- The claims of an `Env` name only variables in scope, and the static nodes
+name no variables. -/
 structure EnvIn (env : Env) (S : Scope) : Prop where
-  known : ∀ x n, env.envKnown.lookup x = some n → ∀ v ∈ n.grinNodeFields, ValueIn S v
+  known : ∀ x n, env.envKnown.lookup x = some n → key x ∈ S ∧ ∀ v ∈ n.grinNodeFields, ValueIn S v
+  evaluated : ∀ x, env.envEvaluated.Has x → key x ∈ S
+  pointers : ∀ k y, env.envPointers.lookup k = some y → key y ∈ S ∧ ∀ x ∈ k.2, key x ∈ S
   statics : ∀ name n, env.envStatics.lookup name = some n → ∀ v ∈ n.grinNodeFields, ValueIn [] v
+
+/-- Each static node is at the address of its global. -/
+def StaticsOK (P : Program) (statics : Hs.Map Hs.Text GrinNode) (H : Heap) : Prop :=
+  ∀ name n, statics.lookup name = some n → Points P H Rho.empty (.GrinGlobalValue name) n
 
 /-- The claims of an `Env` are true. -/
 structure EnvOK (P : Program) (env : Env) (ρ : Rho) (H : Heap) : Prop where
   known : ∀ x n, env.envKnown.lookup x = some n → Points P H ρ (.GrinVarValue x) n
   evaluated : ∀ x, env.envEvaluated.Has x → ∃ w, ρ (key x) = some w ∧ Whnf H w
-  statics : ∀ name n, env.envStatics.lookup name = some n →
-    Points P H Rho.empty (.GrinGlobalValue name) n
+  pointers : ∀ k y, env.envPointers.lookup k = some y → Points P H ρ (.GrinVarValue y) (pointerNode k)
+  statics : StaticsOK P env.envStatics H
 
 theorem NodeAt.later (h : NodeAt H a tag ws) (change : Heap.Later H H') : NodeAt H' a tag ws := by
   obtain ⟨c, cell, stored⟩ := h
@@ -157,12 +168,16 @@ theorem Points.mono (h : Points P H ρ v n) (more : ∀ k v, ρ k = some v → �
   obtain ⟨a, ws, pointer, fields, node⟩ := h
   exact ⟨a, ws, value_mono more pointer, values_mono more fields, node⟩
 
+theorem StaticsOK.later (h : StaticsOK P statics H) (change : Heap.Later H H') : StaticsOK P statics H' :=
+  fun name n found => (h name n found).later change
+
 theorem EnvOK.later (h : EnvOK P env ρ H) (change : Heap.Later H H') : EnvOK P env ρ H' where
   known x n found := (h.known x n found).later change
   evaluated x has :=
     let ⟨w, found, whnf⟩ := h.evaluated x has
     ⟨w, found, whnf.later change⟩
-  statics name n found := (h.statics name n found).later change
+  pointers k y found := (h.pointers k y found).later change
+  statics := h.statics.later change
 
 /-! ## The test of the rule -/
 

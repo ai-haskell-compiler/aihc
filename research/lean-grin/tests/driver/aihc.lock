@@ -6,7 +6,7 @@ index-state = "2026-12-23T18:23:44Z"
 linux-x86_64 = [
   {name = "aihc-base", version = "4.21.2.0", source = "core", depends = ["aihc-prim"]},
   {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
-  {name = "aihc-lean-compare", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "directory", "filepath", "megaparsec", "monoidmap", "text", "transformers"]},
+  {name = "aihc-lean-compare", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "directory", "filepath", "megaparsec", "monoidmap", "text", "transformers", "unix"]},
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
   {name = "aihc-template-haskell", version = "2.23.0.0", source = "core", depends = ["aihc-base", "aihc-internal", "aihc-prim"]},

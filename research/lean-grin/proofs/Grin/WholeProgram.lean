@@ -1,247 +1,107 @@
 import Grin.Refinement
+import Grin.Simplify
 
 /-!
-# From function bodies to whole programs
+# Whole programs
 
-`Refines` compares two expressions that run with the same functions. The
-simplifier changes the body of each function at the same time. This file
-closes the gap: when each new body refines the old body, then each expression
-has the same behavior with the new functions.
-
-The proof counts steps. An entry of a function takes one step, so the rest of
-the evaluation is shorter, also when the function is recursive.
+`simplifyProgram_correct`: the simplification of all functions in the class at
+the same time refines the program.
 -/
 
 namespace Grin
 
-open Aihc.Grin.Syntax
+open Aihc.Grin.Syntax Aihc.Grin.Simplify
+
+variable {P P' : Program} {Inv : Heap → Prop} {E : Env}
 
 /-- The program with a new body for each function. -/
 def Program.mapBodies (P : Program) (new : List GrinVar → GrinExpr → GrinExpr) : Program :=
   { P with functions := fun f => (P.functions f).map fun (parameters, body) => (parameters, new parameters body) }
 
-/-- Each new body refines the old body. The evaluation of a body starts with
-values for the parameters only, and with a heap that has the property `Good`. -/
-structure Replaces (P : Program) (new : List GrinVar → GrinExpr → GrinExpr) (Good : Heap → Prop) :
-    Prop where
-  prims : P.PrimsKeepNodes
-  good : ∀ {H H'}, Good H → Heap.Later H H' → Good H'
-  refines : ∀ {f parameters body}, P.functions f = some (parameters, body) →
-    ∀ ws H, parameters.length = ws.length → Good H →
-      Refines P (Rho.empty.bind parameters ws) H body (new parameters body)
+/-- The theorem includes the body of a function. -/
+def bodyInFragment (E : Env) (parameters : List GrinVar) (body : GrinExpr) : Bool :=
+  inFragment E (Scope.add [] parameters) body
 
-variable {P : Program} {new : List GrinVar → GrinExpr → GrinExpr} {Good : Heap → Prop}
+/-- The generated simplifier on a function body, when the class has the body.
+Other bodies stay. -/
+def simplifyBody (E : Env) (parameters : List GrinVar) (body : GrinExpr) : GrinExpr :=
+  if bodyInFragment E parameters body then
+    match simplifyExpr E body with
+    | some (body', _) => body'
+    | none => body
+  else body
 
-theorem mapBodies_value : value (P.mapBodies new) ρ v = value P ρ v := by
-  cases v <;> rfl
+/-- The environment at the start of a function body. It has claims about
+globals only. -/
+structure Initial (E : Env) : Prop where
+  known : ∀ x, E.envKnown.lookup x = none
+  evaluated : ∀ x, ¬E.envEvaluated.Has x
+  pointers : ∀ k, E.envPointers.lookup k = none
+  statics : ∀ name n, E.envStatics.lookup name = some n → ∀ v ∈ n.grinNodeFields, ValueIn [] v
 
-theorem mapBodies_values : values (P.mapBodies new) ρ vs = values P ρ vs := by
-  induction vs with
-  | nil => rfl
-  | cons v vs ih => simp only [values, mapBodies_value, ih]
+theorem Initial.scope (start : Initial E) : EnvIn E S where
+  known := by simp [start.known]
+  evaluated x has := absurd has (start.evaluated x)
+  pointers := by simp [start.pointers]
+  statics := start.statics
 
-/-- The entry of a function: the two programs go to different bodies. -/
-def Entry (P : Program) (new : List GrinVar → GrinExpr → GrinExpr) (s t t' : State) : Prop :=
-  ∃ f parameters body ws K H, P.functions f = some (parameters, body) ∧
-    parameters.length = ws.length ∧ Heap.Later s.heap H ∧
-    t = ⟨.run (Rho.empty.bind parameters ws) body, K, H⟩ ∧
-    t' = ⟨.run (Rho.empty.bind parameters ws) (new parameters body), K, H⟩
+theorem Initial.claims (start : Initial E) (statics : StaticsOK P E.envStatics H) : EnvOK P E ρ H where
+  known := by simp [start.known]
+  evaluated x has := absurd has (start.evaluated x)
+  pointers := by simp [start.pointers]
+  statics := statics
 
-/-- A step of the old program is a step of the new program, or it is an entry. -/
-theorem Step.toNew (h : Step P s t) :
-    Step (P.mapBodies new) s t ∨ ∃ t', Step (P.mapBodies new) s t' ∧ Entry P new s t t' := by
-  have code : ∀ {f parameters body}, P.functions f = some (parameters, body) →
-      (P.mapBodies new).functions f = some (parameters, new parameters body) := by
-    intro f parameters body found
-    simp [Program.mapBodies, found]
-  cases h
-  case call found body length =>
-    exact .inr ⟨_, .call (mapBodies_values.trans found) (code body) length,
-      _, _, _, _, _, _, body, length, .refl _, rfl, rfl⟩
-  case forceThunk cell body length =>
-    exact .inr ⟨_, .forceThunk cell (code body) length,
-      _, _, _, _, _, _, body, length, .set cell (.inr (by simp)), rfl, rfl⟩
-  case singleThunk found cell body length =>
-    exact .inr ⟨_, .singleThunk (mapBodies_value.trans found) cell (code body) length,
-      _, _, _, _, _, _, body, length, .set cell (.inr (by simp)), rfl, rfl⟩
-  case constant found => exact .inl (.constant (mapBodies_values.trans found))
-  case bind => exact .inl .bind
-  case bound length => exact .inl (.bound length)
-  case store found => exact .inl (.store (mapBodies_values.trans found))
-  case fetch found cell => exact .inl (.fetch (mapBodies_value.trans found) cell)
-  case prim found result => exact .inl (.prim (mapBodies_values.trans found) result)
-  case case found seen selected => exact .inl (.case (mapBodies_value.trans found) seen selected)
-  case evalLit found => exact .inl (.evalLit (mapBodies_value.trans found))
-  case eval found => exact .inl (.eval (mapBodies_value.trans found))
-  case forceNode cell => exact .inl (.forceNode cell)
-  case forceInd cell => exact .inl (.forceInd cell)
-  case update cell => exact .inl (.update cell)
-  case singleOther found cell other => exact .inl (.singleOther (mapBodies_value.trans found) cell other)
-  case singleLoc cell => exact .inl (.singleLoc cell)
-  case singleLit => exact .inl .singleLit
+/-- New bodies are correct when each pair of bodies has related evaluations.
+The proof is an induction on the limit. -/
+theorem level_related (set : Setting P P' Inv)
+    (bodies : ∀ {f parameters body body'}, P.functions f = some (parameters, body) →
+      P'.functions f = some (parameters, body') →
+      ∀ {L L' R ws ws' H H'}, LevelRel P P' Inv L L' → LevelOK L → Conf P Inv R H H' → VRels R ws ws' →
+        Related P Inv R (exec P L (Rho.empty.bind parameters ws) body H)
+          (exec P' L' (Rho.empty.bind parameters ws') body' H')) :
+    ∀ n, LevelRel P P' Inv (level P n) (level P' n)
+  | 0 => ⟨fun _ _ _ _ _ => trivial, fun _ _ => trivial⟩
+  | n + 1 =>
+    ⟨fun found found' _ conf results =>
+        bodies found found' (level_related set bodies n) (level_ok set.keeps n) conf results,
+      fun conf r => forceWith_related set (level_related set bodies n) conf r⟩
 
-/-- A step of the new program comes from a step of the old program. -/
-theorem Step.toOld (h : Step (P.mapBodies new) s t') : ∃ t, Step P s t := by
-  have code : ∀ {f parameters body'}, (P.mapBodies new).functions f = some (parameters, body') →
-      ∃ body, P.functions f = some (parameters, body) := by
-    intro f parameters body' found
-    simp only [Program.mapBodies, Option.map_eq_some_iff] at found
-    obtain ⟨⟨_, body⟩, found, same⟩ := found
-    cases same
-    exact ⟨body, found⟩
-  cases h
-  case call found body length =>
-    exact ⟨_, .call (mapBodies_values.symm.trans found) (code body).choose_spec length⟩
-  case forceThunk cell body length => exact ⟨_, .forceThunk cell (code body).choose_spec length⟩
-  case singleThunk found cell body length =>
-    exact ⟨_, .singleThunk (mapBodies_value.symm.trans found) cell (code body).choose_spec length⟩
-  case constant found => exact ⟨_, .constant (mapBodies_values.symm.trans found)⟩
-  case bind => exact ⟨_, .bind⟩
-  case bound length => exact ⟨_, .bound length⟩
-  case store found => exact ⟨_, .store (mapBodies_values.symm.trans found)⟩
-  case fetch found cell => exact ⟨_, .fetch (mapBodies_value.symm.trans found) cell⟩
-  case prim found result => exact ⟨_, .prim (mapBodies_values.symm.trans found) result⟩
-  case case found seen selected => exact ⟨_, .case (mapBodies_value.symm.trans found) seen selected⟩
-  case evalLit found => exact ⟨_, .evalLit (mapBodies_value.symm.trans found)⟩
-  case eval found => exact ⟨_, .eval (mapBodies_value.symm.trans found)⟩
-  case forceNode cell => exact ⟨_, .forceNode cell⟩
-  case forceInd cell => exact ⟨_, .forceInd cell⟩
-  case update cell => exact ⟨_, .update cell⟩
-  case singleOther found cell other =>
-    exact ⟨_, .singleOther (mapBodies_value.symm.trans found) cell other⟩
-  case singleLoc cell => exact ⟨_, .singleLoc cell⟩
-  case singleLit => exact ⟨_, .singleLit⟩
+/-- The simplification of an expression, in a program that stays. -/
+theorem simplifyExpr_refines (keeps : P.PrimsKeepNodes) (respects : P.PrimsRespect)
+    (inside : inFragment E S e = true) (scope : EnvIn E S) (claims : EnvOK P E ρ H) (closed : Closed P ρ H) :
+    ∃ e' fv, simplifyExpr E e = some (e', fv) ∧ Refines P ρ e H P ρ e' H := by
+  have set : Setting P P (StaticsOK P E.envStatics) := ⟨keeps, respects, rfl, rfl, fun _ => rfl, .later⟩
+  have empty : ∀ {R K}, ERel R K Rho.empty Rho.empty := fun _ _ _ h => by simp [Rho.empty] at h
+  have levels := level_related set (by
+    intro f parameters body body' found found' L L' R ws ws' H H' levels ok conf results
+    cases found.symm.trans found'
+    exact exec_equal set levels ok body conf (empty.bind_all results))
+  obtain ⟨e', fv, result, _, correct⟩ := simplifyExpr_correct set inside ⟨rfl, rfl, rfl⟩ scope
+  exact ⟨e', fv, result, refines_of_related fun n =>
+    correct.related (levels n) (level_ok keeps n) claims (closed.conf claims.statics) closed.variables_same⟩
 
-/-! ## States without a runtime error -/
-
-/-- No runtime error comes after this state. -/
-def SafeState (P : Program) (s : State) : Prop := ∀ t, Steps P s t → ¬Stuck P t
-
-theorem SafeState.step (h : SafeState P s) (first : Step P s t) : SafeState P t :=
-  fun u steps => h u (.step first steps)
-
-theorem safe_of_final (h : Steps P s u) (final : Final u) : SafeState P s := by
-  intro t steps stuck
-  have := steps.to_final h final
-  cases this with
-  | refl => exact stuck.1 final
-  | step first _ => exact stuck.2 _ first
-
-/-- The top part of a safe state is safe. -/
-theorem SafeState.top (h : SafeState P ⟨.run ρ e, K, H⟩) : Safe P ρ e H := fun _ steps stuck =>
-  h _ (steps.frame K) stuck.unframe
-
-/-- A rewrite of the expression on top of a stack keeps a state safe. -/
-theorem SafeState.rewrite (refines : Refines P ρ H e e') (h : SafeState P ⟨.run ρ e, K, H⟩) :
-    SafeState P ⟨.run ρ e', K, H⟩ := by
-  intro t steps stuck
-  rcases steps.unframe (K := []) with ⟨t', rfl, above⟩ | ⟨ws, H', run, after⟩
-  · by_cases final : Final t'
-    · obtain ⟨ws, H', rfl⟩ := final
-      have run := refines.backward h.top above
-      exact h _ (run.frame K) stuck
-    · exact refines.safe h.top t' above ⟨final, fun u step => stuck.2 _ (step.frame K)⟩
-  · have run := refines.backward h.top run
-    exact h _ ((run.frame K).trans after) stuck
-
-/-! ## The simulation -/
-
-theorem Steps.good (r : Replaces P new Good) (good : Good s.heap) (first : Step P s t) : Good t.heap :=
-  r.good good (first.later r.prims)
-
-/-- A result of the old program is a result of the new program. -/
-theorem Replaces.forward (r : Replaces P new Good) (n : Nat) :
-    ∀ (s : State), Good s.heap → StepsN P n s u → Final u → Steps (P.mapBodies new) s u := by
-  induction n using Nat.strongRecOn with
-  | _ n ih =>
-    intro s good steps final
-    cases steps with
-    | refl => exact .refl
-    | @step _ t n _ first rest =>
-      rcases first.toNew (new := new) with same | ⟨t', first', entry⟩
-      · exact .step same (ih n (by omega) t (Steps.good r good first) rest final)
-      · obtain ⟨f, parameters, body, ws, K, H, code, length, later, rfl, rfl⟩ := entry
-        have good := r.good good later
-        have refines := r.refines code ws H length good
-        obtain ⟨_, _, rfl⟩ := id final
-        rcases rest.unframe (K := []) rfl with ⟨t', same, above⟩ | ⟨i, j, rs, H', rfl, run, after⟩
-        · -- The stack is empty, so the body gives the final result.
-          simp only [State.mk.injEq] at same
-          obtain ⟨control, stack, heap⟩ := same
-          obtain ⟨_, rfl⟩ := List.append_eq_nil_iff.mp stack.symm
-          obtain ⟨m, less, run⟩ := refines.forward
-            (SafeState.top (safe_of_final (steps_iff.mpr ⟨_, rest⟩) ‹_›)) rest
-          exact .step first' (ih m (by omega) _ good run ‹_›)
-        · obtain ⟨m, less, run'⟩ := refines.forward
-            (safe_of_final (steps_iff.mpr ⟨_, run⟩) ⟨_, _, rfl⟩) run
-          exact .step first' (ih (m + j) (by omega) _ good ((run'.frame K).trans after) ‹_›)
-
-/-- A result of the new program is a result of the old program. -/
-theorem Replaces.backward (r : Replaces P new Good) :
-    ∀ (s : State), Good s.heap → SafeState P s → StepsN (P.mapBodies new) n s u → Final u → Steps P s u := by
-  induction n with
-  | zero =>
-    intro s _ _ steps _
-    cases steps
-    exact .refl
-  | succ n ih =>
-    intro s good safe steps final
-    cases steps with
-    | step first' rest =>
-      obtain ⟨t, first⟩ := first'.toOld
-      rcases first.toNew (new := new) with same | ⟨t', other, entry⟩
-      · cases first'.deterministic same
-        exact .step first (ih _ (Steps.good r good first) (safe.step first) rest final)
-      · cases first'.deterministic other
-        obtain ⟨f, parameters, body, ws, K, H, code, length, later, rfl, rfl⟩ := entry
-        have good := r.good good later
-        have refines := r.refines code ws H length good
-        have safe := safe.step first
-        have steps := ih _ good (safe.rewrite refines) rest final
-        refine .step first ?_
-        rcases steps.unframe (K := []) with ⟨t', rfl, above⟩ | ⟨rs, H', run, after⟩
-        · obtain ⟨_, _, same⟩ := id final
-          simp only [State.mk.injEq] at same
-          obtain ⟨control, stack, heap⟩ := same
-          obtain ⟨empty, rfl⟩ := List.append_eq_nil_iff.mp stack
-          obtain ⟨c, K', H'⟩ := t'
-          simp only at control empty heap
-          subst control empty
-          exact refines.backward safe.top above
-        · exact ((refines.backward safe.top run).frame K).trans after
-
-/-- The new program has no new runtime errors. -/
-theorem Replaces.safe (r : Replaces P new Good) :
-    ∀ (s : State), Good s.heap → SafeState P s → StepsN (P.mapBodies new) n s u → ¬Stuck (P.mapBodies new) u := by
-  induction n with
-  | zero =>
-    intro s _ safe steps stuck
-    cases steps
-    refine safe _ .refl ⟨stuck.1, fun t first => ?_⟩
-    rcases first.toNew (new := new) with first | ⟨_, first, _⟩ <;> exact stuck.2 _ first
-  | succ n ih =>
-    intro s good safe steps
-    cases steps with
-    | step first' rest =>
-      obtain ⟨t, first⟩ := first'.toOld
-      rcases first.toNew (new := new) with same | ⟨t', other, entry⟩
-      · cases first'.deterministic same
-        exact ih _ (Steps.good r good first) (safe.step first) rest
-      · cases first'.deterministic other
-        obtain ⟨f, parameters, body, ws, K, H, code, length, later, rfl, rfl⟩ := entry
-        have good := r.good good later
-        exact ih _ good ((safe.step first).rewrite (r.refines code ws H length good)) rest
-
-/-- The behavior of an expression is the same with the new functions. -/
-theorem Replaces.correct (r : Replaces P new Good) (good : Good H) (safe : Safe P ρ e H) :
-    Safe (P.mapBodies new) ρ e H ∧
-      ∀ ws H', Runs P ρ e H ws H' ↔ Runs (P.mapBodies new) ρ e H ws H' := by
-  refine ⟨fun t steps => ?_, fun ws H' => ⟨fun run => ?_, fun run => ?_⟩⟩
-  · obtain ⟨n, steps⟩ := steps_iff.mp steps
-    exact r.safe _ good safe steps
-  · obtain ⟨n, run⟩ := steps_iff.mp run
-    exact r.forward n _ good run ⟨_, _, rfl⟩
-  · obtain ⟨n, run⟩ := steps_iff.mp run
-    exact r.backward _ good safe run ⟨_, _, rfl⟩
+/-- The simplification of all functions in the class at the same time refines
+each expression. -/
+theorem simplifyProgram_correct (keeps : P.PrimsKeepNodes) (respects : P.PrimsRespect) (start : Initial E)
+    (statics : StaticsOK P E.envStatics H) (closed : Closed P ρ H) :
+    Refines P ρ e H (P.mapBodies (simplifyBody E)) ρ e H := by
+  have set : Setting P (P.mapBodies (simplifyBody E)) (StaticsOK P E.envStatics) :=
+    ⟨keeps, respects, rfl, rfl, fun f => by simp [Program.mapBodies, Function.comp_def], .later⟩
+  have empty : ∀ {R K}, ERel R K Rho.empty Rho.empty := fun _ _ _ h => by simp [Rho.empty] at h
+  have levels := level_related set (by
+    intro f parameters body body' found found' L L' R ws ws' H H' levels ok conf results
+    simp only [Program.mapBodies, found, Option.map_some, Option.some.injEq, Prod.mk.injEq, true_and] at found'
+    subst found'
+    have equal := exec_equal set levels ok body conf (empty.bind_all (xs := parameters) results)
+    unfold simplifyBody
+    split
+    · next inside =>
+      obtain ⟨body', fv, result, _, correct⟩ := simplifyExpr_correct set inside ⟨rfl, rfl, rfl⟩ start.scope
+      rw [result]
+      exact correct.related levels ok (start.claims conf.inv) conf
+        ((empty.bind_all results).sub (fun _ _ => trivial) (.refl _))
+    · exact equal)
+  exact refines_of_related fun n =>
+    exec_equal set (levels n) (level_ok keeps n) e (closed.conf statics) closed.variables_same
 
 end Grin

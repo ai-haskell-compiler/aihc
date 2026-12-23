@@ -107,4 +107,11 @@ theorem Map.lookup_delete_all {map : Map α β} {keys : List α} :
     rw [this, ih, Map.lookup_delete]
     by_cases first : compare y x = .eq <;> simp [first]
 
+theorem Map.lookup_filterWithKey {map : Map α β} (h : (Map.filterWithKey keep map).lookup x = some v) :
+    map.lookup x = some v := by
+  simp only [Map.lookup, Map.filterWithKey] at h ⊢
+  rw [Std.TreeMap.getElem?_filter] at h
+  obtain ⟨same, _⟩ := Option.pfilter_eq_some_iff.mp h
+  exact same
+
 end Hs

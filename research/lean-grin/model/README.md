@@ -40,11 +40,11 @@ An evaluation of a thunk has these steps:
   again, a wrong number of results, or a construct that the model does not
   have. `Safe` says that no such state comes.
 - **Heap invariants.** `Heap.Later` in `proofs/Grin/Heap.lean` is the only
-  invariant that the rule needs. A node never changes. A thunk can change, but
-  a cell never becomes a thunk again.
+  invariant that the rule for `eval` needs. A node never changes. A thunk can
+  change, but a cell never becomes a thunk again.
 - **Observable behavior.** The model observes the result values and the final
-  heap, and also if an evaluation ends. Steps, stack frames, and the order of
-  reads are internal.
+  heap, and also if an evaluation ends. Steps, stack frames, addresses, and the
+  order of reads are internal.
 
 ## Differences from the interpreter
 
@@ -57,7 +57,21 @@ An evaluation of a thunk has these steps:
 | An unbound variable can name a global. | It is stuck. | The model has fewer correct programs. |
 | A thunk of a function with an unlifted result is an error. | The model does not look at the result layout. | The model has more correct programs. |
 | A bind without binders can forward an abstract result. | The bind needs zero results. | The model has fewer correct programs. |
+| An operation can compare two pointers. | `prim` can also do this. | The theorems need the assumption `PrimsRespect`. |
 | Values have a runtime layout. | Values have no layout. | The model does not show the reason for the test `isLiftedRuntimeRep`. |
+
+## The comparison with the interpreter
+
+`tests/Compare/Runs.lean` has closed programs with the text that the Haskell
+interpreter prints for them. Lean runs `Grin.run` on each program and compares
+the text. A program with a runtime error must be stuck.
+
+The programs come from the functions of the fixtures, with arguments, and from
+a random generator. The generator covers all 8 forms, both evaluation modes,
+shared thunks, and errors. It does not make recursive programs, and it does not
+make programs that show the known differences in the table above. Four explicit
+programs cover single-entry thunks that are evaluated two times, a blackhole
+that is entered again, and the order of the alternatives.
 
 ## Examples
 
