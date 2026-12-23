@@ -19,6 +19,7 @@ import Aihc.Cli.LiveHeap (renderLiveHeap)
 import Aihc.Cli.TaskGraph (renderDuration)
 import Aihc.Fc qualified as Fc
 import Aihc.Native (NativeTarget, executableEntryParts)
+import Aihc.Native.Emit (largeModuleParts)
 import Aihc.Resolve (PackageId (..))
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (forConcurrently)
@@ -123,7 +124,7 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       -- backend writes its object. Thus the backend writes it in parts, on
       -- all the capabilities. The object does not depend on their number.
       capabilities <- getNumCapabilities
-      lowered <- compileFcModules primPackage config probe verbose (const paths) capabilities [FcModule "program" Nothing pruned]
+      lowered <- compileFcModules primPackage config probe verbose (const paths) (largeModuleParts capabilities id) [FcModule "program" Nothing pruned]
       writeFile stampPath current
       finished <- getMonotonicTimeNSec
       forM_ (compilePrintTimings config) $ \printTimings ->

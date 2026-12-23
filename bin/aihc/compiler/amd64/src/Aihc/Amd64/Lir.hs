@@ -98,9 +98,9 @@ writeLirObjectWith = Emit.writeLirObjectWith objectBackend
 writeGrinObjectWith :: Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 writeGrinObjectWith = Emit.writeGrinObjectWith objectBackend
 
--- | 'writeGrinObjectWith' for a large module in parts, on the given number of threads. See
+-- | 'writeGrinObjectWith' for a large module in parts. See
 -- 'Emit.writeGrinObjectPartsWith'.
-writeGrinObjectPartsWith :: Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
+writeGrinObjectPartsWith :: Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Emit.ModuleParts -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
 writeGrinObjectPartsWith = Emit.writeGrinObjectPartsWith objectBackend
 
 objectBackend :: Emit.ObjectBackend Amd64Statement Amd64Register Amd64LirError

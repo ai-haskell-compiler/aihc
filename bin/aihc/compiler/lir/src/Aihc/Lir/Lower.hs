@@ -37,6 +37,7 @@ module Aihc.Lir.Lower
     lowerModule,
     lowerModuleTo,
     LowerPartUses,
+    partitionedModuleSize,
     lowerModulePartsTo,
     lowerPartitionable,
     lowerProgramWith,
@@ -359,8 +360,9 @@ lowerPartitionable settings =
   not (moduleProfileAllocations settings || moduleTicky settings || moduleProfileCostCentres settings || moduleInfoTableMap settings)
 
 -- | Lower one large module in parts that are independent of each other, thus
--- they can run at the same time. A small module gives 'Nothing', and the
--- consumer lowers it with 'lowerModuleTo'. Only the module decides this.
+-- they can run at the same time. A module with less GRIN code than the given
+-- size gives 'Nothing', and the consumer lowers it with 'lowerModuleTo'. See
+-- 'partitionedModuleSize'.
 --
 -- The first list holds the parts. Each part has its own state. The first
 -- part holds the static objects, the info tables, and the other items that
@@ -379,11 +381,11 @@ lowerPartitionable settings =
 -- same name. Thus the consumer must keep the private symbols of each part
 -- apart, and must let a part name a private symbol of another part. See
 -- 'Aihc.Native.Object.mergeImages'.
-lowerModulePartsTo :: (Monad m) => LowerTarget -> ModuleSettings -> GcGrinProgram -> Maybe ([(Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses)], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
-lowerModulePartsTo target settings gcProgram
+lowerModulePartsTo :: (Monad m) => Int -> LowerTarget -> ModuleSettings -> GcGrinProgram -> Maybe ([(Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses)], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
+lowerModulePartsTo leastSize target settings gcProgram
   -- The test reads only the program. The environment and the actions have a
   -- cost, and 'lowerModuleTo' makes them again for a small module.
-  | sum (map (grinExprSizeOf . grinFunctionBody) (grinFunctions (gcGrinProgram gcProgram))) < partitionedModuleSize = Nothing
+  | sum (map (grinExprSizeOf . grinFunctionBody) (grinFunctions (gcGrinProgram gcProgram))) < leastSize = Nothing
   | otherwise = Just (map runPart ((unitChecks actions <> unitObjects actions <> unitLiterals actions) : splitGroups (unitGroups actions)), runTables)
   where
     options = libraryOptions target settings

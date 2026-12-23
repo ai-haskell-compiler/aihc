@@ -23,6 +23,7 @@ import Aihc.Lir.Interpret (Value (..), renderValues)
 import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule)
 import Aihc.Llvm.Lir (CodeGoal (..))
 import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
+import Aihc.Native.Emit (ModuleParts (..))
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
 import Aihc.Resolve (PackageId (..))
 import Aihc.Testing.ExceptionProgram (synchronousExceptionProgram)
@@ -476,8 +477,8 @@ programTest backend expected program = do
 
 -- | The object writer of a native target writes the module in parts, and
 -- joins them into one object. A part names the functions, the info tables,
--- and the static objects of the other parts, and each part has its own
--- copies of the helpers. The object must be the same with one thread and
+-- the static objects, and the helpers of the other parts. The least size of
+-- zero gives parts to this small program. The object must be the same with one thread and
 -- with four threads, and the program must link and give the correct output.
 partsProgramTest :: NativeBackend -> String -> GrinProgram -> IO ()
 partsProgramTest backend expected program =
@@ -493,7 +494,7 @@ partsProgramTest backend expected program =
     entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False [])
     [oneThread, fourThreads] <- forM [1, 4] $ \threads -> withTempDirectory "aihc-grin-parts" $ \directory -> do
       let path = directory </> "parts.o"
-      _ <- compileGrinToFor Wasm.Static (Just threads) Nothing False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
+      _ <- compileGrinToFor Wasm.Static (Just (ModuleParts 0 threads id)) Nothing False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
       bytes <- BL.readFile path
       _ <- evaluate (BL.length bytes)
       pure bytes
