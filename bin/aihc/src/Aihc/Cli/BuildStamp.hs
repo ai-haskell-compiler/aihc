@@ -235,6 +235,10 @@ data UnitStamp = UnitStamp
 -- | The backend outputs of a unit and the options they were built with.
 data BackendStamp = BackendStamp
   { backendStampOptions :: !Text,
+    -- | The digest of all that the backend made the outputs from, apart
+    -- from the options. See 'backendCodeDigest' of "Aihc.Cli.Install". It
+    -- is an empty text for a store package.
+    backendStampCode :: !Text,
     backendStampFiles :: ![FileStamp],
     -- | The files outside the unit that its backend read, by path: the
     -- headers the capi wrappers included, and the optimizer interfaces of
@@ -333,16 +337,18 @@ instance Cbor ResolveStamp where
 
 instance Cbor BackendStamp where
   toCbor value =
-    cborArray 4
-      <> cborText "aihc-backendstamp-1"
+    cborArray 5
+      <> cborText "aihc-backendstamp-2"
       <> toCbor (backendStampOptions value)
+      <> toCbor (backendStampCode value)
       <> toCbor (backendStampFiles value)
       <> toCbor (backendStampExternalFiles value)
   fromCbor = do
-    expectArray 4
-    "aihc-backendstamp-1" <- getText
+    expectArray 5
+    "aihc-backendstamp-2" <- getText
     BackendStamp
       <$!> fromCbor
+        <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
 

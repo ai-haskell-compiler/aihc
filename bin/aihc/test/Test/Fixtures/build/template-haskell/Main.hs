@@ -669,6 +669,37 @@ main = do
                      InfixD {} -> "fixity"
                      _ -> "other"
                lift (unwords (map form items)))
+  -- A declaration quote gives one FunD with all the equations of a
+  -- function: at the top level, in a where clause, in a class, and in an
+  -- instance. The library th-desugar keeps only the last FunD of a name.
+  putStrLn $(do
+               decls <-
+                 [d|
+                   quotedSum :: [Int] -> Int
+                   quotedSum = go
+                     where
+                       go [] = 0
+                       go (n : rest) = n + go rest
+
+                   quotedEmpty [] = True
+                   quotedEmpty (_ : _) = False
+
+                   class QuotedSized a where
+                     quotedSize :: [a] -> Int
+                     quotedSize [] = 0
+                     quotedSize (_ : rest) = quotedSize rest
+
+                   instance Stacked Bool where
+                     stacked True = 1
+                     stacked False = 0
+                   |]
+               let form decl = case decl of
+                     FunD name clauses -> (nameBase name <> " " <> show (length clauses)) : concat [concatMap form locals | Clause _ _ locals <- clauses]
+                     ValD _ _ locals -> concatMap form locals
+                     ClassD _ _ _ _ items -> concatMap form items
+                     InstanceD _ _ _ items -> concatMap form items
+                     _ -> []
+               lift (unwords (concatMap form decls)))
   -- The reify of a class gives each method signature with no class
   -- variables and no class constraint, as GHC does. The deriveVia of
   -- deriving-compat uses these signatures in instances. The reify of a
