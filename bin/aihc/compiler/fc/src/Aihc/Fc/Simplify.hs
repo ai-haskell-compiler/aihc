@@ -4380,6 +4380,12 @@ speculateArguments env headExpr args
     -- names, unless no other part of the call mentions one of them. A copy
     -- of the whole argument made each bind of a @do@ block copy the rest
     -- of the block.
+    --
+    -- A tidied program gives sibling scopes the same names, so the cases
+    -- of two arguments can bind the same name. Each case is closed in its
+    -- own argument, but the move opens both, and the inner case would then
+    -- capture the name in the other argument. Thus a case also gets fresh
+    -- names when an earlier case that moves binds one of its names.
     speculate (index, argument)
       | Right value <- argument,
         speculable value = do
@@ -4391,10 +4397,16 @@ speculateArguments env headExpr args
       | otherwise = pure ([], argument)
     capturesNothing index value =
       case value of
-        ExCase _ binder (NE.toList -> [alternative]) ->
+        ExCase _ _ (NE.toList -> [alternative]) ->
           null (altTypeBinders alternative)
-            && all (\bound -> not (exprMentionsFree (binderName bound) headExpr) && not (any (mentionsIn (binderName bound)) (others index))) (foldMap pure binder <> altBinders alternative)
+            && all (\bound -> not (exprMentionsFree bound headExpr) && not (any (mentionsIn bound) (others index)) && bound `notElem` earlierNames index) (caseNames value)
         _ -> False
+    -- The names that the moved cases of the earlier arguments bind.
+    earlierNames index = concat [caseNames value | Right value <- take index args, speculable value]
+    caseNames value =
+      case value of
+        ExCase _ binder (NE.toList -> [alternative]) -> map binderName (foldMap pure binder <> altBinders alternative)
+        _ -> []
     others index = [arg | (other, arg) <- zip [0 ..] args, other /= index]
     mentionsIn name arg = either (const False) (exprMentionsFree name) arg
 
