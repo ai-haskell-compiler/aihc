@@ -2,7 +2,7 @@ module Main (main) where
 
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Monad (forM_, replicateM, unless)
-import GHC.Conc (STM, TVar, atomically, newTVarIO, orElse, readTVar, retry, writeTVar)
+import GHC.Conc (STM, TVar, atomically, newTVarIO, orElse, readTVar, retry, unsafeIOToSTM, writeTVar)
 
 -- A commit ends only the waits of the transactions that read a variable
 -- that it wrote. Each part makes commits that must not end a wait, and then
@@ -56,4 +56,23 @@ main = do
   increment noise
   atomically (writeTVar second True)
   takeMVar both
+  -- Another thread writes the variable of the left branch while the right
+  -- branch runs. The transaction must run again when the right branch
+  -- retries, and also when it succeeds.
+  raced (\_ -> retry) >>= putStrLn
+  raced pure >>= putStrLn
   putStrLn "done"
+
+-- The MVars put the commit between the two branches in each run.
+raced :: (String -> STM String) -> IO String
+raced finish = do
+  variable <- newTVarIO False
+  start <- newEmptyMVar
+  committed <- newEmptyMVar
+  _ <- forkIO $ do
+    takeMVar start
+    atomically (writeTVar variable True)
+    putMVar committed ()
+  atomically $
+    (waitFor variable >> pure "left after a commit")
+      `orElse` (unsafeIOToSTM (putMVar start () >> takeMVar committed) >> finish "right")

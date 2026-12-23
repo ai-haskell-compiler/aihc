@@ -6450,13 +6450,12 @@ static int aihc_transaction_valid(const AihcTransaction *transaction) {
   return 1;
 }
 
-/* Add the variables that an aborted transaction read to the reads of the
-   capability. A retry waits for a commit that writes one of them. The
-   reads of an aborted nested transaction count too: the left branch of
-   orElse can read a variable and retry, and a change of that variable can
-   let the branch succeed. A young variable can move, so its address does
-   not identify it. Then the retry waits for any commit, as when the reads
-   belong to another thread. See aihc_stm_wait_request. */
+/* Add the variables that an aborted top-level transaction read to the reads
+   of the capability. A retry waits for a commit that writes one of them.
+   The log has the reads of the nested transactions too. A young variable can
+   move, so its address does not identify it. Then the retry waits for any
+   commit, as when the reads belong to another thread. See
+   aihc_stm_wait_request. */
 static void aihc_stm_record_reads(AihcCapability *capability,
                                   const AihcTransaction *transaction) {
   if (capability->stm_deadline_thread != capability->current_thread->id ||
@@ -6485,25 +6484,6 @@ static void aihc_stm_record_reads(AihcCapability *capability,
   }
 }
 
-uint64_t aihc_stm_abort(AihcCapability *capability) {
-  AihcTransaction *transaction = capability->current_thread->transaction;
-  if (transaction == NULL) {
-    aihc_fail("STM abort outside a transaction");
-  }
-  aihc_object_lock(capability->machine);
-  int valid = aihc_transaction_valid(transaction);
-  aihc_stm_record_reads(capability, transaction);
-  /* The reads of a valid transaction hold at this commit count. A retry
-     that follows waits for a later commit. The count is a field of the
-     thread: a context switch can run another thread of this capability
-     before the wait, and an abort of that thread must not change it. */
-  capability->current_thread->stm_retry_token =
-      capability->machine->stm_commit_count;
-  aihc_object_unlock(capability->machine);
-  capability->current_thread->transaction = transaction->parent;
-  return (uint64_t)valid;
-}
-
 /* Put a log in front of another one. */
 static void aihc_log_prepend(AihcCapability *capability, AihcTransaction *owner,
                              AihcTransactionWrite **log,
@@ -6519,6 +6499,35 @@ static void aihc_log_prepend(AihcCapability *capability, AihcTransaction *owner,
   last->next = *log;
   aihc_write_barrier(capability, (AihcValue *)owner);
   *log = first;
+}
+
+/* The abort gives 1 when each read still holds. The abort of a nested
+   transaction drops its writes and gives its reads to its parent. The
+   result of the parent depends on them: when the left branch of orElse
+   retries, a change of a variable that it read can let it succeed. Thus
+   the parent must validate them at its own end. */
+uint64_t aihc_stm_abort(AihcCapability *capability) {
+  AihcTransaction *transaction = capability->current_thread->transaction;
+  if (transaction == NULL) {
+    aihc_fail("STM abort outside a transaction");
+  }
+  aihc_object_lock(capability->machine);
+  int valid = aihc_transaction_valid(transaction);
+  if (transaction->parent != NULL) {
+    aihc_log_prepend(capability, transaction->parent,
+                     &transaction->parent->reads, transaction->reads);
+  } else {
+    aihc_stm_record_reads(capability, transaction);
+  }
+  /* The reads of a valid transaction hold at this commit count. A retry
+     that follows waits for a later commit. The count is a field of the
+     thread: a context switch can run another thread of this capability
+     before the wait, and an abort of that thread must not change it. */
+  capability->current_thread->stm_retry_token =
+      capability->machine->stm_commit_count;
+  aihc_object_unlock(capability->machine);
+  capability->current_thread->transaction = transaction->parent;
+  return (uint64_t)valid;
 }
 
 /* The commit gives 1 when it applied the writes, 0 when a read no longer
