@@ -8,7 +8,7 @@ import Aihc.Grin (GrinConstructorDecl (..), GrinExternFunction (..), GrinFunctio
 import Aihc.Grin.Cps (toCpsGrin)
 import Aihc.Grin.Dce (sweptGrinProgram)
 import Aihc.Grin.Gc (gcGrinProgram, lowerGc)
-import Aihc.Grin.Interpret (InterpretError (..), ProgramStreams (..), interpretProgramBinding, interpretProgramIoBinding)
+import Aihc.Grin.Interpret (InterpretError (..), ProgramStreams (..), RefCountReport (..), interpretProgramBinding, interpretProgramIoBinding, interpretRefCounted)
 import Aihc.Grin.Lint (lintGcProgram)
 import Aihc.Grin.Merge (mergeIdenticalFunctions)
 import Aihc.Grin.Parser qualified as GrinParser
@@ -419,11 +419,30 @@ evaluateGrin mode environment output name program =
                 Left problem -> pure (Left (EvalFixture.EvaluationError problem))
                 Right optimized ->
                   case lintProgram optimized of
-                    [] -> run unwrapResult optimized optimized
+                    [] -> do
+                      result <- run unwrapResult optimized optimized
+                      if evalBindingIsIo name program
+                        then pure result
+                        else runRefCounted unwrapResult (bindingName name optimized) optimized result
                     problems -> pure (Left (EvalFixture.EvaluationError ("GRIN lint error after the points-to rewrites: " <> show problems)))
         ([], Right _) -> pure (Left (EvalFixture.EvaluationError ("missing evaluation binding " <> T.unpack name)))
     run unwrapResult named whole =
       fmap unwrapResult . classifyResult <$> interpreter streams (bindingName name named) whole
+    -- Run the program again with reference counts, which must not change the
+    -- result. A program with side effects would do them two times, so only a
+    -- pure fixture runs again.
+    runRefCounted unwrapResult binding whole expected = do
+      counted <- interpretRefCounted False streams binding whole
+      pure $
+        case counted of
+          Left (InterpretRefCountUnsupported _) -> expected
+          Right (_, RefCountReport numbers)
+            | Just wrong <- lookup "WrongCounts" numbers, wrong /= 0 -> Left (EvalFixture.EvaluationError ("wrong reference counts: " <> show wrong))
+          _
+            | actual == expected -> expected
+            | otherwise -> Left (EvalFixture.EvaluationError ("the result with reference counts is different: " <> show actual))
+            where
+              actual = fmap unwrapResult (classifyResult (fst <$> counted))
     streams = ProgramStreams {programStdin = stdin, programStdout = output, programStderr = stderr}
     interpreter
       | evalBindingIsIo name program = interpretProgramIoBinding

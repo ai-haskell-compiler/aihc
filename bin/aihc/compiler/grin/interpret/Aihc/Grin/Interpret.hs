@@ -7,13 +7,16 @@ module Aihc.Grin.Interpret
   ( InterpretError (..),
     ProgramStreams (..),
     RuntimeValue (..),
+    RefCountReport (..),
     interpretProgramBinding,
     interpretProgramIoBinding,
+    interpretRefCounted,
     evalLiteralPrimitive,
   )
 where
 
 import Aihc.Fc.Fold (depositBits, extractBits, reverseBits)
+import Aihc.Grin.RefCount (dropPrimitive, dupPrimitive, fetchPrimitive, framePrimitive, insertRefCounts, openPrimitive)
 import Aihc.Grin.Syntax
 import Aihc.Testing.ForeignCall (Arg, RetType, argCDouble, argCFloat, argInt16, argInt32, argInt64, argInt8, argPtr, argWord16, argWord32, argWord64, argWord8, callFFI, retCDouble, retCFloat, retInt16, retInt32, retInt64, retInt8, retPtr, retVoid, retWord16, retWord32, retWord64, retWord8)
 import Control.Concurrent qualified as Host
@@ -26,6 +29,7 @@ import Data.Bits (complement, countLeadingZeros, countTrailingZeros, popCount, s
 import Data.ByteString qualified as BS
 import Data.Char qualified as Char
 import Data.Foldable qualified as Foldable
+import Data.Graph qualified as Graph
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int16, Int32, Int64, Int8)
 import Data.IntMap.Strict (IntMap)
@@ -107,6 +111,11 @@ data InterpretError
   | InterpretCpsExpression !GrinExpr
   | InterpretProcessExit !Integer
   | InterpretRaisedException !Text
+  | -- | The run with reference counts found an operation on an object that is
+    -- already free.
+    InterpretRefCountFreed !Text !Int
+  | -- | The run with reference counts does not support the primitive.
+    InterpretRefCountUnsupported !Text
   deriving (Eq, Show)
 
 data RuntimeValue
@@ -140,7 +149,8 @@ instance Eq GrinContinuation where
 instance Show GrinContinuation where
   show _ = "<continuation>"
 
-newtype GrinMutVar = GrinMutVar (IORef RuntimeValue)
+-- | A mutable variable and its object number.
+data GrinMutVar = GrinMutVar !Int !(IORef RuntimeValue)
 
 data GrinStableName
   = forall a. GrinStableName !(Host.StableName a)
@@ -169,26 +179,29 @@ instance Show GrinCompact where
 
 data CompactBlocks = CompactBlocks !Integer !Integer !Integer !Integer
 
-data GrinArray = GrinArray !(IORef [RuntimeValue]) !(IORef Bool) !(Maybe GrinCompact)
+-- | An array and its object number.
+data GrinArray = GrinArray !Int !(IORef [RuntimeValue]) !(IORef Bool) !(Maybe GrinCompact)
 
 newGrinArray :: Bool -> Maybe GrinCompact -> [RuntimeValue] -> EvalM GrinArray
-newGrinArray frozen owner elements =
-  liftEvalIO (GrinArray <$> newIORef elements <*> newIORef frozen <*> pure owner)
+newGrinArray frozen owner elements = do
+  number <- freshObjectNumber
+  liftEvalIO (GrinArray number <$> newIORef elements <*> newIORef frozen <*> pure owner)
 
 instance Eq GrinArray where
-  GrinArray left _ _ == GrinArray right _ _ = left == right
+  GrinArray left _ _ _ == GrinArray right _ _ _ = left == right
 
 instance Show GrinArray where
   show _ = "<array>"
 
 instance Eq GrinMutVar where
-  GrinMutVar left == GrinMutVar right = left == right
+  GrinMutVar left _ == GrinMutVar right _ = left == right
 
 instance Show GrinMutVar where
   show _ = "<mutvar>"
 
 data GrinByteArray = GrinByteArray
-  { grinByteArraySize :: !(IORef Int),
+  { grinByteArrayNumber :: !Int,
+    grinByteArraySize :: !(IORef Int),
     grinByteArrayContents :: !(Ptr ()),
     grinByteArrayPinned :: !Bool,
     grinByteArrayFrozen :: !(IORef Bool),
@@ -264,10 +277,13 @@ data Machine = Machine
     machineConstructorIndices :: !(Map Text Int),
     machineGlobals :: !(Map Text RuntimeValue),
     machineHeap :: !(IntMap HeapCell),
+    -- | The next location of a cell. The other counted objects take their
+    -- numbers from the same sequence.
     machineNextLocation :: !Int,
+    -- | The reference counts, in a run that has them.
+    machineRefCounts :: !(Maybe RefCounts),
     machineCompactLocations :: !(IntMap GrinCompact),
     machineMVars :: !(IntMap GrinMVarState),
-    machineNextMVar :: !Int,
     -- | The next number for a prompt tag or a capture.
     machineNextPromptNumber :: !Int,
     -- | The control stack of the thread that runs now, top first. See
@@ -339,6 +355,9 @@ data ControlEntry
     -- getMaskingState# numbers it, and where the action returns to. The
     -- nearest mask entry gives the state of the thread.
     ControlMask !Integer !ScheduledContinuation
+  | -- | The references that a suspended bind owns, in a run with reference
+    -- counts. The return pops the entry, and a raise drops the references.
+    ControlFrame ![RuntimeValue]
 
 newtype MVarValueWaiter = MVarValueWaiter (RuntimeValue -> ThreadAction)
 
@@ -362,8 +381,43 @@ interpretProgramBinding = interpretProgramBindingWith pure
 interpretProgramIoBinding :: ProgramStreams -> Text -> GrinProgram -> IO (Either InterpretError Text)
 interpretProgramIoBinding = interpretProgramBindingWith runIOValue
 
+-- | Insert reference counts into the program and interpret it, as
+-- 'interpretProgramBinding' does, or as 'interpretProgramIoBinding' does when
+-- the flag is set. Each object goes away when its count gets to zero.
+interpretRefCounted :: Bool -> ProgramStreams -> Text -> GrinProgram -> IO (Either InterpretError (Text, RefCountReport))
+interpretRefCounted runsAction streams name program = withMachine streams (insertRefCounts program) $ \initial -> do
+  let machine = initial {machineRefCounts = Just (emptyRefCounts (machineNextLocation initial))}
+  evaluateBinding action machine
+  where
+    action = do
+      value <- lookupBinding name
+      forced <- forceValue value
+      result <- if runsAction then runIOValue forced else pure forced
+      rendered <- renderRawValueM result
+      pending <- maybe [] refPending <$> getsMachine machineRefCounts
+      releaseValues (result : pending)
+      report <- refCountReport
+      pure (rendered, report)
+
 interpretProgramBindingWith :: (RuntimeValue -> EvalM RuntimeValue) -> ProgramStreams -> Text -> GrinProgram -> IO (Either InterpretError Text)
-interpretProgramBindingWith enterValue streams name program = withMachine streams program $ \machine -> do
+interpretProgramBindingWith enterValue streams name program =
+  withMachine streams program (evaluateBinding action)
+  where
+    action = do
+      value <- lookupBinding name
+      forced <- forceValue value
+      result <- enterValue forced
+      renderRawValueM result
+
+lookupBinding :: Text -> EvalM RuntimeValue
+lookupBinding name = do
+  globals <- getsMachine machineGlobals
+  case Map.lookup name globals of
+    Just binding -> pure binding
+    Nothing -> throwInterpret (InterpretMissingBinding name)
+
+evaluateBinding :: EvalM result -> Machine -> IO (Either InterpretError result)
+evaluateBinding action machine = do
   (result, finalMachine) <- runStateT (runExceptT action) machine
   case result of
     Right rendered -> pure (Right rendered)
@@ -374,16 +428,6 @@ interpretProgramBindingWith enterValue streams name program = withMachine stream
         case renderResult of
           Right rendered -> Left (InterpretRaisedException rendered)
           Left _ -> Left (InterpretRaisedException (T.pack (show exception)))
-  where
-    action = do
-      globals <- getsMachine machineGlobals
-      value <-
-        case Map.lookup name globals of
-          Just binding -> pure binding
-          Nothing -> throwInterpret (InterpretMissingBinding name)
-      forced <- forceValue value
-      result <- enterValue forced
-      renderRawValueM result
 
 -- | Run one primitive on literal arguments in a machine with no program.
 -- This defines the value of a primitive for the compile-time folding of
@@ -437,9 +481,9 @@ initialMachine streams program allocations =
             | ((_, node), location) <- zip globalNodes [0 ..]
             ],
       machineNextLocation = length globalNodes + 1,
+      machineRefCounts = Nothing,
       machineCompactLocations = IntMap.empty,
       machineMVars = IntMap.empty,
-      machineNextMVar = 0,
       machineNextPromptNumber = 0,
       machineControlStack = [],
       machineTransactions = [],
@@ -487,6 +531,17 @@ evalScheduledExpr :: Env -> GrinExpr -> ScheduledContinuation -> EvalM [RuntimeV
 evalScheduledExpr env expr continue =
   case expr of
     GrinConstant values -> continue =<< mapM (materializeValue env) values
+    GrinBind [] (GrinPrimitiveCall _ frame owned) (GrinBind vars valueExpr body)
+      | frame == framePrimitive -> do
+          pushControl . ControlFrame =<< mapM (materializeValue env) owned
+          evalScheduledExpr env valueExpr $ \values -> do
+            references <- popFrame
+            case forwardedResultUses body of
+              Just _ | null vars -> releaseValues references >> continue values
+              _
+                | length vars == length values ->
+                    evalScheduledExpr (Map.fromList (zip vars values) `Map.union` env) body continue
+                | otherwise -> throwInterpret (InterpretResultArity (length vars) (length values))
     GrinBind [] valueExpr body
       | Just owners <- forwardedResultUses body ->
           evalScheduledExpr env valueExpr $ \values -> do
@@ -499,6 +554,7 @@ evalScheduledExpr env expr continue =
           else throwInterpret (InterpretResultArity (length vars) (length values))
     GrinStore node -> do
       value <- materializeNode env node >>= allocateCell . storedCell
+      whenRefCounted (registerObject False value)
       continue [value]
     GrinEnsureHeap _ roots -> continue =<< mapM (materializeValue env) roots
     GrinAllocate {} -> rejectCpsExpression
@@ -512,6 +568,7 @@ evalScheduledExpr env expr continue =
           recursiveEnv = Map.fromList recursiveBindings `Map.union` env
       runtimeNodes <- mapM (materializeNode recursiveEnv . snd) bindings
       mapM_ (uncurry writeCell) (zip locations (map storedCell runtimeNodes))
+      whenRefCounted (registerGroup (zip locations runtimeNodes))
       evalScheduledExpr recursiveEnv body continue
     GrinStoreRecUnchecked bindings body -> do
       locations <- mapM (const (allocateLocation HeapBlackhole)) bindings
@@ -581,7 +638,15 @@ evalScheduledExpr env expr continue =
     rejectCpsExpression = throwInterpret (InterpretCpsExpression expr)
 
 evalScheduledPrimitive :: Text -> [RuntimeValue] -> ScheduledContinuation -> EvalM [RuntimeValue]
-evalScheduledPrimitive "fork#" [action] continue = do
+evalScheduledPrimitive name arguments continue = do
+  counted <- isRefCounted
+  if counted
+    then evalRefCountedPrimitive name arguments continue
+    else evalTransferPrimitive name arguments continue
+
+-- | A primitive that can transfer control, or an ordinary primitive.
+evalTransferPrimitive :: Text -> [RuntimeValue] -> ScheduledContinuation -> EvalM [RuntimeValue]
+evalTransferPrimitive "fork#" [action] continue = do
   threadId <- allocateThread
   -- A new thread starts with an empty control stack and the masking state
   -- of its parent, as in GHC.
@@ -589,18 +654,18 @@ evalScheduledPrimitive "fork#" [action] continue = do
   pushThread $
     ThreadAction
       threadId
-      [ControlMask state (const scheduleNextThread) | state /= unmasked]
+      (ControlFrame [action] : [ControlMask state (const scheduleNextThread) | state /= unmasked])
       ( -- The child thread enters its own closure. Forking a thunk is legal, and
         -- an already forced action may sit behind an indirection, so neither is
         -- a value 'applyScheduledValue' can consume directly.
-        forceScheduledValue action (\entered -> applyScheduledValue entered [] (const endChild))
+        (popFrame >> forceScheduledValue action (\entered -> applyScheduledValue entered [] (\results -> releaseValues results >> endChild)))
           `catchE` finishChild
       )
   continue [threadId]
-evalScheduledPrimitive "yield#" [] continue = do
+evalTransferPrimitive "yield#" [] continue = do
   enqueueThread (continue [])
   scheduleNextThread
-evalScheduledPrimitive "awaitIO#" [RuntimeIORequest request@(GrinIORequest reference)] continue = do
+evalTransferPrimitive "awaitIO#" [RuntimeIORequest request@(GrinIORequest reference)] continue = do
   state <- liftEvalIO (readIORef reference)
   case state of
     GrinIOSubmitted GrinWaitYield -> do
@@ -610,8 +675,8 @@ evalScheduledPrimitive "awaitIO#" [RuntimeIORequest request@(GrinIORequest refer
     _ -> do
       completeIORequest request
       continue []
-evalScheduledPrimitive "newMVar#" [] continue = do
-  identifier <- getsMachine machineNextMVar
+evalTransferPrimitive "newMVar#" [] continue = do
+  identifier <- freshObjectNumber
   let mvar =
         GrinMVarState
           { grinMVarValue = Nothing,
@@ -621,21 +686,21 @@ evalScheduledPrimitive "newMVar#" [] continue = do
           }
   modifyMachine $ \machine ->
     machine
-      { machineMVars = IntMap.insert identifier mvar (machineMVars machine),
-        machineNextMVar = identifier + 1
+      { machineMVars = IntMap.insert identifier mvar (machineMVars machine)
       }
+  whenRefCounted (registerObject True (RuntimeMVar identifier))
   continue [RuntimeMVar identifier]
-evalScheduledPrimitive "readMVar#" [mvarValue] continue = do
+evalTransferPrimitive "readMVar#" [mvarValue] continue = do
   (identifier, mvar) <- expectMVarPrimitiveArgument "readMVar#" mvarValue
   case grinMVarValue mvar of
-    Just value -> continue [value]
+    Just value -> duplicateValues [value] >> continue [value]
     Nothing -> do
       owner <- getsMachine machineCurrentThread
       stack <- getsMachine machineControlStack
       let waiter = MVarValueWaiter (\value -> ThreadAction owner stack (continue [value]))
       writeMVarState identifier mvar {grinMVarReaders = grinMVarReaders mvar |> waiter}
       scheduleNextThread
-evalScheduledPrimitive "takeMVar#" [mvarValue] continue = do
+evalTransferPrimitive "takeMVar#" [mvarValue] continue = do
   (identifier, mvar) <- expectMVarPrimitiveArgument "takeMVar#" mvarValue
   case grinMVarValue mvar of
     Nothing -> do
@@ -656,7 +721,7 @@ evalScheduledPrimitive "takeMVar#" [mvarValue] continue = do
               }
           pushThread putter
       continue [value]
-evalScheduledPrimitive "putMVar#" [mvarValue, value] continue = do
+evalTransferPrimitive "putMVar#" [mvarValue, value] continue = do
   (identifier, mvar) <- expectMVarPrimitiveArgument "putMVar#" mvarValue
   case grinMVarValue mvar of
     Just _ -> do
@@ -666,7 +731,7 @@ evalScheduledPrimitive "putMVar#" [mvarValue, value] continue = do
       writeMVarState identifier mvar {grinMVarPutters = grinMVarPutters mvar |> (value, putter)}
       scheduleNextThread
     Nothing -> do
-      mapM_ (enqueueValueWaiter value) (grinMVarReaders mvar)
+      mapM_ (\reader -> duplicateValues [value] >> enqueueValueWaiter value reader) (grinMVarReaders mvar)
       case Seq.viewl (grinMVarTakers mvar) of
         EmptyL ->
           writeMVarState
@@ -684,39 +749,41 @@ evalScheduledPrimitive "putMVar#" [mvarValue, value] continue = do
                 grinMVarTakers = remaining
               }
       continue []
-evalScheduledPrimitive "newPromptTag#" [] continue = do
+evalTransferPrimitive "newPromptTag#" [] continue = do
   number <- freshPromptNumber
   continue [RuntimePromptTag number]
-evalScheduledPrimitive "prompt#" [tagValue, action] continue = do
+evalTransferPrimitive "prompt#" [tagValue, action] continue = do
   tag <- expectPromptTagPrimitiveArgument "prompt#" tagValue
   pushControl (ControlPrompt tag continue)
   forceScheduledValue action (\entered -> applyScheduledValue entered [] returnThroughControl)
-evalScheduledPrimitive "aihcControl0#" [tagValue, function] continue = do
+evalTransferPrimitive "aihcControl0#" [tagValue, function] continue = do
   tag <- expectPromptTagPrimitiveArgument "aihcControl0#" tagValue
   (entries, promptContinue) <- captureControl tag []
-  number <- freshPromptNumber
+  number <- freshObjectNumber
   let captured = RuntimeContinuation (GrinContinuation number entries continue)
+  whenRefCounted (registerObject False captured)
   -- The prompt is popped with the entries above it, so the function runs
   -- where the prompt returned to.
   applyScheduledValue function [captured] promptContinue
-evalScheduledPrimitive "maskAsyncExceptions#" [action] continue = runWithMask maskedInterruptible action continue
-evalScheduledPrimitive "maskUninterruptible#" [action] continue = runWithMask maskedUninterruptible action continue
-evalScheduledPrimitive "unmaskAsyncExceptions#" [action] continue = runWithMask unmasked action continue
+evalTransferPrimitive "maskAsyncExceptions#" [action] continue = runWithMask maskedInterruptible action continue
+evalTransferPrimitive "maskUninterruptible#" [action] continue = runWithMask maskedUninterruptible action continue
+evalTransferPrimitive "unmaskAsyncExceptions#" [action] continue = runWithMask unmasked action continue
 -- The interpreter runs one thread at a time and has no delivery points, so
 -- only a throwTo to the running thread is supported. It raises at once.
-evalScheduledPrimitive "killThread#" [thread, exception] _ = do
+evalTransferPrimitive "killThread#" [thread, exception] _ = do
   current <- getsMachine machineCurrentThread
   case (current, thread) of
     (RuntimeLocation currentLocation, RuntimeLocation targetLocation)
       | currentLocation == targetLocation -> raiseScheduled exception
     _ ->
       throwInterpret (InterpretControlStack "the GRIN interpreter supports a throwTo only to the running thread")
-evalScheduledPrimitive "aihcResume#" [capturedValue, action] continue = do
+evalTransferPrimitive "aihcResume#" [capturedValue, action] continue = do
   GrinContinuation _ entries body <- expectContinuationPrimitiveArgument "aihcResume#" capturedValue
+  whenRefCounted (void (openObject capturedValue))
   modifyMachine $ \machine ->
     machine {machineControlStack = entries <> (ControlResume continue : machineControlStack machine)}
   forceScheduledValue action (\entered -> applyScheduledValue entered [] body)
-evalScheduledPrimitive name arguments continue =
+evalTransferPrimitive name arguments continue =
   continue =<< evalPrimitive name arguments
 
 -- | The masking states, numbered as getMaskingState# numbers them.
@@ -742,6 +809,14 @@ runWithMask state action continue = do
 pushControl :: ControlEntry -> EvalM ()
 pushControl entry =
   modifyMachine $ \machine -> machine {machineControlStack = entry : machineControlStack machine}
+
+-- | Pop the references of the bind that gets its result now.
+popFrame :: EvalM [RuntimeValue]
+popFrame = do
+  entry <- popControl
+  case entry of
+    Just (ControlFrame references) -> pure references
+    _ -> throwInterpret (InterpretControlStack "a bind returned without its frame on top")
 
 popControl :: EvalM (Maybe ControlEntry)
 popControl = do
@@ -772,8 +847,17 @@ raiseScheduled exception = do
     Just (ControlMask {}) -> raiseScheduled exception
     Just (ControlPrompt {}) -> raiseScheduled exception
     Just (ControlResume {}) -> raiseScheduled exception
+    Just (ControlFrame references) -> releaseValues references >> raiseScheduled exception
     Just (ControlUpdate location cell) -> do
-      writeCell location cell
+      counted <- isRefCounted
+      if counted
+        then do
+          -- The free variables of the thunk are gone, so the thunk keeps the
+          -- exception.
+          duplicateValues [exception]
+          writeCell location (HeapRaised exception)
+          releaseValues [RuntimeLocation location]
+        else writeCell location cell
       raiseScheduled exception
 
 -- | Return normally through the entry on top of the control stack: the
@@ -782,11 +866,12 @@ returnThroughControl :: ScheduledContinuation
 returnThroughControl results = do
   entry <- popControl
   case entry of
-    Just (ControlCatch _ _ continue) -> continue results
+    Just (ControlCatch handler state continue) -> releaseValues (handler : state) >> continue results
     Just (ControlPrompt _ continue) -> continue results
     Just (ControlResume continue) -> continue results
     Just (ControlMask _ continue) -> continue results
     Just (ControlUpdate {}) -> throwInterpret (InterpretControlStack "a body returned through a thunk update")
+    Just (ControlFrame _) -> throwInterpret (InterpretControlStack "a body returned through a frame")
     Nothing -> throwInterpret (InterpretControlStack "a body returned through an empty control stack")
 
 -- | Pop the control stack down to and including the nearest prompt with the
@@ -860,7 +945,7 @@ finishChild :: EvalFailure -> EvalM [RuntimeValue]
 finishChild failure =
   case failure of
     -- An uncaught Haskell exception terminates only the forked thread.
-    EvalRaised _ -> endChild
+    EvalRaised exception -> releaseValues [exception] >> endChild
     EvalInterpret _ -> throwE failure
 
 -- | Record that the forked thread that runs now ended, and run the next
@@ -920,6 +1005,7 @@ applyScheduledValue function arguments = applyScheduledGroups function [argument
 applyScheduledGroups :: RuntimeValue -> [[RuntimeValue]] -> ScheduledContinuation -> EvalM [RuntimeValue]
 applyScheduledGroups function groups continue = do
   (tag, fields) <- appliedNode function
+  whenRefCounted (void (openObject function))
   case tag of
     GrinClosure functionName remainingLayouts
       | null remainingLayouts -> throwInterpret (InterpretFunctionArity functionName 0 1)
@@ -933,13 +1019,20 @@ applyScheduledGroups function groups continue = do
            in case rest of
                 []
                   | null extra -> callScheduledFunction functionName appliedFields continue
-                  | otherwise -> callScheduledFunction functionName appliedFields (applyResult extra)
+                  | otherwise -> do
+                      counted <- isRefCounted
+                      when counted (pushControl (ControlFrame (concat extra)))
+                      callScheduledFunction functionName appliedFields $ \results -> do
+                        when counted (void popFrame)
+                        applyResult extra results
                 _ -> do
                   applied <- allocateCell (HeapValue (RuntimeNode (GrinClosure functionName rest) appliedFields))
+                  whenRefCounted (registerObject False applied)
                   continue [applied]
     GrinConstructor name remaining
       | remaining >= length groups -> do
           applied <- allocateCell (HeapValue (RuntimeNode (GrinConstructor name (remaining - length groups)) (fields <> concat groups)))
+          whenRefCounted (registerObject False applied)
           continue [applied]
       | otherwise -> throwInterpret (InterpretConstructorArity name remaining (length groups))
     GrinThunk _ -> throwInterpret (InterpretApplyNonFunction function)
@@ -959,6 +1052,13 @@ forceScheduledValue value continue =
 
 forceScheduledLocation :: Int -> (RuntimeValue -> EvalM [RuntimeValue]) -> EvalM [RuntimeValue]
 forceScheduledLocation location continue = do
+  counted <- isRefCounted
+  if counted
+    then forceCountedLocation False location continue
+    else forceUncountedLocation location continue
+
+forceUncountedLocation :: Int -> (RuntimeValue -> EvalM [RuntimeValue]) -> EvalM [RuntimeValue]
+forceUncountedLocation location continue = do
   cell <- readCell location
   case cell of
     HeapSuspended functionName fields -> do
@@ -998,8 +1098,10 @@ forceSingleEntryValue :: RuntimeValue -> (RuntimeValue -> EvalM [RuntimeValue]) 
 forceSingleEntryValue value continue =
   case value of
     RuntimeLocation location -> do
+      counted <- isRefCounted
       cell <- readCell location
       case cell of
+        _ | counted -> forceCountedLocation True location continue
         HeapSuspended functionName fields -> do
           writeCell location HeapEntered
           callScheduledFunction functionName fields $ \values ->
@@ -1092,6 +1194,13 @@ storedCell value =
   case value of
     RuntimeNode (GrinThunk functionName) fields -> HeapSuspended functionName fields
     _ -> HeapValue value
+
+-- | The next number of the sequence that cells and other objects share.
+freshObjectNumber :: EvalM Int
+freshObjectNumber = do
+  number <- getsMachine machineNextLocation
+  modifyMachine $ \machine -> machine {machineNextLocation = number + 1}
+  pure number
 
 allocateCell :: HeapCell -> EvalM RuntimeValue
 allocateCell cell = RuntimeLocation <$> allocateLocation cell
@@ -1574,7 +1683,7 @@ evalPrimitive "aihcCompactCanCopy#" [value] = do
   node <- compactNode value
   allowed <- case node of
     RuntimeNode (GrinConstructor _ 0) _ -> pure True
-    RuntimeArray (GrinArray _ frozen _) -> liftEvalIO (readIORef frozen)
+    RuntimeArray (GrinArray _ _ frozen _) -> liftEvalIO (readIORef frozen)
     RuntimeByteArray array
       | not (grinByteArrayPinned array) -> liftEvalIO (readIORef (grinByteArrayFrozen array))
     _ -> pure False
@@ -1584,7 +1693,7 @@ evalPrimitive "aihcCompactNextPointer#" [value, startValue] = do
   node <- compactNode value
   next <- case node of
     RuntimeNode _ fields -> pure (nextCompactField start (drop (fromInteger start) fields))
-    RuntimeArray (GrinArray reference _ _) -> do
+    RuntimeArray (GrinArray _ reference _ _) -> do
       count <- length <$> liftEvalIO (readIORef reference)
       let field = max start 1
       pure (if field <= toInteger count then field else -1)
@@ -1619,7 +1728,7 @@ evalPrimitive "aihcCompactClone#" [RuntimeCompact owner, value] = do
       modifyMachine $ \machine ->
         machine {machineCompactLocations = IntMap.insert location owner (machineCompactLocations machine)}
       pure [RuntimeLocation location]
-    RuntimeArray (GrinArray reference _ _) -> do
+    RuntimeArray (GrinArray _ reference _ _) -> do
       fields <- liftEvalIO (readIORef reference)
       chargeCompact owner (8 * (2 + toInteger (length fields)))
       array <- newGrinArray True (Just owner) (map (const RuntimeStateToken) fields)
@@ -1634,7 +1743,7 @@ evalPrimitive "aihcCompactClone#" [RuntimeCompact owner, value] = do
 evalPrimitive "makeStableName#" [value] = do
   name <- case value of
     RuntimeLocation location -> pure (GrinLocationName location)
-    RuntimeArray (GrinArray reference _ _) -> GrinStableName <$> liftEvalIO (Host.makeStableName reference)
+    RuntimeArray (GrinArray _ reference _ _) -> GrinStableName <$> liftEvalIO (Host.makeStableName reference)
     RuntimeByteArray array -> pure (GrinByteArrayName (grinByteArrayContents array))
     _ -> GrinStableName <$> liftEvalIO (Host.makeStableName value)
   pure [RuntimeStableName name]
@@ -1751,7 +1860,8 @@ evalPrimitive "stmBegin#" [] = do
   pure []
 evalPrimitive "newDelayTVar#" [delayValue, initialValue, finalValue] = do
   delay <- expectIntPrimitiveArgument "newDelayTVar#" delayValue
-  reference <- GrinMutVar <$> liftEvalIO (newIORef (if delay <= 0 then finalValue else initialValue))
+  number <- freshObjectNumber
+  reference <- GrinMutVar number <$> liftEvalIO (newIORef (if delay <= 0 then finalValue else initialValue))
   when (delay > 0) $ do
     now <- liftEvalIO Host.getMonotonicTimeNSec
     let deadline = fromInteger (min (toInteger (maxBound :: Word64)) (toInteger now + delay * 1000))
@@ -1819,7 +1929,7 @@ evalPrimitive "stmAbort#" [] = do
   transactions <- lift (gets machineTransactions)
   case transactions of
     writes : parents -> do
-      mapM_ (\(GrinMutVar reference, previous) -> liftEvalIO (writeIORef reference previous)) writes
+      mapM_ (\(GrinMutVar _ reference, previous) -> liftEvalIO (writeIORef reference previous)) writes
       lift $ modify' (\machine -> machine {machineTransactions = parents})
       -- The interpreter runs one thread at a time and writes in place, so
       -- the reads of a transaction always hold.
@@ -1837,7 +1947,7 @@ evalPrimitive "stmCommit#" [] = do
       pure [intRuntimeValue 1]
     [] -> throwInterpret (InterpretPrimitiveArity "stmCommit#" 0)
 evalPrimitive "writeTVar#" [variable, value] = do
-  reference@(GrinMutVar cell) <- expectMutVarPrimitiveArgument "writeTVar#" variable
+  reference@(GrinMutVar _ cell) <- expectMutVarPrimitiveArgument "writeTVar#" variable
   previous <- liftEvalIO (readIORef cell)
   transactions <- lift (gets machineTransactions)
   case transactions of
@@ -1847,18 +1957,19 @@ evalPrimitive "writeTVar#" [variable, value] = do
       pure []
     [] -> throwInterpret (InterpretPrimitiveArity "writeTVar#" 2)
 evalPrimitive "newMutVar#" [initialValue] = do
-  mutVar <- GrinMutVar <$> liftEvalIO (newIORef initialValue)
+  number <- freshObjectNumber
+  mutVar <- GrinMutVar number <$> liftEvalIO (newIORef initialValue)
   pure [RuntimeMutVar mutVar]
 evalPrimitive "readMutVar#" [mutVar] = do
-  GrinMutVar reference <- expectMutVarPrimitiveArgument "readMutVar#" mutVar
+  GrinMutVar _ reference <- expectMutVarPrimitiveArgument "readMutVar#" mutVar
   value <- liftEvalIO (readIORef reference)
   pure [value]
 evalPrimitive "writeMutVar#" [mutVar, value] = do
-  GrinMutVar reference <- expectMutVarPrimitiveArgument "writeMutVar#" mutVar
+  GrinMutVar _ reference <- expectMutVarPrimitiveArgument "writeMutVar#" mutVar
   liftEvalIO (writeIORef reference value)
   pure []
 evalPrimitive "casMutVar#" [mutVar, expected, replacement] = do
-  GrinMutVar reference <- expectMutVarPrimitiveArgument "casMutVar#" mutVar
+  GrinMutVar _ reference <- expectMutVarPrimitiveArgument "casMutVar#" mutVar
   current <- liftEvalIO (readIORef reference)
   let succeeded = current == expected
   when succeeded (liftEvalIO (writeIORef reference replacement))
@@ -1909,7 +2020,7 @@ evalPrimitive "tryPutMVar#" [mvarValue, value] = do
   case grinMVarValue mvar of
     Just _ -> pure [intRuntimeValue 0]
     Nothing -> do
-      mapM_ (enqueueValueWaiter value) (grinMVarReaders mvar)
+      mapM_ (\reader -> duplicateValues [value] >> enqueueValueWaiter value reader) (grinMVarReaders mvar)
       case Seq.viewl (grinMVarTakers mvar) of
         EmptyL ->
           writeMVarState identifier mvar {grinMVarValue = Just value, grinMVarReaders = Seq.empty}
@@ -1943,7 +2054,7 @@ evalPrimitive name [arrayValue, indexValue, expected, replacement]
       pure [intRuntimeValue (if succeeded then 0 else 1), if succeeded then replacement else current]
 evalPrimitive name [arrayValue]
   | name `elem` boxedArrayIdentityPrimitives = do
-      array@(GrinArray _ frozen _) <- expectArrayPrimitiveArgument name arrayValue
+      array@(GrinArray _ _ frozen _) <- expectArrayPrimitiveArgument name arrayValue
       liftEvalIO (writeIORef frozen (name `elem` ["unsafeFreezeArray#", "unsafeFreezeSmallArray#"]))
       pure [RuntimeArray array]
 evalPrimitive name [value]
@@ -1973,7 +2084,7 @@ evalPrimitive name [arrayValue, offsetValue, lengthValue]
       array <- newGrinArray (name `elem` ["cloneArray#", "cloneSmallArray#", "freezeArray#", "freezeSmallArray#"]) Nothing elements
       pure [RuntimeArray array]
 evalPrimitive "shrinkSmallMutableArray#" [arrayValue, sizeValue] = do
-  GrinArray reference _ _ <- expectArrayPrimitiveArgument "shrinkSmallMutableArray#" arrayValue
+  GrinArray _ reference _ _ <- expectArrayPrimitiveArgument "shrinkSmallMutableArray#" arrayValue
   elements <- liftEvalIO (readIORef reference)
   count <- checkedArraySize "shrinkSmallMutableArray#" =<< expectIntPrimitiveArgument "shrinkSmallMutableArray#" sizeValue
   if count > length elements
@@ -2471,9 +2582,11 @@ allocateByteArray symbol pinned alignment requestedSize = do
   liftEvalIO (fillBytes contents 0 size)
   sizeReference <- liftEvalIO (newIORef size)
   frozen <- liftEvalIO (newIORef False)
+  number <- freshObjectNumber
   pure
     GrinByteArray
-      { grinByteArraySize = sizeReference,
+      { grinByteArrayNumber = number,
+        grinByteArraySize = sizeReference,
         grinByteArrayContents = contents,
         grinByteArrayPinned = pinned,
         grinByteArrayFrozen = frozen,
@@ -2515,7 +2628,7 @@ chargeCompact (GrinCompact reference) bytes =
 
 compactOwner :: RuntimeValue -> EvalM (Maybe GrinCompact)
 compactOwner (RuntimeLocation location) = getsMachine (IntMap.lookup location . machineCompactLocations)
-compactOwner (RuntimeArray (GrinArray _ _ owner)) = pure owner
+compactOwner (RuntimeArray (GrinArray _ _ _ owner)) = pure owner
 compactOwner (RuntimeByteArray array) = pure (grinByteArrayCompact array)
 compactOwner _ = pure Nothing
 
@@ -2584,7 +2697,7 @@ boxedArrayClonePrimitives =
 
 readBoxedArray :: Text -> RuntimeValue -> EvalM [RuntimeValue]
 readBoxedArray name value = do
-  GrinArray reference _ _ <- expectArrayPrimitiveArgument name value
+  GrinArray _ reference _ _ <- expectArrayPrimitiveArgument name value
   liftEvalIO (readIORef reference)
 
 -- | The @length@ elements of an array that start at @offset@.
@@ -2608,14 +2721,14 @@ expectArrayPrimitiveArgument name value =
     other -> throwInterpret (InterpretPrimitiveTypeError name other)
 
 readArrayElement :: Text -> GrinArray -> Integer -> EvalM RuntimeValue
-readArrayElement name (GrinArray reference _ _) index = do
+readArrayElement name (GrinArray _ reference _ _) index = do
   values <- liftEvalIO (readIORef reference)
   case listElement index values of
     Just value -> pure value
     Nothing -> throwInterpret (InterpretInvalidArrayIndex name index (length values))
 
 writeArrayElement :: Text -> GrinArray -> Integer -> RuntimeValue -> EvalM ()
-writeArrayElement name (GrinArray reference _ _) index value = do
+writeArrayElement name (GrinArray _ reference _ _) index value = do
   values <- liftEvalIO (readIORef reference)
   case replaceListElement index value values of
     Just updated -> liftEvalIO (writeIORef reference updated)
@@ -3653,15 +3766,20 @@ expectForeignLiteral symbol expectedRep value =
 
 lookupForeignFunction :: GrinForeignCall -> EvalM (FunPtr ())
 lookupForeignFunction foreignCall = do
-  lookupResult <- liftEvalIO (tryForeign (dlsym Default (T.unpack (grinForeignCallSymbol foreignCall))))
-  case lookupResult of
-    Left err ->
+  lookupResults <- liftEvalIO (mapM (tryForeign . dlsym Default . T.unpack) (symbol : cFunction))
+  case ([pointer | Right pointer <- lookupResults], lookupResults) of
+    (pointer : _, _) -> pure pointer
+    ([], results) ->
       throwInterpret
-        ( InterpretForeignLookupError
-            (grinForeignCallSymbol foreignCall)
-            (T.pack (displayException err))
-        )
-    Right pointer -> pure pointer
+        (InterpretForeignLookupError symbol (T.intercalate " " [T.pack (displayException err) | Left err <- take 1 results]))
+  where
+    symbol = grinForeignCallSymbol foreignCall
+    -- A whole program calls the C wrapper of a capi import. If the
+    -- interpreter does not link the wrapper, it calls the C function.
+    cFunction =
+      case T.breakOnEnd "_c__" symbol of
+        (prefix, function) | "aihc_capi_" `T.isPrefixOf` prefix -> [T.replace "__" "_" function]
+        _ -> []
 
 tryForeign :: IO value -> IO (Either SomeException value)
 tryForeign = try
@@ -3756,7 +3874,10 @@ renderRawArgument value = do
 
 exposeWhnfValue :: RuntimeValue -> EvalM RuntimeValue
 exposeWhnfValue value = do
+  -- The evaluation consumes a reference, and the caller does not own one.
+  duplicateValues [value]
   forced <- forceValue value
+  keepPending forced
   case forced of
     RuntimeLocation _ -> fetchValue forced
     _ -> pure forced
@@ -3789,6 +3910,611 @@ isTupleConstructor name arity =
 constructorDisplayName :: Text -> Text
 constructorDisplayName name = maybe name snd (grinNameScope name)
 
+-- | The reference counts of a run. Only 'interpretRefCounted' has them.
+data RefCounts = RefCounts
+  { refTable :: !(IntMap RefSlot),
+    -- | A cell below this number is static. It has no count, and it lives to
+    -- the end of the run.
+    refStaticLimit :: !Int,
+    refCounters :: !(IntMap Int),
+    refLiveObjects :: !Int,
+    refLiveWords :: !Int,
+    refPeakObjects :: !Int,
+    refPeakWords :: !Int,
+    -- | The references that the rendering of the result made.
+    refPending :: ![RuntimeValue]
+  }
+
+data RefSlot
+  = RefSlot
+      { slotCount :: !Int,
+        -- | Whether the object can be in a cycle, as the allocation saw it.
+        slotCyclic :: !Bool,
+        slotWords :: !Int,
+        -- | Whether the count is the shared count of a group. The count does
+        -- not include the references inside the group, also when the group
+        -- has one member.
+        slotGroup :: !Bool,
+        -- | The object, or each member of a group with one shared count.
+        slotObjects :: ![RuntimeValue]
+      }
+  | -- | A member of the group whose count is at the given number.
+    RefMember !Int
+
+data RefCounter
+  = AllocatedObjects
+  | AllocatedWords
+  | AllocatedThunks
+  | AllocatedCyclic
+  | AllocatedGroupMembers
+  | FreedObjects
+  | FreedWords
+  | DupOperations
+  | DropOperations
+  | ChildDrops
+  | StaticOperations
+  | OpenedUnique
+  | OpenedShared
+  | EvaluatedValues
+  | EvaluatedIndirections
+  | EnteredUnique
+  | EnteredShared
+  | EnteredStatic
+  | EnteredOnceShared
+  | UpdatesOfUnique
+  | CyclicDecrements
+  deriving (Bounded, Enum, Eq, Show)
+
+-- | The numbers of a run, in the order to print them.
+newtype RefCountReport = RefCountReport [(Text, Int)]
+  deriving (Eq, Show)
+
+emptyRefCounts :: Int -> RefCounts
+emptyRefCounts limit =
+  RefCounts
+    { refTable = IntMap.empty,
+      refStaticLimit = limit,
+      refCounters = IntMap.empty,
+      refLiveObjects = 0,
+      refLiveWords = 0,
+      refPeakObjects = 0,
+      refPeakWords = 0,
+      refPending = []
+    }
+
+isRefCounted :: EvalM Bool
+isRefCounted = maybe False (const True) <$> getsMachine machineRefCounts
+
+whenRefCounted :: EvalM () -> EvalM ()
+whenRefCounted action = isRefCounted >>= \counted -> when counted action
+
+modifyRefCounts :: (RefCounts -> RefCounts) -> EvalM ()
+modifyRefCounts change =
+  modifyMachine $ \machine -> machine {machineRefCounts = change <$> machineRefCounts machine}
+
+countEvent :: RefCounter -> Int -> EvalM ()
+countEvent counter amount =
+  modifyRefCounts $ \counts -> counts {refCounters = IntMap.insertWith (+) (fromEnum counter) amount (refCounters counts)}
+
+keepPending :: RuntimeValue -> EvalM ()
+keepPending value = modifyRefCounts $ \counts -> counts {refPending = value : refPending counts}
+
+-- | The number of an object that can have a count.
+objectNumber :: RuntimeValue -> Maybe Int
+objectNumber value =
+  case value of
+    RuntimeLocation location -> Just location
+    RuntimeMutVar (GrinMutVar number _) -> Just number
+    RuntimeArray (GrinArray number _ _ _) -> Just number
+    RuntimeByteArray array -> Just (grinByteArrayNumber array)
+    RuntimeMVar number -> Just number
+    RuntimeContinuation (GrinContinuation number _ _) -> Just number
+    _ -> Nothing
+
+-- | Find the count of a value: its own, or the one of its group. A value
+-- without a count is static, a thread, or a new object of a primitive.
+lookupSlot :: RuntimeValue -> EvalM (Maybe (Int, RefSlot))
+lookupSlot value =
+  case objectNumber value of
+    Nothing -> pure Nothing
+    Just number -> do
+      table <- maybe IntMap.empty refTable <$> getsMachine machineRefCounts
+      pure $ case IntMap.lookup number table of
+        Just (RefMember leader) -> (,) leader <$> IntMap.lookup leader table
+        Just slot -> Just (number, slot)
+        Nothing -> Nothing
+
+-- | Whether a value without a count can live forever: a static cell, a
+-- thread, or a value that is not an object.
+isImmortal :: RuntimeValue -> EvalM Bool
+isImmortal value =
+  case objectNumber value of
+    Nothing -> pure True
+    Just number -> do
+      limit <- maybe 0 refStaticLimit <$> getsMachine machineRefCounts
+      heap <- getsMachine machineHeap
+      pure $
+        number < limit || case (value, IntMap.lookup number heap) of
+          (RuntimeLocation _, Just (HeapThread _)) -> True
+          _ -> False
+
+checkImmortal :: Text -> RuntimeValue -> EvalM ()
+checkImmortal operation value = do
+  immortal <- isImmortal value
+  unless immortal $ throwInterpret (InterpretRefCountFreed operation (maybe 0 id (objectNumber value)))
+  countEvent StaticOperations (maybe 0 (const 1) (objectNumber value))
+
+writeSlot :: Int -> RefSlot -> EvalM ()
+writeSlot number slot =
+  modifyRefCounts $ \counts -> counts {refTable = IntMap.insert number slot (refTable counts)}
+
+-- | Add one reference for each value. Several references to one object are
+-- one operation. A run without counts does nothing.
+duplicateValues :: [RuntimeValue] -> EvalM ()
+duplicateValues values =
+  whenRefCounted $
+    mapM_ add (IntMap.elems (IntMap.fromListWith merge [(number, (value, 1 :: Int)) | value <- values, Just number <- [objectNumber value]]))
+  where
+    merge (value, left) (_, right) = (value, left + right)
+    add (value, amount) = do
+      slot <- lookupSlot value
+      case slot of
+        Just (number, entry) -> do
+          countEvent DupOperations 1
+          writeSlot number entry {slotCount = slotCount entry + amount}
+        Nothing -> checkImmortal "dup" value
+
+-- | Remove one reference for each value, and free each object that has no
+-- reference left. A run without counts does nothing.
+releaseValues :: [RuntimeValue] -> EvalM ()
+releaseValues = releaseAs DropOperations
+
+releaseAs :: RefCounter -> [RuntimeValue] -> EvalM ()
+releaseAs counter values = whenRefCounted (go [(counter, value) | value <- values])
+  where
+    go [] = pure ()
+    go ((kind, value) : rest) = do
+      slot <- lookupSlot value
+      case slot of
+        Nothing -> checkImmortal "drop" value >> go rest
+        Just (number, entry) -> do
+          countEvent kind 1
+          if slotCount entry > 1
+            then do
+              when (slotCyclic entry) (countEvent CyclicDecrements 1)
+              writeSlot number entry {slotCount = slotCount entry - 1}
+              go rest
+            else do
+              children <- slotChildren number entry
+              forgetObject number entry
+              go (map ((,) ChildDrops) children <> rest)
+
+-- | The references that an object holds. A reference inside a group with one
+-- count is not in the list.
+slotChildren :: Int -> RefSlot -> EvalM [RuntimeValue]
+slotChildren leader slot =
+  case slot of
+    RefMember _ -> pure []
+    RefSlot {slotGroup = False, slotObjects = objects} -> concat <$> mapM objectChildren objects
+    RefSlot {slotObjects = objects} -> do
+      let members = Set.fromList (leader : [number | Just number <- map objectNumber objects])
+          outside value = maybe True (`Set.notMember` members) (objectNumber value)
+      filter outside . concat <$> mapM objectChildren objects
+
+objectChildren :: RuntimeValue -> EvalM [RuntimeValue]
+objectChildren value =
+  case value of
+    RuntimeLocation location -> do
+      cell <- readCell location
+      pure $ case cell of
+        HeapSuspended _ fields -> fields
+        HeapValue (RuntimeNode _ fields) -> fields
+        HeapValue target -> [target]
+        HeapRaised exception -> [exception]
+        HeapBlackhole -> []
+        HeapEntered -> []
+        HeapThread _ -> []
+    RuntimeMutVar (GrinMutVar _ reference) -> (: []) <$> liftEvalIO (readIORef reference)
+    RuntimeArray (GrinArray _ reference _ _) -> liftEvalIO (readIORef reference)
+    RuntimeMVar number -> do
+      mvars <- getsMachine machineMVars
+      pure $ case IntMap.lookup number mvars of
+        Nothing -> []
+        Just mvar ->
+          Foldable.toList (grinMVarValue mvar)
+            <> concat [stored : threadReferences thread | (stored, thread) <- Foldable.toList (grinMVarPutters mvar)]
+            <> concat [threadReferences (resume RuntimeStateToken) | MVarValueWaiter resume <- Foldable.toList (grinMVarReaders mvar <> grinMVarTakers mvar)]
+    RuntimeContinuation (GrinContinuation _ entries _) -> pure (concatMap entryReferences entries)
+    _ -> pure []
+
+threadReferences :: ThreadAction -> [RuntimeValue]
+threadReferences (ThreadAction _ stack _) = concatMap entryReferences stack
+
+entryReferences :: ControlEntry -> [RuntimeValue]
+entryReferences entry =
+  case entry of
+    ControlFrame references -> references
+    ControlCatch handler state _ -> handler : state
+    ControlUpdate location _ -> [RuntimeLocation location]
+    ControlPrompt {} -> []
+    ControlResume {} -> []
+    ControlMask {} -> []
+
+-- | Take an object out of the heap. The caller owns its children after that.
+forgetObject :: Int -> RefSlot -> EvalM ()
+forgetObject number slot =
+  case slot of
+    RefMember _ -> pure ()
+    RefSlot {slotWords = size, slotObjects = objects} -> do
+      countEvent FreedObjects (length objects)
+      countEvent FreedWords size
+      let numbers = number : [member | Just member <- map objectNumber objects]
+      modifyRefCounts $ \counts ->
+        counts
+          { refTable = foldr IntMap.delete (refTable counts) numbers,
+            refLiveObjects = refLiveObjects counts - length objects,
+            refLiveWords = refLiveWords counts - size
+          }
+      mapM_ clear objects
+  where
+    clear object =
+      case object of
+        RuntimeLocation location ->
+          modifyMachine $ \machine -> machine {machineHeap = IntMap.delete location (machineHeap machine)}
+        RuntimeMVar identifier ->
+          modifyMachine $ \machine -> machine {machineMVars = IntMap.delete identifier (machineMVars machine)}
+        RuntimeMutVar (GrinMutVar _ reference) -> liftEvalIO (writeIORef reference RuntimeStateToken)
+        RuntimeArray (GrinArray _ reference _ _) -> liftEvalIO (writeIORef reference [])
+        _ -> pure ()
+
+-- | The size of an object in words: the header, the fields, and the owner
+-- word of a thunk. The count itself is not included.
+objectWords :: RuntimeValue -> EvalM Int
+objectWords value =
+  case value of
+    RuntimeLocation location -> do
+      cell <- readCell location
+      pure $ case cell of
+        HeapSuspended _ fields -> 2 + length fields
+        HeapValue (RuntimeNode _ fields) -> 1 + length fields
+        _ -> 2
+    RuntimeByteArray array -> (\size -> 2 + (size + 7) `div` 8) <$> liftEvalIO (readIORef (grinByteArraySize array))
+    RuntimeMutVar _ -> pure 2
+    RuntimeMVar _ -> pure 4
+    _ -> (1 +) . length <$> objectChildren value
+
+isCyclicValue :: RuntimeValue -> EvalM Bool
+isCyclicValue value = maybe False (slotCyclic . snd) <$> lookupSlot value
+
+-- | Give a new object one reference. The object owns its children. A mutable
+-- object can always be in a cycle, and an object with such a child too.
+registerObject :: Bool -> RuntimeValue -> EvalM ()
+registerObject mutable value = do
+  cyclic <- if mutable then pure True else or <$> (mapM isCyclicValue =<< objectChildren value)
+  registerObjects False 1 cyclic [value]
+
+registerObjects :: Bool -> Int -> Bool -> [RuntimeValue] -> EvalM ()
+registerObjects group amount cyclic objects = do
+  size <- sum <$> mapM objectWords objects
+  thunks <- length . filter id <$> mapM isThunk objects
+  countEvent AllocatedObjects (length objects)
+  countEvent AllocatedWords size
+  countEvent AllocatedThunks thunks
+  when cyclic (countEvent AllocatedCyclic (length objects))
+  case [number | Just number <- map objectNumber objects] of
+    [] -> pure ()
+    leader : members -> do
+      writeSlot leader (RefSlot amount cyclic size group objects)
+      mapM_ (\member -> writeSlot member (RefMember leader)) members
+  modifyRefCounts $ \counts ->
+    let live = refLiveObjects counts + length objects
+        liveWords = refLiveWords counts + size
+     in counts
+          { refLiveObjects = live,
+            refLiveWords = liveWords,
+            refPeakObjects = max live (refPeakObjects counts),
+            refPeakWords = max liveWords (refPeakWords counts)
+          }
+  where
+    isThunk object =
+      case object of
+        RuntimeLocation location -> do
+          cell <- readCell location
+          pure $ case cell of
+            HeapSuspended {} -> True
+            _ -> False
+        _ -> pure False
+
+-- | Register a @store-rec@. The body owns one reference to each member. A
+-- group without a thunk never changes, so it has one count, and the count
+-- does not include the references inside the group. A group with a thunk has
+-- ordinary counts, and each member can be in a cycle.
+registerGroup :: [(Int, RuntimeValue)] -> EvalM ()
+registerGroup bindings
+  | null inside = mapM_ (registerObject False . RuntimeLocation . fst) bindings
+  | any (isThunkNode . snd) bindings = do
+      mapM_ (\(location, _) -> registerObjects False (1 + length (filter (== location) inside)) True [RuntimeLocation location]) bindings
+  | otherwise = do
+      let outside = [field | field <- fields, maybe True (`Set.notMember` members) (objectNumber field)]
+      cyclic <- or <$> mapM isCyclicValue outside
+      countEvent AllocatedGroupMembers (length bindings)
+      registerObjects True (length bindings) cyclic (map (RuntimeLocation . fst) bindings)
+  where
+    members = Set.fromList (map fst bindings)
+    fields = concat [nodeFields | (_, RuntimeNode _ nodeFields) <- bindings]
+    inside = [location | RuntimeLocation location <- fields, Set.member location members]
+    isThunkNode node =
+      case node of
+        RuntimeNode (GrinThunk _) _ -> True
+        _ -> False
+
+-- | Consume a reference to an object, and own its children.
+openObject :: RuntimeValue -> EvalM [RuntimeValue]
+openObject value = do
+  children <- objectChildren value
+  openWith value children
+  pure children
+
+-- | Consume a reference to an object, and own the given children of it.
+openWith :: RuntimeValue -> [RuntimeValue] -> EvalM ()
+openWith value used = do
+  slot <- lookupSlot value
+  case slot of
+    Just (number, entry@RefSlot {slotCount = 1, slotGroup = False}) -> do
+      children <- slotChildren number entry
+      countEvent OpenedUnique 1
+      forgetObject number entry
+      releaseAs ChildDrops (withoutValues used children)
+    Just _ -> do
+      countEvent OpenedShared 1
+      duplicateValues used
+      releaseValues [value]
+    Nothing -> checkImmortal "open" value >> duplicateValues used
+
+-- | The values without one occurrence of each given object.
+withoutValues :: [RuntimeValue] -> [RuntimeValue] -> [RuntimeValue]
+withoutValues used = go (IntMap.fromListWith (+) [(number, 1 :: Int) | Just number <- map objectNumber used])
+  where
+    go _ [] = []
+    go counts (value : rest) =
+      case objectNumber value of
+        Nothing -> go counts rest
+        Just number
+          | IntMap.findWithDefault 0 number counts > 0 -> go (IntMap.adjust (subtract 1) number counts) rest
+          | otherwise -> value : go counts rest
+
+-- | Evaluate a cell and consume the reference to it. The continuation owns
+-- the result. A unique thunk needs no update: nothing else can see its value.
+forceCountedLocation :: Bool -> Int -> (RuntimeValue -> EvalM [RuntimeValue]) -> EvalM [RuntimeValue]
+forceCountedLocation once location continue = do
+  cell <- readCell location
+  slot <- lookupSlot self
+  let unique = isUnique slot
+  case cell of
+    HeapSuspended functionName fields
+      | unique -> do
+          countEvent EnteredUnique 1
+          forget slot
+          callScheduledFunction functionName fields single
+      | once -> do
+          countEvent EnteredOnceShared 1
+          writeCell location HeapEntered
+          releaseValues [self]
+          callScheduledFunction functionName fields single
+      | otherwise -> do
+          countEvent (maybe EnteredStatic (const EnteredShared) slot) 1
+          writeCell location HeapBlackhole
+          pushControl (ControlUpdate location cell)
+          callScheduledFunction functionName fields update
+    HeapValue target@(RuntimeLocation _) -> do
+      countEvent EvaluatedIndirections 1
+      if unique
+        then forget slot
+        else duplicateValues [target] >> releaseValues [self]
+      forceScheduledValue target continue
+    HeapRaised exception -> do
+      duplicateValues [exception]
+      releaseValues [self]
+      raiseScheduled exception
+    HeapValue _ -> countEvent EvaluatedValues 1 >> continue self
+    HeapThread _ -> continue self
+    HeapBlackhole -> throwInterpret (InterpretBlackhole location)
+    HeapEntered -> throwInterpret (InterpretSingleEntryReentered location)
+  where
+    self = RuntimeLocation location
+    isUnique slot =
+      case slot of
+        Just (_, RefSlot {slotCount = 1, slotGroup = False}) -> True
+        _ -> False
+    forget = mapM_ (uncurry forgetObject)
+    single values =
+      case values of
+        [value] -> finish value
+        _ -> throwInterpret (InterpretInvalidThunkResult values)
+    finish value = do
+      evaluated <- isWhnfValue value
+      if evaluated then continue value else forceScheduledValue value continue
+    update values = do
+      entry <- popControl
+      case entry of
+        Just (ControlUpdate updated _) | updated == location -> pure ()
+        _ -> throwInterpret (InterpretControlStack "a thunk finished without its update entry on top")
+      case values of
+        [value] -> do
+          slot <- lookupSlot self
+          if isUnique slot
+            then countEvent UpdatesOfUnique 1 >> forget slot
+            else do
+              writeCell location (HeapValue value)
+              duplicateValues [value]
+              releaseValues [self]
+          finish value
+        _ -> throwInterpret (InterpretInvalidThunkResult values)
+
+-- | Run one primitive with reference counts. The pass gives the arguments
+-- that each primitive consumes. All other arguments are borrowed.
+evalRefCountedPrimitive :: Text -> [RuntimeValue] -> ScheduledContinuation -> EvalM [RuntimeValue]
+evalRefCountedPrimitive name arguments continue
+  | name == dupPrimitive = duplicateValues arguments >> continue []
+  | name == dropPrimitive = releaseValues arguments >> continue []
+  | name == openPrimitive,
+    node : used <- arguments =
+      openWith node used >> continue []
+  | name == fetchPrimitive,
+    [node] <- arguments =
+      openObject node >>= continue
+  | name `elem` ["raise#", "raiseIO#"],
+    [exception] <- arguments =
+      raiseScheduled exception
+  | name `elem` ["fork#", "yield#", "awaitIO#", "newMVar#", "readMVar#", "takeMVar#", "putMVar#", "newPromptTag#", "prompt#", "aihcControl0#", "maskAsyncExceptions#", "maskUninterruptible#", "unmaskAsyncExceptions#", "killThread#", "aihcResume#"] =
+      evalTransferPrimitive name arguments continue
+  | name `elem` ["catch#", "runRW#", "keepAlive#", "seq#", "newDelayTVar#"]
+      || any (`T.isInfixOf` name) ["ompact", "stm", "TVar", "aihcWeak"] =
+      throwInterpret (InterpretRefCountUnsupported name)
+  | otherwise = do
+      results <- case (name, arguments) of
+        ("newMutVar#", _) -> do
+          results <- evalPrimitive name arguments
+          mapM_ (registerObject True) results
+          pure results
+        ("tryTakeMVar#", _) -> evalPrimitive name arguments
+        ("tryPutMVar#", [_, value]) -> do
+          results <- evalPrimitive name arguments
+          when (results == [intRuntimeValue 0]) (releaseValues [value])
+          pure results
+        ("writeMutVar#", [container, _]) -> replacing container
+        ("casMutVar#", [_, _, replacement]) -> comparing replacement
+        _
+          | name `elem` ["writeArray#", "writeSmallArray#"],
+            array : _ <- arguments ->
+              replacing array
+          | name `elem` ["casArray#", "casSmallArray#"],
+            [_, _, _, replacement] <- arguments ->
+              comparing replacement
+          | name `elem` boxedArrayCopyPrimitives,
+            [_, _, target, _, _] <- arguments ->
+              copying target
+          | name == "shrinkSmallMutableArray#",
+            target : _ <- arguments ->
+              copying target
+          | otherwise -> do
+              results <- evalPrimitive name arguments
+              mapM_ ownResult results
+              pure results
+      continue results
+  where
+    -- The object takes the reference of the new value and loses the old one.
+    -- For an array, only the element that the index names can differ.
+    replacing container = do
+      before <- oldValue container
+      results <- evalPrimitive name arguments
+      releaseValues before
+      pure results
+    oldValue container =
+      case (container, arguments) of
+        (RuntimeArray array, [_, index, _]) -> do
+          position <- expectIntPrimitiveArgument name index
+          (: []) <$> readArrayElement name array position
+        _ -> objectChildren container
+    -- The caller expects a value that the cell holds, so a success replaces
+    -- it.
+    comparing replacement = do
+      before <- case (arguments, reverse arguments) of
+        ([RuntimeArray array, index, _, _], _) -> do
+          position <- expectIntPrimitiveArgument name index
+          (: []) <$> readArrayElement name array position
+        (container : _, _) -> objectChildren container
+        _ -> pure []
+      results <- evalPrimitive name arguments
+      case results of
+        [status, value] -> do
+          duplicateValues [value]
+          releaseValues (if status == intRuntimeValue 0 then before else [replacement])
+        _ -> pure ()
+      pure results
+    copying target = do
+      before <- objectChildren target
+      results <- evalPrimitive name arguments
+      after <- objectChildren target
+      duplicateValues (withoutValues before after)
+      releaseValues (withoutValues after before)
+      pure results
+
+-- | Give the caller a reference to the result of a primitive. An object that
+-- exists gets one more reference. A new object gets its first one, and it
+-- gets references to its children, because the primitive borrowed them.
+ownResult :: RuntimeValue -> EvalM ()
+ownResult value = do
+  slot <- lookupSlot value
+  immortal <- isImmortal value
+  case slot of
+    Just _ -> duplicateValues [value]
+    Nothing
+      | immortal -> pure ()
+      | otherwise -> do
+          duplicateValues =<< objectChildren value
+          registerObject (isMutable value) value
+  where
+    isMutable object =
+      case object of
+        RuntimeArray _ -> True
+        RuntimeMutVar _ -> True
+        _ -> False
+
+-- | Check the heap at the end of a run, and give the numbers of the run.
+--
+-- The program holds no reference now, so the count of each object must be the
+-- number of references from other objects, static cells, and suspended
+-- threads. An object that these roots do not reach is a leak: a cycle, or an
+-- object that a cycle holds.
+refCountReport :: EvalM RefCountReport
+refCountReport = do
+  counts <- maybe (emptyRefCounts 0) id <$> getsMachine machineRefCounts
+  static <- concat <$> mapM (objectChildren . RuntimeLocation) [0 .. refStaticLimit counts - 1]
+  threads <- concatMap threadReferences <$> getsMachine machineRunQueue
+  stack <- concatMap entryReferences <$> getsMachine machineControlStack
+  let slots = [(number, slot) | (number, slot@RefSlot {}) <- IntMap.toList (refTable counts)]
+      roots = static <> threads <> stack
+      leaderOf value =
+        objectNumber value >>= \number ->
+          case IntMap.lookup number (refTable counts) of
+            Just (RefMember leader) -> Just leader
+            Just RefSlot {} -> Just number
+            Nothing -> Nothing
+  edges <- IntMap.fromList <$> mapM (\(number, slot) -> (,) number . mapMaybeValues leaderOf <$> slotChildren number slot) slots
+  let rootNumbers = mapMaybeValues leaderOf roots
+      incoming = IntMap.fromListWith (+) [(number, 1 :: Int) | number <- rootNumbers <> concat (IntMap.elems edges)]
+      wrong = [number | (number, slot) <- slots, IntMap.findWithDefault 0 number incoming /= slotCount slot]
+      reachable = reach edges Set.empty rootNumbers
+      leaked = [slot | (number, slot) <- slots, Set.notMember number reachable]
+      -- The members of the cycles, which a leak can only hold.
+      cycles =
+        [ slot
+        | Graph.CyclicSCC members <- Graph.stronglyConnComp [(slot, number, IntMap.findWithDefault [] number edges) | (number, slot) <- slots, Set.notMember number reachable],
+          slot <- members
+        ]
+      event :: RefCounter -> Int
+      event counter = IntMap.findWithDefault 0 (fromEnum counter) (refCounters counts)
+  pure $
+    RefCountReport
+      ( [(T.pack (show counter), event counter) | counter <- [minBound .. maxBound :: RefCounter]]
+          <> [ ("PeakObjects", refPeakObjects counts),
+               ("PeakWords", refPeakWords counts),
+               ("FinalObjects", refLiveObjects counts),
+               ("LeakedObjects", sum (map (length . slotObjects) leaked)),
+               ("LeakedWords", sum (map slotWords leaked)),
+               ("LeakedInCycles", length cycles),
+               ("InCyclesWithoutBit", length (filter (not . slotCyclic) cycles)),
+               ("WrongCounts", length wrong)
+             ]
+      )
+  where
+    mapMaybeValues function values = [result | Just result <- map function values]
+    reach _ seen [] = seen
+    reach edges seen (number : rest)
+      | Set.member number seen = reach edges seen rest
+      | otherwise = reach edges (Set.insert number seen) (IntMap.findWithDefault [] number edges <> rest)
+
 throwInterpret :: InterpretError -> EvalM value
 throwInterpret = throwE . EvalInterpret
 
@@ -3810,5 +4536,5 @@ expireTransactionTimers = do
   lift $ modify' (\machine -> machine {machineTimers = pending})
   unless (length pending == length timers) (lift $ modify' (\machine -> machine {machineWaitingThreads = []}))
   where
-    expire now (deadline, GrinMutVar reference, value) =
+    expire now (deadline, GrinMutVar _ reference, value) =
       when (deadline <= now) (liftEvalIO (writeIORef reference value))

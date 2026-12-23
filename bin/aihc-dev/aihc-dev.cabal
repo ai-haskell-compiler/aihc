@@ -23,6 +23,7 @@ executable aihc-dev
     ../aihc/compiler/native/test
     ../aihc/test-support
     ../aihc/compiler/grin/fuzz
+    ../aihc/compiler/grin/interpret
     ../aihc/compiler/grin/test
     ../aihc/libs/json/src
 
@@ -44,18 +45,25 @@ executable aihc-dev
     Aihc.Dev.Fuzz.Schedule
     Aihc.Dev.Fuzz.TUI
     Aihc.Dev.PipelineExamples
+    Aihc.Dev.RefCount
     Aihc.Dev.Remarks
     Aihc.Dev.Ticky
     Aihc.Grin.Fuzz
+    Aihc.Grin.Interpret
+    Aihc.Grin.RefCount
     Aihc.Json.Decode
     Aihc.Json.Value
     Aihc.Testing.Extensions
+    Aihc.Testing.ForeignCall
     Aihc.Testing.RuntimeArchive
     Aihc.Yaml
     GrinGolden
     Test.Grin.Arbitrary
     Test.Native.GcFuzz
 
+  -- The system libffi makes the calls of Aihc.Testing.ForeignCall.
+  c-sources: ../aihc/test-support/cbits/foreign_call.c
+  extra-libraries: ffi
   build-depends:
     aeson >=2.0 && <2.4,
     aeson-pretty >=0.8 && <0.9,
@@ -89,6 +97,7 @@ executable aihc-dev
     terminal-size >=0.3.2 && <0.4,
     text >=1.2.3 && <2.2,
     time,
+    transformers,
     unix >=2.7 && <2.9,
     vector,
     vty >=6.4 && <6.8,

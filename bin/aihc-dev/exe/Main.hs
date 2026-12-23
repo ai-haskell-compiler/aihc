@@ -9,6 +9,7 @@ import Aihc.Dev.Frontend (FrontendOptions (..), runFrontend)
 import Aihc.Dev.Fuzz qualified as Fuzz
 import Aihc.Dev.Fuzz.CLI qualified as FuzzCLI
 import Aihc.Dev.PipelineExamples (PipelineExamplesOptions (..), runPipelineExamples)
+import Aihc.Dev.RefCount (RefCountOptions (..), runRefCount)
 import Aihc.Dev.Remarks qualified as Remarks
 import Aihc.Dev.Ticky qualified as Ticky
 import Aihc.Fc qualified as Fc
@@ -50,6 +51,7 @@ data Command
   | PlayRuntime FilePath FilePath
   | FcPrint FilePath
   | FcPasses PackageId [FilePath] OptimizationLevel [String] (Maybe FilePath) [String]
+  | RefCount RefCountOptions
   | RemarksQuery RemarksOptions
   | Explore FilePath OptimizationLevel (Maybe NativeTarget) Bool
   | TickyDiff TickyDiffOptions
@@ -109,6 +111,12 @@ commandParser =
               (progDesc "Run the System FC passes of a level on a core file, lint after each pass, and print the declarations that fail the lint")
           )
         <> command
+          "ref-count"
+          ( info
+              (RefCount <$> refCountParser <**> helper)
+              (progDesc "Run a whole GRIN program with reference counts and print the numbers of the run")
+          )
+        <> command
           "remarks"
           ( info
               (remarksParser <**> helper)
@@ -153,6 +161,12 @@ fcPassesParser =
     <*> many (strOption (long "show" <> metavar "NAME" <> help "Print the declaration NAME before the passes and after each pass"))
     <*> optional (strOption (long "remarks" <> metavar "FILE" <> help "Write the optimization remarks of the passes to FILE as JSON Lines"))
     <*> many (strOption (long "remarks-for" <> metavar "NAME" <> help "Keep only the remarks whose subject or target is NAME: a full name such as 'pkg:Data.Foo:go', or its end, such as 'Data.Foo:go' or 'go'. Use the option again to add a name"))
+
+refCountParser :: Parser RefCountOptions
+refCountParser =
+  RefCountOptions
+    <$> strArgument (metavar "FILE" <> help "The plain.grin file of a build with --lto --keep-grin or with -O2 --keep-grin")
+    <*> optional (T.pack <$> strOption (long "binding" <> metavar "NAME" <> help "The full name of the IO action to run (default: main of the module Main)"))
 
 -- | The options of @aihc-dev remarks@.
 data RemarksOptions = RemarksOptions
@@ -338,6 +352,7 @@ runCommand (FcPasses primPackage paths level shown remarksPath remarksFor) = do
     (\path -> TIO.writeFile path (Fc.renderRemarkFile (T.pack (renderOptimizationLevel level)) "program" []))
     remarksPath
   foldM_ step (Fc.startPasses program) (zip [0 :: Int ..] passes)
+runCommand (RefCount options) = runRefCount options
 runCommand (RemarksQuery options) = do
   loaded <- Remarks.readRemarks (remarksInput options) >>= either (\message -> TIO.hPutStrLn stderr (T.pack message) >> exitFailure) pure
   when (null loaded) $

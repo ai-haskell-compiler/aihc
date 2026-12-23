@@ -743,6 +743,7 @@ test-suite spec
   main-is: Spec.hs
   other-modules:
     Aihc.Grin.Interpret
+    Aihc.Grin.RefCount
     Aihc.Lir.Interpret
     Aihc.Testing.EvalFixture
     Aihc.Testing.ExceptionProgram
