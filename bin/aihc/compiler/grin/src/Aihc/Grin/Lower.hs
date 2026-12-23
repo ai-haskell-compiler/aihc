@@ -1584,9 +1584,13 @@ lowerSpecialApplication env resultRep name arguments =
       lowerArgument env status $ \case
         value : _ -> lowerArgument env state (const (pure (GrinExit value)))
         [] -> throwLower "GRIN process exit requires a status value"
-    ("unsafeCoerce#", value : _) ->
-      lowerArgument env value $ \values ->
-        case values of
+    ("unsafeCoerce#", value : _) -> do
+      -- The coercion to a lifted type evaluates its argument. Thus a lifted
+      -- argument is the result expression, and needs no thunk.
+      valueRep <- expressionRuntimeRep env value
+      if isLiftedRuntimeRep valueRep && resultRep == liftedResultRep
+        then lowerExpr env value
+        else lowerArgument env value $ \values -> case values of
           [result] | resultRep == liftedResultRep -> pure (GrinEval EvalUpdate liftedGrinRep result)
           -- A coercion between two word-sized representations keeps the
           -- bits of the word, as in GHC: @unsafeCoerce# n@ from @Int#@ to
