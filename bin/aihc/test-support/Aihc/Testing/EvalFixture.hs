@@ -76,8 +76,9 @@ import Aihc.Tc (MergeCheck (..), TcBindingResult, TcConfig, TcDiagnostic (..), T
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Testing.Extensions (fixtureExtensions)
 import Aihc.Yaml (readYamlFile)
+import Control.DeepSeq (force)
 import Control.Exception (evaluate)
-import Control.Monad (filterM, forM, unless)
+import Control.Monad (filterM, forM, unless, void, when)
 import Data.Bifunctor (first)
 import Data.Char (isAlpha, isAlphaNum, isSpace, toLower)
 import Data.Graph (SCC (..), stronglyConnComp)
@@ -613,7 +614,13 @@ loadEvalEnvironment = do
         fail ("core library typecheck error: " <> renderTcErrors tcResults)
       let bindings = moduleGroupBindings tcResults
           configs = desugarConfigsByModule exports packageModules
-          results = map (\checked -> Fc.desugarModuleFc (evalDesugarConfig configs checked) bindings interface checked) tcResults
+      -- Evaluate the program of each module fully before the next module. A
+      -- program that is not evaluated keeps the typed modules alive, and the
+      -- environment then needs seven times the memory.
+      results <- forM tcResults $ \checked -> do
+        let result = Fc.desugarModuleFc (evalDesugarConfig configs checked) bindings interface checked
+        when (Fc.dsSuccess result) $ void (evaluate (force (Fc.dsProgram result)))
+        pure result
       unless (all Fc.dsSuccess results) $
         fail ("core library desugar error: " <> unlines (concatMap Fc.dsErrors results))
       let program = Fc.mergePrograms (map Fc.dsProgram results)
