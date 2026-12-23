@@ -6648,19 +6648,24 @@ backendUnitDigest context backend
       ]
 
 -- | The digest of all that the search for the interfaces of a unit starts
--- from: the unit itself, the interfaces of the modules that it imports, the
--- modules of the package that it can read, and the directories of the
--- packages that it can read. See 'readUnitInterfaces'. When the digest of
--- the unit is empty, this digest is empty also.
+-- from: the unit itself, the modules that it imports, the modules of the
+-- package that it can read, and the packages that it can read. See
+-- 'readUnitInterfaces'. When the digest of the unit is empty, this digest is
+-- empty also.
+--
+-- The identity of a package is only its name and its version. The name of
+-- its directory also has the fingerprint of a store entry. The full path is
+-- not in the digest, because the stamps of a store package must be the same
+-- in each store.
 backendStartDigest :: PackageTaskContext -> UnitRuntime -> Text -> Text
 backendStartDigest context runtime unitCode
   | T.null unitCode = ""
   | otherwise =
       T.pack . stableHash $
         TE.encodeUtf8 unitCode
-          : [ BS8.pack (show [(packageIdText package, name, path) | ((package, name), path) <- unitInterfaceStart context runtime]),
+          : [ BS8.pack (show [(packageIdText package, name) | ((package, name), _) <- unitInterfaceStart context runtime]),
               BS8.pack (show [name | (name, UnitId identifier) <- Map.toAscList (taskModuleUnits context), identifier `IntSet.member` sourceUnitBelow (runtimeUnit runtime)]),
-              BS8.pack (show [(packageIdText package, root) | (package, root) <- providerPackageRoots (taskModuleProvider context)])
+              BS8.pack (show [(packageIdText package, takeFileName root) | (package, root) <- providerPackageRoots (taskModuleProvider context)])
             ]
 
 -- | The backend stamp of an earlier build with the same options, when each
