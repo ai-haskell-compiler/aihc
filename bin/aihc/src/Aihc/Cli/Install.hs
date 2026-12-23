@@ -163,6 +163,7 @@ import Aihc.Cli.ModuleProvider
     providerInterfacePaths,
     providerModuleOrigin,
     providerOriginInterfacePath,
+    providerPackageRoots,
     providerPackageRoot,
     providerPackagesOf,
     providerModuleNames,
@@ -6521,50 +6522,60 @@ runBackendUnit context runtime = do
       forM_ (compileObserver unitConfig) $ \observe ->
         forM_ (sourceUnitSources (runtimeUnit runtime)) $ \source ->
           observe (ObservedSource package (sourceName source) (sourceModulePath source))
-      (offered, search) <- readUnitInterfaces context runtime (map fcProgram (pendingFcModules backend))
-      -- The record of the reach is correct only when the unit sees nothing
-      -- else of the interfaces, so the unit drops the other parts now.
-      let reach = Fc.interfaceReach (taskPrimIdentity context) (map snd offered) search
-          interfaces
-            | recordsReach context = [(path, Fc.restrictInterface reach interface) | (path, interface) <- offered]
-            | otherwise = offered
-      -- The interfaces the passes read: a change in one rebuilds the
-      -- objects of the unit. A header of a capi wrapper does not change
-      -- the objects of the unit, so 'compileCapiWrappers' records it.
-      let externalPaths = map fst interfaces
-      externalFiles <- stampExternalFiles (taskStampRoots context) externalPaths
-      reachIndexes <-
-        if recordsReach context
-          then forM (zip interfaces externalFiles) $ \((path, interface), file) ->
-            (fileStampKey file,) . maybe (Left (Fc.interfaceFactNames interface)) Right <$> readInterfaceParts context path file
-          else pure []
-      let unitReach = recordReach (Fc.reachNames reach) reachIndexes
-          code = backendCodeDigest context externalFiles unitReach backend
-      reused <- reuseBackendStamp context backend code
-      (backendStamp, phaseTimings, moduleTimes) <- case reused of
-        Just stamp -> do
-          compileVerbose config ("Reuse backend artifacts, because the System FC did not change: " <> T.unpack (unitLabel (runtimeUnit runtime)))
-          mapM_ (markStageReused (runtimeClock runtime)) [StageOptimize, StageGrin, StageNative]
-          -- The recorded stamp can name old interface files that gave the
-          -- unit the same parts.
-          pure (stamp {backendStampExternalFiles = externalFiles}, mempty, [])
+      let unitCode = backendUnitDigest context backend
+          startDigest = backendStartDigest context runtime unitCode
+          reportReuse = do
+            compileVerbose config ("Reuse backend artifacts, because the System FC did not change: " <> T.unpack (unitLabel (runtimeUnit runtime)))
+            mapM_ (markStageReused (runtimeClock runtime)) [StageOptimize, StageGrin, StageNative]
+      recorded <- recordedBackendStamp context backend unitCode
+      -- This comparison reads no interface. The read of the interfaces takes
+      -- much longer than the comparison.
+      unchanged <- maybe (pure Nothing) (sameBackendStart context runtime backend startDigest) recorded
+      (backendStamp, phaseTimings, moduleTimes) <- case unchanged of
+        Just stamp -> (stamp, mempty, []) <$ reportReuse
         Nothing -> do
-          (phaseTimings, capiOutputs, moduleTimes) <-
-            compileUnitFcModules
-              (taskPrimIdentity context)
-              config
-              (taskCapiStubOptions context)
-              (compileVerbose config)
-              (moduleOutputPaths storePath (compileTarget config))
-              (map snd interfaces)
-              backend
-          when (recordsReach context) $
-            writeRecord (storePath </> unitReachPath (runtimeUnit runtime)) unitReach
-          files <-
-            stampFiles
-              (taskStampRoots context)
-              (unitBackendPaths config (runtimeUnit runtime) <> [unitReachPath (runtimeUnit runtime) | recordsReach context] <> capiStubPaths (compileTarget config) capiOutputs)
-          pure (BackendStamp (taskBackendOptionsKey context) code files externalFiles, phaseTimings, moduleTimes)
+          (offered, missing, search) <- readUnitInterfaces context runtime (map fcProgram (pendingFcModules backend))
+          -- The record of the reach is correct only when the unit sees nothing
+          -- else of the interfaces, so the unit drops the other parts now.
+          let reach = Fc.interfaceReach (taskPrimIdentity context) (map snd offered) search
+              interfaces
+                | recordsReach context = [(path, Fc.restrictInterface reach interface) | (path, interface) <- offered]
+                | otherwise = offered
+          -- The interfaces the passes read: a change in one rebuilds the
+          -- objects of the unit. A header of a capi wrapper does not change
+          -- the objects of the unit, so 'compileCapiWrappers' records it.
+          let externalPaths = map fst interfaces
+          externalFiles <- stampExternalFiles (taskStampRoots context) externalPaths
+          reachIndexes <-
+            if recordsReach context
+              then forM (zip interfaces externalFiles) $ \((path, interface), file) ->
+                (fileStampKey file,) . maybe (Left (Fc.interfaceFactNames interface)) Right <$> readInterfaceParts context path file
+              else pure []
+          let unitReach = recordReach (Fc.reachNames reach) reachIndexes
+              code = backendCodeDigest context externalFiles unitReach unitCode
+          case recorded of
+            Just stamp | backendStampCode stamp == code -> do
+              reportReuse
+              -- The recorded stamp can name old interface files that gave the
+              -- unit the same parts.
+              pure (stamp {backendStampStart = startDigest, backendStampExternalFiles = externalFiles, backendStampMissing = missing}, mempty, [])
+            _ -> do
+              (phaseTimings, capiOutputs, moduleTimes) <-
+                compileUnitFcModules
+                  (taskPrimIdentity context)
+                  config
+                  (taskCapiStubOptions context)
+                  (compileVerbose config)
+                  (moduleOutputPaths storePath (compileTarget config))
+                  (map snd interfaces)
+                  backend
+              when (recordsReach context) $
+                writeRecord (storePath </> unitReachPath (runtimeUnit runtime)) unitReach
+              files <-
+                stampFiles
+                  (taskStampRoots context)
+                  (unitBackendPaths config (runtimeUnit runtime) <> [unitReachPath (runtimeUnit runtime) | recordsReach context] <> capiStubPaths (compileTarget config) capiOutputs)
+              pure (BackendStamp (taskBackendOptionsKey context) startDigest code files externalFiles missing, phaseTimings, moduleTimes)
       forM_ (pendingStamp backend) $ \stamp -> do
         files <- writeUnitStamp (taskStampRoots context) stamp (Just backendStamp)
         publishToCache context (unitCacheKey context (runtimeUnit runtime) (pendingStampInputs stamp)) (pendingStampPath stamp) files
@@ -6588,9 +6599,10 @@ runBackendUnit context runtime = do
 -- | The digest of all that 'compileUnitFcModules' makes the outputs of a
 -- unit from, apart from the options: the System FC of the unit, the parts
 -- of the interfaces that the unit can use, in their order, the text of the
--- capi wrappers, and the identity of @aihc-prim@. The options, the target, and the identity of the
--- compiler are in 'backendOptionsKey'.
+-- capi wrappers, and the identity of @aihc-prim@. The options, the target,
+-- and the identity of the compiler are in 'backendOptionsKey'.
 --
+-- The last argument is the digest of the unit from 'backendUnitDigest'.
 -- The facts of the names that the unit uses have one digest for all the
 -- interfaces, see 'reachedFactsDigest'.
 -- An interface without a digest of its parts gives the digest of its file.
@@ -6602,87 +6614,159 @@ runBackendUnit context runtime = do
 -- A store package gets an empty digest, because no build makes its outputs
 -- again in place. The outputs of a build with @--lto@ are not the outputs of
 -- the backend, so it gets no digest also.
-backendCodeDigest :: PackageTaskContext -> [FileStamp] -> UnitReach -> PendingBackend -> Text
-backendCodeDigest context interfaces reach backend
-  | not (taskWarnings context) || compileLto config = ""
-  | otherwise =
-      T.pack . stableHash $
-        concatMap moduleParts (pendingFcModules backend)
-          <> concatMap interfaceParts interfaces
-          <> [unitReachFacts reach]
-          <> [BS8.pack (show (pendingCapiStubs backend)), TE.encodeUtf8 (packageIdText (taskPrimIdentity context))]
+backendCodeDigest :: PackageTaskContext -> [FileStamp] -> UnitReach -> Text -> Text
+backendCodeDigest context interfaces reach unitCode
+  | T.null unitCode = ""
+  | otherwise = T.pack (stableHash (TE.encodeUtf8 unitCode : unitReachFacts reach : concatMap interfaceParts interfaces))
   where
-    config = taskModuleCompileConfig context
-    withLocations = compileOutputsHaveLocations config || compileDebugSymbols config
-    moduleParts fcModule =
-      [ TE.encodeUtf8 (fcModuleName fcModule),
-        BS8.pack (show (fcModuleHome fcModule)),
-        TE.encodeUtf8 (bytesDigest ((if withLocations then Fc.encodeProgram else Fc.encodeProgramWithoutLocations) (fcProgram fcModule)))
-      ]
     interfaceParts file =
       [ BS8.pack (show (fileStampKey file)),
         case Map.lookup (fileStampKey file) (unitReachDigests reach) of
-          Just digest | not withLocations -> "parts:" <> digest
+          Just digest | not (backendSeesLocations context) -> "parts:" <> digest
           _ -> "file:" <> TE.encodeUtf8 (fileStampDigest file)
       ]
 
--- | The backend stamp of an earlier build, when the backend would make the
--- same outputs again: the options and the digest of 'backendCodeDigest'
--- are the same, and each output is still the recorded file. A build that
--- stopped can leave a new object below an old stamp. Then the file does not
--- agree with the stamp, and the unit compiles. An observer needs the result
--- of each phase, so its build compiles each unit.
-reuseBackendStamp :: PackageTaskContext -> PendingBackend -> Text -> IO (Maybe BackendStamp)
-reuseBackendStamp context backend code
-  | T.null code || isJust (compileObserver config) = pure Nothing
+-- | Whether the source locations of the System FC can change an output.
+backendSeesLocations :: PackageTaskContext -> Bool
+backendSeesLocations context = compileOutputsHaveLocations config || compileDebugSymbols config
+  where
+    config = taskModuleCompileConfig context
+
+-- | The part of 'backendCodeDigest' that comes from the unit and not from
+-- the interfaces.
+backendUnitDigest :: PackageTaskContext -> PendingBackend -> Text
+backendUnitDigest context backend
+  | not (taskWarnings context) || compileLto (taskModuleCompileConfig context) = ""
+  | otherwise =
+      T.pack . stableHash $
+        concatMap moduleParts (pendingFcModules backend)
+          <> [BS8.pack (show (pendingCapiStubs backend)), TE.encodeUtf8 (packageIdText (taskPrimIdentity context))]
+  where
+    moduleParts fcModule =
+      [ TE.encodeUtf8 (fcModuleName fcModule),
+        BS8.pack (show (fcModuleHome fcModule)),
+        TE.encodeUtf8 (bytesDigest ((if backendSeesLocations context then Fc.encodeProgram else Fc.encodeProgramWithoutLocations) (fcProgram fcModule)))
+      ]
+
+-- | The digest of all that the search for the interfaces of a unit starts
+-- from: the unit itself, the modules that it imports, the modules of the
+-- package that it can read, and the packages that it can read. See
+-- 'readUnitInterfaces'. When the digest of the unit is empty, this digest is
+-- empty also.
+--
+-- The identity of a package is only its name and its version. The name of
+-- its directory also has the fingerprint of a store entry. The full path is
+-- not in the digest, because the stamps of a store package must be the same
+-- in each store.
+backendStartDigest :: PackageTaskContext -> UnitRuntime -> Text -> Text
+backendStartDigest context runtime unitCode
+  | T.null unitCode = ""
+  | otherwise =
+      T.pack . stableHash $
+        TE.encodeUtf8 unitCode
+          : [ BS8.pack (show [(packageIdText package, name) | ((package, name), _) <- unitInterfaceStart context runtime]),
+              BS8.pack (show [name | (name, UnitId identifier) <- Map.toAscList (taskModuleUnits context), identifier `IntSet.member` sourceUnitBelow (runtimeUnit runtime)]),
+              BS8.pack (show [(packageIdText package, takeFileName root) | (package, root) <- providerPackageRoots (taskModuleProvider context)])
+            ]
+
+-- | The backend stamp of an earlier build with the same options, when each
+-- output is still the recorded file. A build that stopped can leave a new
+-- object below an old stamp. Then the file does not agree with the stamp,
+-- and the unit compiles. An observer needs the result of each phase, so its
+-- build compiles each unit.
+recordedBackendStamp :: PackageTaskContext -> PendingBackend -> Text -> IO (Maybe BackendStamp)
+recordedBackendStamp context backend unitCode
+  | T.null unitCode || isJust (compileObserver (taskModuleCompileConfig context)) = pure Nothing
   | otherwise = do
       recorded <- maybe (pure Nothing) (readStamp . pendingStampPath) (pendingStamp backend)
       case unitStampBackend =<< recorded of
         Just stamp
-          | backendStampOptions stamp == taskBackendOptionsKey context,
-            backendStampCode stamp == code -> do
+          | backendStampOptions stamp == taskBackendOptionsKey context -> do
               current <- filesMatchStamps (taskStampRoots context) (backendStampFiles stamp)
               pure (if current then Just stamp else Nothing)
         _ -> pure Nothing
+
+-- | The recorded stamp, when the backend would make the same outputs again
+-- and the records show this without a read of the interfaces.
+--
+-- The search for the interfaces starts from the unit and its imports. Then
+-- it follows only the parts of the interfaces that the unit uses. Thus the
+-- search gives the same result when its start is the same, when each
+-- interface that it read gives the same parts, and when each interface that
+-- it did not find is still not there. When this function gives nothing,
+-- 'backendCodeDigest' decides.
+sameBackendStart :: PackageTaskContext -> UnitRuntime -> PendingBackend -> Text -> BackendStamp -> IO (Maybe BackendStamp)
+sameBackendStart context runtime backend startDigest stamp
+  -- 'withCurrentInterfaces' does not compare the locations in the
+  -- interfaces for a build with debug symbols.
+  | backendStampStart stamp /= startDigest || compileDebugSymbols (taskModuleCompileConfig context) = pure Nothing
+  | otherwise = do
+      found <- or <$> mapM doesFileExist (mapMaybe interfaceOf (backendStampMissing stamp))
+      recorded <- if found then pure Nothing else maybe (pure Nothing) (readStamp . pendingStampPath) (pendingStamp backend)
+      current <- maybe (pure Nothing) (\unitStamp -> withCurrentInterfaces context (runtimeUnit runtime) unitStamp (backendStampExternalFiles stamp)) recorded
+      pure (unitStampBackend =<< current)
+  where
+    interfaceOf (package, name) = moduleInterfacePath context (PackageId package) name
+
+-- | The path of the interface of a module of the package of the task, or of
+-- a package that it can read.
+moduleInterfacePath :: PackageTaskContext -> PackageId -> Text -> Maybe FilePath
+moduleInterfacePath context package name
+  | package == packageId (taskResolvePackage context) =
+      Just (outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget (taskModuleCompileConfig context)) name))
+  | otherwise = providerOriginInterfacePath (taskModuleProvider context) package name
+
+-- | Whether a unit can read the interface of a module of its package.
+--
+-- A module of the package is read only when its unit is below this
+-- one: its desugar task wrote the interface before this task started.
+-- A module that the unit sees through a boot file can be in a unit
+-- above. Its interface is not ready, or it is from an earlier build.
+-- A value of such a module stays an external call, as in GHC.
+interfaceIsBelow :: PackageTaskContext -> SourceUnit -> Text -> Bool
+interfaceIsBelow context unit name =
+  case Map.lookup name (taskModuleUnits context) of
+    Just (UnitId identifier) -> identifier `IntSet.member` sourceUnitBelow unit
+    Nothing -> True
+
+-- | The interfaces of the modules that a unit imports, by package unit and
+-- module.
+unitInterfaceStart :: PackageTaskContext -> UnitRuntime -> [((PackageId, Text), FilePath)]
+unitInterfaceStart context runtime
+  | compileModuleInterfaces config = concatMap candidatePaths (nub (concatMap sourceDependencies (sourceUnitSources unit)))
+  | otherwise = []
   where
     config = taskModuleCompileConfig context
+    unit = runtimeUnit runtime
+    own = map sourceName (sourceUnitSources unit)
+    resolvePackage = taskResolvePackage context
+    candidatePaths dependency@(qualifier, name) =
+      [ ((packageId resolvePackage, name), outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name))
+      | importCanBeLocal (packageName resolvePackage) qualifier,
+        name `notElem` own,
+        interfaceIsBelow context unit name
+      ]
+        <> providerInterfacePaths (taskModuleProvider context) (importSelects resolvePackage own dependency) name
 
 -- | Load interfaces for source imports and resolved FC value references.
 -- Follow only referenced bodies and rules, including hidden modules of transitive dependencies.
 -- A missing interface leaves the value as an external call.
 -- Each path is read at most once per unit and enters the backend stamp.
--- The result also has the search, for 'Fc.interfaceReach'.
-readUnitInterfaces :: PackageTaskContext -> UnitRuntime -> [Fc.Program] -> IO ([(FilePath, Fc.Program)], Fc.InterfaceSearch)
+-- The result also has the package unit and the name of each module whose
+-- interface is not there, and the search, for 'Fc.interfaceReach'.
+readUnitInterfaces :: PackageTaskContext -> UnitRuntime -> [Fc.Program] -> IO ([(FilePath, Fc.Program)], [(Text, Text)], Fc.InterfaceSearch)
 readUnitInterfaces context runtime programs
-  | not (compileModuleInterfaces config) = pure ([], fst start)
-  | otherwise = uncurry (load Set.empty [] initialPaths) start
+  | not (compileModuleInterfaces config) = pure ([], [], fst start)
+  | otherwise = uncurry (load Set.empty [] [] (unitInterfaceStart context runtime)) start
   where
     start = Fc.startInterfaceSearch (Fc.mergePrograms programs)
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
     own = map sourceName (sourceUnitSources unit)
     provider = taskModuleProvider context
-    resolvePackage = taskResolvePackage context
-    candidatePaths dependency@(qualifier, name) =
-      [ ((ownPackage, name), outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name))
-      | importCanBeLocal (packageName resolvePackage) qualifier,
-        name `notElem` own,
-        localBelow name
-      ]
-        <> providerInterfacePaths provider (importSelects resolvePackage own dependency) name
     ownPackage = packageId (taskResolvePackage context)
-    -- A module of the package is read only when its unit is below this
-    -- one: its desugar task wrote the interface before this task started.
-    -- A module that the unit sees through a boot file can be in a unit
-    -- above. Its interface is not ready, or it is from an earlier build.
-    -- A value of such a module stays an external call, as in GHC.
-    localBelow name =
-      case Map.lookup name (taskModuleUnits context) of
-        Just (UnitId identifier) -> identifier `IntSet.member` sourceUnitBelow unit
-        Nothing -> True
     -- Many values come from one module, so the modules come first, and
     -- each module gives its path one time.
-    initialPaths = concatMap candidatePaths (nub (concatMap sourceDependencies (sourceUnitSources unit)))
     referencedPaths references =
       [ ((identity, name), path)
       | (identity, name) <-
@@ -6694,10 +6778,8 @@ readUnitInterfaces context runtime programs
                   Fc.OriginTop identity name <- [Fc.nameOrigin value]
                 ]
             ),
-        path <-
-          if identity == ownPackage
-            then [outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name) | name `notElem` own, localBelow name]
-            else maybeToList (providerOriginInterfacePath provider identity name)
+        identity /= ownPackage || (name `notElem` own && interfaceIsBelow context unit name),
+        path <- maybeToList (moduleInterfacePath context identity name)
       ]
     -- Follow only bodies and rules that the unit can use. Each round reads
     -- the interfaces that the new references name. The search keeps its
@@ -6707,18 +6789,20 @@ readUnitInterfaces context runtime programs
     -- object. Thus the interfaces have the order of their package units and
     -- modules, and not the order of their paths. A path changes with the
     -- build root, and with a package that is not in the store yet.
-    load seen loaded requested search references = do
+    load seen loaded missing requested search references = do
       let paths = Map.fromList (requested <> referencedPaths references) `Map.withoutKeys` seen
       if Map.null paths
-        then pure (loaded, search)
+        then pure (loaded, missing, search)
         else do
-          more <- concat <$> mapM readInterface (Map.elems paths)
-          let (search', references') = Fc.extendInterfaceSearch (map snd more) search
-          load (seen <> Map.keysSet paths) (loaded <> more) [] search' references'
+          found <- mapM readInterface paths
+          let more = catMaybes (Map.elems found)
+              absent = [(packageIdText package, name) | ((package, name), Nothing) <- Map.toAscList found]
+              (search', references') = Fc.extendInterfaceSearch (map snd more) search
+          load (seen <> Map.keysSet paths) (loaded <> more) (missing <> absent) [] search' references'
     readInterface path = do
       exists <- doesFileExist path
       if not exists
-        then pure []
+        then pure Nothing
         else do
           program <- providerReadInterface provider path $ do
             loaded <- Fc.readProgramFile path
@@ -6727,7 +6811,7 @@ readUnitInterfaces context runtime programs
               Right program -> do
                 compileVerbose config ("Read FC interface: " <> path)
                 pure program
-          pure [(path, program)]
+          pure (Just (path, program))
 
 unitStampDirectory :: FilePath
 unitStampDirectory = ".units"
