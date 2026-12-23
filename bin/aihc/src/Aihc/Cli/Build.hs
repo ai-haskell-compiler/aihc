@@ -46,6 +46,7 @@ import Aihc.Cli.Install
     coverageCompileConfig,
     defaultBuildRoot,
     dependencyPlans,
+    environmentReferenceCounts,
     inProgressItem,
     installExecutables,
     installPlans,
@@ -65,6 +66,7 @@ import Aihc.Cabal qualified as Cabal
 import Aihc.Hackage.Cabal (ExecutableInfo (..))
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (PackageName, mkPackageName, unPackageName)
+import Aihc.Lir.Lower (HeapWord (NoHeapWord))
 import Aihc.Native (NativeTarget (..), PositionIndependence (..), nativeTargetStoreDirectory)
 import Aihc.PackagePlan
   ( PackagePlan (..),
@@ -94,6 +96,10 @@ runBuild = runBuildWith id
 -- | 'runBuild' with a change to the compile config that the options give.
 runBuildWith :: (ModuleCompileConfig -> ModuleCompileConfig) -> BuildOptions -> IO ()
 runBuildWith adjust options = do
+  referenceCounts <- environmentReferenceCounts
+  -- The runtime tells a count from a header by the address of the info table.
+  when (buildNoPie options && referenceCounts /= NoHeapWord) $
+    ioError (userError "AIHC_REFERENCE_COUNTS does not support --no-pie")
   when (buildNoPie options) $
     hPutStrLn stderr "warning: --no-pie links each Linux executable at a fixed address. ASLR cannot then move its code and static data. Do not use --no-pie for a program that processes untrusted input."
   outputs <- withProgress stderr (\reporter -> buildWithConfig reporter options adjust)

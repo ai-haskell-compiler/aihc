@@ -16,7 +16,7 @@ module Aihc.Grin.Interpret
 where
 
 import Aihc.Fc.Fold (depositBits, extractBits, reverseBits)
-import Aihc.Grin.RefCount (dropPrimitive, dupPrimitive, fetchPrimitive, framePrimitive, insertRefCounts, openPrimitive)
+import Aihc.Grin.RefCount (dropPrimitive, dupPrimitive, fetchPrimitive, framePrimitive, insertRefCounts, openPrimitive, openSeparator)
 import Aihc.Grin.Syntax
 import Aihc.Testing.ForeignCall (Arg, RetType, argCDouble, argCFloat, argInt16, argInt32, argInt64, argInt8, argPtr, argWord16, argWord32, argWord64, argWord8, callFFI, retCDouble, retCFloat, retInt16, retInt32, retInt64, retInt8, retPtr, retVoid, retWord16, retWord32, retWord64, retWord8)
 import Control.Concurrent qualified as Host
@@ -405,7 +405,8 @@ interpretRefCounted runsAction streams name program = withMachine streams progra
         EvalRaised exception -> finish Left exception
         EvalInterpret _ -> throwE failure
     finish wrap result = do
-      rendered <- renderRawValueM result
+      -- An exception of a field replaces the result, which loses its reference.
+      rendered <- renderRawValueM result `catchE` \failure -> releaseValues [result] >> throwE failure
       pending <- maybe [] refPending <$> getsMachine machineRefCounts
       releaseValues (result : pending)
       report <- refCountReport
@@ -4374,6 +4375,14 @@ forceCountedLocation once location continue = do
           finish value
         _ -> throwInterpret (InterpretInvalidThunkResult values)
 
+-- | Whether a value is the 'openSeparator' and not an empty pointer slot of an
+-- unboxed sum, which is a literal too.
+isSeparator :: RuntimeValue -> Bool
+isSeparator value =
+  case value of
+    RuntimeLit literal -> GrinLitValue literal == openSeparator
+    _ -> False
+
 -- | Run one primitive with reference counts. The pass gives the arguments
 -- that each primitive consumes. All other arguments are borrowed.
 evalRefCountedPrimitive :: Text -> [RuntimeValue] -> ScheduledContinuation -> EvalM [RuntimeValue]
@@ -4382,7 +4391,7 @@ evalRefCountedPrimitive name arguments continue
   | name == dropPrimitive = releaseValues arguments >> continue []
   | name == openPrimitive,
     node : fields <- arguments =
-      openWith node (takeWhile (\field -> case field of RuntimeLit {} -> False; _ -> True) fields) >> continue []
+      openWith node (takeWhile (not . isSeparator) fields) >> continue []
   | name == fetchPrimitive,
     [node] <- arguments =
       openObject node >>= continue

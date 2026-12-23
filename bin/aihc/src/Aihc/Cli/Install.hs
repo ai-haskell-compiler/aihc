@@ -46,6 +46,7 @@ module Aihc.Cli.Install
     spliceForeignObjects,
     installTargetRoot,
     TargetRoot (..),
+    environmentReferenceCounts,
     newModuleCompileConfig,
     coverageCompileConfig,
     coverageDirectory,
@@ -1234,6 +1235,8 @@ newModuleCompileConfig target storeTargetRoot lto level = do
   headerDirectory <- ensureCompilerHeaders target storeTargetRoot
   hsc2hs <- defaultHsc2hsLocator
   referenceCounts <- environmentReferenceCounts
+  when (target == Wasm32Wasip3 && referenceCounts /= Lower.NoHeapWord) $
+    ioError (userError "AIHC_REFERENCE_COUNTS needs a 64-bit address space, so it does not support the target wasm32-wasip3")
   let plan = optimizationPlan lto level
   pure
     ModuleCompileConfig

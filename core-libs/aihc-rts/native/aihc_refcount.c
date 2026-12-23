@@ -387,7 +387,13 @@ void aihc_count_drop_checked(AihcSlot slot) {
 
 #if defined(AIHC_REFERENCE_COUNT_CHECKS)
 /* The address of the program, to give an info table as a symbol address. */
+#if defined(__APPLE__)
+extern const char _mh_execute_header[];
+#define AIHC_PROGRAM_START _mh_execute_header
+#else
 extern const char __executable_start[];
+#define AIHC_PROGRAM_START __executable_start
+#endif
 
 /* The leaked objects by info table, in a table with open addresses. */
 #define AIHC_COUNT_LEAK_TABLE 16384
@@ -476,7 +482,7 @@ void aihc_count_report(void) {
     if (aihc_count_leaks[slot].info != NULL) {
       fprintf(file, "leak_info 0x%llx %llu\n",
               (unsigned long long)((const char *)aihc_count_leaks[slot].info -
-                                   __executable_start),
+                                   AIHC_PROGRAM_START),
               (unsigned long long)aihc_count_leaks[slot].objects);
     }
   }

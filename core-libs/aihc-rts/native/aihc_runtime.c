@@ -1751,6 +1751,8 @@ static AihcBackendEntry aihc_callback_create_locked(AihcCapability *capability,
     if (slot->closure == NULL) {
       slot->capability = capability;
       slot->closure = closure;
+      /* The slot keeps the closure, and the caller only lends it. */
+      aihc_count_stick((AihcSlot)(uintptr_t)closure);
       return slot->entry;
     }
   }
@@ -5766,6 +5768,9 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
      the collection scans it and the frames below it. The value is the last
      root, because it is a root only when it is a pointer. */
   AihcSlot roots[3] = {(AihcSlot)(uintptr_t)function, 0, value};
+  /* The resumption owns its result until an AP_STACK thunk takes it. */
+  int owns_value =
+      (kind == AIHC_RESUME_CONTINUE || kind == AIHC_RESUME_APPLY) && count == 1;
   uint64_t mask = thread->mask_state;
   AihcValue *segment = top;
   AihcValue *frame = top;
@@ -5816,6 +5821,7 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
       AihcValue *ap = aihc_build_ap_stack(capability, segment, frame, kind,
                                           (AihcValue *)(uintptr_t)roots[0],
                                           roots[2], count, mask);
+      owns_value = 0;
       for (;;) {
         AihcValue *thunk =
             (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1];
@@ -5850,6 +5856,9 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
   AihcValue *exception = thread->async_exception;
   aihc_write_barrier(capability, (AihcValue *)thread);
   thread->async_exception = NULL;
+  if (owns_value) {
+    aihc_count_drop(value);
+  }
   if (thread->transaction != NULL) {
     thread->stm_retry_token = AIHC_STM_INTERRUPTED;
   }

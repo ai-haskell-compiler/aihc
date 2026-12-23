@@ -20,7 +20,7 @@ import Aihc.Lir
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Lir.Interpret (Value (..), renderValues)
-import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule)
+import Aihc.Lir.Lower (HeapWord (..), LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, heapWordCArguments, lowerEntry, lowerModule)
 import Aihc.Llvm.Lir (CodeGoal (..))
 import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
@@ -46,7 +46,7 @@ import Data.Word (Word64)
 import GHC.Float (castWord32ToFloat, castWord64ToDouble)
 import GrinGolden qualified
 import System.Directory (createDirectory, doesFileExist, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, removeFile)
-import System.Environment (lookupEnv)
+import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (replaceExtension, takeDirectory, takeExtension, (</>))
 import System.IO (hClose, hFlush, hPutStr, openTempFile)
@@ -111,7 +111,8 @@ tests backend = do
               testCase "keeps the costs of a sample when the cost-centre tree is full" (costCentreFullTreeTest backend),
               testCase "writes the info table map of a program to the eventlog" (infoTableMapEventlogTest backend),
               testCase "grows the stack in a function that takes a large frame" (either (assertFailure . Grin.renderParseError) (programTest backend "K") (parseProgram largeFrameProgram)),
-              testCase "keeps the era word of each object that compiled code makes or shrinks" (heapEraPartialTest backend)
+              testCase "keeps the era word of each object that compiled code makes or shrinks" (heapEraPartialTest backend),
+              testCase "frees each object of a program with reference counts" (referenceCountTest backend)
             ]
         ]
     )
@@ -442,7 +443,8 @@ compileProgramUnitsWith backend settings profile program = do
               ]
           }
   assertEqual "direct GRIN lint" [] (lintProgram linkedProgram)
-  gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin linkedProgram)
+  let toCps = if moduleHeapWord settings == NoHeapWord then toCpsGrin else toCountedCpsGrin
+  gc <- either (assertFailure . show) (pure . lowerGc) (toCps linkedProgram)
   moduleLir <- either (assertFailure . show) pure (lowerModule (backendLowerTarget backend) settings gc)
   entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) profile [])
   assertEqual "module Lir lint" [] (map renderLintError (lintModule moduleLir))
@@ -677,6 +679,31 @@ heapEraPartialTest backend = do
             bands = [band | line <- sampleLines, [band, _] <- [words line]]
         assertBool ("the program has a census with bytes:\n" <> profile) (not (null bands))
         assertEqual ("the bands of the census:\n" <> profile) ["1"] (Set.toList (Set.fromList bands))
+
+-- | In a build with checked reference counts, the runtime compares each count
+-- with the references that the program has. A wrong count operation in the
+-- compiled code or in the runtime gives a wrong count or a leak. The program
+-- makes a list of 20000 cells and drops it, so the count of each cell must
+-- get to zero.
+referenceCountTest :: NativeBackend -> IO ()
+referenceCountTest backend =
+  -- The counted range of addresses needs 64-bit addresses.
+  when (backendTarget backend /= Wasm32Wasip3) $ do
+    program <- either (assertFailure . Grin.renderParseError) pure (parseProgram costCentreProgram)
+    units <- compileProgramUnitsWith backend defaultModuleSettings {moduleHeapWord = CheckedCountWord} False program
+    when (backendRuns backend) $
+      withProgramExecutableUsing backend (heapWordCArguments CheckedCountWord) units $ \executablePath ->
+        withTempDirectory "aihc-reference-counts" $ \directory -> do
+          let report = directory </> "counts"
+          environment <- getEnvironment
+          (programExit, _, programErr) <-
+            readCreateProcessWithExitCode (proc executablePath []) {env = Just (("AIHC_REFERENCE_COUNT_REPORT", report) : environment)} ""
+          assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
+          counts <- readFile report
+          let number name = [read value :: Integer | line <- lines counts, [key, value] <- [words line], key == name]
+          assertEqual ("the wrong counts:\n" <> counts) [0] (number "wrong")
+          assertEqual ("the leaked objects:\n" <> counts) [0] (number "leaked_objects")
+          assertBool ("the freed cells:\n" <> counts) (all (>= 20000) (number "frees") && not (null (number "frees")))
 
 -- | The second call to $step keeps 330 values in a frame. The code after
 -- that call takes the frame, makes an object with 150 of the values, and

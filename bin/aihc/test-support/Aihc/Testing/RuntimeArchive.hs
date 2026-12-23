@@ -30,7 +30,7 @@ where
 import Aihc.Cli.Backend (compileLirObject, lirModuleDefinesCode)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget)
 import Aihc.Hackage.Cabal qualified as HackageCabal
-import Aihc.Lir.Lower (heapErasCArguments, heapErasRuntimeUnit)
+import Aihc.Lir.Lower (HeapWord (..), heapWordCArguments, heapWordRuntimeUnit)
 import Aihc.Lir.Resolve (loadModule, renderLoadError)
 import Aihc.Lir.Syntax (Module (..))
 import Aihc.Native
@@ -47,6 +47,7 @@ import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newEmptyMVar, new
 import Control.Exception (SomeException, throwIO, try)
 import Control.Monad (forM)
 import Data.Foldable (traverse_)
+import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, mapMaybe)
@@ -115,8 +116,8 @@ runtimeSources target = do
 -- @extraCArguments@ joins the arguments of every C source, so a caller can
 -- instrument the runtime or resize its semispace. The Lir units go through
 -- the Lir backend of the target and take no C arguments, but the arguments
--- of a profile build, 'heapErasCArguments', also give the Lir units their
--- era word. See 'heapErasRuntimeUnit'. A caller links the
+-- of a build with an additional word in each object, 'heapWordCArguments',
+-- also select it in the Lir units. See 'heapWordRuntimeUnit'. A caller links the
 -- finished archive and stays independent of which units are C and which are
 -- Lir. Place the archive after the objects that reference it: a linker takes
 -- only the members that resolve a symbol it has already seen.
@@ -145,8 +146,8 @@ buildRuntimeArchive target extraCArguments directory = do
     let name = "runtime-lir-" <> show index
         object = directory </> name <> ".o"
     loaded <- either (ioError . userError . renderLoadError) pure =<< loadModule source
-    let heapEras = all (`elem` extraCArguments) heapErasCArguments
-        lirModule = if heapEras then heapErasRuntimeUnit loaded else loaded
+    let given word = all (`elem` extraCArguments) (heapWordCArguments word)
+        lirModule = maybe loaded (`heapWordRuntimeUnit` loaded) (List.find given [CheckedCountWord, CountWord, EraWord])
     if lirModuleDefinesCode lirModule
       then compileLirObject False target name lirModule directory object >> pure (Just object)
       else pure Nothing

@@ -82,7 +82,7 @@ import Aihc.Grin.Analysis (freeExprVars)
 import Aihc.Grin.Cps (ContinuationFrameKind (..), continuationFrameKindCode)
 import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, nodeWords)
 import Aihc.Grin.Primitive (uncheckedByteArrayPrimitive, uncheckedByteArrayWords)
-import Aihc.Grin.RefCount (dropPrimitive, dupPrimitive, framePrimitive, openPrimitive)
+import Aihc.Grin.RefCount (dropPrimitive, dupPrimitive, framePrimitive, openPrimitive, openSeparator)
 import Aihc.Grin.Srt
 import Aihc.Grin.Syntax
 import Aihc.Lir.Inline (mergeTailCallees)
@@ -4702,6 +4702,33 @@ extendForeignResult foreignTy (Typed operand actual) =
 
 -- Primitives
 
+-- | Leave the current block for one whose entry means the bounds check
+-- passed. The other successor reports the failure and never returns.
+boundsCheck :: Operand -> Text -> Text -> LowerM ()
+boundsCheck invalid failure message = do
+  failed <- freshLabel "out_of_bounds"
+  inside <- freshLabel "inside"
+  terminate (Branch invalid (Target failed []) (Target inside []))
+  beginColdBlock failed []
+  _ <- callRuntime failure [] [] []
+  terminate (Trap message)
+  beginBlock inside []
+
+-- | The slot of element @index@ of a boxed array. As in GHC, the index
+-- is unchecked unless the bounds checks are on; then a negative index
+-- is a huge unsigned one, thus one comparison rejects both it and an
+-- index at or beyond the length.
+boxedArrayElement :: FunctionCtx -> ValueEnv -> GrinValue -> GrinValue -> LowerM Operand
+boxedArrayElement ctx env array index = do
+  base <- pointerValue ctx env array
+  offset <- materialize ctx env index >>= coerce I64
+  when (lowerCheckPrimBounds (envOptions (ctxEnv ctx))) $ do
+    count <- emitValue "count" I64 (Load I64 (heapAddress base arrayLengthOffset) (byteAlignment 8))
+    invalid <- emitValue "invalid" I1 (Compare GeU I64 offset (typedOperand count))
+    boundsCheck (typedOperand invalid) "aihc_array_bounds_fail" "boxed-array index is out of bounds"
+  scaled <- emitValue "offset" I64 (Binary Mul I64 offset (OperandLiteral (LitInt 8)))
+  typedOperand <$> emitValue "slot" Ptr (PtrAdd base (typedOperand scaled))
+
 -- | A primitive, and the count operations that its use of the references
 -- needs. A primitive borrows its arguments, except the ones that
 -- 'Aihc.Grin.RefCount.primitiveConsumes' names, and the code owns its results.
@@ -4736,21 +4763,13 @@ compilePrimitive ctx env vars runtimeRep name arguments = do
       env' <- plain
       dropReference old
       pure env'
-    arraySlot array index = do
-      base <- pointer array
-      offset <- word index
-      scaled <- emitValue "offset" I64 (Binary Shl I64 offset (OperandLiteral (LitInt 3)))
-      typedOperand <$> emitValue "slot" Ptr (PtrAdd base (typedOperand scaled))
     compileCounted
       | name == dupPrimitive = mapM_ (\value -> pointer value >>= dupReference) arguments >> pure env
       | name == dropPrimitive = mapM_ (\value -> pointer value >>= dropReference) arguments >> pure env
       | name == framePrimitive = pure env
       | name == openPrimitive,
         object : fields <- arguments = do
-          let isField value = case value of
-                GrinLitValue {} -> False
-                _ -> True
-              (used, rest) = span isField fields
+          let (used, rest) = span (/= openSeparator) fields
           objectOperand <- pointer object
           usedOperands <- mapM pointer used
           unusedOperands <- mapM pointer (drop 1 rest)
@@ -4761,7 +4780,7 @@ compilePrimitive ctx env vars runtimeRep name arguments = do
           replaces (pointer reference >>= \base -> emitValue "old" I64 (LoadDependent I64 (heapAddress base mutVarContentsOffset)))
       | name `elem` arrayStorePrimitives,
         [array, index, _] <- arguments =
-          replaces (arraySlot array index >>= \slot -> emitValue "old" I64 (LoadDependent I64 (heapAddress slot arrayElementsOffset)))
+          replaces (boxedArrayElement ctx env array index >>= \slot -> emitValue "old" I64 (LoadDependent I64 (heapAddress slot arrayElementsOffset)))
       | name == "casMutVar#", [_, expected, replacement] <- arguments = finishSwap expected replacement
       | name `elem` arrayCasPrimitives, [_, _, expected, replacement] <- arguments = finishSwap expected replacement
       | name == "tryPutMVar#",
@@ -5468,29 +5487,7 @@ compilePlainPrimitive ctx env vars runtimeRep name arguments =
       flag <- emitValue "full" I8 (LoadAtomic Acquire I8 (heapAddress base mvarFullOffset))
       emitValue "full" I64 (Convert ZExt I8 (typedOperand flag) I64)
     checkPrimBounds = lowerCheckPrimBounds (envOptions (ctxEnv ctx))
-    -- Leave the current block for one whose entry means the bounds check
-    -- passed. The other successor reports the failure and never returns.
-    boundsCheck invalid failure message = do
-      failed <- freshLabel "out_of_bounds"
-      inside <- freshLabel "inside"
-      terminate (Branch invalid (Target failed []) (Target inside []))
-      beginColdBlock failed []
-      _ <- callRuntime failure [] [] []
-      terminate (Trap message)
-      beginBlock inside []
-    -- The slot of element @index@ of a boxed array. As in GHC, the index
-    -- is unchecked unless the bounds checks are on; then a negative index
-    -- is a huge unsigned one, thus one comparison rejects both it and an
-    -- index at or beyond the length.
-    arrayElement array index = do
-      base <- pointerValue ctx env array
-      offset <- word index
-      when checkPrimBounds $ do
-        count <- emitValue "count" I64 (Load I64 (heapAddress base arrayLengthOffset) (byteAlignment 8))
-        invalid <- emitValue "invalid" I1 (Compare GeU I64 offset (typedOperand count))
-        boundsCheck (typedOperand invalid) "aihc_array_bounds_fail" "boxed-array index is out of bounds"
-      scaled <- emitValue "offset" I64 (Binary Mul I64 offset (OperandLiteral (LitInt 8)))
-      typedOperand <$> emitValue "slot" Ptr (PtrAdd base (typedOperand scaled))
+    arrayElement = boxedArrayElement ctx env
     -- The address of an element of a byte array. An element index counts
     -- elements of the width of @ty@, so it scales by that width; a byte
     -- offset is used as it is. As in GHC, neither is checked unless the
