@@ -54,6 +54,6 @@ modules:
       ]
 expression: result
 output: |
-  (: True (: True (: True (: True (: True [])))))
+  : True (: True (: True (: True (: True []))))
 status: pass
 reason: a derived Generic instance of a datatype with many constructors does not evaluate a lazy field, and gives each constructor its path in the sum
