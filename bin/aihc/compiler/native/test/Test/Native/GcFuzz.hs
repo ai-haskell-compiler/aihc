@@ -41,7 +41,7 @@ import Data.Either (fromRight)
 import Data.Functor ((<&>))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.String (fromString)
@@ -886,8 +886,13 @@ data Model = Model
     -- a thunk, which this model learns only from the report. The raise
     -- then updates the claimed thunk, and a later collection removes it,
     -- so the driver has no object for its name. The generator thus does
-    -- not name these thunks.
+    -- not name these thunks, and 'liveness' does not follow them. The
+    -- replay learns of each claim before the raise, so its set is empty.
     mUnwound :: Set Id,
+    -- | The thunks that only a 'possiblePause' claimed. In the run, such a
+    -- thunk can be without a claim. The replay learns of each collection,
+    -- so its set is empty.
+    mPossiblyClaimed :: Set Id,
     mStaticThunks :: [StaticThunk],
     mStaticThunkSrts :: [Maybe Int],
     mStaticNodes :: [[Value]],
@@ -959,6 +964,7 @@ emptyModel =
       mProcessed = Set.empty,
       mEntered = Set.empty,
       mUnwound = Set.empty,
+      mPossiblyClaimed = Set.empty,
       mStaticThunks = replicate staticThunkCount SThunk,
       mStaticThunkSrts = replicate staticThunkCount Nothing,
       mStaticNodes = replicate staticNodeCount (replicate staticNodeFields VNull),
@@ -1319,7 +1325,7 @@ applyCommand command model = case command of
     Just promotion ->
       let stored = model {mGlobals = setAt index (VHeap identity) (mGlobals model), mPromoted = Set.union (pSeen promotion) (mPromoted model)}
        in if pCollects promotion
-            then pause stored
+            then possiblePause stored
             else stored {mAges = foldr (`Map.insert` 2) (mAges model) (Set.toList (pReached promotion))}
   CPush fid spec -> pushFrame fid spec model
   CEnter fid value -> case Map.lookup fid (mFrames model) of
@@ -1402,7 +1408,19 @@ runningTop model = thTop (threadOf (mRunning model) model)
 -- frame. A thunk that is claimed stays as it is. A collection is a pause of
 -- the running thread, because the other threads paused when they stopped.
 pause :: Model -> Model
-pause model = go (runningTop model) model
+pause model = (claimEvaluations model) {mPossiblyClaimed = Set.empty}
+
+-- | A pause that the generator expects, but that the run can leave out: a
+-- promotion does not collect when a reservation already made the object
+-- global.
+possiblePause :: Model -> Model
+possiblePause model = after {mPossiblyClaimed = mPossiblyClaimed model <> claimed}
+  where
+    after = claimEvaluations model
+    claimed = Set.fromList [thunk | (thunk, Object KThunk _ _ _ (Just _)) <- Map.toList (mHeap after), Just (Object KThunk _ _ _ Nothing) <- [Map.lookup thunk (mHeap model)]]
+
+claimEvaluations :: Model -> Model
+claimEvaluations model = go (runningTop model) model
   where
     running = mRunning model
     go Nothing current = current
@@ -1524,8 +1542,8 @@ continueInto thread fid value model = case enteredFrame fid model of
           updated = after {mHeap = Map.insert thunk (Ind result) (mHeap after), mBlackholes = Map.delete thunk (mBlackholes after)}
        in foldl' (\m waiter -> wakeWithResult waiter result m) updated waiters
 
--- | Whether a copy of the value reaches an unclaimed thunk that a live
--- update frame names.
+-- | Whether a copy of the value reaches a thunk that a live update frame
+-- names and that can be without a claim.
 reachesEvaluation :: Model -> Value -> Bool
 reachesEvaluation current result = case untagValue result of
   VHeap identity
@@ -1537,7 +1555,8 @@ reachesEvaluation current result = case untagValue result of
     evaluated =
       [ thunk
       | Frame {fKind = FUpdate, fFields = [VHeap thunk]} <- Map.elems (mFrames current),
-        Just (Object KThunk _ _ _ Nothing) <- [Map.lookup thunk (mHeap current)]
+        Just (Object KThunk _ _ _ owner) <- [Map.lookup thunk (mHeap current)],
+        isNothing owner || Set.member thunk (mPossiblyClaimed current)
       ]
 
 -- | Give a woken waiter its continuation and put its thread on the run
@@ -1684,7 +1703,9 @@ data Item = IHeap Id | IFrame Fid | IStatic Int | ISrt Int
 --
 -- The collector can delete the free variables of a claimed thunk, so what
 -- only they reach is not certainly live. This liveness leaves them out.
--- 'possibleLiveness' keeps them, for the objects that can survive.
+-- 'possibleLiveness' keeps them, for the objects that can survive. In the
+-- same way, a raise can have replaced a thunk in 'mUnwound', and then the
+-- free variables and the table of the thunk are gone.
 liveness :: Model -> Live
 liveness = livenessFrom False False []
 
@@ -1748,9 +1769,14 @@ livenessFrom stacksAreRoots claimedFields extraRoots model = go initial (Live Se
       IHeap identity
         | Set.member identity (liveHeap live) || Set.member identity (liveInds live) -> go rest live seenSrts
         | otherwise -> case Map.lookup identity (mHeap model) of
+            Just object
+              | not claimedFields, Set.member identity (mUnwound model) -> go rest (keep object) seenSrts
             Just (Ind target) -> go (fromValue target <> rest) live {liveInds = Set.insert identity (liveInds live)} seenSrts
             Just object -> go (concatMap fromValue (children identity object) <> fromSrt (objectSrt object) <> rest) live {liveHeap = Set.insert identity (liveHeap live)} seenSrts
             Nothing -> error ("live object " <> show identity <> " is not in the model")
+        where
+          keep Ind {} = live {liveInds = Set.insert identity (liveInds live)}
+          keep _ = live {liveHeap = Set.insert identity (liveHeap live)}
       IFrame fid
         | Set.member fid (liveFrames live) -> go rest live seenSrts
         | otherwise -> case Map.lookup fid (mFrames model) of
@@ -2059,7 +2085,7 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
       where
         step before =
           let after = applyCommand command before
-           in if mFailed after && not (mFailed before) then error ("command " <> show index <> " fails its precondition: " <> renderCommand command) else after
+           in if mFailed after && not (mFailed before) then error ("command " <> show index <> " fails its precondition: " <> renderCommand command) else after {mUnwound = Set.empty, mPossiblyClaimed = Set.empty}
     collects _ (CReserve _) = True
     collects model command = mustCollect model command || freezesRaise model command || mayCollect model command
     -- A raise that updates a claimed thunk allocates the raise closure. A
