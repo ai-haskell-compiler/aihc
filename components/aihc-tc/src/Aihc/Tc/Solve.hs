@@ -34,13 +34,12 @@ import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Dict (DictResult (..), reportUnsolvedDict, solveDict, solveDictWithGivens, splitTypeable)
 import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality)
 import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
-import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveFunDeps, superClassEqualities)
+import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveEntailedEquality, improveFunDeps, improveSuperClassEqualities, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyInertSet)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
 import Aihc.Tc.Solve.Worklist
 import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, Unique, isUnknownConstraint, sameType, tvName, typeMentionsMeta)
-import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, unless, when)
 import Data.List (nub, partition)
@@ -78,10 +77,8 @@ solveWithImpls wanteds impls = do
   if null (srImplications result)
     then pure result
     else do
-      before <- metaSolutionCount
-      remaining <- defaultEqualities (srImplications result)
-      after <- metaSolutionCount
-      if after /= before
+      (remaining, progress) <- withMetaProgress (defaultEqualities (srImplications result))
+      if progress
         then solveWithImpls (srResidual result <> inertDicts (srInerts result)) remaining
         else
           pure
@@ -97,11 +94,9 @@ solveWithImpls wanteds impls = do
 -- an escape, and 'solveImplication' reports it.
 defaultEqualities :: [Implication] -> TcM [Implication]
 defaultEqualities impls = do
-  before <- metaSolutionCount
-  retried <- withoutUntouchables (mapM solveImplication impls)
-  after <- metaSolutionCount
+  (retried, progress) <- withMetaProgress (withoutUntouchables (mapM solveImplication impls))
   let remaining = filter ((/= Solved) . implStatus) retried
-  if after /= before && not (null remaining)
+  if progress && not (null remaining)
     then defaultEqualities remaining
     else pure remaining
 
@@ -161,11 +156,9 @@ keepImplication impl inerts
 -- the loop continues.
 finish :: [Ct] -> InertSet -> TcM SolveResult
 finish stuck inerts = do
-  before <- metaSolutionCount
-  retried <- mapM solveImplication (inertImplications inerts)
-  after <- metaSolutionCount
+  (retried, progress) <- withMetaProgress (mapM solveImplication (inertImplications inerts))
   let remaining = foldr keepImplication inerts {inertImplications = []} retried
-  if after /= before
+  if progress
     then solveLoop (foldr addEq emptyWorkList stuck) remaining
     else
       pure
@@ -195,47 +188,10 @@ improveDictionaries inerts = do
   improved <-
     if improvedFunDeps
       then pure True
-      else improveSuperClassEqualities (inertDicts inerts)
+      else improveSuperClassEqualities givens (inertDicts inerts)
   if improved
     then solveLoop (foldr addDict emptyWorkList (inertDicts inerts)) inerts {inertDicts = []}
     else drained inerts
-
--- | A wanted class constraint entails the equality superclasses of its
--- class, so each of them must hold too. Unifying the two sides of one can
--- solve a meta variable that no instance and no functional dependency
--- determines, as GHC does with the superclasses of a wanted. The class
--- @is ~ '[i] => HasSingleIndex is i@ is an example: a wanted
--- @HasSingleIndex '[x] t0@ entails @'[x] ~ '[t0]@, which gives @t0 := x@.
--- The equalities are for improvement only and carry no evidence. A side
--- that does not unify leaves every meta variable as it was.
-improveSuperClassEqualities :: [Ct] -> TcM Bool
-improveSuperClassEqualities dictionaries = do
-  entailed <- superClassEqualities dictionaries
-  or <$> mapM improveEntailedEquality entailed
-
--- | Unify the two sides of an equality that a wanted entails. The equality
--- carries no evidence. A side that does not unify leaves every meta
--- variable as it was.
-improveEntailedEquality :: Pred -> TcM Bool
-improveEntailedEquality predicate =
-  case predicate of
-    EqPred left right -> do
-      left' <- zonkType left
-      right' <- zonkType right
-      if sameType left' right' || not (typeMentionsMeta left' || typeMentionsMeta right')
-        then pure False
-        else do
-          saved <- getTcState
-          result <- unifyTypes left' right'
-          case result of
-            Right () -> do
-              left'' <- zonkType left'
-              right'' <- zonkType right'
-              pure (left'' /= left' || right'' /= right')
-            Left _ -> do
-              putTcState saved
-              pure False
-    _ -> pure False
 
 -- | No work is left. An equality that waits on a type family application
 -- gets another attempt when a solved meta variable changed it. Failing
@@ -659,7 +615,7 @@ improveImplicationWanteds givenPredicates constraints = do
   improved <-
     if improvedFunDeps
       then pure True
-      else improveSuperClassEqualities constraints
+      else improveSuperClassEqualities givenPredicates constraints
   when improved (improveImplicationWanteds givenPredicates constraints)
 
 -- | Retry equalities after argument constraints solve meta variables.
@@ -771,10 +727,14 @@ solveWantedWithGivens skolems givenPredicates givenEqualities ct = case ctPred c
         case parts of
           Just wanteds -> concat <$> mapM (solveWantedWithGivens skolems givenPredicates givenEqualities) wanteds
           Nothing -> deferOrReport skolems givenPredicates stuck
-  quantified@QuantifiedPred {} -> do
-    kinds <- getKinds
-    let rewrittenGivens = map (rewritePred kinds givenEqualities) givenPredicates
-    result <- solveDictWithGivens rewrittenGivens (ct {ctPred = rewritePred kinds givenEqualities quantified})
+  QuantifiedPred {} -> do
+    -- The givens stay as the source writes them. The evidence of a given
+    -- names its predicate, and the desugarer binds the dictionary of the
+    -- given by that predicate. With the givens @e ~ F s@ and @forall a. C e
+    -- a@, the evidence must name @forall a. C e a@, not @forall a. C (F s)
+    -- a@. The dictionary solver uses the given equalities and casts the
+    -- evidence.
+    result <- solveDictWithGivens givenPredicates ct
     case result of
       DictSolved -> pure []
       DictStuck stuck -> deferOrReport skolems givenPredicates stuck

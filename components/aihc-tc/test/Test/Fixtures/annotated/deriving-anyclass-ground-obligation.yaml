@@ -1,7 +1,15 @@
 annotated:
 - |-
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, KindSignatures, StandaloneKindSignatures #-}
+  module GHC.TypeLits where
+  import GHC.Types (Symbol)
+  import GHC.Types (Constraint)
+  class KnownSymbol (n :: Symbol)
+  └─ class methods:
+- |-
   {-# LANGUAGE DeriveAnyClass, DefaultSignatures, FlexibleInstances, FunctionalDependencies, UndecidableInstances, TypeFamilies, DataKinds, KindSignatures #-}
   module Test where
+  import GHC.TypeLits (KnownSymbol (..))
   import GHC.Types (Symbol)
   data Bool = True
        │      └─ type: Bool
@@ -12,8 +20,6 @@ annotated:
   data Yes = Yes
        │     └─ type: Yes
        └─ type: Type
-  class KnownSymbol (n :: Symbol)
-  └─ class methods:
   class Named a
   └─ class methods:
   instance KnownSymbol n => Named (Meta n)
@@ -55,13 +61,19 @@ extensions: [DeriveAnyClass, DefaultSignatures, FlexibleInstances, FunctionalDep
 reason: DeriveAnyClass infers an empty context when only the full solver can solve an obligation without type variables
 modules:
 - |
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, KindSignatures, StandaloneKindSignatures #-}
+  module GHC.TypeLits where
+  import GHC.Types (Symbol)
+  import GHC.Types (Constraint)
+  class KnownSymbol (n :: Symbol)
+- |
   {-# LANGUAGE DeriveAnyClass, DefaultSignatures, FlexibleInstances, FunctionalDependencies, UndecidableInstances, TypeFamilies, DataKinds, KindSignatures #-}
   module Test where
+  import GHC.TypeLits (KnownSymbol (..))
   import GHC.Types (Symbol)
   data Bool = True
   data Meta (name :: Symbol) = Meta
   data Yes = Yes
-  class KnownSymbol (n :: Symbol)
   class Named a
   instance KnownSymbol n => Named (Meta n)
   class Answer a r | a -> r

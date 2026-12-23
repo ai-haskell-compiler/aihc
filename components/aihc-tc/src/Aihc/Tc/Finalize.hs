@@ -19,6 +19,7 @@ import Aihc.Tc.Annotations
     TcClassMethodAnnotation (..),
     TcCoercedInstance (..),
     TcCoercedMethod (..),
+    TcMethodCast (..),
     TcDerivingContext (..),
     TcDerivingPlan (..),
     TcDerivingStrategy (..),
@@ -655,13 +656,19 @@ firstMetaInstanceAnnotation ann =
         ++ [firstMetaCoerced body | Just body <- [tcInstanceCoerced ann]]
     )
 
+firstMetaMethodCast :: TcMethodCast -> Maybe Unique
+firstMetaMethodCast cast =
+  case cast of
+    TcMethodProof proof -> firstMetaCoercion proof
+    TcMethodCoercible source target -> firstMetaType source <|> firstMetaType target
+
 firstMetaCoerced :: TcCoercedInstance -> Maybe Unique
 firstMetaCoerced body =
   firstJusts
     ( map firstMetaType (tcCoercedHeadTypes body <> tcCoercedFieldTypes body)
         ++ [firstMetaEvTerm evidence | Just evidence <- [tcCoercedEvidence body]]
         ++ [firstMetaCoercion proof | Just proof <- [tcCoercedDictionaryCast body]]
-        ++ [ firstMetaCoercion (tcCoercedMethodCoercion method)
+        ++ [ firstMetaMethodCast (tcCoercedMethodCast method)
                <|> firstJusts (map (firstMetaType . tvKind) (tcCoercedMethodTyVars method))
                <|> firstJusts (map firstMetaPred (tcCoercedMethodPredicates method))
                <|> firstJusts [firstMetaCoercion proof | Just proof <- tcCoercedMethodPredicateCasts method]

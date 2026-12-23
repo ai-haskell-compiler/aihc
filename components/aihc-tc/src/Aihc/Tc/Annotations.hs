@@ -45,6 +45,7 @@ module Aihc.Tc.Annotations
     TcAnnotated (..),
     TcCoercedInstance (..),
     TcCoercedMethod (..),
+    TcMethodCast (..),
     TcInstanceMethodAnnotation (..),
     TcModuleIdentity (..),
 
@@ -633,6 +634,19 @@ data TcCoercedInstance = TcCoercedInstance
   }
   deriving (Eq, Show)
 
+-- | How a derived method gets its type from the type of the reused method.
+data TcMethodCast
+  = -- | A proof from newtype axioms, type family equations, and congruence.
+    TcMethodProof !Coercion
+  | -- | The source type and the target type of the method. The solver
+    -- proved @Coercible source target@ with the context of the instance,
+    -- as in @deriving via n instance (Coercible (m a) (n a), C n) => C (W
+    -- m)@. The evidence of a @Coercible@ constraint has no proof term.
+    -- Thus the desugarer changes the type as it does for a use of
+    -- @coerce@.
+    TcMethodCoercible !TcType !TcType
+  deriving (Eq, Show)
+
 -- | A method cast applies after its type and dictionary arguments.
 data TcCoercedMethod = TcCoercedMethod
   { tcCoercedMethodName :: !Text,
@@ -643,7 +657,7 @@ data TcCoercedMethod = TcCoercedMethod
     -- method to the dictionary that the reused method needs, if the two
     -- types are different.
     tcCoercedMethodPredicateCasts :: ![Maybe Coercion],
-    tcCoercedMethodCoercion :: !Coercion,
+    tcCoercedMethodCast :: !TcMethodCast,
     -- | For a method without a context of its own, the type arguments of
     -- the class method selector at the reused instance. There is one
     -- argument for each quantifier of the selector type, in order. A

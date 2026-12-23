@@ -1,0 +1,34 @@
+cabal-version: 3.0
+name: user
+version: 0.1.0.0
+build-type: Simple
+
+-- The library gives the module Quoter.Number of the package quoter again,
+-- as the library of shroom gives Data.Shroom.Class.TH of shroom-class.
+library
+  reexported-modules: Quoter.Number
+  build-depends:
+    base,
+    quoter,
+
+  default-language: Haskell2010
+
+-- The sub-library does not depend on the package quoter. A splice of its
+-- module calls a function of the module that the library gives again.
+library numbers
+  exposed-modules: Numbers
+  hs-source-dirs: numbers
+  build-depends:
+    base,
+    user,
+
+  default-language: Haskell2010
+
+executable answer
+  main-is: Main.hs
+  hs-source-dirs: app
+  build-depends:
+    base,
+    numbers,
+
+  default-language: Haskell2010

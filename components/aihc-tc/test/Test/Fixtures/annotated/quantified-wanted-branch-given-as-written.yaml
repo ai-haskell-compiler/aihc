@@ -1,0 +1,61 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, KindSignatures, MultiParamTypeClasses, QuantifiedConstraints, ScopedTypeVariables, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Bool, Type)
+  class C e a where
+  └─ class methods: op ∷ ∀ e a. (C e a) ⇒ e → a → Bool
+    op :: e -> a -> Bool
+  class R s (m :: Type -> Type) where
+  └─ class methods:
+    type F s m :: Type
+         └─ type: Type → (Type → Type) → Type
+  class D a
+  └─ class methods:
+  data Step s where
+       └─ type: Type → Type
+    Step :: D a => a -> Step s
+    └─ type: ∀ s a. (D a) ⇒ a → Step s
+  newtype P m a = P (m a)
+          │       └─ type: ∀ m a. m a → P m a
+          └─ type: (Type → Type) → Type → Type
+  f :: forall s m e. (R s m, e ~ F s m, forall a. C e a) => s -> [Step s] -> P m Bool
+  f s [] = f s []
+  │ │ │    │   └─ type: [Step s]; type-args: Step s
+  │ │ │    └─ type: s → [Step s] → P m GHC.Types.Bool; type-args: s, m, F s m; evidence: given R s m, refl F s m, Λa. cast((given forall a. C e a) @a, sym (C sym (given e ~ F s m) refl a))
+  │ │ └─ type: [Step s]
+  │ └─ type: s
+  └─ type: ∀ s m e. (R s m, e ~ (F s m), ∀ a. C e a) ⇒ s → [Step s] → P m GHC.Types.Bool
+  f s (Step _ : as) = f s as
+  │ │  │    │ │ │     └─ type: s → [Step s] → P m GHC.Types.Bool; type-args: s, m, F s m; evidence: given R s m, refl F s m, Λa. cast((given forall a. C e a) @a, sym (C sym (given e ~ F s m) refl a))
+  │ │  │    │ │ └─ type: [Step s]
+  │ │  │    │ └─ type: [Step s]
+  │ │  │    └─ type: a
+  │ │  └─ type: a → Step s; type-args: s, a; evidence: given D a
+  │ └─ type: s
+  └─ type: ∀ s m e. (R s m, e ~ (F s m), ∀ a. C e a) ⇒ s → [Step s] → P m GHC.Types.Bool
+extensions:
+- GADTs
+- KindSignatures
+- MultiParamTypeClasses
+- QuantifiedConstraints
+- ScopedTypeVariables
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE GADTs, KindSignatures, MultiParamTypeClasses, QuantifiedConstraints, ScopedTypeVariables, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Bool, Type)
+  class C e a where
+    op :: e -> a -> Bool
+  class R s (m :: Type -> Type) where
+    type F s m :: Type
+  class D a
+  data Step s where
+    Step :: D a => a -> Step s
+  newtype P m a = P (m a)
+  f :: forall s m e. (R s m, e ~ F s m, forall a. C e a) => s -> [Step s] -> P m Bool
+  f s [] = f s []
+  f s (Step _ : as) = f s as
+reason: the evidence of a quantified wanted in a branch names the quantified given as the signature writes it
+status: pass

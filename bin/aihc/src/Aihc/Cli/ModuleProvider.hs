@@ -60,7 +60,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import System.FilePath ((</>))
+import System.FilePath (takeFileName, (</>))
 import System.IO.Unsafe (unsafeInterleaveIO)
 
 -- | The package and module that declare an instance.
@@ -93,6 +93,10 @@ data ResolvedModuleFacts = ResolvedModuleFacts
     -- its artifacts needs only the digest.
     resolvedModuleScope :: Exports,
     resolvedModuleScopeDigest :: !Text,
+    -- | The digest of the code that a splice runs when it uses the module:
+    -- the sources of the module and of each module below it. The name of a
+    -- store entry identifies the code of a store package.
+    resolvedModuleCodeDigest :: !Text,
     -- | Whether the module resolved. A module from the store did.
     resolvedModuleSuccess :: !Bool
   }
@@ -351,7 +355,7 @@ newModuleProvider indexOf cache locator dependencies = do
                 artifact <- either (ioError . userError . (("Invalid resolve artifact " <> path <> ": ") <>)) pure (decodeResolveArtifact bytes)
                 unless (resolveArtifactModuleName artifact == name) (ioError (userError ("Resolve artifact module name does not match " <> path)))
                 evaluate (force (resolveArtifactExports artifact))
-              pure (ResolvedModuleFacts scope (moduleScopeDigest digests) True)
+              pure (ResolvedModuleFacts scope (moduleScopeDigest digests) (T.pack (takeFileName directory)) True)
       typed key@(ModuleKey package name) = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
         source <- locate identity

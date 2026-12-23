@@ -1,0 +1,16 @@
+cabal-version: 3.0
+name: quote-new-names
+version: 0.1.0.0
+build-type: Simple
+
+-- A variable that a pattern of an expression quote binds gets a new name
+-- each time the quote runs.
+executable renamed
+  main-is: Main.hs
+  other-modules: Nest
+  hs-source-dirs: app
+  build-depends:
+    base,
+    template-haskell,
+
+  default-language: Haskell2010
