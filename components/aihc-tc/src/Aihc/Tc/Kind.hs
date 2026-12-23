@@ -1467,9 +1467,17 @@ familyKindSchemeForUse info
 -- A use whose kind arguments are the kind variables of the family is the
 -- family at its own kind, as the left side of an equation of the family.
 -- Its result kind is the result kind of the family. Another use waits
--- until a use or an equation gives the result kind of the family. A use
--- that is still open when no use makes progress takes the result kind of
--- the family as it is.
+-- until a use or an equation gives the result kind of the family.
+--
+-- When no use makes progress, a use whose kind arguments are different type
+-- variables can give the result kind: its variables stand for the variables
+-- of the family. In @type family L a (x :: a) (y :: a) s where { L a x y 'T
+-- = y; L a x y 'F = x }@, each equation has its own @a@. The first one has
+-- the result kind @a@ of the equation, and the family has the result kind
+-- @a@ of its head.
+--
+-- A use that is then still open takes the result kind of the family as it
+-- is.
 settleFamilyResultKindUses :: TcM ()
 settleFamilyResultKindUses = do
   uses <- getsDeclarations tcsFamilyResultKindUses
@@ -1480,7 +1488,36 @@ settleFamilyResultKindUses = do
     settle uses = do
       results <- mapM settleUse uses
       let remaining = [use | (use, False) <- zip uses results]
-      if length remaining == length uses then pure remaining else settle remaining
+      if length remaining < length uses
+        then settle remaining
+        else do
+          (stuck, rest) <- breakM settleRenamedUse remaining
+          case rest of
+            _ : others -> settle (stuck <> others)
+            [] -> pure remaining
+    breakM check uses =
+      case uses of
+        [] -> pure ([], [])
+        use : others -> do
+          found <- check use
+          if found
+            then pure ([], uses)
+            else do
+              (before, rest) <- breakM check others
+              pure (use : before, rest)
+    settleRenamedUse use = do
+      useResult <- zonkKind (frkuUseResult use)
+      arguments <- mapM zonkKind (frkuArguments use)
+      let variables = [tvUnique variable | TcTyVar variable <- arguments]
+          renaming = Map.fromList (zip variables (map TcTyVar (frkuVariables use)))
+      case useResult of
+        TcMetaTv _ -> pure False
+        _
+          | length variables == length arguments,
+            Map.size renaming == length arguments -> do
+              unifyKinds (TcMetaTv (frkuFamilyResult use)) (applySubst renaming useResult)
+              pure True
+          | otherwise -> pure False
     settleUse use = do
       familyResult <- zonkKind (TcMetaTv (frkuFamilyResult use))
       arguments <- mapM zonkKind (frkuArguments use)

@@ -1,0 +1,14 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE PolyKinds, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data P (f :: Type -> Type) (x :: f b) = P
+  p :: P f x -> ()
+  p _ = ()
+  q :: ()
+  q = p P
+expected: ''
+status: pass
+reason: The variables f and x of q are ambiguous and get the default Any. The kind of x is Any applied to b, and it gives the kind argument b of P.

@@ -1,14 +1,16 @@
-extensions: [DataKinds, GADTs, PolyKinds, RankNTypes, TypeApplications, TypeFamilies]
+extensions: [DataKinds, GADTs, PolyKinds, RankNTypes, ScopedTypeVariables, TypeApplications, TypeFamilies]
 modules:
 - |
-  {-# LANGUAGE DataKinds, GADTs, PolyKinds, RankNTypes, TypeApplications, TypeFamilies #-}
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, RankNTypes, ScopedTypeVariables, TypeApplications, TypeFamilies #-}
   module Test where
   import GHC.Types (Type)
-  data Atom d k = Atom
-  type family Interpret (t :: Atom d k) (x :: d) :: k
-  data Field (t :: Atom d Type) (x :: d) where
+  data Atom d k where { Kon :: k -> Atom d k }
+  data LoT k where { LoT0 :: LoT Type }
+  type family Interpret (t :: Atom d k) (x :: LoT d) :: k where
+    Interpret ('Kon t) x = t
+  data Field (t :: Atom d Type) (x :: LoT d) where
     Field :: { unField :: Interpret t x } -> Field t x
-  f :: forall d (t :: Atom d Type) (x :: d). Field t x -> Interpret t x
+  f :: forall d (t :: Atom d Type) (x :: LoT d). Field t x -> Interpret t x
   f y = unField @t y
 typechecks: [true]
 status: pass
