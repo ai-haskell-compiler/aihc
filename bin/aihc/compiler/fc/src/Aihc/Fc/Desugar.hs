@@ -304,13 +304,17 @@ factIndex kinds primPackage interface =
 data DesugarFacts = DesugarFacts
   { desugarFactsLocal :: FactIndex,
     desugarFactsModules :: Map.Map (Text, PackageId) FactIndex,
-    desugarFactsExtra :: FactIndex
+    desugarFactsExtra :: FactIndex,
+    -- | The instances that the unit can see. An equation or an instance of a
+    -- family can be in each module. Thus a search for them reads these tables,
+    -- and not the tables of each module.
+    desugarFactsInstances :: [FactIndex]
   }
 
 -- | The facts of one interface. Each lookup reads that interface.
 singleDesugarFacts :: TcKinds -> PackageId -> TcInterface -> DesugarFacts
 singleDesugarFacts kinds primPackage interface =
-  DesugarFacts (factIndex kinds primPackage interface) Map.empty (factIndex kinds primPackage emptyTcInterface)
+  DesugarFacts (factIndex kinds primPackage interface) Map.empty (factIndex kinds primPackage emptyTcInterface) []
 
 -- | Find a fact: in the unit, then in the module of the origin, then in
 -- the extra facts.
@@ -345,7 +349,7 @@ factsFamilyEquations facts family =
   Map.elems
     ( Map.fromList
         [ (typeFamilyAxiomKey info, info)
-        | index <- desugarFactsLocal facts : desugarFactsExtra facts : Map.elems (desugarFactsModules facts),
+        | index <- desugarFactsLocal facts : desugarFactsExtra facts : desugarFactsInstances facts,
           info <- Map.findWithDefault [] family (ixFamilyEquations index)
         ]
     )
@@ -465,7 +469,7 @@ desugarFromInterface config moduleBindings facts checked = do
       typeFamilyInstances = ixTypeFamilyInstances local
       localBindings = localBindingMap moduleBindings
       bindings key = Map.lookup key localBindings <|> factsBinding facts key
-      valueFacts = ValueFacts (ixValues local) (Map.map ixValues (desugarFactsModules facts)) (ixValues (desugarFactsExtra facts))
+      valueFacts = ValueFacts (ixValues local) (LazyMap.map ixValues (desugarFactsModules facts)) (ixValues (desugarFactsExtra facts)) (map ixValues (desugarFactsInstances facts))
   typeDecls <-
     concat
       <$> mapM

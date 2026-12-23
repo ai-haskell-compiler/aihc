@@ -273,12 +273,14 @@ data PreparedValueInterface = PreparedValueInterface
 data ValueFacts = ValueFacts
   { valueFactsLocal :: PreparedValueInterface,
     valueFactsModules :: Map (Text, PackageId) PreparedValueInterface,
-    valueFactsExtra :: PreparedValueInterface
+    valueFactsExtra :: PreparedValueInterface,
+    -- | The instances that the unit can see.
+    valueFactsInstances :: [PreparedValueInterface]
   }
 
 -- | The facts of one interface. Each lookup reads that interface.
 singleValueFacts :: PreparedValueInterface -> ValueFacts
-singleValueFacts prepared = ValueFacts prepared Map.empty (prepareValueInterface emptyTcInterface)
+singleValueFacts prepared = ValueFacts prepared Map.empty (prepareValueInterface emptyTcInterface) []
 
 factOf :: (Ord key) => (PreparedValueInterface -> Map key value) -> Maybe (PackageId, Text) -> key -> ValueFacts -> Maybe value
 factOf select origin key facts =
@@ -317,12 +319,12 @@ foreignImportOf :: Entity -> ValueFacts -> Maybe TcForeignImportInfo
 foreignImportOf key = factOf preparedForeignImports (entityOrigin key) key
 
 -- | The instances of a data family. An instance can be in each module,
--- so the lookup reads the facts of all modules.
+-- so the lookup reads the tables of all visible instances.
 familyInstancesOf :: (PackageId, Text, Text) -> ValueFacts -> [DataFamilyInstanceInfo]
 familyInstancesOf key facts =
   List.nubBy
     (\left right -> dfiiAxiomName left == dfiiAxiomName right && dfiiRepresentationTyCon left == dfiiRepresentationTyCon right)
-    (concatMap (Map.findWithDefault [] key . preparedFamilyInstances) (valueFactsLocal facts : Map.elems (valueFactsModules facts) <> [valueFactsExtra facts]))
+    (concatMap (Map.findWithDefault [] key . preparedFamilyInstances) (valueFactsLocal facts : valueFactsInstances facts <> [valueFactsExtra facts]))
 
 tagDataTypeOf :: (PackageId, Text, Text) -> ValueFacts -> Maybe DataTypeInfo
 tagDataTypeOf key@(package, moduleName', _) = factOf preparedTagDataTypes (Just (package, moduleName')) key
