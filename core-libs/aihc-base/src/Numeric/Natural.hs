@@ -1,19 +1,8 @@
--- | The 'Natural' type and its safe subtraction.
+-- | This module re-exports "GHC.Internal.Numeric.Natural". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module Numeric.Natural
-  ( Natural,
-    minusNaturalMaybe,
+  ( module GHC.Internal.Numeric.Natural,
   )
 where
 
-import GHC.Internal.Base (Maybe (..))
-import GHC.Internal.Classes (Ord (..))
-import GHC.Internal.Data.Bool (Bool (..))
-import GHC.Internal.Num (Num (..))
-import GHC.Num.Natural (Natural)
-
--- | Subtraction that reports an underflow instead of throwing one.
-minusNaturalMaybe :: Natural -> Natural -> Maybe Natural
-minusNaturalMaybe left right =
-  case left < right of
-    True -> Nothing
-    False -> Just (left - right)
+import GHC.Internal.Numeric.Natural

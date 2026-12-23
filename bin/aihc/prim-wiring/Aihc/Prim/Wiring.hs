@@ -351,7 +351,7 @@ coreStockClasses prim =
     coreClass "GHC.Generics" "Generic",
     coreClass "GHC.Generics" "Generic1",
     coreClass "Data.Data" "Data",
-    coreClass "GHC.Ix" "Ix"
+    coreClass "GHC.Internal.Ix" "Ix"
   ]
   where
     primClass = StockClassLocation (Just prim)

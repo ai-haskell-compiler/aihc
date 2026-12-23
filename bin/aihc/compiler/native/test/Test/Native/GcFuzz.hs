@@ -95,6 +95,7 @@ tests =
           testCase "keeps what a frame names when a pop passes the frame in a cycle" (checkScript getDriver passedFrameScript),
           testCase "promotes gen1 at a bridge collection with several capabilities" (checkScript getDriver bridgeGen1Script),
           testCase "copies a young thunk into the value of a global thunk without a collection" (checkScript getDriver globalUpdateScript),
+          testCase "updates a claimed thunk with an exception that names a passed evaluation" (checkScript getDriver passedRaiseScript),
           testCase "drops the stable name of a thunk that raised when its raise closure dies" (checkScript getDriver deadRaiseStableScript),
           testCase "scans the frames below a raise that collects" (checkScript getDriver raiseCollectionFramesScript),
           testCase "promotes a thunk that a raise updated" (checkScript getDriver raisedPromotionScript),
@@ -428,6 +429,33 @@ globalUpdateScript =
     CReserve 2,
     CNew 3 KThunk [] Nothing,
     CEnter 3 (Just (VHeap 3)),
+    CCollect
+  ]
+
+-- | Two collections claim thunk 2 and move it into gen2. The evaluation of
+-- thunk 2 then evaluates the young thunk 3, which raises itself, as
+-- @let e = throw e@ does. The raise first passes the update frame of thunk
+-- 3, so that evaluation has ended. It then updates thunk 2 with an
+-- exception that names thunk 3, and this store copies thunk 3 into gen2.
+passedRaiseScript :: [Command]
+passedRaiseScript =
+  [ CMachine 0 2 128 0,
+    CCapabilities 2,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 4,
+    CNew 2 KThunk [] Nothing,
+    CNew 4 KClosure [] Nothing,
+    CRoot 0 (VHeap 2),
+    CPush 2 (FSCatch Nothing (VHeap 4)),
+    CPush 3 (FSUpdate 2),
+    CCollect,
+    CCollect,
+    CReserve 8,
+    CNew 3 KThunk [] Nothing,
+    CRoot 1 (VHeap 3),
+    CPush 4 (FSUpdate 3),
+    CRaise (VHeap 3),
     CCollect
   ]
 
@@ -1590,7 +1618,10 @@ raise thread exception = go
           Just parent -> popAbove thread parent model
           Nothing -> model {mFailed = True}
         FUpdate -> case (fFields frame, fParent frame) of
-          ([VHeap thunk], Just parent) -> go parent (abandon thunk model)
+          -- The raise pops the frame before it updates the thunk. An
+          -- evaluation that the raise passed has ended, so its thunk is a
+          -- usual thunk again, and the exception can name it.
+          ([VHeap thunk], Just parent) -> go parent (abandon thunk (popAbove thread parent model))
           _ -> model {mFailed = True}
         FStop -> model {mFailed = True}
         _ -> maybe model {mFailed = True} (`go` model) (fParent frame)

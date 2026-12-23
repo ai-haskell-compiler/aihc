@@ -4233,10 +4233,10 @@ const AihcResume *aihc_await_io(AihcCapability *capability,
 }
 
 /* The header of a thunk that is not in the state Claiming. The object lock
-   does not exclude that state: a collection without a stop claims at its end
-   under the heap lock. The claiming worker does two stores and takes no lock
-   between them, so the wait is short, and the caller can hold the object
-   lock. */
+   does not exclude that state: the entry of an AP_STACK thunk claims without
+   a lock. See aihc_ap_stack_enter. The claiming worker does two stores and
+   takes no lock between them, so the wait is short, and the caller can hold the
+   object lock. */
 static AihcSlot aihc_thunk_settled_header(const AihcValue *thunk) {
   unsigned spins = 0;
   for (;;) {
