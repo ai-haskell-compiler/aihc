@@ -8355,7 +8355,13 @@ checkedDataConInfo strictData origin@(originPackage, originModule) sourceForm ga
       if length sourceFields /= length argumentTypes
         then abortTc ("constructor metadata arity disagrees with checked type for " <> T.unpack constructorName)
         else do
-          let (universalTyVars, existentialTyVars) = partition (`typeMentionsTyVar` resultType) tyVars
+          -- The kind of a variable of the result type can be a kind
+          -- meta-variable that has a solution. In @newtype instance F p (a ::
+          -- j)@, the kind of @a@ is such a meta-variable, and its solution
+          -- is @j@. Thus the result type is zonked: it then names @j@, and
+          -- @j@ is a universal variable.
+          zonkedResultType <- zonkType resultType
+          let (universalTyVars, existentialTyVars) = partition (`typeMentionsTyVar` zonkedResultType) tyVars
           pure
             DataConInfo
               { dciName = constructorName,
