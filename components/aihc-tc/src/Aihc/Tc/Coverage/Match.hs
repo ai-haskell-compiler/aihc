@@ -4,10 +4,8 @@
 -- "Aihc.Tc.Coverage.Model".
 module Aihc.Tc.Coverage.Match
   ( Clause (..),
-    Outcome (..),
     modelLimit,
     matchClause,
-    matchPatterns,
     scrutineeVar,
     patternType,
     alwaysMatches,
@@ -131,11 +129,20 @@ bindSimpleLets facts decls model = List.foldl' bind model decls
   where
     bind current decl =
       case peelDecl decl of
-        DeclValue (FunctionBind name [Match {matchPats = [], matchRhs = UnguardedRhs _ _ body Nothing}])
-          | Just entity <- resolvedBinderEntity name ->
-              let (var, current') = scrutineeVar facts body current
-               in aliasVar entity var current'
+        DeclValue (FunctionBind name [Match {matchPats = [], matchRhs = UnguardedRhs _ _ body Nothing}]) -> alias name body
+        DeclValue (PatternBind _ pat (UnguardedRhs _ _ body Nothing)) | Just name <- variable pat -> alias name body
         _ -> current
+      where
+        alias name body =
+          case resolvedBinderEntity name of
+            Just entity -> let (var, current') = scrutineeVar facts body current in aliasVar entity var current'
+            Nothing -> current
+    variable pat =
+      case pat of
+        PSourceSpan _ inner -> variable inner
+        PTc _ inner -> variable inner
+        PVar name -> Just name
+        _ -> Nothing
     peelDecl decl =
       case decl of
         DeclSourceSpan _ inner -> peelDecl inner
@@ -169,7 +176,7 @@ patternType pat =
     PStrict inner -> patternType inner
     PIrrefutable inner -> patternType inner
     PTypeSig inner _ -> patternType inner
-    PTc (PatternType annotation) inner -> patternType inner <|> Just (annotatedType annotation)
+    PTc (PatternType annotation) inner -> patternType inner <|> Just (annotatedType annotation inner)
     PTc _ inner -> patternType inner
     PVar name -> tcBinderAnnType <$> unqualifiedNameTc name
     PAs name inner -> patternType inner <|> (tcBinderAnnType <$> unqualifiedNameTc name)
@@ -183,17 +190,24 @@ patternType pat =
         LitTc ty _ -> Just ty
         _ -> Nothing
 
--- | The type of a pattern. An annotation with type arguments has the type
--- of the constructor, and the result of this type is the pattern type.
-annotatedType :: TcPatternAnnotation -> TcType
-annotatedType annotation
-  | null (tcPatTypeArgs annotation) = tcPatType annotation
-  | otherwise = resultType (tcPatType annotation)
+-- | The type of a pattern. The annotation of a constructor or of a pattern
+-- synonym can have the function type of the constructor.
+annotatedType :: TcPatternAnnotation -> Pattern -> TcType
+annotatedType annotation pat =
+  case pat of
+    PSourceSpan _ inner -> annotatedType annotation inner
+    PCon _ _ items -> resultType (length (filter isField items)) (tcPatType annotation)
+    PInfix {} -> resultType 2 (tcPatType annotation)
+    _ -> tcPatType annotation
 
-resultType :: TcType -> TcType
-resultType ty =
+-- | The result of a constructor type with this number of fields. A
+-- pattern of a simple constructor has the type of its value already.
+resultType :: Int -> TcType -> TcType
+resultType count ty =
   case ty of
-    TcFunTy _ result -> resultType result
+    TcForAllTy _ body -> resultType count body
+    TcQualTy _ body -> resultType count body
+    TcFunTy _ result | count > 0 -> resultType (count - 1) result
     _ -> ty
 
 matchPattern :: Facts -> Pattern -> Var -> Model -> Outcome
@@ -214,7 +228,7 @@ matchPattern facts pat var model =
     PTuple flavor items -> matchCon facts (tupleCon flavor (length items)) [] items var model
     PBuiltinCon (BuiltinTuple flavor arity) _ items -> matchCon facts (tupleCon flavor arity) [] (filter isField items) var model
     PUnboxedSum alternative arity inner ->
-      matchCon facts (Con (ConSum alternative) (T.pack (show (alternative + 1))) (ShapeSum arity)) [] [inner] var model
+      matchCon facts (sumCon arity alternative) [] [inner] var model
     PCon name _ items -> matchNamed name [] (filter isField items)
     PInfix left name right -> matchNamed name [] [left, right]
     PList Nothing items -> matchList items
@@ -243,7 +257,7 @@ matchPattern facts pat var model =
         PInfix left name right -> withArguments name [left, right]
         _ -> matchPattern facts inner var (known model)
       where
-        ty = annotatedType annotation
+        ty = annotatedType annotation inner
         known = typed ty
         withArguments name items =
           case namedCon facts name (Just ty) of

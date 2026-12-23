@@ -26,6 +26,7 @@ module Aihc.Tc.Coverage.Model
     Shape (..),
     LiteralKey (..),
     conOfDataCon,
+    sumCon,
     dataConstructors,
     forceVar,
     varFields,
@@ -48,7 +49,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -203,7 +204,7 @@ dataConstructors :: Facts -> TcType -> Maybe [Con]
 dataConstructors facts ty =
   case ty of
     TcTyConApp tyCon _ _
-      | Just info <- factDataType facts (declaredTyCon tyCon),
+      | Just info <- factDataType facts tyCon,
         dtiFlavor info `elem` [DataTyCon, NewtypeTyCon],
         not (null (dtiConstructors info)) || not (isPrimitive tyCon) ->
           Just (map (conOfDataCon (dtiFlavor info == NewtypeTyCon)) (dtiConstructors info))
@@ -212,11 +213,21 @@ dataConstructors facts ty =
     _ -> Nothing
   where
     isMatch = maybe False (const True)
-    declaredTyCon tyCon
-      | tyCon == kindsListTyCon (factKinds facts) = factListTyCon facts
-      | otherwise = tyCon
     -- A primitive type, such as @Int#@, has values but no constructors.
     isPrimitive tyCon = tyConPackageId tyCon == tyConPackageId (factBoolTyCon facts)
+
+-- | All constructors of a value with this type and these refused
+-- constructors. An unboxed sum has no declaration, so a refused
+-- alternative gives the number of alternatives.
+constructorsOf :: Facts -> Maybe TcType -> [Con] -> Maybe [Con]
+constructorsOf facts ty refused =
+  case [arity | Con {conShape = ShapeSum arity} <- refused] of
+    arity : _ -> Just (map (sumCon arity) [0 .. arity - 1])
+    [] -> dataConstructors facts =<< ty
+
+-- | The alternative of an unboxed sum with this number of alternatives.
+sumCon :: Int -> Int -> Con
+sumCon arity alternative = Con (ConSum alternative) "" (ShapeSum arity)
 
 -- | The constructor is the only one of its type, so its match cannot fail.
 irrefutable :: Con -> Bool
@@ -325,7 +336,7 @@ instantiateDataCon facts info arguments valueType model =
   (verdict, map (applySubst substitution) (dataConArgTypes info), renamed {modelTypes = types})
   where
     universal = case valueType of
-      Just ty -> fromMaybe Map.empty (matchTypes [canonicalList (dciResTy info)] [canonicalList ty])
+      Just ty -> fromMaybe Map.empty (matchTypes [dciResTy info] [ty])
       Nothing -> Map.empty
     variables = dciUnivTyVars info <> dciExTyVars info
     existential
@@ -349,11 +360,6 @@ instantiateDataCon facts info arguments valueType model =
       | otherwise =
           let (contextVerdict, contextTypes) = assumePredicates facts (map (applySubstPred substitution) (dciTheta info)) resultTypes
            in (resultVerdict `worst` contextVerdict, contextTypes)
-    canonicalList ty =
-      case ty of
-        TcTyConApp tyCon kindArguments arguments
-          | tyCon == factListTyCon facts -> TcTyConApp (kindsListTyCon (factKinds facts)) kindArguments arguments
-        _ -> ty
 
 -- Values that exist
 
@@ -370,7 +376,7 @@ inhabited facts fuel model var
   | any (`isSubset` varRefusedKeys info) completeSets = Impossible
   | fuel <= 0 = Possible
   | otherwise =
-      case ty >>= dataConstructors facts of
+      case constructorsOf facts ty (varRefused info) of
         Just constructors -> best (map verdictOf (filter notRefused constructors))
         Nothing
           | isNothing ty, null (varRefused info) -> Unknown
@@ -461,19 +467,19 @@ instantiateAll facts vars model =
       | otherwise =
           let ty = modelType facts model var
               notRefused con = conKey con `Set.notMember` varRefusedKeys info
-              isData con = case conShape con of
-                ShapeData {} -> True
+              isLiteral con = case conShape con of
+                ShapeLiteral _ -> True
                 _ -> False
-           in case ty >>= dataConstructors facts of
-                Just constructors | any isData (varRefused info) -> Just (filter notRefused constructors)
-                _ -> remainingSynonyms info ty
-    -- A complete set of pattern synonyms gives the examples, as the
-    -- constructors of a data type do.
-    remainingSynonyms info ty =
-      case [members | members <- refusedSets facts ty (varRefused info)] of
-        members : _ ->
-          traverse synonym [entity | ConNamed entity <- members, ConNamed entity `Set.notMember` varRefusedKeys info]
-        [] -> Nothing
-    synonym entity = do
-      info <- factPatSyn facts entity
-      pure (Con (ConNamed entity) (psiName info) (ShapePatSyn info))
+              declared
+                | all isLiteral (varRefused info) = Nothing
+                | otherwise = constructorsOf facts ty (varRefused info)
+              -- A complete set gives examples, as the constructors of a
+              -- data type do.
+              members keys = traverse (member (fromMaybe [] declared)) [entity | ConNamed entity <- keys, ConNamed entity `Set.notMember` varRefusedKeys info]
+              choices = maybe id ((:) . filter notRefused) declared (mapMaybe members (refusedSets facts ty (varRefused info)))
+           in -- As in GHC, the set with the fewest examples is the best.
+              listToMaybe (List.sortOn length choices)
+    member declared entity =
+      case factPatSyn facts entity of
+        Just info -> Just (Con (ConNamed entity) (psiName info) (ShapePatSyn info))
+        Nothing -> List.find ((== ConNamed entity) . conKey) declared

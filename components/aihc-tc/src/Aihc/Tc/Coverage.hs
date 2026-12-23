@@ -11,7 +11,7 @@
 -- outer models. Such a match does not make a model for its context.
 module Aihc.Tc.Coverage (checkModuleCoverage) where
 
-import Aihc.Tc.Annotations (TcBinderAnnotation (..), TcDictBinderAnnotation (..), TcInstanceAnnotation (..), TcInstanceMethodAnnotation (..), renderTcType)
+import Aihc.Tc.Annotations (TcDictBinderAnnotation (..), TcInstanceAnnotation (..), TcInstanceMethodAnnotation (..), renderTcType)
 import Aihc.Tc.Coverage.Match
 import Aihc.Tc.Coverage.Model
 import Aihc.Tc.Coverage.Types
@@ -36,7 +36,7 @@ import Data.Text qualified as T
 checkModuleCoverage :: Module -> TcM ()
 checkModuleCoverage modu = do
   facts <- coverageFacts
-  mapM_ report (runCheck (walk (coverageWalk facts) modu) (Context [emptyModel] Nothing) [])
+  mapM_ report (runCheck (walk (coverageWalk facts) modu {moduleDecls = mergeEquations (moduleDecls modu)}) (Context [emptyModel] Nothing) [])
   where
     report (Finding location message) =
       emitWarning (Just "incomplete-patterns") location (OtherError (T.unpack message))
@@ -68,7 +68,6 @@ coverageFacts = do
         factIsTypeFamily = \tyCon -> isJust (stateTypeFamily tyCon state),
         factPlainClass = plainClass,
         factKinds = kinds,
-        factListTyCon = tcWiringListDeclaration wiring,
         factBoolTyCon = tcWiringBoolTyCon wiring
       }
 
@@ -126,6 +125,22 @@ coverageWalk facts = w
           walkImportItem = \_ _ -> nothing,
           walkExportSpec = \_ _ -> nothing,
           walkExpr = expression,
+          walkDoStmt = \children stmt ->
+            children $ case stmt of
+              DoLetDecls decls -> DoLetDecls (mergeEquations decls)
+              _ -> stmt,
+          walkCompStmt = \children stmt ->
+            children $ case stmt of
+              CompLetDecls bound decls -> CompLetDecls bound (mergeEquations decls)
+              _ -> stmt,
+          walkGuardQualifier = \children qualifier ->
+            children $ case qualifier of
+              GuardLet decls -> GuardLet (mergeEquations decls)
+              _ -> qualifier,
+          walkCmd = \children cmd ->
+            children $ case cmd of
+              CmdLet decls body -> CmdLet (mergeEquations decls) body
+              _ -> cmd,
           walkDecl = declaration,
           walkClassDeclItem = classItem,
           walkInstanceDeclItem = instanceItem
@@ -150,9 +165,9 @@ coverageWalk facts = w
                 [([pat], rhs) | CaseAlt _ pat rhs <- alternatives]
             ]
         ELambdaCase ty alternatives ->
-          matchCheck facts w "a \\case expression" Nothing (ScrutineeTypes [argumentType =<< ty]) [([pat], rhs) | CaseAlt _ pat rhs <- alternatives]
-        ELambdaCases _ alternatives ->
-          matchCheck facts w "a \\cases expression" Nothing (ScrutineeTypes []) [(pats, rhs) | LambdaCaseAlt _ pats rhs <- alternatives]
+          matchCheck facts w "a \\case expression" Nothing (ScrutineeTypes (take 1 (maybe [] argumentTypes ty <> [Nothing]))) [([pat], rhs) | CaseAlt _ pat rhs <- alternatives]
+        ELambdaCases ty alternatives ->
+          matchCheck facts w "a \\cases expression" Nothing (ScrutineeTypes (columns (concatMap argumentTypes ty) [pats | LambdaCaseAlt _ pats _ <- alternatives])) [(pats, rhs) | LambdaCaseAlt _ pats rhs <- alternatives]
         EMultiWayIf _ guarded ->
           matchCheck
             facts
@@ -167,26 +182,25 @@ coverageWalk facts = w
         ETHDeclQuote {} -> nothing
         ETHTypeQuote {} -> nothing
         ETHPatQuote {} -> nothing
+        ELetDecls decls body -> children (ELetDecls (mergeEquations decls) body)
         _ -> children expr
-
-    argumentType ty =
-      case ty of
-        TcFunTy argument _ -> Just argument
-        _ -> Nothing
 
     declaration children decl =
       case decl of
+        DeclTc ty inner | DeclValue value <- peelDeclSourceSpan inner -> valueCheck facts w (Just ty) value
         DeclValue value -> valueCheck facts w Nothing value
         -- The user cannot change the code of a derived instance.
         DeclInstance instanceDecl
           | isJust (instanceDeclDerived instanceDecl) -> nothing
           | Just info <- instanceDeclTc instanceDecl ->
-              assuming facts (map tcDictBinderPred (tcInstanceContextDicts info)) (children decl)
+              assuming facts (map tcDictBinderPred (tcInstanceContextDicts info)) $
+                children (DeclInstance instanceDecl {instanceDeclItems = mergeInstanceItems (instanceDeclItems instanceDecl)})
+        DeclClass classDecl -> children (DeclClass classDecl {classDeclItems = mergeClassItems (classDeclItems classDecl)})
         DeclPatSyn patSyn
           | PatSynExplicitBidirectional _ <- patSynDeclDir patSyn,
             Just equations <- patSynDeclEquations patSyn,
             Just matches <- patSynBuilder equations ->
-              inOrder [go (patSynDeclPat patSyn), functionCheck facts w (unqualifiedNameText (patSynDeclName patSyn)) matches]
+              inOrder [go (patSynDeclPat patSyn), functionCheck facts w (unqualifiedNameText (patSynDeclName patSyn)) [] matches]
           | otherwise -> go (patSynDeclPat patSyn)
         DeclTypeSig {} -> nothing
         DeclRules {} -> nothing
@@ -209,11 +223,11 @@ assuming facts predicates check
   | otherwise = inContext (\context -> context {contextModels = map (assumeInModel facts predicates) (contextModels context)}) check
 
 valueCheck :: Facts -> Walk Check -> Maybe TcType -> ValueDecl -> Check a
-valueCheck facts w methodType value =
+valueCheck facts w valueType value =
   case value of
     FunctionBind name matches ->
-      assuming facts (maybe [] contextPredicates (methodType <|> (tcBinderAnnType <$> unqualifiedNameTc name))) $
-        functionCheck facts w (unqualifiedNameText name) matches
+      assuming facts (maybe [] contextPredicates valueType) $
+        functionCheck facts w (unqualifiedNameText name) (maybe [] argumentTypes valueType) matches
     PatternBind _ pat rhs ->
       inOrder
         [ retype (walk w pat),
@@ -230,15 +244,93 @@ valueCheck facts w methodType value =
         UnguardedRhs location _ _ _ -> knownSourceSpan location
         GuardedRhss location _ _ _ -> knownSourceSpan location
 
-functionCheck :: Facts -> Walk Check -> Text -> [Match] -> Check a
-functionCheck facts w name matches =
+functionCheck :: Facts -> Walk Check -> Text -> [Maybe TcType] -> [Match] -> Check a
+functionCheck facts w name types matches =
   matchCheck
     facts
     w
     ("an equation for " <> name)
     (listToMaybe (mapMaybe (knownSourceSpan . matchSourceSpan) matches))
-    (ScrutineeTypes [])
+    (ScrutineeTypes (columns types (map matchPats matches)))
     [(matchPats match, matchRhs match) | match <- matches]
+
+-- | The argument types of a function type.
+argumentTypes :: TcType -> [Maybe TcType]
+argumentTypes ty =
+  case ty of
+    TcForAllTy _ body -> argumentTypes body
+    TcQualTy _ body -> argumentTypes body
+    TcFunTy argument result -> Just argument : argumentTypes result
+    _ -> []
+
+-- | One type for each column. A pattern for a type argument is a column
+-- without a type in the function type, so the types then do not agree with
+-- the columns.
+columns :: [Maybe TcType] -> [[Pattern]] -> [Maybe TcType]
+columns types rows
+  | any (any isTypePattern) rows = []
+  | otherwise = maybe [] (\row -> take (length row) types) (listToMaybe rows)
+
+isTypePattern :: Pattern -> Bool
+isTypePattern pat =
+  case pat of
+    PSourceSpan _ inner -> isTypePattern inner
+    PTc _ inner -> isTypePattern inner
+    PTypeBinder _ -> True
+    PTypeSyntax _ _ -> True
+    _ -> False
+
+-- The syntax tree has one declaration for each equation of a function.
+
+-- | Merge the equations of each function into one declaration.
+mergeEquations :: [Decl] -> [Decl]
+mergeEquations = mergeAdjacent merge
+  where
+    merge first second =
+      case (peelDeclSourceSpan first, peelDeclSourceSpan second) of
+        (DeclValue left, DeclValue right) | Just value <- mergeValues left right -> Just (replaceValue value first)
+        _ -> Nothing
+    replaceValue value decl =
+      case decl of
+        DeclSourceSpan location inner -> DeclSourceSpan location (replaceValue value inner)
+        DeclTc ty inner -> DeclTc ty (replaceValue value inner)
+        DeclError err inner -> DeclError err (replaceValue value inner)
+        _ -> DeclValue value
+
+mergeInstanceItems :: [InstanceDeclItem] -> [InstanceDeclItem]
+mergeInstanceItems = mergeAdjacent merge
+  where
+    merge first second =
+      case (first, second) of
+        (InstanceItemSourceSpan location inner, _) -> InstanceItemSourceSpan location <$> merge inner second
+        (_, InstanceItemSourceSpan _ inner) -> merge first inner
+        (InstanceItemBind info left, InstanceItemBind _ right) -> InstanceItemBind info <$> mergeValues left right
+        _ -> Nothing
+
+mergeClassItems :: [ClassDeclItem] -> [ClassDeclItem]
+mergeClassItems = mergeAdjacent merge
+  where
+    merge first second =
+      case (first, second) of
+        (ClassItemSourceSpan location inner, _) -> ClassItemSourceSpan location <$> merge inner second
+        (_, ClassItemSourceSpan _ inner) -> merge first inner
+        (ClassItemDefault info left, ClassItemDefault _ right) -> ClassItemDefault info <$> mergeValues left right
+        _ -> Nothing
+
+mergeValues :: ValueDecl -> ValueDecl -> Maybe ValueDecl
+mergeValues left right =
+  case (left, right) of
+    (FunctionBind name matches, FunctionBind other more)
+      | unqualifiedNameText name == unqualifiedNameText other -> Just (FunctionBind name (matches <> more))
+    _ -> Nothing
+
+-- | Merge each item with the items after it. The function gives the merged
+-- item, or 'Nothing' for two items that do not belong together.
+mergeAdjacent :: (a -> a -> Maybe a) -> [a] -> [a]
+mergeAdjacent merge = foldr step []
+  where
+    step item (next : rest) | Just merged <- merge item next = merged : rest
+    step item rest = item : rest
 
 data Scrutinee
   = ScrutineeExpr !Expr
@@ -250,7 +342,7 @@ data Scrutinee
 matchCheck :: Facts -> Walk Check -> Text -> Maybe SourceSpan -> Scrutinee -> [([Pattern], Rhs Expr)] -> Check a
 matchCheck facts w place location scrutinee clauses =
   Check $ \context rest ->
-    let results = [(vars, runMatch vars model) | (vars, model) <- map (startMatch facts scrutinee columnTypes) (contextModels context)]
+    let results = [(vars, runMatch vars model) | (vars, model) <- map (startMatch facts (null clauses) scrutinee columnTypes) (contextModels context)]
         missing = [(vars, model) | (vars, (_, uncovered)) <- results, model <- uncovered]
         -- The shape of this list does not depend on the models of the
         -- context, so they stay lazy.
@@ -284,7 +376,7 @@ matchCheck facts w place location scrutinee clauses =
     -- This test does not use these models.
     complete =
       any (\(pats, rhs) -> all alwaysMatches pats && rhsAlwaysMatches rhs) (reverse clauses)
-        || null (snd (uncurry runMatch (startMatch facts (ScrutineeTypes []) columnTypes emptyModel)))
+        || null (snd (uncurry runMatch (startMatch facts (null clauses) (ScrutineeTypes []) columnTypes emptyModel)))
     rhsAlwaysMatches rhs =
       case rhs of
         UnguardedRhs {} -> True
@@ -296,9 +388,9 @@ matchCheck facts w place location scrutinee clauses =
     rhsWalk context rhs models rest =
       case rhs of
         UnguardedRhs _ _ body decls ->
-          runCheck (withModels (concat models) (inOrder [retype (walk w decls), retype (walk w body)])) context rest
+          runCheck (withModels (concat models) (inOrder [retype (walk w (mergeEquations <$> decls)), retype (walk w body)])) context rest
         GuardedRhss _ _ guarded decls ->
-          runCheck (withModels (concat models) (walk w decls)) context $
+          runCheck (withModels (concat models) (walk w (mergeEquations <$> decls))) context $
             foldr
               ( \(GuardedRhs _ guards body, bodyModels) ->
                   runCheck (withModels bodyModels (inOrder [retype (walk w guards), retype (walk w body)])) context
@@ -307,17 +399,17 @@ matchCheck facts w place location scrutinee clauses =
               (zip guarded models)
 
 -- | The variables of a match, and the model that has them.
-startMatch :: Facts -> Scrutinee -> [Maybe TcType] -> Model -> ([Var], Model)
-startMatch facts scrutinee columnTypes model =
+startMatch :: Facts -> Bool -> Scrutinee -> [Maybe TcType] -> Model -> ([Var], Model)
+startMatch facts noClauses scrutinee columnTypes model =
   case scrutinee of
     ScrutineeExpr expr ->
       let (var, model') = scrutineeVar facts expr model
           typed = List.foldl' (\current ty -> setModelType facts ty var current) model' columnTypes
        in -- A match on a value with no clause forces the value.
-          ([var], if null columnTypes then forceVar var typed else typed)
+          ([var], if noClauses then forceVar var typed else typed)
     ScrutineeTypes _ ->
       let (model', vars) = List.mapAccumL (\current ty -> let (var, next) = freshVar ty current in (next, var)) model columnTypes
-       in (vars, model')
+       in (vars, if noClauses then List.foldl' (flip forceVar) model' vars else model')
 
 -- | Match the clauses in order. The result has the models of each
 -- right-hand side, and the models that no clause matches.
@@ -388,6 +480,10 @@ renderWitnesses count items = T.unwords (map (render (count > 1)) items) <> cond
                   case listItems item of
                     Just listed -> "[" <> T.intercalate ", " (map (render False) listed) <> "]"
                     Nothing -> "(" <> consText item <> ")"
+              | T.isPrefixOf ":" (conName con),
+                [left, right] <- fields ->
+                  let text = render True left <> " " <> conName con <> " " <> render True right
+                   in if nested then "(" <> text <> ")" else text
               | null fields -> prefixName con
               | nested -> "(" <> application con fields <> ")"
               | otherwise -> application con fields

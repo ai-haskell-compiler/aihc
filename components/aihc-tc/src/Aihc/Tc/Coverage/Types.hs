@@ -41,9 +41,6 @@ data Facts = Facts
     -- | Whether a class has no equality in its superclasses.
     factPlainClass :: TyCon -> Bool,
     factKinds :: TcKinds,
-    -- | The declared type constructor of the list type, which the table of
-    -- data types uses.
-    factListTyCon :: TyCon,
     factBoolTyCon :: TyCon
   }
 
