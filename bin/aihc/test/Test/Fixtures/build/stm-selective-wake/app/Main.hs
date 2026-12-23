@@ -1,6 +1,7 @@
 module Main (main) where
 
-import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
+import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, takeMVar, threadDelay)
+import Control.Exception (AsyncException, try)
 import Control.Monad (forM_, replicateM, unless)
 import GHC.Conc (STM, TVar, atomically, newTVarIO, orElse, readTVar, retry, unsafeIOToSTM, writeTVar)
 
@@ -61,7 +62,29 @@ main = do
   -- retries, and also when it succeeds.
   raced (\_ -> retry) >>= putStrLn
   raced pure >>= putStrLn
+  interrupted >>= print
   putStrLn "done"
+
+-- An asynchronous exception comes after a commit that the reads of the left
+-- branch do not see. The exception must leave the transaction.
+interrupted :: IO (Either AsyncException String)
+interrupted = do
+  variable <- newTVarIO False
+  start <- newEmptyMVar
+  never <- newEmptyMVar
+  result <- newEmptyMVar
+  thread <-
+    forkIO $
+      try
+        ( atomically $
+            (waitFor variable >> pure "left after a commit")
+              `orElse` unsafeIOToSTM (putMVar start () >> takeMVar never)
+        )
+        >>= putMVar result
+  takeMVar start
+  atomically (writeTVar variable True)
+  killThread thread
+  takeMVar result
 
 -- The MVars put the commit between the two branches in each run.
 raced :: (String -> STM String) -> IO String

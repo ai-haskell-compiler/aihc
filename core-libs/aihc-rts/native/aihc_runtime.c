@@ -5706,6 +5706,9 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
   AihcValue *exception = thread->async_exception;
   aihc_write_barrier(capability, (AihcValue *)thread);
   thread->async_exception = NULL;
+  if (thread->transaction != NULL) {
+    thread->stm_retry_token = AIHC_STM_INTERRUPTED;
+  }
   return aihc_raise(capability, exception, segment);
 }
 
@@ -6392,6 +6395,7 @@ uint64_t aihc_stm_begin(AihcCapability *capability) {
     capability->stm_deadline = UINT64_MAX;
     capability->stm_read_count = 0;
     capability->stm_reads_unknown = 0;
+    capability->current_thread->stm_retry_token = 0;
   }
   uint64_t words = aihc_record_words(sizeof(AihcTransaction));
   AihcTransaction *transaction =
@@ -6435,16 +6439,14 @@ uint64_t aihc_tvar_write(AihcCapability *capability, AihcValue *variable,
   return 0;
 }
 
-/* Whether every read of a transaction and of its parents still sees the
-   value that it saw. */
+/* Whether every read in the log of a transaction still sees the value that
+   it saw. */
 static int aihc_transaction_valid(const AihcTransaction *transaction) {
-  for (; transaction != NULL; transaction = transaction->parent) {
-    for (const AihcTransactionWrite *read = transaction->reads; read != NULL;
-         read = read->next) {
-      if (__atomic_load_n(&read->variable->fields[1], __ATOMIC_ACQUIRE) !=
-          read->value) {
-        return 0;
-      }
+  for (const AihcTransactionWrite *read = transaction->reads; read != NULL;
+       read = read->next) {
+    if (__atomic_load_n(&read->variable->fields[1], __ATOMIC_ACQUIRE) !=
+        read->value) {
+      return 0;
     }
   }
   return 1;
@@ -6505,14 +6507,23 @@ static void aihc_log_prepend(AihcCapability *capability, AihcTransaction *owner,
    transaction drops its writes and gives its reads to its parent. The
    result of the parent depends on them: when the left branch of orElse
    retries, a change of a variable that it read can let it succeed. Thus
-   the parent must validate them at its own end. */
+   the parent must validate them at its own end. The nested abort does not
+   validate the reads of its parents, because the top-level transaction
+   does this at its end. Otherwise a transaction with many nested aborts
+   validates its first reads many times.
+
+   An asynchronous exception does not come from the reads. Its abort always
+   gives 1, because the caller drops the exception at 0, and the throwTo is
+   already done. */
 uint64_t aihc_stm_abort(AihcCapability *capability) {
   AihcTransaction *transaction = capability->current_thread->transaction;
   if (transaction == NULL) {
     aihc_fail("STM abort outside a transaction");
   }
   aihc_object_lock(capability->machine);
-  int valid = aihc_transaction_valid(transaction);
+  AihcThread *thread = capability->current_thread;
+  int interrupted = thread->stm_retry_token == AIHC_STM_INTERRUPTED;
+  int valid = interrupted || aihc_transaction_valid(transaction);
   if (transaction->parent != NULL) {
     aihc_log_prepend(capability, transaction->parent,
                      &transaction->parent->reads, transaction->reads);
@@ -6522,9 +6533,12 @@ uint64_t aihc_stm_abort(AihcCapability *capability) {
   /* The reads of a valid transaction hold at this commit count. A retry
      that follows waits for a later commit. The count is a field of the
      thread: a context switch can run another thread of this capability
-     before the wait, and an abort of that thread must not change it. */
-  capability->current_thread->stm_retry_token =
-      capability->machine->stm_commit_count;
+     before the wait, and an abort of that thread must not change it. If a
+     handler in the transaction caught an asynchronous exception, the reads
+     are not validated. The mark stays then, and a retry does not wait. */
+  if (!interrupted) {
+    thread->stm_retry_token = capability->machine->stm_commit_count;
+  }
   aihc_object_unlock(capability->machine);
   capability->current_thread->transaction = transaction->parent;
   return (uint64_t)valid;

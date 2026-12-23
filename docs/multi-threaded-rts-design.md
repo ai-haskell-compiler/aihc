@@ -140,6 +140,8 @@ If another thread used the capability between the begin and the retry, the retry
 The abort of a top-level transaction adds the addresses of the variables that it read to a list of the capability, with the same owner thread as the earliest deadline.
 The abort of a nested transaction gives its reads to the read log of its parent, so a retry in both branches of `orElse` waits for the variables of both branches.
 The parent also validates these reads at its commit or abort, so it finds a commit that came after the abort of the nested transaction.
+The abort of a nested transaction validates only its own reads, because the end of the top-level transaction validates all of them.
+An asynchronous exception leaves the transaction without a validation, because it does not come from the reads and a second delivery does not occur.
 A commit with writes ends the wait of each transaction that read one of the written variables, and the other waits continue.
 The runtime keeps no watcher list on each `TVar`: the commit compares each written variable with the reads of each waiter.
 An old object does not move, so its address identifies the variable while the transaction waits.

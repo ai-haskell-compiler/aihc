@@ -68,7 +68,9 @@ struct AihcThread {
      thread that retried was still valid. The ticker can switch to another
      thread between the abort and the wait of a retry, and that thread can
      abort a transaction too. Thus the count belongs to the thread and not
-     to the capability. See aihc_stm_wait_request. */
+     to the capability. AIHC_STM_INTERRUPTED marks a transaction in which an
+     asynchronous exception was raised. See aihc_stm_wait_request and
+     aihc_stm_abort. */
   uint64_t stm_retry_token;
   AihcThread *next;
   AihcTransaction *transaction;
@@ -108,6 +110,9 @@ struct AihcThread {
   /* The link of the async_targets list of the capability. */
   AihcThread *async_next;
 };
+
+/* A value of stm_retry_token that is never a commit count. */
+#define AIHC_STM_INTERRUPTED UINT64_MAX
 
 enum {
   AIHC_MASK_UNMASKED = 0,
