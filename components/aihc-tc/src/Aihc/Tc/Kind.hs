@@ -1946,13 +1946,25 @@ refineGivenKind kind
   | not (rewritable kind) = pure kind
   | otherwise = do
       predicates <- getGivenPredicates
-      case [(left, right) | EqPred left right <- predicates] of
+      reduced <- concat <$> mapM reducedGiven predicates
+      case [(left, right) | EqPred left right <- predicates <> reduced] of
         [] -> pure kind
         givenEqualities -> do
           equalities <- mapM zonkEquality givenEqualities
           kindEqualities <- concat <$> mapM givenKindEqualities givenEqualities
           pure (rewriteGivenKind (equalities <> kindEqualities) kind)
   where
+    -- A given whose head is a type family can reduce to an equality. With
+    -- @Interpret ('Kon (~~) ':@: a ':@: b) tys = Interpret a tys ~~
+    -- Interpret b tys@ of @kind-generics@, the given gives the equality of
+    -- the kinds of @a@ and @b@.
+    reducedGiven predicate =
+      case predicate of
+        IrredPred constraint -> do
+          kinds <- getKinds
+          constraint' <- reduceTypeFamilies =<< zonkKind constraint
+          pure (fromMaybe [] (constraintTypeToPreds kinds constraint'))
+        _ -> pure []
     -- The positions that 'rewriteGivenKind' visits.
     rewritable ty = case ty of
       TcTyVar {} -> True
@@ -2018,15 +2030,17 @@ acyclicRewrites equalities =
           | tvUnique variable `Set.member` seen = go seen rest
           | otherwise = go (Set.insert (tvUnique variable) seen) (successors next <> rest)
 
--- | The kind equalities that a given equality with a type variable on one
--- side implies, split into the equalities of their parts. The kind of a
--- variable is at hand. The kind of another type comes from the pure
--- 'typeKindInEnv'. 'tcTypeKind' would unify kinds and so ask for the given
--- equalities again.
+-- | The kind equalities that a given equality implies, split into the
+-- equalities of their parts. The kind of a variable is at hand. The kind
+-- of another type comes from the pure 'typeKindInEnv'. 'tcTypeKind' would
+-- unify kinds and so ask for the given equalities again.
 --
 -- The given @tup ~ (,)@ of a match on @HRefl@, with @tup :: k1 -> k2 ->
 -- Type@, gives @k1 ~ Type@ and @k2 ~ Type@, as in the @Binary@ instances of
 -- @Distribution.Simple.SetupHooks.Rule@ in Cabal.
+--
+-- The two sides of a heterogeneous given can also be applications whose
+-- kinds are variables, as in @Interpret a tys ~~ Interpret b tys@.
 givenKindEqualities :: (TcType, TcType) -> TcM [(TcType, TcType)]
 givenKindEqualities (TcTyVar left, TcTyVar right) = do
   leftKind <- zonkKind (tvKind left)
@@ -2040,6 +2054,19 @@ givenKindEqualities (left, TcTyVar right) = do
   leftKind <- pureTypeKind left
   rightKind <- zonkKind (tvKind right)
   pure (maybe [] (`splitKindEquality` rightKind) leftKind)
+givenKindEqualities (left, right)
+  | hasKindArguments left && hasKindArguments right = do
+      leftKind <- pureTypeKind left
+      rightKind <- pureTypeKind right
+      pure (fromMaybe [] (splitKindEquality <$> leftKind <*> rightKind))
+  where
+    -- An application of a constructor without kind arguments has a kind
+    -- that no given changes.
+    hasKindArguments ty =
+      case ty of
+        TcTyConApp _ kindArguments _ -> not (null kindArguments)
+        TcAppTy {} -> True
+        _ -> False
 givenKindEqualities _ = pure []
 
 -- | The kind of a type without kind unification, if the type gives it.
