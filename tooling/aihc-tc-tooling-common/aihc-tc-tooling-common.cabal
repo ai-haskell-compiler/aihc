@@ -25,7 +25,7 @@ library
     Test.Tc.Wiring
 
   build-depends:
-    aihc-parser:{aihc-parser, data, generic, nfdata},
+    aihc-parser:{aihc-parser, data, flat, generic, nfdata},
     aihc-resolve,
     aihc-tc,
     base >=4.16 && <5,

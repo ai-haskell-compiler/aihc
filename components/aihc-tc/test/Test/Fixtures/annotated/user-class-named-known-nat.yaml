@@ -1,0 +1,63 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures #-}
+  module Test where
+
+  data Nat = Z | S Nat
+       │     │   └─ type: Nat → Nat
+       │     └─ type: Nat
+       └─ type: Type
+
+  data SNat (n :: Nat) where
+       └─ type: Nat → Type
+    SZ :: SNat 'Z
+    └─ type: ∀ n. (n ~ 'Z) ⇒ SNat n
+    SS :: SNat n -> SNat ('S n)
+    └─ type: ∀ n n. (n ~ ('S n)) ⇒ SNat n → SNat n
+
+  class KnownNat (n :: Nat) where
+  └─ class methods: singNat ∷ ∀ n. (KnownNat n) ⇒ SNat n
+    singNat :: SNat n
+
+  instance KnownNat 'Z where
+  └─ $fKnownNatZ ∷ () ⇒ KnownNat 'Z
+    singNat = SZ
+    │         └─ type: SNat 'Z; type-args: 'Z; evidence: refl 'Z
+    └─ singNat ∷ SNat 'Z
+
+  instance KnownNat n => KnownNat ('S n) where
+  └─ $fKnownNatSn ∷ ∀ n. (KnownNat n) ⇒ KnownNat ('S n)
+    singNat = SS singNat
+    │         │  └─ type: SNat n; type-args: n; evidence: given KnownNat n
+    │         └─ type: SNat n → SNat ('S n); type-args: 'S n, n; evidence: refl 'S n
+    └─ singNat ∷ SNat ('S n)
+
+  one :: SNat ('S 'Z)
+  one = singNat
+  │     └─ type: SNat ('S 'Z); type-args: 'S 'Z; evidence: $fKnownNatSn @'Z ($fKnownNatZ)
+  └─ type: SNat ('S 'Z)
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures #-}
+  module Test where
+
+  data Nat = Z | S Nat
+
+  data SNat (n :: Nat) where
+    SZ :: SNat 'Z
+    SS :: SNat n -> SNat ('S n)
+
+  class KnownNat (n :: Nat) where
+    singNat :: SNat n
+
+  instance KnownNat 'Z where
+    singNat = SZ
+
+  instance KnownNat n => KnownNat ('S n) where
+    singNat = SS singNat
+
+  one :: SNat ('S 'Z)
+  one = singNat
+reason: A user class with the name KnownNat is an ordinary class, and its instances solve its wanteds. Only the class of the wired module GHC.TypeNats gets the dictionary of a literal from the solver. Before the correction, the solver did not use the instances of the user class.
+status: pass

@@ -43,6 +43,8 @@ module Aihc.Cli.BuildStamp
     writeRecord,
     stampFiles,
     stampExternalFiles,
+    stampedPath,
+    bytesDigest,
     filesMatchStamps,
     rememberFileDigest,
     knownFileDigest,
@@ -130,10 +132,12 @@ data FileTime = FileTime !Integer !Int64 !Text
 data FileDigests = FileDigests
   { -- | The file that keeps the table for the next build, if there is one.
     digestsPath :: !(Maybe FilePath),
-    -- | The table of an earlier build, by absolute path.
-    digestsRecorded :: !(Map.Map FilePath FileTime),
-    -- | The entries that this install used or made, by absolute path.
-    digestsKnown :: !(IORef (Map.Map FilePath FileTime)),
+    -- | The table of an earlier build, by absolute path. The paths of a
+    -- build have a long common prefix, and a comparison of two keys reads
+    -- all of it. Thus the keys are texts and not strings.
+    digestsRecorded :: !(Map.Map Text FileTime),
+    -- | The entries that this install made, by absolute path.
+    digestsKnown :: !(IORef (Map.Map Text FileTime)),
     -- | The size and the digest of the store files that this install
     -- checked, by path relative to the store root. A file in the store
     -- does not change while the install runs: the install makes a store
@@ -160,12 +164,12 @@ saveFileDigests :: FileDigests -> IO ()
 saveFileDigests digests =
   forM_ (digestsPath digests) $ \path -> do
     known <- readIORef (digestsKnown digests)
-    unless (Map.isSubmapOf known (digestsRecorded digests)) $ do
+    unless (Map.null known) $ do
       -- An install in this install, for example of a build tool, can have
       -- the same build root. It wrote its entries after this one started.
       latest <- readStamp path
-      let recorded = Map.fromList [(name, time) | TimeEntry name time <- concat latest]
-      entries <- filterM (doesFileExist . fst) (Map.toAscList (Map.union known recorded))
+      let recorded = maybe (digestsRecorded digests) (\entries -> Map.fromList [(name, time) | TimeEntry name time <- entries]) latest
+      entries <- filterM (doesFileExist . T.unpack . fst) (Map.toAscList (Map.union known recorded))
       _ <- try (writeRecord path (map (uncurry TimeEntry) entries)) :: IO (Either IOException ())
       pure ()
 
@@ -299,7 +303,7 @@ instance Cbor StampBase where
       _ -> fail "unexpected stamp base"
 
 -- | One entry of the file of a digest table.
-data TimeEntry = TimeEntry !FilePath !FileTime
+data TimeEntry = TimeEntry !Text !FileTime
 
 instance Cbor TimeEntry where
   toCbor (TimeEntry path (FileTime size modified digest)) =
@@ -498,25 +502,29 @@ knownFileDigest digests path = do
 fileTimeAt :: FileDigests -> FilePath -> (Integer, Int64) -> IO FileTime
 fileTimeAt digests path (size, modified) = do
   known <- readIORef (digestsKnown digests)
-  case Map.lookup path known of
-    Just time | current time -> pure time
+  case (Map.lookup key known, Map.lookup key (digestsRecorded digests)) of
+    (Just time, _) | current time -> pure time
+    (_, Just time) | current time -> pure time
     _ -> do
-      time <- case Map.lookup path (digestsRecorded digests) of
-        Just time | current time -> pure time
-        _ -> FileTime size modified <$> fileDigest path
+      time <- FileTime size modified <$> fileDigest path
       remember digests path time
       pure time
   where
+    key = T.pack path
     current (FileTime knownSize knownModified _) = knownSize == size && knownModified == modified
 
 remember :: FileDigests -> FilePath -> FileTime -> IO ()
 remember digests path time =
-  atomicModifyIORef' (digestsKnown digests) (\known -> (Map.insert path time known, ()))
+  atomicModifyIORef' (digestsKnown digests) (\known -> (Map.insert (T.pack path) time known, ()))
 
 fileDigest :: FilePath -> IO Text
 fileDigest path = do
   bytes <- BL.readFile path
-  evaluate (T.pack (concatMap hex (BS.unpack (SHA256.hashlazy bytes))))
+  evaluate (bytesDigest bytes)
+
+-- | The digest of the bytes of a file, as 'fileStampDigest' has it.
+bytesDigest :: BL.ByteString -> Text
+bytesDigest bytes = T.pack (concatMap hex (BS.unpack (SHA256.hashlazy bytes)))
   where
     hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
 
