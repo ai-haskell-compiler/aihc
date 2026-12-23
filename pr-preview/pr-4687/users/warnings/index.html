@@ -610,6 +610,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#warning-options-of-a-module" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Warning options of a module
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#warning-groups" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1546,6 +1557,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#warning-options-of-a-module" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Warning options of a module
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#warning-groups" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1693,6 +1715,16 @@ If two options disagree, the option on the right has priority.</p>
 The message names the flag and the option that made it an error.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>src/Demo.hs:10:13: error: [-Wderiving-defaults, -Werror=deriving-defaults] ...
 </code></pre></div>
+<h2 id="warning-options-of-a-module">Warning options of a module<a class="headerlink" href="#warning-options-of-a-module" title="Permanent link">&para;</a></h2>
+<p>AIHC also reads the <code>-W</code> options and the option <code>-w</code> in the <code>OPTIONS_GHC</code> pragmas of a module.
+AIHC applies them to the warnings of this module, after the options of the command line.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="cm">{-# OPTIONS_GHC -Wno-incomplete-patterns #-}</span>
+</code></pre></div>
+<p>These options can hide a warning, and they can stop a warning from being an error.
+They cannot show a warning that the command line hides.
+They also cannot make a warning an error.
+Thus a pragma with <code>-Werror</code> does not stop a build.</p>
+<p>A parser from Happy has the option <code>-w</code> in such a pragma, so AIHC shows no warnings for it.</p>
 <h2 id="warning-groups">Warning groups<a class="headerlink" href="#warning-groups" title="Permanent link">&para;</a></h2>
 <p>A group name selects many flags at one time.
 Each group contains the groups above it in this table.</p>
@@ -1724,7 +1756,7 @@ Each group contains the groups above it in this table.</p>
 </table>
 <p>Some flag names select other flags.
 <code>-Wunused-binds</code> selects <code>unused-top-binds</code>, <code>unused-local-binds</code>, and <code>unused-pattern-binds</code>, as in GHC.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>./my-package<span class="w"> </span>-Wunused-binds<span class="w"> </span>-Wunused-imports
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>./my-package<span class="w"> </span>-Wunused-binds<span class="w"> </span>-Wunused-imports
 </code></pre></div>
 <h2 id="warning-flags">Warning flags<a class="headerlink" href="#warning-flags" title="Permanent link">&para;</a></h2>
 <p>AIHC gives these warnings at this time.</p>
@@ -1816,6 +1848,7 @@ AIHC uses the location that GHC uses.</p>
 <ul>
 <li>The type of the matched value. For example, some constructors of a GADT are not possible for a type.</li>
 <li>The clauses of the matches around a match. An inner match does not have to repeat an outer clause.</li>
+<li>The patterns of a lambda expression and of a <code>do</code> statement, for the code after them.</li>
 <li>The bindings of the <code>where</code> clause of the match, such as <code>otherwise = True</code>. The check does not use the bindings of a <code>let</code> expression.</li>
 <li>The strict fields of a constructor, and the types that have no value.</li>
 <li>The <code>COMPLETE</code> pragmas of the module and of each module that it imports, directly or indirectly.</li>
@@ -1825,7 +1858,8 @@ Thus these limits can hide a warning, but they cannot cause a false warning:</p>
 <ul>
 <li>The check follows a maximum of 30 different cases for each match. GHC has the same default limit.</li>
 <li>If AIHC cannot decide if a constructor is possible for a type, it gives no warning for that constructor.
-  For example, this occurs for a type family that AIHC cannot reduce.</li>
+  For example, this occurs for a type family that AIHC cannot reduce.
+  It also occurs for a constructor with a class context, if a superclass of the class is a type equality.</li>
 <li>The flags <code>-Wincomplete-uni-patterns</code> and <code>-Woverlapping-patterns</code> of GHC have no effect at this time.
   Thus AIHC gives no warning for the pattern of a lambda expression or of a pattern binding.</li>
 </ul>
@@ -1842,8 +1876,6 @@ The <code>-W</code> options only select which of these warnings AIHC shows.</p>
 <h2 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h2>
 <ul>
 <li>AIHC does not read warning options from the <code>ghc-options</code> field of a <code>.cabal</code> file.</li>
-<li>AIHC does not read warning options from an <code>OPTIONS_GHC</code> pragma.
-  Thus AIHC also shows warnings for a parser from Happy, which has the option <code>-w</code> in such a pragma.</li>
 <li>AIHC shows the warnings of the C preprocessor each time. The <code>-W</code> options do not control them.</li>
 </ul>
 
