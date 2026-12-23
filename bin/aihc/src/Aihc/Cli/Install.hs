@@ -6425,6 +6425,7 @@ runBackendUnit context runtime = do
       (backendStamp, phaseTimings, moduleTimes) <- case reused of
         Just stamp -> do
           compileVerbose config ("Reuse backend artifacts, because the System FC did not change: " <> T.unpack (unitLabel (runtimeUnit runtime)))
+          mapM_ (markStageReused (runtimeClock runtime)) [StageOptimize, StageGrin, StageNative]
           -- The recorded stamp can name old interface files that gave the
           -- unit the same parts.
           pure (stamp {backendStampExternalFiles = externalFiles}, mempty, [])
@@ -6444,7 +6445,7 @@ runBackendUnit context runtime = do
             stampFiles
               (taskStampRoots context)
               (unitBackendPaths config (runtimeUnit runtime) <> [unitReachPath (runtimeUnit runtime) | recordsReach context] <> capiStubPaths (compileTarget config) capiOutputs)
-          pure (BackendStamp (T.pack (backendOptionsKey config)) code files externalFiles, phaseTimings, moduleTimes)
+          pure (BackendStamp (taskBackendOptionsKey context) code files externalFiles, phaseTimings, moduleTimes)
       forM_ (pendingStamp backend) $ \stamp -> do
         files <- writeUnitStamp (taskStampRoots context) stamp (Just backendStamp)
         publishToCache context (unitCacheKey context (runtimeUnit runtime) (pendingStampInputs stamp)) (pendingStampPath stamp) files
@@ -6467,8 +6468,8 @@ runBackendUnit context runtime = do
 
 -- | The digest of all that 'compileUnitFcModules' makes the outputs of a
 -- unit from, apart from the options: the System FC of the unit, the parts
--- of the interfaces that the unit can use, in their order, and the text of
--- the capi wrappers. The options, the target, and the identity of the
+-- of the interfaces that the unit can use, in their order, the text of the
+-- capi wrappers, and the identity of @aihc-prim@. The options, the target, and the identity of the
 -- compiler are in 'backendOptionsKey'.
 --
 -- An interface without a digest of its parts gives the digest of its file.
@@ -6487,7 +6488,7 @@ backendCodeDigest context interfaces reach backend
       T.pack . stableHash $
         concatMap moduleParts (pendingFcModules backend)
           <> concatMap interfaceParts interfaces
-          <> [BS8.pack (show (pendingCapiStubs backend))]
+          <> [BS8.pack (show (pendingCapiStubs backend)), TE.encodeUtf8 (packageIdText (taskPrimIdentity context))]
   where
     config = taskModuleCompileConfig context
     withLocations = compileOutputsHaveLocations config || compileDebugSymbols config
@@ -6516,7 +6517,7 @@ reuseBackendStamp context backend code
       recorded <- maybe (pure Nothing) (readStamp . pendingStampPath) (pendingStamp backend)
       case unitStampBackend =<< recorded of
         Just stamp
-          | backendStampOptions stamp == T.pack (backendOptionsKey config),
+          | backendStampOptions stamp == taskBackendOptionsKey context,
             backendStampCode stamp == code -> do
               current <- filesMatchStamps (taskStampRoots context) (backendStampFiles stamp)
               pure (if current then Just stamp else Nothing)
