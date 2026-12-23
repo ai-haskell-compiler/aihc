@@ -1,0 +1,24 @@
+-- The project of the translator. It uses the compiler of this checkout.
+packages:
+  source/translator
+  ../../core-libs/aihc-base
+  ../../core-libs/aihc-heap
+  ../../core-libs/aihc-internal
+  ../../core-libs/aihc-prim
+  ../../core-libs/aihc-rts
+  ../../core-libs/aihc-template-haskell
+  ../../bin/aihc
+  ../../components/aihc-resolve
+  ../../components/aihc-tc
+  ../../tooling/aihc-testing
+  ../../tooling/aihc-resolve-tooling-common
+  ../../tooling/aihc-tc-tooling-common
+
+package aihc
+  flags: -embed-core-libs
+
+package zlib
+  flags: -pkg-config
+
+jobs: $ncpus
+semaphore: False

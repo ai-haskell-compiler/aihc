@@ -1,0 +1,46 @@
+cabal-version: 3.8
+name: aihc-lean-compare
+version: 0.1.0.0
+build-type: Simple
+license: Unlicense
+synopsis: Results of the Haskell simplifier as Lean terms, for the research directory
+
+-- The module SimplifyUnderTest is a copy of Aihc.Grin.Simplify that exports
+-- all its functions. scripts/compare.sh writes it to the directory autogen.
+executable aihc-lean-compare
+  main-is: Main.hs
+  hs-source-dirs:
+    exe
+    autogen
+    ../../../../bin/aihc/compiler/grin/src
+    ../../../../bin/aihc/src
+
+  other-modules:
+    Aihc.Grin.Allocation
+    Aihc.Grin.Analysis
+    Aihc.Grin.Anf
+    Aihc.Grin.Cps
+    Aihc.Grin.Gc
+    Aihc.Grin.Heap
+    Aihc.Grin.Parser
+    Aihc.Grin.Primitive
+    Aihc.Grin.Syntax
+    Aihc.Util.Occurrences
+    Lean
+    Random
+    SimplifyUnderTest
+
+  build-depends:
+    base,
+    bytestring,
+    containers,
+    directory,
+    filepath,
+    megaparsec,
+    monoidmap,
+    text,
+    transformers,
+
+  default-extensions: OverloadedStrings
+  ghc-options: -Wall
+  default-language: GHC2021
