@@ -278,10 +278,15 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
         _ -> viaNested edges visited nested left right
     -- The wanted that the caller solves is in its visited list, so the
     -- callback does not loop on it.
+    --
+    -- The relation is symmetric, as in GHC. Thus a quantified given also
+    -- solves the pair in the opposite order: @forall x. Coercible (m x)
+    -- (t m x)@ solves @Coercible (t m a) (m a)@.
     viaNested edges visited nested left right
       | hasRigidHead left || hasRigidHead right = do
           solved <- solveNested left right
-          if solved then pure True else viaGiven edges visited nested left right
+          symmetric <- if solved then pure True else solveNested right left
+          if symmetric then pure True else viaGiven edges visited nested left right
       | otherwise = viaGiven edges visited nested left right
     -- A @Coercible@ given with a type variable side rewrites that variable,
     -- as in GHC. With the given @Coercible a (M k v)@, the wanted
