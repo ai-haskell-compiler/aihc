@@ -124,6 +124,7 @@ As GHC does, the check uses these facts:
 
 - The type of the matched value. For example, some constructors of a GADT are not possible for a type.
 - The clauses of the matches around a match. An inner match does not have to repeat an outer clause.
+- The bindings of the `where` clause of the match, such as `otherwise = True`. The check does not use the bindings of a `let` expression.
 - The strict fields of a constructor, and the types that have no value.
 - The `COMPLETE` pragmas of the module and of each module that it imports, directly or indirectly.
 
@@ -152,4 +153,5 @@ Thus these statements are true:
 
 - AIHC does not read warning options from the `ghc-options` field of a `.cabal` file.
 - AIHC does not read warning options from an `OPTIONS_GHC` pragma.
+  Thus AIHC also shows warnings for a parser from Happy, which has the option `-w` in such a pragma.
 - AIHC shows the warnings of the C preprocessor each time. The `-W` options do not control them.
