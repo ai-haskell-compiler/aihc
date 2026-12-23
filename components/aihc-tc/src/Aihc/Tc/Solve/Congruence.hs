@@ -15,7 +15,7 @@ where
 
 import Aihc.Tc.Env (ClassInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
 import Aihc.Tc.Evidence
-import Aihc.Tc.Kind (givenKindEqualities, kindMentionsMeta, predicateKindsMentionMeta, rewriteGivenKind, tcTypeKind, typeVariableUniques)
+import Aihc.Tc.Kind (givenKindEqualities, predicateKindsMentionMeta, rewriteGivenKind, tcTypeKind, typeVariableUniques)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
@@ -23,7 +23,7 @@ import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types hiding (typeShape)
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, unless, when)
+import Control.Monad (filterM, when)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
 import Data.List qualified as List
@@ -898,10 +898,16 @@ allGivenEqualities predicates
       case known of
         Just equalities -> pure equalities
         Nothing -> do
+          before <- getUniqueBoundary
           equalities <- collectGivenEqualities predicates
+          after <- getUniqueBoundary
           -- The reduction of a family can give a fresh kind meta-variable,
-          -- and each use of the equalities needs its own.
-          unless (or [kindMentionsMeta left || kindMentionsMeta right | (left, right, _) <- equalities]) $
+          -- and each use of the equalities needs its own. The variable can
+          -- be only in a proof: a given can reduce to a class constraint
+          -- that mentions it, and a superclass equality of that constraint
+          -- does not. The givens have no meta variable. Thus, with no new
+          -- unique, no side and no proof has one.
+          when (before == after) $
             recordGivenEqualities predicates equalities
           pure equalities
 

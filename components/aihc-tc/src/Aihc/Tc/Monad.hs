@@ -1391,7 +1391,8 @@ recordGivenRewrites givens rewrites =
 -- the current declaration. The solver proves many wanteds from one set of
 -- givens, and the equalities of the set are the same each time.
 --
--- No type or kind in the givens or in the equalities has a meta variable.
+-- No type or kind in the givens, the equalities, or their proofs has a
+-- meta variable.
 -- Thus a later solution cannot change an entry.
 lookupGivenEqualities :: [Pred] -> TcM (Maybe [(TcType, TcType, Coercion)])
 lookupGivenEqualities givens = getsTables (Map.lookup (Exact givens) . tcsGivenEqualities)
