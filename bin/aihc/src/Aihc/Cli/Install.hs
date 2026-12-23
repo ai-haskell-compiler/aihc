@@ -7400,7 +7400,7 @@ capiStubOptions :: [HackageCabal.FileInfo] -> HackageCabal.CCompileInfo -> CapiS
 capiStubOptions files info =
   CapiStubOptions
     { capiStubIncludeDirs = nub (concatMap HackageCabal.fileInfoIncludeDirs files <> HackageCabal.cCompileIncludeDirs info),
-      capiStubCcOptions = HackageCabal.cCompileCcOptions info
+      capiStubCcOptions = HackageCabal.cCompileCcOptions info <> HackageCabal.cCompileGhcCcOptions info
     }
 
 -- | Public headers stay inside the package when its temporary directory moves.
@@ -7560,6 +7560,7 @@ compilePackageCFiles target level lto heapEras headerDirectory verbose packageRo
               <> handwrittenCArguments level
               <> ltoArguments
               <> HackageCabal.cCompileCcOptions info
+              <> HackageCabal.cCompileGhcCcOptions info
               <> handwrittenCOverrideArguments level
               <> [argument | heapEras, argument <- Lower.heapErasCArguments]
               <> includeArguments
@@ -7573,8 +7574,8 @@ compilePackageCFiles target level lto heapEras headerDirectory verbose packageRo
         let object = objectRoot </> cObjectFileName (makeRelative packageRoot source)
             language = cxxSourceLanguage source
             options
-              | foreignLanguageIsCxx language = HackageCabal.cCompileCxxOptions info
-              | otherwise = HackageCabal.cCompileCcOptions info
+              | foreignLanguageIsCxx language = HackageCabal.cCompileCxxOptions info <> HackageCabal.cCompileGhcCxxOptions info
+              | otherwise = HackageCabal.cCompileCcOptions info <> HackageCabal.cCompileGhcCcOptions info
         verbose ("Compile C++ source: " <> source)
         runTool
           compiler
