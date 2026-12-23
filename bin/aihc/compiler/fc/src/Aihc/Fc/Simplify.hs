@@ -80,7 +80,6 @@ module Aihc.Fc.Simplify
 
     -- * Call arity
     localCredits,
-    topCallArities,
     topCallAritiesFrom,
     topUses,
     Use,
@@ -194,12 +193,19 @@ simplifyProgram primPackage phase siteLimit program =
             exprSizeAtMost env callPatternBodyLimit (valBody declaration)
           ]
       escaping = Set.fromList [valName declaration | DeclVal declaration <- programDecls program, valVis declaration == Pub] <> ruleValueNames (programDecls program)
-      callArities = topCallArities escaping (Map.elems bodies)
+      -- One analysis of each body gives the uses of the top-level values
+      -- and the credits of the local binders for a credit of zero. Most
+      -- values have that credit.
+      analyses = Map.map (first topUsesOf . callArityAnalysis (not . isConstructorName) 0 False) bodies
+      callArities = topCallAritiesFrom escaping (map fst (Map.elems analyses))
       simplifyDecl decl =
         case decl of
           DeclVal declaration ->
             let credit = Map.findWithDefault 0 (valName declaration) callArities
-             in (\body -> DeclVal declaration {valBody = body}) <$> (simplifyExpr (bodyEnv simpl credit (valBody declaration)) (valBody declaration) >>= shareAlternatives env)
+                credits
+                  | credit == 0, Just (_, found) <- Map.lookup (valName declaration) analyses = found
+                  | otherwise = localCredits credit (valBody declaration)
+             in (\body -> DeclVal declaration {valBody = body}) <$> (simplifyExpr (bodyEnv simpl credit credits) (valBody declaration) >>= shareAlternatives env)
           _ -> pure decl
       -- Each declaration gets its own walk, with its own supply from the
       -- same start. A local name only has to be unique in its own
@@ -3826,10 +3832,10 @@ noOneShot env
 rhsEnv :: Simpl -> Name -> Simpl
 rhsEnv env name = env {spCredit = Map.findWithDefault 0 name (spCredits env), spInside = False, spCaseContext = Nothing, spTailCost = 0, spInScrutinee = False}
 
--- | The environment of a top-level body with the given credit: the
--- credits of its local binders come from one analysis of the body.
-bodyEnv :: Simpl -> Int -> Expr -> Simpl
-bodyEnv env credit body = env {spCredit = credit, spInside = False, spCredits = localCredits credit body, spCaseContext = Nothing, spWeight = 1, spTailCost = 0, spInScrutinee = False}
+-- | The environment of a top-level body with the given credit. The
+-- credits of its local binders come from 'localCredits'.
+bodyEnv :: Simpl -> Int -> Map Name Int -> Simpl
+bodyEnv env credit credits = env {spCredit = credit, spInside = False, spCredits = credits, spCaseContext = Nothing, spWeight = 1, spTailCost = 0, spInScrutinee = False}
 
 -- | Simplify an application. The head and the arguments are not in
 -- leading position, but what the application becomes is: a copy of the
@@ -8469,24 +8475,24 @@ isFunctionRhs expr =
     ExCast body _ -> isFunctionRhs body
     _ -> False
 
--- | The call arity of every top-level value in the bodies, except the
--- escaping ones, which another scope can use in any way: the exported
--- values of a module and the values a rewrite rule names.
-topCallArities :: Set Name -> [Expr] -> Map Name Int
-topCallArities escaping bodies = topCallAritiesFrom escaping (map topUses bodies)
-
 -- | The uses of the top-level values in one body. A caller that keeps
 -- the bodies across rounds keeps these too, and computes them again only
 -- for a body that changed.
 topUses :: Expr -> Map Name Use
-topUses body = Map.filterWithKey (\name _ -> isTop name) (fst (callArityAnalysis (not . isConstructorName) 0 False body))
+topUses body = topUsesOf (fst (callArityAnalysis (not . isConstructorName) 0 False body))
+
+-- | The uses of the top-level values, from the uses of all the names.
+topUsesOf :: Map Name Use -> Map Name Use
+topUsesOf = Map.filterWithKey (\name _ -> isTop name)
   where
     isTop candidate =
       case nameOrigin candidate of
         OriginTop {} -> True
         OriginLocal {} -> False
 
--- | 'topCallArities' from the 'topUses' of each body.
+-- | The call arity of every top-level value, from the 'topUses' of each
+-- body, except the escaping ones, which another scope can use in any way:
+-- the exported values of a module and the values a rewrite rule names.
 topCallAritiesFrom :: Set Name -> [Map Name Use] -> Map Name Int
 topCallAritiesFrom escaping uses =
   Map.map (\(Use args _ _) -> args) (List.foldl' (Map.unionWith (<>)) Map.empty uses) `Map.withoutKeys` escaping
