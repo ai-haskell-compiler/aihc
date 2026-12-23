@@ -1418,9 +1418,10 @@ runtimeRepresentationsEqual env evidence left right =
 
 -- | The equalities that the local nominal evidence in scope gives.
 --
--- Evidence that two type variables are equal also equates their kinds.
--- The heterogeneous given @v ~~ v'@ with @v : k -> TYPE rep@ and
--- @v' : Type -> Type@ gives @k ~ Type@ and @rep ~ LiftedRep@.
+-- Evidence that a type variable is equal to a type also equates their
+-- kinds. The heterogeneous given @v ~~ v'@ with @v : k -> TYPE rep@ and
+-- @v' : Type -> Type@ gives @k ~ Type@ and @rep ~ LiftedRep@. The given
+-- @x ~~ (a -> b)@ with @x : TYPE rep@ gives @rep ~ LiftedRep@.
 --
 -- Evidence that two arrow kinds are equal also equates their parts. The
 -- kind equality @k1 -> k2 -> k ~ Type -> Type -> Type@ of a match on
@@ -1434,11 +1435,14 @@ localEqualities env =
       TyEq left right <- [reduceType env binderType]
     ]
   where
-    variableKindEqualities left@TyVar {} right@TyVar {} =
-      case (typeOf env left, typeOf env right) of
-        (Just leftKind, Just rightKind) -> splitKinds (reduceType env leftKind) (reduceType env rightKind)
-        _ -> []
-    variableKindEqualities _ _ = []
+    variableKindEqualities left right
+      | isVariable left || isVariable right =
+          case (typeOf env left, typeOf env right) of
+            (Just leftKind, Just rightKind) -> splitKinds (reduceType env leftKind) (reduceType env rightKind)
+            _ -> []
+      | otherwise = []
+    isVariable TyVar {} = True
+    isVariable _ = False
     arrowEqualities left@TyFun {} right@TyFun {} = splitKinds (reduceType env left) (reduceType env right)
     arrowEqualities _ _ = []
     splitKinds first second

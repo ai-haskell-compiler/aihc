@@ -1819,36 +1819,48 @@ stateTyCon key state =
 -- family. For a type family, the result is the result of 'stateTyCon'.
 -- For most other type constructors, the result is 'Nothing'. Use it only
 -- to find type families.
-stateTypeFamily :: GlobalName -> TcState -> Maybe TyConInfo
-stateTypeFamily key state =
-  case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
-    Just info -> Just info
-    Nothing -> factEnvTypeFamily key (tcsFacts (tcsDeclarations state))
+stateTypeFamily :: TyCon -> TcState -> Maybe TyConInfo
+stateTypeFamily tyCon state
+  | tyConIsGenerative tyCon = Nothing
+  | otherwise =
+      case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
+        Just info -> Just info
+        Nothing -> factEnvTypeFamily key (tcsFacts (tcsDeclarations state))
+  where
+    key = tyConKey tyCon
 
 -- | The type constructor with the given identity, when its kind scheme
 -- can have kind variables. For a type constructor with kind variables,
 -- the result is the result of 'stateTyCon'. For most other imported type
 -- constructors, the result is 'Nothing'. Use it only for questions that a
 -- kind with no variables answers with no.
-stateKindPolymorphicTyCon :: GlobalName -> TcState -> Maybe TyConInfo
-stateKindPolymorphicTyCon key state =
-  case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
-    Just info -> Just info
-    Nothing -> factEnvKindPolymorphicTyCon key (tcsFacts (tcsDeclarations state))
+stateKindPolymorphicTyCon :: TyCon -> TcState -> Maybe TyConInfo
+stateKindPolymorphicTyCon tyCon state
+  | tyConIsMonokinded tyCon = Nothing
+  | otherwise =
+      case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
+        Just info -> Just info
+        Nothing -> factEnvKindPolymorphicTyCon key (tcsFacts (tcsDeclarations state))
+  where
+    key = tyConKey tyCon
 
 -- | The synonym declaration of the type constructor with the given
 -- identity, if it has one.
-stateTypeSynonym :: GlobalName -> TcState -> Maybe TypeSynonymInfo
-stateTypeSynonym key state =
-  tciTypeSynonym
-    =<< case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
-      Just info -> Just info
-      Nothing -> factEnvTypeSynonym key (tcsFacts (tcsDeclarations state))
+stateTypeSynonym :: TyCon -> TcState -> Maybe TypeSynonymInfo
+stateTypeSynonym tyCon state
+  | tyConIsGenerative tyCon = Nothing
+  | otherwise =
+      tciTypeSynonym
+        =<< case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
+          Just info -> Just info
+          Nothing -> factEnvTypeSynonym key (tcsFacts (tcsDeclarations state))
+  where
+    key = tyConKey tyCon
 
 -- | The type constructor, when it can be a type family. See
 -- 'stateTypeFamily'.
 lookupTypeFamilyByIdentity :: TyCon -> TcM (Maybe TyConInfo)
-lookupTypeFamilyByIdentity tyCon = getsTcState $ stateTypeFamily (tyConKey tyCon)
+lookupTypeFamilyByIdentity tyCon = getsTcState $ stateTypeFamily tyCon
 
 -- | Each visible type constructor: those of the module group first.
 stateTyCons :: TcState -> [TyConInfo]

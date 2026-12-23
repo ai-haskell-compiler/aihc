@@ -16,12 +16,13 @@ import Aihc.Tc.Types
 import Control.Monad (mapAndUnzipM)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isNothing)
 import Data.Text (Text)
 
 -- | Share equal parts of the facts that one unit declares.
 shareTcInterface :: TcInterface -> TcInterface
 shareTcInterface interface =
-  case runShare (shareInterface interface) emptyState of
+  case runShare (shareInterface interface) (emptyState (tcInterfaceTyConMap interface)) of
     Result shared _ -> shared
 
 -- The tables of the parts seen so far. A part is looked up after its own
@@ -30,7 +31,9 @@ shareTcInterface interface =
 -- lookup compares a few integers and never walks a type. Each distinct
 -- part ends up in a table once, and the tables die with the pass.
 data ShareState = ShareState
-  { stateTyCons :: !(Map (TyCon, Bool) (Int, TyCon)),
+  { -- | The declarations of the unit, by the key of their constructor.
+    stateDeclared :: !(Map GlobalName TyConInfo),
+    stateTyCons :: !(Map (TyCon, Bool) (Int, TyCon)),
     stateTyVars :: !(Map TyVarKey (Int, TyVarId)),
     stateTypes :: !(Map TypeKey (Int, TcType)),
     statePreds :: !(Map PredKey (Int, Pred)),
@@ -79,8 +82,8 @@ data PredKey
 data SchemeKey = SchemeKey ![Int] ![Int] ![Int] !Int
   deriving (Eq, Ord)
 
-emptyState :: ShareState
-emptyState = ShareState Map.empty Map.empty Map.empty Map.empty Map.empty Nothing 0
+emptyState :: Map GlobalName TyConInfo -> ShareState
+emptyState declared = ShareState declared Map.empty Map.empty Map.empty Map.empty Map.empty Nothing 0
 
 -- | A strict state monad: every result is evaluated as it is produced, so
 -- the rebuilt interface holds no thunk that could keep a table alive.
@@ -141,8 +144,25 @@ shareTyCon tyCon = snd <$> shareTyConKeyed tyCon
 -- 'tciTyCon' of the constructor without the flag. The congruence graph
 -- reads the flag (see 'kindedTypeShape'), so the same type then has two
 -- shapes.
+--
+-- The declarations are final now. Thus the shared object of a constructor
+-- of the unit gets the facts of its declaration, and a module that imports
+-- the constructor does not look them up (see 'tyConIsGenerative').
 shareTyConKeyed :: TyCon -> Share (Int, TyCon)
-shareTyConKeyed tyCon = intern stateTyCons (\table state -> state {stateTyCons = table}) (tyCon, tyConKeepsKindArguments tyCon) tyCon
+shareTyConKeyed tyCon =
+  Share
+    ( \state ->
+        let declared = maybe tyCon (`withDeclaredFacts` tyCon) (Map.lookup (tyConKey tyCon) (stateDeclared state))
+         in runShare (intern stateTyCons (\table state' -> state' {stateTyCons = table}) (tyCon, tyConKeepsKindArguments tyCon) declared) state
+    )
+
+withDeclaredFacts :: TyConInfo -> TyCon -> TyCon
+withDeclaredFacts info =
+  setTyConDeclaredFacts
+    (tciFlavor info `notElem` [TypeFamilyTyCon, SynonymTyCon] && isNothing (tciTypeSynonym info))
+    (null (schemeVariables (tciKindScheme info)))
+  where
+    schemeVariables (ForAll variables _ _) = variables
 
 shareTyVar :: TyVarId -> Share TyVarId
 shareTyVar variable = snd <$> shareTyVarKeyed variable

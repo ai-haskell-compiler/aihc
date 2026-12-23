@@ -2609,10 +2609,13 @@ graphPackageSource package outputRoot unitsVar =
               typedDigestSuccess = typeUnitSuccess result,
               typedDigestSettled = typeUnitSettled result
             },
-      graphOwnFacts = \name -> do
-        runtime <- unitOf name
-        result <- unitResult name (runtimeTypeResult runtime)
-        unitFactsOwnInstanceInterface <$> typeUnitFacts result
+      graphOwnFacts = \names -> do
+        named <- forM names $ \name -> do
+          runtime <- unitOf name
+          pure (sourceUnitId (runtimeUnit runtime), (name, runtime))
+        forM (Map.elems (Map.fromList named)) $ \(name, runtime) -> do
+          result <- unitResult name (runtimeTypeResult runtime)
+          unitFactsOwnInstanceInterface <$> typeUnitFacts result
     }
   where
     -- A result the unit has: a task waits on the task that writes it, so
@@ -5509,8 +5512,8 @@ unitImportedTypes context runtimes unit = do
       unitNames = map sourceName sources
       dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
   externalTyped <- externalTypedFacts provider resolvePackage unitNames dependencies
-  (externalInstanceInterface, _) <- providerInstanceFacts provider (Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped])
   dependencyFacts <- mapM typeUnitFacts dependencyResults
+  (importedInstanceInterface, _) <- importedInstanceFacts provider runtimes unit dependencyFacts externalTyped
   let reaches = importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped
   -- A splice needs one interface, so this merges the facts of each module
   -- that the unit can refer to.
@@ -5518,8 +5521,34 @@ unitImportedTypes context runtimes unit = do
     factEnvInterface
       ( factEnvFromModules
           (Map.map moduleFactsInterface (Map.unions (map reachModules reaches)))
-          (mergeTcInterfaces TrustMergedFacts (externalInstanceInterface : map unitFactsInstanceInterface dependencyFacts))
+          importedInstanceInterface
       )
+
+-- | The instance facts that a unit sees from the units below it and from
+-- the dependency packages, and the modules that declare these instances.
+-- The facts of the units are in the order of 'sourceUnitDependencies'.
+--
+-- The facts of a unit contain the facts of each unit below it. Thus the
+-- merge leaves out a dependency that is below a different dependency.
+--
+-- The facts of the dependency packages come from the providers of the
+-- modules that the unit imports, which can be in packages below the
+-- dependencies. A provider gives all the facts of its unit. Thus, when a
+-- dependency sees each of these providers, it has all of these facts.
+importedInstanceFacts :: ModuleProvider -> Map.Map UnitId UnitRuntime -> SourceUnit -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (TcInterface, Set.Set InstanceProvider)
+importedInstanceFacts provider runtimes unit dependencyFacts externalTyped = do
+  external <-
+    if any (Set.isSubsetOf externalProviders . unitFactsInstanceProviders) topFacts
+      then pure []
+      else pure <$> providerInstanceFacts provider externalProviders
+  pure
+    ( mergeTcInterfaces TrustMergedFacts (external <> map unitFactsInstanceInterface topFacts),
+      Set.unions (externalProviders : map unitFactsInstanceProviders topFacts)
+    )
+  where
+    externalProviders = Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped]
+    belowDependencies = IntSet.unions [sourceUnitBelow (runtimeUnit (lookupRuntime runtimes dependency)) | dependency <- sourceUnitDependencies unit]
+    topFacts = [facts | (UnitId dependency, facts) <- zip (sourceUnitDependencies unit) dependencyFacts, not (dependency `IntSet.member` belowDependencies)]
 
 -- | The reach of each module that the modules of a unit import. Every
 -- package that holds an imported module contributes its module: the keys
@@ -5702,22 +5731,9 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       -- the unit and gives its results.
       factsTask reusedStamp = do
         externalTyped <- externalTypedFacts provider resolvePackage unitNames dependencies
-        -- The instances a unit sees from the dependency packages come from
-        -- the providers of the modules it imports, which can be in packages
-        -- below the dependencies.
-        (externalInstanceInterface, externalInstanceProviders) <- providerInstanceFacts provider (Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped])
         dependencyFacts <- mapM typeUnitFacts dependencyResults
+        (importedInstanceInterface, importedInstanceProviders) <- importedInstanceFacts provider runtimes unit dependencyFacts externalTyped
         let
-            -- Each dependency carries the instance closure of its own dependencies,
-            -- so the closures agree wherever they overlap.
-            importedInstanceInterface =
-              mergeTcInterfaces
-                TrustMergedFacts
-                (externalInstanceInterface : map unitFactsInstanceInterface dependencyFacts)
-            -- The modules that declare an instance of the imported closure.
-            -- Each part has its providers already, so no walk of the closure
-            -- is necessary.
-            importedInstanceProviders = Set.unions (externalInstanceProviders : map unitFactsInstanceProviders dependencyFacts)
             -- The modules that the unit imports, and the modules that the result
             -- of a splice names. The facts of the unit can refer to the facts of
             -- these modules and of the modules below them.
@@ -6238,7 +6254,7 @@ runBackendUnit context runtime = do
       -- The interfaces the passes read: a change in one rebuilds the
       -- objects of the unit. A header of a capi wrapper does not change
       -- the objects of the unit, so 'compileCapiWrappers' records it.
-      externalFiles <- stampExternalFiles (taskStampRoots context) (sortOn id (nub (map fst interfaces)))
+      externalFiles <- stampExternalFiles (taskStampRoots context) (map fst interfaces)
       forM_ (pendingStamp backend) $ \stamp -> do
         files <-
           writeUnitStamp
@@ -6283,7 +6299,7 @@ readUnitInterfaces context runtime programs
     provider = taskModuleProvider context
     resolvePackage = taskResolvePackage context
     candidatePaths dependency@(qualifier, name) =
-      [ outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name)
+      [ ((ownPackage, name), outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name))
       | importCanBeLocal (packageName resolvePackage) qualifier,
         name `notElem` own,
         localBelow name
@@ -6303,7 +6319,7 @@ readUnitInterfaces context runtime programs
     -- each module gives its path one time.
     initialPaths = concatMap candidatePaths (nub (concatMap sourceDependencies (sourceUnitSources unit)))
     referencedPaths references =
-      [ path
+      [ ((identity, name), path)
       | (identity, name) <-
           Set.toList
             ( Set.fromList
@@ -6321,14 +6337,19 @@ readUnitInterfaces context runtime programs
     -- Follow only bodies and rules that the unit can use. Each round reads
     -- the interfaces that the new references name. The search keeps its
     -- state, so a round does work only for the new declarations.
+    --
+    -- The order of the interfaces gives the order of the functions in the
+    -- object. Thus the interfaces have the order of their package units and
+    -- modules, and not the order of their paths. A path changes with the
+    -- build root, and with a package that is not in the store yet.
     load seen loaded requested search references = do
-      let paths = Set.fromList (requested <> referencedPaths references) `Set.difference` seen
-      if Set.null paths
+      let paths = Map.fromList (requested <> referencedPaths references) `Map.withoutKeys` seen
+      if Map.null paths
         then pure loaded
         else do
-          more <- concat <$> mapM readInterface (Set.toAscList paths)
+          more <- concat <$> mapM readInterface (Map.elems paths)
           let (search', references') = Fc.extendInterfaceSearch (map snd more) search
-          load (seen <> paths) (loaded <> more) [] search' references'
+          load (seen <> Map.keysSet paths) (loaded <> more) [] search' references'
     readInterface path = do
       exists <- doesFileExist path
       if not exists
@@ -8579,4 +8600,4 @@ stableHash :: [BS.ByteString] -> String
 stableHash = hashChunks
 
 packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-73"
+packageArtifactFormatVersion = "aihc-artifacts-74"
