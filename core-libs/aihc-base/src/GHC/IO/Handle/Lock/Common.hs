@@ -5,7 +5,7 @@ module GHC.IO.Handle.Lock.Common
   )
 where
 
-import GHC.Exception.Type (Exception (..))
+import GHC.Internal.Exception.Type (Exception (..))
 import GHC.Internal.Show (Show (..))
 
 -- | The platform has no file locks.

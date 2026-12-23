@@ -1,0 +1,17 @@
+extensions: [DataKinds, GADTs, PolyKinds, TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type, TYPE)
+  data Atom (k :: TYPE r) where
+    Kon :: k -> Atom k
+    App :: Atom (k1 -> k2) -> Atom k1 -> Atom k2
+  type family Interpret (t :: Atom k) :: k where
+    Interpret ('Kon t) = t
+    Interpret ('App f x) = (Interpret f) (Interpret x)
+  f :: Interpret ('App ('Kon k) t) -> k (Interpret t)
+  f y = y
+typechecks: [true]
+status: pass
+reason: The kind of k2 is TYPE r. The use at k2 := Type gives the representation argument of App.

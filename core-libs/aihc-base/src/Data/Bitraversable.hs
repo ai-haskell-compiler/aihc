@@ -20,15 +20,16 @@ where
 import Data.Bifoldable (Bifoldable (..))
 import Data.Bifunctor (Bifunctor (..))
 import Data.Functor.Identity (Identity (..))
-import Data.Kind (Type)
 import Data.Monoid (Monoid (..))
 import Data.Semigroup (Arg (..))
+import GHC.Generics (K1 (..))
 import GHC.Internal.Base (Applicative (..), (<$>))
 import GHC.Internal.Base (Applicative (..), id, (.), (<$>))
 import GHC.Internal.Data.Either (Either (..))
 import GHC.Internal.Data.Functor.Const (Const (..))
 import GHC.Internal.Data.Functor.Utils (StateL (..), StateR (..))
 import GHC.Internal.Data.Semigroup.Internal (Monoid (..))
+import GHC.Types (Type)
 
 -- | 'Bitraversable' identifies bifunctorial data structures whose elements
 -- can be traversed in order, performing 'Applicative' or 'Monad' actions at
@@ -116,3 +117,6 @@ instance Bitraversable Either where
 
 instance Bitraversable Const where
   bitraverse f _ (Const a) = Const <$> f a
+
+instance Bitraversable (K1 i) where
+  bitraverse f _ (K1 a) = K1 <$> f a

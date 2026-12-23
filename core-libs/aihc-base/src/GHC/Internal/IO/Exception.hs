@@ -32,15 +32,15 @@ module GHC.Internal.IO.Exception
   )
 where
 
+import Data.Typeable.Internal (cast)
+import GHC.Internal.Base (Alternative (..), MonadPlus, String, (.))
+import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Data.Bool (Bool (..))
 import GHC.Internal.Data.Maybe (Maybe (..))
-import Data.Typeable.Internal (cast)
-import GHC.Exception.Type (Exception (..), SomeException)
-import GHC.Internal.Int (Int)
-import GHC.Internal.Base (Alternative (..), MonadPlus, String, (.))
+import GHC.Internal.Exception.Type (Exception (..), SomeException)
 import GHC.Internal.IO.Throw (catchException)
+import GHC.Internal.Int (Int)
 import GHC.Types (IO)
-import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.IO.Types
   ( IOErrorType (..),
     IOException (..),
@@ -50,8 +50,8 @@ import GHC.Internal.IO.Types
     userError,
   )
 import GHC.Internal.Read (Read)
-import GHC.Prim.Exception (CompactionFailed (..))
 import GHC.Internal.Show (Show (..), showString)
+import GHC.Prim.Exception (CompactionFailed (..))
 
 -- | The type of an IO error.
 -- This is another name for 'IOException'.

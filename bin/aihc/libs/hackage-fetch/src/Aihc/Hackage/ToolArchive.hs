@@ -14,6 +14,7 @@ module Aihc.Hackage.ToolArchive
   )
 where
 
+import Aihc.Hackage.Scratch (withScratchDirectory)
 import Aihc.Http (httpGetRelease)
 import Codec.Archive.Tar qualified as Tar
 import Codec.Compression.GZip qualified as GZip
@@ -23,15 +24,12 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Numeric (showHex)
 import System.Directory
-  ( createDirectory,
-    createDirectoryIfMissing,
+  ( createDirectoryIfMissing,
     doesDirectoryExist,
     listDirectory,
-    removeDirectoryRecursive,
     renameDirectory,
   )
-import System.FilePath (takeDirectory, takeFileName, (</>))
-import System.IO.Error (isAlreadyExistsError)
+import System.FilePath (takeDirectory, (</>))
 
 -- | Download the archive at the URL, check its SHA-256 digest (in
 -- hexadecimal), and unpack its top directory to the destination. If the
@@ -52,30 +50,19 @@ fetchToolArchive url digest destination = do
     parent = takeDirectory destination
     unpackTo bytes = do
       createDirectoryIfMissing True parent
-      scratch <- newScratchDirectory (parent </> ("." <> takeFileName destination <> ".partial")) (0 :: Int)
-      Tar.unpack scratch (Tar.read (GZip.decompress bytes))
-      entries <- listDirectory scratch
-      case entries of
-        [top] -> do
-          moved <- try (renameDirectory (scratch </> top) destination)
-          removeDirectoryRecursive scratch
-          case moved of
-            Right () -> pure ()
-            Left err -> do
-              -- A different process moved its copy first.
-              done <- doesDirectoryExist destination
-              if done then pure () else throwIO (err :: IOError)
-        _ -> do
-          removeDirectoryRecursive scratch
-          ioError (userError ("The archive " <> url <> " does not have exactly one top directory."))
-    newScratchDirectory stem number = do
-      let candidate = stem <> "-" <> show number
-      result <- try (createDirectory candidate)
-      case result of
-        Right () -> pure candidate
-        Left err
-          | isAlreadyExistsError err -> newScratchDirectory stem (number + 1)
-          | otherwise -> throwIO err
+      withScratchDirectory parent destination $ \scratch -> do
+        Tar.unpack scratch (Tar.read (GZip.decompress bytes))
+        entries <- listDirectory scratch
+        case entries of
+          [top] -> do
+            moved <- try (renameDirectory (scratch </> top) destination)
+            case moved of
+              Right () -> pure ()
+              Left err -> do
+                -- A different process moved its copy first.
+                done <- doesDirectoryExist destination
+                if done then pure () else throwIO (err :: IOError)
+          _ -> ioError (userError ("The archive " <> url <> " does not have exactly one top directory."))
 
 -- | The hexadecimal SHA-256 digest of the bytes.
 hexDigest :: LBS.ByteString -> String

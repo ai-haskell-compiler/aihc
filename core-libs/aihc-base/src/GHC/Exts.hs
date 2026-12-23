@@ -71,7 +71,6 @@ module GHC.Exts
   )
 where
 
-import Data.Coerce (coerce)
 import Data.List (groupBy, sortBy)
 import Data.Ord (Down (..), comparing)
 import Data.String (IsString (..))
@@ -83,6 +82,7 @@ import GHC.Internal.Char (Char (..))
 import GHC.IsList (IsList (..))
 import GHC.Magic (inline, lazy, noinline, oneShot)
 import GHC.Magic.Dict (WithDict (withDict))
+import GHC.Prim (coerce)
 -- GHC.Exts of GHC does not export these names. Most of them are
 -- primitive operations of aihc only.
 import GHC.Float (Double, Float)

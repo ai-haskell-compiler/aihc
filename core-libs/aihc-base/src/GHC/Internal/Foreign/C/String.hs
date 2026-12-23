@@ -34,17 +34,16 @@ module GHC.Internal.Foreign.C.String
   )
 where
 
-import Data.Word (Word8)
+import GHC.Internal.Base (Functor (..), Monad (..), String, map, ($))
+import GHC.Internal.Base (ord)
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Char (chr)
+import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Foldable (Foldable (..))
 import GHC.Internal.Foreign.C.Types (CChar (..), CSChar (..), CUChar (..), CWchar (..))
 import GHC.Internal.Foreign.Marshal.Alloc (allocaBytes, mallocBytes)
 import GHC.Internal.Foreign.Marshal.Array (peekArray, peekArray0, pokeArray, pokeArray0)
 import GHC.Internal.Foreign.Ptr (Ptr, castPtr)
-import GHC.Internal.Char (chr)
-import GHC.Internal.Base (Functor (..), Monad (..), String, map, ($))
-import GHC.Internal.Base (ord)
-import GHC.Internal.Char (Char (..))
-import GHC.Internal.Data.Bool (Bool (..))
-import GHC.Internal.Data.Foldable (Foldable (..))
 import GHC.Internal.IO (IO (..))
 import GHC.Internal.Int (Int (..))
 import GHC.Internal.Integer (Integer (..))
@@ -52,6 +51,7 @@ import GHC.Internal.Integer (Integer)
 import GHC.Internal.Num (Num (..))
 import GHC.Internal.Real (fromIntegral)
 import GHC.Internal.Utf8 (decodeUtf8, encodeUtf8)
+import GHC.Internal.Word (Word8)
 
 -- | A pointer to a C string of char values.
 type CString = Ptr CChar
