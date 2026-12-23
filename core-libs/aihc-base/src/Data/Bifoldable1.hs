@@ -8,7 +8,7 @@ where
 
 import Data.Bifoldable (Bifoldable (..))
 import Data.Kind (Type)
-import Data.Semigroup (Arg (..), Semigroup (..))
+import Data.Semigroup (Arg (..))
 import GHC.Internal.Base (Maybe (..))
 import GHC.Internal.Base (Maybe (..), id, (.))
 import GHC.Internal.Data.Either (Either (..))

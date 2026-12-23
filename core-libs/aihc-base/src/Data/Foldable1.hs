@@ -27,10 +27,15 @@ import Data.Kind (Type)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Monoid (Alt (..))
 import Data.Ord (Down (..))
-import Data.Semigroup (Dual (..), First (..), Last (..), Max (..), Min (..), Product (..), Semigroup (..), Sum (..))
+import Data.Semigroup (First (..), Last (..), Max (..), Min (..))
 import GHC.Generics (M1 (..), Par1 (..), Rec1 (..), V1, (:*:) (..), (:+:) (..), (:.:) (..))
+import GHC.Internal.Base (Maybe (..), Monad (..), const, flip, id, (.))
+import GHC.Internal.Classes (Ord (..), Ordering (..))
+import GHC.Internal.Data.Foldable (Foldable (fold, foldMap, foldMap', foldr, foldr', foldl, foldl', toList, null, length, elem, sum, product))
+import GHC.Internal.Data.Semigroup.Internal (Dual (..), Product (..), Semigroup (..), Sum (..))
+import GHC.Internal.Data.Semigroup.Internal (Semigroup (..))
+import GHC.Internal.List (reverse)
 import GHC.Tuple (Solo (..))
-import Prelude hiding (foldl1, foldr1, head, last, maximum, minimum)
 
 -- | Non-empty data structures that can be folded.
 --

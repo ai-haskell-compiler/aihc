@@ -42,7 +42,6 @@ module Data.Functor.Classes
   )
 where
 
-import Control.Applicative (Const (..))
 import Data.Functor.Identity (Identity (..))
 import Data.Kind (Type)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -53,6 +52,7 @@ import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.Data.Bool (Bool (..), (&&))
 import GHC.Internal.Data.Either (Either (..))
 import GHC.Internal.Data.Foldable (concatMap)
+import GHC.Internal.Data.Functor.Const (Const (..))
 import GHC.Internal.Data.Tuple (uncurry)
 import GHC.Internal.Int (Int (..))
 import GHC.Internal.Integer (Integer (..))

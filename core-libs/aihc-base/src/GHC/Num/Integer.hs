@@ -74,14 +74,17 @@ module GHC.Num.Integer
   )
 where
 
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (otherwise)
 import GHC.Internal.Integer (Integer (..), integerFromMagnitude#, integerLog2#, integerLogBase#)
 import GHC.Internal.Integer qualified as Internal
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (Integral (..), gcd, lcm, odd)
 import GHC.Num.BigNat (BigNat (..), BigNat#, bigNatCheck#, bigNatFromAddr#, bigNatFromByteArray#, bigNatFromWord#, bigNatSizeInBase#, bigNatToAddr#, bigNatToMutableByteArray#, bigNatZero)
 import GHC.Num.Primitives (Bool#)
 import GHC.Prim (Addr#, ByteArray#, Int#, MutableByteArray#, State#, Word#, and#, clz#, indexWordArray#, int2Word#, negateInt#, quotInt#, quotRemWord2#, sizeofByteArray#, timesWord2#, uncheckedShiftRL#, word2Int#, (+#), (-#), (<#), (==#))
 import GHC.Prim.Natural (Natural (..), naturalFromInteger#)
 import GHC.Types (Bool (..), IO (..), Int (..), Ordering (..), Word (..))
-import Prelude (Eq (..), Integral (..), Num (..), Ord (..), gcd, lcm, odd, otherwise)
 
 -- | Whether an 'Integer' is canonical: a small value is in @IS@, and the
 -- magnitude of a large one is canonical.
