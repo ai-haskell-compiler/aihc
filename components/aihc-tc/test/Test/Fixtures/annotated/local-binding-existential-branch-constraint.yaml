@@ -1,0 +1,21 @@
+extensions:
+- ExistentialQuantification
+modules:
+- |
+  {-# LANGUAGE ExistentialQuantification #-}
+  module Test where
+  data Mark = Marked | Both Mark Mark
+  class Markable a where
+    mark :: a -> Mark
+  instance Markable Mark where
+    mark x = x
+  instance Markable Box where
+    mark _ = Marked
+  data Box = forall a. Markable a => Box a
+  -- The local binding is used at two types of its first argument.
+  use :: Box -> Mark
+  use box = Both (both Marked box) (both box box)
+    where
+      both x (Box value) = Both (mark x) (mark value)
+reason: a constraint that mentions no skolem of a pattern branch leaves the branch, thus the local binding abstracts over it
+status: pass
