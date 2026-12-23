@@ -33,7 +33,6 @@ where
 import Data.Functor.Compose (Compose (..))
 import Data.Functor.Product (Product (..))
 import Data.Functor.Sum (Sum (..))
-import Data.Kind (Type)
 import Data.Monoid (Alt (..), Monoid (..))
 import Data.Proxy (Proxy (..))
 import GHC.Generics
@@ -48,6 +47,7 @@ import GHC.Internal.Data.Functor.Const (Const (..))
 import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
 import GHC.Internal.Data.Semigroup.Internal (Semigroup (..))
 import GHC.Internal.Num (Num (..))
+import GHC.Types (Type)
 
 -- | The class of contravariant functors.
 class Contravariant (f :: Type -> Type) where

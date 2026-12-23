@@ -26,12 +26,12 @@ module GHC.Internal.Foreign.Ptr
   )
 where
 
-import GHC.Internal.Foreign.Storable (Storable)
 import GHC.Internal.Bits (Bits, FiniteBits)
+import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Enum (Bounded (..), Enum (..))
+import GHC.Internal.Foreign.Storable (Storable)
 import GHC.Internal.IO (IO)
 import GHC.Internal.Int (Int (..))
-import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Num (Num (..))
 import GHC.Prim (addr2Int#, int2Addr#, int2Word#, word2Int#)
 import GHC.Internal.Ptr
@@ -47,7 +47,7 @@ import GHC.Internal.Ptr
     nullPtr,
     plusPtr,
   )
-import GHC.Read (Read)
+import GHC.Internal.Read (Read)
 import GHC.Internal.Real (Integral (..), Real (..))
 import GHC.Internal.Show (Show)
 import GHC.Internal.Word (Word (..))

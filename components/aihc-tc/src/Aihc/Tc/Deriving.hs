@@ -24,7 +24,7 @@ import Aihc.Tc.Deriving.Strategy (checkDerivingStrategy, defaultStockFallback, i
 import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkSurfaceType, defaultKindMetas, freeTypeVars, freshKindMeta, instanceHeadArguments, isWildcardContext, makeParamEnv, surfaceContextToPreds, takeVisibleArgumentKinds, tcTypeKind, unifyKinds, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkSurfaceType, defaultKindMetas, expandTcTypeSynonyms, freeTypeVars, freshKindMeta, instanceHeadArguments, isWildcardContext, makeParamEnv, surfaceContextToPreds, takeVisibleArgumentKinds, tcTypeKind, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Syntax
@@ -52,12 +52,14 @@ import Aihc.Tc.Syntax
   )
 import Aihc.Tc.TypeScheme (schemeToType)
 import Aihc.Tc.Types
+import Aihc.Tc.Validity (appliedTyCons, isTypeFamily)
 import Aihc.Tc.Zonk (defaultPredKinds, defaultTyVarKinds, defaultTypeKinds, zonkTyVar, zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, when, zipWithM, zipWithM_, (<=<))
+import Control.Monad (filterM, when, zipWithM, zipWithM_, (<=<), (>=>))
 import Data.List (nub, (\\))
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, listToMaybe)
+import Data.Maybe (catMaybes, fromMaybe, listToMaybe)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -463,7 +465,7 @@ checkStandaloneDerivingPlan extensions writtenDecl =
               methods <- derivingClassMethods classInfo
               dataType <- case familyInstance of
                 Just info -> Just . instantiateFamilyInstanceFields info headTypes <$> familyInstanceDataType info
-                Nothing -> standaloneTargetDataType headTypes
+                Nothing -> traverse (possibleConstructors headTypes) =<< standaloneTargetDataType headTypes
               pure (Just ((mkDerivingPlan kinds classSpan strategy classInfo tyVars headTypes dataType (if wildcardContext then TcDerivingInferContext else TcDerivingExplicitContext context) methods) {tcDerivingStockFallback = fallback, tcDerivingStandalone = True}))
   where
     derivingDecl = bindViaForall writtenDecl
@@ -621,6 +623,44 @@ standaloneTargetDataType headTypes =
   case reverse headTypes of
     targetType : _ -> maybe (pure Nothing) (traverse derivingDataType <=< lookupDataType) (tcTypeConstructor targetType)
     _ -> pure Nothing
+
+-- | Keep only the constructors that can have the type of the instance head,
+-- as GHC does. For @deriving instance Eq (M t 'Nothing)@, the constructor
+-- @J :: t a -> M t ('Just a)@ builds no value of the head. Thus its field
+-- must not give the constraint @Eq (t a)@. A type family application can
+-- reduce to any type, so a constructor with one stays.
+possibleConstructors :: [TcType] -> DataTypeInfo -> TcM DataTypeInfo
+possibleConstructors headTypes dataType =
+  case reverse headTypes of
+    target : _ -> do
+      expandedTarget <- expanded target
+      constructors <- filterM (possible expandedTarget) (dtiConstructors dataType)
+      pure dataType {dtiConstructors = constructors}
+    _ -> pure dataType
+  where
+    expanded = zonkType >=> expandTcTypeSynonyms Set.empty
+    -- A fixed index of a GADT constructor can be in the result type or in
+    -- an equality of the context.
+    possible target constructor = do
+      result <- expanded (dciResTy constructor)
+      let substitution = fromMaybe Map.empty (matchTypes [result] [target])
+          equalities = [(left, applySubst substitution right) | EqPred left right <- dciTheta constructor]
+      pairs <- mapM (\(left, right) -> (,) <$> expanded (applySubst substitution left) <*> expanded right) equalities
+      not . or <$> mapM differ ((result, target) : pairs)
+    differ (left, right) = do
+      families <- filterM isTypeFamily (concatMap appliedTyCons [left, right])
+      pure (null families && apart left right)
+    -- Whether two types without family applications have different
+    -- constructors or literals at the same place.
+    apart left right =
+      case (left, right) of
+        (TcTyConApp leftTyCon _ leftArguments, TcTyConApp rightTyCon _ rightArguments)
+          | tyConKey leftTyCon /= tyConKey rightTyCon -> True
+          | length leftArguments == length rightArguments -> or (zipWith apart leftArguments rightArguments)
+        (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
+          apart leftArgument rightArgument || apart leftResult rightResult
+        (TcTyLit leftLiteral, TcTyLit rightLiteral) -> leftLiteral /= rightLiteral
+        _ -> False
 
 -- | The datatype record that a deriving plan reads, with one parameter for
 -- each visible argument and with each constructor in terms of these

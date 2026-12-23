@@ -1,0 +1,28 @@
+modules:
+  - |
+    {-# LANGUAGE DataKinds, FlexibleInstances, LinearTypes #-}
+    module Test where
+
+    import GHC.Exts (FUN, Multiplicity (One))
+
+    class Name f where
+      name :: f () () -> String
+
+    instance Name (FUN 'One) where
+      name _ = "arrow"
+
+    instance Name (->) where
+      name _ = "arrow"
+
+    main :: IO ()
+    main = putStrLn (name not')
+      where
+        not' :: () -> ()
+        not' () = ()
+stdout: |
+  arrow
+output: |
+  ()
+expression: main
+status: pass
+reason: The instances of the linear arrow and of the arrow have the same checked head, but each one has its own dictionary.
