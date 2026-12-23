@@ -57,6 +57,7 @@ module Aihc.Fc.Interface
     restrictInterface,
     InterfacePart (..),
     interfaceParts,
+    interfaceFactNames,
     InterfaceIndex,
     interfaceIndex,
     indexOffers,
@@ -699,12 +700,20 @@ withValueTypes :: [Decl] -> Imports -> Imports
 withValueTypes decls imports =
   imports {importHeaders = Map.union (Map.fromList [(valName declaration, valType declaration) | DeclVal declaration <- decls]) (importHeaders imports)}
 
+-- | The names for which an interface has facts: its imports, and the types
+-- of the values that it offers.
+interfaceFactNames :: Program -> Set Name
+interfaceFactNames program = importedNames (withValueTypes (programDecls program) (programImports program))
+
 -- | One part of an interface, for a digest.
 data InterfacePart = InterfacePart
   { -- | The part is in the restricted interface only when one of these
     -- names is in the reach, or always when there is no list. See
     -- 'restrictInterface'.
     partTriggers :: !(Maybe [Name]),
+    -- | Whether the part holds the facts of its one trigger. Each
+    -- interface whose bodies name the trigger has such a part.
+    partIsFact :: !Bool,
     -- | A program with one declaration, or with the facts of one name.
     partProgram :: Program
   }
@@ -718,12 +727,12 @@ data InterfacePart = InterfacePart
 -- the unit never saw the name of the equation.
 interfaceParts :: Program -> [InterfacePart]
 interfaceParts program =
-  [InterfacePart (declTriggers decl) (Program emptyImports [decl] Map.empty) | decl <- programDecls program]
-    <> [factsPart (name : equationNames axiom) name | (name, axiom) <- Map.toAscList (importAxioms imports)]
-    <> [factsPart [name] name | name <- Set.toAscList (importedNames imports), Map.notMember name (importAxioms imports)]
+  [InterfacePart (declTriggers decl) False (Program emptyImports [decl] Map.empty) | decl <- programDecls program]
+    <> [factsPart (name : equationNames axiom) False name | (name, axiom) <- Map.toAscList (importAxioms imports)]
+    <> [factsPart [name] True name | name <- Set.toAscList (importedNames imports), Map.notMember name (importAxioms imports)]
   where
     imports = withValueTypes (programDecls program) (programImports program)
-    factsPart triggers name = InterfacePart (Just triggers) (Program (restrictImports (Set.singleton name) imports) [] Map.empty)
+    factsPart triggers isFact name = InterfacePart (Just triggers) isFact (Program (restrictImports (Set.singleton name) imports) [] Map.empty)
 
 -- | The interfaces that a unit reads, in a form that each module of the
 -- unit can search. A unit builds this index one time. Each graft then

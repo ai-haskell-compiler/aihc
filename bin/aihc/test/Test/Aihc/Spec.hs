@@ -273,6 +273,7 @@ tests =
                        testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
                        testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody optimizedPrimStore),
                        testCase "compiles an importer only for a change to the part of an interface that it uses" (test_installInterfaceParts optimizedPrimStore),
+                       testCase "keeps an importer when a different interface still has the same facts of a name" (test_installInterfaceFacts optimizedPrimStore),
                        testCase "keeps the object of a module after a new comment" (test_installKeepsObject optimizedPrimStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
@@ -957,7 +958,7 @@ test_buildSplices getStore getEngineStore = do
           withSandboxedSplices
       (status, out, err) <- readProcessWithExitCode output [] ""
       assertEqual "exit status" ExitSuccess status
-      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (414,12) (414,177)\nMain (417,28) (417,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nsignature fixity signature right signature kept\ngo 2 quotedEmpty 2 quotedSize 2 stacked 2\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n(Groups.Made,Groups.Made)\n[\"Bool\"]\n[\"Bool\"]\n(True,True,True,True)\nkind QuotedKinded data\nrecord Just\nProxy\nkind signature Box data unpack Box role Box family Pick synonym Pair pattern signature Boxed pattern Boxed negated negate halves 1 % 2 view rec\n([\"Data.Kind\",\"Helper\",\"Language.Haskell.TH\",\"Language.Haskell.TH.Syntax\",\"Prelude\"],True)\n" out
+      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (414,12) (414,177)\nMain (417,28) (417,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nsignature fixity signature right signature kept\ngo 2 quotedEmpty 2 quotedSize 2 stacked 2\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n(Groups.Made,Groups.Made)\n[\"Bool\"]\n[\"Bool\"]\n(True,True,True,True)\nkind QuotedKinded data\nrecord Just\nProxy\nkind signature Box data unpack Box role Box family Pick synonym Pair pattern signature Boxed pattern Boxed negated negate halves 1 % 2 view rec\n([\"Data.Kind\",\"Helper\",\"Language.Haskell.TH\",\"Language.Haskell.TH.Syntax\",\"Prelude\"],True)\n42\n" out
       assertEqual "stderr" "" err
 
 -- | The test command runs the splices of the packages of a test suite, as
@@ -4943,16 +4944,16 @@ test_installInterfaceParts getStore =
     let sourceRoot = sandboxRoot sandbox </> "source"
         sourceDir = sourceRoot </> "src"
         options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
-        installAt locations name =
+        installAt root locations name =
           installWithConfig
             (quietProgress SystemIO.stderr)
-            options {installBuildRoot = Just (sandboxRoot sandbox </> name)}
+            options {installStoreRoot = Just root, installBuildRoot = Just (sandboxRoot sandbox </> name)}
             (\config -> config {compileInfoTableMap = locations})
         importerObject name = BS.readFile (sandboxRoot sandbox </> name </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> "B" </> "B.o")
         writeA body = writeFile (sourceDir </> "A.hs") (unlines (["module A where", "data Choice = One | Two"] <> body))
         edit locations root (label, body, expected) = do
           writeA body
-          result <- installAt locations root
+          result <- installAt storeRoot locations root
           assertEqual label expected (sort (installWrittenModules result))
         usedType = "used :: Choice -> Choice"
         otherType = "other :: Choice -> Choice"
@@ -4983,7 +4984,9 @@ test_installInterfaceParts getStore =
     -- The importer did not compile again, so its object must be the object
     -- of a new build of the present source.
     kept <- importerObject "build"
-    _ <- installAt False "clean"
+    -- The new build has its own store, because the build cache is in the store.
+    newStore <- sandboxStore sandbox "store-clean"
+    _ <- installAt newStore False "clean"
     new <- importerObject "clean"
     assertBool "the object that stays is the object of a new build" (kept == new)
     mapM_
@@ -5048,6 +5051,63 @@ test_installKeepsObject getStore =
     assertBool "an object that does not agree with its stamp is made again" (repaired == first)
     changed <- installA ["turn :: Choice -> Choice", "turn _ = Two"]
     assertBool "a new body gives a new object" (changed /= first)
+
+-- | Two interfaces have the facts of one name of a third module: A and D
+-- have bodies that call @pick@ of P. The importer B uses only the body of
+-- D. When the body of A leaves its interface, the facts of @pick@ leave it
+-- too, but B still has the same facts from D. Before, B compiled again.
+--
+-- The second edit makes @pick@ strict: the facts of each copy change, and
+-- the importers must compile. The System FC of C stays the same, but C must
+-- now calculate the argument of @pick@ before the call. After each edit,
+-- the objects of B and C are the objects of a new build.
+test_installInterfaceFacts :: IO SeedStore -> Assertion
+test_installInterfaceFacts getStore =
+  withSandbox getStore "aihc-install-interface-facts" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        sourceDir = sourceRoot </> "src"
+        options = InstallOptions sourceRoot (Just storeRoot) Nothing False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        installAt root name = installWithConfig (quietProgress SystemIO.stderr) options {installStoreRoot = Just root, installBuildRoot = Just (sandboxRoot sandbox </> name)} id
+        importerObjects name = mapM (\importer -> BS.readFile (sandboxRoot sandbox </> name </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> importer </> importer <> ".o")) ["B", "C"]
+        writeModule name imports body = writeFile (sourceDir </> name <> ".hs") (unlines (["module " <> name <> " where"] <> map ("import " <>) imports <> body))
+        writeP = writeModule "P" [] . (["data Choice = One | Two", "pick :: Choice -> Choice", "{-# NOINLINE pick #-}"] <>)
+        writeA pragmas = writeModule "A" ["P"] (["used :: Choice -> Choice", "used x = x", "other :: Choice -> Choice", "other x = pick x"] <> pragmas)
+        check label root expected = do
+          result <- installAt storeRoot "build"
+          assertEqual label expected (sort (installWrittenModules result))
+          -- The build cache is in the store. With the same store, the new
+          -- build takes the objects of the first build from the cache.
+          newStore <- sandboxStore sandbox ("store-" <> root)
+          _ <- installAt newStore root
+          kept <- importerObjects "build"
+          new <- importerObjects root
+          assertBool (label <> ": the objects of the importers are the objects of a new build") (kept == new)
+    createDirectoryIfMissing True sourceDir
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: P A D B C",
+            "  hs-source-dirs: src",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude"
+          ]
+      )
+    writeP ["pick _ = One"]
+    writeA []
+    writeModule "D" ["P"] ["also :: Choice -> Choice", "also x = pick x"]
+    writeModule "B" ["P", "A", "D"] ["result :: Choice -> Choice", "result x = used (also x)"]
+    writeModule "C" ["P"] ["{-# NOINLINE turn #-}", "turn :: Choice -> Choice", "turn One = Two", "turn Two = One", "direct :: Choice -> Choice", "direct x = pick (turn x)"]
+    check "the first install compiles each module" "clean-1" ["A", "B", "C", "D", "P"]
+    writeA ["{-# NOINLINE other #-}"]
+    check "a body that leaves an interface takes a second copy of the facts with it" "clean-2" ["A"]
+    writeP ["pick One = Two", "pick Two = One"]
+    check "new facts compile each module that uses them" "clean-3" ["A", "B", "C", "D", "P"]
 
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read

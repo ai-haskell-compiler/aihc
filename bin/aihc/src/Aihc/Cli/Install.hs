@@ -138,7 +138,7 @@ import Aihc.Cli.BuiltinTool (Hsc2hsLocator, defaultHsc2hsLocator)
 import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments, noCapiStubOptions)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget, compilerHeaderIdentity, ensureCompilerHeaders, hostPlatformMacros)
 import Aihc.Cli.Hackage (defaultHackageSource)
-import Aihc.Cli.InterfaceReach (InterfacePartIndex, UnitReach (..), indexFileDigest, interfaceDigests, interfacePartIndex, reachDigest, reachedValues)
+import Aihc.Cli.InterfaceReach (InterfacePartIndex, UnitReach (..), indexFileDigest, interfaceDigests, interfacePartIndex, reachDigest, reachedFactsDigest, recordReach)
 import Aihc.Cli.InterfaceTyCons (classInfoTyCons, dataTypeInfoTyCons, interfaceNonTermRootTyCons, interfaceTermTyCons, tyConInfoTyCons, typeSchemeTyCons, typeTyCons)
 import Aihc.Cli.LiveHeap (measureLiveHeap, renderLiveHeap)
 import Aihc.Cli.Memo (newMemo)
@@ -241,6 +241,7 @@ import Aihc.PackagePlan
     parseConstraint,
     parseSourcePackageDescriptionAt,
     planBuildContext,
+    packagePatchesPath,
     planPackages,
     solvePackages,
     sourceTreeDigest,
@@ -848,6 +849,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- builds of one command share one locator, so that hsc2hs is found
     -- and downloaded one time. See "Aihc.Cli.BuiltinTool".
     compileHsc2hs :: Hsc2hsLocator,
+    -- | Whether the plan of the build patches Hackage releases. The builds
+    -- of the splices do the same, so that they use the same packages.
+    compilePackagePatches :: !Bool,
     compileVerbose :: String -> IO (),
     -- | Where the timing lines of @--print-timings@ go. Nothing when the
     -- build prints no timings: then no step is forced only to time it.
@@ -1190,6 +1194,7 @@ plannedConfig reporter options adjust plan = do
               compileRemarks = installRemarks options,
               compileKeepGrin = installKeepGrin options,
               compileKeepNative = installKeepNative options,
+              compilePackagePatches = planPackagePatches (installPlanOptions options),
               compileLint = installLint options,
               compileCheckPrimBounds = installCheckPrimBounds options,
               compileNoCode = installNoCode options,
@@ -1252,6 +1257,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileCodeModel = Wasm.Static,
         compileHeaderDirectory = headerDirectory,
         compileHsc2hs = hsc2hs,
+        compilePackagePatches = True,
         compileVerbose = const (pure ()),
         compilePrintTimings = Nothing,
         compileTimingReport = Nothing,
@@ -1421,6 +1427,7 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
     if platform == (buildOS, buildArch)
       then hostPkgConfigModules
       else pure Nothing
+  patches <- if planPackagePatches options then Just <$> packagePatchesPath else pure Nothing
   pure . maybe id withProject project $
     PlanRequest
       { requestRoots = [],
@@ -1432,6 +1439,7 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
         requestWholePackages = Set.empty,
         requestWorkspaces = workspaces,
         requestHackage = hackage,
+        requestPatches = patches,
         requestPlatform = platform,
         requestConstraints = concat constraints,
         requestCoreLibs = planCoreLibs options,
@@ -2704,6 +2712,9 @@ data PackageInputs = PackageInputs
     inputContext :: !HackageCabal.BuildContext,
     -- | The cabal file revision of a Hackage release.
     inputRevision :: !(Maybe Int),
+    -- | The digest of the patches of a Hackage release, see
+    -- 'planPatchDigest'.
+    inputPatchDigest :: !(Maybe String),
     -- | Find the source files of the package. The search reads the
     -- directories of the package, and a package that the store has does
     -- not need its sources.
@@ -2752,6 +2763,7 @@ readPackageInputs config plan = do
         inputDescription = gpd,
         inputContext = context,
         inputRevision = planRevision plan,
+        inputPatchDigest = planPatchDigest plan,
         inputSources = applyToFiles <$> HackageCabal.collectLibraryFilesIn context gpd root,
         inputCCompileInfo = cCompileInfo,
         inputConfigureScript = configureScript,
@@ -4150,7 +4162,8 @@ dependencyPrimIdentity resolvePackage dependencies =
 -- The fingerprint is a function of the plan: the package name and version,
 -- the cabal flags and revision the plan decided, the compiler, the target,
 -- and the identities of the dependencies. It does not read the sources of
--- a Hackage release, because a release never changes. It reads the sources
+-- a Hackage release, because a release never changes. When aihc patches the
+-- release, the digest of the patches is a part of it. It reads the sources
 -- of a core library, because @AIHC_CORE_LIBS_ROOT@ can give one compiler
 -- different core-libs sources. It reads the flags that pkg-config gave for
 -- the @pkgconfig-depends@ of the package, because they come from the host,
@@ -4191,6 +4204,7 @@ storePackageIdentityFrom config dependencyIdentities inputs = do
                   : packageSubLibrariesKey inputs
                     <> inputPkgConfigKey inputs
                     <> maybe [] (pure . T.pack) (inputSourceDigest inputs)
+                    <> maybe [] (pure . T.pack . ("patches " <>)) (inputPatchDigest inputs)
                     <> sortOn id dependencyIdentities
               )
           )
@@ -6517,14 +6531,13 @@ runBackendUnit context runtime = do
       -- objects of the unit. A header of a capi wrapper does not change
       -- the objects of the unit, so 'compileCapiWrappers' records it.
       let externalPaths = map fst interfaces
-          reachValues = reachedValues (Fc.reachNames reach)
       externalFiles <- stampExternalFiles (taskStampRoots context) externalPaths
-      reachDigests <-
+      reachIndexes <-
         if recordsReach context
-          then forM (zip externalPaths externalFiles) $ \(path, file) ->
-            fmap ((fileStampKey file,) . reachDigest reachValues) <$> readInterfaceParts context path file
+          then forM (zip interfaces externalFiles) $ \((path, interface), file) ->
+            (fileStampKey file,) . maybe (Left (Fc.interfaceFactNames interface)) Right <$> readInterfaceParts context path file
           else pure []
-      let unitReach = UnitReach reachValues (Map.fromList (catMaybes reachDigests))
+      let unitReach = recordReach (Fc.reachNames reach) reachIndexes
           code = backendCodeDigest context externalFiles unitReach backend
       reused <- reuseBackendStamp context backend code
       (backendStamp, phaseTimings, moduleTimes) <- case reused of
@@ -6577,6 +6590,8 @@ runBackendUnit context runtime = do
 -- capi wrappers, and the identity of @aihc-prim@. The options, the target, and the identity of the
 -- compiler are in 'backendOptionsKey'.
 --
+-- The facts of the names that the unit uses have one digest for all the
+-- interfaces, see 'reachedFactsDigest'.
 -- An interface without a digest of its parts gives the digest of its file.
 -- The source locations are in the digest only when an output can have them.
 -- Thus a change to a comment gives the same digest. The names of the local
@@ -6593,6 +6608,7 @@ backendCodeDigest context interfaces reach backend
       T.pack . stableHash $
         concatMap moduleParts (pendingFcModules backend)
           <> concatMap interfaceParts interfaces
+          <> [unitReachFacts reach]
           <> [BS8.pack (show (pendingCapiStubs backend)), TE.encodeUtf8 (packageIdText (taskPrimIdentity context))]
   where
     config = taskModuleCompileConfig context
@@ -6759,10 +6775,20 @@ withCurrentInterfaces context unit stamp files = do
         Just files' -> do
           let now = Map.fromList [(fileStampKey file, file) | file <- files']
               renewed = [Map.findWithDefault file (fileStampKey file) now | (file, _) <- matches]
-              result = stamp {unitStampBackend = (\backend -> backend {backendStampExternalFiles = renewed}) <$> unitStampBackend stamp}
-          writeStamp (taskStorePath context </> unitStampPath unit) result
-          compileVerbose config ("Reuse, because each changed optimizer interface gives the same parts: " <> T.unpack (unitLabel unit))
-          pure (Just result)
+          facts <- presentFacts reach renewed
+          if facts == Just (unitReachFacts reach) then Just <$> renewStamp renewed else pure Nothing
+    renewStamp renewed = do
+      let result = stamp {unitStampBackend = (\backend -> backend {backendStampExternalFiles = renewed}) <$> unitStampBackend stamp}
+      writeStamp (taskStorePath context </> unitStampPath unit) result
+      compileVerbose config ("Reuse, because each changed optimizer interface gives the same parts: " <> T.unpack (unitLabel unit))
+      pure result
+    -- The facts of the names of the unit, in all the interfaces that it
+    -- read. The provider reads the digests of an interface one time for
+    -- all the units.
+    presentFacts reach files' = do
+      indexes <- forM [file | file <- files', Map.member (fileStampKey file) (unitReachDigests reach)] $ \file ->
+        fmap (snd (fileStampKey file),) <$> readInterfaceParts context (stampedPath roots file) file
+      pure (reachedFactsDigest reach <$> sequence indexes)
     -- The stamp of the interface file as it is now, when the file gives
     -- the unit the same parts as before.
     samePart reach file =
@@ -6773,7 +6799,7 @@ withCurrentInterfaces context unit stamp files = do
           case stamped of
             Right [present] -> do
               parts <- readInterfaceParts context path present
-              pure (if fmap (reachDigest (unitReachedValues reach)) parts == Just digest then Just present else Nothing)
+              pure (if fmap (reachDigest reach) parts == Just digest then Just present else Nothing)
             Right _ -> pure Nothing
             Left (_ :: IOException) -> pure Nothing
       where

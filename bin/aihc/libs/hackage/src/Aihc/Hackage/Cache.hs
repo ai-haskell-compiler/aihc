@@ -23,7 +23,10 @@ data HackageCache = HackageCache
     hackageDownloadDir :: !FilePath,
     -- | The answers of the Hackage queries, for example
     -- @~\/.cache\/aihc\/hackage-query@.
-    hackageQueryDir :: !FilePath
+    hackageQueryDir :: !FilePath,
+    -- | The copies of the releases with the patches of aihc, for example
+    -- @~\/.cache\/aihc\/hackage-patched@.
+    hackagePatchedDir :: !FilePath
   }
   deriving (Eq, Show)
 
@@ -32,7 +35,8 @@ hackageCacheUnder :: FilePath -> HackageCache
 hackageCacheUnder root =
   HackageCache
     { hackageDownloadDir = root </> "hackage",
-      hackageQueryDir = root </> "hackage-query"
+      hackageQueryDir = root </> "hackage-query",
+      hackagePatchedDir = root </> "hackage-patched"
     }
 
 -- | The Hackage cache under the XDG cache directory of aihc.

@@ -102,7 +102,6 @@ module Aihc.Fc.Demand
   )
 where
 
-import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Size (isLiftedRepresentation, isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
@@ -220,7 +219,7 @@ demandProgram primPackage rewrites program =
       -- not tidy the program again.
       if strictLets == 0 && strictArguments == 0
         then (program, report)
-        else (tidyProgram (addTupleImports program {programDecls = decls}), report)
+        else (tidyProgram program {programDecls = decls}, report)
 
 -- * Signatures
 

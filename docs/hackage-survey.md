@@ -32,7 +32,7 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 484
+- Packages that compile with aihc: 483
 - Packages that do not compile with GHC: 411
 - Packages whose test suites pass with aihc: 238
 - Packages whose test suites fail with aihc: 26
@@ -363,7 +363,7 @@ compile again the packages that failed with aihc, give the option
 | os-string | 2.0.11 | pass | fail | timed out after 1800 seconds |
 | pandoc | 3.14 | pass | ghc fail |  |
 | pandoc-crossref | 0.3.26 | pass | - |  |
-| pandoc-plot | 1.9.2 | pass | - |  |
+| pandoc-plot | 1.9.2 | fail | - | timed out after 1800 seconds |
 | pandoc-types | 1.23.1.2 | pass | pass |  |
 | pantry | 0.11.5 | fail | - | src/RIO/Prelude.hs:282:5: error: unbound term name ‘Data.Bifoldable.bifoldr1’ |
 | parallel | 3.3.0.0 | pass | none |  |
