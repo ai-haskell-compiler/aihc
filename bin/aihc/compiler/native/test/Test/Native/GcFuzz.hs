@@ -644,13 +644,15 @@ staleStaticSnapshotScript =
   ]
 
 -- | The free variable of thunk 4 leads to node 3, then to static thunk 0,
--- and then to node 2. The first cycle claims thunk 4. Then node 3 is not
--- certainly live, so the model marks the static thunk stale. But the marker
--- follows the free variables of a claimed thunk, and it keeps the static
--- thunk and node 2. The snapshot of the second cycle must reach node 2 too.
+-- and then to node 2. Thunk 4 is in gen2 when the first cycle claims it.
+-- Then node 3 is not certainly live, so the model marks the static thunk
+-- stale. But a gen2 thunk keeps its free variables, and the marker follows
+-- them, so the static thunk and node 2 stay. The snapshot of the second
+-- cycle must reach node 2 too. The mark slice is small,
+-- so each cycle needs three commands.
 staleStaticSecondCycleScript :: [Command]
 staleStaticSecondCycleScript =
-  [ CMachine 0 1 128 0,
+  [ CMachine 0 1 128 64,
     CSSrt 0 Nothing,
     CCurrentSrt Nothing,
     CPush 1 FSStop,
@@ -662,13 +664,15 @@ staleStaticSecondCycleScript =
     CSet 4 0 (VHeap 3),
     CRoot 0 (VHeap 4),
     CSUpdate 0 (VHeap 2),
-    CCollect,
-    CCollect,
+    CCollectGeneration 1,
+    CCollectGeneration 1,
     CPush 2 (FSUpdate 4),
     CCycle,
-    CCollect,
     CCycle,
-    CCollect
+    CCycle,
+    CCycle,
+    CCycle,
+    CCycle
   ]
 
 -- | The initial thread blocks on an MVar, and only static thunk 0 names
