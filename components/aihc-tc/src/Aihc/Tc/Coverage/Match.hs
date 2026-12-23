@@ -394,7 +394,7 @@ scrutineeVar facts expr0 model =
     expr
       | (EVar name, items) <- applicationParts [] expr,
         isConstructorName name,
-        Just con <- namedCon facts name (exprType expr0),
+        Just con <- namedCon facts name (exprType expr0 <|> (factTermResult facts =<< resolvedNameEntity name)),
         ShapeData info _ <- conShape con,
         length (dciFields info) == length items ->
           let (model', vars) = List.mapAccumL (\current item -> let (field, next) = scrutineeVar facts item current in (next, field)) model items

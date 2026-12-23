@@ -1,0 +1,17 @@
+extensions: []
+warnings: [incomplete-patterns]
+modules:
+- |-
+  module Test where
+  import GHC.Types (Bool (..))
+  data M = N | J Bool
+  f :: M -> Bool
+  f N = True
+  f x = case x of { J y -> y }
+  g :: Bool -> Bool
+  g x | x = True | otherwise = False where otherwise = True
+annotated:
+- |-
+  TODO
+reason: a match on a variable knows what the clauses above refused, and a guard knows a binding of its where clause
+status: pass

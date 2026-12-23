@@ -33,6 +33,9 @@ data Facts = Facts
     -- | The instances of a data family.
     factFamilyInstances :: TyCon -> [DataFamilyInstanceInfo],
     factPatSyn :: Entity -> Maybe PatSynInfo,
+    -- | The result type of a global function or constructor. Its type
+    -- variables are those of the declaration.
+    factTermResult :: Entity -> Maybe TcType,
     -- | The @COMPLETE@ sets that contain a constructor or a pattern
     -- synonym.
     factCompleteSets :: Entity -> [CompleteSet],

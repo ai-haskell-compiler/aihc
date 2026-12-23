@@ -1,0 +1,15 @@
+extensions: []
+warnings: [incomplete-patterns]
+modules:
+- |-
+  module Test where
+  import GHC.Types (Bool (..))
+  data Shape = Point | Box !Bool Bool
+  f :: Shape -> Bool -> Bool
+  f Point True = True
+  f (Box _ True) y = y
+annotated:
+- |-
+  TODO
+reason: the equations of a function are one match, and the missing values show nested constructors
+status: pass

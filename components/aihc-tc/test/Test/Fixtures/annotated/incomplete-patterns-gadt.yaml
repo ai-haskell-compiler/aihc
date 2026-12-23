@@ -1,0 +1,17 @@
+extensions: [DataKinds, GADTs, KindSignatures]
+warnings: [incomplete-patterns]
+modules:
+- |-
+  module Test where
+  import GHC.Types (Type)
+  data Nat = Z | S Nat
+  data Vec (n :: Nat) where { Nil :: Vec Z; Cons :: Vec n -> Vec (S n) }
+  f :: Vec (S n) -> Vec n
+  f (Cons x) = x
+  g :: Vec n -> Vec n -> Nat
+  g Nil Nil = Z
+annotated:
+- |-
+  TODO
+reason: a constructor that the type excludes gives no warning, and one that the type permits does
+status: pass

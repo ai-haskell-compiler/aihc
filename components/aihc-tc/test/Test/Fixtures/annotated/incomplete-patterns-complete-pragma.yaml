@@ -1,0 +1,25 @@
+extensions: [PatternSynonyms]
+warnings: [incomplete-patterns]
+modules:
+- |-
+  module A where
+  import GHC.Types (Bool (..))
+  pattern P, Q :: Bool
+  pattern P = True
+  pattern Q = False
+  {-# COMPLETE P, Q #-}
+- |-
+  module B where
+  import A
+  import GHC.Types (Bool)
+  f, g :: Bool -> Bool
+  f P = Q
+  f Q = P
+  g P = Q
+annotated:
+- |-
+  TODO
+- |-
+  TODO
+reason: a COMPLETE pragma of an imported module makes a match on its pattern synonyms complete
+status: pass

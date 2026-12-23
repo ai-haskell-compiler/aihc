@@ -63,6 +63,10 @@ coverageFacts = do
       { factDataType = join . run . lookupDataType,
         factFamilyInstances = \tyCon -> Map.findWithDefault [] (tyConKey tyCon) familyIndex,
         factPatSyn = join . run . lookupPatSynTarget,
+        factTermResult = \entity ->
+          case join (run (lookupTermKey entity)) of
+            Just (TcIdBinder (ForAll _ _ ty) _) -> Just (functionResult ty)
+            _ -> Nothing,
         factCompleteSets = \member -> Map.findWithDefault [] member setIndex,
         factReduceType = \ty -> fromMaybe ty (run (reduceTypeFamilies ty)),
         factIsTypeFamily = \tyCon -> (tciFlavor <$> stateTypeFamily tyCon state) == Just TypeFamilyTyCon,
@@ -262,6 +266,12 @@ argumentTypes ty =
     TcQualTy _ body -> argumentTypes body
     TcFunTy argument result -> Just argument : argumentTypes result
     _ -> []
+
+functionResult :: TcType -> TcType
+functionResult ty =
+  case ty of
+    TcFunTy _ result -> functionResult result
+    _ -> ty
 
 -- | One type for each column. A pattern for a type argument is a column
 -- without a type in the function type, so the types then do not agree with
