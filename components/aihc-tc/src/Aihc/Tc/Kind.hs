@@ -2243,7 +2243,8 @@ synonymKindSubstitution maybeScheme params arguments =
     _ -> pure Map.empty
 
 -- | Zonk a kind that needs a zonk, see 'kindNeedsZonkIn'. A part that
--- does not change stays the same object.
+-- does not change stays the same object, but an application and a qualified
+-- kind are always new objects.
 rebuildZonkedKind :: TcType -> TcM TcType
 rebuildZonkedKind kind =
   case kind of

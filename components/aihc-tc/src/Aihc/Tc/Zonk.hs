@@ -110,10 +110,11 @@ predNeedsZonkIn kinds state predicate = case predicate of
 
 -- | Zonk a type that needs a zonk, see 'typeNeedsZonkIn'.
 --
--- Only the parts that change are new. A part that does not change stays
--- the same object, and the next comparison of the two types can stop at
--- it. The walk does not test each part first, because the test of the full
--- type visited the parts already.
+-- A part that does not change stays the same object, and the next
+-- comparison of the two types can stop at it. An application, a qualified
+-- type, and a predicate are always new objects: a test for them gave no
+-- gain. The walk does not test each part first, because the test of the
+-- full type visited the parts already.
 rebuildZonkedType :: TcType -> TcM TcType
 rebuildZonkedType ty = case ty of
   TcArrowTy -> pure ty
