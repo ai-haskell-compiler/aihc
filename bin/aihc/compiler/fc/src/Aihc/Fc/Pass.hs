@@ -567,7 +567,7 @@ runProgramPass env pass before after program =
     count n what = T.pack (show n) <> " " <> what
 
 -- | Drop the imports that the program no longer reaches. The passes keep
--- every import and add the unboxed tuples they make (see
+-- every import and add the imports of the names they bring (see
 -- 'Aihc.Fc.Imports.addTupleImports'), so a plan prunes one time, after its
 -- last pass. A plan without passes leaves the program as it is.
 finishPasses :: [Pass] -> Program -> Program

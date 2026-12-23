@@ -170,7 +170,10 @@ data SpliceRequest = SpliceRequest
     -- | The documentation table of a module, from the id of its package
     -- and its name, for @getDoc@. The result is 'Nothing' for a module
     -- that the build of the request cannot see.
-    spliceRequestDocs :: !(PackageId -> Text -> IO (Maybe ModuleDocs))
+    spliceRequestDocs :: !(PackageId -> Text -> IO (Maybe ModuleDocs)),
+    -- | Keep the absolute path of a file that a splice of the module gave
+    -- to @addDependentFile@. A change of the file runs the splices again.
+    spliceRequestAddDependentFile :: !(FilePath -> IO ())
   }
 
 -- | The settings of the component of a source file of a package.

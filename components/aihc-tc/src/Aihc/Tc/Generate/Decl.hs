@@ -61,7 +61,7 @@ import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, g
 import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, prenexPolytype, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve (SolveResult (..), solveWanteds, solveWithImpls)
+import Aihc.Tc.Solve (SolveResult (..), solveInferredWanteds, solveWanteds, solveWithImpls)
 import Aihc.Tc.Solve.Defaulting (defaultAmbiguousMetas, headNormalForm)
 import Aihc.Tc.Solve.Dict (DictResult (..), isDefaultedImplicitParam, reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality, splitStuckEquality)
@@ -3856,7 +3856,7 @@ tcDeclComponent signatures groups = do
                 wanteds = mconcat [cts | (_, _, cts) <- inferred]
                 groupType = foldr1 TcFunTy types
             -- Solve all constraints before any member becomes polymorphic.
-            solved <- solveWanteds wanteds
+            solved <- solveInferredWanteds wanteds
             predicates <- generalizableResidualPreds groupType solved
             pure (inferred, predicates)
           if failed
@@ -4934,7 +4934,7 @@ tcFunctionInferWith shape key displayName matches = do
       shapeCts <- forM shapePreds $ \predicate -> do
         shapeEvidence <- freshEvVar
         pure (mkWantedCt predicate shapeEvidence (LetOrigin Nothing) Nothing)
-      solveResult <- solveWanteds (simpleWanteds (tie : shapeCts) <> cts')
+      solveResult <- (if restricted then solveWanteds else solveInferredWanteds) (simpleWanteds (tie : shapeCts) <> cts')
       residualPreds <- (if restricted then restrictedResidualPreds else generalizableResidualPreds) ty solveResult
       pure (matches', ty, residualPreds)
   if failed

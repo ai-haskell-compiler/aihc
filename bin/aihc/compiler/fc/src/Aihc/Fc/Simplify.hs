@@ -95,7 +95,6 @@ import Aihc.Fc.Equivalence (alphaCorrespondence, alphaEquivalent)
 import Aihc.Fc.Facts qualified as Facts
 import Aihc.Fc.Facts (Facts, decideComparison, emptyFacts, factsMention, finiteValues, forgetNames, knownValue, learnAlternative, learnBinding, possibleLiteral)
 import Aihc.Fc.Fold (foldForeignCall)
-import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
 import Aihc.Fc.Remark (InlineReason (..))
@@ -214,7 +213,7 @@ simplifyProgram primPackage phase siteLimit program =
       shared = evaluateTypeEnv env `seq` evaluateSignatures (spSignatures (spFixed simpl)) `seq` callArities `seq` diverging
       walked = shared `seq` parallelMap walk (programDecls program)
       decls = map fst walked
-      result = tidyProgram (addTupleImports (floatBottoms env diverging program {programDecls = decls}))
+      result = tidyProgram (floatBottoms env diverging program {programDecls = decls})
    in (result, SimplifyReport (sum (map snd walked)))
 
 -- * Views of expressions
