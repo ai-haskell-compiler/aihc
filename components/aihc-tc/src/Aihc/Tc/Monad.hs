@@ -214,6 +214,8 @@ module Aihc.Tc.Monad
     addInstance,
     getModuleInstances,
     getBootInstances,
+    addInstanceSpan,
+    getInstanceSpan,
     getInstanceEnv,
     getClassInstances,
     getClassInstancesForArguments,
@@ -875,6 +877,12 @@ data TcDeclarations = TcDeclarations
     -- instance with the same class and head takes the dictionary name of
     -- the boot instance, because the importers of the boot file use it.
     tcsBootInstances :: ![InstanceInfo],
+    -- | The place of the head of each instance that the module group
+    -- declares, by the module and the dictionary name. Two instances can
+    -- have the same checked head, because an arrow does not keep its
+    -- multiplicity: @C (->)@ and @C (FUN 'One)@. The place then tells
+    -- which dictionary a declaration has.
+    tcsInstanceSpans :: !(Map ((Text, Text), Text) SourceSpan),
     -- | Checked constructor layouts for data and newtype declarations.
     tcsDataTypes :: !(Map GlobalName DataTypeInfo),
     -- | Type classes in scope, including their superclass layouts and defaults.
@@ -994,6 +1002,7 @@ initTcState =
             tcsGlobalTyCons = Map.empty,
             tcsReplacedImports = Set.empty,
             tcsBootInstances = [],
+            tcsInstanceSpans = Map.empty,
             tcsDataTypes = Map.empty,
             tcsClasses = Map.empty,
             tcsInstances = emptyInstanceEnv,
@@ -2073,6 +2082,16 @@ getModuleInstances origin = getsDeclarations $ \state ->
 -- | The instances of the boot files of the module group.
 getBootInstances :: TcM [InstanceInfo]
 getBootInstances = getsDeclarations tcsBootInstances
+
+-- | Record the place of the head of an instance of a module, by its
+-- dictionary name.
+addInstanceSpan :: (Text, Text) -> Text -> SourceSpan -> TcM ()
+addInstanceSpan origin dictName place =
+  modifyDeclarations $ \state -> state {tcsInstanceSpans = Map.insert (origin, dictName) place (tcsInstanceSpans state)}
+
+-- | The place of the head of an instance that the module group declares.
+getInstanceSpan :: (Text, Text) -> Text -> TcM (Maybe SourceSpan)
+getInstanceSpan origin dictName = getsDeclarations (Map.lookup (origin, dictName) . tcsInstanceSpans)
 
 -- | The instances in scope, grouped by class.
 getInstanceEnv :: TcM InstanceEnv

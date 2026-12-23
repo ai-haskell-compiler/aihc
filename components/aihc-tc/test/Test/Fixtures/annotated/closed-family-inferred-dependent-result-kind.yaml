@@ -1,0 +1,13 @@
+extensions: [DataKinds, PolyKinds, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module Test where
+  data B = T | F
+  type family L a (x :: a) (y :: a) s where
+    L a x y 'T = y
+    L a x y 'F = x
+  type M = L B 'T 'F 'T
+typechecks: [true]
+status: pass
+reason: The inferred result kind of L is its parameter a. Each equation has its own variable a.

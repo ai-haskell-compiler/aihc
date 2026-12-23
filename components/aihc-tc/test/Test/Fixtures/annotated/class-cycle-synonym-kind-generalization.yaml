@@ -1,0 +1,15 @@
+extensions: [GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, UndecidableSuperClasses]
+modules:
+- |
+  {-# LANGUAGE GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, UndecidableSuperClasses #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+  data Dict c where { Dict :: c => Dict c }
+  type Sub (p :: k -> Type) = forall (a :: k). p a -> Dict (Is p a)
+  type R :: forall k. (k -> Type) -> Constraint
+  class R rep where { get :: Sub rep }
+  type Is :: forall k. (k -> Type) -> k -> Constraint
+  class R rep => Is rep a
+typechecks: [true]
+status: pass
+reason: The signature of the class Is breaks the cycle, and the kind of the synonym Sub is general before the class R uses it.
