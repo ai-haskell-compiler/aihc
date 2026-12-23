@@ -39,7 +39,7 @@ import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindCon
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
-import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassClosure, superClassFuel)
+import Aihc.Tc.Solve.FunDep (improveFromGivens, improveFunDeps, improveSuperClassEqualities, superClassClosure, superClassFuel)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchKinds)
 import Aihc.Tc.Types
@@ -390,40 +390,49 @@ solveNormalizedDictWith kindContext visited givens ct
         Just evidence -> do
           bindEvidence (ctEvVar ct) evidence
           pure DictSolved
-        Nothing ->
-          case (tyConName className, args') of
-            (_, [constraintType, methodType]) | withDictClass -> tryWithDict className constraintType methodType
-            (_, [left, right]) | coercibleClass -> do
-              info <- lookupClass className
-              solved <- case info of
-                Just classInfo
-                  | null (ciMethods classInfo),
-                    null (ciSuperClassTypes classInfo) -> do
-                      -- A Coercible superclass of a given is a given
-                      -- too: @class Coercible a (Old a) => Newtype a@
-                      -- gives @Coercible (Old a) a@ by symmetry.
-                      closure <- superClassClosure givens'
-                      direct <- solveCoercible className closure (nestedCoercible className givens') left right
-                      if direct
-                        then pure True
-                        else solveCoercibleFromGivens className closure left right
-                _ -> pure False
-              if solved
-                then do
-                  bindEvidence (ctEvVar ct) (EvCoercible className left right)
-                  pure DictSolved
-                else pure (DictStuck ct)
-            ("Typeable", [ty]) -> do
-              result <- solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
-              case result of
-                DictSolved -> pure DictSolved
-                DictStuck _ -> tryTypeable className ty
-            (_, [ty]) | Just matchesSort <- literalSort -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' matchesSort ty
-            ("HasField", _)
-              | hasFieldClass -> do
-                  solved <- solveHasField ct className args'
-                  if solved then pure DictSolved else solveFromInstances className args' givens'
-            _ -> solveFromInstances className args' givens'
+        Nothing -> do
+          -- A functional dependency with a given can solve a meta
+          -- variable of the wanted. The given then solves the wanted, and
+          -- no instance has to match it. See 'improveFromGivens'.
+          improved <- improveFromGivens givens' (ClassPred className args')
+          if improved
+            then mapM zonkType args' >>= \improvedArgs -> solveClass className improvedArgs givens'
+            else solveWithoutGiven className args' givens' coercibleClass withDictClass hasFieldClass literalSort
+
+    solveWithoutGiven className args' givens' coercibleClass withDictClass hasFieldClass literalSort =
+      case (tyConName className, args') of
+        (_, [constraintType, methodType]) | withDictClass -> tryWithDict className constraintType methodType
+        (_, [left, right]) | coercibleClass -> do
+          info <- lookupClass className
+          solved <- case info of
+            Just classInfo
+              | null (ciMethods classInfo),
+                null (ciSuperClassTypes classInfo) -> do
+                  -- A Coercible superclass of a given is a given
+                  -- too: @class Coercible a (Old a) => Newtype a@
+                  -- gives @Coercible (Old a) a@ by symmetry.
+                  closure <- superClassClosure givens'
+                  direct <- solveCoercible className closure (nestedCoercible className givens') left right
+                  if direct
+                    then pure True
+                    else solveCoercibleFromGivens className closure left right
+            _ -> pure False
+          if solved
+            then do
+              bindEvidence (ctEvVar ct) (EvCoercible className left right)
+              pure DictSolved
+            else pure (DictStuck ct)
+        ("Typeable", [ty]) -> do
+          result <- solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
+          case result of
+            DictSolved -> pure DictSolved
+            DictStuck _ -> tryTypeable className ty
+        (_, [ty]) | Just matchesSort <- literalSort -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' matchesSort ty
+        ("HasField", _)
+          | hasFieldClass -> do
+              solved <- solveHasField ct className args'
+              if solved then pure DictSolved else solveFromInstances className args' givens'
+        _ -> solveFromInstances className args' givens'
 
     -- A stuck given can be equal to the stuck wanted only through a chain
     -- of given equalities and reductions. With the givens @s ~ 'R r@, @'R
@@ -987,6 +996,13 @@ solveNormalizedDictWith kindContext visited givens ct
     -- another needs to select its instance. This has no effect on a
     -- context without metas or without functional dependencies.
     --
+    -- An equality superclass of a constraint of the context can fix a meta
+    -- variable too, as for a wanted of a binding (see
+    -- 'improveSuperClassEqualities'). In @(EitherNoPar1 b1 b2 l r) =>
+    -- Functor (l :*: r)@ of @linear-base@, the head does not bind @b1@ and
+    -- @b2@. The class @(b1 ~ NoPar1 l, b2 ~ NoPar1 r) => EitherNoPar1 b1 b2
+    -- l r@ gives them.
+    --
     -- An equality of the context can also fix a meta variable through
     -- injectivity, read with the givens: the context @n ~ 1 + m0@ with the
     -- given @n ~ 1 + m@ gives @m0 ~ m@, as in GHC.
@@ -1007,8 +1023,9 @@ solveNormalizedDictWith kindContext visited givens ct
           | rounds <= 0 || (null cts && null equalities) = pure ()
           | otherwise = do
               changed <- improveFunDeps givens cts
+              superClass <- improveSuperClassEqualities givens cts
               injective <- if null equalities then pure False else improveInjectivity givens equalities
-              when (changed || injective) (improveRounds (rounds - 1) cts equalities)
+              when (changed || superClass || injective) (improveRounds (rounds - 1) cts equalities)
         reclassify predicate =
           case predicate of
             IrredPred {} -> reclassifyIrreduciblePred =<< zonkPred predicate

@@ -45,5 +45,10 @@ data HackageSource = HackageSource
     hackageDownload :: PackageSpec -> IO FilePath,
     -- | The hexadecimal SHA-256 digest of the release archive, or the reason
     -- that it is not known.
-    hackageArchiveDigest :: PackageSpec -> IO (Either String String)
+    hackageArchiveDigest :: PackageSpec -> IO (Either String String),
+    -- | The directory for the copies of the releases that the planner
+    -- changes with a patch.
+    hackagePatchedRoot :: FilePath,
+    -- | Show a message to the user.
+    hackageMessage :: String -> IO ()
   }

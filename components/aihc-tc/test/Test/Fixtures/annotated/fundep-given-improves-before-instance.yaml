@@ -1,0 +1,44 @@
+annotated:
+- |-
+  {-# LANGUAGE FunctionalDependencies, FlexibleInstances, FlexibleContexts, UndecidableInstances, TypeFamilies #-}
+  module Test where
+
+  class FuncToGen s t | s -> t where
+  └─ class methods: funcToGen ∷ ∀ s t. (FuncToGen s t) ⇒ s → t; fundeps: s → t
+    funcToGen :: s -> t
+
+  instance {-# OVERLAPPING #-} b ~ b' => FuncToGen b b' where
+  └─ $fFuncToGenbb' ∷ ∀ b b'. (b ~ b') ⇒ FuncToGen b b'
+    funcToGen x = x
+    │         └─ type: b
+    └─ funcToGen ∷ b → b'
+
+  class G s t | s -> t where
+  └─ class methods: g ∷ ∀ s t. (G s t) ⇒ s → t; fundeps: s → t
+    g :: s -> t
+
+  h :: (FuncToGen s u, G u t) => s -> t
+  h s = g (funcToGen s)
+  │ │   │  └─ type: s → u; type-args: s, u; evidence: given FuncToGen s u
+  │ │   └─ type: u → t; type-args: u, t; evidence: given G u t
+  │ └─ type: s
+  └─ type: ∀ s u t. (FuncToGen s u, G u t) ⇒ s → t
+extensions: []
+modules:
+- |
+  {-# LANGUAGE FunctionalDependencies, FlexibleInstances, FlexibleContexts, UndecidableInstances, TypeFamilies #-}
+  module Test where
+
+  class FuncToGen s t | s -> t where
+    funcToGen :: s -> t
+
+  instance {-# OVERLAPPING #-} b ~ b' => FuncToGen b b' where
+    funcToGen x = x
+
+  class G s t | s -> t where
+    g :: s -> t
+
+  h :: (FuncToGen s u, G u t) => s -> t
+  h s = g (funcToGen s)
+reason: The given FuncToGen s u and the dependency s -> t give the type u to the result of funcToGen s, as in GHC. The instance for all types must not match the wanted first.
+status: pass

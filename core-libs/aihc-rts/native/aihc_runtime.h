@@ -25,6 +25,9 @@
 #endif
 #define AIHC_NURSERY_BLOCK_BYTES (UINT64_C(32) << 10)
 #define AIHC_GEN1_COLLECTIONS UINT64_C(1)
+/* The upper limit of the gen1 of a capability in a program with several
+   capabilities. See aihc_choose_generation. */
+#define AIHC_GEN1_MAXIMUM_BYTES (UINT64_C(128) << 20)
 #ifndef AIHC_GEN2_MINIMUM_BYTES
 #define AIHC_GEN2_MINIMUM_BYTES (UINT64_C(8) << 20)
 #endif
@@ -99,6 +102,10 @@ typedef void (*AihcEntry)(void);
    (context, object, continuation, supplied values...). Common runtime code
    preserves it but never calls it. */
 typedef void (*AihcBackendEntry)(void);
+
+/* The most arguments of a function that can run again from its entry. The
+   lowering has the same limit in replayArgumentLimit. */
+#define AIHC_REPLAY_ARGUMENT_LIMIT 128
 
 enum {
   AIHC_RESUME_NONE,
@@ -344,6 +351,12 @@ struct AihcCapability {
      code of a build with --ticky reads it at ten pointer words plus sixteen
      bytes, to find the counter row of the capability. See aihc_ticky.c. */
   uint64_t index;
+  /* The code of a function that can run again from its entry, and then its
+     arguments, at ten pointer words plus 24 bytes. The replay helpers of
+     compiled code write and read them. They are not roots: only the code
+     between a helper and aihc_heap_collect_replay uses them, and that
+     function relocates the pointers among them. */
+  AihcSlot replay_slots[1 + AIHC_REPLAY_ARGUMENT_LIMIT];
   /* The block cursor counts reserved bytes, including fixed allocation and
      stack charges. A refill extends the limit without a gap in the heap. */
   uint64_t nursery_taken;
@@ -651,6 +664,10 @@ struct AihcMachine {
      capability. Zero copies the survivors of the nursery into gen2
      directly. */
   uint64_t gen1_collections;
+  /* The upper limit of the gen1 of each capability, when the machine has
+     several capabilities. At the limit, a collection moves the old objects
+     into gen2. See aihc_collect. */
+  uint64_t gen1_maximum_bytes;
   /* The -R budget of barrier work between two collections of a capability,
      in bytes. */
   uint64_t barrier_budget;
@@ -944,15 +961,23 @@ static inline const AihcSlot *aihc_value_fields_const(const AihcValue *value) {
 const AihcResume *aihc_heap_collect(AihcCapability *capability, uint64_t words,
                                     uint64_t root_count, AihcSlot *roots,
                                     const AihcSrt *srt);
-/* The failed heap check of a function that can run again from its entry.
-   The roots are the arguments of the function. The result is one when the
-   thread stops: the runtime then reserved the words of a replay closure.
-   The result is zero when the function runs again from its entry. Then
-   the function makes its reservation again, and that reservation
-   succeeds. */
-int64_t aihc_heap_collect_replay(AihcCapability *capability, uint64_t words,
-                                 uint64_t root_count, AihcSlot *roots,
-                                 const AihcSrt *srt, uint64_t closure_words);
+/* The failed heap check or stack check of a function that can run again from
+   its entry. The replay slots of the capability hold the code of the function
+   and its arguments. The table is the info table of the replay closure of the
+   function.
+   The low 48 bits of the words are the words of the reservation. The high
+   bits are the words of the frames that the function pushes. The result is
+   null when the function runs again from its entry. The function then makes
+   its checks again. The result is a resumption when the thread stops. */
+const AihcResume *aihc_heap_collect_replay(AihcCapability *capability,
+                                           uint64_t packed_words,
+                                           const AihcSrt *srt,
+                                           const AihcInfo *info);
+/* Put the code and the arguments of a replay closure into the replay slots of
+   the capability. The continuation takes the place of the argument that was
+   the continuation of the function. */
+void aihc_replay_restore(AihcCapability *capability, const AihcValue *closure,
+                         AihcValue *continuation);
 /* The failed heap check at the entry of an evaluation. The roots are the
    value and the continuation. The result is as for aihc_heap_collect. */
 const AihcResume *aihc_eval_collect(AihcCapability *capability, uint64_t words,

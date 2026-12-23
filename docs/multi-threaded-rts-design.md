@@ -32,7 +32,7 @@ The test reads the capability from the stack chunk, then reads its nursery base 
 It uses an exclusive or with the aligned base and an unsigned size compare.
 The C runtime uses the same test.
 The runtime has no global nursery bounds.
-Gen1 uses the `-B` count rule and has no byte maximum.
+Gen1 uses the `-B` count rule. With several capabilities, it also has a byte maximum.
 Each capability has its own gen1 blocks and its own count of collections. The machine keeps gen2.
 Thread records are in gen2 from the fork and never move.
 Their resumption and transaction fields are roots of the capability, so a store into them takes no barrier.
@@ -188,8 +188,9 @@ A growth of the nursery arena and every bridge collection also stop the other ca
 With several capabilities, gen2 is global, so a survivor that ages into gen2 makes each later store into it an escape.
 A lazy list whose producer ages into gen2 then promotes each new cell.
 Thus a local collection keeps its survivors in gen1, and it copies gen1 when gen1 has doubled since the last copy.
+When gen1 is at its byte maximum, the collection also moves the old objects of gen1 into gen2. Refer to "Gen1".
 The referents of a frame also stay local, and the chunk takes the youngest generation that its frames name.
-Only an escape, a push, and a bridge collection move objects into gen2.
+Only an escape, a push, a gen1 at its byte maximum, and a bridge collection move objects into gen2.
 With several capabilities, a bridge collection moves every young survivor into gen2.
 It copies gen1 too, also when it is a minor collection.
 Otherwise a nursery survivor that it moves into gen2 could name a gen1 object of another capability.
@@ -263,7 +264,7 @@ WASM keeps one capability until WASI supports the required thread operations.
 | Execution model | Capabilities with a shared heap. One worker holds one capability. | Same |
 | Capability pointer | The context parameter `%base`. The two limits are fields of the capability. | `BaseReg` is a pinned register. |
 | Nursery | One arena with one sub-range of `-A` bytes for each capability. A capability fills its own sub-range in 32 KiB blocks, in the same order in every round. | One nursery for each capability, optional `-n` chunks. |
-| Gen1 | Local blocks of each capability. A survivor stays for `-B` collections, one by default. No byte maximum. | Gen0 to-space, emptied at every collection. |
+| Gen1 | Local blocks of each capability. A survivor stays for `-B` collections, one by default. A byte maximum with several capabilities. | Gen0 to-space, emptied at every collection. |
 | Write barrier | The fast path tests whether the object is in the sub-range of this capability. The test uses the aligned nursery base and size from the capability. | A generation test through the block descriptor. |
 | Safepoints for GC | The block refill, the write barrier cold path, the scheduler calls, and idle capabilities. | `HpLim` in memory. A remote store forces the next heap check to fail. |
 | Context switch | At a thunk evaluation, a replay reservation, scheduler calls, and `yield#`. A ticker sets a flag and stores zero to the heap limit. | At every heap check, through `HpLim`. |
@@ -919,16 +920,40 @@ of its nursery. A survivor stays in gen1 for `-B` collections of its
 capability, and the `-B`-th collection copies the whole gen1 of the
 capability into gen2. The default is one: every collection copies gen1
 into gen2, and gen1 holds the survivors of the last collection and nothing
-else. Gen1 has no byte maximum.
+else. With one capability, gen1 has no byte maximum.
 
-The byte maximum of today is the wrong knob for two reasons. A copying
-generation cannot retire its oldest part alone, because younger gen1
-objects name older gen1 objects without a barrier record, so the whole
-gen1 is copied at once and the maximum is one pause term. That term is
-far above every other term: 16 MiB against the survivors of one nursery.
-And the maximum is a machine quantity. With more capabilities the machine
-promotes faster, gen1 fills after fewer collections, and the aging falls
-as one over the capability count.
+**The byte maximum with several capabilities.** The first parallel version
+keeps the survivors of a local collection in gen1, because gen2 is global.
+Without a maximum, a thread with much live data keeps all of it in gen1.
+Then each copy of gen1 copies all of it in one pause, and it needs the
+memory two times. Gen2 does not get to its limit, so no cycle frees the dead
+global objects. Thus gen1 has a maximum of 128 MiB for each capability, or
+two times a larger nursery.
+
+A local collection of a gen1 at its maximum records each live object that
+was in gen1 before. These are the old objects. If gen1 is then still above
+half of its maximum, a second local collection moves the graphs of the old
+objects into gen2 first, as an escape collection does. It keeps the other
+survivors local. If a thread of the capability has a young blackhole queue,
+the second collection moves every survivor. Otherwise a young queue of the
+thread could come before a global queue.
+
+The two steps prevent a cascade of escapes. The producer of a lazy list has
+the unevaluated tail of the list. If a collection moves the tail into gen2,
+the update of the tail is an escape. The new tail is then also global, so
+each later cell is an escape. The tail is usually in the nursery, thus it is
+not an old object and stays local. The first collection is necessary,
+because a dead old cell of the list can name the tail. If a live old object
+names the list, the tail becomes global, and the cascade occurs.
+
+**The count rule.** A byte maximum alone is the wrong knob for two
+reasons. A copying generation cannot retire its oldest part alone,
+because younger gen1 objects name older gen1 objects without a barrier
+record, so the whole gen1 is copied at once and the maximum is one pause
+term. That term is far above every other term: 16 MiB against the
+survivors of one nursery. And the maximum is a machine quantity. With
+more capabilities the machine promotes faster, gen1 fills after fewer
+collections, and the aging falls as one over the capability count.
 
 The count rule has neither problem. Its pause term is `-B` survivor sets
 of one capability, and its aging is `-B` collections of the own capability,
@@ -1415,6 +1440,15 @@ of the claiming thread, the owner store and the header store, so the wait
 is short. No reader dereferences field zero in the state Claiming, so no
 reader sees the unused word. The slow path of the inline check,
 `aihc_lir_eval`, does this wait. The claim itself never waits for a reader.
+The object lock does not exclude the state: a collection without a stop
+claims at its end under the heap lock. Thus a runtime function that holds
+the object lock waits too.
+
+The deletion barrier of an update is the one exception. It holds no lock,
+and it does not wait. It loads the header one time with acquire order. In
+the state Claiming, it shades the thunk as in the state Thunk: the free
+variables and the table, but not field zero. The claim deletes no pointer,
+and the owner is a thread that runs, which is a root.
 
 ### States
 
