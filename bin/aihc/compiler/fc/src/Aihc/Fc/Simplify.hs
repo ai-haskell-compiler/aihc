@@ -2563,8 +2563,10 @@ estimateGrowth env name candidate args reduction = do
   let local =
         residual
           - length applied
-          + sum (map contribution applied)
-          - callSize
+          + sum (map addition applied)
+          -- The head of the call, and the arguments that no lambda takes.
+          - 1
+          - sum [argumentSize argument | argument <- drop (length applied) (rights args)]
           - callDiscount env candidate args
   pure (local, copyLeaves - 1)
   where
@@ -2580,8 +2582,8 @@ estimateGrowth env name candidate args reduction = do
         ExTyLam binder inner -> ExTyLam binder (applyLambdas count inner)
         ExLam _ inner | count > 0 -> applyLambdas (count - 1) inner
         _ -> expr
-    -- The head and each value argument: what 'exprSize' gives the call.
-    callSize = 1 + sum [1 + inlineSize (spEnv env) argument | Right argument <- args]
+    -- What 'inlineSize' gives the call for one value argument.
+    argumentSize argument = 1 + inlineSize (spEnv env) argument
     known
       | reduction == NoReduction = Map.empty
       | otherwise =
@@ -2603,15 +2605,22 @@ estimateGrowth env name candidate args reduction = do
               let size = inlineSizeWith (spEnv env) known body
               modify' (\current -> current {ssResidualSizes = Map.insert key size (ssResidualSizes current)})
               pure size
-    contribution (binder, argument)
-      | isTrivial argument = 0
+    -- What the copy has for an argument, less what the call has for it.
+    --
+    -- The size of an argument that the copy keeps is in both, so it goes
+    -- away, and no walk measures it. The continuation of a bind in a @do@
+    -- block is such an argument, and it is the rest of the block. A
+    -- measure of it at each bind made the time of the block at least
+    -- quadratic in its length.
+    addition (binder, argument)
+      | isTrivial argument = negate (argumentSize argument)
       -- A consumed constructor application: the constructor and its
       -- applications go, and each field that is not trivial is bound by
       -- a let where the alternative uses it.
       | Map.member (binderName binder) known,
         (ExVar con, fields) <- collectSpine (fst (peelCasts argument)),
         isConstructorName con =
-          sum [1 + inlineSize (spEnv env) field | Right field <- fields, not (isTrivial field)]
+          sum [1 + inlineSize (spEnv env) field | Right field <- fields, not (isTrivial field)] - argumentSize argument
       -- A consumed function: no let, and at its one call the lambdas it
       -- lands on go with the call, its head and its arguments. The lets
       -- around a function float out of it, see 'floatValueLets'.
@@ -2621,8 +2630,9 @@ estimateGrowth env name candidate args reduction = do
         parameterUsedOnce parameter,
         calls <- length [() | k <- [1 .. arity], length (filter (>= k) (parameterCallArities parameter)) == 1],
         calls > 0 =
-          inlineSize (spEnv env) argument - 3 * calls - 1
-      | otherwise = 1 + inlineSize (spEnv env) argument
+          negate (3 * calls) - 2
+      -- The let of the argument is one node, as its application was.
+      | otherwise = 0
 
 -- | The constructor or literal an argument is known to be at a site: a
 -- constructor application, a literal, or a variable that names a known
