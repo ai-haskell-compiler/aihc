@@ -262,28 +262,39 @@ instance Ord Name where
       order -> order
 
 -- | The order of two names that have the same key.
+-- The first stage reads only the texts. Most pairs that are not equal
+-- have different texts, so they do not read the sorts and the origins.
+-- The key of two local names can hold only a limit of their uniques, and
+-- then the uniques come before the texts.
+compareName :: Name -> Name -> Ordering
+compareName left right
+  | key >= topBit || isExactLocalKey key = compareTexts left right
+  | otherwise = thenOrder (compare (nameOrigin left) (nameOrigin right)) (compareTexts left right)
+  where
+    key = nameKey left
+{-# NOINLINE compareName #-}
+
+-- | The order of two names by text, and then by 'compareBinding'.
+compareTexts :: Name -> Name -> Ordering
+compareTexts left right =
+  thenOrder (compareText (nameText left) (nameText right)) (compareBinding left right)
+{-# INLINE compareTexts #-}
+
+-- | The order of two names that have the same key and the same text, by
+-- sort and then by origin. Two local names have the same unique here.
 -- Each step is a separate case expression, and not a chain of '<>'.
 -- Thus the compiled code makes no closure for the later steps.
-compareName :: Name -> Name -> Ordering
-compareName (MkName key leftText leftSort leftOrigin) (MkName _ rightText rightSort rightOrigin)
-  | isExactLocalKey key = thenOrder (compareText leftText rightText) (compare leftSort rightSort)
-  | otherwise =
-      case leftOrigin of
-        OriginLocal (Unique leftUnique) ->
-          case rightOrigin of
-            OriginLocal (Unique rightUnique)
-              | leftUnique < rightUnique -> LT
-              | leftUnique > rightUnique -> GT
-              | otherwise -> thenOrder (compareText leftText rightText) (compare leftSort rightSort)
-            OriginTop {} -> LT
-        OriginTop (PackageId leftPackage) leftModule ->
-          case rightOrigin of
-            OriginLocal {} -> GT
-            OriginTop (PackageId rightPackage) rightModule ->
-              thenOrder (compareText leftText rightText) $
-                thenOrder (compare leftSort rightSort) $
-                  thenOrder (compareText leftPackage rightPackage) (compareText leftModule rightModule)
-{-# NOINLINE compareName #-}
+compareBinding :: Name -> Name -> Ordering
+compareBinding left right =
+  thenOrder (compare (nameSort left) (nameSort right)) $
+    case nameOrigin left of
+      OriginLocal {} -> EQ
+      OriginTop (PackageId leftPackage) leftModule ->
+        case nameOrigin right of
+          OriginLocal {} -> GT
+          OriginTop (PackageId rightPackage) rightModule ->
+            thenOrder (compareText leftPackage rightPackage) (compareText leftModule rightModule)
+{-# NOINLINE compareBinding #-}
 
 -- | The first order if it is not 'EQ', else the second order. The second
 -- order is evaluated only when the first order is 'EQ'.
