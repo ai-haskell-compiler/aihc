@@ -2578,12 +2578,18 @@ hostToolchain = do
 
 -- | Write a shell script @clang@ in a directory. The script runs the C
 -- compiler with the extra arguments first.
+--
+-- A @cp@ process makes the script. If this process wrote the script, a child
+-- process of a concurrent test could inherit the open file. The start of the
+-- script then fails with "Text file busy".
 writeCompilerWrapper :: FilePath -> FilePath -> [String] -> IO FilePath
 writeCompilerWrapper directory compiler extraArguments = do
   createDirectoryIfMissing True directory
   let wrapper = directory </> "clang"
-  writeFile wrapper (unlines ["#!/bin/sh", unwords (["exec", "'" <> compiler <> "'"] <> extraArguments <> ["\"$@\""])])
-  setPermissions wrapper (setOwnerWritable True (setOwnerExecutable True (setOwnerReadable True emptyPermissions)))
+      source = directory </> "clang.sh"
+  writeFile source (unlines ["#!/bin/sh", unwords (["exec", "'" <> compiler <> "'"] <> extraArguments <> ["\"$@\""])])
+  setPermissions source (setOwnerWritable True (setOwnerExecutable True (setOwnerReadable True emptyPermissions)))
+  _ <- readProcess "cp" [source, wrapper] ""
   pure wrapper
 
 -- | The signature of the GET example of the AWS Signature Version 4
