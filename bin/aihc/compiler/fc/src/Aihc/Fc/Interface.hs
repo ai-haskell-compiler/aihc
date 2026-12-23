@@ -72,7 +72,7 @@ import Aihc.Fc.Demand (Signature (..), isStrict, topLevelSignatures)
 import Aihc.Fc.Imports (declReferencesWithEquality, declTopReferences, emptyImports, exprReferences, equationNames, importedNames, reachedNames, restrictImports, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
-import Aihc.Fc.Offers (Offers, unitOffers)
+import Aihc.Fc.Offers (Offers, isDictionaryApplication, unitOffers)
 import Aihc.Fc.Rules (ruleHeadName)
 import Aihc.Fc.Simplify (isDictionaryType, isDictionaryValueBody, isInlinable, isTrivial)
 import Aihc.Fc.Size (exprSize)
@@ -772,7 +772,8 @@ data Offer = Offer
 
 data IndexedRule = IndexedRule
   { ruleSource :: !Int,
-    -- | The values that the right-hand side names.
+    -- | The values that the right-hand side names, and the values of the
+    -- left-hand side that the inliner expands. See 'interfaceIndex'.
     ruleNames :: Set Name
   }
 
@@ -782,7 +783,7 @@ interfaceIndex primPackage interfaces =
   InterfaceIndex
     { indexInterfaces = [IndexedInterface number interface (typeEnvFromProgram primPackage interface) | (number, interface) <- numbered],
       indexOffered = offeredValues,
-      indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (exprValueNames (ruleRhs rule))]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
+      indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (exprValueNames (ruleRhs rule) <> Set.filter expanded (exprValueNames (ruleLhs rule)))]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
       indexStrictParameters = Map.unions [importStrictParameters (programImports interface) | interface <- interfaces],
       indexOffers = unitOffers primPackage interfaces (Map.map (\found -> (offerDecl found, offerNames found)) offeredValues)
     }
@@ -790,6 +791,11 @@ interfaceIndex primPackage interfaces =
     numbered = zip [0 ..] interfaces
     offeredValues = Map.unionsWith joinOffers [Map.fromList [(valName declaration, offer number declaration) | DeclVal declaration <- programDecls interface] | (number, interface) <- numbered]
     offer number declaration = Offer declaration (exprValueNames (valBody declaration)) [number]
+    -- The inliner puts the body of a constructor wrapper and of a
+    -- dictionary application at each use, also in a rule. Without the
+    -- body, the left-hand side keeps the name of the value, and then it
+    -- does not match a call that has the body.
+    expanded name = isConstructorWrapperName name || maybe False (isDictionaryApplication . offerDecl) (Map.lookup name offeredValues)
     -- The first interface gives the declaration.
     joinOffers first later = first {offerSources = offerSources first <> offerSources later}
 
