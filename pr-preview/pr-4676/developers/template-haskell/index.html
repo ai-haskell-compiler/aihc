@@ -1887,6 +1887,8 @@ If their results are the same, the units above are reused as before.</p>
 Thus, the two stamps have the input <code>file:PATH</code> for each file that a splice of the unit gave to <code>addDependentFile</code>.
 This input is the digest of the file.
 A relative path starts at the directory of the package.
+An absent file and a directory have no digest.
+Thus, the splices run again when the file is added or removed, but a change in a directory does not run them again.
 If a splice reads a file and does not call <code>addDependentFile</code>, a change of the file does not run the splice again.</p>
 <h2 id="two-platforms">Two platforms<a class="headerlink" href="#two-platforms" title="Permanent link">&para;</a></h2>
 <p>Splice code runs on <code>wasm32</code>.
