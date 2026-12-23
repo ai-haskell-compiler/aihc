@@ -2796,6 +2796,8 @@ data Meeting
 -- evaluates @f p@ before the state token argument, and that can read
 -- memory or fail.
 --
+-- The section "Order of evaluation" of @docs/system-fc.md@ gives the rules.
+--
 -- The walk goes through each part of the body at most one time.
 movesInOrder :: (Name -> Maybe Int) -> TypeEnv -> Name -> Expr -> Expr -> Bool
 movesInOrder arities env0 name value body =
