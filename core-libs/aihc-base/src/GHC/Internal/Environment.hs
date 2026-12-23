@@ -39,7 +39,7 @@ import GHC.Internal.List (break, lookup)
 import GHC.Internal.Num (Num (..))
 import GHC.Internal.Utf8 (decodeUtf8, encodeUtf8)
 import GHC.Prim (Addr#, ByteArray#, Int#, MutableByteArray#, RealWorld, State#, keepAlive#, mutableByteArrayContents#, newPinnedByteArray#, readWord8OffAddr#, unsafeFreezeByteArray#, word2Int#, word8ToWord#)
-import System.IO.Error (mkIOError)
+import GHC.Internal.System.IO.Error (mkIOError)
 
 data ArgumentBuffer = ArgumentBuffer (MutableByteArray# RealWorld)
 

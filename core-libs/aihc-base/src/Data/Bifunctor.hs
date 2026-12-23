@@ -7,10 +7,10 @@ module Data.Bifunctor
   )
 where
 
-import Control.Applicative (Const (..))
 import Data.Kind (Type)
 import GHC.Internal.Base (Functor (..), id, (.))
 import GHC.Internal.Data.Either (Either (..))
+import GHC.Internal.Data.Functor.Const (Const (..))
 
 -- | A class of types with two type parameters that can map over both.
 -- Each type with this class is also a 'Functor' in its second parameter.
