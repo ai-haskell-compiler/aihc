@@ -5,8 +5,10 @@ module Aihc.Tc.Monad
   ( -- * Monad
     TcM,
     runTcM,
+    TcAbort,
     abortTc,
     tcAbortMessage,
+    tcAbortDiagnostics,
 
     -- * State
     TcState (..),
@@ -48,7 +50,7 @@ module Aihc.Tc.Monad
     inImplication,
     withGivenEqualityScope,
     withoutUntouchables,
-    metaSolutionCount,
+    withMetaProgress,
     forgetSkolemEscapes,
     setSkolemLevel,
     skolemEscapes,
@@ -368,8 +370,10 @@ getsDeclarations select = getsTcState (select . tcsDeclarations)
 modifyDeclarations :: (TcDeclarations -> TcDeclarations) -> TcM ()
 modifyDeclarations change = modifyTcState (\state -> state {tcsDeclarations = change (tcsDeclarations state)})
 
--- | Fatal abort (internal error, not a user-facing diagnostic).
-newtype TcAbort = TcAbort String
+-- | Fatal abort (internal error, not a user-facing diagnostic). It keeps the
+-- diagnostics that the checker gave before the abort, oldest first. An
+-- earlier error is frequently the cause of the abort.
+data TcAbort = TcAbort String [TcDiagnostic]
   deriving (Show)
 
 -- | Run the type checker computation.
@@ -380,10 +384,14 @@ runTcM env st m =
     TcAborted abort -> Left abort
 
 abortTc :: String -> TcM a
-abortTc msg = TcM $ \_ _ -> TcAborted (TcAbort msg)
+abortTc msg = TcM $ \_ state -> TcAborted (TcAbort msg (reverse (tcsDiagnostics (tcsDeclarations state))))
 
 tcAbortMessage :: TcAbort -> String
-tcAbortMessage (TcAbort msg) = msg
+tcAbortMessage (TcAbort msg _) = msg
+
+-- | The diagnostics that the checker gave before the abort, oldest first.
+tcAbortDiagnostics :: TcAbort -> [TcDiagnostic]
+tcAbortDiagnostics (TcAbort _ diagnostics) = diagnostics
 
 -- | The local typing environment (read-only within a scope).
 data TcEnv = TcEnv
@@ -751,9 +759,9 @@ data TcState = TcState
     tcsNextUnique :: !Int,
     -- | Solutions for meta (unification) variables.
     tcsMetaSolutions :: !(IntMap TcType),
-    -- | The number of entries in 'tcsMetaSolutions'. See
-    -- 'metaSolutionCount'.
-    tcsMetaSolutionCount :: !Int,
+    -- | The lowest key of the meta variables that got a solution since the
+    -- start of the current progress measurement. See 'withMetaProgress'.
+    tcsLowestSolvedMeta :: !Int,
     -- | The level of each meta-variable. See 'TcLevel'.
     tcsMetaLevels :: !(IntMap Int),
     -- | The level of each skolem that a scope below the top level made.
@@ -949,7 +957,7 @@ initTcState =
   TcState
     { tcsNextUnique = 0,
       tcsMetaSolutions = IntMap.empty,
-      tcsMetaSolutionCount = 0,
+      tcsLowestSolvedMeta = maxBound,
       tcsMetaLevels = IntMap.empty,
       tcsSkolemLevels = IntMap.empty,
       tcsEscapedSkolems = IntMap.empty,
@@ -1099,15 +1107,15 @@ getUniqueBoundary = Unique <$> getsTcState tcsNextUnique
 writeMetaTv :: Unique -> TcType -> TcM ()
 writeMetaTv (Unique key) ty = modifyTcState $ \s ->
   let solutions = IntMap.insert key ty (tcsMetaSolutions s)
-      count
-        | IntMap.member key (tcsMetaSolutions s) = tcsMetaSolutionCount s
-        | otherwise = tcsMetaSolutionCount s + 1
+      lowest
+        | IntMap.member key (tcsMetaSolutions s) = tcsLowestSolvedMeta s
+        | otherwise = min key (tcsLowestSolvedMeta s)
       levels = tcsMetaLevels s
    in case IntMap.lookup key levels of
         Just level ->
           let (levels', escaped) = promoteLevels key level s ty (levels, tcsEscapedSkolems s)
-           in s {tcsMetaSolutions = solutions, tcsMetaSolutionCount = count, tcsMetaLevels = levels', tcsEscapedSkolems = escaped}
-        Nothing -> s {tcsMetaSolutions = solutions, tcsMetaSolutionCount = count}
+           in s {tcsMetaSolutions = solutions, tcsLowestSolvedMeta = lowest, tcsMetaLevels = levels', tcsEscapedSkolems = escaped}
+        Nothing -> s {tcsMetaSolutions = solutions, tcsLowestSolvedMeta = lowest}
 
 -- | Move each open meta-variable of a solution, and the meta-variables of
 -- its kind, to the level of the solved meta-variable if its level is
@@ -1473,11 +1481,28 @@ readMetaTvLevel (Unique key) = getsTcState $ TcLevel . IntMap.findWithDefault 0 
 isOuterMeta :: Unique -> TcM Bool
 isOuterMeta unique = (<) <$> readMetaTvLevel unique <*> getTcLevel
 
--- | The number of meta variables with a solution. The solver uses it to
--- see progress. The state holds the number, because the size of the table
--- is a walk of all solutions of the module.
-metaSolutionCount :: TcM Int
-metaSolutionCount = getsTcState tcsMetaSolutionCount
+-- | Do an action, and say whether it made progress. The action made
+-- progress when it gave a solution to a meta variable that was there
+-- before the action.
+--
+-- The solver does a step again after progress. A meta variable that the
+-- action made is in no constraint from before the action. Thus its
+-- solution is not progress: the same step makes the same variable and
+-- the same solution again, without end. A failed search for a dictionary
+-- can leave such solutions for its new kind variables.
+--
+-- The state holds the lowest key of the new solutions. The size of the
+-- table of solutions is a walk of all solutions of the module, and that
+-- is too slow. An enclosing measurement sees the solutions of this one.
+withMetaProgress :: TcM a -> TcM (a, Bool)
+withMetaProgress action = do
+  boundary <- getsTcState tcsNextUnique
+  outer <- getsTcState tcsLowestSolvedMeta
+  modifyTcState $ \state -> state {tcsLowestSolvedMeta = maxBound}
+  result <- action
+  lowest <- getsTcState tcsLowestSolvedMeta
+  modifyTcState $ \state -> state {tcsLowestSolvedMeta = min outer lowest}
+  pure (result, lowest < boundary)
 
 -- | Forget the recorded escapes of skolems, after a report of them.
 forgetSkolemEscapes :: [TyVarId] -> TcM ()
@@ -1819,36 +1844,48 @@ stateTyCon key state =
 -- family. For a type family, the result is the result of 'stateTyCon'.
 -- For most other type constructors, the result is 'Nothing'. Use it only
 -- to find type families.
-stateTypeFamily :: GlobalName -> TcState -> Maybe TyConInfo
-stateTypeFamily key state =
-  case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
-    Just info -> Just info
-    Nothing -> factEnvTypeFamily key (tcsFacts (tcsDeclarations state))
+stateTypeFamily :: TyCon -> TcState -> Maybe TyConInfo
+stateTypeFamily tyCon state
+  | tyConIsGenerative tyCon = Nothing
+  | otherwise =
+      case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
+        Just info -> Just info
+        Nothing -> factEnvTypeFamily key (tcsFacts (tcsDeclarations state))
+  where
+    key = tyConKey tyCon
 
 -- | The type constructor with the given identity, when its kind scheme
 -- can have kind variables. For a type constructor with kind variables,
 -- the result is the result of 'stateTyCon'. For most other imported type
 -- constructors, the result is 'Nothing'. Use it only for questions that a
 -- kind with no variables answers with no.
-stateKindPolymorphicTyCon :: GlobalName -> TcState -> Maybe TyConInfo
-stateKindPolymorphicTyCon key state =
-  case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
-    Just info -> Just info
-    Nothing -> factEnvKindPolymorphicTyCon key (tcsFacts (tcsDeclarations state))
+stateKindPolymorphicTyCon :: TyCon -> TcState -> Maybe TyConInfo
+stateKindPolymorphicTyCon tyCon state
+  | tyConIsMonokinded tyCon = Nothing
+  | otherwise =
+      case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
+        Just info -> Just info
+        Nothing -> factEnvKindPolymorphicTyCon key (tcsFacts (tcsDeclarations state))
+  where
+    key = tyConKey tyCon
 
 -- | The synonym declaration of the type constructor with the given
 -- identity, if it has one.
-stateTypeSynonym :: GlobalName -> TcState -> Maybe TypeSynonymInfo
-stateTypeSynonym key state =
-  tciTypeSynonym
-    =<< case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
-      Just info -> Just info
-      Nothing -> factEnvTypeSynonym key (tcsFacts (tcsDeclarations state))
+stateTypeSynonym :: TyCon -> TcState -> Maybe TypeSynonymInfo
+stateTypeSynonym tyCon state
+  | tyConIsGenerative tyCon = Nothing
+  | otherwise =
+      tciTypeSynonym
+        =<< case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
+          Just info -> Just info
+          Nothing -> factEnvTypeSynonym key (tcsFacts (tcsDeclarations state))
+  where
+    key = tyConKey tyCon
 
 -- | The type constructor, when it can be a type family. See
 -- 'stateTypeFamily'.
 lookupTypeFamilyByIdentity :: TyCon -> TcM (Maybe TyConInfo)
-lookupTypeFamilyByIdentity tyCon = getsTcState $ stateTypeFamily (tyConKey tyCon)
+lookupTypeFamilyByIdentity tyCon = getsTcState $ stateTypeFamily tyCon
 
 -- | Each visible type constructor: those of the module group first.
 stateTyCons :: TcState -> [TyConInfo]

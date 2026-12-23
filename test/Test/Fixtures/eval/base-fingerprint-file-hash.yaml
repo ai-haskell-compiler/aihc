@@ -1,0 +1,27 @@
+modules:
+  - |
+    module Test where
+
+    import Foreign.C.String (withCString)
+    import GHC.Fingerprint (fingerprintString, getFileHash)
+    import System.IO
+    import System.Posix.Internals (c_unlink)
+    import Prelude
+
+    main :: IO ()
+    main = do
+      (path, handle) <- openTempFile "/tmp" "aihc-file-hash.txt"
+      -- The content is larger than the buffer of getFileHash.
+      let content = concatMap show [1 .. 1500 :: Int]
+      hPutStr handle content
+      hClose handle
+      hash <- getFileHash path
+      _ <- withCString path c_unlink
+      print (hash == fingerprintString content)
+stdout: |
+  True
+output: |
+  ()
+expression: main
+status: pass
+reason: getFileHash gives the fingerprint of all the bytes of a file, also when the file is larger than the buffer

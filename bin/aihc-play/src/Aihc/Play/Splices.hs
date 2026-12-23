@@ -121,7 +121,10 @@ expandUserSplices session host package modu extensions
                 -- The playground has one module. The guest keeps the
                 -- documentation of that module.
                 spliceEnvironmentPutDoc = \_ _ -> pure (),
-                spliceEnvironmentGetDoc = \_ -> pure Nothing
+                spliceEnvironmentGetDoc = \_ -> pure Nothing,
+                -- The playground has no C compiler and no files.
+                spliceEnvironmentTempFile = \_ -> pure (Left "The playground cannot write a file, so a splice cannot use `addTempFile' or `addForeignSource'."),
+                spliceEnvironmentForeignSource = \_ _ -> pure (Left "The playground cannot compile a foreign source file.")
               }
           -- The facts of a name of this module come from the declarations
           -- above the splice. The helper checks them one time for each

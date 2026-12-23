@@ -120,6 +120,12 @@ data TcWiring = TcWiring
     -- A family of one of those names declared anywhere else is an
     -- ordinary family. Like the classes below these need no package.
     tcWiringTypeLitFamilyModules :: [Text],
+    -- | The modules that declare the classes @KnownNat@, @KnownSymbol@
+    -- and @KnownChar@. The solver gives the dictionary of such a class for
+    -- a literal. A class of one of those names declared anywhere else is
+    -- an ordinary class with ordinary instances. Like the families above
+    -- these need no package.
+    tcWiringTypeLitClassModules :: [Text],
     -- | The custom-type-error family, as a module name and a family name.
     -- A wanted whose head is this family is reported as the message its
     -- argument spells rather than as an unsolved constraint. Like the
@@ -130,6 +136,10 @@ data TcWiring = TcWiring
     -- solver gives an instance of this class for a record field. Like the
     -- family above it needs no package.
     tcWiringHasFieldClass :: (Text, Text),
+    -- | The class @Unsatisfiable@, as a module name and a class name. A
+    -- given of this class gives the message of a wanted that has none.
+    -- Like the class above it needs no package.
+    tcWiringUnsatisfiableClass :: (Text, Text),
     -- | The constructors of @ErrorMessage@, in the order @Text@,
     -- @ShowType@, @:<>:@ and @:$$:@, so that a message can be rendered.
     tcWiringErrorMessageCons :: (Text, Text, Text, Text)

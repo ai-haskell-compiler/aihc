@@ -35,14 +35,20 @@ modules:
   type (<=) :: k -> k -> Constraint
   type (<=) x y = Assert (x <=? y) (Failed x y)
 - |
-  {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, KindSignatures, PolyKinds, ScopedTypeVariables, StandaloneKindSignatures, TypeApplications, TypeOperators, UndecidableInstances #-}
-  module Test where
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, KindSignatures, StandaloneKindSignatures #-}
+  module GHC.TypeNats where
   import GHC.Prim.Natural (Natural)
   import GHC.Types (Constraint)
-  import Data.Type.Ord (type (<=))
   type KnownNat :: Natural -> Constraint
   class KnownNat n where
     natSing :: Natural
+- |
+  {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, KindSignatures, PolyKinds, ScopedTypeVariables, StandaloneKindSignatures, TypeApplications, TypeOperators, UndecidableInstances #-}
+  module Test where
+  import GHC.TypeNats (KnownNat (..))
+  import GHC.Prim.Natural (Natural)
+  import GHC.Types (Constraint)
+  import Data.Type.Ord (type (<=))
   natVal :: forall n proxy. KnownNat n => proxy n -> Natural
   natVal _ = natSing @n
   data Proxy t = Proxy
@@ -90,20 +96,26 @@ annotated:
   type (<=) x y = Assert (x <=? y) (Failed x y)
         └─ type: k → k → GHC.Types.Constraint
 - |-
-  {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, KindSignatures, PolyKinds, ScopedTypeVariables, StandaloneKindSignatures, TypeApplications, TypeOperators, UndecidableInstances #-}
-  module Test where
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, KindSignatures, StandaloneKindSignatures #-}
+  module GHC.TypeNats where
   import GHC.Prim.Natural (Natural)
   import GHC.Types (Constraint)
-  import Data.Type.Ord (type (<=))
   type KnownNat :: Natural -> Constraint
   class KnownNat n where
   └─ class methods: natSing ∷ ∀ n. (KnownNat n) ⇒ Natural
     natSing :: Natural
+- |-
+  {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, KindSignatures, PolyKinds, ScopedTypeVariables, StandaloneKindSignatures, TypeApplications, TypeOperators, UndecidableInstances #-}
+  module Test where
+  import GHC.TypeNats (KnownNat (..))
+  import GHC.Prim.Natural (Natural)
+  import GHC.Types (Constraint)
+  import Data.Type.Ord (type (<=))
   natVal :: forall n proxy. KnownNat n => proxy n -> Natural
   natVal _ = natSing @n
   │      │   └─ type: GHC.Prim.Natural.Natural; type-args: n; evidence: given KnownNat n
   │      └─ type: proxy n
-  └─ type: ∀ n proxy. (KnownNat n) ⇒ proxy n → GHC.Prim.Natural.Natural
+  └─ type: ∀ n proxy. (GHC.TypeNats.KnownNat n) ⇒ proxy n → GHC.Prim.Natural.Natural
   data Proxy t = Proxy
        │         └─ type: ∀ k0 t. Proxy t
        └─ type: k0 → Type
@@ -123,7 +135,7 @@ annotated:
   │        │     │       └─ type: Proxy n; type-args: Natural, n
   │        │     └─ type: Proxy n → GHC.Prim.Natural.Natural; type-args: n, Proxy; evidence: given KnownNat n
   │        └─ type: GHC.Prim.Natural.Natural → Bits n; type-args: n
-  └─ type: ∀ n. (KnownNat n, Data.Type.Ord.Assert (Data.Type.Ord.OrdCond (Data.Type.Ord.Compare 1 n) 'GHC.Types.True 'GHC.Types.True 'GHC.Types.False) (Data.Type.Ord.Failed 1 n)) ⇒ Bits n
+  └─ type: ∀ n. (GHC.TypeNats.KnownNat n, Data.Type.Ord.Assert (Data.Type.Ord.OrdCond (Data.Type.Ord.Compare 1 n) 'GHC.Types.True 'GHC.Types.True 'GHC.Types.False) (Data.Type.Ord.Failed 1 n)) ⇒ Bits n
   instance SizeValid n => Wide (Bits n) where
   └─ $fWideBitsn ∷ ∀ n. (KnownNat n, Assert (OrdCond (Compare 1 n) 'True 'True 'False) (Failed 1 n)) ⇒ Wide (Bits n)
     width _ = natVal (Proxy @n)

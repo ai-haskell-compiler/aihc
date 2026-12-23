@@ -74,7 +74,8 @@ import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..
 import Aihc.Cli.Progress (ProgressReporter, quietProgress, withProgress)
 import Aihc.Doc.Table (DocNamespace (..), lookupDeclDoc)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget)
-import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
+import Aihc.Parser (ParserConfig (..), defaultConfig)
+import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Syntax (Decl (..), Extension, LanguageEdition (..), Module (..), effectiveExtensions, nameFromText, parseExtensionSettingName)
 import Aihc.Resolve (ExportEntry (..), GlobalName (..), ModuleUnit (..), Package (..), PackageId (..), ResolutionNamespace (..), exportsEntries, moduleDeclarationExports)
 import Aihc.Wasm.Engine (Engine, EngineStream (..), engineGuestPath, guestIsRunning, linkSharedModule, loadNativeObject, loadSharedModule, nativeGuestPaths, nativeLoaderPath, newNativeLoader, startGuest, tryRunClosure, tryRunNativeClosure, withNativeReplEngine, withOutputEngine)
@@ -413,6 +414,7 @@ definedNames declarations =
         ExportMethods _ members -> members
         ExportAssociatedTypes _ members -> members
         ExportFixity _ _ -> []
+        ExportTypeFixity _ _ -> []
         ExportMethodClass _ _ -> []
 
 -- | Do one input. The result is 'False' when the session must stop.

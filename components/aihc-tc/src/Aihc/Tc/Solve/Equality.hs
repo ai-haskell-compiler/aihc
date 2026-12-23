@@ -98,20 +98,42 @@ alignProvedKinds left right
       | leftCon == rightCon,
         isKindedTyCon leftType == isKindedTyCon rightType,
         length leftArgs == length rightArgs = do
-          mapM_ (uncurry unifyOpen) (pairedKindArguments leftKinds rightKinds)
-          zipWithM_ go leftArgs rightArgs
+          -- A type family is not injective. Two applications of a family
+          -- with different arguments can be equal because the two reduce
+          -- to one type: @Apply (K f g) x@ and @Apply f (Apply g x)@. The
+          -- arguments at one position are then not equal types, and their
+          -- kinds can differ. Only the two applications have one kind.
+          -- The arguments after the family arity are the arguments of an
+          -- application spine, and they are related.
+          arity <- familyArity leftCon
+          case arity of
+            Just count
+              | not (and (zipWith sameType (take count leftArgs) (take count rightArgs))) -> do
+                  alignLeaves (TcTyConApp leftCon leftKinds (take count leftArgs)) (TcTyConApp rightCon rightKinds (take count rightArgs))
+                  zipWithM_ go (drop count leftArgs) (drop count rightArgs)
+            _ -> do
+              mapM_ (uncurry unifyOpen) (pairedKindArguments leftKinds rightKinds)
+              zipWithM_ go leftArgs rightArgs
     go (TcFunTy leftArg leftResult) (TcFunTy rightArg rightResult) =
       go leftArg rightArg >> go leftResult rightResult
     -- A partial application keeps the kind arguments of its constructor:
     -- @Const \@k a@ in @All (Const a)@.
     go (TcAppTy leftFunction leftArg) (TcAppTy rightFunction rightArg) =
       go leftFunction rightFunction >> go leftArg rightArg
-    go leftLeaf rightLeaf
+    go leftLeaf rightLeaf = alignLeaves leftLeaf rightLeaf
+    alignLeaves leftLeaf rightLeaf
       | sameType leftLeaf rightLeaf = pure ()
       | otherwise = do
           leftKind <- tcTypeKind leftLeaf >>= zonkType
           rightKind <- tcTypeKind rightLeaf >>= zonkType
           unifyOpen leftKind rightKind
+    -- The arity of a type family. A different type constructor gives
+    -- 'Nothing'.
+    familyArity tyCon = do
+      maybeInfo <- lookupTypeFamilyByIdentity tyCon
+      pure $ case maybeInfo of
+        Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)
+        _ -> Nothing
     unifyOpen leftKind rightKind = do
       leftKind' <- zonkType leftKind
       rightKind' <- zonkType rightKind
@@ -392,7 +414,8 @@ rewritesOfGivens givens = do
                   not (isRigidVariable other)
                 ]
           rewrites <- concat <$> mapM (variableRewrite fixed) current
-          if null rewrites
+          familyRewrites <- concat <$> mapM familyRewrite current
+          if null rewrites && null familyRewrites
             then pure current
             else do
               let changed =
@@ -403,10 +426,43 @@ rewritesOfGivens givens = do
                       not (sameType left' left && sameType right' right)
                     ]
               reducedChanged <- traverse (\(left, right) -> (,) <$> reduceTypeFamilies left <*> reduceTypeFamilies right) changed
-              newParts <- concat <$> mapM (uncurry decompose) reducedChanged
+              unblocked <- concat <$> mapM (unblockedBy familyRewrites) current
+              newParts <- concat <$> mapM (uncurry decompose) (reducedChanged <> unblocked)
               let known (left, right, _) = any (\(left', right', _) -> sameType left left' && sameType right right') current
                   additions = [part | part@(left, right, _) <- newParts, not (sameType left right), not (known part)]
               if null additions then pure current else saturate (rounds - 1) (current <> additions)
+    -- A given can give a type to a family application that is an argument
+    -- of a family application of another given. The second application
+    -- can then reduce, as in GHC. In @instance (Rep s ~ SOP '[xs], RepNP s
+    -- ~ rep) => GenericNP s rep@ of @tuple-sop@, the second given reduces
+    -- to @ToNP (Rep s) ~ rep@. The first given changes it to @ToNP (SOP
+    -- '[xs]) ~ rep@, which reduces to @NP xs ~ rep@, and that rewrites
+    -- @rep@ in the wanted @rep ~ NP t0@. Only a given that reduces after
+    -- the rewrite gives a new part, and only when the new part fixes a
+    -- rigid variable. A new rewrite of a family application would replace
+    -- the written application in the solution of a meta variable.
+    familyRewrite (left, right, _) = do
+      leftIsFamily <- isTypeFamilyApplication left
+      rightIsFamily <- isTypeFamilyApplication right
+      pure $ case (leftIsFamily, rightIsFamily) of
+        (True, False) | not (containsType left right) -> [(left, right)]
+        (False, True) | not (containsType right left) -> [(right, left)]
+        _ -> []
+    unblockedBy familyRewrites (left, right, _) = do
+      let -- A given does not rewrite its own family application.
+          others = [rewrite | rewrite@(source, _) <- familyRewrites, not (sameType source left), not (sameType source right)]
+          left' = applyGivenSubst others left
+          right' = applyGivenSubst others right
+      if null others || (sameType left' left && sameType right' right)
+        then pure []
+        else do
+          reducedLeft <- reduceTypeFamilies left'
+          reducedRight <- reduceTypeFamilies right'
+          pure
+            [ (reducedLeft, reducedRight)
+            | not (sameType reducedLeft left' && sameType reducedRight right'),
+              isRigidVariable reducedLeft || isRigidVariable reducedRight
+            ]
     -- A rewrite of a rigid variable to a type that is not a family
     -- application. The type must not name a variable that a given fixes.
     -- The givens @s ~ G st@ and @st ~ Set ds l s@ make a cycle. If a

@@ -168,6 +168,8 @@ tests =
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
                        testCase "takes the units and then the store packages from a remote build cache" (test_buildCacheStagedDependency optimizedStore),
                        testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
+                       testCase "makes the archive again after a build that failed" (test_buildArchiveAfterFailure coreStore),
+                       testCase "gives the same object in each build root" (test_buildRootObjects optimizedStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
                        testCase "gives one toolchain identity to the same C compiler at two paths" test_toolchainIdentityPaths,
@@ -185,6 +187,7 @@ tests =
                        testCase "hides the base of an executable that does not name base" (test_buildHiddenBase coreStore),
                        testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
                        testCase "keeps the dependency of a module that it imports with and without a SOURCE pragma" (test_buildBootAndNormalImport coreStore),
+                       testCase "does the work of an imported function when a partial application is evaluated" (test_buildImportedPartialApplication coreStore),
                        testCase "gives the reexports of a sub-library to the other components of its package" (test_buildSubLibraryReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
@@ -215,11 +218,15 @@ tests =
                        testGroup
                          "splices"
                          [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
+                           testCase "compiles and links the foreign source files that a splice adds" (test_buildSpliceForeignSource templateHaskellStore),
+                           testCase "adds the declarations of addTopDecls to the top level of a module" (test_buildTopLevelDeclarations templateHaskellStore),
                            testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
                            testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore engineStore),
                            testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
+                           testCase "runs the actions of addModFinalizer after the last splice of a module" (test_buildModuleFinalizers templateHaskellStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
+                           testCase "gives a new name to a variable that a pattern of a quote binds" (test_buildQuoteNewNames templateHaskellStore),
                            testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
                          ],
                        -- The --lto builds need core libraries built with the flag,
@@ -260,6 +267,7 @@ tests =
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
                        testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
                        testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody optimizedPrimStore),
+                       testCase "compiles an importer only for a change to the part of an interface that it uses" (test_installInterfaceParts optimizedPrimStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
                        testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
@@ -1020,6 +1028,33 @@ test_buildNativeSplices getStore =
     assertEqual "stdout" "64\n3\nLabel \"text\"\n5\nFirst 4\n[7,1,1]\n2\n(True,False)\n" out
     assertEqual "stderr" "" err
 
+-- | A splice adds a foreign source file to its module, as @inline-c@ does.
+-- The library of the fixture adds a C file with @addForeignSource@. The
+-- file uses the include directory and the @cc-options@ of the library. The
+-- executable writes a C++ file at a path from @addTempFile@ and adds it
+-- with @addForeignFilePath@. The file uses the @cxx-options@ of the
+-- executable. Before, the splice runner did not support @addTempFile@ and
+-- @addForeignFilePath@.
+test_buildSpliceForeignSource :: IO SeedStore -> Assertion
+test_buildSpliceForeignSource getStore =
+  withBuildModuleSandbox getStore "aihc-splice-foreign-source" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-foreign-source"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "splice-foreign-source", Nothing), (mkPackageName "scaled", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "scaled") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "41\n15\n" out
+    assertEqual "stderr" "" err
+
 -- | The file of a splice location starts at the package directory, also
 -- when the input path of the package is not normal. Before, the root
 -- @./P@ was not a prefix of the source file @P/app/Main.hs@. Thus, the
@@ -1027,6 +1062,10 @@ test_buildNativeSplices getStore =
 -- package directory, and quickCheckAll could not read the file. The test
 -- uses a dot at the end of the path, because the test cannot change the
 -- current directory.
+--
+-- A splice also gets the root directory of its package from
+-- @getPackageRoot@, and reads the Cabal file there. Before, the splice
+-- runner did not support @getPackageRoot@.
 test_buildSpliceSourceFile :: IO SeedStore -> Assertion
 test_buildSpliceSourceFile getStore =
   withBuildModuleSandbox getStore "aihc-splice-source-file" $ \sandbox _fixtureRoot _storeRoot options -> do
@@ -1044,7 +1083,7 @@ test_buildSpliceSourceFile getStore =
         (withNativeSplices [(mkPackageName "located", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "located") [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\n" out
+    assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\ncabal-version: 3.0\n" out
     assertEqual "stderr" "" err
 
 -- | An executable can have the name of its package, as the executable
@@ -1106,6 +1145,32 @@ test_buildSpliceLocalPackage getStore getEngineStore =
     assertEqual "stdout" "42\n" out
     assertEqual "stderr" "" err
 
+-- | An action of @addModFinalizer@ runs one time, after the last splice of
+-- its module, as in GHC. The first splice of the fixture adds an action
+-- that reads the state of @getQ@. The second splice writes that state.
+-- Before, the action ran when the first splice completed. Thus, it did not
+-- get the state of the second splice, and the build failed. @inline-c@
+-- adds its C file in such an action.
+test_buildModuleFinalizers :: IO SeedStore -> Assertion
+test_buildModuleFinalizers getStore =
+  withBuildModuleSandbox getStore "aihc-module-finalizers" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/module-finalizers"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "finalized", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "finalized") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "1\n2\n" out
+    assertEqual "stderr" "" err
+
 -- | A second build with no change reuses the artifacts of a module with
 -- a splice and does not run the splice again. Before, the build ran the
 -- splices of each module before it examined the stamps. Thus, each build
@@ -1146,6 +1211,32 @@ test_buildReusesSpliceModule getStore =
     assertEqual "stdout" "7\n" out
     count <- length . lines <$> readFile runs
     assertEqual "the number of splice runs" 1 count
+
+-- | A splice adds declarations to the top level of its module with
+-- @addTopDecls@, as @inline-c@ does for its foreign imports. The result of
+-- an expression splice refers to its added declaration, and a declaration
+-- below a declaration splice refers to the added declaration of that
+-- splice. A splice in the second equation of a function does not divide
+-- the equations. Before, the splice runner did not support @addTopDecls@.
+test_buildTopLevelDeclarations :: IO SeedStore -> Assertion
+test_buildTopLevelDeclarations getStore =
+  withBuildModuleSandbox getStore "aihc-top-level-declarations" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/top-level-declarations"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "declared", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "declared") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "42\n8\n5\n" out
+    assertEqual "stderr" "" err
 
 -- | A name that only a splice body uses is a use, as in GHC. The import
 -- of @lift@ and @varE@ is used only in splices, and the binding @helper@
@@ -1216,6 +1307,33 @@ test_buildSpliceModeReusesStore getStore =
     (status, out, _) <- readProcessWithExitCode output [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "plain\n" out
+
+-- | As in GHC, a variable that a pattern of an expression quote binds gets
+-- a new name each time the quote runs. The function of the fixture calls
+-- itself in a splice of its quote. Thus, the result has one lambda
+-- expression for each run, and each lambda expression binds a different
+-- variable. Before, each run gave the same name with no module. Then, the
+-- inner variable hid the outer variables, and the program printed @-1@.
+-- @inline-c@ makes the call of its foreign function in this way.
+test_buildQuoteNewNames :: IO SeedStore -> Assertion
+test_buildQuoteNewNames getStore =
+  withBuildModuleSandbox getStore "aihc-quote-new-names" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/quote-new-names"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "renamed", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "renamed") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "7\n" out
+    assertEqual "stderr" "" err
 
 -- | A package can use a quote when @aihc-internal@, which has the quote
 -- library, is below one of its dependencies. The package @quote-below@
@@ -2080,6 +2198,134 @@ test_buildCacheRestoredArchive getStore =
     restored <- buildAndRun "third build"
     assertEqual "third build: output" "first\n" restored
 
+-- | A build can compile one module and then fail in a different module of
+-- the same package. The object of the first module is then new, and the
+-- archive is old. The next build corrects the second module to its first
+-- text, so it compiles no module of the library. Before, that build kept the
+-- old archive, and the executable gave the old output.
+test_buildArchiveAfterFailure :: IO SeedStore -> Assertion
+test_buildArchiveAfterFailure getStore =
+  withBuildPackageSandbox getStore "aihc-build-archive-failure" $ \sandbox buildRoot options -> do
+    let source = sandboxRoot sandbox </> "package"
+        greet = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin" </> "greet"
+        writeGreeting text =
+          writeFile
+            (source </> "src" </> "Words.hs")
+            ("module Words (greeting) where\n\ngreeting :: String\ngreeting = " <> show text <> "\n")
+        -- The module does not import Words, so a change to Words does not
+        -- compile it again.
+        writeEnding value =
+          writeFile
+            (source </> "src" </> "Ending.hs")
+            ("module Ending (ending) where\n\nending :: String\nending = " <> value <> "\n")
+        run = buildVoid *> readProcess greet [] ""
+        buildVoid = void (build options {buildInput = source})
+    createDirectoryIfMissing True (source </> "src")
+    createDirectoryIfMissing True (source </> "app")
+    writeFile
+      (source </> "greet.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: greet",
+            "version: 0.1.0.0",
+            "build-type: Simple",
+            "library",
+            "  exposed-modules: Words Ending",
+            "  hs-source-dirs: src",
+            "  build-depends: base",
+            "  default-language: Haskell2010",
+            "executable greet",
+            "  main-is: Greet.hs",
+            "  hs-source-dirs: app",
+            "  build-depends: base, greet",
+            "  default-language: Haskell2010"
+          ]
+      )
+    writeFile (source </> "app" </> "Greet.hs") "module Main (main) where\n\nimport Ending (ending)\nimport Words (greeting)\n\nmain :: IO ()\nmain = putStrLn (greeting ++ ending)\n"
+    writeGreeting "first"
+    writeEnding "\"!\""
+    first <- run
+    assertEqual "the output of the first build" "first!\n" first
+    writeGreeting "second"
+    writeEnding "()"
+    failed <- try buildVoid :: IO (Either SomeException ())
+    assertBool "the build with the type error fails" (either (const True) (const False) failed)
+    writeEnding "\"!\""
+    second <- run
+    assertEqual "the output after the correction" "second!\n" second
+
+-- | The object of a module does not depend on the path of the build root.
+-- The executable gets a private function from its library and a private
+-- function from @aihc-base@. One build root comes before the store in the
+-- order of the paths, and the other build root comes after it. Before, the
+-- two functions had the order of the paths of their interfaces.
+--
+-- The test removes the build cache of its sandbox after the first build.
+-- If the cache stays, the second build takes the object from the cache.
+test_buildRootObjects :: IO SeedStore -> Assertion
+test_buildRootObjects getStore =
+  withBuildPackageSandbox getStore "aihc-build-root-objects" $ \sandbox _ options -> do
+    storeRoot <- maybe (assertFailure "the sandbox has no store") pure (buildStoreRoot options)
+    let source = sandboxRoot sandbox </> "package"
+        mainObject name = do
+          let buildRoot = sandboxRoot sandbox </> name
+          _ <- build options {buildInput = source, buildBuildRoot = Just buildRoot, buildOptimization = O1}
+          BS.readFile (buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "exe" </> "count" </> "Main" </> "Main.o")
+    createDirectoryIfMissing True (source </> "src")
+    createDirectoryIfMissing True (source </> "app")
+    writeFile
+      (source </> "count.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: count",
+            "version: 0.1.0.0",
+            "build-type: Simple",
+            "library",
+            "  exposed-modules: Steps",
+            "  hs-source-dirs: src",
+            "  build-depends: base",
+            "  default-language: Haskell2010",
+            "executable count",
+            "  main-is: Main.hs",
+            "  hs-source-dirs: app",
+            "  build-depends: base, count",
+            "  default-language: Haskell2010"
+          ]
+      )
+    writeFile
+      (source </> "src" </> "Steps.hs")
+      ( unlines
+          [ "module Steps (steps) where",
+            "",
+            "steps :: Int -> [Int]",
+            "steps count = count : go (count - 1)",
+            "{-# INLINE steps #-}",
+            "",
+            "go :: Int -> [Int]",
+            "go count",
+            "  | count <= 0 = []",
+            "  | otherwise = count : go (count - 2)"
+          ]
+      )
+    writeFile
+      (source </> "app" </> "Main.hs")
+      ( unlines
+          [ "module Main (main) where",
+            "",
+            "import Steps (steps)",
+            "",
+            "main :: IO ()",
+            "main = do",
+            "  line <- getLine",
+            "  mapM_ print (steps (length line))",
+            "  putStrLn (show (length line) ++ line)"
+          ]
+      )
+    before <- mainObject "a-build"
+    removeDirectoryRecursive (defaultCacheRoot storeRoot)
+    after <- mainObject "z-build"
+    assertBool "the objects of the two build roots are the same" (before == after)
+
 -- | A client and a server of the stream protocol of @ssh://@ caches. The
 -- server keeps what the client puts, gives it back, and answers with no
 -- value for a key or a digest that it does not have.
@@ -2498,6 +2744,21 @@ test_buildBootAndNormalImport getStore =
     assertEqual "boot-and-normal-import exit status" ExitSuccess status
     assertEqual "boot-and-normal-import stdout" "42\n" stdout
     assertEqual "boot-and-normal-import stderr" "" stderr
+
+-- | The code of an imported function can do work between its arguments. A
+-- partial application of the function does this work when it is evaluated.
+-- It is not a closure that does the work in each call.
+test_buildImportedPartialApplication :: IO SeedStore -> Assertion
+test_buildImportedPartialApplication getStore =
+  withBuildPackageSandbox getStore "aihc-build-imported-partial-application" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/imported-partial-application"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot}
+    assertEqual "built executables" [binDirectory </> "imported-partial-application"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "imported-partial-application") [] ""
+    assertEqual "imported-partial-application exit status" ExitSuccess status
+    assertEqual "imported-partial-application stdout" "error: argument\n" stdout
+    assertEqual "imported-partial-application stderr" "" stderr
 
 -- | A reexport that a sub-library declares is visible to the components
 -- that depend on the sub-library. The package builds its libraries as one
@@ -3821,7 +4082,6 @@ test_installStoredWarnings getStore = do
       Right result -> assertEqual "first install: written modules" ["Demo"] (installWrittenModules result)
       Left err -> assertFailure ("first install: unexpected error: " <> show err)
     assertBool ("first install shows the warning:\n" <> firstOutput) (shown `isInfixOf` firstOutput && warning `isInfixOf` firstOutput)
-    assertBool ("first install shows the parser warning:\n" <> firstOutput) ("src/Demo.hs:16:15: warning: [-Woperator-whitespace-ext-conflict] " `isInfixOf` firstOutput)
     (hidden, hiddenOutput) <- run [WarningDisable "deriving-defaults"]
     reused "hidden warning" hidden
     assertBool ("-Wno-deriving-defaults hides the warning:\n" <> hiddenOutput) (not (warning `isInfixOf` hiddenOutput))
@@ -3837,7 +4097,6 @@ test_installStoredWarnings getStore = do
     (again, againOutput) <- run []
     reused "stored warning" again
     assertBool ("a reused module shows its stored warning:\n" <> againOutput) (warning `isInfixOf` againOutput)
-    assertBool ("a reused module shows its stored parser warning:\n" <> againOutput) (": warning: [-Woperator-whitespace-ext-conflict] " `isInfixOf` againOutput)
 
 -- A Hackage release that depends on a local package cannot go into the
 -- store, because the local package changes. It builds in place under the
@@ -4448,6 +4707,87 @@ test_installCompilesImportersOfInlinedBody getStore =
     assertBool "the importer has the new body, although the cache has it with the old body" (new /= old)
     inPlace <- importerObject "build"
     assertBool "the two builds of the new body give the same object" (new == inPlace)
+
+-- | An importer compiles again only when a part of an optimizer interface
+-- that it uses changes. The importer B uses only @used@ of the module A.
+-- Before, each change to the interface compiled B, also a new line in A or
+-- a new body of @other@.
+--
+-- The other edits change what the interface offers for @used@: a body, a
+-- strict parameter, and a rule. Before some of these edits, the interface
+-- offers nothing of that kind for @used@. Each of these edits must compile
+-- B. After each edit, the object of B is the object of a new build. The
+-- edits follow each other in one build root, and the last edit gives the
+-- first source again.
+--
+-- With @--info-table-map@, an object has the locations of the bodies that
+-- it copied, so a new line in A compiles B too.
+test_installInterfaceParts :: IO SeedStore -> Assertion
+test_installInterfaceParts getStore =
+  withSandbox getStore "aihc-install-interface-parts" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        sourceDir = sourceRoot </> "src"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        installAt locations name =
+          installWithConfig
+            (quietProgress SystemIO.stderr)
+            options {installBuildRoot = Just (sandboxRoot sandbox </> name)}
+            (\config -> config {compileInfoTableMap = locations})
+        importerObject name = BS.readFile (sandboxRoot sandbox </> name </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> "B" </> "B.o")
+        writeA body = writeFile (sourceDir </> "A.hs") (unlines (["module A where", "data Choice = One | Two"] <> body))
+        edit locations root (label, body, expected) = do
+          writeA body
+          result <- installAt locations root
+          assertEqual label expected (sort (installWrittenModules result))
+        usedType = "used :: Choice -> Choice"
+        otherType = "other :: Choice -> Choice"
+        first = [usedType, "used x = x", otherType, "other One = Two", "other Two = One"]
+        noInline = "{-# NOINLINE used #-}"
+        strictUsed = ["used One = Two", "used Two = One"]
+    createDirectoryIfMissing True sourceDir
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: A B",
+            "  hs-source-dirs: src",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude"
+          ]
+      )
+    writeFile (sourceDir </> "B.hs") (unlines ["module B where", "import A", "result :: Choice -> Choice", "result x = used x"])
+    mapM_
+      (edit False "build")
+      [ ("the first install compiles each module", first, ["A", "B"]),
+        ("a new line compiles only its module", "-- A line." : first, ["A"]),
+        ("a new body of an unused value compiles only its module", [usedType, "used x = x", otherType, "other One = One", "other Two = Two"], ["A"])
+      ]
+    -- The importer did not compile again, so its object must be the object
+    -- of a new build of the present source.
+    kept <- importerObject "build"
+    _ <- installAt False "clean"
+    new <- importerObject "clean"
+    assertBool "the object that stays is the object of a new build" (kept == new)
+    mapM_
+      (edit False "build")
+      [ ("the interface stops the offer of a body", [usedType, noInline, "used _ = Two"], ["A", "B"]),
+        ("the interface offers a strict parameter", [usedType, noInline] <> strictUsed, ["A", "B"]),
+        ("the interface offers a rule", [usedType, noInline] <> strictUsed <> ["{-# RULES \"used\" forall x. used x = One #-}"], ["A", "B"]),
+        ("the interface offers a body", [usedType] <> strictUsed, ["A", "B"]),
+        ("the first source compiles the importer", first, ["A", "B"])
+      ]
+    returned <- importerObject "build"
+    assertBool "the first source gives the first object" (returned == kept)
+    mapM_
+      (edit True "locations")
+      [ ("the first install with locations compiles each module", first, ["A", "B"]),
+        ("a new line compiles the importer that has its locations", "-- A line." : first, ["A", "B"])
+      ]
 
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read

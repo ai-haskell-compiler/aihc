@@ -1,0 +1,44 @@
+annotated:
+- |-
+  {-# LANGUAGE QuantifiedConstraints, KindSignatures, GADTs, RankNTypes, FlexibleContexts, UndecidableSuperClasses, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  import GHC.Types (Coercible)
+
+  type Effect = (Type -> Type) -> Type -> Type
+       └─ type: Type
+
+  class (forall f g a. Coercible (e f a) (e g a)) => FirstOrder (e :: Effect)
+  └─ class methods:
+
+  data Empty :: Effect where
+       └─ type: (Type → Type) → Type → Type
+      Empty :: Empty f a
+      └─ type: ∀ f a. Empty f a
+  instance FirstOrder Empty
+  └─ $fFirstOrderEmpty ∷ () ⇒ FirstOrder Empty [superclasses: Λf. Λg. Λa. coercible @Empty f a @Empty g a]
+
+  data Nop :: Effect
+       └─ type: (Type → Type) → Type → Type
+  instance FirstOrder Nop
+  └─ $fFirstOrderNop ∷ () ⇒ FirstOrder Nop [superclasses: Λf. Λg. Λa. coercible @Nop f a @Nop g a]
+extensions: []
+modules:
+- |
+  {-# LANGUAGE QuantifiedConstraints, KindSignatures, GADTs, RankNTypes, FlexibleContexts, UndecidableSuperClasses, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  import GHC.Types (Coercible)
+
+  type Effect = (Type -> Type) -> Type -> Type
+
+  class (forall f g a. Coercible (e f a) (e g a)) => FirstOrder (e :: Effect)
+
+  data Empty :: Effect where
+      Empty :: Empty f a
+  instance FirstOrder Empty
+
+  data Nop :: Effect
+  instance FirstOrder Nop
+reason: The kind of Empty and Nop is the synonym Effect of a kind arrow. Its arrows give two parameters, as in GHC. No field uses them, thus they are phantom and the quantified Coercible superclass holds.
+status: pass

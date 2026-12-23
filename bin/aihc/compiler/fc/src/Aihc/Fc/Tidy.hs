@@ -27,7 +27,10 @@ import Data.Text (Text)
 
 data TidyEnv = TidyEnv
   { tidyNames :: !(Map Name Name),
-    tidyUsed :: !(MonoidMap Text IntSet)
+    -- | The numbers that a binder cannot take. Only a binder reads them,
+    -- and 'reserveNames' runs for each case. Most scrutinees have no
+    -- binder, so the field is lazy.
+    tidyUsed :: MonoidMap Text IntSet
   }
 
 emptyTidyEnv :: TidyEnv
@@ -333,13 +336,12 @@ newNames env names =
 -- | Make the numbers of the names unavailable to the binders in a scope,
 -- but do not bind the names there.
 reserveNames :: TidyEnv -> [Name] -> TidyEnv
-reserveNames = foldl' reserve
+reserveNames env names = env {tidyUsed = foldl' reserve (tidyUsed env) names}
   where
-    reserve env name =
+    reserve used name =
       case nameOrigin name of
-        OriginLocal (Unique unique) ->
-          env {tidyUsed = MonoidMap.adjust (IntSet.insert unique) (nameText name) (tidyUsed env)}
-        OriginTop {} -> env
+        OriginLocal (Unique unique) -> MonoidMap.adjust (IntSet.insert unique) (nameText name) used
+        OriginTop {} -> used
 
 tidyRecBind :: TidyEnv -> Tidied Binder -> Bind -> Tidied Bind
 tidyRecBind env binder bind =

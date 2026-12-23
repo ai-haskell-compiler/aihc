@@ -1,0 +1,63 @@
+annotated:
+- |-
+  {-# LANGUAGE RankNTypes, FlexibleContexts, GADTs #-}
+  module Test where
+
+  class C a
+  └─ class methods:
+  data T = T
+       │   └─ type: T
+       └─ type: Type
+  instance C T
+  └─ $fCT ∷ () ⇒ C T
+
+  data Bool = False | True
+       │      │       └─ type: Bool
+       │      └─ type: Bool
+       └─ type: Type
+
+  data Cmd = Cmd ((T -> Bool) -> Bool)
+       │     └─ type: ((T → Bool) → Bool) → Cmd
+       └─ type: Type
+
+  mk :: ((C T => T -> Bool) -> Bool) -> Cmd
+  mk e = Cmd e
+  │  │       └─ type: (T → Bool) → Bool; term-args: T → Bool
+  │  └─ type: ((C T) ⇒ T → Bool) → Bool
+  └─ type: (((C T) ⇒ T → Bool) → Bool) → Cmd
+
+  data Step m where
+       └─ type: (Type → Type) → Type
+    Step :: ((intro -> m Bool) -> m Bool) -> Step m
+    └─ type: ∀ m intro. ((intro → m Bool) → m Bool) → Step m
+
+  step :: ((C T => intro -> m Bool) -> m Bool) -> Step m
+  step e = Step e
+  │    │   │    └─ type: (intro → m Bool) → m Bool; term-args: intro → m Bool
+  │    │   └─ type: ((intro → m Bool) → m Bool) → Step m; type-args: m, intro
+  │    └─ type: ((C T) ⇒ intro → m Bool) → m Bool
+  └─ type: ∀ intro m. (((C T) ⇒ intro → m Bool) → m Bool) → Step m
+extensions: []
+modules:
+- |
+  {-# LANGUAGE RankNTypes, FlexibleContexts, GADTs #-}
+  module Test where
+
+  class C a
+  data T = T
+  instance C T
+
+  data Bool = False | True
+
+  data Cmd = Cmd ((T -> Bool) -> Bool)
+
+  mk :: ((C T => T -> Bool) -> Bool) -> Cmd
+  mk e = Cmd e
+
+  data Step m where
+    Step :: ((intro -> m Bool) -> m Bool) -> Step m
+
+  step :: ((C T => intro -> m Bool) -> m Bool) -> Step m
+  step e = Step e
+reason: Each constructor expects a function whose argument has no context. The variable e takes an argument with the context C T. Deep subsumption puts the binder under that context, as GHC with Haskell2010 does. For Step, the existential variable of the field first takes the type intro.
+status: pass

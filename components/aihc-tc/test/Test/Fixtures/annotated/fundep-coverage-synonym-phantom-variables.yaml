@@ -1,0 +1,47 @@
+annotated:
+- |-
+  {-# LANGUAGE MultiParamTypeClasses, FunctionalDependencies, FlexibleInstances, TypeSynonymInstances #-}
+  module Test where
+
+  class MapLike c k v | c -> k, c -> v where
+  └─ class methods: look ∷ ∀ c k v. (MapLike c k v) ⇒ k → c → v; fundeps: c → k, c → v
+    look :: k -> c -> v
+
+  class Cache k v m | m -> k, m -> v where
+  └─ class methods: cached ∷ ∀ k v m. (Cache k v m) ⇒ k → m v; fundeps: m → k, m → v
+    cached :: k -> m v
+
+  newtype State s a = State (s -> a)
+          │           └─ type: ∀ s a. (s → a) → State s a
+          └─ type: Type → Type → Type
+
+  type Memo c k v = State c
+       └─ type: Type → Type → Type → Type → Type
+
+  instance MapLike c k v => Cache k v (Memo c k v) where
+  └─ $fCachekvStatec ∷ ∀ c k v. (MapLike c k v) ⇒ Cache k v (State c)
+    cached key = State (look key)
+    │      │     │      └─ type: k → c → v; type-args: c, k, v; evidence: given MapLike c k v
+    │      │     └─ type: (c → v) → State c v; type-args: c, v
+    │      └─ type: k
+    └─ cached ∷ k → State c v
+extensions: []
+modules:
+- |
+  {-# LANGUAGE MultiParamTypeClasses, FunctionalDependencies, FlexibleInstances, TypeSynonymInstances #-}
+  module Test where
+
+  class MapLike c k v | c -> k, c -> v where
+    look :: k -> c -> v
+
+  class Cache k v m | m -> k, m -> v where
+    cached :: k -> m v
+
+  newtype State s a = State (s -> a)
+
+  type Memo c k v = State c
+
+  instance MapLike c k v => Cache k v (Memo c k v) where
+    cached key = State (look key)
+reason: The type synonym Memo drops its arguments k and v. GHC takes the variables of a head argument before it expands the synonyms. Thus Memo c k v determines k and v, and the instance obeys the coverage condition.
+status: pass

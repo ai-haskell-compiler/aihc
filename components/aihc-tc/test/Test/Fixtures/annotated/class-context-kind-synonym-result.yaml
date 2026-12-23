@@ -1,0 +1,22 @@
+extensions: [FlexibleContexts, PolyKinds]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, PolyKinds #-}
+  module Test where
+  import GHC.Types (Type)
+  type KindOf (a :: k) = k
+  class Known k
+  class Known (KindOf a) => C (a :: Type)
+status: pass
+reason: The synonym KindOf gives the kind of its argument as a type. In the superclass of C, the kind is a solved kind variable in the position of a type. Before the fix, the class kept the variable and not its solution, and the type checker stopped with an internal error.
+annotated:
+- |-
+  {-# LANGUAGE FlexibleContexts, PolyKinds #-}
+  module Test where
+  import GHC.Types (Type)
+  type KindOf (a :: k) = k
+       └─ type: k → Type
+  class Known k
+  └─ class methods:
+  class Known (KindOf a) => C (a :: Type)
+  └─ class methods:

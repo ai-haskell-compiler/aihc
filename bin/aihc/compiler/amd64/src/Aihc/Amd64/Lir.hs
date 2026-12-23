@@ -192,7 +192,7 @@ amd64Backend =
       nbAsCode = amd64AsCode,
       nbLabelName = \statement -> case statement of Amd64Label name -> Just name; _ -> Nothing,
       nbBranchTargets = Just amd64BranchTargets,
-      nbCombine = \_ _ -> Nothing,
+      nbCombine = Nothing,
       nbRenderTraps = renderTraps,
       -- A conditional jump to a trap stub keeps its 32-bit displacement,
       -- which reaches the stub from anywhere in the object. Only a jump to

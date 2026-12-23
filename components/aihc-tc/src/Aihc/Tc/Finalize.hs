@@ -19,6 +19,7 @@ import Aihc.Tc.Annotations
     TcClassMethodAnnotation (..),
     TcCoercedInstance (..),
     TcCoercedMethod (..),
+    TcMethodCast (..),
     TcDerivingContext (..),
     TcDerivingPlan (..),
     TcDerivingStrategy (..),
@@ -51,7 +52,6 @@ import Aihc.Tc.Types
     isEqualityTyCon,
     tvKind,
     tvUnique,
-    tyConKey,
     typeApplicationKindsWith,
     typeKind,
     typeKindWith,
@@ -412,7 +412,7 @@ recordKindArguments expected ty
 -- | The first lookup finds each type constructor. The second lookup finds
 -- only the type constructors with kind variables. See
 -- 'stateKindPolymorphicTyCon'.
-recordKindArgumentsIn :: TcKinds -> (GlobalName -> Maybe TyConInfo) -> (GlobalName -> Maybe TyConInfo) -> Maybe TcType -> TcType -> TcM TcType
+recordKindArgumentsIn :: TcKinds -> (GlobalName -> Maybe TyConInfo) -> (TyCon -> Maybe TyConInfo) -> Maybe TcType -> TcType -> TcM TcType
 recordKindArgumentsIn kinds globals polymorphic = go
   where
     kindEnv = fmap tciKindScheme . globals
@@ -491,9 +491,9 @@ recordPredKindArguments record kindOf kinds predicate =
 -- | The kind variables of a type constructor, when its kind has a variable
 -- that only the result kind mentions, for an application to this number
 -- of visible arguments.
-openResultKindScheme :: (GlobalName -> Maybe TyConInfo) -> TyCon -> Int -> Maybe [TyVarId]
+openResultKindScheme :: (TyCon -> Maybe TyConInfo) -> TyCon -> Int -> Maybe [TyVarId]
 openResultKindScheme globals tyCon arity = do
-  info <- globals (tyConKey tyCon)
+  info <- globals tyCon
   let ForAll variables _ resultKind = tciKindScheme info
       formals = take arity (formalKinds resultKind)
   if any (\variable -> not (any (typeMentionsTyVar variable) formals)) variables
@@ -507,7 +507,7 @@ openResultKindScheme globals tyCon arity = do
 
 -- | Whether a type has an application that 'recordKindArguments' can
 -- change. The walk allocates nothing.
-typeHasOpenResultKind :: (GlobalName -> Maybe TyConInfo) -> TcType -> Bool
+typeHasOpenResultKind :: (TyCon -> Maybe TyConInfo) -> TcType -> Bool
 typeHasOpenResultKind globals = go
   where
     go ty =
@@ -519,7 +519,7 @@ typeHasOpenResultKind globals = go
         TcAppTy function argument -> go function || go argument
         _ -> False
 
-predHasOpenResultKind :: (GlobalName -> Maybe TyConInfo) -> Pred -> Bool
+predHasOpenResultKind :: (TyCon -> Maybe TyConInfo) -> Pred -> Bool
 predHasOpenResultKind globals predicate =
   case predicate of
     EqPred left right -> typeHasOpenResultKind globals left || typeHasOpenResultKind globals right
@@ -656,13 +656,19 @@ firstMetaInstanceAnnotation ann =
         ++ [firstMetaCoerced body | Just body <- [tcInstanceCoerced ann]]
     )
 
+firstMetaMethodCast :: TcMethodCast -> Maybe Unique
+firstMetaMethodCast cast =
+  case cast of
+    TcMethodProof proof -> firstMetaCoercion proof
+    TcMethodCoercible source target -> firstMetaType source <|> firstMetaType target
+
 firstMetaCoerced :: TcCoercedInstance -> Maybe Unique
 firstMetaCoerced body =
   firstJusts
     ( map firstMetaType (tcCoercedHeadTypes body <> tcCoercedFieldTypes body)
         ++ [firstMetaEvTerm evidence | Just evidence <- [tcCoercedEvidence body]]
         ++ [firstMetaCoercion proof | Just proof <- [tcCoercedDictionaryCast body]]
-        ++ [ firstMetaCoercion (tcCoercedMethodCoercion method)
+        ++ [ firstMetaMethodCast (tcCoercedMethodCast method)
                <|> firstJusts (map (firstMetaType . tvKind) (tcCoercedMethodTyVars method))
                <|> firstJusts (map firstMetaPred (tcCoercedMethodPredicates method))
                <|> firstJusts [firstMetaCoercion proof | Just proof <- tcCoercedMethodPredicateCasts method]

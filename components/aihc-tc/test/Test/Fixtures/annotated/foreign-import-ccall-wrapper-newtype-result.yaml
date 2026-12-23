@@ -1,0 +1,31 @@
+annotated:
+- |-
+  {-# LANGUAGE ForeignFunctionInterface, MagicHash #-}
+  module Test where
+  import GHC.Prim (Addr#)
+  data Ptr a = Ptr Addr#
+       │       └─ type: ∀ a. GHC.Prim.Addr# → Ptr a
+       └─ type: Type → Type
+  data FunPtr a = FunPtr Addr#
+       │          └─ type: ∀ a. GHC.Prim.Addr# → FunPtr a
+       └─ type: Type → Type
+  data IO a
+       └─ type: Type → Type
+  newtype Callback a = Callback (FunPtr (Ptr a -> IO ()))
+          │            └─ type: ∀ a. FunPtr (Ptr a → IO ()) → Callback a
+          └─ type: Type → Type
+  foreign import ccall "wrapper" wrap :: (Ptr a -> IO ()) -> IO (Callback a)
+  └─ type: ∀ a. (Ptr a → IO ()) → IO (Callback a)
+extensions: []
+modules:
+- |
+  {-# LANGUAGE ForeignFunctionInterface, MagicHash #-}
+  module Test where
+  import GHC.Prim (Addr#)
+  data Ptr a = Ptr Addr#
+  data FunPtr a = FunPtr Addr#
+  data IO a
+  newtype Callback a = Callback (FunPtr (Ptr a -> IO ()))
+  foreign import ccall "wrapper" wrap :: (Ptr a -> IO ()) -> IO (Callback a)
+reason: The result of the wrapper is a newtype of the function pointer. The FFI marshals a value through a newtype, thus the import is correct, as in GHC.
+status: pass

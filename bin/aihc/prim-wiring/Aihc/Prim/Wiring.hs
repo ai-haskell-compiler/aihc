@@ -45,7 +45,7 @@ import Aihc.Tc
     mkTcConfig,
     mkTyConWithNamespace,
   )
-import Aihc.Tc.TypeLitFamily (typeLitFamilyModules)
+import Aihc.Tc.TypeLitFamily (typeLitClassModules, typeLitFamilyModules)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -110,8 +110,10 @@ primTcWiring prim =
       tcWiringKindTyCon = types ResolutionNamespaceType,
       tcWiringKindDataCon = types ResolutionNamespaceTerm,
       tcWiringTypeLitFamilyModules = typeLitFamilyModules,
+      tcWiringTypeLitClassModules = typeLitClassModules,
       tcWiringTypeErrorFamily = ("GHC.Internal.TypeError", "TypeError"),
       tcWiringHasFieldClass = ("GHC.Internal.Records", "HasField"),
+      tcWiringUnsatisfiableClass = ("GHC.Internal.TypeError", "Unsatisfiable"),
       tcWiringErrorMessageCons = ("Text", "ShowType", ":<>:", ":$$:")
     }
   where
@@ -184,6 +186,7 @@ primDerivingReferences prim =
       derivingIntPrimType = primType "Int#",
       derivingDataToTag = term "GHC.Prim" NameVarId "dataToTagLarge#",
       derivingIntLess = term "GHC.Prim" NameVarSym "<#",
+      derivingUnsafeCoerce = term "GHC.Prim" NameVarId "unsafeCoerce#",
       derivingIntMinus = term "GHC.Prim" NameVarSym "-#",
       derivingIntPlus = term "GHC.Prim" NameVarSym "+#",
       derivingIntTimes = term "GHC.Prim" NameVarSym "*#",
