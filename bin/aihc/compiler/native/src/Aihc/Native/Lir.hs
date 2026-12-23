@@ -27,7 +27,8 @@ module Aihc.Native.Lir
     compileNativeItemTo,
     selectNativeItem,
     finishNativeTo,
-    initialObjectState,
+    SelectionState,
+    initialSelectionState,
     displaceSource,
     elideSlotReloadsWith,
     frameBytes,
@@ -489,13 +490,24 @@ initialObjectState backend =
       objectFunctionTraps = Map.empty
     }
 
+-- | The state of the selection of one object.
+data SelectionState statement = SelectionState
+  { selectionObject :: !ObjectState,
+    -- | The statements of each shape of stub that the object has so far,
+    -- without the header of the function and the jump to the target.
+    selectionStubs :: !(Map StubShape [statement])
+  }
+
+initialSelectionState :: NativeBackend statement register error -> SelectionState statement
+initialSelectionState backend = SelectionState {selectionObject = initialObjectState backend, selectionStubs = Map.empty}
+
 -- | Consume each statement before selection proceeds to the next instruction.
 compileNativeTo :: (Monad m, Ord register) => Bool -> NativeBackend statement register error -> (statement -> m ()) -> m () -> Module -> m (Either error ())
 {-# INLINEABLE compileNativeTo #-}
 compileNativeTo lint backend output endFunction lirModule =
   case prepared of
     Left errors -> pure (Left (nbLintErrors backend errors))
-    Right _ -> go (initialObjectState backend) functions
+    Right _ -> go (initialSelectionState backend) functions
   where
     prepared = if lint then prepareCheckedModule wordBytes lirModule else Right (prepareModule wordBytes lirModule)
     Module items = fromRight (Module []) prepared
@@ -517,27 +529,98 @@ compileNativeTo lint backend output endFunction lirModule =
         either (pure . Left) (\next -> endFunction >> go next rest) result
 
 -- | Compile one item with the declarations available at its boundary.
-compileNativeItemTo :: (Monad m, Ord register) => NativeBackend statement register error -> (statement -> m ()) -> Map Symbol Signature -> Item -> ObjectState -> m (Either error ObjectState)
+compileNativeItemTo :: (Monad m, Ord register) => NativeBackend statement register error -> (statement -> m ()) -> Map Symbol Signature -> Item -> SelectionState statement -> m (Either error (SelectionState statement))
 {-# INLINEABLE compileNativeItemTo #-}
 compileNativeItemTo backend output signatures item state = case selectNativeItem backend signatures item state of
   Left err -> pure (Left err)
   Right (statements, next) -> mapM_ output statements >> pure (Right next)
 
--- | The statements of one item and the next object state. The selection of
+-- | The statements of one item and the next state. The selection of
 -- a function ends when the result is in weak head normal form. See
 -- 'selectFunction'.
-selectNativeItem :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Item -> ObjectState -> Either error ([statement], ObjectState)
+selectNativeItem :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Item -> SelectionState statement -> Either error ([statement], SelectionState statement)
 {-# INLINEABLE selectNativeItem #-}
 selectNativeItem backend signatures item state = case item of
-  ItemFunction function ->
-    fmap (\(statements, next) -> (statements, next {objectFunctionIndex = objectFunctionIndex state + 1})) (selectFunction backend signatures (objectFunctionIndex state) function state)
+  ItemFunction function -> selectNativeFunction backend signatures function state
   ItemData value -> Right (compileData backend value, state)
   ItemGlobal value -> Right (compileGlobal backend value, state)
   ItemInfoSources symbol -> Right (compileInfoSources backend symbol, state)
   _ -> Right ([], state)
 
-finishNativeTo :: (Monad m) => NativeBackend statement register error -> (statement -> m ()) -> ObjectState -> m (Either error ())
-finishNativeTo backend output state = case runStateT (renderTraps backend) state of
+-- | Select one function. Each shape of stub is selected one time. A later
+-- stub of the shape differs only in its name, its linkage, and its target.
+selectNativeFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Function -> SelectionState statement -> Either error ([statement], SelectionState statement)
+{-# INLINEABLE selectNativeFunction #-}
+selectNativeFunction backend signatures function (SelectionState object stubs) =
+  case stubShape signatures function of
+    Nothing -> do
+      (statements, next) <- selected
+      Right (statements, SelectionState next stubs)
+    Just (target, shape) -> case Map.lookup shape stubs of
+      Just body ->
+        -- The entry block takes one label number, and no statement names it.
+        let next = object {objectNextId = objectNextId object + 1, objectFunctionIndex = objectFunctionIndex object + 1, objectFunctionTraps = Map.empty}
+         in Right (header <> body <> [nbJump backend (SymbolName (nbSymbol backend target))], SelectionState next stubs)
+      Nothing -> do
+        (statements, next) <- selected
+        let body = List.init (drop (length header) statements)
+        Right (statements, SelectionState next (Map.insert shape body stubs))
+  where
+    header = functionHeader backend function
+    selected = do
+      (statements, next) <- selectFunction backend signatures (objectFunctionIndex object) function object
+      Right (statements, next {objectFunctionIndex = objectFunctionIndex object + 1})
+
+-- | What the selection reads of a stub. A number stands for each value, in
+-- the order of the definitions.
+data StubShape = StubShape
+  { -- | The types of the parameters.
+    _stubParameters :: ![Type],
+    -- | The loads. The number of the base is beside each address, and the
+    -- base in the address is null.
+    _stubLoads :: ![StubLoad],
+    -- | The arguments of the tail call.
+    _stubArguments :: ![Int],
+    -- | The values in the order of their names. The register allocator uses
+    -- this order when it has no other reason to prefer a value.
+    _stubNameOrder :: ![Int]
+  }
+  deriving (Eq, Ord)
+
+data StubLoad = StubLoad !Int !Type !Address !Alignment
+  deriving (Eq, Ord)
+
+-- | The target and the shape of a stub: a function that only loads values and
+-- gives them to one direct tail call. Almost half of the functions of a
+-- module are such entries of closures and frames, and they have few shapes.
+stubShape :: Map Symbol Signature -> Function -> Maybe (Symbol, StubShape)
+stubShape signatures function
+  | [block] <- functionBlocks function,
+    TailCall target arguments <- blockTerminator block,
+    functionConvention function == AihcConvention,
+    null (functionResults function),
+    null (blockParameters block),
+    -- The register allocator gives another weight to a cold block, and the
+    -- shape does not contain this property.
+    not (blockCold block),
+    maybe True ((== AihcConvention) . signatureConvention) (Map.lookup target signatures) =
+      let parameters = functionParameters function
+          number numbers operand = case operand of
+            OperandVar var -> Map.lookup var numbers
+            OperandLiteral _ -> Nothing
+          go !numbers loads [] = do
+            passed <- mapM (number numbers) arguments
+            Just (target, StubShape (map snd parameters) (reverse loads) passed (Map.elems numbers))
+          go !numbers loads (instruction : rest) = case instruction of
+            Instruction [result] (Load ty address alignment) -> do
+              base <- number numbers (addressBase address)
+              go (Map.insert result (Map.size numbers) numbers) (StubLoad base ty address {addressBase = OperandLiteral LitNull} alignment : loads) rest
+            _ -> Nothing
+       in go (Map.fromList (zip (map fst parameters) [0 ..])) [] (blockInstructions block)
+  | otherwise = Nothing
+
+finishNativeTo :: (Monad m) => NativeBackend statement register error -> (statement -> m ()) -> SelectionState statement -> m (Either error ())
+finishNativeTo backend output state = case runStateT (renderTraps backend) (selectionObject state) of
   Left err -> pure (Left err)
   Right (statements, _) -> mapM_ output statements >> pure (Right ())
 
@@ -1070,11 +1153,15 @@ prepareFunction backend signatures index functionReads function = do
   prologue <- functionPrologue backend ctx
   pure
     ( ctx,
-      [nbSection backend TextSection, nbAlign backend (nbCodeAlign backend)]
-        <> [nbGlobal backend symbol | functionLinkage function == Export]
-        <> [nbLabel backend (SymbolName symbol)]
-        <> prologue
+      functionHeader backend function <> prologue
     )
+
+-- | The statements before the prologue of a function.
+functionHeader :: NativeBackend statement register error -> Function -> [statement]
+functionHeader backend function =
+  [nbSection backend TextSection, nbAlign backend (nbCodeAlign backend)]
+    <> [nbGlobal backend symbol | functionLinkage function == Export]
+    <> [nbLabel backend (SymbolName symbol)]
   where
     symbol = nbSymbol backend (functionName function)
 

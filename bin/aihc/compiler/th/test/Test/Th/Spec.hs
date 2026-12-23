@@ -4,7 +4,8 @@
 -- surface syntax.
 module Test.Th.Spec (tests) where
 
-import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
+import Aihc.Parser (ParserConfig (..), defaultConfig)
+import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType, nameOccurrence)

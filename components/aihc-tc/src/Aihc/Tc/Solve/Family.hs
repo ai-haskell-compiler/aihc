@@ -28,7 +28,7 @@ where
 
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), typeFamilyAxiomIndex)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getKindLookup, getKinds, getTcState, getTypeFamilyEquations, getWiring, lookupHeadReduction, lookupTypeFamilyByIdentity, recordHeadReduction, readMetaTv, readMetaTvKind, stateTypeFamily, trackKindMeta)
+import Aihc.Tc.Monad (TcM, TcState, freshMetaTvOfKind, getKindLookup, getKinds, getTcState, getTypeFamilyEquations, getWiring, lookupHeadReduction, lookupTypeFamilyByIdentity, recordHeadReduction, readMetaTv, readMetaTvKind, stateTypeFamily, trackKindMeta)
 import Aihc.Tc.TypeLitFamily (ArgumentView (..), BuiltinFamily (..), TypeLitValue (..), builtinFamily)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
@@ -40,8 +40,50 @@ import Data.Text qualified as T
 
 -- | Rewrite every type family application in a type that an equation
 -- matches. The type must be zonked.
+--
+-- Most types have no part to rewrite. A walk that allocates nothing finds
+-- this first, and the result is then the type itself.
 reduceTypeFamilies :: TcType -> TcM TcType
-reduceTypeFamilies ty =
+reduceTypeFamilies ty = do
+  state <- getTcState
+  if canReduceIn state ty then reduceTypeParts ty else pure ty
+
+-- | Whether 'reduceTypeParts' can change a type: the type has an
+-- application of a type family, an application that 'mkAppTy' normalizes,
+-- or a constraint that can get a new form.
+canReduceIn :: TcState -> TcType -> Bool
+canReduceIn state ty =
+  case ty of
+    TcTyConApp tyCon kindArguments arguments ->
+      isFamily tyCon || anyCanReduceIn state kindArguments || anyCanReduceIn state arguments
+    TcFunTy argument result -> canReduceIn state argument || canReduceIn state result
+    TcAppTy function argument ->
+      not (plainApplication function) || canReduceIn state function || canReduceIn state argument
+    TcForAllTy _ body -> canReduceIn state body
+    TcQualTy predicates body -> any predicateCanReduce predicates || canReduceIn state body
+    _ -> False
+  where
+    isFamily tyCon =
+      case stateTypeFamily tyCon state of
+        Just info -> tciFlavor info == TypeFamilyTyCon
+        Nothing -> False
+    predicateCanReduce predicate =
+      case predicate of
+        ClassPred _ arguments -> anyCanReduceIn state arguments
+        EqPred left right -> canReduceIn state left || canReduceIn state right
+        IParamPred _ payload -> canReduceIn state payload
+        IrredPred {} -> True
+        QuantifiedPred _ antecedents consequent -> any predicateCanReduce antecedents || predicateCanReduce consequent
+
+anyCanReduceIn :: TcState -> [TcType] -> Bool
+anyCanReduceIn state types =
+  case types of
+    [] -> False
+    ty : rest -> canReduceIn state ty || anyCanReduceIn state rest
+
+-- | Rewrite the parts of a type, and then its head.
+reduceTypeParts :: TcType -> TcM TcType
+reduceTypeParts ty =
   -- A part that no equation rewrites stays the same object, so the result
   -- shares every such part of the input.
   case ty of
@@ -51,29 +93,29 @@ reduceTypeFamilies ty =
     -- A family without visible arguments can still reduce. Its kind
     -- arguments select the equation: @(Point :: Nat)@ for @type Point :: a@.
     TcTyConApp tyCon kindArguments arguments -> do
-      kindArguments' <- mapMSame reduceTypeFamilies kindArguments
-      arguments' <- mapMSame reduceTypeFamilies arguments
+      kindArguments' <- mapMSame reduceTypeParts kindArguments
+      arguments' <- mapMSame reduceTypeParts arguments
       reduceHead
         ( if sameObject kindArguments kindArguments' && sameObject arguments arguments'
             then ty
             else TcTyConApp tyCon kindArguments' arguments'
         )
     TcFunTy argument result -> do
-      argument' <- reduceTypeFamilies argument
-      result' <- reduceTypeFamilies result
+      argument' <- reduceTypeParts argument
+      result' <- reduceTypeParts result
       pure (if sameObject argument argument' && sameObject result result' then ty else TcFunTy argument' result')
     TcAppTy function argument -> do
-      function' <- reduceTypeFamilies function
-      argument' <- reduceTypeFamilies argument
+      function' <- reduceTypeParts function
+      argument' <- reduceTypeParts argument
       if sameObject function function' && sameObject argument argument' && plainApplication function
         then pure ty
         else reduceHead (mkAppTy function' argument')
     TcForAllTy tyVar body -> do
-      body' <- reduceTypeFamilies body
+      body' <- reduceTypeParts body
       pure (if sameObject body body' then ty else TcForAllTy tyVar body')
     TcQualTy predicates body -> do
       predicates' <- mapMSame (reducePredFamilies >=> reclassifyIrreduciblePred) predicates
-      body' <- reduceTypeFamilies body
+      body' <- reduceTypeParts body
       pure (if sameObject predicates predicates' && sameObject body body' then ty else TcQualTy predicates' body')
     _ -> pure ty
 
@@ -190,7 +232,7 @@ applicationHead ty =
 isTypeFamilyTyCon :: TcM (TyCon -> Bool)
 isTypeFamilyTyCon = do
   state <- getTcState
-  pure (\tyCon -> maybe False ((== TypeFamilyTyCon) . tciFlavor) (stateTypeFamily (tyConKey tyCon) state))
+  pure (\tyCon -> maybe False ((== TypeFamilyTyCon) . tciFlavor) (stateTypeFamily tyCon state))
 
 -- | Whether a type is a saturated application of a type family that no
 -- equation reduces yet. The equality solver waits for such a type.
@@ -255,7 +297,7 @@ familyArgumentMentionsMeta :: TcM (TcType -> Bool)
 familyArgumentMentionsMeta = do
   state <- getTcState
   let familyArity tyCon =
-        case stateTypeFamily (tyConKey tyCon) state of
+        case stateTypeFamily tyCon state of
           Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)
           _ -> Nothing
       go ty =
@@ -277,7 +319,7 @@ leafOutsideFamilies :: TcM ((TcType -> Bool) -> TcType -> Bool)
 leafOutsideFamilies = do
   state <- getTcState
   let familyArity tyCon =
-        case stateTypeFamily (tyConKey tyCon) state of
+        case stateTypeFamily tyCon state of
           Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)
           _ -> Nothing
       occurs isTarget = go

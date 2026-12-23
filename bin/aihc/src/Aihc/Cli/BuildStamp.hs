@@ -43,6 +43,8 @@ module Aihc.Cli.BuildStamp
     writeRecord,
     stampFiles,
     stampExternalFiles,
+    stampedPath,
+    bytesDigest,
     filesMatchStamps,
     rememberFileDigest,
     knownFileDigest,
@@ -516,7 +518,11 @@ remember digests path time =
 fileDigest :: FilePath -> IO Text
 fileDigest path = do
   bytes <- BL.readFile path
-  evaluate (T.pack (concatMap hex (BS.unpack (SHA256.hashlazy bytes))))
+  evaluate (bytesDigest bytes)
+
+-- | The digest of the bytes of a file, as 'fileStampDigest' has it.
+bytesDigest :: BL.ByteString -> Text
+bytesDigest bytes = T.pack (concatMap hex (BS.unpack (SHA256.hashlazy bytes)))
   where
     hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
 
