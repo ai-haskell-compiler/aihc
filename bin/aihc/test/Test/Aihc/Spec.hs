@@ -266,6 +266,7 @@ tests =
                        testCase "installs the runtime as the aihc-rts package" (test_installRuntimePackage primStore),
                        testCase "gives the runtime of a profile build its own store entry" (test_installProfileRuntimeEntry primStore),
                        testCase "resolves an include of an RTS header" (test_installRtsHeaderInclude coreStore),
+                       testCase "compiles a C source again when a header of the package changes" (test_installCSourceHeader coreStore),
                        testCase "defines the GHC version macros for a C source" (test_installCSourceGhcVersion coreStore),
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
                        testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
@@ -4391,6 +4392,42 @@ test_installRtsHeaderInclude getStore =
     target <- hostBackendTarget
     result <- install (InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
     assertEqual "written modules" ["Demo"] (installWrittenModules result)
+
+-- | A change of only a header compiles the C source that includes it again.
+-- Before, the key of the archive had only the C sources, so the archive of
+-- a local package kept the old code.
+test_installCSourceHeader :: IO SeedStore -> Assertion
+test_installCSourceHeader getStore =
+  withSandbox getStore "aihc-install-c-source-header" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        cbits = sourceRoot </> "cbits"
+    createDirectoryIfMissing True (sourceRoot </> "src")
+    createDirectoryIfMissing True cbits
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: Demo",
+            "  hs-source-dirs: src",
+            "  c-sources: cbits/value.c",
+            "  build-depends: base",
+            "  default-language: Haskell2010"
+          ]
+      )
+    writeFile (sourceRoot </> "src" </> "Demo.hs") "module Demo where\n"
+    writeFile (cbits </> "value.c") "#include \"value.h\"\nint demo_value(void) { return DEMO_VALUE; }\n"
+    target <- hostBackendTarget
+    let archiveWith value = do
+          writeFile (cbits </> "value.h") ("#define DEMO_VALUE " <> show (value :: Int) <> "\n")
+          result <- install (InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
+          BS.readFile (installStorePath result </> "lib" </> "libdemo.a")
+    old <- archiveWith 1
+    new <- archiveWith 2
+    assertBool "the archive has the new value" (old /= new)
 
 -- | GHC gives @ghcversion.h@ to the compile of each C source, so C code
 -- sees @__GLASGOW_HASKELL__@. @old-time@ puts all of @cbits/timeUtils.c@
