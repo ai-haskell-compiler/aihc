@@ -5,15 +5,22 @@ module Test.Native.Object (tests) where
 
 import Aihc.Amd64.Assemble qualified as Amd64
 import Aihc.Arm64.Assemble qualified as Arm64
+import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, executableLinkArguments, hostNativeTarget)
+import Aihc.Native.Load (loadUndefinedNames, readLoadObject)
+import Control.Monad (when)
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Text.Encoding qualified as Text
 import Data.Word (Word32)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+import System.Process (callProcess)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertFailure, testCase)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 -- | A name this object defines and does not export. Only the relocation
 -- beside it names it, so the object writer is free to number it instead.
@@ -185,5 +192,44 @@ conditionalBranches =
     wordsBytes :: [Word32] -> ByteString
     wordsBytes = BS.pack . concatMap (\word -> [fromIntegral (word `shiftR` shift) | shift <- [0, 8, 16, 24]])
 
+-- | The defect is a limit on the sections of one ELF object. Past it,
+-- neighbouring atoms shared one section, so the linker kept an atom that
+-- nothing reaches together with its neighbour. The object has 33,000 atoms
+-- of data, each with a relocation, thus more than 65,279 sections. The
+-- program reaches only the atom in the middle.
+manyAtoms :: TestTree
+manyAtoms =
+  testCase "the linker removes each dead atom of an ELF object with many atoms" $ do
+    bytes <- assembled (Amd64.assembleElf (code <> concatMap atom [1 .. 33000]))
+    object <- either (assertFailure . T.unpack) pure (readLoadObject bytes)
+    assertEqual "the undefined names that the loader reads" [undefinedName] (loadUndefinedNames object)
+    when (hostNativeTarget == Just LinuxAmd64) $
+      withSystemTempDirectory "aihc-many-atoms" $ \directory -> do
+        let input = directory </> "atoms.o"
+            output = directory </> "atoms"
+        BS.writeFile input bytes
+        (compiler, arguments) <- backendCompiler LinuxAmd64
+        callProcess compiler (arguments <> executableLinkArguments PositionIndependent LinuxAmd64 <> [input, "-Wl,--defsym=" <> T.unpack undefinedName <> "=0", "-o", output])
+        executable <- BS.readFile output
+        assertBool "the atom that the program reaches is missing" ("live atom" `BS.isInfixOf` executable)
+        assertBool "an atom that nothing reaches is in the executable" (not ("dead atom" `BS.isInfixOf` executable))
+  where
+    code =
+      [ Amd64.amd64Section Amd64.NoExecuteStackSection,
+        Amd64.amd64Section Amd64.TextSection,
+        Amd64.amd64Global "main",
+        Amd64.amd64Label "main",
+        Amd64.amd64Instruction (Amd64.AmdMovGot Amd64.RAX (atomName middle)),
+        Amd64.amd64Instruction Amd64.AmdRet,
+        Amd64.amd64Section Amd64.DataSection
+      ]
+    middle = 16500 :: Int
+    atomName index = "atom" <> T.pack (show index)
+    atom index =
+      [ Amd64.amd64Label (atomName index),
+        Amd64.amd64Bytes (if index == middle then "live atom" else "dead atom"),
+        Amd64.amd64QuadSymbol undefinedName
+      ]
+
 tests :: TestTree
-tests = testGroup "object symbols" [format "mach-o" machO, format "elf" elf, shortJumps, bitBranches, conditionalBranches]
+tests = testGroup "object symbols" [format "mach-o" machO, format "elf" elf, shortJumps, bitBranches, conditionalBranches, manyAtoms]

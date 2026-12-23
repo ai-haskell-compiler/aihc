@@ -35,6 +35,7 @@ module Aihc.Tc.Kind
     standaloneKindSigToScheme,
     completeHeaderKindScheme,
     prenexKindForalls,
+    prenexPolytype,
     surfaceContextToPreds,
     takeVisibleArgumentKinds,
     expandResultKindArrows,
