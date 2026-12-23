@@ -187,6 +187,7 @@ tests =
                        testCase "hides the base of an executable that does not name base" (test_buildHiddenBase coreStore),
                        testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
                        testCase "keeps the dependency of a module that it imports with and without a SOURCE pragma" (test_buildBootAndNormalImport coreStore),
+                       testCase "does the work of an imported function when a partial application is evaluated" (test_buildImportedPartialApplication coreStore),
                        testCase "gives the reexports of a sub-library to the other components of its package" (test_buildSubLibraryReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
@@ -2712,6 +2713,21 @@ test_buildBootAndNormalImport getStore =
     assertEqual "boot-and-normal-import exit status" ExitSuccess status
     assertEqual "boot-and-normal-import stdout" "42\n" stdout
     assertEqual "boot-and-normal-import stderr" "" stderr
+
+-- | The code of an imported function can do work between its arguments. A
+-- partial application of the function does this work when it is evaluated.
+-- It is not a closure that does the work in each call.
+test_buildImportedPartialApplication :: IO SeedStore -> Assertion
+test_buildImportedPartialApplication getStore =
+  withBuildPackageSandbox getStore "aihc-build-imported-partial-application" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/imported-partial-application"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot}
+    assertEqual "built executables" [binDirectory </> "imported-partial-application"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "imported-partial-application") [] ""
+    assertEqual "imported-partial-application exit status" ExitSuccess status
+    assertEqual "imported-partial-application stdout" "error: argument\n" stdout
+    assertEqual "imported-partial-application stderr" "" stderr
 
 -- | A reexport that a sub-library declares is visible to the components
 -- that depend on the sub-library. The package builds its libraries as one
