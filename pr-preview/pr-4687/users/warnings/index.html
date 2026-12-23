@@ -1724,6 +1724,9 @@ AIHC applies them to the warnings of this module, after the options of the comma
 They cannot show a warning that the command line hides.
 They also cannot make a warning an error.
 Thus a pragma with <code>-Werror</code> does not stop a build.</p>
+<p>GHC also accepts options in a pragma that show more warnings or make them errors.
+AIHC is different here because it does not give exactly the same warnings as GHC.
+A <code>-Werror</code> in a pragma could stop the build of a module that has no warnings with GHC.</p>
 <p>A parser from Happy has the option <code>-w</code> in such a pragma, so AIHC shows no warnings for it.</p>
 <h2 id="warning-groups">Warning groups<a class="headerlink" href="#warning-groups" title="Permanent link">&para;</a></h2>
 <p>A group name selects many flags at one time.
