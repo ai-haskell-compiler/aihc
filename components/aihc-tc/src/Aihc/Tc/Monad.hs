@@ -783,7 +783,7 @@ data TcState = TcState
     -- | Declared kinds of representation-polymorphic meta-variables.
     tcsMetaKinds :: !(IntMap TcType),
     -- | Evidence bindings accumulated during solving.
-    tcsEvBinds :: !(Map Unique EvTerm),
+    tcsEvBinds :: !(IntMap EvTerm),
     -- | The tables of the solver and of the zonk.
     tcsTables :: !TcTables,
     -- | The facts of the module group, and its diagnostics.
@@ -979,7 +979,7 @@ initTcState =
       tcsEscapedSkolems = IntMap.empty,
       tcsTrackedKindMetas = IntSet.empty,
       tcsMetaKinds = IntMap.empty,
-      tcsEvBinds = Map.empty,
+      tcsEvBinds = IntMap.empty,
       tcsTables =
         TcTables
           { tcsFunDepFuel = funDepFuel,
@@ -1597,13 +1597,13 @@ isTrackedKindMeta (Unique key) =
 
 -- | Bind an evidence variable to an evidence term.
 bindEvidence :: EvVar -> EvTerm -> TcM ()
-bindEvidence (EvVar u) ev = modifyTcState $ \s ->
-  s {tcsEvBinds = Map.insert u ev (tcsEvBinds s)}
+bindEvidence (EvVar (Unique key)) ev = modifyTcState $ \s ->
+  s {tcsEvBinds = IntMap.insert key ev (tcsEvBinds s)}
 
 -- | Look up an evidence binding.
 lookupEvidence :: EvVar -> TcM (Maybe EvTerm)
-lookupEvidence (EvVar u) = getsTcState $ \s ->
-  Map.lookup u (tcsEvBinds s)
+lookupEvidence (EvVar (Unique key)) = getsTcState $ \s ->
+  IntMap.lookup key (tcsEvBinds s)
 
 lookupResolvedTerm :: Text -> Entity -> TcM (Maybe TcBinder)
 lookupResolvedTerm displayName resolved =

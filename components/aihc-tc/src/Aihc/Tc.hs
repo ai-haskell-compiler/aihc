@@ -493,5 +493,5 @@ forgetCheckResults state =
       tcsLowestSolvedMeta = maxBound,
       tcsTables = (tcsTables state) {tcsSettledTypes = mempty, tcsKindArgumentsRecords = mempty},
       tcsTrackedKindMetas = mempty,
-      tcsEvBinds = Map.empty
+      tcsEvBinds = mempty
     }
