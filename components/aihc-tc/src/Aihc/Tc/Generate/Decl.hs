@@ -7746,9 +7746,18 @@ registerRecordSelectors origin declarations constructors = do
       -- relates the two by the equality of the context.
       renamed <- forM (determinedExistentials constructor) $ \tyVar -> freshSkolemTvOfKind (tvName tyVar) (tvKind tyVar)
       let renaming = Map.fromList (zip (map tvUnique (determinedExistentials constructor)) (map TcTyVar renamed))
+          universals = filter (\tyVar -> Map.notMember (tvUnique tyVar) values) (dciUnivTyVars constructor)
+          -- A visible type application of the selector skips the variables
+          -- that the constructor signature does not write, as for the
+          -- constructor. In @Field :: {unField :: Interpret t x} -> Field t
+          -- x@ with @t :: Atom d Type@, the variable @d@ is inferred.
+          (inferred, specified) = case dciVisibleTyVars constructor of
+            Just visible -> break (`elem` map tvUnique visible) (map tvUnique universals)
+            Nothing -> ([], map tvUnique universals)
           scheme =
-            specifiedScheme
-              (filter (\tyVar -> Map.notMember (tvUnique tyVar) values) (dciUnivTyVars constructor) <> renamed)
+            Scheme
+              (filter ((`elem` inferred) . tvUnique) universals)
+              (filter ((`elem` specified) . tvUnique) universals <> renamed)
               []
               (applySubst renaming (TcFunTy (selectorResultType constructor) (dcfiType field)))
       let binder = TcIdBinder scheme Closed

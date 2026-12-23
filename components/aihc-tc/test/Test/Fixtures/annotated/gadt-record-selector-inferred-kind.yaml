@@ -1,0 +1,15 @@
+extensions: [DataKinds, GADTs, PolyKinds, RankNTypes, TypeApplications, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, RankNTypes, TypeApplications, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data Atom d k = Atom
+  type family Interpret (t :: Atom d k) (x :: d) :: k
+  data Field (t :: Atom d Type) (x :: d) where
+    Field :: { unField :: Interpret t x } -> Field t x
+  f :: forall d (t :: Atom d Type) (x :: d). Field t x -> Interpret t x
+  f y = unField @t y
+typechecks: [true]
+status: pass
+reason: The constructor signature does not write the kind variable d. Thus a visible type application of the selector skips it.
