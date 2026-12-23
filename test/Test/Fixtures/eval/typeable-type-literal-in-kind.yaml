@@ -22,7 +22,7 @@ modules:
     answer =
       [ same (literalOf TypeLitSymbol "\"x\"") (SomeTypeRep (typeRep :: TypeRep "x")),
         same (literalOf TypeLitNat "3") (SomeTypeRep (typeRep :: TypeRep 3)),
-        same (literalOf TypeLitChar "'\955'") (SomeTypeRep (typeRep :: TypeRep '\955'))
+        same (literalOf TypeLitChar "'\\955'") (SomeTypeRep (typeRep :: TypeRep '\955'))
       ]
 output: |
   [True,True,True]
