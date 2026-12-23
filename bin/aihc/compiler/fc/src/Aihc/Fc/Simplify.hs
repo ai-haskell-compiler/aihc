@@ -3401,15 +3401,15 @@ hasLocalCandidate = go
 -- known value or a shared primitive call of the outer name is not the
 -- inner one.
 shadowNames :: [Name] -> Simpl -> Simpl
-shadowNames names env
-  | null names = env
+shadowNames allNames env
+  | null allNames = env
   -- Each name in the maps below, other than 'spDone', is a name in scope,
   -- and the type environment has each name in scope. Thus a binder with
   -- a new name removes nothing. This is the usual case, because the
   -- binders that nest in a tidied program have different names.
-  | not (any (`Map.member` teBinders (spEnv env)) names) =
-      if any (`Map.member` spDone env) names
-        then env {spDone = List.foldl' (flip Map.delete) (spDone env) names}
+  | null names =
+      if any (`Map.member` spDone env) allNames
+        then env {spDone = List.foldl' (flip Map.delete) (spDone env) allNames}
         else env
   -- The maps keep their object when they hold none of the names, and the
   -- environment then keeps its own.
@@ -3439,6 +3439,10 @@ shadowNames names env
           spFacts = facts
         }
   where
+    -- The names that are in scope. Only these can remove something, except
+    -- from 'spDone'. An alternative often binds many names, and few of
+    -- them are in scope.
+    names = filter (`Map.member` teBinders (spEnv env)) allNames
     !evaluated = List.foldl' (flip Set.delete) (spEvaluated env) names
     -- A known application that mentions one of the names is not the one
     -- under the binder. See 'Scoped'.
@@ -3454,7 +3458,7 @@ shadowNames names env
         then spLocalPartials env
         else Map.filterWithKey (\name rhs -> Set.notMember name shadowed && not (exprMentionsAny shadowed rhs)) (spLocalPartials env)
     !dictionaries = List.foldl' (flip Map.delete) (spLocalDictionaries env) names
-    !done = List.foldl' (flip Map.delete) (spDone env) names
+    !done = List.foldl' (flip Map.delete) (spDone env) allNames
     !cse = if Map.null (spCse env) then spCse env else Map.filter (`Set.notMember` shadowed) (spCse env)
     !excluded = List.foldl' (\current name -> MonoidMap.nullify (ExVar name) current) (spExcluded env) names
     !facts = forgetNames shadowed (spFacts env)
