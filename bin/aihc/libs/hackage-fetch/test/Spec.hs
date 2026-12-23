@@ -1,6 +1,7 @@
 module Main (main) where
 
 import Aihc.Hackage.Cache (HackageCache (..), hackageCacheUnder)
+import Aihc.Hackage.Download (unpackRelease)
 import Aihc.Hackage.Package (Version, parseVersionString, showVersion)
 import Aihc.Hackage.Query
   ( QueryOptions (..),
@@ -18,12 +19,18 @@ import Aihc.Hackage.Query
     queryCabalFile,
     queryPackageVersions,
   )
-import Control.Exception (IOException, bracket, try)
+import Codec.Archive.Tar qualified as Tar
+import Codec.Archive.Tar.Entry qualified as Tar
+import Codec.Compression.GZip qualified as GZip
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, readMVar, takeMVar)
+import Control.Exception (IOException, SomeException, bracket, try)
+import Control.Monad (filterM, forM, forM_, void)
 import Data.ByteString.Char8 qualified as BSC
+import Data.ByteString.Lazy.Char8 qualified as LBSC
 import Data.Char (toLower)
 import Data.List (isInfixOf)
 import Hedgehog (Property, property, success)
-import System.Directory (createDirectory, createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
+import System.Directory (createDirectory, createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath ((</>))
 import System.IO (hClose, openTempFile)
@@ -38,6 +45,7 @@ main =
       testCase "reads the revision a cabal file is at" test_readsCabalFileRevision,
       testCase "answers from the cache without the network" test_answersFromCache,
       testCase "keeps version lists of names that differ only by case" test_caseDistinctVersionCache,
+      testCase "unpacks one release in eight threads at the same time" test_unpacksAtTheSameTime,
       -- One case, because both parts change the same environment variable
       -- and tasty runs cases in parallel.
       testCase "asks the aihc mirror by default and the base URL that AIHC_HACKAGE_URL sets" $ do
@@ -45,6 +53,34 @@ main =
         test_overrideHackageUrl,
       testProperty "Hedgehog options" prop_dummy
     ]
+
+-- Each caller must get a directory with all the files, also while the other
+-- callers unpack the same release. Each caller starts from a directory
+-- that a stopped download left without a marker.
+test_unpacksAtTheSameTime :: Assertion
+test_unpacksAtTheSameTime = withTempDir "aihc-unpack-release" $ \cacheDir -> do
+  let release = "dep-1.0"
+      names = ["src/Module" <> show number <> ".hs" | number <- [1 .. 200 :: Int]]
+  entries <- forM names $ \name -> do
+    path <- either assertFailure pure (Tar.toTarPath False (release <> "/" <> name))
+    pure (Tar.fileEntry path (LBSC.pack name))
+  let archive = GZip.compress (Tar.write entries)
+  createDirectoryIfMissing True (cacheDir </> release </> "src")
+  writeFile (cacheDir </> release </> "src" </> "Old.hs") "old"
+  start <- newEmptyMVar
+  answers <- forM [1 .. 8 :: Int] $ \_ -> do
+    answer <- newEmptyMVar
+    void . forkIO $ do
+      readMVar start
+      result <- try $ do
+        directory <- unpackRelease cacheDir release archive
+        filterM (fmap not . doesFileExist . (directory </>)) (".complete" : names)
+      putMVar answer (either (Left . show @SomeException) Right result)
+    pure answer
+  putMVar start ()
+  forM_ answers $ \answer -> takeMVar answer >>= assertEqual "no caller has a missing file" (Right [])
+  old <- doesFileExist (cacheDir </> release </> "src" </> "Old.hs")
+  assertBool "the files of the stopped download are gone" (not old)
 
 -- | Keep the repository Hedgehog options accepted by this test suite.
 prop_dummy :: Property

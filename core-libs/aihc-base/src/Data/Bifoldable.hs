@@ -41,6 +41,7 @@ where
 import Data.Kind (Type)
 import Data.Monoid (Monoid (..))
 import Data.Semigroup (Arg (..))
+import GHC.Generics (K1 (..))
 import GHC.Internal.Base (Alternative (..), Applicative (..), Maybe (..), Monad (..))
 import GHC.Internal.Base (Applicative (..), Maybe (..), Monad (..), String, flip, id, (++), (.))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
@@ -83,6 +84,9 @@ instance Bifoldable (,) where
 
 instance Bifoldable Const where
   bifoldMap f _ (Const a) = f a
+
+instance Bifoldable (K1 i) where
+  bifoldMap f _ (K1 a) = f a
 
 instance Bifoldable ((,,) x) where
   bifoldMap f g (_, a, b) = f a <> g b

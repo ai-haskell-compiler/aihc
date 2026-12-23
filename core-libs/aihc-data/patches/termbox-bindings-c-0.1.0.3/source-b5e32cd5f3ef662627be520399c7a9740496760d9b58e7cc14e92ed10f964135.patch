@@ -1,0 +1,12 @@
+Define _DARWIN_C_SOURCE. On macOS, _XOPEN_SOURCE hides SIGWINCH, and
+termbox.c does not compile without it.
+
+--- a/cbits/termbox.c
++++ b/cbits/termbox.c
+@@ -1,4 +1,6 @@
+ #define _XOPEN_SOURCE 600
++/* macOS hides SIGWINCH when only _XOPEN_SOURCE has a definition. */
++#define _DARWIN_C_SOURCE
+ 
+ #include <assert.h>
+ #include <errno.h>
