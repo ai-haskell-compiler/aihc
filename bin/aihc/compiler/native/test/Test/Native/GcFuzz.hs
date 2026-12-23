@@ -85,6 +85,7 @@ tests =
           testCase "keeps a thread that a thunk update wakes in a cycle" (checkScript getDriver wokenWaiterScript),
           testCase "scans the frames of a kept thread whose MVar dies" (checkScript getDriver deadMVarScript),
           testCase "keeps what a stale static thunk names at a cycle snapshot" (checkScript getDriver staleStaticSnapshotScript),
+          testCase "keeps what a stale static thunk names at a second cycle" (checkScript getDriver staleStaticSecondCycleScript),
           testCase "keeps the MVar of a blocked thread that a claimed thunk keeps" (checkScript getDriver claimedOwnerMVarScript),
           testCase "keeps what a young waiter names at a cycle snapshot" (checkScript getDriver youngWaiterSnapshotScript),
           testCase "drops a freed object from the remembered set of another capability" (checkScript getDriver remotePurgeScript),
@@ -639,6 +640,34 @@ staleStaticSnapshotScript =
     CCycle,
     CCollect,
     CCollect,
+    CCollect
+  ]
+
+-- | The free variable of thunk 4 leads to node 3, then to static thunk 0,
+-- and then to node 2. The first cycle claims thunk 4. Then node 3 is not
+-- certainly live, so the model marks the static thunk stale. But the marker
+-- follows the free variables of a claimed thunk, and it keeps the static
+-- thunk and node 2. The snapshot of the second cycle must reach node 2 too.
+staleStaticSecondCycleScript :: [Command]
+staleStaticSecondCycleScript =
+  [ CMachine 0 1 128 0,
+    CSSrt 0 Nothing,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 8,
+    CNew 2 KNode [] Nothing,
+    CNew 3 KNode [True] Nothing,
+    CNew 4 KThunk [True] Nothing,
+    CSet 3 0 (VStatic 0),
+    CSet 4 0 (VHeap 3),
+    CRoot 0 (VHeap 4),
+    CSUpdate 0 (VHeap 2),
+    CCollect,
+    CCollect,
+    CPush 2 (FSUpdate 4),
+    CCycle,
+    CCollect,
+    CCycle,
     CCollect
   ]
 
@@ -2069,7 +2098,15 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
                 young =
                   [VHeap identity | (identity, age) <- Map.toList (rAges report), age < 2, Map.member identity (mHeap checked)]
                     <> concatMap (youngValue checked) (rYoung report)
-                live = snapshotLiveness young checked {mStaticThunks = mStaticThunks model}
+                --
+                -- A slot can be stale from an earlier command although the
+                -- collector kept it, for example through a free variable of
+                -- a claimed thunk. The report says what such a slot names.
+                -- The snapshot follows that value when it reaches the slot.
+                keptSlot slot SStale
+                  | Just (RInd actual) <- Map.lookup slot (rStatics report), value : _ <- youngValue checked actual = SInd value
+                keptSlot _ state = state
+                live = snapshotLiveness young checked {mStaticThunks = zipWith keptSlot [0 ..] (mStaticThunks model)}
                 reported = Map.keysSet (rAges report)
                 deadNow = Set.fromList [identity | (identity, age) <- Map.toList (rAges report), age == 2, not (Set.member identity (liveHeap live)), not (Set.member identity (liveInds live))]
                 snapshot
