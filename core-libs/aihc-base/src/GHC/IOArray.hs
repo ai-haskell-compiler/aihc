@@ -1,31 +1,8 @@
--- | Boxed mutable arrays in the 'IO' monad.
+-- | This module re-exports "GHC.Internal.IOArray". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module GHC.IOArray
-  ( IOArray (..),
-    newIOArray,
-    unsafeReadIOArray,
-    unsafeWriteIOArray,
+  ( module GHC.Internal.IOArray,
   )
 where
 
-import GHC.Arr (Ix, STArray, newSTArray, unsafeReadSTArray, unsafeWriteSTArray)
-import GHC.IO (IO, stToIO)
-import GHC.Int (Int)
-import GHC.Internal.Base (Functor (fmap))
-import GHC.Prim (RealWorld)
-
--- | A mutable, non-strict boxed array in the 'IO' monad.
--- It wraps an 'STArray' in the state thread of 'RealWorld'.
-newtype IOArray i e = IOArray (STArray RealWorld i e)
-
--- | Make a mutable array in which each slot holds the given element.
--- If the range of the bounds is negative, this function raises an error.
-newIOArray :: (Ix i) => (i, i) -> e -> IO (IOArray i e)
-newIOArray bounds initial = stToIO (fmap IOArray (newSTArray bounds initial))
-
--- | Read the element at an offset. The offset is not checked.
-unsafeReadIOArray :: IOArray i e -> Int -> IO e
-unsafeReadIOArray (IOArray array) index = stToIO (unsafeReadSTArray array index)
-
--- | Write an element at an offset. The offset is not checked.
-unsafeWriteIOArray :: IOArray i e -> Int -> e -> IO ()
-unsafeWriteIOArray (IOArray array) index value = stToIO (unsafeWriteSTArray array index value)
+import GHC.Internal.IOArray

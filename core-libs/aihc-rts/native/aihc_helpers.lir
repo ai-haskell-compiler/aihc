@@ -33,6 +33,8 @@ extern func @aihc_wait_again(ptr, ptr, ptr, i64, i64) -> ptr cc c
 
 extern func @aihc_stack_grow(ptr, ptr, i64, ptr) -> ptr cc c
 
+extern func @aihc_replay_restore(ptr, ptr, ptr) cc c
+
 ; The end of the stack chunk that holds an address. A chunk has
 ; AIHC_STACK_CHUNK_BYTES bytes and the same alignment.
 inline func @aihc_stack_chunk_end(%address: ptr) -> ptr {
@@ -1055,6 +1057,18 @@ export data @aihc_indirection_info align 8 = {
   i8 @AIHC_NEEDS_EVAL_FOLLOW,        ; needs_eval
   i8 @AIHC_OBJECT_INDIRECTION,       ; object_kind
   i16 @AIHC_INFO_NOT_VALUE_INDEX    ; constructor_index
+}
+
+; The entry of a replay closure: the state of a function that a heap check
+; interrupted. The runtime puts the code and the arguments of the closure
+; into the replay slots of the capability. The identity of the info table is
+; the helper that loads them and enters the function.
+export func @aihc_lir_replay_enter(%hp: ptr, %sp: ptr, %base: ptr, %closure: ptr, %continuation: ptr) {
+entry:
+  call @aihc_replay_restore(%base, %closure, %continuation)
+  %header = call @aihc_info_table(%closure)
+  %enter = call @aihc_info_identity(%header)
+  tailcall.indirect %enter(%hp, %sp, %base) : (ptr, ptr, ptr)
 }
 
 ; The forward frame at the start of each chunk after the first one of a

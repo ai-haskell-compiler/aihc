@@ -42,7 +42,6 @@ import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelSignatures)
 import Aihc.Fc.Diverge (Diverging, divergingValues)
 import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
-import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Offers (OfferedValue (..), Offers (..), completeProgram, emptyOffers, expandWrappersWith, isDictionaryApplication, isDictionaryFunction, offeredDiverging)
 import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks)
@@ -282,11 +281,7 @@ inlineProgramWith primPackage config offers unfoldings program =
       decls = rebuildDecls lifted final
       result =
         complete
-          ( tidyProgram
-              ( addTupleImports
-                  program {programDecls = decls}
-              )
-          )
+          (tidyProgram program {programDecls = decls})
       -- Only a pass that takes offered bodies can bring a new name.
       complete
         | policyOfferedBodies (inlinePolicy config) = completeProgram offers changed
@@ -483,7 +478,7 @@ data Inliner = Inliner
     -- round.
     inArities :: !(Map Name Int),
     -- | The call arity of each value at the start of the round, by
-    -- 'topCallArities'. A copy made in the round can only remove a use
+    -- 'topCallAritiesFrom'. A copy made in the round can only remove a use
     -- or copy one with its arguments, so the arities hold for the round.
     inCallArities :: !(Map Name Int),
     -- | The uses of the top-level values in each body, for

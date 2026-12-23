@@ -28,9 +28,14 @@ import GHC.Exts
 import GHC.ForeignPtr (ForeignPtr, touchForeignPtr, unsafeForeignPtrToPtr)
 import GHC.IO (IO (..))
 import GHC.IO.Unsafe (unsafeDupableInterleaveIO, unsafeDupablePerformIO)
+import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), String)
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bool (otherwise)
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.Int (Int (..))
 import GHC.Ptr (plusPtr)
 import GHC.Word (Word8)
-import Prelude
 
 -- | Decode one character. The function gives the byte at an offset from the
 -- first byte of the character. The result has the number of bytes of the

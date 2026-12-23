@@ -749,6 +749,7 @@ replayTickSource :: String
 replayTickSource =
   unlines
     [ "#include \"aihc_runtime_internal.h\"",
+      "static const AihcInfo replay = {.srt = &aihc_replay_srt, .field_count = AIHC_REPLAY_FIRST_ARGUMENT, .object_kind = AIHC_OBJECT_CLOSURE};",
       "int main(void) {",
       "  AihcCapability *capability = aihc_machine_new(0);",
       "  aihc_ensure_heap(capability, 8, 0, NULL, NULL);",
@@ -760,7 +761,7 @@ replayTickSource =
       "    if (limit != NULL && capability->heap_next + 8 * words <= limit) {",
       "      return __atomic_load_n(&capability->context_switch, __ATOMIC_SEQ_CST) == 1 ? 0 : 3;",
       "    }",
-      "    if (aihc_heap_collect_replay(capability, words, 0, NULL, NULL, 6) != 0) return 1;",
+      "    if (aihc_heap_collect_replay(capability, words, NULL, &replay) != NULL) return 1;",
       "  }",
       "  return 2;",
       "}"

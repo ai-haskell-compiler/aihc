@@ -179,6 +179,33 @@ Use `e ▷ γ` for cast.
 Use `foreign {convention deps name :: type} @t... e...` for a foreign call.
 `[]` and `:` are ordinary names.
 
+## Order of evaluation
+
+A pass must not change the order of an effect and other work.
+The lowering to GRIN (`Aihc.Grin.Lower`) gives this order:
+
+- A strict let evaluates its right-hand side before its body.
+- A lazy let and a lifted argument that is not a value become a thunk. They do no work at that point.
+- A case evaluates its scrutinee before it selects an alternative.
+- An application evaluates its unlifted arguments from left to right, and then it calls the function.
+- A function that has fewer arguments than its arity is a value. It does no work.
+- An unknown function runs before its arguments. A function also runs before each argument that is after its arity.
+  For example, if `f` has the arity 1, `f p (write s)` evaluates `f p` before the write.
+- For an imported function, the arity comes from its type. The program evaluates all these arguments before the call.
+  The code of the function can do work between its lambdas.
+  Thus a pass must not rely on an order when the code has fewer lambdas than arguments.
+
+A state token gives the order of the calls that take it.
+A read without a state token, such as `indexIntOffAddr#`, has no such order.
+Only its position gives the order of the read and a write.
+A division has the same problem, because it can fail.
+Thus a pass can move a call freely only when the call is safe (`safePrimitiveCall`).
+The function `movesInOrder` of the simplifier examines the moves of all other strict values.
+
+A strict function permits the evaluation of its argument before the call.
+Thus, if a function writes and then evaluates its argument, the evaluation can come before the write.
+GHC does the same.
+
 ## Names
 
 | Sort | Prefix | Example print | Real name |

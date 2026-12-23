@@ -26,6 +26,7 @@ module Aihc.Cli.ModuleProvider
     providerPackageRoot,
     providerInterfacePaths,
     providerOriginInterfacePath,
+    providerPackageRoots,
     providerResolved,
     providerTyped,
     providerTypedDigests,
@@ -231,6 +232,11 @@ providerModuleOrigin provider key@(ModuleKey package name) =
 -- package, if the provider knows the package.
 providerPackageRoot :: ModuleProvider -> PackageId -> Maybe FilePath
 providerPackageRoot provider package = Map.lookup package (providerRoots provider)
+
+-- | The packages that the provider knows, each with the directory of its
+-- artifacts.
+providerPackageRoots :: ModuleProvider -> [(PackageId, FilePath)]
+providerPackageRoots = Map.toAscList . providerRoots
 
 -- | Where the optimizer interface of a module can be, one path for each
 -- selected dependency package that exposes a module of the name. A package that

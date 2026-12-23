@@ -1,23 +1,8 @@
-{-# LANGUAGE MagicHash #-}
-
--- | Primitive helpers of @ghc-bignum@.  Only the part that packages use
--- is here.
+-- | This module re-exports "GHC.Internal.Bignum.Primitives". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module GHC.Num.Primitives
-  ( Bool#,
-    wordSizeInBase#,
+  ( module GHC.Internal.Bignum.Primitives,
   )
 where
 
-import GHC.Prim (Int#, Word#, eqWord#, int2Word#, plusWord#)
-import GHC.Prim.Integer (integerFromWord#, integerLogBase#)
-
--- | A boolean as an 'Int#': @1#@ is true and @0#@ is false.
-type Bool# = Int#
-
--- | The number of digits of a word in a base greater than one.  Zero has
--- no digit.
-wordSizeInBase# :: Word# -> Word# -> Word#
-wordSizeInBase# base value =
-  case eqWord# value (int2Word# 0#) of
-    1# -> int2Word# 0#
-    _ -> plusWord# (integerLogBase# (integerFromWord# 1# base) (integerFromWord# 1# value)) (int2Word# 1#)
+import GHC.Internal.Bignum.Primitives
