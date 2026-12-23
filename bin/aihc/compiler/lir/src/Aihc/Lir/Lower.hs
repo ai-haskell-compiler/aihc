@@ -4757,6 +4757,13 @@ compilePrimitive ctx env vars runtimeRep name arguments =
       result <- emitValue "result" F32 (Convert FpTrunc F64 operand F32)
       bits <- floatBits F32 result
       bind [bits]
+    -- As in GHC, the atomic addition is sequentially consistent, and the result
+    -- is the old value.
+    ("fetchAddWordAddr#", [address, value]) -> do
+      target <- pointerValue ctx env address
+      operand <- word value
+      old <- emitValue "old" I64 (AtomicRmw AtomicAdd SeqCst I64 operand (byteAddress target 0))
+      bind [old]
     (_, [address, index])
       | Just (ty, scale, extend) <- lookup name addressLoadPrimitives -> do
           target <- addressElement address index scale
