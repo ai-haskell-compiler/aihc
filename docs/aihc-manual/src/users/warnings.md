@@ -73,6 +73,10 @@ They cannot show a warning that the command line hides.
 They also cannot make a warning an error.
 Thus a pragma with `-Werror` does not stop a build.
 
+GHC also accepts options in a pragma that show more warnings or make them errors.
+AIHC is different here because it does not give exactly the same warnings as GHC.
+A `-Werror` in a pragma could stop the build of a module that has no warnings with GHC.
+
 A parser from Happy has the option `-w` in such a pragma, so AIHC shows no warnings for it.
 
 ## Warning groups

@@ -214,8 +214,8 @@ conflict label key left right
   | otherwise = error ("conflicting " <> label <> " key: " <> show key)
 
 -- | Only the instances, the family instances and the @COMPLETE@ pragmas of
--- an interface. An instance search reads all of these facts, so a module group gets them as
--- the extra facts of its 'FactEnv'.
+-- an interface. An instance search reads all of these facts, so a module
+-- group gets them as the extra facts of its 'FactEnv'.
 tcInterfaceInstanceFacts :: TcInterface -> TcInterface
 tcInterfaceInstanceFacts interface =
   emptyTcInterface
