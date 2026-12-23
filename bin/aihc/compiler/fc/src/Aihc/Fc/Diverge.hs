@@ -20,7 +20,8 @@
 -- top-level function (see 'floatBottoms').
 --
 -- A loop that never ends does not diverge in this sense. The analysis
--- only finds values that raise.
+-- only finds values that raise. The one exception is a value of the type
+-- @forall a. a@. It can raise or loop, but it never returns a value.
 module Aihc.Fc.Diverge
   ( Diverging,
     divergingValues,
