@@ -2,6 +2,7 @@
 
 A warning tells you about code that compiles but is possibly incorrect.
 AIHC uses the warning flag names of GHC.
+One flag, `required-boot-file`, is not in GHC.
 
 ## Which packages give warnings
 
@@ -108,6 +109,7 @@ AIHC gives these warnings at this time.
 | `duplicate-exports` | `default` | Two items of an export list export the same entity. Two `module` items that export the same entity give no warning. |
 | `missing-methods` | `default` | An instance declaration does not define a class method that has no default. |
 | `operator-whitespace-ext-conflict` | `default` | A prefix `$x` or `$$x` occurs while `TemplateHaskell` and `TemplateHaskellQuotes` are off, or a prefix `%x` occurs while `LinearTypes` is off. |
+| `required-boot-file` | `default` | A program needs a `.hs-boot` file for its meaning, not only for an import cycle. See [Necessary boot files](#necessary-boot-files). |
 | `incomplete-patterns` | `all` | A value exists that no clause of a match accepts. See [Incomplete patterns](#incomplete-patterns). |
 | `missing-signatures` | `all` | A top-level binding has no type signature. The message gives the type that AIHC infers. |
 | `name-shadowing` | `all` | A local binder has the same name as a local binder, a top-level binding, or an unqualified import that is in scope. |
@@ -128,6 +130,40 @@ Thus two bindings that only use each other are both unused.
 If two imports give the same entity, AIHC uses both imports.
 Thus AIHC gives `unused-imports` only for an import that gives no used entity.
 GHC can give a warning for one of the two imports.
+
+## Necessary boot files
+
+An import with a `SOURCE` pragma sees the `.hs-boot` file of a module, and not the module.
+A boot file must agree with its module, but GHC does not find all differences.
+A program can then depend on a difference.
+Such a program does not compile, or has a different meaning, if a tool ignores the boot files.
+
+The flag `required-boot-file` controls the warnings for two differences:
+
+- The boot file gives an operator a different fixity from its module.
+  An operator without a fixity declaration has the fixity `infixl 9`.
+  The warning is at the operator in the boot file.
+  To remove the warning, copy the fixity declaration of the module to the boot file.
+- The module exports a name that the boot file does not have, and an importer uses this name for a different entity.
+  If the import sees the full module, the name is ambiguous.
+  The warning is at the first use of the name in the importer.
+  To remove the warning, add an import list to the `SOURCE` import, or use a qualified name.
+
+```haskell
+-- Pretty.hs
+infixl 6 <+>
+
+-- Pretty.hs-boot has no fixity declaration, thus <+> is infixl 9 for a SOURCE import.
+(<+>) :: Doc -> Doc -> Doc
+```
+
+A boot file usually exports fewer names than its module.
+This difference alone gives no warning.
+
+The check has these limits:
+
+- If an importer exports `module M` for a `SOURCE` import of `M`, AIHC does not examine the modules that import this importer.
+- AIHC does not compare the names that `RebindableSyntax` takes from the scope.
 
 ## Incomplete patterns
 

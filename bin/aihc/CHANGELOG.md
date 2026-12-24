@@ -4,6 +4,8 @@
 
 - Use `aihc-parser` 11.0.0.0 and only its flat parser.
 - Give the warning `operator-whitespace-ext-conflict` again.
+- Add the warning `required-boot-file`.
+  It shows where a program needs a `.hs-boot` file because the boot file and its module are different.
 
 ## 1.1.0
 

@@ -1,0 +1,48 @@
+extensions: []
+warnings: true
+modules:
+- |
+  module P where
+  infixl 6 <+>
+  infixl 9 <.>
+  infixr 5 <:>
+  x <+> _ = x
+  x <.> _ = x
+  x <:> _ = x
+- |
+  module M where
+  import {-# SOURCE #-} P
+  r = 'a' <+> 'b' <.> 'c' <:> 'd'
+boots:
+- |
+  module P where
+  infixr 5 <:>
+  (<+>), (<.>), (<:>) :: a -> a -> a
+annotated:
+- |-
+  module M where
+  import {-# SOURCE #-} P
+  r = 'a' <+> 'b' <.> 'c' <:> 'd'
+  └─ v M  └─ v P  └─ v P  └─ v P
+- |-
+  module P where
+  infixl 6 <+>
+  infixl 9 <.>
+  infixr 5 <:>
+  x <+> _ = x
+  │ └─ v P  └─ v 0
+  └─ v 0
+  x <.> _ = x
+  │ └─ v P  └─ v 1
+  └─ v 1
+  x <:> _ = x
+  │ └─ v P  └─ v 2
+  └─ v 2
+- |-
+  module P where
+  infixr 5 <:>
+  (<+>), (<.>), (<:>) :: a -> a -> a
+   └─ v P └─ v P └─ v P
+   └─ warning: [-Wrequired-boot-file] The boot file of module `P` is necessary. It gives `<+>` the fixity `infixl 9`, but the module gives the fixity `infixl 6`.
+status: pass
+reason: The boot file gives no fixity to <+>, thus M needs the boot file for the structure of its expression. The operators <.> and <:> have the same fixity in the boot file and in the module.

@@ -9,6 +9,8 @@
 module Aihc.Cli.Warning
   ( Warning (..),
     WarningFile (..),
+    StoredSourceImport (..),
+    sourceImportWarnings,
     WarningSetting (..),
     WarningOptions (..),
     WarningAction (..),
@@ -20,7 +22,7 @@ module Aihc.Cli.Warning
 where
 
 import Aihc.Cbor (Cbor (..), cborArray, cborText, expectArray, getText, (<*!>))
-import Aihc.Resolve (SourceLocation (..))
+import Aihc.Resolve (Exports, GlobalName (..), PackageId (..), ResolutionNamespace (..), SourceImport (..), SourceImportNames (..), SourceImportUse (..), SourceLocation (..), requiredBootFileFlag, sourceImportConflicts)
 import Control.Monad ((<$!>))
 import Data.List (foldl', stripPrefix)
 import Data.Maybe (fromMaybe, mapMaybe)
@@ -42,17 +44,91 @@ data Warning = Warning
   }
   deriving (Eq, Show)
 
--- | The warnings of one unit.
-newtype WarningFile = WarningFile [Warning]
+-- | A SOURCE import of a module, as the build directory keeps it. The unit
+-- of the module cannot see the real module of the import. The report
+-- compares the import with the exports of the real module. Thus, a change of
+-- the real module does not compile the unit again.
+data StoredSourceImport = StoredSourceImport
+  { -- | The label of the unit of the importer.
+    storedSourceImportUnit :: !Text,
+    -- | The same as 'warningModuleOptions'.
+    storedSourceImportOptions :: ![Text],
+    storedSourceImport :: !(SourceImport (Maybe SourceLocation))
+  }
+  deriving (Eq, Show)
+
+-- | The warnings for a SOURCE import. The first argument is what the real
+-- module of the import exports.
+sourceImportWarnings :: Exports -> StoredSourceImport -> [Warning]
+sourceImportWarnings exports stored =
+  [ Warning (Just requiredBootFileFlag) at (storedSourceImportUnit stored) message (storedSourceImportOptions stored)
+  | (at, message) <- sourceImportConflicts exports (storedSourceImport stored)
+  ]
+
+-- | The warnings of one unit, and the SOURCE imports that can give more
+-- warnings.
+data WarningFile = WarningFile ![Warning] ![StoredSourceImport]
   deriving (Eq, Show)
 
 instance Cbor WarningFile where
-  toCbor (WarningFile warnings) =
-    cborArray 2 <> cborText "aihc-warnings-3" <> toCbor warnings
+  toCbor (WarningFile warnings imports) =
+    cborArray 3 <> cborText "aihc-warnings-4" <> toCbor warnings <> toCbor imports
   fromCbor = do
-    expectArray 2
-    "aihc-warnings-3" <- getText
-    WarningFile <$!> fromCbor
+    expectArray 3
+    "aihc-warnings-4" <- getText
+    WarningFile <$!> fromCbor <*!> fromCbor
+
+instance Cbor StoredSourceImport where
+  toCbor (StoredSourceImport unit options (SourceImport name names uses)) =
+    cborArray 6
+      <> toCbor unit
+      <> toCbor options
+      <> toCbor name
+      <> toCbor onlyMembers
+      <> toCbor parents
+      <> toCbor (map StoredUse uses)
+    where
+      (onlyMembers, parents) =
+        case names of
+          SourceImportExceptMembers types -> (False, types)
+          SourceImportOnlyMembers types -> (True, types)
+  fromCbor = do
+    expectArray 6
+    unit <- fromCbor
+    options <- fromCbor
+    name <- fromCbor
+    onlyMembers <- fromCbor
+    parents <- fromCbor
+    uses <- fromCbor
+    pure $!
+      StoredSourceImport unit options $!
+        SourceImport name ((if onlyMembers then SourceImportOnlyMembers else SourceImportExceptMembers) parents) [use | StoredUse use <- uses]
+
+newtype StoredUse = StoredUse (SourceImportUse (Maybe SourceLocation))
+
+-- | The use of a name. The namespace of an entity is not always the
+-- namespace of the use: a constructor of a @type data@ declaration is a type
+-- name with an entity of the term namespace.
+instance Cbor StoredUse where
+  toCbor (StoredUse (SourceImportUse name isType (GlobalName entityName (PackageId package) modu namespace) at)) =
+    cborArray 7
+      <> toCbor name
+      <> toCbor isType
+      <> toCbor entityName
+      <> toCbor package
+      <> toCbor modu
+      <> toCbor (namespace == ResolutionNamespaceType)
+      <> toCbor (StoredLocation <$> at)
+  fromCbor = do
+    expectArray 7
+    name <- fromCbor
+    isType <- fromCbor
+    entityName <- fromCbor
+    package <- fromCbor
+    modu <- fromCbor
+    entityIsType <- fromCbor
+    at <- fmap storedLocation <$!> fromCbor
+    pure $! StoredUse (SourceImportUse name isType (GlobalName entityName (PackageId package) modu (if entityIsType then ResolutionNamespaceType else ResolutionNamespaceTerm)) at)
 
 instance Cbor Warning where
   toCbor warning =
@@ -166,6 +242,7 @@ flagGroup flag = fromMaybe GroupDefault (lookup flag groups)
         ("duplicate-exports", GroupDefault),
         ("missing-methods", GroupDefault),
         ("operator-whitespace-ext-conflict", GroupDefault),
+        ("required-boot-file", GroupDefault),
         ("incomplete-patterns", GroupAll),
         ("missing-signatures", GroupAll),
         ("name-shadowing", GroupAll),

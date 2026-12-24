@@ -8,7 +8,8 @@ module Aihc.Resolve.Result
   )
 where
 
-import Aihc.Parser.Syntax (Extension)
+import Aihc.Parser.Syntax (Extension, SourceSpan)
+import Aihc.Resolve.Boot (SourceImport)
 import Aihc.Resolve.Location (Located, ModuleSource)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Types (GlobalName, Package, ResolveError, ResolveWarning)
@@ -24,6 +25,11 @@ data ResolvedModule = ResolvedModule
     -- | The warnings of the module. The list is lazy: a build that shows
     -- no warnings does not compute them.
     resolvedModuleWarnings :: [ResolveWarning],
+    -- | The SOURCE imports of the module that can need a boot file. The
+    -- resolver does not always have the exports of the real module here.
+    -- Thus, the caller compares them later with 'sourceImportConflicts'.
+    -- The list is lazy, as the list of the warnings is.
+    resolvedModuleSourceImports :: [SourceImport (Maybe SourceSpan)],
     -- | The source of the spans of 'resolvedModuleSyntax'.
     resolvedModuleSource :: !ModuleSource
   }

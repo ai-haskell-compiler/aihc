@@ -1,0 +1,148 @@
+extensions: []
+warnings: true
+modules:
+- |
+  module GHC.Num where
+  negate x = x
+- |
+  module A where
+  data Doc = Doc
+  data R = R { label :: Doc }
+  data T = MkT
+  hidden = 'a'
+  listed = 'a'
+  qual = 'a'
+  size = 'a'
+- |
+  module B where
+  data Doc = OtherDoc
+  data T2 = MkT { size :: Doc }
+  hidden = 'b'
+  label = 'b'
+  listed = 'b'
+  local = 'b'
+  negate = 'b'
+  own = 'b'
+  pretty = 'b'
+  qual = 'b'
+- |
+  module M (listed, f, g, own) where
+  import A
+  import {-# SOURCE #-} B hiding (hidden)
+  f :: Doc -> a -> Doc
+  f d local = const d (pretty, hidden, qual, const local)
+    where const x _ = x
+  g = (own, own, - pretty, R {label = pretty})
+  own = 'm'
+- |
+  module N (h) where
+  import A
+  import {-# SOURCE #-} B (T2 (..), pretty)
+  import {-# SOURCE #-} qualified B as Q
+  h :: T2 -> (T, Doc)
+  h _ = (MkT, Q.pretty size)
+boots:
+- |
+  module B where
+  data T2
+  pretty :: a
+annotated:
+- |-
+  module A where
+  data Doc = Doc
+       │     └─ v A
+       └─ t A
+  data R = R { label :: Doc }
+       │   └─ v A       └─ t A
+       └─ t A
+  data T = MkT
+       │   └─ v A
+       └─ t A
+  hidden = 'a'
+  └─ v A
+  listed = 'a'
+  └─ v A
+  qual = 'a'
+  └─ v A
+  size = 'a'
+  └─ v A
+- |-
+  module B where
+  data Doc = OtherDoc
+       │     └─ v B
+       └─ t B
+  data T2 = MkT { size :: Doc }
+       │    └─ v B        └─ t B
+       └─ t B
+  hidden = 'b'
+  └─ v B
+  label = 'b'
+  └─ v B
+  listed = 'b'
+  └─ v B
+  local = 'b'
+  └─ v B
+  negate = 'b'
+  └─ v B
+  own = 'b'
+  └─ v B
+  pretty = 'b'
+  └─ v B
+  qual = 'b'
+  └─ v B
+- |-
+  module GHC.Num where
+  negate x = x
+  │      │   └─ v 0
+  │      └─ v 0
+  └─ v GHC.Num
+- |-
+  module M (listed, f, g, own) where
+            └─ warning: [-Wrequired-boot-file] The boot file of module `B` is necessary. The module exports a different `listed`, which makes this use ambiguous without the boot file.
+  import A
+  import {-# SOURCE #-} B hiding (hidden)
+  f :: Doc -> a -> Doc
+  │    └─ t A      └─ t A
+  │    └─ warning: [-Wrequired-boot-file] The boot file of module `B` is necessary. The module exports a different `Doc`, which makes this use ambiguous without the boot file.
+  └─ v M
+  f d local = const d (pretty, hidden, qual, const local)
+  │ │ └─ v 2  └─ v 3│ │└─ v B  └─ v A  └─ v A│     └─ v 2
+  │ └─ v 1          │ │                │     └─ v 3
+  └─ v M            │ │                └─ warning: [-Wrequired-boot-file] The boot file of module `B` is necessary. The module exports a different `qual`, which makes this use ambiguous without the boot file.
+                    │ └─ v Builtin (,,,)
+                    └─ v 1
+    where const x _ = x
+          └─ v 3│     └─ v 4
+                └─ v 4
+  g = (own, own, - pretty, R {label = pretty})
+  │   │││    │    │ └─ v B  └─ v A     └─ v B
+  │   │││    │    └─ v GHC.Num
+  │   │││    └─ v M
+  │   │└─ warning: [-Wrequired-boot-file] The boot file of module `B` is necessary. The module exports a different `own`, which makes this use ambiguous without the boot file.
+  │   │└─ v M
+  │   └─ v Builtin (,,,)
+  └─ v M
+  own = 'm'
+  └─ v M
+- |-
+  module N (h) where
+  import A
+  import {-# SOURCE #-} B (T2 (..), pretty)
+  import {-# SOURCE #-} qualified B as Q
+  h :: T2 -> (T, Doc)
+  │    └─ t B││  └─ t A
+  └─ v N     │└─ t A
+             └─ t Builtin (,)
+  h _ = (MkT, Q.pretty size)
+  └─ v N│││    └─ v B   └─ v A
+        │└─ v A        └─ warning: [-Wrequired-boot-file] The boot file of module `B` is necessary. The module exports a different `size`, which makes this use ambiguous without the boot file.
+        │└─ warning: [-Wrequired-boot-file] The boot file of module `B` is necessary. The module exports a different `MkT`, which makes this use ambiguous without the boot file.
+        └─ v Builtin (,)
+- |-
+  module B where
+  data T2
+       └─ t B
+  pretty :: a
+  └─ v B
+status: pass
+reason: The module B exports more names than its boot file. A name of M or N that an import of the full module makes ambiguous gets a warning at its first use. An import list, a hiding list, a qualifier, and a local binder prevent the conflict. The syntax of a negation and the label of a construction are not in the scope of the imports, thus they get no warning.

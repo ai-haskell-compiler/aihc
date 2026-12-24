@@ -7,6 +7,9 @@
   This change breaks the interface.
 - Add `Aihc.Resolve.Location`.
   Its type `ModuleSource` changes a `SourceSpan` to a file name, a line, and a column.
+- Add the warning `required-boot-file` for a boot file that a compiler cannot ignore.
+  The resolver gives the warnings for the fixities.
+  For the names, give each `resolvedModuleSourceImports` and the exports of the real module to `sourceImportConflicts`.
 
 ## 0.4.0
 

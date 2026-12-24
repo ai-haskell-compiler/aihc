@@ -34,6 +34,7 @@ import Aihc.Resolve
     GlobalName (..),
     Identifier,
     LocalId (..),
+    ModuleKey (..),
     ModuleUnit (..),
     Package (..),
     PackageId (..),
@@ -44,12 +45,18 @@ import Aihc.Resolve
     ResolveWarning (..),
     Resolved (..),
     ResolvedModule (..),
+    SourceImport (..),
     displayIdentifier,
+    lookupModuleExport,
     mkModuleSource,
     prepareUnitWithBoots,
     preparedBuiltins,
+    preparedOwnExports,
+    requiredBootFileFlag,
     resolvePreparedUnit,
+    resolvedBoots,
     resolvedModules,
+    sourceImportConflicts,
     spanLocation,
     unnamedPackage,
     withResolveWarnings,
@@ -220,9 +227,15 @@ evaluateResolverCase meta =
               boots = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition ast) ast mempty [] source | (ast, source) <- bootAsts]
               prepared = (if caseWarnings meta then withResolveWarnings else id) (prepareUnitWithBoots mempty boots modules)
               builtinScope = preparedBuiltins unnamedPackage builtinModuleNames prepared
-              resolved = either failureModules resolvedModules (resolvePreparedUnit builtinScope prepared)
-              fixtureModules = drop supportModuleCount resolved
-              actualAnnotated = showAnnotated fixtureModules
+              outcome = resolvePreparedUnit builtinScope prepared
+              resolved = either failureModules resolvedModules outcome
+              fixtureModules = map (withSourceImportWarnings (preparedOwnExports prepared)) (drop supportModuleCount resolved)
+              -- The boot files have warnings of their own.
+              annotatedBoots =
+                case outcome of
+                  Right unit | caseWarnings meta -> renderAnnotatedResolveResult (caseBoots meta) (resolvedBoots unit)
+                  _ -> []
+              actualAnnotated = showAnnotated fixtureModules <> annotatedBoots
               outputMatches = actualAnnotated == caseAnnotated meta
            in case caseStatus meta of
                 StatusPass
@@ -249,6 +262,18 @@ evaluateResolverCase meta =
             then Right (ast, mkModuleSource (parserConfig input) input)
             else Left (formatParseErrors (T.unpack (T.takeWhile (/= '\n') input)) (Just input) errs)
     showAnnotated = renderAnnotatedResolveResult (map snd (caseModules meta))
+    -- All the modules of a fixture are one unit, thus the exports of the
+    -- real module of each SOURCE import are here.
+    withSourceImportWarnings exports modu =
+      modu
+        { resolvedModuleWarnings =
+            resolvedModuleWarnings modu
+              <> [ ResolveWarning requiredBootFileFlag at message
+                 | sourceImport <- resolvedModuleSourceImports modu,
+                   Just real <- [lookupModuleExport (ModuleKey (resolvedModulePackage modu) (sourceImportModule sourceImport)) exports],
+                   (at, message) <- sourceImportConflicts real sourceImport
+                 ]
+        }
 
 -- | Fixtures have no cabal file. They compile under one language edition,
 -- with whatever their own pragmas add to it.

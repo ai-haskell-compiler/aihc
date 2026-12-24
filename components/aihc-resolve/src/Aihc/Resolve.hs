@@ -83,6 +83,13 @@ module Aihc.Resolve
     ResolvedExport (..),
     exportedLocalNames,
 
+    -- * The check for necessary boot files
+    SourceImport (..),
+    SourceImportNames (..),
+    SourceImportUse (..),
+    requiredBootFileFlag,
+    sourceImportConflicts,
+
     -- * Record field selectors
     isFieldSelectorOf,
 
@@ -101,6 +108,7 @@ module Aihc.Resolve
 where
 
 import Aihc.Parser.Syntax
+import Aihc.Resolve.Boot
 import Aihc.Resolve.Infix
 import Aihc.Resolve.Location
 import Aihc.Resolve.Monad
@@ -271,7 +279,7 @@ selectResolvedModules keys unit =
 -- The boot files resolve as modules with the names of their real modules.
 -- Thus their declarations name the entities of the real modules. A module
 -- of the unit with a boot file must export each name of the boot file.
--- The boot files give no warnings.
+-- The only warnings of a boot file are those of 'bootFixityWarnings'.
 resolveUnit :: Bool -> Builtins -> ModuleExports -> [ModuleUnit] -> [(ModuleUnit, ModuleScopes)] -> Either ResolveFailure ResolvedUnit
 resolveUnit findWarnings wired exports bootUnits scopedModules
   | not (null spliceErrors) = Left (ResolveFailure spliceErrors spliceModules)
@@ -284,7 +292,7 @@ resolveUnit findWarnings wired exports bootUnits scopedModules
     locateErrors unit = map (locateBy resolveErrorSpan (moduleUnitSource unit))
     spliceModules =
       zipWith
-        (\unit (_, modu) -> ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu [] [] (moduleUnitSource unit))
+        (\unit (_, modu) -> ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu [] [] [] (moduleUnitSource unit))
         packageModules
         spliceChecks
     step warnings currentNextLocal (unit, scopes) =
@@ -295,14 +303,14 @@ resolveUnit findWarnings wired exports bootUnits scopedModules
       concat (zipWith resolutionErrors packageModules resolved)
         <> concat (zipWith resolutionErrors bootUnits resolvedBootUnits)
         <> concat [locateErrors unit (ownBootErrors unit) | unit <- packageModules]
-    resolutionErrors unit (moduleErrors, _, _, _) = locateErrors unit moduleErrors
+    resolutionErrors unit (moduleErrors, _, _, _, _) = locateErrors unit moduleErrors
     -- A module of the unit must export each name of its boot file.
     ownBootErrors ModuleUnit {moduleUnitPackage = package, moduleUnitAst = modu} =
       let key = ModuleKey package (moduleKey modu)
        in case (lookupBootScope key exports, lookupExportScope key exports) of
             (Just bootScope, Just moduleScope') -> bootExportErrors modu moduleScope' bootScope
             _ -> []
-    toResolved unit (_, visibleTerms, modu, warnings) = ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu visibleTerms warnings (moduleUnitSource unit)
+    toResolved unit (_, visibleTerms, modu, warnings, imports) = ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu visibleTerms warnings imports (moduleUnitSource unit)
     modules = zipWith withBootErrors packageModules (zipWith toResolved packageModules resolved)
     withBootErrors unit resolvedModule =
       case (ownBootErrors unit, R.moduleHead (resolvedModuleSyntax resolvedModule)) of
@@ -311,7 +319,20 @@ resolveUnit findWarnings wired exports bootUnits scopedModules
         (moduleErrors, Just head') ->
           let syntax = resolvedModuleSyntax resolvedModule
            in resolvedModule {resolvedModuleSyntax = syntax {R.moduleHead = Just head' {R.moduleHeadErrors = moduleErrors}}}
-    boots = zipWith toResolved bootUnits resolvedBootUnits
+    boots = zipWith withFixityWarnings bootUnits (zipWith toResolved bootUnits resolvedBootUnits)
+    -- Only the unit of the real module compares the fixities. Otherwise,
+    -- each importer of the boot file would give the same warning.
+    withFixityWarnings unit resolvedBoot
+      | findWarnings,
+        key `Set.member` ownKeys,
+        Just bootScope <- lookupBootScope key exports,
+        Just moduleScope' <- lookupExportScope key exports =
+          resolvedBoot {resolvedModuleWarnings = bootFixityWarnings moduleScope' bootScope (resolvedModuleSyntax resolvedBoot)}
+      | otherwise = resolvedBoot
+      where
+        key = unitKey unit
+    ownKeys = Set.fromList (map unitKey packageModules)
+    unitKey unit = ModuleKey (moduleUnitPackage unit) (moduleKey (moduleUnitAst unit))
 
 -- | A boot file without the bodies of its class defaults. A boot file only
 -- declares that a default exists, and GHC does not use the body. The body
@@ -445,7 +466,7 @@ ownPackageImport exports unit importDecl =
         <> [entry | isSourceImport importDecl, entry <- matchingBootEntries (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports]
     )
 
-resolveModule :: Bool -> Builtins -> Package -> ModuleExports -> [Extension] -> Set.Set GlobalName -> [Int] -> Int -> ModuleScopes -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning]))
+resolveModule :: Bool -> Builtins -> Package -> ModuleExports -> [Extension] -> Set.Set GlobalName -> [Int] -> Int -> ModuleScopes -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning], [SourceImport (Maybe SourceSpan)]))
 resolveModule findWarnings wired package exports extensions spliceUses groupStarts nextLocal scopes modu =
   let (imports', importErrors) = resolveModuleImports package exports (moduleImports modu)
       (scope, topLevelScope) = moduleScopeWithTopLevel wired scopes
@@ -489,11 +510,15 @@ resolveModule findWarnings wired package exports extensions spliceUses groupStar
                   warningInputShadowing = shadowWarnings
                 }
         | otherwise = []
+      bootImports
+        | findWarnings = sourceImports (DuplicateRecordFields `elem` extensions) modu resolvedExports decls'
+        | otherwise = []
    in ( nextLocal',
         ( importErrors <> declErrors <> exportErrors,
           visibleTerms,
           resolvedTree,
-          warnings
+          warnings,
+          bootImports
         )
       )
 
