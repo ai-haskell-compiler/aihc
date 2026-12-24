@@ -45,6 +45,12 @@ executable aihc-dev
     Aihc.Dev.Fuzz.TUI
     Aihc.Dev.PipelineExamples
     Aihc.Dev.Remarks
+    Aihc.Dev.Stackage
+    Aihc.Dev.Stackage.Corpus
+    Aihc.Dev.Stackage.Measure
+    Aihc.Dev.Stackage.Prepare
+    Aihc.Dev.Stackage.Report
+    Aihc.Dev.Stackage.Snapshot
     Aihc.Dev.Ticky
     Aihc.Grin.Fuzz
     Aihc.Json.Decode
@@ -61,6 +67,7 @@ executable aihc-dev
     aeson-pretty >=0.8 && <0.9,
     aihc,
     aihc:hackage,
+    aihc:http,
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-parser:{aihc-parser, data, flat, generic, nfdata},
@@ -77,6 +84,7 @@ executable aihc-dev
     file-embed >=0.0.15 && <0.1,
     filepath >=1.3.0.1 && <1.6,
     hedgehog >=1.4 && <1.8,
+    monoidmap >=0.2.0.0 && <0.3,
     optparse-applicative >=0.16 && <0.20,
     prettyprinter,
     process >=1.6 && <1.8,
@@ -123,6 +131,9 @@ test-suite spec
     Aihc.Dev.Fuzz.Model
     Aihc.Dev.Fuzz.Registry
     Aihc.Dev.Fuzz.Schedule
+    Aihc.Dev.Stackage.Corpus
+    Aihc.Dev.Stackage.Report
+    Aihc.Dev.Stackage.Snapshot
     Aihc.Dev.Ticky
     Aihc.Grin.Fuzz
     Aihc.Testing.RuntimeArchive
@@ -130,6 +141,7 @@ test-suite spec
     Test.Fuzz
     Test.Grin.Arbitrary
     Test.Native.GcFuzz
+    Test.Stackage
     Test.Ticky
 
   build-depends:
@@ -137,6 +149,7 @@ test-suite spec
     aeson-pretty >=0.8 && <0.9,
     aihc,
     aihc:hackage,
+    aihc:http,
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-heap,
@@ -154,6 +167,7 @@ test-suite spec
     directory,
     filepath,
     hedgehog,
+    monoidmap,
     optparse-applicative >=0.16 && <0.20,
     prettyprinter,
     process >=1.6 && <1.8,

@@ -1,0 +1,477 @@
+-- | Make the corpus of a Stackage snapshot: the text of each library module
+-- after the preprocessors and the splices.
+--
+-- The preparation downloads each package, runs its configure script and
+-- its preprocessors, and runs CPP. This needs no aihc code of the packages.
+--
+-- A splice is different: it runs compiled code. Thus the preparation can
+-- run @aihc flatten@ for each package with a splice. That command compiles
+-- the dependencies of the package, and it writes the package with no
+-- splices. The corpus then has the flat text, and a run of the front end
+-- over the corpus needs no code. The flat packages stay in the state
+-- directory, so each package is flattened only one time.
+module Aihc.Dev.Stackage.Prepare
+  ( PrepareOptions (..),
+    prepareCorpus,
+  )
+where
+
+import Aihc.Cabal qualified as Cabal
+import Aihc.Cli.Hackage (defaultHackageSource)
+import Aihc.Cli.Install
+  ( InstallResult (..),
+    InstalledPackage (..),
+    ModuleCompileConfig (..),
+    PackageInputs (..),
+    appendIncludeDirs,
+    cabalPlatformForTarget,
+    configurePackage,
+    countSourceTokens,
+    externalIncludeDirs,
+    installPackageHeaders,
+    newModuleCompileConfig,
+    packageHeaderDirectory,
+    packageLocalReexports,
+    packageReexports,
+    preprocessPackage,
+    readPackageInputs,
+    runConfigureScript,
+  )
+import Aihc.Cli.PackageManifest (PackageManifest (..))
+import Aihc.Cli.Store (defaultStoreRoot)
+import Aihc.Dev.Stackage.Corpus
+import Aihc.Dev.Stackage.Snapshot
+import Aihc.Hackage.Cabal qualified as HackageCabal
+import Aihc.Hackage.Package (PackageName, mkPackageName, packageNameOf, parsePackageDescription, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName)
+import Aihc.Native (NativeTarget, OptimizationLevel (..), nativeTargetStoreDirectory)
+import Aihc.PackagePlan
+  ( DependencyVersions,
+    PackagePlan (..),
+    PlanOrigin (..),
+    canonicalPackageName,
+    coreProviderSourcePath,
+    coreProviders,
+    dependencyVersionsFromManifests,
+    packagePatchesPath,
+    parseSourcePackageDescriptionAt,
+    releaseCabalFile,
+    releaseSource,
+    unsupportedPackages,
+  )
+import Aihc.PackagePlan.Diagnostic (isCppWarning, renderHumanDiagnostic)
+import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, parseInterfaceFile)
+import Aihc.Parser.Syntax (Extension (..))
+import Aihc.Th.Quote (moduleHasQuote)
+import Aihc.Th.Splices (moduleHasTypedSplice, moduleSplices)
+import Control.Concurrent.Async (forConcurrently)
+import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
+import Control.DeepSeq (force)
+import Control.Exception (SomeAsyncException, SomeException, bracket_, displayException, evaluate, fromException, throwIO, try)
+import Control.Monad (filterM, forM, forM_, unless, void, when)
+import Data.ByteString qualified as BS
+import Data.Char (isUpper)
+import Data.Either (lefts, rights)
+import Data.List (nub)
+import Data.Map.Lazy qualified as LazyMap
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Set qualified as Set
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import GHC.Conc (getNumCapabilities)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, removeDirectoryRecursive, removeFile, renameDirectory)
+import System.Environment (setEnv)
+import System.Exit (ExitCode (..))
+import System.FilePath (dropExtension, replaceExtension, splitDirectories, takeDirectory, takeFileName, (</>))
+import System.IO (IOMode (WriteMode), hFlush, stdout, withFile)
+import System.Posix.Signals (sigKILL, signalProcessGroup)
+import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid, proc, waitForProcess)
+import System.Timeout (timeout)
+
+data PrepareOptions = PrepareOptions
+  { prepareTarget :: !NativeTarget,
+    -- | Expand the splices with @aihc flatten@.
+    prepareFlatten :: !Bool,
+    -- | The aihc that runs @aihc flatten@.
+    prepareCompiler :: !FilePath,
+    -- | The most time to flatten one package, in seconds.
+    prepareFlattenSeconds :: !Int,
+    -- | Try again to flatten the packages that failed before.
+    prepareRetry :: !Bool
+  }
+
+-- | The source of a package and what the preprocessors need to know.
+data Source = Source
+  { sourceInputs :: !PackageInputs,
+    sourceRoot :: !FilePath,
+    sourceFiles :: ![HackageCabal.FileInfo],
+    sourceCInfo :: !HackageCabal.CCompileInfo,
+    -- | The include directories that the package gives to the packages above.
+    sourceIncludeDirs :: ![FilePath]
+  }
+
+-- | The modules that a package gives to the packages above it.
+data Exposure = Exposure
+  { exposureModules :: ![Text],
+    exposureReexports :: !(Map Text (Text, Text)),
+    exposureAliases :: !(Map Text Text)
+  }
+
+-- | Make the corpus, and write its index.
+prepareCorpus :: PrepareOptions -> StatePaths -> Snapshot -> IO ()
+prepareCorpus options paths snapshot = do
+  -- Preprocessors such as happy read their input in the encoding of the
+  -- locale, and packages write UTF-8.
+  setEnv "LC_ALL" "C.UTF-8"
+  forM_ [stateText paths, stateWork paths, stateFlat paths] (createDirectoryIfMissing True)
+  storeRoot <- defaultStoreRoot
+  config <- newModuleCompileConfig (prepareTarget options) (storeRoot </> nativeTargetStoreDirectory (prepareTarget options)) False O0
+  hackage <- defaultHackageSource False (const (pure ())) >>= maybe (ioError (userError "This build of aihc has no Hackage support")) pure
+  patches <- Just <$> packagePatchesPath
+  let releases =
+        [ (canonicalPackageName name, name, version)
+        | (nameText, versionText) <- Map.toList (snapshotPackages snapshot),
+          let name = mkPackageName (T.unpack nameText),
+          canonicalPackageName name == name,
+          Map.notMember name unsupportedPackages,
+          Just version <- [parseVersionString (T.unpack versionText)]
+        ]
+  progress ("Read the Cabal files of " <> show (length releases) <> " packages")
+  -- The packages wait for the network, thus more of them can run at once.
+  found <- inParallel 16 releases $ \(canonical, name, version) -> attempt $ do
+    (revision, (_, bytes)) <- releaseCabalFile patches hackage (unPackageName name) version Nothing >>= either (ioError . userError) pure
+    description <- either (ioError . userError) pure (parsePackageDescription bytes)
+    pure (canonical, description, Right (version, revision))
+  core <- forM coreProviders $ \provider -> do
+    root <- coreProviderSourcePath provider
+    (cabalFile, description) <- parseSourcePackageDescriptionAt root
+    pure (packageNameOf description, description, Left (root, cabalFile))
+  let known = core <> rights found
+      descriptions = Map.fromList [(name, description) | (name, description, _) <- known]
+      origins = Map.fromList [(name, origin) | (name, _, origin) <- known]
+      coreNames = Set.fromList [name | (name, _, _) <- core]
+      planned = planSnapshot (cabalPlatformForTarget (prepareTarget options)) coreNames (snapshotFlags snapshot) descriptions
+      versionOf name = maybe "0" (T.pack . showVersion . Cabal.packageVersion) (Map.lookup name descriptions)
+      identityOf name = T.pack (unPackageName name) <> "-" <> versionOf name
+  forM_ (lefts found) (\problem -> progress ("  no Cabal file: " <> T.unpack problem))
+
+  progress ("Download and configure " <> show (length planned) <> " packages")
+  capabilities <- getNumCapabilities
+  sources <- fmap (LazyMap.fromList . zip (map plannedPackageName planned)) . inParallel (2 * capabilities) planned $ \package -> attempt $ do
+    let name = plannedPackageName package
+        description = descriptions Map.! name
+        workRoot = stateWork paths </> T.unpack (identityOf name)
+    (root, cabalFile, origin, revision, digest) <- case origins Map.! name of
+      Left (root, cabalFile) -> pure (root, cabalFile, PlanCore, Nothing, Nothing)
+      Right (version, revision) -> do
+        (root, digest) <- releaseSource patches hackage (unPackageName name) version revision
+        (cabalFile, _) <- parseSourcePackageDescriptionAt root
+        pure (root, cabalFile, PlanHackage, Just revision, digest)
+    inputs <-
+      readPackageInputs
+        config
+        PackagePlan
+          { planName = name,
+            planSourcePath = root,
+            planCabalFile = cabalFile,
+            planDescription = description,
+            planOrigin = origin,
+            planRevision = revision,
+            planPatchDigest = digest,
+            planFlags = plannedPackageFlags package,
+            planSubLibraries = plannedPackageSubLibraries package,
+            planDependencyPlans = [],
+            planBuildTools = [],
+            planComponentBuildTools = []
+          }
+    configured <- runConfigureScript config (stateWork paths </> "configure") inputs
+    (files, cInfo) <- configurePackage root (T.pack (unPackageName name)) inputs configured
+    createDirectoryIfMissing True workRoot
+    installPackageHeaders root workRoot cInfo
+    pure
+      Source
+        { sourceInputs = inputs,
+          sourceRoot = root,
+          sourceFiles = files,
+          sourceCInfo = cInfo,
+          sourceIncludeDirs = packageHeaderDirectory workRoot : externalIncludeDirs root configured cInfo
+        }
+
+  let exposures = foldl' addExposure Map.empty planned
+      addExposure below package =
+        case Map.lookup name sources of
+          Just (Right source) -> Map.insert name (packageExposure (identityOf name) source [(dependency, versionOf dependency, exposure) | dependency <- plannedPackageDependencies package, Just (Right exposure) <- [Map.lookup dependency below]]) below
+          _ -> below
+        where
+          name = plannedPackageName package
+      -- The packages below each package. The packages are in dependency
+      -- order, thus the sets of the dependencies are complete.
+      closures = foldl' (\below package -> Map.insert (plannedPackageName package) (Set.unions [Set.insert dependency (Map.findWithDefault Set.empty dependency below) | dependency <- plannedPackageDependencies package]) below) Map.empty planned
+      quoteLibrary = mkPackageName "aihc-internal"
+      write package = do
+        let name = plannedPackageName package
+            identity = identityOf name
+            closure = Map.findWithDefault Set.empty name closures
+            dependencies = plannedPackageDependencies package
+            blank =
+              CorpusPackage
+                { corpusName = T.pack (unPackageName name),
+                  corpusVersion = versionOf name,
+                  corpusDependencies = map (T.pack . unPackageName) dependencies,
+                  corpusAbsent = map (T.pack . unPackageName) (plannedPackageAbsent package),
+                  corpusQuoteLibraryBelow = quoteLibrary `Set.member` closure && quoteLibrary `notElem` dependencies,
+                  corpusExposed = [],
+                  corpusReexports = Map.empty,
+                  corpusAliases = Map.empty,
+                  corpusModules = [],
+                  corpusProblems = []
+                }
+            broken problem = blank {corpusProblems = [CorpusProblem Nothing problem]}
+        case (Map.findWithDefault (Left "the package has no source") name sources, Map.findWithDefault (Left "the package has no source") name exposures) of
+          (Left problem, _) -> pure (broken problem)
+          (_, Left problem) -> pure (broken problem)
+          (Right source, Right exposure) -> do
+            includes <- filterM doesDirectoryExist (nub (concat [sourceIncludeDirs below | dependency <- dependencies <> Set.toList (closure Set.\\ Set.fromList dependencies), Just (Right below) <- [Map.lookup dependency sources]]))
+            let versions = dependencyVersionsFromManifests [(T.pack (unPackageName dependency), versionOf dependency) | dependency <- dependencies]
+                stamp = T.pack (show (corpusFormat, plannedPackageFlags package, plannedPackageSubLibraries package, map identityOf dependencies, sourceRoot source))
+                complete = blank {corpusExposed = exposureModules exposure, corpusReexports = exposureReexports exposure, corpusAliases = exposureAliases exposure}
+            result <- attempt (preparePackage config paths (name `Set.member` coreNames) stamp versions includes source identity)
+            pure $ case result of
+              Left problem -> broken problem
+              Right (modules, problems) -> complete {corpusModules = modules, corpusProblems = problems}
+  progress ("Preprocess " <> show (length planned) <> " packages")
+  prepared <- inParallel (2 * capabilities) planned write
+  let writeIndex packages = writeText (stateIndex paths) (T.concat (map renderCorpusPackage (filter hasContent packages)))
+      hasContent package = not (null (corpusModules package) && null (corpusProblems package) && null (corpusExposed package))
+  writeIndex prepared
+  when (prepareFlatten options) $ do
+    let constraints =
+          concat
+            [ (T.unpack (corpusName package) <> " ==" <> T.unpack (corpusVersion package))
+                : [T.unpack (corpusName package) <> (if value then " +" else " -") <> unFlagName flag | (flag, value) <- unFlagAssignment (plannedPackageFlags plan)]
+            | (plan, package) <- zip planned prepared,
+              plannedPackageName plan `Set.notMember` coreNames
+            ]
+        pending = [(plan, package) | (plan, package) <- zip planned prepared, any corpusModuleSplices (corpusModules package), plannedPackageName plan `Set.notMember` coreNames]
+    progress ("Flatten " <> show (length pending) <> " packages with splices")
+    flattened <- forM (zip [1 :: Int ..] pending) $ \(index, (plan, package)) -> do
+      written <- flattenPackage options paths constraints (T.unpack (corpusIdentity package))
+      progress ("  " <> show index <> "/" <> show (length pending) <> " " <> T.unpack (corpusIdentity package) <> ": " <> if written then "flat" else "failed")
+      if written then Just . (,) (plannedPackageName plan) <$> write plan else pure Nothing
+    let replaced = Map.fromList [entry | Just entry <- flattened]
+    writeIndex [Map.findWithDefault package (plannedPackageName plan) replaced | (plan, package) <- zip planned prepared]
+
+-- | The format of the prepared text. A change of the format prepares each
+-- package again.
+corpusFormat :: Int
+corpusFormat = 1
+
+progress :: String -> IO ()
+progress message = putStrLn message >> hFlush stdout
+
+-- | Run an action for each value, and at most the given number at once.
+inParallel :: Int -> [value] -> (value -> IO result) -> IO [result]
+inParallel limit values action = do
+  slots <- newQSem (max 1 limit)
+  forConcurrently values (bracket_ (waitQSem slots) (signalQSem slots) . action)
+
+-- | The result, or the message of the exception.
+attempt :: IO value -> IO (Either Text value)
+attempt action = do
+  result <- try action
+  case result of
+    Right value -> pure (Right value)
+    Left failure
+      | Just asynchronous <- fromException failure -> throwIO (asynchronous :: SomeAsyncException)
+      | otherwise -> Left <$> evaluate (force (oneLine (T.pack (displayException (failure :: SomeException)))))
+
+-- | The modules that a package exposes. The reexports come from the
+-- manifests of the dependencies, as in an install.
+packageExposure :: Text -> Source -> [(PackageName, Text, Exposure)] -> Either Text Exposure
+packageExposure identity source dependencies =
+  either (Left . T.pack) Right $ do
+    reexports <- packageReexports identity inputs (map installed dependencies)
+    aliases <- packageLocalReexports identity inputs reexports
+    pure (Exposure (nub (HackageCabal.collectLibraryExposedModulesIn (inputContext inputs) (inputDescription inputs) <> Map.keys reexports)) reexports aliases)
+  where
+    inputs = sourceInputs source
+    installed (name, version, exposure) =
+      let nameText = T.pack (unPackageName name)
+          unit = nameText <> "-" <> version
+       in InstalledPackage
+            { installedResult = InstallResult "" [] [],
+              installedName = nameText,
+              installedVersion = version,
+              installedIdentity = unit,
+              installedImmutable = True,
+              installedManifest =
+                PackageManifest
+                  { packageManifestName = nameText,
+                    packageManifestVersion = version,
+                    packageManifestIdentity = unit,
+                    packageManifestUnitId = unit,
+                    packageManifestDependencies = [],
+                    packageManifestModules = exposureModules exposure,
+                    packageManifestReexports = exposureReexports exposure,
+                    packageManifestCompiledModules = [],
+                    packageManifestFlags = [],
+                    packageManifestCxxStdLib = False,
+                    packageManifestLinkArguments = [],
+                    packageManifestIncludeDirs = [],
+                    packageManifestCabalFlags = Map.empty
+                  }
+            }
+
+-- | Write the text of the modules of a package. A package that did not
+-- change keeps its text. The sources of a core library can change, thus the
+-- preparation always writes them again.
+preparePackage :: ModuleCompileConfig -> StatePaths -> Bool -> Text -> DependencyVersions -> [FilePath] -> Source -> Text -> IO ([CorpusModule], [CorpusProblem])
+preparePackage config paths isCore stamp versions includes source identity = do
+  flat <- doesDirectoryExist flatRoot
+  let fullStamp = stamp <> if flat then " flat" else ""
+  current <- doesFileExist recordPath
+  recorded <- if current && not isCore then readText recordPath else pure ""
+  case T.breakOn "\n" recorded of
+    (found, _)
+      | found == "H\t" <> oneLineOf fullStamp -> do
+          packages <- readCorpus partPath
+          pure (concatMap corpusModules packages, concatMap corpusProblems packages)
+    _ -> do
+      exists <- doesDirectoryExist textRoot
+      when exists (removeDirectoryRecursive textRoot)
+      createDirectoryIfMissing True textRoot
+      (files, toolProblems) <- preprocess
+      results <- forM (zip [0 :: Int ..] files) (\(index, file) -> writeModule flat index file)
+      let modules = rights results
+          problems = toolProblems <> lefts results
+          part = CorpusPackage {corpusName = identity, corpusVersion = "", corpusDependencies = [], corpusAbsent = [], corpusQuoteLibraryBelow = False, corpusExposed = [], corpusReexports = Map.empty, corpusAliases = Map.empty, corpusModules = modules, corpusProblems = problems}
+      writeText partPath (renderCorpusPackage part)
+      writeText recordPath ("H\t" <> oneLineOf fullStamp <> "\n")
+      pure (modules, problems)
+  where
+    textRoot = stateText paths </> T.unpack identity
+    flatRoot = stateFlat paths </> T.unpack identity
+    workRoot = stateWork paths </> T.unpack identity
+    recordPath = textRoot </> "stamp"
+    partPath = textRoot </> "modules.tsv"
+    oneLineOf = T.unwords . T.words
+    root = sourceRoot source
+    cInfo = (sourceCInfo source) {HackageCabal.cCompileIncludeDirs = nub (HackageCabal.cCompileIncludeDirs (sourceCInfo source) <> includes)}
+    ownFiles = map (appendIncludeDirs includes) (sourceFiles source)
+
+    run = preprocessPackage config versions root workRoot [stateWork paths] (inputConfigureScript (sourceInputs source)) [] "" cInfo
+    -- One file can stop the preprocessors of the package. Then each file
+    -- runs on its own, and only the bad files are not in the corpus.
+    preprocess = do
+      together <- attempt (run ownFiles)
+      case together of
+        Right files -> pure (files, [])
+        Left _ -> do
+          results <- forM ownFiles $ \file -> either (Left . problemOf file) Right <$> attempt (run [file])
+          pure (concat (rights results), lefts results)
+
+    problemOf file = CorpusProblem (Just (moduleNameOfFile (HackageCabal.fileInfoName file)))
+
+    writeModule flat index file = do
+      result <- attempt $ do
+        parsed <- loadFile root file
+        splices <- evaluate (hasSplices parsed)
+        let flatFile = flatRoot </> replaceExtension (HackageCabal.fileInfoName file) "hs"
+        expanded <- if splices && flat then doesFileExist flatFile else pure False
+        final <-
+          if expanded
+            then
+              loadFile
+                flatRoot
+                file
+                  { HackageCabal.fileInfoPath = flatFile,
+                    HackageCabal.fileInfoPreprocessor = Nothing,
+                    -- CPP ran before, and the flat text needs no splice.
+                    HackageCabal.fileInfoExtensions = filter (`notElem` ["CPP", "TemplateHaskell", "QuasiQuotes"]) (HackageCabal.fileInfoExtensions file)
+                  }
+            else pure parsed
+        let textPath = textRoot </> show index <> ".hs"
+            bytes = TE.encodeUtf8 (parsedFileSource final)
+            extensions = parsedFileExtensions final
+        BS.writeFile textPath bytes
+        boot <- bootFileInfo root file
+        bootText <- forM boot $ \bootFile -> do
+          parsedBoot <- loadFile root bootFile
+          let bootPath = textPath <> "-boot"
+          writeText bootPath (parsedFileSource parsedBoot)
+          pure (bootPath, parsedFileExtensions parsedBoot)
+        evaluate . force' $
+          CorpusModule
+            { -- A copy does not keep the full text in memory.
+              corpusModuleName = T.copy (fromMaybe "Main" (parsedFileModuleName final)),
+              corpusModuleFile = HackageCabal.fileInfoName file,
+              corpusModuleText = textPath,
+              corpusModuleBoot = bootText,
+              corpusModuleBytes = BS.length bytes,
+              corpusModuleTokens = countSourceTokens extensions (parsedFileSource final),
+              corpusModuleExtensions = extensions,
+              corpusModuleSplices = splices && not expanded,
+              corpusModuleQuotes = hasQuotes final
+            }
+      pure (either (Left . problemOf file) Right result)
+    -- The record keeps the parse tree until its fields have their values.
+    force' modu = T.length (corpusModuleName modu) `seq` length (corpusModuleExtensions modu) `seq` maybe 0 (length . snd) (corpusModuleBoot modu) `seq` modu
+
+    loadFile directory file = do
+      parsed <- parseInterfaceFile (compileHeaderDirectory config) directory versions file
+      let problems = filter (not . isCppWarning) (parsedFileCppDiagnostics parsed)
+      unless (null problems) (ioError (userError ("CPP failed: " <> concatMap renderHumanDiagnostic (take 1 problems))))
+      pure parsed
+
+    hasSplices parsed = any (`elem` parsedFileExtensions parsed) [TemplateHaskell, QuasiQuotes] && not (null (moduleSplices (parsedFileModule parsed)))
+    hasQuotes parsed = any (`elem` parsedFileExtensions parsed) [TemplateHaskell, TemplateHaskellQuotes] && (moduleHasQuote (parsedFileModule parsed) || moduleHasTypedSplice (parsedFileModule parsed))
+
+-- | The name of the module of a source file, from its path: the longest end
+-- of the path whose parts all start with a capital letter.
+moduleNameOfFile :: FilePath -> Text
+moduleNameOfFile path =
+  T.intercalate "." (map T.pack (reverse (takeWhile capital (reverse (splitDirectories (dropExtension path))))))
+  where
+    capital part = any isUpper (take 1 part)
+
+-- | Run @aihc flatten@ for a package. The result is whether the flat
+-- package is there. A package that failed before is not tried again.
+flattenPackage :: PrepareOptions -> StatePaths -> [String] -> String -> IO Bool
+flattenPackage options paths constraints identity = do
+  createDirectoryIfMissing True (takeDirectory logPath)
+  done <- doesDirectoryExist output
+  failedBefore <- doesFileExist failedPath
+  if
+    | done -> pure True
+    | failedBefore && not (prepareRetry options) -> pure False
+    | otherwise -> do
+        partial <- doesDirectoryExist partialOutput
+        when partial (removeDirectoryRecursive partialOutput)
+        when failedBefore (removeFile failedPath)
+        code <- withFile logPath WriteMode $ \logHandle -> do
+          (_, _, _, process) <-
+            createProcess
+              (proc (prepareCompiler options) (["flatten", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "-o", partialOutput, identity] <> concat [["--constraint", constraint] | constraint <- constraints]))
+                { cwd = Just (stateWork paths),
+                  std_in = NoStream,
+                  std_out = UseHandle logHandle,
+                  std_err = UseHandle logHandle,
+                  create_group = True
+                }
+          group <- getPid process
+          finished <- timeout (prepareFlattenSeconds options * 1000000) (waitForProcess process)
+          when (isNothing finished) $ do
+            forM_ group (signalProcessGroup sigKILL)
+            void (waitForProcess process)
+          pure finished
+        written <- doesDirectoryExist partialOutput
+        if code == Just ExitSuccess && written
+          then True <$ renameDirectory partialOutput output
+          else False <$ writeText failedPath (if isJust code then "failed\n" else "timeout\n")
+  where
+    output = stateFlat paths </> identity
+    partialOutput = stateFlat paths </> ".partial"
+    logPath = stateFlat paths </> "logs" </> takeFileName identity <> ".log"
+    failedPath = stateFlat paths </> "logs" </> takeFileName identity <> ".failed"

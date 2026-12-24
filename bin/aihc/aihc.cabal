@@ -601,8 +601,9 @@ library hackage-fetch
 -- The http library gives the aihc tools one small HTTP client interface.
 -- Native targets use http-client with TLS.
 -- The wasm32-wasip3 target uses wasi:http through the aihc runtime.
--- It is private, because only the components of this package use it.
+-- It is public, because the aihc-dev package uses it.
 library http
+  visibility: public
   exposed-modules:
     Aihc.Http
 

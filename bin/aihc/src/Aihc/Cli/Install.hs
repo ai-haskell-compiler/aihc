@@ -67,35 +67,63 @@ module Aihc.Cli.Install
     -- The pieces of the pipeline that @aihc-dev frontend@ drives one phase
     -- at a time, over every unit of a package, to time each phase on its
     -- own. An install interleaves them per unit in one task graph.
+    -- 'Aihc.Dev.Stackage' also uses them. It writes the interfaces of each
+    -- package to disk, as an install does.
+    ByModule,
     InstanceProvider,
     PackageInputs (..),
     SourceBoot (..),
     SourceModule (..),
     SourceUnit (..),
+    UnitFacts (..),
     UnitId (..),
     addReferencedFacts,
+    aliasedExports,
+    appendIncludeDirs,
+    builtinFunctionModules,
     builtinFunctionScope,
+    completeInstanceFacts,
     configMergeCheck,
     configurePackage,
+    countSourceTokens,
     excerptSourceLoader,
+    externalIncludeDirs,
+    externalResolvedFacts,
+    externalTypedFacts,
+    importedModuleReaches,
+    installPackageHeaders,
     interfaceInstanceProviders,
+    isPrivateValue,
     moduleTypeInterface,
+    ownModules,
+    packageHeaderDirectory,
+    packageLocalReexports,
     packagePrimIdentity,
+    packageReexports,
     parseSource,
+    preparePackageUnit,
+    renderTypeErrorKind,
     preprocessPackage,
     primKinds,
     readPackageInputs,
     renderFrontendFailure,
     runConfigureScript,
     selectInstanceProviders,
+    sourceDependencies,
     sourceDependencyNames,
+    sourceLocalDependencyNames,
     sourceModuleUnits,
+    sourceModuleUnitsWithReexports,
     takePackageModuleUnits,
     takeUnitBootUnits,
     typeLiteralKindTyCons,
     typeLiteralSupportTerms,
+    unitFactsPath,
     unitLabel,
+    unitUniqueBase,
     wiredInterfaceModules,
+    writeArtifact,
+    writeTypeArtifact,
   )
 where
 
@@ -5147,35 +5175,41 @@ readDependencyResults select runtimes =
 -- | Add the local module aliases of the package to the exports. The
 -- identities of the entities do not change. See 'packageLocalReexports'.
 localReexportExports :: PackageTaskContext -> ModuleExports -> ModuleExports
-localReexportExports context exports
-  | Map.null (taskLocalReexports context) = exports
+localReexportExports context = aliasedExports (taskResolvePackage context) (taskLocalReexports context)
+
+-- | Add the module aliases of a package to the exports. The map goes from
+-- the alias to its original module of the package.
+aliasedExports :: Package -> Map.Map Text Text -> ModuleExports -> ModuleExports
+aliasedExports package aliases exports
+  | Map.null aliases = exports
   | otherwise =
-      moduleExportsWithOrigins [(ModuleKey package name, (packageId package, original)) | (name, original) <- Map.toList (taskLocalReexports context)] $
+      moduleExportsWithOrigins [(ModuleKey package name, (packageId package, original)) | (name, original) <- Map.toList aliases] $
         moduleExportsFromList
           [ (ModuleKey package name, scope)
-          | (name, original) <- Map.toList (taskLocalReexports context),
+          | (name, original) <- Map.toList aliases,
             Just scope <- [lookupModuleExport (ModuleKey package original) exports]
           ]
           <> exports
-  where
-    package = taskResolvePackage context
 
 -- | Add the local module aliases of the package to the facts of each
 -- module. See 'packageLocalReexports'.
 localReexportFacts :: PackageTaskContext -> ByModule value -> ByModule value
-localReexportFacts context facts
-  | Map.null (taskLocalReexports context) = facts
+localReexportFacts context = aliasedFacts (taskResolvePackage context) (taskLocalReexports context)
+
+-- | Add the module aliases of a package to the facts of each module, as
+-- 'aliasedExports' does for the exports.
+aliasedFacts :: Package -> Map.Map Text Text -> ByModule value -> ByModule value
+aliasedFacts package aliases facts
+  | Map.null aliases = facts
   | otherwise =
       byModuleUnions
         [ byModuleFromList
             [ (ModuleKey package name, value)
-            | (name, original) <- Map.toList (taskLocalReexports context),
+            | (name, original) <- Map.toList aliases,
               Just value <- [lookup package (byModuleLookupName original facts)]
             ],
           facts
         ]
-  where
-    package = taskResolvePackage context
 
 -- | The stamp input of the local module aliases of the package. A package
 -- with no aliases has no input, thus its stamps do not change.
@@ -5188,11 +5222,15 @@ localReexportInputs context =
 prepareInstallUnit :: PackageTaskContext -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
 prepareInstallUnit context available boots modules =
   -- Only a unit that keeps its warnings finds the resolver warnings.
-  (if taskWarnings context then withResolveWarnings else id) prepared
-  where
-    prepared
-      | Map.null (taskLocalReexports context) = prepareUnitWithBoots available boots modules
-      | otherwise = prepareUnitWithAliases (localReexportExports context) available boots modules
+  (if taskWarnings context then withResolveWarnings else id) $
+    preparePackageUnit (taskResolvePackage context) (taskLocalReexports context) available boots modules
+
+-- | Prepare a unit of a package that has the given module aliases. See
+-- 'aliasedExports'.
+preparePackageUnit :: Package -> Map.Map Text Text -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
+preparePackageUnit package aliases available boots modules
+  | Map.null aliases = prepareUnitWithBoots available boots modules
+  | otherwise = prepareUnitWithAliases (aliasedExports package aliases) available boots modules
 
 -- | The builtins of a prepared unit of the package.
 installBuiltins :: PackageTaskContext -> PreparedUnit -> Builtins
@@ -5842,7 +5880,7 @@ unitImportedTypes context runtimes unit = do
   externalTyped <- externalTypedFacts provider resolvePackage unitNames dependencies
   dependencyFacts <- mapM typeUnitFacts dependencyResults
   (importedInstanceInterface, _) <- importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped
-  let reaches = importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped
+  let reaches = importedModuleReaches (taskLocalReexports context) resolvePackage unitNames dependencies dependencyFacts externalTyped
   -- A splice needs one interface, so this merges the facts of each module
   -- that the unit can refer to.
   pure $
@@ -5869,14 +5907,10 @@ unitImportedTypes context runtimes unit = do
 -- interfaces is sufficient. If one of them reused its artifacts, the merge
 -- takes the own facts of each unit below.
 importedInstanceFacts :: ModuleProvider -> Map.Map UnitId UnitRuntime -> Package -> SourceUnit -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (TcInterface, Set.Set InstanceProvider)
-importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped =
-  case mapM unitFactsInstanceInterface topFacts of
-    Just complete -> do
-      external <-
-        if any (Set.isSubsetOf externalProviders . unitFactsInstanceProviders) topFacts
-          then pure []
-          else pure <$> providerInstanceFacts provider externalProviders
-      pure (mergeTcInterfaces TrustMergedFacts (external <> complete), providers)
+importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped = do
+  found <- completeInstanceFacts provider topFacts externalTyped
+  case found of
+    Just complete -> pure (complete, providers)
     Nothing -> do
       external <- providerInstanceFacts provider (Set.difference providers belowModules)
       below <- readDependencyResults runtimeTypeResult runtimes unitsBelow
@@ -5895,12 +5929,26 @@ importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts exte
     belowDependencies = IntSet.unions [sourceUnitBelow (runtimeUnit (lookupRuntime runtimes dependency)) | dependency <- sourceUnitDependencies unit]
     topFacts = [facts | (UnitId dependency, facts) <- zip (sourceUnitDependencies unit) dependencyFacts, not (dependency `IntSet.member` belowDependencies)]
 
+-- | The instance facts that a unit sees, when each unit that it imports has
+-- its complete instance facts. The units are the highest units below the
+-- unit: a unit that is also below a different unit of the list adds no facts.
+completeInstanceFacts :: ModuleProvider -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (Maybe TcInterface)
+completeInstanceFacts provider topFacts externalTyped =
+  forM (mapM unitFactsInstanceInterface topFacts) $ \complete -> do
+    external <-
+      if any (Set.isSubsetOf externalProviders . unitFactsInstanceProviders) topFacts
+        then pure []
+        else pure <$> providerInstanceFacts provider externalProviders
+    pure (mergeTcInterfaces TrustMergedFacts (external <> complete))
+  where
+    externalProviders = Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped]
+
 -- | The reach of each module that the modules of a unit import. Every
 -- package that holds an imported module contributes its module: the keys
 -- of the facts carry the package, so the modules of two packages with one
 -- name do not collide.
-importedModuleReaches :: PackageTaskContext -> Package -> [Text] -> [(Maybe Text, Text)] -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> [ModuleReach]
-importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped =
+importedModuleReaches :: Map.Map Text Text -> Package -> [Text] -> [(Maybe Text, Text)] -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> [ModuleReach]
+importedModuleReaches aliases resolvePackage unitNames dependencies dependencyFacts externalTyped =
   Map.elems
     ( Map.fromList
         [ ((package, name), reach)
@@ -5911,7 +5959,7 @@ importedModuleReaches context resolvePackage unitNames dependencies dependencyFa
     )
   where
     dependencyReach = byModuleFromList [(key, typedModuleReach facts) | (key, facts) <- externalTyped]
-    availableReach = localReexportFacts context (byModuleUnions (map unitFactsReach dependencyFacts ++ [dependencyReach]))
+    availableReach = aliasedFacts resolvePackage aliases (byModuleUnions (map unitFactsReach dependencyFacts ++ [dependencyReach]))
 
 -- | The exports and scope digests of a unit whose resolve artifacts were
 -- built from the same inputs, if the artifacts are the ones the stamp
@@ -6105,7 +6153,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             -- of a splice names. The facts of the unit can refer to the facts of
             -- these modules and of the modules below them.
             importedReaches =
-              importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped
+              importedModuleReaches (taskLocalReexports context) resolvePackage unitNames dependencies dependencyFacts externalTyped
                 <> map (typedModuleReach . snd) exactTyped
             importedModules = foldl' (\modules (origin, private) -> Map.adjust (withPrivateValues private) origin modules) (reachModules importedReaches) exactPrivate
             withPrivateValues private facts =
