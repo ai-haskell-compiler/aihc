@@ -1,0 +1,18 @@
+extensions: [GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, InstanceSigs, TypeOperators]
+modules:
+- |
+  {-# LANGUAGE GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, InstanceSigs, TypeOperators #-}
+  module Test where
+  import GHC.Types (Type)
+  class Semigroupoid c where
+    o :: c j k1 -> c i j -> c i k1
+  type Cat i = i -> i -> Type
+  type Nat :: Cat s -> Cat t -> Cat (s -> t)
+  newtype Nat source target f g where
+    Nat :: (forall x. target (f x) (g x)) -> Nat source target f g
+  instance (Semigroupoid c1, Semigroupoid c2) => Semigroupoid (Nat c1 c2) where
+    o :: Nat c1 c2 j k1 -> Nat c1 c2 i j -> Nat c1 c2 i k1
+    Nat c1 `o` Nat c2 = Nat (c1 `o` c2)
+typechecks: [true]
+status: pass
+reason: The instance head and its method signature use one kind for the objects of a functor category.

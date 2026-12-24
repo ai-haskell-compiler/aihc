@@ -258,6 +258,104 @@ ready:
   tailcall @aihc_lir_continue_p(%hp, %sp, %base, %continuation, %current)
 }
 
+; Evaluate an object that is not a value, for a caller that pushed the frame
+; %frame last. Thus the frame is at the top of the stack, it is in the chunk
+; of the stack limit, and it is not a forward frame.
+;
+; The helper follows indirections and evaluated thunks. If the target is a
+; value, control goes directly to the code of the frame, and the entry pops
+; the frame. A thunk that no thread claimed gets its update frame here, if
+; the frame fits in the chunk. Each other state goes to @aihc_lir_eval.
+;
+; The two paths are safepoints, as the entry of @aihc_lir_eval is: they go to
+; @aihc_lir_eval when the heap pointer is above the heap limit. A loop that
+; allocates nothing and reads a value through an indirection has no other
+; safepoint. Without the check, an asynchronous exception or a pause of
+; another capability waits for the end of the loop.
+export func @aihc_lir_eval_pushed(%hp: ptr, %sp: ptr, %base: ptr, %value: ptr, %frame: ptr) {
+entry:
+  jump check(%value)
+
+check(%current: ptr):
+  %header_word = call @aihc_object_header_word_dependent(%current)
+  %tag = and i64 %header_word, @AIHC_HEADER_TAG_MASK
+  %untagged = eq i64 %tag, 0
+  br %untagged, inspect, tagged
+
+inspect:
+  %header = call @aihc_info_table_of_header(%header_word)
+  %kind = call @aihc_info_kind(%header)
+  switch i64 %kind {
+    @AIHC_OBJECT_THUNK -> thunk
+    @AIHC_OBJECT_INDIRECTION -> indirection
+    default -> other(%current)
+  }
+
+thunk:
+  %pushed_sp = ptr.add %sp, @AIHC_UPDATE_FRAME_BYTES
+  %sp_limit = call @aihc_stack_limit(%base)
+  %update_fits = le.u ptr %pushed_sp, %sp_limit
+  br %update_fits, thunk_heap, other(%current)
+
+thunk_heap:
+  %hp_limit = call @aihc_heap_limit(%base)
+  %heap_fits = le.u ptr %hp, %hp_limit
+  br %heap_fits, push, other(%current)
+
+push:
+  %update_info_word = ptr.to_int @aihc_lir_cps_update_info
+  store i64 %update_info_word, [%sp] align 8
+  %frame_word = ptr.to_int %frame
+  store i64 %frame_word, [%sp + 8] align 8
+  %thunk_word = ptr.to_int %current
+  store i64 %thunk_word, [%sp + 16] align 8
+  %entry = call @aihc_info_entry(%header)
+  tailcall.indirect %entry(%hp, %pushed_sp, %base, %current, %sp) : (ptr, ptr, ptr, ptr, ptr)
+
+indirection:
+  %next = call @aihc_indirection_target(%current)
+  jump target(%next)
+
+; The states of a thunk and the fence are as in @aihc_lir_eval.
+tagged:
+  %claiming = eq i64 %tag, @AIHC_HEADER_TAG_MASK
+  br %claiming, other(%current), owned
+
+owned:
+  fence acquire
+  %word = call @aihc_thunk_field_zero(%current)
+  %word_header_word = call @aihc_object_header_word_dependent(%word)
+  %word_header = call @aihc_info_table_of_header(%word_header_word)
+  %word_kind = call @aihc_info_kind(%word_header)
+  switch i64 %word_kind {
+    @AIHC_OBJECT_THREAD -> other(%current)
+    @AIHC_OBJECT_BLACKHOLE_QUEUE -> other(%current)
+    default -> target(%word)
+  }
+
+; The header word of the target can have the two low bits of a thunk. The
+; load then reads a different byte of the thunk table, which is not zero.
+target(%object: ptr):
+  %object_header_word = call @aihc_object_header_word_dependent(%object)
+  %object_header = ptr.from_int %object_header_word
+  %needs_eval = load.invariant i8 [%object_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
+  %ready = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_NONE
+  br %ready, value_heap, check(%object)
+
+value_heap:
+  %value_hp_limit = call @aihc_heap_limit(%base)
+  %value_heap_fits = le.u ptr %hp, %value_hp_limit
+  br %value_heap_fits, enter, other(%object)
+
+enter:
+  %frame_header = call @aihc_info_table(%frame)
+  %frame_entry = call @aihc_info_entry(%frame_header)
+  tailcall.indirect %frame_entry(%hp, %frame, %base, %frame, %object) : (ptr, ptr, ptr, ptr, ptr)
+
+cold other(%slow: ptr):
+  tailcall @aihc_lir_eval(%hp, %sp, %base, %slow, %frame)
+}
+
 ; Evaluate a value whose thunk, if it has one, no other evaluation reaches.
 ; The compiler proved this, and it proved that the thunk gives a value in
 ; weak-head normal form. Thus the thunk gets no update frame, no

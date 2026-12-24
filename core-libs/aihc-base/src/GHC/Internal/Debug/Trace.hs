@@ -22,8 +22,8 @@ module GHC.Internal.Debug.Trace
   )
 where
 
+import GHC.Internal.Base (Applicative (..), Monad (..), String, seq, (.), (/=))
 import GHC.Internal.Control.Monad (when)
-import Data.Int (Int64)
 import GHC.Internal.Foreign.C.String (CString)
 import GHC.Internal.Foreign.C.String.Encoding (withCStringLen)
 import GHC.Internal.IO (IO)
@@ -31,7 +31,7 @@ import GHC.Internal.IO.Encoding.UTF8 (utf8)
 import GHC.Internal.IO.Handle.Text (hPutStrLn)
 import GHC.Internal.IO.StdHandles (stderr)
 import GHC.Internal.IO.Unsafe (unsafeDupablePerformIO, unsafePerformIO)
-import GHC.Internal.Base (Applicative (..), Monad (..), String, seq, (.), (/=))
+import GHC.Internal.Int (Int64)
 import GHC.Internal.Real (fromIntegral)
 import GHC.Internal.Show (Show (..))
 

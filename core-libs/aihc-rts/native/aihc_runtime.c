@@ -2700,7 +2700,8 @@ typedef enum {
 static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
                                              AihcValue *object,
                                              AihcValue *value,
-                                             AihcWakeMode mode);
+                                             AihcWakeMode mode,
+                                             AihcValue **exception);
 
 /* Record the wait of a thread, so an asynchronous exception can cancel it.
    The caller holds the object lock. A thread record is in gen2, so the
@@ -4596,18 +4597,22 @@ AihcValue *aihc_update(AihcCapability *capability, AihcValue *object,
    thunk to its value, as it follows an indirection. */
 AihcValue *aihc_update_blackhole(AihcCapability *capability, AihcValue *object,
                                  AihcValue *value) {
-  return aihc_update_blackhole_mode(capability, object, value, AIHC_WAKE_VALUE);
+  return aihc_update_blackhole_mode(capability, object, value, AIHC_WAKE_VALUE,
+                                    NULL);
 }
 
 /* The update of a thunk. The waiters of its queue get the value, or with
    AIHC_WAKE_EVAL, they evaluate the thunk again. A frozen evaluation uses
    that mode: the value is an AP_STACK thunk, not a value in weak head
    normal form. With AIHC_WAKE_RAISE, the value is a frozen raise, and the
-   waiters get its exception, as an evaluation of the thunk gives it. */
+   waiters get its exception, as an evaluation of the thunk gives it. The
+   update then gives that exception to the caller too, because a promotion
+   can move it. */
 static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
                                              AihcValue *object,
                                              AihcValue *value,
-                                             AihcWakeMode mode) {
+                                             AihcWakeMode mode,
+                                             AihcValue **exception) {
   if (object == NULL || value == NULL) {
     aihc_fail("attempted to update with null");
   }
@@ -4660,6 +4665,15 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
      variable, so the barrier shades them. */
   aihc_count_escape(capability, object, (AihcSlot)(uintptr_t)value);
   value = (AihcValue *)(uintptr_t)stored;
+  if (mode == AIHC_WAKE_RAISE) {
+    /* Field two of a frozen raise is its exception. The read comes before
+       the stores below: after them, another capability can enter the frozen
+       raise, and that entry clears its fields. The object lock does not
+       prevent this, because the entry takes no lock. The rest of this
+       update has no safepoint, so no collection can move or free the
+       exception before the caller gets it. */
+    *exception = (AihcValue *)(uintptr_t)aihc_value_fields_const(value)[2];
+  }
   aihc_write_barrier_update(capability, object);
   /* A thunk that no pause claimed has no waiters, so the update needs no
      lock. The swap of the header publishes the value. A claim that comes
@@ -4713,8 +4727,7 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
     if (mode == AIHC_WAKE_EVAL) {
       wake = (AihcSlot)(uintptr_t)object;
     } else if (mode == AIHC_WAKE_RAISE) {
-      /* The value is a frozen raise. Field two is its exception. */
-      wake = aihc_value_fields_const(value)[2];
+      wake = (AihcSlot)(uintptr_t)*exception;
     }
     aihc_wake_queue(capability, queue, wake, mode);
   }
@@ -5792,8 +5805,8 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
       for (;;) {
         AihcValue *thunk =
             (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1];
-        if (aihc_update_blackhole_mode(capability, thunk, ap, AIHC_WAKE_EVAL) !=
-            NULL) {
+        if (aihc_update_blackhole_mode(capability, thunk, ap, AIHC_WAKE_EVAL,
+                                       NULL) != NULL) {
           break;
         }
         /* The copies of the frames above the update frame are in the
@@ -5841,8 +5854,11 @@ const AihcResume *aihc_ap_stack_enter(AihcCapability *capability, AihcValue *ap,
      does with an AP_STACK under evaluation. Otherwise the copies of the
      frames keep what they named alive while the work runs: a list that
      the work consumes, for example. Another evaluation of the thunk waits
-     for this one, so it does not read the cleared fields. */
+     for this one, so it does not read the cleared fields. The claim leaves
+     a thunk that another capability claims now, and field zero names no owner
+     until that claim ends. */
   aihc_thunk_claim(ap, thread);
+  (void)aihc_thunk_settled_header(ap);
   AihcBlackholeQueue *queue = NULL;
   if (aihc_thunk_owner(ap, &queue) != thread) {
     aihc_suspend_eval(thread, ap, continuation);
@@ -5943,14 +5959,10 @@ static AihcValue *aihc_update_with_raise(AihcCapability *capability,
   for (;;) {
     AihcValue *thunk =
         (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1];
-    AihcValue *stored =
-        aihc_update_blackhole_mode(capability, thunk, ap, AIHC_WAKE_RAISE);
-    if (stored != NULL) {
-      /* An escape promotes the AP_STACK thunk and the exception that it
-         names. The raise continues with the promoted exception. */
-      if (stored != ap) {
-        exception = (AihcValue *)(uintptr_t)aihc_value_fields_const(stored)[2];
-      }
+    /* An escape promotes the AP_STACK thunk and the exception that it
+       names. The raise continues with the promoted exception. */
+    if (aihc_update_blackhole_mode(capability, thunk, ap, AIHC_WAKE_RAISE,
+                                   &exception) != NULL) {
       return exception;
     }
     roots[0] = (AihcSlot)(uintptr_t)ap;

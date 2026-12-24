@@ -32,7 +32,7 @@ The test reads the capability from the stack chunk, then reads its nursery base 
 It uses an exclusive or with the aligned base and an unsigned size compare.
 The C runtime uses the same test.
 The runtime has no global nursery bounds.
-Gen1 uses the `-B` count rule. With several capabilities, it also has a byte maximum.
+Gen1 uses the `-B` count rule and has no byte maximum by default.
 Each capability has its own gen1 blocks and its own count of collections. The machine keeps gen2.
 Thread records are in gen2 from the fork and never move.
 Their resumption and transaction fields are roots of the capability, so a store into them takes no barrier.
@@ -67,7 +67,8 @@ Only the collector fuzz driver uses more than one capability.
 An immutable original stays as it is, and an unclaimed thunk becomes an indirection to its copy.
 A value that reaches a mutable object or a claimed thunk runs an escape collection.
 The escape collection is a local collection that moves the young graph of that value into gen2 first.
-It keeps the other survivors local, and it copies gen1 only when the graph reaches gen1.
+It keeps the other survivors local.
+It copies gen1 when the graph reaches gen1, or when a usual collection copies gen1.
 When the graph reaches a blackhole queue, the collection moves every young survivor into gen2, because the global queues of a thread must come before its young queues.
 `unsafeFreezeByteArray#` gives a byte array a frozen info table, and `unsafeThawByteArray#` gives back the mutable one.
 A promotion copies a frozen byte array, because no thread writes it. A mutable byte array still runs the collection.
@@ -82,6 +83,7 @@ When the promotion needs a collection, the store site spills its roots, collects
 A store safepoint ends a heap reservation, because the collection resets the nursery.
 A put into a global `MVar` promotes its value, and `tryPutMVar#`, `makeStableName#`, and the boxed-array copies give a sentinel that makes the caller collect at its store safepoint.
 A waiter or a blackhole queue of a global object is allocated in gen2, and a name record of a stable name is always global.
+A weak object is global with several capabilities, and `aihcWeakNew#` also gives a sentinel. The escape collection then moves only the young graph of the key, the value, and the finalizers.
 Transactions are optimistic: a transaction logs its reads and its writes, and a read sees the newest write of the transaction.
 The commit checks that each read still holds, promotes each written value of a global variable, and then applies the writes.
 A commit whose reads no longer hold makes `atomically` run the transaction again, and so does an abort with such a read.
@@ -191,9 +193,9 @@ A growth of the nursery arena and every bridge collection also stop the other ca
 With several capabilities, gen2 is global, so a survivor that ages into gen2 makes each later store into it an escape.
 A lazy list whose producer ages into gen2 then promotes each new cell.
 Thus a local collection keeps its survivors in gen1, and it copies gen1 when gen1 has doubled since the last copy.
-When gen1 is at its byte maximum, the collection also moves the old objects of gen1 into gen2. Refer to "Gen1".
+An optional byte maximum of gen1 also moves its old objects into gen2. It is off by default. Refer to "Gen1".
 The referents of a frame also stay local, and the chunk takes the youngest generation that its frames name.
-Only an escape, a push, a gen1 at its byte maximum, and a bridge collection move objects into gen2.
+Only an escape, a push, and a bridge collection move objects into gen2. The optional byte maximum does this too.
 With several capabilities, a bridge collection moves every young survivor into gen2.
 It copies gen1 too, also when it is a minor collection.
 Otherwise a nursery survivor that it moves into gen2 could name a gen1 object of another capability.
@@ -267,7 +269,7 @@ WASM keeps one capability until WASI supports the required thread operations.
 | Execution model | Capabilities with a shared heap. One worker holds one capability. | Same |
 | Capability pointer | The context parameter `%base`. The two limits are fields of the capability. | `BaseReg` is a pinned register. |
 | Nursery | One arena with one sub-range of `-A` bytes for each capability. A capability fills its own sub-range in 32 KiB blocks, in the same order in every round. | One nursery for each capability, optional `-n` chunks. |
-| Gen1 | Local blocks of each capability. A survivor stays for `-B` collections, one by default. A byte maximum with several capabilities. | Gen0 to-space, emptied at every collection. |
+| Gen1 | Local blocks of each capability. A survivor stays for `-B` collections, one by default. No byte maximum by default. | Gen0 to-space, emptied at every collection. |
 | Write barrier | The fast path tests whether the object is in the sub-range of this capability. The test uses the aligned nursery base and size from the capability. | A generation test through the block descriptor. |
 | Safepoints for GC | The block refill, the write barrier cold path, the scheduler calls, and idle capabilities. | `HpLim` in memory. A remote store forces the next heap check to fail. |
 | Context switch | At a thunk evaluation, a replay reservation, scheduler calls, and `yield#`. A ticker sets a flag and stores zero to the heap limit. | At every heap check, through `HpLim`. |
@@ -923,15 +925,20 @@ of its nursery. A survivor stays in gen1 for `-B` collections of its
 capability, and the `-B`-th collection copies the whole gen1 of the
 capability into gen2. The default is one: every collection copies gen1
 into gen2, and gen1 holds the survivors of the last collection and nothing
-else. With one capability, gen1 has no byte maximum.
+else. Gen1 has no byte maximum by default.
 
-**The byte maximum with several capabilities.** The first parallel version
-keeps the survivors of a local collection in gen1, because gen2 is global.
-Without a maximum, a thread with much live data keeps all of it in gen1.
-Then each copy of gen1 copies all of it in one pause, and it needs the
+**The optional byte maximum with several capabilities.** The first parallel
+version keeps the survivors of a local collection in gen1, because gen2 is
+global. Without a maximum, a thread with much live data keeps all of it in
+gen1. Then each copy of gen1 copies all of it in one pause, and it needs the
 memory two times. Gen2 does not get to its limit, so no cycle frees the dead
-global objects. Thus gen1 has a maximum of 128 MiB for each capability, or
-two times a larger nursery.
+global objects.
+
+A maximum prevents this, but it has a cost. It moves objects that die soon
+into gen2, and gen2 keeps them until the end of the next cycle. With a
+maximum of 128 MiB, some programs needed more memory and had more escapes.
+Thus the default is no maximum: `AIHC_GEN1_MAXIMUM_BYTES` in
+`aihc_runtime.h`. Only the collector fuzz driver sets one.
 
 A local collection of a gen1 at its maximum records each live object that
 was in gen1 before. These are the old objects. If gen1 is then still above
@@ -1573,6 +1580,9 @@ The transitions are:
   update wakes the waiters with `Raise exception continuation`. An
   asynchronous exception updates it with an `AP_STACK` thunk of the frozen
   frames, and the update wakes the waiters with `Eval thunk continuation`.
+  Another thread can enter the frozen raise or the `AP_STACK` thunk after
+  the update, and the entry clears its fields. Thus the update reads the
+  exception before it stores the thunk.
   For a thunk in the state Thunk, nothing is written. For a thunk that a
   duplicate evaluated, nothing is written either. Field zero keeps a stale
   owner, which no reader loads while bit zero is clear and the next claim

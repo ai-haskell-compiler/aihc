@@ -21,7 +21,7 @@ import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinC
 import Language.Haskell.TH
 import Hidden (hiddenValue)
 import Groups (groupAnswer, made, madeName)
-import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Kinded, Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile)
+import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Kinded, Linked (..), Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -700,6 +700,24 @@ main = do
                      InstanceD _ _ _ items -> concatMap form items
                      _ -> []
                lift (unwords (concatMap form decls)))
+  -- The binding of a method with no argument has the name of the signature
+  -- of the method. The library singletons-th looks for that signature.
+  putStrLn $(do
+               decls <-
+                 [d|
+                   class QuotedJoin a where
+                     quotedJoin :: a -> a -> a
+                     quotedJoin = const
+
+                   instance QuotedJoin Bool where
+                     quotedJoin = (&&)
+                   |]
+               let methods decl = case decl of
+                     ClassD _ _ _ _ items -> items
+                     InstanceD _ _ _ items -> items
+                     _ -> []
+                   bound = [name | ValD (VarP name) _ _ <- concatMap methods decls]
+               lift ("methods " <> unwords (map show bound)))
   -- The reify of a class gives each method signature with no class
   -- variables and no class constraint, as GHC does. The deriveVia of
   -- deriving-compat uses these signatures in instances. The reify of a
@@ -721,6 +739,15 @@ main = do
   putStrLn $(do
                ClassI (ClassD _ _ [KindedTV classVariable _ _] _ declarations) _ <- reify ''Keeper
                lift (show [(nameBase family, map (\(KindedTV variable _ _) -> variable == classVariable) familyBinders) | OpenTypeFamilyD (TypeFamilyHead family familyBinders _ _) <- declarations]))
+  -- The kinds of an associated family have the name of the class variable,
+  -- in the reify of the class and in the reify of the family. The
+  -- instances of singletons-th substitute for this name.
+  putStrLn $(do
+               ClassI (ClassD _ _ [KindedTV classVariable _ _] _ [OpenTypeFamilyD inClass]) _ <- reify ''Linked
+               FamilyI (OpenTypeFamilyD alone) _ <- reify ''Link
+               let kindsOf (TypeFamilyHead _ binders (KindSig result) _) = result : [kind | KindedTV _ _ kind <- binders]
+                   kindsOf _ = []
+               lift (show (map (map (== VarT classVariable) . kindsOf) [inClass, alone])))
   -- A quote gives kinds as GHC does: a result kind with a star, a
   -- parameter with a kind, an invisible parameter, a visible forall, a
   -- binder with a kind, and a type application.

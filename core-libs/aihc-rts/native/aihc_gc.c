@@ -424,6 +424,10 @@ static AihcHostBuffer *aihc_host_buffer_next(AihcHostBuffer *buffer) {
   return next;
 }
 
+/* The largest count of values of one promotion: the key, the value, and the
+   finalizers of a weak object. */
+#define AIHC_ESCAPE_VALUES 4
+
 /* The work of one collection. Each capability has its own, so local
    collections on several capabilities trace at the same time. */
 typedef struct AihcGcWork {
@@ -436,11 +440,13 @@ typedef struct AihcGcWork {
      scanned. Gen2 has no Cheney cursor, because its slots are not in
      allocation order. */
   AihcValueWorklist gen2;
-  /* The value of the last promotion of the capability that needed a
-     collection, or zero, and whether its young graph reaches gen1. The
-     escape collection that follows moves only this graph into gen2. Each
-     collection of the capability clears it, because it moves the value. */
-  AihcSlot escape_value;
+  /* The values of the last promotion of the capability that needed a
+     collection, and whether their young graph reaches gen1. A new weak
+     object has more than one value. The escape collection that follows
+     moves only this graph into gen2. Each collection of the capability
+     clears the count, because it moves the values. */
+  AihcSlot escape_values[AIHC_ESCAPE_VALUES];
+  unsigned escape_value_count;
   int escape_reaches_gen1;
   /* Whether the next collection fills old_objects. */
   int record_old;
@@ -5572,10 +5578,9 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
      escape: a lazy list that a thread produces then promotes each new
      cell. Thus gen1 keeps the local survivors, and a collection copies it
      when it has also doubled since the last copy, or when it is at its
-     upper limit. Without the limit, a thread with much live data would keep
-     all of it in gen1. Then each copy of gen1 would copy all of it in one
-     pause, and gen2 would not get to its limit, so no cycle would free the
-     dead objects. */
+     upper limit. The default is no upper limit. Thus a thread with much live
+     data keeps all of it in gen1, and each copy of gen1 copies all of it in
+     one pause. */
   unsigned generation =
       capability->gen1_age >= capability->machine->gen1_collections ? 1 : 0;
   if (capability->machine->capability_count > 1) {
@@ -5862,17 +5867,19 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   }
   /* The escape value of this collection, and the clear of the values that
      it moves: its own, or every value for a bridge collection. */
-  AihcSlot escape_value = 0;
+  const AihcSlot *escape_values = NULL;
+  unsigned escape_value_count = 0;
   AihcThread **promote_threads = NULL;
   uint64_t promote_thread_count = 0;
   if (promote_all == AIHC_PROMOTE_ESCAPE) {
     AihcGcWork *own = &aihc_gc_works[capability->index];
     if (only != NULL && capability_count > 1) {
-      escape_value = own->escape_value;
+      escape_values = own->escape_values;
+      escape_value_count = own->escape_value_count;
       promote_threads = own->promote_threads;
       promote_thread_count = own->promote_thread_count;
     }
-    promote_all = escape_value == 0 && promote_thread_count == 0;
+    promote_all = escape_value_count == 0 && promote_thread_count == 0;
   }
   int promote_old = promote_all == AIHC_PROMOTE_OLD;
   if (promote_old) {
@@ -5886,7 +5893,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     AihcCapability *other = machine->capabilities[index];
     if (only == NULL || other == only) {
       AihcGcWork *work = &aihc_gc_works[other->index];
-      work->escape_value = 0;
+      work->escape_value_count = 0;
       if (!promote_old) {
         work->old_objects.count = 0;
       }
@@ -6033,7 +6040,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
       aihc_mark_static(context.work, aihc_kept_cafs[index]);
     }
   }
-  if (escape_value != 0 || promote_thread_count != 0 || promote_old) {
+  if (escape_value_count != 0 || promote_thread_count != 0 || promote_old) {
     /* The young graph of the escape value, or of each old object, goes into
        gen2 before any other root is visited, so no object of it is in gen1
        first. A gen2 copy is scanned with gen2 as the floor of its referents.
@@ -6044,9 +6051,9 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     unsigned gen1_target = context.gen1_target;
     context.young_target = 2;
     context.gen1_target = 2;
-    if (escape_value != 0) {
+    for (unsigned index = 0; index < escape_value_count; ++index) {
       unsigned where;
-      (void)aihc_evacuate_at(&context, escape_value, 2, &where);
+      (void)aihc_evacuate_at(&context, escape_values[index], 2, &where);
     }
     if (promote_old) {
       AihcValueWorklist *old = &context.work->old_objects;
@@ -6387,19 +6394,36 @@ static int aihc_weak_is_local(const AihcMachine *machine, const void *value) {
   return aihc_promote_is_young(machine, aihc_untag_pointer(value));
 }
 
+/* Record young values as the graph that the next escape collection of the
+   capability moves into gen2. */
+static void aihc_escape_request(AihcCapability *capability,
+                                const AihcSlot *values, unsigned count,
+                                int copy_thunks);
+
 void *aihc_weak_new(AihcCapability *capability, void *key, void *value,
                     void *finalizer, void *foreign_finalizers,
                     uint64_t has_finalizer) {
   AihcMachine *machine = capability->machine;
   capability->pause_top = NULL;
   /* The weak object is global with several capabilities, so its key and
-     its fields must be global too. The caller collects, which promotes
-     them, and calls again. */
-  if (machine->capability_count > 1 &&
-      (aihc_weak_is_local(machine, key) || aihc_weak_is_local(machine, value) ||
-       aihc_weak_is_local(machine, finalizer) ||
-       aihc_weak_is_local(machine, foreign_finalizers))) {
-    return NULL;
+     its fields must be global too. The caller collects, which moves only
+     their graph into gen2, and calls again. A copy is not sufficient: the
+     program keeps the original key, and the weak object would name the
+     copy. */
+  if (machine->capability_count > 1) {
+    const void *const fields[AIHC_ESCAPE_VALUES] = {key, value, finalizer,
+                                                    foreign_finalizers};
+    AihcSlot young[AIHC_ESCAPE_VALUES];
+    unsigned count = 0;
+    for (unsigned index = 0; index < AIHC_ESCAPE_VALUES; ++index) {
+      if (aihc_weak_is_local(machine, fields[index])) {
+        young[count++] = (AihcSlot)(uintptr_t)fields[index];
+      }
+    }
+    if (count != 0) {
+      aihc_escape_request(capability, young, count, 0);
+      return NULL;
+    }
   }
   AihcWeak *weak =
       (AihcWeak *)aihc_record_allocate(capability, NULL, AIHC_WEAK_WORDS);
@@ -6506,6 +6530,8 @@ int64_t aihc_weak_set_foreign_finalizers(AihcCapability *capability,
       (machine->capability_count > 1 && !aihc_weak_is_local(machine, weak) &&
        aihc_weak_is_local(machine, finalizers))) {
     aihc_object_unlock(machine);
+    AihcSlot young = (AihcSlot)(uintptr_t)finalizers;
+    aihc_escape_request(capability, &young, 1, 0);
     return 2;
   }
   if (machine->gen2_cycle_active) {
@@ -6588,6 +6614,10 @@ int64_t aihc_stable_name_escapes(AihcCapability *capability,
       capability->machine->capability_count > 1 &&
       aihc_promote_is_young(capability->machine, aihc_untag_pointer(value));
   capability->pause_top = NULL;
+  if (escapes) {
+    AihcSlot young = (AihcSlot)(uintptr_t)value;
+    aihc_escape_request(capability, &young, 1, 0);
+  }
   return escapes;
 }
 
@@ -6779,8 +6809,19 @@ static int aihc_promote_needs_collection(AihcPromotion *promotion,
         if (kind == AIHC_OBJECT_THUNK) {
           aihc_visit_plain_fields(object, aihc_promote_check_slot, promotion);
         }
+      } else if ((object->header & AIHC_HEADER_TAG_MASK) == 0 &&
+                 (kind == AIHC_OBJECT_ARRAY || kind == AIHC_OBJECT_MVAR)) {
+        /* The object is local, so no other capability changes it now. A
+           mutable variable with a small young graph in the nursery is a
+           usual key of a weak object, and gen1 can be large. */
+        if (kind == AIHC_OBJECT_ARRAY) {
+          aihc_visit_plain_fields(object, aihc_promote_check_slot, promotion);
+        } else {
+          (void)aihc_visit_runtime_object(object, aihc_promote_check_slot,
+                                          promotion);
+        }
       } else {
-        /* The walk does not know the fields of a mutable object or a
+        /* The walk does not know the fields of the other objects and of a
            claimed thunk, so the escape collection copies gen1. */
         promotion->reaches_gen1 = 1;
         AihcObjectKind word_kind =
@@ -6968,6 +7009,25 @@ static void aihc_promote_restore(AihcPromoteCopy *state) {
   state->pending->count = 0;
 }
 
+/* The check walks the whole young graph, so the escape collection knows
+   whether the graph reaches gen1 or a blackhole queue. */
+static void aihc_escape_request(AihcCapability *capability,
+                                const AihcSlot *values, unsigned count,
+                                int copy_thunks) {
+  AihcGcWork *work = &aihc_gc_works[capability->index];
+  AihcPromotion promotion = {.machine = capability->machine,
+                             .copy_thunks = copy_thunks,
+                             .capability = capability};
+  for (unsigned index = 0; index < count; ++index) {
+    (void)aihc_promote_needs_collection(&promotion, aihc_untag(values[index]));
+    work->escape_values[index] = values[index];
+  }
+  free(promotion.seen.slots);
+  free(promotion.check.items);
+  work->escape_value_count = promotion.reaches_queue ? 0 : count;
+  work->escape_reaches_gen1 = promotion.reaches_gen1;
+}
+
 /* Promote a value by a copy, or give zero when the promotion needs a
    collection. The result keeps the pointer tag of the value. With
    no_evaluations, no young thunk of the graph is under evaluation, and the
@@ -7002,16 +7062,7 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
   aihc_promote_restore(&state);
   aihc_gen2_account(machine, state.gen2_slot_bytes);
   if (state.blocked) {
-    /* The check walks the whole young graph, so the escape collection
-       knows whether the graph reaches gen1 or a blackhole queue. */
-    AihcPromotion promotion = {.machine = machine,
-                               .copy_thunks = copy_thunks,
-                               .capability = capability};
-    (void)aihc_promote_needs_collection(&promotion, value);
-    free(promotion.seen.slots);
-    free(promotion.check.items);
-    work->escape_value = promotion.reaches_queue ? 0 : slot;
-    work->escape_reaches_gen1 = promotion.reaches_gen1;
+    aihc_escape_request(capability, &slot, 1, copy_thunks);
     return 0;
   }
   /* The verifier of the next collection checks the copies. The nursery is
@@ -7023,18 +7074,26 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
    young graph of that value into gen2 and keeps the other survivors local,
    so the rest of the local heap does not become global. Otherwise each
    later store into an object of the old local heap escapes too. It copies
-   gen1 only when the graph reaches gen1. Without the value, for example
-   after another collection, it moves every young survivor into gen2. */
+   gen1 when the graph reaches gen1. Also, it collects each generation that
+   a usual collection collects at this time. Otherwise gen1 has no limit,
+   and no pause completes a late gen2 cycle, in a thread that collects only
+   for escapes. A full collection moves every young survivor into gen2, and
+   thus also the values. Without the values, for example after another
+   collection, a gen1 collection does the same. */
 void aihc_escape_collect(AihcCapability *capability, uint64_t root_count,
                          AihcSlot *roots, const AihcSrt *srt) {
   AihcGcWork *work = &aihc_gc_works[capability->index];
-  if (work->escape_value == 0 || capability->machine->capability_count < 2) {
+  if (work->escape_value_count == 0 ||
+      capability->machine->capability_count < 2) {
     aihc_promote_all(capability, AIHC_GC_REASON_ESCAPE, root_count, roots, srt);
     return;
   }
-  aihc_collect(capability, AIHC_GC_REASON_ESCAPE,
-               work->escape_reaches_gen1 ? 1 : 0, 0, AIHC_PROMOTE_ESCAPE, 1,
-               root_count, roots, srt);
+  unsigned collected = aihc_choose_generation(capability, 0);
+  if (collected == 0 && work->escape_reaches_gen1) {
+    collected = 1;
+  }
+  aihc_collect(capability, AIHC_GC_REASON_ESCAPE, collected, 0,
+               AIHC_PROMOTE_ESCAPE, 1, root_count, roots, srt);
 }
 
 void aihc_promote_threads(AihcCapability *capability, AihcThread **threads,
@@ -7146,11 +7205,7 @@ static void aihc_nursery_acquire(AihcCapability *capability, size_t bytes) {
   machine->nursery_arena = aihc_regions_acquire_aligned(
       regions * machine->capability_count, regions, AIHC_REGION_NURSERY);
   machine->nursery_stride_bytes = stride;
-  /* Gen1 must have space for the survivors of some nurseries. Otherwise each
-     collection would copy gen1. */
-  machine->gen1_maximum_bytes = (uint64_t)bytes > AIHC_GEN1_MAXIMUM_BYTES / 2
-                                    ? 2 * (uint64_t)bytes
-                                    : AIHC_GEN1_MAXIMUM_BYTES;
+  machine->gen1_maximum_bytes = AIHC_GEN1_MAXIMUM_BYTES;
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     AihcCapability *window = machine->capabilities[index];
     /* The heap limit and collector tests can use a smaller allocation

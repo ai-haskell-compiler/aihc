@@ -1,0 +1,14 @@
+extensions: [GADTs, PolyKinds, StandaloneKindSignatures, UndecidableSuperClasses]
+modules:
+- |
+  {-# LANGUAGE GADTs, PolyKinds, StandaloneKindSignatures, UndecidableSuperClasses #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+  data Dict c where { Dict :: c => Dict c }
+  type R :: forall k. (k -> Type) -> Constraint
+  class R rep where { get :: rep a -> Dict (Is rep) }
+  type Is :: forall k. (k -> Type) -> Constraint
+  class R rep => Is rep
+typechecks: [true]
+status: pass
+reason: The use of the class Is in the class R instantiates the kind variable of its signature.

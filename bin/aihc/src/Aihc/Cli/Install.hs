@@ -1,4 +1,5 @@
 {-# LANGUAGE GADTs #-}
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE PatternSynonyms #-}
 
 module Aihc.Cli.Install
@@ -214,6 +215,7 @@ import Aihc.Fc.Coverage qualified as Coverage
 import Aihc.Grin qualified as Grin
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Cpp (cabalMacrosHeader)
+import Aihc.Hackage.FileLock (withFileLock)
 import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName, versionToList)
 import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, moduleIgnoreAsserts, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
@@ -369,7 +371,7 @@ import Aihc.Th.Splices (PackageFile (..), RunSplice, SpliceRequest (..), expandS
 import Aihc.Th.Wire (decodeTree, encodeTree)
 import Aihc.Th.Walk (gmapQ)
 import Aihc.Wasm.Lir qualified as Wasm
-import Control.Concurrent (getNumCapabilities, threadDelay)
+import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
 import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, tryTakeMVar, withMVar)
 import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
@@ -404,7 +406,6 @@ import Data.Typeable (eqT, (:~:) (Refl))
 import Data.Word (Word64)
 import GHC.Generics (Generic)
 import GHC.IO.Exception (IOException (..))
-import GHC.IO.Handle.Lock qualified as HandleLock
 import GHC.Profiling.Eras (getUserEra, incrementUserEra)
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
@@ -412,8 +413,7 @@ import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, cr
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (dropExtension, replaceExtension, dropTrailingPathSeparator, isAbsolute, isPathSeparator, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
-import System.IO (IOMode (ReadWriteMode), hClose, openBinaryTempFile, openFile, stderr, stdout)
-import System.IO.Error (isAlreadyInUseError)
+import System.IO (hClose, openBinaryTempFile, stderr, stdout)
 import System.IO.Unsafe (unsafeInterleaveIO)
 import System.Process (CreateProcess (cwd, env), proc, readCreateProcess, readCreateProcessWithExitCode)
 
@@ -1889,6 +1889,7 @@ sessionFileInfo compiler path =
       HackageCabal.fileInfoDependencies = [],
       HackageCabal.fileInfoBuildTools = [],
       HackageCabal.fileInfoPreprocessor = Nothing,
+      HackageCabal.fileInfoC2hsHeader = Nothing,
       HackageCabal.fileInfoLiterateFilter = Nothing,
       HackageCabal.fileInfoLayoutChecks = CheckLayout,
       HackageCabal.fileInfoIgnoreAsserts = Nothing
@@ -8078,22 +8079,6 @@ moveConfigureLogs verbose directory name =
         Right destination -> verbose ("Configure log: " <> destination)
         Left (failure :: IOException) -> verbose ("Configure log not kept: " <> source <> ": " <> show failure)
 
--- | Run an action while this process holds the lock file. Another process
--- that asks for the same lock waits until the action ends.
---
--- A different thread of this process can also hold the lock, for example
--- in a nested build of a splice. GHC then refuses to open the file, and
--- does not wait. Thus, the function tries to open the file again after a
--- short time, until the other thread closes it.
-withFileLock :: FilePath -> IO a -> IO a
-withFileLock path action = do
-  opened <- tryJust (\failure -> if isAlreadyInUseError failure then Just () else Nothing) (openFile path ReadWriteMode)
-  case opened of
-    Left () -> threadDelay 100000 >> withFileLock path action
-    Right handle ->
-      (`finally` hClose handle) $
-        bracket_ (HandleLock.hLock handle HandleLock.ExclusiveLock) (HandleLock.hUnlock handle) action
-
 -- | Return the sources and C inputs of a package with the outputs of its
 -- configure script in their include paths.
 --
@@ -8657,7 +8642,8 @@ hsc2hsArguments config cInfo file output macrosPath = do
 -- same flags, include directories, platform macros and @cabal_macros.h@
 -- that hsc2hs gets. c2hs writes the module, its @.chi@ file and its
 -- @.chs.h@ header beside the output. It finds the @.chi@ file of an
--- imported module under one of the import roots.
+-- imported module under one of the import roots. The header of the
+-- @x-c2hs-header@ field comes before the file, as Gtk2Hs gives it.
 --
 -- c2hs computes the sizes and the alignments of C types for the machine
 -- that it runs on. Cabal has the same limit.
@@ -8672,7 +8658,9 @@ c2hsArguments config cInfo file output macrosPath importRoots = do
     ( ["--cpp=" <> compiler, "--cppopts=-E"]
         <> map ("--cppopts=" <>) (cflags <> c2hsDialectArguments target <> options <> hostPlatformMacros target <> ["-include", macrosPath] <> map ("-I" <>) includeDirs)
         <> map ("--include=" <>) (nub importRoots)
-        <> ["--output-dir=" <> takeDirectory output, "--output=" <> takeFileName output, input]
+        <> ["--output-dir=" <> takeDirectory output, "--output=" <> takeFileName output]
+        <> maybeToList (HackageCabal.fileInfoC2hsHeader file)
+        <> [input]
     )
 
 -- | The C preprocessor arguments that make the glibc headers give the GNU C

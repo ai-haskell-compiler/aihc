@@ -85,6 +85,7 @@ tests =
           testCase "keeps a thread that a thunk update wakes in a cycle" (checkScript getDriver wokenWaiterScript),
           testCase "scans the frames of a kept thread whose MVar dies" (checkScript getDriver deadMVarScript),
           testCase "keeps what a stale static thunk names at a cycle snapshot" (checkScript getDriver staleStaticSnapshotScript),
+          testCase "keeps what a stale static thunk names at a second cycle" (checkScript getDriver staleStaticSecondCycleScript),
           testCase "keeps the MVar of a blocked thread that a claimed thunk keeps" (checkScript getDriver claimedOwnerMVarScript),
           testCase "keeps what a young waiter names at a cycle snapshot" (checkScript getDriver youngWaiterSnapshotScript),
           testCase "drops a freed object from the remembered set of another capability" (checkScript getDriver remotePurgeScript),
@@ -642,6 +643,38 @@ staleStaticSnapshotScript =
     CCollect
   ]
 
+-- | The free variable of thunk 4 leads to node 3, then to static thunk 0,
+-- and then to node 2. Thunk 4 is in gen2 when the first cycle claims it.
+-- Then node 3 is not certainly live, so the model marks the static thunk
+-- stale. But a gen2 thunk keeps its free variables, and the marker follows
+-- them, so the static thunk and node 2 stay. The snapshot of the second
+-- cycle must reach node 2 too. The mark slice is small,
+-- so each cycle needs three commands.
+staleStaticSecondCycleScript :: [Command]
+staleStaticSecondCycleScript =
+  [ CMachine 0 1 128 64,
+    CSSrt 0 Nothing,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 8,
+    CNew 2 KNode [] Nothing,
+    CNew 3 KNode [True] Nothing,
+    CNew 4 KThunk [True] Nothing,
+    CSet 3 0 (VStatic 0),
+    CSet 4 0 (VHeap 3),
+    CRoot 0 (VHeap 4),
+    CSUpdate 0 (VHeap 2),
+    CCollectGeneration 1,
+    CCollectGeneration 1,
+    CPush 2 (FSUpdate 4),
+    CCycle,
+    CCycle,
+    CCycle,
+    CCycle,
+    CCycle,
+    CCycle
+  ]
+
 -- | The initial thread blocks on an MVar, and only static thunk 0 names
 -- the MVar. No code reaches the static thunk, but a young collection scans
 -- each updated static thunk. Thus the collection at the start of the cycle
@@ -749,6 +782,7 @@ prop_collect getDriver = withTests 500 . property $ do
           classify (fromString "tagged reference") (has (any isTagged . commandValues))
           classify (fromString "decoy word") (has (\case CSet _ _ (VDecoy _) -> True; _ -> False))
           classify (fromString "stable name") (has (\case CStable _ -> True; _ -> False))
+          classify (fromString "weak object") (has (\case CWeak {} -> True; _ -> False))
           unless (null problems) $ do
             annotate ("driver output:\n" <> unlines output)
             annotate (unlines problems)
@@ -994,10 +1028,11 @@ threadWords = 17
 
 -- | The words of an MVar waiter, a blackhole waiter with the queue that the
 -- first waiter of a thunk makes, and a stable name.
-mvarWaiterWords, blackholeWaiterWords, stableNameWords :: Int
+mvarWaiterWords, blackholeWaiterWords, stableNameWords, weakWords :: Int
 mvarWaiterWords = 6
 blackholeWaiterWords = 11
 stableNameWords = 4
+weakWords = 7
 
 -- | The words of frames one stack chunk holds. A chunk after the first one
 -- of a stack starts with the forward frame of two words that
@@ -1171,6 +1206,9 @@ data Command
   | CGlobal Int Value
   | CRoot Int Value
   | CStable Value
+  | -- | Make a weak object with a key, a value, and a finalizer, and finalize
+    -- it.
+    CWeak Id Id Id
   | -- | Promote an object and store the result in a global.
     CPromote Id Int
   | CPush Fid FrameSpec
@@ -1229,6 +1267,7 @@ renderCommand command = unwords $ case command of
   CGlobal index value -> ["global", show index, renderValue value]
   CRoot index value -> ["root", show index, renderValue value]
   CStable value -> ["stable", renderValue value]
+  CWeak key value finalizer -> "weak" : map (renderValue . VHeap) [key, value, finalizer]
   CPromote identity index -> ["promote", renderValue (VHeap identity), show index]
   CPush fid spec -> ["push", show fid] <> renderSpec spec
   CEnter fid value -> ["enter", show fid] <> maybe [] (pure . renderValue) value
@@ -1317,6 +1356,12 @@ applyCommand command model = case command of
   CStable value
     | resolve model value `elem` map (resolve model) (mStable model) -> model
     | otherwise -> model {mStable = value : mStable model}
+  -- With several capabilities, a weak object with a young field runs the
+  -- collection of an escape first. The object is finalized, so it keeps
+  -- nothing alive.
+  CWeak key value finalizer
+    | mCapabilities model > 1, not (all (isGlobal model) [key, value, finalizer]) -> model {mEscapeCollected = True}
+    | otherwise -> model
   -- A promotion that collects is a pause of the running thread. The pause
   -- claims the thunk of each update frame, and a later raise updates the
   -- claimed thunks.
@@ -2069,7 +2114,15 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
                 young =
                   [VHeap identity | (identity, age) <- Map.toList (rAges report), age < 2, Map.member identity (mHeap checked)]
                     <> concatMap (youngValue checked) (rYoung report)
-                live = snapshotLiveness young checked {mStaticThunks = mStaticThunks model}
+                --
+                -- A slot can be stale from an earlier command although the
+                -- collector kept it, for example through a free variable of
+                -- a claimed thunk. The report says what such a slot names.
+                -- The snapshot follows that value when it reaches the slot.
+                keptSlot slot SStale
+                  | Just (RInd actual) <- Map.lookup slot (rStatics report), value : _ <- youngValue checked actual = SInd value
+                keptSlot _ state = state
+                live = snapshotLiveness young checked {mStaticThunks = zipWith keptSlot [0 ..] (mStaticThunks model)}
                 reported = Map.keysSet (rAges report)
                 deadNow = Set.fromList [identity | (identity, age) <- Map.toList (rAges report), age == 2, not (Set.member identity (liveHeap live)), not (Set.member identity (liveInds live))]
                 snapshot
@@ -2686,6 +2739,7 @@ apStackWords = 6
 commandWords :: Command -> Int
 commandWords command = case command of
   CStable _ -> stableNameWords
+  CWeak {} -> weakWords
   CFork {} -> threadWords
   CBlock _ -> blackholeWaiterWords
   CTake _ -> mvarWaiterWords
@@ -2852,6 +2906,8 @@ genOp profile model = do
     -- A name on an object whose value another name resolves to would be
     -- the same name in the runtime, so the generator names each value once.
     unnamed = [identity | identity <- poolHeap pool, VHeap identity `notElem` map (resolve model) (mStable model), not (Set.member identity (mPromoted model))]
+    -- The driver does not know the copy of an object that a promotion copied.
+    unpromoted = [identity | identity <- poolHeap pool, not (Set.member identity (mPromoted model))]
     promotable = [identity | identity <- poolHeap pool, isJust (promotionOf model identity)]
     staticThunks = [slot | (slot, SThunk) <- zip [0 ..] (mStaticThunks model), slot `elem` poolStatics pool]
     staticNodes = [slot | slot <- [staticThunkCount .. staticRootedCount - 1], slot `elem` poolStatics pool]
@@ -2907,6 +2963,13 @@ genOp profile model = do
             pure [CRoot index value]
         ),
         (1, nonEmpty unnamed (CStable . VHeap <$> Gen.element unnamed <&> pure)),
+        ( 1,
+          nonEmpty unpromoted $ do
+            key <- Gen.element unpromoted
+            value <- Gen.element unpromoted
+            finalizer <- Gen.element unpromoted
+            pure [CWeak key value finalizer]
+        ),
         ( 3,
           nonEmpty (if null (mGlobals model) then [] else promotable) $ do
             identity <- Gen.element promotable
