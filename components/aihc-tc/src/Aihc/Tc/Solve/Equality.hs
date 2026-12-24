@@ -694,12 +694,21 @@ alignFamilyKindArguments loc left right
 -- Only an open kind at the same position of the two kinds gets a solution.
 -- Rigid kinds that differ give no error here, because a given can prove
 -- that they are equal.
+--
+-- An application without kind arguments, as a constructor @D@ in the
+-- declaration group of a family that reduces to @D a@, gets new kind
+-- meta-variables each time that its kind is read. The unification of a
+-- variable with such a new variable tells nothing about the kind, thus it
+-- is not progress. Otherwise the solver would try the equality again
+-- without end.
 alignStuckKinds :: Maybe SourceSpan -> TcType -> TcType -> TcM Bool
 alignStuckKinds loc left right
   | hasOpenKindArgument left || hasOpenKindArgument right = do
-      leftKind <- tcTypeKind left >>= zonkType
-      rightKind <- tcTypeKind right >>= zonkType
-      go leftKind rightKind
+      boundary <- getUniqueBoundary
+      leftKind <- tcTypeKind left
+      rightKind <- tcTypeKind right
+      -- The kind of the right side can solve a meta-variable of the left.
+      goZonked (>= boundary) leftKind rightKind
   | otherwise = pure False
   where
     hasOpenKindArgument ty =
@@ -708,31 +717,38 @@ alignStuckKinds loc left right
         TcKindedTyCon _ kindArguments -> any typeMentionsMeta kindArguments
         TcAppTy function _ -> hasOpenKindArgument function
         _ -> False
-    go leftKind rightKind
+    go isNew leftKind rightKind
       | sameType leftKind rightKind = pure False
       | otherwise =
           case (leftKind, rightKind) of
-            (TcMetaTv unique, _) -> solve unique rightKind
-            (_, TcMetaTv unique) -> solve unique leftKind
+            (TcMetaTv leftMeta, TcMetaTv rightMeta)
+              -- The older variable can get the solution when only the new one
+              -- is tracked. Thus it must not belong to an outer scope.
+              | isNew leftMeta || isNew rightMeta -> do
+                  untouchable <- (||) <$> isUntouchableMeta leftMeta <*> isUntouchableMeta rightMeta
+                  unless untouchable (unifyKindsAt loc leftKind rightKind)
+                  pure False
+            (TcMetaTv unique, _) -> solve isNew unique rightKind
+            (_, TcMetaTv unique) -> solve isNew unique leftKind
             (TcTyConApp leftCon _ leftArguments, TcTyConApp rightCon _ rightArguments)
               | leftCon == rightCon,
                 length leftArguments == length rightArguments -> do
                   isFamily <- isTypeFamilyTyCon
-                  if isFamily leftCon then pure False else goAll leftArguments rightArguments
+                  if isFamily leftCon then pure False else goAll isNew leftArguments rightArguments
             (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
-              goAll [leftArgument, leftResult] [rightArgument, rightResult]
+              goAll isNew [leftArgument, leftResult] [rightArgument, rightResult]
             _ -> pure False
-    goAll leftKinds rightKinds = or <$> zipWithM goZonked leftKinds rightKinds
+    goAll isNew leftKinds rightKinds = or <$> zipWithM (goZonked isNew) leftKinds rightKinds
     -- An earlier pair can solve a meta-variable of this pair.
-    goZonked leftKind rightKind = do
+    goZonked isNew leftKind rightKind = do
       leftKind' <- zonkType leftKind
       rightKind' <- zonkType rightKind
-      go leftKind' rightKind'
-    solve unique kind = do
+      go isNew leftKind' rightKind'
+    solve isNew unique kind = do
       untouchable <- isUntouchableMeta unique
       if untouchable || occursIn unique kind
         then pure False
-        else True <$ unifyKindsAt loc (TcMetaTv unique) kind
+        else not (isNew unique) <$ unifyKindsAt loc (TcMetaTv unique) kind
 
 isMetaTv :: TcType -> Bool
 isMetaTv ty =
