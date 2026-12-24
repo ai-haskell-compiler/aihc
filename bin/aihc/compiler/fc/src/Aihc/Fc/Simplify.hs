@@ -1117,11 +1117,7 @@ simplifyExpr env0 expr =
           inlineScrutinee (noOneShot env) (spTailCost env) name candidate args binder alternatives
       | otherwise -> do
           scrutinee' <- simplifyExpr (noOneShot env) {spTailCost = scrutineeTailCost env alternatives, spInScrutinee = True} scrutinee
-          if canFloat env scrutinee'
-            then do
-              chain <- freshenExpr scrutinee'
-              floatChainWith True env (caseResultType (spEnv env) binder alternatives) chain (\env' tailExpr -> simplifyCase env' tailExpr binder alternatives)
-            else simplifyCase env scrutinee' binder alternatives
+          simplifyCaseOfChain env scrutinee' binder alternatives
     ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> simplifyExpr (noOneShot env) scrutinee
     ExCast body coercion -> do
       -- The body of a newtype dictionary is its one field, as the field of
@@ -1492,6 +1488,15 @@ floatChainWith keepJoins env resultType expr continue =
                 pure alternative {altRhs = rhs}
           mkCase (spEnv env) scrutinee binder <$> traverse moveInto alternatives
     _ -> continue env expr
+
+-- | Simplify a case with a simplified scrutinee. The chain of the
+-- scrutinee moves out of the case first. See 'floatChain'.
+simplifyCaseOfChain :: Simpl -> Expr -> Maybe Binder -> NE.NonEmpty Alt -> SimplM Expr
+simplifyCaseOfChain env scrutinee binder alternatives
+  | canFloat env scrutinee = do
+      chain <- freshenExpr scrutinee
+      floatChainWith True env (caseResultType (spEnv env) binder alternatives) chain (\env' tailExpr -> simplifyCase env' tailExpr binder alternatives)
+  | otherwise = simplifyCase env scrutinee binder alternatives
 
 -- | Get the expression type from the FC type environment.
 tailType :: Simpl -> Expr -> Maybe Type
@@ -5826,12 +5831,7 @@ mkLet env bind body
               scrutinee' <- simplifyExpr (noOneShot scope) {spTailCost = scrutineeTailCost scope alternatives, spInScrutinee = True} scrutinee
               if unknownCall scope scrutinee'
                 then pure (ExCase scrutinee' caseBinder alternatives)
-                else
-                  if isChain scrutinee'
-                    then do
-                      chain <- freshenExpr scrutinee'
-                      floatChainWith True scope chain (\scope' tailExpr -> simplifyCase scope' tailExpr caseBinder alternatives)
-                    else simplifyCase scope scrutinee' caseBinder alternatives
+                else simplifyCaseOfChain scope scrutinee' caseBinder alternatives
         ExLet inner rest
           | not (isVariable (bindRhs inner)),
             isLiftedBinder (spEnv scope) (bindBinder inner),
