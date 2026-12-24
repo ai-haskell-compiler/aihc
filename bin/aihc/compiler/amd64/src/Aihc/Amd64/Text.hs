@@ -91,8 +91,8 @@ instruction code =
     AmdImul destination source -> two "imul" destination source
     AmdTest destination source -> "test " <> rm destination <> ", " <> reg source
     AmdTestImmediate destination mask
-      | Amd64RmRegister register <- destination, isByteRegister register -> "test " <> reg register <> ", " <> hex mask
-      | otherwise -> "test dword " <> rm destination <> ", " <> hex mask
+      | Amd64RmRegister register <- destination -> "test " <> reg register <> ", " <> hex mask
+      | otherwise -> "test dword ptr " <> rm destination <> ", " <> hex mask
     AmdShl destination -> "shl " <> rm destination <> ", cl"
     AmdShlImmediate destination count -> "shl " <> rm destination <> ", " <> show count
     AmdShrImmediate destination count -> "shr " <> rm destination <> ", " <> show count

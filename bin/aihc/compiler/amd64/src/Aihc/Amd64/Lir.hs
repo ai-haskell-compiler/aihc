@@ -642,7 +642,7 @@ data Test
 -- not zero. A mask in the low byte uses the shorter byte form.
 testMask :: Amd64Register -> Integer -> Amd64Statement
 testMask register mask =
-  amd64Instruction (AmdTestImmediate (Amd64RmRegister (if mask < 256 then byteRegister register else register)) mask)
+  amd64Instruction (AmdTestImmediate (Amd64RmRegister ((if mask < 256 then byteRegister else dwordRegister) register)) mask)
 
 conditionTest :: Ctx Amd64Register -> Maybe Fused -> Operand -> ([Amd64Statement], Test)
 conditionTest ctx fused condition =

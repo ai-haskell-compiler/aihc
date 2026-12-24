@@ -23,7 +23,6 @@ module Aihc.Amd64.Assemble
     amd64Global,
     amd64Instruction,
     amd64Label,
-    isByteRegister,
     Name (..),
     nameText,
     amd64Quad,

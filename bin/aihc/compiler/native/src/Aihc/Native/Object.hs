@@ -653,7 +653,7 @@ data Object s = Object
     objectSymbolSections :: !(Unboxed s Int8),
     objectSymbolGlobals :: !(Unboxed s Bool),
     -- | The distance of a symbol from the start of its atom.
-    objectSymbolTags :: !(Unboxed s Int8),
+    objectSymbolTags :: !(Unboxed s Int),
     -- | Private labels, by number.
     objectLocalOffsets :: !(Unboxed s Int),
     objectLocalSections :: !(Unboxed s Int8)
@@ -743,7 +743,7 @@ defineLabel object section offset name = do
         then pure (Left (ObjectDuplicateSymbol text))
         else do
           writeColumn (objectSymbolOffsets object) identifier size
-          writeColumn (objectSymbolTags object) identifier (fromIntegral offset)
+          writeColumn (objectSymbolTags object) identifier offset
           writeColumn (objectSymbolSections object) identifier role
           recordLaterEvent section size eventSymbol identifier
           pure ok
@@ -1234,7 +1234,7 @@ data SymbolRow = SymbolRow
   { symbolRowOffset :: !Int,
     symbolRowSection :: !Int8,
     symbolRowGlobal :: !Bool,
-    symbolRowTag :: !Int8
+    symbolRowTag :: !Int
   }
 
 -- | The start offset of each atom, in ascending order, for each section
@@ -1247,7 +1247,7 @@ atomStarts object symbolCount = do
           offset <- readColumn (objectSymbolOffsets object) identifier
           tag <- readColumn (objectSymbolTags object) identifier
           role <- readColumn (objectSymbolSections object) identifier
-          pure (role, offset - fromIntegral tag)
+          pure (role, offset - tag)
       )
       [0 .. symbolCount - 1]
   pure (Map.map (U.fromList . Set.toAscList) (Map.fromListWith Set.union [(role, Set.singleton offset) | (role, offset) <- rows, role /= undefinedSection]))
