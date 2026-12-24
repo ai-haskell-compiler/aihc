@@ -2260,7 +2260,7 @@ enterFunction :: Symbol -> RuntimeEnter -> LowerM Symbol
 enterFunction _ enter | enterDirect enter = pure (enterTarget enter)
 enterFunction info enter = do
   let stub = enterStubSymbol info
-  placed <- gets (Set.member stub . stateDefined)
+  placed <- gets (Set.member stub . unitDefined . stateUnit)
   unless placed (lowerEnterStub stub enter)
   pure stub
 
