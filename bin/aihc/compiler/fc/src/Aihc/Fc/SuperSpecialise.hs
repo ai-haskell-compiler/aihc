@@ -69,7 +69,8 @@ data Supply = Supply
 
 type SpecM = State Supply
 
--- | The node budget is half the input size, between 256 and 100000 nodes.
+-- | The node budget is the input size, between 256 and 100000 nodes. No
+-- copy is larger than 'copySizeLimit'.
 -- Each original function permits at most sixteen copies across all regions.
 superSpecialiseProgram :: Home -> Program -> (Program, SuperReport)
 superSpecialiseProgram home program =
@@ -78,7 +79,7 @@ superSpecialiseProgram home program =
       definitions = Map.fromList [(valName val, Bind (Binder (valName val) (valType val)) (valBody val)) | DeclVal val <- declarations, eligible protected val]
       size = sum [nodes (valBody val) | DeclVal val <- declarations]
       pragmas = Map.fromList [(valName val, valInline val) | DeclVal val <- declarations, InlineAlways _ <- [valInline val]]
-      initial = Supply home (Set.fromList [valName val | DeclVal val <- declarations]) supply (min 100000 (max 256 (size `div` 2))) MonoidMap.empty Set.empty Map.empty pragmas (Region Set.empty False Map.empty []) (SuperReport 0 0 0) Map.empty
+      initial = Supply home (Set.fromList [valName val | DeclVal val <- declarations]) supply (min 100000 (max 256 size)) MonoidMap.empty Set.empty Map.empty pragmas (Region Set.empty False Map.empty []) (SuperReport 0 0 0) Map.empty
       (rewritten, final) = runState (mapM (onDecl definitions) declarations) initial
       copies = [DeclVal (ValDecl Private (binderName binder) (binderType binder) body (copyPragma (inlinePragmas final) (binderName binder))) | Bind binder body <- reverse (regionCopies (currentRegion final))]
    in (tidyProgram program {programDecls = rewritten <> copies, programLocations = inheritLocations (copyOrigins final) (programLocations program)}, report final)
@@ -258,7 +259,7 @@ request definitions binding choices arguments = do
       pure (call copy)
     Nothing
       | Set.member name (activeCopies state) -> pure original
-      | MonoidMap.get name (copyCounts state) >= 16 || cost > remainingNodes state || (regionLocal region && depth > localCopyDepthLimit) -> do
+      | MonoidMap.get name (copyCounts state) >= 16 || cost > min copySizeLimit (remainingNodes state) || (regionLocal region && depth > localCopyDepthLimit) -> do
           modify' (\s -> s {report = (report s) {superLimits = superLimits (report s) + 1}})
           pure original
       | Just ty <- specializeType choices (binderType (bindBinder binding)) -> do
@@ -282,6 +283,17 @@ request definitions binding choices arguments = do
           countCall
           pure (call copy)
       | otherwise -> pure original
+
+-- | The size of the largest function that the pass copies.
+--
+-- One budget serves the complete program, and the pass walks the libraries
+-- before the program. A few large copies can thus use the budget before the
+-- walk comes to the calls of the program. In the vector scene of
+-- @Rasterific@, two copies for one call each had 10,254 and 17,090 nodes,
+-- and @renderDrawing@ with 61 nodes got no copy. The limit permits the
+-- sorts of @vector-algorithms@, which have 1,841 nodes.
+copySizeLimit :: Int
+copySizeLimit = 2000
 
 -- | The deepest nesting of local copies that the pass makes.
 --

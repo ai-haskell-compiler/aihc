@@ -1234,7 +1234,7 @@ A thunk that no pause claimed needs nothing, because the entry wrote nothing int
 `aihc_lir_eval_single_entry` enters a thunk with no update frame, evaluation bit, or reservation.
 The compiler uses it only for a thunk that no other evaluation can reach.
 The thunk is not updated, and the collector can reclaim it as soon as its entry has loaded its fields.
-A value with bit zero or an indirection goes to `aihc_lir_eval`.
+Each other object goes to `aihc_lir_eval`.
 
 The inline check that compiled code does before an evaluation tests `needs_eval` against zero first.
 It reads the byte through the header word without a mask.

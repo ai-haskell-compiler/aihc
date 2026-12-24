@@ -368,7 +368,7 @@ or `0`. The fields are, in order:
 | `field_count` | `i16` | The number of payload words. A thunk counts its owner word, which is field zero and is not a pointer. A partial constructor is the exception: every stage of one constructor shares a single table, so this field names the saturated width and the object stores what it holds in its own first payload word. The lowering rejects an object with more than 65535 payload words. The collector computes the size of a node, a closure, or a thunk from this field. An empty thunk has two words. |
 | `remaining_arity` | `i8` | The number of arguments the object still requires. The lowering rejects a function with more than 255 arguments. |
 | `frame_kind` | `i8` | The continuation frame kind for stack unwinding. |
-| `needs_eval` | `i8` | `@AIHC_NEEDS_EVAL_FOLLOW` (`2`) for an indirection, `@AIHC_NEEDS_EVAL_ENTER` (`1`) for a thunk and a blackhole, and `@AIHC_NEEDS_EVAL_NONE` (`0`) for every other kind. The inline evaluation check reads only this field, at `[%header + @AIHC_INFO_NEEDS_EVAL_OFFSET]`, and it does not mask the header. |
+| `needs_eval` | `i8` | `@AIHC_NEEDS_EVAL_FOLLOW` (`2`) for an indirection, `@AIHC_NEEDS_EVAL_ENTER` (`1`) for a thunk and a blackhole, `@AIHC_NEEDS_EVAL_OWNER` (`3`) for a thread record and a blackhole queue, and `@AIHC_NEEDS_EVAL_NONE` (`0`) for every other kind. A blackhole keeps the table of its thunk, with the tag bits in the header. The inline evaluation check reads only this field, at `[%header + @AIHC_INFO_NEEDS_EVAL_OFFSET]`, and it does not mask the header. |
 | `object_kind` | `i8` | Node, closure, thunk, partial constructor, or a runtime object kind. |
 | `constructor_index` | `i16` | The index of a constructor in its data declaration, from zero, and `0` for every other object that is a value. A table whose `needs_eval` is not zero has `@AIHC_INFO_NOT_VALUE_INDEX` (`65535`). Only a thunk header carries the two tag bits. With the bits, the unmasked check reads `object_kind` or a byte of this field, and each of them is not zero. Both tables of one constructor have the same index. A case with four constructor alternatives or more loads this field at `[%header + @AIHC_INFO_CONSTRUCTOR_INDEX_OFFSET]` and selects its alternative with a `switch`. A case with fewer alternatives compares the table address in the header. The lowering rejects a data type with more than 65536 constructors. |
 | `next` | `ptr` | Only in the table of a partial constructor or of a closure that takes two or more argument groups. For a partial constructor, the saturated table of that constructor. For a closure, the table of the next application stage. |
@@ -920,8 +920,7 @@ The lowering keeps the control model of CPS-GRIN:
   of zero words before each push, so that reservation can be the next one.
   A push whose frame only goes to an evaluation gets no reservation:
   `aihc_lir_eval` and `aihc_lir_eval_single_entry` collect at their entry
-  when `%hp` is above the heap limit, and `aihc_lir_eval_pushed` goes to
-  `aihc_lir_eval` in that condition.
+  when `%hp` is above the heap limit.
 - The slow branch of a WHNF test that pushes a frame and evaluates the value
   enters a thunk directly. When the value is a thunk with no tag bits and
   the frame and the update frame fit in the stack chunk, the branch pushes
@@ -929,7 +928,7 @@ The lowering keeps the control model of CPS-GRIN:
   evaluation pushes no update frame. Any other value, and a push that needs
   a new chunk, goes to a shared helper `aihc_lir_force_<shape>`. It takes the
   value, the info table of the frame, and the fields of the frame. The
-  helper pushes the frame and tail-calls `aihc_lir_eval_pushed`, or
+  helper pushes the frame and tail-calls `aihc_lir_eval`, or
   `aihc_lir_eval_single_entry` for a single-entry evaluation. The test,
   the cold blocks that follow indirections and evaluated thunks, and the
   ready branch stay in the function.
@@ -941,15 +940,16 @@ The lowering keeps the control model of CPS-GRIN:
   A module has its own copy of each other shape. These are the shapes with
   more words, and on WebAssembly also the shapes with an integer. The linker
   removes the copies that a program does not use.
-- `aihc_lir_eval_pushed` evaluates an object with the frame that the caller
-  pushed last. It follows indirections and evaluated thunks. When the target
-  is a value, it tail-calls the code of the frame. The frame is at the top
-  of the stack, so this path does not compare the chunk of the frame with
-  the stack limit. When the object is a thunk that no thread claimed, and
-  the update frame fits in the chunk, the helper pushes the update frame and
-  enters the thunk. Each other object goes to `aihc_lir_eval`. When `%hp` is
-  above the heap limit, a value and a thunk also go there, so each path is a
-  safepoint.
+- `aihc_lir_eval` does the usual cases without a C stack frame. It selects
+  the case with the `needs_eval` byte, which it reads through the header
+  without a mask. It follows indirections and evaluated thunks. When the
+  target is a value, it tail-calls the code of the continuation frame. A
+  frame with an entry is in the chunk of the stack pointer, so this path does
+  not compare the chunk of the frame with the stack limit. When the object
+  is a thunk that no thread claimed, and the update frame fits in the chunk,
+  the helper pushes the update frame and enters the thunk. Each other case
+  goes to `aihc_lir_eval_slow`. When `%hp` is above the heap limit, a value
+  and a thunk also go there, so each path is a safepoint.
 - A continue helper enters a frame: the frame becomes `%sp`. That pops the
   frame and every frame above it. When the end of the chunk of the frame
   differs from the stack limit, the frame is in a lower chunk, and a cold

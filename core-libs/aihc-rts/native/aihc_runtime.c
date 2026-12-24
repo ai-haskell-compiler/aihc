@@ -155,6 +155,15 @@ static const AihcResume *aihc_select_or_raise(AihcCapability *capability,
                                               AihcThread *thread);
 static void aihc_workers_start(AihcCapability *capability);
 
+/* aihc_lir_eval reads the needs_eval byte of a thunk table through a header
+   with bit zero. The load gives the object kind, which must then select the
+   case that follows field zero. */
+_Static_assert(offsetof(AihcInfo, object_kind) ==
+                   offsetof(AihcInfo, needs_eval) + 1,
+               "object-kind position for a header with bit zero");
+_Static_assert((int)AIHC_OBJECT_THUNK == (int)AIHC_NEEDS_EVAL_FOLLOW,
+               "object kind of a thunk with bit zero");
+
 /* aihc_helpers.lir defines the indirection table, because the update of a
    thunk without waiters writes it there. */
 extern const AihcInfo aihc_indirection_info;
@@ -164,13 +173,17 @@ static const AihcInfo aihc_io_request_info = {
 };
 static const AihcInfo aihc_thread_info = {
     .frame_kind = AIHC_FRAME_NONE,
+    .needs_eval = AIHC_NEEDS_EVAL_OWNER,
     .object_kind = AIHC_OBJECT_THREAD,
+    .constructor_index = AIHC_INFO_NOT_VALUE_INDEX,
 };
 static const AihcInfo aihc_blackhole_waiter_info = {
     .object_kind = AIHC_OBJECT_BLACKHOLE_WAITER,
 };
 static const AihcInfo aihc_blackhole_queue_info = {
+    .needs_eval = AIHC_NEEDS_EVAL_OWNER,
     .object_kind = AIHC_OBJECT_BLACKHOLE_QUEUE,
+    .constructor_index = AIHC_INFO_NOT_VALUE_INDEX,
 };
 static const AihcInfo aihc_mvar_info = {
     .object_kind = AIHC_OBJECT_MVAR,
@@ -4513,15 +4526,19 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
       continue;
     }
     AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
-    AihcSlot header = aihc_thunk_settled_header(thunk);
     if (aihc_value_info_table(thunk)->object_kind == AIHC_OBJECT_INDIRECTION) {
       /* Another evaluation finished the thunk, and a collection made it an
          indirection. Field zero is the value. */
       lowest = frame;
-    } else if ((header & AIHC_HEADER_TAG_MASK) == 0) {
-      aihc_write_barrier(capability, thunk);
-      aihc_thunk_claim(thunk, current);
     } else {
+      if ((aihc_thunk_settled_header(thunk) & AIHC_HEADER_TAG_MASK) == 0) {
+        aihc_write_barrier(capability, thunk);
+        aihc_thunk_claim(thunk, current);
+        /* An update takes no lock for a thunk that no thread claimed. It
+           can thus finish the thunk before this claim, which then does
+           nothing. */
+        (void)aihc_thunk_settled_header(thunk);
+      }
       AihcBlackholeQueue *queue = NULL;
       if (aihc_thunk_owner(thunk, &queue) != current) {
         lowest = frame;
