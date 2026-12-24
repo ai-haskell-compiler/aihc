@@ -86,9 +86,9 @@ import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import Control.Monad (filterM, forM, unless, void, when)
 import Data.Bifunctor (first)
+import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isAlphaNum, isSpace, toLower)
 import Data.Graph (SCC (..), stronglyConnComp)
-import Data.ByteString qualified as BS
 import Data.List (dropWhileEnd, intercalate, nub, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
