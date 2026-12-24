@@ -5242,14 +5242,21 @@ runResolveUnit context runtimes runtime = do
           TypeInputDeferred bootUnits (fst <$> expand)
         )
     Nothing -> do
-      (packageModules, dependentFiles) <- expand
+      -- A splice above a module with an error does not get the facts of that
+      -- module. Its failure would hide the error. Thus, the splices of the
+      -- unit do not run, and the unit gives no errors of its own.
+      belowFailed <-
+        if unitHasSplices
+          then (\types -> not dependenciesSucceeded || not (all typeUnitSuccess types)) <$> readDependencyResults runtimeTypeResult runtimes (sourceUnitDependencies unit)
+          else pure False
+      (packageModules, dependentFiles) <- if belowFailed then (,[]) <$> takePackageModuleUnits resolvePackage sources else expand
       fileInputs <- dependentFileInputs context dependentFiles
       let parseSuccess = null parseDiagnostics
           prepared = prepareInstallUnit context availableExports bootUnits packageModules
           unitExports = preparedOwnExports prepared
           outcome = resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
-          errors = either failureErrors (const []) outcome
-          success = parseSuccess && dependenciesSucceeded && null errors
+          errors = if belowFailed then [] else either failureErrors (const []) outcome
+          success = not belowFailed && parseSuccess && dependenciesSucceeded && null errors
       scopeHashes <-
         if success
           then do
