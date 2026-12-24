@@ -7040,6 +7040,14 @@ generateHelper env helper =
       beginBlock followLabel []
       emit [] (Fence Acquire)
       word <- loadSlotDependent HeapRegion "word" Ptr (OperandVar value) 8
+      -- A pointer with a tag is a value, and its header is not at offset zero.
+      tags <- pointerTagsM
+      when tags $ do
+        wordTag <- loadPointerTag (typedOperand word)
+        wordTagged <- emitValue "word_tagged" I1 (Compare Ne I64 (typedOperand wordTag) (OperandLiteral (LitInt 0)))
+        wordLabel <- freshLabel "force_word"
+        terminate (Branch (typedOperand wordTagged) (Target valueLabel []) (Target wordLabel []))
+        beginBlock wordLabel []
       wordHeaderWord <- loadSlotDependent HeapRegion "header_word" I64 (typedOperand word) 0
       wordHeader <- emitValue "header" Ptr (PtrFromInt (typedOperand wordHeaderWord))
       wordNeedsEval <- loadInfoByte "needs_eval" (typedOperand wordHeader) infoNeedsEvalByte
