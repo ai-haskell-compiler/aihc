@@ -5234,8 +5234,11 @@ const AihcResume *aihc_heap_collect(AihcCapability *capability, uint64_t words,
     if (give_up) {
       capability->safepoint_misses = 0;
       __atomic_store_n(&capability->context_switch, 0, __ATOMIC_SEQ_CST);
-      /* The switch that a signal asked for is dropped. The ticker asks for
-         it again. */
+      /* The code here cannot stop and continue later, so the request for a
+         switch is dropped. The ticker asks again after an interval, but it
+         runs only after the first fork. A signal asks one time only, thus
+         the ticker must run while a signal waits. See aihc_signal_waiting
+         for the order of the two operations. */
       if (aihc_signal_waiting(capability)) {
         aihc_ticker_ensure(capability->machine);
       }
@@ -6456,10 +6459,14 @@ int64_t aihc_signal_take(void **info) {
   return -1;
 }
 
-/* Whether this capability must start a handler thread. */
+/* Whether this capability must start a handler thread. A signal adds to the
+   count first, and then it asks for a context switch. A caller that clears
+   the request reads the count after that, and the two operations are
+   sequentially consistent. Thus the caller sees the count, or the request
+   of the signal comes after the clear and stays. */
 static int aihc_signal_waiting(const AihcCapability *capability) {
   return capability->signal_dispatch != NULL &&
-         __atomic_load_n(&aihc_signal_unstarted, __ATOMIC_RELAXED) != 0;
+         __atomic_load_n(&aihc_signal_unstarted, __ATOMIC_SEQ_CST) != 0;
 }
 
 /* Start one thread for each delivery that has no thread yet. Only the
