@@ -17,8 +17,7 @@ annotated:
   instance Monad m => Monad (StateT s m) where
   └─ $fMonadStateTsm ∷ ∀ m s. (Monad m) ⇒ Monad (StateT s m)
     ret x = StateT (\_ -> ret x)
-    │   │   │       │││    └─ type: a → m a; type-args: m, a; evidence: given Monad m
-    │   │   │       │└─ type: s
+    │   │   │       ││    └─ type: a → m a; type-args: m, a; evidence: given Monad m
     │   │   │       │└─ type: s
     │   │   │       └─ type: s → m a
     │   │   └─ type: (s → m a) → StateT s m a; type-args: s, m, a
@@ -27,7 +26,6 @@ annotated:
   instance MonadTrans (StateT s) where
   └─ $fMonadTransStateTs ∷ ∀ s. () ⇒ MonadTrans (StateT s)
     lift m = StateT (\_ -> m)
-    │    │   │       │└─ type: s
     │    │   │       │└─ type: s
     │    │   │       └─ type: s → m a
     │    │   └─ type: (s → m a) → StateT s m a; type-args: s, m, a

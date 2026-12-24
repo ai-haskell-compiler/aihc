@@ -56,19 +56,17 @@ annotated:
   └─ type: S → U
     let right = (`modifyL` \_ -> x)
         │       │││ │         └─ type: S
-        │       │││ │         └─ type: S
         │       │││ └─ type: (∀ f. (F f) ⇒ (S → f S) → S → f S) → (S → S) → U; type-args: S
-        │       └─ type: S → S
         │       └─ type: (∀ f. (F f) ⇒ (S → f S) → S → f S) → U; term-args: ∀ f. (F f) ⇒ (S → f S) → S → f S
+        │       └─ type: S → S
         │       └─ type: S → S
         └─ type: (∀ f. (F f) ⇒ (S → f S) → S → f S) → U
         left = ((\_ -> x) `setL`)
-        │      ││ │││        └─ type: (S → S) → (∀ f. (F f) ⇒ (S → f S) → S → f S) → U; type-args: S
-        │      ││ │└─ type: S
+        │      ││ ││        └─ type: (S → S) → (∀ f. (F f) ⇒ (S → f S) → S → f S) → U; type-args: S
         │      ││ │└─ type: S
         │      ││ └─ type: S → S
-        │      └─ type: (∀ f. (F f) ⇒ (S → f S) → S → f S) → U; term-args: ∀ f. (F f) ⇒ (S → f S) → S → f S
         │      └─ type: S → S
+        │      └─ type: (∀ f. (F f) ⇒ (S → f S) → S → f S) → U; term-args: ∀ f. (F f) ⇒ (S → f S) → S → f S
         └─ type: (∀ f. (F f) ⇒ (S → f S) → S → f S) → U
      in case right field of
         │    └─ type: (S → f S) → S → f S; type-args: f; evidence: given F f

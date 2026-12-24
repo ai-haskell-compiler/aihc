@@ -21,8 +21,7 @@ annotated:
   instance C e m => C e (StateT s m) where
   └─ $fCeStateTsm ∷ ∀ e m s. (C e m) ⇒ C e (StateT s m)
     tag = StateT (\_ -> tag)
-    │     │       │││    └─ type: m e; type-args: e, m; evidence: given C e m
-    │     │       │└─ type: s
+    │     │       ││    └─ type: m e; type-args: e, m; evidence: given C e m
     │     │       │└─ type: s
     │     │       └─ type: s → m e
     │     └─ type: (s → m e) → StateT s m e; type-args: s, m, e

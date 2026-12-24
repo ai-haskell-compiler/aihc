@@ -52,7 +52,6 @@ import Aihc.Tc.Syntax
     Name (..),
     NumericType (..),
     Pattern (..),
-    PatternTc (..),
     Pragma,
     ProcChoice (..),
     ProcMethods (..),
@@ -630,27 +629,9 @@ inferLambda sp pats body = do
     (body', bodyTy, bodyCts) <- withPatternScope patCheck (inferExpr body)
     remainingCts <- solvePatternBranch sp patCheck bodyCts
     let funTy = foldr TcFunTy bodyTy argTys
-        pats' = zipWith (annotateLambdaPattern (pcBindings patCheck)) argTys (pcPatterns patCheck)
+        pats' = map (annotatePatternBindings (pcBindings patCheck)) (pcPatterns patCheck)
         lambda = atSpan sp (ELambdaPats (Just funTy) pats' body')
     pure (lambda, funTy, remainingCts)
-
-annotateLambdaPattern :: [(UnqualifiedName, TcType)] -> TcType -> Pattern -> Pattern
-annotateLambdaPattern bindings argTy pat =
-  let annotated = annotatePatternBindings bindings pat
-   in if lambdaPatternCarriesBinderType annotated
-        then annotated
-        else PTc (PatternType (fromTcAnnotation (pendingAnnotation argTy [] [] []))) annotated
-
-lambdaPatternCarriesBinderType :: Pattern -> Bool
-lambdaPatternCarriesBinderType (PSourceSpan _ inner) = lambdaPatternCarriesBinderType inner
-lambdaPatternCarriesBinderType (PTc _ inner) = lambdaPatternCarriesBinderType inner
-lambdaPatternCarriesBinderType PVar {} = True
-lambdaPatternCarriesBinderType (PParen inner) = lambdaPatternCarriesBinderType inner
-lambdaPatternCarriesBinderType PAs {} = True
-lambdaPatternCarriesBinderType (PStrict inner) = lambdaPatternCarriesBinderType inner
-lambdaPatternCarriesBinderType (PIrrefutable inner) = lambdaPatternCarriesBinderType inner
-lambdaPatternCarriesBinderType (PTypeSig inner _) = lambdaPatternCarriesBinderType inner
-lambdaPatternCarriesBinderType _ = False
 
 inferLambdaCase :: Maybe SourceSpan -> [CaseAlt Expr] -> TcM (Expr, TcType, WantedConstraints)
 inferLambdaCase sp alts = do
@@ -993,7 +974,7 @@ checkLambda expected sp patterns body = do
               constraints <- solvePatternBranch sp patternCheck (bodyConstraints <> simpleWanted equality)
               pure (annotateExprCast resultType (ctEvVar equality) body', constraints)
         let functionType = foldr TcFunTy resultType argumentTypes
-            patterns' = zipWith (annotateLambdaPattern (pcBindings patternCheck)) argumentTypes (pcPatterns patternCheck)
+            patterns' = map (annotatePatternBindings (pcBindings patternCheck)) (pcPatterns patternCheck)
             lambda = atSpan sp (ELambdaPats (Just functionType) patterns' body'')
         pure (lambda, functionType, constraints)
   where
@@ -1276,7 +1257,8 @@ lambdaCasesWith sp argTys resTy alts = do
   results <- mapM (inferLambdaCaseAlt sp argTys resTy) alts
   let alts' = map fst results
       cts = foldMap snd results
-  pure (ELambdaCases Nothing alts', foldr TcFunTy resTy argTys, cts)
+      funTy = foldr TcFunTy resTy argTys
+  pure (ELambdaCases (Just funTy) alts', funTy, cts)
 
 inferCaseAlts :: Maybe SourceSpan -> TcType -> TcType -> [CaseAlt Expr] -> TcM ([CaseAlt Expr], WantedConstraints)
 inferCaseAlts _sp _scrutTy _resTy [] = pure ([], mempty)
@@ -3494,7 +3476,7 @@ inferProc sp methods pat command = do
     patCheck <- checkPattern sp pat inputTy
     (command', commandCts) <- withPatternScope patCheck (checkCmd sp env stackTy outputTy command)
     remainingCts <- solvePatternBranch sp patCheck commandCts
-    let pat' = annotateLambdaPattern (pcBindings patCheck) inputTy (checkedPattern patCheck)
+    let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
         procTy = cmdArrowType env inputTy outputTy
     pure (atSpan sp (EProc (Just (TcProc procTy arrowTy stackTy pairTyCon eitherTyCon)) methods' pat' command'), procTy, methodCts <> remainingCts)
 
@@ -3612,7 +3594,7 @@ checkCmd ambient env stackTy resultTy command =
         patCheck <- checkFunctionPatterns ambient (zip pats argumentTys)
         (body', bodyCts) <- withPatternScope patCheck (checkCmd ambient env restTy resultTy body)
         remainingCts <- solvePatternBranch ambient patCheck bodyCts
-        let pats' = zipWith (annotateLambdaPattern (pcBindings patCheck)) argumentTys (pcPatterns patCheck)
+        let pats' = map (annotatePatternBindings (pcBindings patCheck)) (pcPatterns patCheck)
         pure (typed (CmdLam pats' body'), simpleWanted stackEq <> remainingCts)
     -- A control operator takes the arrow of each operand and gives the
     -- arrow of the command. It must accept each environment type, because

@@ -23,8 +23,7 @@ annotated:
   │   └─ type: a → b
   └─ type: ∀ r a b. (a → b) → a → b
   handle _ = Just $ \_ -> Nothing
-  │      │   │    │ │││    └─ type: Maybe c; type-args: c
-  │      │   │    │ │└─ type: b
+  │      │   │    │ ││    └─ type: Maybe c; type-args: c
   │      │   │    │ │└─ type: b
   │      │   │    │ └─ type: b → Maybe c
   │      │   │    └─ type: ((b → Maybe c) → Maybe (b → Maybe c)) → (b → Maybe c) → Maybe (b → Maybe c); type-args: 'BoxedRep 'Lifted, b → Maybe c, Maybe (b → Maybe c)

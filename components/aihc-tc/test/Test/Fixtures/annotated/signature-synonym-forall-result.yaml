@@ -16,8 +16,7 @@ annotated:
   └─ type: ∀ m. (Monad m) ⇒ GHC.Types.Bool → m GHC.Types.Bool
   outputTwice :: Bool -> Action Bool
   outputTwice b = bind (output b) (\_ -> output b)
-  │           │   │     │          │││    └─ type: GHC.Types.Bool → m GHC.Types.Bool; type-args: m; evidence: given Monad m
-  │           │   │     │          │└─ type: GHC.Types.Bool
+  │           │   │     │          ││    └─ type: GHC.Types.Bool → m GHC.Types.Bool; type-args: m; evidence: given Monad m
   │           │   │     │          │└─ type: GHC.Types.Bool
   │           │   │     │          └─ type: GHC.Types.Bool → m GHC.Types.Bool
   │           │   │     └─ type: GHC.Types.Bool → m GHC.Types.Bool; type-args: m; evidence: given Monad m

@@ -44,23 +44,21 @@ annotated:
   └─ type: ∀ b. b
   ignore :: N m Term
   ignore = bind (\(_ :: N m' Term) -> N Term)
-  │        │     ││└─ type: N m Term  └─ type: Term → N m Term; type-args: m, Term
-  │        │     ││└─ type: ∀ b. (D b) ⇒ N m b
-  │        │     ││└─ type: (∀ b. (D b) ⇒ N m b) → N m Term
-  │        │     ││└─ type: ∀ b. (D b) ⇒ N m b
-  │        │     ││└─ type: N m Term; type-args: Term; evidence: $fDTerm
-  │        │     │└─ type: ∀ b. (D b) ⇒ N m b
+  │        │     │ └─ type: N m Term  └─ type: Term → N m Term; type-args: m, Term
+  │        │     │ └─ type: ∀ b. (D b) ⇒ N m b
+  │        │     │ └─ type: (∀ b. (D b) ⇒ N m b) → N m Term
+  │        │     │ └─ type: ∀ b. (D b) ⇒ N m b
+  │        │     │ └─ type: N m Term; type-args: Term; evidence: $fDTerm
   │        │     └─ type: (∀ b. (D b) ⇒ N m b) → N m Term
   │        └─ type: ((∀ b. (D b) ⇒ N m b) → N m Term) → N m Term; type-args: m, Term
   └─ type: ∀ m. N m Term
   use :: N m Term
   use = bind (\(x :: N m' Term) -> x)
-  │     │     ││└─ type: (∀ b. (D b) ⇒ N m b) → N m Term
-  │     │     ││└─ type: ∀ b. (D b) ⇒ N m b
-  │     │     ││└─ type: N m Term
-  │     │     ││└─ type: ∀ b. (D b) ⇒ N m b
-  │     │     ││└─ type: N m Term; type-args: Term; evidence: $fDTerm
-  │     │     │└─ type: ∀ b. (D b) ⇒ N m b
+  │     │     │ └─ type: (∀ b. (D b) ⇒ N m b) → N m Term
+  │     │     │ └─ type: ∀ b. (D b) ⇒ N m b
+  │     │     │ └─ type: N m Term
+  │     │     │ └─ type: ∀ b. (D b) ⇒ N m b
+  │     │     │ └─ type: N m Term; type-args: Term; evidence: $fDTerm
   │     │     └─ type: (∀ b. (D b) ⇒ N m b) → N m Term
   │     └─ type: ((∀ b. (D b) ⇒ N m b) → N m Term) → N m Term; type-args: m, Term
   └─ type: ∀ m. N m Term

@@ -26,11 +26,10 @@ annotated:
   └─ type: Nat → (∀ s. Box s → Nat) → Nat
   viaOperator :: Nat
   viaOperator = create Z $ \(Box n) -> S n
-  └─ type: Nat             ││││   └─ type: Nat
-                           │││└─ type: Box s
-                           │└─ type: Box s
-                           └─ type: ∀ s. Box s → Nat
+  └─ type: Nat             ││ │   └─ type: Nat
+                           ││ └─ type: Box s
                            └─ type: Box s → Nat
+                           └─ type: ∀ s. Box s → Nat
   plain :: Nat
   plain = S $ S Z
   └─ type: Nat

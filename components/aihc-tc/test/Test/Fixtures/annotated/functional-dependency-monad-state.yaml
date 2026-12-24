@@ -25,9 +25,8 @@ annotated:
     │     └─ type: (s → (s, s)) → State s s; type-args: s, s
     └─ get ∷ State s s
     put value = State (\_ -> ((), value))
-    │   │       │      │││    │└─ type: ()
-    │   │       │      │││    └─ type: ((), s); type-args: (), s
-    │   │       │      │└─ type: s
+    │   │       │      ││    │└─ type: ()
+    │   │       │      ││    └─ type: ((), s); type-args: (), s
     │   │       │      │└─ type: s
     │   │       │      └─ type: s → ((), s)
     │   │       └─ type: (s → ((), s)) → State s (); type-args: s, ()
@@ -36,15 +35,13 @@ annotated:
   instance MonadState s m => MonadState s (ReaderT r m) where
   └─ $fMonadStatesReaderTrm ∷ ∀ s m r. (MonadState s m) ⇒ MonadState s (ReaderT r m)
     get = ReaderT (\_ -> get)
-    │     │        │││    └─ type: m s; type-args: s, m; evidence: given MonadState s m
-    │     │        │└─ type: r
+    │     │        ││    └─ type: m s; type-args: s, m; evidence: given MonadState s m
     │     │        │└─ type: r
     │     │        └─ type: r → m s
     │     └─ type: (r → m s) → ReaderT r m s; type-args: r, m, s
     └─ get ∷ ReaderT r m s
     put value = ReaderT (\_ -> put value)
-    │   │       │        │││    └─ type: s → m (); type-args: s, m; evidence: given MonadState s m
-    │   │       │        │└─ type: r
+    │   │       │        ││    └─ type: s → m (); type-args: s, m; evidence: given MonadState s m
     │   │       │        │└─ type: r
     │   │       │        └─ type: r → m ()
     │   │       └─ type: (r → m ()) → ReaderT r m (); type-args: r, m, ()

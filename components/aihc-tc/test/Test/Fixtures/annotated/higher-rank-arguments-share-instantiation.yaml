@@ -18,7 +18,6 @@ annotated:
   └─ $fMonadTransReaderTr ∷ ∀ r. () ⇒ MonadTrans (ReaderT r)
     lift m = ReaderT (\_ -> m)
     │    │   │        │└─ type: r
-    │    │   │        │└─ type: r
     │    │   │        └─ type: r → m a
     │    │   └─ type: (r → m a) → ReaderT r m a; type-args: r, m, a
     │    └─ type: m a

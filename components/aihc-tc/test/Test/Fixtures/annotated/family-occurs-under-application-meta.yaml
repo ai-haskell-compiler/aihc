@@ -103,15 +103,14 @@ annotated:
   │      └─ type: MV s Done
   └─ type: ∀ s. MV s Done → List (Box s, Done) → ST s (List Done)
     placed <- mapM (\(box, _) -> do
-    ││         │     ││││    │     └─ type: ST s Done
-    ││         │     ││││    └─ type: Done
+    ││         │     │││    │     └─ type: ST s Done
+    ││         │     │││    └─ type: Done
     ││         │     ││└─ type: Box s
-    ││         │     │└─ type: (Box s, Done)
     ││         │     │└─ type: (Box s, Done)
     ││         │     └─ type: (Box s, Done) → ST s Done
     ││         └─ type: ((Box s, Done) → ST s Done) → List (Box s, Done) → ST s (List Done); type-args: ST s, (Box s, Done), Done; evidence: $fMonadSTs @s
-    └─ type: ST s (List Done) → (List Done → ST s (List Done)) → ST s (List Done); type-args: ST s, List Done, List Done; evidence: $fMonadSTs @s
     └─ type: List Done
+    └─ type: ST s (List Done) → (List Done → ST s (List Done)) → ST s (List Done); type-args: ST s, List Done, List Done; evidence: $fMonadSTs @s
       size <- sizeOf box
       ││       └─ type: Box s → ST s Done; type-args: s
       └─ type: ST s Done → (Done → ST s Done) → ST s Done; type-args: ST s, Done, Done; evidence: $fMonadSTs @s

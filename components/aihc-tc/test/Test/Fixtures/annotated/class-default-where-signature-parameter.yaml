@@ -15,14 +15,13 @@ annotated:
     gfoldl :: (forall d b. (C d) => c (d -> b) -> d -> c b) -> (forall g. g -> c g) -> a -> c a
     gmapQl :: forall r r'. (r -> r' -> r) -> r -> (forall d. (C d) => d -> r') -> a -> r
     gmapQl o acc f x0 = unCONST (gfoldl k (\_ -> CONST acc) x0)
-    │      │ │   │ │    │        ││││         │││    └─ type: r → CONST r g; type-args: r, g
-    │      │ │   │ │    │        ││││         │└─ type: g
+    │      │ │   │ │    │        ││││         ││    └─ type: r → CONST r g; type-args: r, g
     │      │ │   │ │    │        ││││         │└─ type: g
     │      │ │   │ │    │        ││││         └─ type: g → CONST r g
-    │      │ │   │ │    │        └─ type: (∀ d b. (C d) ⇒ CONST r (d → b) → d → CONST r b) → (∀ g. g → CONST r g) → a → CONST r a; type-args: a, CONST r; evidence: given C a
     │      │ │   │ │    │        └─ type: ∀ g. g → CONST r g
-    │      │ │   │ │    │        └─ type: CONST r (d → b) → d → CONST r b; type-args: d, b; evidence: given C d
+    │      │ │   │ │    │        └─ type: (∀ d b. (C d) ⇒ CONST r (d → b) → d → CONST r b) → (∀ g. g → CONST r g) → a → CONST r a; type-args: a, CONST r; evidence: given C a
     │      │ │   │ │    │        └─ type: ∀ d b. (C d) ⇒ CONST r (d → b) → d → CONST r b
+    │      │ │   │ │    │        └─ type: CONST r (d → b) → d → CONST r b; type-args: d, b; evidence: given C d
     │      │ │   │ │    └─ type: CONST r a → r; type-args: r, a
     │      │ │   │ └─ type: a
     │      │ │   └─ type: ∀ d. (C d) ⇒ d → r'
@@ -40,14 +39,13 @@ annotated:
         └─ type: ∀ d b. (C d) ⇒ CONST r (d → b) → d → CONST r b
   topQl :: forall a r r'. (C a) => (r -> r' -> r) -> r -> (forall d. (C d) => d -> r') -> a -> r
   topQl o acc f x0 = unCONST (gfoldl k (\_ -> CONST acc) x0)
-  │     │ │   │ │    │        ││││         │││    └─ type: r → CONST r g; type-args: r, g
-  │     │ │   │ │    │        ││││         │└─ type: g
+  │     │ │   │ │    │        ││││         ││    └─ type: r → CONST r g; type-args: r, g
   │     │ │   │ │    │        ││││         │└─ type: g
   │     │ │   │ │    │        ││││         └─ type: g → CONST r g
-  │     │ │   │ │    │        └─ type: (∀ d b. (C d) ⇒ CONST r (d → b) → d → CONST r b) → (∀ g. g → CONST r g) → a → CONST r a; type-args: a, CONST r; evidence: given C a
   │     │ │   │ │    │        └─ type: ∀ g. g → CONST r g
-  │     │ │   │ │    │        └─ type: CONST r (d → b) → d → CONST r b; type-args: d, b; evidence: given C d
+  │     │ │   │ │    │        └─ type: (∀ d b. (C d) ⇒ CONST r (d → b) → d → CONST r b) → (∀ g. g → CONST r g) → a → CONST r a; type-args: a, CONST r; evidence: given C a
   │     │ │   │ │    │        └─ type: ∀ d b. (C d) ⇒ CONST r (d → b) → d → CONST r b
+  │     │ │   │ │    │        └─ type: CONST r (d → b) → d → CONST r b; type-args: d, b; evidence: given C d
   │     │ │   │ │    └─ type: CONST r a → r; type-args: r, a
   │     │ │   │ └─ type: a
   │     │ │   └─ type: ∀ d. (C d) ⇒ d → r'

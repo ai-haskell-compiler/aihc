@@ -51,23 +51,22 @@ annotated:
        │   └─ type: GHC.Types.Bool → T
        └─ type: Type
   pick f g = proc (t, y) -> case t of
-  │    │ │   │││││││││││││    │││  │     └─ type: b
-  │    │ │   │││││││││││││    │││  └─ type: GHC.Types.Bool
+  │    │ │   │││││││││││││    ││  │     └─ type: b
+  │    │ │   │││││││││││││    ││  └─ type: GHC.Types.Bool
   │    │ │   │││││││││││││    │└─ type: T
   │    │ │   │││││││││││││    └─ type: (T, GHC.Types.Bool)
-  │    │ │   │││││││││││││    └─ type: (T, GHC.Types.Bool)
-  │    │ │   └─ type: ∀ b c. c → Data.Either.Either b c
   │    │ │   └─ type: (b → c) → a b c; type-args: a, b, c; evidence: given Arrow a
-  │    │ │   └─ type: ∀ b c. b → Data.Either.Either b c
+  │    │ │   └─ type: ∀ b c. c → Data.Either.Either b c
   │    │ │   └─ type: a (T, GHC.Types.Bool) b
-  │    │ │   └─ type: ∀ b c. (b → c) → a b c
+  │    │ │   └─ type: ∀ b c. b → Data.Either.Either b c
   │    │ │   └─ type: a b c → a (b, d) (c, d); type-args: a, b, c, d; evidence: given Arrow a
-  │    │ │   └─ type: ∀ b c d. a b d → a c d → a (Data.Either.Either b c) d
+  │    │ │   └─ type: ∀ b c. (b → c) → a b c
   │    │ │   └─ type: a b c → a c d → a b d; type-args: a, b, c, d; evidence: given Arrow a
-  │    │ │   └─ type: ∀ b c d. a b c → a c d → a b d
+  │    │ │   └─ type: ∀ b c d. a b d → a c d → a (Data.Either.Either b c) d
   │    │ │   └─ type: a b d → a c d → a (Data.Either.Either b c) d; type-args: a, b, d, c; evidence: given ArrowChoice a
-  │    │ │   └─ type: ∀ b c d. a b c → a (b, d) (c, d)
+  │    │ │   └─ type: ∀ b c d. a b c → a c d → a b d
   │    │ │   └─ type: b → Data.Either.Either b c; type-args: b, c
+  │    │ │   └─ type: ∀ b c d. a b c → a (b, d) (c, d)
   │    │ │   └─ type: c → Data.Either.Either b c; type-args: b, c
   │    │ └─ type: a GHC.Types.Bool b
   │    └─ type: a GHC.Types.Bool b

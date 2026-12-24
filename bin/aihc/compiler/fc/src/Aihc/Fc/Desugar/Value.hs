@@ -5712,24 +5712,15 @@ requiredRhsType rhs =
 -- The checked lambda type, when the annotation supplies it, provides the
 -- result type; otherwise the body's own annotation does.
 --
--- The type checker can put a cast before a pattern, for example when a
--- given equality changes the type of the argument. Then the pattern type is
--- the cast target, and the binder has the argument type of the checked
--- lambda type.
+-- A binder has the argument type of the checked lambda type. The type of a
+-- pattern can differ from it: a constructor pattern has the result type of
+-- its constructor, and the argument can have a type family application, a
+-- type variable that a given equality fixes, or a polytype. The match then
+-- casts or instantiates the argument.
 desugarLambda :: Maybe TcType -> [Syn.Pattern] -> Syn.Expr -> ValueM Expr
 desugarLambda lambdaType patterns body = do
   let argumentTypes = map Just (maybe [] (fst . peelFunctions (length patterns)) lambdaType) ++ repeat Nothing
-      binderType pattern' argumentType =
-        case (patternScrutineeCast pattern', argumentType) of
-          (Just _, Just ty) -> pure ty
-          (Just _, Nothing) -> failValue "lambda pattern has a cast but the lambda has no checked argument type"
-          -- A parameter of a polytype keeps the polytype. The pattern can
-          -- match an instance of it, as the list pattern of @\[x] -> ..@
-          -- against @forall b. C b => [b]@. The match then applies the
-          -- parameter to the type arguments and the evidence that the type
-          -- checker gives (see 'desugarMatchColumns').
-          (Nothing, Just ty) | isSigmaType ty -> pure ty
-          (Nothing, _) -> requiredPatternType pattern'
+      binderType pattern' = maybe (requiredPatternType pattern') pure
   types <- zipWithM binderType patterns argumentTypes
   binders <- zipWithM freshPatternBinder patterns types
   direct <- sequence <$> mapM (\(pattern', binder, ty) -> directPatternBindings pattern' binder ty) (zip3 patterns binders types)

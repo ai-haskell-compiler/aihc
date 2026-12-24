@@ -60,13 +60,12 @@ annotated:
   │    └─ type: Some Val
   └─ type: Some Val → Some Val → Some Val
     Some (Val t _) -> Some (Val t ((\(Some (Val u v)) -> case eqTy u t of
-    │     │   │ │     │     │       │││     │   │ │      │    └─ type: Ty x → Ty x → M (Eq2 x x); type-args: x, x
-    │     │   │ │     │     │       │││     │   │ │      └─ type: x
-    │     │   │ │     │     │       │││     │   │ └─ type: x
-    │     │   │ │     │     │       │││     │   └─ type: Ty x
-    │     │   │ │     │     │       │││     └─ type: Val x
-    │     │   │ │     │     │       ││└─ type: Val x → Some Val; type-args: Val, x
-    │     │   │ │     │     │       │└─ type: Some Val
+    │     │   │ │     │     │       │ │     │   │ │      │    └─ type: Ty x → Ty x → M (Eq2 x x); type-args: x, x
+    │     │   │ │     │     │       │ │     │   │ │      └─ type: x
+    │     │   │ │     │     │       │ │     │   │ └─ type: x
+    │     │   │ │     │     │       │ │     │   └─ type: Ty x
+    │     │   │ │     │     │       │ │     └─ type: Val x
+    │     │   │ │     │     │       │ └─ type: Val x → Some Val; type-args: Val, x
     │     │   │ │     │     │       └─ type: Some Val → x
     │     │   │ │     │     └─ type: Ty x → x → Val x; type-args: x
     │     │   │ │     └─ type: Val x → Some Val; type-args: Val, x

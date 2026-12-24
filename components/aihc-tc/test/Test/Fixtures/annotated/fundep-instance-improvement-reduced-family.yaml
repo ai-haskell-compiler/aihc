@@ -66,9 +66,8 @@ annotated:
 
   test :: B m -> G Val QBase ()
   test B = sel (agg (\_ -> cnt) allQ)
-  │    │   │    │    │││    │    └─ type: Q (QNested QBase) (); type-args: QNested QBase
-  │    │   │    │    │││    └─ type: G Agg (QNested QBase) (); type-args: QNested QBase, ()
-  │    │   │    │    │└─ type: ()
+  │    │   │    │    ││    │    └─ type: Q (QNested QBase) (); type-args: QNested QBase
+  │    │   │    │    ││    └─ type: G Agg (QNested QBase) (); type-args: QNested QBase, ()
   │    │   │    │    │└─ type: ()
   │    │   │    │    └─ type: () → G Agg (QNested QBase) ()
   │    │   │    └─ type: (() → G Agg (QNested QBase) ()) → Q (QNested QBase) () → Q QBase (WT (QNested QBase) QBase (WC (G Agg (QNested QBase) ()) Val)); type-args: G Agg (QNested QBase) (), QBase, (); evidence: $fCRGoldsa @Agg @QNested QBase @(), $fTRsGctxtsa @QNested QBase @Val @()

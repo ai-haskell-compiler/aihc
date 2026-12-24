@@ -30,7 +30,6 @@ annotated:
   (<$) :: Functor f => a -> f b -> f a
   (<$) a = fmap (\_ -> a)
   │    │   │     │└─ type: b
-  │    │   │     │└─ type: b
   │    │   │     └─ type: b → a
   │    │   └─ type: (b → a) → f b → f a; type-args: f, b, a; evidence: given Functor f
   │    └─ type: a

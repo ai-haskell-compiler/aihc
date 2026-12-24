@@ -43,8 +43,7 @@ annotated:
   instance MonadParsec e s m => MonadParsec e s (ReaderT r m) where
   └─ $fMonadParsecesReaderTrm ∷ ∀ e s m r. (MonadParsec e s m) ⇒ MonadParsec e s (ReaderT r m) [superclasses: super[0](given MonadParsec e s m)]
     token t = ReaderT (\_ -> token t)
-    │     │   │        │││    └─ type: Token s → m (Token s); type-args: e, s, m; evidence: given MonadParsec e s m
-    │     │   │        │└─ type: r
+    │     │   │        ││    └─ type: Token s → m (Token s); type-args: e, s, m; evidence: given MonadParsec e s m
     │     │   │        │└─ type: r
     │     │   │        └─ type: r → m (Token s)
     │     │   └─ type: (r → m (Token s)) → ReaderT r m (Token s); type-args: r, m, Token s

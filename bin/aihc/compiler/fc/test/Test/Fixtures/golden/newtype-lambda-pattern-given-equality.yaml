@@ -1,0 +1,17 @@
+extensions: [LambdaCase, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE LambdaCase, TypeFamilies #-}
+  module Test where
+  data Unit = Unit
+  newtype Raw = Raw Unit
+  type family Body p
+  type instance Body Unit = Raw
+  fromFamily :: Body Unit -> Unit
+  fromFamily = \(Raw value) -> value
+  fromGiven :: (a ~ Raw) => a -> Unit
+  fromGiven = \(Raw value) -> value
+  fromCases :: (a ~ Raw) => a -> Body Unit -> Unit
+  fromCases = \cases (Raw _) (Raw value) -> value
+status: pass
+reason: A newtype pattern can match an argument with the type of a type family, or with a type variable that a given equality fixes. The binder of the lambda keeps the type of the argument, and the match casts it.

@@ -16,7 +16,6 @@ annotated:
   tokens :: Stream s => Tokens s -> Parser s (Tokens s)
   tokens t = Parser (\_ -> t)
   │      │   │       │└─ type: s
-  │      │   │       │└─ type: s
   │      │   │       └─ type: s → Tokens s
   │      │   └─ type: (s → Tokens s) → Parser s (Tokens s); type-args: s, Tokens s
   │      └─ type: Tokens s

@@ -39,7 +39,6 @@ annotated:
       └─ rd ∷ Codensity m r
       loc f (Codensity g) = Codensity (\c -> bnd rd (\r -> loc f (g (\a -> loc (\_ -> r) (c a)))))
       │   │  │         │    ││          ││    │   │   ││    │      │  ││    │    │└─ type: r
-      │   │  │         │    ││          ││    │   │   ││    │      │  ││    │    │└─ type: r
       │   │  │         │    ││          ││    │   │   ││    │      │  ││    │    └─ type: r → r
       │   │  │         │    ││          ││    │   │   ││    │      │  ││    └─ type: (r → r) → m b → m b; type-args: r, m, b; evidence: cast(given Rd r m', sym (Rd refl r given m ~ m'))
       │   │  │         │    ││          ││    │   │   ││    │      │  │└─ type: a
@@ -52,8 +51,8 @@ annotated:
       │   │  │         │    ││          ││    └─ type: m r → (r → m b) → m b; type-args: r, m, r, b; evidence: cast(given Rd r m', sym (Rd refl r given m ~ m'))
       │   │  │         │    ││          │└─ type: a → m b
       │   │  │         │    ││          └─ type: (a → m b) → m b
-      │   │  │         │    └─ type: (∀ b. (a → m b) → m b) → Codensity m a; type-args: k, rep, m, a
       │   │  │         │    └─ type: ∀ b. (a → m b) → m b
+      │   │  │         │    └─ type: (∀ b. (a → m b) → m b) → Codensity m a; type-args: k, rep, m, a
       │   │  │         └─ type: ∀ b. (a → m b) → m b
       │   │  └─ type: Codensity m a
       │   └─ type: r → r

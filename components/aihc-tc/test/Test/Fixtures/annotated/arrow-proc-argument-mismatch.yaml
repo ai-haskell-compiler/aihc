@@ -34,10 +34,9 @@ annotated:
   └─ type: b → c
   first :: (b -> c) -> ((b, d) -> (c, d))
   first f = \(x, y) -> (f x, y)
-  │     │   ││││  │     └─ type: (c, d); type-args: c, d
-  │     │   ││││  └─ type: d
+  │     │   │││  │     └─ type: (c, d); type-args: c, d
+  │     │   │││  └─ type: d
   │     │   ││└─ type: b
-  │     │   │└─ type: (b, d)
   │     │   │└─ type: (b, d)
   │     │   └─ type: (b, d) → (c, d)
   │     └─ type: b → c

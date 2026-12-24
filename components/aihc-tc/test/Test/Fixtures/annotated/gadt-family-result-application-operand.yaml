@@ -58,7 +58,6 @@ annotated:
   └─ type: ∀ k. NK k → Opt GHC.Types.Int → Opt (Op k)
     In -> \_ -> x
     │     │└─ type: GHC.Types.Int
-    │     │└─ type: GHC.Types.Int
     │     └─ type: GHC.Types.Int → GHC.Types.Int
     └─ type: NK k; type-args: k; evidence: given k ~ 'Infix
     Non -> x

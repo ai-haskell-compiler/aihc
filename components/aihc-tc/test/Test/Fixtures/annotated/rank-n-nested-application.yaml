@@ -20,9 +20,8 @@ annotated:
   └─ type: Nat → (∀ s. Box s → Nat) → Nat
   useCreate :: Nat
   useCreate = create Z (\(Box n) -> S n)
-  └─ type: Nat│         │││   └─ type: Nat
-              │         ││└─ type: Box s
-              │         │└─ type: Box s
+  └─ type: Nat│         │ │   └─ type: Nat
+              │         │ └─ type: Box s
               │         └─ type: Box s → Nat
               └─ type: ∀ s. Box s → Nat
   builder :: (forall s. Box s -> Nat) -> Builder

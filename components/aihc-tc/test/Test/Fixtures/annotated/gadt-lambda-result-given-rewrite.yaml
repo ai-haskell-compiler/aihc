@@ -32,17 +32,15 @@ annotated:
     └─ type: ∀ s t a b c. (s → (c, a)) → ((c, b) → t) → Lens s t a b
   headLens :: (as ~ (a ': rest), bs ~ (b ': rest)) => Lens (HList as) (HList bs) a b
   headLens = Lens (\(x :> xs) -> (xs, x)) (\(xs, x') -> x' :> xs)
-  │          │     │││ │  │      │         ││││   │         └─ type: b → HList rest → HList ('GHC.Types.: b rest); type-args: ': b rest, b, rest; evidence: refl ': b rest
-  │          │     │││ │  │      │         ││││   └─ type: b
-  │          │     │││ │  │      │         ││└─ type: HList rest
-  │          │     │││ │  │      │         │└─ type: (HList rest, b)
-  │          │     │││ │  │      │         │└─ type: (HList rest, b)
-  │          │     │││ │  │      │         └─ type: (HList rest, b) → HList bs
-  │          │     │││ │  │      └─ type: (HList as, a); type-args: HList as, a
-  │          │     │││ │  └─ type: HList as
-  │          │     │││ └─ type: a → HList as → HList as; type-args: as, a, as; evidence: given as ~ ': a as
-  │          │     ││└─ type: a
-  │          │     │└─ type: HList as
+  │          │     │ │ │  │      │         │││   │         └─ type: b → HList rest → HList ('GHC.Types.: b rest); type-args: ': b rest, b, rest; evidence: refl ': b rest
+  │          │     │ │ │  │      │         │││   └─ type: b
+  │          │     │ │ │  │      │         ││└─ type: HList rest
+  │          │     │ │ │  │      │         │└─ type: (HList rest, b)
+  │          │     │ │ │  │      │         └─ type: (HList rest, b) → HList bs
+  │          │     │ │ │  │      └─ type: (HList as, a); type-args: HList as, a
+  │          │     │ │ │  └─ type: HList as
+  │          │     │ │ └─ type: a → HList as → HList as; type-args: as, a, as; evidence: given as ~ ': a as
+  │          │     │ └─ type: a
   │          │     └─ type: HList as → (HList rest, a)
   │          └─ type: (HList as → (HList rest, a)) → ((HList rest, b) → HList bs) → Lens (HList as) (HList bs) a b; type-args: HList as, HList bs, a, b, HList rest
   └─ type: ∀ as a rest bs b. (as ~ ('GHC.Types.: a rest), bs ~ ('GHC.Types.: b rest)) ⇒ Lens (HList as) (HList bs) a b

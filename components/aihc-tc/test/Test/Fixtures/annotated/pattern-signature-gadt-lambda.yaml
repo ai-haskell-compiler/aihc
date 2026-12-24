@@ -43,10 +43,9 @@ annotated:
     └─ type: ∀ as. (Vals as) ⇒ (Boxes as → ()) → ()
     step :: forall as a. Vals as => (Boxes as -> Box a -> ()) -> ()
     step fn = run (\((BoxesCons bs b) :: Boxes (as ':> a)) -> fn bs b)
-    │    │    │    ││ │         │  └─ type: Box a
-    │    │    │    ││ │         └─ type: Boxes as
-    │    │    │    ││ └─ type: Boxes as → Box a → Boxes (':> as a); type-args: ':> as a, as, a; evidence: given ':> as a ~ ':> as a
-    │    │    │    │└─ type: Boxes (':> as a)
+    │    │    │    │  │         │  └─ type: Box a
+    │    │    │    │  │         └─ type: Boxes as
+    │    │    │    │  └─ type: Boxes as → Box a → Boxes (':> as a); type-args: ':> as a, as, a; evidence: given ':> as a ~ ':> as a
     │    │    │    └─ type: Boxes (':> as a) → ()
     │    │    └─ type: (Boxes (':> as a) → ()) → (); type-args: ':> as a; evidence: $fVals:>asa @as @a (given Vals as)
     │    └─ type: Boxes as → Box a → ()

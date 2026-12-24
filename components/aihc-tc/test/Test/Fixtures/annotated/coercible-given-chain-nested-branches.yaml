@@ -97,8 +97,7 @@ annotated:
         │    └─ type: Keys.Coercion Keys.Key GHC.Types.Int; type-args: Key, Int; evidence: given Coercible Key Int
         └─ type: Keys.Maybe (Keys.Coercion Keys.Key GHC.Types.Int)
       KeyText f -> \_ -> f (I# 0#)
-      │       │    │││          └─ type: GHC.Prim.Int#
-      │       │    │└─ type: Keys.Key
+      │       │    ││          └─ type: GHC.Prim.Int#
       │       │    │└─ type: Keys.Key
       │       │    └─ type: Keys.Key → a
       │       └─ type: GHC.Types.Int → a
