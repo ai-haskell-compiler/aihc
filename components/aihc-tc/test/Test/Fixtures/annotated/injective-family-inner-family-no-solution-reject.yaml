@@ -1,0 +1,28 @@
+extensions: [TypeFamilyDependencies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilyDependencies, UndecidableInstances #-}
+  module Test where
+  data M a = M a
+  type family D k = r | r -> k
+  type instance D (M a) = M (D a)
+  type family E k = r | r -> k
+  type instance E (M a) = M (G a)
+  type family G k = r | r -> k
+  type instance G (M a) = M (E a)
+  data U = U
+  eq :: a -> a -> U
+  eq _ _ = U
+  d :: k -> D k
+  d = d
+  e :: k -> E k
+  e = e
+  one :: U
+  one = (\t -> eq (d t) (M t)) loop
+  two :: U
+  two = (\t -> eq (e t) (M t)) loop
+  loop :: a
+  loop = loop
+typechecks: [false]
+status: pass
+reason: The equality D t ~ M t gives t the form M a, and then D a ~ M a, without an end. The fuel of the declaration must stop this.

@@ -160,6 +160,7 @@ module Aihc.Tc.Monad
     getExtendedDefaultRules,
     getUndecidableInstances,
     useFunDepFuel,
+    useInjectivityFuel,
     resetFunDepFuel,
     lookupSolvedDict,
     lookupRecursiveGroup,
@@ -821,6 +822,9 @@ data TcTables = TcTables
   { -- | The functional dependency improvements with fresh variables that
     -- the current declaration can still make. See 'useFunDepFuel'.
     tcsFunDepFuel :: !Int,
+    -- | The injectivity improvements with fresh variables that the current
+    -- declaration can still make. See 'useInjectivityFuel'.
+    tcsInjectivityFuel :: !Int,
     -- | The wanteds of the current declaration whose reduction reached the
     -- depth limit of the dictionary solver, by predicate. A failed instance
     -- candidate restores the state, but keeps this field. A wanted that the
@@ -1008,6 +1012,7 @@ initTcState =
       tcsTables =
         TcTables
           { tcsFunDepFuel = funDepFuel,
+            tcsInjectivityFuel = injectivityFuel,
             tcsReductionOverflow = [],
             tcsSolvedDicts = Map.empty,
             tcsRecursiveGroup = Nothing,
@@ -1232,6 +1237,26 @@ useFunDepFuel = do
       modifyTables (\s -> s {tcsFunDepFuel = fuel - 1})
       pure True
 
+-- | The injectivity improvements with fresh variables that one declaration
+-- can make. With @type instance D (M a) = M (D a)@, the wanted @D t0 ~ M
+-- t0@ gives @t0 := M t1@ and then the wanted @D t1 ~ M t1@. This does not
+-- end. GHC stops it with its reduction depth limit, which is 200 too. Here,
+-- the improvement stops when the fuel is used, and the wanted stays
+-- unsolved with a diagnostic.
+injectivityFuel :: Int
+injectivityFuel = 200
+
+-- | Use one unit of the fuel of injectivity improvements with fresh
+-- variables. The result says whether a unit was left.
+useInjectivityFuel :: TcM Bool
+useInjectivityFuel = do
+  fuel <- getsTables tcsInjectivityFuel
+  if fuel <= 0
+    then pure False
+    else do
+      modifyTables (\s -> s {tcsInjectivityFuel = fuel - 1})
+      pure True
+
 -- | Record that the reduction of a wanted reached the depth limit of the
 -- dictionary solver.
 recordReductionOverflow :: Pred -> TcM ()
@@ -1256,7 +1281,7 @@ reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOve
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityFuel = injectivityFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
