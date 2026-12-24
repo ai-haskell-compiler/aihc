@@ -19,6 +19,9 @@ of the translated code.
   only 6 of the 32 bodies that the simplifier changes. Inlined calls and `apply`
   are the largest missing parts.
 - The machine gives the same result as the Haskell interpreter for 219 programs.
+- A second translator reads the System FC of the whole program. It translates the
+  simplifier with all its library code. The result is the same for the 332
+  inputs. No proof uses this code yet.
 - The study found two unwritten preconditions of the simplifier. When one of
   them is false, the simplifier gives a wrong program.
 
@@ -346,7 +349,7 @@ We repeated the experiment after the second milestone, with the same results.
 `scripts/check.sh` has the steps:
 
 1. Build `aihc-lean` with the released `aihc`, and use the build cache.
-2. Translate the present Haskell code.
+2. Translate the present Haskell code, with both translators.
 3. Run the Haskell simplifier and the Haskell interpreter on the test inputs.
 4. Run Lean on all files. This includes the axiom check.
 
@@ -377,6 +380,137 @@ present code. A specification by hand can miss it, because its author can write
 
 Translation validation is a good second method for the large rules, such as box
 workers. The two methods can use the same machine.
+
+## Experiment 9: the whole program
+
+The first translator reads the surface syntax. It has tables for `Map`, `Set`,
+and `Text`, and `runtime/Hs.lean` has these types by hand. This experiment asks if
+AIHC can translate the library code also.
+
+The compiler can merge the System FC of all modules into one program. The command
+is `aihc build --lto -O0 --keep-core`. `aihc-fc-lean` reads this file. System FC
+has only 13 forms of expressions, and no classes, guards, or records.
+
+### Results
+
+| Measure | Number |
+| --- | --- |
+| Values that the simplifier reaches | 1204 |
+| Values after the reductions | 480 |
+| Values of AIHC / `base` / `containers` / `text` / `array` / `bytestring` | 146 / 170 / 115 / 28 / 18 / 3 |
+| Types after the reductions | 101 |
+| Primitive operations after the reductions | 62 |
+| Lines of Lean | 10568 |
+| Recursive functions that Lean can unfold in a proof | 107 of 107 |
+| Time of the translation / of the check by Lean | 0.7 / 10 seconds |
+| Lines by hand in `runtime/Primop.lean` and `runtime/External` | 277 |
+
+Lean accepts the output without a manual change. All 332 inputs give the same
+result as in Haskell, on the first run. The balanced trees of `containers` and
+the byte arrays of `text` are thus the real code. The functions by hand are
+`memcmp`, `listArray`, and `accumArray`.
+
+### Method
+
+- A type `a → b` is `A → Option B` in Lean. `none` is an error or an endless loop.
+- A named function takes all its arguments in one step. A function that cannot
+  fail has no `Option`.
+- A `let` that the program does not always evaluate is a lazy value.
+- A machine integer has 64 bits and wraps. The first translator uses numbers
+  without a limit, so this version is nearer to Haskell.
+- The translator first makes the program smaller. It selects the methods of known
+  instances, and it removes error messages. These reductions are trusted.
+- The translator makes copies of library functions for recursive calls in arguments.
+
+### Arrays
+
+`stronglyConnComp` of `Data.Graph` uses arrays of objects. An array that does not
+change is a list in Lean. The program changes such an array only in `listArray`
+and `accumArray`, inside `runST`. Thus, `runtime/External/GHC/Arr.lean` has these
+two functions with lists. The visited vertices of the depth-first search are bits
+in a byte array, and that code is the real code.
+
+A general mutable array of objects needs a memory with values of any type. In
+Lean, that memory is one type level higher than the values, so the type of `ST`
+does not fit. A program that uses such arrays needs a different model.
+`Primop.lean` does not define `newArray#`, so Lean rejects such a program.
+
+### What can differ from Haskell
+
+- Lean evaluates the arguments of unknown functions and the fields of constructors
+  early. Haskell does not. Lean can then give an error or a loop where Haskell
+  gives a value. By design, a value that Lean gives is the value of Haskell.
+- No test input shows such a difference.
+- `reallyUnsafePtrEquality#` has an unknown result in Lean. A proof about
+  `Set.insert` needs one more fact: if the result is 1, then the two values are equal.
+
+### Recursive functions
+
+A proof needs a theorem that unfolds a recursive function. Lean can make this
+theorem if `partial_fixpoint` accepts the function. Lean must then see that each
+recursive call keeps the order of partial results. At first, it accepted only 81
+of the 103 recursive functions, and `simplifyExpr` was not one of them. There
+were three causes. The translator now removes each one:
+
+| Cause | Example | Change in the translator |
+| --- | --- | --- |
+| The recursive call is in a function argument | `foldr (\alternative ...)` in `doesNotReturn` | A copy of `foldr` contains the argument |
+| The recursive call is in a dictionary | `Eq [GrinRep]` in `Eq GrinRep` | A copy of the list `==` contains the dictionary |
+| The recursive call is in an action of `ST` | `Text.pack`, and the search of `Data.Graph` | The function takes the state as a parameter |
+
+Lean now accepts all 107 recursive functions. No function is `partial`.
+
+`Whole/Specialize.hs` makes the copies. It uses these rules:
+
+- It changes a call only if an argument contains a recursive call of the caller. Other
+  calls continue to use the library function.
+- A small function that is not recursive needs no copy. Its body replaces the call.
+- The free variables of the argument are parameters of the copy.
+- Two calls with equal arguments use one copy.
+
+The program needs only 8 copies. These are `foldr` (3 times), the loop of `foldl'`
+(2 times), `map`, and the list `==` (2 times). The name gives the caller and the
+function, for example `simplifyExpr.map`.
+
+The pass is trusted. But Lean can prove that a copy is correct. In
+`proofs/Grin/FromCore.lean`, `simplifyExpr_map` shows that `simplifyExpr.map` is
+equal to the library `map` with the known function. This proof has two lines, and
+a theorem about `map` then also applies to the copy.
+
+A copy of `foldr` can give a value where the library function gives `none`. The
+library function evaluates the result for the other elements first. The
+copy evaluates it only when the known function uses it, as Haskell does.
+
+### The tests
+
+We put ten defects into the generated library and simplifier code:
+
+| Defect | Test |
+| --- | --- |
+| `Map.lookup` goes to the wrong subtree | 16 cases fail |
+| A thunk counts as a value | 6 cases fail |
+| `accumArray` ignores the updates | 5 cases fail |
+| `listArray` reverses the elements | 5 cases fail |
+| The copy of `map` in `simplifyExpr` stops after the first element | 50 cases fail |
+| The copy of `foldr` in `doesNotReturn` gives `True` for `False` | 11 cases fail |
+| The copy of the `foldl'` loop in `fieldTails` gives no result | 11 cases fail |
+| The copy of `foldr` in `freeExprVars` stops after the first element | **all cases pass** |
+| `xor#` is `or#` | **all cases pass** |
+| `Set.delete` does not remove the element | **all cases pass** |
+
+The simplifier calls `Set.delete` in one rule only, and no input shows its result.
+The program uses `xor#` only to write `False` to an array of bits, and
+`Data.Graph` never does this. No input shows the free variables that
+`freeExprVars` finds in a second alternative. Thus the tests do not replace a proof of the library operations.
+
+### Conclusion
+
+The method works. It removes the tables and the library code by hand, and it is
+not specific to the simplifier. The cost is Lean code that is longer and less
+similar to the Haskell source. The proofs must use lemmas that hide this code.
+
+The format of `core.fc` must be the same in the released `aihc` and in this
+checkout. After a change of the format, use one compiler for both steps.
 
 ## Answers
 
@@ -446,6 +580,13 @@ These checks are cheap, and they also protect the other passes.
 
 By the report, no more than 34 more bodies then come into the class. Some of them
 also have another form that stays outside.
+
+**The translation of the whole program.** Before the proofs move to the new code:
+
+1. Prove the operations of `Map` and `Set` one time, for all passes.
+2. Move the lemmas about the generated functions to the new code. The machine and
+   the theorems about programs do not change.
+3. Remove the first translator and `runtime/Hs.lean`.
 
 **Estimate.** The second milestone made the proofs about 2000 lines longer, and
 it changed most files. The next milestone has a similar size, because it also

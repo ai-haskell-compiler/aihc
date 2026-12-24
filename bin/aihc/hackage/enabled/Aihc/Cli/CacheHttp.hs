@@ -9,11 +9,14 @@ module Aihc.Cli.CacheHttp
   )
 where
 
-import Aihc.Http (httpRequest)
+import Aihc.Cli.SecondTry (RequestFailure (..))
+import Aihc.Http (failureCanPass, failureReason, httpRequest)
+import Data.Bifunctor (first)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 
 -- | Make one request: the method, the URL, the headers, and the body. The
 -- result is the status and the body of the answer.
-cacheHttpRequest :: Maybe (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, LBS.ByteString)))
-cacheHttpRequest = Just httpRequest
+cacheHttpRequest :: Maybe (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either RequestFailure (Int, LBS.ByteString)))
+cacheHttpRequest = Just $ \method url headers body ->
+  first (\failure -> RequestFailure (failureReason failure) (failureCanPass failure)) <$> httpRequest method url headers body

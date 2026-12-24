@@ -400,6 +400,12 @@ A thunk can also use its body as the `backend_entry`, when the body has no direc
 The body accepts the thunk and the continuation, and loads the free variables after the owner word.
 A thunk body with a reservation keeps its stub: a replay could not load the free variables again, because another capability can update the thunk in the meantime, and the collector does not scan the free variables of an evaluated thunk.
 
+The lowering puts a stub directly before its function.
+If a function has more than one stub, only the first one goes there.
+The amd64 and arm64 backends then leave out the jump and the alignment, and the stub runs into the function.
+The symbol of the function starts no atom of its own, so a linker keeps the two together.
+The other backends keep the tail call.
+
 A body with a GC reservation replays through its frame.
 The entry popped the frame, so the slow path of the reservation first moves the stack pointer back above the frame.
 It passes the frame as a root, so the collector relocates the slots of the frame.
@@ -695,7 +701,7 @@ message of a `trap` terminator:
 | `memory access out of bounds` | A load or a store outside mapped memory. |
 | `misaligned memory access` | A load or a store with an address that is not a multiple of the alignment. |
 | `store to read-only data` | A store to a data object without `mut`. |
-| `indirect call to a non-function` | `call.indirect` of a `code` value that is not the address of a function, for example `null`. |
+| `indirect call to a non-function` | `call.indirect` of a `code` value that is not the address of a function, for example `null`. The native backends and the LLVM backend do not check a callee that a `load.invariant code` gives. |
 | `indirect call signature mismatch` | `call.indirect` of a function with a different signature. |
 | `switch without a matching case` | A `switch` without a default and without a matching case. |
 | `stack overflow` | The stack memory is exhausted. |
@@ -1234,7 +1240,10 @@ a frame slot.
 Every backend lints the module first. No backend checks the alignment of a memory access, a store to read-only
 data, or the signature of an indirect call. A misaligned access gives the result of the hardware, and a store to
 read-only data is a memory fault. Every backend checks an indirect call of
-`null`.
+`null`, with one exception. The native backends and the LLVM backend do not
+check a callee that a `load.invariant code` gives. That load reads the entry of
+an info table, and code enters only an object with an entry. A `null` callee is
+then a memory fault.
 
 The fixtures in `bin/aihc/compiler/lir/test/Test/Fixtures/lir/asm` are Lir
 modules with one companion file per native backend holding the assembly that

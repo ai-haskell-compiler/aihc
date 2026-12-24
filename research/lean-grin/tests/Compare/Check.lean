@@ -18,6 +18,18 @@ open Aihc.Grin.Syntax Aihc.Grin.Simplify
 
 deriving instance Repr for Unfolding, BoxWorker, Env
 
+/-! The driver uses these names for the containers. -/
+
+abbrev list {α : Type} (items : List α) : List α := items
+abbrev pair {α β : Type} (left : α) (right : β) : α × β := (left, right)
+abbrev just {α : Type} (value : α) : Option α := some value
+abbrev nothing {α : Type} : Option α := none
+abbrev entries {κ α : Type} [Ord κ] (items : List (κ × α)) := Hs.Map.fromList items
+abbrev elements {α : Type} [Ord α] (items : List α) := Hs.Set.fromList items
+abbrev functionName (name : String) : FunctionName := ⟨name⟩
+abbrev character (code : Nat) : Char := Char.ofNat code
+abbrev bytes (items : List UInt8) : List UInt8 := items
+
 def same {α : Type} [Repr α] (left right : α) : Bool :=
   toString (repr left) == toString (repr right)
 

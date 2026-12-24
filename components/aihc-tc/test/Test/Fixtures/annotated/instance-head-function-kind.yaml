@@ -1,0 +1,12 @@
+extensions: [DataKinds, KindSignatures, PolyKinds]
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, PolyKinds #-}
+  module Test where
+  import GHC.Types (Type)
+  newtype T (f :: k -> Type) (a :: k) = T (f a)
+  class C (x :: k1 -> k2)
+  instance C 'T
+typechecks: [true]
+status: pass
+reason: The instance quantifies f with the kind k -> Type.

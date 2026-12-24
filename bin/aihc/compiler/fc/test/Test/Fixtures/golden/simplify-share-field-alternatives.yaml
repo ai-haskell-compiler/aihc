@@ -40,7 +40,7 @@ expected: |-
     sizeofByteArray# = 2.vsizeofByteArray# :: FUN @sUnliftedRep @cIntRep tByteArray# tInt#
 
   import headers
-    2.tByteArray# :: sUnliftedType;
+    2.tByteArray# :: tTYPE sUnliftedRep;
     2.tInt# :: tTYPE cIntRep;
     constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
     3.sLiftedRep :: tRuntimeRep;
@@ -48,7 +48,6 @@ expected: |-
     3.tTYPE :: ∀(rep : tRuntimeRep). sType;
     3.sType :: sType;
     3.sUnliftedRep :: tRuntimeRep;
-    3.sUnliftedType :: sType;
     3.cBoxedRep :: tLevity → tRuntimeRep;
     3.cIntRep :: tRuntimeRep;
     3.cLifted :: tLevity;
@@ -57,8 +56,7 @@ expected: |-
   import synonyms
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep;
-    3.sUnliftedRep = cBoxedRep cUnlifted;
-    3.sUnliftedType = tTYPE sUnliftedRep
+    3.sUnliftedRep = cBoxedRep cUnlifted
 
   type 1.tNumber :: sType {
     1.cSmall :: FUN @cIntRep @sLiftedRep tInt# tNumber;

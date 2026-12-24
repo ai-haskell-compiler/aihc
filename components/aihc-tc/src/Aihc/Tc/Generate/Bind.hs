@@ -29,7 +29,8 @@ import {-# SOURCE #-} Aihc.Tc.Generate.Expr (checkRhs)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (patternSkolemSubstitution, solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
-import Aihc.Tc.Kind (closedDataKind, deferKindMetas, explicitForallNames, hasExtraConstraintsWildcard, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
+import Aihc.Tc.Kind (deferKindMetas, explicitForallNames, hasExtraConstraintsWildcard, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
+import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeMetasOfKinds)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), floatableWanteds, implicationResiduals, removeImplicationWanteds, solveConstraints, solveTree)
 import Aihc.Tc.Solve.Dict (DictResult (..), couldMatchLater, reduceByInstance, solveDictWithGivens)
@@ -187,26 +188,15 @@ localSigToScheme ty = do
 
 generalizeLocalSigKinds :: TypeScheme -> TcM TypeScheme
 generalizeLocalSigKinds (Scheme inferred specified predicates body) = do
-  kinds <- getKinds
   scoped <- getScopedTyVars
   scopedKinds <- mapM (zonkKind . snd) (Map.elems scoped)
   environment <- reachableKindMetas (concatMap collectMetaVars scopedKinds)
   ownKinds <- mapM (zonkKind . tvKind) (inferred <> specified)
   -- A kind meta of an enclosing scope stays open. See 'TcLevel'.
-  own <- filterM (fmap not . isOuterMeta) =<< reachableKindMetas (concatMap collectMetaVars ownKinds)
-  kindVariables <- fmap concat . forM (zip [0 :: Int ..] (filter (`notElem` environment) own)) $ \(index, meta) -> do
-    solution <- readMetaTv meta
-    metaKind <- readMetaTvKind meta >>= zonkKind
-    case solution of
-      -- A meta of a closed data kind becomes a variable too, as the @t@
-      -- of @m :: Method t@ in @caps :: SMethod m -> Box m@.
-      Nothing
-        | metaKind == typeKind kinds || closedDataKind metaKind -> do
-            variable <- freshSkolemTv ("k" <> T.pack (show index))
-            let kindVariable = setTyVarKind metaKind variable
-            writeMetaTv meta (TcTyVar kindVariable)
-            pure [kindVariable]
-      _ -> pure []
+  outer <- filterM isOuterMeta =<< reachableKindMetas (concatMap collectMetaVars ownKinds)
+  -- A top-level signature uses the same rule. Thus @f :: k -> Type@ in
+  -- the kind @P f a@ becomes a variable together with @k@.
+  kindVariables <- generalizeMetasOfKinds (environment <> outer) AllKindMetas ownKinds
   inferred' <- mapM deferTyVarKind inferred
   specified' <- mapM deferTyVarKind specified
   predicates' <- mapM zonkPred predicates

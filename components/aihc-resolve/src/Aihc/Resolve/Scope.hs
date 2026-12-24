@@ -177,6 +177,10 @@ data Scope = Scope
     -- can bind it. The exports keep the entry of each exported method that
     -- their method lists do not give. The store keeps the exports, thus
     -- the entries do not depend on the store.
+    --
+    -- The map also has the class of each associated type. An export item
+    -- @C (T)@ can name a type @T@ that a different import gives without
+    -- its class.
     scopeMethodClasses :: Map.Map Entity Entity
   }
   deriving (Eq, Generic)
@@ -616,6 +620,7 @@ resolveModuleExportList scopes@ModuleScopes {scopesPackage = package, scopesExpo
             errors -> errors
         memberErrors name member
           | memberText `elem` typeMembers = []
+          | isAssociatedType (nameOccurrence name) memberScope memberText = []
           | isTypeMember = [memberError]
           | isConstructorName memberText = [memberError | not (Map.member memberText (scopeTerms memberScope))]
           | memberText `Set.member` recordFieldNames = []
@@ -714,10 +719,10 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         }
       where
         listed = listedMethodClasses scope
-        (ownEntities, importedEntities) = List.partition isOwnEntity (Map.elems (scopeTerms scope))
+        (ownEntities, importedEntities) = List.partition isOwnEntity (Map.elems (scopeTerms scope) <> Map.elems (scopeTypes scope))
         ownClasses = methodClasses ownScope
         ownEntries = [(method, resolvedClass) | method <- ownEntities, Just resolvedClass <- [Map.lookup method ownClasses]]
-        -- Most modules export only their own terms. Then the methods of the
+        -- Most modules export only their own names. Then the methods of the
         -- imports are not necessary.
         importedEntries
           | null importedEntities = []
@@ -1059,7 +1064,7 @@ selectTypeWithMembers name scope members =
     -- give it.
     fieldOnlyLabels = Set.fromList [member | (member, _, _) <- fieldOnlyFields]
     bundledAssociatedTypes =
-      [member | member <- associatedTypeMembers name scope, member `Set.member` memberSet]
+      List.nub ([member | member <- associatedTypeMembers name scope, member `Set.member` memberSet] <> filter (isAssociatedType name scope) members)
     -- The members that the type itself does not have. Almost all items have
     -- none. Only the other items need the fields and the methods of all the
     -- types in the scope.
@@ -1126,6 +1131,15 @@ hiddenTypeMembers name full filtered =
 -- import item such as @C(..)@.
 associatedTypeMembers :: Text -> Scope -> [Text]
 associatedTypeMembers name scope = Map.findWithDefault [] name (scopeAssociatedTypes scope)
+
+-- | Does a type name in the scope name an associated type of the class? An
+-- import can give the type without its class. Then the class does not bundle
+-- the type, but the type stays an associated type of the class.
+isAssociatedType :: Text -> Scope -> Text -> Bool
+isAssociatedType className scope name =
+  case (Map.lookup className (scopeTypes scope), Map.lookup name (scopeTypes scope)) of
+    (Just resolvedClass, Just resolvedType) -> Map.lookup resolvedType (scopeMethodClasses scope) == Just resolvedClass
+    _ -> False
 
 -- | The @pattern@ and @data@ namespace keywords select a term in an import
 -- or export list.
@@ -1786,21 +1800,24 @@ matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports
           current
       | otherwise = entries
 
--- | The class of each method entity that a scope knows: the entries of the
--- scope and the methods of each class that the scope gives.
+-- | The class of each method and associated type that a scope knows: the
+-- entries of the scope and the members of each class that the scope gives.
 methodClasses :: Scope -> Map.Map Entity Entity
 methodClasses scope = scopeMethodClasses scope `Map.union` listedMethodClasses scope
 
--- | The class of each method that a method list of the scope gives.
+-- | The class of each method and associated type that a member list of the
+-- scope gives.
 listedMethodClasses :: Scope -> Map.Map Entity Entity
 listedMethodClasses scope =
-  Map.fromList
-    [ (method, resolvedClass)
-    | (className, methods) <- Map.toList (scopeMethods scope),
-      Just resolvedClass <- [Map.lookup className (scopeTypes scope)],
-      methodName <- methods,
-      Just method <- [Map.lookup methodName (scopeTerms scope)]
-    ]
+  Map.fromList (members scopeMethods scopeTerms <> members scopeAssociatedTypes scopeTypes)
+  where
+    members memberLists entities =
+      [ (member, resolvedClass)
+      | (className, names) <- Map.toList (memberLists scope),
+        Just resolvedClass <- [Map.lookup className (scopeTypes scope)],
+        name <- names,
+        Just member <- [Map.lookup name (entities scope)]
+      ]
 
 filterImportSpec :: Maybe ImportSpec -> Scope -> Scope
 filterImportSpec maybeSpec exported =

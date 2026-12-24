@@ -1414,15 +1414,15 @@ oneReturns :: Simpl -> Expr -> Bool
 oneReturns env expr =
   case expr of
     ExCase scrutinee binder (NE.toList -> alternatives@(_ : _ : _)) ->
-      case filter (not . raises env scrutinee binder alternatives) alternatives of
+      case filter (not . raises env (altContext env scrutinee binder alternatives)) alternatives of
         [_] -> True
         _ -> False
     _ -> False
 
 -- | Whether an alternative of a case raises an exception.
-raises :: Simpl -> Expr -> Maybe Binder -> [Alt] -> Alt -> Bool
-raises env scrutinee binder alternatives alternative =
-  diverges (spEnv (alternativeEnv env scrutinee binder alternatives alternative)) (spDiverging (spFixed env)) (altRhs alternative)
+raises :: Simpl -> AltContext -> Alt -> Bool
+raises env context alternative =
+  diverges (spEnv (alternativeEnvIn context alternative)) (spDiverging (spFixed env)) (altRhs alternative)
 
 -- | Move the chain of a simplified scrutinee out of its case:
 -- @case (let x = a in case s of K y -> b) of alts@ is
@@ -1479,10 +1479,11 @@ floatChainWith keepJoins env resultType expr continue =
     ExCase scrutinee binder alternatives
       | Just ty <- resultType,
         oneReturns env expr -> do
-          let moveInto alternative = do
-                let env' = alternativeEnv env scrutinee binder (NE.toList alternatives) alternative
+          let context = altContext env scrutinee binder (NE.toList alternatives)
+              moveInto alternative = do
+                let env' = alternativeEnvIn context alternative
                 rhs <-
-                  if raises env scrutinee binder (NE.toList alternatives) alternative
+                  if raises env context alternative
                     then pure (bottomAt (spEnv env') (spDiverging (spFixed env)) (altRhs alternative) ty)
                     else floatChainWith keepJoins env' resultType (altRhs alternative) continue
                 pure alternative {altRhs = rhs}

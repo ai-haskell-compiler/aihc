@@ -1,0 +1,22 @@
+extensions: [DataKinds, PolyKinds, TypeAbstractions, TypeFamilies]
+modules:
+- |
+  module Test where
+  import GHC.Types (Type)
+  data N = Z
+  data SN (n :: N) = MkSN
+  type family Sing @k :: k -> Type
+  type instance Sing @N = SN
+  class C k where
+    type FI (x :: N) :: k
+    g :: SN x -> Sing (FI x :: k)
+  instance C N where { type FI x = x ; g x = x }
+  f :: SN 'Z
+  f = g MkSN
+typechecks: [true]
+status: pass
+reason: >-
+  The use of g gives the wanted equality of the types Sing (FI x) and SN
+  'Z. The class parameter k is only a kind of the left side. The family
+  application does not reduce before k is known. The kinds of the two
+  sides must be equal, and thus k is N.
