@@ -2273,20 +2273,8 @@ static AihcValue *aihc_copy_with_fields(AihcCapability *capability,
         field_is_pointer[original_count + index] ? roots[root_index++]
                                                  : fields[index];
   }
-#if defined(AIHC_POINTER_TAGS)
-  /* The result is a value, so its pointer has a tag. Compiled code has the
-     same tags: see constructorPointerTag and closurePointerTag in the Lir
-     lowering. */
-  uint64_t tag = 7;
-  if (next_info->object_kind == AIHC_OBJECT_NODE) {
-    tag = (uint64_t)next_info->constructor_index + 1;
-  } else if (!next_partial) {
-    tag = next_info->remaining_arity;
-  }
-  return (AihcValue *)((uintptr_t)copy + (tag < 7 ? tag : 7));
-#else
-  return copy;
-#endif
+  return (AihcValue *)(uintptr_t)aihc_tag_pointer(copy,
+                                                  aihc_info_tag(next_info));
 }
 
 /* A thread record is in the global heap from the start: a ThreadId# can
@@ -6171,6 +6159,7 @@ static const AihcInfo aihc_continuation_info = {
     .field_is_pointer = aihc_continuation_field_is_pointer,
     .frame_kind = AIHC_FRAME_NONE,
     .object_kind = AIHC_OBJECT_NODE,
+    .constructor_index = AIHC_INFO_NO_CONSTRUCTOR_INDEX,
 };
 
 /* The parent of a frame in a chain that control0# or a resume walks. Both

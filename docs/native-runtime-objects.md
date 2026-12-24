@@ -950,6 +950,11 @@ A static thunk has tag zero, so its symbol is its address.
 
 Two pointers to one object always have the same tag, so a compare of two pointers needs no mask.
 
+A missed tag can give a wrong result with no crash.
+Thus the collector verifier compares the tag of each reachable pointer with the info table of its object.
+The GRIN `gc-stress` fixtures run this check on a target with tags.
+A runtime record with the kind of a node, such as a prompt tag, has the constructor index 65535, and its tag is zero.
+
 The collector preserves the low three bits of each pointer field, root, remembered-set entry, and resume record it moves.
 It masks the tag before it reads an object, looks up a region, or compares an address.
 When the collector shortcuts an evaluated thunk or an indirection to its value, the result takes the tag of the value field it read.

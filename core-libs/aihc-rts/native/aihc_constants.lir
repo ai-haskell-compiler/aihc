@@ -99,6 +99,7 @@ const @AIHC_NEEDS_EVAL_OWNER = 3
 ; load reads the object kind or a byte of this field, and each of them is
 ; not zero. Thus the check goes to its slow branch.
 const @AIHC_INFO_NOT_VALUE_INDEX = 65535
+const @AIHC_INFO_NO_CONSTRUCTOR_INDEX = 65535
 
 ; Frame kinds, the frame_kind field of an info table.
 const @AIHC_FRAME_NONE = 0

@@ -187,6 +187,7 @@ extern const AihcInfo aihc_frozen_array_info;
 
 static const AihcInfo aihc_compact_info = {
     .object_kind = AIHC_OBJECT_NODE,
+    .constructor_index = AIHC_INFO_NO_CONSTRUCTOR_INDEX,
     .field_count = (sizeof(AihcCompact) - sizeof(AihcSlot)) / sizeof(AihcSlot),
 };
 
@@ -8841,7 +8842,22 @@ static void aihc_verify_value(AihcValue *value) {
 
 static AihcSlot aihc_verify_slot(AihcSlot slot, void *context) {
   (void)context;
-  aihc_verify_value(aihc_untag(slot));
+  AihcValue *value = aihc_untag(slot);
+  aihc_verify_value(value);
+#if defined(AIHC_POINTER_TAGS)
+  /* Compiled code selects a case and a field offset from the tag. Thus a
+     pointer with a wrong tag can give a wrong result with no crash. A replay
+     closure is a record of the runtime, and only the runtime names it. */
+  if (value != NULL) {
+    const AihcInfo *info = aihc_value_info_table(value);
+    unsigned expected = info->srt == &aihc_replay_srt ? 0 : aihc_info_tag(info);
+    if (aihc_tag_of(slot) != expected) {
+      fprintf(stderr, "aihc verifier: tag %u, expected tag %u, kind %d\n",
+              aihc_tag_of(slot), expected, (int)info->object_kind);
+      aihc_verify_fail("verifier: a pointer has the wrong tag", value);
+    }
+  }
+#endif
   return slot;
 }
 
@@ -8879,8 +8895,8 @@ static void aihc_verify_scan(AihcValue *object) {
         aihc_fail("verifier: a live weak object has no key");
       }
       aihc_verify_value(weak->key);
-      aihc_verify_value(aihc_untag(weak->value));
-      aihc_verify_value(aihc_untag(weak->finalizer));
+      aihc_verify_slot(weak->value, NULL);
+      aihc_verify_slot(weak->finalizer, NULL);
       aihc_verify_value(aihc_untag(weak->foreign_finalizers));
       aihc_verify_parent = object;
     }
