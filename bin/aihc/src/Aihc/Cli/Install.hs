@@ -7275,8 +7275,13 @@ optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> LiveProbe -> (String -
 optimizeFcProgram env0 config probe verbose name remarksPath graft0 input = do
   (output, finalGraft, _, reports, times) <- foldM step (Fc.startPasses input, fmap snd graft0, env0, [], []) (compilePasses config)
   writeRemarks (reverse reports)
-  pure (Fc.canonicalForeignCalls (Fc.finishPasses (compilePasses config) (Fc.passProgram output)), finalGraft, reverse times)
+  pure (Fc.canonicalForeignCalls (finish (Fc.passProgram output)), finalGraft, reverse times)
   where
+    -- The caller strips a program with a graft, and the strip prunes the
+    -- imports. See 'Fc.stripInterfaces'.
+    finish
+      | isJust graft0 = id
+      | otherwise = Fc.finishPasses (compilePasses config)
     primPackage = Fc.envPrimPackage env0
     timed = configTimesPasses config
     -- Before a pass that can copy an imported body, the offered bodies
