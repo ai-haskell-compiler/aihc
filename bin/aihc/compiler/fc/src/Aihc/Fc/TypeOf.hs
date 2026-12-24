@@ -1349,8 +1349,16 @@ typesEqual :: TypeEnv -> Type -> Type -> Bool
 typesEqual env left right =
   -- The comparison is reflexive, so two types of one form need no
   -- reduction.
-  left == right || eq (reduceType env left) (reduceType env right)
+  left == right || reducedLeft == reducedRight || eq reducedLeft reducedRight
   where
+    -- The comparison of the two reduced types is only a short way. Most
+    -- types that are equal have one form after the reduction, for example
+    -- @Type@ and @TYPE LiftedRep@, and this test reads no binder. For
+    -- different forms, 'eq' still decides. It examines each binder in
+    -- scope for local evidence, so its cost increases with the number of
+    -- the binders in scope.
+    reducedLeft = reduceType env left
+    reducedRight = reduceType env right
     -- Most scopes have no local evidence. Then the representations of
     -- the two types need no kind. The test must not reduce the evidence.
     -- The evidence @Compare a b ~ 'LT@ needs the match of the equation
