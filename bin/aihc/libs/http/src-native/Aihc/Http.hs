@@ -12,6 +12,7 @@ module Aihc.Http
     httpGetToFile,
     httpRequest,
     failureReason,
+    failureCanPass,
     retryCount,
     retryDelays,
   )
@@ -25,9 +26,11 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Maybe (fromMaybe)
 import Data.String (fromString)
+import GHC.IO.Exception (IOErrorType (TimeExpired), IOException (ioe_type))
+import Network.Connection (HostCannotConnect (..))
 import Network.HTTP.Client
   ( HttpException (HttpExceptionRequest, InvalidUrlException),
-    HttpExceptionContent (ConnectionFailure, InternalException),
+    HttpExceptionContent (ConnectionClosed, ConnectionFailure, IncompleteHeaders, InternalException, InvalidChunkHeaders, NoResponseDataReceived, ResponseBodyTooShort),
     Manager,
     Request (method, requestBody, requestHeaders, responseTimeout),
     RequestBody (RequestBodyBS),
@@ -42,6 +45,7 @@ import Network.HTTP.Client
   )
 import Network.HTTP.Client.TLS (getGlobalManager, newTlsManagerWith, tlsManagerSettings)
 import Network.HTTP.Types.Status (Status, statusCode)
+import Network.TLS (TLSError (Error_EOF), TLSException (HandshakeFailed))
 import System.IO (IOMode (WriteMode), withBinaryFile)
 
 -- | How many times a request is made again after a failure that can pass.
@@ -87,11 +91,14 @@ httpGetWith manager url = do
 -- | Make one request with a method, headers, and a body. The result is the
 -- status and the body of the answer. Any status is a result, not an error.
 -- A failure of the connection is an error, and the request is not made
--- again. The error has the text of 'failureReason'. The build cache uses
--- this call for its HTTP and S3 servers.
-httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, LBS.ByteString))
-httpRequest requestMethod url headers body = do
-  result <- trySync $ do
+-- again. See 'failureReason' for its text. The build cache uses this call
+-- for its HTTP and S3 servers.
+--
+-- http-client uses the response timeout also for the connection. Thus each
+-- of the two timeouts is 300 seconds.
+httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either SomeException (Int, LBS.ByteString))
+httpRequest requestMethod url headers body =
+  trySync $ do
     manager <- getGlobalManager
     request <- parseRequest url
     let full =
@@ -103,9 +110,6 @@ httpRequest requestMethod url headers body = do
             }
     response <- httpLbs full manager
     pure (statusCode (responseStatus response), responseBody response)
-  pure $ case result of
-    Left err -> Left (failureReason err)
-    Right answer -> Right answer
 
 -- | The reason of a failure of a request, without the request. The text of
 -- an 'HttpException' starts with the full request. That text can have a
@@ -127,6 +131,38 @@ failureReason err =
         ConnectionFailure cause -> "ConnectionFailure: " <> failureReason cause
         InternalException cause -> "InternalException: " <> failureReason cause
         _ -> takeWhile (/= ' ') (show content)
+
+-- | Whether a new request at once can correct a failure: the server refused,
+-- reset, or closed the connection. A timeout is not such a failure, because
+-- a new request can wait for the full time again.
+--
+-- The function names each cause that can pass. Another cause, such as an
+-- incorrect certificate, stays the same for a new request. A failure of TLS
+-- can also hold a timeout: in a program of an aihc release up to 1.1.0, the
+-- package tls catches the exception of 'System.Timeout.timeout'.
+failureCanPass :: SomeException -> Bool
+failureCanPass err =
+  case fromException err of
+    Just (HttpExceptionRequest _ content) ->
+      case content of
+        ConnectionFailure cause -> causeCanPass cause
+        InternalException cause -> causeCanPass cause
+        ConnectionClosed -> True
+        IncompleteHeaders -> True
+        InvalidChunkHeaders -> True
+        NoResponseDataReceived -> True
+        ResponseBodyTooShort _ _ -> True
+        _ -> False
+    _ -> False
+  where
+    causeCanPass cause
+      | Just failure <- fromException cause = notTimeout failure
+      -- No address of the host took the connection.
+      | Just (HostCannotConnect _ failures) <- fromException cause = all notTimeout failures
+      -- The server closed the connection before the end of the TLS start.
+      | Just (HandshakeFailed Error_EOF) <- fromException cause = True
+      | otherwise = False
+    notTimeout failure = ioe_type failure /= TimeExpired
 
 -- | Get a URL and stream the body to a file, replacing the file. The body
 -- is never held in memory, so this is the call for a large download. The

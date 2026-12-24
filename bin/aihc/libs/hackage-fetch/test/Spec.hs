@@ -21,7 +21,7 @@ import Aihc.Hackage.Query
     queryCabalFile,
     queryPackageVersions,
   )
-import Aihc.Http (failureReason)
+import Aihc.Http (failureCanPass, failureReason)
 import Codec.Archive.Tar qualified as Tar
 import Codec.Archive.Tar.Entry qualified as Tar
 import Codec.Compression.GZip qualified as GZip
@@ -32,8 +32,11 @@ import Data.ByteString.Char8 qualified as BSC
 import Data.ByteString.Lazy.Char8 qualified as LBSC
 import Data.Char (toLower)
 import Data.List (isInfixOf)
+import GHC.IO.Exception (IOErrorType (TimeExpired), IOException (ioe_type))
 import Hedgehog (Property, property, success)
+import Network.Connection (HostCannotConnect (..))
 import Network.HTTP.Client (HttpException (..), HttpExceptionContent (..), Request (..), parseRequest)
+import Network.TLS (TLSError (Error_EOF, Error_Misc), TLSException (HandshakeFailed))
 import System.Directory (createDirectory, createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath ((</>))
@@ -71,6 +74,34 @@ test_failureReason = do
   check "ConnectionFailure: user error (refused)" (ConnectionFailure (toException (userError "refused")))
   check "InternalException: NoResponseDataReceived" (InternalException (toException (HttpExceptionRequest request NoResponseDataReceived)))
   check "InvalidRequestHeader" (InvalidRequestHeader "x-amz-security-token: secret")
+  -- A second try after a timeout can wait for the full time again.
+  let canPass content = failureCanPass (toException (HttpExceptionRequest request content))
+      refused = userError "refused"
+      timedOut = refused {ioe_type = TimeExpired}
+  assertEqual
+    "faults that a second try can correct"
+    [True, True, True, True, True]
+    ( map
+        canPass
+        [ ConnectionClosed,
+          NoResponseDataReceived,
+          ConnectionFailure (toException refused),
+          InternalException (toException (HostCannotConnect "example.com" [refused])),
+          InternalException (toException (HandshakeFailed Error_EOF))
+        ]
+    )
+  assertEqual
+    "timeouts and other faults"
+    [False, False, False, False, False]
+    ( map
+        canPass
+        [ ConnectionTimeout,
+          ResponseTimeout,
+          ConnectionFailure (toException timedOut),
+          InternalException (toException (HostCannotConnect "example.com" [refused, timedOut])),
+          InternalException (toException (HandshakeFailed (Error_Misc "<<timeout>>")))
+        ]
+    )
   assertEqual "invalid URL" "invalid URL: no host" (failureReason (toException (InvalidUrlException "https://user:secret@" "no host")))
 
 -- Each caller must get a directory with all the files, also while the other

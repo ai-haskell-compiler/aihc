@@ -23,6 +23,7 @@ import Aihc.Cli.Warning (WarningOptions (..), WarningSetting (..))
 import Aihc.Cli.Repl (ReplStreams (..), replSession)
 import Aihc.Cli.Run (runExecutable)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
+import Aihc.Cli.SecondTry (RequestFailure (..), SecondTries (..), newSecondTries, requestOutcome, secondTryLimit, withSecondTry)
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
 import Aihc.Cli.Test (TestSuiteResult (..), buildTests, buildTestsWith, renderTestSummary, runTestSuites)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
@@ -176,6 +177,7 @@ tests =
                        testCase "names the format of a store that a different aihc wrote" test_foreignStoreFormat,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
                        testCase "hides the credentials of a remote store URL" test_buildCacheUrlCredentials,
+                       testCase "makes a request to a remote store again after a short fault" test_buildCacheSecondTry,
                        testCase "gives one toolchain identity to the same C compiler at two paths" test_toolchainIdentityPaths,
                        testCase "gives a new toolchain identity when a C compiler at the same path adds a macro" test_toolchainIdentityMacro,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
@@ -2721,6 +2723,32 @@ test_buildCacheSignature = do
     (Just "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
     (lookup "Authorization" headers)
 
+-- | One short fault of a server must not stop the use of the remote store.
+-- The tries give the results of a list in sequence, and they do not wait.
+test_buildCacheSecondTry :: Assertion
+test_buildCacheSecondTry = do
+  let status code = Right (code, ()) :: Either RequestFailure (Int, ())
+      failure canPass = Left (RequestFailure "fault" canPass)
+      -- The status that the caller gets, and the tries that are not used.
+      run tries results = do
+        rest <- newIORef results
+        result <- withSecondTry tries (pure ()) requestOutcome (atomicModifyIORef' rest (\left -> (drop 1 left, head left)))
+        unused <- length <$> readIORef rest
+        pure (either (const 0) fst result, unused)
+      check label expected limit results = do
+        tries <- newSecondTries limit
+        run tries results >>= assertEqual label expected
+  check "503 and then an answer" (200, 0) 1 [status 503, status 200]
+  check "a closed connection and then an answer" (200, 0) 1 [failure True, status 200]
+  check "no third try" (503, 1) 5 [status 503, status 503, status 200]
+  check "no second try for 403" (403, 1) 1 [status 403, status 200]
+  check "no second try after a timeout" (0, 1) 1 [failure False, status 200]
+  tries <- newSecondTries 2
+  results <- forM [1 .. 3 :: Int] (const (run tries [status 503, status 200]))
+  assertEqual "the limit is for all requests together" [(200, 0), (200, 0), (503, 1)] results
+  answered <- readIORef (secondTriesAnswered tries)
+  assertEqual "second tries with an answer" 2 answered
+
 -- | The warnings of the build cache show the description of the remote
 -- store. A log keeps them, so the description must not have a password or
 -- a token of the URL. No request is made, and @ssh@ does not start.
@@ -2736,9 +2764,11 @@ test_buildCacheUrlCredentials = do
       ("http://cache.example.com/team", "http://cache.example.com/team")
     ]
     $ \(url, expected) -> do
-      remote <- openRemote Nothing url
+      tries <- newSecondTries secondTryLimit
+      remote <- openRemote tries Nothing url
       assertEqual url expected (remoteDescription remote)
-  opened <- try (void (openRemote Nothing "ssh://user:secret@cache.example.com/team")) :: IO (Either IOException ())
+  sshTries <- newSecondTries secondTryLimit
+  opened <- try (void (openRemote sshTries Nothing "ssh://user:secret@cache.example.com/team")) :: IO (Either IOException ())
   assertEqual
     "a password in an ssh URL"
     (Left "user error (the port is not a number in ssh://***@cache.example.com/team. An ssh:// URL cannot have a password)")
