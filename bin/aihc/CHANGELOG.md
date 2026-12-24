@@ -1,9 +1,59 @@
 # Changelog for aihc
 
-## Unreleased
+## 1.2.0
+
+Security:
+
+- Do not show credentials in a message about a URL.
+  Before, a warning of the remote build cache could show a password that is part of the cache URL.
+  It could also show the first characters of `AWS_SESSION_TOKEN`.
+  This defect is in the releases 0.3.6 to 1.1.0.
+  If you used such a URL and published your build logs, change the password.
+
+New features:
+
+- Add the warning `incomplete-patterns` to the group `all`.
+- Give the warning `operator-whitespace-ext-conflict` again.
+- Make a request to a remote build cache one more time after a short fault.
+- Limit the time to make a network connection to 15 seconds.
+- Accept a class parameter that has a `forall` kind.
+- Stop with an error when a package lists a module that has no source file.
+
+Compile time and program speed:
+
+- Decrease the time and the memory allocation of the optimizer and the native stage.
+- Write the machine code of one large module on several cores.
+- Compile fewer modules again after an edit of a private value.
+- Make evaluation, heap checks, and garbage collection faster in the programs that `aihc` compiles.
+
+Corrections of the compiler:
+
+- Do not keep a large structure in memory when no later code uses it.
+  Before, a function call could keep the unused fields of a data value alive.
+- Correct many defects of kinds, type families, and Template Haskell quotes.
+  Most of them come from `singletons-base` and `free-foil`.
+- Run the tools of a package when its directory or `--build-root` is a relative path.
+- Correct the error "Text file busy" in the first install that uses `hsc2hs`.
+- Show the command `fuzz` in the help text when the Cabal flag `fuzz` is off.
+
+Corrections of the libraries and the runtime:
+
+- Make the exception of `System.Timeout.timeout` asynchronous, as in GHC.
+  Thus, a library that catches only synchronous exceptions no longer stops the timeout.
+- Run the finalizers of a `ForeignPtr` when the pointer dies.
+  Before, a program that uses `finalizerFree` did not give the memory back.
+- Stop a program that computes and does not block when you push Ctrl-C.
+- Wake each thread that waits for a lazy value that two other threads evaluate.
+  Before, such a thread could wait without an end.
+- Publish the elements of a copied array in the correct order on AArch64.
+- Give the correct result of `reallyUnsafePtrEquality#` for an evaluated top-level value.
+- Split a string at each Unicode space in `words`.
+
+Libraries:
 
 - Use `aihc-parser` 11.0.0.0 and only its flat parser.
-- Give the warning `operator-whitespace-ext-conflict` again.
+  The message of a parse error can have different words.
+- Use `aihc-resolve` 0.5.0 and `aihc-tc` 0.6.0.
 
 ## 1.1.0
 
