@@ -10,6 +10,7 @@ module Aihc.Tc.Tidy
   ( tidyDiagnostic,
     tidyErrorKind,
     tidyType,
+    typeMetas,
   )
 where
 

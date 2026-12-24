@@ -822,9 +822,13 @@ data TcTables = TcTables
   { -- | The functional dependency improvements with fresh variables that
     -- the current declaration can still make. See 'useFunDepFuel'.
     tcsFunDepFuel :: !Int,
-    -- | The injectivity improvements with fresh variables that the current
-    -- declaration can still make. See 'useInjectivityFuel'.
-    tcsInjectivityFuel :: !Int,
+    -- | The meta variables that an injectivity improvement made in the
+    -- current declaration, each with the first meta variable of its chain.
+    -- See 'useInjectivityFuel'.
+    tcsInjectivityOrigins :: !(IntMap Int),
+    -- | The injectivity improvements with fresh variables of each chain in
+    -- 'tcsInjectivityOrigins', by its first meta variable.
+    tcsInjectivityUses :: !(IntMap Int),
     -- | The wanteds of the current declaration whose reduction reached the
     -- depth limit of the dictionary solver, by predicate. A failed instance
     -- candidate restores the state, but keeps this field. A wanted that the
@@ -1012,7 +1016,8 @@ initTcState =
       tcsTables =
         TcTables
           { tcsFunDepFuel = funDepFuel,
-            tcsInjectivityFuel = injectivityFuel,
+            tcsInjectivityOrigins = IntMap.empty,
+            tcsInjectivityUses = IntMap.empty,
             tcsReductionOverflow = [],
             tcsSolvedDicts = Map.empty,
             tcsRecursiveGroup = Nothing,
@@ -1237,25 +1242,55 @@ useFunDepFuel = do
       modifyTables (\s -> s {tcsFunDepFuel = fuel - 1})
       pure True
 
--- | The injectivity improvements with fresh variables that one declaration
--- can make. With @type instance D (M a) = M (D a)@, the wanted @D t0 ~ M
--- t0@ gives @t0 := M t1@ and then the wanted @D t1 ~ M t1@. This does not
--- end. GHC stops it with its reduction depth limit, which is 200 too. Here,
--- the improvement stops when the fuel is used, and the wanted stays
--- unsolved with a diagnostic.
+-- | The injectivity improvements with fresh variables that one chain can
+-- make. With @type instance D (M a) = M (D a)@, the wanted @D t0 ~ M t0@
+-- gives @t0 := M t1@ and then the wanted @D t1 ~ M t1@. This does not end.
+-- GHC stops it with its reduction depth limit, which is 200 too. Here, the
+-- improvement stops when the fuel of the chain is used, and the wanted
+-- stays unsolved with a diagnostic.
+--
+-- The chain of @t0@ has each variable that comes from @t0@. The limit is
+-- not for the declaration, because a large declaration can have many
+-- chains that end.
 injectivityFuel :: Int
 injectivityFuel = 200
 
--- | Use one unit of the fuel of injectivity improvements with fresh
--- variables. The result says whether a unit was left.
-useInjectivityFuel :: TcM Bool
-useInjectivityFuel = do
-  fuel <- getsTables tcsInjectivityFuel
-  if fuel <= 0
-    then pure False
+-- | The fuel of a chain while the type opposite the family application
+-- contains the argument of the application, as in @D t0 ~ M t0@. If it does
+-- not, each step uses a part of that type, and a long chain can end. If it
+-- does, only a few steps can lead to an end: @D (M a) = M (G a)@ and @G B =
+-- M B@ need two for @D t0 ~ M t0@. The type can also become two times larger at
+-- each step, as in @D t0 ~ P t0 t0@. Thus this fuel is small.
+cyclicInjectivityFuel :: Int
+cyclicInjectivityFuel = 10
+
+-- | Use one unit of the fuel of an injectivity improvement that gives a new
+-- form to an argument with the given meta variables. The other meta
+-- variables are those of the type opposite the family application. The
+-- action makes the fresh variables. The result is 'Nothing' if no fuel was
+-- left.
+useInjectivityFuel :: [Unique] -> [Unique] -> TcM (a, [Unique]) -> TcM (Maybe a)
+useInjectivityFuel argumentMetas targetMetas makeFresh = do
+  origins <- getsTables tcsInjectivityOrigins
+  uses <- getsTables tcsInjectivityUses
+  let chains = [IntMap.findWithDefault key key origins | Unique key <- argumentMetas]
+      used = maximum (0 : [IntMap.findWithDefault 0 chain uses | chain <- chains])
+      fuel = if any (`elem` targetMetas) argumentMetas then cyclicInjectivityFuel else injectivityFuel
+  if used >= fuel
+    then pure Nothing
     else do
-      modifyTables (\s -> s {tcsInjectivityFuel = fuel - 1})
-      pure True
+      (result, fresh) <- makeFresh
+      -- The kind arguments of a type come first, and many arguments can share
+      -- one. Thus the last chain gets the use.
+      case reverse [chain | chain <- chains, IntMap.findWithDefault 0 chain uses == used] of
+        chain : _ ->
+          modifyTables $ \s ->
+            s
+              { tcsInjectivityOrigins = foldr (\(Unique key) -> IntMap.insert key chain) (tcsInjectivityOrigins s) fresh,
+                tcsInjectivityUses = IntMap.insert chain (used + 1) (tcsInjectivityUses s)
+              }
+        [] -> pure ()
+      pure (Just result)
 
 -- | Record that the reduction of a wanted reached the depth limit of the
 -- dictionary solver.
@@ -1281,7 +1316,7 @@ reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOve
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityFuel = injectivityFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds

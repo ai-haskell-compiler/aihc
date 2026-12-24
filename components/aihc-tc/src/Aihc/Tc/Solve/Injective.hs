@@ -41,6 +41,7 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, freshSkolemTv, getWiring, lookupTyConByIdentity, useInjectivityFuel)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Family (builtinArgumentView, familyEquations, isTypeFamilyApplication, reduceTypeFamilies, unsaturateFamilyApplication, wiredBuiltinFamily)
+import Aihc.Tc.Tidy (typeMetas)
 import Aihc.Tc.TypeLitFamily (BuiltinFamily (..))
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
@@ -49,6 +50,7 @@ import Control.Monad (foldM, forM_, unless, void, zipWithM_)
 import Data.List (nubBy, partition)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Set qualified as Set
 import Data.Tuple (swap)
 
 -- | Improve the wanted predicates from the injectivity annotations of the
@@ -224,7 +226,7 @@ improveFromEquations (InjectiveApplication tyCon positions arguments) target = d
         improve determined = improveEqualities determined determinedArguments
     case partition (null . determinedOpen) candidates of
       ([complete], _) -> improve (determinedTypes complete)
-      ([], [open]) -> closeDetermined determinedArguments open >>= mapM_ improve
+      ([], [open]) -> closeDetermined target determinedArguments open >>= mapM_ improve
       _ -> pure ()
   where
     determinedArguments = atPositions positions arguments
@@ -243,22 +245,21 @@ data Determined = Determined
 -- variable.
 --
 -- The new variables can make the same equality again without an end. The
--- fuel of the declaration stops this, and the result is then 'Nothing' (see
+-- fuel stops this, and the result is then 'Nothing' (see
 -- 'useInjectivityFuel').
-closeDetermined :: [TcType] -> Determined -> TcM (Maybe [TcType])
-closeDetermined arguments (Determined patterns open) = do
-  let present = fromMaybe Map.empty (matchTypes patterns arguments)
-      close substitution variable = do
-        ty <- case Map.lookup (tvUnique variable) present of
-          Just part -> pure part
-          Nothing -> freshMetaTvOfKind (applySubst substitution (tvKind variable))
-        pure (Map.insert (tvUnique variable) ty substitution)
-  allowed <- if all ((`Map.member` present) . tvUnique) open then pure True else useInjectivityFuel
-  if allowed
-    then do
-      substitution <- foldM close Map.empty open
-      pure (Just (map (applySubst substitution) patterns))
-    else pure Nothing
+closeDetermined :: TcType -> [TcType] -> Determined -> TcM (Maybe [TcType])
+closeDetermined target arguments (Determined patterns open)
+  | null absent = pure (Just (map (applySubst present) patterns))
+  | otherwise = useInjectivityFuel (concatMap typeMetas arguments) (typeMetas target) $ do
+      substitution <- foldM close present absent
+      pure (map (applySubst substitution) patterns, [unique | variable <- absent, Just (TcMetaTv unique) <- [Map.lookup (tvUnique variable) substitution]])
+  where
+    matched = fromMaybe Map.empty (matchTypes patterns arguments)
+    present = Map.restrictKeys matched (Set.fromList (map tvUnique open))
+    absent = [variable | variable <- open, not (Map.member (tvUnique variable) present)]
+    close substitution variable = do
+      meta <- freshMetaTvOfKind (applySubst substitution (tvKind variable))
+      pure (Map.insert (tvUnique variable) meta substitution)
 
 -- | Put a new variable in the position of each family application inside
 -- the right-hand side of an equation.
