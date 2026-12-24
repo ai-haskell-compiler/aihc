@@ -129,7 +129,6 @@ import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
-import Data.Traversable (for)
 import Data.Text qualified as T
 
 -- | What a function does with one parameter when it is called with every
@@ -212,13 +211,13 @@ demandProgram :: PackageId -> DemandRewrites -> Program -> (Program, DemandRepor
 demandProgram primPackage rewrites program =
   let types = typeEnvFromProgram primPackage program
       signatures = topLevelStrictness types (programDecls program)
-      env = (analysisEnv types signatures) {envRewrites = rewrites, envAnalysisOnly = False, envMentions = Just (localMentions (programDecls program))}
+      env = (analysisEnv types signatures) {envRewrites = rewrites, envMentions = Just (localMentions (programDecls program))}
       supply = maxLocalUnique program + 1
       -- Each declaration gets its own supply from the same start. A local
       -- name only has to be unique in its own declaration, and the tidy
       -- at the end gives the same names as one supply for all.
       rewriteOne decl =
-        let (decl', final) = runState (rewriteDecl env decl) (DemandState supply 0 0 Map.empty)
+        let (decl', final) = runState (rewriteDecl env decl) (DemandState supply 0 0)
          in (decl', dsStrictLets final, dsStrictArguments final)
       -- The threads share the facts of the program. They are evaluated
       -- first, so that no two threads evaluate the same fact.
@@ -238,15 +237,13 @@ demandProgram primPackage rewrites program =
 -- * Signatures
 
 data Env = Env
-  { envTypes :: !TypeEnv,
+  { -- | The types in scope. The analysis reads them only for the
+    -- representation of a binder, so an extension is lazy.
+    envTypes :: TypeEnv,
     -- | The signatures of the top-level values and of the local functions
     -- in scope.
     envSignatures :: !Signatures,
     envRewrites :: !DemandRewrites,
-    -- | If True, skip lambda bodies when the traversal computes strictness facts.
-    -- The traversal then also rewrites nothing, because its caller reads only
-    -- the facts. Thus it needs no type, and no type is computed.
-    envAnalysisOnly :: !Bool,
     -- | The free variables that the body of each local function in scope
     -- evaluates, with the number of its parameters. A saturated call
     -- evaluates the body, thus it evaluates these variables too. A join
@@ -259,7 +256,7 @@ data Env = Env
     -- | The free variables that the right-hand side of each lazy let in
     -- scope evaluates, when it is not a function. An evaluation of the
     -- binder evaluates the right-hand side, thus it evaluates these
-    -- variables too. See 'demandExpr'.
+    -- variables too. See 'letEnv'.
     envThunks :: !(MonoidMap Name (Set Name)),
     -- | The constructors that each variable in scope cannot have. The
     -- default alternative of a case on a variable knows that the variable
@@ -280,9 +277,9 @@ data Env = Env
     envMentions :: !(Maybe (Map Name (Set Name))),
     -- | The guesses for the local recursive groups inside the members of a
     -- group that 'fixRecursive' solves now. A group that is not in the map
-    -- starts from the optimistic guess. While this is 'Just', an analysis
-    -- walk does not solve a nested group. It uses the guess, and it writes
-    -- the new result of the group to 'dsObserved'. See 'fixRecursive'.
+    -- starts from the optimistic guess. While this is 'Just', 'analyse'
+    -- does not solve a nested group. It uses the guess, and it gives
+    -- the new result of the group in 'factGroups'. See 'fixRecursive'.
     envNested :: !(Maybe (Map Name GroupInfo))
   }
 
@@ -297,7 +294,6 @@ analysisEnv types signatures =
     { envTypes = types,
       envSignatures = signatures,
       envRewrites = StrictLetsOnly,
-      envAnalysisOnly = False,
       envEvaluates = Map.empty,
       envBodies = Map.empty,
       envThunks = MonoidMap.empty,
@@ -379,15 +375,6 @@ lambdaStrictness :: Env -> Expr -> (Signature, Set Name)
 lambdaStrictness env expr =
   let (binders, body) = collectLambdas expr
    in finishStrictness env expr (strictIn (extendTypes env binders) body)
-
--- | 'lambdaStrictness', with the new results of the nested recursive
--- groups that the analysis of the body met.
-lambdaStrictnessWith :: Env -> Expr -> (Signature, Set Name, Map Name GroupInfo)
-lambdaStrictnessWith env expr =
-  let (binders, body) = collectLambdas expr
-      (strict, observed) = strictInWith (extendTypes env binders) body
-      (signature, evaluates) = finishStrictness env expr strict
-   in (signature, evaluates, observed)
 
 -- | The signature and the evaluated free variables of a function, from
 -- the variables that its body evaluates.
@@ -832,8 +819,8 @@ fixRecursive env members = loop (0 :: Int) optimistic optimisticEvaluates Map.em
     -- members, and it does not grow with the depth of the nesting.
     loop iteration current evaluates nested
       | iteration > bound nested = (Map.union pessimistic (envSignatures env), nothingEvaluated)
-      | strictOnly next == current && nextEvaluates == evaluates && nextNested == nested = (Map.union next (envSignatures env), evaluates)
-      | otherwise = loop (iteration + 1) (strictOnly next) nextEvaluates nextNested
+      | nextStrict == current && nextEvaluates == evaluates && nextNested == nested = (Map.union next (envSignatures env), evaluates)
+      | otherwise = loop (iteration + 1) nextStrict nextEvaluates nextNested
       where
         inner =
           env
@@ -841,16 +828,22 @@ fixRecursive env members = loop (0 :: Int) optimistic optimisticEvaluates Map.em
               envEvaluates = Map.union evaluates (envEvaluates env),
               envNested = Just nested
             }
-        results = [(name, lambdaStrictnessWith inner rhs) | (name, rhs) <- members]
-        next = Map.fromList [(name, signature) | (name, (signature, _, _)) <- results]
+        results =
+          [ (name, (finishStrictness inner rhs (factStrict facts), factGroups facts))
+          | (name, rhs) <- members,
+            let (binders, body) = collectLambdas rhs
+                facts = analyse (extendTypes inner binders) body
+          ]
+        next = Map.fromList [(name, signature) | (name, ((signature, _), _)) <- results]
+        nextStrict = Map.map strictOnlySignature next
         nextEvaluates =
           Map.fromList
             [ (name, (arity, Set.intersection found guessed))
-            | (name, (_, found, _)) <- results,
+            | (name, ((_, found), _)) <- results,
               Just (arity, guessed) <- [Map.lookup name evaluates]
             ]
-        nextNested = Map.unionsWith meetGroupInfo [observed | (_, (_, _, observed)) <- results]
-    strictOnly = Map.map strictOnlySignature
+        -- A group that this step did not need keeps its last guess.
+        nextNested = Map.union (Map.unionsWith meetGroupInfo [groups | (_, (_, groups)) <- results]) nested
 
 -- | The result for a group that two walks of the same group gave: what both
 -- confirm.
@@ -863,27 +856,224 @@ strictOnlySignature :: Signature -> Signature
 strictOnlySignature (Signature demands) = Signature [if isStrict demand then Strict Whole else Lazy | demand <- demands]
 
 -- | The free variables an expression evaluates whenever it is evaluated.
--- A lambda is a value. Its body contributes no immediate strictness facts.
--- Skip that body during signature analysis to avoid repeated traversals of nested functions.
 strictIn :: Env -> Expr -> Set Name
-strictIn env expr = fst (strictInWith env {envNested = Nothing} expr)
+strictIn env expr = factStrict (analyse env {envNested = Nothing} expr)
 
--- | 'strictIn', with the new results of the nested recursive groups that
--- the walk met. The environment must have the guesses of these groups.
-strictInWith :: Env -> Expr -> (Set Name, Map Name GroupInfo)
-strictInWith env expr =
-  let ((_, strict), final) = runState (demandExpr env {envAnalysisOnly = True} Nothing expr) (DemandState 0 0 0 Map.empty)
-   in (strict, dsObserved final)
+-- | What the analysis finds for an expression.
+data Facts = Facts
+  { -- | The free variables that the expression evaluates whenever it is
+    -- evaluated.
+    factStrict :: !(Set Name),
+    -- | The new results of the nested recursive groups that the facts
+    -- depend on, see 'envNested'.
+    factGroups :: !(Map Name GroupInfo)
+  }
+
+-- | An expression that evaluates nothing.
+noFacts :: Facts
+noFacts = Facts Set.empty Map.empty
+
+-- | The facts of an expression that evaluates the two parts.
+bothFacts :: Facts -> Facts -> Facts
+bothFacts (Facts leftStrict leftGroups) (Facts rightStrict rightGroups) =
+  Facts (Set.union leftStrict rightStrict) (Map.unionWith meetGroupInfo leftGroups rightGroups)
+
+-- | The facts of an expression without the given binders.
+withoutBinders :: [Name] -> Facts -> Facts
+withoutBinders names facts = facts {factStrict = List.foldl' (flip Set.delete) (factStrict facts) names}
+
+-- | The facts of an expression. 'demandExpr' finds the same strictness
+-- when it rewrites an expression, and the two walks share the rules
+-- 'letEnv', 'caseScope', 'callDemands' and 'foreignEvaluates'.
+--
+-- This walk makes no expression and reads almost no type. It also does
+-- not enter a part that gives no fact: the body of a lambda, a lazy
+-- argument, a let that nothing evaluates, and the alternatives after
+-- those that already have no variable in common.
+--
+-- If the environment has guesses for the nested groups, each guess that
+-- the facts depend on has its new result in 'factGroups'. The
+-- right-hand side of a let gives its groups there also when only
+-- 'envThunks' uses its facts.
+analyse :: Env -> Expr -> Facts
+analyse env expr =
+  case expr of
+    ExVar name
+      | isConstructorName name -> noFacts
+      | otherwise -> Facts (Set.insert name (MonoidMap.get name (envThunks env))) Map.empty
+    ExLit {} -> noFacts
+    ExCoercion {} -> noFacts
+    ExLam {} -> noFacts
+    ExTyLam binder body -> analyse (extendType env binder) body
+    ExCast body _ -> analyse env body
+    ExAbsurd scrutinee _ -> analyse env scrutinee
+    ExApp {} -> analyseCall env (collectSpine expr)
+    ExTyApp {} -> analyseCall env (collectSpine expr)
+    ExLet (Bind binder rhs) body ->
+      let name = binderName binder
+          rhsFacts = analyse env rhs
+          bodyFacts = analyse (letEnv (extendType env binder) binder rhs (factStrict rhsFacts)) body
+          bodyWithout = withoutBinders [name] bodyFacts
+       in if Set.member name (factStrict bodyFacts) || isStrictBinder (envTypes env) binder
+            then bothFacts rhsFacts bodyWithout
+            else case envNested env of
+              Nothing -> bodyWithout
+              Just _ -> bodyWithout {factGroups = Map.unionWith meetGroupInfo (factGroups rhsFacts) (factGroups bodyWithout)}
+    ExRec binds body
+      | Just guesses <- envNested env ->
+          let group = [(binderName (bindBinder bind), bindRhs bind) | bind <- binds]
+              groupNames = map fst group
+              universe = Set.unions (map (exprValueNames . snd) group) `Set.difference` Set.fromList groupNames
+              guessed (name, rhs) =
+                let arity = length (fst (collectLambdas rhs))
+                 in Map.findWithDefault (Signature (replicate arity (Strict Whole)), (arity, universe)) name guesses
+              scope = extendTypes env (map bindBinder binds)
+              withInfo infos =
+                scope
+                  { envSignatures = Map.union (Map.map fst infos) (envSignatures env),
+                    envEvaluates = Map.union (Map.map snd infos) (envEvaluates env)
+                  }
+              inner = withInfo (Map.fromList [(name, guessed member) | member@(name, _) <- group])
+              -- One walk of each member, with the guess for the group.
+              news =
+                [ (name, (strictOnlySignature signature, (arity, Set.intersection found guessedEvaluates)), factGroups facts)
+                | member@(name, rhs) <- group,
+                  let (binders, memberBody) = collectLambdas rhs
+                      facts = analyse (extendTypes inner binders) memberBody
+                      (signature, found) = finishStrictness inner rhs (factStrict facts)
+                      (arity, guessedEvaluates) = snd (guessed member)
+                ]
+              infos = Map.fromList [(name, info) | (name, info, _) <- news]
+              -- The body of the let sees the new result.
+              bodyFacts = withoutBinders groupNames (analyse (withInfo infos) body)
+           in bodyFacts {factGroups = Map.unionsWith meetGroupInfo (infos : factGroups bodyFacts : [groups | (_, _, groups) <- news])}
+      | otherwise ->
+          withoutBinders
+            (map (binderName . bindBinder) binds)
+            (analyse (bindRecursiveSignatures (extendTypes env (map bindBinder binds)) binds) body)
+    ExCase scrutinee binder alternatives ->
+      let (excluded, alternativeEnv) = caseScope env scrutinee binder alternatives
+          alternativeFacts alternative =
+            let binders = altTypeBinders alternative <> altBinders alternative
+             in withoutBinders (map binderName (foldr (:) binders binder)) (analyse (extendTypes (alternativeEnv alternative) binders) (altRhs alternative))
+          -- What every alternative evaluates.
+          meetAll facts rest =
+            case rest of
+              [] -> facts
+              _ | Set.null (factStrict facts) -> facts
+              alternative : others ->
+                let next = alternativeFacts alternative
+                 in meetAll (Facts (Set.intersection (factStrict facts) (factStrict next)) (Map.unionWith meetGroupInfo (factGroups facts) (factGroups next))) others
+          branches = case filter ((`Set.notMember` excluded) . altCon) (NE.toList alternatives) of
+            [] -> noFacts
+            first : rest -> meetAll (alternativeFacts first) rest
+       in bothFacts (analyse env scrutinee) branches
+    ExForeignCall call tys arguments ->
+      List.foldl' bothFacts noFacts [analyse env argument | (argument, True) <- zip arguments (foreignEvaluates env call tys)]
+
+-- | The facts of a call: those of its head, of the body of the function,
+-- and of each strict argument.
+analyseCall :: Env -> (Expr, [Either Type Expr]) -> Facts
+analyseCall env (function, arguments) =
+  let values = rights arguments
+      (demands, bodyStrict) = callDemands env function values
+      headFacts = analyse env function
+      start = if Set.null bodyStrict then headFacts else headFacts {factStrict = Set.union (factStrict headFacts) bodyStrict}
+   in List.foldl' (\facts (argument, demand) -> if isStrict demand then bothFacts facts (analyse env argument) else facts) start (zip values demands)
+
+-- * The rules of the two walks
+
+-- | The environment of the body of a let, from the environment that has
+-- the type of the binder and the free variables that the right-hand side
+-- evaluates.
+--
+-- A lazy let that is not a function is a thunk. A path of the body
+-- that evaluates the binder evaluates the right-hand side there, so
+-- the path also evaluates what the right-hand side evaluates. GHC
+-- inlines such a let into the alternatives that use it, and each
+-- alternative is then strict in these variables:
+--
+-- > let y = abstract x a
+-- > let r = case y of { ... }
+-- > in case k of { A -> r; B -> case y of { ... } }
+--
+-- Each alternative evaluates @y@, thus the body is strict in @y@.
+-- The demand only tells which variables are evaluated, not how
+-- often, so a binder used on more than one path gives no wrong
+-- answer.
+letEnv :: Env -> Binder -> Expr -> Set Name -> Env
+letEnv env binder rhs rhsStrict
+  | null (fst (collectLambdas rhs)),
+    not (isStrictBinder (envTypes env) binder) =
+      bound {envThunks = MonoidMap.set (binderName binder) rhsStrict (envThunks bound)}
+  | otherwise = bound
+  where
+    bound = bindSignature env binder rhs
+
+-- | The constructors that the scrutinee of a case cannot have, and the
+-- environment of each alternative before its own binders.
+caseScope :: Env -> Expr -> Maybe Binder -> NE.NonEmpty Alt -> (Set AltCon, Alt -> Env)
+caseScope env scrutinee binder alternatives = (excluded, alternativeEnv)
+  where
+    -- The scrutinee and the case binder are the same value.
+    names = [name | ExVar name <- [scrutinee]] <> foldMap (pure . binderName) binder
+    excluded = Set.unions [MonoidMap.get name (envExcluded env) | name <- names]
+    others = Set.fromList [altCon alternative | alternative <- NE.toList alternatives, altCon alternative /= AltDefault]
+    typed = foldl' extendType env binder
+    alternativeEnv alternative
+      | AltDefault <- altCon alternative =
+          typed {envExcluded = List.foldl' (\current name -> MonoidMap.set name (excluded <> others) current) (envExcluded env) names}
+      | otherwise = typed
+
+-- | The demand of each value argument of a call, and the free variables
+-- that the body of the function evaluates in the call. The function is
+-- the head of the spine that 'collectSpine' gives.
+callDemands :: Env -> Expr -> [Expr] -> ([Demand], Set Name)
+callDemands env function values = (demands, bodyStrict)
+  where
+    -- A cast can be between the head and some of its arguments, as in
+    -- @((go y) ▷ co) stack@. The arguments under the cast come first in
+    -- the call. Thus the demands of the arguments here start after them.
+    (callee, innerArguments) = castedSpine function
+    innerValues = rights innerArguments
+    allValues = innerValues <> values
+    demands = case callee of
+      ExVar name
+        | Just signature <- Map.lookup name (envSignatures env),
+          length allValues >= length (signatureDemands signature) ->
+            drop (length innerValues) (signatureDemands signature) <> repeat Lazy
+      _ -> repeat Lazy
+    -- The free variables that a saturated call of a local function
+    -- evaluates. The FC has no shadowed binder, thus each name is the
+    -- variable that the function body names.
+    bodyStrict = case callee of
+      ExVar name
+        | Just (arity, evaluates) <- Map.lookup name (envEvaluates env),
+          length allValues >= arity ->
+            fromMaybe evaluates (refinedEvaluates env name allValues)
+      _ -> Set.empty
+
+-- | Whether a foreign call evaluates each of its arguments.
+foreignEvaluates :: Env -> ForeignCall -> [Type] -> [Bool]
+foreignEvaluates env call tys
+  | evaluatesCoerced = repeat True
+  | otherwise = map (isUnliftedType (envTypes env)) (foreignArgumentTypes (envTypes env) (foreignCallType call))
+  where
+    -- An @unsafeCoerce#@ to a lifted type evaluates its argument,
+    -- but the declared type of the argument has any representation.
+    evaluatesCoerced
+      | foreignCallConvention call == Prim,
+        nameText (foreignCallName call) == "unsafeCoerce#",
+        _ : targetRep : _ <- tys =
+          isLiftedRepresentation (envTypes env) targetRep
+      | otherwise = False
 
 -- * The walk
 
 data DemandState = DemandState
   { dsSupply :: !Int,
     dsStrictLets :: !Int,
-    dsStrictArguments :: !Int,
-    -- | The new results of the nested recursive groups of an analysis
-    -- walk, see 'envNested'.
-    dsObserved :: !(Map Name GroupInfo)
+    dsStrictArguments :: !Int
   }
 
 type DemandM = State DemandState
@@ -906,11 +1096,9 @@ demandExpr env ty expr =
       | otherwise -> pure (expr, Set.insert name (MonoidMap.get name (envThunks env)))
     ExLit {} -> pure (expr, Set.empty)
     ExCoercion {} -> pure (expr, Set.empty)
-    ExLam binder body
-      | envAnalysisOnly env -> pure (expr, Set.empty)
-      | otherwise -> do
-          (body', _) <- demandExpr (extendType env binder) (resultType env ty) body
-          pure (ExLam binder body', Set.empty)
+    ExLam binder body -> do
+      (body', _) <- demandExpr (extendType env binder) (resultType env ty) body
+      pure (ExLam binder body', Set.empty)
     ExTyLam binder body -> do
       (body', strict) <- demandExpr (extendType env binder) (instantiatedType env ty binder) body
       pure (ExTyLam binder body', strict)
@@ -921,32 +1109,12 @@ demandExpr env ty expr =
     ExTyApp {} -> demandApplication env ty (collectSpine expr)
     ExLet (Bind binder rhs) body -> do
       (rhs', rhsStrict) <- demandExpr env (Just (binderType binder)) rhs
-      -- A lazy let that is not a function is a thunk. A path of the body
-      -- that evaluates the binder evaluates the right-hand side there, so
-      -- the path also evaluates what the right-hand side evaluates. GHC
-      -- inlines such a let into the alternatives that use it, and each
-      -- alternative is then strict in these variables:
-      --
-      -- > let y = abstract x a
-      -- > let r = case y of { ... }
-      -- > in case k of { A -> r; B -> case y of { ... } }
-      --
-      -- Each alternative evaluates @y@, thus the body is strict in @y@.
-      -- The demand only tells which variables are evaluated, not how
-      -- often, so a binder used on more than one path gives no wrong
-      -- answer.
-      let thunk = null (fst (collectLambdas rhs)) && not (isStrictBinder (envTypes env) binder)
-          withThunk current
-            | thunk = current {envThunks = MonoidMap.set (binderName binder) rhsStrict (envThunks current)}
-            | otherwise = current
-          inner = withThunk (bindSignature (extendType env binder) binder rhs)
-      (body', bodyStrict) <- demandExpr inner ty body
+      (body', bodyStrict) <- demandExpr (letEnv (extendType env binder) binder rhs rhsStrict) ty body
       let name = binderName binder
           evaluated = Set.member name bodyStrict
           strictHere = evaluated || isStrictBinder (envTypes env) binder
           strict = (if strictHere then rhsStrict else Set.empty) <> Set.delete name bodyStrict
       case ty of
-        _ | envAnalysisOnly env -> pure (expr, strict)
         Just result
           | evaluated,
             not (isStrictBinder (envTypes env) binder),
@@ -954,33 +1122,6 @@ demandExpr env ty expr =
               modify' (\st -> st {dsStrictLets = dsStrictLets st + 1})
               pure (caseFromList rhs' (Just binder) result [Alt AltDefault [] [] body'], strict)
         _ -> pure (ExLet (Bind binder rhs') body', strict)
-    ExRec binds body
-      | envAnalysisOnly env,
-        Just guesses <- envNested env -> do
-          let group = [(binderName (bindBinder bind), bindRhs bind) | bind <- binds]
-              groupNames = Set.fromList (map fst group)
-              universe = Set.unions (map (exprValueNames . snd) group) `Set.difference` groupNames
-              guessed (name, rhs) = Map.findWithDefault (Signature (replicate (length (fst (collectLambdas rhs))) (Strict Whole)), (length (fst (collectLambdas rhs)), universe)) name guesses
-              withInfo infos =
-                (extendTypes env (map bindBinder binds))
-                  { envSignatures = Map.union (Map.map (strictOnlySignature . fst) infos) (envSignatures env),
-                    envEvaluates = Map.union (Map.map snd infos) (envEvaluates env)
-                  }
-              guesses' = Map.fromList [(name, guessed member) | member@(name, _) <- group]
-              inner = withInfo guesses'
-          -- One walk of each member, with the guess for the group. A group
-          -- inside the member gives its new result to the state.
-          news <- for group $ \member@(name, rhs) -> do
-            let (binders, memberBody) = collectLambdas rhs
-            (_, strict) <- demandExpr (extendTypes inner binders) Nothing memberBody
-            let (signature, found) = finishStrictness inner rhs strict
-                (arity, guessedEvaluates) = snd (guessed member)
-            pure (name, (strictOnlySignature signature, (arity, Set.intersection found guessedEvaluates)))
-          let infos = Map.fromList news
-          modify' (\st -> st {dsObserved = Map.unionWith meetGroupInfo infos (dsObserved st)})
-          -- The body of the let sees the new result.
-          (body', bodyStrict) <- demandExpr (withInfo infos) ty body
-          pure (ExRec binds body', bodyStrict `Set.difference` groupNames)
     ExRec binds body -> do
       let inner = bindRecursiveSignatures (extendTypes env (map bindBinder binds)) binds
           loops = inner {envLoops = envLoops env <> Set.fromList (map (binderName . bindBinder) binds)}
@@ -992,16 +1133,9 @@ demandExpr env ty expr =
       pure (ExAbsurd scrutinee' result, strict)
     ExCase scrutinee binder alternatives -> do
       let result = exprType (envTypes env) expr
-          -- The scrutinee and the case binder are the same value.
-          names = [name | ExVar name <- [scrutinee]] <> foldMap (pure . binderName) binder
-          excluded = Set.unions [MonoidMap.get name (envExcluded env) | name <- names]
-          others = Set.fromList [altCon alternative | alternative <- NE.toList alternatives, altCon alternative /= AltDefault]
-          alternativeEnv alternative
-            | AltDefault <- altCon alternative =
-                env {envExcluded = List.foldl' (\current name -> MonoidMap.set name (excluded <> others) current) (envExcluded env) names}
-            | otherwise = env
+          (excluded, alternativeEnv) = caseScope env scrutinee binder alternatives
       (scrutinee', scrutineeStrict) <- demandExpr env (binderType <$> binder) scrutinee
-      results <- traverse (\alternative -> demandAlt (foldl' extendType (alternativeEnv alternative) binder) result alternative) alternatives
+      results <- traverse (\alternative -> demandAlt (alternativeEnv alternative) result alternative) alternatives
       -- An alternative for an excluded constructor cannot run. It
       -- evaluates everything, thus it does not change the meet.
       let branches =
@@ -1012,18 +1146,7 @@ demandExpr env ty expr =
       pure (ExCase scrutinee' binder (fmap fst results), scrutineeStrict <> meets branches)
     ExForeignCall call tys arguments -> do
       results <- traverse (demandExpr env Nothing) arguments
-      let argumentTypes = foreignArgumentTypes (envTypes env) (foreignCallType call)
-          strict
-            | evaluatesCoerced = foldMap snd results
-            | otherwise = mconcat [set | ((_, set), argumentType) <- zip results argumentTypes, isUnliftedType (envTypes env) argumentType]
-          -- An @unsafeCoerce#@ to a lifted type evaluates its argument,
-          -- but the declared type of the argument has any representation.
-          evaluatesCoerced
-            | foreignCallConvention call == Prim,
-              nameText (foreignCallName call) == "unsafeCoerce#",
-              _ : targetRep : _ <- tys =
-                isLiftedRepresentation (envTypes env) targetRep
-            | otherwise = False
+      let strict = mconcat [set | ((_, set), True) <- zip results (foreignEvaluates env call tys)]
       pure (ExForeignCall call tys (map fst results), strict)
 
 -- | What every branch evaluates. No branch evaluates nothing.
@@ -1046,31 +1169,10 @@ demandApplication :: Env -> Maybe Type -> (Expr, [Either Type Expr]) -> DemandM 
 demandApplication env ty (function, arguments) = do
   (function', headStrict) <- demandExpr env (headType env function) function
   let (argumentTypes, computedResult) = argumentTypesOf env (headType env function) arguments
-      values = rights arguments
-      -- A cast can be between the head and some of its arguments, as in
-      -- @((go y) ▷ co) stack@. The arguments under the cast come first in
-      -- the call. Thus the demands of the arguments here start after them.
-      (callee, innerArguments) = castedSpine function
-      innerValues = rights innerArguments
-      allValues = innerValues <> values
-      demands = case callee of
-        ExVar name
-          | Just signature <- Map.lookup name (envSignatures env),
-            length allValues >= length (signatureDemands signature) ->
-              drop (length innerValues) (signatureDemands signature) <> repeat Lazy
-        _ -> repeat Lazy
       result = computedResult <|> ty
-      -- The free variables that a saturated call of a local function
-      -- evaluates. The FC has no shadowed binder, thus each name is the
-      -- variable that the function body names.
-      bodyStrict = case callee of
-        ExVar name
-          | Just (arity, evaluates) <- Map.lookup name (envEvaluates env),
-            length allValues >= arity ->
-              fromMaybe evaluates (refinedEvaluates env name allValues)
-        _ -> Set.empty
+      (demands, bodyStrict) = callDemands env function (rights arguments)
+      (callee, _) = castedSpine function
   let argumentsAllowed = case envRewrites env of
-        _ | envAnalysisOnly env -> False
         StrictLetsOnly -> False
         StrictLetsAndArguments -> True
         StrictLetsAndLoopArguments -> case callee of
