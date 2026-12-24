@@ -314,8 +314,15 @@ zonkEvTerm evTerm =
       EvCoercion <$> zonkCoercion coercion
     EvSuperClass evidence sourceOrigin sourcePredicate fieldTypes index ->
       EvSuperClass <$> zonkEvTerm evidence <*> pure sourceOrigin <*> finalizePred sourcePredicate <*> mapM finalizeType fieldTypes <*> pure index
-    EvCast evidence coercion ->
-      EvCast <$> zonkEvTerm evidence <*> zonkCoercion coercion
+    EvCast evidence coercion -> do
+      evidence' <- zonkEvTerm evidence
+      proof <- zonkCoercion coercion
+      -- A cast that needs no proof goes away, as in 'finalizeCastAnnotation'
+      -- and in the rewritten givens of "Aihc.Tc.Solve.Congruence".
+      pure $
+        if reflexiveProof proof
+          then evidence'
+          else EvCast evidence' proof
     EvTypeable origin ty constructor kindArguments arguments ->
       EvTypeable origin <$> finalizeType ty <*> pure constructor <*> mapM (\(kind, evidence) -> (,) <$> finalizeType kind <*> zonkEvTerm evidence) kindArguments <*> mapM zonkEvTerm arguments
     EvTypeableLiteral origin ty helperOrigin helper evidence ->
