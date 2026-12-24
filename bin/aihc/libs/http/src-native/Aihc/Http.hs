@@ -24,10 +24,10 @@ import Control.Exception (SomeAsyncException, SomeException, displayException, f
 import Control.Monad (unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
-import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe)
 import Data.String (fromString)
 import GHC.IO.Exception (IOErrorType (TimeExpired), IOException (ioe_type))
+import Network.Connection (HostCannotConnect (..))
 import Network.HTTP.Client
   ( HttpException (HttpExceptionRequest, InvalidUrlException),
     HttpExceptionContent (ConnectionClosed, ConnectionFailure, IncompleteHeaders, InternalException, InvalidChunkHeaders, NoResponseDataReceived, ResponseBodyTooShort),
@@ -45,6 +45,7 @@ import Network.HTTP.Client
   )
 import Network.HTTP.Client.TLS (getGlobalManager, newTlsManagerWith, tlsManagerSettings)
 import Network.HTTP.Types.Status (Status, statusCode)
+import Network.TLS (TLSError (Error_EOF), TLSException (HandshakeFailed))
 import System.IO (IOMode (WriteMode), withBinaryFile)
 
 -- | How many times a request is made again after a failure that can pass.
@@ -135,17 +136,17 @@ failureReason err =
 -- reset, or closed the connection. A timeout is not such a failure, because
 -- a new request can wait for the full time again.
 --
--- The timeout of http-client can come while the server must answer the
--- start of TLS. In a program of an aihc release up to 1.1.0, the exception
--- of 'System.Timeout.timeout' is not asynchronous. Thus the package tls
--- catches it, and gives a failure of TLS that has only its text.
+-- The function names each cause that can pass. Another cause, such as an
+-- incorrect certificate, stays the same for a new request. A failure of TLS
+-- can also hold a timeout: in a program of an aihc release up to 1.1.0, the
+-- package tls catches the exception of 'System.Timeout.timeout'.
 failureCanPass :: SomeException -> Bool
 failureCanPass err =
   case fromException err of
     Just (HttpExceptionRequest _ content) ->
       case content of
-        ConnectionFailure cause -> notTimeout cause
-        InternalException cause -> notTimeout cause
+        ConnectionFailure cause -> causeCanPass cause
+        InternalException cause -> causeCanPass cause
         ConnectionClosed -> True
         IncompleteHeaders -> True
         InvalidChunkHeaders -> True
@@ -154,9 +155,14 @@ failureCanPass err =
         _ -> False
     _ -> False
   where
-    notTimeout cause =
-      fmap ioe_type (fromException cause) /= Just TimeExpired
-        && not ("<<timeout>>" `isInfixOf` displayException cause)
+    causeCanPass cause
+      | Just failure <- fromException cause = notTimeout failure
+      -- No address of the host took the connection.
+      | Just (HostCannotConnect _ failures) <- fromException cause = all notTimeout failures
+      -- The server closed the connection before the end of the TLS start.
+      | Just (HandshakeFailed Error_EOF) <- fromException cause = True
+      | otherwise = False
+    notTimeout failure = ioe_type failure /= TimeExpired
 
 -- | Get a URL and stream the body to a file, replacing the file. The body
 -- is never held in memory, so this is the call for a large download. The
