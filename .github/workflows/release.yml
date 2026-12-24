@@ -10,6 +10,11 @@ name: Release
 # the packed kit in a headless browser, and compiles and runs a program there.
 # The web kit does not wait for the macOS build, which takes more time.
 #
+# The web kit needs aihc-dev from the Nix build. The web-kit-tools job builds
+# it at the same time as stages 1 and 2, and puts it into the Nix cache. The
+# build job then gets aihc-dev from the cache. If the cache does not have it,
+# the build job builds it.
+#
 # A manual run with draft-release set makes a draft release with the release
 # files, their SHA-256 sums, and a build provenance attestation. The version
 # comes from bin/aihc/aihc.cabal. The draft release has no tag. Its target is
@@ -112,6 +117,32 @@ jobs:
     permissions:
       contents: read
       packages: read
+
+  # The build job does not wait for this job. Each path goes into the shared
+  # Nix cache when its build ends, and the build job needs aihc-dev only after
+  # stage 2.
+  web-kit-tools:
+    name: Build aihc-dev for the web kit
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Nix CI
+        uses: ./.github/actions/setup-nix-ci
+        with:
+          r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
+          r2-access-key: ${{ vars.R2_ACCESS_KEY }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+
+      - name: Add swap
+        uses: ./.github/actions/add-swap
+
+      - name: Build aihc-dev
+        run: nix build .#aihc-dev --no-link --print-build-logs
 
   build:
     name: Build ${{ matrix.target }}
