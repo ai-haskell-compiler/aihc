@@ -22,27 +22,26 @@ module GHC.Internal.Bignum.Natural
   )
 where
 
-import GHC.Internal.Data.Bits (Bits (..))
-import GHC.Internal.Exception (ArithException (..), throw)
 import GHC.Internal.Base (Maybe (..), Monad (..))
+import GHC.Internal.Bignum.BigNat (BigNat#, bigNatCheck#, bigNatFromWord#, bigNatSize#)
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Data.Bits (Bits (..))
 import GHC.Internal.Data.Bool (Bool (..), (&&))
 import GHC.Internal.Enum (Enum (..))
+import GHC.Internal.Exception (ArithException (..), throw)
 import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Integer (Integer)
+import GHC.Internal.Ix (Ix (..), indexError)
 import GHC.Internal.Num (Num (..))
 import GHC.Internal.Read (Read (..))
 import GHC.Internal.Real (Integral (..), Real (..), fromIntegral)
 import GHC.Internal.Show (Show (..))
+import GHC.Internal.Text.ParserCombinators.ReadPrec (ReadPrec, pfail)
 import GHC.Internal.Word (Word (..))
-import GHC.Internal.Ix (Ix (..), indexError)
-import GHC.Internal.Bignum.BigNat (BigNat#, bigNatCheck#, bigNatFromWord#, bigNatSize#)
 import GHC.Prim (Word#, addWordC#, eqWord#, indexWordArray#, int2Word#, ltWord#, minusWord#, not#, timesWord2#, (<#), (>=#))
 import GHC.Prim.Integer (Integer (..), integerFromMagnitude#, integerFromWord#, wordToInteger)
 import GHC.Prim.Natural (Natural (..), naturalFromInteger#)
-import GHC.Read (Read (..))
 import GHC.Types (Word (..), isTrue#)
-import GHC.Internal.Text.ParserCombinators.ReadPrec (ReadPrec, pfail)
 
 -- The type itself is declared in @GHC.Prim.Natural@, because the compiler
 -- names it as the kind of a type-level natural literal. Addition,

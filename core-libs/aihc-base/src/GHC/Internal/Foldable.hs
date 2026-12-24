@@ -15,20 +15,20 @@ module GHC.Internal.Foldable
   )
 where
 
-import GHC.Internal.Data.Bool (Bool (..), (||))
-import GHC.Internal.Data.Either (Either (..))
-import Data.Kind (Type)
 import Data.Proxy (Proxy (..))
-import GHC.Internal.Data.Semigroup.Internal (Dual (..), Monoid (..), Product (..), Semigroup (..), Sum (..))
-import GHC.Internal.Err (errorWithoutStackTrace)
-import GHC.Internal.Int (Int (..))
 import GHC.Internal.Base (Maybe (..), String, id, seq, (++), (.))
 import GHC.Internal.Base qualified as GHC.Base
 import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Data.Bool (Bool (..), (||))
+import GHC.Internal.Data.Either (Either (..))
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))
+import GHC.Internal.Data.Semigroup.Internal (Dual (..), Monoid (..), Product (..), Semigroup (..), Sum (..))
+import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Internal.Int (Int (..))
 import GHC.Internal.Num (Num (..))
 import GHC.Prim (Int#, (+#))
 import GHC.Tuple (Solo (..))
+import GHC.Types (Type)
 
 -- | Structures that hold elements and that a fold can reduce.
 -- An instance must define 'foldMap' or 'foldr'.

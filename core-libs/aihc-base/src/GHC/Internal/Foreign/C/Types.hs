@@ -36,8 +36,8 @@ module GHC.Internal.Foreign.C.Types
 where
 
 import GHC.Internal.Data.Bits (Bits, FiniteBits)
-import Data.Int (Int16, Int32, Int64, Int8)
-import Data.Word (Word16, Word32, Word64, Word8)
+import GHC.Internal.Int (Int16, Int32, Int64, Int8)
+import GHC.Internal.Word (Word16, Word32, Word64, Word8)
 import GHC.Internal.Foreign.C.Types.Repr
   ( CIntPtrRep,
     CLongRep,
@@ -46,13 +46,13 @@ import GHC.Internal.Foreign.C.Types.Repr
     CUIntPtrRep,
     CULongRep,
   )
-import GHC.Internal.Foreign.Storable (Storable)
-import GHC.Internal.Enum (Bounded (..), Enum (..))
-import GHC.Internal.Float (Floating, RealFloat, double2Float, float2Double)
 import GHC.Internal.Base (id)
 import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Enum (Bounded (..), Enum (..))
+import GHC.Internal.Float (Floating, RealFloat, double2Float, float2Double)
+import GHC.Internal.Foreign.Storable (Storable)
 import GHC.Internal.Num (Num (..))
-import GHC.Read (Read)
+import GHC.Internal.Read (Read)
 import GHC.Internal.Real (Fractional, Integral (..), Real (..), RealFrac, realToFrac)
 import GHC.Internal.Show (Show)
 import GHC.Types (Double, Float)

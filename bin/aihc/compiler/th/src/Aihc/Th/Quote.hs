@@ -955,11 +955,25 @@ localBinders syntax = Map.fromSet (`Set.member` newNames) binders
 newNameBinders :: (RWalk.Walkable syntax) => syntax -> [(Entity, Text)]
 newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables syntax)
   where
-    kept = Set.fromList (map fst (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkDecl = visitDecl}) syntax))
+    kept = Set.fromList (map fst (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkDecl = visitDecl, RWalk.walkClassDeclItem = visitClassItem, RWalk.walkInstanceDeclItem = visitInstanceItem}) syntax))
     visitDecl children decl =
       case decl of
-        R.DeclValue (R.PatternBind _ pattern' _) -> RWalk.collected (patternVariables pattern') *> children decl
+        R.DeclValue valueDecl -> keptVariables valueDecl *> children decl
         _ -> children decl
+    -- A method with no argument, as in @(<>) = (++)@, is also a pattern
+    -- binding. Its name must agree with the name in the class.
+    visitClassItem children item =
+      case item of
+        R.ClassItemDefault valueDecl -> keptVariables valueDecl *> children item
+        _ -> children item
+    visitInstanceItem children item =
+      case item of
+        R.InstanceItemBind valueDecl -> keptVariables valueDecl *> children item
+        _ -> children item
+    keptVariables valueDecl =
+      case valueDecl of
+        R.PatternBind _ pattern' _ -> RWalk.collected (patternVariables pattern')
+        _ -> pure ()
     patternVariables :: (RWalk.Walkable tree) => tree -> [(Entity, Text)]
     patternVariables = RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkPattern = visitPattern, RWalk.walkExpr = visitExpr})
     -- As in GHC, a variable of a pattern quote keeps its name with no

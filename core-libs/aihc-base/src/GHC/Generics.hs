@@ -69,16 +69,12 @@ module GHC.Generics
   )
 where
 
-import GHC.Internal.Base (Alternative (..))
-import GHC.Internal.Data.Functor.Const (Const (..))
-import GHC.Internal.Functor.ZipList (ZipList (..))
 import Data.Complex (Complex (..))
 import Data.Functor.Classes (Eq1 (..), Ord1 (..))
 import Data.Functor.Compose (Compose (..))
 import Data.Functor.Identity (Identity (..))
 import Data.Functor.Product qualified as Functor
 import Data.Functor.Sum qualified as Functor
-import Data.Kind (Type)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Monoid qualified as Monoid
 import Data.Ord (Down (..))
@@ -88,14 +84,17 @@ import Data.Version (Version (..))
 import Data.Void (Void)
 import GHC.Float (Double, Float)
 import GHC.IO.Exception (ExitCode (..))
+import GHC.Internal.Base (Alternative (..))
 import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), Monad (..), String, flip, (<$>))
 import GHC.Internal.Char (Char (..))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.Data.Bool (Bool (..))
 import GHC.Internal.Data.Either (Either (..))
 import GHC.Internal.Data.Foldable (Foldable (..))
+import GHC.Internal.Data.Functor.Const (Const (..))
 import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
 import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Functor.ZipList (ZipList (..))
 import GHC.Internal.Int (Int (..))
 import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Integer (Integer)
@@ -106,6 +105,7 @@ import GHC.Internal.Word (Word (..))
 import GHC.Prim (Addr#, Char#, Double#, Float#, Int#, Word#)
 import GHC.Ptr (Ptr)
 import GHC.TypeLits (KnownNat, KnownSymbol, Nat, Symbol, natVal, symbolVal)
+import GHC.Types (Type)
 
 -- * Representation types
 
