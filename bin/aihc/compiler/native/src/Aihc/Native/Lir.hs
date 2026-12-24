@@ -929,6 +929,8 @@ jumpArgumentInPlace ctx original instructions terminator =
 -- value needs no null check. The analysis meets the sets of the
 -- predecessors until no set changes. The entry block knows no value.
 --
+-- The results of 'invariantCode' are also known values, in each block.
+--
 -- The analysis starts with every block unknown and visits the blocks in
 -- order. A block whose set changes puts its successors at the front of the
 -- list. The sets only shrink, so the list empties at the greatest solution.
@@ -936,11 +938,13 @@ nonNullCode :: Function -> Map Label (Set Var)
 nonNullCode function
   -- With no null test, or with only the entry block, each block knows no
   -- value. A caller reads a missing block as one that knows no value.
-  | Map.null nullTests || length blocks < 2 = Map.empty
-  | otherwise = Map.mapMaybe id (solve (Map.fromList [(blockLabel block, Nothing) | block <- blocks]) (map blockLabel blocks))
+  | Map.null nullTests || length blocks < 2 =
+      if Set.null invariant then Map.empty else Map.fromList [(blockLabel block, invariant) | block <- blocks]
+  | otherwise = Map.map (maybe invariant (Set.union invariant)) (solve (Map.fromList [(blockLabel block, Nothing) | block <- blocks]) (map blockLabel blocks))
   where
     blocks = functionBlocks function
     entryLabel = blockLabel <$> take 1 blocks
+    invariant = invariantCode function
     nullTests =
       Map.fromList
         [ (result, (op, tested))
