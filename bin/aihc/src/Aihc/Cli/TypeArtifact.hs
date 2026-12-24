@@ -912,7 +912,7 @@ getClassInfo table = do
 
 putInstanceInfo :: PartIndex -> InstanceInfo -> Builder.Builder
 putInstanceInfo table info =
-  cborArray 8
+  cborArray 9
     <> putTyCon table (iiClass info)
     <> cborText (iiDictName info)
     <> putTextOrigin (iiDictOrigin info)
@@ -920,11 +920,12 @@ putInstanceInfo table info =
     <> encodeList (putTyVar table) (iiTyVars info)
     <> encodeList (putPred table) (iiContext info)
     <> encodeList (putType table) (iiHead info)
+    <> encodeList (putMaybe (putTyCon table)) (iiHeadSynonyms info)
     <> putBool (iiIncoherent info)
 
 getInstanceInfo :: PartTable -> Get.Get InstanceInfo
 getInstanceInfo table = do
-  expectArray 8
+  expectArray 9
   iiClass <- getTyCon table
   iiDictName <- getText
   iiDictOrigin <- getTextOrigin
@@ -932,8 +933,9 @@ getInstanceInfo table = do
   iiTyVars <- getList (getTyVar table)
   iiContext <- getList (getPred table)
   iiHead <- getList (getType table)
+  iiHeadSynonyms <- getList (getMaybe (getTyCon table))
   iiIncoherent <- getBool
-  pure InstanceInfo {iiClass, iiDictName, iiDictOrigin, iiDictType, iiTyVars, iiContext, iiHead, iiIncoherent}
+  pure InstanceInfo {iiClass, iiDictName, iiDictOrigin, iiDictType, iiTyVars, iiContext, iiHead, iiHeadSynonyms, iiIncoherent}
 
 putDataFamilyInstanceInfo :: PartIndex -> DataFamilyInstanceInfo -> Builder.Builder
 putDataFamilyInstanceInfo table info =

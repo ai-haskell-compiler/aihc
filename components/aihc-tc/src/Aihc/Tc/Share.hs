@@ -426,7 +426,8 @@ shareInstanceInfo info = do
   tyVars <- mapM shareTyVar (iiTyVars info)
   context <- mapM sharePred (iiContext info)
   headTypes <- mapM shareType (iiHead info)
-  pure info {iiClass = classTyCon, iiDictType = dictType, iiTyVars = tyVars, iiContext = context, iiHead = headTypes}
+  synonyms <- mapM (traverse shareTyCon) (iiHeadSynonyms info)
+  pure info {iiClass = classTyCon, iiDictType = dictType, iiTyVars = tyVars, iiContext = context, iiHead = headTypes, iiHeadSynonyms = synonyms}
 
 shareDataFamilyInstanceInfo :: DataFamilyInstanceInfo -> Share DataFamilyInstanceInfo
 shareDataFamilyInstanceInfo info = do

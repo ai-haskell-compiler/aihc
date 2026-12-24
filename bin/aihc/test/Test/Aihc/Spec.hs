@@ -1085,7 +1085,7 @@ test_buildNativeSplices getStore =
         (withNativeSplices [(mkPackageName "program", Nothing)])
     (status, out, err) <- readProcessWithExitCode output [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "64\n3\nLabel \"text\"\n5\nFirst 4\n[7,1,1]\n2\n(True,False)\n" out
+    assertEqual "stdout" "64\n3\nLabel \"text\"\n5\nFirst 4\n[7,1,1]\n2\n(True,False)\n\"String\"\n3\n" out
     assertEqual "stderr" "" err
 
 -- | A splice adds a foreign source file to its module, as @inline-c@ does.
