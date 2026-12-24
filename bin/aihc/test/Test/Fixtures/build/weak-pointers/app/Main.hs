@@ -1,7 +1,11 @@
 module Main (main) where
 
-import Control.Concurrent (MVar, getNumCapabilities, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (MVar, forkIO, getNumCapabilities, newEmptyMVar, putMVar, takeMVar)
 import Data.IORef (IORef, mkWeakIORef, newIORef, readIORef)
+import Foreign.Concurrent (addForeignPtrFinalizer, newForeignPtr)
+import Foreign.ForeignPtr (ForeignPtr, finalizeForeignPtr, mallocForeignPtr, withForeignPtr)
+import Foreign.Ptr (nullPtr)
+import Foreign.Storable (peek, poke)
 import System.Mem (performMajorGC, performMinorGC)
 import System.Mem.Weak (Weak, deRefWeak, mkWeak)
 
@@ -67,6 +71,24 @@ newSurvivor = do
   return (key, weak)
 {-# NOINLINE newSurvivor #-}
 
+-- A foreign pointer that dies runs its finalizers. The last one that was
+-- added runs first.
+newForeign :: MVar String -> IO ()
+newForeign done = do
+  pointer <- newForeignPtr nullPtr (putMVar done "foreign first")
+  addForeignPtrFinalizer pointer (putMVar done "foreign second")
+{-# NOINLINE newForeign #-}
+
+-- A finalizer can read the memory of its foreign pointer.
+newMalloc :: MVar String -> IO (ForeignPtr Int)
+newMalloc done = do
+  pointer <- mallocForeignPtr
+  withForeignPtr pointer $ \address -> do
+    poke address 9
+    addForeignPtrFinalizer pointer (peek address >>= \value -> putMVar done ("malloc " <> show value))
+  return pointer
+{-# NOINLINE newMalloc #-}
+
 state :: Maybe a -> String
 state = maybe "dead" (const "alive")
 
@@ -113,3 +135,28 @@ main = do
   readIORef survivor >>= print
   youngGC
   deRefWeak survivorWeak >>= putStrLn . state
+  -- The finalizers of a foreign pointer run after it dies.
+  newForeign done
+  youngGC
+  takeMVar done >>= putStrLn
+  takeMVar done >>= putStrLn
+  -- A foreign pointer stays alive in withForeignPtr. Its finalizer runs one
+  -- time, although the program and the collector both finalize it.
+  allocated <- newMalloc done
+  withForeignPtr allocated $ \address -> do
+    performMajorGC
+    peek address >>= print
+  finalizeFirst <- newEmptyMVar
+  addForeignPtrFinalizer allocated (putMVar finalizeFirst ())
+  _ <- forkIO (finalizeForeignPtr allocated)
+  takeMVar finalizeFirst
+  takeMVar done >>= putStrLn
+  performMajorGC
+  newForeign done
+  youngGC
+  takeMVar done >>= putStrLn
+  takeMVar done >>= putStrLn
+  -- The collector finalizes the pointer that the program does not finalize.
+  _ <- newMalloc done
+  youngGC
+  takeMVar done >>= putStrLn

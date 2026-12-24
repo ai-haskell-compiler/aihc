@@ -2552,6 +2552,7 @@ typeableKindMetadata variables kind =
       (constructor, kindArguments) <- typeableConstructor kind
       TypeableKindCon constructor <$> mapM recur (kindArguments <> arguments)
     TcAppTy function argument -> TypeableKindApp <$> recur function <*> recur argument
+    TcTyLit literal -> pure (TypeableKindLit literal)
     _ -> abortTc "Typeable kind has no runtime representation"
   where
     recur = typeableKindMetadata variables
