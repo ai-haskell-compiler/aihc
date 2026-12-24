@@ -194,7 +194,11 @@ globalType name
 
 -- | A type that the primitives file declares.
 isPrimitiveType :: Name -> Bool
-isPrimitiveType name = nameModule name == "GHC.Prim" || isJust (unboxedTupleArity name)
+isPrimitiveType name = nameModule name == "GHC.Prim" || isJust (unboxedTupleArity name) || nameModule name == "GHC.Types" && nameText name == "Tuple1#"
+
+-- | A primitive that gives an @Option@, because it fails for some arguments.
+canFail :: ForeignCall -> Bool
+canFail call = nameText (foreignCallName call) == "indexArray#"
 
 -- * Expressions
 
@@ -229,10 +233,10 @@ total env expr =
     ExRec {} -> Nothing
     ExCase scrutinee binder alternatives -> do
       term <- total env scrutinee
-      matchTerm env (typeOfExpr env scrutinee) term binder alternatives total
+      matchTerm env Nothing term binder alternatives total
     ExAbsurd {} -> Nothing
     ExForeignCall call types arguments
-      | nameText (foreignCallName call) == "raise#" -> Nothing
+      | nameText (foreignCallName call) == "raise#" || canFail call -> Nothing
       | otherwise -> primitive env call types <$> mapM (total env) arguments
     ExVar {} -> spine
     ExApp {} -> spine
@@ -275,9 +279,6 @@ functionArgument types ty
         [] -> Nothing
   where
     candidates = [axiom | axiom <- Map.elems (teAxioms types), axiomRole axiom == Representational, typeHead (axiomLeft axiom) == typeHead ty]
-
-typeOfExpr :: Env -> Expr -> Maybe Type
-typeOfExpr env = exprType (envTypes env)
 
 used :: Binder -> Expr -> Bool
 used binder = exprMentionsFree (binderName binder)
@@ -341,10 +342,13 @@ tailTerm env expr =
     ExLet bind body -> letTerm env bind body tailTerm
     ExCase scrutinee binder alternatives ->
           value env scrutinee $ \env' term ->
-            fromMaybe ["unsupported_case"] (matchTerm env' (typeOfExpr env scrutinee) term binder alternatives (\inner rhs -> Just (tailTerm inner rhs)))
+            fromMaybe ["unsupported_case"] (matchTerm env' (Just ["none"]) term binder alternatives (\inner rhs -> Just (tailTerm inner rhs)))
     ExForeignCall call _ arguments
       | nameText (foreignCallName call) == "raise#" -> ["none"]
-      | Nothing <- total env expr -> values env (map Right arguments) $ \env' terms -> prefixed "some " (atom (primitive env' call (foreignTypes expr) [term | Right term <- terms]))
+      | Nothing <- total env expr ->
+          values env (map Right arguments) $ \env' terms ->
+            let term = primitive env' call (foreignTypes expr) [argument | Right argument <- terms]
+             in if canFail call then term else prefixed "some " (atom term)
     ExAbsurd scrutinee _ -> value env scrutinee (\_ _ -> ["none"])
     ExRec {} -> ["unsupported_rec"]
     _
@@ -416,13 +420,14 @@ value env expr next
           | [_] <- toList alternatives -> single scrutinee binder alternatives
         ExForeignCall call types arguments
           | nameText (foreignCallName call) == "raise#" -> ["none"]
+          | canFail call -> evaluated (tailTerm env expr)
           | otherwise -> values env (map Right arguments) $ \env' terms -> next env' (primitive env' call types [term | Right term <- terms])
         ExAbsurd {} -> tailTerm env expr
         _ -> evaluated (tailTerm env expr)
   where
     single scrutinee binder alternatives =
       value env scrutinee $ \env' term ->
-        fromMaybe ["unsupported_case"] (matchTerm env' (typeOfExpr env scrutinee) term binder alternatives (\inner rhs -> Just (value inner rhs next)))
+        fromMaybe ["unsupported_case"] (matchTerm env' (Just ["none"]) term binder alternatives (\inner rhs -> Just (value inner rhs next)))
     evaluated term =
       let (text, env') = bindText env "v"
        in bindTerm term text (next env' [text])
@@ -524,9 +529,11 @@ bindParameters env parameters =
           (others, final) = bindParameters inner rest
        in (("(" <> text <> " : " <> leanType env (binderType binder) <> ")") : others, final)
 
--- | Select an alternative for a value.
-matchTerm :: Env -> Maybe Type -> Doc -> Maybe Binder -> NonEmpty Alt -> (Env -> Expr -> Maybe Doc) -> Maybe Doc
-matchTerm env _ term binder alternatives next =
+-- | Select an alternative for a value. The second argument is the term for a
+-- constructor or a literal without an alternative. 'Nothing' means that the
+-- result has no term for an error.
+matchTerm :: Env -> Maybe Doc -> Doc -> Maybe Binder -> NonEmpty Alt -> (Env -> Expr -> Maybe Doc) -> Maybe Doc
+matchTerm env missing term binder alternatives next =
   case binder of
     Just named | any (used named . altRhs) alternatives -> letValue env named term (\inner -> select inner (nameTerm inner named))
     _ -> select env term
@@ -548,7 +555,8 @@ matchTerm env _ term binder alternatives next =
           | any isLiteral all' -> choose inner scrutinee all'
           | otherwise -> do
               arms <- mapM (arm inner) (complete all')
-              Just (header scrutinee <> concat arms)
+              absent <- if covers all' then Just [] else hang "| _ =>" <$> missing
+              Just (header scrutinee <> concat arms <> absent)
     header scrutinee
       | [line] <- scrutinee = [keyword <> " " <> line <> " with"]
       | otherwise = [keyword] <> indent 2 (suffixed " with" (parens scrutinee))
@@ -561,13 +569,16 @@ matchTerm env _ term binder alternatives next =
       AltLit {} -> True
       _ -> False
     -- A default alternative that nothing can reach is an error in Lean.
-    complete all' =
+    covers all' = any ((== AltDefault) . altCon) all' || null all' || isComplete all'
+    isComplete all' =
       let named = [con | AltData con <- map altCon all']
-          siblings = [constructorSiblings con | Just con <- map (`Map.lookup` envConstructors env) named]
-       in if any (<= length named) siblings then [alternative | alternative <- all', altCon alternative /= AltDefault] else all'
+       in any (<= length named) [constructorSiblings con | Just con <- map (`Map.lookup` envConstructors env) named]
+    complete all'
+      | isComplete all' = [alternative | alternative <- all', altCon alternative /= AltDefault]
+      | otherwise = all'
     choose inner scrutinee all' =
       case all' of
-        [] -> Just ["none"]
+        [] -> missing
         alternative : rest ->
           case altCon alternative of
             AltDefault -> next inner (altRhs alternative)

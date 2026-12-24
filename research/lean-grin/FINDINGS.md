@@ -395,19 +395,19 @@ has only 13 forms of expressions, and no classes, guards, or records.
 
 | Measure | Number |
 | --- | --- |
-| Values that the simplifier reaches | 1074 |
-| Values after the reductions | 416 |
-| Values of AIHC / `base` / `containers` / `text` / `bytestring` | 151 / 135 / 99 / 28 / 3 |
-| Types after the reductions | 91 |
-| Primitive operations after the reductions | 48 |
-| Lines of Lean | 9430 |
-| Time of the translation / of the check by Lean | 0.4 / 18 seconds |
-| Lines by hand in `runtime/Primop.lean` and `runtime/External` | 250 |
+| Values that the simplifier reaches | 1204 |
+| Values after the reductions | 497 |
+| Values of AIHC / `base` / `containers` / `text` / `array` / `bytestring` | 151 / 174 / 123 / 28 / 18 / 3 |
+| Types after the reductions | 102 |
+| Primitive operations after the reductions | 62 |
+| Lines of Lean | 10831 |
+| Time of the translation / of the check by Lean | 0.5 / 10 seconds |
+| Lines by hand in `runtime/Primop.lean` and `runtime/External` | 277 |
 
 Lean accepts the output without a manual change. All 332 inputs give the same
 result as in Haskell, on the first run. The balanced trees of `containers` and
-the byte arrays of `text` are thus the real code. The only library function by hand
-is `stronglyConnComp`, because its code uses mutable arrays of objects.
+the byte arrays of `text` are thus the real code. The functions by hand are
+`memcmp`, `listArray`, and `accumArray`.
 
 ### Method
 
@@ -419,6 +419,19 @@ is `stronglyConnComp`, because its code uses mutable arrays of objects.
   without a limit, so this version is nearer to Haskell.
 - The translator first makes the program smaller. It selects the methods of known
   instances, and it removes error messages. These reductions are trusted.
+
+### Arrays
+
+`stronglyConnComp` of `Data.Graph` uses arrays of objects. An array that does not
+change is a list in Lean. The program changes such an array only in `listArray`
+and `accumArray`, inside `runST`. Thus, `runtime/External/GHC/Arr.lean` has these
+two functions with lists. The visited vertices of the depth-first search are bits
+in a byte array, and that code is the real code.
+
+A general mutable array of objects needs a memory with values of any type. In
+Lean, that memory is one type level higher than the values, so the type of `ST`
+does not fit. A program that uses such arrays needs a different model.
+`Primop.lean` does not define `newArray#`, so Lean rejects such a program.
 
 ### What can differ from Haskell
 
@@ -432,32 +445,38 @@ is `stronglyConnComp`, because its code uses mutable arrays of objects.
 ### Recursive functions
 
 A proof needs a theorem that unfolds a recursive function. Lean can make this
-theorem if `partial_fixpoint` accepts the function. It accepts 61 of the 80
+theorem if `partial_fixpoint` accepts the function. It accepts 81 of the 103
 recursive functions. These include all functions of `Map` and `Set` that the
 simplifier uses.
 
-The other 19 are `partial`, and a proof cannot use them. `simplifyExpr` is one of
+The other 22 are `partial`, and a proof cannot use them. `simplifyExpr` is one of
 them. The causes are:
 
-- The recursive call is in the function argument of `foldr` or `traverse`.
+- The recursive call is in the function argument of `foldr` or `traverse`,
+  or of a similar function.
 - The recursive call is in a dictionary, such as `Eq [GrinRep]`.
-- The recursive call is in an action of `ST`. Only `Text.pack` has this form.
+- The recursive call is in an action of `ST`. `Text.pack` and the
+  depth-first search of `Data.Graph` have this form.
 
 A specialization pass can remove the first two causes. It makes a copy of `foldr`
 or `==` for the known argument. The recursive call is then direct.
 
 ### The tests
 
-We put three defects into the generated library and simplifier code:
+We put six defects into the generated library and simplifier code:
 
 | Defect | Test |
 | --- | --- |
 | `Map.lookup` goes to the wrong subtree | 16 cases fail |
 | A thunk counts as a value | 6 cases fail |
+| `accumArray` ignores the updates | 5 cases fail |
+| `listArray` reverses the elements | 5 cases fail |
+| `xor#` is `or#` | **all cases pass** |
 | `Set.delete` does not remove the element | **all cases pass** |
 
 The simplifier calls `Set.delete` in one rule only, and no input shows its result.
-Thus the tests do not replace a proof of the `Set` operations.
+The program uses `xor#` only to write `False` to an array of bits, and
+`Data.Graph` never does this. Thus the tests do not replace a proof of the library operations.
 
 ### Conclusion
 

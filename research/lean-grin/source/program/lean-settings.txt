@@ -9,14 +9,21 @@ root Containers.functionSet
 root Containers.varSet
 root Containers.varSetElements
 
-# The code of this function uses mutable arrays of objects, and
-# `runtime/Primop.lean` does not have them. `runtime/External` has a version.
-external Data.Graph.stronglyConnComp
+# The code of these functions uses mutable arrays of objects. `Primop.lean` does
+# not have them, because its memory cannot hold a value of each type.
+# `runtime/External` has the functions with lists. It uses the two roots.
+external GHC.Arr.listArray
+external GHC.Arr.accumArray
+root GHC.Arr.safeRangeSize
+root GHC.Arr.safeIndex
 
 # Lean cannot see the order of partial results for these recursive functions.
 # The recursive call is in a dictionary, in the argument of another recursive
 # function, or in an action of `ST`.
 partial Data.Text.Internal.pack.outer.inner
+partial Data.Graph.stronglyConnCompR.dec
+partial Data.Graph.dfs.go
+partial Data.Tree.$fFoldablePostOrder$cfoldl'.go
 partial Aihc.Grin.Syntax.$fEqGrinRep
 partial Aihc.Grin.Syntax.$fEqGrinAlt
 partial Aihc.Grin.Analysis.freeExprVars

@@ -31,7 +31,7 @@ This is not a part of the compiler, and CI does not run it.
 | `source/program/` | The program that reaches the simplifier, and `lean-settings.txt` with the functions to translate | By hand |
 | `source/fc-translator/` | The translator from System FC | By hand |
 | `whole/` | The Lean code of the simplifier and of all its library code | `aihc-fc-lean`, not in the repository |
-| `runtime/Primop.lean`, `runtime/External/` | The primitive operations, `memcmp`, and `stronglyConnComp` for `whole/` | By hand, trusted |
+| `runtime/Primop.lean`, `runtime/External/` | The primitive operations, `memcmp`, `listArray`, and `accumArray` for `whole/` | By hand, trusted |
 | `runtime/Primop/Recursion.lean` | The rules for recursive functions | By hand, checked by Lean |
 | `runtime/Hs.lean` | Maps, sets, and text | By hand, trusted |
 | `runtime/Hs/` | Termination rules, and the code of `stronglyConnComp` for the tests | By hand, not trusted by the proofs |

@@ -39,6 +39,9 @@ inductive RealWorld
 abbrev «State#» (_ : Type) := Memory
 abbrev «MutableByteArray#» (_ : Type) := Nat
 
+/-- An array of objects that does not change. -/
+abbrev «Array#» (a : Type) := List a
+
 /-- The program names this type, and no operation uses it. -/
 abbrev «MutVar#» (_ _ : Type) := Nat
 
@@ -46,6 +49,9 @@ abbrev «MutVar#» (_ _ : Type) := Nat
 structure «Addr#» where
   bytes : ByteArray
   offset : Int64
+
+inductive «Tuple1#» (a : Type) where
+  | «Tuple1#» (_ : a)
 
 inductive «Tuple2#» (a b : Type) where
   | «Tuple2#» (_ : a) (_ : b)
@@ -70,15 +76,30 @@ def «<=#» (x y : «Int#») : «Int#» := truth (x ≤ y)
 def «>#» (x y : «Int#») : «Int#» := truth (y < x)
 def «>=#» (x y : «Int#») : «Int#» := truth (y ≤ x)
 def «compareInt#» (x y : «Int#») : «Int#» := if x < y then -1 else if x = y then 0 else 1
+def «negateInt#» (x : «Int#») : «Int#» := -x
+
+/-- The quotient, rounded down. The program does not divide by zero. -/
+def «divInt#» (x y : «Int#») : «Int#» := Int64.ofInt (x.toInt.fdiv y.toInt)
+
+/-! The program shifts by less than 64 bits. -/
+
+def «uncheckedIShiftL#» (x y : «Int#») : «Int#» := x <<< y
+def «uncheckedIShiftRL#» (x y : «Int#») : «Int#» := (x.toUInt64 >>> y.toUInt64).toInt64
+def «uncheckedShiftL#» (x : «Word#») (y : «Int#») : «Word#» := x <<< y.toUInt64
 def «uncheckedIShiftRA#» (x y : «Int#») : «Int#» := x >>> y
 def «plusInt32#» (x y : «Int32#») : «Int32#» := x + y
 def «subInt32#» (x y : «Int32#») : «Int32#» := x - y
 
 def «and#» (x y : «Word#») : «Word#» := x &&& y
+def «or#» (x y : «Word#») : «Word#» := x ||| y
+def «xor#» (x y : «Word#») : «Word#» := x ^^^ y
+def «not#» (x : «Word#») : «Word#» := ~~~x
+def «timesWord#» (x y : «Word#») : «Word#» := x * y
 def «minusWord#» (x y : «Word#») : «Word#» := x - y
 def «quotWord#» (x y : «Word#») : «Word#» := x / y
 def «quotRemWord#» (x y : «Word#») : «Tuple2#» «Word#» «Word#» := .«Tuple2#» (x / y) (x % y)
 def «eqWord#» (x y : «Word#») : «Int#» := truth (x == y)
+def «neWord#» (x y : «Word#») : «Int#» := truth (x != y)
 def «ltWord#» (x y : «Word#») : «Int#» := truth (x < y)
 def «plusWord8#» (x y : «Word8#») : «Word8#» := x + y
 def «subWord8#» (x y : «Word8#») : «Word8#» := x - y
@@ -121,6 +142,11 @@ def compareFrom (x : ByteArray) (i : Nat) (y : ByteArray) (j : Nat) : Nat → «
 def «compareByteArrays#» (x : «ByteArray#») (i : «Int#») (y : «ByteArray#») (j count : «Int#») : «Int#» :=
   compareFrom x (position i) y (position j) (position count)
 
+/-- The element at a position of an array of objects. A read behind the last
+element is an error. -/
+def «indexArray#» (a : Type) (x : «Array#» a) (index : «Int#») : Option («Tuple1#» a) :=
+  (x[position index]?).map .«Tuple1#»
+
 /-! ## Memory -/
 
 def «realWorld#» : «State#» RealWorld := ⟨#[]⟩
@@ -142,6 +168,18 @@ def «getSizeofMutableByteArray#» (s : Type) (array : «MutableByteArray#» s) 
 
 def «writeWord8Array#» (s : Type) (array : «MutableByteArray#» s) (index : «Int#») (value : «Word8#») (state : «State#» s) : «State#» s :=
   state.write array (fun bytes => bytes.set! (position index) value)
+
+/-- `count` bytes with the same value. -/
+def «setByteArray#» (s : Type) (array : «MutableByteArray#» s) (start count value : «Int#») (state : «State#» s) : «State#» s :=
+  state.write array (fun bytes =>
+    (List.range (position count)).foldl (fun bytes i => bytes.set! (position start + i) value.toUInt64.toUInt8) bytes)
+
+def «readWordArray#» (s : Type) (array : «MutableByteArray#» s) (index : «Int#») (state : «State#» s) : «Tuple2#» («State#» s) «Word#» :=
+  .«Tuple2#» state («indexWordArray#» (state.read array) index)
+
+def «writeWordArray#» (s : Type) (array : «MutableByteArray#» s) (index : «Int#») (value : «Word#») (state : «State#» s) : «State#» s :=
+  state.write array (fun bytes =>
+    (List.range 8).foldl (fun bytes i => bytes.set! (8 * position index + i) (value >>> (8 * i).toUInt64).toUInt8) bytes)
 
 def «copyByteArray#» (s : Type) (source : «ByteArray#») (from' : «Int#») (target : «MutableByteArray#» s) (to count : «Int#») (state : «State#» s) : «State#» s :=
   state.write target (fun bytes => source.copySlice (position from') bytes (position to) (position count))
