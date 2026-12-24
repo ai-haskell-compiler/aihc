@@ -196,7 +196,10 @@ data Symbol = Symbol
   { symbolName :: !Text,
     symbolGlobal :: !Bool,
     symbolSection :: !(Maybe SectionRole),
-    symbolOffset :: !Word64
+    symbolOffset :: !Word64,
+    -- | The distance of the symbol from the start of its atom. The symbol of
+    -- a static object with a pointer tag is not at the start of the object.
+    symbolTag :: !Word64
   }
   deriving (Eq, Show)
 
@@ -649,6 +652,8 @@ data Object s = Object
     -- | The section a symbol is defined in, or -1.
     objectSymbolSections :: !(Unboxed s Int8),
     objectSymbolGlobals :: !(Unboxed s Bool),
+    -- | The distance of a symbol from the start of its atom.
+    objectSymbolTags :: !(Unboxed s Int8),
     -- | Private labels, by number.
     objectLocalOffsets :: !(Unboxed s Int),
     objectLocalSections :: !(Unboxed s Int8)
@@ -668,6 +673,7 @@ newObject = do
     <*> newColumn 0 256
     <*> newColumn undefinedSection 256
     <*> newColumn False 256
+    <*> newColumn 0 256
     <*> newColumn 0 256
     <*> newColumn undefinedSection 256
 
@@ -737,6 +743,7 @@ defineLabel object section offset name = do
         then pure (Left (ObjectDuplicateSymbol text))
         else do
           writeColumn (objectSymbolOffsets object) identifier size
+          writeColumn (objectSymbolTags object) identifier (fromIntegral offset)
           writeColumn (objectSymbolSections object) identifier role
           recordLaterEvent section size eventSymbol identifier
           pure ok
@@ -1186,8 +1193,8 @@ layoutObjectWith keepNames object = do
           ordered = sortOn fst [(emitted named, (named, row)) | (named, row) <- needed]
           symbols =
             [ if defined row
-                then Symbol label (symbolRowGlobal row) (Just (toEnum (fromIntegral (symbolRowSection row)))) (fromIntegral (symbolRowOffset row))
-                else Symbol label True Nothing 0
+                then Symbol label (symbolRowGlobal row) (Just (toEnum (fromIntegral (symbolRowSection row)))) (fromIntegral (symbolRowOffset row)) (fromIntegral (symbolRowTag row))
+                else Symbol label True Nothing 0 0
             | (label, (_, row)) <- ordered
             ]
       positions <- MU.replicate symbolCount (-1 :: Int)
@@ -1220,21 +1227,28 @@ layoutObjectWith keepNames object = do
         <$> readColumn (objectSymbolOffsets object) identifier
         <*> readColumn (objectSymbolSections object) identifier
         <*> readColumn (objectSymbolGlobals object) identifier
+        <*> readColumn (objectSymbolTags object) identifier
 
 -- | A symbol row, read back for layout.
 data SymbolRow = SymbolRow
   { symbolRowOffset :: !Int,
     symbolRowSection :: !Int8,
-    symbolRowGlobal :: !Bool
+    symbolRowGlobal :: !Bool,
+    symbolRowTag :: !Int8
   }
 
 -- | The start offset of each atom, in ascending order, for each section
--- role. An atom starts at each defined symbol.
+-- role. An atom starts at each defined symbol, less the tag of the symbol.
 atomStarts :: Object s -> Int -> ST s (Map Int8 (U.Vector Int))
 atomStarts object symbolCount = do
   rows <-
     mapM
-      (\identifier -> (,) <$> readColumn (objectSymbolSections object) identifier <*> readColumn (objectSymbolOffsets object) identifier)
+      ( \identifier -> do
+          offset <- readColumn (objectSymbolOffsets object) identifier
+          tag <- readColumn (objectSymbolTags object) identifier
+          role <- readColumn (objectSymbolSections object) identifier
+          pure (role, offset - fromIntegral tag)
+      )
       [0 .. symbolCount - 1]
   pure (Map.map (U.fromList . Set.toAscList) (Map.fromListWith Set.union [(role, Set.singleton offset) | (role, offset) <- rows, role /= undefinedSection]))
 
@@ -1369,7 +1383,7 @@ mergeImages keepNames images = do
         | otherwise = maybe symbol (\name' -> symbol {symbolName = name'}) (Map.lookup entry privateNames)
       entries =
         [emitted entry symbol | (entry, symbol) <- zip [0 ..] definitions]
-          <> [Symbol name' True Nothing 0 | name' <- undefinedNames]
+          <> [Symbol name' True Nothing 0 0 | name' <- undefinedNames]
       ordered = sortOn (\(entry, symbol) -> (symbolName symbol, entry)) (zip [0 :: Int ..] entries)
       positions = U.create $ do
         vector <- MU.new (length entries)
