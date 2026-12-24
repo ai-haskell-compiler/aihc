@@ -1320,18 +1320,30 @@ convertSynonym env info =
 -- | The result kind of a synonym. An eta-reduced synonym such as
 -- @type RDoc = Doc@ keeps arrows after its parameters. They become the
 -- binders that a type constructor kind has, so the kind of the body
--- matches the declared result.
+-- matches the declared result. A kind variable of a nested @forall@ that
+-- comes after one of these arrows, as the @r@ of @type Splice :: (Type ->
+-- Type) -> forall r. TYPE r -> Type@, becomes a binder at its position.
 synonymResult :: ConvertEnv -> TypeScheme -> [TyVarId] -> Either String Type
 synonymResult env scheme params =
-  residualKind (0 :: Int) (synonymResultKind scheme params)
+  residualKind env (0 :: Int) residualTelescope (synonymResultKind scheme params)
   where
-    residualKind index kind =
-      case kind of
-        KFun argument result -> do
-          binder <- kindBinder env (T.pack ("eta" <> show index)) argument
-          converted <- residualKind (index + 1) result
-          pure (TyForAll binder converted)
-        _ -> convertKind env kind
+    -- The binders of the synonym are the telescope before the first
+    -- argument that no parameter gives. See 'telescopeArguments'.
+    residualTelescope = dropWhile (not . isResidualArgument) (kindTelescope scheme)
+    isResidualArgument parameter =
+      case parameter of
+        TelescopeVisible position -> position >= length params && position `notElem` map fst (visibleDependentBinders scheme)
+        TelescopeKind _ -> False
+    residualKind scope index telescope kind =
+      case (telescope, kind) of
+        (TelescopeKind variable : rest, _) -> do
+          let inner = withTyVar variable scope
+          binder <- tyVarBinder inner variable
+          TyForAll binder <$> residualKind inner index rest kind
+        (_, KFun argument result) -> do
+          binder <- kindBinder scope (T.pack ("eta" <> show index)) argument
+          TyForAll binder <$> residualKind scope (index + 1) (drop 1 telescope) result
+        _ -> convertKind scope kind
 
 synonymResultKind :: TypeScheme -> [TyVarId] -> TcType
 synonymResultKind scheme params =

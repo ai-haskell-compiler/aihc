@@ -353,6 +353,7 @@ library
     GHC.Internal.Foreign.Storable
     GHC.Internal.ForeignPtr
     GHC.Internal.Functor.ZipList
+    GHC.Internal.Generics
     GHC.Internal.IO
     GHC.Internal.IO.Buffer
     GHC.Internal.IO.BufferedIO

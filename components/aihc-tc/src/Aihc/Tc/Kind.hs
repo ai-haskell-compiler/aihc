@@ -1884,10 +1884,16 @@ unifyZonkedKindsAt sp expected' actual' =
     -- settles the kind, and the use site follows through the solution.
     -- Otherwise a class parameter kind can point at a use-site meta that
     -- no pass defaults, and the open kind reaches System FC.
+    --
+    -- When tracking does not decide, keep the older meta. 'tcTypeKind' makes
+    -- new metas for a constructor without kind arguments. If an older meta
+    -- got such a new meta as its solution, a type would change each time
+    -- that its kind is read. The solver takes a change for progress, and it
+    -- would not stop.
     (TcMetaTv left, TcMetaTv right) -> do
       leftTracked <- isTrackedKindMeta left
       rightTracked <- isTrackedKindMeta right
-      if leftTracked && not rightTracked
+      if (leftTracked && not rightTracked) || (leftTracked == rightTracked && left < right)
         then bindKindMetaAt sp right expected'
         else bindKindMetaAt sp left actual'
       leftKind <- readMetaTvKind left >>= zonkKind
