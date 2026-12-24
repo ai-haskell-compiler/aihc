@@ -87,6 +87,7 @@ tests =
           testCase "scans the frames of a kept thread whose MVar dies" (checkScript getDriver deadMVarScript),
           testCase "keeps what a stale static thunk names at a cycle snapshot" (checkScript getDriver staleStaticSnapshotScript),
           testCase "keeps what a stale static thunk names at a second cycle" (checkScript getDriver staleStaticSecondCycleScript),
+          testCase "keeps what a stale static thunk names through a queued finalizer" (checkScript getDriver staleStaticFinalizerScript),
           testCase "keeps the MVar of a blocked thread that a claimed thunk keeps" (checkScript getDriver claimedOwnerMVarScript),
           testCase "keeps what a young waiter names at a cycle snapshot" (checkScript getDriver youngWaiterSnapshotScript),
           testCase "drops a freed object from the remembered set of another capability" (checkScript getDriver remotePurgeScript),
@@ -742,6 +743,32 @@ staleStaticSecondCycleScript =
     CCycle,
     CCycle,
     CCycle
+  ]
+
+-- | The first collection finds key 2 dead, so finalizer 3 goes on the
+-- queue, which is a root. Object 3 is then the key of a second weak object,
+-- and nothing else names object 3. The value of the weak object names static
+-- thunk 0, and the static thunk names node 4. The model cannot be sure that
+-- object 3 is on the queue, so the full collection marks the static thunk
+-- stale. But the queue keeps the key, thus the static thunk and node 4 stay.
+staleStaticFinalizerScript :: [Command]
+staleStaticFinalizerScript =
+  [ CMachine 0 1 512 0,
+    CPush 1 FSStop,
+    CReserve 32,
+    CArray 2 1 Nothing,
+    CArray 3 1 Nothing,
+    CRoot 0 (VHeap 3),
+    CLiveWeak 2 3 3,
+    CCollect,
+    CReserve 32,
+    CNew 4 KNode [] Nothing,
+    CNew 5 KNode [True] Nothing,
+    CSet 5 0 (VStatic 0),
+    CSUpdate 0 (VHeap 4),
+    CLiveWeak 3 5 3,
+    CRoot 0 VNull,
+    CCollectGeneration 2
   ]
 
 -- | The initial thread blocks on an MVar, and only static thunk 0 names
@@ -2255,21 +2282,15 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
                 --
                 -- An earlier cycle can have marked a slot stale, but kept
                 -- its value, because the snapshot reached the slot through
-                -- such a stack or a claimed thunk. Thus a stale slot that
-                -- keeps its value in the report is evaluated at the snapshot.
+                -- such a stack or a claimed thunk. See 'keptStatics'.
                 --
                 -- The young objects at the snapshot are roots of the
                 -- snapshot too: the objects that the report gives a young
                 -- generation, and the young waiters of the MVars.
-                kept slot (SStale value)
-                  | Just (RInd actual) <- Map.lookup slot (rStatics report),
-                    matchesValue (resolve checked value) actual =
-                      SInd value
-                kept _ state = state
                 young =
                   [VHeap identity | (identity, age) <- Map.toList (rAges report), age < 2, Map.member identity (mHeap checked)]
                     <> concatMap (youngValue checked) (rYoung report)
-                live = snapshotLiveness young checked {mStaticThunks = zipWith kept [0 ..] (mStaticThunks model)}
+                live = snapshotLiveness young checked {mStaticThunks = keptStatics checked report (mStaticThunks model)}
                 reported = Map.keysSet (rAges report)
                 deadNow = Set.fromList [identity | (identity, age) <- Map.toList (rAges report), age == 2, not (Set.member identity (liveHeap live)), not (Set.member identity (liveInds live))]
                 snapshot
@@ -2372,6 +2393,19 @@ checkValues what expected actual
   | and (zipWith matchesValue expected actual) = []
   | otherwise = [what <> ": expected " <> show expected <> " but the driver reported " <> show actual]
 
+-- | The static thunks, where each stale slot that keeps its value in the
+-- report is evaluated. The model marks a slot stale when no path that is
+-- certainly live reaches it, but a path that is only possibly live can keep
+-- the value.
+keptStatics :: Model -> Report -> [StaticThunk] -> [StaticThunk]
+keptStatics model report = zipWith kept [0 ..]
+  where
+    kept slot (SStale value)
+      | Just (RInd actual) <- Map.lookup slot (rStatics report),
+        matchesValue (resolve model value) actual =
+          SInd value
+    kept _ state = state
+
 -- | Compare one reported collection with the model at the collection.
 checkReport :: Maybe Int -> Model -> Report -> [String]
 checkReport scope model report =
@@ -2388,7 +2422,7 @@ checkReport scope model report =
     <> snapshotProblems
   where
     live = liveness model
-    possible = possibleLiveness model
+    possible = possibleLiveness model {mStaticThunks = keptStatics model report (mStaticThunks model)}
     collected = rCollected report
     full = collected == 2
     -- The driver follows every indirection when it reports a value.

@@ -2496,6 +2496,10 @@ static inline uint64_t aihc_gc_words(const AihcValue *value) {
   return aihc_value_words(value);
 }
 
+/* The distance in front of a copy at which the collector prefetches the
+   memory of the next copies, in bytes. It is four cache lines. */
+#define AIHC_COPY_PREFETCH_BYTES 256
+
 /* Copy an object into a generation. A survivor of a nursery goes to the gen1
    blocks of the capability of that nursery, its owner. */
 static inline __attribute__((always_inline)) AihcValue *
@@ -2513,12 +2517,26 @@ aihc_copy(AihcGcContext *context, AihcValue *value, unsigned generation,
   context->copied_bytes += bytes;
   context->capability->gc_copied_bytes[generation == 1 ? 1 : 2] += bytes;
   /* Most objects have a few words, and a call of memcpy costs more than
-     the copy. */
+     the copy.
+
+     The scan of the copy reads the header of each referent soon, and most of
+     those reads miss the first cache. Thus the copy prefetches the address in
+     each word after the header. A word can be a number and not a pointer. A
+     prefetch never faults, so such a word costs only a wasted prefetch. A
+     tagged pointer needs no mask, because the tag stays in the first word of
+     the object. The next copies go to higher addresses, so the copy also
+     prefetches the memory there. That address can be past the end of the
+     block, which is harmless for the same reason. */
   if (words <= 8) {
     AihcSlot *to = (AihcSlot *)copy;
     const AihcSlot *from = (const AihcSlot *)value;
-    for (uint64_t index = 0; index < words; ++index) {
-      to[index] = from[index];
+    __builtin_prefetch((const void *)((uintptr_t)to + AIHC_COPY_PREFETCH_BYTES),
+                       1);
+    to[0] = from[0];
+    for (uint64_t index = 1; index < words; ++index) {
+      AihcSlot word = from[index];
+      __builtin_prefetch((const void *)(uintptr_t)word);
+      to[index] = word;
     }
   } else {
     memcpy(copy, value, bytes);
@@ -4699,6 +4717,9 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
     return;
   case AIHC_REGION_GEN2:
     if (aihc_gen2_set_mark(capability, value, location.base)) {
+      /* The marker reads the header when it takes the object from the
+         stack, which is soon for most objects. */
+      __builtin_prefetch(value);
       aihc_mark_push(value, 0);
     }
     return;

@@ -423,6 +423,20 @@ convertTypeWithExpectedKind env expectedKind ty =
       r1 <- typeRep env argument
       r2 <- typeRep env result
       pure (TyFun r1 r2 convertedArgument convertedResult)
+    -- A type abstraction is a partial application whose next argument is a
+    -- kind argument, as @HetEqual \@ka a :: forall kb. kb -> Type@ (see
+    -- 'Tc.typeAbstraction'). System FC has no type-level functions, thus
+    -- the application loses its last argument.
+    TcForAllTy tyVar body
+      | hasKindArguments body,
+        Right (TcForAllTy {}) <- typeKindInEnv env ty -> do
+          converted <- convertType (withTyVar tyVar env) body
+          case converted of
+            TyApp function (TyVar name)
+              | name == tyVarName tyVar,
+                Set.notMember name (freeTypeVariables function) ->
+                  Right function
+            _ -> Left ("type abstraction is not a partial application: " <> show ty)
     TcForAllTy tyVar body -> do
       binder <- tyVarBinder env tyVar
       convertedBody <- convertType (withTyVar tyVar env) body
@@ -444,6 +458,12 @@ convertTypeWithExpectedKind env expectedKind ty =
     -- A saturated arrow is 'TcFunTy'; only a partial one reaches here, and
     -- the desugarer names it as it names any other type constructor.
     TcArrowTy -> Right (TyCon (tyConNameFc env (kindsArrowTyCon (ceKinds env))))
+  where
+    hasKindArguments body =
+      case body of
+        TcTyConApp _ (_ : _) _ -> True
+        TcForAllTy _ inner -> hasKindArguments inner
+        _ -> False
 
 -- | Convert an application with the kind arguments that the type checker
 -- kept. The visible dependent binders at the positions of the visible
