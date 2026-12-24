@@ -5445,7 +5445,10 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
     -- The modules of the units below the unit. The splice package compiles
     -- them again, so a splice can use them. A different module of the
     -- package, such as a module of the same unit, is not available.
-    belowSources = concatMap (sourceUnitSources . runtimeUnit) (unitsBelow Set.empty (sourceUnitDependencies unit))
+    belowRuntimes = unitsBelow Set.empty (sourceUnitDependencies unit)
+    belowSources = concatMap (sourceUnitSources . runtimeUnit) belowRuntimes
+    -- The exports of all modules of the units below.
+    belowExports = mconcat . map resolveUnitExports . catMaybes <$> mapM (atomically . tryReadTMVar . runtimeResolveResult) belowRuntimes
     unitsBelow _ [] = []
     unitsBelow seen (identity : rest)
       | identity `Set.member` seen = unitsBelow seen rest
@@ -5639,7 +5642,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           createDirectoryIfMissing True (takeDirectory foreignTarget)
           BS.writeFile foreignTarget foreignBytes
           forM_ (compileFlatRoot config) $ \root ->
-            writeFlatModule root config (taskModuleProvider context) ownPackage availableExports source (fst expanded)
+            writeFlatModule root config (taskModuleProvider context) ownPackage availableExports belowExports source (fst expanded)
           pure moduleUnit {moduleUnitAst = fst expanded, moduleUnitSpliceUses = preparedUses prepared, moduleUnitGroupStarts = snd expanded}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
@@ -5679,18 +5682,22 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
 -- as a quote in a different module does. For such a name, the function
 -- reads the exports of the module that defines the name. If that module
 -- does not export the name, it reads the exports of each module that the
--- package can import.
-writeFlatModule :: FilePath -> ModuleCompileConfig -> ModuleProvider -> PackageId -> ModuleExports -> SourceModule -> Syntax.Module -> IO ()
-writeFlatModule root config provider ownPackage availableExports source modu = do
-  let unknown exports =
+-- package can import. For a name of the package itself, it reads the
+-- exports of the modules below, which the module can import with no import
+-- cycle.
+writeFlatModule :: FilePath -> ModuleCompileConfig -> ModuleProvider -> PackageId -> ModuleExports -> IO ModuleExports -> SourceModule -> Syntax.Module -> IO ()
+writeFlatModule root config provider ownPackage importedExports belowExports source modu = do
+  let missing exports =
         [ global
         | global <- nub (Flatten.exactNames modu),
-          globalNamePackage global /= ownPackage,
           not (Flatten.isBuiltinSyntax (globalNameText global)),
           null (modulesExporting exports global)
         ]
+      unknown = filter ((/= ownPackage) . globalNamePackage) . missing
+      ownUnknown = [global | global <- missing importedExports, globalNamePackage global == ownPackage, globalNameModule global /= sourceModuleName source]
       exportsOf keys = moduleExportsFromList <$> forM keys (\key -> (,) key . resolvedModuleScope <$> providerResolved provider key)
       providerKeys names = nub [ModuleKey package name | name <- names, package <- providerPackagesOf provider name]
+  availableExports <- if null ownUnknown then pure importedExports else (importedExports <>) <$> belowExports
   homeExports <- exportsOf (providerKeys (map globalNameModule (unknown availableExports)))
   let known = availableExports <> homeExports
   allExports <-
