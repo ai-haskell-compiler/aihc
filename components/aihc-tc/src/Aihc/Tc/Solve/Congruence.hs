@@ -10,6 +10,7 @@ module Aihc.Tc.Solve.Congruence
     stuckGivenConstraints,
     KindContext,
     currentKindContext,
+    plainSuperClasses,
   )
 where
 

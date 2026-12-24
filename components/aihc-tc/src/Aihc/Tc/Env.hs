@@ -19,6 +19,7 @@ module Aihc.Tc.Env
     PatSynDirection (..),
     PatSynInfo (..),
     patSynKey,
+    CompleteSet (..),
     DataConFieldInfo (..),
     DataConFieldUnpack (..),
     FieldRep (..),
@@ -357,6 +358,20 @@ data PatSynInfo = PatSynInfo
   deriving (Eq, Show, Read, Generic)
 
 instance NFData PatSynInfo
+
+-- | One @COMPLETE@ pragma: a set of constructors and pattern synonyms that
+-- matches each value.
+data CompleteSet = CompleteSet
+  { -- | The package and the module of the pragma.
+    completeSetOrigin :: !(PackageId, Text),
+    completeSetMembers :: ![Entity],
+    -- | The type constructor that the pragma gives, if it gives one. The
+    -- set then applies only to values of this type.
+    completeSetType :: !(Maybe GlobalName)
+  }
+  deriving (Eq, Ord, Show, Read, Generic)
+
+instance NFData CompleteSet
 
 -- | The term key of a pattern synonym. The builder term of a bidirectional
 -- pattern synonym has the same key.

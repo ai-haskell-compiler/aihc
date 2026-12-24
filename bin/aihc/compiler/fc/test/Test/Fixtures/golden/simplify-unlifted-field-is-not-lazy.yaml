@@ -1,0 +1,53 @@
+---
+extensions: [MagicHash]
+modules:
+- |
+  module Test (Number (..), Byte (..), unwrap, convert) where
+  import GHC.Prim (Int#)
+  data Number = Number Int#
+  data Byte = Byte Int#
+  unwrap :: Number -> Int#
+  unwrap (Number value) = value
+  convert :: Number -> Byte
+  convert number = Byte (unwrap number)
+passes:
+- inline: grow
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tNumber :: sType {
+    pub 1.cNumber :: FUN @cIntRep @sLiftedRep tInt# tNumber
+  }
+
+  pub type 1.tByte :: sType {
+    pub 1.cByte :: FUN @cIntRep @sLiftedRep tInt# tByte
+  }
+
+  pub val 1.vunwrap :: FUN @sLiftedRep @cIntRep tNumber tInt#
+    = λ(x : tNumber).
+      let! cNumber (value : tInt#) = x;
+      value
+
+  pub val 1.vconvert :: tNumber → tByte
+    = λ(x : tNumber).
+      let! cNumber (value : tInt#) = x;
+      cByte value
+status: pass
+reason: The construction evaluates a field of an unlifted type, so the inliner copies the call in it as in strict code.

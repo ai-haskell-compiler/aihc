@@ -56,7 +56,7 @@ import Aihc.Tc
 import Aihc.Tc.Error (TcDiagnostic (..), TcSeverity (..))
 import Aihc.Tc.Generate.Bind (freeVarsDecl)
 import Aihc.Tc.Generate.Pattern (patternBinderNames)
-import Aihc.Tc.Monad (TcConfig (tcConfigWiring), emptyTcEnv, initTcState, runTcM, tcAbortMessage)
+import Aihc.Tc.Monad (TcConfig (tcConfigCoverage, tcConfigWiring), emptyTcEnv, initTcState, runTcM, tcAbortMessage)
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Tc.Syntax.FromResolved (fromResolved)
 import Aihc.Tc.Types (Entity (..))
@@ -123,7 +123,7 @@ fixtureRoot :: FilePath
 fixtureRoot = "test/Test/Fixtures/annotated"
 
 testTcConfig :: TcConfig
-testTcConfig = primTcConfig (PackageId "aihc-prim")
+testTcConfig = (primTcConfig (PackageId "aihc-prim")) {tcConfigCoverage = True}
 
 -- | Load every annotated fixture. The fixture root is resolved relative to the
 -- working directory, so running the suite from the wrong directory would
@@ -309,7 +309,7 @@ evaluateTcAnnotatedCasePure tc =
 -- top-level binding with no signature. A fixture shows them only when its
 -- @warnings@ field names their flag.
 optInWarningFlags :: [Text]
-optInWarningFlags = ["missing-signatures"]
+optInWarningFlags = ["incomplete-patterns", "missing-signatures"]
 
 -- | Remove the opt-in warnings that a fixture does not name.
 hideOptInWarnings :: [Text] -> TcSyntax.Module -> TcSyntax.Module
