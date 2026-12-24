@@ -1870,7 +1870,13 @@ unifyZonkedKindsAt sp expected' actual' =
       metaKind <- readMetaTvKind unique >>= zonkKind
       case metaKind of
         KTYPE (TcMetaTv {}) -> tcTypeKind kind >>= zonkKind >>= unifyRepresentation metaKind
-        _ -> pure ()
+        -- The solution also gives the open parts of the kind. With @newtype
+        -- Compose (f :: k -> Type) (g :: l -> k) a = Compose (f (g a))@, the
+        -- head @C ('Compose (n :: f (g a)))@ has the kind argument @k@. Only
+        -- the kind of @f@ gives it.
+        _
+          | typeMentionsMeta metaKind -> tcTypeKind kind >>= unifyKindsAt sp metaKind
+          | otherwise -> pure ()
     unifyRepresentation left right =
       case (left, right) of
         (KTYPE open@TcMetaTv {}, KTYPE representation) -> unifyKindsAt sp open representation

@@ -66,7 +66,7 @@ generalizeMetasOfKinds excluded scope kindTypes = do
         metaKind <- readMetaTvKind (Unique meta) >>= zonkKind
         tracked <- isTrackedKindMeta (Unique meta)
         let quantified = tracked || scope == AllKindMetas
-        if quantified && (quantifiableKind kinds metaKind || closedDataKind metaKind || isKindVariable metaKind) && not (IntSet.member meta reserved)
+        if quantified && variableKind kinds metaKind && not (IntSet.member meta reserved)
           then do
             variable <- freshSkolemTvOfKind ("k" <> T.pack (show index)) metaKind
             writeMetaTv (Unique meta) (TcTyVar variable)
@@ -76,11 +76,13 @@ generalizeMetasOfKinds excluded scope kindTypes = do
     -- A meta of the kind @k@ is a variable too. In @instance C ('Const
     -- (n :: a))@ with @newtype Const a (b :: k) = Const a@, the constructor
     -- has the arguments @k@, @a@, and @b@. The instance quantifies @k@ and
-    -- @b :: k@, as in GHC.
-    isKindVariable metaKind =
+    -- @b :: k@, as in GHC. The same applies to @f :: k -> Type@ in
+    -- @instance C1 'Compose@.
+    variableKind kinds metaKind =
       case metaKind of
         TcTyVar _ -> True
-        _ -> False
+        TcFunTy argument result -> variableKind kinds argument && variableKind kinds result
+        _ -> quantifiableKind kinds metaKind || closedDataKind metaKind
 
 -- | These open metas and the open metas of their kinds. A meta comes after
 -- the metas of its kind. In @type family L x where L x = 'Proxy@, the result
