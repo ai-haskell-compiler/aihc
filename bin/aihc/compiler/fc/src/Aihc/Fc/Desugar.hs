@@ -1321,17 +1321,43 @@ convertSynonym env info =
 -- @type RDoc = Doc@ keeps arrows after its parameters. They become the
 -- binders that a type constructor kind has, so the kind of the body
 -- matches the declared result.
+--
+-- The binders of the synonym are the first parameters of the kind
+-- telescope (see 'telescopeTyVars'). The other parameters of the telescope
+-- are binders of the result. In @type Splice :: (Type -> Type) -> forall r.
+-- TYPE r -> Type@ and @type Splice = Code@, the variable @r@ comes after a
+-- visible argument, thus the result binds it.
 synonymResult :: ConvertEnv -> TypeScheme -> [TyVarId] -> Either String Type
 synonymResult env scheme params =
-  residualKind (0 :: Int) (synonymResultKind scheme params)
+  residualKind (0 :: Int) residual (synonymResultKind scheme params)
   where
-    residualKind index kind =
-      case kind of
-        KFun argument result -> do
-          binder <- kindBinder env (T.pack ("eta" <> show index)) argument
-          converted <- residualKind (index + 1) result
+    residual = dropCovered (kindTelescope scheme)
+    dependent = visibleDependentBinders scheme
+    dropCovered parameters =
+      case parameters of
+        TelescopeKind _ : rest -> dropCovered rest
+        TelescopeVisible position : rest
+          | position < length params || isJust (lookup position dependent) -> dropCovered rest
+        _ -> parameters
+    residualEnv = withTyVars (concatMap residualVariables residual) env
+    residualVariables parameter =
+      case parameter of
+        TelescopeKind variable -> [variable]
+        TelescopeVisible position -> [variable | Just variable <- [lookup position dependent]]
+    residualKind index parameters kind =
+      case (parameters, kind) of
+        (TelescopeKind variable : rest, _) -> do
+          binder <- tyVarBinder residualEnv variable
+          TyForAll binder <$> residualKind index rest kind
+        (TelescopeVisible position : rest, KFun _ result)
+          | Just variable <- lookup position dependent -> do
+              binder <- tyVarBinder residualEnv variable
+              TyForAll binder <$> residualKind index rest result
+        (_, KFun argument result) -> do
+          binder <- kindBinder residualEnv (T.pack ("eta" <> show index)) argument
+          converted <- residualKind (index + 1) (drop 1 parameters) result
           pure (TyForAll binder converted)
-        _ -> convertKind env kind
+        _ -> convertKind residualEnv kind
 
 synonymResultKind :: TypeScheme -> [TyVarId] -> TcType
 synonymResultKind scheme params =
