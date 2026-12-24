@@ -1801,8 +1801,8 @@ A build links the image of a package one time.
 For each module, the compiler starts the image and loads the objects of the splice package into its memory.
 The compiler applies the relocations itself, as for the native engine of the repl.
 Thus, no linker runs for a module.</p>
-<p>The splice package gets no System FC passes, because its code runs one time.
-The dependencies keep the optimization level of the build.</p>
+<p>The module with the splices gets the System FC passes of <code>-O0</code>, because its code runs one time.
+The other modules of the splice package and the dependencies keep the optimization level of the build.</p>
 <p>The image cannot load all objects.
 For the <code>llvm</code> target, for <code>--lto</code>, and for a package with <code>capi</code> imports, the compiler links one executable for each module.</p>
 <h2 id="execution-model">Execution model<a class="headerlink" href="#execution-model" title="Permanent link">&para;</a></h2>
