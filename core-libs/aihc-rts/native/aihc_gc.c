@@ -1860,8 +1860,9 @@ void aihc_thunk_claim(AihcValue *thunk, AihcThread *owner) {
   }
   /* The swap takes the state Claiming. A failed swap found another state,
      which a claim leaves as it is. The owner store is a release store,
-     because a reader can see the owner under the header of an update, and
-     the owner store must publish the thread record. See "Blackholing" in
+     because a reader can see the owner under the header of an older claim
+     that noDuplicate# gave back, and the owner store must publish the thread
+     record. See "Blackholing" in
      docs/multi-threaded-rts-design.md. */
   if (!__atomic_compare_exchange_n(&thunk->header, &header,
                                    header | AIHC_HEADER_TAG_MASK, 0,
@@ -4958,8 +4959,9 @@ static void aihc_shade_srt(AihcCapability *capability, const AihcSrt *srt) {
    The barrier of an update holds no lock, so another worker can claim the
    thunk now. The header is thus loaded one time, and it is an acquire load:
    the state Claimed then publishes the owner in field zero. In the state
-   Claiming, field zero is in transition and can be null. The claim deletes
-   no pointer, so that state has the fields of the state Thunk. */
+   Claiming, field zero is in transition and can be null. A claim deletes no
+   pointer, and an update shades the fields before it takes the state. Thus
+   that state has the fields of the state Thunk. */
 static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
   if (!aihc_marks_object(object)) {
     return;
