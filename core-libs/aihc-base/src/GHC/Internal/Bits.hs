@@ -12,7 +12,7 @@ module GHC.Internal.Bits
 where
 
 import GHC.Internal.Err (errorWithoutStackTrace)
-import GHC.Exception.Type (overflowException)
+import GHC.Internal.Exception.Type (overflowException)
 import GHC.Internal.Int (Int (..), Int16 (..), Int32 (..), Int64 (..), Int8 (..))
 import GHC.Internal.Integer
   ( Integer,
@@ -109,7 +109,6 @@ import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Num (Num (..))
 import GHC.Internal.Real (Integral (..), fromIntegral)
 import GHC.Internal.Word (Word (..))
-import GHC.Internal.Real (Integral (..), fromIntegral)
 import GHC.Internal.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
 
 infixl 8 `shift`, `rotate`, `shiftL`, `shiftR`, `rotateL`, `rotateR`

@@ -1,10 +1,13 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE RankNTypes #-}
 
 -- | The type checker monad and state.
 module Aihc.Tc.Monad
   ( -- * Monad
     TcM,
     runTcM,
+    Snapshot (..),
+    takeSnapshot,
     TcAbort,
     abortTc,
     tcAbortMessage,
@@ -68,6 +71,7 @@ module Aihc.Tc.Monad
     getDerivingReferences,
     getPrimPackage,
     getWiring,
+    isCoverageEnabled,
     getKinds,
     arrowType,
     TcWiring (..),
@@ -129,6 +133,8 @@ module Aihc.Tc.Monad
     addDeclaredRecordPatSyn,
     addDeclaredCompletePatSyn,
     declaredCompletePatSyn,
+    addCompleteSet,
+    visibleCompleteSets,
     declaredRecordPatSynOwners,
     recordPatSynHeads,
     getPatSyns,
@@ -180,6 +186,8 @@ module Aihc.Tc.Monad
     recordFailedGivenProof,
     lookupGivenRewrites,
     recordGivenRewrites,
+    lookupGivenEqualities,
+    recordGivenEqualities,
     recordFailedDict,
     clearFailedDicts,
     recordReductionOverflow,
@@ -212,6 +220,8 @@ module Aihc.Tc.Monad
     addInstance,
     getModuleInstances,
     getBootInstances,
+    addInstanceSpan,
+    getInstanceSpan,
     getInstanceEnv,
     getClassInstances,
     getClassInstancesForArguments,
@@ -263,10 +273,10 @@ import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), Resolved (..), di
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAfter, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAfter, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
@@ -382,6 +392,15 @@ runTcM env st m =
   case unTcM m env st of
     TcDone value st' -> Right (value, st')
     TcAborted abort -> Left abort
+
+-- | A run of an action from one saved state. The result is 'Nothing' when
+-- the action stops. The changes that the action makes to the state are lost.
+newtype Snapshot = Snapshot (forall a. TcM a -> Maybe a)
+
+-- | Save the state for lookups from pure code.
+takeSnapshot :: TcM Snapshot
+takeSnapshot =
+  TcM $ \env state -> TcDone (Snapshot (either (const Nothing) (Just . fst) . runTcM env state)) state
 
 abortTc :: String -> TcM a
 abortTc msg = TcM $ \_ state -> TcAborted (TcAbort msg (reverse (tcsDiagnostics (tcsDeclarations state))))
@@ -507,7 +526,10 @@ data TcConfig = TcConfig
     tcConfigDerivingReferences :: !DerivingReferences,
     tcConfigWiring :: !TcWiring,
     -- | The kind vocabulary of the wiring, resolved once.
-    tcConfigKinds :: !TcKinds
+    tcConfigKinds :: !TcKinds,
+    -- | Whether to run the check for incomplete patterns. The check costs
+    -- time, so a build that shows no warning of the package omits it.
+    tcConfigCoverage :: !Bool
   }
   deriving (Show)
 
@@ -515,7 +537,7 @@ data TcConfig = TcConfig
 -- no default: every table names a library it does not itself define.
 mkTcConfig :: PackageId -> DerivingReferences -> TcWiring -> TcConfig
 mkTcConfig primPackage references wiring =
-  TcConfig primPackage references wiring (mkTcKinds wiring)
+  TcConfig primPackage references wiring (mkTcKinds wiring) False
 
 getDerivingReferences :: TcM DerivingReferences
 getDerivingReferences = asks (tcConfigDerivingReferences . tcEnvConfig)
@@ -524,6 +546,10 @@ getDerivingReferences = asks (tcConfigDerivingReferences . tcEnvConfig)
 -- body names its helpers from.
 getPrimPackage :: TcM PackageId
 getPrimPackage = asks (tcConfigPrimPackage . tcEnvConfig)
+
+-- | Whether the configuration has the check for incomplete patterns.
+isCoverageEnabled :: TcM Bool
+isCoverageEnabled = asks (tcConfigCoverage . tcEnvConfig)
 
 getWiring :: TcM TcWiring
 getWiring = asks (tcConfigWiring . tcEnvConfig)
@@ -843,7 +869,10 @@ data TcTables = TcTables
     -- | The rewrites of 'Aihc.Tc.Solve.Equality.givenRewrites' in the
     -- current declaration, by the givens. No key has meta variables. See
     -- 'lookupGivenRewrites'.
-    tcsGivenRewrites :: !(Map (Exact [Pred]) [(TcType, TcType)])
+    tcsGivenRewrites :: !(Map (Exact [Pred]) [(TcType, TcType)]),
+    -- | The equalities of the givens that the solver found before in the
+    -- current declaration. See 'lookupGivenEqualities'.
+    tcsGivenEqualities :: !(Map (Exact [Pred]) [(TcType, TcType, Coercion)])
   }
   deriving (Show)
 
@@ -870,6 +899,12 @@ data TcDeclarations = TcDeclarations
     -- instance with the same class and head takes the dictionary name of
     -- the boot instance, because the importers of the boot file use it.
     tcsBootInstances :: ![InstanceInfo],
+    -- | The place of the head of each instance that the module group
+    -- declares, by the module and the dictionary name. Two instances can
+    -- have the same checked head, because an arrow does not keep its
+    -- multiplicity: @C (->)@ and @C (FUN 'One)@. The place then tells
+    -- which dictionary a declaration has.
+    tcsInstanceSpans :: !(Map ((Text, Text), Text) SourceSpan),
     -- | Checked constructor layouts for data and newtype declarations.
     tcsDataTypes :: !(Map GlobalName DataTypeInfo),
     -- | Type classes in scope, including their superclass layouts and defaults.
@@ -908,6 +943,8 @@ data TcDeclarations = TcDeclarations
     -- synonym alone, by the key of the pattern synonym. Each item is the
     -- type that the pragma gives, if it gives one.
     tcsDeclaredCompletePatSyns :: !(Map Entity [Maybe Entity]),
+    -- | The @COMPLETE@ pragmas of the component.
+    tcsCompleteSets :: !(Set CompleteSet),
     -- | The checked calling convention of each foreign import in scope.
     tcsForeignImports :: !(Map Entity TcForeignImportInfo),
     -- | Kind meta-variables a generalization left open on purpose.
@@ -978,7 +1015,8 @@ initTcState =
             tcsKindArgumentsRecords = Map.empty,
             tcsFailedDicts = Set.empty,
             tcsFailedGivenProofs = Set.empty,
-            tcsGivenRewrites = Map.empty
+            tcsGivenRewrites = Map.empty,
+            tcsGivenEqualities = Map.empty
           },
       tcsDeclarations =
         TcDeclarations
@@ -988,6 +1026,7 @@ initTcState =
             tcsGlobalTyCons = Map.empty,
             tcsReplacedImports = Set.empty,
             tcsBootInstances = [],
+            tcsInstanceSpans = Map.empty,
             tcsDataTypes = Map.empty,
             tcsClasses = Map.empty,
             tcsInstances = emptyInstanceEnv,
@@ -999,6 +1038,7 @@ initTcState =
             tcsPatSyns = Map.empty,
             tcsDeclaredRecordPatSyns = Map.empty,
             tcsDeclaredCompletePatSyns = Map.empty,
+            tcsCompleteSets = Set.empty,
             tcsForeignImports = Map.empty,
             tcsDeferredKindMetas = IntSet.empty,
             tcsTopLevelDeferredCts = [],
@@ -1212,7 +1252,7 @@ reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOve
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1380,6 +1420,21 @@ lookupGivenRewrites givens = getsTables (Map.lookup (Exact givens) . tcsGivenRew
 recordGivenRewrites :: [Pred] -> [(TcType, TcType)] -> TcM ()
 recordGivenRewrites givens rewrites =
   modifyTables (\s -> s {tcsGivenRewrites = Map.insert (Exact givens) rewrites (tcsGivenRewrites s)})
+
+-- | The equalities that some givens with no meta variable gave before in
+-- the current declaration. The solver proves many wanteds from one set of
+-- givens, and the equalities of the set are the same each time.
+--
+-- No type or kind in the givens, the equalities, or their proofs has a
+-- meta variable.
+-- Thus a later solution cannot change an entry.
+lookupGivenEqualities :: [Pred] -> TcM (Maybe [(TcType, TcType, Coercion)])
+lookupGivenEqualities givens = getsTables (Map.lookup (Exact givens) . tcsGivenEqualities)
+
+-- | Record a result for 'lookupGivenEqualities'.
+recordGivenEqualities :: [Pred] -> [(TcType, TcType, Coercion)] -> TcM ()
+recordGivenEqualities givens equalities =
+  modifyTables (\s -> s {tcsGivenEqualities = Map.insert (Exact givens) equalities (tcsGivenEqualities s)})
 
 -- | Forget all failed class wanteds.
 clearFailedDicts :: TcM ()
@@ -1979,6 +2034,17 @@ declaredCompletePatSyn :: Entity -> TcM [Maybe Entity]
 declaredCompletePatSyn key =
   getsDeclarations (Map.findWithDefault [] key . tcsDeclaredCompletePatSyns)
 
+-- | Register a @COMPLETE@ pragma of the component.
+addCompleteSet :: CompleteSet -> TcM ()
+addCompleteSet set =
+  modifyDeclarations $ \state -> state {tcsCompleteSets = Set.insert set (tcsCompleteSets state)}
+
+-- | The @COMPLETE@ pragmas of the component and of each module below it.
+visibleCompleteSets :: TcM [CompleteSet]
+visibleCompleteSets =
+  getsDeclarations $ \state ->
+    Set.toList (tcsCompleteSets state) <> Set.toList (tcInterfaceCompleteSets (factEnvExtra (tcsFacts state)))
+
 -- | The keys of the declared record pattern synonyms that own the given
 -- field labels. Dependency analysis uses them: a record update that names
 -- a label has to be checked after the pattern synonym it rebuilds.
@@ -2052,6 +2118,16 @@ getModuleInstances origin = getsDeclarations $ \state ->
 -- | The instances of the boot files of the module group.
 getBootInstances :: TcM [InstanceInfo]
 getBootInstances = getsDeclarations tcsBootInstances
+
+-- | Record the place of the head of an instance of a module, by its
+-- dictionary name.
+addInstanceSpan :: (Text, Text) -> Text -> SourceSpan -> TcM ()
+addInstanceSpan origin dictName place =
+  modifyDeclarations $ \state -> state {tcsInstanceSpans = Map.insert (origin, dictName) place (tcsInstanceSpans state)}
+
+-- | The place of the head of an instance that the module group declares.
+getInstanceSpan :: (Text, Text) -> Text -> TcM (Maybe SourceSpan)
+getInstanceSpan origin dictName = getsDeclarations (Map.lookup (origin, dictName) . tcsInstanceSpans)
 
 -- | The instances in scope, grouped by class.
 getInstanceEnv :: TcM InstanceEnv

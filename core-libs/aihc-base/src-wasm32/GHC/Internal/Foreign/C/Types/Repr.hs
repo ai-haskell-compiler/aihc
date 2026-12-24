@@ -1,4 +1,4 @@
-module Foreign.C.Types.Repr
+module GHC.Internal.Foreign.C.Types.Repr
   ( CIntPtrRep,
     CLongRep,
     CPtrdiffRep,
@@ -9,8 +9,8 @@ module Foreign.C.Types.Repr
   )
 where
 
-import Data.Int (Int32)
-import Data.Word (Word32)
+import GHC.Internal.Int (Int32)
+import GHC.Internal.Word (Word32)
 
 -- | Representation of pointer-width C types on wasm32 ILP32.
 type CIntPtrRep = Int32

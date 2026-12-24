@@ -1,4 +1,5 @@
 {-# LANGUAGE GADTs #-}
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE PatternSynonyms #-}
 
 module Aihc.Cli.Install
@@ -206,7 +207,7 @@ import Aihc.Cli.TaskGraph
     runTaskGraphWithSlots,
   )
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
-import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, warningAction)
+import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, reportAction)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts, withoutUniqueBound)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
 import Aihc.Fc qualified as Fc
@@ -214,9 +215,10 @@ import Aihc.Fc.Coverage qualified as Coverage
 import Aihc.Grin qualified as Grin
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Cpp (cabalMacrosHeader)
+import Aihc.Hackage.FileLock (withFileLock)
 import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName, versionToList)
 import Aihc.Hackage.Package qualified as HackagePackage
-import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, moduleIgnoreAsserts, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
+import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, moduleIgnoreAsserts, moduleWarningOptions, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
 import Aihc.Hackage.Source (HackageSource)
 import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Lir.Lower qualified as Lower
@@ -319,7 +321,8 @@ import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.Traverse qualified as RWalk
 import Aihc.Resolve.Types (exactTerm, exactType)
 import Aihc.Tc
-  ( ClassInfo (..),
+  ( CompleteSet (..),
+    ClassInfo (..),
     termKeysNamed,
     DataConInfo (..),
     DataFamilyInstanceInfo (..),
@@ -330,6 +333,7 @@ import Aihc.Tc
     ModuleOrigin,
     TcDiagnostic (..),
     TcErrorKind (..),
+    TcConfig (tcConfigCoverage),
     TcInterface (..),
     TcKinds,
     TcSeverity (..),
@@ -369,7 +373,7 @@ import Aihc.Th.Splices (PackageFile (..), RunSplice, SpliceRequest (..), expandS
 import Aihc.Th.Wire (decodeTree, encodeTree)
 import Aihc.Th.Walk (gmapQ)
 import Aihc.Wasm.Lir qualified as Wasm
-import Control.Concurrent (getNumCapabilities, threadDelay)
+import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
 import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, tryTakeMVar, withMVar)
 import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
@@ -404,7 +408,6 @@ import Data.Typeable (eqT, (:~:) (Refl))
 import Data.Word (Word64)
 import GHC.Generics (Generic)
 import GHC.IO.Exception (IOException (..))
-import GHC.IO.Handle.Lock qualified as HandleLock
 import GHC.Profiling.Eras (getUserEra, incrementUserEra)
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
@@ -412,8 +415,7 @@ import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, cr
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (dropExtension, replaceExtension, dropTrailingPathSeparator, isAbsolute, isPathSeparator, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
-import System.IO (IOMode (ReadWriteMode), hClose, openBinaryTempFile, openFile, stderr, stdout)
-import System.IO.Error (isAlreadyInUseError)
+import System.IO (hClose, openBinaryTempFile, stderr, stdout)
 import System.IO.Unsafe (unsafeInterleaveIO)
 import System.Process (CreateProcess (cwd, env), proc, readCreateProcess, readCreateProcessWithExitCode)
 
@@ -479,6 +481,9 @@ data SourceModule = SourceModule
     -- of its component and from its own @OPTIONS_GHC@ pragmas. With
     -- 'Nothing', the optimization level decides. See 'ignoresAsserts'.
     sourceModuleIgnoreAsserts :: !(Maybe Bool),
+    -- | The options for warnings from the @OPTIONS_GHC@ pragmas of the
+    -- module.
+    sourceModuleWarningOptions :: ![Text],
     -- | The parse diagnostics of the module and of its boot file.
     sourceModuleParseDiagnostics :: [Diagnostic],
     -- | The warnings of the parser for the module, in source order.
@@ -1889,6 +1894,7 @@ sessionFileInfo compiler path =
       HackageCabal.fileInfoDependencies = [],
       HackageCabal.fileInfoBuildTools = [],
       HackageCabal.fileInfoPreprocessor = Nothing,
+      HackageCabal.fileInfoC2hsHeader = Nothing,
       HackageCabal.fileInfoLiterateFilter = Nothing,
       HackageCabal.fileInfoLayoutChecks = CheckLayout,
       HackageCabal.fileInfoIgnoreAsserts = Nothing
@@ -4082,7 +4088,7 @@ finishModules build runtimes parsed = do
       selected =
         [ (action, warning)
         | warning <- concatMap typeUnitWarnings typeResults,
-          let action = warningAction (compileWarningOptions config) (warningFlag warning),
+          let action = reportAction (compileWarningOptions config) warning,
           action /= WarningHidden
         ]
   frontendFailure <- renderFrontendFailure loadSource parseDiagnostics resolveDiagnostics typeDiagnostics
@@ -4625,12 +4631,11 @@ parseSource warn headerDir root versions fileInfo = do
   -- lines, thus the text after the unlit pass is the source of its
   -- pragmas. The choice is forced now, so the module does not keep the
   -- bytes of the file.
-  ignoreAsserts <-
-    evaluate . force $
-      moduleIgnoreAsserts (HackageCabal.fileInfoIgnoreAsserts fileInfo) $
-        if takeExtension (HackageCabal.fileInfoPath fileInfo) == ".lhs"
-          then sourceText
-          else TE.decodeUtf8With lenientDecode bytes
+  let pragmaText
+        | takeExtension (HackageCabal.fileInfoPath fileInfo) == ".lhs" = sourceText
+        | otherwise = TE.decodeUtf8With lenientDecode bytes
+  ignoreAsserts <- evaluate (force (moduleIgnoreAsserts (HackageCabal.fileInfoIgnoreAsserts fileInfo) pragmaText))
+  warningOptions <- evaluate (force (moduleWarningOptions pragmaText))
   load <-
     if examinedEarly
       then do
@@ -4675,6 +4680,7 @@ parseSource warn headerDir root versions fileInfo = do
           sourceModuleImportedBoots = [],
           sourceModuleExtensions = extensions,
           sourceModuleIgnoreAsserts = ignoreAsserts,
+          sourceModuleWarningOptions = warningOptions,
           sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
           sourceModuleParserWarnings = parserWarnings,
           sourceModuleDocs = moduleDocs (HackageCabal.fileInfoName fileInfo) extensions sourceText,
@@ -6056,15 +6062,26 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   checked =
                     either
                       (const ([], emptyTcInterface))
-                      (typecheckModuleSccWithFacts (primTcConfig primIdentity) (factEnvWithBoots bootFacts factsBelow))
+                      (typecheckModuleSccWithFacts (primTcConfig primIdentity) {tcConfigCoverage = taskWarnings context} (factEnvWithBoots bootFacts factsBelow))
                       resolved
                   -- An error in an imported boot file stops the unit. The unit of
                   -- the real module is above this unit, thus no other unit
                   -- reports the error first.
                   checkedDiagnostics = bootDiagnostics <> concatMap tcModuleDiagnostics (fst checked)
-                  resolverWarnings = either (const []) (concatMap resolvedModuleWarnings . resolvedModules) resolved
+                  -- The two lists of modules have the same order.
+                  names = either (const []) (map (fromMaybe "Main" . R.moduleName . resolvedModuleSyntax) . resolvedModules) resolved
+                  warnings =
+                    [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning) (warningOptionsOf name)
+                    | (name, modu) <- zip names (either (const []) resolvedModules resolved),
+                      warning <- resolvedModuleWarnings modu
+                    ]
+                      <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic))) (warningOptionsOf name)
+                         | (name, modu) <- zip names (fst checked),
+                           diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- tcModuleDiagnostics modu
+                         ]
               _ <- evaluate (length checkedDiagnostics)
-              pure (checked, checkedDiagnostics, resolverWarnings, bootFacts)
+              pure (checked, checkedDiagnostics, warnings, bootFacts)
+            warningOptionsOf name = concat [sourceModuleWarningOptions source | source <- sources, sourceModuleName source == name]
             -- The facts of the boot files of the units below. They give the
             -- modules that the imported facts can name and that no unit below
             -- checked yet.
@@ -6133,7 +6150,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               putTMVar (runtimeDesugarInput runtime) (pure (pure Nothing))
             pure Nothing
             | otherwise -> do
-            ((checkedModules, newInterface), diagnostics, resolverWarnings, unitBootFacts) <- checkUnit
+            ((checkedModules, newInterface), diagnostics, checkWarnings, unitBootFacts) <- checkUnit
             let checkedInterface = shareTcInterface newInterface
                 -- The desugarer finds an imported fact in the tables of the
                 -- module that declares it. The extra tables hold the facts that
@@ -6161,19 +6178,12 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 -- @entry@, do not help.
                 unitWarnings = taskWarnings context && not (any ((== entryModuleName) . sourceModuleName) sources)
                 warnings =
-                  [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning)
+                  [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning) (sourceModuleWarningOptions source)
                   | unitWarnings,
                     source <- sources,
                     warning <- sourceModuleParserWarnings source
                   ]
-                    <> [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning)
-                       | unitWarnings,
-                         warning <- resolverWarnings
-                       ]
-                    <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
-                       | unitWarnings,
-                         diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
-                       ]
+                    <> (if unitWarnings then checkWarnings else [])
                 success = resolveSuccess && dependencySuccess && typeSuccess
             (ownTypeHashes, factsDigest) <-
               if
@@ -6964,6 +6974,7 @@ selectInstanceProviders complete providers
           { tcInterfaceInstanceMap = Map.filter ((`Set.member` providers) . first PackageId . iiDictOrigin) (tcInterfaceInstanceMap complete),
             tcInterfaceDataFamilyInstanceMap = Map.filter ((`Set.member` providers) . tyConOrigin . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstanceMap complete),
             tcInterfaceTypeFamilyInstanceMap = Map.filter ((`Set.member` providers) . tfiiOrigin) (tcInterfaceTypeFamilyInstanceMap complete),
+            tcInterfaceCompleteSets = Set.filter ((`Set.member` providers) . completeSetOrigin) (tcInterfaceCompleteSets complete),
             tcInterfaceUniqueBound = tcInterfaceUniqueBound complete
           }
   where
@@ -8078,22 +8089,6 @@ moveConfigureLogs verbose directory name =
         Right destination -> verbose ("Configure log: " <> destination)
         Left (failure :: IOException) -> verbose ("Configure log not kept: " <> source <> ": " <> show failure)
 
--- | Run an action while this process holds the lock file. Another process
--- that asks for the same lock waits until the action ends.
---
--- A different thread of this process can also hold the lock, for example
--- in a nested build of a splice. GHC then refuses to open the file, and
--- does not wait. Thus, the function tries to open the file again after a
--- short time, until the other thread closes it.
-withFileLock :: FilePath -> IO a -> IO a
-withFileLock path action = do
-  opened <- tryJust (\failure -> if isAlreadyInUseError failure then Just () else Nothing) (openFile path ReadWriteMode)
-  case opened of
-    Left () -> threadDelay 100000 >> withFileLock path action
-    Right handle ->
-      (`finally` hClose handle) $
-        bracket_ (HandleLock.hLock handle HandleLock.ExclusiveLock) (HandleLock.hUnlock handle) action
-
 -- | Return the sources and C inputs of a package with the outputs of its
 -- configure script in their include paths.
 --
@@ -8657,7 +8652,8 @@ hsc2hsArguments config cInfo file output macrosPath = do
 -- same flags, include directories, platform macros and @cabal_macros.h@
 -- that hsc2hs gets. c2hs writes the module, its @.chi@ file and its
 -- @.chs.h@ header beside the output. It finds the @.chi@ file of an
--- imported module under one of the import roots.
+-- imported module under one of the import roots. The header of the
+-- @x-c2hs-header@ field comes before the file, as Gtk2Hs gives it.
 --
 -- c2hs computes the sizes and the alignments of C types for the machine
 -- that it runs on. Cabal has the same limit.
@@ -8672,7 +8668,9 @@ c2hsArguments config cInfo file output macrosPath importRoots = do
     ( ["--cpp=" <> compiler, "--cppopts=-E"]
         <> map ("--cppopts=" <>) (cflags <> c2hsDialectArguments target <> options <> hostPlatformMacros target <> ["-include", macrosPath] <> map ("-I" <>) includeDirs)
         <> map ("--include=" <>) (nub importRoots)
-        <> ["--output-dir=" <> takeDirectory output, "--output=" <> takeFileName output, input]
+        <> ["--output-dir=" <> takeDirectory output, "--output=" <> takeFileName output]
+        <> maybeToList (HackageCabal.fileInfoC2hsHeader file)
+        <> [input]
     )
 
 -- | The C preprocessor arguments that make the glibc headers give the GNU C
@@ -8982,7 +8980,8 @@ moduleTypeInterface kinds supportTerms exports package interface = go
             tcInterfaceDataFamilyInstanceMap = Map.filter visibleDataFamilyInstance (tcInterfaceDataFamilyInstanceMap interface),
             tcInterfaceTypeFamilyInstanceMap = Map.filter visibleTypeFamilyInstance (tcInterfaceTypeFamilyInstanceMap interface),
             tcInterfacePatSynMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfacePatSynMap interface),
-            tcInterfaceForeignImportMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfaceForeignImportMap interface)
+            tcInterfaceForeignImportMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfaceForeignImportMap interface),
+            tcInterfaceCompleteSets = Set.filter ((== (packageId package, name)) . completeSetOrigin) (tcInterfaceCompleteSets interface)
           }
       where
         name = sourceModuleName source
@@ -9224,4 +9223,4 @@ stableHash :: [BS.ByteString] -> String
 stableHash = hashChunks
 
 packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-74"
+packageArtifactFormatVersion = "aihc-artifacts-75"

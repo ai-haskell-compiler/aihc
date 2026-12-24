@@ -12,7 +12,6 @@ where
 import Data.Data
 import Data.Foldable (Foldable (..))
 import Data.Functor.Classes (Eq1 (..), Ord1 (..), Read1 (..), Show1 (..))
-import Data.Kind (Type)
 import Data.Monoid (Monoid (..))
 import Data.Traversable (Traversable (..))
 import Data.Type.Equality (TestEquality (..), (:~:) (..))
@@ -37,6 +36,7 @@ import GHC.Internal.Show (Show (..))
 import GHC.Internal.Show (Show (..), showParen, showString)
 import GHC.Internal.Text.Read (lex, readParen)
 import GHC.Prim.Read (ReadS)
+import GHC.Types (Type)
 
 -- | The composition of two functors.
 -- 'fmap' maps over both layers.

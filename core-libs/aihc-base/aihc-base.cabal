@@ -254,7 +254,6 @@ library
 
   other-modules:
     Foreign.C.Error.Repr
-    Foreign.C.Types.Repr
     Foreign.Storable.Repr
     GHC.IO.Console
     GHC.IO.FD.Duplicate
@@ -459,7 +458,8 @@ library
   -- directory also carries the ILP32 C widths, and its own copy of the POSIX
   -- calls. WASI has no signals, file mode, process identifier, or CPU clock.
   -- These operations report an unsupported operation.
-  -- src-posix has the calls that both POSIX platforms share.
+  -- src-posix has the calls and the LP64 C widths that both POSIX platforms
+  -- share.
   if arch(wasm32)
     hs-source-dirs:
       src-wasm32

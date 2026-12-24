@@ -18,7 +18,7 @@ import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Evidence
 import Aihc.Tc.Kind (kindedTyConAt, tcTypeKind, unifyKindsAt)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, proveFromEqualities, proveGivenEquality)
+import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, proveFromEqualities)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, predicateArgumentPairs)
 import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, occursOutsideFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies, unsaturateFamilyApplication)
 import Aihc.Tc.Types
@@ -33,37 +33,37 @@ solveGivenEquality givens ct = case ctPred ct of
   EqPred left right -> do
     left' <- zonkType left
     right' <- zonkType right
-    predicates <- mapM zonkPred givens
     -- A given can name a family application that the wanted has reduced:
     -- the given @AllB c b ~ GAll 0 c (GAllRepB b)@ against the wanted
     -- @AllB c b ~ GAll 0 c (TagSelf0' ...)@. Compare both in the reduced
     -- form. Each proof still names its given as written, and the System FC
     -- lint compares the types up to the same reductions.
     --
-    -- With no given, only reflexivity proves the wanted. This is the
-    -- frequent case, and the given equalities need no computation then.
+    -- Two equal types need no given. This is the frequent case, and the
+    -- given equalities need no computation then. With no given, only
+    -- reflexivity proves the wanted.
     result <-
-      if null predicates
-        then
-          if sameType left' right'
-            then pure (Just (Refl (reflexiveWitness left' right'), left', right'))
-            else do
+      if sameType left' right'
+        then pure (Just (Refl (reflexiveWitness left' right'), left', right'))
+        else
+          if null givens
+            then do
               reducedLeft <- reduceTypeFamilies left'
               reducedRight <- reduceTypeFamilies right'
               pure $
                 if sameType reducedLeft reducedRight
                   then Just (Refl (reflexiveWitness reducedLeft reducedRight), reducedLeft, reducedRight)
                   else Nothing
-        else do
-          asWritten <- proveGivenEquality predicates left' right'
-          case asWritten of
-            Just proof -> pure (Just (proof, left', right'))
-            Nothing -> do
-              equalities <- allGivenEqualities predicates
-              reduced <- traverse (\(givenLeft, givenRight, proof) -> (,,proof) <$> reduceTypeFamilies givenLeft <*> reduceTypeFamilies givenRight) equalities
-              reducedLeft <- reduceTypeFamilies left'
-              reducedRight <- reduceTypeFamilies right'
-              fmap (,reducedLeft,reducedRight) <$> proveFromEqualities reduced reducedLeft reducedRight
+            else do
+              equalities <- mapM zonkPred givens >>= allGivenEqualities
+              asWritten <- proveFromEqualities equalities left' right'
+              case asWritten of
+                Just proof -> pure (Just (proof, left', right'))
+                Nothing -> do
+                  reduced <- traverse (\(givenLeft, givenRight, proof) -> (,,proof) <$> reduceTypeFamilies givenLeft <*> reduceTypeFamilies givenRight) equalities
+                  reducedLeft <- reduceTypeFamilies left'
+                  reducedRight <- reduceTypeFamilies right'
+                  fmap (,reducedLeft,reducedRight) <$> proveFromEqualities reduced reducedLeft reducedRight
     case result of
       Just (proof, provedLeft, provedRight) -> do
         alignProvedKinds left' right'
@@ -72,7 +72,8 @@ solveGivenEquality givens ct = case ctPred ct of
         -- compares the reduced sides up to their kinds, so align them too:
         -- @Same NP@ reduces to @NP \@k@, and the proof of @NP \@k ~ NP
         -- \@k1@ must make @k@ be @k1@.
-        alignProvedKinds provedLeft provedRight
+        unless (sameObject left' provedLeft && sameObject right' provedRight) $
+          alignProvedKinds provedLeft provedRight
         bindEvidence (ctEvVar ct) (EvCoercion proof)
         pure True
       Nothing -> pure False
@@ -91,9 +92,12 @@ solveGivenEquality givens ct = case ctPred ct of
 -- in a heterogeneous given @a :~~: b@.
 alignProvedKinds :: TcType -> TcType -> TcM ()
 alignProvedKinds left right
+  -- One object has the same kinds as itself.
+  | sameObject left right = pure ()
   | typeMentionsMeta left || typeMentionsMeta right = go left right
   | otherwise = pure ()
   where
+    go leftType rightType | sameObject leftType rightType = pure ()
     go leftType@(TcTyConApp leftCon leftKinds leftArgs) rightType@(TcTyConApp rightCon rightKinds rightArgs)
       | leftCon == rightCon,
         isKindedTyCon leftType == isKindedTyCon rightType,
@@ -134,7 +138,7 @@ alignProvedKinds left right
       pure $ case maybeInfo of
         Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)
         _ -> Nothing
-    unifyOpen leftKind rightKind = do
+    unifyOpen leftKind rightKind = unless (sameObject leftKind rightKind) $ do
       leftKind' <- zonkType leftKind
       rightKind' <- zonkType rightKind
       unless (sameType leftKind' rightKind' || not (typeMentionsMeta leftKind' || typeMentionsMeta rightKind')) $
@@ -207,7 +211,8 @@ solveWithNoGivens ct = case ctPred ct of
     -- The same steps as a proof in 'solveGivenEquality'.
     reflexive left right provedLeft provedRight = do
       alignProvedKinds left right
-      alignProvedKinds provedLeft provedRight
+      unless (sameObject left provedLeft && sameObject right provedRight) $
+        alignProvedKinds provedLeft provedRight
       bindEvidence (ctEvVar ct) (EvCoercion (Refl (reflexiveWitness provedLeft provedRight)))
       pure EqSolved
 
@@ -675,7 +680,6 @@ isMetaTv :: TcType -> Bool
 isMetaTv ty =
   case ty of
     TcMetaTv _ -> True
-    TcArrowTy -> True
     _ -> False
 
 solveEqShapes :: Ct -> TcType -> TcType -> TcM EqResult

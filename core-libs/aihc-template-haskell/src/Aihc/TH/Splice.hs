@@ -236,7 +236,7 @@ sendRequest request =
 -- | The reports of each 'qRecover' that is in progress, with the last one
 -- first. The reports of the code in a 'qRecover' only go to the compiler
 -- when that code completes with no error.
-recoverReports :: IORef [[Request]]
+recoverReports :: IORef [[(Bool, String)]]
 recoverReports = unsafePerformIO (newIORef [])
 {-# NOINLINE recoverReports #-}
 
@@ -303,25 +303,25 @@ runModFinalizers = do
       runModFinalizers
 
 -- | Give a report to the 'qRecover' that is in progress, or to the compiler.
-report :: Request -> IO ()
-report request = do
+report :: Bool -> String -> IO ()
+report isError message = do
   pending <- readIORef recoverReports
   case pending of
-    [] -> void (sendRequest request)
-    current : outer -> writeIORef recoverReports ((request : current) : outer)
+    [] -> void (sendRequest (Report isError message))
+    current : outer -> writeIORef recoverReports (((isError, message) : current) : outer)
 
 -- | Stop a splice at an operation that this module does not have.
 unsupported :: String -> Splice a
 unsupported operation =
   Splice $ do
-    report (Report True ("The compiler does not support `" ++ operation ++ "' in a splice."))
+    report True ("The compiler does not support `" ++ operation ++ "' in a splice.")
     fail "Template Haskell failure"
 
 instance Quasi Splice where
   -- The counter of the library gives each name a number that is unique in
   -- the instance.
   qNewName = Splice . qNewName
-  qReport isError message = Splice (report (Report isError message))
+  qReport isError message = Splice (report isError message)
   qRecover (Splice handler) (Splice body) =
     Splice $ do
       modifyIORef' recoverReports ([] :)
@@ -333,11 +333,9 @@ instance Quasi Splice where
               [] -> ([], [])
       writeIORef recoverReports outer
       case result of
-        Right value | not (any isErrorReport reports) -> value <$ mapM_ report reports
+        Right value | not (any fst reports) -> value <$ mapM_ (uncurry report) reports
         Right _ -> handler
         Left (_ :: SomeException) -> handler
-    where
-      isErrorReport (Report isError _) = isError
   qGetQ = Splice (lookupState Proxy)
     where
       lookupState :: forall a. (Typeable a) => Proxy a -> IO (Maybe a)
@@ -354,7 +352,7 @@ instance Quasi Splice where
       case decodeValue reply of
         Just found -> pure (found :: Maybe Name)
         Nothing -> do
-          report (Report True "The reply of the compiler to `lookupName' is not valid.")
+          report True "The reply of the compiler to `lookupName' is not valid."
           fail "Template Haskell failure"
   qReify name = Splice (askFacts "reify" (Reify name) :: IO Info)
   qReifyFixity name = Splice (askFacts "reifyFixity" (ReifyFixity name) :: IO (Maybe Fixity))
@@ -368,7 +366,7 @@ instance Quasi Splice where
         -- family has no instances, as in GHC.
         FamilyI _ instances -> pure (filter (instanceUnifies types) instances)
         _ -> do
-          report (Report True ("The compiler can only give the instances of a class or a family, and " ++ nameBase name ++ " is not a class or a family."))
+          report True ("The compiler can only give the instances of a class or a family, and " ++ nameBase name ++ " is not a class or a family.")
           fail "Template Haskell failure"
   qReifyRoles name = Splice (askFacts "reifyRoles" (ReifyRoles name) :: IO [Role])
   qReifyAnnotations _ = unsupported "reifyAnnotations"
@@ -383,7 +381,7 @@ instance Quasi Splice where
         case decodeValue reply of
           Just location -> pure (location :: Loc)
           Nothing -> do
-            report (Report True "The reply of the compiler to `location' is not valid.")
+            report True "The reply of the compiler to `location' is not valid."
             fail "Template Haskell failure"
   qGetPackageRoot =
     Splice $ do
@@ -391,7 +389,7 @@ instance Quasi Splice where
       case decodeValue reply of
         Just root -> pure (root :: FilePath)
         Nothing -> do
-          report (Report True "The reply of the compiler to `getPackageRoot' is not valid.")
+          report True "The reply of the compiler to `getPackageRoot' is not valid."
           fail "Template Haskell failure"
 
   qAddDependentFile path = Splice (void (sendRequest (AddDependentFile path)))
@@ -410,7 +408,7 @@ instance Quasi Splice where
       case contents of
         Right text -> askFacts "addForeignFilePath" (ForeignSource (show language) text) :: IO ()
         Left (failure :: SomeException) -> do
-          report (Report True ("`addForeignFilePath' cannot read the file " ++ path ++ ": " ++ show failure))
+          report True ("`addForeignFilePath' cannot read the file " ++ path ++ ": " ++ show failure)
           fail "Template Haskell failure"
   qAddModFinalizer action = Splice (modifyIORef' modFinalizers (action :))
   qAddCorePlugin _ = unsupported "addCorePlugin"
@@ -436,7 +434,7 @@ instance Quasi Splice where
           case decodeValue reply of
             Just found -> pure (found :: Maybe String)
             Nothing -> do
-              report (Report True "The reply of the compiler to `getDoc' is not valid.")
+              report True "The reply of the compiler to `getDoc' is not valid."
               fail "Template Haskell failure"
 
 -- | True when the head of an instance unifies with the types of a
@@ -546,7 +544,7 @@ enabledExtensions = do
   case decodeValue reply of
     Just names -> pure [extension | extension <- [minBound .. maxBound], show extension `elem` (names :: [String])]
     Nothing -> do
-      report (Report True "The reply of the compiler to `extsEnabled' is not valid.")
+      report True "The reply of the compiler to `extsEnabled' is not valid."
       fail "Template Haskell failure"
 
 -- | Send a request for facts and give the facts of the reply. The reply is
@@ -557,10 +555,10 @@ askFacts operation request = do
   case decodeValue reply of
     Just (Right value) -> pure value
     Just (Left message) -> do
-      report (Report True message)
+      report True message
       fail "Template Haskell failure"
     Nothing -> do
-      report (Report True ("The reply of the compiler to `" ++ operation ++ "' is not valid."))
+      report True ("The reply of the compiler to `" ++ operation ++ "' is not valid.")
       fail "Template Haskell failure"
 
 -- | The value of the bytes of a tree. The tree must have the constructors

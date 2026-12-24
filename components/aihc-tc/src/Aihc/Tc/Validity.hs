@@ -15,6 +15,8 @@ module Aihc.Tc.Validity
     checkRoleAnnotation,
     checkDefaultSignatureShape,
     checkSharedFieldResults,
+    appliedTyCons,
+    isTypeFamily,
   )
 where
 

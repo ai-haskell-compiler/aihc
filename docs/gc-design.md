@@ -93,8 +93,9 @@ also copies gen1 when gen1 has aged. GHC also collects its aged young
 objects in `performMinorGC`. If the request copied only the nursery, a value
 that survives one request stays in gen1 until an automatic collection.
 
-With one capability, gen1 has no byte maximum. With several capabilities, it
-has one. Refer to "Gen1" in `multi-threaded-rts-design.md`. A copying
+Gen1 has no byte maximum by default. The runtime has a mechanism for a
+maximum with several capabilities, but only the collector fuzz driver uses
+it. Refer to "Gen1" in `multi-threaded-rts-design.md`. A copying
 generation cannot copy only its oldest part, because younger gen1 objects
 name older gen1 objects without a barrier record. Thus a byte maximum is one
 pause term. The count rule bounds that term by the survivors of `-B`

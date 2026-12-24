@@ -1,0 +1,18 @@
+extensions: [DataKinds, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, TypeOperators, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, TypeOperators, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  type T :: forall (m :: Type -> Type) a. a -> m a -> Type
+  data T x y
+  type family Ap (f :: k1 -> k2 -> Type) (x :: k1) :: k2
+  type family G x where
+    G x = Ap T x
+  type W :: k -> Type
+  data W a = W
+  g :: forall r m (x :: r). W (G x :: m r) -> W (Ap (T :: r -> m r -> Type) x)
+  g x = x
+typechecks: [true]
+status: pass
+reason: The kind of G is inferred, and only its result kind names m. The equation of G binds m, and the annotation gives m its value.

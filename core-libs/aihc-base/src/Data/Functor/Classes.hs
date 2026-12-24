@@ -43,7 +43,6 @@ module Data.Functor.Classes
 where
 
 import Data.Functor.Identity (Identity (..))
-import Data.Kind (Type)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Ord (Down (..))
 import Data.Proxy (Proxy (..))
@@ -62,8 +61,9 @@ import GHC.Internal.Read (Read (..))
 import GHC.Internal.Show (Show (..), ShowS, showChar, showParen, showString)
 import GHC.Internal.Text.Read (lex, readParen)
 import GHC.Prim.Read (ReadS)
-import GHC.Read (Read (..), expectP, list, paren, parens)
+import GHC.Prim.Read (expectP, list, paren, parens)
 import GHC.Tuple (Solo (MkSolo))
+import GHC.Types (Type)
 import Text.ParserCombinators.ReadPrec (ReadPrec, prec, readPrec_to_S, readS_to_Prec, step, (+++))
 import Text.Read.Lex (Lexeme (..))
 import Text.Show (showListWith)

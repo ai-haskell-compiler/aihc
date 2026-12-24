@@ -18,7 +18,7 @@ expected: |
 
   extern func @aihc_lir_continue_p(ptr, ptr, ptr, ptr, ptr)
 
-  extern func @aihc_lir_eval(ptr, ptr, ptr, ptr, ptr)
+  extern func @aihc_lir_eval_pushed(ptr, ptr, ptr, ptr, ptr)
 
   extern func @aihc_stack_grow(ptr, ptr, i64, ptr) -> ptr cc c
 
@@ -119,7 +119,7 @@ expected: |
   stack_pushed_72(%frame_76: ptr, %sp_77: ptr, %parent_78: ptr):
     store ptr %info_66, [%frame_76] align 8 region stack
     store ptr %parent_78, [%frame_76 + 8] align 8 region stack
-    tailcall @aihc_lir_eval(%hp_62, %sp_77, %base_64, %value_65, %frame_76)
+    tailcall @aihc_lir_eval_pushed(%hp_62, %sp_77, %base_64, %value_65, %frame_76)
   }
 status: pass
 reason: |
@@ -127,4 +127,4 @@ reason: |
   -O0), the force site only tests the needs_eval byte. An object that is not
   a value goes directly to the shared force helper. The site has no follow,
   thunk, or owner blocks, and no direct entry of the thunk. The helper pushes
-  the frame and calls aihc_lir_eval, which does the work of the fast paths.
+  the frame and calls aihc_lir_eval_pushed, which does the work of the fast paths.
