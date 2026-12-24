@@ -4,15 +4,19 @@ program: |
   $entry -> BoxedRep Lifted =
     store (CBox (1 :: IntRep))
 expected: |
-  extern func @aihc_heap_collect_replay(ptr, i64, ptr, ptr) -> ptr cc c
+  extern func @aihc_lir_collect_replay_p(ptr, ptr, ptr, ptr, code, ptr, i64, ptr)
 
   extern func @aihc_lir_continue_p(ptr, ptr, ptr, ptr, ptr)
 
   extern func @aihc_lir_replay_enter(ptr, ptr, ptr, ptr, ptr)
 
-  extern func @aihc_lir_resume(ptr, ptr)
+  extern func @aihc_lir_replay_entry_p(ptr, ptr, ptr)
 
   extern data @aihc_replay_srt
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00\x00\x01" }
+
+  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_0, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
 
   func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %$cps_return_3: ptr) {
   entry:
@@ -23,7 +27,7 @@ expected: |
     br %heap_fits_7, gc_reserved_9, gc_collect_8
 
   cold gc_collect_8:
-    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 2)
+    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 2, @aihc_lir_replay_info_p)
 
   gc_reserved_9:
     %hp_10 = ptr.add %hp_0, 16
@@ -43,39 +47,9 @@ expected: |
     tailcall.indirect %entry_14(%hp_10, %$cps_return_3, %base_2, %$cps_return_3, %hp_0) : (ptr, ptr, ptr, ptr, ptr)
   }
 
-  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00" }
+  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00" }
 
-  data @aihc_c_aihc_entry_Box_0 align 8 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
-
-  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00\x00\x00\x01" }
-
-  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_1, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
-
-  func @aihc_lir_collect_replay_p(%hp_18: ptr, %sp_19: ptr, %base_20: ptr, %value_21: ptr, %code_22: code, %srt_23: ptr, %words_24: i64) {
-  entry:
-    store code %code_22, [%base_20 + 104] align 8
-    store ptr %value_21, [%base_20 + 112] align 8
-    store ptr %hp_18, [%base_20 + 16] align 1 word
-    store ptr %sp_19, [%base_20 + 32] align 1 word
-    %result_25 = call @aihc_heap_collect_replay(%base_20, %words_24, %srt_23, @aihc_lir_replay_info_p)
-    %suspended_26 = ne ptr %result_25, null
-    br %suspended_26, suspend_27, enter_28
-
-  cold suspend_27:
-    tailcall @aihc_lir_resume(%base_20, %result_25)
-
-  enter_28:
-    %sp_29 = load ptr [%base_20 + 32] align 1 word
-    %hp_30 = load ptr [%base_20 + 16] align 1 word
-    tailcall @aihc_lir_replay_entry_p(%hp_30, %sp_29, %base_20)
-  }
-
-  func @aihc_lir_replay_entry_p(%hp_31: ptr, %sp_32: ptr, %base_33: ptr) {
-  entry:
-    %argument_34 = load ptr [%base_33 + 112] align 8
-    %code_35 = load code [%base_33 + 104] align 8
-    tailcall.indirect %code_35(%hp_31, %sp_32, %base_33, %argument_34) : (ptr, ptr, ptr, ptr)
-  }
+  data @aihc_c_aihc_entry_Box_0 align 8 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_1, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
 status: pass
 reason: |
   The shape every managed allocation takes. The reservation compares the bump
