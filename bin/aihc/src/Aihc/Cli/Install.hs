@@ -119,9 +119,6 @@ import Aihc.Cli.BuildStamp
     TypeDigests (..),
     VisibleFacts,
     visibleDigests,
-    visibleInstanceDigest,
-    visibleTypeDigests,
-    FactDigests (..),
     storeModuleFacts,
     PackageDigests (..),
     ResolveStamp (..),
@@ -703,7 +700,7 @@ data TypeUnitResult = TypeUnitResult
     typeUnitVisible :: !VisibleFacts,
     -- | The digests of that table, as a consumer of a module of the unit
     -- records them. The field is lazy, because not each build needs it.
-    typeUnitDigests :: FactDigests,
+    typeUnitDigests :: TypeDigests,
     -- | The facts of the unit. A unit that reused its artifacts reads them
     -- only when a unit above checks its modules, one time. The digests
     -- above are sufficient for the stamp check of a unit above.
@@ -762,7 +759,7 @@ data UnitFacts = UnitFacts
 data PendingStamp = PendingStamp
   { pendingStampPath :: !FilePath,
     pendingStampInputs :: ![(Text, Text)],
-    pendingStampFacts :: !FactDigests,
+    pendingStampTypes :: !TypeDigests,
     -- | The type artifacts and the facts artifact, relative to the package.
     pendingStampFrontendFiles :: ![FilePath]
   }
@@ -2680,7 +2677,7 @@ graphPackageSource package code outputRoot unitsVar =
           TypedModuleFacts
             { typedModuleInterface = fromMaybe emptyTcInterface (lookup package (byModuleLookupName name (unitFactsTypes facts))),
               typedModuleReach = fromMaybe (moduleReach (name, packageId package) [] []) (lookup package (byModuleLookupName name (unitFactsReach facts))),
-              typedModuleTypeDigests = factTypeDigests (typeUnitDigests result),
+              typedModuleTypeDigests = typeUnitDigests result,
               typedModuleInstanceProviders = unitFactsInstanceProviders facts,
               typedModuleSuccess = typeUnitSuccess result
             },
@@ -4126,7 +4123,7 @@ finishModules build runtimes parsed = do
   unless (null shownWarnings) (progressReport (compileProgress config) (ProgressLog shownWarnings))
   unless (null failure) (ioError (userError (failure <> "\n")))
   let localScopeHashes = byModuleUnions (map resolveUnitScopeHashes resolveResults)
-      localFactDigests =
+      localTypeDigests =
         byModuleUnions
           [ ownModules resolvePackage (Map.fromList [(sourceName source, typeUnitDigests result) | source <- sourceUnitSources (runtimeUnit runtime)])
           | (runtime, result) <- zip runtimes typeResults
@@ -4144,10 +4141,10 @@ finishModules build runtimes parsed = do
     PackageDigests
       { packageDigestsModules =
           Map.fromList
-            [ (sourceName source, ModuleDigests scopeDigest factDigests factsArtifact)
+            [ (sourceName source, ModuleDigests scopeDigest typeDigests factsArtifact)
             | source <- parsed,
               Just scopeDigest <- [lookup resolvePackage (byModuleLookupName (sourceName source) localScopeHashes)],
-              Just factDigests <- [lookup resolvePackage (byModuleLookupName (sourceName source) localFactDigests)],
+              Just typeDigests <- [lookup resolvePackage (byModuleLookupName (sourceName source) localTypeDigests)],
               Just factsArtifact <- [Map.lookup (sourceName source) factsArtifacts]
             ]
       }
@@ -5753,7 +5750,7 @@ unitExactTypedFacts context runtimes keys = do
               TypedModuleFacts
                 { typedModuleInterface = interface,
                   typedModuleReach = reach,
-                  typedModuleTypeDigests = factTypeDigests (typeUnitDigests result),
+                  typedModuleTypeDigests = typeUnitDigests result,
                   typedModuleInstanceProviders = unitFactsInstanceProviders unitFacts,
                   typedModuleSuccess = typeUnitSuccess result
                 }
@@ -5998,13 +5995,10 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       -- does not have the import structure, see 'VisibleFacts'. The digests
       -- of the scopes cover the names that each import gives.
       visibleBelow = Map.unions (map typeUnitVisible dependencyResults <> map (typedDigestVisible . snd) externalDigests)
-      visibleTypes = visibleTypeDigests visibleBelow
+      visibleTypes = visibleDigests visibleBelow
       -- The result of a splice can name a private value of a module below, so
       -- a unit with a splice needs all facts.
-      factInputs =
-        [ ("facts:types", (if hasSplice then typeDigestFull else typeDigestPublic) visibleTypes),
-          ("facts:instances", visibleInstanceDigest visibleBelow)
-        ]
+      factInputs = [("facts", (if hasSplice then typeDigestFull else typeDigestPublic) visibleTypes)]
       visibleKey = packageIdText (packageId resolvePackage) <> ":" <> unitLabel unit
       visibleWith own = Map.insert visibleKey own visibleBelow
       inputs =
@@ -6201,7 +6195,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 (runtimeTypeResult runtime)
                 TypeUnitResult
                   { typeUnitVisible = Map.empty,
-                    typeUnitDigests = noFactDigests,
+                    typeUnitDigests = noTypeDigests,
                     typeUnitFacts =
                       pure
                         UnitFacts
@@ -6269,7 +6263,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   -- The same inputs passed this check before.
                   unless success $
                     ioError (userError ("The second check of the unit failed: " <> T.unpack (unitLabel unit) <> "\n" <> unlines [renderTypeErrorKind (diagKind diagnostic) | diagnostic <- diagnostics, diagSeverity diagnostic == TcError]))
-                  pure (unitStampFacts recorded)
+                  pure (unitStampTypes recorded)
                 | success -> do
                   let writeArtifacts pathOf = zipWithM (writeTypeArtifact uniqueBase ((storePath </>) . pathOf) importedOrigins unitNames) sources
                   publicHashes <- writeArtifacts typePath unitTypes
@@ -6282,18 +6276,18 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   -- The artifact names the providers of each module of the unit,
                   -- so a consumer finds the facts the module sees without the
                   -- closure in memory.
-                  let (factsBytes, factsDigestBytes) = encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] uniqueBase ownInstanceInterface)
+                  let (factsBytes, _) = encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] uniqueBase ownInstanceInterface)
                   createDirectoryIfMissing True (takeDirectory (storePath </> factsPath))
                   BL.writeFile (storePath </> factsPath) factsBytes
                   -- The file holds each warning, and it does not depend on the
                   -- warning flags. The report applies the flags.
                   when (taskWarnings context) $
                     writeRecord (storePath </> warningsPath) (WarningFile warnings)
-                  -- The header of the artifact names the providers of all
-                  -- instances below. The table of visible facts has these
-                  -- units, so the digest has only the facts of this unit.
-                  pure (FactDigests (TypeDigests (digestOf publicHashes) (digestOf (publicHashes <> privateHashes))) (T.pack (stableHash [BL.toStrict factsDigestBytes])))
-                | otherwise -> pure noFactDigests
+                  -- The facts artifact needs no digest. The type artifacts have
+                  -- the same instances, and the table of visible facts has the
+                  -- units that supply the other instances.
+                  pure (TypeDigests (digestOf publicHashes) (digestOf (publicHashes <> privateHashes)))
+                | otherwise -> pure noTypeDigests
             let unitSet = Set.fromList unitNames
                 -- A unit with warnings also gets a stamp. The install reports
                 -- only errors, so a unit without a stamp only compiles again
@@ -6305,7 +6299,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                         PendingStamp
                           { pendingStampPath = stampPath,
                             pendingStampInputs = inputs,
-                            pendingStampFacts = ownDigests,
+                            pendingStampTypes = ownDigests,
                             pendingStampFrontendFiles = frontendFiles
                           }
                   | otherwise = Nothing
@@ -6457,8 +6451,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
         putTMVar
           (runtimeTypeResult runtime)
           TypeUnitResult
-            { typeUnitVisible = visibleWith (unitStampFacts recorded),
-              typeUnitDigests = visibleDigests (visibleWith (unitStampFacts recorded)),
+            { typeUnitVisible = visibleWith (unitStampTypes recorded),
+              typeUnitDigests = visibleDigests (visibleWith (unitStampTypes recorded)),
               typeUnitFacts = facts,
               typeUnitDiagnostics = [],
               typeUnitWarnings = storedWarnings,
@@ -6513,7 +6507,7 @@ writeUnitStamp roots pending backendStamp = do
     (pendingStampPath pending)
     UnitStamp
       { unitStampInputs = pendingStampInputs pending,
-        unitStampFacts = pendingStampFacts pending,
+        unitStampTypes = pendingStampTypes pending,
         unitStampFiles = files,
         unitStampBackend = backendStamp
       }
@@ -9336,8 +9330,8 @@ isPrivateValue package unitNames exports interface = \entity ->
           <> [globalNameText global | EntityGlobal global <- Map.keys (tcInterfacePatSynMap interface)]
 
 -- | The digests of the facts of a unit that did not check.
-noFactDigests :: FactDigests
-noFactDigests = FactDigests (TypeDigests "" "") ""
+noTypeDigests :: TypeDigests
+noTypeDigests = TypeDigests "" ""
 
 -- | Write the resolve artifact of a module and return the digest of the
 -- scope inside it, taken from the bytes as written.

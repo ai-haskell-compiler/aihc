@@ -41,7 +41,7 @@ module Aihc.Cli.ModuleProvider
   )
 where
 
-import Aihc.Cli.BuildStamp (FactDigests (..), ModuleDigests (..), PackageDigests (..), TypeDigests (..), VisibleFacts, packageDigestsPath, readStamp, storeModuleFacts)
+import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), VisibleFacts, packageDigestsPath, readStamp, storeModuleFacts)
 import Aihc.Cli.InterfaceReach (InterfacePartIndex)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
@@ -387,7 +387,7 @@ newModuleProvider indexOf cache locator dependencies = do
           GraphPackage {graphTypedDigests} -> graphTypedDigests name
           StorePackage directory -> do
             digests <- moduleDigests directory name
-            pure (TypedModuleDigests (storeModuleFacts (packageIdText identity) name (moduleFactDigests digests)) True True)
+            pure (TypedModuleDigests (storeModuleFacts (packageIdText identity) name (moduleTypeDigests digests)) True True)
       -- The type artifact of a module of a store package. The memo of the
       -- facts artifacts also holds these, by their path.
       moduleArtifact directory name = do
@@ -414,7 +414,7 @@ newModuleProvider indexOf cache locator dependencies = do
                   interface = typeArtifactInterface artifact
                   origin = (name, identity)
                   reach = moduleReach origin ((origin, moduleFacts interface) : siblings) imports
-              evaluate (force (TypedModuleFacts interface reach (factTypeDigests (moduleFactDigests digests)) providers True))
+              evaluate (force (TypedModuleFacts interface reach (moduleTypeDigests digests) providers True))
       -- Many units of a package see the same providers.
       instanceFacts providers = instanceMemo providers $ do
         let byPackage = Map.fromListWith (<>) [(packageId', [name]) | (packageId', name) <- Set.toList providers]

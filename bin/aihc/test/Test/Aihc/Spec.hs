@@ -1439,8 +1439,7 @@ test_buildPrivateValue getStore =
 -- @Main@ again, although @Main@ saw the imported module already.
 --
 -- The instance is in an orphan module. When it moves to a different module,
--- no type changes, so only the digest of the instances can give a new check
--- of @Main@. When the last import of the instance goes away, the build must
+-- the build must check @Main@ again: its objects name the old module. When the last import of the instance goes away, the build must
 -- stop.
 test_buildVisibleFacts :: IO SeedStore -> Assertion
 test_buildVisibleFacts getStore =
