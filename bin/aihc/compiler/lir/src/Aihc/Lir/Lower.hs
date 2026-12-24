@@ -26,7 +26,8 @@ module Aihc.Lir.Lower
     ModuleSettings (..),
     defaultModuleSettings,
     heapErasCArguments,
-    heapErasRuntimeUnit,
+    runtimeLirUnit,
+    runtimeShapeItems,
     LowerTarget (..),
     HostKind (..),
     UnitKind (..),
@@ -83,6 +84,7 @@ import Aihc.Grin.Primitive (uncheckedByteArrayPrimitive, uncheckedByteArrayWords
 import Aihc.Grin.Srt
 import Aihc.Grin.Syntax
 import Aihc.Lir.Inline (mergeTailCallees)
+import Aihc.Lir.Resolve (mergeDeclarations, renderLoadError)
 import Aihc.Lir.Simplify (eliminateRedundantBlockParameters, simplifyFunction)
 import Aihc.Lir.Syntax
 import Aihc.Native
@@ -594,22 +596,23 @@ data Helper
   | HelperApplySlot
   | -- | Collect for a reservation of a function whose code before the
     -- reservation has no effect, then enter that function again with its
-    -- relocated arguments. Each argument says whether it is a root. See
-    -- 'Replay'.
-    HelperCollectReplay ![(Type, Bool)]
+    -- relocated arguments. The arguments have the types of
+    -- 'helperShape'. The replay info table that it takes says which
+    -- arguments are roots. See 'Replay'.
+    HelperCollectReplay ![Type]
   | -- | Enter a function with the arguments in the replay slots of the
     -- capability. The collection helper goes there after a collection. The
     -- runtime Lir unit goes there from the entry of a replay closure: the
     -- state of a function that a context switch or an asynchronous
     -- exception interrupted at its replay reservation. See 'Replay'.
-    HelperReplayEntry ![(Type, Bool)]
+    HelperReplayEntry ![Type]
   | -- | The entry of each replay closure. It puts the code and the
     -- arguments of the closure into the replay slots.
     HelperReplayClosure
   | -- | The slow branch of a WHNF test that pushes the frame of a
     -- continuation and evaluates the value. It takes the value, the info
     -- table of the frame, and the fields of the frame, which have these
-    -- types. See 'compileForce'.
+    -- types of 'helperShape'. See 'compileForce'.
     HelperForce !GrinEvalUpdate ![Type]
   deriving (Eq, Ord, Show)
 
@@ -627,13 +630,15 @@ helperSymbol helper =
     HelperApplyFrame groups -> "aihc_lir_apply_frame_" <> groupsName groups
     HelperContinueSlot -> "aihc_lir_continue_slot"
     HelperApplySlot -> "aihc_lir_apply_slot"
-    HelperCollectReplay shape -> "aihc_lir_collect_replay_" <> replayShapeName shape
-    HelperReplayEntry shape -> "aihc_lir_replay_entry_" <> replayShapeName shape
+    HelperCollectReplay shape -> "aihc_lir_collect_replay_" <> wordsName shape
+    HelperReplayEntry shape -> "aihc_lir_replay_entry_" <> wordsName shape
     HelperReplayClosure -> "aihc_lir_replay_enter"
     HelperForce update shape ->
       "aihc_lir_force_"
         <> (case update of EvalUpdate -> ""; EvalSingleEntry -> "single_")
-        <> replayShapeName [(ty, True) | ty <- shape]
+        <> wordsName shape
+  where
+    wordsName shape = replayShapeName [(ty, True) | ty <- shape]
 
 shapeName :: [Type] -> Text
 shapeName = T.pack . map letter
@@ -1261,8 +1266,8 @@ helperSignature helper = case helper of
   HelperApplySlot -> running [Ptr, Ptr, I64]
   -- The arguments of the function come first, so they can stay where the
   -- function received them. The code of the function, its static reference
-  -- table, and the words follow them.
-  HelperCollectReplay shape -> running (map fst shape <> [Code, Ptr, I64])
+  -- table, the words, and the replay info table follow them.
+  HelperCollectReplay shape -> running (shape <> [Code, Ptr, I64, Ptr])
   HelperReplayEntry _ -> running []
   HelperReplayClosure -> running [Ptr, Ptr]
   HelperForce _ shape -> running (Ptr : Ptr : shape)
@@ -1280,13 +1285,49 @@ sharedHelperSignature helper =
     HelperApply [shape] | commonApply shape -> Just (helperSignature helper)
     HelperApply _ -> Nothing
     HelperApplyFrame _ -> Nothing
-    HelperCollectReplay _ -> Nothing
-    HelperReplayEntry _ -> Nothing
-    HelperForce _ _ -> Nothing
+    HelperCollectReplay _ -> shaped
+    HelperReplayEntry _ -> shaped
+    HelperForce _ _ -> shaped
     _ -> Just (helperSignature helper)
   where
     common shape = shape `elem` [[], [Ptr], [I64]]
     commonApply shape = shape `elem` [[], [(Ptr, True)], [(I64, False)]]
+    shaped
+      | helper `Set.member` runtimeShapeHelpers = Just (helperSignature helper)
+      | otherwise = Nothing
+
+-- | The helpers that push a frame or replay a function with a usual number
+-- of words. The runtime unit has the only copy of each of them, and
+-- 'runtimeLirUnit' makes the code. Each word has the type 'Ptr'. A helper of
+-- another shape stays in the module that uses it, one copy in each part. A
+-- target with 64-bit pointers needs the local copies only above the limit,
+-- because 'helperShape' gives each word the type 'Ptr' there.
+runtimeShapeHelpers :: Set Helper
+runtimeShapeHelpers =
+  Set.fromList [make (replicate count Ptr) | count <- [0 .. runtimeShapeLimit], make <- [HelperForce EvalUpdate, HelperCollectReplay, HelperReplayEntry]]
+
+-- | The most words of a helper that the runtime unit has. In the @aihc@
+-- program at @-O1@, 97% of the code of these helpers is within this limit.
+runtimeShapeLimit :: Int
+runtimeShapeLimit = 48
+
+-- | The types that a helper of 'runtimeShapeHelpers' uses for values of the
+-- given types. A pointer and an integer of 64 bits use the same registers and
+-- the same slots on a target with 64-bit pointers. Thus one helper serves
+-- each mix of them, and the callers convert the integers. See 'helperWord'.
+-- WebAssembly checks the types of a call and has pointers of 32 bits, so
+-- the types stay as they are there. Only the shapes without an integer then
+-- use the copy of the runtime unit.
+helperShape :: LowerTarget -> [Type] -> [Type]
+helperShape target
+  | lowerWordSize target == 8 = map (\ty -> if ty == I64 then Ptr else ty)
+  | otherwise = id
+
+-- | A value as an argument of a helper with a 'helperShape'.
+helperWord :: LowerTarget -> Typed -> LowerM Operand
+helperWord target value
+  | typedType value == I64, helperShape target [I64] == [Ptr] = typedOperand <$> emitValue "word" Ptr (PtrFromInt (typedOperand value))
+  | otherwise = pure (typedOperand value)
 
 emitItem :: Item -> LowerM ()
 emitItem item = do
@@ -2989,13 +3030,16 @@ compileForce ctx env var update node ready =
     -- The fields have the types that 'initializeFields' stores them with.
     fields <- mapM (materialize ctx env') (grinNodeFields node)
     info <- nodeInfoSymbol (ctxEnv ctx) node
-    helper <- requireHelper (HelperForce update (map typedType fields))
+    target <- targetM
+    helper <- requireHelper (HelperForce update (helperShape target (map typedType fields)))
     context <- currentContext
     -- Without the fast paths of evaluation, the helper does all the work.
     -- See 'lowerInlineForce'.
     if lowerInlineForce (envOptions (ctxEnv ctx))
       then compileForceEntry update context object info helper fields (headerWord, header)
-      else terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
+      else do
+        words' <- mapM (helperWord target) fields
+        terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
 
 -- | The slow branch of 'compileForce' with the fast paths of evaluation:
 -- the direct entry of a thunk that no thread claimed, and the helper for
@@ -3033,7 +3077,9 @@ compileForceEntry update context object info helper fields (headerWord, header) 
   fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
   terminate (Branch (typedOperand fits) (Target enterLabel []) (Target helperLabel []))
   beginColdBlock helperLabel []
-  terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
+  target <- targetM
+  words' <- mapM (helperWord target) fields
+  terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
   beginBlock enterLabel []
   storeSlot StackRegion Ptr (OperandLiteral (LitSymbol info)) stack 0
   forM_ (zip [0 :: Int ..] fields) $ \(index, field) ->
@@ -3340,7 +3386,7 @@ replayInfo shape = do
       byte = DataInt I8 . toInteger
   defined <- gets stateDefined
   unless (Set.member symbol defined) $ do
-    enter <- requireHelper (HelperReplayEntry shape)
+    enter <- requireHelper (HelperReplayEntry (helperShape target (map fst shape)))
     entry <- requireHelper HelperReplayClosure
     requireExternData replaySrtMarker
     bitmap <- internBitmap (BS.pack (replicate (replayArgumentSlot - 1) 0 <> [if root then 1 else 0 | (_, root) <- shape]))
@@ -3651,14 +3697,17 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
       -- The function runs again from its entry and counts its entry again.
       when (lowerTicky (envOptions (ctxEnv ctx)) && lowerUnitKind (envOptions (ctxEnv ctx)) == LibraryUnit) $
         adjustTickyEntry (ctxFunctionName ctx) (-1)
-      helper <- requireHelper (HelperCollectReplay [(ty, root) | (_, ty, root) <- arguments])
+      target <- targetM
+      helper <- requireHelper (HelperCollectReplay (helperShape target [ty | (_, ty, _) <- arguments]))
+      info <- replayInfo [(ty, root) | (_, ty, root) <- arguments]
       replayContext <- case repush of
         Nothing -> pure context
         Just (frame, bytes) -> do
           stack <- emitValue "sp" Ptr (PtrAdd frame (OperandLiteral (LitInt bytes)))
           pure context {contextStack = typedOperand stack}
       srt <- useSrt ctx
-      terminate (TailCall helper (contextOperands replayContext <> [operand | (operand, _, _) <- arguments] <> [OperandLiteral (LitSymbol code), srt, packedWords]))
+      values <- mapM (\(operand, ty, _) -> helperWord target (Typed operand ty)) arguments
+      terminate (TailCall helper (contextOperands replayContext <> values <> [OperandLiteral (LitSymbol code), srt, packedWords, info]))
       beginBlock reserved []
       modify' (\state -> state {stateStackRoom = 8 * toInteger stackWords})
       pure (Map.fromList [(var, Typed root Ptr) | (var, root) <- zip vars rootOperands] `Map.union` env)
@@ -4049,6 +4098,28 @@ bumpAllocate words' = do
 -- core-libs/aihc-rts/native/aihc_runtime_internal.h.
 heapErasCArguments :: [String]
 heapErasCArguments = ["-DAIHC_HEAP_ERAS"]
+
+-- | A Lir unit of the runtime as a build compiles it, from the unit that the
+-- source files give. The flag is 'lowerHeapEras'. The unit with the
+-- evaluation helpers also gets the 'runtimeShapeHelpers'.
+runtimeLirUnit :: LowerTarget -> Bool -> Module -> Either LowerError Module
+runtimeLirUnit target heapEras lirModule
+  | definesEval lirModule = do
+      helpers <- runtimeShapeItems target heapEras
+      let Module items = unit'
+      Module <$> either (Left . LowerUnsupportedExpression . T.pack . renderLoadError) Right (mergeDeclarations (items <> helpers))
+  | otherwise = pure unit'
+  where
+    unit' = if heapEras then heapErasRuntimeUnit lirModule else lirModule
+    definesEval (Module items) = helperSymbol HelperEval `elem` [functionName function | ItemFunction function <- items]
+
+-- | The code of the 'runtimeShapeHelpers' with the declarations that it
+-- needs. The flag is 'lowerHeapEras'.
+runtimeShapeItems :: LowerTarget -> Bool -> Either LowerError [Item]
+runtimeShapeItems target heapEras = do
+  gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
+  let options = libraryOptions target defaultModuleSettings {moduleHeapEras = heapEras}
+  snd <$> runLower options gcProgram (\(LowerUnit env _) -> mapM_ (generateHelper env) (Set.toAscList runtimeShapeHelpers))
 
 -- | A runtime Lir unit of a build with 'lowerHeapEras'. Its constant
 -- @AIHC_ERA_WORDS@ becomes one, so the runtime units give each heap object
@@ -6496,12 +6567,14 @@ generateHelper env helper =
       apply <- requireHelper (HelperApply groups)
       terminate (TailCall apply (contextOperands context <> (OperandVar applied : OperandVar parent : [OperandVar var | (var, _) <- values])))
       finishFunction symbol Internal (contextParameters <> ((parent, Ptr) : values <> [(applied, Ptr)])) [] AihcConvention
-    -- The roots are the arguments of the function. Every other argument
-    -- does not move. The function makes its reservation again when it runs.
+    -- The roots are the arguments that the replay info table names. Every
+    -- other argument does not move. The function makes its reservation again
+    -- when it runs.
     HelperCollectReplay shape -> do
       target <- targetM
       (context, contextParameters) <- freshContext
-      values <- forM shape $ \(ty, _) -> (,ty) <$> fresh "value"
+      values <- forM shape $ \ty -> (,ty) <$> fresh "value"
+      info <- fresh "info"
       code <- fresh "code"
       srt <- fresh "srt"
       words' <- fresh "words"
@@ -6512,12 +6585,11 @@ generateHelper env helper =
       forM_ (zip [1 :: Int ..] values) $ \(index, (value, ty)) ->
         storeSlot AnyRegion ty (OperandVar value) capability (slots + toInteger (8 * index))
       storeContext capability context
-      info <- replayInfo shape
       -- The runtime gives a resumption when a tick or an asynchronous
       -- exception waits for this thread. It then put the slots into a
       -- replay closure, which holds the state of the function so it can
       -- continue later.
-      resume <- callRuntime "aihc_heap_collect_replay" [Ptr, I64, Ptr, Ptr] [Ptr] [capability, OperandVar words', OperandVar srt, info]
+      resume <- callRuntime "aihc_heap_collect_replay" [Ptr, I64, Ptr, Ptr] [Ptr] [capability, OperandVar words', OperandVar srt, OperandVar info]
       suspended <- emitValue "suspended" I1 (Compare Ne Ptr resume (OperandLiteral LitNull))
       suspendLabel <- freshLabel "suspend"
       enterLabel <- freshLabel "enter"
@@ -6529,18 +6601,18 @@ generateHelper env helper =
       collected <- loadContext capability
       enter <- requireHelper (HelperReplayEntry shape)
       terminate (TailCall enter (contextOperands collected))
-      finishFunction symbol Internal (contextParameters <> values <> [(code, Code), (srt, Ptr), (words', I64)]) [] AihcConvention
+      finishFunction symbol linkage (contextParameters <> values <> [(code, Code), (srt, Ptr), (words', I64), (info, Ptr)]) [] AihcConvention
     HelperReplayEntry shape -> do
       target <- targetM
       (context, contextParameters) <- freshContext
       beginBlock (Label "entry") []
       capability <- capabilityOperand context
       let slots = capabilityReplaySlotsOffset target
-      arguments <- forM (zip [1 :: Int ..] shape) $ \(index, (ty, _)) ->
+      arguments <- forM (zip [1 :: Int ..] shape) $ \(index, ty) ->
         typedOperand <$> loadSlot AnyRegion "argument" ty capability (slots + toInteger (8 * index))
       code <- emitValue "code" Code (Load Code (slotAddress AnyRegion capability slots) (byteAlignment 8))
-      terminate (TailCallIndirect (typedOperand code) (contextOperands context <> arguments) (Signature (contextTypes <> map fst shape) [] AihcConvention))
-      finishFunction symbol Internal contextParameters [] AihcConvention
+      terminate (TailCallIndirect (typedOperand code) (contextOperands context <> arguments) (Signature (contextTypes <> shape) [] AihcConvention))
+      finishFunction symbol linkage contextParameters [] AihcConvention
     -- See 'compileForce'.
     HelperForce update shape -> do
       (context, contextParameters) <- freshContext
@@ -6560,10 +6632,12 @@ generateHelper env helper =
         EvalUpdate -> HelperEvalPushed
         EvalSingleEntry -> HelperEvalSingleEntry
       terminate (TailCall eval (contextOperands pushed <> [OperandVar value, frame]))
-      finishFunction symbol Internal (contextParameters <> [(value, Ptr), (info, Ptr)] <> fields) [] AihcConvention
+      finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, Ptr)] <> fields) [] AihcConvention
     _ -> failWith (LowerUnsupportedExpression "internal: shared helper requested a local definition")
   where
     symbol = helperSymbol helper
+    -- The runtime unit exports the shapes that it has for all modules.
+    linkage = if helper `Set.member` runtimeShapeHelpers then Export else Internal
     loadHeader region object = typedOperand <$> loadObjectInfo region object
     overLabel taken = Label ("over_" <> T.pack (show taken))
 

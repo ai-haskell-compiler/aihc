@@ -5196,7 +5196,11 @@ static const AihcResume *aihc_replay_suspend(AihcCapability *capability,
    above the forward frame. That frame is the highest live frame, because the
    function pushed nothing yet. The compiler checks that it fits in one chunk
    with the frames that the function pushes. For each other function, the
-   highest frame is the continuation, and the forward frame replaces it. */
+   highest frame is the continuation, and the forward frame replaces it.
+
+   A function that wants stack words always has such a frame in a root. Field
+   zero of the frame that it pushes is its continuation, and the continuation
+   is an argument or a field of the own frame, which is the first argument. */
 static void aihc_replay_grow(AihcCapability *capability, uint64_t stack_words,
                              int own_frame, uint64_t root_count,
                              AihcSlot *roots) {
