@@ -2670,18 +2670,26 @@ test_buildCacheSignature = do
 
 -- | The warnings of the build cache show the description of the remote
 -- store. A log keeps them, so the description must not have a password or
--- a token of the URL. No request is made.
+-- a token of the URL. No request is made, and @ssh@ does not start.
 test_buildCacheUrlCredentials :: Assertion
-test_buildCacheUrlCredentials =
+test_buildCacheUrlCredentials = do
   forM_
     [ ("https://user:secret@cache.example.com:8080/team", "https://***@cache.example.com:8080/team"),
       ("https://user:se/cr@et@cache.example.com/team", "https://***@cache.example.com/team"),
+      ("https://user:se?cret@cache.example.com/team", "https://***"),
+      ("https://user:se#cret@cache.example.com/team", "https://***"),
+      ("https://cache.example.com/team?mail=a@secret", "https://***"),
       ("http://cache.example.com/team?token=secret", "http://cache.example.com/team"),
       ("http://cache.example.com/team", "http://cache.example.com/team")
     ]
     $ \(url, expected) -> do
       remote <- openRemote Nothing url
       assertEqual url expected (remoteDescription remote)
+  opened <- try (void (openRemote Nothing "ssh://user:secret@cache.example.com/team")) :: IO (Either IOException ())
+  assertEqual
+    "a password in an ssh URL"
+    (Left "user error (the port is not a number in ssh://***@cache.example.com/team. An ssh:// URL cannot have a password)")
+    (either (Left . show) Right opened)
 
 -- | A test suite can name an executable of its own package in
 -- @build-tool-depends@. The build makes the executable first, and the test

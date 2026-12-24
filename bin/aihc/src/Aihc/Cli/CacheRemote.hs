@@ -50,7 +50,7 @@ import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
-import Data.Char (isAlphaNum, ord, toLower)
+import Data.Char (isAlphaNum, isDigit, ord, toLower)
 import Data.List (isPrefixOf, sortOn)
 import Data.Ord (Down (..))
 import Data.Text (Text)
@@ -425,13 +425,16 @@ sshRemote url rest = do
   let (authority, path) = break (== '/') rest
       (host, port) = break (== ':') authority
   when (null host || null path) $ ioError (userError ("give a host and a path in " <> hideUrlCredentials url))
+  -- In a URL with a password, the port here has the password. The command
+  -- ssh would show it in an error.
+  unless (all isDigit (drop 1 port)) $ ioError (userError ("the port is not a number in " <> hideUrlCredentials url <> ". An ssh:// URL cannot have a password"))
   command <- maybe "aihc" id <$> lookupEnv "AIHC_CACHE_SSH_COMMAND"
   let arguments =
         ["-o", "BatchMode=yes"]
           <> (if null port then [] else ["-p", drop 1 port])
           <> [host, "--", command, "cache", "serve", "--stdio", "--dir", dropTrailingSlash path <> "/" <> layoutName]
   (Just input, Just output, _, process) <- createProcess (proc "ssh" arguments) {std_in = CreatePipe, std_out = CreatePipe, std_err = Inherit}
-  remote <- streamRemote url output input
+  remote <- streamRemote (hideUrlCredentials url) output input
   pure
     remote
       { remoteClose = do
