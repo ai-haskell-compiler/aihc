@@ -1,0 +1,30 @@
+format = 2
+compiler = "ghc-9.12.4"
+index-state = "2026-12-24T09:16:35Z"
+
+[platforms]
+linux-x86_64 = [
+  {name = "aihc-base", version = "4.21.2.0", source = "core", depends = ["aihc-prim"]},
+  {name = "aihc-grin-program", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "monoidmap", "text", "transformers"]},
+  {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
+  {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
+  {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
+  {name = "aihc-template-haskell", version = "2.23.0.0", source = "core", depends = ["aihc-base", "aihc-internal", "aihc-prim"]},
+  {name = "array", version = "0.5.8.0", source = "hackage", revision = 2, sha256 = "3a022dd6ac608d678f404db0b44fc9849c67dea19702eb3b82f358744f65e66b", cabal-sha256 = "ccbcfb49801de128caf8404bcbad99cd55ccb1b65907bb53910da3d61ec0c39b", depends = ["aihc-base", "aihc-prim"]},
+  {name = "binary", version = "0.8.9.3", source = "hackage", revision = 0, sha256 = "977bc800fb22c85b2c257ef48c9a7236581e859dc76c7e6b7743f6ad55647bef", cabal-sha256 = "8b03c7fd5a7f6803280fba87e38d534beb1dc92fec975de5bd36200633996ef2", depends = ["aihc-base", "aihc-prim", "array", "bytestring", "containers"]},
+  {name = "bytestring", version = "0.12.2.0", source = "hackage", revision = 1, sha256 = "2eda1a7383fc2dba0b2d969fa00320fbf4d418a2e1b20ccbe0a423795d80fba3", cabal-sha256 = "a492e16044599fd0cefc5a078a932688f994fead831ea976fb9332dbb9445b19", depends = ["aihc-base", "aihc-prim", "aihc-template-haskell", "deepseq"]},
+  {name = "commutative-semigroups", version = "0.2.0.2", source = "hackage", revision = 0, sha256 = "f824b1d69925627a76277655aaccb0041b782fb3810fbe948dde3c2107af471b", cabal-sha256 = "1ce21c348f60e79edea53a4f60c9222de9a00749cd48569cd8f9c38d56e4a44a", depends = ["aihc-base", "aihc-prim", "containers"]},
+  {name = "containers", version = "0.8.1", source = "hackage", revision = 0, sha256 = "9bd0f5156306b04a799c32ff49a6129f7c8dd6ec96c6ddeb7885975ffffc9e99", cabal-sha256 = "11cc66be32854dc6b9c04c1e4f9a3ecb4939399a3b54bf00c6c085d538470b12", depends = ["aihc-base", "aihc-prim", "aihc-template-haskell", "array", "deepseq"]},
+  {name = "deepseq", version = "1.5.2.0", source = "hackage", revision = 0, sha256 = "09d7800d7f45085b7c0083a2d46ea454ea9aa3d744d8bbc8b8b1bd38ec0cfbe5", cabal-sha256 = "389965a3e1ef85b7eb51aa19e8622560e04a5d748db78cd21e29873552bd5684", depends = ["aihc-base", "aihc-prim"]},
+  {name = "groups", version = "0.5.3", source = "hackage", revision = 0, sha256 = "ce1e52a8be7effbd1f995eadf0ed34fa45c412656d372db8a38f9c955e43ac38", cabal-sha256 = "b536d995c65281f5b891a694213fe4abce2fcee71ebda08bb9ec9e334cdcc741", depends = ["aihc-base", "aihc-prim"]},
+  {name = "monoid-subclasses", version = "1.2.6.1", source = "hackage", revision = 0, sha256 = "16afba4025da689a76c98643d30ea1be53d2bc16f3ddc9de15621c21760e5c96", cabal-sha256 = "a897e2444225b0def24a4c0f7a3b6e58cc13522da3431a8a4427d04e9b72206c", depends = ["aihc-base", "aihc-prim", "bytestring", "commutative-semigroups", "containers", "primes", "text", "vector"]},
+  {name = "monoidmap", version = "0.2.0.1", source = "hackage", revision = 0, sha256 = "6386539fc3ed0b5b7be0bba5ad36ce3b43b1f5b3af5deea94ed8740cbce72bfd", cabal-sha256 = "ee772625f738ed82b221b4d5ea6b68b84c333a56064587308604b3c72fa5f61a", depends = ["aihc-base", "aihc-prim", "containers", "deepseq", "groups", "monoid-subclasses", "monoidmap-internal"]},
+  {name = "monoidmap-internal", version = "0.5.3.0", source = "hackage", revision = 0, sha256 = "81c7d75d453f55e9a370541b31184d30e124c746c42b51fa0a7faf29cde61ba1", cabal-sha256 = "8a4d3366d796b02166abcacc30d7845ead8c3b414292830a913af75a2cdcc7cb", depends = ["aihc-base", "aihc-prim", "containers", "deepseq", "monoid-subclasses"]},
+  {name = "primes", version = "0.2.1.0", source = "hackage", revision = 0, sha256 = "74d66558fb638ea4d31eae2fe1a294cb5a9d64491314305d74a11d93f277c65b", cabal-sha256 = "94885df2e13153e439ca9c6eb1893726776ca7022128fe860278294bad49d6a9", depends = ["aihc-base", "aihc-prim"]},
+  {name = "primitive", version = "0.9.1.0", source = "hackage", revision = 1, sha256 = "44b4de41813c7bc5db8a57f87c3612a069b65086946268ba165097252ebd3d76", cabal-sha256 = "756b222c715bc6ef5ba81fa69cdbaa20c5c53beb6f16f174b8bacc93a6d239f0", depends = ["aihc-base", "aihc-prim", "aihc-template-haskell", "deepseq", "transformers"]},
+  {name = "system-cxx-std-lib", version = "1.0", source = "core", depends = ["aihc-prim"]},
+  {name = "text", version = "2.1.5", source = "hackage", revision = 0, sha256 = "32ad7318523dada2e710fe63857df514a51f99bfa5e0793b5cda40e7af312efc", cabal-sha256 = "4c8bfda0af6b490489157a363546802732b8800763d5affff372489bbd4d9f71", depends = ["aihc-base", "aihc-prim", "aihc-template-haskell", "array", "binary", "bytestring", "deepseq", "system-cxx-std-lib"]},
+  {name = "transformers", version = "0.6.3.0", source = "hackage", revision = 2, sha256 = "5168de8f2f07932968eb8349da1093b3c1f1e63fb7a5447b481618ea733ff683", cabal-sha256 = "17a8cc9d58776a00c0c6c2283acae2f197d71380e569b2d49c9aaa2dbba7f8a1", depends = ["aihc-base", "aihc-prim"]},
+  {name = "vector", version = "0.13.2.0", source = "hackage", revision = 5, sha256 = "28f203c786cbf8ac6dc3fea3378ec36f34173d505fb4a1dd60fc8418ad91c423", cabal-sha256 = "3ec12de580ee31ceac89b314fd00b5057ed40198c0b3d9e9dafa54c1941e6942", depends = ["aihc-base", "aihc-prim", "deepseq", "primitive", "vector-stream"]},
+  {name = "vector-stream", version = "0.1.0.1", source = "hackage", revision = 4, sha256 = "d0f507334bdea5431a2f07f525a97f29e76522c32210f5de6d5a2b4f1d42bf7c", cabal-sha256 = "483be6df13c72169a917640589666f9fece7bea9fa13fcd41d052dab37ea289e", depends = ["aihc-base", "aihc-prim"]},
+]

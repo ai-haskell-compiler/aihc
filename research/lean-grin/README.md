@@ -16,6 +16,10 @@ the limits, and the recommendation.
 - The proofs are about the generated function `simplifyExpr`, and not about a
   copy that a person wrote.
 
+A second translator, `aihc-fc-lean`, reads the System FC of the whole program. It
+translates the simplifier with the code of `containers`, `text`, and `base`. It
+has tests, but no proofs. "Experiment 9" of `FINDINGS.md` has the results.
+
 This is not a part of the compiler, and CI does not run it.
 
 ## Directories
@@ -24,12 +28,18 @@ This is not a part of the compiler, and CI does not run it.
 | --- | --- | --- |
 | `source/` | The optimization (`OPTIMIZATION.md`), the translator, and the package that selects the GRIN modules | By hand |
 | `generated/` | The Lean code of the GRIN syntax, the free variables, the simplifier, and the library functions | `aihc-lean`, not in the repository |
+| `source/program/` | The program that reaches the simplifier, and `lean-settings.txt` with the functions to translate | By hand |
+| `source/fc-translator/` | The translator from System FC | By hand |
+| `whole/` | The Lean code of the simplifier and of all its library code | `aihc-fc-lean`, not in the repository |
+| `runtime/Primop.lean`, `runtime/External/` | The primitive operations, `memcmp`, `listArray`, and `accumArray` for `whole/` | By hand, trusted |
+| `runtime/Primop/Recursion.lean` | The rules for recursive functions | By hand, checked by Lean |
 | `runtime/Hs.lean` | Maps, sets, and text | By hand, trusted |
 | `runtime/Hs/` | Termination rules, and the code of `stronglyConnComp` for the tests | By hand, not trusted by the proofs |
 | `model/` | The GRIN machine | By hand, trusted |
 | `proofs/` | The theorems and their explanation | By hand, checked by Lean |
 | `tests/` | Examples, the comparison with Haskell, and the axiom check | By hand |
 | `tests/Compare/` | `Fixtures.lean`, `Random.lean`, and `Runs.lean` have the test data | `aihc-lean-compare`, not in the repository |
+| `tests/Whole/` | `Fixtures.lean` and `Random.lean` have the same test data for `whole/` | `aihc-lean-compare`, not in the repository |
 | `scripts/` | The commands below | By hand |
 
 Start with `source/OPTIMIZATION.md`, `model/README.md`, and `proofs/README.md`.
@@ -43,11 +53,12 @@ You need `nix`. Do all steps:
 research/lean-grin/scripts/check.sh
 ```
 
-The script has three steps, and you can also run each step:
+The script has four steps, and you can also run each step:
 
 | Script | Work | Time |
 | --- | --- | --- |
 | `regenerate.sh` | Translate the Haskell code to `generated/` | 1.5 minutes |
+| `whole.sh` | Translate the whole program to `whole/` | 25 seconds |
 | `compare.sh` | Run the Haskell simplifier and the Haskell interpreter, and write the test data | 10 seconds |
 | `lean.sh` | Check the proofs and the tests | 1 minute |
 
@@ -100,3 +111,4 @@ def isEvaluated (env : Env) (value : GrinValue) : Bool :=
   includes 41 of the 86 function bodies in the fixtures.
 - The translator, `runtime/Hs.lean`, and the model are trusted.
 - The comparison with Haskell is a test, and not a proof.
+- The proofs are about `generated/`. No proof is about `whole/`.

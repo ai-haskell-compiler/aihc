@@ -895,11 +895,10 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
   spilledValues <- spilledWithCost assigned costs valueCount
   unless (null spilledValues) $ do
     ranges <- liveRanges encoded live
-    held <- newSTRef (IntMap.empty :: IntMap [(Int, Int)])
+    held <- newSTRef (IntMap.empty :: IntMap Occupied)
     forUpTo valueCount $ \value -> do
       !register <- readInt assigned value
-      when (register >= 0) (modifySTRef' held (IntMap.insertWith (<>) register (boxedAt ranges value)))
-    modifySTRef' held (IntMap.map List.sort)
+      when (register >= 0) (modifySTRef' held (occupy register (boxedAt ranges value)))
     let candidates value =
           [rowAt hints at | at <- [rowFrom hints value .. rowTo hints value - 1]]
             <> [0 .. poolSize - 1]
@@ -910,11 +909,11 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
               try (register : rest)
                 | register < 0 = try rest
                 | otherwise = do
-                    if acceptedBits value .&. registerBit register /= 0 && not (rangesConflict own (IntMap.findWithDefault [] register occupied))
+                    if acceptedBits value .&. registerBit register /= 0 && not (rangesConflict own (IntMap.findWithDefault IntMap.empty register occupied))
                       then do
                         writeInt assigned value register
                         writeFlag used register True
-                        writeSTRef held (IntMap.insert register (List.sort (own <> IntMap.findWithDefault [] register occupied)) occupied)
+                        writeSTRef held (occupy register own occupied)
                       else try rest
           try (candidates value)
     mapM_ place (List.sortOn (\value -> negate (costs ! value)) spilledValues)
@@ -975,18 +974,51 @@ liveRanges encoded live = do
   table <- readSTRef found
   pure (listArray (0, valueCount - 1) [List.sort (IntMap.findWithDefault [] value table) | value <- [0 .. valueCount - 1]])
 
--- | Whether two sorted lists of live ranges share a position. A range that
--- ends where the other starts shares nothing when it started earlier: the
--- instruction there reads the first value and defines the second.
-rangesConflict :: [(Int, Int)] -> [(Int, Int)] -> Bool
-rangesConflict left right = case (left, right) of
-  ((from, to) : leftRest, (from', to') : rightRest)
-    | to < from' -> rangesConflict leftRest right
-    | to' < from -> rangesConflict left rightRest
-    | to == from' && from < to -> rangesConflict leftRest right
-    | to' == from && from' < to' -> rangesConflict left rightRest
-    | otherwise -> True
-  _ -> False
+-- | The live ranges that a register holds: the end of each range by its
+-- start.
+--
+-- No two of these ranges overlap. Two of them can only touch, and then the
+-- range that ends at the position started earlier. This is why the ends are
+-- in the same order as the starts, and 'rangesConflict' depends on it:
+--
+-- * The scan gives a register to a value only after the interval of the
+--   last holder ended by this rule, or after the last holder lost the
+--   register for its full interval. The live ranges of a value are in its
+--   interval.
+-- * The live ranges of one value are in different blocks, or the value is
+--   dead between them.
+-- * 'occupy' adds the ranges of a spilled value only when 'rangesConflict'
+--   finds no conflict.
+--
+-- A change that lets two values share a register for a different reason
+-- must also change 'rangesConflict'.
+type Occupied = IntMap Int
+
+occupy :: Int -> [(Int, Int)] -> IntMap Occupied -> IntMap Occupied
+occupy register ranges = IntMap.alter (Just . add . fromMaybe IntMap.empty) register
+  where
+    add held = foldl' (\ends (from, to) -> IntMap.insertWith max from to ends) held ranges
+
+-- | Whether a live range shares a position with a range that the register
+-- holds. A range that ends where the other starts shares nothing when it
+-- started earlier: the instruction there reads the first value and defines
+-- the second. The search starts at the last range that starts before
+-- the end of this one. It stops at the first range that ends before this one
+-- starts, because all ranges before that range end earlier. A walk of all
+-- ranges of the register for each value was quadratic.
+rangesConflict :: [(Int, Int)] -> Occupied -> Bool
+rangesConflict ranges occupied = any conflicts ranges
+  where
+    conflicts (from, to) = search to
+      where
+        search limit =
+          case IntMap.lookupLE limit occupied of
+            Just (from', to')
+              | to' < from -> False
+              | to == from' && from < to -> search (from' - 1)
+              | to' == from && from' < to' -> search (from' - 1)
+              | otherwise -> True
+            Nothing -> False
 
 -- | The saves of every cold call, by the number of the call: the pool index
 -- of each value that lives across the call in a register the call clobbers,

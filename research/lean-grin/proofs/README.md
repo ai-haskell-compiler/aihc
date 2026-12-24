@@ -17,6 +17,7 @@
 | `Grin/Simplify.lean` | The theorem about the generated `simplifyExpr`. |
 | `Grin/EvalRule.lean` | The rule for `eval`, without the simplifier around it. |
 | `Grin/Refinement.lean` | The correctness property. |
+| `Grin/FromCore.lean` | The first theorems about the code that comes from System FC. |
 | `Grin/WholeProgram.lean` | From function bodies to whole programs. This file has the last theorems. |
 
 ## The correctness property

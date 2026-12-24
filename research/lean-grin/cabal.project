@@ -1,5 +1,6 @@
 -- The project of the translator. It uses the compiler of this checkout.
 packages:
+  source/fc-translator
   source/translator
   ../../core-libs/aihc-base
   ../../core-libs/aihc-heap
