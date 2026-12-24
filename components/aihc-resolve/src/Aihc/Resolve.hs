@@ -1818,12 +1818,13 @@ numDecimalsIntegralValue value = do
 -- exponent. Thus, a very large exponent is an error here, and the literal
 -- becomes zero.
 limitedFloatValue :: FloatValue -> Text -> ResolveM FloatValue
-limitedFloatValue value text
-  | abs (floatExponent value) <= maxFloatExponent = pure value
-  | otherwise = do
+limitedFloatValue value text =
+  case value of
+    FloatValue _ expo base | abs expo > maxFloatExponent -> do
       sp <- currentSpan
       _ <- resolveFailure sp (IdentifierNamed text) ResolutionNamespaceTerm "the exponent of the literal is too large"
-      pure value {floatSignificand = 0, floatExponent = 0}
+      pure (FloatValue 0 0 base)
+    _ -> pure value
   where
     maxFloatExponent = 100000
 

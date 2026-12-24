@@ -55,7 +55,7 @@ library
 
   hs-source-dirs: src
   build-depends:
-    aihc-parser:{aihc-parser, generic, nfdata} ^>=10.0.0.0,
+    aihc-parser:{aihc-parser, generic, nfdata} ^>=11.0.0.0,
     base >=4.19 && <5,
     containers >=0.6 && <0.9,
     deepseq >=1.5 && <1.6,
