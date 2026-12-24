@@ -79,7 +79,7 @@ import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Marshal.Array (peekArray, withArrayLen)
 import Foreign.Ptr (Ptr, plusPtr)
 import Language.Haskell.TH.Quote (QuasiQuoter (..))
-import Language.Haskell.TH.Syntax (Bytes (..), Dec (..), DecidedStrictness, DocLoc, Exp, Extension, Fixity, Info (..), Loc (..), Module, ModuleInfo, Name, Pat, Q, Quasi (..), Role, TySynEqn (..), Type (..), mkName, nameBase, nameModule, runIO, runQ, unTypeCode)
+import Language.Haskell.TH.Syntax (Bytes (..), Dec (..), DecidedStrictness, DocLoc, Exp, Extension, Fixity, Info (..), Loc (..), Module, ModuleInfo, Name, Pat, Q, Quasi (..), Role, TySynEqn (..), Type (..), counter, mkName, nameBase, nameModule, runIO, runQ, unTypeCode)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Read (readMaybe)
 
@@ -317,10 +317,30 @@ unsupported operation =
     report True ("The compiler does not support `" ++ operation ++ "' in a splice.")
     fail "Template Haskell failure"
 
+-- | Whether the counter of 'qNewName' has the first number of the module.
+counterStarted :: IORef Bool
+counterStarted = unsafePerformIO (newIORef False)
+{-# NOINLINE counterStarted #-}
+
+-- | Set the first number of 'qNewName' from the package and the module of the
+-- splice. In GHC, the numbers of two modules are different. The package
+-- singletons-th makes the text of a top-level name from such a number. If
+-- each module started with zero, two modules could export the same name.
+startCounter :: Splice ()
+startCounter = do
+  Splice (writeIORef counterStarted True)
+  location <- qLocation
+  let step hash char = (hash * 16777619 + toInteger (ord char)) `mod` 4294967291
+      hashed = foldl step 2166136261 (loc_package location <> ":" <> loc_module location)
+  Splice (writeIORef counter (hashed * 1048576))
+
 instance Quasi Splice where
   -- The counter of the library gives each name a number that is unique in
-  -- the instance.
-  qNewName = Splice . qNewName
+  -- the instance. See 'startCounter' for the first number.
+  qNewName name = do
+    started <- Splice (readIORef counterStarted)
+    if started then pure () else startCounter
+    Splice (qNewName name)
   qReport isError message = Splice (report isError message)
   qRecover (Splice handler) (Splice body) =
     Splice $ do

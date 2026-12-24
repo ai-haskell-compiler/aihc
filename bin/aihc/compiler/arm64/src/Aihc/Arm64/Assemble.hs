@@ -48,6 +48,8 @@ data Arm64Statement
   | Arm64Align !Int
   | Arm64Global !Text
   | Arm64Label !Name
+  | -- | A symbol that the code before it runs into. See 'InnerLabel'.
+    Arm64InnerLabel !Text
   | Arm64Quad !Word64
   | -- | A little-endian value of the given byte width.
     Arm64Word !Int !Word64
@@ -350,6 +352,7 @@ applyStatement object statement =
     Arm64Align alignment -> currentSectionRole object >>= emitAlign object alignment . alignmentFill
     Arm64Global symbol -> addGlobal symbol object >> pure (Right ())
     Arm64Label symbol -> emitItem object (Label symbol)
+    Arm64InnerLabel symbol -> emitItem object (InnerLabel symbol)
     Arm64Quad value -> emitItem object (Word 8 value)
     Arm64Word width value -> emitItem object (Word width value)
     Arm64QuadSymbol symbol -> emitItem object (Apply (Fixup Absolute64 (SymbolName symbol) 0 8 0))

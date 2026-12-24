@@ -49,7 +49,7 @@ import Aihc.Grin.Gc (GcGrinProgram)
 import Aihc.Lir.Convert (integerConversionBounds)
 import Aihc.Lir.Lint (LintError)
 import Aihc.Lir.Lower (ModuleSettings, posixTarget64)
-import Aihc.Lir.RegAlloc (Registers (..))
+import Aihc.Lir.RegAlloc (RegisterTables, Registers (..), registerTables)
 import Aihc.Lir.Syntax
 import Aihc.Native.Elf (writeAmd64ElfWith)
 import Aihc.Native.Emit qualified as Emit
@@ -57,6 +57,7 @@ import Aihc.Native.Lir
 import Aihc.Native.Lir qualified as Native
 import Aihc.Native.Move (orderMoves)
 import Control.Monad (when)
+import Data.Array (Array, listArray, (!))
 import Data.Bits (shiftR)
 import Data.Bits qualified as Bits
 import Data.ByteString qualified as BS
@@ -179,11 +180,14 @@ amd64Backend =
       nbMaxFrameBytes = Nothing,
       nbCodeAlign = 4,
       nbAfterObject = [amd64Section NoExecuteStackSection],
-      nbRegistersFor = \convention function -> registersFor convention (functionScratch function),
+      nbRegistersFor = \convention function ->
+        let scratch = functionScratch function
+         in registerVariants ! (convention == CConvention, scratchDivides scratch, scratchShifts scratch),
       nbSection = amd64Section,
       nbAlign = amd64Align,
       nbGlobal = amd64Global,
       nbLabel = Amd64Label,
+      nbInnerLabel = Amd64InnerLabel,
       nbBytes = amd64Bytes,
       nbWord = \width value -> amd64Bytes (littleEndian width value),
       nbQuad = amd64Quad,
@@ -368,6 +372,19 @@ volatileRegisters scratch =
     <> [RDX | not (scratchDivides scratch)]
     <> [RAX | not (scratchDivides scratch)]
     <> [RSI, RDI]
+
+-- | The register tables of each kind of function: whether it has the C
+-- convention, and the two fields of its 'Scratch'. All functions share
+-- them.
+registerVariants :: Array (Bool, Bool, Bool) (RegisterTables Amd64Register)
+registerVariants =
+  listArray
+    (minBound, maxBound)
+    [ registerTables (registersFor convention (Scratch {scratchDivides = divides, scratchShifts = shifts}))
+    | convention <- [AihcConvention, CConvention],
+      divides <- [False, True],
+      shifts <- [False, True]
+    ]
 
 registersFor :: CallingConvention -> Scratch -> Registers Amd64Register
 registersFor convention scratch =

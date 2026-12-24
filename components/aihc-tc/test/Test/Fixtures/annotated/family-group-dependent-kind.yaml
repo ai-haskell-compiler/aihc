@@ -1,0 +1,21 @@
+extensions: [DataKinds, PolyKinds, StandaloneKindSignatures, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, StandaloneKindSignatures, TypeFamilies, NoCUSKs #-}
+  module Test where
+  data B = T | F
+  data L a = N | C a (L a)
+  data P (a :: k) = MkP
+  type Eq :: a -> L a -> B
+  type family Eq x l
+  type family Nub a (l :: L a) (p :: L a) :: L a where
+    Nub a l 'N = l
+    Nub a l ('C x xs) = Case a x xs l (Eq x l)
+  type family Case a x xs (l :: L a) t where
+    Case a x xs l 'T = Nub a l xs
+    Case a x xs l 'F = 'C x (Nub a l xs)
+  f :: P (Case a x xs l 'T) -> P (Nub a l xs)
+  f x = x
+typechecks: [true]
+status: pass
+reason: The kind of the parameter x of Case is the parameter a of Case. Each equation of the group gives this kind with its own variable a.
