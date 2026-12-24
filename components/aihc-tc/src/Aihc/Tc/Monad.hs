@@ -17,6 +17,7 @@ module Aihc.Tc.Monad
     TcState (..),
     TcTables (..),
     TcDeclarations (..),
+    RequiredTypeArgument (..),
     getTcState,
     getsTcState,
     putTcState,
@@ -907,6 +908,18 @@ data TcTables = TcTables
   }
   deriving (Show)
 
+-- | A required type argument of a function. In @f :: forall k. forall (a ::
+-- k) -> a -> Int@, the variable @a@ takes the value argument 0, and it is
+-- the type argument 1.
+data RequiredTypeArgument = RequiredTypeArgument
+  { -- | The position between the value arguments.
+    requiredArgumentPosition :: !Int,
+    -- | The position between the type arguments that a visible type
+    -- application can give.
+    requiredArgumentTypeIndex :: !Int
+  }
+  deriving (Show)
+
 -- | The facts that the module group declares, the facts that it imports,
 -- and the results that the module group collects.
 data TcDeclarations = TcDeclarations
@@ -921,6 +934,9 @@ data TcDeclarations = TcDeclarations
     -- Global keys store the package, module, and identifier selected by
     -- @aihc-resolve@.
     tcsGlobalTerms :: !(Map Entity TcBinder),
+    -- | The required type arguments of the functions of the module group.
+    -- See 'RequiredTypeArgument'.
+    tcsRequiredTypeArguments :: !(Map Entity [RequiredTypeArgument]),
     -- | Global type constructors accumulated by top-level declarations.
     tcsGlobalTyCons :: !(Map GlobalName TyConInfo),
     -- | The imported type constructors that the module group replaced in
@@ -1058,6 +1074,7 @@ initTcState =
           { tcsDiagnostics = [],
             tcsFacts = emptyFactEnv,
             tcsGlobalTerms = Map.empty,
+            tcsRequiredTypeArguments = Map.empty,
             tcsGlobalTyCons = Map.empty,
             tcsReplacedImports = Set.empty,
             tcsBootInstances = [],
