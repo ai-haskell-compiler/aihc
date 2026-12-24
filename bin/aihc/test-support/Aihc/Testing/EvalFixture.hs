@@ -367,15 +367,23 @@ compileEvalCaseWithWrappers env tc = do
       -- environment already holds aihc-prim and aihc-base.
       pure (Fc.mergePrograms (map Fc.dsProgram results), interfaceCapiWrappers localInterface)
     Left failure ->
-      Left ("resolve error: " <> intercalate ", " (map renderResolveError (failureErrors failure)))
+      Left ("resolve error: [" <> intercalate "," (map renderResolveError (failureErrors failure)) <> "]")
 
--- | A resolve error with its lines and columns.
+-- | A resolve error with the lines and columns of its span.
 renderResolveError :: Located ResolveError -> String
 renderResolveError (Located location failure) =
-  maybe "" place location <> resolveErrorMessage failure <> ": " <> T.unpack (resolveErrorName failure)
+  "ResolveError {resolveErrorSpan = "
+    <> maybe "Nothing" place location
+    <> ", resolveErrorName = "
+    <> show (resolveErrorName failure)
+    <> ", resolveErrorNamespace = "
+    <> show (resolveErrorNamespace failure)
+    <> ", resolveErrorMessage = "
+    <> show (resolveErrorMessage failure)
+    <> "}"
   where
     place (SourceLocation _ startLine startCol endLine endCol) =
-      show startLine <> ":" <> show startCol <> "-" <> show endLine <> ":" <> show endCol <> ": "
+      "Just SourceSpan " <> unwords (map show [startLine, startCol, endLine, endCol])
 
 evalTcConfig :: TcConfig
 evalTcConfig = primTcConfig primPackageId
