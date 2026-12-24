@@ -41,7 +41,7 @@ module Aihc.Cli.ModuleProvider
   )
 where
 
-import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), VisibleFacts, packageDigestsPath, readStamp, storeModuleFacts)
+import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), VisibleFacts, packageDigestsPath, readStamp, visibleFact)
 import Aihc.Cli.InterfaceReach (InterfacePartIndex)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
@@ -387,7 +387,7 @@ newModuleProvider indexOf cache locator dependencies = do
           GraphPackage {graphTypedDigests} -> graphTypedDigests name
           StorePackage directory -> do
             digests <- moduleDigests directory name
-            pure (TypedModuleDigests (storeModuleFacts (packageIdText identity) name (moduleTypeDigests digests)) True True)
+            pure (TypedModuleDigests (visibleFact (packageIdText identity) name (moduleTypeDigests digests)) True True)
       -- The type artifact of a module of a store package. The memo of the
       -- facts artifacts also holds these, by their path.
       moduleArtifact directory name = do

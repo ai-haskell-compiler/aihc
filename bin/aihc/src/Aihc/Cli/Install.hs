@@ -119,7 +119,7 @@ import Aihc.Cli.BuildStamp
     TypeDigests (..),
     VisibleFacts,
     visibleDigests,
-    storeModuleFacts,
+    visibleFact,
     PackageDigests (..),
     ResolveStamp (..),
     StampBase (..),
@@ -2689,7 +2689,7 @@ graphPackageSource package code outputRoot unitsVar =
             { -- The next build finds a store package in the store. Its
               -- modules must have the same entries in the two builds.
               typedDigestVisible = case code of
-                StoreCode _ -> storeModuleFacts (packageIdText (packageId package)) name (typeUnitDigests result)
+                StoreCode _ -> visibleFact (packageIdText (packageId package)) name (typeUnitDigests result)
                 LocalCode _ -> typeUnitVisible result,
               typedDigestSuccess = typeUnitSuccess result,
               typedDigestSettled = typeUnitSettled result
@@ -5999,8 +5999,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       -- The result of a splice can name a private value of a module below, so
       -- a unit with a splice needs all facts.
       factInputs = [("facts", (if hasSplice then typeDigestFull else typeDigestPublic) visibleTypes)]
-      visibleKey = packageIdText (packageId resolvePackage) <> ":" <> unitLabel unit
-      visibleWith own = Map.insert visibleKey own visibleBelow
+      visibleWith own = visibleFact (packageIdText (packageId resolvePackage)) (unitLabel unit) own <> visibleBelow
       inputs =
         sortOn fst $
           sourceHashes

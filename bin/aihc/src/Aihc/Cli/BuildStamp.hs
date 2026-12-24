@@ -39,7 +39,7 @@ module Aihc.Cli.BuildStamp
     ModuleDigests (..),
     TypeDigests (..),
     VisibleFacts,
-    storeModuleFacts,
+    visibleFact,
     visibleDigests,
     packageDigestsPath,
     readStamp,
@@ -56,7 +56,7 @@ module Aihc.Cli.BuildStamp
 where
 
 import Aihc.Cbor (Cbor (..), cborArray, cborText, decodeCbor, encodeCbor, expectArray, getText, (<*!>))
-import Aihc.Cli.ArtifactCache (hashChunks)
+import Aihc.Cli.ArtifactCache (hashField, hashFields)
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (filterM, forM, forM_, unless, (<$!>))
 import Crypto.Hash.SHA256 qualified as SHA256
@@ -282,19 +282,31 @@ data TypeDigests = TypeDigests
 -- The table does not have the import structure. Thus a unit below can
 -- import one more module, and a unit that sees the module already keeps its
 -- inputs.
-type VisibleFacts = Map.Map Text TypeDigests
+type VisibleFacts = Map.Map Text VisibleFact
 
--- | The entry of a module of a store package, by the package id and the
--- name. The digests cover the unit of the module and each unit below it.
-storeModuleFacts :: Text -> Text -> TypeDigests -> VisibleFacts
-storeModuleFacts package name = Map.singleton (package <> ":" <> name)
+-- | One entry of 'VisibleFacts': the name and a digest, in the form that
+-- the hash of the table reads. Each unit makes that hash for all units below
+-- it, so an entry is encoded one time only.
+data VisibleFact = VisibleFact
+  { visibleFactPublic :: BS.ByteString,
+    visibleFactFull :: BS.ByteString
+  }
+
+-- | The entry of a unit, by its package id and its label, or of a module of
+-- a store package, by its package id and its name. The digests of a store
+-- module cover its unit and each unit below it.
+visibleFact :: Text -> Text -> TypeDigests -> VisibleFacts
+visibleFact package label digests = Map.singleton key (VisibleFact (entry typeDigestPublic) (entry typeDigestFull))
+  where
+    key = package <> ":" <> label
+    entry select = hashField [TE.encodeUtf8 key, TE.encodeUtf8 (select digests)]
 
 -- | The digests of all the facts of a table. The table is a map, so the
 -- order of the imports has no effect.
 visibleDigests :: VisibleFacts -> TypeDigests
-visibleDigests facts = TypeDigests (digest typeDigestPublic) (digest typeDigestFull)
+visibleDigests facts = TypeDigests (digest visibleFactPublic) (digest visibleFactFull)
   where
-    digest select = T.pack (hashChunks (concat [[TE.encodeUtf8 name, TE.encodeUtf8 (select digests)] | (name, digests) <- Map.toAscList facts]))
+    digest select = T.pack (hashFields (map select (Map.elems facts)))
 
 -- | The digests of the interfaces of one module of an installed package.
 data ModuleDigests = ModuleDigests
