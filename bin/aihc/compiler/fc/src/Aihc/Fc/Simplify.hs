@@ -3997,6 +3997,15 @@ simplifyApp env headExpr args =
     simplifyField field =
       simplifyExpr (noOneShot env) {spLazyField = isLiftedExpr (spEnv env) field /= Just False} field
 
+-- | Apply a simplified expression to simplified arguments. Only a variable
+-- in the head goes through 'simplifyApp', which knows what the scope
+-- tells about it. A walk of any other head would simplify it again.
+applySimplified :: Simpl -> Expr -> [Arg] -> SimplM Expr
+applySimplified env expr args =
+  case collectSpine expr of
+    (ExVar {}, _) -> simplifyApp env expr args
+    (headExpr, headArgs) -> rebuildApp env headExpr (headArgs <> args)
+
 simplifyArgs :: Simpl -> [Arg] -> SimplM [Arg]
 simplifyArgs env = mapM (either (pure . Left) (fmap Right . simplifyExpr env))
 
@@ -4059,14 +4068,14 @@ rebuildCall env headExpr' args' = do
       | any (effectfulArgument env) args',
         not (isStrictBinder (spEnv env) (bindBinder bind)),
         all (either (const True) (unused (binderName (bindBinder bind)))) args' -> do
-          inner <- simplifyApp env body args'
+          inner <- applySimplified env body args'
           mkLet env bind inner
     ExCase scrutinee binder alternatives
       | any (effectfulArgument env) args',
         [alternative] <- NE.toList alternatives,
         let bound = foldMap (pure . binderName) binder <> map binderName (altBinders alternative),
         all (either (const True) (\argument -> all (`unused` argument) bound)) args' -> do
-          rhs <- simplifyApp (alternativeEnv env scrutinee binder [alternative] alternative) (altRhs alternative) args'
+          rhs <- applySimplified (alternativeEnv env scrutinee binder [alternative] alternative) (altRhs alternative) args'
           pure (mkCase (spEnv env) scrutinee binder (alternative {altRhs = rhs} NE.:| []))
     -- A case of several alternatives in the head takes a small effectful
     -- argument into each alternative. The scrutinee still goes first, and
@@ -4082,7 +4091,7 @@ rebuildCall env headExpr' args' = do
         all (either (const True) (\argument -> all (`unused` argument) bound)) args',
         (length alternatives - 1) * sum [exprSize (spEnv env) argument | Right argument <- args'] <= effectCopyLimit -> do
           let caseContext = altContext env scrutinee binder (NE.toList alternatives)
-          alternatives' <- mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> simplifyApp (alternativeEnvIn caseContext alternative) (altRhs alternative) args') alternatives
+          alternatives' <- mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> applySimplified (alternativeEnvIn caseContext alternative) (altRhs alternative) args') alternatives
           pure (mkCase (spEnv env) scrutinee binder alternatives')
     ExLet {}
       | not (null args'),
@@ -4101,7 +4110,7 @@ rebuildCall env headExpr' args' = do
     ExRec binds body
       | any (effectfulArgument env) args',
         all (either (const True) (\argument -> all ((`unused` argument) . binderName . bindBinder) binds)) args' -> do
-          inner <- simplifyApp env body args'
+          inner <- applySimplified env body args'
           pure (ExRec binds inner)
     ExRec {}
       | not (null args'),
@@ -4116,7 +4125,7 @@ rebuildCall env headExpr' args' = do
       | not (null args') ->
           if all (either (const True) (unused (binderName (bindBinder bind)))) args'
             then do
-              inner <- simplifyApp env body args'
+              inner <- applySimplified env body args'
               mkLet env bind inner
             else do
               fresh <- freshenExpr headExpr'
@@ -4127,13 +4136,13 @@ rebuildCall env headExpr' args' = do
           -- no work. The alternative binders are distinct from every name
           -- in scope, so the copies capture nothing.
           let caseContext = altContext env scrutinee binder (NE.toList alternatives)
-          alternatives' <- mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> simplifyApp (alternativeEnvIn caseContext alternative) (altRhs alternative) args') alternatives
+          alternatives' <- mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> applySimplified (alternativeEnvIn caseContext alternative) (altRhs alternative) args') alternatives
           pure (mkCase (spEnv env) scrutinee binder alternatives')
     ExRec binds body
       | not (null args') ->
           if all (either (const True) (\argument -> all ((`unused` argument) . binderName . bindBinder) binds)) args'
             then do
-              inner <- simplifyApp env body args'
+              inner <- applySimplified env body args'
               pure (ExRec binds inner)
             else do
               fresh <- freshenExpr headExpr'
@@ -4941,6 +4950,11 @@ applySimplifiedLambda env expr0 args0
             Set.notMember var (spEvaluated env) || not (isLiftedBinder (spEnv env) binder),
             Map.notMember (binderName binder) substitution ->
               go (Map.insert (binderName binder) argument substitution) body rest
+        -- A parameter that the body does not use gives it no fact.
+        (ExLam binder body, Right argument : rest)
+          | isTrivial argument,
+            unused (binderName binder) body ->
+              go substitution body rest
         _ -> Nothing
 
 -- | Whether the scope knows nothing about a local variable, except that
@@ -5642,7 +5656,7 @@ mkLet env bind body
     saturatedCalls name 1 body == 1,
     maybe True (\coercion -> castedBackUses (spEnv env) name coercion body == 1) cast = do
       startDone name
-      body' <- simplifyExpr env {spDone = Map.insert name rhs (spDone env)} body
+      body' <- walkToUse env {spDone = Map.insert name rhs (spDone env)} body
       keepDone bind body'
   -- A shared case can reduce at each use under a case on the same variable.
   -- Keep the original binding if the copies exceed the growth allowance.
@@ -5781,7 +5795,7 @@ mkLet env bind body
     -- constructors has such a chain, and its module took 10 minutes.
     moveToUse scope0 expr0 = do
       let (passed, scope, rest) = passLets scope0 [] expr0
-      rest' <- simplifyExpr scope rest
+      rest' <- walkToUse scope rest
       let passedNames = Set.fromList [binderName (bindBinder inner) | (_, inner) <- passed]
           before = useCounts passedNames rest
           after = useCounts passedNames rest'
@@ -5793,6 +5807,63 @@ mkLet env bind body
       if Set.null passedNames
         then pure rest'
         else fst <$> foldM rebuild (rest', False) passed
+    -- The walk of a simplified body that puts the right-hand side in its
+    -- one use. When the use is in the scrutinee of a case, and the new
+    -- scrutinee is a call that the scope does not know, the alternatives
+    -- get no new fact and stay as they are. The same is true for the
+    -- right-hand side of a lazy let and the body of that let.
+    --
+    -- A statement of a @do@ block moves into the scrutinee of the case
+    -- whose alternative is the rest of the block. A walk of the
+    -- alternative simplified the rest of the block again at each
+    -- statement, and the time of the block was quadratic in its length.
+    walkToUse scope expr =
+      case expr of
+        ExCase scrutinee caseBinder alternatives
+          | not (isVariable scrutinee),
+            not (candidateCall scope scrutinee),
+            not (any (mentioned . altRhs) alternatives) -> do
+              scrutinee' <- simplifyExpr (noOneShot scope) {spTailCost = scrutineeTailCost scope alternatives, spInScrutinee = True} scrutinee
+              if unknownCall scope scrutinee'
+                then pure (ExCase scrutinee' caseBinder alternatives)
+                else
+                  if isChain scrutinee'
+                    then do
+                      chain <- freshenExpr scrutinee'
+                      floatChainWith True scope chain (\scope' tailExpr -> simplifyCase scope' tailExpr caseBinder alternatives)
+                    else simplifyCase scope scrutinee' caseBinder alternatives
+        ExLet inner rest
+          | not (isVariable (bindRhs inner)),
+            isLiftedBinder (spEnv scope) (bindBinder inner),
+            not (isStrictBinder (spEnv scope) (bindBinder inner)),
+            not (mentioned rest) -> do
+              let innerName = binderName (bindBinder inner)
+              rhs' <- simplifyExpr (localFunctionEnv (rhsEnv scope innerName) inner rest) (bindRhs inner)
+              if unknownCall scope rhs' && valueArity (arityInScope scope) rhs' == 0
+                then pure (ExLet inner {bindRhs = rhs'} rest)
+                else do
+                  -- The walk of the let takes the new right-hand side as
+                  -- it is, so the right-hand side has one walk.
+                  moved <- freshLocal innerName
+                  startDone moved
+                  simplifyExpr scope {spDone = Map.insert moved rhs' (spDone scope)} (ExLet inner {bindRhs = ExVar moved} rest)
+        _ -> simplifyExpr scope expr
+    mentioned = exprMentionsAny (Set.singleton name)
+    isVariable expr =
+      case expr of
+        ExVar {} -> True
+        _ -> False
+    candidateCall scope expr =
+      case spineHead (fromMaybe expr (pushHeadCasts expr)) of
+        ExVar function -> isJust (candidateAt scope function)
+        _ -> False
+    -- A call of a variable, also through casts, that can return.
+    unknownCall scope expr = callThroughCasts False expr && not (diverges (spEnv scope) (spDiverging (spFixed scope)) expr)
+    callThroughCasts called expr =
+      case collectSpine expr of
+        (ExVar function, args) -> not (isConstructorName function) && (called || any isRight args)
+        (ExCast inner _, args) -> callThroughCasts (called || any isRight args) inner
+        _ -> False
     -- The lets that the move passes, each with the environment around
     -- it, from the last one to the first one. Then the environment of the
     -- expression after them, and that expression.
