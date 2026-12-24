@@ -1,0 +1,20 @@
+extensions: [TypeFamilies, FlexibleContexts, FlexibleInstances, MultiParamTypeClasses, QuantifiedConstraints]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, FlexibleContexts, FlexibleInstances, MultiParamTypeClasses, QuantifiedConstraints #-}
+  module Test where
+  import GHC.Types (Bool (True))
+  type family T s
+  data P s = P (T s)
+  class Q a b where
+    q :: a -> b
+  instance Q a Bool where
+    q _ = True
+  g :: (forall x. Q x (T s), T s ~ Bool) => T s -> P s
+  g = P
+  signed :: (T s ~ Bool) => P s
+  signed = sign
+    where
+      sign = g True
+status: pass
+reason: The solver rewrites the quantified wanted of g with the wanted T s0 ~ Bool. Before the fix, the dictionary function for forall x. Q x Bool stood for forall x. Q x (T s) without a cast. The FC lint failed with a type mismatch at the body of the type lambda.

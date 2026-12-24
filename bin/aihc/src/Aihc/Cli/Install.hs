@@ -109,7 +109,7 @@ import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
 import Aihc.Cli.DocArtifact (docArtifactName, encodeModuleDocs, readModuleDocs)
 import Aihc.Doc.Table (ModuleDocs, moduleDocs)
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity, hashChunks, locateTool, sourceFilesHash, toolchainIdentity)
-import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
+import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, lowerTargetFor, nativeSourceExtension, nativeSourceIsLir)
 import Aihc.Cli.BuildCache (BuildCache, CacheFile (..), CacheSettings, cacheKey, fetchStorePackage, finishBuild, lookupEntries, openBuildCache, publishEntry, recordHit, recordMiss, remoteStorePackages, restoreEntry, uploadStorePackage)
 import Aihc.Cli.BuildStamp
   ( BackendStamp (..),
@@ -1187,7 +1187,7 @@ installPlanned reporter options adjust plan = do
 -- | The compile config and the locations of an install of a plan.
 plannedConfig :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> IO (ModuleCompileConfig, InstallLocations)
 plannedConfig reporter options adjust plan = do
-  storeRoot <- maybe defaultStoreRoot pure (installStoreRoot options)
+  storeRoot <- maybe defaultStoreRoot makeAbsolute (installStoreRoot options)
   let target = installTarget options
       targetDirectory = nativeTargetStoreDirectory target
       useColor = progressColor reporter
@@ -1195,7 +1195,9 @@ plannedConfig reporter options adjust plan = do
   let verbose message = when (installVerbose options) (report (ProgressLog message))
       printTimings = if installPrintTimings options then Just (report . ProgressLog) else Nothing
   report (ProgressPlan (planProgressItems [plan]))
-  buildRoot <- maybe (pure (defaultBuildRoot (planSourcePath plan))) pure (installBuildRoot options)
+  -- The build tools run in the package root, so the paths of their outputs
+  -- are absolute. See also 'planSourcePath'.
+  buildRoot <- maybe (pure (defaultBuildRoot (planSourcePath plan))) makeAbsolute (installBuildRoot options)
   levelConfig <- newModuleCompileConfig target (storeRoot </> targetDirectory) (installLto options) (installOptimization options)
   let config =
         adjust
@@ -7864,7 +7866,7 @@ removeFileIfPresent path = do
 --
 -- A @--profile@ build gives each heap object an era word. The C sources
 -- then get the define of 'Lower.heapErasCArguments', and the Lir sources
--- get the constant of 'Lower.heapErasRuntimeUnit'. Only the runtime reads
+-- get the constant of 'Lower.runtimeLirUnit'. Only the runtime reads
 -- them. The store keeps the packages of such a build apart, because the
 -- name of the store entry has the profile: see 'profileKeyParts'.
 compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
@@ -7887,7 +7889,8 @@ compilePackageCFiles target level lto heapEras headerDirectory verbose packageRo
       lirObjects <- forM (HackageCabal.cCompileLirSources info) $ \source -> do
         exists <- doesFileExist source
         unless exists (ioError (userError ("Lir source is absent: " <> source)))
-        lirModule <- (if heapEras then Lower.heapErasRuntimeUnit else id) <$> (either (ioError . userError . Lir.renderLoadError) pure =<< Lir.loadModule source)
+        loaded <- either (ioError . userError . Lir.renderLoadError) pure =<< Lir.loadModule source
+        lirModule <- either (ioError . userError . show) pure (Lower.runtimeLirUnit (lowerTargetFor target) heapEras loaded)
         -- A unit of constants alone is there to be included by the others
         -- and has no object.
         if lirModuleDefinesCode lirModule

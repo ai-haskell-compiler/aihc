@@ -229,7 +229,7 @@ linkPrograms reporter options adjust targetsOf = do
   -- Only the POSIX hosts write the .tix file at exit.
   when (buildCoverage options && buildTarget options == Wasm32Wasip3) $
     ioError (userError "--coverage needs a POSIX target")
-  storeRoot <- maybe defaultStoreRoot pure (buildStoreRoot options)
+  storeRoot <- maybe defaultStoreRoot makeAbsolute (buildStoreRoot options)
   let target = buildTarget options
       targetDirectory = nativeTargetStoreDirectory target
       report = progressReport reporter
@@ -317,9 +317,9 @@ mainModuleTarget options config storeTargetRoot = do
   currentDirectory <- getCurrentDirectory
   hackageSource <- defaultHackageSource (planOffline (buildPlanOptions options)) (progressReport (compileProgress config) . ProgressLog)
   let target = compileTarget config
-      localBuildRoot = fromMaybe (currentDirectory </> ".aihc-target") (buildBuildRoot options)
-      buildRoot = localBuildRoot </> nativeTargetStoreDirectory target
       output = fromMaybe (dropExtension (buildInput options)) (buildOutput options)
+  localBuildRoot <- maybe (pure (currentDirectory </> ".aihc-target")) makeAbsolute (buildBuildRoot options)
+  let buildRoot = localBuildRoot </> nativeTargetStoreDirectory target
   request <- planRequestFor hackageSource (buildPlanOptions options) (cabalPlatformForTarget target) Nothing (maybe [] pure (buildWorkspace options)) (Just currentDirectory) (compileVerbose config)
   component <- mainModuleExecutable (compileProgress config) options currentDirectory buildRoot request
   pure
@@ -372,11 +372,9 @@ packageTargets kind options config storeTargetRoot = do
       -- A Hackage release builds its executables under the working
       -- directory: its source tree is the download cache, which is shared
       -- by every build that unpacks the release.
-      localBuildRoot =
-        fromMaybe
-          (if origin == PlanLocal then defaultBuildRoot root else currentDirectory </> ".aihc-target")
-          (buildBuildRoot options)
-      buildRoot = localBuildRoot </> nativeTargetStoreDirectory target
+      usualBuildRoot = if origin == PlanLocal then defaultBuildRoot root else currentDirectory </> ".aihc-target"
+  localBuildRoot <- maybe (pure usualBuildRoot) makeAbsolute (buildBuildRoot options)
+  let buildRoot = localBuildRoot </> nativeTargetStoreDirectory target
   targets <- programTargets kind config (plannedPackage planned) rootPlan origin buildRoot (buildOutput options) selection
   pure (buildLocations storeTargetRoot buildRoot, targets)
 

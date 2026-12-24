@@ -1,0 +1,20 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  import GHC.Types (Bool (True))
+  type family T s
+  data P s = P (T s)
+  class K a where
+    k :: a
+  instance K Bool where
+    k = True
+  char :: (T s ~ Bool) => T s -> P s
+  char = P
+  signed :: (T s ~ Bool) => P s
+  signed = sign
+    where
+      sign = char k
+status: pass
+reason: The local binding sign has no arguments, thus its wanteds K (T s0) and T s0 ~ Bool go to the enclosing scope. The solver rewrites the first wanted with the second one and solves K Bool. Before the fix, the dictionary of K Bool stood for K (T s) without a cast. The FC lint failed with a type mismatch at the application argument.

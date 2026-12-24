@@ -631,6 +631,9 @@ data InstallFixture = InstallFixture
     installFixtureGrin :: [(String, String)],
     installFixtureOptimization :: OptimizationLevel,
     installFixtureInput :: FilePath,
+    -- | Give the input as a relative path from the working directory, as a
+    -- user does with @aihc install .@.
+    installFixtureRelativeInput :: Bool,
     installFixtureImmutable :: Bool,
     installFixtureNoCode :: Bool,
     installFixtureReinstall :: Bool,
@@ -661,6 +664,7 @@ installFixture = D.objectWithExtraKeys $ do
         <*> D.fieldOr "expect-grin" [] (D.list (pair string string))
         <*> D.fieldOr "optimization" O0 (D.int >=> parseOptimization)
         <*> D.fieldOr "input" "." string
+        <*> D.fieldOr "relative-input" False D.bool
         <*> D.fieldOr "immutable" False D.bool
         <*> D.fieldOr "no-code" True D.bool
         <*> D.fieldOr "check-reinstall" False D.bool
@@ -710,8 +714,9 @@ testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name = d
         | otherwise = getPrimStore
   withSandbox getStore ("aihc-" <> name) $ \sandbox -> do
     store <- sandboxStore sandbox "store"
-    let input = if installFixtureInput fixture == "." then directory else directory </> installFixtureInput fixture
-        options =
+    let absoluteInput = if installFixtureInput fixture == "." then directory else directory </> installFixtureInput fixture
+    input <- if installFixtureRelativeInput fixture then relativeToCurrentDirectory absoluteInput else pure absoluteInput
+    let options =
           (InstallOptions input (Just store) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False True False False False Nothing buildHostTarget Nothing defaultPlanOptions)
             { installImmutable = installFixtureImmutable fixture,
               installOptimization = installFixtureOptimization fixture,
@@ -2628,12 +2633,18 @@ hostToolchain = do
 
 -- | Write a shell script @clang@ in a directory. The script runs the C
 -- compiler with the extra arguments first.
+--
+-- A @cp@ process makes the script. If this process wrote the script, a child
+-- process of a concurrent test could inherit the open file. The start of the
+-- script then fails with "Text file busy".
 writeCompilerWrapper :: FilePath -> FilePath -> [String] -> IO FilePath
 writeCompilerWrapper directory compiler extraArguments = do
   createDirectoryIfMissing True directory
   let wrapper = directory </> "clang"
-  writeFile wrapper (unlines ["#!/bin/sh", unwords (["exec", "'" <> compiler <> "'"] <> extraArguments <> ["\"$@\""])])
-  setPermissions wrapper (setOwnerWritable True (setOwnerExecutable True (setOwnerReadable True emptyPermissions)))
+      source = directory </> "clang.sh"
+  writeFile source (unlines ["#!/bin/sh", unwords (["exec", "'" <> compiler <> "'"] <> extraArguments <> ["\"$@\""])])
+  setPermissions source (setOwnerWritable True (setOwnerExecutable True (setOwnerReadable True emptyPermissions)))
+  _ <- readProcess "cp" [source, wrapper] ""
   pure wrapper
 
 -- | The signature of the GET example of the AWS Signature Version 4
@@ -3999,7 +4010,7 @@ test_buildWeakPointers getStore = do
           assertEqual "weak-pointers exit status" ExitSuccess status
           assertEqual
             "weak-pointers stdout"
-            "young\ndead\nfinalizer key 2\ninner dead\nalive\n5\n4\nalive\nold\ndead\n8\ndead\n"
+            "young\ndead\nfinalizer key 2\ninner dead\nalive\n5\n4\nalive\nold\ndead\n8\ndead\nforeign second\nforeign first\n9\nmalloc 9\nforeign second\nforeign first\nmalloc 9\nkilled\nafter the kill\n"
             stdout
 
 -- | A build compiles a store package in a staging directory, and the

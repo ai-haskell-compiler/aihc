@@ -26,7 +26,8 @@ module Aihc.Lir.Lower
     ModuleSettings (..),
     defaultModuleSettings,
     heapErasCArguments,
-    heapErasRuntimeUnit,
+    runtimeLirUnit,
+    runtimeShapeItems,
     LowerTarget (..),
     HostKind (..),
     UnitKind (..),
@@ -82,6 +83,7 @@ import Aihc.Grin.Primitive (uncheckedByteArrayPrimitive, uncheckedByteArrayWords
 import Aihc.Grin.Srt
 import Aihc.Grin.Syntax
 import Aihc.Lir.Inline (mergeTailCallees)
+import Aihc.Lir.Resolve (mergeDeclarations, renderLoadError)
 import Aihc.Lir.Simplify (eliminateRedundantBlockParameters, simplifyFunction)
 import Aihc.Lir.Syntax
 import Aihc.Native
@@ -103,7 +105,7 @@ import Control.Monad (foldM, forM, forM_, mfilter, unless, void, when, zipWithM)
 import Control.Monad.ST (ST)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, modify', put, runStateT)
-import Data.Bits (shiftR, xor, (.&.))
+import Data.Bits (bit, shiftR, xor, (.&.))
 import Data.ByteString qualified as BS
 import Data.Char (isDigit, ord)
 import Data.Foldable (for_)
@@ -335,12 +337,12 @@ consumeActions env output = consume Set.empty
       action : rest -> case runStateT action state of
         Left err -> pure (Left err)
         Right ((), next) -> do
-          mapM_ (output (stateCallSignatures next)) (reverse (stateItemsRev next))
+          mapM_ (output (unitCallSignatures (stateUnit next))) (reverse (stateItemsRev next))
           consume done next {stateItemsRev = []} rest
       [] ->
-        let pending = stateHelpers state `Set.difference` done
+        let pending = unitHelpers (stateUnit state) `Set.difference` done
          in if Set.null pending
-              then mapM_ (output (stateCallSignatures state)) (externItems state) >> pure (Right state)
+              then mapM_ (output (unitCallSignatures (stateUnit state))) (externItems (stateUnit state)) >> pure (Right state)
               else consume (done <> pending) state (map (generateHelper env) (Set.toAscList pending))
 
 -- | The static reference tables that the code of one part names. See
@@ -380,9 +382,9 @@ lowerModulePartsTo target settings gcProgram =
     env = lowerEnvironment options gcProgram
     actions = unitActions env (gcGrinProgram gcProgram)
     initial = initialLowerState options env gcProgram
-    runPart part output = fmap (LowerPartUses . stateSrtUses) <$> consumeActions env output initial part
+    runPart part output = fmap (LowerPartUses . unitSrtUses . stateUnit) <$> consumeActions env output initial part
     runTables uses output =
-      fmap (const ()) <$> consumeActions env output initial {stateSrtUses = Set.unions [names | LowerPartUses names <- uses]} [unitTables actions]
+      fmap (const ()) <$> consumeActions env output initial {stateUnit = (stateUnit initial) {unitSrtUses = Set.unions [names | LowerPartUses names <- uses]}} [unitTables actions]
 
 -- | The number of parts for the function groups of a module: one part for
 -- each 'minimumPartSize' of GRIN code, and not more than 'maximumParts'.
@@ -567,22 +569,23 @@ data Helper
   | HelperApplySlot
   | -- | Collect for a reservation of a function whose code before the
     -- reservation has no effect, then enter that function again with its
-    -- relocated arguments. Each argument says whether it is a root. See
-    -- 'Replay'.
-    HelperCollectReplay ![(Type, Bool)]
+    -- relocated arguments. The arguments have the types of
+    -- 'helperShape'. The replay info table that it takes says which
+    -- arguments are roots. See 'Replay'.
+    HelperCollectReplay ![Type]
   | -- | Enter a function with the arguments in the replay slots of the
     -- capability. The collection helper goes there after a collection. The
     -- runtime Lir unit goes there from the entry of a replay closure: the
     -- state of a function that a context switch or an asynchronous
     -- exception interrupted at its replay reservation. See 'Replay'.
-    HelperReplayEntry ![(Type, Bool)]
+    HelperReplayEntry ![Type]
   | -- | The entry of each replay closure. It puts the code and the
     -- arguments of the closure into the replay slots.
     HelperReplayClosure
   | -- | The slow branch of a WHNF test that pushes the frame of a
     -- continuation and evaluates the value. It takes the value, the info
     -- table of the frame, and the fields of the frame, which have these
-    -- types. See 'compileForce'.
+    -- types of 'helperShape'. See 'compileForce'.
     HelperForce !GrinEvalUpdate ![Type]
   deriving (Eq, Ord, Show)
 
@@ -600,13 +603,15 @@ helperSymbol helper =
     HelperApplyFrame groups -> "aihc_lir_apply_frame_" <> groupsName groups
     HelperContinueSlot -> "aihc_lir_continue_slot"
     HelperApplySlot -> "aihc_lir_apply_slot"
-    HelperCollectReplay shape -> "aihc_lir_collect_replay_" <> replayShapeName shape
-    HelperReplayEntry shape -> "aihc_lir_replay_entry_" <> replayShapeName shape
+    HelperCollectReplay shape -> "aihc_lir_collect_replay_" <> wordsName shape
+    HelperReplayEntry shape -> "aihc_lir_replay_entry_" <> wordsName shape
     HelperReplayClosure -> "aihc_lir_replay_enter"
     HelperForce update shape ->
       "aihc_lir_force_"
         <> (case update of EvalUpdate -> ""; EvalSingleEntry -> "single_")
-        <> replayShapeName [(ty, True) | ty <- shape]
+        <> wordsName shape
+  where
+    wordsName shape = replayShapeName [(ty, True) | ty <- shape]
 
 shapeName :: [Type] -> Text
 shapeName = T.pack . map letter
@@ -674,49 +679,12 @@ data OpenBlock = OpenBlock
     openCold :: !Bool
   }
 
+-- | The state of the lowering. The code of a function changes the fields of
+-- this record for each value, each instruction, and each block. Each change
+-- copies the record, so the fields that change rarely are in 'UnitState'.
 data LowerState = LowerState
-  { stateNext :: !Int,
-    stateTarget :: !LowerTarget,
-    -- | See 'lowerProfileAllocations'.
-    stateProfileAllocations :: !Bool,
-    -- | See 'lowerProfileCostCentres'.
-    stateProfileCostCentres :: !Bool,
-    -- | See 'lowerHeapEras'.
-    stateHeapEras :: !Bool,
-    -- | See 'lowerSimplify'.
-    stateSimplify :: !Bool,
-    -- | The descriptor of each cost centre so far, by the name of the
-    -- function that the cost centre names.
-    stateCostCentres :: !(Map FunctionName Symbol),
-    -- | See 'lowerInfoTableMap'.
-    stateInfoTableMap :: !Bool,
-    -- | Each info table of the unit so far with its source, latest first.
-    -- See 'lowerInfoSources'.
-    stateInfoSources :: ![(Symbol, InfoSource)],
-    -- | The allocation counter of each info table so far: its index and
-    -- the name the profile shows.
-    stateProfileSites :: !(Map Symbol (Int, Text)),
-    -- | The ticky counter of each function so far: its index in the row.
-    -- See 'countTickyEntry'.
-    stateTickyFunctions :: !(Map FunctionName Int),
-    -- | The number of places in the function so far that count an edge.
-    -- See 'countFuzzEdge'.
-    stateFuzzPlaces :: !Int,
-    -- | The coverage modules of the unit so far, by the name of the
-    -- module: the number of their table, their hash, and their number of
-    -- boxes. See 'countCoverageTick'.
-    stateCoverageModules :: !(Map BS.ByteString (Int, Integer, Integer)),
-    stateExterns :: !(Map Symbol Signature),
-    stateExternData :: !(Set Symbol),
-    stateHelpers :: !(Set Helper),
-    -- | The pointer-bitmap array emitted for each distinct bitmap so far.
-    stateBitmaps :: !(Map BS.ByteString Symbol),
-    stateDefined :: !(Set Symbol),
-    stateSignatures :: !(Map Symbol Signature),
-    -- | The signatures and the externs in one map, with the signatures
-    -- first. The consumer of each item reads the conventions of the calls
-    -- from it, so it is kept up to date instead of made for each item.
-    stateCallSignatures :: !(Map Symbol Signature),
+  { stateUnit :: !UnitState,
+    stateNext :: !Int,
     -- | Items of the current conversion action. The consumer drains this list.
     stateItemsRev :: ![Item],
     stateBlocksRev :: ![Block],
@@ -733,10 +701,55 @@ data LowerState = LowerState
     stateStackWanted :: !Int,
     -- | The bytes above the stack pointer that a check found in the stack
     -- chunk. A push of a frame that fits needs no check of its own.
-    stateStackRoom :: !Integer,
+    stateStackRoom :: !Integer
+  }
+
+-- | The settings of the unit and the tables that its items fill.
+data UnitState = UnitState
+  { unitTarget :: !LowerTarget,
+    -- | See 'lowerProfileAllocations'.
+    unitProfileAllocations :: !Bool,
+    -- | See 'lowerProfileCostCentres'.
+    unitProfileCostCentres :: !Bool,
+    -- | See 'lowerHeapEras'.
+    unitHeapEras :: !Bool,
+    -- | See 'lowerSimplify'.
+    unitSimplify :: !Bool,
+    -- | The descriptor of each cost centre so far, by the name of the
+    -- function that the cost centre names.
+    unitCostCentres :: !(Map FunctionName Symbol),
+    -- | See 'lowerInfoTableMap'.
+    unitInfoTableMap :: !Bool,
+    -- | Each info table of the unit so far with its source, latest first.
+    -- See 'lowerInfoSources'.
+    unitInfoSources :: ![(Symbol, InfoSource)],
+    -- | The allocation counter of each info table so far: its index and
+    -- the name the profile shows.
+    unitProfileSites :: !(Map Symbol (Int, Text)),
+    -- | The ticky counter of each function so far: its index in the row.
+    -- See 'countTickyEntry'.
+    unitTickyFunctions :: !(Map FunctionName Int),
+    -- | The number of places in the function so far that count an edge.
+    -- See 'countFuzzEdge'.
+    unitFuzzPlaces :: !Int,
+    -- | The coverage modules of the unit so far, by the name of the
+    -- module: the number of their table, their hash, and their number of
+    -- boxes. See 'countCoverageTick'.
+    unitCoverageModules :: !(Map BS.ByteString (Int, Integer, Integer)),
+    unitExterns :: !(Map Symbol Signature),
+    unitExternData :: !(Set Symbol),
+    unitHelpers :: !(Set Helper),
+    -- | The pointer-bitmap array emitted for each distinct bitmap so far.
+    unitBitmaps :: !(Map BS.ByteString Symbol),
+    unitDefined :: !(Set Symbol),
+    unitSignatures :: !(Map Symbol Signature),
+    -- | The signatures and the externs in one map, with the signatures
+    -- first. The consumer of each item reads the conventions of the calls
+    -- from it, so it is kept up to date instead of made for each item.
+    unitCallSignatures :: !(Map Symbol Signature),
     -- | The static reference tables that a function of the unit passes to
     -- the runtime. See 'lowerStaticReferenceTables'.
-    stateSrtUses :: !(Set Symbol)
+    unitSrtUses :: !(Set Symbol)
   }
 
 -- | The entry of the function under construction and its arguments. While
@@ -815,34 +828,38 @@ runLower :: LowerOptions -> GcGrinProgram -> (LowerUnit -> LowerM value) -> Eith
 runLower options gcProgram action = do
   let env = lowerEnvironment options gcProgram
   (value, final) <- runStateT (action (LowerUnit env (gcGrinProgram gcProgram)) <* generateHelpers env Set.empty) (initialLowerState options env gcProgram)
-  pure (value, externItems final <> reverse (stateItemsRev final))
+  pure (value, externItems (stateUnit final) <> reverse (stateItemsRev final))
 
 -- | The state before the first action. The symbols of the functions and
 -- the externs come from the environment, which rendered each one once.
 initialLowerState :: LowerOptions -> LowerEnv -> GcGrinProgram -> LowerState
 initialLowerState options env gcProgram =
   LowerState
-    { stateNext = 0,
-      stateTarget = lowerTarget options,
-      stateProfileAllocations = lowerProfileAllocations options,
-      stateProfileCostCentres = lowerProfileCostCentres options,
-      stateHeapEras = lowerHeapEras options,
-      stateSimplify = lowerSimplify options,
-      stateCostCentres = Map.empty,
-      stateInfoTableMap = lowerInfoTableMap options,
-      stateInfoSources = [],
-      stateProfileSites = Map.empty,
-      stateTickyFunctions = Map.empty,
-      stateFuzzPlaces = 0,
-      stateCoverageModules = Map.empty,
-      -- An extern function of the program is an entry of another unit.
-      stateExterns = externs,
-      stateExternData = Set.empty,
-      stateHelpers = Set.empty,
-      stateBitmaps = Map.empty,
-      stateDefined = Set.empty,
-      stateSignatures = signatures,
-      stateCallSignatures = Map.union signatures externs,
+    { stateUnit =
+        UnitState
+          { unitTarget = lowerTarget options,
+            unitProfileAllocations = lowerProfileAllocations options,
+            unitProfileCostCentres = lowerProfileCostCentres options,
+            unitHeapEras = lowerHeapEras options,
+            unitSimplify = lowerSimplify options,
+            unitCostCentres = Map.empty,
+            unitInfoTableMap = lowerInfoTableMap options,
+            unitInfoSources = [],
+            unitProfileSites = Map.empty,
+            unitTickyFunctions = Map.empty,
+            unitFuzzPlaces = 0,
+            unitCoverageModules = Map.empty,
+            -- An extern function of the program is an entry of another unit.
+            unitExterns = externs,
+            unitExternData = Set.empty,
+            unitHelpers = Set.empty,
+            unitBitmaps = Map.empty,
+            unitDefined = Set.empty,
+            unitSignatures = signatures,
+            unitCallSignatures = Map.union signatures externs,
+            unitSrtUses = Set.empty
+          },
+      stateNext = 0,
       stateItemsRev = [],
       stateBlocksRev = [],
       stateOpen = Nothing,
@@ -850,8 +867,7 @@ initialLowerState options env gcProgram =
       stateSafepoint = Nothing,
       stateReplay = Nothing,
       stateStackWanted = 0,
-      stateStackRoom = 0,
-      stateSrtUses = Set.empty
+      stateStackRoom = 0
     }
   where
     externs =
@@ -866,10 +882,10 @@ initialLowerState options env gcProgram =
 envSymbol :: LowerEnv -> FunctionName -> Symbol
 envSymbol env name = Map.findWithDefault (functionSymbol name) name (envFunctionSymbols env)
 
-externItems :: LowerState -> [Item]
-externItems state =
-  [ItemExternFunction (ExternFunction symbol signature) | (symbol, signature) <- Map.toAscList (stateExterns state), symbol `Set.notMember` stateDefined state]
-    <> [ItemExternData symbol | symbol <- Set.toAscList (stateExternData state), symbol `Set.notMember` stateDefined state]
+externItems :: UnitState -> [Item]
+externItems unit =
+  [ItemExternFunction (ExternFunction symbol signature) | (symbol, signature) <- Map.toAscList (unitExterns unit), symbol `Set.notMember` unitDefined unit]
+    <> [ItemExternData symbol | symbol <- Set.toAscList (unitExternData unit), symbol `Set.notMember` unitDefined unit]
 
 lowerEnvironment :: LowerOptions -> GcGrinProgram -> LowerEnv
 lowerEnvironment options gcProgram =
@@ -1141,17 +1157,25 @@ globalSymbol = Symbol . renderLinkedGlobalSymbol
 
 -- State helpers
 
+getsUnit :: (UnitState -> value) -> LowerM value
+getsUnit field = gets (field . stateUnit)
+
+modifyUnit :: (UnitState -> UnitState) -> LowerM ()
+modifyUnit change = modify' (\state -> state {stateUnit = change (stateUnit state)})
+
 fresh :: Text -> LowerM Var
-fresh base = do
-  state <- get
-  put state {stateNext = stateNext state + 1}
-  pure (Var (numberedName base (stateNext state)))
+fresh base = Var <$> freshName base
 
 freshLabel :: Text -> LowerM Label
-freshLabel base = do
+freshLabel base = Label <$> freshName base
+
+-- | The name is evaluated here, because a thunk of the name would keep the
+-- old state alive.
+freshName :: Text -> LowerM Text
+freshName base = do
   state <- get
   put state {stateNext = stateNext state + 1}
-  pure (Label (numberedName base (stateNext state)))
+  pure $! numberedName base (stateNext state)
 
 -- | A base name, an underscore, and a number in decimal. The lowering makes
 -- a name for each value and each label, so the name goes into one buffer of
@@ -1185,33 +1209,33 @@ decimalWidth = go 1
 
 requireExtern :: Symbol -> [Type] -> [Type] -> LowerM ()
 requireExtern symbol parameters results =
-  modify' $ \state ->
+  modifyUnit $ \unit ->
     let signature = Signature parameters results CConvention
-     in state
-          { stateExterns = Map.insertWith (\_ old -> old) symbol signature (stateExterns state),
-            stateCallSignatures = Map.insertWith (\_ old -> old) symbol signature (stateCallSignatures state)
+     in unit
+          { unitExterns = Map.insertWith (\_ old -> old) symbol signature (unitExterns unit),
+            unitCallSignatures = Map.insertWith (\_ old -> old) symbol signature (unitCallSignatures unit)
           }
 
 requireExternData :: Symbol -> LowerM ()
-requireExternData symbol = modify' $ \state -> state {stateExternData = Set.insert symbol (stateExternData state)}
+requireExternData symbol = modifyUnit $ \unit -> unit {unitExternData = Set.insert symbol (unitExternData unit)}
 
 requireHelper :: Helper -> LowerM Symbol
 requireHelper helper = do
   let symbol = helperSymbol helper
   case sharedHelperSignature helper of
     Just signature ->
-      modify' $ \state ->
-        state
-          { stateExterns = Map.insert symbol signature (stateExterns state),
+      modifyUnit $ \unit ->
+        unit
+          { unitExterns = Map.insert symbol signature (unitExterns unit),
             -- A signature of the unit comes before an extern.
-            stateCallSignatures = if Map.member symbol (stateSignatures state) then stateCallSignatures state else Map.insert symbol signature (stateCallSignatures state)
+            unitCallSignatures = if Map.member symbol (unitSignatures unit) then unitCallSignatures unit else Map.insert symbol signature (unitCallSignatures unit)
           }
     Nothing ->
-      modify' $ \state ->
-        state
-          { stateHelpers = Set.insert helper (stateHelpers state),
-            stateSignatures = Map.insert symbol (helperSignature helper) (stateSignatures state),
-            stateCallSignatures = Map.insert symbol (helperSignature helper) (stateCallSignatures state)
+      modifyUnit $ \unit ->
+        unit
+          { unitHelpers = Set.insert helper (unitHelpers unit),
+            unitSignatures = Map.insert symbol (helperSignature helper) (unitSignatures unit),
+            unitCallSignatures = Map.insert symbol (helperSignature helper) (unitCallSignatures unit)
           }
   pure symbol
 
@@ -1234,8 +1258,8 @@ helperSignature helper = case helper of
   HelperApplySlot -> running [Ptr, Ptr, I64]
   -- The arguments of the function come first, so they can stay where the
   -- function received them. The code of the function, its static reference
-  -- table, and the words follow them.
-  HelperCollectReplay shape -> running (map fst shape <> [Code, Ptr, I64])
+  -- table, the words, and the replay info table follow them.
+  HelperCollectReplay shape -> running (shape <> [Code, Ptr, I64, Ptr])
   HelperReplayEntry _ -> running []
   HelperReplayClosure -> running [Ptr, Ptr]
   HelperForce _ shape -> running (Ptr : Ptr : shape)
@@ -1253,27 +1277,64 @@ sharedHelperSignature helper =
     HelperApply [shape] | commonApply shape -> Just (helperSignature helper)
     HelperApply _ -> Nothing
     HelperApplyFrame _ -> Nothing
-    HelperCollectReplay _ -> Nothing
-    HelperReplayEntry _ -> Nothing
-    HelperForce _ _ -> Nothing
+    HelperCollectReplay _ -> shaped
+    HelperReplayEntry _ -> shaped
+    HelperForce _ _ -> shaped
     _ -> Just (helperSignature helper)
   where
     common shape = shape `elem` [[], [Ptr], [I64]]
     commonApply shape = shape `elem` [[], [(Ptr, True)], [(I64, False)]]
+    shaped
+      | helper `Set.member` runtimeShapeHelpers = Just (helperSignature helper)
+      | otherwise = Nothing
+
+-- | The helpers that push a frame or replay a function with a usual number
+-- of words. The runtime unit has the only copy of each of them, and
+-- 'runtimeLirUnit' makes the code. Each word has the type 'Ptr'. A helper of
+-- another shape stays in the module that uses it, one copy in each part. A
+-- target with 64-bit pointers needs the local copies only above the limit,
+-- because 'helperShape' gives each word the type 'Ptr' there.
+runtimeShapeHelpers :: Set Helper
+runtimeShapeHelpers =
+  Set.fromList [make (replicate count Ptr) | count <- [0 .. runtimeShapeLimit], make <- [HelperForce EvalUpdate, HelperCollectReplay, HelperReplayEntry]]
+
+-- | The most words of a helper that the runtime unit has. In the @aihc@
+-- program at @-O1@, 97% of the code of these helpers is within this limit.
+runtimeShapeLimit :: Int
+runtimeShapeLimit = 48
+
+-- | The types that a helper of 'runtimeShapeHelpers' uses for values of the
+-- given types. A pointer and an integer of 64 bits use the same registers and
+-- the same slots on a target with 64-bit pointers. Thus one helper serves
+-- each mix of them, and the callers convert the integers. See 'helperWord'.
+-- WebAssembly checks the types of a call and has pointers of 32 bits, so
+-- the types stay as they are there. Only the shapes without an integer then
+-- use the copy of the runtime unit.
+helperShape :: LowerTarget -> [Type] -> [Type]
+helperShape target
+  | lowerWordSize target == 8 = map (\ty -> if ty == I64 then Ptr else ty)
+  | otherwise = id
+
+-- | A value as an argument of a helper with a 'helperShape'.
+helperWord :: LowerTarget -> Typed -> LowerM Operand
+helperWord target value
+  | typedType value == I64, helperShape target [I64] == [Ptr] = typedOperand <$> emitValue "word" Ptr (PtrFromInt (typedOperand value))
+  | otherwise = pure (typedOperand value)
 
 emitItem :: Item -> LowerM ()
 emitItem item = do
   state <- get
-  let next = case item of
+  let unit = stateUnit state
+      next = case item of
         ItemFunction function ->
-          state
-            { stateDefined = Set.insert (functionName function) (stateDefined state),
-              stateSignatures = Map.insert (functionName function) (functionSignature function) (stateSignatures state),
-              stateCallSignatures = Map.insert (functionName function) (functionSignature function) (stateCallSignatures state)
+          unit
+            { unitDefined = Set.insert (functionName function) (unitDefined unit),
+              unitSignatures = Map.insert (functionName function) (functionSignature function) (unitSignatures unit),
+              unitCallSignatures = Map.insert (functionName function) (functionSignature function) (unitCallSignatures unit)
             }
-        ItemData value -> state {stateDefined = Set.insert (dataName value) (stateDefined state)}
-        _ -> state
-  put next {stateItemsRev = item : stateItemsRev state}
+        ItemData value -> unit {unitDefined = Set.insert (dataName value) (unitDefined unit)}
+        _ -> unit
+  put state {stateUnit = next, stateItemsRev = item : stateItemsRev state}
 
 beginBlock :: Label -> [(Var, Type)] -> LowerM ()
 beginBlock = beginBlockWith False
@@ -1318,7 +1379,7 @@ terminate terminator = do
 -- | Collect the blocks emitted since the last function into a function item.
 finishFunction :: Symbol -> Linkage -> [(Var, Type)] -> [Type] -> CallingConvention -> LowerM ()
 finishFunction symbol linkage parameters results convention = do
-  simplify <- gets stateSimplify
+  simplify <- getsUnit unitSimplify
   finishFunctionWith (if simplify then simplifyFunction else id) symbol linkage parameters results convention
 
 -- | 'finishFunction' with the given passes.
@@ -1343,7 +1404,7 @@ finishFunctionWith passes symbol linkage parameters results convention = do
 -- Target layout
 
 targetM :: LowerM LowerTarget
-targetM = stateTarget <$> get
+targetM = getsUnit unitTarget
 
 -- | The integer type with the width of a capability word.
 wordType :: LowerTarget -> Type
@@ -1853,7 +1914,7 @@ data UnitActions = UnitActions
 unitActions :: LowerEnv -> GrinProgram -> UnitActions
 unitActions env program@(GrinProgram _ _ _ _ functions _ _ _) =
   UnitActions
-    { unitChecks = [mapM_ validateRuntimeRep (programRuntimeReps program), mapM_ validateSlotRep (programSlotReps program)],
+    { unitChecks = [mapM_ failWith (programRepError program)],
       unitGroups =
         [ (sum (map (grinExprSizeOf . grinFunctionBody) (function : members function <> copies)), lowerFunctionGroup env function (members function) copies)
         | function <- functions,
@@ -2080,20 +2141,21 @@ lowerFunctionGroupItems env root members copies = do
         <> getConst (forTerminatorOperands (\value -> Const [value]) (blockTerminator block))
 
 -- | Aggregate representations describe results, never individual slots.
-validateSlotRep :: GrinRep -> LowerM ()
-validateSlotRep representation =
+-- | A slot holds one scalar.
+slotRepError :: GrinRep -> Maybe LowerError
+slotRepError representation =
   case representation of
-    SumRep {} -> failWith (LowerUnsupportedRuntimeRep representation)
-    TupleRep {} -> failWith (LowerUnsupportedRuntimeRep representation)
-    _ -> validateRuntimeRep representation
+    SumRep {} -> Just (LowerUnsupportedRuntimeRep representation)
+    TupleRep {} -> Just (LowerUnsupportedRuntimeRep representation)
+    _ -> runtimeRepError representation
 
-validateRuntimeRep :: GrinRep -> LowerM ()
-validateRuntimeRep runtimeRep =
+runtimeRepError :: GrinRep -> Maybe LowerError
+runtimeRepError runtimeRep =
   case runtimeRep of
-    VecRep {} -> failWith (LowerUnsupportedRuntimeRep runtimeRep)
-    TupleRep reps -> mapM_ validateRuntimeRep reps
-    SumRep reps -> mapM_ validateRuntimeRep reps
-    _ -> pure ()
+    VecRep {} -> Just (LowerUnsupportedRuntimeRep runtimeRep)
+    TupleRep reps -> firstError runtimeRepError reps
+    SumRep reps -> firstError runtimeRepError reps
+    _ -> Nothing
 
 -- | The pointer bitmap one info table describes.
 infoBitmap :: RuntimeInfo -> BS.ByteString
@@ -2112,12 +2174,12 @@ internBitmap :: BS.ByteString -> LowerM (Maybe Symbol)
 internBitmap bytes
   | BS.null bytes = pure Nothing
   | otherwise = do
-      known <- gets stateBitmaps
+      known <- getsUnit unitBitmaps
       case Map.lookup bytes known of
         Just symbol -> pure (Just symbol)
         Nothing -> do
           let symbol = Symbol ("aihc_lir_bitmap_" <> T.pack (show (Map.size known)))
-          modify' (\state -> state {stateBitmaps = Map.insert bytes symbol (stateBitmaps state)})
+          modifyUnit (\unit -> unit {unitBitmaps = Map.insert bytes symbol (unitBitmaps unit)})
           emitItem (ItemData (DataItem symbol Internal False 1 [DataBytes bytes]))
           pure (Just symbol)
 
@@ -2137,11 +2199,11 @@ lowerInfo info = do
     failWith (LowerUnsupportedValue ("an info table with a next stage that its kind does not allow: " <> unSymbol (infoSymbol info)))
   bitmap <- internBitmap (infoBitmap info)
   entry <- traverse (enterFunction (infoSymbol info)) (infoEnter info)
-  mapping <- gets stateInfoTableMap
+  mapping <- getsUnit unitInfoTableMap
   forM_ (infoSource info) $ \source ->
     when mapping $
-      modify' (\state -> state {stateInfoSources = (infoSymbol info, source) : stateInfoSources state})
-  profiling <- gets stateProfileCostCentres
+      modifyUnit (\unit -> unit {unitInfoSources = (infoSymbol info, source) : unitInfoSources unit})
+  profiling <- getsUnit unitProfileCostCentres
   costCentre <- case infoCostCentre info of
     Just name | profiling, not hasNext -> Just <$> costCentreSymbol name
     _ -> pure Nothing
@@ -2324,7 +2386,7 @@ addrLiteralSymbol env bytes =
 useSrt :: FunctionCtx -> LowerM Operand
 useSrt ctx = do
   case ctxSrt ctx of
-    OperandLiteral (LitSymbol symbol) -> modify' (\state -> state {stateSrtUses = Set.insert symbol (stateSrtUses state)})
+    OperandLiteral (LitSymbol symbol) -> modifyUnit (\unit -> unit {unitSrtUses = Set.insert symbol (unitSrtUses unit)})
     _ -> pure ()
   pure (ctxSrt ctx)
 
@@ -2336,7 +2398,7 @@ useSrt ctx = do
 lowerStaticReferenceTables :: LowerEnv -> LowerM ()
 lowerStaticReferenceTables env = do
   target <- targetM
-  uses <- gets stateSrtUses
+  uses <- getsUnit unitSrtUses
   let tables = staticReferenceTables (envStaticReferences env)
       symbolTables = Map.fromList [(symbol, table) | (name, table) <- Map.toList tables, Just symbol <- [Map.lookup name (envSrtSymbols env)]]
       tableChildren table = [child | name' <- srtChildren table, Just child <- [Map.lookup name' (envSrtSymbols env)]]
@@ -2457,7 +2519,7 @@ lowerFunction env function = do
   -- entry block, so it comes after them.
   when (lowerTicky (envOptions env) && lowerUnitKind (envOptions env) == LibraryUnit) $
     countTickyEntry (grinFunctionName function)
-  modify' (\state -> state {stateFuzzPlaces = 0})
+  modifyUnit (\unit -> unit {unitFuzzPlaces = 0})
   countFuzzEdge env (grinFunctionName function)
   let ctx = FunctionCtx {ctxEnv = env, ctxFunctionName = grinFunctionName function, ctxSrt = srt, ctxRoots = roots, ctxCodeSlot = codeSlot, ctxCompactResult = compactResult, ctxForeignFrame = foreignFrame}
       valueEnv = Map.fromList [(var, Typed (OperandVar lirVar) ty) | (var, lirVar, ty) <- parameters]
@@ -2531,12 +2593,12 @@ costCentreFunction continuations name
 -- the symbol, and 'lowerCostCentres' emits the data at the end of the unit.
 costCentreSymbol :: FunctionName -> LowerM Symbol
 costCentreSymbol name = do
-  known <- gets stateCostCentres
+  known <- getsUnit unitCostCentres
   case Map.lookup name known of
     Just symbol -> pure symbol
     Nothing -> do
       let symbol = Symbol ("aihc_cost_centre_" <> T.pack (show (Map.size known)))
-      modify' (\state -> state {stateCostCentres = Map.insert name symbol known})
+      modifyUnit (\unit -> unit {unitCostCentres = Map.insert name symbol known})
       pure symbol
 
 -- | The value in the first word of each cost-centre descriptor. The
@@ -2551,7 +2613,7 @@ costCentreMagic = 0x6169686363637631
 -- @AihcCostCentre@ in the runtime.
 lowerCostCentres :: LowerM ()
 lowerCostCentres = do
-  centres <- gets (List.sortOn snd . Map.toList . stateCostCentres)
+  centres <- getsUnit (List.sortOn snd . Map.toList . unitCostCentres)
   let (scopes, bases) = unzip [functionNameParts name | (name, _) <- centres]
       texts = Map.fromList (zip (List.nub (concat [[moduleName, packageName] | (packageName, moduleName) <- scopes] <> bases)) [0 :: Int ..])
       textSymbol text = Symbol ("aihc_cost_centre_text_" <> T.pack (show (texts Map.! text)))
@@ -2590,7 +2652,7 @@ infoSourcesMagic = 0x6169686369737631
 -- the compiler does not know is zero. Each text is in the strings once.
 lowerInfoSources :: LowerM ()
 lowerInfoSources = do
-  sources <- gets (reverse . stateInfoSources)
+  sources <- getsUnit (reverse . unitInfoSources)
   unless (null sources) $ do
     let rows = [(symbol, infoSourceTexts source, sourceLocation source) | (symbol, source) <- sources]
         texts =
@@ -2962,13 +3024,16 @@ compileForce ctx env var update node ready =
     -- The fields have the types that 'initializeFields' stores them with.
     fields <- mapM (materialize ctx env') (grinNodeFields node)
     info <- nodeInfoSymbol (ctxEnv ctx) node
-    helper <- requireHelper (HelperForce update (map typedType fields))
+    target <- targetM
+    helper <- requireHelper (HelperForce update (helperShape target (map typedType fields)))
     context <- currentContext
     -- Without the fast paths of evaluation, the helper does all the work.
     -- See 'lowerInlineForce'.
     if lowerInlineForce (envOptions (ctxEnv ctx))
       then compileForceEntry update context object info helper fields (headerWord, header)
-      else terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
+      else do
+        words' <- mapM (helperWord target) fields
+        terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
 
 -- | The slow branch of 'compileForce' with the fast paths of evaluation:
 -- the direct entry of a thunk that no thread claimed, and the helper for
@@ -3006,7 +3071,9 @@ compileForceEntry update context object info helper fields (headerWord, header) 
   fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
   terminate (Branch (typedOperand fits) (Target enterLabel []) (Target helperLabel []))
   beginColdBlock helperLabel []
-  terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
+  target <- targetM
+  words' <- mapM (helperWord target) fields
+  terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
   beginBlock enterLabel []
   storeSlot StackRegion Ptr (OperandLiteral (LitSymbol info)) stack 0
   forM_ (zip [0 :: Int ..] fields) $ \(index, field) ->
@@ -3233,7 +3300,7 @@ callRuntime name parameters results arguments = do
   -- signature goes through the address of the symbol with its own
   -- signature. A direct call would use the signature of the extern, and
   -- the backend would then not write the result.
-  declared <- gets (Map.lookup symbol . stateCallSignatures)
+  declared <- getsUnit (Map.lookup symbol . unitCallSignatures)
   let operation
         | declared == Just signature = Call symbol arguments
         | otherwise = CallIndirect (OperandLiteral (LitSymbol symbol)) arguments signature
@@ -3311,9 +3378,9 @@ replayInfo shape = do
   target <- targetM
   let symbol = Symbol ("aihc_lir_replay_info_" <> replayShapeName shape)
       byte = DataInt I8 . toInteger
-  defined <- gets stateDefined
+  defined <- getsUnit unitDefined
   unless (Set.member symbol defined) $ do
-    enter <- requireHelper (HelperReplayEntry shape)
+    enter <- requireHelper (HelperReplayEntry (helperShape target (map fst shape)))
     entry <- requireHelper HelperReplayClosure
     requireExternData replaySrtMarker
     bitmap <- internBitmap (BS.pack (replicate (replayArgumentSlot - 1) 0 <> [if root then 1 else 0 | (_, root) <- shape]))
@@ -3624,14 +3691,17 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
       -- The function runs again from its entry and counts its entry again.
       when (lowerTicky (envOptions (ctxEnv ctx)) && lowerUnitKind (envOptions (ctxEnv ctx)) == LibraryUnit) $
         adjustTickyEntry (ctxFunctionName ctx) (-1)
-      helper <- requireHelper (HelperCollectReplay [(ty, root) | (_, ty, root) <- arguments])
+      target <- targetM
+      helper <- requireHelper (HelperCollectReplay (helperShape target [ty | (_, ty, _) <- arguments]))
+      info <- replayInfo [(ty, root) | (_, ty, root) <- arguments]
       replayContext <- case repush of
         Nothing -> pure context
         Just (frame, bytes) -> do
           stack <- emitValue "sp" Ptr (PtrAdd frame (OperandLiteral (LitInt bytes)))
           pure context {contextStack = typedOperand stack}
       srt <- useSrt ctx
-      terminate (TailCall helper (contextOperands replayContext <> [operand | (operand, _, _) <- arguments] <> [OperandLiteral (LitSymbol code), srt, packedWords]))
+      values <- mapM (\(operand, ty, _) -> helperWord target (Typed operand ty)) arguments
+      terminate (TailCall helper (contextOperands replayContext <> values <> [OperandLiteral (LitSymbol code), srt, packedWords, info]))
       beginBlock reserved []
       modify' (\state -> state {stateStackRoom = 8 * toInteger stackWords})
       pure (Map.fromList [(var, Typed root Ptr) | (var, root) <- zip vars rootOperands] `Map.union` env)
@@ -3702,7 +3772,7 @@ allocateNode ctx env node = do
         (frame, parent) <- pushFrame (nodeWords node) given
         pure (frame, Just parent)
       else do
-        profiling <- gets stateProfileAllocations
+        profiling <- getsUnit unitProfileAllocations
         when profiling (countAllocation info (grinNodeTag node) (nodeWords node))
         object <- bumpAllocate (nodeWords node)
         pure (object, Nothing)
@@ -3718,12 +3788,12 @@ allocateNode ctx env node = do
 -- order the info tables first occur. See 'lowerProfileAllocations'.
 countAllocation :: Symbol -> GrinNodeTag -> Int -> LowerM ()
 countAllocation info tag words' = do
-  sites <- gets stateProfileSites
+  sites <- getsUnit unitProfileSites
   index <- case Map.lookup info sites of
     Just (index, _) -> pure index
     Nothing -> do
       let index = Map.size sites
-      modify' (\state -> state {stateProfileSites = Map.insert info (index, profileName tag) sites})
+      modifyUnit (\unit -> unit {unitProfileSites = Map.insert info (index, profileName tag) sites})
       pure index
   let counters = OperandLiteral (LitSymbol allocationCountsSymbol)
       offset = toInteger (16 * index)
@@ -3768,7 +3838,7 @@ allocationTableSymbol = Symbol "aihc_allocation_profile_table"
 lowerAllocationProfile :: LowerM ()
 lowerAllocationProfile = do
   target <- targetM
-  sites <- gets (List.sortOn fst . Map.elems . stateProfileSites)
+  sites <- getsUnit (List.sortOn fst . Map.elems . unitProfileSites)
   names <- forM sites $ \(index, name) -> do
     let symbol = Symbol ("aihc_allocation_profile_name_" <> T.pack (show index))
     emitItem (ItemData (DataItem symbol Internal False 1 [DataBytes (TE.encodeUtf8 name), DataInt I8 0]))
@@ -3813,12 +3883,12 @@ adjustTickyEntry name delta = do
 addTickyEntry :: FunctionName -> Operand -> Integer -> LowerM ()
 addTickyEntry name counts delta = do
   target <- targetM
-  known <- gets stateTickyFunctions
+  known <- getsUnit unitTickyFunctions
   index <- case Map.lookup name known of
     Just index -> pure index
     Nothing -> do
       let index = Map.size known
-      modify' (\state -> state {stateTickyFunctions = Map.insert name index known})
+      modifyUnit (\unit -> unit {unitTickyFunctions = Map.insert name index known})
       pure index
   capability <- currentCapability
   row <- loadSlot AnyRegion "ticky_row" I64 capability (capabilityIndexOffset target)
@@ -3845,8 +3915,8 @@ addTickyEntry name counts delta = do
 countFuzzEdge :: LowerEnv -> FunctionName -> LowerM ()
 countFuzzEdge env name =
   when (lowerFuzz (envOptions env)) $ do
-    position <- gets stateFuzzPlaces
-    modify' (\state -> state {stateFuzzPlaces = position + 1})
+    position <- getsUnit unitFuzzPlaces
+    modifyUnit (\unit -> unit {unitFuzzPlaces = position + 1})
     requireExternData fuzzMapSymbol
     requireExternData fuzzPreviousSymbol
     let place = fuzzPlace name position
@@ -3898,12 +3968,12 @@ fuzzPlace (FunctionName name) position =
 -- @aihc_hpc.c@ in the runtime.
 countCoverageTick :: BS.ByteString -> Integer -> Integer -> Integer -> LowerM ()
 countCoverageTick moduleName hash count index = do
-  known <- gets stateCoverageModules
+  known <- getsUnit unitCoverageModules
   number <- case Map.lookup moduleName known of
     Just (number, _, _) -> pure number
     Nothing -> do
       let number = Map.size known
-      modify' (\state -> state {stateCoverageModules = Map.insert moduleName (number, hash, count) known})
+      modifyUnit (\unit -> unit {unitCoverageModules = Map.insert moduleName (number, hash, count) known})
       pure number
   let table = OperandLiteral (LitSymbol (coverageModuleSymbol number))
       counters = OperandLiteral (LitSymbol (coverageCountersSymbol number))
@@ -3937,7 +4007,7 @@ coverageRegisteredOffset = 40
 -- without tick boxes gets none.
 lowerCoverageTables :: LowerM ()
 lowerCoverageTables = do
-  modules <- gets (Map.toList . stateCoverageModules)
+  modules <- getsUnit (Map.toList . unitCoverageModules)
   forM_ modules $ \(moduleName, (number, hash, count)) -> do
     emitItem (ItemData (DataItem (coverageNameSymbol number) Internal False 1 [DataBytes moduleName, DataInt I8 0]))
     emitItem (ItemData (DataItem (coverageCountersSymbol number) Internal True 8 [DataZero (8 * max 1 count)]))
@@ -3986,7 +4056,7 @@ tickyLineBytes = 128
 lowerTickyTable :: LowerM ()
 lowerTickyTable = do
   target <- targetM
-  functions <- gets (List.sortOn snd . Map.toList . stateTickyFunctions)
+  functions <- getsUnit (List.sortOn snd . Map.toList . unitTickyFunctions)
   names <- forM functions $ \(name, index) -> do
     let symbol = Symbol ("aihc_ticky_name_" <> T.pack (show index))
     emitItem (ItemData (DataItem symbol Internal False 1 [DataBytes (TE.encodeUtf8 (profileFunctionName name)), DataInt I8 0]))
@@ -4023,6 +4093,28 @@ bumpAllocate words' = do
 heapErasCArguments :: [String]
 heapErasCArguments = ["-DAIHC_HEAP_ERAS"]
 
+-- | A Lir unit of the runtime as a build compiles it, from the unit that the
+-- source files give. The flag is 'lowerHeapEras'. The unit with the
+-- evaluation helpers also gets the 'runtimeShapeHelpers'.
+runtimeLirUnit :: LowerTarget -> Bool -> Module -> Either LowerError Module
+runtimeLirUnit target heapEras lirModule
+  | definesEval lirModule = do
+      helpers <- runtimeShapeItems target heapEras
+      let Module items = unit'
+      Module <$> either (Left . LowerUnsupportedExpression . T.pack . renderLoadError) Right (mergeDeclarations (items <> helpers))
+  | otherwise = pure unit'
+  where
+    unit' = if heapEras then heapErasRuntimeUnit lirModule else lirModule
+    definesEval (Module items) = helperSymbol HelperEval `elem` [functionName function | ItemFunction function <- items]
+
+-- | The code of the 'runtimeShapeHelpers' with the declarations that it
+-- needs. The flag is 'lowerHeapEras'.
+runtimeShapeItems :: LowerTarget -> Bool -> Either LowerError [Item]
+runtimeShapeItems target heapEras = do
+  gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
+  let options = libraryOptions target defaultModuleSettings {moduleHeapEras = heapEras}
+  snd <$> runLower options gcProgram (\(LowerUnit env _) -> mapM_ (generateHelper env) (Set.toAscList runtimeShapeHelpers))
+
 -- | A runtime Lir unit of a build with 'lowerHeapEras'. Its constant
 -- @AIHC_ERA_WORDS@ becomes one, so the runtime units give each heap object
 -- its era word, as the C runtime and the compiled code do. See
@@ -4038,7 +4130,7 @@ heapErasRuntimeUnit (Module items) = Module (map withEraWord items)
 -- | The era words of each heap object: one with 'lowerHeapEras', and zero
 -- otherwise.
 eraWords :: LowerM Integer
-eraWords = gets (\state -> if stateHeapEras state then 1 else 0)
+eraWords = getsUnit (\unit -> if unitHeapEras unit then 1 else 0)
 
 -- | Store the era of the runtime in the era word of a new heap object. The
 -- era word is at the given byte offset of the object. See
@@ -6140,7 +6232,7 @@ lowerExecutableMain runtimeOptions gcProgram = do
     void (callRuntime "aihc_runtime_default_options" [Ptr, I64] [] [OperandLiteral (LitSymbol optionsSymbol), OperandLiteral (LitInt (toInteger (BS.length optionBytes)))])
   _ <- callRuntime "aihc_program_arguments_initialize" [I32, Ptr] [] [OperandVar argc, OperandVar argv]
   _ <- callRuntime "aihc_program_environment_initialize" [] [] []
-  profilingCostCentres <- gets stateProfileCostCentres
+  profilingCostCentres <- getsUnit unitProfileCostCentres
   when profilingCostCentres $
     void (callRuntime "aihc_cost_profile_start" [Ptr] [] [capability])
   _ <- startMachine
@@ -6276,7 +6368,7 @@ threadDoneContinuation target = do
 -- so repeat until no request is new.
 generateHelpers :: LowerEnv -> Set Helper -> LowerM ()
 generateHelpers env done = do
-  requested <- stateHelpers <$> get
+  requested <- getsUnit unitHelpers
   let pending = Set.toAscList (requested `Set.difference` done)
   unless (null pending) $ do
     mapM_ (generateHelper env) pending
@@ -6469,12 +6561,14 @@ generateHelper env helper =
       apply <- requireHelper (HelperApply groups)
       terminate (TailCall apply (contextOperands context <> (OperandVar applied : OperandVar parent : [OperandVar var | (var, _) <- values])))
       finishFunction symbol Internal (contextParameters <> ((parent, Ptr) : values <> [(applied, Ptr)])) [] AihcConvention
-    -- The roots are the arguments of the function. Every other argument
-    -- does not move. The function makes its reservation again when it runs.
+    -- The roots are the arguments that the replay info table names. Every
+    -- other argument does not move. The function makes its reservation again
+    -- when it runs.
     HelperCollectReplay shape -> do
       target <- targetM
       (context, contextParameters) <- freshContext
-      values <- forM shape $ \(ty, _) -> (,ty) <$> fresh "value"
+      values <- forM shape $ \ty -> (,ty) <$> fresh "value"
+      info <- fresh "info"
       code <- fresh "code"
       srt <- fresh "srt"
       words' <- fresh "words"
@@ -6485,12 +6579,11 @@ generateHelper env helper =
       forM_ (zip [1 :: Int ..] values) $ \(index, (value, ty)) ->
         storeSlot AnyRegion ty (OperandVar value) capability (slots + toInteger (8 * index))
       storeContext capability context
-      info <- replayInfo shape
       -- The runtime gives a resumption when a tick or an asynchronous
       -- exception waits for this thread. It then put the slots into a
       -- replay closure, which holds the state of the function so it can
       -- continue later.
-      resume <- callRuntime "aihc_heap_collect_replay" [Ptr, I64, Ptr, Ptr] [Ptr] [capability, OperandVar words', OperandVar srt, info]
+      resume <- callRuntime "aihc_heap_collect_replay" [Ptr, I64, Ptr, Ptr] [Ptr] [capability, OperandVar words', OperandVar srt, OperandVar info]
       suspended <- emitValue "suspended" I1 (Compare Ne Ptr resume (OperandLiteral LitNull))
       suspendLabel <- freshLabel "suspend"
       enterLabel <- freshLabel "enter"
@@ -6502,18 +6595,18 @@ generateHelper env helper =
       collected <- loadContext capability
       enter <- requireHelper (HelperReplayEntry shape)
       terminate (TailCall enter (contextOperands collected))
-      finishFunction symbol Internal (contextParameters <> values <> [(code, Code), (srt, Ptr), (words', I64)]) [] AihcConvention
+      finishFunction symbol linkage (contextParameters <> values <> [(code, Code), (srt, Ptr), (words', I64), (info, Ptr)]) [] AihcConvention
     HelperReplayEntry shape -> do
       target <- targetM
       (context, contextParameters) <- freshContext
       beginBlock (Label "entry") []
       capability <- capabilityOperand context
       let slots = capabilityReplaySlotsOffset target
-      arguments <- forM (zip [1 :: Int ..] shape) $ \(index, (ty, _)) ->
+      arguments <- forM (zip [1 :: Int ..] shape) $ \(index, ty) ->
         typedOperand <$> loadSlot AnyRegion "argument" ty capability (slots + toInteger (8 * index))
       code <- emitValue "code" Code (Load Code (slotAddress AnyRegion capability slots) (byteAlignment 8))
-      terminate (TailCallIndirect (typedOperand code) (contextOperands context <> arguments) (Signature (contextTypes <> map fst shape) [] AihcConvention))
-      finishFunction symbol Internal contextParameters [] AihcConvention
+      terminate (TailCallIndirect (typedOperand code) (contextOperands context <> arguments) (Signature (contextTypes <> shape) [] AihcConvention))
+      finishFunction symbol linkage contextParameters [] AihcConvention
     -- See 'compileForce'.
     HelperForce update shape -> do
       (context, contextParameters) <- freshContext
@@ -6533,10 +6626,12 @@ generateHelper env helper =
         EvalUpdate -> HelperEvalPushed
         EvalSingleEntry -> HelperEvalSingleEntry
       terminate (TailCall eval (contextOperands pushed <> [OperandVar value, frame]))
-      finishFunction symbol Internal (contextParameters <> [(value, Ptr), (info, Ptr)] <> fields) [] AihcConvention
+      finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, Ptr)] <> fields) [] AihcConvention
     _ -> failWith (LowerUnsupportedExpression "internal: shared helper requested a local definition")
   where
     symbol = helperSymbol helper
+    -- The runtime unit exports the shapes that it has for all modules.
+    linkage = if helper `Set.member` runtimeShapeHelpers then Export else Internal
     loadHeader region object = typedOperand <$> loadObjectInfo region object
     overLabel taken = Label ("over_" <> T.pack (show taken))
 
@@ -6752,28 +6847,44 @@ programIdentityCaseConstructors program = concatMap (exprConstructors . grinFunc
                 <> concatMap (exprConstructors . grinAltRhs) alternatives
         _ -> []
 
-programRuntimeReps :: GrinProgram -> [GrinRep]
-programRuntimeReps program =
-  [rep | function <- grinFunctions program, ResultRep rep <- [grinFunctionResultRep function]] <> programSlotReps program
-
-programSlotReps :: GrinProgram -> [GrinRep]
-programSlotReps program =
-  map (grinValueRuntimeRep . GrinLitValue) (grinProgramLiterals program)
-    <> [rep | node <- nodes, GrinClosure _ layouts <- [grinNodeTag node], layout <- layouts, rep <- layout]
-    <> concatMap (concat . grinConstructorLayouts) (grinConstructors program)
-    <> concatMap (map grinValueRuntimeRep . grinNodeFields) nodes
-    <> concatMap functionReps (grinFunctions program)
+-- | The first error of a check of each representation in the program. Each
+-- representation of a slot must be scalar: see 'slotRepError'. The walk
+-- makes no list of the representations, because a program has one for each
+-- variable and each value.
+programRepError :: GrinProgram -> Maybe LowerError
+programRepError program =
+  firstError resultError (grinFunctions program)
+    <|> firstError (slotRepError . grinValueRuntimeRep . GrinLitValue) (grinProgramLiterals program)
+    <|> firstError nodeError (programNodes program)
+    <|> firstError (firstError (firstError slotRepError) . grinConstructorLayouts) (grinConstructors program)
+    <|> firstError functionError (grinFunctions program)
   where
-    nodes = programNodes program
-    functionReps function = map grinVarRuntimeRep (grinFunctionParameters function) <> exprReps (grinFunctionBody function)
-    exprReps expression =
+    resultError function = case grinFunctionResultRep function of
+      ResultRep rep -> runtimeRepError rep
+      _ -> Nothing
+    nodeError node = tagError (grinNodeTag node) <|> firstError (slotRepError . grinValueRuntimeRep) (grinNodeFields node)
+    tagError tag = case tag of
+      GrinClosure _ layouts -> firstError (firstError slotRepError) layouts
+      _ -> Nothing
+    functionError function = varsError (grinFunctionParameters function) <|> exprError (grinFunctionBody function)
+    varError = slotRepError . grinVarRuntimeRep
+    varsError = firstError varError
+    exprError expression =
       case expression of
-        GrinBind vars value body -> map grinVarRuntimeRep vars <> exprReps value <> exprReps body
-        GrinStoreRec bindings body -> map (grinVarRuntimeRep . fst) bindings <> exprReps body
-        GrinStoreRecUnchecked bindings body -> map (grinVarRuntimeRep . fst) bindings <> exprReps body
-        GrinIfWhnf value ready slow -> grinValueRuntimeRep value : (exprReps ready <> exprReps slow)
-        GrinCase value binder alternatives -> grinValueRuntimeRep value : grinVarRuntimeRep binder : concatMap (\alternative -> map grinVarRuntimeRep (grinAltBinders alternative) <> exprReps (grinAltRhs alternative)) alternatives
-        _ -> []
+        GrinBind vars value body -> varsError vars <|> exprError value <|> exprError body
+        GrinStoreRec bindings body -> firstError (varError . fst) bindings <|> exprError body
+        GrinStoreRecUnchecked bindings body -> firstError (varError . fst) bindings <|> exprError body
+        GrinIfWhnf value ready slow -> slotRepError (grinValueRuntimeRep value) <|> exprError ready <|> exprError slow
+        GrinCase value binder alternatives ->
+          slotRepError (grinValueRuntimeRep value)
+            <|> varError binder
+            <|> firstError (\alternative -> varsError (grinAltBinders alternative) <|> exprError (grinAltRhs alternative)) alternatives
+        _ -> Nothing
+
+firstError :: (value -> Maybe LowerError) -> [value] -> Maybe LowerError
+firstError check values = case values of
+  [] -> Nothing
+  value : rest -> check value <|> firstError check rest
 
 -- | The info tables one node needs. An unsaturated constructor names the
 -- saturated table too: its own table points at it, and the runtime reads the
@@ -6874,9 +6985,13 @@ normalizeScalar runtimeRep integer =
     Word64Rep -> unsigned 64
     _ -> integer
   where
-    modulus width = 2 ^ (width :: Int)
-    unsigned width = integer `mod` modulus width
-    signed width =
-      let value = unsigned width
-          sign = 2 ^ (width - 1)
-       in if value >= sign then value - modulus width else value
+    modulus width = bit width :: Integer
+    -- Most literals are small, and this test makes no new number.
+    unsigned width
+      | integer >= 0 && integer <= 127 = integer
+      | otherwise = integer `mod` modulus width
+    signed width
+      | integer >= 0 && integer <= 127 = integer
+      | otherwise =
+          let value = unsigned width
+           in if value >= bit (width - 1) then value - modulus width else value

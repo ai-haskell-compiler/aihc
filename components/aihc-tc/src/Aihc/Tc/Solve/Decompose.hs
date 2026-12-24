@@ -2,13 +2,17 @@
 module Aihc.Tc.Solve.Decompose
   ( decomposeNominalEquality,
     isApplicationSplit,
+    projectNominalEquality,
     predicateArgumentPairs,
   )
 where
 
+import Aihc.Tc.Evidence (Coercion (..))
+import Aihc.Tc.Kind (tcTypeKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, unsaturateFamilyApplication)
 import Aihc.Tc.Types
+import Aihc.Tc.Zonk (zonkType)
 import Data.Map.Strict qualified as Map
 
 -- | Whether 'decomposeNominalEquality' splits the two types as an
@@ -70,6 +74,30 @@ decomposeNominalEquality rawLeft rawRight = do
       | length leftPredicates == length rightPredicates =
           pure ((<> [(leftBody, rightBody)]) . concat <$> sequence (zipWith predicateArgumentPairs leftPredicates rightPredicates))
     decompose _ _ = pure Nothing
+
+-- | The equalities that 'decomposeNominalEquality' gives, each with its
+-- proof from the proof of the whole equality.
+--
+-- The projection numbers the arguments from the last one, as 'NthCo' does.
+-- A split of an application @f a ~ g b@ gives the function and the
+-- argument, not the constructor arguments. 'NthCo' numbers the arguments of
+-- the outer constructor, so these parts use 'LeftCo' and 'RightCo'. The
+-- function part is sound only when the two arguments have one kind.
+projectNominalEquality :: TcType -> TcType -> Coercion -> TcM (Maybe [(TcType, TcType, Coercion)])
+projectNominalEquality left right proof = do
+  children <- decomposeNominalEquality left right
+  split <- isApplicationSplit left right
+  case children of
+    Nothing -> pure Nothing
+    Just [(leftFunction, rightFunction), (leftArgument, rightArgument)]
+      | split -> do
+          leftKind <- tcTypeKind leftArgument >>= zonkType
+          rightKind <- tcTypeKind rightArgument >>= zonkType
+          pure . Just $
+            [(leftFunction, rightFunction, LeftCo proof) | sameType leftKind rightKind]
+              <> [(leftArgument, rightArgument, RightCo proof)]
+    Just pairs ->
+      pure (Just [(childLeft, childRight, NthCo index proof) | (index, (childLeft, childRight)) <- zip [0 ..] (reverse pairs)])
 
 -- | The type equalities that make two predicates equal. A quantified
 -- predicate binds variables, so it must be the same predicate already.

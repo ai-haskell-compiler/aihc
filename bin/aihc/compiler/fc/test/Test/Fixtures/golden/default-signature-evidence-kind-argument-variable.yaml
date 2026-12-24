@@ -1,0 +1,69 @@
+extensions:
+  - DataKinds
+  - DefaultSignatures
+  - PolyKinds
+  - TypeFamilies
+modules:
+  - |
+    module Test where
+    import GHC.Types (Constraint, Type)
+    type P :: k -> Type
+    type family P
+    type F :: forall (f :: Type -> Type) a. f a -> f a
+    type family F x
+    type C :: (Type -> Type) -> Constraint
+    class C f where
+      m :: f a -> P (F s :: f a) -> f a
+      default m :: (P (F s :: f a) ~ P (F s :: f a)) => f a -> P (F s :: f a) -> f a
+      m x _ = x
+    data T a = T
+    instance C T
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tP (k : sType) :: k → sType @N {}
+
+  pub type 1.tF (f : sType → sType) (a : sType) (x : f a) :: f a @N @N @N {}
+
+  pub type 1.t$Dict$C (f : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (f : sType → sType) : t$Dict$C f ~R ∀(a : sType) (s : f a). f a → tP (f a) (tF f a s) → f a
+
+  pub type 1.tT (a : sType) :: sType {
+    pub 1.cT :: ∀(a : sType). tT a
+  }
+
+  pub val 1.vm :: ∀(f : sType → sType) (a : sType) (s : f a). t$Dict$C f → f a → tP (f a) (tF f a s) → f a
+    = Λ(f : sType → sType) (a : sType) (s : f a). λ($dC : t$Dict$C f).
+      ($dC ▷ axiom-co $ax$Dict$C @f) @a @s
+
+  pub val 1.v$dmm :: ∀(f : sType → sType) (a : sType) (s : f a). t$Dict$C f → FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tP (f a) (tF f a s) ~ tP (f a) (tF f a s)) (f a → tP (f a) (tF f a s) → f a)
+    = Λ(f : sType → sType) (a : sType) (s : f a). λ(unused $dC : t$Dict$C f)
+    (unused $co : tP (f a) (tF f a s) ~ tP (f a) (tF f a s)) (x : f a) (unused y : tP (f a) (tF f a s)).
+      x
+
+  pub val 1.v$fCT :: t$Dict$C tT
+    = v$fCT$cm ▷ sym (axiom-co $ax$Dict$C @tT)
+
+  val 1.v$fCT$cm :: ∀(a : sType) (s : tT a). tT a → tP (tT a) (tF tT a s) → tT a
+    = Λ(a : sType) (s : tT a).
+      v$dmm @tT @a @s v$fCT (coercion (refl (tP (tT a) (tF tT a s))))
+status: pass
+reason: The evidence for the context of a default signature has a kind argument with a variable of the method. The desugarer must have this variable in scope. Before the fix, FC generation stopped with an unbound variable.
