@@ -1,0 +1,115 @@
+extensions:
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  module Test where
+
+  import GHC.Prim (Int#, State#, MutableByteArray#, raise#, readIntArray#, (+#), (<#), (==#))
+
+  data Int = I# Int#
+
+  data Failure = Failure
+
+  -- Each scrutinee is a checked read. The code that uses the element moves
+  -- into the alternative that returns, so no element gets an I# box.
+  search :: MutableByteArray# s -> Int# -> Int# -> State# s -> (# State# s, Int #)
+  search bytes size index state = case (case index <# size of
+    1# -> case readIntArray# bytes index state of
+      (# state', element #) -> (# state', I# element #)
+    _ -> raise# Failure) of
+    (# state1, I# x #) -> case x <# 0# of
+      1# -> (# state1, I# index #)
+      _ -> case (case x <# size of
+        1# -> case readIntArray# bytes x state1 of
+          (# state', element #) -> (# state', I# element #)
+        _ -> raise# Failure) of
+        (# state2, I# y #) -> case (case y <# size of
+          1# -> case readIntArray# bytes y state2 of
+            (# state', element #) -> (# state', I# element #)
+          _ -> raise# Failure) of
+          (# state3, I# z #) -> case y ==# z of
+            1# -> (# state3, I# x #)
+            _ -> search bytes size (index +# 1#) state3
+passes:
+- simplify
+status: pass
+reason: The code that uses a checked read moves into the only alternative of the read that raises no exception, so the read makes no box.
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    <# = 2.v<# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    ==# = 2.v==# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    raise# = 2.vraise# :: ∀(a : tRuntimeRep) (b : sType) (c : tTYPE a). FUN @sLiftedRep @a b c;
+    readIntArray# = 2.vreadIntArray# :: ∀(a : sType). FUN @sUnliftedRep @sLiftedRep (tMutableByteArray# a) (FUN @cIntRep @sLiftedRep tInt# (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep cIntRep (c[] tRuntimeRep)))) (tState# a) (tTuple2# (cTupleRep (c[] tRuntimeRep)) cIntRep (tState# a) tInt#)))
+
+  import headers
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    2.tMutableByteArray# :: ∀(d : sType). tTYPE sUnliftedRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    2.tState# :: ∀(s : sType). tTYPE (cTupleRep (c[] tRuntimeRep));
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [3.cTuple2#] 3.tTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep))));
+    3.sType :: sType;
+    3.sUnliftedRep :: tRuntimeRep;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    unboxed-tuple 3.cTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). FUN @r1 @sLiftedRep a1 (FUN @r2 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep)))) a2 (tTuple2# r1 r2 a1 a2));
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.cUnlifted :: tLevity;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep;
+    3.sUnliftedRep = cBoxedRep cUnlifted
+
+  pub type 1.tInt :: sType {
+    pub 1.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt
+  }
+
+  pub type 1.tFailure :: sType {
+    pub 1.cFailure :: tFailure
+  }
+
+  pub val 1.vsearch :: ∀(s : sType). FUN @sUnliftedRep @sLiftedRep (tMutableByteArray# s) (FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# s) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# s) tInt))))
+    = Λ(s : sType). λ(x : tMutableByteArray# s) (y : tInt#) (z : tInt#) (x1 : tState# s).
+      case prim <# z y of {
+        1#cIntRep →
+          let! cTuple2# (state' : tState# s) (element : tInt#) = prim readIntArray# @s x z x1;
+          case prim <# element lit (0#cIntRep) :: tInt# of {
+            1#cIntRep →
+              cTuple2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(tState# s) @tInt state' (cI# z);
+            _ →
+              case prim <# element y of {
+                1#cIntRep →
+                  let! cTuple2# (state'{1} : tState# s) (element{1} : tInt#) = prim readIntArray# @s x element state';
+                  case prim <# element{1} y of {
+                    1#cIntRep →
+                      let! cTuple2# (state'{2} : tState# s) (element{2} : tInt#) =
+                        prim readIntArray# @s x element{1} state'{1};
+                      case prim ==# element{1} element{2} of {
+                        1#cIntRep →
+                          cTuple2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(tState# s) @tInt state'{2} (cI# element);
+                        _ →
+                          vsearch @s x y (prim +# z lit (1#cIntRep) :: tInt#) state'{2}
+                      };
+                    _ →
+                      prim raise# @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tFailure @(tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# s) tInt) cFailure
+                  };
+                _ →
+                  prim raise# @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tFailure @(tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# s) tInt) cFailure
+              }
+          };
+        _ →
+          prim raise# @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tFailure @(tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# s) tInt) cFailure
+      }
