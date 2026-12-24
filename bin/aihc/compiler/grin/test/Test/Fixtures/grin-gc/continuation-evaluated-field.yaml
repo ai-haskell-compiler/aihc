@@ -1,0 +1,71 @@
+program: |
+  constructor Nothing []
+  constructor Just%1 [BoxedRep Lifted]
+  constructor Pair [BoxedRep Lifted, BoxedRep Lifted]
+  constructor Triple [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  pick (record :: BoxedRep Lifted) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    (first :: BoxedRep Lifted), (second :: BoxedRep Lifted), (option :: BoxedRep Lifted) <- fetch (CTriple) (record :: BoxedRep Lifted)
+    (evaluated :: BoxedRep Lifted) <- eval @(BoxedRep Lifted) (option :: BoxedRep Lifted)
+    case (evaluated :: BoxedRep Lifted) as scrutinee :: BoxedRep Lifted of
+      data Nothing ->
+        (ready :: BoxedRep Lifted) <- eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
+        store (CPair (first :: BoxedRep Lifted) (second :: BoxedRep Lifted))
+      data Just%1 (item :: BoxedRep Lifted) ->
+        (ready%1 :: BoxedRep Lifted) <- eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
+        store (CPair (second :: BoxedRep Lifted) (first :: BoxedRep Lifted))
+expected: |
+  constructor Nothing []
+
+  constructor Just%1 [BoxedRep Lifted]
+
+  constructor Pair [BoxedRep Lifted, BoxedRep Lifted]
+
+  constructor Triple [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  pick (record :: BoxedRep Lifted) (value :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    first :: BoxedRep Lifted, second :: BoxedRep Lifted, option :: BoxedRep Lifted <-
+      fetch (CTriple) (record :: BoxedRep Lifted)
+    if-whnf (option :: BoxedRep Lifted)
+      call @(TupleRep []) pick_cont_3 ($cps_return :: BoxedRep Lifted) (record :: BoxedRep Lifted) (value :: BoxedRep Lifted) (option :: BoxedRep Lifted)
+    else
+      $cps_continuation :: BoxedRep Lifted <-
+        store-unchecked (Ppick_cont_3/1 ($cps_return :: BoxedRep Lifted) (record :: BoxedRep Lifted) (value :: BoxedRep Lifted))
+      cps-eval @(BoxedRep Lifted) (option :: BoxedRep Lifted) ($cps_continuation :: BoxedRep Lifted)
+
+  pick_cont ($cps_return :: BoxedRep Lifted) (record :: BoxedRep Lifted) (ready :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_return$gc :: BoxedRep Lifted, record$gc :: BoxedRep Lifted <-
+      ensure-heap (3 :: WordRep) ($cps_return :: BoxedRep Lifted) (record :: BoxedRep Lifted)
+    first :: BoxedRep Lifted, second :: BoxedRep Lifted, option :: BoxedRep Lifted <-
+      fetch (CTriple) (record$gc :: BoxedRep Lifted)
+    $cps_result :: BoxedRep Lifted <-
+      store-unchecked (CPair (first :: BoxedRep Lifted) (second :: BoxedRep Lifted))
+    continue ($cps_return$gc :: BoxedRep Lifted) ($cps_result :: BoxedRep Lifted)
+
+  pick_cont_2 ($cps_return :: BoxedRep Lifted) (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) (ready :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_return$gc :: BoxedRep Lifted, first$gc :: BoxedRep Lifted, second$gc :: BoxedRep Lifted <-
+      ensure-heap (3 :: WordRep) ($cps_return :: BoxedRep Lifted) (first :: BoxedRep Lifted) (second :: BoxedRep Lifted)
+    $cps_result :: BoxedRep Lifted <-
+      store-unchecked (CPair (second$gc :: BoxedRep Lifted) (first$gc :: BoxedRep Lifted))
+    continue ($cps_return$gc :: BoxedRep Lifted) ($cps_result :: BoxedRep Lifted)
+
+  pick_cont_3 ($cps_return :: BoxedRep Lifted) (record :: BoxedRep Lifted) (value :: BoxedRep Lifted) (evaluated :: BoxedRep Lifted) -> BoxedRep Lifted =
+    first :: BoxedRep Lifted, second :: BoxedRep Lifted, option :: BoxedRep Lifted <-
+      fetch (CTriple) (record :: BoxedRep Lifted)
+    case (evaluated :: BoxedRep Lifted) as scrutinee :: BoxedRep Lifted of
+      data Nothing ->
+        if-whnf (value :: BoxedRep Lifted)
+          call @(TupleRep []) pick_cont ($cps_return :: BoxedRep Lifted) (record :: BoxedRep Lifted) (value :: BoxedRep Lifted)
+        else
+          $cps_continuation :: BoxedRep Lifted <-
+            store-unchecked (Ppick_cont/1 ($cps_return :: BoxedRep Lifted) (record :: BoxedRep Lifted))
+          cps-eval @(BoxedRep Lifted) (value :: BoxedRep Lifted) ($cps_continuation :: BoxedRep Lifted)
+      data Just%1 (item :: BoxedRep Lifted) ->
+        if-whnf (value :: BoxedRep Lifted)
+          call @(TupleRep []) pick_cont_2 ($cps_return :: BoxedRep Lifted) (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) (value :: BoxedRep Lifted)
+        else
+          $cps_continuation%1 :: BoxedRep Lifted <-
+            store-unchecked (Ppick_cont_2/1 ($cps_return :: BoxedRep Lifted) (first :: BoxedRep Lifted) (second :: BoxedRep Lifted))
+          cps-eval @(BoxedRep Lifted) (value :: BoxedRep Lifted) ($cps_continuation%1 :: BoxedRep Lifted)
+status: pass
+reason: The evaluation writes its result in the field. In the first alternative the result has no fields, so the record keeps nothing more alive and the frame holds the record. In the second alternative the record would keep the item alive, so the frame holds the two fields.

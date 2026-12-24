@@ -26,14 +26,14 @@
 -- A thunk can stay alive for a long time. A frame that keeps the pointer
 -- for a later call can stay alive for the same time as the first call. The
 -- pointer keeps all the fields of the node alive. Thus a function takes the
--- pointer only when its parameters hold each pointer field of the node.
--- Then the pointer keeps no other value alive.
+-- pointer only when that keeps no other value alive. See
+-- 'keepsNoOtherField'.
 --
 -- The pass changes only a function that no other unit can call, and that
 -- only direct calls and the stores of thunk nodes name.
 module Aihc.Grin.Bundle (bundleFetchedArguments) where
 
-import Aihc.Grin.Analysis (keepsNoOtherField, maximumProgramVarUnique)
+import Aihc.Grin.Analysis (keepsNoOtherField, maximumProgramVarUnique, nodeHolders)
 import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Data.List qualified as List
@@ -93,6 +93,7 @@ bundleFetchedArguments program
   | otherwise = program {grinFunctions = map rewriteFunction (grinFunctions program)}
   where
     functions = grinFunctions program
+    holders = nodeHolders program
     parameterCounts = Map.fromList [(grinFunctionName f, length (grinFunctionParameters f)) | f <- functions]
     -- The number of times that the nodes of the program name each function.
     named :: MonoidMap FunctionName (Sum Int)
@@ -147,12 +148,12 @@ bundleFetchedArguments program
                 binders <- maybe [] pure (Map.lookup (tag, pointer) bindersByNode),
                 acceptable (Group tag binders fields)
               ]
-    -- A group has two or more distinct fields, and it holds each pointer
-    -- field of the node. See 'keepsNoOtherField'.
+    -- A group has two or more distinct fields, and the pointer of the node
+    -- keeps no other field alive. See 'keepsNoOtherField'.
     acceptable group =
       length (groupFields group) >= 2
         && distinct (map snd (groupFields group))
-        && keepsNoOtherField (groupBinders group) [groupBinders group !! index | (_, index) <- groupFields group]
+        && keepsNoOtherField holders (groupTag group) (groupBinders group) [groupBinders group !! index | (_, index) <- groupFields group] (const False)
     -- A site that gives the parameters of a group of its function gives the
     -- callee a group of the same node. The groups only grow, and a position
     -- takes at most one group, so the iteration stops.
