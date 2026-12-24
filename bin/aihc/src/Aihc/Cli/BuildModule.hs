@@ -24,7 +24,8 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (PackageName, VersionRange, anyVersion, mkPackageName, parseDependencyString, unPackageName)
 import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.PackagePlan (PackagePlan, PlanRequest (..), PlannedPackages (..), canonicalPackageName)
-import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
+import Aihc.Parser (ParserConfig (..), defaultConfig)
+import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
     ImportDecl (..),

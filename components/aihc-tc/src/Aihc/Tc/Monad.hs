@@ -260,6 +260,7 @@ module Aihc.Tc.Monad
     emitError,
     emitWarning,
     withAmbientSpan,
+    sourceLocation,
     withErrorTracking,
     TcSnapshot,
     saveTcSnapshot,
@@ -272,7 +273,7 @@ module Aihc.Tc.Monad
 where
 
 import Aihc.Parser.Syntax (Extension (..))
-import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), Resolved (..), displayIdentifier, globalTerm)
+import Aihc.Resolve (ModuleSource, PackageId (..), ResolutionNamespace (..), Resolved (..), SourceLocation, displayIdentifier, globalTerm, spanLocationIn)
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
@@ -501,6 +502,9 @@ data TcEnv = TcEnv
     -- emitted without a span of its own, as the checks of internal types
     -- do, reports here instead of nowhere.
     tcEnvAmbientSpan :: !(Maybe SourceSpan),
+    -- | The sources of the modules of the check. Their ranges of offsets
+    -- are different.
+    tcEnvSources :: ![ModuleSource],
     tcEnvVisibleTerms :: !(Set.Set Entity),
     -- | Whether the uses of the local binders of the group that is being
     -- checked came first, so that their placeholder types are what the
@@ -777,6 +781,7 @@ emptyTcEnv config =
       tcEnvScopedTyVars = Map.empty,
       tcEnvTyVarTypes = Map.empty,
       tcEnvAmbientSpan = Nothing,
+      tcEnvSources = [],
       tcEnvVisibleTerms = Set.empty,
       tcEnvLocalUsesFirst = False,
       tcEnvLocalBodyExpected = Nothing,
@@ -2589,6 +2594,10 @@ diagnosticLoc loc = (loc <|>) <$> asks tcEnvAmbientSpan
 withAmbientSpan :: Maybe SourceSpan -> TcM a -> TcM a
 withAmbientSpan Nothing action = action
 withAmbientSpan sp action = local (\env -> env {tcEnvAmbientSpan = sp}) action
+
+-- | The location of a span of a module of the check, if it has one.
+sourceLocation :: SourceSpan -> TcM (Maybe SourceLocation)
+sourceLocation span' = (`spanLocationIn` span') <$> asks tcEnvSources
 
 -- | Run a recoverable phase and report whether it emitted any errors.
 --

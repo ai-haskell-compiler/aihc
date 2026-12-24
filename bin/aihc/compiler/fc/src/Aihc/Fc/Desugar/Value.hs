@@ -25,6 +25,7 @@ import Aihc.Resolve
   ( Entity (..),
     GlobalName (..),
     Identifier (..),
+    ModuleSource,
     PackageId (..),
     RecKnotVariables (..),
     ResolutionNamespace (..),
@@ -33,7 +34,9 @@ import Aihc.Resolve
     displayIdentifier,
     packageIdText,
     resolvedOf,
+    spanLocation,
   )
+import Aihc.Resolve.Location qualified as Source
 import Aihc.Tc
   ( ClassInfo (..),
     DataConFieldInfo (..),
@@ -93,7 +96,7 @@ import Aihc.Tc.Bindings (compStmtBinderNames, recStmtBinderNames)
 import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Tc.Kind (typeVariableUniques)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Parser.Syntax ( noSourceSpan,mergeSourceSpans)
+import Aihc.Parser.Syntax (floatValueToRational, mergeSourceSpans, noSourceSpan, sourceSpanEndOffset, sourceSpanStartOffset)
 import Aihc.Tc.Syntax qualified as Syn
 import Aihc.Tc.Syntax.Traverse (sourceSpanList)
 import Aihc.Tc.Types
@@ -183,6 +186,8 @@ data ValueState = ValueState
     -- | The span of the innermost expression that has a known span.
     vsExprSpan :: !(Maybe Syn.SourceSpan),
     vsModuleOrigin :: !(PackageId, Text),
+    -- | The source of the spans of the module.
+    vsModuleSource :: !ModuleSource,
     vsConvertEnv :: !ConvertEnv,
     -- | The checked types of the bindings of the module, and of the
     -- bindings that 'withBindingTypes' adds.
@@ -556,6 +561,7 @@ desugarValues runtimeErrors ignoredAssert coverage convertEnv typeEnv bindings i
             vsMatchContext = Nothing,
             vsExprSpan = Nothing,
             vsModuleOrigin = moduleOrigin,
+            vsModuleSource = Syn.moduleSource checked,
             vsConvertEnv = convertEnv,
             vsBindingTypes = localTypes,
             vsFacts = interface,
@@ -1853,8 +1859,8 @@ instanceHeadSpan ty =
     spans ->
       Just
         ( mergeSourceSpans
-            (minimumBy (comparing (\s -> (Syn.sourceSpanStartLine s, Syn.sourceSpanStartCol s))) spans)
-            (maximumBy (comparing (\s -> (Syn.sourceSpanEndLine s, Syn.sourceSpanEndCol s))) spans)
+            (minimumBy (comparing sourceSpanStartOffset) spans)
+            (maximumBy (comparing sourceSpanEndOffset) spans)
         )
 
 -- | A method the instance leaves out and the class gives no default for.
@@ -1876,10 +1882,11 @@ desugarMissingMethod annotation headSpan methodName = do
       (methodPredicates, methodBody) = peelConstraints methodAfterForAlls
       extraPredicates = map (applySubstPred substitution) (dropClassPredicate classTyCon methodPredicates)
       resultType = applySubst substitution methodBody
+  headLocation <- renderSpan headSpan
   resolution <-
     maybe
       ( failValue
-          ( maybe "" ((<> ": ") . T.unpack . renderSourceSpan) headSpan
+          ( maybe "" ((<> ": ") . T.unpack) headLocation
               <> "the instance leaves out "
               <> T.unpack methodName
               <> ", and the class gives no default, but noMethodBindingError of Control.Exception.Base is not visible"
@@ -1903,7 +1910,7 @@ desugarMissingMethod annotation headSpan methodName = do
               tcAnnInferredTypeArgs = 0
             }
     function <- desugarResolvedOccurrence occurrence resolution
-    coded <- desugarUtf8AddrLiteral (maybe "<unknown>" renderSourceSpan headSpan <> "|" <> methodName)
+    coded <- desugarUtf8AddrLiteral (fromMaybe "<unknown>" headLocation <> "|" <> methodName)
     pure (foldr ExTyLam (foldr ExLam (ExApp function coded) extraDictionaries) extraTypeBinders)
 
 -- | A UTF-8 @Addr#@ literal, as GHC gives to the run-time error functions.
@@ -3217,7 +3224,7 @@ overloadedLiteralValue :: Bool -> Syn.Literal -> Maybe OverloadedLiteral
 overloadedLiteralValue overloadedString literal =
   case Syn.peelLiteralSourceSpan literal of
     Syn.LitInt value Syn.TInteger _ -> Just (OverloadedInteger value)
-    Syn.LitFloat value Syn.TFractional _ -> Just (OverloadedRational value)
+    Syn.LitFloat value Syn.TFractional _ -> Just (OverloadedRational (floatValueToRational value))
     Syn.LitString value _
       | overloadedString -> Just (OverloadedString value)
       | T.compareLength value 2 /= LT -> Just (PlainString value)
@@ -4075,7 +4082,7 @@ desugarExpr expression =
       | isLambdaSyntax inner,
         Just known <- Syn.knownSourceSpan span' -> do
           location <- sourceLocationOf known
-          expressionBox span' inner . noteLambda location =<< withExprSpan (Just known) (desugarExpr inner)
+          expressionBox span' inner . maybe id noteLambda location =<< withExprSpan (Just known) (desugarExpr inner)
       | otherwise -> expressionBox span' inner =<< withExprSpan (Syn.knownSourceSpan span') (desugarExpr inner)
     Syn.EVar name
       | Just key <- cmdBranchKey name -> do
@@ -4119,7 +4126,7 @@ desugarExpr expression =
           desugarOverloadedInteger annotation resolution value
     Syn.EFloat (Just (toTcAnnotation -> annotation)) (Syn.LiteralSyntaxOverloaded _ conversion) value Syn.TFractional _
       | Just resolution <- syntaxResolved conversion ->
-          desugarOverloadedRational annotation resolution value
+          desugarOverloadedRational annotation resolution (floatValueToRational value)
     Syn.EString (Just (toTcAnnotation -> annotation)) (Just conversion) value _
       | Just resolution <- syntaxResolved conversion ->
           desugarOverloadedString annotation resolution value
@@ -6959,14 +6966,15 @@ doBindFailure statement pattern' failName =
       | Just _ <- nameAnnotation name,
         Just _ <- syntaxResolved name -> do
           method' <- desugarCastMethod name
-          message <- desugarStringValue ("Pattern match failure in 'do' block" <> maybe "" ((" at " <>) . renderSourceSpan) (patternSourceSpan pattern' <|> doStmtSourceSpan statement))
+          location <- renderSpan (patternSourceSpan pattern' <|> doStmtSourceSpan statement)
+          message <- desugarStringValue ("Pattern match failure in 'do' block" <> maybe "" (" at " <>) location)
           pure (Just (ExApp method' message))
     _ -> pure Nothing
 
 patternSourceSpan :: Syn.Pattern -> Maybe Syn.SourceSpan
 patternSourceSpan pattern' =
   case pattern' of
-    Syn.PSourceSpan span' _ -> Just span'
+    Syn.PSourceSpan span' _ -> Syn.knownSourceSpan span'
     _ -> Nothing
 
 doStmtSourceSpan :: Syn.DoStmt body -> Maybe Syn.SourceSpan
@@ -6980,14 +6988,15 @@ doStmtSourceSpan statement =
 -- @file:(line,col)-(line,col)@ otherwise. The end column of a span is the
 -- column after the last character, but GHC prints the column of the last
 -- character.
-renderSourceSpan :: Syn.SourceSpan -> Text
-renderSourceSpan span' =
-  Syn.sourceSpanSourceName span' <> ":" <> position
+renderSpan :: Maybe Syn.SourceSpan -> ValueM (Maybe Text)
+renderSpan span' = do
+  source <- gets vsModuleSource
+  pure (renderLocation <$> (span' >>= spanLocation source))
+
+renderLocation :: Source.SourceLocation -> Text
+renderLocation (Source.SourceLocation file startLine startCol endLine endCol) =
+  file <> ":" <> position
   where
-    startLine = Syn.sourceSpanStartLine span'
-    startCol = Syn.sourceSpanStartCol span'
-    endLine = Syn.sourceSpanEndLine span'
-    endCol = Syn.sourceSpanEndCol span'
     showText :: Int -> Text
     showText = T.pack . show
     lastCol = if endCol == 0 then endCol else endCol - 1
@@ -7142,8 +7151,8 @@ coveringSpan spans =
     _ ->
       Just
         ( mergeSourceSpans
-            (minimumBy (comparing (\s -> (Syn.sourceSpanStartLine s, Syn.sourceSpanStartCol s))) spans)
-            (maximumBy (comparing (\s -> (Syn.sourceSpanEndLine s, Syn.sourceSpanEndCol s))) spans)
+            (minimumBy (comparing sourceSpanStartOffset) spans)
+            (maximumBy (comparing sourceSpanEndOffset) spans)
         )
 
 -- | Give a match context to the next match that the action starts. The
@@ -7152,7 +7161,8 @@ coveringSpan spans =
 withMatchContext :: Text -> Maybe Syn.SourceSpan -> ValueM a -> ValueM a
 withMatchContext detail span' action = do
   previous <- gets vsMatchContext
-  modify' $ \state -> state {vsMatchContext = Just (maybe "<unknown>" renderSourceSpan span' <> "|" <> detail)}
+  location <- renderSpan span'
+  modify' $ \state -> state {vsMatchContext = Just (fromMaybe "<unknown>" location <> "|" <> detail)}
   result <- action
   modify' $ \state -> state {vsMatchContext = previous}
   pure result
@@ -7219,20 +7229,20 @@ withTick tick expression = ExCase tick Nothing (Alt AltDefault [] [] expression 
 newTick :: Maybe Syn.SourceSpan -> BoxLabel -> ValueM (Maybe Expr)
 newTick maybeSpan label = do
   coverage <- gets vsCoverage
-  case (coverage, maybeSpan >>= Syn.knownSourceSpan) of
-    (Just state, Just span')
-      | coverageActive state,
-        Syn.sourceSpanStartLine span' > 0 -> do
+  source <- gets vsModuleSource
+  case (coverage, maybeSpan >>= spanLocation source) of
+    (Just state, Just (Source.SourceLocation _ startLine startColumn endLine endColumn))
+      | coverageActive state -> do
           let index = coverageCount state
               box =
                 CoverageBox
-                  { boxStartLine = Syn.sourceSpanStartLine span',
-                    boxStartColumn = Syn.sourceSpanStartCol span',
-                    boxEndLine = Syn.sourceSpanEndLine span',
+                  { boxStartLine = startLine,
+                    boxStartColumn = startColumn,
+                    boxEndLine = endLine,
                     -- The end column of a span is the column after the
                     -- part. The end column of a box is the last column of
                     -- the part.
-                    boxEndColumn = max 1 (Syn.sourceSpanEndCol span' - 1),
+                    boxEndColumn = max 1 (endColumn - 1),
                     boxLabel = label
                   }
           modify' $ \current -> current {vsCoverage = Just state {coverageBoxesRev = box : coverageBoxesRev state, coverageCount = index + 1}}
@@ -7681,9 +7691,9 @@ missingFieldCall resultType scrutinee =
     Syn.EChar _ '\0' label
       | not ("'" `T.isPrefixOf` label) -> do
           function <- gets (recordConstructionErrorFunction . vsRuntimeErrors)
-          span' <- gets vsExprSpan
+          location <- renderSpan =<< gets vsExprSpan
           case function of
-            Just global -> runtimeErrorCall global resultType (maybe "<unknown>" renderSourceSpan span' <> "|" <> label)
+            Just global -> runtimeErrorCall global resultType (fromMaybe "<unknown>" location <> "|" <> label)
             Nothing -> pure Nothing
     _ -> pure Nothing
   where
@@ -7862,12 +7872,11 @@ rhsSourceSpan rhs =
 -- | Give a local binder the place in the source that covers the spans. A
 -- binder without a known span keeps no place.
 noteBinder :: [Syn.SourceSpan] -> Binder -> ValueM Binder
-noteBinder spans binder =
-  case spans of
-    [] -> pure binder
-    first : rest -> do
-      locations <- mapM sourceLocationOf (first :| rest)
-      pure binder {binderSource = SourceNote (Just (foldr1 joinSourceLocations locations))}
+noteBinder spans binder = do
+  locations <- catMaybes <$> mapM sourceLocationOf spans
+  pure $ case locations of
+    [] -> binder
+    _ -> binder {binderSource = SourceNote (Just (foldr1 joinSourceLocations locations))}
 
 -- | Whether an expression is a lambda below its wrappers.
 isLambdaSyntax :: Syn.Expr -> Bool
@@ -7896,23 +7905,19 @@ noteLambda location expression =
 
 -- | The place in the source of a span in the module that desugaring works
 -- on.
-sourceLocationOf :: Syn.SourceSpan -> ValueM SourceLocation
+sourceLocationOf :: Syn.SourceSpan -> ValueM (Maybe SourceLocation)
 sourceLocationOf span' = do
   (_, moduleName') <- gets vsModuleOrigin
-  pure (spanSourceLocation moduleName' span')
+  source <- gets vsModuleSource
+  pure (spanSourceLocation moduleName' source span')
 
 -- | The place in the source of a span in a module. The file is the path
 -- below the source directory. Thus the build output does not depend on the
 -- directory of the build.
-spanSourceLocation :: Text -> Syn.SourceSpan -> SourceLocation
-spanSourceLocation moduleName' span' =
-  SourceLocation
-    { locationFile = moduleRelativeFile (Syn.sourceSpanSourceName span'),
-      locationStartLine = Syn.sourceSpanStartLine span',
-      locationStartColumn = Syn.sourceSpanStartCol span',
-      locationEndLine = Syn.sourceSpanEndLine span',
-      locationEndColumn = Syn.sourceSpanEndCol span'
-    }
+spanSourceLocation :: Text -> ModuleSource -> Syn.SourceSpan -> Maybe SourceLocation
+spanSourceLocation moduleName' source span' = do
+  Source.SourceLocation file startLine startColumn endLine endColumn <- spanLocation source span'
+  pure (SourceLocation (moduleRelativeFile file) startLine startColumn endLine endColumn)
   where
     moduleRelativeFile file =
       let modulePath = T.replace "." "/" moduleName'
@@ -8334,7 +8339,8 @@ desugarStaticSite span' = do
   kinds <- valueKinds
   representation <- convertRuntimeRep (addrRep kinds)
   (currentPackage, currentModule) <- gets vsModuleOrigin
-  let (line, column) = maybe (0, 0) (\s -> (Syn.sourceSpanStartLine s, Syn.sourceSpanStartCol s)) span'
+  source <- gets vsModuleSource
+  let (line, column) = maybe (0, 0) (\at -> (Source.locationStartLine at, Source.locationStartCol at)) (span' >>= spanLocation source)
       site = T.intercalate "\n" [packageIdText currentPackage, currentModule, T.pack (show line), T.pack (show column)]
       bytes = BS.pack (map (fromIntegral . fromEnum) (T.unpack site))
   pure (ExLit (LitAddr representation bytes) addrHashType)
@@ -9363,12 +9369,12 @@ convertRuntimeRep runtimeRep = do
 -- | The representation and the IEEE 754 bits of a 'Float#' or 'Double#'
 -- literal. A floating-point literal holds its bits, as the GRIN literals
 -- do. The value rounds to the nearest float, as in GHC.
-primitiveFloatLiteral :: Syn.FloatType -> Rational -> Maybe (TcKinds -> TcType, Integer)
+primitiveFloatLiteral :: Syn.FloatType -> Syn.FloatValue -> Maybe (TcKinds -> TcType, Integer)
 primitiveFloatLiteral floatType value =
   case floatType of
     Syn.TFractional -> Nothing
-    Syn.TFloatHash -> Just (floatRep, toInteger (castFloatToWord32 (fromRational value)))
-    Syn.TDoubleHash -> Just (doubleRep, toInteger (castDoubleToWord64 (fromRational value)))
+    Syn.TFloatHash -> Just (floatRep, toInteger (castFloatToWord32 (fromRational (floatValueToRational value))))
+    Syn.TDoubleHash -> Just (doubleRep, toInteger (castDoubleToWord64 (fromRational (floatValueToRational value))))
 
 numericRepresentation :: TcKinds -> Syn.NumericType -> TcType
 numericRepresentation kinds numericType =

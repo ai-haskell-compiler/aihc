@@ -10,6 +10,7 @@ module Aihc.Tc.Generate.Decl
     tcModuleScc,
     tcBootModules,
     withModuleIdentity,
+    workingSyntax,
     defaultMethodName,
     TcBindingResult (..),
     tbName,
@@ -261,9 +262,9 @@ withModuleIdentity package modu =
   modu {moduleIdentity = Just (TcModuleIdentity (packageId package) (fromMaybe "Main" (moduleName modu)))}
 
 -- | The syntax of a resolved module in the tree that the type checker
--- works on.
+-- works on, with the source of its spans.
 workingSyntax :: ResolvedModule -> Module
-workingSyntax = fromResolved . resolvedModuleSyntax
+workingSyntax resolved = (fromResolved (resolvedModuleSyntax resolved)) {moduleSource = resolvedModuleSource resolved}
 
 -- | The package and the name of a checked module.
 resolvedModuleOrigin :: Module -> (Text, Text)

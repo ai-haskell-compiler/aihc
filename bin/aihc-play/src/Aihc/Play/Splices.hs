@@ -75,8 +75,8 @@ noSpliceHost =
 -- | The module with the results of its splices in the positions of the
 -- splices. A module without the extension @TemplateHaskell@ or
 -- @QuasiQuotes@, or without a splice, does not change.
-expandUserSplices :: Session -> SpliceHost -> Package -> Module -> [Extension] -> IO (Either [Problem] Module)
-expandUserSplices session host package modu extensions
+expandUserSplices :: Session -> SpliceHost -> Package -> Module -> ModuleSource -> [Extension] -> IO (Either [Problem] Module)
+expandUserSplices session host package modu source extensions
   | not (any (`elem` extensions) [TemplateHaskell, QuasiQuotes]) = pure (Right modu)
   | null (moduleSplices modu) = pure (Right modu)
   | otherwise =
@@ -88,7 +88,7 @@ expandUserSplices session host package modu extensions
             Right expanded -> Right expanded
             Left failure -> Left [Problem "splice" Nothing (T.pack (describeFailure (failure :: IOException)))]
   where
-    unit = ModuleUnit package extensions modu mempty []
+    unit = ModuleUnit package extensions modu mempty [] source
     preparedUnit = prepareUnit (sessionExports session) [unit]
     visible = preparedVisibleExports preparedUnit
     scope = preparedBuiltins package builtinFunctionModules preparedUnit
@@ -99,6 +99,7 @@ expandUserSplices session host package modu extensions
       template
         { spliceRequestSplices = preparedSplices prepared,
           spliceRequestSpans = preparedSpans prepared,
+          spliceRequestSource = source,
           spliceRequestImports = preparedImports prepared
         }
     bound = preparedModule prepared
@@ -138,7 +139,7 @@ expandUserSplices session host package modu extensions
                 checked <- case known of
                   Just result -> pure result
                   Nothing -> do
-                    let result = checkPrefix session package bound extensions prefix
+                    let result = checkPrefix session package bound source extensions prefix
                     modifyIORef' prefixFacts (Map.insert (length prefix) result)
                     pure result
                 pure (Just (checked >>= \interface -> answer interface global))
@@ -195,6 +196,7 @@ spliceRequestFor package ownModule modu extensions =
       spliceRequestSplices = [],
       spliceRequestSourceFile = "Main.hs",
       spliceRequestSpans = [],
+      spliceRequestSource = noModuleSource,
       spliceRequestNative = False,
       spliceRequestStagedPackages = Map.empty,
       spliceRequestOnce = \_ action -> action,
@@ -207,10 +209,10 @@ spliceRequestFor package ownModule modu extensions =
 compileSpliceModule :: Session -> SpliceRequest -> Either [Problem] Text
 compileSpliceModule session request = do
   let source = spliceModuleText request
-      (parseProblems, parsed, extensions) = parseUserModule source
+      (parseProblems, parsed, moduleSource, extensions) = parseUserModule source
       package = Package (splicePackageName request) (PackageId (splicePackageId request))
   inSplices parseProblems
-  (checked, interface) <- either (Left . map inSplice) Right (checkModules session package [(withQuoteImports parsed, extensions)])
+  (checked, interface) <- either (Left . map inSplice) Right (checkModules session package [(withQuoteImports parsed, moduleSource, extensions)])
   either (Left . map inSplice) Right (mapM (compileCheckedModule PositionIndependent session interface) checked)
     >>= \assembly -> Right (T.unlines assembly)
   where
@@ -218,7 +220,7 @@ compileSpliceModule session request = do
     inSplices problems = Left (map inSplice problems)
     -- A problem of the splice module has a position in the text of that
     -- module, not in the module of the reader.
-    inSplice problem = problem {problemStage = "splice", problemSpan = Nothing, problemMessage = "The splice module: " <> problemMessage problem}
+    inSplice problem = problem {problemStage = "splice", problemLocation = Nothing, problemMessage = "The splice module: " <> problemMessage problem}
 
 -- | The declarations above a splice as a module of their own, with no
 -- export list: the export list can name a declaration below.
@@ -230,12 +232,12 @@ prefixModule modu prefix =
     }
 
 prefixUnit :: Package -> Module -> [Extension] -> [Decl] -> ModuleUnit
-prefixUnit package modu extensions prefix = ModuleUnit package extensions (prefixModule modu prefix) mempty []
+prefixUnit package modu extensions prefix = ModuleUnit package extensions (prefixModule modu prefix) mempty [] noModuleSource
 
 -- | The type facts of the declarations above a splice, with the facts of
 -- the session.
-checkPrefix :: Session -> Package -> Module -> [Extension] -> [Decl] -> Either Text TcInterface
-checkPrefix session package modu extensions prefix =
-  case checkModules session package [(prefixModule modu prefix, extensions)] of
+checkPrefix :: Session -> Package -> Module -> ModuleSource -> [Extension] -> [Decl] -> Either Text TcInterface
+checkPrefix session package modu source extensions prefix =
+  case checkModules session package [(prefixModule modu prefix, source, extensions)] of
     Left problems -> Left ("The compiler cannot check the declarations above the splice. " <> T.intercalate " " (map problemMessage problems))
     Right (_, interface) -> Right interface

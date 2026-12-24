@@ -39,6 +39,7 @@ source-repository head
 library
   exposed-modules:
     Aihc.Resolve
+    Aihc.Resolve.Location
     Aihc.Resolve.Syntax
     Aihc.Resolve.Syntax.FromParser
     Aihc.Resolve.Syntax.Traverse

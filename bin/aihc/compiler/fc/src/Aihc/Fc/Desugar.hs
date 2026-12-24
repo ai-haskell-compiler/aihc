@@ -31,7 +31,7 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgramWithTidiedImports, tidyTypeEnv)
 import Aihc.Fc.TypeOf qualified as TypeOf
 import Aihc.Fc.Wired (equalityRep, typeConstructor, wiredGhcTypes)
-import Aihc.Resolve (Builtins, Entity (..), GlobalName (..), ModuleExports, Package (..), PackageId (..), ResolutionNamespace (..), builtinTermName, exportedLocalNames)
+import Aihc.Resolve (Builtins, Entity (..), GlobalName (..), ModuleExports, ModuleSource, Package (..), PackageId (..), ResolutionNamespace (..), builtinTermName, exportedLocalNames)
 import Aihc.Tc
   ( AssociatedTypeInfo (..),
     ClassInfo (..),
@@ -489,7 +489,7 @@ desugarFromInterface config moduleBindings facts checked = do
       baseProgram
   -- Normalization drops a binding nothing uses, and with it the last use of
   -- an import, so the imports are pruned after it.
-  let normalized = pruneImports (normalizeProgram (primPackageId config) (Program imports decls (sourceLocations moduleOrigin (Syn.moduleDecls checked))))
+  let normalized = pruneImports (normalizeProgram (primPackageId config) (Program imports decls (sourceLocations moduleOrigin (Syn.moduleSource checked) (Syn.moduleDecls checked))))
   pure (canonicalForeignCalls (tidyProgramWithTidiedImports normalized), coverage)
 
 headerIndex :: ConvertEnv -> TcInterface -> Map.Map Name HeaderSource
@@ -1358,8 +1358,8 @@ resolvedModuleOrigin checked =
 -- | The source locations of the top-level bindings and the data constructors
 -- of a module. The info table map of the runtime uses them. The location of
 -- a function covers all of its equations.
-sourceLocations :: (PackageId, Text) -> [Syn.Decl] -> Map.Map Name SourceLocation
-sourceLocations (packageId, currentModule) =
+sourceLocations :: (PackageId, Text) -> ModuleSource -> [Syn.Decl] -> Map.Map Name SourceLocation
+sourceLocations (packageId, currentModule) source =
   Map.fromListWith joinSourceLocations . concatMap (declLocations Nothing)
   where
     origin = OriginTop packageId currentModule
@@ -1400,4 +1400,4 @@ sourceLocations (packageId, currentModule) =
         _ -> []
     constructorLocation outer name =
       located (Name (Syn.unqualifiedNameText name) SortDataConstructor origin) (outer <|> Syn.knownSourceSpan (Syn.unqualifiedNameSourceSpan name))
-    located name = maybe [] (\span' -> [(name, spanSourceLocation currentModule span')])
+    located name span' = maybe [] (\location -> [(name, location)]) (spanSourceLocation currentModule source =<< span')

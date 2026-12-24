@@ -738,10 +738,9 @@ literal tree =
     TreeNode "CharL" [TreeChar char] -> Right (EChar char (T.pack (show char)))
     TreeNode "RationalL" [ratio] -> do
       value <- rationalFromTree ratio
-      Right $
-        if value < 0
-          then EParen (ENegate (fractionalLiteral (negate value)))
-          else fractionalLiteral value
+      if value < 0
+        then EParen . ENegate <$> fractionalLiteral (negate value)
+        else fractionalLiteral value
     TreeNode "StringL" [TreeString string] -> Right (EString string (T.pack (show (T.unpack string))))
     -- A primitive literal has its sign in the literal, as @-1#@ has.
     TreeNode "IntPrimL" [TreeInteger number] -> Right (EInt number TIntHash (T.pack (show number) <> "#"))
@@ -755,16 +754,16 @@ literal tree =
     TreeNode "WordPrimL" [TreeInteger number]
       | number >= 0 -> Right (EInt number TWordHash (T.pack (show number) <> "##"))
     TreeNode "CharPrimL" [TreeChar char] -> Right (ECharHash char (T.pack (show char) <> "#"))
-    TreeNode "FloatPrimL" [ratio] -> primitiveFractional TFloatHash "#" <$> rationalFromTree ratio
-    TreeNode "DoublePrimL" [ratio] -> primitiveFractional TDoubleHash "##" <$> rationalFromTree ratio
+    TreeNode "FloatPrimL" [ratio] -> rationalFromTree ratio >>= primitiveFractional TFloatHash "#"
+    TreeNode "DoublePrimL" [ratio] -> rationalFromTree ratio >>= primitiveFractional TDoubleHash "##"
     _ -> unsupported "literal" tree
   where
     -- A primitive fractional literal also has its sign in the literal, as
     -- @-1.5##@ has.
     primitiveFractional floatType suffix value =
-      EFloat value floatType ((if value < 0 then "-" else "") <> rationalText (abs value) <> suffix)
+      (\exact -> EFloat exact floatType) <$> exactFloatValue value <*> pure ((if value < 0 then "-" else "") <> rationalText (abs value) <> suffix)
     integerLiteral number = EInt number TInteger (T.pack (show number))
-    fractionalLiteral value = EFloat value TFractional (rationalText value)
+    fractionalLiteral value = (\exact -> EFloat exact TFractional (rationalText value)) <$> exactFloatValue value
 
 -- | The value of a @Rational@ tree. The tree of a ratio has the
 -- constructor @:%@ with the numerator and the denominator.
@@ -775,20 +774,35 @@ rationalFromTree tree =
       | bottom /= 0 -> Right (top % bottom)
     _ -> unsupported "rational number" tree
 
+-- | The value of a fractional literal of the syntax tree.
+--
+-- A 'FloatValue' holds only a number with a finite decimal expansion. A
+-- splice can also give a different ratio, such as @1 % 3@, which GHC
+-- accepts. The conversion refuses such a ratio, because it must not round
+-- the value.
+exactFloatValue :: Rational -> Either Text FloatValue
+exactFloatValue value =
+  case scaledDecimal value of
+    Just (scaled, places) -> Right (FloatValue scaled (negate (toInteger places)) FloatBase10)
+    Nothing -> Left ("the fractional literal " <> T.pack (show (numerator value) <> " % " <> show (denominator value)) <> " has no finite decimal expansion")
+
 -- | The source text of a fractional literal with a value that is not
--- negative. A value with a finite decimal expansion gets that exact text.
--- A different value has no exact literal. Its text is then the nearest
--- 'Double', but the syntax keeps the exact value.
+-- negative.
 rationalText :: Rational -> Text
 rationalText value =
-  case decimalDigits (denominator value) of
-    Just places ->
-      let scaled = numerator value * 10 ^ places `div` denominator value
-          digits = T.pack (show scaled)
+  case scaledDecimal value of
+    Just (scaled, places) ->
+      let digits = T.pack (show scaled)
           padded = T.replicate (places + 1 - T.length digits) "0" <> digits
           (whole, fraction) = T.splitAt (T.length padded - places) padded
        in whole <> "." <> (if T.null fraction then "0" else fraction)
     Nothing -> T.pack (show (fromRational value :: Double))
+
+-- | A number as an integer and the number of its decimal places, if its
+-- decimal expansion is finite.
+scaledDecimal :: Rational -> Maybe (Integer, Int)
+scaledDecimal value =
+  (\places -> (numerator value * 10 ^ places `div` denominator value, places)) <$> decimalDigits (denominator value)
   where
     -- The number of decimal places of 1/d, if that number is finite.
     decimalDigits :: Integer -> Maybe Int
@@ -833,15 +847,15 @@ patternFromTree tree =
     TreeNode "LitP" [TreeNode "RationalL" [ratio]]
       | Right value <- rationalFromTree ratio ->
           if value >= 0
-            then Right (PLit (LitFloat value TFractional (rationalText value)))
-            else Right (PNegLit (LitFloat (negate value) TFractional (rationalText (negate value))))
+            then (\exact -> PLit (LitFloat exact TFractional (rationalText value))) <$> exactFloatValue value
+            else (\exact -> PNegLit (LitFloat exact TFractional (rationalText (negate value)))) <$> exactFloatValue (negate value)
     TreeNode "LitP" [TreeNode "IntPrimL" [TreeInteger number]] -> Right (PLit (LitInt number TIntHash (T.pack (show number) <> "#")))
     TreeNode "LitP" [TreeNode "WordPrimL" [TreeInteger number]]
       | number >= 0 -> Right (PLit (LitInt number TWordHash (T.pack (show number) <> "##")))
     TreeNode "LitP" [TreeNode "CharPrimL" [TreeChar char]] -> Right (PLit (LitCharHash char (T.pack (show char) <> "#")))
     TreeNode "LitP" [TreeNode "StringL" [TreeString string]] -> Right (PLit (LitString string (T.pack (show (T.unpack string)))))
-    TreeNode "LitP" [TreeNode "FloatPrimL" [ratio]] -> (\value -> PLit (LitFloat value TFloatHash (primitiveRationalText value "#"))) <$> rationalFromTree ratio
-    TreeNode "LitP" [TreeNode "DoublePrimL" [ratio]] -> (\value -> PLit (LitFloat value TDoubleHash (primitiveRationalText value "##"))) <$> rationalFromTree ratio
+    TreeNode "LitP" [TreeNode "FloatPrimL" [ratio]] -> rationalFromTree ratio >>= \value -> (\exact -> PLit (LitFloat exact TFloatHash (primitiveRationalText value "#"))) <$> exactFloatValue value
+    TreeNode "LitP" [TreeNode "DoublePrimL" [ratio]] -> rationalFromTree ratio >>= \value -> (\exact -> PLit (LitFloat exact TDoubleHash (primitiveRationalText value "##"))) <$> exactFloatValue value
     TreeNode "LitP" [TreeNode "StringPrimL" [elements]] -> do
       codes <- list elements >>= mapM byteCode
       let bytes = T.pack (map toEnum codes)

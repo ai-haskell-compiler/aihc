@@ -28,7 +28,7 @@ module Aihc.Haddock.Model
     Fixity (..),
     FixityDirection (..),
     Location (..),
-    locationFromSpan,
+    locationFromSource,
     DeclDoc (..),
     ExportSubordinates (..),
     ExportItem (..),
@@ -44,7 +44,7 @@ module Aihc.Haddock.Model
 where
 
 import Aihc.Haddock.Interface (DocInterface, DocName)
-import Aihc.Parser.Syntax (SourceSpan, pattern SourceSpan)
+import Aihc.Resolve.Location qualified as Source
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.!=), (.:), (.:?), (.=))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Encode.Pretty qualified as AesonPretty
@@ -166,8 +166,8 @@ data Location = Location
   }
   deriving (Eq, Ord, Show, Generic)
 
-locationFromSpan :: (FilePath -> FilePath) -> SourceSpan -> Location
-locationFromSpan relativize (SourceSpan file startLine startCol endLine endCol _ _) =
+locationFromSource :: (FilePath -> FilePath) -> Source.SourceLocation -> Location
+locationFromSource relativize (Source.SourceLocation file startLine startCol endLine endCol) =
   Location (relativize (T.unpack file)) startLine startCol endLine endCol
 
 -- | One documented declaration or subordinate (constructor, field, method).

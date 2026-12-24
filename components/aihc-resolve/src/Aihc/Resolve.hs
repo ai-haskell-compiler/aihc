@@ -46,6 +46,18 @@ module Aihc.Resolve
     Identifier (..),
     displayIdentifier,
 
+    -- * Source locations
+    ModuleSource,
+    mkModuleSource,
+    noModuleSource,
+    withModuleSourceBase,
+    moduleSourceBase,
+    spanLocation,
+    spanLocationIn,
+    Located (..),
+    locateBy,
+    SourceLocation (..),
+
     -- * Exports between units
     ModuleExports,
     ModuleKey (..),
@@ -90,6 +102,7 @@ where
 
 import Aihc.Parser.Syntax
 import Aihc.Resolve.Infix
+import Aihc.Resolve.Location
 import Aihc.Resolve.Monad
 import Aihc.Resolve.Result
 import Aihc.Resolve.Scope
@@ -267,10 +280,11 @@ resolveUnit findWarnings wired exports bootUnits scopedModules
   where
     packageModules = map fst scopedModules
     spliceChecks = map (topLevelSpliceErrors . moduleUnitAst) packageModules
-    spliceErrors = concatMap fst spliceChecks
+    spliceErrors = concat (zipWith locateErrors packageModules (map fst spliceChecks))
+    locateErrors unit = map (locateBy resolveErrorSpan (moduleUnitSource unit))
     spliceModules =
       zipWith
-        (\unit (_, modu) -> ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu [] [])
+        (\unit (_, modu) -> ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu [] [] (moduleUnitSource unit))
         packageModules
         spliceChecks
     step warnings currentNextLocal (unit, scopes) =
@@ -278,16 +292,17 @@ resolveUnit findWarnings wired exports bootUnits scopedModules
     (nextLocal, resolved) = mapAccumL (step findWarnings) 0 scopedModules
     (_, resolvedBootUnits) = mapAccumL (step False) nextLocal [(unit, unitScopes exports unit) | unit <- map withoutBootBodies bootUnits]
     errors =
-      concatMap (\(moduleErrors, _, _, _) -> moduleErrors) resolved
-        <> concatMap (\(moduleErrors, _, _, _) -> moduleErrors) resolvedBootUnits
-        <> concatMap ownBootErrors packageModules
+      concat (zipWith resolutionErrors packageModules resolved)
+        <> concat (zipWith resolutionErrors bootUnits resolvedBootUnits)
+        <> concat [locateErrors unit (ownBootErrors unit) | unit <- packageModules]
+    resolutionErrors unit (moduleErrors, _, _, _) = locateErrors unit moduleErrors
     -- A module of the unit must export each name of its boot file.
     ownBootErrors ModuleUnit {moduleUnitPackage = package, moduleUnitAst = modu} =
       let key = ModuleKey package (moduleKey modu)
        in case (lookupBootScope key exports, lookupExportScope key exports) of
             (Just bootScope, Just moduleScope') -> bootExportErrors modu moduleScope' bootScope
             _ -> []
-    toResolved unit (_, visibleTerms, modu, warnings) = ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu visibleTerms warnings
+    toResolved unit (_, visibleTerms, modu, warnings) = ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu visibleTerms warnings (moduleUnitSource unit)
     modules = zipWith withBootErrors packageModules (zipWith toResolved packageModules resolved)
     withBootErrors unit resolvedModule =
       case (ownBootErrors unit, R.moduleHead (resolvedModuleSyntax resolvedModule)) of
@@ -1481,12 +1496,14 @@ resolveExpr expr =
     EInt value TInteger text -> (\syntax -> R.EInt syntax value TInteger text) <$> overloadedIntegerSyntax
     EInt value numericType text ->
       (\syntax -> R.EInt syntax value numericType text) <$> primitiveOrOverloaded (primitiveNumericTypeName numericType) overloadedIntegerSyntax
-    EFloat value TFractional text -> do
+    EFloat source TFractional text -> do
+      value <- limitedFloatValue source text
       integral <- numDecimalsIntegralValue value
       case integral of
         Just integer -> (\syntax -> R.EInt syntax integer TInteger text) <$> overloadedIntegerSyntax
         Nothing -> (\syntax -> R.EFloat syntax value TFractional text) <$> overloadedFractionalSyntax
-    EFloat value floatType text ->
+    EFloat source floatType text -> do
+      value <- limitedFloatValue source text
       (\syntax -> R.EFloat syntax value floatType text) <$> primitiveOrOverloaded (primitiveFloatTypeName floatType) overloadedFractionalSyntax
     EChar {} -> pure (fromParserExpr expr)
     ECharHash value text -> (\typeName -> R.ECharHash typeName value text) <$> primitiveTypeName "Char#"
@@ -1787,22 +1804,40 @@ primitiveOrOverloaded typeName overloaded =
 -- as @1e12@, into an integer literal. The literal then has the type
 -- @Num a => a@. The result is 'Nothing' without the extension or for a
 -- value that is not integral.
-numDecimalsIntegralValue :: Rational -> ResolveM (Maybe Integer)
+numDecimalsIntegralValue :: FloatValue -> ResolveM (Maybe Integer)
 numDecimalsIntegralValue value = do
   info <- currentModuleInfo
+  let rational = floatValueToRational value
   pure $
-    if NumDecimals `elem` moduleInfoExtensions info && denominator value == 1
-      then Just (numerator value)
+    if NumDecimals `elem` moduleInfoExtensions info && denominator rational == 1
+      then Just (numerator rational)
       else Nothing
 
--- | A fractional literal in a pattern with the NumDecimals change of
+-- | The value of a fractional literal with the given source text. The later
+-- phases compute the exact number, and its size increases with the
+-- exponent. Thus, a very large exponent is an error here, and the literal
+-- becomes zero.
+limitedFloatValue :: FloatValue -> Text -> ResolveM FloatValue
+limitedFloatValue value text
+  | abs (floatExponent value) <= maxFloatExponent = pure value
+  | otherwise = do
+      sp <- currentSpan
+      _ <- resolveFailure sp (IdentifierNamed text) ResolutionNamespaceTerm "the exponent of the literal is too large"
+      pure value {floatSignificand = 0, floatExponent = 0}
+  where
+    maxFloatExponent = 100000
+
+-- | A fractional literal in a pattern with the limit of
+-- 'limitedFloatValue' and the NumDecimals change of
 -- 'numDecimalsIntegralValue'. The annotations of the literal stay.
 numDecimalsLiteral :: Literal -> ResolveM Literal
 numDecimalsLiteral lit =
   case lit of
     LitSourceSpan ann inner -> LitSourceSpan ann <$> numDecimalsLiteral inner
-    LitFloat value TFractional text ->
-      maybe lit (\integer -> LitInt integer TInteger text) <$> numDecimalsIntegralValue value
+    LitFloat source TFractional text -> do
+      value <- limitedFloatValue source text
+      maybe (LitFloat value TFractional text) (\integer -> LitInt integer TInteger text) <$> numDecimalsIntegralValue value
+    LitFloat source floatType text -> (\value -> LitFloat value floatType text) <$> limitedFloatValue source text
     _ -> pure lit
 
 -- | OverloadedStrings applies fromString to a String literal.
