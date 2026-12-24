@@ -1,3 +1,4 @@
+import Compare.Check
 import Grin.Run
 
 /-!

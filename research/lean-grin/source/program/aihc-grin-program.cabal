@@ -1,0 +1,38 @@
+cabal-version: 3.8
+name: aihc-grin-program
+version: 0.1.0.0
+build-type: Simple
+license: Unlicense
+synopsis: A program that reaches the GRIN simplifier, for the whole-program translation
+
+executable aihc-grin-program
+  main-is: Main.hs
+  hs-source-dirs:
+    exe
+    ../../../../bin/aihc/compiler/grin/src
+    ../../../../bin/aihc/src
+
+  other-modules:
+    Aihc.Grin.Allocation
+    Aihc.Grin.Analysis
+    Aihc.Grin.Anf
+    Aihc.Grin.Cps
+    Aihc.Grin.Gc
+    Aihc.Grin.Heap
+    Aihc.Grin.Primitive
+    Aihc.Grin.Simplify
+    Aihc.Grin.Syntax
+    Aihc.Util.Occurrences
+    Containers
+
+  build-depends:
+    base,
+    bytestring,
+    containers,
+    monoidmap,
+    text,
+    transformers,
+
+  default-extensions: OverloadedStrings
+  ghc-options: -Wall
+  default-language: GHC2021

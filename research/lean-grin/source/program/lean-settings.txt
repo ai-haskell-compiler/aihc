@@ -1,0 +1,18 @@
+# The functions to translate. The translator adds all values that they use.
+root Aihc.Grin.Simplify.simplifyExpr
+root Aihc.Grin.Simplify.functionUnfolding
+root Containers.textMap
+root Containers.functionMap
+root Containers.varMap
+root Containers.pointerMap
+root Containers.functionSet
+root Containers.varSet
+root Containers.varSetElements
+
+# The code of these functions uses mutable arrays of objects. `Primop.lean` does
+# not have them, because its memory cannot hold a value of each type.
+# `runtime/External` has the functions with lists. It uses the two roots.
+external GHC.Arr.listArray
+external GHC.Arr.accumArray
+root GHC.Arr.safeRangeSize
+root GHC.Arr.safeIndex
