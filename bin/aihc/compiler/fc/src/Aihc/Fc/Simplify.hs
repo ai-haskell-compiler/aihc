@@ -6711,7 +6711,10 @@ caseOfCaseRaw env scrutinee binder alternatives
     -- the small case binds it under a fresh name, and the call passes
     -- that name.
     --
-    -- The join point takes fresh parameters. Its body is simplified where
+    -- The join point takes fresh binders when one of its binders has the
+    -- name of a binder in scope or of a binder of the scrutinee. Without
+    -- such a name, it stays as it is, because a copy of the rest of a
+    -- block at each case costs much. Its body is simplified where
     -- the call lands, inside an alternative of the scrutinee, and a
     -- binder of that alternative may carry the same name as the case
     -- binder or an alternative binder: the two were siblings in the
@@ -6734,6 +6737,10 @@ caseOfCaseRaw env scrutinee binder alternatives
     -- 'evaluateStrictFieldNames'.
     joinFunction binders rhs =
       evaluateStrictFieldNames (extendBinders (spEnv env) binders) (`elem` map binderName binders) (foldr ExLam rhs binders)
+    freshJoin function
+      | exprBindsName (\name -> Map.member name (teBinders (spEnv env)) || Set.member name scrutineeBinders) function = freshenExpr function
+      | otherwise = pure function
+    scrutineeBinders = exprBinderNames scrutinee
     joinPoint alternative
       | isTrivial (altRhs alternative) || not (null (altTypeBinders alternative)) = pure (Nothing, alternative)
       | otherwise = do
@@ -6750,12 +6757,12 @@ caseOfCaseRaw env scrutinee binder alternatives
                   arguments = caseBinder <> before <> fresh <> after
                   call = rebuildSpine (ExVar name) (map (Right . ExVar . binderName) arguments)
                   match = ExCase (ExVar (binderName field)) Nothing (Alt (AltData con) [] fresh call NE.:| [])
-              body <- freshenExpr (joinFunction binders rest)
+              body <- freshJoin (joinFunction binders rest)
               pure (Just (name, body), alternative {altRhs = match})
             Nothing -> do
               let binders = caseBinder <> altBinders alternative
                   call = rebuildSpine (ExVar name) (map (Right . ExVar . binderName) binders)
-              body <- freshenExpr (joinFunction binders (altRhs alternative))
+              body <- freshJoin (joinFunction binders (altRhs alternative))
               pure (Just (name, body), alternative {altRhs = call})
     -- The binder that the right-hand side of an alternative takes apart
     -- first, with the binders before and after it, the constructor, its
@@ -9054,6 +9061,29 @@ exprBindsName test = go
         ExCast body _ -> go body
         ExForeignCall _ _ arguments -> any go arguments
     alternative alt = any named (altTypeBinders alt) || any named (altBinders alt) || go (altRhs alt)
+
+-- | The names of all binders of an expression.
+exprBinderNames :: Expr -> Set Name
+exprBinderNames = go Set.empty
+  where
+    named names binder = Set.insert (binderName binder) names
+    go names expr =
+      case expr of
+        ExVar {} -> names
+        ExLit {} -> names
+        ExCoercion {} -> names
+        ExApp function argument -> go (go names function) argument
+        ExTyApp function _ -> go names function
+        ExLam binder body -> go (named names binder) body
+        ExTyLam binder body -> go (named names binder) body
+        ExLet bind body -> go (goBind names bind) body
+        ExRec binds body -> go (List.foldl' goBind names binds) body
+        ExCase scrutinee binder alternatives -> List.foldl' alternative (List.foldl' named (go names scrutinee) binder) alternatives
+        ExAbsurd scrutinee _ -> go names scrutinee
+        ExCast body _ -> go names body
+        ExForeignCall _ _ arguments -> List.foldl' go names arguments
+    goBind names bind = go (named names (bindBinder bind)) (bindRhs bind)
+    alternative names alt = go (List.foldl' named (List.foldl' named names (altTypeBinders alt)) (altBinders alt)) (altRhs alt)
 
 -- | Start the walk of the body of a moved binder. No use has taken its
 -- right-hand side yet.
