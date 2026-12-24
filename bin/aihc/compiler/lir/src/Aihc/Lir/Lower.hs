@@ -744,7 +744,8 @@ data LowerState = LowerState
     -- distance from the heap pointer before that object. Only a target with
     -- pointer tags fills it. Code reads an object through its pointer with
     -- the tag, so the address without the tag needs no register: the stores
-    -- into the new object use the distance. See 'bumpAllocate'.
+    -- into the new object use the distance. The end of a function clears it.
+    -- See 'bumpAllocate'.
     stateHeapPlaces :: !(Map Var (Operand, Integer))
   }
 
@@ -1530,7 +1531,7 @@ finishFunctionWith :: (Function -> Function) -> Symbol -> Linkage -> [(Var, Type
 finishFunctionWith passes symbol linkage parameters results convention = do
   state <- get
   when (isJust (stateOpen state)) $ failWith (LowerUnsupportedExpression "internal: function finished with an open block")
-  put state {stateBlocksRev = []}
+  put state {stateBlocksRev = [], stateHeapPlaces = Map.empty}
   emitItem
     ( ItemFunction $
         passes
@@ -3009,37 +3010,45 @@ compileExpr ctx env expression =
       -- indirect call, so the call site has its own branch history. Any
       -- other function goes to the apply helper of the shape.
       tags <- pointerTagsM
-      -- A tag from one to four is the remaining arity of a closure. Thus the
-      -- tag is sufficient for the test, and the enter block reads the header
-      -- only for the entry.
-      (fast, loadedHeader) <-
-        if tags
-          then do
-            tag <- loadPointerTag functionOperand
-            fast <- emitValue "fast" I1 (Compare Eq I64 (typedOperand tag) (OperandLiteral (LitInt (closurePointerTag (length groups)))))
-            pure (fast, Nothing)
-          else do
-            header <- loadObjectInfo AnyRegion functionOperand
-            kind <- loadInfoByte "kind" (typedOperand header) infoObjectKindByte
-            arity <- loadInfoByte "arity" (typedOperand header) infoRemainingArityByte
-            closure <- emitValue "closure" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectClosure))))
-            saturated <- emitValue "saturated" I1 (Compare Eq I64 (typedOperand arity) (OperandLiteral (LitInt (toInteger (length groups)))))
-            fast <- emitValue "fast" I1 (Binary And I1 (typedOperand closure) (typedOperand saturated))
-            pure (fast, Just header)
-      enterLabel <- freshLabel "apply_enter"
-      helperLabel <- freshLabel "apply_helper"
-      terminate (Branch (typedOperand fast) (Target enterLabel []) (Target helperLabel []))
-      beginColdBlock helperLabel []
-      terminate (TailCall apply (contextOperands context <> (functionOperand : continuationOperand : map typedOperand (concat values))))
-      beginBlock enterLabel []
-      header <- maybe (loadConstructorInfo (closurePointerTag (length groups)) functionOperand) pure loadedHeader
-      entry <- loadInfoCode "entry" (typedOperand header) infoBackendEntryIndex
-      terminate
-        ( TailCallIndirect
-            (typedOperand entry)
-            (contextOperands context <> (functionOperand : continuationOperand : map typedOperand (concat values)))
-            (Signature (contextTypes <> (Ptr : Ptr : map typedType (concat values))) [] AihcConvention)
-        )
+      let arguments = contextOperands context <> (functionOperand : continuationOperand : map typedOperand (concat values))
+          exactTag = closurePointerTag (length groups)
+          callHelper = terminate (TailCall apply arguments)
+          enter fast enterHeader = do
+            enterLabel <- freshLabel "apply_enter"
+            helperLabel <- freshLabel "apply_helper"
+            terminate (Branch (typedOperand fast) (Target enterLabel []) (Target helperLabel []))
+            beginColdBlock helperLabel []
+            callHelper
+            beginBlock enterLabel []
+            header <- enterHeader
+            entry <- loadInfoCode "entry" (typedOperand header) infoBackendEntryIndex
+            terminate
+              ( TailCallIndirect
+                  (typedOperand entry)
+                  arguments
+                  (Signature (contextTypes <> (Ptr : Ptr : map typedType (concat values))) [] AihcConvention)
+              )
+      if tags
+        then
+          -- A tag below seven on a function is the remaining arity of a
+          -- closure. Thus the tag is sufficient for the test, and the enter
+          -- block reads the header only for the entry. Tag seven has more
+          -- than one meaning, so an application that needs it goes to the
+          -- helper. 'grinApplyGroupLimit' permits no such application now.
+          if exactTag < headerPointerTag
+            then do
+              tag <- loadPointerTag functionOperand
+              fast <- emitValue "fast" I1 (Compare Eq I64 (typedOperand tag) (OperandLiteral (LitInt exactTag)))
+              enter fast (loadConstructorInfo exactTag functionOperand)
+            else callHelper
+        else do
+          header <- loadObjectInfo AnyRegion functionOperand
+          kind <- loadInfoByte "kind" (typedOperand header) infoObjectKindByte
+          arity <- loadInfoByte "arity" (typedOperand header) infoRemainingArityByte
+          closure <- emitValue "closure" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectClosure))))
+          saturated <- emitValue "saturated" I1 (Compare Eq I64 (typedOperand arity) (OperandLiteral (LitInt (toInteger (length groups)))))
+          fast <- emitValue "fast" I1 (Binary And I1 (typedOperand closure) (typedOperand saturated))
+          enter fast (pure header)
     GrinContinue continuation values -> do
       continuationOperand <- pointerValue ctx env continuation
       typedValues <- mapM (materialize ctx env) values
@@ -4568,11 +4577,10 @@ constructorPointerTag :: Int -> Integer
 constructorPointerTag index = min headerPointerTag (toInteger index + 1)
 
 -- | The tag of a pointer to a function closure: the remaining arity in
--- argument groups, or seven for more.
+-- argument groups, or seven for more. A closure always wants one group or
+-- more: 'nodePointerTag' refuses one that wants none.
 closurePointerTag :: Int -> Integer
-closurePointerTag arity
-  | arity < 1 = headerPointerTag
-  | otherwise = min headerPointerTag (toInteger arity)
+closurePointerTag arity = min headerPointerTag (toInteger arity)
 
 -- | The tag that says only that the object is a value. A pointer to a
 -- partial application of a constructor always has it.
@@ -4595,6 +4603,7 @@ nodePointerTag env node = do
     then pure 0
     else case grinNodeTag node of
       GrinThunk {} -> pure 0
+      GrinClosure (FunctionName name) [] -> failWith (LowerUnsupportedExpression ("a function closure wants no argument group: " <> name))
       GrinClosure _ layouts -> pure (closurePointerTag (length layouts))
       GrinConstructor name remaining
         | constructorStage remaining == PartialConstructor -> pure headerPointerTag
@@ -6457,6 +6466,9 @@ compileCase ctx env scrutinee binder alternatives = do
           GrinDataAlt name index -> pure (name, index, label)
           _ -> failWith (LowerUnsupportedExpression "literal case on a lifted value")
       tags <- pointerTagsM
+      let explicitIndices = [index | GrinDataAlt _ index <- map (grinAltCon . fst) explicit]
+      when ((tags || length explicit >= constructorSwitchThreshold) && Set.size (Set.fromList explicitIndices) /= length explicitIndices) $
+        failWith (LowerUnsupportedExpression "two alternatives of one case give the same constructor index")
       if null constructors
         then terminate (Jump (Target fallback []))
         else
@@ -6466,14 +6478,11 @@ compileCase ctx env scrutinee binder alternatives = do
               -- is the only other one that can get to the tests.
               let others =
                     if length explicit == length targets
-                      then Just [index | GrinDataAlt _ index <- map (grinAltCon . fst) explicit]
+                      then Just explicitIndices
                       else Nothing
               pointerTagChecks (typedOperand typed) others [(index, label) | (_, index, label) <- constructors] fallback
             else if length explicit >= constructorSwitchThreshold
             then do
-              let indices = [index | (_, index, _) <- constructors]
-              when (Set.size (Set.fromList indices) /= length indices) $
-                failWith (LowerUnsupportedExpression "two alternatives of one case give the same constructor index")
               header <- loadConstructorInfo 0 (typedOperand typed)
               index <- loadInfoConstructorIndex (typedOperand header)
               terminate (Switch I64 (typedOperand index) [SwitchCase (toInteger constructorIndex) (Target label []) | (_, constructorIndex, label) <- constructors] (Just (Target fallback [])))
