@@ -19,6 +19,7 @@ import Aihc.Tc.Annotations
     TcClassMethodAnnotation (..),
     TcCoercedInstance (..),
     TcCoercedMethod (..),
+    TcMethodCast (..),
     TcDerivingContext (..),
     TcDerivingPlan (..),
     TcDerivingStrategy (..),
@@ -505,13 +506,15 @@ openResultKindScheme globals tyCon arity = do
         _ -> []
 
 -- | Whether a type has an application that 'recordKindArguments' can
--- change. The walk allocates nothing.
+-- change. An application that has its kind arguments does not change, but
+-- its visible arguments can.
 typeHasOpenResultKind :: (TyCon -> Maybe TyConInfo) -> TcType -> Bool
 typeHasOpenResultKind globals = go
   where
     go ty =
       case ty of
-        TcTyCon tyCon arguments -> isJust (openResultKindScheme globals tyCon (length arguments)) || any go arguments
+        TcTyConApp tyCon headKinds arguments ->
+          (null headKinds && isJust (openResultKindScheme globals tyCon (length arguments))) || any go arguments
         TcFunTy argument result -> go argument || go result
         TcForAllTy _ body -> go body
         TcQualTy predicates body -> any (predHasOpenResultKind globals) predicates || go body
@@ -655,13 +658,19 @@ firstMetaInstanceAnnotation ann =
         ++ [firstMetaCoerced body | Just body <- [tcInstanceCoerced ann]]
     )
 
+firstMetaMethodCast :: TcMethodCast -> Maybe Unique
+firstMetaMethodCast cast =
+  case cast of
+    TcMethodProof proof -> firstMetaCoercion proof
+    TcMethodCoercible source target -> firstMetaType source <|> firstMetaType target
+
 firstMetaCoerced :: TcCoercedInstance -> Maybe Unique
 firstMetaCoerced body =
   firstJusts
     ( map firstMetaType (tcCoercedHeadTypes body <> tcCoercedFieldTypes body)
         ++ [firstMetaEvTerm evidence | Just evidence <- [tcCoercedEvidence body]]
         ++ [firstMetaCoercion proof | Just proof <- [tcCoercedDictionaryCast body]]
-        ++ [ firstMetaCoercion (tcCoercedMethodCoercion method)
+        ++ [ firstMetaMethodCast (tcCoercedMethodCast method)
                <|> firstJusts (map (firstMetaType . tvKind) (tcCoercedMethodTyVars method))
                <|> firstJusts (map firstMetaPred (tcCoercedMethodPredicates method))
                <|> firstJusts [firstMetaCoercion proof | Just proof <- tcCoercedMethodPredicateCasts method]

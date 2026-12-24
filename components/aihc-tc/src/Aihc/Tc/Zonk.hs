@@ -21,7 +21,7 @@ where
 
 import Aihc.Tc.Constraint (EqProvenance (..), TypeTrace (..))
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..))
-import Aihc.Tc.Kind (anyKindNeedsZonkIn, defaultKindMetas, kindMentionsMeta, kindNeedsZonkIn, zonkKind)
+import Aihc.Tc.Kind (anyKindNeedsZonkIn, defaultKindMetas, kindMentionsMeta, kindNeedsZonkIn, zonkKind, zonkKinds)
 import Aihc.Tc.Monad (TcDeclarations (..), TcM, TcState (..), getKinds, getTcState, getsDeclarations, isLargeType, lookupSettledType, modifyDeclarations, readMetaTv, readMetaTvKind, recordSettledType, writeMetaTv)
 import Aihc.Tc.Tidy (tidyDiagnostic)
 import Aihc.Tc.Types
@@ -108,6 +108,13 @@ predNeedsZonkIn kinds state predicate = case predicate of
       || any (predNeedsZonkIn kinds state) antecedents
       || predNeedsZonkIn kinds state consequent
 
+-- | Zonk a type that needs a zonk, see 'typeNeedsZonkIn'.
+--
+-- A part that does not change stays the same object, and the next
+-- comparison of the two types can stop at it. An application, a qualified
+-- type, and a predicate are always new objects: a test for them gave no
+-- gain. The walk does not test each part first, because the test of the
+-- full type visited the parts already.
 rebuildZonkedType :: TcType -> TcM TcType
 rebuildZonkedType ty = case ty of
   TcArrowTy -> pure ty
@@ -126,13 +133,40 @@ rebuildZonkedType ty = case ty of
             writeMetaTv u zonked
             pure zonked
           else pure sol
-  TcTyVar tv -> TcTyVar <$> zonkTyVar tv
-  TcKindedTyCon tc kindArgs -> TcKindedTyCon tc <$> mapM zonkKind kindArgs
-  TcTyConApp tc kindArgs args -> TcTyConApp tc <$> mapM zonkKind kindArgs <*> mapM rebuildZonkedType args
-  TcFunTy a b -> TcFunTy <$> rebuildZonkedType a <*> rebuildZonkedType b
-  TcForAllTy tv body -> TcForAllTy <$> zonkTyVar tv <*> rebuildZonkedType body
-  TcQualTy preds body -> TcQualTy <$> mapM rebuildZonkedPred preds <*> rebuildZonkedType body
-  TcAppTy f a -> mkAppTy <$> rebuildZonkedType f <*> rebuildZonkedType a
+  TcTyVar tv -> do
+    tv' <- zonkTyVar tv
+    pure $! if sameObject tv tv' then ty else TcTyVar tv'
+  TcTyConApp tc kindArgs args -> do
+    kindArgs' <- zonkKinds kindArgs
+    args' <- rebuildZonkedTypes args
+    pure $! if sameObject kindArgs kindArgs' && sameObject args args' then ty else TcTyConApp tc kindArgs' args'
+  TcFunTy a b -> do
+    a' <- rebuildZonkedType a
+    b' <- rebuildZonkedType b
+    pure $! if sameObject a a' && sameObject b b' then ty else TcFunTy a' b'
+  TcForAllTy tv body -> do
+    tv' <- zonkTyVar tv
+    body' <- rebuildZonkedType body
+    pure $! if sameObject tv tv' && sameObject body body' then ty else TcForAllTy tv' body'
+  TcQualTy preds body -> do
+    preds' <- mapM rebuildZonkedPred preds
+    body' <- rebuildZonkedType body
+    pure $! TcQualTy preds' body'
+  TcAppTy f a -> do
+    f' <- rebuildZonkedType f
+    a' <- rebuildZonkedType a
+    pure $! mkAppTy f' a'
+
+-- | Zonk each type of a list. The result shares the longest end of the
+-- list that does not change.
+rebuildZonkedTypes :: [TcType] -> TcM [TcType]
+rebuildZonkedTypes types =
+  case types of
+    [] -> pure types
+    ty : rest -> do
+      ty' <- rebuildZonkedType ty
+      rest' <- rebuildZonkedTypes rest
+      pure $! if sameObject ty ty' && sameObject rest rest' then types else ty' : rest'
 
 -- | Zonk a predicate, giving it back as it is when nothing changes.
 zonkPred :: Pred -> TcM Pred
@@ -142,7 +176,10 @@ zonkPred predicate = do
   if predNeedsZonkIn kinds state predicate then rebuildZonkedPred predicate else pure predicate
 
 rebuildZonkedPred :: Pred -> TcM Pred
-rebuildZonkedPred (ClassPredApp cls classKindArguments args) = ClassPredApp cls <$> mapM zonkKind classKindArguments <*> mapM rebuildZonkedType args
+rebuildZonkedPred (ClassPredApp cls classKindArguments args) = do
+  classKindArguments' <- zonkKinds classKindArguments
+  args' <- rebuildZonkedTypes args
+  pure $! ClassPredApp cls classKindArguments' args'
 rebuildZonkedPred (EqPred a b) = EqPred <$> rebuildZonkedType a <*> rebuildZonkedType b
 rebuildZonkedPred (IParamPred name payload) = IParamPred name <$> rebuildZonkedType payload
 rebuildZonkedPred (IrredPred constraint) = IrredPred <$> rebuildZonkedType constraint
@@ -152,7 +189,7 @@ rebuildZonkedPred (QuantifiedPred variables antecedents consequent) =
 zonkTyVar :: TyVarId -> TcM TyVarId
 zonkTyVar tv = do
   kind <- zonkKind (tvKind tv)
-  pure (setTyVarKind kind tv)
+  pure $! if sameObject kind (tvKind tv) then tv else setTyVarKind kind tv
 
 -- | Finalize every kind embedded in a type. Unlike ordinary zonking, this
 -- defaults unconstrained kind metavariables to 'Type', so it must only run at
@@ -172,7 +209,8 @@ typeNeedsDefaultKindsIn :: TcKinds -> TcState -> TcType -> Bool
 typeNeedsDefaultKindsIn kinds state = go
   where
     go ty = case ty of
-      TcMetaTv {} -> False
+      -- A solved variable becomes its solution.
+      TcMetaTv (Unique key) -> IntMap.member key (tcsMetaSolutions state)
       TcArrowTy -> False
       TcTyLit {} -> False
       TcTyVar variable -> kindNeedsDefaultIn kinds state (tvKind variable)
@@ -197,7 +235,10 @@ kindNeedsDefaultIn kinds state kind = kindMentionsMeta kind || kindNeedsZonkIn k
 rebuildDefaultTypeKinds :: TcType -> TcM TcType
 rebuildDefaultTypeKinds ty =
   case ty of
-    TcMetaTv {} -> pure ty
+    -- A solved variable becomes its solution. The solution can be a kind:
+    -- the synonym @type KindOf (a :: k) = k@ gives the kind of its
+    -- argument as a type. A variable with no solution stays open.
+    TcMetaTv unique -> readMetaTv unique >>= maybe (pure ty) defaultTypeKinds
     TcArrowTy -> pure ty
     TcTyLit {} -> pure ty
     TcTyVar tv -> TcTyVar <$> defaultTyVarKinds tv
@@ -295,6 +336,8 @@ zonkErrorKind kind =
       KindMismatch <$> zonkType expected <*> zonkType actual
     UnsolvedWanted predicate origin ->
       UnsolvedWanted <$> zonkPred predicate <*> pure origin
+    InjectivityLimit limit predicate ->
+      InjectivityLimit limit <$> zonkPred predicate
     TopLevelUnliftedBinding name ty ->
       TopLevelUnliftedBinding name <$> zonkType ty
     MissingTopLevelSignature name ty ->

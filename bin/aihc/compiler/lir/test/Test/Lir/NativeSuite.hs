@@ -13,14 +13,14 @@ module Test.Lir.NativeSuite
   )
 where
 
-import Aihc.Cli.Backend (BackendOutput (..), compileGrinTo, compileGrinToFor, compileLirTo)
+import Aihc.Cli.Backend (BackendOutput (..), ModuleParts (..), compileGrinTo, compileGrinToFor, compileLirTo, lowerTargetFor)
 import Aihc.Grin hiding (renderParseError)
 import Aihc.Grin qualified as Grin
 import Aihc.Lir
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Lir.Interpret (Value (..), renderValues)
-import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule)
+import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule, runtimeLirUnit)
 import Aihc.Llvm.Lir (CodeGoal (..))
 import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
@@ -110,6 +110,7 @@ tests backend = do
               testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend),
               testCase "keeps the costs of a sample when the cost-centre tree is full" (costCentreFullTreeTest backend),
               testCase "writes the info table map of a program to the eventlog" (infoTableMapEventlogTest backend),
+              testCase "grows the stack in a function that takes a large frame" (either (assertFailure . Grin.renderParseError) (programTest backend "K") (parseProgram largeFrameProgram)),
               testCase "keeps the era word of each object that compiled code makes or shrinks" (heapEraPartialTest backend)
             ]
         ]
@@ -306,11 +307,13 @@ snapshotFixture =
 
 -- | Lower the fixture program through Lir, check the Lir with the linter,
 -- and compare the native heap snapshot with the fixture.
--- | The functions the Lir units of the runtime export, by name.
+-- | The functions the Lir units of the runtime export, by name. A build
+-- adds functions to the source of a unit: see 'runtimeLirUnit'.
 runtimeExports :: NativeTarget -> IO (Map.Map Symbol Signature)
 runtimeExports target = do
   sources <- runtimeSources target
-  runtimeModules <- mapM (either (assertFailure . renderLoadError) pure <=< loadModule) (runtimeLirSources sources)
+  sourceModules <- mapM (either (assertFailure . renderLoadError) pure <=< loadModule) (runtimeLirSources sources)
+  runtimeModules <- mapM (either (assertFailure . show) pure . runtimeLirUnit (lowerTargetFor target) False) sourceModules
   pure (Map.fromList [(functionName function, functionSignature function) | runtimeModule <- runtimeModules, ItemFunction function <- moduleItems runtimeModule, functionLinkage function == Export])
 
 -- | The runtime of every snapshot program starts a gen2 cycle at the first
@@ -475,9 +478,10 @@ programTest backend expected program = do
 
 -- | The object writer of a native target writes the module in parts, and
 -- joins them into one object. A part names the functions, the info tables,
--- and the static objects of the other parts, and each part has its own
--- copies of the helpers. The object must be the same with one thread and
--- with four threads, and the program must link and give the correct output.
+-- the static objects, and the helpers of the other parts. The least size of
+-- zero gives parts to this small program. The object must be the same with
+-- one thread and with four threads, and the program must link and give the
+-- correct output.
 partsProgramTest :: NativeBackend -> String -> GrinProgram -> IO ()
 partsProgramTest backend expected program =
   when (backendTarget backend `elem` [AppleArm64, LinuxAmd64]) $ do
@@ -492,7 +496,7 @@ partsProgramTest backend expected program =
     entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False [])
     [oneThread, fourThreads] <- forM [1, 4] $ \threads -> withTempDirectory "aihc-grin-parts" $ \directory -> do
       let path = directory </> "parts.o"
-      _ <- compileGrinToFor Wasm.Static (Just threads) Nothing False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
+      _ <- compileGrinToFor Wasm.Static (Just (ModuleParts 0 threads id)) Nothing False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
       bytes <- BL.readFile path
       _ <- evaluate (BL.length bytes)
       pure bytes
@@ -676,6 +680,59 @@ heapEraPartialTest backend = do
             bands = [band | line <- sampleLines, [band, _] <- [words line]]
         assertBool ("the program has a census with bytes:\n" <> profile) (not (null bands))
         assertEqual ("the bands of the census:\n" <> profile) ["1"] (Set.toList (Set.fromList bands))
+
+-- | The second call to $step keeps 330 values in a frame. The code after
+-- that call takes the frame, makes an object with 150 of the values, and
+-- pushes a frame with the other 180. After a collection at that object, the
+-- code runs again above the frame that it takes. One stack chunk has no room
+-- for the two frames, so the pushed frame must go to the next chunk. The
+-- loop allocates 24 MB, so some of the collections occur at that object.
+largeFrameProgram :: Text
+largeFrameProgram =
+  T.unlines $
+    [ "primitive +# :: IntRep/2",
+      "constructor Nil/0 []",
+      "constructor Large/150 [" <> T.intercalate ", " (replicate 150 "IntRep") <> "]",
+      "foreign " <> putchar,
+      "pub global main = (P$main/[[]])",
+      "",
+      "$step (n :: IntRep) -> IntRep =",
+      "  constant (n :: IntRep)",
+      "",
+      "$main -> BoxedRep Lifted =",
+      "  call @(BoxedRep Lifted) $loop (20000 :: IntRep)",
+      "",
+      "$loop (k :: IntRep) -> BoxedRep Lifted =",
+      "  case (k :: IntRep) as tested :: IntRep of",
+      "    0 ->",
+      "      (out :: Int32Rep) <- foreign-call " <> putchar <> " with (75 :: Int32Rep)",
+      "      store (CNil)",
+      "    _ ->",
+      "      (n :: IntRep) <- call @IntRep $step (1 :: IntRep)"
+    ]
+      <> ["      " <> add ("x" <> number index) "n" (number index <> " :: IntRep") | index <- [1 .. 330]]
+      <> [ "      (a :: IntRep) <- call @IntRep $step (n :: IntRep)",
+           "      (large :: BoxedRep Lifted) <- store (CLarge " <> fields "x" [1 .. 150] <> ")",
+           "      (s0 :: IntRep) <- call @IntRep $step (0 :: IntRep)",
+           "      case (large :: BoxedRep Lifted) as object :: BoxedRep Lifted of",
+           "        data Large " <> fields "y" [1 .. 150] <> " ->"
+         ]
+      <> map ("          " <>) (sums "y" [1 .. 150] <> sums "x" [151 .. 330])
+      <> [ "          case (s330 :: IntRep) as total :: IntRep of",
+           -- The sum of the values from 2 to 331.
+           "            54945 ->",
+           "              " <> add "m" "k" "-1 :: IntRep",
+           "              call @(BoxedRep Lifted) $loop (m :: IntRep)",
+           "            _ ->",
+           "              store (CNil)"
+         ]
+  where
+    number :: Int -> Text
+    number = T.pack . show
+    putchar = "$ffi$putchar = unsafe \"putchar\" :: (int32) -> int32 ! pure"
+    fields name indexes = T.unwords ["(" <> name <> number index <> " :: IntRep)" | index <- indexes]
+    add result left right = "(" <> result <> " :: IntRep) <- primitive-call @IntRep +# (" <> left <> " :: IntRep) (" <> right <> ")"
+    sums name indexes = [add ("s" <> number index) ("s" <> number (index - 1)) (name <> number index <> " :: IntRep") | index <- indexes]
 
 -- | Build a list of cells. Each cell has a closure of $pair with one of its
 -- two arguments and a byte array of 64 bytes that shrinks to 16 bytes. The

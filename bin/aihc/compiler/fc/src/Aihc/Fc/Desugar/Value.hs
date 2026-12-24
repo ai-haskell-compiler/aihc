@@ -80,6 +80,7 @@ import Aihc.Tc.Annotations
     TcInstanceAnnotation (..),
     TcInstanceMethodAnnotation (..),
     TcMatchArityCast (..),
+    TcMethodCast (..),
     TcOccurrence (..),
     TcPatternAnnotation,
     TcRecStmt (..),
@@ -893,6 +894,7 @@ desugarPatSynCall info annotation resultType scrutinee pattern' failureExpressio
     dictionaries <- mapM freshDictionaryBinder providedPredicates
     requiredArguments <- mapM desugarEvidence requiredTerms
     matcher <- patSynMatcherReference info annotation resultType
+    castScrutinee <- castPatternScrutinee pattern' (ExVar (binderName scrutinee))
     body' <- withAlternativeScope (not (null typeBinders)) (zipWith Dictionary providedPredicates dictionaries) (body fields fieldTypes)
     unitType <- patSynMatcherUnitType info
     -- Neither continuation can be a value of the result type, which may be
@@ -901,7 +903,7 @@ desugarPatSynCall info annotation resultType scrutinee pattern' failureExpressio
     failureBinder <- freshBinder "_pattern_failure" unitType
     let continuation = foldr ExTyLam (foldr ExLam (foldr ExLam body' successBinders) dictionaries) typeBinders
         failure = ExLam failureBinder failureExpression
-    pure (ExApp (ExApp (ExApp (foldl ExApp matcher requiredArguments) (ExVar (binderName scrutinee))) continuation) failure)
+    pure (ExApp (ExApp (ExApp (foldl ExApp matcher requiredArguments) castScrutinee) continuation) failure)
 
 -- | The unit a pattern synonym matcher hands a continuation that has no
 -- argument of its own. Reading the type from the matcher's own signature
@@ -1783,7 +1785,7 @@ desugarCoercedFields annotation contextDictionaries specs derived = do
       let applied = ExApp (foldl ExTyApp (ExVar selector) types) shared
       -- The evidence bindings of the coercion can mention the type
       -- variables of the method. Thus they go inside the type lambdas.
-      cast <- withCoercion (tcCoercedMethodCoercion method) (pure . ExCast applied)
+      cast <- castCoercedMethod method applied
       pure (foldr ExTyLam cast typeBinders)
 
 -- | Select the field of the reused dictionary without a reference to a
@@ -1816,8 +1818,23 @@ desugarCoercedMethod annotation derived method = withTypeVariables (tcCoercedMet
   let applied = foldl ExApp instantiated arguments
   -- The coercion's evidence bindings may mention the method's own dictionary
   -- binders, so they belong inside the lambdas.
-  cast <- withCoercion (tcCoercedMethodCoercion method) (pure . ExCast applied)
+  cast <- castCoercedMethod method applied
   pure (foldr ExTyLam (foldr ExLam cast dictionaries) typeBinders)
+
+-- | Change the reused method to the method type of the derived instance.
+-- A proof gives a cast. When the context of the instance gives the proof,
+-- the @Coercible@ evidence has no proof term. Then the method changes its
+-- type as a use of @GHC.Prim.coerce@ does. A method is a lifted value.
+castCoercedMethod :: TcCoercedMethod -> Expr -> ValueM Expr
+castCoercedMethod method applied =
+  case tcCoercedMethodCast method of
+    TcMethodProof proof -> withCoercion proof (pure . ExCast applied)
+    TcMethodCoercible source target -> do
+      primitivePackage <- gets (cePrimPackage . vsConvertEnv)
+      kinds <- valueKinds
+      types <- mapM convertCheckedType [Tc.liftedRep kinds, source, target]
+      function <- desugarPrimitiveCoerce (topName (primitivePackage, "GHC.Prim") "coerce") (GlobalTerm primitivePackage "GHC.Prim" "coerce") types
+      pure (ExApp function applied)
 
 desugarInstanceMethod :: TcInstanceAnnotation -> Maybe Syn.SourceSpan -> [Dictionary] -> Map Text (TcType, [Syn.Match]) -> Text -> ValueM Expr
 desugarInstanceMethod annotation headSpan dictionaries methods methodName =
@@ -1870,23 +1887,24 @@ desugarMissingMethod annotation headSpan methodName = do
       )
       pure
       (tcInstanceNoMethodError annotation)
-  extraTypeBinders <- convertTypeBinders extraTyVars
-  extraDictionaries <- mapM freshDictionaryBinder extraPredicates
-  -- The function has the type @forall a. Addr# -> a@. The one type
-  -- argument is the type of the method.
-  let occurrence =
-        TcAnnotation
-          { tcAnnType = resultType,
-            tcAnnTypeBinders = [],
-            tcAnnTypeArgs = [resultType],
-            tcAnnEvidenceTerms = [],
-            tcAnnEvidenceBinders = [],
-            tcAnnTermArgTypes = [],
-            tcAnnInferredTypeArgs = 0
-          }
-  function <- desugarResolvedOccurrence occurrence resolution
-  coded <- desugarUtf8AddrLiteral (maybe "<unknown>" renderSourceSpan headSpan <> "|" <> methodName)
-  pure (foldr ExTyLam (foldr ExLam (ExApp function coded) extraDictionaries) extraTypeBinders)
+  withTypeVariables extraTyVars $ do
+    extraTypeBinders <- convertTypeBinders extraTyVars
+    extraDictionaries <- mapM freshDictionaryBinder extraPredicates
+    -- The function has the type @forall a. Addr# -> a@. The one type
+    -- argument is the type of the method.
+    let occurrence =
+          TcAnnotation
+            { tcAnnType = resultType,
+              tcAnnTypeBinders = [],
+              tcAnnTypeArgs = [resultType],
+              tcAnnEvidenceTerms = [],
+              tcAnnEvidenceBinders = [],
+              tcAnnTermArgTypes = [],
+              tcAnnInferredTypeArgs = 0
+            }
+    function <- desugarResolvedOccurrence occurrence resolution
+    coded <- desugarUtf8AddrLiteral (maybe "<unknown>" renderSourceSpan headSpan <> "|" <> methodName)
+    pure (foldr ExTyLam (foldr ExLam (ExApp function coded) extraDictionaries) extraTypeBinders)
 
 -- | A UTF-8 @Addr#@ literal, as GHC gives to the run-time error functions.
 desugarUtf8AddrLiteral :: Text -> ValueM Expr
@@ -1910,34 +1928,35 @@ desugarDefaultMethod annotation dictionaries methodName = do
       (_, methodAfterForAlls) = peelForAlls (tcClassMethodType method)
       (methodPredicates, _) = peelConstraints methodAfterForAlls
       extraPredicates = map (applySubstPred substitution) (dropClassPredicate (tcInstanceClassTyCon annotation) methodPredicates)
-  extraTypeBinders <- convertTypeBinders extraTyVars
-  convertedExtraTypes <- mapM (convertCheckedType . TcTyVar) extraTyVars
-  extraDictionaries <- mapM freshDictionaryBinder extraPredicates
-  -- A default signature gives the worker its own constraints, which the
-  -- type checker solved at the instance head.
-  signatureEvidence <-
-    withDictionaries (zipWith Dictionary extraPredicates extraDictionaries) $
-      traverse (mapM desugarEvidence) (lookup methodName (tcInstanceDefaultMethodEvidence annotation))
-  -- A default signature quantifies binders of its own. One the method type
-  -- shares is the method's own variable, bound here; one the signature keeps
-  -- to itself -- @f@ in @(RandomGen f, FrozenGen f m, g ~ MutableGen f m)@ --
-  -- is not in the method type at all, and only the type checker knows what it
-  -- solved it to.
-  signatureTypes <-
-    traverse (mapM convertCheckedType) (lookup methodName (tcInstanceDefaultMethodTypes annotation))
-  let workerOrigin =
-        case tcInstanceClassOrigin annotation of
-          Just (packageName, moduleName') -> OriginTop (PackageId packageName) moduleName'
-          Nothing -> OriginLocal (Unique 0)
-      workerTypes = convertedHeadTypes <> fromMaybe convertedExtraTypes signatureTypes
-      worker = foldl ExTyApp (ExVar (Name (defaultMethodName methodName) SortValue workerOrigin)) workerTypes
-      dictionaryArguments = map (ExVar . binderName . dictionaryBinder) dictionaries
-  moduleOrigin <- gets vsModuleOrigin
-  let selfName = topName moduleOrigin (tcInstanceDictName annotation)
-      self = foldl ExApp (foldl ExTyApp (ExVar selfName) convertedInstanceTypes) dictionaryArguments
-      workerDictionaries = fromMaybe (map (ExVar . binderName) extraDictionaries) signatureEvidence
-      body = foldl ExApp (ExApp worker self) workerDictionaries
-  pure (foldr ExTyLam (foldr ExLam body extraDictionaries) extraTypeBinders)
+  withTypeVariables extraTyVars $ do
+    extraTypeBinders <- convertTypeBinders extraTyVars
+    convertedExtraTypes <- mapM (convertCheckedType . TcTyVar) extraTyVars
+    extraDictionaries <- mapM freshDictionaryBinder extraPredicates
+    -- A default signature gives the worker its own constraints, which the
+    -- type checker solved at the instance head.
+    signatureEvidence <-
+      withDictionaries (zipWith Dictionary extraPredicates extraDictionaries) $
+        traverse (mapM desugarEvidence) (lookup methodName (tcInstanceDefaultMethodEvidence annotation))
+    -- A default signature quantifies binders of its own. One the method type
+    -- shares is the method's own variable, bound here; one the signature keeps
+    -- to itself -- @f@ in @(RandomGen f, FrozenGen f m, g ~ MutableGen f m)@ --
+    -- is not in the method type at all, and only the type checker knows what it
+    -- solved it to.
+    signatureTypes <-
+      traverse (mapM convertCheckedType) (lookup methodName (tcInstanceDefaultMethodTypes annotation))
+    let workerOrigin =
+          case tcInstanceClassOrigin annotation of
+            Just (packageName, moduleName') -> OriginTop (PackageId packageName) moduleName'
+            Nothing -> OriginLocal (Unique 0)
+        workerTypes = convertedHeadTypes <> fromMaybe convertedExtraTypes signatureTypes
+        worker = foldl ExTyApp (ExVar (Name (defaultMethodName methodName) SortValue workerOrigin)) workerTypes
+        dictionaryArguments = map (ExVar . binderName . dictionaryBinder) dictionaries
+    moduleOrigin <- gets vsModuleOrigin
+    let selfName = topName moduleOrigin (tcInstanceDictName annotation)
+        self = foldl ExApp (foldl ExTyApp (ExVar selfName) convertedInstanceTypes) dictionaryArguments
+        workerDictionaries = fromMaybe (map (ExVar . binderName) extraDictionaries) signatureEvidence
+        body = foldl ExApp (ExApp worker self) workerDictionaries
+    pure (foldr ExTyLam (foldr ExLam body extraDictionaries) extraTypeBinders)
 
 dropClassPredicate :: TyCon -> [Pred] -> [Pred]
 dropClassPredicate classTyCon predicates =
@@ -8572,6 +8591,15 @@ desugarTypeableKind kind =
       kindName <- primitiveName "GHC.Types" "KindRep" SortTypeConstructor
       argList <- desugarFcList (TyCon kindName) args
       construct "KindRepTyConApp" [con, argList]
+    Ev.TypeableKindLit literal -> do
+      -- The text is the source text of the literal.
+      let (sort, text) = case literal of
+            Tc.TyLitNat natural -> ("TypeLitNat", show natural)
+            Tc.TyLitSymbol symbol -> ("TypeLitSymbol", show (T.unpack symbol))
+            Tc.TyLitChar character -> ("TypeLitChar", show character)
+      sortValue <- construct sort []
+      textValue <- desugarStringValue (T.pack text)
+      construct "KindRepTypeLitD" [sortValue, textValue]
   where
     construct name arguments = do
       constructor <- primitiveName "GHC.Types" name SortDataConstructor

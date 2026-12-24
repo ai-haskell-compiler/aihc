@@ -13,7 +13,9 @@
 --   for local packages,
 -- * the packages that @pkg-config@ knows, for a build for the host,
 -- * each file in the source directory of each local package of the build,
---   and of each core library for a development build of aihc.
+--   and of each core library for a development build of aihc,
+-- * the patches for Hackage releases, for a development build of aihc. A
+--   release build holds them in its executable.
 --
 -- The stamp records no time. The same inputs give the same bytes.
 --
@@ -33,7 +35,7 @@ import Aihc.Cli.ArtifactCache (fileDigest, hashChunks)
 import Aihc.Cli.Install (TargetRoot (..), buildEnvironmentIdentity, defaultBuildRoot, installTargetRoot)
 import Aihc.Cli.Options (BuildOptions (..), PlanOptions (..))
 import Aihc.Native (hostNativeTarget, nativeTargetStoreDirectory)
-import Aihc.PackagePlan (PlanOrigin (..), PlanRoot (..))
+import Aihc.PackagePlan (PlanOrigin (..), PlanRoot (..), coreLibsEmbedded, packagePatchesPath)
 import Aihc.PackagePlan.Lock (lockFileName)
 import Aihc.PackagePlan.Project (Project (..))
 import Control.Concurrent.Async (mapConcurrently)
@@ -131,6 +133,10 @@ prepareRunStamp extraKey options
       buildRoot <- canonicalizePath =<< makeAbsolute (fromMaybe (defaultBuildRoot directory) (buildBuildRoot options))
       output <- traverse (canonicalizePath <=< makeAbsolute) (buildOutput options)
       lock <- canonicalizePath (lockDirectory </> lockFileName)
+      patches <-
+        if planPackagePatches planOptions && not coreLibsEmbedded
+          then Just <$> (canonicalizePath =<< packagePatchesPath)
+          else pure Nothing
       let variables = sort [(name, value) | (name, value) <- environment, "AIHC_" `isPrefixOf` name || name `elem` buildVariables]
           key =
             hashChunks
@@ -152,6 +158,7 @@ prepareRunStamp extraKey options
               [(InputFile, lock)]
                 <> [(InputFile, path) | path <- projectFiles]
                 <> [(InputListing, takeDirectory base)]
+                <> [(InputTree, path) | Just path <- [patches]]
                 <> pkgConfig
           }
 

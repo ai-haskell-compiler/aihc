@@ -68,7 +68,9 @@ struct AihcThread {
      thread that retried was still valid. The ticker can switch to another
      thread between the abort and the wait of a retry, and that thread can
      abort a transaction too. Thus the count belongs to the thread and not
-     to the capability. See aihc_stm_wait_request. */
+     to the capability. AIHC_STM_INTERRUPTED marks a transaction in which an
+     asynchronous exception was raised. See aihc_stm_wait_request and
+     aihc_stm_abort. */
   uint64_t stm_retry_token;
   AihcThread *next;
   AihcTransaction *transaction;
@@ -108,6 +110,9 @@ struct AihcThread {
   /* The link of the async_targets list of the capability. */
   AihcThread *async_next;
 };
+
+/* A value of stm_retry_token that is never a commit count. */
+#define AIHC_STM_INTERRUPTED UINT64_MAX
 
 enum {
   AIHC_MASK_UNMASKED = 0,
@@ -280,6 +285,8 @@ enum {
   AIHC_WEAK_HAS_FINALIZER = 4,
   /* The weak object is on the old list. */
   AIHC_WEAK_ON_OLD_LIST = 8,
+  /* The weak object is on the gen1 list of a capability. */
+  AIHC_WEAK_ON_GEN1_LIST = 16,
 };
 
 /* The results of aihc_weak_kill and aihc_weak_set_foreign_finalizers when
@@ -361,7 +368,10 @@ typedef AihcSlot (*AihcRootVisitor)(AihcSlot root, void *context);
    store of the value that the visit read would then delete the new value,
    for example the result of a casMutVar#. A visit changes a value only
    when it moves the object that the value names, and then no other
-   capability can store into the slot. */
+   capability can store into the slot. The load is relaxed: a visitor
+   reaches the object only through the value, and AMD64 and AArch64 order
+   loads with an address dependency. An acquire load makes the scan loops of
+   the collector longer on AArch64. */
 static inline void aihc_visit_slot(AihcSlot *slot, AihcRootVisitor visitor,
                                    void *context) {
   AihcSlot value = __atomic_load_n(slot, __ATOMIC_RELAXED);
@@ -1017,12 +1027,9 @@ AihcSlot aihc_escape_in_operation(AihcCapability *capability,
    several capabilities, and the value is young. */
 int64_t aihc_stable_name_escapes(AihcCapability *capability,
                                  const AihcValue *value);
-/* Whether dead weak objects wait for a finalizer thread that did not
-   start. The check does not change the machine. */
-int aihc_weak_batch_waiting(AihcMachine *machine);
-/* Whether the scheduler must start a finalizer thread now. When the result
-   is one, the caller starts the thread. */
-int aihc_weak_batch_wanted(AihcMachine *machine);
+/* Whether dead weak objects of the capability wait for a finalizer thread
+   that did not start. The scheduler then starts the thread. */
+int aihc_weak_batch_waiting(const AihcCapability *capability);
 /* The copy of a run into a global array with several capabilities: zero when
    the copy is not an escape, one when this function copied, and two when a
    promotion needs a collection and nothing was stored. */

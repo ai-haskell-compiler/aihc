@@ -147,6 +147,8 @@ A push writes the frame at the stack pointer and increases it.
 The frame fits when the new stack pointer is not above the stack limit.
 If the frame does not fit, `aihc_stack_grow` puts it at the start of the next chunk.
 Then the stack limit is the end of that chunk.
+A replay reservation also checks the room for the frames that the function pushes after it.
+If that check fails, `aihc_heap_collect_replay` continues the stack in the next chunk, and the function runs again.
 A new chunk comes from the C allocator, so a push never collects.
 The next minor collection scans each young chunk.
 Thus `aihc_stack_grow` charges the next chunk to the nursery, as a large object does.
@@ -1121,6 +1123,7 @@ It identifies collector blocks by their calls to `aihc_heap_collect`.
 It replaces those calls with `aihc_gc_collect` to force a collection instead of a block refill.
 A reservation whose slow path enters the function again through a replay helper takes that path every second time.
 The helper sets a flag before it enters the function again, and the reservation clears the flag.
+The changed helper collects with the arguments in the replay slots as roots before it calls the runtime.
 This transformation exists only in test code.
 Successful stress fixtures must report at least one collection.
 They can specify heap limits through `rts-arguments`.
@@ -1199,7 +1202,7 @@ A thunk that no pause claimed needs nothing, because the entry wrote nothing int
 `aihc_lir_eval_single_entry` enters a thunk with no update frame, evaluation bit, or reservation.
 The compiler uses it only for a thunk that no other evaluation can reach.
 The thunk is not updated, and the collector can reclaim it as soon as its entry has loaded its fields.
-A value with bit zero or an indirection goes to `aihc_lir_eval`.
+Each other object goes to `aihc_lir_eval`.
 
 The inline check that compiled code does before an evaluation tests `needs_eval` against zero first.
 It reads the byte through the header word without a mask.

@@ -116,7 +116,7 @@ mainModuleExecutable reporter options sourceRoot outputRoot request = do
 
 -- | A main module has no Cabal file, so it has no C inputs.
 noCCompileInfo :: HackageCabal.CCompileInfo
-noCCompileInfo = HackageCabal.CCompileInfo [] [] [] [] [] [] [] [] [] [] [] [] [] []
+noCCompileInfo = HackageCabal.CCompileInfo [] [] [] [] [] [] [] [] [] [] [] [] [] [] [] []
 
 -- | The plan of one package, which the solver must have chosen.
 plannedPackage :: PlannedPackages -> PackageName -> IO PackagePlan
@@ -267,6 +267,7 @@ sourceFileInfo dependencyNames path name =
       HackageCabal.fileInfoDependencies = dependencyNames,
       HackageCabal.fileInfoBuildTools = [],
       HackageCabal.fileInfoPreprocessor = Nothing,
+      HackageCabal.fileInfoC2hsHeader = Nothing,
       HackageCabal.fileInfoLiterateFilter = Nothing,
       HackageCabal.fileInfoLayoutChecks = CheckLayout,
       HackageCabal.fileInfoIgnoreAsserts = Nothing

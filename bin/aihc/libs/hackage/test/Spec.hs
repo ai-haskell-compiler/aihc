@@ -9,7 +9,7 @@ import Aihc.Hackage.Package (Arch (..), OS (..), archName, buildArch, buildOS, m
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc, showVersionBranch)
 import Aihc.Hackage.Preprocessor (SourceFilter (..), literateFilter, sourceFilter)
 import Aihc.Hackage.Unlit (LayoutChecks (..), LiterateProblem (..), layoutChecksOption, unlit)
-import Control.Exception (bracket)
+import Control.Exception (bracket, try)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BSC
 import Data.List (isInfixOf, isSuffixOf, sort)
@@ -20,6 +20,7 @@ import Hedgehog (Property, property, success)
 import System.Directory (createDirectory, createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
 import System.FilePath ((</>))
 import System.IO (hClose, openTempFile)
+import System.IO.Error (ioeGetErrorString)
 import Test.Tasty (defaultMain, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.Hedgehog (testProperty)
@@ -30,6 +31,7 @@ main =
     [ testCase "generates Cabal Paths module as a normal source file" test_generatesPathsModule,
       testCase "names the target platform in the directories of a Paths module" test_pathsModuleTargetPlatform,
       testCase "collects exposed modules from active conditional library branches" test_collectsConditionalExposedModules,
+      testCase "reports each listed module without a source file" test_reportsMissingModules,
       testCase "evaluates impl(ghc) conditions against the emulated compiler" test_evaluatesImplConditions,
       testCase "defines MIN_VERSION macros from resolved dependency versions" test_minVersionMacros,
       testCase "writes the same macros into a cabal_macros.h header" test_cabalMacrosHeader,
@@ -132,6 +134,37 @@ test_collectsConditionalExposedModules =
     files <- HC.collectComponentFiles gpd root
     let paths = map HC.fileInfoPath files
     assertBool "expected conditionally exposed module to be selected" (any ("src/Control/Category/Unicode.hs" `isSuffixOf`) paths)
+
+-- A build without the missing modules was a success before. A generated
+-- module has no source file, and it is not an error.
+test_reportsMissingModules :: Assertion
+test_reportsMissingModules =
+  withTempDir "aihc-hackage-missing-modules" $ \root -> do
+    createDirectoryIfMissing True (root </> "src")
+    writeFile (root </> "src" </> "Present.hs") "module Present where\n"
+    package <-
+      parseTestCabal $
+        unlines
+          [ "cabal-version: 2.4",
+            "name: missing-demo",
+            "version: 1.0",
+            "build-type: Simple",
+            "library",
+            "  exposed-modules: Present, Absent.First",
+            "  other-modules: Absent.Second, Paths_missing_demo, PackageInfo_missing_demo, Generated",
+            "  autogen-modules: Generated",
+            "  hs-source-dirs: src",
+            "  build-depends: base",
+            "  default-language: Haskell2010"
+          ]
+    result <- try (HC.collectLibraryFiles package root)
+    case result of
+      Right _ -> assertFailure "expected an error for the missing modules"
+      Left err ->
+        assertEqual
+          "the error names the missing modules only"
+          ("The package missing-demo-1.0 has no source file for these modules of the library: Absent.First, Absent.Second. The source directories are: " <> root </> "src")
+          (ioeGetErrorString err)
 
 -- A package that guards a @build-depends@ on @impl(ghc >= X)@ must take the
 -- same branch as its @#if __GLASGOW_HASKELL__@ does, whatever compiler built
@@ -382,6 +415,17 @@ test_collectsCSources = do
     "expected cc-options from the cabal file"
     ["-std=c11"]
     (HC.cCompileCcOptions info)
+  -- GHC gives the values of @-optc@ to the C compiler, and the values of
+  -- @-optcxx@ to the C++ compiler. A package such as @pcre2@ defines the
+  -- macros of its C sources and of its capi imports only there.
+  assertEqual
+    "expected the -optc options of ghc-options"
+    ["-DEQUALS", "-DATTACHED", "-DSEPARATE"]
+    (HC.cCompileGhcCcOptions info)
+  assertEqual
+    "expected the -optcxx options of ghc-options"
+    ["-DCXX"]
+    (HC.cCompileGhcCxxOptions info)
   assertEqual
     "expected C++ sources from the cabal file"
     ["/pkg/cbits/fast.cpp"]
@@ -408,29 +452,34 @@ test_collectsCSources = do
 -- 'HC.targetFlagOverrides'. That override has to drop the C sources and
 -- define @PURE_HASKELL@ for the Haskell ones.
 test_wasmTextSimdutfOverride :: Assertion
-test_wasmTextSimdutfOverride = do
-  gpd <- parseTestCabal textSimdutfCabal
-  hostInfo <- expectRight (HC.collectLibraryCCompileInfoFor buildOS buildArch gpd "/pkg")
-  wasmInfo <- expectRight (HC.collectLibraryCCompileInfoFor Wasi Wasm32 gpd "/pkg")
-  assertEqual "host compiles the C++ validator" ["/pkg/simdutf/simdutf.cpp"] (HC.cCompileCxxSources hostInfo)
-  assertEqual "wasm32 compiles no C++" [] (HC.cCompileCxxSources wasmInfo)
-  assertEqual "wasm32 compiles no C shim" [] (HC.cCompileSources wasmInfo)
-  hostFiles <- HC.collectLibraryFilesFor buildOS buildArch gpd "/pkg"
-  wasmFiles <- HC.collectLibraryFilesFor Wasi Wasm32 gpd "/pkg"
-  assertBool "host defines SIMDUTF" (all (elem "-DSIMDUTF" . HC.fileInfoCppOptions) hostFiles)
-  assertBool "wasm32 does not define SIMDUTF" (not (any (elem "-DSIMDUTF" . HC.fileInfoCppOptions) wasmFiles))
-  assertEqual
-    "host compiles the C measuring routine and the simdutf shim"
-    ["/pkg/cbits/measure_off.c", "/pkg/simdutf/hs_simdutf.c"]
-    (HC.cCompileSources hostInfo)
-  assertBool "host does not define PURE_HASKELL" (all (notElem "-DPURE_HASKELL" . HC.fileInfoCppOptions) hostFiles)
-  assertBool "wasm32 defines PURE_HASKELL" (all (elem "-DPURE_HASKELL" . HC.fileInfoCppOptions) wasmFiles)
-  assertEqual
-    "the overrides name both flags"
-    [(mkFlagName "simdutf", False), (mkFlagName "pure-haskell", True)]
-    (HC.targetFlagOverrides Wasm32 (mkPackageName "text"))
-  assertEqual "another package keeps its flags on wasm32" [] (HC.targetFlagOverrides Wasm32 (mkPackageName "bytestring"))
-  assertEqual "text keeps its flags elsewhere" [] (HC.targetFlagOverrides buildArch (mkPackageName "text"))
+test_wasmTextSimdutfOverride =
+  withTempDir "aihc-hackage-text-simdutf" $ \root -> do
+    gpd <- parseTestCabal textSimdutfCabal
+    let internal = root </> "src" </> "Data" </> "Text" </> "Internal" </> "Validate"
+    createDirectoryIfMissing True internal
+    writeFile (root </> "src" </> "Data" </> "Text.hs") "module Data.Text where\n"
+    writeFile (internal </> "Simd.hs") "module Data.Text.Internal.Validate.Simd where\n"
+    hostInfo <- expectRight (HC.collectLibraryCCompileInfoFor buildOS buildArch gpd root)
+    wasmInfo <- expectRight (HC.collectLibraryCCompileInfoFor Wasi Wasm32 gpd root)
+    assertEqual "host compiles the C++ validator" [root </> "simdutf/simdutf.cpp"] (HC.cCompileCxxSources hostInfo)
+    assertEqual "wasm32 compiles no C++" [] (HC.cCompileCxxSources wasmInfo)
+    assertEqual "wasm32 compiles no C shim" [] (HC.cCompileSources wasmInfo)
+    hostFiles <- HC.collectLibraryFilesFor buildOS buildArch gpd root
+    wasmFiles <- HC.collectLibraryFilesFor Wasi Wasm32 gpd root
+    assertBool "host defines SIMDUTF" (all (elem "-DSIMDUTF" . HC.fileInfoCppOptions) hostFiles)
+    assertBool "wasm32 does not define SIMDUTF" (not (any (elem "-DSIMDUTF" . HC.fileInfoCppOptions) wasmFiles))
+    assertEqual
+      "host compiles the C measuring routine and the simdutf shim"
+      [root </> "cbits/measure_off.c", root </> "simdutf/hs_simdutf.c"]
+      (HC.cCompileSources hostInfo)
+    assertBool "host does not define PURE_HASKELL" (all (notElem "-DPURE_HASKELL" . HC.fileInfoCppOptions) hostFiles)
+    assertBool "wasm32 defines PURE_HASKELL" (all (elem "-DPURE_HASKELL" . HC.fileInfoCppOptions) wasmFiles)
+    assertEqual
+      "the overrides name both flags"
+      [(mkFlagName "simdutf", False), (mkFlagName "pure-haskell", True)]
+      (HC.targetFlagOverrides Wasm32 (mkPackageName "text"))
+    assertEqual "another package keeps its flags on wasm32" [] (HC.targetFlagOverrides Wasm32 (mkPackageName "bytestring"))
+    assertEqual "text keeps its flags elsewhere" [] (HC.targetFlagOverrides buildArch (mkPackageName "text"))
 
 test_configureBuildInfo :: Assertion
 test_configureBuildInfo = do
@@ -440,7 +489,7 @@ test_configureBuildInfo = do
   hooked <- case parseValue (parseHookedBuildInfo (BSC.pack "cc-options: -DHOOKED\ncpp-options: -DHOOKED_HS\ninclude-dirs: generated\n")) of
     Right parsed -> pure parsed
     Left errs -> assertFailure ("failed to parse test buildinfo: " <> show errs)
-  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] ["-DFROM_CABAL"] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing CheckLayout Nothing
+  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] ["-DFROM_CABAL"] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing CheckLayout Nothing
   cInfo <- expectRight (HC.collectLibraryCCompileInfo gpd "/pkg")
   (files, cInfo') <- expectRight (HC.applyHookedBuildInfo (cabalVersion gpd) "/build" hooked [HC.prependIncludeDirs ["/build/include"] file] cInfo)
   assertEqual "cpp options" [["-DFROM_CABAL", "-DHOOKED_HS"]] (map HC.fileInfoCppOptions files)
@@ -459,7 +508,7 @@ test_pkgconfigDepends = do
   gpd <- parseTestCabal pkgconfigDependsCabal
   cInfo <- expectRight (HC.collectLibraryCCompileInfo gpd "/pkg")
   assertEqual "pkg-config packages" ["libusb-1.0", "zlib"] (HC.cCompilePkgconfigDepends cInfo)
-  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] [] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing CheckLayout Nothing
+  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] [] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing CheckLayout Nothing
       (files, cInfo') =
         HC.applyPkgConfigFlags
           ["-I/usr/include/libusb-1.0", "-DUSB"]
@@ -838,6 +887,7 @@ cSourcesCabal =
       "  c-sources: cbits/helper.c",
       "  include-dirs: cbits",
       "  cc-options: -std=c11",
+      "  ghc-options: -Wall -optc=-DEQUALS -optc-DATTACHED -optc -DSEPARATE -optcxx=-DCXX -O2",
       "  x-aihc-lir-sources: lir/helpers.lir, lir/enter.lir, \"lir/with space.lir\"",
       "  default-language: Haskell2010",
       "  cxx-sources: cbits/fast.cpp",

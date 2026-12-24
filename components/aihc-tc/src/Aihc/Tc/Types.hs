@@ -2035,4 +2035,10 @@ typeApplicationKindsWith kinds lookupKind tyCon arguments expectedKind = do
     matchKind quantifiedUniques (TcAppTy function argument) (TcTyConApp right actualKinds actualArguments@(_ : _)) =
       matchKind quantifiedUniques function (TcTyConApp right actualKinds (init actualArguments))
         <> matchKind quantifiedUniques argument (last actualArguments)
+    -- An actual kind can have the application form of a constructor
+    -- application. In @data L (f :: Type -> Type) (x :: f b)@ at @f := Any@,
+    -- the formal kind is @Any b@. The kind of the argument for @x@ is the
+    -- application of @Any@ to @Type@, and it gives @b@ its value.
+    matchKind quantifiedUniques formal@TcTyConApp {} (TcAppTy function argument)
+      | actual@TcTyConApp {} <- mkAppTy function argument = matchKind quantifiedUniques formal actual
     matchKind _ _ _ = Map.empty

@@ -14,6 +14,8 @@ module Aihc.Cli.ModuleProvider
     TypedModuleFacts (..),
     TypedModuleDigests (..),
     ModuleReach (..),
+    moduleReach,
+    reachModules,
     ModuleFacts (..),
     newModuleProvider,
     newProviderCache,
@@ -24,25 +26,30 @@ module Aihc.Cli.ModuleProvider
     providerPackageRoot,
     providerInterfacePaths,
     providerOriginInterfacePath,
+    providerPackageRoots,
     providerResolved,
     providerTyped,
     providerTypedDigests,
     providerInstanceFacts,
     interfaceInstanceProviders,
+    providerInterfaceParts,
     providerReadInterface,
     moduleNameDirectory,
     readTypeArtifactFile,
+    readPrivateTypeArtifactFile,
+    privateTypeArtifactName,
   )
 where
 
-import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), packageDigestsPath, readStamp)
+import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), packageDigestsPath, readStamp)
+import Aihc.Cli.InterfaceReach (InterfacePartIndex)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Exports, ModuleKey (..), Package (..), PackageId (..))
-import Aihc.Tc (DataFamilyInstanceInfo (..), InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface, TypeFamilyInstanceInfo (..), mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
+import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
 import Control.DeepSeq (NFData (..), force)
 import Control.Exception (evaluate)
@@ -56,7 +63,8 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import System.FilePath ((</>))
+import System.Directory (doesFileExist)
+import System.FilePath (takeFileName, (</>))
 import System.IO.Unsafe (unsafeInterleaveIO)
 
 -- | The package and module that declare an instance.
@@ -89,6 +97,10 @@ data ResolvedModuleFacts = ResolvedModuleFacts
     -- its artifacts needs only the digest.
     resolvedModuleScope :: Exports,
     resolvedModuleScopeDigest :: !Text,
+    -- | The digest of the code that a splice runs when it uses the module:
+    -- the sources of the module and of each module below it. The name of a
+    -- store entry identifies the code of a store package.
+    resolvedModuleCodeDigest :: !Text,
     -- | Whether the module resolved. A module from the store did.
     resolvedModuleSuccess :: !Bool
   }
@@ -100,7 +112,7 @@ data TypedModuleFacts = TypedModuleFacts
     -- | The module with its package, and the facts of each module that
     -- its facts can refer to.
     typedModuleReach :: !ModuleReach,
-    typedModuleTypeDigest :: !Text,
+    typedModuleTypeDigests :: !TypeDigests,
     -- | The digest of the instance facts of the unit of the module, which
     -- covers every unit below it.
     typedModuleFactsDigest :: !Text,
@@ -114,7 +126,7 @@ data TypedModuleFacts = TypedModuleFacts
 -- artifacts can be reused: the digests of 'TypedModuleFacts' and the
 -- success. A query of the digests reads no facts.
 data TypedModuleDigests = TypedModuleDigests
-  { typedDigestType :: !Text,
+  { typedDigestType :: !TypeDigests,
     typedDigestFacts :: !Text,
     typedDigestSuccess :: !Bool,
     -- | Whether the optimizer interfaces of the module and of each module
@@ -124,12 +136,40 @@ data TypedModuleDigests = TypedModuleDigests
   }
 
 -- | A module and the facts that it can refer to: its own facts, and the
--- facts of each module below it in the import graph. The map has one
+-- facts of each module below it in the import graph. There is one
 -- interface for each module, and all consumers share that interface.
+--
+-- The value is a node of the import graph. A map of all the modules below,
+-- for each module, is quadratic in the number of modules. Thus only a unit
+-- that is checked makes that map, with 'reachModules'.
 data ModuleReach = ModuleReach
   { reachOrigin :: !ModuleOrigin,
-    reachModules :: !(Map ModuleOrigin ModuleFacts)
+    -- | The facts of the modules of the module group of this module.
+    reachOwn :: ![(ModuleOrigin, ModuleFacts)],
+    -- | The modules of other module groups that this group imports.
+    reachImports :: ![ModuleReach]
   }
+
+-- | A node with its lists in weak head normal form, so that it keeps
+-- nothing else alive.
+moduleReach :: ModuleOrigin -> [(ModuleOrigin, ModuleFacts)] -> [ModuleReach] -> ModuleReach
+moduleReach origin own imports =
+  foldr (\(name, facts) rest -> name `seq` facts `seq` rest) () own `seq`
+    foldr seq () imports `seq`
+      ModuleReach origin own imports
+
+-- | The modules and each module below them, with their facts.
+--
+-- A visit of one module adds the facts of all the modules of its group.
+-- The other modules of the group are then known, and the function does not
+-- read their imports. Thus 'reachImports' of each module must have the
+-- imports of the full group, and not only of the module.
+reachModules :: [ModuleReach] -> Map ModuleOrigin ModuleFacts
+reachModules = foldl' visit Map.empty
+  where
+    visit known reach
+      | Map.member (reachOrigin reach) known = known
+      | otherwise = foldl' visit (foldl' (\modules (origin, facts) -> Map.insert origin facts modules) known (reachOwn reach)) (reachImports reach)
 
 -- | The facts that a module declares, and the tables that the desugarer
 -- reads from them. The tables are lazy: the first unit that desugars a
@@ -158,17 +198,22 @@ data ModuleProvider = ModuleProvider
     -- | Decode an optimizer interface with the given action one time for
     -- each path. The caller reads only a file that exists, so the cache
     -- never holds an interface that a running unit has not written yet.
-    providerReadInterface :: FilePath -> IO Fc.Program -> IO Fc.Program
+    providerReadInterface :: FilePath -> IO Fc.Program -> IO Fc.Program,
+    -- | Read the digests of the parts of an optimizer interface with the
+    -- given action one time for each path. The rule for a file that a
+    -- running unit writes is that of 'providerReadInterface'.
+    providerInterfaceParts :: FilePath -> IO (Maybe InterfacePartIndex) -> IO (Maybe InterfacePartIndex)
   }
 
--- | The modules that declare an instance or a family instance of an
--- interface.
+-- | The modules that declare an instance, a family instance or a
+-- @COMPLETE@ pragma of an interface.
 interfaceInstanceProviders :: TcInterface -> Set InstanceProvider
 interfaceInstanceProviders interface =
   Set.fromList
     ( map (first PackageId . iiDictOrigin) (tcInterfaceInstances interface)
         <> map (tyConOrigin . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstances interface)
         <> map tfiiOrigin (tcInterfaceTypeFamilyInstances interface)
+        <> map completeSetOrigin (Set.toList (tcInterfaceCompleteSets interface))
     )
   where
     first transform (left, right) = (transform left, right)
@@ -191,6 +236,11 @@ providerModuleOrigin provider key@(ModuleKey package name) =
 -- package, if the provider knows the package.
 providerPackageRoot :: ModuleProvider -> PackageId -> Maybe FilePath
 providerPackageRoot provider package = Map.lookup package (providerRoots provider)
+
+-- | The packages that the provider knows, each with the directory of its
+-- artifacts.
+providerPackageRoots :: ModuleProvider -> [(PackageId, FilePath)]
+providerPackageRoots = Map.toAscList . providerRoots
 
 -- | Where the optimizer interface of a module can be, one path for each
 -- selected dependency package that exposes a module of the name. A package that
@@ -225,12 +275,25 @@ data ProviderCache = ProviderCache
     -- | The key is the path of an optimizer interface. Each unit reads the
     -- interfaces of the modules it imports, and many units import one
     -- module, so the cache decodes each interface one time.
-    cacheInterfaces :: FilePath -> IO Fc.Program -> IO Fc.Program
+    cacheInterfaces :: FilePath -> IO Fc.Program -> IO Fc.Program,
+    -- | The key is the path of the digests of an optimizer interface.
+    cacheInterfaceParts :: FilePath -> IO (Maybe InterfacePartIndex) -> IO (Maybe InterfacePartIndex)
   }
 
 -- | An empty cache for the providers of one graph.
 newProviderCache :: IO ProviderCache
-newProviderCache = ProviderCache <$> newMemo <*> newMemo <*> newMemo <*> newMemo <*> newMemo
+newProviderCache = ProviderCache <$> newPathMemo <*> newModuleMemo <*> newModuleMemo <*> newPathMemo <*> newPathMemo <*> newPathMemo
+
+-- | A memo table with a path as its key. The paths of a store have a long
+-- common prefix, and a comparison of two keys reads all of it. Thus the
+-- table keeps the keys as texts and not as strings.
+newPathMemo :: IO (FilePath -> IO value -> IO value)
+newPathMemo = (. T.pack) <$> newMemo
+
+-- | A memo table with a module name and the directory of its package as its
+-- key. See 'newPathMemo'.
+newModuleMemo :: IO ((Text, FilePath) -> IO value -> IO value)
+newModuleMemo = (. fmap T.pack) <$> newMemo
 
 -- | The cache for one more graph, from a cache that an earlier graph used.
 -- The graph keeps the facts of the store packages, because a published
@@ -238,7 +301,7 @@ newProviderCache = ProviderCache <$> newMemo <*> newMemo <*> newMemo <*> newMemo
 -- table: the key of an interface is its path, and a later graph can write
 -- a different interface of the package that it builds at the same path.
 providerCacheForGraph :: ProviderCache -> IO ProviderCache
-providerCacheForGraph cache = (\interfaces -> cache {cacheInterfaces = interfaces}) <$> newMemo
+providerCacheForGraph cache = (\interfaces parts -> cache {cacheInterfaces = interfaces, cacheInterfaceParts = parts}) <$> newPathMemo <*> newPathMemo
 
 -- | A provider over the dependencies of a package, each with the modules
 -- it exposes and where its facts come from, and the locator for every
@@ -313,7 +376,7 @@ newModuleProvider indexOf cache locator dependencies = do
                 artifact <- either (ioError . userError . (("Invalid resolve artifact " <> path <> ": ") <>)) pure (decodeResolveArtifact bytes)
                 unless (resolveArtifactModuleName artifact == name) (ioError (userError ("Resolve artifact module name does not match " <> path)))
                 evaluate (force (resolveArtifactExports artifact))
-              pure (ResolvedModuleFacts scope (moduleScopeDigest digests) True)
+              pure (ResolvedModuleFacts scope (moduleScopeDigest digests) (T.pack (takeFileName directory)) True)
       typed key@(ModuleKey package name) = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
         source <- locate identity
@@ -324,7 +387,7 @@ newModuleProvider indexOf cache locator dependencies = do
           GraphPackage {graphTypedDigests} -> graphTypedDigests name
           StorePackage directory -> do
             digests <- moduleDigests directory name
-            pure (TypedModuleDigests (moduleTypeDigest digests) (moduleFactsDigest digests) True True)
+            pure (TypedModuleDigests (moduleTypeDigests digests) (moduleFactsDigest digests) True True)
       -- The type artifact of a module of a store package. The memo of the
       -- facts artifacts also holds these, by their path.
       moduleArtifact directory name = do
@@ -350,10 +413,8 @@ newModuleProvider indexOf cache locator dependencies = do
               let providers = Set.fromList (Map.findWithDefault [] name (typeArtifactInstanceProviders facts))
                   interface = typeArtifactInterface artifact
                   origin = (name, identity)
-                  reach =
-                    Map.insert origin (moduleFacts interface) $
-                      Map.union (Map.fromList siblings) (Map.unions (map reachModules imports))
-              evaluate (force (TypedModuleFacts interface (ModuleReach origin reach) (moduleTypeDigest digests) (moduleFactsDigest digests) providers True))
+                  reach = moduleReach origin ((origin, moduleFacts interface) : siblings) imports
+              evaluate (force (TypedModuleFacts interface reach (moduleTypeDigests digests) (moduleFactsDigest digests) providers True))
       -- Many units of a package see the same providers.
       instanceFacts providers = instanceMemo providers $ do
         let byPackage = Map.fromListWith (<>) [(packageId', [name]) | (packageId', name) <- Set.toList providers]
@@ -377,7 +438,8 @@ newModuleProvider indexOf cache locator dependencies = do
         providerRoots = Map.mapMaybe sourceRoot packages,
         providerReexports = reexports,
         providerInstanceFacts = instanceFacts,
-        providerReadInterface = cacheInterfaces cache
+        providerReadInterface = cacheInterfaces cache,
+        providerInterfaceParts = cacheInterfaceParts cache
       }
 
 readTypeArtifactFile :: FilePath -> IO TypeArtifact
@@ -385,10 +447,27 @@ readTypeArtifactFile path = do
   bytes <- BL.readFile path
   either (ioError . userError . (("Invalid type artifact " <> path <> ": ") <>)) pure (decodeTypeArtifact bytes)
 
+-- | The file with the types of the private values of a module, beside its
+-- type artifact.
+privateTypeArtifactName :: FilePath
+privateTypeArtifactName = "type.private.cbor"
+
+-- | Read the private values of a module, from the directory of its package.
+-- Only a use that can name a private value reads them: the check of a
+-- module with a splice, and the reifier. A build writes the file for each
+-- module, also when the module has no private value.
+readPrivateTypeArtifactFile :: FilePath -> Text -> IO TypeArtifact
+readPrivateTypeArtifactFile directory name = do
+  let path = directory </> moduleNameDirectory name </> privateTypeArtifactName
+  exists <- doesFileExist path
+  unless exists $
+    ioError (userError ("The types of the private values of the module " <> T.unpack name <> " are missing: " <> path))
+  readTypeArtifactFile path
+
 moduleNameDirectory :: Text -> FilePath
 moduleNameDirectory = foldl (</>) "" . map T.unpack . T.splitOn "."
 
 instance NFData TypedModuleFacts where
   -- Each interface of the reach is in normal form when the reach gets it.
-  rnf (TypedModuleFacts interface (ModuleReach origin reach) typeDigest factsDigest providers success) =
-    rnf interface `seq` rnf origin `seq` Map.size reach `seq` rnf typeDigest `seq` rnf factsDigest `seq` rnf providers `seq` rnf success
+  rnf (TypedModuleFacts interface reach typeDigests factsDigest providers success) =
+    rnf interface `seq` rnf (reachOrigin reach) `seq` typeDigests `seq` rnf factsDigest `seq` rnf providers `seq` rnf success

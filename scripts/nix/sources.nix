@@ -55,8 +55,8 @@
   # Foreign.C.Error names one, and its wrapper is compiled against it.
   # The runtime package aihc-rts is C, headers and Lir units.
   # aihc-data has the WIT world of the wasm32-wasip3 link and the driver of
-  # the WebAssembly engine.
-  coreLibrarySourceSuffixes = exampleSourceSuffixes ++ [".c" ".h" ".lir" ".wit" ".mjs"];
+  # the WebAssembly engine. It also has the patches for Hackage releases.
+  coreLibrarySourceSuffixes = exampleSourceSuffixes ++ [".c" ".h" ".lir" ".wit" ".mjs" ".patch"];
 
   projectPackagePrefixes = ["bin/" "components/" "tooling/" "core-libs/"];
 

@@ -8,17 +8,21 @@ program: |
 expected: |
   extern func @aihc_byte_array_bounds_fail() cc c
 
-  extern func @aihc_heap_collect_replay(ptr, i64, i64, ptr, ptr, i64) -> i64 cc c
+  extern func @aihc_lir_collect_replay_p(ptr, ptr, ptr, ptr, code, ptr, i64, ptr)
 
   extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
 
-  extern func @aihc_lir_resume(ptr, ptr)
+  extern func @aihc_lir_replay_enter(ptr, ptr, ptr, ptr, ptr)
 
-  extern func @aihc_replay_suspend(ptr, ptr) -> ptr cc c
+  extern func @aihc_lir_replay_entry_p(ptr, ptr, ptr)
 
   extern data @aihc_byte_array_info
 
   extern data @aihc_replay_srt
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00\x00\x01" }
+
+  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_0, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
 
   func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %$cps_return_3: ptr) {
   entry:
@@ -29,7 +33,7 @@ expected: |
     br %heap_fits_7, gc_reserved_9, gc_collect_8
 
   cold gc_collect_8:
-    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 3)
+    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 3, @aihc_lir_replay_info_p)
 
   gc_reserved_9:
     %hp_10 = ptr.add %hp_0, 24
@@ -60,48 +64,6 @@ expected: |
 
   continue_enter_24:
     tailcall.indirect %entry_22(%hp_10, %$cps_return_3, %base_2, %$cps_return_3, %value_18) : (ptr, ptr, ptr, ptr, i64)
-  }
-
-  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00\x00\x01" }
-
-  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_0, code @aihc_lir_replay_entry_p, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
-
-  func @aihc_lir_collect_replay_p(%hp_26: ptr, %sp_27: ptr, %base_28: ptr, %value_29: ptr, %code_30: code, %srt_31: ptr, %words_32: i64) {
-  entry:
-    %roots_33 = stack.alloc 8 align 8
-    store ptr %value_29, [%roots_33] align 8
-    store ptr %hp_26, [%base_28 + 16] align 1 word
-    store ptr %sp_27, [%base_28 + 32] align 1 word
-    %result_34 = call @aihc_heap_collect_replay(%base_28, %words_32, 1, %roots_33, %srt_31, 5)
-    %value_35 = load ptr [%roots_33] align 8
-    %hp_36 = load ptr [%base_28 + 16] align 1 word
-    %suspended_37 = ne i64 %result_34, 0
-    br %suspended_37, suspend_38, enter_39
-
-  cold suspend_38:
-    store ptr @aihc_lir_replay_info_p, [%hp_36] align 8 region heap
-    store i64 -1, [%hp_36 + 8] align 8 region heap
-    store code %code_30, [%hp_36 + 16] align 8 region heap
-    store ptr %srt_31, [%hp_36 + 24] align 8 region heap
-    store ptr %value_35, [%hp_36 + 32] align 8 region heap
-    %hp_40 = ptr.add %hp_36, 40
-    store ptr %hp_40, [%base_28 + 16] align 1 word
-    store ptr %sp_27, [%base_28 + 32] align 1 word
-    %result_41 = call @aihc_replay_suspend(%base_28, %hp_36)
-    tailcall @aihc_lir_resume(%base_28, %result_41)
-
-  enter_39:
-    tailcall.indirect %code_30(%hp_36, %sp_27, %base_28, %value_35) : (ptr, ptr, ptr, ptr)
-  }
-
-  func @aihc_lir_replay_entry_p(%hp_42: ptr, %sp_43: ptr, %base_44: ptr, %closure_45: ptr, %continuation_46: ptr) {
-  entry:
-    %index_47 = load i64 [%closure_45 + 8] align 8 region heap
-    %argument_48 = load ptr [%closure_45 + 32] align 8 region heap
-    %is_continuation_49 = eq i64 %index_47, 0
-    %argument_50 = select ptr %is_continuation_49, %continuation_46, %argument_48
-    %code_51 = load code [%closure_45 + 16] align 8 region heap
-    tailcall.indirect %code_51(%hp_42, %sp_43, %base_44, %argument_50) : (ptr, ptr, ptr, ptr)
   }
 status: pass
 reason: |

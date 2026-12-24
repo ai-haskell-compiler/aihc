@@ -33,11 +33,11 @@ module Data.Semigroup
   )
 where
 
-import Control.Monad.Fix (MonadFix (..))
 import Data.Bifunctor (Bifunctor (..))
 import Data.Data
 import Data.Function (fix)
 import GHC.Generics hiding (Prefix)
+import GHC.Prim.MonadFix (MonadFix (..))
 import GHC.Types (Symbol)
 import Data.Semigroup.Internal
   ( All (..),

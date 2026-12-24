@@ -1,0 +1,7 @@
+status: pass
+reason: |
+  c2hs reads the C header of the x-c2hs-header field. The .chs files of the
+  Gtk2Hs packages do not include that header. Without the header, c2hs does
+  not find the C types of the hooks. An example is cairo.
+expect-type-constructors:
+  - [Demo, [Answer]]

@@ -1,12 +1,17 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE RankNTypes #-}
 
 -- | The type checker monad and state.
 module Aihc.Tc.Monad
   ( -- * Monad
     TcM,
     runTcM,
+    Snapshot (..),
+    takeSnapshot,
+    TcAbort,
     abortTc,
     tcAbortMessage,
+    tcAbortDiagnostics,
 
     -- * State
     TcState (..),
@@ -48,7 +53,7 @@ module Aihc.Tc.Monad
     inImplication,
     withGivenEqualityScope,
     withoutUntouchables,
-    metaSolutionCount,
+    withMetaProgress,
     forgetSkolemEscapes,
     setSkolemLevel,
     skolemEscapes,
@@ -66,6 +71,7 @@ module Aihc.Tc.Monad
     getDerivingReferences,
     getPrimPackage,
     getWiring,
+    isCoverageEnabled,
     getKinds,
     arrowType,
     TcWiring (..),
@@ -127,6 +133,8 @@ module Aihc.Tc.Monad
     addDeclaredRecordPatSyn,
     addDeclaredCompletePatSyn,
     declaredCompletePatSyn,
+    addCompleteSet,
+    visibleCompleteSets,
     declaredRecordPatSynOwners,
     recordPatSynHeads,
     getPatSyns,
@@ -152,6 +160,9 @@ module Aihc.Tc.Monad
     getExtendedDefaultRules,
     getUndecidableInstances,
     useFunDepFuel,
+    useInjectivityFuel,
+    injectivityFuel,
+    injectivityFuelUsed,
     resetFunDepFuel,
     lookupSolvedDict,
     lookupRecursiveGroup,
@@ -178,6 +189,8 @@ module Aihc.Tc.Monad
     recordFailedGivenProof,
     lookupGivenRewrites,
     recordGivenRewrites,
+    lookupGivenEqualities,
+    recordGivenEqualities,
     recordFailedDict,
     clearFailedDicts,
     recordReductionOverflow,
@@ -210,6 +223,8 @@ module Aihc.Tc.Monad
     addInstance,
     getModuleInstances,
     getBootInstances,
+    addInstanceSpan,
+    getInstanceSpan,
     getInstanceEnv,
     getClassInstances,
     getClassInstancesForArguments,
@@ -261,10 +276,10 @@ import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), Resolved (..), di
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAfter, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAfter, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
@@ -328,9 +343,12 @@ instance Monad TcM where
       TcAborted abort -> TcAborted abort
   (>>) = (*>)
 
--- | One part of the local environment.
+-- | One part of the local environment. The part is evaluated now. A lazy
+-- part allocates a thunk for each call, and the thunk keeps the full
+-- environment.
 asks :: (TcEnv -> a) -> TcM a
-asks select = TcM $ \env state -> TcDone (select env) state
+asks select = TcM $ \env state -> case select env of
+  !part -> TcDone part state
 
 -- | Run an action with a changed local environment.
 local :: (TcEnv -> TcEnv) -> TcM a -> TcM a
@@ -342,7 +360,8 @@ getTcState = TcM $ \_ state -> TcDone state state
 
 -- | One part of the current state.
 getsTcState :: (TcState -> a) -> TcM a
-getsTcState select = TcM $ \_ state -> TcDone (select state) state
+getsTcState select = TcM $ \_ state -> case select state of
+  !part -> TcDone part state
 
 -- | Replace the current state.
 putTcState :: TcState -> TcM ()
@@ -368,8 +387,10 @@ getsDeclarations select = getsTcState (select . tcsDeclarations)
 modifyDeclarations :: (TcDeclarations -> TcDeclarations) -> TcM ()
 modifyDeclarations change = modifyTcState (\state -> state {tcsDeclarations = change (tcsDeclarations state)})
 
--- | Fatal abort (internal error, not a user-facing diagnostic).
-newtype TcAbort = TcAbort String
+-- | Fatal abort (internal error, not a user-facing diagnostic). It keeps the
+-- diagnostics that the checker gave before the abort, oldest first. An
+-- earlier error is frequently the cause of the abort.
+data TcAbort = TcAbort String [TcDiagnostic]
   deriving (Show)
 
 -- | Run the type checker computation.
@@ -379,11 +400,24 @@ runTcM env st m =
     TcDone value st' -> Right (value, st')
     TcAborted abort -> Left abort
 
+-- | A run of an action from one saved state. The result is 'Nothing' when
+-- the action stops. The changes that the action makes to the state are lost.
+newtype Snapshot = Snapshot (forall a. TcM a -> Maybe a)
+
+-- | Save the state for lookups from pure code.
+takeSnapshot :: TcM Snapshot
+takeSnapshot =
+  TcM $ \env state -> TcDone (Snapshot (either (const Nothing) (Just . fst) . runTcM env state)) state
+
 abortTc :: String -> TcM a
-abortTc msg = TcM $ \_ _ -> TcAborted (TcAbort msg)
+abortTc msg = TcM $ \_ state -> TcAborted (TcAbort msg (reverse (tcsDiagnostics (tcsDeclarations state))))
 
 tcAbortMessage :: TcAbort -> String
-tcAbortMessage (TcAbort msg) = msg
+tcAbortMessage (TcAbort msg _) = msg
+
+-- | The diagnostics that the checker gave before the abort, oldest first.
+tcAbortDiagnostics :: TcAbort -> [TcDiagnostic]
+tcAbortDiagnostics (TcAbort _ diagnostics) = diagnostics
 
 -- | The local typing environment (read-only within a scope).
 data TcEnv = TcEnv
@@ -499,7 +533,10 @@ data TcConfig = TcConfig
     tcConfigDerivingReferences :: !DerivingReferences,
     tcConfigWiring :: !TcWiring,
     -- | The kind vocabulary of the wiring, resolved once.
-    tcConfigKinds :: !TcKinds
+    tcConfigKinds :: !TcKinds,
+    -- | Whether to run the check for incomplete patterns. The check costs
+    -- time, so a build that shows no warning of the package omits it.
+    tcConfigCoverage :: !Bool
   }
   deriving (Show)
 
@@ -507,7 +544,7 @@ data TcConfig = TcConfig
 -- no default: every table names a library it does not itself define.
 mkTcConfig :: PackageId -> DerivingReferences -> TcWiring -> TcConfig
 mkTcConfig primPackage references wiring =
-  TcConfig primPackage references wiring (mkTcKinds wiring)
+  TcConfig primPackage references wiring (mkTcKinds wiring) False
 
 getDerivingReferences :: TcM DerivingReferences
 getDerivingReferences = asks (tcConfigDerivingReferences . tcEnvConfig)
@@ -516,6 +553,10 @@ getDerivingReferences = asks (tcConfigDerivingReferences . tcEnvConfig)
 -- body names its helpers from.
 getPrimPackage :: TcM PackageId
 getPrimPackage = asks (tcConfigPrimPackage . tcEnvConfig)
+
+-- | Whether the configuration has the check for incomplete patterns.
+isCoverageEnabled :: TcM Bool
+isCoverageEnabled = asks (tcConfigCoverage . tcEnvConfig)
 
 getWiring :: TcM TcWiring
 getWiring = asks (tcConfigWiring . tcEnvConfig)
@@ -751,9 +792,9 @@ data TcState = TcState
     tcsNextUnique :: !Int,
     -- | Solutions for meta (unification) variables.
     tcsMetaSolutions :: !(IntMap TcType),
-    -- | The number of entries in 'tcsMetaSolutions'. See
-    -- 'metaSolutionCount'.
-    tcsMetaSolutionCount :: !Int,
+    -- | The lowest key of the meta variables that got a solution since the
+    -- start of the current progress measurement. See 'withMetaProgress'.
+    tcsLowestSolvedMeta :: !Int,
     -- | The level of each meta-variable. See 'TcLevel'.
     tcsMetaLevels :: !(IntMap Int),
     -- | The level of each skolem that a scope below the top level made.
@@ -768,7 +809,7 @@ data TcState = TcState
     -- | Declared kinds of representation-polymorphic meta-variables.
     tcsMetaKinds :: !(IntMap TcType),
     -- | Evidence bindings accumulated during solving.
-    tcsEvBinds :: !(Map Unique EvTerm),
+    tcsEvBinds :: !(IntMap EvTerm),
     -- | The tables of the solver and of the zonk.
     tcsTables :: !TcTables,
     -- | The facts of the module group, and its diagnostics.
@@ -783,6 +824,13 @@ data TcTables = TcTables
   { -- | The functional dependency improvements with fresh variables that
     -- the current declaration can still make. See 'useFunDepFuel'.
     tcsFunDepFuel :: !Int,
+    -- | The meta variables that an injectivity improvement made in the
+    -- current declaration, each with the first meta variable of its chain.
+    -- See 'useInjectivityFuel'.
+    tcsInjectivityOrigins :: !(IntMap Int),
+    -- | The injectivity improvements with fresh variables of each chain in
+    -- 'tcsInjectivityOrigins', by its first meta variable.
+    tcsInjectivityUses :: !(IntMap Int),
     -- | The wanteds of the current declaration whose reduction reached the
     -- depth limit of the dictionary solver, by predicate. A failed instance
     -- candidate restores the state, but keeps this field. A wanted that the
@@ -835,7 +883,10 @@ data TcTables = TcTables
     -- | The rewrites of 'Aihc.Tc.Solve.Equality.givenRewrites' in the
     -- current declaration, by the givens. No key has meta variables. See
     -- 'lookupGivenRewrites'.
-    tcsGivenRewrites :: !(Map (Exact [Pred]) [(TcType, TcType)])
+    tcsGivenRewrites :: !(Map (Exact [Pred]) [(TcType, TcType)]),
+    -- | The equalities of the givens that the solver found before in the
+    -- current declaration. See 'lookupGivenEqualities'.
+    tcsGivenEqualities :: !(Map (Exact [Pred]) [(TcType, TcType, Coercion)])
   }
   deriving (Show)
 
@@ -862,6 +913,12 @@ data TcDeclarations = TcDeclarations
     -- instance with the same class and head takes the dictionary name of
     -- the boot instance, because the importers of the boot file use it.
     tcsBootInstances :: ![InstanceInfo],
+    -- | The place of the head of each instance that the module group
+    -- declares, by the module and the dictionary name. Two instances can
+    -- have the same checked head, because an arrow does not keep its
+    -- multiplicity: @C (->)@ and @C (FUN 'One)@. The place then tells
+    -- which dictionary a declaration has.
+    tcsInstanceSpans :: !(Map ((Text, Text), Text) SourceSpan),
     -- | Checked constructor layouts for data and newtype declarations.
     tcsDataTypes :: !(Map GlobalName DataTypeInfo),
     -- | Type classes in scope, including their superclass layouts and defaults.
@@ -900,6 +957,8 @@ data TcDeclarations = TcDeclarations
     -- synonym alone, by the key of the pattern synonym. Each item is the
     -- type that the pragma gives, if it gives one.
     tcsDeclaredCompletePatSyns :: !(Map Entity [Maybe Entity]),
+    -- | The @COMPLETE@ pragmas of the component.
+    tcsCompleteSets :: !(Set CompleteSet),
     -- | The checked calling convention of each foreign import in scope.
     tcsForeignImports :: !(Map Entity TcForeignImportInfo),
     -- | Kind meta-variables a generalization left open on purpose.
@@ -949,16 +1008,18 @@ initTcState =
   TcState
     { tcsNextUnique = 0,
       tcsMetaSolutions = IntMap.empty,
-      tcsMetaSolutionCount = 0,
+      tcsLowestSolvedMeta = maxBound,
       tcsMetaLevels = IntMap.empty,
       tcsSkolemLevels = IntMap.empty,
       tcsEscapedSkolems = IntMap.empty,
       tcsTrackedKindMetas = IntSet.empty,
       tcsMetaKinds = IntMap.empty,
-      tcsEvBinds = Map.empty,
+      tcsEvBinds = IntMap.empty,
       tcsTables =
         TcTables
           { tcsFunDepFuel = funDepFuel,
+            tcsInjectivityOrigins = IntMap.empty,
+            tcsInjectivityUses = IntMap.empty,
             tcsReductionOverflow = [],
             tcsSolvedDicts = Map.empty,
             tcsRecursiveGroup = Nothing,
@@ -970,7 +1031,8 @@ initTcState =
             tcsKindArgumentsRecords = Map.empty,
             tcsFailedDicts = Set.empty,
             tcsFailedGivenProofs = Set.empty,
-            tcsGivenRewrites = Map.empty
+            tcsGivenRewrites = Map.empty,
+            tcsGivenEqualities = Map.empty
           },
       tcsDeclarations =
         TcDeclarations
@@ -980,6 +1042,7 @@ initTcState =
             tcsGlobalTyCons = Map.empty,
             tcsReplacedImports = Set.empty,
             tcsBootInstances = [],
+            tcsInstanceSpans = Map.empty,
             tcsDataTypes = Map.empty,
             tcsClasses = Map.empty,
             tcsInstances = emptyInstanceEnv,
@@ -991,6 +1054,7 @@ initTcState =
             tcsPatSyns = Map.empty,
             tcsDeclaredRecordPatSyns = Map.empty,
             tcsDeclaredCompletePatSyns = Map.empty,
+            tcsCompleteSets = Set.empty,
             tcsForeignImports = Map.empty,
             tcsDeferredKindMetas = IntSet.empty,
             tcsTopLevelDeferredCts = [],
@@ -1099,15 +1163,15 @@ getUniqueBoundary = Unique <$> getsTcState tcsNextUnique
 writeMetaTv :: Unique -> TcType -> TcM ()
 writeMetaTv (Unique key) ty = modifyTcState $ \s ->
   let solutions = IntMap.insert key ty (tcsMetaSolutions s)
-      count
-        | IntMap.member key (tcsMetaSolutions s) = tcsMetaSolutionCount s
-        | otherwise = tcsMetaSolutionCount s + 1
+      lowest
+        | IntMap.member key (tcsMetaSolutions s) = tcsLowestSolvedMeta s
+        | otherwise = min key (tcsLowestSolvedMeta s)
       levels = tcsMetaLevels s
    in case IntMap.lookup key levels of
         Just level ->
           let (levels', escaped) = promoteLevels key level s ty (levels, tcsEscapedSkolems s)
-           in s {tcsMetaSolutions = solutions, tcsMetaSolutionCount = count, tcsMetaLevels = levels', tcsEscapedSkolems = escaped}
-        Nothing -> s {tcsMetaSolutions = solutions, tcsMetaSolutionCount = count}
+           in s {tcsMetaSolutions = solutions, tcsLowestSolvedMeta = lowest, tcsMetaLevels = levels', tcsEscapedSkolems = escaped}
+        Nothing -> s {tcsMetaSolutions = solutions, tcsLowestSolvedMeta = lowest}
 
 -- | Move each open meta-variable of a solution, and the meta-variables of
 -- its kind, to the level of the solved meta-variable if its level is
@@ -1180,6 +1244,50 @@ useFunDepFuel = do
       modifyTables (\s -> s {tcsFunDepFuel = fuel - 1})
       pure True
 
+-- | The injectivity improvements with fresh variables that one chain can
+-- make. With @type instance D (M a) = M (D a)@, the wanted @D t0 ~ M t0@
+-- gives @t0 := M t1@ and then the wanted @D t1 ~ M t1@. This does not end.
+-- When the fuel of the chain is used, the improvement stops, and the wanted
+-- stays unsolved with a diagnostic.
+--
+-- The chain of @t0@ has each variable that comes from @t0@. The limit is
+-- not for the declaration, because a large declaration can have many
+-- chains that end. The limit is not for the depth, because one step can
+-- make two variables, as in @D t0 ~ P t0 t0@.
+--
+-- The types in such a chain can become very large. For a step that makes
+-- three variables, a fuel of 30 needs approximately 20 seconds.
+injectivityFuel :: Int
+injectivityFuel = 15
+
+-- | Use one unit of the fuel of an injectivity improvement that gave a new
+-- form to an argument with the given meta variables. The other meta
+-- variables are the fresh ones of the improvement.
+useInjectivityFuel :: [Unique] -> [Unique] -> TcM ()
+useInjectivityFuel argumentMetas fresh = do
+  origins <- getsTables tcsInjectivityOrigins
+  uses <- getsTables tcsInjectivityUses
+  let chains = [IntMap.findWithDefault key key origins | Unique key <- argumentMetas]
+      used = maximum (0 : [IntMap.findWithDefault 0 chain uses | chain <- chains])
+  -- The kind arguments of a type come first, and many arguments can share
+  -- one. Thus the last chain gets the use.
+  case reverse [chain | chain <- chains, IntMap.findWithDefault 0 chain uses == used] of
+    chain : _ ->
+      modifyTables $ \s ->
+        s
+          { tcsInjectivityOrigins = foldr (\(Unique key) -> IntMap.insert key chain) (tcsInjectivityOrigins s) fresh,
+            tcsInjectivityUses = IntMap.insert chain (used + 1) (tcsInjectivityUses s)
+          }
+    [] -> pure ()
+
+-- | Whether one of the meta variables is in a chain that has no fuel.
+injectivityFuelUsed :: [Unique] -> TcM Bool
+injectivityFuelUsed metas = do
+  origins <- getsTables tcsInjectivityOrigins
+  uses <- getsTables tcsInjectivityUses
+  let chainUses key = IntMap.findWithDefault 0 (IntMap.findWithDefault key key origins) uses
+  pure (any (\(Unique key) -> chainUses key >= injectivityFuel) metas)
+
 -- | Record that the reduction of a wanted reached the depth limit of the
 -- dictionary solver.
 recordReductionOverflow :: Pred -> TcM ()
@@ -1204,7 +1312,7 @@ reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOve
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1373,6 +1481,21 @@ recordGivenRewrites :: [Pred] -> [(TcType, TcType)] -> TcM ()
 recordGivenRewrites givens rewrites =
   modifyTables (\s -> s {tcsGivenRewrites = Map.insert (Exact givens) rewrites (tcsGivenRewrites s)})
 
+-- | The equalities that some givens with no meta variable gave before in
+-- the current declaration. The solver proves many wanteds from one set of
+-- givens, and the equalities of the set are the same each time.
+--
+-- No type or kind in the givens, the equalities, or their proofs has a
+-- meta variable.
+-- Thus a later solution cannot change an entry.
+lookupGivenEqualities :: [Pred] -> TcM (Maybe [(TcType, TcType, Coercion)])
+lookupGivenEqualities givens = getsTables (Map.lookup (Exact givens) . tcsGivenEqualities)
+
+-- | Record a result for 'lookupGivenEqualities'.
+recordGivenEqualities :: [Pred] -> [(TcType, TcType, Coercion)] -> TcM ()
+recordGivenEqualities givens equalities =
+  modifyTables (\s -> s {tcsGivenEqualities = Map.insert (Exact givens) equalities (tcsGivenEqualities s)})
+
 -- | Forget all failed class wanteds.
 clearFailedDicts :: TcM ()
 clearFailedDicts = modifyTables (\s -> if Set.null (tcsFailedDicts s) then s else s {tcsFailedDicts = Set.empty})
@@ -1473,11 +1596,28 @@ readMetaTvLevel (Unique key) = getsTcState $ TcLevel . IntMap.findWithDefault 0 
 isOuterMeta :: Unique -> TcM Bool
 isOuterMeta unique = (<) <$> readMetaTvLevel unique <*> getTcLevel
 
--- | The number of meta variables with a solution. The solver uses it to
--- see progress. The state holds the number, because the size of the table
--- is a walk of all solutions of the module.
-metaSolutionCount :: TcM Int
-metaSolutionCount = getsTcState tcsMetaSolutionCount
+-- | Do an action, and say whether it made progress. The action made
+-- progress when it gave a solution to a meta variable that was there
+-- before the action.
+--
+-- The solver does a step again after progress. A meta variable that the
+-- action made is in no constraint from before the action. Thus its
+-- solution is not progress: the same step makes the same variable and
+-- the same solution again, without end. A failed search for a dictionary
+-- can leave such solutions for its new kind variables.
+--
+-- The state holds the lowest key of the new solutions. The size of the
+-- table of solutions is a walk of all solutions of the module, and that
+-- is too slow. An enclosing measurement sees the solutions of this one.
+withMetaProgress :: TcM a -> TcM (a, Bool)
+withMetaProgress action = do
+  boundary <- getsTcState tcsNextUnique
+  outer <- getsTcState tcsLowestSolvedMeta
+  modifyTcState $ \state -> state {tcsLowestSolvedMeta = maxBound}
+  result <- action
+  lowest <- getsTcState tcsLowestSolvedMeta
+  modifyTcState $ \state -> state {tcsLowestSolvedMeta = min outer lowest}
+  pure (result, lowest < boundary)
 
 -- | Forget the recorded escapes of skolems, after a report of them.
 forgetSkolemEscapes :: [TyVarId] -> TcM ()
@@ -1539,13 +1679,13 @@ isTrackedKindMeta (Unique key) =
 
 -- | Bind an evidence variable to an evidence term.
 bindEvidence :: EvVar -> EvTerm -> TcM ()
-bindEvidence (EvVar u) ev = modifyTcState $ \s ->
-  s {tcsEvBinds = Map.insert u ev (tcsEvBinds s)}
+bindEvidence (EvVar (Unique key)) ev = modifyTcState $ \s ->
+  s {tcsEvBinds = IntMap.insert key ev (tcsEvBinds s)}
 
 -- | Look up an evidence binding.
 lookupEvidence :: EvVar -> TcM (Maybe EvTerm)
-lookupEvidence (EvVar u) = getsTcState $ \s ->
-  Map.lookup u (tcsEvBinds s)
+lookupEvidence (EvVar (Unique key)) = getsTcState $ \s ->
+  IntMap.lookup key (tcsEvBinds s)
 
 lookupResolvedTerm :: Text -> Entity -> TcM (Maybe TcBinder)
 lookupResolvedTerm displayName resolved =
@@ -1954,6 +2094,17 @@ declaredCompletePatSyn :: Entity -> TcM [Maybe Entity]
 declaredCompletePatSyn key =
   getsDeclarations (Map.findWithDefault [] key . tcsDeclaredCompletePatSyns)
 
+-- | Register a @COMPLETE@ pragma of the component.
+addCompleteSet :: CompleteSet -> TcM ()
+addCompleteSet set =
+  modifyDeclarations $ \state -> state {tcsCompleteSets = Set.insert set (tcsCompleteSets state)}
+
+-- | The @COMPLETE@ pragmas of the component and of each module below it.
+visibleCompleteSets :: TcM [CompleteSet]
+visibleCompleteSets =
+  getsDeclarations $ \state ->
+    Set.toList (tcsCompleteSets state) <> Set.toList (tcInterfaceCompleteSets (factEnvExtra (tcsFacts state)))
+
 -- | The keys of the declared record pattern synonyms that own the given
 -- field labels. Dependency analysis uses them: a record update that names
 -- a label has to be checked after the pattern synonym it rebuilds.
@@ -2027,6 +2178,16 @@ getModuleInstances origin = getsDeclarations $ \state ->
 -- | The instances of the boot files of the module group.
 getBootInstances :: TcM [InstanceInfo]
 getBootInstances = getsDeclarations tcsBootInstances
+
+-- | Record the place of the head of an instance of a module, by its
+-- dictionary name.
+addInstanceSpan :: (Text, Text) -> Text -> SourceSpan -> TcM ()
+addInstanceSpan origin dictName place =
+  modifyDeclarations $ \state -> state {tcsInstanceSpans = Map.insert (origin, dictName) place (tcsInstanceSpans state)}
+
+-- | The place of the head of an instance that the module group declares.
+getInstanceSpan :: (Text, Text) -> Text -> TcM (Maybe SourceSpan)
+getInstanceSpan origin dictName = getsDeclarations (Map.lookup (origin, dictName) . tcsInstanceSpans)
 
 -- | The instances in scope, grouped by class.
 getInstanceEnv :: TcM InstanceEnv

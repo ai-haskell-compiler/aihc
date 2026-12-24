@@ -4,15 +4,19 @@ program: |
   $entry -> BoxedRep Lifted =
     store (CBox (1 :: IntRep))
 expected: |
-  extern func @aihc_heap_collect_replay(ptr, i64, i64, ptr, ptr, i64) -> i64 cc c
+  extern func @aihc_lir_collect_replay_p(ptr, ptr, ptr, ptr, code, ptr, i64, ptr)
 
   extern func @aihc_lir_continue_p(ptr, ptr, ptr, ptr, ptr)
 
-  extern func @aihc_lir_resume(ptr, ptr)
+  extern func @aihc_lir_replay_enter(ptr, ptr, ptr, ptr, ptr)
 
-  extern func @aihc_replay_suspend(ptr, ptr) -> ptr cc c
+  extern func @aihc_lir_replay_entry_p(ptr, ptr, ptr)
 
   extern data @aihc_replay_srt
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00\x00\x01" }
+
+  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_0, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
 
   func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %$cps_return_3: ptr) {
   entry:
@@ -23,7 +27,7 @@ expected: |
     br %heap_fits_7, gc_reserved_9, gc_collect_8
 
   cold gc_collect_8:
-    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 2)
+    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 2, @aihc_lir_replay_info_p)
 
   gc_reserved_9:
     %hp_10 = ptr.add %hp_0, 16
@@ -43,51 +47,9 @@ expected: |
     tailcall.indirect %entry_14(%hp_10, %$cps_return_3, %base_2, %$cps_return_3, %hp_0) : (ptr, ptr, ptr, ptr, ptr)
   }
 
-  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00" }
+  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00" }
 
-  data @aihc_c_aihc_entry_Box_0 align 8 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
-
-  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00\x00\x00\x01" }
-
-  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_1, code @aihc_lir_replay_entry_p, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
-
-  func @aihc_lir_collect_replay_p(%hp_18: ptr, %sp_19: ptr, %base_20: ptr, %value_21: ptr, %code_22: code, %srt_23: ptr, %words_24: i64) {
-  entry:
-    %roots_25 = stack.alloc 8 align 8
-    store ptr %value_21, [%roots_25] align 8
-    store ptr %hp_18, [%base_20 + 16] align 1 word
-    store ptr %sp_19, [%base_20 + 32] align 1 word
-    %result_26 = call @aihc_heap_collect_replay(%base_20, %words_24, 1, %roots_25, %srt_23, 5)
-    %value_27 = load ptr [%roots_25] align 8
-    %hp_28 = load ptr [%base_20 + 16] align 1 word
-    %suspended_29 = ne i64 %result_26, 0
-    br %suspended_29, suspend_30, enter_31
-
-  cold suspend_30:
-    store ptr @aihc_lir_replay_info_p, [%hp_28] align 8 region heap
-    store i64 -1, [%hp_28 + 8] align 8 region heap
-    store code %code_22, [%hp_28 + 16] align 8 region heap
-    store ptr %srt_23, [%hp_28 + 24] align 8 region heap
-    store ptr %value_27, [%hp_28 + 32] align 8 region heap
-    %hp_32 = ptr.add %hp_28, 40
-    store ptr %hp_32, [%base_20 + 16] align 1 word
-    store ptr %sp_19, [%base_20 + 32] align 1 word
-    %result_33 = call @aihc_replay_suspend(%base_20, %hp_28)
-    tailcall @aihc_lir_resume(%base_20, %result_33)
-
-  enter_31:
-    tailcall.indirect %code_22(%hp_28, %sp_19, %base_20, %value_27) : (ptr, ptr, ptr, ptr)
-  }
-
-  func @aihc_lir_replay_entry_p(%hp_34: ptr, %sp_35: ptr, %base_36: ptr, %closure_37: ptr, %continuation_38: ptr) {
-  entry:
-    %index_39 = load i64 [%closure_37 + 8] align 8 region heap
-    %argument_40 = load ptr [%closure_37 + 32] align 8 region heap
-    %is_continuation_41 = eq i64 %index_39, 0
-    %argument_42 = select ptr %is_continuation_41, %continuation_38, %argument_40
-    %code_43 = load code [%closure_37 + 16] align 8 region heap
-    tailcall.indirect %code_43(%hp_34, %sp_35, %base_36, %argument_42) : (ptr, ptr, ptr, ptr)
-  }
+  data @aihc_c_aihc_entry_Box_0 align 8 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_1, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
 status: pass
 reason: |
   The shape every managed allocation takes. The reservation compares the bump

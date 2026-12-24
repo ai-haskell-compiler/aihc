@@ -127,6 +127,9 @@ data DerivingReferences = DerivingReferences
     -- | The @(<#)@ operator of @Int#@, which compares two constructor
     -- indices.
     derivingIntLess :: !DerivingReference,
+    -- | @unsafeCoerce#@, which a derived @Generic@ converts between a
+    -- representation and its erased form with.
+    derivingUnsafeCoerce :: !DerivingReference,
     -- | The @(-#)@ operator of @Int#@, which gives the distance between
     -- two constructor indices in a derived @Ix@ instance.
     derivingIntMinus :: !DerivingReference,
@@ -157,19 +160,23 @@ data DerivingReferences = DerivingReferences
     derivingReadPrecContext :: !DerivingReference,
     -- | @step@, which reads one field above the constructor precedence.
     derivingReadStep :: !DerivingReference,
-    -- | @reset@, which reads a record field at the lowest precedence.
-    derivingReadReset :: !DerivingReference,
     -- | @(+++)@, which offers the alternatives of a datatype.
     derivingReadAlternative :: !DerivingReference,
     -- | @pfail@, the parser of a datatype without constructors.
     derivingReadFail :: !DerivingReference,
     -- | @expectP@, which accepts one expected lexeme.
     derivingReadExpect :: !DerivingReference,
-    -- | @readField@, which accepts @label =@ before a record field.
-    derivingReadField :: !DerivingReference,
-    -- | @readSymField@, which accepts @(op) =@ before a record field with
-    -- a symbolic label.
-    derivingReadSymField :: !DerivingReference,
+    -- | @readConstructor@, which reads the name of a constructor.
+    derivingReadConstructor :: !DerivingReference,
+    -- | @readArgument@, which reads one field of a prefix constructor.
+    derivingReadArgument :: !DerivingReference,
+    -- | @readRecordField@, which reads the punctuation, the label, and the
+    -- value of a record field.
+    derivingReadRecordField :: !DerivingReference,
+    -- | @readSymRecordField@, which does the same for a symbolic label.
+    derivingReadSymRecordField :: !DerivingReference,
+    -- | @readRecordEnd@, which reads the brace at the end of a record.
+    derivingReadRecordEnd :: !DerivingReference,
     -- | The @Ident@ lexeme constructor, for a constructor name.
     derivingLexemeIdent :: !DerivingReference,
     -- | The @Symbol@ lexeme constructor, for an operator name.
@@ -443,6 +450,7 @@ derivingReferenceList references =
     derivingIntPrimType references,
     derivingDataToTag references,
     derivingIntLess references,
+    derivingUnsafeCoerce references,
     derivingIntMinus references,
     derivingIntPlus references,
     derivingIntTimes references,
@@ -454,12 +462,14 @@ derivingReferenceList references =
     derivingReadParens references,
     derivingReadPrecContext references,
     derivingReadStep references,
-    derivingReadReset references,
     derivingReadAlternative references,
     derivingReadFail references,
     derivingReadExpect references,
-    derivingReadField references,
-    derivingReadSymField references,
+    derivingReadConstructor references,
+    derivingReadArgument references,
+    derivingReadRecordField references,
+    derivingReadSymRecordField references,
+    derivingReadRecordEnd references,
     derivingLexemeIdent references,
     derivingLexemeSymbol references,
     derivingLexemePunc references,

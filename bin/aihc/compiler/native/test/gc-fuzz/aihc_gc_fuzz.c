@@ -27,6 +27,8 @@
      capabilities C       give the machine C capabilities
      gen2limit B          start a gen2 cycle at the next collection of
                           gen1 when gen2 has B bytes or more
+     gen1limit B          move the old objects into gen2 at a collection of
+                          a gen1 that has B bytes or more
      heap K               allocate the objects of later commands in the
                           nursery of capability K
      srt I O C e...       reference table I names O static objects and C
@@ -46,6 +48,10 @@
      global I V           write value V to global I
      root I V             write value V to root slot I
      stable ID            make a stable name for object ID
+     weak K V F           make a weak object with key K, value V, and finalizer
+                          F, and finalize it; this can collect
+     liveweak K V F       make a weak object and do not finalize it; this can
+                          collect
      promote ID G         promote object ID and store the result in global G;
                           this can collect
      push F normal BITS S v...   push a frame with pointer bitmap BITS for
@@ -62,6 +68,10 @@
      fork T F A           new thread T whose stack starts with stop frame F,
                           and that applies A when it runs
      block T              block the running thread on blackholed thunk T
+     claiming T O         another worker is between the two stores of the
+                          claim of thunk T for thread O: the next command
+                          finds the state Claiming, and the worker ends the
+                          claim a short time later
      take M, read M       take or read MVar M on the running thread
      put M V              put V into MVar M on the running thread
      collect [G]          collect the generations up to G, or the nursery
@@ -109,8 +119,11 @@
 
 /* The info table of an indirection, defined by aihc_helpers.lir. */
 extern const AihcInfo aihc_indirection_info;
+/* A check of the verifier, defined by aihc_gc.c. */
+extern int aihc_verify_local_keys;
 
 #include <inttypes.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -212,6 +225,10 @@ static uint64_t reserved[MAX_CAPABILITIES];
 /* Whether the script promoted an object. Only a promotion makes a second
    copy of an object. */
 static int promoted_ever;
+/* The upper limit of gen1 that the script gave. A growth of the nursery sets
+   the default limit again, so each command sets the limit of the script. */
+static int gen1_limited;
+static uint64_t gen1_limit;
 static size_t command_index;
 static AihcValue **object_starts;
 static size_t object_start_count;
@@ -839,9 +856,9 @@ static int in_some_nursery(const AihcValue *object) {
 static void print_object(AihcValue *object) {
   AihcObjectKind kind = aihc_value_kind(object);
   if (kind == AIHC_OBJECT_MVAR_WAITER || kind == AIHC_OBJECT_BLACKHOLE_WAITER ||
-      kind == AIHC_OBJECT_STABLE_NAME || kind == AIHC_OBJECT_INDIRECTION ||
-      kind == AIHC_OBJECT_BYTE_ARRAY || kind == AIHC_OBJECT_BLACKHOLE_QUEUE ||
-      is_indirection(object) ||
+      kind == AIHC_OBJECT_STABLE_NAME || kind == AIHC_OBJECT_WEAK ||
+      kind == AIHC_OBJECT_INDIRECTION || kind == AIHC_OBJECT_BYTE_ARRAY ||
+      kind == AIHC_OBJECT_BLACKHOLE_QUEUE || is_indirection(object) ||
       aihc_value_info_table(object) == &aihc_lir_ap_stack_info) {
     /* Runtime records without an identity of their own. The owners of the
        waiters report them, and an indirection reports only its age. An
@@ -1465,6 +1482,8 @@ static void command_machine(char **tokens, size_t count) {
   current_srt = NULL;
   memset(reserved, 0, sizeof(reserved));
   promoted_ever = 0;
+  aihc_verify_local_keys = 1;
+  gen1_limited = 0;
   /* The model supplies external roots and excludes process startup objects. */
   for (uint64_t index = 0; index < 3; ++index) {
     aihc_rts_set_root(index, NULL);
@@ -1803,7 +1822,15 @@ static void command_set(char **tokens, size_t count) {
   }
   /* Compiled code puts the write barrier before a store into an existing
      object, so the driver does the same for its direct stores. A store into
-     an array gives the index, as the compiled array stores do. */
+     an array gives the index, as the compiled array stores do. The driver
+     does not promote the value of a store into a global object. A collection
+     then finds the value from the remembered set and can move a key into gen2
+     without its weak object. */
+  if (!is_word && capability->machine->capability_count > 1 &&
+      !aihc_value_is_young(capability->machine, entry->address) &&
+      aihc_value_is_young(capability->machine, aihc_untag(value))) {
+    aihc_verify_local_keys = 0;
+  }
   if (entry->info->object_kind == AIHC_OBJECT_ARRAY) {
     aihc_write_barrier_at(writer_of(entry->address), entry->address, index);
     aihc_array_elements(entry->address)[index] = value;
@@ -2376,6 +2403,53 @@ static void command_block(char **tokens, size_t count) {
   apply_resume(resume);
 }
 
+/* The claim that a worker of the command claiming ends. */
+static struct {
+  int active;
+  pthread_t worker;
+  AihcValue *thunk;
+  AihcThread *owner;
+} unfinished_claim;
+
+/* The two last stores of aihc_thunk_claim, after a delay. The next command
+   starts in this time, so it finds the state Claiming. */
+static void *finish_claim(void *unused) {
+  (void)unused;
+  aihc_host_sleep_ns(UINT64_C(20000000));
+  AihcValue *thunk = unfinished_claim.thunk;
+  AihcSlot header = __atomic_load_n(&thunk->header, __ATOMIC_RELAXED);
+  __atomic_store_n(&thunk->fields[0],
+                   (AihcSlot)(uintptr_t)unfinished_claim.owner,
+                   __ATOMIC_RELEASE);
+  __atomic_store_n(&thunk->header, header & ~AIHC_HEADER_CLAIMING,
+                   __ATOMIC_RELEASE);
+  return NULL;
+}
+
+/* Put a thunk into the state Claiming. Field zero is null, as in a thunk
+   that no pause claimed before. A thunk with a claim goes back to the
+   middle of that claim. */
+static void command_claiming(char **tokens, size_t count) {
+  if (count != 3) {
+    fail("claiming expects a thunk and a thread");
+  }
+  AihcValue *thunk = parse_object(tokens[1]);
+  AihcValue *owner = parse_object(tokens[2]);
+  if (aihc_value_info_table(thunk)->object_kind != AIHC_OBJECT_THUNK ||
+      aihc_value_kind(owner) != AIHC_OBJECT_THREAD) {
+    fail("claiming expects a thunk and a thread");
+  }
+  unfinished_claim.thunk = thunk;
+  unfinished_claim.owner = (AihcThread *)owner;
+  thunk->fields[0] = 0;
+  __atomic_store_n(&thunk->header, thunk->header | AIHC_HEADER_TAG_MASK,
+                   __ATOMIC_RELEASE);
+  if (pthread_create(&unfinished_claim.worker, NULL, finish_claim, NULL) != 0) {
+    fail("cannot start the worker of a claim");
+  }
+  unfinished_claim.active = 1;
+}
+
 /* Promote an object and store the result in a global, as an escape into a
    global object does. The promotion collects when the object reaches a
    mutable object. Afterwards the driver names each promoted thunk by its
@@ -2414,6 +2488,9 @@ static void run_command(char **tokens, size_t count) {
   if (capability == NULL) {
     fail("machine must come first");
   }
+  if (gen1_limited) {
+    capability->machine->gen1_maximum_bytes = gen1_limit;
+  }
   if (strcmp(name, "srt") == 0) {
     command_srt(tokens, count);
   } else if (strcmp(name, "current_srt") == 0) {
@@ -2422,6 +2499,12 @@ static void run_command(char **tokens, size_t count) {
     }
     link_srts();
     current_srt = srt_of(parse_signed(tokens[1]));
+  } else if (strcmp(name, "gen1limit") == 0) {
+    if (count != 2) {
+      fail("gen1limit expects one argument");
+    }
+    gen1_limited = 1;
+    gen1_limit = parse_unsigned(tokens[1]);
   } else if (strcmp(name, "gen2limit") == 0) {
     if (count != 2) {
       fail("gen2limit expects one argument");
@@ -2594,6 +2677,46 @@ static void run_command(char **tokens, size_t count) {
     if (collected) {
       report_collection();
     }
+  } else if (strcmp(name, "weak") == 0 || strcmp(name, "liveweak") == 0) {
+    if (count != 4) {
+      fail("weak expects three arguments");
+    }
+    AihcSlot fields[3];
+    for (size_t index = 0; index < 3; ++index) {
+      fields[index] = (AihcSlot)(uintptr_t)parse_object(tokens[index + 1]);
+    }
+    const uint8_t *before = capability->heap_next;
+    void *weak;
+    int collected = 0;
+    while ((weak = aihc_weak_new(capability, (void *)(uintptr_t)fields[0],
+                                 (void *)(uintptr_t)fields[1],
+                                 (void *)(uintptr_t)fields[2], NULL, 1)) ==
+           NULL) {
+      if (collected) {
+        fail("one collection did not promote the fields of a weak object");
+      }
+      size_t total = 0;
+      AihcSlot *roots = gather_roots(&total);
+      AihcSlot *extended = checked_calloc(total + 3, sizeof(*extended));
+      memcpy(extended, roots, total * sizeof(*extended));
+      memcpy(extended + total, fields, sizeof(fields));
+      aihc_escape_collect(capability, total + 3, extended, current_srt);
+      memcpy(roots, extended, total * sizeof(*extended));
+      memcpy(fields, extended + total, sizeof(fields));
+      free(extended);
+      scatter_roots(roots, total);
+      before = capability->heap_next;
+      collected = 1;
+    }
+    consume_reservation(before);
+    /* A finalized weak object keeps nothing alive, so the model does not
+       need its liveness rule. */
+    if (name[0] == 'w') {
+      (void)aihc_weak_kill(capability, weak, NULL);
+    }
+    if (collected) {
+      report_collection();
+    }
   } else if (strcmp(name, "push") == 0) {
     link_srts();
     command_push(tokens, count);
@@ -2615,6 +2738,8 @@ static void run_command(char **tokens, size_t count) {
     command_fork(tokens, count);
   } else if (strcmp(name, "block") == 0) {
     command_block(tokens, count);
+  } else if (strcmp(name, "claiming") == 0) {
+    command_claiming(tokens, count);
   } else if (strcmp(name, "take") == 0 || strcmp(name, "read") == 0) {
     if (count != 2) {
       fail("take expects an MVar");
@@ -2731,7 +2856,12 @@ int main(int argc, char *const argv[]) {
       continue;
     }
     raise_collected = 0;
+    int claiming = unfinished_claim.active;
     run_command(tokens, count);
+    if (claiming) {
+      pthread_join(unfinished_claim.worker, NULL);
+      unfinished_claim.active = 0;
+    }
     if (raise_collected) {
       report_collection();
     }

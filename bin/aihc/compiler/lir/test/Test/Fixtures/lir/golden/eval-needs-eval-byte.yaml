@@ -17,9 +17,7 @@ expected: |
 
   extern func @aihc_lir_continue_p(ptr, ptr, ptr, ptr, ptr)
 
-  extern func @aihc_lir_eval(ptr, ptr, ptr, ptr, ptr)
-
-  extern func @aihc_stack_grow(ptr, ptr, i64, ptr) -> ptr cc c
+  extern func @aihc_lir_force_p(ptr, ptr, ptr, ptr, ptr, ptr)
 
   extern data @aihc_lir_cps_update_info
 
@@ -134,7 +132,7 @@ expected: |
     tailcall.indirect %inl0$entry_77(%hp_12, %$cps_return_16, %base_14, %$cps_return_16, %inl0$payload_73) : (ptr, ptr, ptr, ptr, i64)
   }
 
-  func @aihc_f_aihc_entry___sentry__ucont(%hp_81: ptr, %sp_82: ptr, %base_83: ptr, %$cps_return_84: ptr, %ready_85: ptr) {
+  func @aihc_f_aihc_entry___sentry__ucont(%hp_81: ptr, %sp_82: ptr, %base_83: ptr, %ready_85: ptr, %$cps_return_84: ptr) {
   entry:
     %payload_86 = load i64 [%ready_85 + 8] align 8 region heap
     %header_word_87 = load i64 [%$cps_return_84] align 8 region stack
@@ -162,7 +160,7 @@ expected: |
   func @aihc_lir_info_0_e(%hp_94: ptr, %sp_95: ptr, %base_96: ptr, %object_97: ptr, %supplied_99: ptr) {
   entry:
     %stored_100 = load ptr [%object_97 + 8] align 8
-    tailcall @aihc_f_aihc_entry___sentry__ucont(%hp_94, %sp_95, %base_96, %stored_100, %supplied_99)
+    tailcall @aihc_f_aihc_entry___sentry__ucont(%hp_94, %sp_95, %base_96, %supplied_99, %stored_100)
   }
 
   data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry__ucont, ptr @aihc_lir_bitmap_0, code @aihc_lir_info_0_e, ptr null, i16 1, i8 1, i8 1, i8 0, i8 1, i16 0 }
@@ -170,26 +168,6 @@ expected: |
   data @aihc_lir_bitmap_1 align 1 = { bytes "\x00" }
 
   data @aihc_lir_info_1 align 8 = { code @aihc_f_aihc_entry___sdelayed, ptr @aihc_lir_bitmap_1, code @aihc_f_aihc_entry___sdelayed, ptr null, i16 1, i8 0, i8 0, i8 1, i8 2, i16 65535 }
-
-  func @aihc_lir_force_p(%hp_101: ptr, %sp_102: ptr, %base_103: ptr, %value_104: ptr, %info_105: ptr, %field_106: ptr) {
-  entry:
-    %sp_107 = ptr.add %sp_102, 16
-    %sp_limit_108 = load ptr [%base_103 + 88] align 1 word
-    %stack_fits_109 = le.u ptr %sp_107, %sp_limit_108
-    br %stack_fits_109, stack_pushed_111(%sp_102, %sp_107, %field_106), stack_grow_110
-
-  cold stack_grow_110:
-    store ptr %hp_101, [%base_103 + 16] align 1 word
-    %result_112 = call @aihc_stack_grow(%base_103, %sp_102, 2, %field_106)
-    %sp_113 = ptr.add %result_112, 16
-    %parent_114 = ptr.add %result_112, -16
-    jump stack_pushed_111(%result_112, %sp_113, %parent_114)
-
-  stack_pushed_111(%frame_115: ptr, %sp_116: ptr, %parent_117: ptr):
-    store ptr %info_105, [%frame_115] align 8 region stack
-    store ptr %parent_117, [%frame_115 + 8] align 8 region stack
-    tailcall @aihc_lir_eval(%hp_101, %sp_116, %base_103, %value_104, %frame_115)
-  }
 status: pass
 reason: |
   The inline evaluation check loads the header, removes the two evaluation

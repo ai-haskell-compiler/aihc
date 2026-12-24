@@ -229,7 +229,7 @@ linkPrograms reporter options adjust targetsOf = do
   -- Only the POSIX hosts write the .tix file at exit.
   when (buildCoverage options && buildTarget options == Wasm32Wasip3) $
     ioError (userError "--coverage needs a POSIX target")
-  storeRoot <- maybe defaultStoreRoot pure (buildStoreRoot options)
+  storeRoot <- maybe defaultStoreRoot makeAbsolute (buildStoreRoot options)
   let target = buildTarget options
       targetDirectory = nativeTargetStoreDirectory target
       report = progressReport reporter
@@ -249,6 +249,7 @@ linkPrograms reporter options adjust targetsOf = do
               compileKeepGrin = buildKeepGrin options,
               compileKeepLir = buildKeepLir options,
               compileKeepNative = buildKeepNative options,
+              compilePackagePatches = planPackagePatches (buildPlanOptions options),
               compileLint = buildLint options,
               compileCheckPrimBounds = buildCheckPrimBounds options,
               compileProfileAllocations = buildProfileAllocations options,
@@ -308,21 +309,21 @@ componentLocalRoots component =
     readsSources plan = planOrigin plan == PlanLocal || (planOrigin plan == PlanCore && not coreLibsEmbedded)
 
 -- | The executable of a main module. Its modules build under the build
--- root, and the packages that the constraints name go into the store. A
--- main module has no Cabal file, so its lock lives in the working
--- directory.
+-- root, as the local packages that the constraints name do. The other
+-- packages go into the store. A main module has no Cabal file, so its lock
+-- lives in the working directory.
 mainModuleTarget :: BuildOptions -> ModuleCompileConfig -> FilePath -> IO (InstallLocations, [ExecutableTarget])
 mainModuleTarget options config storeTargetRoot = do
   currentDirectory <- getCurrentDirectory
   hackageSource <- defaultHackageSource (planOffline (buildPlanOptions options)) (progressReport (compileProgress config) . ProgressLog)
   let target = compileTarget config
-      localBuildRoot = fromMaybe (currentDirectory </> ".aihc-target") (buildBuildRoot options)
-      buildRoot = localBuildRoot </> nativeTargetStoreDirectory target
       output = fromMaybe (dropExtension (buildInput options)) (buildOutput options)
+  localBuildRoot <- maybe (pure (currentDirectory </> ".aihc-target")) makeAbsolute (buildBuildRoot options)
+  let buildRoot = localBuildRoot </> nativeTargetStoreDirectory target
   request <- planRequestFor hackageSource (buildPlanOptions options) (cabalPlatformForTarget target) Nothing (maybe [] pure (buildWorkspace options)) (Just currentDirectory) (compileVerbose config)
   component <- mainModuleExecutable (compileProgress config) options currentDirectory buildRoot request
   pure
-    ( buildLocations storeTargetRoot buildRoot True,
+    ( buildLocations storeTargetRoot buildRoot,
       [ExecutableTarget (takeFileName output) component output []]
     )
 
@@ -371,13 +372,11 @@ packageTargets kind options config storeTargetRoot = do
       -- A Hackage release builds its executables under the working
       -- directory: its source tree is the download cache, which is shared
       -- by every build that unpacks the release.
-      localBuildRoot =
-        fromMaybe
-          (if origin == PlanLocal then defaultBuildRoot root else currentDirectory </> ".aihc-target")
-          (buildBuildRoot options)
-      buildRoot = localBuildRoot </> nativeTargetStoreDirectory target
+      usualBuildRoot = if origin == PlanLocal then defaultBuildRoot root else currentDirectory </> ".aihc-target"
+  localBuildRoot <- maybe (pure usualBuildRoot) makeAbsolute (buildBuildRoot options)
+  let buildRoot = localBuildRoot </> nativeTargetStoreDirectory target
   targets <- programTargets kind config (plannedPackage planned) rootPlan origin buildRoot (buildOutput options) selection
-  pure (buildLocations storeTargetRoot buildRoot False, targets)
+  pure (buildLocations storeTargetRoot buildRoot, targets)
 
 -- | The executables or the test suites of a planned package, or the ones
 -- that the selection names. The lookup gives the plan of each dependency
@@ -498,13 +497,16 @@ buildPlannedExecutable config locations lookupPlan rootPlan name = do
 
 -- | Where the packages below the executables go. Nothing is reinstalled:
 -- the user named the executables, and a package below them is a
--- dependency.
-buildLocations :: FilePath -> FilePath -> Bool -> InstallLocations
-buildLocations storeTargetRoot buildRoot immutable =
+-- dependency. A local package builds in place under the build root, also
+-- below a main module such as the image of a splice engine: the name of a
+-- store entry has no digest of the sources, so an entry of a local package
+-- would stay the same after a change of the package.
+buildLocations :: FilePath -> FilePath -> InstallLocations
+buildLocations storeTargetRoot buildRoot =
   InstallLocations
     { locationStoreRoot = storeTargetRoot,
       locationBuildRoot = buildRoot,
-      locationImmutable = immutable,
+      locationImmutable = False,
       locationReinstall = False
     }
 

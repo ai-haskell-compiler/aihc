@@ -44,5 +44,5 @@ stdout: |
   32
 output: |
   ()
-status: xfail
+status: pass
 reason: a via type may be a type family application, which the derivation reduces before checking the coercion

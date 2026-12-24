@@ -25,6 +25,12 @@
 #endif
 #define AIHC_NURSERY_BLOCK_BYTES (UINT64_C(32) << 10)
 #define AIHC_GEN1_COLLECTIONS UINT64_C(1)
+/* The upper limit of the gen1 of a capability in a program with several
+   capabilities. The default is no limit, because a limit moves objects that
+   die soon into gen2. A limit below the live local data also makes the state
+   of the thread global. Then almost all later data becomes global. The
+   collector fuzz driver sets a small limit. See aihc_choose_generation. */
+#define AIHC_GEN1_MAXIMUM_BYTES UINT64_MAX
 #ifndef AIHC_GEN2_MINIMUM_BYTES
 #define AIHC_GEN2_MINIMUM_BYTES (UINT64_C(8) << 20)
 #endif
@@ -69,11 +75,14 @@ typedef uint8_t AihcObjectKind;
 
 /* The values of the needs_eval byte of an info table. Compiled code goes to
    its ready branch when the byte is zero. It follows an indirection itself,
-   and it gives a thunk or a blackhole to aihc_lir_eval. */
+   and it gives a thunk or a blackhole to aihc_lir_eval. A blackhole keeps the
+   table of its thunk, and its header has the tag bits of a claimed thunk. */
 enum {
   AIHC_NEEDS_EVAL_NONE = 0,
   AIHC_NEEDS_EVAL_ENTER = 1,
   AIHC_NEEDS_EVAL_FOLLOW = 2,
+  /* A thread record or a blackhole queue: field zero of a claimed thunk. */
+  AIHC_NEEDS_EVAL_OWNER = 3,
 };
 
 typedef struct AihcValue AihcValue;
@@ -99,6 +108,10 @@ typedef void (*AihcEntry)(void);
    (context, object, continuation, supplied values...). Common runtime code
    preserves it but never calls it. */
 typedef void (*AihcBackendEntry)(void);
+
+/* The most arguments of a function that can run again from its entry. The
+   lowering has the same limit in replayArgumentLimit. */
+#define AIHC_REPLAY_ARGUMENT_LIMIT 128
 
 enum {
   AIHC_RESUME_NONE,
@@ -198,7 +211,8 @@ struct AihcInfo {
      backend-independent so the runtime can unwind them uniformly. */
   AihcFrameKind frame_kind;
   /* Nonzero for an object that is not a value: AIHC_NEEDS_EVAL_FOLLOW for
-     an indirection, and AIHC_NEEDS_EVAL_ENTER for a thunk or a blackhole.
+     an indirection, AIHC_NEEDS_EVAL_ENTER for a thunk or a blackhole, and
+     AIHC_NEEDS_EVAL_OWNER for a thread record or a blackhole queue.
      AIHC_NEEDS_EVAL_NONE for every other kind. The inline evaluation check
      of compiled code reads only this byte. A thunk under evaluation keeps
      its thunk table, and an update changes the header to the indirection
@@ -344,6 +358,12 @@ struct AihcCapability {
      code of a build with --ticky reads it at ten pointer words plus sixteen
      bytes, to find the counter row of the capability. See aihc_ticky.c. */
   uint64_t index;
+  /* The code of a function that can run again from its entry, and then its
+     arguments, at ten pointer words plus 24 bytes. The replay helpers of
+     compiled code write and read them. They are not roots: only the code
+     between a helper and aihc_heap_collect_replay uses them, and that
+     function relocates the pointers among them. */
+  AihcSlot replay_slots[1 + AIHC_REPLAY_ARGUMENT_LIMIT];
   /* The block cursor counts reserved bytes, including fixed allocation and
      stack charges. A refill extends the limit without a gap in the heap. */
   uint64_t nursery_taken;
@@ -517,6 +537,23 @@ struct AihcCapability {
   uint64_t stm_read_capacity;
   uint64_t stm_reads_unknown;
   AihcValue **stm_reads;
+  /* The live weak objects of the local heap. A weak object is on the first
+     list when the object, its key, or a field is in the nursery, and on the
+     second list when all of them are in gen1 or older. The lists are not
+     roots. See "Weak pointers" in aihc_gc.c. */
+  AihcWeak *weak_young[2];
+  /* Not zero when a weak object of the second list got a finalizer in the
+     nursery. The next collection of the nursery then reads that list. */
+  uint64_t weak_gen1_changed;
+  /* The dead weak objects whose finalizers did not run yet. The array is
+     outside the heap, and its elements are roots. Only this capability and
+     a collection with a stop use it. */
+  AihcWeak **weak_queue;
+  uint64_t weak_queue_count;
+  uint64_t weak_queue_capacity;
+  /* The number of the finalizer thread, or zero. The thread takes the
+     objects of the queue of this capability, so it stays here. */
+  uint64_t weak_thread;
 };
 
 /* The reason that starts a collection. The statistics report a count for
@@ -575,26 +612,16 @@ struct AihcMachine {
   uint8_t program_started;
   AihcStableName *stable_names;
   uint64_t next_stable_name;
-  /* The weak objects. A weak object is on the old list when the object,
-     its key, and its fields are in gen2 or static. Only the gen2 cycle
-     reads that list. Each other weak object is on the young list, and each
-     collection with a stop reads that list. The lists are not roots. See
-     "Weak pointers" in aihc_gc.c. */
-  AihcWeak *weak_young;
+  /* The weak objects that are in gen2 or static, with a key and fields that
+     are in gen2 or static. Only the gen2 cycle and a full collection read
+     the list. The object lock guards it. The list is not a root. The other
+     weak objects are on the lists of a capability. See "Weak pointers" in
+     aihc_gc.c. */
   AihcWeak *weak_old;
-  /* The dead weak objects whose finalizers did not run yet. The array is
-     outside the heap, and its elements are roots. The object lock guards
-     it. */
-  AihcWeak **weak_queue;
   /* The action of a finalizer thread, or null before the first
      aihc_weak_set_dispatch. It is a root. The pointers are in pairs, so a
      32-bit target adds no padding. */
   AihcValue *weak_dispatch;
-  uint64_t weak_queue_count;
-  uint64_t weak_queue_capacity;
-  /* Not zero while a finalizer thread runs or waits to run. The object
-     lock guards it. */
-  uint64_t weak_batch_running;
   /* The number of the next new thread. The counter starts at one, it gives the
      main thread the number one, and it does not give a number again. */
   uint64_t next_thread_id;
@@ -651,6 +678,10 @@ struct AihcMachine {
      capability. Zero copies the survivors of the nursery into gen2
      directly. */
   uint64_t gen1_collections;
+  /* The upper limit of the gen1 of each capability, when the machine has
+     several capabilities. At the limit, a collection moves the old objects
+     into gen2. See aihc_collect. */
+  uint64_t gen1_maximum_bytes;
   /* The -R budget of barrier work between two collections of a capability,
      in bytes. */
   uint64_t barrier_budget;
@@ -804,8 +835,8 @@ void aihc_lir_take_resume(AihcCapability *capability, AihcResume *resume,
 /* Info tables have at least four-byte alignment on every target.
    These bits belong to the thunk header, not to references to the thunk.
    Bit zero alone marks a claimed or evaluated thunk: field zero names its
-   owner or its value. Both bits mark a claim between its two stores. Bit one
-   of a frame marks a frame that a pause processed. */
+   owner or its value. Both bits mark a claim or an update between its two
+   stores. Bit one of a frame marks a frame that a pause processed. */
 #define AIHC_HEADER_EVALUATING UINT64_C(1)
 #define AIHC_HEADER_CLAIMING UINT64_C(2)
 #define AIHC_FRAME_PROCESSED UINT64_C(2)
@@ -944,15 +975,23 @@ static inline const AihcSlot *aihc_value_fields_const(const AihcValue *value) {
 const AihcResume *aihc_heap_collect(AihcCapability *capability, uint64_t words,
                                     uint64_t root_count, AihcSlot *roots,
                                     const AihcSrt *srt);
-/* The failed heap check of a function that can run again from its entry.
-   The roots are the arguments of the function. The result is one when the
-   thread stops: the runtime then reserved the words of a replay closure.
-   The result is zero when the function runs again from its entry. Then
-   the function makes its reservation again, and that reservation
-   succeeds. */
-int64_t aihc_heap_collect_replay(AihcCapability *capability, uint64_t words,
-                                 uint64_t root_count, AihcSlot *roots,
-                                 const AihcSrt *srt, uint64_t closure_words);
+/* The failed heap check or stack check of a function that can run again from
+   its entry. The replay slots of the capability hold the code of the function
+   and its arguments. The table is the info table of the replay closure of the
+   function.
+   The low 48 bits of the words are the words of the reservation. The high
+   bits are the words of the frames that the function pushes. The result is
+   null when the function runs again from its entry. The function then makes
+   its checks again. The result is a resumption when the thread stops. */
+const AihcResume *aihc_heap_collect_replay(AihcCapability *capability,
+                                           uint64_t packed_words,
+                                           const AihcSrt *srt,
+                                           const AihcInfo *info);
+/* Put the code and the arguments of a replay closure into the replay slots of
+   the capability. The continuation takes the place of the argument that was
+   the continuation of the function. */
+void aihc_replay_restore(AihcCapability *capability, const AihcValue *closure,
+                         AihcValue *continuation);
 /* The failed heap check at the entry of an evaluation. The roots are the
    value and the continuation. The result is as for aihc_heap_collect. */
 const AihcResume *aihc_eval_collect(AihcCapability *capability, uint64_t words,
@@ -1120,9 +1159,10 @@ AihcValue *aihc_mutvar_new(AihcCapability *capability, AihcSlot initial);
    Consume at most four reserved slots without collection. */
 void *aihc_stable_name_make(AihcCapability *capability, AihcValue *value);
 /* The runtime calls of weak pointers. See "Weak pointers" in aihc_gc.c.
-   aihc_weak_new gives null when the machine has several capabilities and
-   an argument is young: the caller collects and calls again. Consume at
-   most AIHC_WEAK_WORDS reserved slots without collection. */
+   aihc_weak_new gives null when the machine has several capabilities, the
+   key is not a young mutable object, and an argument is young: the caller
+   collects and calls again. Consume at most AIHC_WEAK_WORDS reserved slots
+   without collection. */
 void *aihc_weak_new(AihcCapability *capability, void *key, void *value,
                     void *finalizer, void *foreign_finalizers,
                     uint64_t has_finalizer);

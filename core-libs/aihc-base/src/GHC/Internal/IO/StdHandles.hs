@@ -12,19 +12,19 @@ module GHC.Internal.IO.StdHandles
   )
 where
 
+import GHC.Internal.Base (Monad (..), String)
 import GHC.Internal.Data.Bool (Bool (..))
 import GHC.Internal.Data.Maybe (Maybe (..))
+import GHC.Internal.Exception.Type (ExceptionWithContext (..))
 import GHC.Internal.IO (FilePath, IO, bracket)
 import GHC.Internal.IO.Encoding (utf8)
 import GHC.Internal.IO.FD qualified as FD
 import GHC.Internal.IO.Handle.Internals (hClose_help, mkFileHandle, mkHandle, withHandle', withHandle__')
-import GHC.IO.Handle.Types (BufferMode (..), Handle (..), HandleType (..), Handle__ (..), nativeNewlineMode, noNewlineTranslation)
 import GHC.Internal.IO.IOMode (IOMode (..))
-import GHC.Internal.IO.Unsafe (unsafePerformIO)
-import GHC.Internal.Base (Monad (..), String)
-import GHC.Internal.Exception.Type (ExceptionWithContext (..))
 import GHC.Internal.IO.Throw (catchNoPropagate, rethrowIO)
+import GHC.Internal.IO.Types (BufferMode (..), Handle (..), HandleType (..), Handle__ (..), nativeNewlineMode, noNewlineTranslation)
 import GHC.Internal.IO.Types (IOException (..), ioe_unsupportedOperation)
+import GHC.Internal.IO.Unsafe (unsafePerformIO)
 import GHC.Internal.MVar (MVar)
 
 -- The three standard handles are CAFs, so each one owns one MVar. GHC

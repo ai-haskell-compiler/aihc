@@ -20,7 +20,8 @@
 -- top-level function (see 'floatBottoms').
 --
 -- A loop that never ends does not diverge in this sense. The analysis
--- only finds values that raise.
+-- only finds values that raise. The one exception is a value of the type
+-- @forall a. a@. It can raise or loop, but it never returns a value.
 module Aihc.Fc.Diverge
   ( Diverging,
     divergingValues,
@@ -41,7 +42,8 @@ import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, repOf, 
 import Aihc.Fc.Views (castedSpine, collectSpine)
 import Aihc.Fc.Wired (runtimeRepConstructor, typeConstructor)
 import Aihc.Tc.Types (Unique (..))
-import Control.Monad (foldM, guard)
+import Aihc.Util.Parallel (parallelMap)
+import Control.Monad (foldM, guard, zipWithM)
 import Control.Monad.Trans.State.Strict (State, execState, get, modify', put, runState)
 import Data.Either (isLeft, lefts, rights)
 import Data.List qualified as List
@@ -120,7 +122,18 @@ divergesWith env known expr =
       case castedSpine expr of
         (ExVar name, args)
           | Just arity <- known name -> length (rights args) >= arity
+          | [Left _] <- args -> isBottomType (exprType env (ExVar name))
         _ -> False
+
+-- | Whether a type is @forall a. a@. No value has this type, thus an
+-- expression of this type diverges. An interface gives only the type of
+-- a value that raises the error of a failed match, and this test finds
+-- such a value in another module. See 'Aihc.Fc.Interface.exposeInterfaceHelpers'.
+isBottomType :: Maybe Type -> Bool
+isBottomType ty =
+  case ty of
+    Just (TyForAll binder (TyVar name)) -> name == binderName binder
+    _ -> False
 
 -- | Whether a call is a primitive that raises an exception.
 isRaise :: ForeignCall -> Bool
@@ -262,11 +275,21 @@ sameType env left right = reduceType env left == reduceType env right
 floatBottoms :: TypeEnv -> Diverging -> Program -> Program
 floatBottoms env0 known program =
   let names = Set.fromList [valName declaration | DeclVal declaration <- programDecls program]
-      candidates = execState (mapM_ (traverseDecl collect) (programDecls program)) []
-      groups = List.foldl' addCandidate [] (reverse candidates)
-      (decls, final) = runState (mapM (traverseDecl (float groups)) (programDecls program)) (FloatState names [] [])
+      -- The first walk of a declaration reads no other declaration, so the
+      -- walks run in parallel. The candidates stay in the order of the
+      -- declarations.
+      candidates = parallelMap candidatesOf (programDecls program)
+      groups = List.foldl' addCandidate [] (concat candidates)
+      (decls, final) = runState (zipWithM (floatFrom groups) candidates (programDecls program)) (FloatState names [] [])
    in program {programDecls = decls <> reverse (floatDecls final)}
   where
+    candidatesOf decl = reverse (execState (traverseDecl collect decl) [])
+    -- The two walks find the same candidates. Thus the second walk of a
+    -- declaration without a candidate changes nothing, and most
+    -- declarations have no candidate.
+    floatFrom groups found decl
+      | null found = pure decl
+      | otherwise = traverseDecl (float groups) decl
     traverseDecl :: (Monad m) => (Name -> [Scoped] -> TypeEnv -> Expr -> m (Maybe Expr)) -> Decl -> m Decl
     traverseDecl visit decl =
       case decl of

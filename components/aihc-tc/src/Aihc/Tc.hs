@@ -24,7 +24,7 @@ module Aihc.Tc
     typecheckImportedBoots,
 
     -- * Result types
-    TcConfig,
+    TcConfig (tcConfigCoverage),
     mkTcConfig,
     TcWiring (..),
     DerivingReferences (..),
@@ -93,6 +93,7 @@ module Aihc.Tc
     DataConInfo (..),
     PatSynDirection (..),
     PatSynInfo (..),
+    CompleteSet (..),
     patSynKey,
     DataConFieldInfo (..),
     DataConFieldUnpack (..),
@@ -146,7 +147,7 @@ import Aihc.Tc.Annotations (TcAnnotation (..), TcDerivingContext (..), TcDerivin
 import Aihc.Tc.Bindings (moduleBindings, moduleDiagnostics)
 import Aihc.Tc.Deriving.References (DataReferences (..), DerivingReference (..), DerivingReferences (..), GenericReferences (..), ReferencePackage (..), StockClassLocation (..), UnliftedFieldReferences (..), derivingReferenceList)
 import Aihc.Tc.Diagnostics (annotateModuleDiagnostics, attachSccDiagnostics, internalAbortDiagnostic)
-import Aihc.Tc.Env (classInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromList, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
+import Aihc.Tc.Env (classInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromList, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..), TcSeverity (..))
 import Aihc.Tc.Generate.Decl (TcBindingResult (..), defaultMethodName, tcBootModules, tcModule, tcModuleScc, withModuleIdentity)
 import Aihc.Tc.Interface
@@ -273,7 +274,7 @@ resolvedOrigin modu = (fromMaybe (T.pack "Main") (R.moduleName (resolvedModuleSy
 typecheckBoots :: TcConfig -> FactEnv -> [ResolvedModule] -> ([TcDiagnostic], TcInterface)
 typecheckBoots config facts boots =
   case runTcM tcEnv initialState (tcBootModules boots <* finalizeDiagnostics) of
-    Left abort -> ([internalAbortDiagnostic (tcAbortMessage abort)], emptyTcInterface)
+    Left abort -> (abortDiagnostics abort, emptyTcInterface)
     Right ((), finalState) -> (reverse (tcsDiagnostics (tcsDeclarations finalState)), tcInterfaceDifference initialState finalState)
   where
     initialState = initialTcState facts
@@ -421,6 +422,7 @@ tcInterfaceDifference initialState finalState =
       tcInterfaceTypeFamilyInstanceMap = newEntries (tcsTypeFamilyInstances state) (tcsTypeFamilyInstances initial),
       tcInterfacePatSynMap = newEntries (tcsPatSyns state) (tcsPatSyns initial),
       tcInterfaceForeignImportMap = newEntries (tcsForeignImports state) (tcsForeignImports initial),
+      tcInterfaceCompleteSets = tcsCompleteSets state,
       tcInterfaceUniqueBound = tcsNextUnique finalState
     }
   where
@@ -439,13 +441,16 @@ exportedGlobalTerms = Map.mapMaybe binderScheme
         TcIdBinder scheme _ -> Just scheme
         _ -> Nothing
 
+-- | The diagnostics of a check that aborted: the diagnostics before the
+-- abort, and then the abort. Thus an abort does not hide an earlier error.
+abortDiagnostics :: TcAbort -> [TcDiagnostic]
+abortDiagnostics abort = tcAbortDiagnostics abort <> [internalAbortDiagnostic (tcAbortMessage abort)]
+
 typecheckModuleSccWithState :: TcConfig -> TcState -> [ResolvedModule] -> ([Module], TcState)
 typecheckModuleSccWithState config st resolved =
   case runTcM tcEnv (clearDiagnostics st) (tcModuleScc resolved <* finalizeDiagnostics) of
     Left abort ->
-      ( case map (fromResolved . resolvedModuleSyntax) resolved of
-          [] -> []
-          first : rest -> annotateModuleDiagnostics [internalAbortDiagnostic (tcAbortMessage abort)] first : rest,
+      ( attachSccDiagnostics (abortDiagnostics abort) (map (fromResolved . resolvedModuleSyntax) resolved),
         st
       )
     Right (annotatedModules, st') ->
@@ -467,7 +472,7 @@ typecheckModuleWithState :: TcConfig -> TcState -> ResolvedModule -> (Module, Tc
 typecheckModuleWithState config st resolved =
   case runTcM tcEnv (clearDiagnostics st) (tcModule resolved <* finalizeDiagnostics) of
     Left abort ->
-      ( annotateModuleDiagnostics [internalAbortDiagnostic (tcAbortMessage abort)] (fromResolved (resolvedModuleSyntax resolved)),
+      ( annotateModuleDiagnostics (abortDiagnostics abort) (fromResolved (resolvedModuleSyntax resolved)),
         st
       )
     Right (annotatedModule, st') ->
@@ -487,8 +492,8 @@ forgetCheckResults :: TcState -> TcState
 forgetCheckResults state =
   (clearDiagnostics state)
     { tcsMetaSolutions = mempty,
-      tcsMetaSolutionCount = 0,
+      tcsLowestSolvedMeta = maxBound,
       tcsTables = (tcsTables state) {tcsSettledTypes = mempty, tcsKindArgumentsRecords = mempty},
       tcsTrackedKindMetas = mempty,
-      tcsEvBinds = Map.empty
+      tcsEvBinds = mempty
     }

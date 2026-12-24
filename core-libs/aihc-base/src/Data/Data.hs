@@ -78,6 +78,7 @@ import GHC.Internal.Integer (Integer)
 import GHC.Internal.List (break, dropWhile, tail)
 import GHC.Internal.Num (Num (..))
 import GHC.Internal.Read (Read (..))
+import GHC.Internal.Read (Read)
 import GHC.Internal.Real (Fractional (..), Integral (..), Rational, Real (..))
 import GHC.Internal.Show (Show (..), showParen, showString, shows)
 import GHC.Internal.Text.Read (reads)
@@ -86,7 +87,6 @@ import GHC.Num.Integer (Integer)
 import GHC.Num.Natural (Natural)
 import GHC.Prim.Real (Ratio (..))
 import GHC.Ptr (Ptr)
-import GHC.Read (Read)
 import GHC.Real (Integral (..), Rational, Real (..), (%))
 import GHC.Show (Show (..))
 import GHC.Tuple (Solo (..))
@@ -262,7 +262,12 @@ instance Eq Constr where
 instance Show Constr where
   showsPrec _ constr = showString (showConstr constr)
 
+-- Each derived 'Data' instance calls 'mkDataType', 'mkConstr', 'indexConstr',
+-- and 'constrIndex'. If the compiler inlines them, each instance gets a copy of
+-- their loops and errors. Thus they are NOINLINE.
+
 -- | Make a data type that lists its constructors.
+{-# NOINLINE mkDataType #-}
 mkDataType :: String -> [Constr] -> DataType
 mkDataType name constrs = DataType name (AlgRep constrs)
 
@@ -309,6 +314,7 @@ dataTypeConstrs dataType = case dataTypeRep dataType of
   _ -> errorWithoutStackTrace ("Data.Data.dataTypeConstrs is not supported for " ++ dataTypeName dataType ++ ", as it is not an algebraic data type.")
 
 -- | Give the constructor that has an index in an algebraic data type.
+{-# NOINLINE indexConstr #-}
 indexConstr :: DataType -> ConIndex -> Constr
 indexConstr dataType index = select 1 (dataTypeConstrs dataType)
   where
@@ -327,6 +333,7 @@ maxConstrIndex dataType = length (dataTypeConstrs dataType)
 -- it. If the list does not have the name, the standin gives the index that
 -- comes after the listed constructors. A data type that is not algebraic
 -- lists no constructors, thus its first constructor gets index 1.
+{-# NOINLINE mkConstr #-}
 mkConstr :: DataType -> String -> [String] -> Fixity -> Constr
 mkConstr dataType name fields fixity =
   Constr (AlgConstr (constrPosition 1 listed)) name fields fixity dataType
@@ -416,6 +423,7 @@ constrFixity :: Constr -> Fixity
 constrFixity (Constr _ _ _ fixity _) = fixity
 
 -- | Give the index of an algebraic constructor in its data type.
+{-# NOINLINE constrIndex #-}
 constrIndex :: Constr -> ConIndex
 constrIndex constr = case constrRep constr of
   AlgConstr index -> index

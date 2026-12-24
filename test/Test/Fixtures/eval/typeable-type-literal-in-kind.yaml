@@ -1,0 +1,32 @@
+extensions: [DataKinds]
+modules:
+  - |
+    module Test where
+    import Type.Reflection
+    import Type.Reflection.Unsafe
+
+    -- The kind of the type constructor is an application to the literal.
+    literalOf :: TypeLitSort -> String -> SomeTypeRep
+    literalOf sort text =
+      case typeRepKind (mkTrCon (mkTyCon "p" "M" "P" 0 kind) []) of
+        App _ literal -> SomeTypeRep literal
+        Con _ -> SomeTypeRep (typeRep :: TypeRep ())
+      where
+        kind = KindRepTyConApp (typeRepTyCon (typeRep :: TypeRep Maybe)) [KindRepTypeLit sort text]
+
+    same :: SomeTypeRep -> SomeTypeRep -> Bool
+    same (SomeTypeRep left) (SomeTypeRep right) =
+      SomeTypeRep left == SomeTypeRep right && typeRepFingerprint left == typeRepFingerprint right
+
+    answer :: [Bool]
+    answer =
+      [ same (literalOf TypeLitSymbol "\"x\"") (SomeTypeRep (typeRep :: TypeRep "x")),
+        same (literalOf TypeLitNat "3") (SomeTypeRep (typeRep :: TypeRep 3)),
+        same (literalOf TypeLitChar "'\\955'") (SomeTypeRep (typeRep :: TypeRep '\955'))
+      ]
+output: |
+  : True (: True (: True []))
+expression: |
+  answer
+status: pass
+reason: a type literal in the kind of a type constructor has the representation of the same literal in a type

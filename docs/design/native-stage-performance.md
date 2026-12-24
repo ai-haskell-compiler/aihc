@@ -78,9 +78,10 @@ each step.
 The new option `lowerInlineForce` (`moduleInlineForce`) controls the copies.
 At `-O0`, it is off. Then a force site has only the test for a value. Each
 other object goes to the force helper of the shape of the fields. The helper
-pushes the frame and calls `aihc_lir_eval`, which does the same work as the
-fast paths. At `-O2` and `-Os`, the option is on, and the code is the same as
-before. A later change also set the option to off at `-O1`.
+pushes the frame and calls `aihc_lir_eval`, which does the same work as
+the fast paths. At `-O2` and `-Os`, the option is on, and the code is the same as
+before. A later change also set the option to off at `-O1`. Another change
+gave the helper its own copy of the usual fast paths. See `docs/lir.md`.
 
 The code of an `-O0` build is a little slower when it forces a thunk. The
 `-O0` build is for a fast compile, so this is the correct balance.

@@ -30,6 +30,8 @@ module GHC.Base
     mapM,
     sequence,
     eqString,
+    unpackAppendCString#,
+    unpackNBytes#,
     inline,
     noinline,
     lazy,
@@ -51,10 +53,11 @@ import Control.Exception.Base (assert)
 import Control.Monad (ap, join, liftM, liftM2, liftM3, liftM4, liftM5, when)
 import Data.Semigroup.Internal (Monoid (..), Semigroup (..))
 import Data.Void (Void, absurd, vacuous)
+import GHC.CString (unpackAppendCString#, unpackNBytes#)
 import GHC.Char (eqChar, neChar)
-import GHC.Exception.Type (Exception (toException))
 import GHC.IO (IO (..), unIO)
 import GHC.IO.Exception (userError)
+import GHC.Internal.Exception.Type (Exception (toException))
 -- GHC.Base of GHC exports a compareInt# that gives an Ordering. Thus this
 -- module hides the primitive compareInt#, which gives an Int#.
 -- GHC.Base of GHC does not export these names. The names after

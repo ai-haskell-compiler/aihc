@@ -42,13 +42,13 @@ import GHC.Internal.Integer (Integer)
 import GHC.Internal.List (break, reverse)
 import GHC.Internal.Num (Num (..))
 import GHC.Internal.Real (fromIntegral)
+import GHC.Internal.System.IO
 import GHC.Prim (Int#, RealWorld, State#, seq#)
 import GHC.Prim (seq)
 import GHC.Ptr (Ptr, nullPtr)
 import GHC.Weak (deRefWeak)
 import System.Environment (getProgName)
 import System.Exit (ExitCode (..))
-import System.IO (hFlush, hPutStrLn, stderr, stdout)
 
 -- | Run the main action. The standard handles are flushed when the
 -- action returns. The top handler flushes them when the action raises an

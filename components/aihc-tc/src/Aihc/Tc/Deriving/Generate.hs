@@ -31,7 +31,7 @@ import Aihc.Tc.Deriving.StockClass (StockClass (..), StockMethods (..), StockObl
 import Aihc.Tc.Deriving.Strategy (isGeneratedStockClass)
 import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..), repHasUnpack)
 import Aihc.Tc.Error (TcErrorKind (..))
-import Aihc.Tc.Kind (zonkKind)
+import Aihc.Tc.Kind (isWildcardContext, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan,
@@ -254,7 +254,13 @@ generatePlan kinds references primPackage unlifted origin sourceDecl plan =
       case sourceDecl of
         DeclStandaloneDeriving derivingDecl -> do
           binders <- standaloneViaBinders plan
-          pure (Just (fromMaybe (standaloneDerivingForall derivingDecl) binders, standaloneDerivingContext derivingDecl, standaloneDerivingHead derivingDecl))
+          -- A wildcard context has no syntax of its own. The inferred
+          -- context of the plan replaces it.
+          let written = standaloneDerivingContext derivingDecl
+              surfaceContext
+                | isWildcardContext written = mapM (surfacePred (genSpan gen)) context
+                | otherwise = Just written
+          pure (surfaceContext <&> \headerContext -> (fromMaybe (standaloneDerivingForall derivingDecl) binders, headerContext, standaloneDerivingHead derivingDecl))
         _ -> do
           kindBinders <- openKindBinders plan context
           writtenKinds <- familyArgumentKinds plan
@@ -816,34 +822,23 @@ readItems gen constructors = do
     -- precedence context, because it consumes one lexeme.
     constructorParser constructor
       | null (dciFields constructor) =
-          pure (thenParse (expectConstructorName constructor) (returnParse (constructorExpr gen constructor)))
+          pure (constructorStart constructor)
       | otherwise = do
           fields <- fieldLocals gen "a" constructor
           let (precedence, parser) = constructorBody constructor fields
           pure (atPrecedence precedence parser)
 
     -- The precedence context of the alternative, and the parser inside it.
+    -- The parser reads the constructor and applies it to one field at a
+    -- time. With a function for each field, each function would hold all of
+    -- the fields before it, and the code of a record would grow with the
+    -- square of the number of fields.
     constructorBody constructor fields =
       case dciSourceForm constructor of
         RecordDataCon ->
           ( 11,
-            thenParse
-              (expectConstructorName constructor)
-              ( thenParse
-                  (expectPunc "{")
-                  (recordFields (zip (map dcfiLabel (dciFields constructor)) fields))
-              )
+            applyN gen (referenceExpr gen derivingReadRecordEnd) [foldl recordField (constructorStart constructor) (zip ("{" : repeat ",") (map dcfiLabel (dciFields constructor)))]
           )
-          where
-            recordFields pairs =
-              case pairs of
-                [] -> thenParse (expectPunc "}") result
-                (label, field) : rest ->
-                  bindParse
-                    (fieldParser label)
-                    field
-                    (if null rest then recordFields rest else thenParse (expectPunc ",") (recordFields rest))
-            result = returnParse (applyN gen (constructorExpr gen constructor) (map (localExpr gen) fields))
         InfixDataCon
           | [left, right] <- fields ->
               -- Without fixity information every infix constructor takes
@@ -857,23 +852,16 @@ readItems gen constructors = do
                       (bindParse stepReadPrec right (returnParse (applyN gen (constructorExpr gen constructor) (map (localExpr gen) fields))))
                   )
               )
-        _ ->
-          ( 10,
-            thenParse (expectConstructorName constructor) (prefixFields fields)
-          )
-          where
-            prefixFields remaining =
-              case remaining of
-                [] -> returnParse (applyN gen (constructorExpr gen constructor) (map (localExpr gen) fields))
-                field : rest -> bindParse stepReadPrec field (prefixFields rest)
-
-    -- A record field reads at the lowest precedence after its label.
-    fieldParser label =
-      case label of
-        Just text
-          | isSymbolic text -> applyN gen (referenceExpr gen derivingReadSymField) [stringExpr gen text, resetReadPrec]
-          | otherwise -> applyN gen (referenceExpr gen derivingReadField) [stringExpr gen text, resetReadPrec]
-        Nothing -> resetReadPrec
+        _ -> (10, foldl argument (constructorStart constructor) fields)
+    argument parser _ = applyN gen (referenceExpr gen derivingReadArgument) [parser, methodExpr gen "readPrec"]
+    recordField parser (punctuation, label) =
+      let text = fromMaybe "" label
+          reader = if isSymbolic text then derivingReadSymRecordField else derivingReadRecordField
+       in applyN gen (referenceExpr gen reader) [parser, stringExpr gen punctuation, stringExpr gen text, methodExpr gen "readPrec"]
+    -- The parser of the constructor name, which gives the constructor.
+    constructorStart constructor
+      | isSymbolic (dciName constructor) = thenParse (expectConstructorName constructor) (returnParse (constructorExpr gen constructor))
+      | otherwise = applyN gen (referenceExpr gen derivingReadConstructor) [stringExpr gen (dciName constructor), constructorExpr gen constructor]
 
     -- A symbolic constructor in prefix position keeps its parentheses,
     -- which lex as separate tokens.
@@ -895,7 +883,6 @@ readItems gen constructors = do
     atPrecedence precedence parser =
       applyN gen (referenceExpr gen derivingReadPrecContext) [intLiteral gen precedence, parser]
     stepReadPrec = applyN gen (referenceExpr gen derivingReadStep) [methodExpr gen "readPrec"]
-    resetReadPrec = applyN gen (referenceExpr gen derivingReadReset) [methodExpr gen "readPrec"]
     expectIdent = expectLexeme derivingLexemeIdent
     expectPunc = expectLexeme derivingLexemePunc
     expectLexeme select text =
@@ -2010,100 +1997,83 @@ genericMetaSelType gen field =
       | dcfiStrict field = genericPromoted gen genericDecidedStrict
       | otherwise = genericPromoted gen genericDecidedLazy
 
--- | The @from@ equations of a datatype with constructors.
+-- | The number of constructors from which @from@ and @to@ use the erased
+-- form of the representation.
 --
--- Each injection @L1@ or @R1@ has type arguments that are subtrees of the
--- representation. With one equation for each constructor, each equation
--- repeats the injections on the path to its leaf, and their type arguments
--- have a size of O(n). Thus the type check, the desugarer and the GRIN
--- lowering of the instance take O(n^2) time. A datatype with many
--- constructors thus selects its leaf with a binary tree of tests on the
--- constructor index. Each node of the tree has one injection, and the
--- instance has a size of O(n log n).
+-- In the typed form, each sum node has the type of its subtree, with the
+-- metadata of each constructor and field below it. The type check, the
+-- desugarer and the optimizer then walk each part of the representation
+-- one time for each level of the sum, and more than one time in each pass.
+-- An erased term does not name these types, so its size for a constructor
+-- does not depend on the size of the representation.
+--
+-- The optimizer cannot match a constructor through the coercion of the
+-- erased form. Thus a small datatype keeps the typed form, whose methods
+-- the optimizer can copy to a use and reduce there.
+genericErasedThreshold :: Int
+genericErasedThreshold = 8
+
+usesErasedForm :: [constructor] -> Bool
+usesErasedForm constructors = length constructors >= genericErasedThreshold
+
+-- | The @from@ equations of a datatype with constructors, one for each
+-- constructor.
+--
+-- The erased form is one case below a coercion. The metadata nodes are
+-- newtypes, so they have no runtime form, and the erased term leaves them
+-- out. Each alternative gives a sum of its own type. A coercion gives all
+-- alternatives one type that no other part fixes. The outer coercion is
+-- the only part that names the representation.
 genericFromMatches :: Gen -> [(DataConInfo, [(DataConFieldInfo, GenericFieldRep)])] -> TcM [Match]
 genericFromMatches gen constructors
-  | length constructors < genericIndexTreeThreshold = mapM flatMatch (repTreePaths constructors)
-  | otherwise = do
+  | usesErasedForm constructors = do
       value <- freshLocal gen "x"
-      tag <- freshLocal gen "t"
-      -- The constructor index already selects a constructor without
-      -- fields, so its leaf does not take the value apart.
-      leaves <- forM (zip [0 :: Integer ..] constructors) $ \(index, constructor) -> do
-        (pattern', leaf) <- genericFromLeaf gen constructor
-        pure
-          ( index,
-            if null (dciFields (fst constructor))
-              then leaf
-              else caseOf gen (localExpr gen value) [(pattern', leaf)]
-          )
-      let less boundary = applyN gen (referenceExpr gen derivingIntLess) [localExpr gen tag, intHashLiteral gen boundary]
-          -- The subtree is evaluated before its injection. Without the
-          -- strict pattern, each node of the tree is a thunk.
-          strictInject side inner = do
-            node <- freshLocal gen "s"
-            pure (caseOf gen inner [(atPattern gen (PStrict (atPattern gen (PVar node))), inject side (localExpr gen node))])
-          select tree =
-            case tree of
-              RepLeaf leaf -> pure leaf
-              RepBranch left right -> do
-                (leftFirst, leftBody) <- select left
-                (rightFirst, rightBody) <- select right
-                leftInjected <- strictInject RepLeft leftBody
-                rightInjected <- strictInject RepRight rightBody
-                pure
-                  ( leftFirst,
-                    caseOf
-                      gen
-                      (less rightFirst)
-                      [ (intHashPattern gen 0, rightInjected),
-                        (atPattern gen PWildcard, leftInjected)
-                      ]
-                  )
-          constructorIndex = applyN gen (referenceExpr gen derivingDataToTag) [localExpr gen value]
-      body <- maybe (pure (genericExpr gen genericU1)) (fmap snd . select) (repTree leaves)
-      pure
-        [ simpleMatch
-            gen
-            [atPattern gen (PVar value)]
-            (applyN gen (genericExpr gen genericM1) [caseOf gen constructorIndex [(atPattern gen (PVar tag), body)]])
-        ]
+      alternatives <- forM (repTreePaths constructors) $ \((constructor, fieldReps), path) -> do
+        (pattern', product') <- genericFromProduct gen id constructor fieldReps
+        pure (pattern', coerced gen (foldr inject product' path))
+      pure [simpleMatch gen [atPattern gen (PVar value)] (coerced gen (caseOf gen (localExpr gen value) alternatives))]
+  | otherwise =
+      forM (repTreePaths constructors) $ \((constructor, fieldReps), path) -> do
+        (pattern', product') <- genericFromProduct gen metadata constructor fieldReps
+        pure (simpleMatch gen [pattern'] (metadata (foldr inject (metadata product') path)))
   where
-    flatMatch (constructor, path) = do
-      (pattern', leaf) <- genericFromLeaf gen constructor
-      pure (simpleMatch gen [pattern'] (applyN gen (genericExpr gen genericM1) [foldr inject leaf path]))
     inject side inner = applyN gen (referenceExpr gen (sideConstructor side)) [inner]
+    metadata inner = applyN gen (genericExpr gen genericM1) [inner]
 
--- | The number of constructors from which 'genericFromMatches' selects the
--- leaf with tests on the constructor index.
-genericIndexTreeThreshold :: Int
-genericIndexTreeThreshold = 8
+-- | @unsafeCoerce# value@, between a representation and its erased form.
+-- The coercion evaluates the value.
+coerced :: Gen -> Expr -> Expr
+coerced gen value = applyN gen (referenceExpr gen derivingUnsafeCoerce) [value]
 
--- | The pattern of one constructor with its fields, and the leaf of the
--- representation for it: the fields in the metadata of the constructor.
-genericFromLeaf :: Gen -> (DataConInfo, [(DataConFieldInfo, GenericFieldRep)]) -> TcM (Pattern, Expr)
-genericFromLeaf gen (constructor, fieldReps) = do
+-- | The pattern of one constructor with its fields, and the product of the
+-- fields. The function adds the metadata to each field.
+genericFromProduct :: Gen -> (Expr -> Expr) -> DataConInfo -> [(DataConFieldInfo, GenericFieldRep)] -> TcM (Pattern, Expr)
+genericFromProduct gen metadata constructor fieldReps = do
   fields <- fieldLocals gen "a" constructor
   fieldExprs <- zipWithM (\(_, fieldRep) field -> genericFieldFrom fieldRep (localExpr gen field)) fieldReps fields
   let product' =
         maybe
           (genericExpr gen genericU1)
-          (foldRepTree (\left right -> applyN gen (genericExpr gen genericProduct) [left, right]) fieldExpr)
+          (foldRepTree (\left right -> applyN gen (genericExpr gen genericProduct) [left, right]) metadata)
           (repTree fieldExprs)
-      fieldExpr value =
-        applyN gen (genericExpr gen genericM1) [value]
-  pure (constructorPattern gen constructor (map Just fields), applyN gen (genericExpr gen genericM1) [product'])
+  pure (constructorPattern gen constructor (map Just fields), product')
 
 -- | The @to@ equation: a tree of cases that follows the sum to the leaf of
 -- each constructor, and a case there that takes the fields out of the
 -- product. Each node of the sum has one case with two alternatives. One
 -- nested sum pattern for each constructor would repeat the upper nodes of
--- the sum in each pattern, as 'genericFromMatches' explains for @from@.
+-- the sum in each pattern.
 --
 -- The metadata nodes are stripped with @unM1@ rather than matched. A
 -- pattern would be the shorter code, but the argument has the type family
 -- @Rep (T a) x@ rather than a saturated application of the newtype, and
 -- the desugarer reads the arguments of a newtype pattern's axiom off its
 -- checked type.
+--
+-- The erased form has no metadata nodes. Each node of the sum coerces its
+-- scrutinee, so that the type of the node does not have the types of the
+-- nodes below it. A case evaluates its scrutinee, and thus the coercion
+-- does not change the evaluation. A leaf without a case has no coercion.
 genericToItem :: Gen -> Text -> [(DataConInfo, [(DataConFieldInfo, GenericFieldRep)])] -> TcM InstanceDeclItem
 genericToItem gen methodName constructors = do
   representation <- freshLocal gen "r"
@@ -2113,7 +2083,13 @@ genericToItem gen methodName constructors = do
       Just tree -> node tree (unwrap (localExpr gen representation))
   pure (methodBind gen methodName [simpleMatch gen [atPattern gen (PVar representation)] body])
   where
-    unwrap expr = applyN gen (genericExpr gen genericUnM1) [expr]
+    erased = usesErasedForm constructors
+    unwrap expr
+      | erased = expr
+      | otherwise = applyN gen (genericExpr gen genericUnM1) [expr]
+    untyped expr
+      | erased = coerced gen expr
+      | otherwise = expr
     node tree scrutinee =
       case tree of
         RepLeaf constructor -> leaf constructor scrutinee
@@ -2125,7 +2101,7 @@ genericToItem gen methodName constructors = do
           pure
             ( caseOf
                 gen
-                scrutinee
+                (untyped scrutinee)
                 [ (sidePattern RepLeft leftNode, leftBody),
                   (sidePattern RepRight rightNode, rightBody)
                 ]

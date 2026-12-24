@@ -2079,6 +2079,12 @@ evalPrimitive "readWordOffAddr#" [address, index] =
   (: []) . RuntimeLit . GrinLitInt WordRep <$> indexAddressPrimitive "readWordOffAddr#" 8 readAddressWord64 address index
 evalPrimitive "writeWordOffAddr#" [address, index, value] =
   writeAddressPrimitive "writeWordOffAddr#" 8 WordRep writeAddressWord64 address index value
+evalPrimitive "fetchAddWordAddr#" [address, value] = do
+  operand <- expectRuntimeRepPrimitiveArgument "fetchAddWordAddr#" WordRep value
+  pointer <- expectAddress "fetchAddWordAddr#" address
+  old <- liftEvalIO (readAddressWord64 pointer 0)
+  liftEvalIO (writeAddressWord64 pointer 0 (normalizeWord (old + operand)))
+  pure [RuntimeLit (GrinLitInt WordRep old)]
 evalPrimitive "indexFloatOffAddr#" [address, index] =
   (: []) . RuntimeLit . GrinLitInt FloatRep <$> indexAddressPrimitive "indexFloatOffAddr#" 4 readAddressWord32 address index
 evalPrimitive "readFloatOffAddr#" [address, index] =

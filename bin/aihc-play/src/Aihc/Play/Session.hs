@@ -257,6 +257,12 @@ renderKind kind =
       "kind mismatch: expected " <> renderTcType expected <> ", got " <> renderTcType actual
     UnsolvedWanted predicate _ ->
       "unsolved constraint " <> renderPred predicate
+    InjectivityLimit limit predicate ->
+      "unsolved constraint "
+        <> renderPred predicate
+        <> ". The injectivity of a type family gave no solution after "
+        <> show limit
+        <> " steps, which is the limit. If the constraint has a solution, add a type annotation that gives it."
     TopLevelUnliftedBinding name ty ->
       "top-level binding " <> T.unpack name <> " has unlifted type " <> renderTcType ty
     MissingTopLevelSignature name ty ->

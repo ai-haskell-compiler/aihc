@@ -22,7 +22,7 @@ import Aihc.Grin.Tidy (tidyGrinProgram)
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Types (Unique (..))
 import Control.Applicative ((<|>))
-import Control.Monad (forM, forM_, mfilter, unless, when, zipWithM)
+import Control.Monad (foldM, forM, forM_, mfilter, unless, when, zipWithM)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, mapStateT, modify', put, runStateT)
 import Data.List qualified as List
@@ -129,6 +129,9 @@ data LowerState = LowerState
     lowerValueGlobals :: !(Map Text GrinNode),
     -- | The entries of other units that the module calls, by name.
     lowerExternFunctions :: !(Map FunctionName GrinExternFunction),
+    -- | The function that applies an imported value to its first arguments,
+    -- by the value and the number of arguments. See 'partialApplier'.
+    lowerPartialAppliers :: !(Map (Fc.Name, Int) FunctionName),
     -- | The top-level values of the module whose global is a static node
     -- in weak-head normal form. See 'valueGlobalNames'.
     lowerValueGlobalNames :: !(Set Fc.Name),
@@ -185,7 +188,7 @@ lowerProgram primPackage program = do
           ]
       baseEnv = typeEnv {lowerPublicEntries = publicEntries}
       declaredConstructors = Set.fromList [Fc.conName con | Fc.DeclType declaration <- Fc.programDecls program, con <- Fc.typeCons declaration]
-      initialState = LowerState (-1000000000) Nothing (functionNamesFrom Set.empty) [] Map.empty Map.empty Map.empty Map.empty Map.empty Set.empty [] Map.empty []
+      initialState = LowerState (-1000000000) Nothing (functionNamesFrom Set.empty) [] Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Set.empty [] Map.empty []
   (parts, finalState) <- flip runStateT initialState $ do
     -- The public entries take their names first: another unit spells the
     -- same names, so no other function of the module can have one.
@@ -333,8 +336,10 @@ lowerTypeDecl env declaration = do
 --
 -- A constructor application with a strict field is such a value only when
 -- the operand of the field is one. Thus the set grows until no more
--- declaration joins it. Each check runs the classification of 'lazyNode'
--- and then puts the state back, so it emits no code.
+-- declaration joins it. A declaration joins immediately, so one round is
+-- sufficient for a chain of constants that has each constant after its
+-- operands. Each check runs the classification of 'lazyNode' and then puts
+-- the state back, so it emits no code.
 valueGlobalNames :: LowerEnv -> [Fc.ValDecl] -> LowerM (Set Fc.Name)
 valueGlobalNames env declarations = grow functions [declaration | declaration <- declarations, not (isFunction declaration)]
   where
@@ -342,14 +347,15 @@ valueGlobalNames env declarations = grow functions [declaration | declaration <-
     functions = Set.fromList [Fc.valName declaration | declaration <- declarations, isFunction declaration]
     grow known pending = do
       saved <- get
-      put saved {lowerValueGlobalNames = known}
-      results <- mapM (lazyNodeIsValue env . Fc.valBody) pending
+      let check (current, rest) declaration = do
+            put saved {lowerValueGlobalNames = current}
+            isValue <- lazyNodeIsValue env (Fc.valBody declaration)
+            pure (if isValue then (Set.insert (Fc.valName declaration) current, rest) else (current, declaration : rest))
+      (known', rest) <- foldM check (known, []) pending
       put saved
-      let found = [Fc.valName declaration | (declaration, True) <- zip pending results]
-          rest = [declaration | (declaration, False) <- zip pending results]
-      if null found
+      if Set.size known' == Set.size known
         then pure known
-        else grow (foldr Set.insert known found) rest
+        else grow known' (reverse rest)
 
 -- | Whether 'lazyNode' gives a node in weak-head normal form for an
 -- expression.
@@ -397,16 +403,22 @@ lowerValueDecl env declaration = do
 -- the arguments of the entry, as a call site in another unit did before it
 -- knew the entry.
 publicWrapper :: LowerEnv -> Fc.Name -> PublicEntry -> LowerM ()
-publicWrapper env name entry = do
+publicWrapper env name entry =
+  emitGlobalApplication env name (publicEntryName entry) (publicEntryLayouts entry) (publicEntryResultRep entry)
+
+-- | Emit a function with this name that evaluates a top-level value and
+-- applies it to arguments of these layouts.
+emitGlobalApplication :: LowerEnv -> Fc.Name -> FunctionName -> [[GrinRep]] -> GrinResultRep -> LowerM ()
+emitGlobalApplication env name functionName layouts resultRep = do
   globalName <- lookupGlobalName env name
-  groups <- mapM (mapM (freshVar "argument")) (publicEntryLayouts entry)
+  groups <- mapM (mapM (freshVar "argument")) layouts
   function <- freshVar "function_whnf" liftedGrinRep
-  applied <- applyArgumentGroups (publicEntryResultRep entry) (GrinVarValue function) (map (map GrinVarValue) groups)
+  applied <- applyArgumentGroups resultRep (GrinVarValue function) (map (map GrinVarValue) groups)
   emitFunction
     GrinFunction
-      { grinFunctionName = publicEntryName entry,
+      { grinFunctionName = functionName,
         grinFunctionParameters = concat groups,
-        grinFunctionResultRep = publicEntryResultRep entry,
+        grinFunctionResultRep = resultRep,
         grinFunctionBody = GrinBind [function] (GrinEval EvalUpdate liftedGrinRep (GrinGlobalValue globalName)) applied
       }
 
@@ -1199,14 +1211,15 @@ lowerApplication env function argument = do
         publicEntryResultRep entry == ResultForwarded
           || publicEntryResultRep entry == (if length arguments == arity then resultRep else liftedResultRep) ->
           lowerImportedApplication env resultRep name entry arguments
-    -- An imported function with too few arguments is already a value. The
-    -- application stores a closure of its public entry, and so it does not
-    -- evaluate the global and apply it.
+    -- An imported function with too few arguments. See 'partialApplier'.
     (_, (Fc.ExVar name, arguments@(_ : _)))
       | Just entry <- importedEntry env name,
-        length arguments < length (publicEntryLayouts entry),
-        publicEntryResultRep entry == liftedResultRep ->
-          lowerImportedPartialApplication env name entry arguments
+        length arguments < length (publicEntryLayouts entry) -> do
+          applier <- partialApplier env name entry (length arguments)
+          lowerArgumentGroups env arguments $ \groups -> do
+            when (map (map grinValueRuntimeRep) groups /= take (length arguments) (publicEntryLayouts entry)) $
+              throwLower ("GRIN arguments do not match the public entry of " <> show name)
+            pure (GrinCall liftedResultRep applier (concat groups))
     -- A foreign call whose result is a function of more arguments, such as
     -- an @IO@ action applied to the state token, takes them in one call.
     (_, (Fc.ExForeignCall call types callArguments, arguments)) ->
@@ -1521,16 +1534,25 @@ declareImportedEntry env name entry = do
   let extern = GrinExternFunction (publicEntryName entry) (concat (publicEntryLayouts entry)) (publicEntryResultRep entry) globalName
   modify' (\state -> state {lowerExternFunctions = Map.insert (publicEntryName entry) extern (lowerExternFunctions state)})
 
--- | A closure of the public entry of an imported value, with the first
--- arguments of the entry. An application of the closure gives the rest.
-lowerImportedPartialApplication :: LowerEnv -> Fc.Name -> PublicEntry -> [Fc.Expr] -> LowerM GrinExpr
-lowerImportedPartialApplication env name entry arguments = do
-  declareImportedEntry env name entry
-  let (supplied, remaining) = splitAt (length arguments) (publicEntryLayouts entry)
-  lowerArgumentGroups env arguments $ \groups -> do
-    when (map (map grinValueRuntimeRep) groups /= supplied) $
-      throwLower ("GRIN arguments do not match the public entry of " <> show name)
-    pure (GrinStore (GrinNode (GrinClosure (publicEntryName entry) remaining) (concat groups)))
+-- | The function of this module that applies an imported value to its first
+-- arguments, too few for its public entry. All partial applications of the
+-- value to this number of arguments share it, so that each of them is one
+-- call or one thunk node.
+--
+-- A closure of the public entry is not correct here. The arity of the entry
+-- comes from the type, and the code of the value can do work between its
+-- arguments. Such a closure does this work in each call, but the partial
+-- application shares it.
+partialApplier :: LowerEnv -> Fc.Name -> PublicEntry -> Int -> LowerM FunctionName
+partialApplier env name entry count = do
+  known <- gets (Map.lookup (name, count) . lowerPartialAppliers)
+  case known of
+    Just applier -> pure applier
+    Nothing -> do
+      applier <- freshFunction (Fc.nameText name <> "_partial")
+      modify' (\state -> state {lowerPartialAppliers = Map.insert (name, count) applier (lowerPartialAppliers state)})
+      emitGlobalApplication env name applier (take count (publicEntryLayouts entry)) liftedResultRep
+      pure applier
 
 -- | Apply a function value in weak-head normal form to arguments. Each
 -- argument is one group, and one application takes all the groups, so that
@@ -1584,9 +1606,13 @@ lowerSpecialApplication env resultRep name arguments =
       lowerArgument env status $ \case
         value : _ -> lowerArgument env state (const (pure (GrinExit value)))
         [] -> throwLower "GRIN process exit requires a status value"
-    ("unsafeCoerce#", value : _) ->
-      lowerArgument env value $ \values ->
-        case values of
+    ("unsafeCoerce#", value : _) -> do
+      -- The coercion to a lifted type evaluates its argument. Thus a lifted
+      -- argument is the result expression, and needs no thunk.
+      valueRep <- expressionRuntimeRep env value
+      if isLiftedRuntimeRep valueRep && resultRep == liftedResultRep
+        then lowerExpr env value
+        else lowerArgument env value $ \values -> case values of
           [result] | resultRep == liftedResultRep -> pure (GrinEval EvalUpdate liftedGrinRep result)
           -- A coercion between two word-sized representations keeps the
           -- bits of the word, as in GHC: @unsafeCoerce# n@ from @Int#@ to
@@ -1851,7 +1877,8 @@ stripLazyWrappers env expression =
 -- | The node an application allocates to when it needs no code of its own,
 -- with the operands that fill its fields: a constructor application, a
 -- saturated call of a known function with a lifted result, or a partial
--- application of a known function.
+-- application of a known function. A partial application of an imported
+-- function is a call of its 'partialApplier'.
 lazyNodeShape :: LowerEnv -> Fc.Expr -> LowerM (Maybe (GrinNodeTag, [(Bool, Fc.Expr)]))
 lazyNodeShape env expression =
   case collectApplications expression of
@@ -1883,17 +1910,15 @@ lazyNodeShape env expression =
                       Just (GrinThunk (localFunctionEntry function), map lazy (map Fc.ExVar (localFunctionCaptures function) <> arguments))
                 _ -> Nothing
             )
-      -- A partial application of an imported function is a closure of its
-      -- public entry. Each field must have the layout of its parameter, and
-      -- an operand of a lazy node is one lifted value.
+      -- Each field must have the layout of its parameter, and an operand
+      -- of a lazy node is one lifted value.
       | Just entry <- importedEntry env name,
-        publicEntryResultRep entry == liftedResultRep,
-        let layouts = publicEntryLayouts entry,
-        not (null arguments),
-        length arguments < length layouts,
-        all (== [liftedGrinRep]) (take (length arguments) layouts) -> do
-          declareImportedEntry env name entry
-          pure (Just (GrinClosure (publicEntryName entry) (drop (length arguments) layouts), map lazy arguments))
+        let count = length arguments,
+        count > 0,
+        count < length (publicEntryLayouts entry),
+        all (== [liftedGrinRep]) (take count (publicEntryLayouts entry)) -> do
+          applier <- partialApplier env name entry count
+          pure (Just (GrinThunk applier, map lazy arguments))
     _ -> pure Nothing
   where
     lazy operand = (False, operand)
@@ -2196,15 +2221,25 @@ lowerCase env scrutinee binder alternatives = do
       bindExpression env "case_value" scrutinee $ \case
         [value] -> do
           caseBinder <- freshVar (maybe "case_value" (Fc.nameText . Fc.binderName) binder) representation
-          let binderEnv = maybe scrutineeEnv (\named -> bindLocal scrutineeEnv named [caseBinder]) binder
+          valueGlobals <- gets lowerValueGlobalNames
+          let -- Whether the node of a global can be a thunk. An imported
+              -- global gives no fact, so it can be one.
+              isThunkGlobal name =
+                hasValueGlobal env name
+                  && not (isNullaryConstructor env name)
+                  && isNothing (privateFunctionNode env name)
+                  && Set.notMember name valueGlobals
+              binderEnv = maybe scrutineeEnv (\named -> bindLocal scrutineeEnv named [caseBinder]) binder
               -- System FC takes a lifted scrutinee variable as evaluated in
               -- the alternatives. Its own variable can point to the updated
-              -- thunk, so the alternatives read the value of the case.
+              -- thunk, so the alternatives read the value of the case. The
+              -- global of a top-level thunk points to its value in the same
+              -- way, and @reallyUnsafePtrEquality#@ can see the difference.
               scrutineeEnv =
                 case scrutineeVariable scrutinee of
                   Just name
                     | isLiftedRuntimeRep representation,
-                      Just [_] <- Map.lookup name (lowerLocals env) ->
+                      maybe (isThunkGlobal name) ((== 1) . length) (Map.lookup name (lowerLocals env)) ->
                         valueEnv {lowerLocals = Map.insert name [caseBinder] (lowerLocals env)}
                   _ -> valueEnv
               -- The value of a lifted case is in weak-head normal form.

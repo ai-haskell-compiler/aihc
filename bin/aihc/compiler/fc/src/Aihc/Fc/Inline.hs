@@ -38,11 +38,10 @@ module Aihc.Fc.Inline
   )
 where
 
-import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelSignatures)
+import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelStrictness)
 import Aihc.Fc.Diverge (Diverging, divergingValues)
 import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
-import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Offers (OfferedValue (..), Offers (..), completeProgram, emptyOffers, expandWrappersWith, isDictionaryApplication, isDictionaryFunction, offeredDiverging)
 import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks)
@@ -55,6 +54,7 @@ import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
 import Aihc.Util.Parallel (parallelMap)
 import Control.DeepSeq (NFData (..))
+import Control.Monad (mfilter)
 import Control.Monad.Trans.State.Strict (State, runState)
 import Data.Foldable (fold)
 import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
@@ -282,15 +282,19 @@ inlineProgramWith primPackage config offers unfoldings program =
       decls = rebuildDecls lifted final
       result =
         complete
-          ( tidyProgram
-              ( addTupleImports
-                  program {programDecls = decls}
-              )
-          )
+          (tidyProgram program {programDecls = decls})
       -- Only a pass that takes offered bodies can bring a new name.
       complete
-        | policyOfferedBodies (inlinePolicy config) = completeProgram offers
+        | policyOfferedBodies (inlinePolicy config) = completeProgram offers changed
         | otherwise = id
+      -- The program has an import for each name of its own declarations.
+      -- Thus only a body that is not the body of the program can bring a
+      -- name. The passes keep the object of a body that does not change.
+      changed decl =
+        case decl of
+          DeclVal declaration
+            | Just before <- Map.lookup (valName declaration) (inDecls final) -> not (sameObject (valBody before) (valBody declaration))
+          _ -> False
       report =
         InlineReport
           { reportInlinedSites = inSites final,
@@ -475,7 +479,7 @@ data Inliner = Inliner
     -- round.
     inArities :: !(Map Name Int),
     -- | The call arity of each value at the start of the round, by
-    -- 'topCallArities'. A copy made in the round can only remove a use
+    -- 'topCallAritiesFrom'. A copy made in the round can only remove a use
     -- or copy one with its arguments, so the arities hold for the round.
     inCallArities :: !(Map Name Int),
     -- | The uses of the top-level values in each body, for
@@ -583,7 +587,7 @@ initialInliner config env offers decls givenUnfoldings supply =
       inRuleLhsNames = lhsNames,
       inListBuild = listBuildName decls,
       inRuleNames = lhsNames <> Set.unions [exprValueNames (ruleRhs rule) | entries <- Map.elems rules, rule <- entries],
-      inSignatures = topLevelSignatures env decls,
+      inSignatures = topLevelStrictness env decls,
       inSpecs = Map.union (Map.map snd aliases) (Map.map valInline declarations),
       inDictionaryFunctions = Map.keysSet (Map.filter (\declaration -> isDictionaryFunction (valType declaration) (valBody declaration)) declarations),
       inAliases = Map.map fst aliases,
@@ -922,8 +926,9 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                     let spec = Map.findWithDefault InlineDefault callee (inSpecs st),
                     inliningAllowed (inlinePhase config) spec,
                     Just currentBody <- [Map.lookup callee (inBodies st)],
-                    let calleeBody = Map.findWithDefault currentBody callee (inUnfoldings st)
-                        calleeGuidance = fromMaybe (inGuidance st Map.! callee) (Map.lookup callee (inUnfoldingGuidance st)),
+                    let unfolding = mfilter (usableUnfolding currentBody) (Map.lookup callee (inUnfoldings st))
+                        calleeBody = fromMaybe currentBody unfolding
+                        calleeGuidance = fromMaybe (inGuidance st Map.! callee) (unfolding *> Map.lookup callee (inUnfoldingGuidance st)),
                     isInlinable calleeBody,
                     let size = guidanceSize calleeGuidance
                         every = unconditional callee (Sum size)
@@ -1031,8 +1036,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                             Simpl
                               { spEnv = if takesOffers then inOfferEnv st else inEnv st,
                                 spInline = candidates,
-                                spLocals = Map.empty,
-                                spLocalUsers = MonoidMap.empty,
+                                spLocals = emptyScoped,
                                 spLocalArities = Map.empty,
                                 spLocalPartials = Map.empty,
                                 spLocalDictionaries = Map.empty,
@@ -1043,15 +1047,14 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                                 spEarlyMoves = True,
                                 spCredit = credit,
                                 spInside = False,
-                                spCredits = snd (callArityAnalysis credit False body),
+                                spCredits = localCredits credit body,
                                 spSpeculative = False,
                                 spLazyField = False,
                                 spCaseContext = Nothing,
                                 spWeight = 1,
                                 spTailCost = 0,
                                 spInScrutinee = False,
-                                spLocalCandidates = Map.empty,
-                                spCandidateUsers = MonoidMap.empty,
+                                spLocalCandidates = emptyScoped,
                                 spFacts = emptyFacts,
                                 spEscapes = True,
                                 spOfferSites = takesOffers,
@@ -1477,6 +1480,25 @@ countTopUses expr0 = go mempty expr0
 -- is a cheap value or the alternative does not use it.
 knownValues :: Inliner -> Map Name Expr
 knownValues = withoutKnownLoops . inKnown
+
+-- | Whether a site copies the unfolding of a value, and not its body.
+--
+-- An unfolding without a parameter is no function to copy. The source
+-- body of @i2w = fromIntegral@ is such an unfolding. The simplifier makes
+-- the body a function that converts the number, but the unfolding stays,
+-- because this body is larger. The copy is then the body, when the body
+-- names no other top-level value. A body with such a name keeps its call.
+-- For example, the copies of @map = M.map@ of the @vector@ package start
+-- a fusion that does not finish, and some programs then ran 76% more
+-- instructions.
+usableUnfolding :: Expr -> Expr -> Bool
+usableUnfolding body unfolding =
+  isInlinable unfolding || any namesTopValue (exprValueNames body)
+  where
+    namesTopValue name =
+      case nameOrigin name of
+        OriginTop {} -> not (isConstructorName name)
+        OriginLocal {} -> False
 
 -- | The largest value that diverges and that the inliner still copies.
 divergingCopyLimit :: Int

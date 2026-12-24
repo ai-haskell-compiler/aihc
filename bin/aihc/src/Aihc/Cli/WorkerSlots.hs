@@ -18,13 +18,14 @@ module Aihc.Cli.WorkerSlots
     workerSlotCount,
     takeWorkerSlot,
     giveWorkerSlot,
+    withWorkerSlot,
     withoutWorkerSlot,
   )
 where
 
 import Control.Concurrent (ThreadId, myThreadId)
 import Control.Concurrent.STM (STM, TVar, atomically, modifyTVar', newTVarIO, readTVar, retry, writeTVar)
-import Control.Exception (finally)
+import Control.Exception (bracket_, finally)
 import Control.Monad (when)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -109,6 +110,15 @@ firstAbsent :: Int -> Set Int -> Int
 firstAbsent number held
   | Set.member number held = firstAbsent (number + 1) held
   | otherwise = number
+
+-- | Run an action of a thread that helps a task. The thread waits until a
+-- slot is free, and holds it for the action. Thus the helpers use only the
+-- slots that the tasks do not use. A task must not wait for a helper that
+-- has no slot, because the tasks can hold all the slots.
+withWorkerSlot :: WorkerSlots -> IO a -> IO a
+withWorkerSlot slots action = do
+  thread <- myThreadId
+  bracket_ (atomically (takeWorkerSlot slots thread)) (atomically (giveWorkerSlot slots thread)) action
 
 -- | Run an action that waits and uses almost no processor time. The thread
 -- gives its slot back for the action, and then takes a slot again at once

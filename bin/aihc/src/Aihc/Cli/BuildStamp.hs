@@ -37,12 +37,15 @@ module Aihc.Cli.BuildStamp
     BackendStamp (..),
     PackageDigests (..),
     ModuleDigests (..),
+    TypeDigests (..),
     packageDigestsPath,
     readStamp,
     writeStamp,
     writeRecord,
     stampFiles,
     stampExternalFiles,
+    stampedPath,
+    bytesDigest,
     filesMatchStamps,
     rememberFileDigest,
     knownFileDigest,
@@ -130,10 +133,12 @@ data FileTime = FileTime !Integer !Int64 !Text
 data FileDigests = FileDigests
   { -- | The file that keeps the table for the next build, if there is one.
     digestsPath :: !(Maybe FilePath),
-    -- | The table of an earlier build, by absolute path.
-    digestsRecorded :: !(Map.Map FilePath FileTime),
-    -- | The entries that this install used or made, by absolute path.
-    digestsKnown :: !(IORef (Map.Map FilePath FileTime)),
+    -- | The table of an earlier build, by absolute path. The paths of a
+    -- build have a long common prefix, and a comparison of two keys reads
+    -- all of it. Thus the keys are texts and not strings.
+    digestsRecorded :: !(Map.Map Text FileTime),
+    -- | The entries that this install made, by absolute path.
+    digestsKnown :: !(IORef (Map.Map Text FileTime)),
     -- | The size and the digest of the store files that this install
     -- checked, by path relative to the store root. A file in the store
     -- does not change while the install runs: the install makes a store
@@ -160,12 +165,12 @@ saveFileDigests :: FileDigests -> IO ()
 saveFileDigests digests =
   forM_ (digestsPath digests) $ \path -> do
     known <- readIORef (digestsKnown digests)
-    unless (Map.isSubmapOf known (digestsRecorded digests)) $ do
+    unless (Map.null known) $ do
       -- An install in this install, for example of a build tool, can have
       -- the same build root. It wrote its entries after this one started.
       latest <- readStamp path
-      let recorded = Map.fromList [(name, time) | TimeEntry name time <- concat latest]
-      entries <- filterM (doesFileExist . fst) (Map.toAscList (Map.union known recorded))
+      let recorded = maybe (digestsRecorded digests) (\entries -> Map.fromList [(name, time) | TimeEntry name time <- entries]) latest
+      entries <- filterM (doesFileExist . T.unpack . fst) (Map.toAscList (Map.union known recorded))
       _ <- try (writeRecord path (map (uncurry TimeEntry) entries)) :: IO (Either IOException ())
       pure ()
 
@@ -217,8 +222,8 @@ data ResolveStamp = ResolveStamp
 -- produced.
 data UnitStamp = UnitStamp
   { unitStampInputs :: ![(Text, Text)],
-    -- | The interface digest of each module of the unit.
-    unitStampTypes :: !(Map.Map Text Text),
+    -- | The digests of the type facts of each module of the unit.
+    unitStampTypes :: !(Map.Map Text TypeDigests),
     -- | The digest of the instance facts of the unit.
     unitStampFacts :: !Text,
     -- | The type artifacts and the facts artifact.
@@ -231,6 +236,14 @@ data UnitStamp = UnitStamp
 -- | The backend outputs of a unit and the options they were built with.
 data BackendStamp = BackendStamp
   { backendStampOptions :: !Text,
+    -- | The digest of all that the search for the optimizer interfaces
+    -- started from. See 'backendStartDigest' of "Aihc.Cli.Install". It is
+    -- an empty text for a store package.
+    backendStampStart :: !Text,
+    -- | The digest of all that the backend made the outputs from, apart
+    -- from the options. See 'backendCodeDigest' of "Aihc.Cli.Install". It
+    -- is an empty text for a store package.
+    backendStampCode :: !Text,
     backendStampFiles :: ![FileStamp],
     -- | The files outside the unit that its backend read, by path: the
     -- headers the capi wrappers included, and the optimizer interfaces of
@@ -238,14 +251,30 @@ data BackendStamp = BackendStamp
     -- files, so without them a changed header would leave a wrapper that
     -- calls the old C API in place, and a changed interface would leave
     -- an object that holds the body of a value that is gone.
-    backendStampExternalFiles :: ![FileStamp]
+    backendStampExternalFiles :: ![FileStamp],
+    -- | The modules whose optimizer interface the unit asked for and that
+    -- had none, by package unit and name. If one of the interfaces is there
+    -- later, the backend can make different outputs.
+    backendStampMissing :: ![(Text, Text)]
+  }
+  deriving (Eq, Show)
+
+-- | The digests of the type facts of a module. Each digest covers the
+-- facts of the unit of the module and of each module below it.
+data TypeDigests = TypeDigests
+  { -- | The facts that each module above can read.
+    typeDigestPublic :: !Text,
+    -- | The public facts and the private values. A module with a splice
+    -- depends on this digest, because the result of a splice can name a
+    -- private value.
+    typeDigestFull :: !Text
   }
   deriving (Eq, Show)
 
 -- | The digests of the interfaces of one module of an installed package.
 data ModuleDigests = ModuleDigests
   { moduleScopeDigest :: !Text,
-    moduleTypeDigest :: !Text,
+    moduleTypeDigests :: !TypeDigests,
     -- | The digest of the instance facts of the unit of the module. It
     -- covers the facts of every unit below that unit, in the package and
     -- in the packages it depends on.
@@ -299,7 +328,7 @@ instance Cbor StampBase where
       _ -> fail "unexpected stamp base"
 
 -- | One entry of the file of a digest table.
-data TimeEntry = TimeEntry !FilePath !FileTime
+data TimeEntry = TimeEntry !Text !FileTime
 
 instance Cbor TimeEntry where
   toCbor (TimeEntry path (FileTime size modified digest)) =
@@ -329,23 +358,29 @@ instance Cbor ResolveStamp where
 
 instance Cbor BackendStamp where
   toCbor value =
-    cborArray 4
-      <> cborText "aihc-backendstamp-1"
+    cborArray 7
+      <> cborText "aihc-backendstamp-3"
       <> toCbor (backendStampOptions value)
+      <> toCbor (backendStampStart value)
+      <> toCbor (backendStampCode value)
       <> toCbor (backendStampFiles value)
       <> toCbor (backendStampExternalFiles value)
+      <> toCbor (backendStampMissing value)
   fromCbor = do
-    expectArray 4
-    "aihc-backendstamp-1" <- getText
+    expectArray 7
+    "aihc-backendstamp-3" <- getText
     BackendStamp
       <$!> fromCbor
+        <*!> fromCbor
+        <*!> fromCbor
+        <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
 
 instance Cbor UnitStamp where
   toCbor value =
     cborArray 6
-      <> cborText "aihc-unitstamp-1"
+      <> cborText "aihc-unitstamp-2"
       <> toCbor (unitStampInputs value)
       <> toCbor (unitStampTypes value)
       <> toCbor (unitStampFacts value)
@@ -353,7 +388,7 @@ instance Cbor UnitStamp where
       <> toCbor (unitStampBackend value)
   fromCbor = do
     expectArray 6
-    "aihc-unitstamp-1" <- getText
+    "aihc-unitstamp-2" <- getText
     UnitStamp
       <$!> fromCbor
         <*!> fromCbor
@@ -361,17 +396,21 @@ instance Cbor UnitStamp where
         <*!> fromCbor
         <*!> fromCbor
 
+instance Cbor TypeDigests where
+  toCbor value = cborArray 2 <> toCbor (typeDigestPublic value) <> toCbor (typeDigestFull value)
+  fromCbor = expectArray 2 >> (TypeDigests <$!> fromCbor <*!> fromCbor)
+
 instance Cbor ModuleDigests where
   toCbor value =
     cborArray 5
-      <> cborText "aihc-moduledigests-1"
+      <> cborText "aihc-moduledigests-2"
       <> toCbor (moduleScopeDigest value)
-      <> toCbor (moduleTypeDigest value)
+      <> toCbor (moduleTypeDigests value)
       <> toCbor (moduleFactsDigest value)
       <> toCbor (moduleFactsArtifact value)
   fromCbor = do
     expectArray 5
-    "aihc-moduledigests-1" <- getText
+    "aihc-moduledigests-2" <- getText
     ModuleDigests
       <$!> fromCbor
         <*!> fromCbor
@@ -470,14 +509,19 @@ stampFile roots base path = do
 
 -- | The size and the modification time of a file as it is now, or nothing
 -- when the file does not exist.
+--
+-- The two numbers are evaluated here. A thunk would keep the file status,
+-- which names a mutable object. With several capabilities, each write of
+-- such a thunk to a shared table needs a collection.
 fileState :: FilePath -> IO (Maybe (Integer, Int64))
 fileState path = do
   result <- try (getFileStatus path) :: IO (Either IOException FileStatus)
-  pure $ case result of
-    Right status
-      | isRegularFile status ->
-          Just (toInteger (fileSize status), truncate (modificationTimeHiRes status * 1000000000))
-    _ -> Nothing
+  case result of
+    Right status | isRegularFile status -> do
+      size <- evaluate (toInteger (fileSize status))
+      modified <- evaluate (truncate (modificationTimeHiRes status * 1000000000))
+      pure (Just (size, modified))
+    _ -> pure Nothing
 
 -- | The size, modification time and digest of a file as it is now.
 fileTime :: FileDigests -> FilePath -> IO FileTime
@@ -498,25 +542,29 @@ knownFileDigest digests path = do
 fileTimeAt :: FileDigests -> FilePath -> (Integer, Int64) -> IO FileTime
 fileTimeAt digests path (size, modified) = do
   known <- readIORef (digestsKnown digests)
-  case Map.lookup path known of
-    Just time | current time -> pure time
+  case (Map.lookup key known, Map.lookup key (digestsRecorded digests)) of
+    (Just time, _) | current time -> pure time
+    (_, Just time) | current time -> pure time
     _ -> do
-      time <- case Map.lookup path (digestsRecorded digests) of
-        Just time | current time -> pure time
-        _ -> FileTime size modified <$> fileDigest path
+      time <- FileTime size modified <$> fileDigest path
       remember digests path time
       pure time
   where
+    key = T.pack path
     current (FileTime knownSize knownModified _) = knownSize == size && knownModified == modified
 
 remember :: FileDigests -> FilePath -> FileTime -> IO ()
 remember digests path time =
-  atomicModifyIORef' (digestsKnown digests) (\known -> (Map.insert path time known, ()))
+  atomicModifyIORef' (digestsKnown digests) (\known -> (Map.insert (T.pack path) time known, ()))
 
 fileDigest :: FilePath -> IO Text
 fileDigest path = do
   bytes <- BL.readFile path
-  evaluate (T.pack (concatMap hex (BS.unpack (SHA256.hashlazy bytes))))
+  evaluate (bytesDigest bytes)
+
+-- | The digest of the bytes of a file, as 'fileStampDigest' has it.
+bytesDigest :: BL.ByteString -> Text
+bytesDigest bytes = T.pack (concatMap hex (BS.unpack (SHA256.hashlazy bytes)))
   where
     hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
 

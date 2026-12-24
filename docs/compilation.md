@@ -81,11 +81,13 @@ Use this logical layout:
 │   │   └── List/
 │   │       ├── resolve.cbor
 │   │       ├── type.cbor
+│   │       ├── type.private.cbor
 │   │       ├── core.cbor
 │   │       └── object.o
 │   └── Example/
 │       ├── resolve.cbor
 │       ├── type.cbor
+│       ├── type.private.cbor
 │       ├── core.cbor
 │       └── object.o
 └── lib/
@@ -489,6 +491,12 @@ Hash only the semantic type interface for dependent checks. Do not include the s
 
 If a regenerated semantic interface has the same hash, do not regenerate its dependents for this change.
 
+`type.private.cbor` has the types of the private values of the module. A private value is a function or a constant that no module of the SCC exports. All other facts are in `type.cbor`. Examples are types, classes, constructors, fields, instances, and pattern synonyms.
+
+Each SCC has two type digests. The public digest covers `type.cbor`, and the full digest covers the two files. The digests of the modules below are parts of the two digests. A module uses the public digests of its imports. A module with a splice uses the full digests, because the result of a splice can name a private value. Such a module also reads `type.private.cbor`. If the file is missing, the build stops with an error.
+
+The checker gives each SCC its own range of type variable numbers. The range comes from the package and the names of the modules. The numbers of the private values come last. Thus, a change of a private value does not change `type.cbor`.
+
 The type checker must produce one type interface for each module. A file must not contain the combined interface for the complete SCC.
 
 ## System FC artifacts
@@ -591,7 +599,7 @@ Cross-module Haskell values use `eval` and `apply`. Constructor tests inspect co
 
 A saturated call of an imported value is a direct call of the public entry of that value. The declared type of the value gives the entry: one parameter group for each arrow after the quantifiers, and the result after the last arrow. The module that declares the value and each module that imports it calculate the same entry from the type. Thus no module needs more facts from another module. The name of the entry contains the runtime layouts of its parameters and its result. If two modules do not agree on the layouts, the link fails.
 
-The module that declares a public value exports its public entry. If the code of the value has the shape of the entry, the entry is that code. If not, the module emits a wrapper that evaluates the value and applies it to the arguments. A partial application of an imported value still uses `eval` and `apply`.
+The module that declares a public value exports its public entry. If the code of the value has the shape of the entry, the entry is that code. If not, the module emits a wrapper that evaluates the value and applies it to the arguments. A partial application of an imported value uses `eval` and `apply`. A closure of the public entry is not correct there, because the code of the value can do work between its arguments, and the partial application shares that work.
 
 The object does not need constructor, primitive, reachability, defined-symbol, or required-symbol metadata in a separate file.
 
@@ -640,6 +648,8 @@ Foreign libraries and linker options come from package configuration. They do no
 ## Library archives
 
 After all module objects exist, compile C sources from the Cabal `c-sources` field, and C++ sources from the `cxx-sources` field with the `cxx-options` of the package. Put the module objects and the C and C++ objects in `lib/lib{pkg_name}.a`. Create the native archive symbol index.
+
+The key of the archive of a local package has the digest of each file that these sources include. The C compiler lists the files with `-MM`. The build keeps the list in `foreign-headers.hash`, so a build with no change does not start the C compiler. The splice key of the package has the same digest.
 
 A package with `cxx-sources` records in its manifest that its objects need the C++ standard library. An executable that links such a package, directly or through a link bundle, links that library: `libc++` on macOS and `libstdc++` on Linux, the way GHC's virtual `system-cxx-std-lib` package does. The WASI sysroot of the `wasm32-wasip3` target supplies libc only, so a package with C++ sources is refused there; `text` is the one package that needs this, and the target turns its `simdutf` flag off instead (see `targetFlagOverrides` in `Aihc.Hackage.Cabal`), so it validates UTF-8 with its C and Haskell routines. The same override turns the `pure-haskell` flag of `text` on, because its remaining C routines take character counts as `size_t`, which is narrower than an `Int` on `wasm32`.
 

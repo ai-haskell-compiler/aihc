@@ -338,26 +338,34 @@ expandDictionariesWith dictionary = substitute
 -- outside that module can name such a value, so the program gets its own
 -- declaration of it, as it does from a graft. See
 -- 'Aihc.Fc.Interface.stripInterfaces'.
-completeProgram :: Offers -> Program -> Program
-completeProgram offers program0
+--
+-- The predicate selects the declarations that the pass changed. See
+-- 'missingImports'.
+completeProgram :: Offers -> (Decl -> Bool) -> Program -> Program
+completeProgram offers changed program0
   | offersNull offers = program0
-  | otherwise = go program0
+  | otherwise = go program0 (missingFrom program0 (filter changed (programDecls program0)))
   where
     primPackage = tePrimPackage (offersEnv offers)
-    go program
+    missingFrom = missingImports primPackage
+    -- The names that the program does not have. An added declaration gives
+    -- the program one of them. Only the added declaration can bring more
+    -- names, so each declaration gets one walk.
+    go program missing
       | Set.null missing = program
       | null private = addImportsOf (offersEnv offers) missing program
       | otherwise =
-          go
-            program
-              { programDecls = programDecls program <> map (DeclVal . offeredDecl) private,
-                programLocations =
-                  Map.union
-                    (programLocations program)
-                    (Map.fromList [(valName (offeredDecl value), location) | value <- private, Just location <- [offeredLocation value]])
-              }
+          go completed (Set.difference missing (Set.fromList (map (valName . offeredDecl) private)) <> missingFrom completed added)
       where
-        missing = missingImports primPackage program
+        completed =
+          program
+            { programDecls = programDecls program <> added,
+              programLocations =
+                Map.union
+                  (programLocations program)
+                  (Map.fromList [(valName (offeredDecl value), location) | value <- private, Just location <- [offeredLocation value]])
+            }
+        added = map (DeclVal . offeredDecl) private
         private =
           [ value
           | name <- Set.toList missing,

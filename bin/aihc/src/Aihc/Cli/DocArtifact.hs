@@ -9,20 +9,16 @@ module Aihc.Cli.DocArtifact
     encodeModuleDocs,
     decodeModuleDocs,
     readModuleDocs,
-    docArtifactDigest,
   )
 where
 
 import Aihc.Cbor (Cbor (..), cborArray, cborText, decodeCbor, encodeCbor, expectArray, getText, (<*!>))
-import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Doc.Table (DocNamespace (..), ModuleDocs (..))
 import Control.Exception (IOException, try)
 import Control.Monad ((<$!>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Map.Strict qualified as Map
-import Data.Text (Text)
-import Data.Text qualified as T
 
 -- | The name of the artifact in the directory of its module.
 docArtifactName :: FilePath
@@ -77,10 +73,3 @@ readModuleDocs :: FilePath -> IO (Maybe ModuleDocs)
 readModuleDocs path = do
   bytes <- try (BS.readFile path) :: IO (Either IOException BS.ByteString)
   pure (either (const Nothing) (either (const Nothing) Just . decodeModuleDocs . BL.fromStrict) bytes)
-
--- | A digest of the artifact at the path, for a stamp. A file that is not
--- there gives the digest of no bytes.
-docArtifactDigest :: FilePath -> IO Text
-docArtifactDigest path = do
-  bytes <- try (BS.readFile path) :: IO (Either IOException BS.ByteString)
-  pure (T.pack (hashChunks [either (const BS.empty) id bytes]))

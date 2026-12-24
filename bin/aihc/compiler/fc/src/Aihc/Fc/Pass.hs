@@ -567,7 +567,7 @@ runProgramPass env pass before after program =
     count n what = T.pack (show n) <> " " <> what
 
 -- | Drop the imports that the program no longer reaches. The passes keep
--- every import and add the unboxed tuples they make (see
+-- every import and add the imports of the names they bring (see
 -- 'Aihc.Fc.Imports.addTupleImports'), so a plan prunes one time, after its
 -- last pass. A plan without passes leaves the program as it is.
 finishPasses :: [Pass] -> Program -> Program
@@ -632,11 +632,12 @@ graftBeforePass index pass current@(env, grafted, state)
 -- | 'runPasses' for one module with the interfaces of the modules below
 -- it: a graft before each pass that can copy an imported body. The
 -- result has the graft of all the passes, for
--- 'Aihc.Fc.Interface.stripInterfaces'.
+-- 'Aihc.Fc.Interface.stripInterfaces'. The caller must strip the program,
+-- because only the strip prunes the imports.
 runGraftedPasses :: PassEnv -> InterfaceIndex -> [Pass] -> Grafted -> (Program, Grafted, [PassReport])
 runGraftedPasses env0 index passes grafted0 =
   let (_, finalGrafted, final, reports) = List.foldl' step (env0 {envImported = graftedExported grafted0}, grafted0, startPasses (graftedProgram grafted0), []) passes
-   in (canonicalForeignCalls (finishPasses passes (passProgram final)), finalGrafted, reverse reports)
+   in (canonicalForeignCalls (passProgram final), finalGrafted, reverse reports)
   where
     step (env, grafted, state, reports) pass =
       let (env', grafted', state') = graftBeforePass index pass (env, grafted, state)

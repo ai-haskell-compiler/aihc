@@ -36,6 +36,7 @@ module Aihc.TH.Splice
     runTypeSplice,
     runPatternSplice,
     runDeclarationsSplice,
+    lastSplice,
 
     -- * Quasi-quotes
 
@@ -61,7 +62,7 @@ module Aihc.TH.Splice
 where
 
 import Control.Exception (SomeException, try)
-import Control.Monad (void)
+import Control.Monad (void, when)
 import Control.Monad.IO.Class (MonadIO (..))
 import Data.Bifunctor (first)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
@@ -103,8 +104,23 @@ runSplice :: (Data a) => Q a -> IO ()
 runSplice splice = do
   writeIORef locatedLocation Nothing
   result <- spliceAction (runQ splice)
-  spliceAction runModFinalizers
+  isLast <- readIORef lastSpliceRuns
+  when isLast (spliceAction runModFinalizers)
   withArrayLen (encodeTree result []) (flip engineSend)
+
+-- | Run the closure of the last splice of a module. The actions that the
+-- splices of the module added with 'qAddModFinalizer' run after the body
+-- of this splice. The compiler applies the function to the closure of the
+-- last splice of each splice module.
+lastSplice :: SpliceClosure -> SpliceClosure
+lastSplice closure = do
+  writeIORef lastSpliceRuns True
+  closure
+
+-- | True when the running splice is the last splice of the module.
+lastSpliceRuns :: IORef Bool
+lastSpliceRuns = unsafePerformIO (newIORef False)
+{-# NOINLINE lastSpliceRuns #-}
 
 -- | 'runSplice' for the body of an expression splice. The type makes sure
 -- that the body gives an expression.
@@ -172,6 +188,9 @@ data Request
   | -- | Give the source location of the splice. The reply is a 'Loc'
     -- value.
     Location
+  | -- | Give the root directory of the package of the splice. The reply
+    -- is a 'FilePath' value.
+    PackageRoot
   | -- | Find a name in the scope of the splice: a type constructor or a
     -- class ('True'), or a value ('False'). The name can have a module
     -- qualifier, as from @mkName@. The reply is a @Maybe Name@ value. A
@@ -187,6 +206,20 @@ data Request
   | -- | Give the documentation that a splice of another module of the
     -- package added at a location. The reply is a @Maybe String@ value.
     GetDoc DocLoc
+  | -- | Give the path of a new temporary file with a suffix, for
+    -- @addTempFile@. The reply is an @Either String FilePath@ value.
+    TempFile String
+  | -- | Add a foreign source file to the module of the splice: the name of
+    -- the constructor of 'ForeignSrcLang', and the text of the file. The
+    -- compiler compiles the file and links it with the package of the
+    -- module. The reply is an @Either String ()@ value.
+    ForeignSource String String
+  | -- | Add declarations to the top level of the module of the splice, for
+    -- @addTopDecls@. The reply is empty.
+    TopDecls [Dec]
+  | -- | Keep the path of a file that the result of the splice depends on.
+    -- A change of the file runs the splice again. The reply is empty.
+    AddDependentFile FilePath
   deriving (Data)
 
 -- | Send a request and give the bytes of the reply.
@@ -203,7 +236,7 @@ sendRequest request =
 -- | The reports of each 'qRecover' that is in progress, with the last one
 -- first. The reports of the code in a 'qRecover' only go to the compiler
 -- when that code completes with no error.
-recoverReports :: IORef [[Request]]
+recoverReports :: IORef [[(Bool, String)]]
 recoverReports = unsafePerformIO (newIORef [])
 {-# NOINLINE recoverReports #-}
 
@@ -241,19 +274,23 @@ locatedSplice file package moduleName startLine startColumn endLine endColumn bo
   runIO (writeIORef locatedLocation (Just (Loc file package moduleName (startLine, startColumn) (endLine, endColumn))))
   body
 
--- | The actions that the running splice added with 'qAddModFinalizer',
--- with the last one first.
+-- | The actions that the splices of the module added with
+-- 'qAddModFinalizer', with the last one first.
 modFinalizers :: IORef [Q ()]
 modFinalizers = unsafePerformIO (newIORef [])
 {-# NOINLINE modFinalizers #-}
 
--- | Run the actions that the splice added with 'qAddModFinalizer', in the
--- order of addition. An action can add more actions, and they run too.
+-- | Run the actions that the splices of the module added with
+-- 'qAddModFinalizer', in the order of addition. An action can add more
+-- actions, and they run too.
 --
--- GHC runs these actions after the type check of the module. The compiler
--- runs the splices before the type check, so a splice and its actions see
--- the same facts. Thus the actions run when the splice completes. The
--- usual action is a 'qPutDoc'. An error of an action is an error of the
+-- GHC runs these actions one time, after the type check of the module.
+-- The compiler runs the splices before the type check. Thus the actions
+-- run when the last splice of the module completes, and they see the
+-- facts that this splice sees. An action can use the state that all the
+-- splices of the module made with 'qPutQ'. For example, the action of
+-- @inline-c@ adds one C file with the code of all the splices. The usual
+-- action is a 'qPutDoc'. An error of an action is an error of the last
 -- splice.
 runModFinalizers :: Splice ()
 runModFinalizers = do
@@ -266,25 +303,25 @@ runModFinalizers = do
       runModFinalizers
 
 -- | Give a report to the 'qRecover' that is in progress, or to the compiler.
-report :: Request -> IO ()
-report request = do
+report :: Bool -> String -> IO ()
+report isError message = do
   pending <- readIORef recoverReports
   case pending of
-    [] -> void (sendRequest request)
-    current : outer -> writeIORef recoverReports ((request : current) : outer)
+    [] -> void (sendRequest (Report isError message))
+    current : outer -> writeIORef recoverReports (((isError, message) : current) : outer)
 
 -- | Stop a splice at an operation that this module does not have.
 unsupported :: String -> Splice a
 unsupported operation =
   Splice $ do
-    report (Report True ("The compiler does not support `" ++ operation ++ "' in a splice."))
+    report True ("The compiler does not support `" ++ operation ++ "' in a splice.")
     fail "Template Haskell failure"
 
 instance Quasi Splice where
   -- The counter of the library gives each name a number that is unique in
   -- the instance.
   qNewName = Splice . qNewName
-  qReport isError message = Splice (report (Report isError message))
+  qReport isError message = Splice (report isError message)
   qRecover (Splice handler) (Splice body) =
     Splice $ do
       modifyIORef' recoverReports ([] :)
@@ -296,11 +333,9 @@ instance Quasi Splice where
               [] -> ([], [])
       writeIORef recoverReports outer
       case result of
-        Right value | not (any isErrorReport reports) -> value <$ mapM_ report reports
+        Right value | not (any fst reports) -> value <$ mapM_ (uncurry report) reports
         Right _ -> handler
         Left (_ :: SomeException) -> handler
-    where
-      isErrorReport (Report isError _) = isError
   qGetQ = Splice (lookupState Proxy)
     where
       lookupState :: forall a. (Typeable a) => Proxy a -> IO (Maybe a)
@@ -317,7 +352,7 @@ instance Quasi Splice where
       case decodeValue reply of
         Just found -> pure (found :: Maybe Name)
         Nothing -> do
-          report (Report True "The reply of the compiler to `lookupName' is not valid.")
+          report True "The reply of the compiler to `lookupName' is not valid."
           fail "Template Haskell failure"
   qReify name = Splice (askFacts "reify" (Reify name) :: IO Info)
   qReifyFixity name = Splice (askFacts "reifyFixity" (ReifyFixity name) :: IO (Maybe Fixity))
@@ -331,7 +366,7 @@ instance Quasi Splice where
         -- family has no instances, as in GHC.
         FamilyI _ instances -> pure (filter (instanceUnifies types) instances)
         _ -> do
-          report (Report True ("The compiler can only give the instances of a class or a family, and " ++ nameBase name ++ " is not a class or a family."))
+          report True ("The compiler can only give the instances of a class or a family, and " ++ nameBase name ++ " is not a class or a family.")
           fail "Template Haskell failure"
   qReifyRoles name = Splice (askFacts "reifyRoles" (ReifyRoles name) :: IO [Role])
   qReifyAnnotations _ = unsupported "reifyAnnotations"
@@ -346,17 +381,35 @@ instance Quasi Splice where
         case decodeValue reply of
           Just location -> pure (location :: Loc)
           Nothing -> do
-            report (Report True "The reply of the compiler to `location' is not valid.")
+            report True "The reply of the compiler to `location' is not valid."
             fail "Template Haskell failure"
-  qGetPackageRoot = unsupported "getPackageRoot"
+  qGetPackageRoot =
+    Splice $ do
+      reply <- sendRequest PackageRoot
+      case decodeValue reply of
+        Just root -> pure (root :: FilePath)
+        Nothing -> do
+          report True "The reply of the compiler to `getPackageRoot' is not valid."
+          fail "Template Haskell failure"
 
-  -- The build does not record the file as a dependency of the module. A
-  -- splice cannot read the files of the build machine, so its result does
-  -- not depend on the file.
-  qAddDependentFile _ = pure ()
-  qAddTempFile _ = unsupported "addTempFile"
-  qAddTopDecls _ = unsupported "addTopDecls"
-  qAddForeignFilePath _ _ = unsupported "addForeignFilePath"
+  qAddDependentFile path = Splice (void (sendRequest (AddDependentFile path)))
+
+  -- The compiler gives the path of the file. The splice writes the file,
+  -- so the splice must run with no sandbox.
+  qAddTempFile suffix = Splice (askFacts "addTempFile" (TempFile suffix) :: IO FilePath)
+  qAddTopDecls declarations = Splice (void (sendRequest (TopDecls declarations)))
+
+  -- The splice reads the file and sends its text. Thus, the compiler gets
+  -- the same data from a splice with a sandbox and from a splice with no
+  -- sandbox, and it does not read a path that a splice gives.
+  qAddForeignFilePath language path =
+    Splice $ do
+      contents <- try (readFile path >>= \text -> length text `seq` pure text)
+      case contents of
+        Right text -> askFacts "addForeignFilePath" (ForeignSource (show language) text) :: IO ()
+        Left (failure :: SomeException) -> do
+          report True ("`addForeignFilePath' cannot read the file " ++ path ++ ": " ++ show failure)
+          fail "Template Haskell failure"
   qAddModFinalizer action = Splice (modifyIORef' modFinalizers (action :))
   qAddCorePlugin _ = unsupported "addCorePlugin"
   qIsExtEnabled extension = Splice (elem extension <$> enabledExtensions)
@@ -381,7 +434,7 @@ instance Quasi Splice where
           case decodeValue reply of
             Just found -> pure (found :: Maybe String)
             Nothing -> do
-              report (Report True "The reply of the compiler to `getDoc' is not valid.")
+              report True "The reply of the compiler to `getDoc' is not valid."
               fail "Template Haskell failure"
 
 -- | True when the head of an instance unifies with the types of a
@@ -491,7 +544,7 @@ enabledExtensions = do
   case decodeValue reply of
     Just names -> pure [extension | extension <- [minBound .. maxBound], show extension `elem` (names :: [String])]
     Nothing -> do
-      report (Report True "The reply of the compiler to `extsEnabled' is not valid.")
+      report True "The reply of the compiler to `extsEnabled' is not valid."
       fail "Template Haskell failure"
 
 -- | Send a request for facts and give the facts of the reply. The reply is
@@ -502,10 +555,10 @@ askFacts operation request = do
   case decodeValue reply of
     Just (Right value) -> pure value
     Just (Left message) -> do
-      report (Report True message)
+      report True message
       fail "Template Haskell failure"
     Nothing -> do
-      report (Report True ("The reply of the compiler to `" ++ operation ++ "' is not valid."))
+      report True ("The reply of the compiler to `" ++ operation ++ "' is not valid.")
       fail "Template Haskell failure"
 
 -- | The value of the bytes of a tree. The tree must have the constructors

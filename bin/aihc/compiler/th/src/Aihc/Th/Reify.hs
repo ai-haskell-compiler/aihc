@@ -205,8 +205,8 @@ typeInfo interface global
         (_, Just synonym) -> node "TyConI" . pure <$> synonymDeclaration kinds global synonym
         (DataTyCon, Nothing) -> Right (primitive (tciArity tyCon))
         (NewtypeTyCon, Nothing) -> Right (primitive (tciArity tyCon))
-        (DataFamilyTyCon, Nothing) -> familyInfo kinds global tyCon (familyInstances interface global)
-        (TypeFamilyTyCon, Nothing) -> typeFamilyInfo kinds global tyCon (typeFamilyEquations interface global)
+        (DataFamilyTyCon, Nothing) -> familyInfo kinds interface global tyCon (familyInstances interface global)
+        (TypeFamilyTyCon, Nothing) -> typeFamilyInfo kinds interface global tyCon (typeFamilyEquations interface global)
         (flavor, Nothing) -> Left ("The compiler cannot give the facts of " <> describe flavor <> " " <> globalNameText global <> ".")
   | otherwise = Left (notDeclared global)
   where
@@ -352,9 +352,9 @@ familyTyCon instanceInfo =
 
 -- | @FamilyI@ of a data family. The kind of the family gives the kinds of
 -- its parameters and its result kind.
-familyInfo :: Kinds -> GlobalName -> TyConInfo -> [DataFamilyInstanceInfo] -> Either Text Tree
-familyInfo kinds global tyCon instances = do
-  (binders, resultKind) <- familyHeadParts kinds tyCon
+familyInfo :: Kinds -> TcInterface -> GlobalName -> TyConInfo -> [DataFamilyInstanceInfo] -> Either Text Tree
+familyInfo kinds interface global tyCon instances = do
+  (binders, resultKind) <- familyHeadParts kinds interface tyCon
   instances' <- mapM (dataInstanceTree kinds tyCon) instances
   let declaration = node "DataFamilyD" [globalNameTree "TcClsName" global, list binders, node "Just" [resultKind]]
   Right (node "FamilyI" [declaration, list instances'])
@@ -363,9 +363,9 @@ familyInfo kinds global tyCon instances = do
 -- @ClosedTypeFamilyD@ and no instances. An open family gives
 -- @OpenTypeFamilyD@ and one @TySynInstD@ for each instance. The head
 -- gives the result kind and no injectivity annotation.
-typeFamilyInfo :: Kinds -> GlobalName -> TyConInfo -> [TypeFamilyInstanceInfo] -> Either Text Tree
-typeFamilyInfo kinds global tyCon equations = do
-  (binders, resultKind) <- familyHeadParts kinds tyCon
+typeFamilyInfo :: Kinds -> TcInterface -> GlobalName -> TyConInfo -> [TypeFamilyInstanceInfo] -> Either Text Tree
+typeFamilyInfo kinds interface global tyCon equations = do
+  (binders, resultKind) <- familyHeadParts kinds interface tyCon
   equations' <- mapM equationTree equations
   let familyHead = node "TypeFamilyHead" [globalNameTree "TcClsName" global, list binders, node "KindSig" [resultKind], node "Nothing" []]
   if any tfiiClosed equations
@@ -400,9 +400,46 @@ typeFamilyEquations interface global =
         [(index, "")] -> index :: Int
         _ -> 0
 
--- | The binders and the result kind of the head of a family.
-familyHeadParts :: Kinds -> TyConInfo -> Either Text ([Tree], Tree)
-familyHeadParts kinds = familyHeadPartsNamed kinds (const Nothing)
+-- | The binders and the result kind of the head of a family. An associated
+-- family has the variables of its class (see 'associatedHeadParts').
+familyHeadParts :: Kinds -> TcInterface -> TyConInfo -> Either Text ([Tree], Tree)
+familyHeadParts kinds interface tyCon =
+  case parents of
+    (classInfo, associated) : _ -> associatedHeadParts kinds classInfo associated tyCon
+    [] -> familyHeadPartsNamed kinds (const Nothing) tyCon
+  where
+    parents =
+      [ (classInfo, associated)
+      | classInfo <- tcInterfaceClasses interface,
+        associated <- ciAssociatedTypes classInfo,
+        tyConKey (atiTyCon associated) == tyConKey (tciTyCon tyCon)
+      ]
+
+-- | The binders and the result kind of the head of an associated family. A
+-- class variable in the head has the name of the class variable, as in GHC.
+-- Thus, a substitution for the class variables also changes the family
+-- head, as the @deriveVia@ of @deriving-compat@ does.
+--
+-- A parameter of the family can be a class parameter. The kinds can also
+-- name a class parameter: the class variable @a@ is a kind variable of the
+-- family in @class PEq a where type Eq (x :: a) (y :: a) :: Bool@. The
+-- class variable scopes over the family, thus the variable of the family
+-- with the same source name is the class variable.
+associatedHeadParts :: Kinds -> ClassInfo -> AssociatedTypeInfo -> TyConInfo -> Either Text ([Tree], Tree)
+associatedHeadParts kinds classInfo associated tyCon =
+  familyHeadPartsNamed kinds classVariable tyCon {tciKindScheme = Scheme inferred specified predicates (TcTypes.applySubst renaming kind)}
+  where
+    Scheme inferred specified predicates kind = tciKindScheme tyCon
+    renaming =
+      Map.fromList
+        [ (tvUnique variable, TcTyVar parameter)
+        | variable <- inferred <> specified,
+          parameter <- ciTyVars classInfo,
+          tvName parameter == tvName variable
+        ]
+    classVariable position = do
+      index <- join (lookup position (zip [1 ..] (atiClassParams associated)))
+      variableName <$> lookup index (zip [0 ..] (ciTyVars classInfo))
 
 -- | The binders and the result kind of the head of a family. The function
 -- gives the name of the binder at a position, from 1. A binder with no
@@ -666,22 +703,16 @@ classDeclaration kinds interface global classInfo instances = do
           ]
   Right (node "ClassI" [declaration, list instances'])
   where
-    -- An associated family, as GHC gives it in the class declaration. A
-    -- parameter of the family that is a class parameter has the name of
-    -- the class variable, as in GHC. Thus, a substitution for the class
-    -- variables also changes the family head, as the deriveVia of
-    -- deriving-compat does. The default equation is not in the result.
+    -- An associated family, as GHC gives it in the class declaration. The
+    -- default equation is not in the result.
     associatedFamily associated = do
       let familyKey = tyConKey (atiTyCon associated)
-          classVariable position = do
-            index <- join (lookup position (zip [1 ..] (atiClassParams associated)))
-            variableName <$> lookup index (zip [0 ..] (ciTyVars classInfo))
       tyCon <-
         maybe
           (Left ("The compiler does not know the associated family " <> globalNameText familyKey <> "."))
           Right
           (Map.lookup familyKey (tcInterfaceTyConMap interface))
-      (familyBinders, resultKind) <- familyHeadPartsNamed kinds classVariable tyCon
+      (familyBinders, resultKind) <- associatedHeadParts kinds classInfo associated tyCon
       case tciFlavor tyCon of
         DataFamilyTyCon -> Right (node "DataFamilyD" [globalNameTree "TcClsName" familyKey, list familyBinders, node "Just" [resultKind]])
         _ -> Right (node "OpenTypeFamilyD" [node "TypeFamilyHead" [globalNameTree "TcClsName" familyKey, list familyBinders, node "KindSig" [resultKind], node "Nothing" []]])

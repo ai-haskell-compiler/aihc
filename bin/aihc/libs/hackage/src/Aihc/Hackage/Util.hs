@@ -12,10 +12,15 @@ where
 import Aihc.Cabal (BuildInfo)
 import Aihc.Cabal qualified as Cabal
 import Aihc.Hackage.Preprocessor (cppSourceExtension, preprocessorExtensions)
+import Control.Exception (try)
 import Control.Monad (forM)
-import Data.Char (toLower)
+import Data.Char (isAscii, toLower)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (isPrefixOf, isSuffixOf, sortOn)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -24,7 +29,8 @@ import System.Directory
     doesFileExist,
     listDirectory,
   )
-import System.FilePath (makeRelative, normalise, splitDirectories, takeFileName, (<.>), (</>))
+import System.FilePath (makeRelative, normalise, splitDirectories, takeDirectory, takeFileName, (<.>), (</>))
+import System.IO.Error (isDoesNotExistError)
 
 -- | Return only the paths that exist on disk, normalised.
 existingPaths :: [FilePath] -> IO [FilePath]
@@ -105,24 +111,68 @@ chooseBestCabalFile extractedRoot files =
         "benchmarks"
       ]
 
--- | Resolve module names to existing source files for a 'BuildInfo'.
+-- | Resolve module names to source files for a 'BuildInfo'. The result
+-- gives each module, and its file if one exists.
 --
 -- Each module uses the first file that exists in @hs-source-dirs@ order.
-moduleFilesForBuildInfo :: FilePath -> BuildInfo -> [Text] -> IO [FilePath]
+moduleFilesForBuildInfo :: FilePath -> BuildInfo -> [Text] -> IO [(Text, Maybe FilePath)]
 moduleFilesForBuildInfo packageRoot build modules = do
   let dirs = sourceDirs packageRoot build
-  fmap catMaybes (mapM (firstExistingModule dirs) modules)
+  listings <- newIORef Map.empty
+  mapM (\modu -> (,) modu <$> firstExistingModule listings dirs modu) modules
 
 -- | The file a module is found as. Like Cabal, the search covers the
 -- suffixes of the preprocessors after the plain Haskell ones, so a module
 -- that ships both @Foo.hs@ and @Foo.hsc@ takes the plain file.
-firstExistingModule :: [FilePath] -> Text -> IO (Maybe FilePath)
-firstExistingModule dirs modu =
-  firstExisting
-    [ dir </> moduleNameFilePath modu <.> ext
-    | dir <- dirs,
-      ext <- ["hs", "lhs"] <> preprocessorExtensions <> [cppSourceExtension]
-    ]
+--
+-- A package with many source directories has each module in only one of
+-- them. Thus the search reads each directory one time, and it tries the
+-- suffixes only in a directory that can have the module.
+firstExistingModule :: IORef (Map FilePath DirectoryStems) -> [FilePath] -> Text -> IO (Maybe FilePath)
+firstExistingModule listings dirs modu = go dirs
+  where
+    relative = moduleNameFilePath modu
+    go [] = pure Nothing
+    go (dir : rest) = do
+      let stem = dir </> relative
+      stems <- directoryStems listings (takeDirectory stem)
+      found <-
+        if mayHaveStem stems (takeFileName stem)
+          then firstExisting [stem <.> ext | ext <- ["hs", "lhs"] <> preprocessorExtensions <> [cppSourceExtension]]
+          else pure Nothing
+      maybe (go rest) (pure . Just) found
+
+-- | The names of the entries of a directory without their suffixes, in
+-- lower case. The value is nothing when the directory exists but its
+-- entries are not known.
+type DirectoryStems = Maybe (Set String)
+
+-- | Read the entries of a directory, or get them from an earlier read. A
+-- directory that does not exist has no entries.
+directoryStems :: IORef (Map FilePath DirectoryStems) -> FilePath -> IO DirectoryStems
+directoryStems listings directory = do
+  known <- Map.lookup directory <$> readIORef listings
+  case known of
+    Just stems -> pure stems
+    Nothing -> do
+      entries <- try (listDirectory directory)
+      let stems = case entries of
+            Right names -> Just (Set.fromList (map (map toLower . takeWhile (/= '.')) names))
+            Left failure
+              | isDoesNotExistError failure -> Just Set.empty
+              | otherwise -> Nothing
+      modifyIORef' listings (Map.insert directory stems)
+      pure stems
+
+-- | Whether a directory can have a file with this name and some suffix. A
+-- file system can ignore the case of a name, or give a name with
+-- non-ASCII characters in a different normal form. Thus this function
+-- ignores the case, and it does not refuse a name that is not ASCII.
+mayHaveStem :: DirectoryStems -> String -> Bool
+mayHaveStem stems name =
+  case stems of
+    Just known | all isAscii name -> Set.member (map toLower name) known
+    _ -> True
 
 firstExisting :: [FilePath] -> IO (Maybe FilePath)
 firstExisting [] = pure Nothing

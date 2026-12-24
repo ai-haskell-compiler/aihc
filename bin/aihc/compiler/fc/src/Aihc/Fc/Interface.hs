@@ -25,6 +25,8 @@
 --   an @INLINE@ value is in GHC.
 -- * 'startInterfaceSearch' and 'extendInterfaceSearch' find the
 --   interfaces that a unit must read.
+-- * 'interfaceReach' gives what the unit can use of them, and
+--   'restrictInterface' removes all the rest from each interface, so that the objects of the unit do not depend on it.
 -- * 'graftIndexed' and 'graftMore' add the values and rules that a
 --   program reaches. Each declaration keeps its visibility.
 -- * 'stripInterfaces' removes them again, after the passes.
@@ -50,6 +52,12 @@ module Aihc.Fc.Interface
     InterfaceSearch,
     startInterfaceSearch,
     extendInterfaceSearch,
+    InterfaceReach (..),
+    interfaceReach,
+    restrictInterface,
+    InterfacePart (..),
+    interfaceParts,
+    interfaceFactNames,
     InterfaceIndex,
     interfaceIndex,
     indexOffers,
@@ -61,25 +69,27 @@ module Aihc.Fc.Interface
 where
 
 import Aihc.Fc.Demand (Signature (..), isStrict, topLevelSignatures)
-import Aihc.Fc.Imports (declTopReferences, exprReferences, restrictProgram, restrictProgramWith)
+import Aihc.Fc.Imports (declReferencesWithEquality, declTopReferences, emptyImports, exprReferences, equationNames, importedNames, pruneImports, reachedNames, restrictImports, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
-import Aihc.Fc.Offers (Offers, unitOffers)
+import Aihc.Fc.Offers (Offers, isDictionaryApplication, unitOffers)
 import Aihc.Fc.Rules (ruleHeadName)
 import Aihc.Fc.Simplify (isDictionaryType, isDictionaryValueBody, isInlinable, isTrivial)
 import Aihc.Fc.Size (exprSize)
 import Aihc.Fc.Syntax
-import Aihc.Fc.TypeOf (TypeEnv (..), typeEnvFromProgram)
+import Aihc.Fc.TypeOf (TypeEnv (..), exprType, typeEnvFromProgram, typeEnvFromPrograms)
 import Aihc.Fc.Views (exprValueNames)
+import Aihc.Fc.Wired (passTypeNames)
 import Aihc.Resolve (PackageId)
 import Data.IntSet qualified as IntSet
-import Data.List (sortOn)
+import Data.List (partition, sortOn)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
+import Data.Text qualified as T
 
 -- | What a module offers. Every limit is on the module itself: an
 -- interface is the same whatever reads it.
@@ -257,10 +267,32 @@ requestsCopy declaration =
 -- value as a root, and the object of the module defines its symbol.
 exposeInterfaceHelpers :: PackageId -> InterfacePolicy -> Program -> Program
 exposeInterfaceHelpers primPackage policy program =
-  program {programDecls = map expose (programDecls program)}
+  program {programDecls = concatMap expose (programDecls program)}
   where
-    env = typeEnvFromProgram primPackage program
-    values = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- programDecls program]
+    env = typeEnvFromProgram primPackage split
+    -- Each value takes its messages out of its body. Only a value that a
+    -- consumer copies keeps this form. See 'nameMessages'.
+    named =
+      let env0 = typeEnvFromProgram primPackage program
+       in Map.fromList
+            [ (valName declaration, result)
+            | DeclVal declaration <- programDecls program,
+              copiesValue Set.empty declaration,
+              let result = nameMessages env0 declaration,
+              not (null (snd result))
+            ]
+    split =
+      program
+        { programDecls =
+            [ decl'
+            | decl <- programDecls program,
+              decl' <- case decl of
+                DeclVal declaration
+                  | Just (declaration', messages) <- Map.lookup (valName declaration) named -> map DeclVal (declaration' : messages)
+                _ -> [decl]
+            ]
+        }
+    values = Map.fromList [(valName declaration, maybe declaration fst (Map.lookup (valName declaration) named)) | DeclVal declaration <- programDecls program]
     privateConstructors = Set.fromList [conName constructor | DeclType declaration <- programDecls program, constructor <- typeCons declaration, conVis constructor == Private]
     bodySize declaration = exprSize env (valBody declaration)
     -- A private constructor does not refuse a copy here: the step makes
@@ -304,25 +336,97 @@ exposeInterfaceHelpers primPackage policy program =
     -- The bodies that a consumer can copy: each value that the interface
     -- offers when it is public, and each private value that such a body
     -- brings.
-    copiedBodies =
-      [ valBody declaration
+    copiedValues =
+      [ declaration
       | declaration <- Map.elems values,
         if valVis declaration == Pub || Set.member (valName declaration) exposed
           then offered declaration
           else Set.member (valName declaration) visited
       ]
     exposedConstructors =
-      Set.intersection privateConstructors (foldMap exprReferences copiedBodies)
+      Set.intersection privateConstructors (foldMap (exprReferences . valBody) copiedValues)
+    copiedNames = Set.fromList (map valName copiedValues)
     expose decl =
       case decl of
-        DeclVal declaration | Set.member (valName declaration) exposed -> DeclVal declaration {valVis = Pub}
+        DeclVal declaration
+          | Set.member name copiedNames,
+            Just (declaration', messages) <- Map.lookup name named ->
+              DeclVal (exposeValue declaration') : map DeclVal messages
+          | otherwise -> [DeclVal (exposeValue declaration)]
+          where
+            name = valName declaration
         DeclType declaration
           | any ((`Set.member` exposedConstructors) . conName) (typeCons declaration) ->
-              DeclType declaration {typeCons = map exposeConstructor (typeCons declaration)}
-        _ -> decl
+              [DeclType declaration {typeCons = map exposeConstructor (typeCons declaration)}]
+        _ -> [decl]
+    exposeValue declaration
+      | Set.member (valName declaration) exposed = declaration {valVis = Pub}
+      | otherwise = declaration
     exposeConstructor constructor
       | Set.member (conName constructor) exposedConstructors = constructor {conVis = Pub}
       | otherwise = constructor
+
+-- | Take the messages of the run-time errors out of the body of a value.
+--
+-- A match that can fail calls a function such as @patError@ with a string
+-- that has the line numbers of the match. In a body that a consumer
+-- copies, a new line above the match would change the interface, and each
+-- consumer would compile again. Thus each such call becomes a public
+-- value of the module, and the body names the value:
+--
+-- > f$fail1 :: forall a. a = \@a -> patError @a "File.hs:(3,1)-(4,9)|function f"#
+--
+-- The interface gives only the name and the type of the value. The number
+-- counts the messages of one body, so a change of another value does not
+-- change the name. The type shows that the value diverges, see
+-- "Aihc.Fc.Diverge".
+nameMessages :: TypeEnv -> ValDecl -> (ValDecl, [ValDecl])
+nameMessages env declaration =
+  (declaration {valBody = body}, reverse messages)
+  where
+    (messages, body) = go [] (valBody declaration)
+    go found expr =
+      case expr of
+        ExApp (ExTyApp callee@(ExVar function) result) message@(ExLit (LitAddr _ _) _)
+          | Just (TyForAll binder (TyFun _ _ _ (TyVar variable))) <- exprType env (ExVar function),
+            variable == binderName binder ->
+              let name = messageName (length found + 1)
+                  value =
+                    ValDecl
+                      { valVis = Pub,
+                        valName = name,
+                        valType = TyForAll binder (TyVar variable),
+                        valBody = ExTyLam binder (ExApp (ExTyApp callee (TyVar variable)) message),
+                        valInline = InlineNever NeverActive
+                      }
+               in (value : found, ExTyApp (ExVar name) result)
+        ExVar {} -> (found, expr)
+        ExLit {} -> (found, expr)
+        ExCoercion {} -> (found, expr)
+        ExApp function argument ->
+          let (found1, function') = go found function
+              (found2, argument') = go found1 argument
+           in (found2, ExApp function' argument')
+        ExTyApp function ty -> (`ExTyApp` ty) <$> go found function
+        ExLam binder inner -> ExLam binder <$> go found inner
+        ExTyLam binder inner -> ExTyLam binder <$> go found inner
+        ExLet bind inner ->
+          let (found1, bind') = goBind found bind
+           in ExLet bind' <$> go found1 inner
+        ExRec binds inner ->
+          let (found1, binds') = List.mapAccumL goBind found binds
+           in ExRec binds' <$> go found1 inner
+        ExCase scrutinee binder alternatives ->
+          let (found1, scrutinee') = go found scrutinee
+           in ExCase scrutinee' binder <$> List.mapAccumL goAlternative found1 alternatives
+        ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> go found scrutinee
+        ExCast inner coercion -> (`ExCast` coercion) <$> go found inner
+        ExForeignCall call types arguments -> ExForeignCall call types <$> List.mapAccumL go found arguments
+    goBind found bind = (\rhs -> bind {bindRhs = rhs}) <$> go found (bindRhs bind)
+    goAlternative found alternative = (\rhs -> alternative {altRhs = rhs}) <$> go found (altRhs alternative)
+    messageName number =
+      let name = valName declaration
+       in name {nameText = nameText name <> "$fail" <> T.pack (show number)}
 
 -- | Whether a value is a dictionary constructor application.
 --
@@ -437,7 +541,10 @@ data InterfaceSearch = InterfaceSearch
     -- | The values that were pending. Each one is a head.
     searchPending :: !(Set Name),
     -- | The values that came in.
-    searchWalked :: !(Set Name)
+    searchWalked :: !(Set Name),
+    -- | The types and the constructors that the program of the unit
+    -- imports.
+    searchImported :: !(Set Name)
   }
 
 -- | Start the search from the program of a unit. The result also has the
@@ -453,7 +560,8 @@ startInterfaceSearch program =
           searchOffers = Map.empty,
           searchRules = Map.empty,
           searchPending = Set.empty,
-          searchWalked = Set.empty
+          searchWalked = Set.empty,
+          searchImported = Map.keysSet (importHeaders (programImports program)) <> Map.keysSet (importSynonyms (programImports program))
         }
 
 -- | Add interfaces to the search, in the order that they come in. The
@@ -510,6 +618,121 @@ searchWalk name state@(search, references) =
             (search {searchWalked = Set.insert name (searchWalked search)}, references <> foldMap (declTopReferences . DeclVal) declarations)
     _ -> state
 
+-- | What a unit can use of the interfaces that it read.
+data InterfaceReach = InterfaceReach
+  { -- | The top-level values that the search reached.
+    reachValues :: !(Set Name),
+    -- | The names that a type, a body or a rule of the unit can lead to:
+    -- the reached values, and the types, the constructors and the axioms.
+    reachNames :: !(Set Name)
+  }
+
+-- | The reach of the search in the interfaces that the unit read, in
+-- their order.
+--
+-- The program of the unit names a reached value, or a body or a rule that
+-- a graft can give names it. A rule that comes into the program stays
+-- there, and it names the values of its left-hand side. Thus the values
+-- of the left-hand side of each rule that can come in are also reached.
+-- The search itself does not follow them: no unit reads an interface only
+-- for them.
+--
+-- The passes also ask for the facts of types and constructors. These
+-- start from the imports of the program and from the bodies and the rules
+-- that can come in, and from 'passTypeNames'. One interface can name a type family while only a
+-- different interface has an equation of it, so the names come from all
+-- the interfaces together.
+interfaceReach :: PackageId -> [Program] -> InterfaceSearch -> InterfaceReach
+interfaceReach primPackage interfaces search0 = InterfaceReach values names
+  where
+    values = Set.filter isTop (valuesOf search0)
+    valuesOf search
+      | Set.isSubsetOf ruleValues reached = reached
+      | otherwise = valuesOf (fst (searchPush ruleValues (search, Set.empty)))
+      where
+        reached = searchPending search
+        ruleValues = foldMap (foldMap (exprValueNames . ruleLhs)) (Map.restrictKeys (searchRules search) reached)
+    isTop name =
+      case nameOrigin name of
+        OriginTop {} -> True
+        OriginLocal {} -> False
+    names = reachedNames env (Set.unions [values, searchImported search0, declarationNames, Set.fromList (passTypeNames primPackage)])
+    declarationNames = foldMap (declReferencesWithEquality env) [decl | interface <- interfaces, decl <- programDecls interface, inReach values decl]
+    -- A later program replaces the facts of an earlier one, and the first
+    -- interface must give the facts of a name.
+    env = typeEnvFromPrograms primPackage (reverse interfaces)
+
+-- | Whether the unit reached a declaration of an interface: an offered
+-- value, or a value of the left-hand side of a rule. A rule can fire only
+-- when the unit reached its head, but the inliner also asks for the rules
+-- that name a value.
+inReach :: Set Name -> Decl -> Bool
+inReach values decl = maybe True (any (`Set.member` values)) (declTriggers decl)
+
+-- | The values that bring a declaration of an interface into the part of
+-- a unit. A declaration without such values is always in the part.
+declTriggers :: Decl -> Maybe [Name]
+declTriggers decl =
+  case decl of
+    DeclVal declaration -> Just [valName declaration]
+    DeclRule rule -> Just (Set.toList (exprValueNames (ruleLhs rule)))
+    _ -> Nothing
+
+-- | The part of an interface that a unit can use: the declarations and
+-- the facts of the names in its reach.
+--
+-- A unit reads only this part of each interface. Thus its objects depend
+-- on this part alone, and a change to another part of the interface does
+-- not change them. The digests of 'interfaceParts' cover this part.
+restrictInterface :: InterfaceReach -> Program -> Program
+restrictInterface reach program =
+  program
+    { programDecls = kept,
+      programImports = restrictImports (reachNames reach) (withValueTypes dropped (programImports program))
+    }
+  where
+    (kept, dropped) = partition (inReach (reachValues reach)) (programDecls program)
+
+-- | Add the types of the values that an interface offers to its imports.
+-- A body can name a value whose own declaration is not in the part.
+withValueTypes :: [Decl] -> Imports -> Imports
+withValueTypes decls imports =
+  imports {importHeaders = Map.union (Map.fromList [(valName declaration, valType declaration) | DeclVal declaration <- decls]) (importHeaders imports)}
+
+-- | The names for which an interface has facts: its imports, and the types
+-- of the values that it offers.
+interfaceFactNames :: Program -> Set Name
+interfaceFactNames program = importedNames (withValueTypes (programDecls program) (programImports program))
+
+-- | One part of an interface, for a digest.
+data InterfacePart = InterfacePart
+  { -- | The part is in the restricted interface only when one of these
+    -- names is in the reach, or always when there is no list. See
+    -- 'restrictInterface'.
+    partTriggers :: !(Maybe [Name]),
+    -- | Whether the part holds the facts of its one trigger. Each
+    -- interface whose bodies name the trigger has such a part.
+    partIsFact :: !Bool,
+    -- | A program with one declaration, or with the facts of one name.
+    partProgram :: Program
+  }
+
+-- | The parts of an interface: the declarations in their order, and then
+-- the facts of each name.
+--
+-- An axiom is a part of its own. A name of the left side of a nominal
+-- equation brings the equation into the reach, see 'reachedNames'. Thus a
+-- new equation of a reached family is a new part for the unit, although
+-- the unit never saw the name of the equation.
+interfaceParts :: Program -> [InterfacePart]
+interfaceParts program =
+  [InterfacePart (declTriggers decl) False (Program emptyImports [decl] Map.empty) | decl <- programDecls program]
+    <> [factsPart (name : equationNames axiom) False name | (name, axiom) <- Map.toAscList (importAxioms imports)]
+    <> [factsPart [name] True name | name <- Set.toAscList (importedNames imports), Map.notMember name (importAxioms imports)]
+  where
+    imports = withValueTypes (programDecls program) (programImports program)
+    factsPart triggers isFact name = InterfacePart (Just triggers) isFact (Program (restrictImports (Set.singleton name) imports) [] Map.empty)
+
 -- | The interfaces that a unit reads, in a form that each module of the
 -- unit can search. A unit builds this index one time. Each graft then
 -- does work for the values that its module reaches, and not for the full
@@ -549,7 +772,7 @@ data Offer = Offer
 
 data IndexedRule = IndexedRule
   { ruleSource :: !Int,
-    -- | The values that the right-hand side names.
+    -- | The values that the rule brings. See 'ruleStartNames'.
     ruleNames :: Set Name
   }
 
@@ -559,7 +782,7 @@ interfaceIndex primPackage interfaces =
   InterfaceIndex
     { indexInterfaces = [IndexedInterface number interface (typeEnvFromProgram primPackage interface) | (number, interface) <- numbered],
       indexOffered = offeredValues,
-      indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (exprValueNames (ruleRhs rule))]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
+      indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (ruleStartNames offeredValues rule)]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
       indexStrictParameters = Map.unions [importStrictParameters (programImports interface) | interface <- interfaces],
       indexOffers = unitOffers primPackage interfaces (Map.map (\found -> (offerDecl found, offerNames found)) offeredValues)
     }
@@ -643,17 +866,15 @@ graftWith index limit earlier program =
       | Set.member name own = Nothing
       | otherwise = Map.lookup name (indexOffered index)
     exported name = maybe False ((== Pub) . valVis . offerDecl) (offered name)
-    reached =
-      Set.toList
-        ( foldMap
-            declValueNames
-            [ decl
-            | decl <- programDecls program,
-              case decl of
-                DeclVal declaration -> Set.notMember (valName declaration) fromInterfaces
-                _ -> True
-            ]
-        )
+    reached = Set.toList (foldMap startNames (programDecls program))
+    -- The rules of the program are the rules of the module and the rules
+    -- of the earlier grafts. Only the head of a rule and its start names
+    -- start a graft, see 'ruleStartNames'.
+    startNames decl =
+      case decl of
+        DeclVal declaration | Set.member (valName declaration) fromInterfaces -> Set.empty
+        DeclRule rule -> foldMap Set.singleton (ruleHeadName rule) <> ruleStartNames (indexOffered index) rule
+        _ -> declValueNames decl
     -- The values that come in, and the heads that a rule may have. A head
     -- is a name the program itself uses, a value that came in with an
     -- interface, or a name that the body of such a value uses. An example
@@ -789,9 +1010,20 @@ stripImportedValues primPackage removed program =
 
 -- | Remove the given public values, and each private value and each rule
 -- that only they need. See 'stripInterfaces'.
+--
+-- A plan can remove the public values before its last passes. Then the
+-- program has none of them, and no declaration that stays names a
+-- declaration that goes away. Thus no name needs a new import, and only
+-- the prune of the imports is necessary.
 removeValues :: TypeEnv -> Set Name -> Program -> Program
-removeValues env removed program = restrictProgramWith env keep program
+removeValues env removed program
+  | any isRemoved (programDecls program) = restrictProgramWith env keep program
+  | otherwise = pruneImports program {programDecls = filter keep (programDecls program)}
   where
+    isRemoved decl =
+      case decl of
+        DeclVal declaration -> Set.member (valName declaration) removed
+        _ -> False
     values = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- programDecls program, Set.notMember (valName declaration) removed]
     -- The values that the module must keep: its public values, the values
     -- a kept rule names, and the private values that those reach.
@@ -812,6 +1044,23 @@ removeValues env removed program = restrictProgramWith env keep program
         DeclVal declaration -> Set.member (valName declaration) reachable
         DeclRule rule -> keepsRule rule
         _ -> True
+
+-- | The values that a rule brings into a graft, other than its head.
+--
+-- The rewrite makes calls of the values that the right-hand side names.
+-- Most values of the left-hand side do not come in, because a match only
+-- compares their names. With all of them, a call of 'length' of @text@
+-- would bring the bodies of @intersperse@ and @replicate@ into each
+-- module.
+--
+-- The inliner puts the body of a constructor wrapper and of a dictionary
+-- application at each use, also in a rule. Without the body, the
+-- left-hand side keeps the name of the value. Then it does not match a
+-- call that has the body. Thus these values come in.
+ruleStartNames :: Map.Map Name Offer -> RuleDecl -> Set Name
+ruleStartNames offers rule = exprValueNames (ruleRhs rule) <> Set.filter expanded (exprValueNames (ruleLhs rule))
+  where
+    expanded name = isConstructorWrapperName name || maybe False (isDictionaryApplication . offerDecl) (Map.lookup name offers)
 
 -- | The value names that a declaration names.
 declValueNames :: Decl -> Set Name
