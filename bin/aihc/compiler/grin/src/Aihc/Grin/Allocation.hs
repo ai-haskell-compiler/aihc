@@ -46,6 +46,9 @@ placeGrinAllocations program0 =
 -- time at most.
 data Placed = Placed
   { placedFree :: Set GrinVar,
+    -- | Whether the expression has a case that a move can reach. A move
+    -- ends in a case, so it does not go into an expression without one.
+    placedHasCase :: !Bool,
     placedShape :: !PlacedShape
   }
 
@@ -62,12 +65,14 @@ placedBind :: [GrinVar] -> Placed -> Placed -> Placed
 placedBind vars value body =
   Placed
     (placedFree value <> (placedFree body `Set.difference` Set.fromList vars))
+    (placedHasCase value || placedHasCase body)
     (PlacedBind vars value body)
 
 placedCase :: GrinValue -> GrinVar -> [(GrinAlt, Placed)] -> Placed
 placedCase value binder alternatives =
   Placed
     (freeValueVars value <> foldMap alternativeFree alternatives)
+    True
     (PlacedCase value binder alternatives)
   where
     alternativeFree (alternative, rhs) =
@@ -77,10 +82,11 @@ placedStoreRec :: [(GrinVar, GrinNode)] -> Placed -> Placed
 placedStoreRec bindings body =
   Placed
     ((foldMap (freeNodeVars . snd) bindings <> placedFree body) `Set.difference` Set.fromList (map fst bindings))
+    False
     (PlacedStoreRec bindings body)
 
 placedOther :: GrinExpr -> Placed
-placedOther expression = Placed (freeExprVars expression) (PlacedOther expression)
+placedOther expression = Placed (freeExprVars expression) False (PlacedOther expression)
 
 fromPlaced :: Placed -> GrinExpr
 fromPlaced placed =
@@ -119,6 +125,7 @@ move pointer node = go
       | otherwise = fromMaybe (wrap body) (go body)
     go expression =
       case placedShape expression of
+        _ | not (placedHasCase expression) -> Nothing
         PlacedBind vars value body
           | safe vars,
             not (uses value) ->
@@ -142,6 +149,7 @@ move pointer node = go
     avoids expression = not (uses expression) || avoidsUsed expression
     avoidsUsed expression =
       case placedShape expression of
+        _ | not (placedHasCase expression) -> False
         PlacedBind vars value body
           | safe vars,
             not (uses value) ->
