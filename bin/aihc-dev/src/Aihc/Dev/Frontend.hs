@@ -259,6 +259,7 @@ runFrontend options = do
             compileInfoTableMap = False,
             compileNoCode = True,
             compileFlatRoot = Nothing,
+            compileFlatHidden = False,
             compileOptimization = defaultOptimizationLevel,
             compileTarget = target,
             compileCodeModel = Wasm.Static,

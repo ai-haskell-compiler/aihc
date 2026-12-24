@@ -11,7 +11,7 @@ import Aihc.Parser.Syntax
 import Aihc.Resolve (mkModuleSource)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType, nameOccurrence)
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, typeResultFromTree)
-import Aihc.Th.Flatten (FlatScope (..), flattenModule)
+import Aihc.Th.Flatten (FlatScope (..), flattenModule, hiddenNameLine, hiddenNames, parseHiddenNameLine)
 import Aihc.Th.Request (Request (..), RequestName (..), reportedFailure, requestFromTree)
 import Aihc.Th.Run (SpliceEnvironment (..), runSpliceClosure)
 import Aihc.Th.Splices (Splice (..), SpliceRequest (..), SpliceResult (..), moduleSplices, replaceModuleSplices, spliceModuleText)
@@ -62,7 +62,8 @@ tests =
       testCase "gives the message of a splice that fails after a request" failedSpliceTest,
       testCase "writes the splice module" spliceModuleTest,
       testCase "writes the result of a splice as plain Haskell" flattenTest,
-      testCase "names a splice name that no module exports" flattenProblemTest
+      testCase "names a splice name that no module exports" flattenProblemTest,
+      testCase "writes a splice name that no module exports" flattenHiddenTest
     ]
 
 -- | The message that the guest sent for @appE (varE (mkName "negate"))
@@ -1121,7 +1122,8 @@ flatScope =
           "Int" -> ["Prelude", "GHC.Types"]
           "g" -> ["Dep"]
           _ -> [],
-      flatImplicitPrelude = True
+      flatImplicitPrelude = True,
+      flatAllowHidden = False
     }
 
 -- | A module with a declaration @x_1@, the result of a typed splice, and
@@ -1181,6 +1183,18 @@ flattenTest = do
         "module M where import Prelude import qualified Dep as Flat.Dep import qualified Prelude as Flat.Prelude x_1 = () y = (r) f :: Flat.Prelude.Int -> Flat.Prelude.Int f x_2 = Flat.Dep.g x_2"
     )
     (render <$> flattenModule flatScope modu)
+
+-- | With 'flatAllowHidden', a name that no module exports comes from the
+-- module that defines it. The line of the name gives the same name again.
+-- The program aihc-dev reads this line.
+flattenHiddenTest :: IO ()
+flattenHiddenTest = do
+  modu <- flatInput "hidden"
+  let scope = flatScope {flatAllowHidden = True}
+      hidden = hiddenNames scope modu
+  assertEqual "the lines of the hidden names" ["hidden-name: term dep-1.0 Dep.Internal hidden"] (map hiddenNameLine hidden)
+  assertEqual "the names of the lines" (map Just hidden) (map (parseHiddenNameLine . ("-- " <>) . hiddenNameLine) hidden)
+  assertBool "the flat module imports the module of the name" (either (const False) (("import qualified Dep.Internal as Flat.Dep.Internal" `T.isInfixOf`) . render) (flattenModule scope modu))
 
 flattenProblemTest :: IO ()
 flattenProblemTest = do

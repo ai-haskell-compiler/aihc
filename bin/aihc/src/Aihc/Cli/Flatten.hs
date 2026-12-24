@@ -46,7 +46,7 @@ flattenWith reporter adjust options = do
   -- of the dependencies, so the build makes code.
   let install = (flattenInstall options) {installReinstall = True}
   plan <- planInstall reporter install
-  void (installPlanned reporter install (\config -> (adjust config) {compileFlatRoot = Just output}) plan)
+  void (installPlanned reporter install (\config -> (adjust config) {compileFlatRoot = Just output, compileFlatHidden = flattenAllowHidden options}) plan)
   copyPackageFiles (planSourcePath plan) output
   pure output
 

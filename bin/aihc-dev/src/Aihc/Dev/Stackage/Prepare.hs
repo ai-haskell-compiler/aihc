@@ -60,7 +60,10 @@ import Aihc.PackagePlan
   )
 import Aihc.PackagePlan.Diagnostic (isCppWarning, renderHumanDiagnostic)
 import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, parseInterfaceFile)
-import Aihc.Parser.Syntax (Extension (..))
+import Aihc.Parser.Token qualified as Token
+import Aihc.Parser.Syntax (Extension (..), sourceSpanEndOffset)
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
+import Aihc.Th.Flatten (parseHiddenNameLine)
 import Aihc.Th.Quote (moduleHasQuote)
 import Aihc.Th.Splices (moduleHasTypedSplice, moduleSplices)
 import Control.Concurrent.Async (forConcurrently)
@@ -69,26 +72,27 @@ import Control.DeepSeq (force)
 import Control.Exception (SomeAsyncException, SomeException, bracket_, displayException, evaluate, fromException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, void, when)
 import Data.ByteString qualified as BS
-import Data.Char (isUpper)
+import Data.Char (isAlpha, isUpper)
 import Data.Either (lefts, rights)
-import Data.List (nub, sortOn)
+import Data.List (isInfixOf, nub, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Ord (Down (..))
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import GHC.Conc (getNumCapabilities)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, removeDirectoryRecursive, removeFile, renameDirectory)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile, renameDirectory)
 import System.Environment (setEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath (dropExtension, replaceExtension, splitDirectories, takeDirectory, takeFileName, (</>))
+import System.FilePath (dropExtension, replaceExtension, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (IOMode (WriteMode), hFlush, stdout, withFile)
 import System.Posix.Signals (sigKILL, signalProcessGroup)
-import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid, proc, waitForProcess)
+import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid, proc, readProcessWithExitCode, waitForProcess)
 import System.Timeout (timeout)
 
 data PrepareOptions = PrepareOptions
@@ -211,8 +215,16 @@ prepareCorpus options paths snapshot = do
       -- order, thus the sets of the dependencies are complete.
       closures = foldl' (\below package -> Map.insert (plannedPackageName package) (Set.unions [Set.insert dependency (Map.findWithDefault Set.empty dependency below) | dependency <- plannedPackageDependencies package]) below) Map.empty planned
       quoteLibrary = mkPackageName "aihc-internal"
-      write package = do
+      -- The names that the flat modules of the packages use and that no
+      -- module exports. See 'exposeNames'.
+      readHidden = Map.fromList <$> inParallel (2 * capabilities) planned (\package -> (,) (plannedPackageName package) <$> hiddenNamesOf (stateFlat paths </> T.unpack (identityOf (plannedPackageName package))))
+      write hidden package = do
         let name = plannedPackageName package
+            -- The packages of the hidden names of this package. The code of
+            -- a splice comes from the packages below, thus these packages
+            -- are also below.
+            hiddenDependencies = Set.toAscList (Set.map hiddenPackage (Map.findWithDefault Set.empty name hidden) `Set.intersection` closure Set.\\ Set.fromList dependencies)
+            hiddenHere = Map.fromListWith Set.union [(globalNameModule global, Set.singleton global) | names <- Map.elems hidden, global <- Set.toList names, hiddenPackage global == name]
             identity = identityOf name
             closure = Map.findWithDefault Set.empty name closures
             dependencies = plannedPackageDependencies package
@@ -220,7 +232,7 @@ prepareCorpus options paths snapshot = do
               CorpusPackage
                 { corpusName = T.pack (unPackageName name),
                   corpusVersion = versionOf name,
-                  corpusDependencies = map (T.pack . unPackageName) dependencies,
+                  corpusDependencies = map (T.pack . unPackageName) (dependencies <> hiddenDependencies),
                   corpusAbsent = map (T.pack . unPackageName) (plannedPackageAbsent package),
                   corpusQuoteLibraryBelow = quoteLibrary `Set.member` closure && quoteLibrary `notElem` dependencies,
                   corpusExposed = [],
@@ -236,14 +248,14 @@ prepareCorpus options paths snapshot = do
           (Right source, Right exposure) -> do
             includes <- filterM doesDirectoryExist (nub (concat [sourceIncludeDirs below | dependency <- dependencies <> Set.toList (closure Set.\\ Set.fromList dependencies), Just (Right below) <- [Map.lookup dependency sources]]))
             let versions = dependencyVersionsFromManifests [(T.pack (unPackageName dependency), versionOf dependency) | dependency <- dependencies]
-                stamp = T.pack (show (corpusFormat, plannedPackageFlags package, plannedPackageSubLibraries package, map identityOf dependencies, sourceRoot source))
-                complete = blank {corpusExposed = exposureModules exposure, corpusReexports = exposureReexports exposure, corpusAliases = exposureAliases exposure}
-            result <- attempt (preparePackage (prepareRetry options) config paths (name `Set.member` coreNames) stamp versions includes source identity)
+                stamp = T.pack (show (corpusFormat, plannedPackageFlags package, plannedPackageSubLibraries package, map identityOf dependencies, sourceRoot source) <> concat [show (Map.toList hiddenHere) | not (Map.null hiddenHere)])
+                complete = blank {corpusExposed = nub (exposureModules exposure <> Map.keys hiddenHere), corpusReexports = exposureReexports exposure, corpusAliases = exposureAliases exposure}
+            result <- attempt (preparePackage (prepareRetry options) config paths (name `Set.member` coreNames) stamp hiddenHere versions includes source identity)
             pure $ case result of
               Left problem -> broken problem
               Right (modules, problems) -> complete {corpusModules = modules, corpusProblems = problems}
   progress ("Preprocess " <> show (length planned) <> " packages")
-  prepared <- inParallel (2 * capabilities) planned write
+  prepared <- readHidden >>= inParallel (2 * capabilities) planned . write
   let writeIndex packages = writeText (stateIndex paths) (T.concat (map renderCorpusPackage (filter hasContent packages)))
       hasContent package = not (null (corpusModules package) && null (corpusProblems package) && null (corpusExposed package))
   writeIndex prepared
@@ -261,13 +273,17 @@ prepareCorpus options paths snapshot = do
         -- packages with the most modules above them come first.
         modulesAbove name = sum [length (corpusModules above) | (plan, above) <- zip planned prepared, name `Set.member` Map.findWithDefault Set.empty (plannedPackageName plan) closures]
         pending = sortOn (Down . modulesAbove . plannedPackageName . fst) [(plan, package) | (plan, package) <- zip planned prepared, any corpusModuleSplices (corpusModules package), plannedPackageName plan `Set.notMember` coreNames]
+    -- An older compiler does not have this option.
+    (_, help, _) <- readProcessWithExitCode (prepareCompiler options) ["flatten", "--help"] ""
+    let hidden = "--allow-hidden-names" `isInfixOf` help
+    unless hidden $ progress "  The compiler has no option --allow-hidden-names. The packages whose splices use a hidden name are not flat."
     progress ("Flatten " <> show (length pending) <> " packages with splices")
-    flattened <- forM (zip [1 :: Int ..] pending) $ \(index, (plan, package)) -> do
-      written <- flattenPackage options paths (constraintsFor (plannedPackageName plan)) (T.unpack (corpusIdentity package))
+    forM_ (zip [1 :: Int ..] pending) $ \(index, (plan, package)) -> do
+      written <- flattenPackage options hidden paths (constraintsFor (plannedPackageName plan)) (T.unpack (corpusIdentity package))
       progress ("  " <> show index <> "/" <> show (length pending) <> " " <> T.unpack (corpusIdentity package) <> ": " <> if written then "flat" else "failed")
-      if written then Just . (,) (plannedPackageName plan) <$> write plan else pure Nothing
-    let replaced = Map.fromList [entry | Just entry <- flattened]
-    writeIndex [Map.findWithDefault package (plannedPackageName plan) replaced | (plan, package) <- zip planned prepared]
+    -- A flat package changes its own text. Its hidden names change the text
+    -- of the packages below it.
+    readHidden >>= inParallel (2 * capabilities) planned . write >>= writeIndex
 
 -- | The format of the prepared text. A change of the format prepares each
 -- package again.
@@ -333,8 +349,8 @@ packageExposure identity source dependencies =
 -- | Write the text of the modules of a package. A package that did not
 -- change keeps its text. The sources of a core library can change, thus the
 -- preparation always writes them again.
-preparePackage :: Bool -> ModuleCompileConfig -> StatePaths -> Bool -> Text -> DependencyVersions -> [FilePath] -> Source -> Text -> IO ([CorpusModule], [CorpusProblem])
-preparePackage retry config paths isCore stamp versions includes source identity = do
+preparePackage :: Bool -> ModuleCompileConfig -> StatePaths -> Bool -> Text -> Map Text (Set GlobalName) -> DependencyVersions -> [FilePath] -> Source -> Text -> IO ([CorpusModule], [CorpusProblem])
+preparePackage retry config paths isCore stamp hidden versions includes source identity = do
   flat <- doesDirectoryExist flatRoot
   let fullStamp = T.unwords (T.words stamp <> ["flat" | flat]) <> "\n"
   current <- doesFileExist recordPath
@@ -396,8 +412,9 @@ preparePackage retry config paths isCore stamp versions includes source identity
                   }
             else pure parsed
         let textPath = textRoot </> show index <> ".hs"
-            bytes = TE.encodeUtf8 (parsedFileSource final)
             extensions = parsedFileExtensions final
+            finalText = maybe id (exposeNames extensions . Set.toAscList) (parsedFileModuleName final >>= (`Map.lookup` hidden)) (parsedFileSource final)
+            bytes = TE.encodeUtf8 finalText
         BS.writeFile textPath bytes
         boot <- bootFileInfo root file
         bootText <- forM boot $ \bootFile -> do
@@ -413,7 +430,7 @@ preparePackage retry config paths isCore stamp versions includes source identity
               corpusModuleText = textPath,
               corpusModuleBoot = bootText,
               corpusModuleBytes = BS.length bytes,
-              corpusModuleTokens = countSourceTokens extensions (parsedFileSource final),
+              corpusModuleTokens = countSourceTokens extensions finalText,
               corpusModuleExtensions = extensions,
               corpusModuleSplices = splices && not expanded,
               corpusModuleQuotes = hasQuotes final
@@ -431,6 +448,54 @@ preparePackage retry config paths isCore stamp versions includes source identity
     hasSplices parsed = any (`elem` parsedFileExtensions parsed) [TemplateHaskell, QuasiQuotes] && not (null (moduleSplices (parsedFileModule parsed)))
     hasQuotes parsed = any (`elem` parsedFileExtensions parsed) [TemplateHaskell, TemplateHaskellQuotes] && (moduleHasQuote (parsedFileModule parsed) || moduleHasTypedSplice (parsedFileModule parsed))
 
+-- | The hidden names of the flat modules of a package.
+hiddenNamesOf :: FilePath -> IO (Set GlobalName)
+hiddenNamesOf root = do
+  exists <- doesDirectoryExist root
+  if exists then Set.fromList <$> walk root else pure Set.empty
+  where
+    walk directory = do
+      entries <- listDirectory directory
+      fmap concat . forM entries $ \entry -> do
+        let path = directory </> entry
+        isDirectory <- doesDirectoryExist path
+        if
+          | isDirectory -> walk path
+          | takeExtension path == ".hs" ->
+              mapMaybe parseHiddenNameLine . takeWhile ("-- " `T.isPrefixOf`) . T.lines <$> readText path
+          | otherwise -> pure []
+
+-- | The package of a hidden name.
+hiddenPackage :: GlobalName -> PackageName
+hiddenPackage = mkPackageName . T.unpack . T.dropEnd 1 . fst . T.breakOnEnd "-" . packageIdText . globalNamePackage
+
+-- | Export more names of a module. The result of a splice can use a name
+-- that its module does not export, and a source text can do that only
+-- through an export. A module with no export list exports all its names.
+--
+-- The names come before the other exports, on the line of the first
+-- parenthesis. Thus the lines of the module keep their numbers.
+exposeNames :: [Extension] -> [GlobalName] -> Text -> Text
+exposeNames extensions names text =
+  case dropWhile ((/= Token.TkKeywordModule) . Token.lexTokenKind) (Token.lexModuleTokensWithExtensions extensions text) of
+    _ : header
+      | open : _ <- dropWhile ((`notElem` [Token.TkSpecialLParen, Token.TkKeywordWhere]) . Token.lexTokenKind) header,
+        Token.lexTokenKind open == Token.TkSpecialLParen ->
+          let (before, after) = BS.splitAt (sourceSpanEndOffset (Token.lexTokenSpan open)) (TE.encodeUtf8 text)
+           in TE.decodeUtf8Lenient (before <> TE.encodeUtf8 (T.concat (map ((<> ", ") . item) names)) <> after)
+    _ -> text
+  where
+    item global
+      | globalNameNamespace global == ResolutionNamespaceType = if operator then "type " <> spelled else spelled
+      -- This form exports a constructor without its type.
+      | isUpper first || first == ':' = "data " <> spelled
+      | otherwise = spelled
+      where
+        name = globalNameText global
+        first = T.head name
+        operator = not (isAlpha first || first == '_')
+        spelled = if operator then "(" <> name <> ")" else name
+
 -- | The name of the module of a source file, from its path: the longest end
 -- of the path whose parts all start with a capital letter.
 moduleNameOfFile :: FilePath -> Text
@@ -439,10 +504,11 @@ moduleNameOfFile path =
   where
     capital part = any isUpper (take 1 part)
 
--- | Run @aihc flatten@ for a package. The result is whether the flat
+-- | Run @aihc flatten@ for a package. The compiler can write the names
+-- that no module exports when the flag is true. The result is whether the flat
 -- package is there. A package that failed before is not tried again.
-flattenPackage :: PrepareOptions -> StatePaths -> [String] -> String -> IO Bool
-flattenPackage options paths constraints identity = do
+flattenPackage :: PrepareOptions -> Bool -> StatePaths -> [String] -> String -> IO Bool
+flattenPackage options hidden paths constraints identity = do
   createDirectoryIfMissing True (takeDirectory logPath)
   done <- doesDirectoryExist output
   failedBefore <- doesFileExist failedPath
@@ -457,7 +523,7 @@ flattenPackage options paths constraints identity = do
           -- Some packages use all the memory. The limit protects the machine.
           (_, _, _, process) <-
             createProcess
-              (proc (prepareCompiler options) (["flatten", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "-o", partialOutput, identity, "--target", renderNativeTarget (prepareTarget options)] <> concat [["--constraint", constraint] | constraint <- constraints] <> ["+RTS", "-M8G", "-RTS"]))
+              (proc (prepareCompiler options) (["flatten", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "-o", partialOutput] <> ["--allow-hidden-names" | hidden] <> [identity, "--target", renderNativeTarget (prepareTarget options)] <> concat [["--constraint", constraint] | constraint <- constraints] <> ["+RTS", "-M8G", "-RTS"]))
                 { -- This directory has no directory with the name of a package.
                   cwd = Just (takeDirectory logPath),
                   std_in = NoStream,

@@ -23,6 +23,9 @@ module Aihc.Th.Flatten
   ( FlatScope (..),
     flattenModule,
     exactNames,
+    hiddenNames,
+    hiddenNameLine,
+    parseHiddenNameLine,
     isBuiltinSyntax,
     renderFlatModule,
     flatImportPrefix,
@@ -32,7 +35,7 @@ where
 import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
-import Aihc.Resolve.Types (GlobalName (..), PackageId (..), decodeExactText)
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
 import Aihc.Th.Quote (moduleHasQuote, quoteImports)
 import Aihc.Th.Walk (gmapQ, gmapT)
 import Control.Monad.Trans.State.Strict (State, execState, get, put)
@@ -61,7 +64,11 @@ data FlatScope = FlatScope
     -- one to import.
     flatExporters :: GlobalName -> [Text],
     -- | True when the module gets the implicit import of the Prelude.
-    flatImplicitPrelude :: !Bool
+    flatImplicitPrelude :: !Bool,
+    -- | Write a name that no module exports. The name then comes from the
+    -- module that defines it, and the flat module compiles only when that
+    -- module exports it. See 'hiddenNames'.
+    flatAllowHidden :: !Bool
   }
 
 -- | The prefix of the alias of each import that the change adds. A source
@@ -146,6 +153,7 @@ qualifierOf scope global
   | globalNamePackage global == flatPackage scope && globalNameModule global == flatModule scope = Right (Just (flatModule scope))
   | otherwise =
       case flatExporters scope global of
+        [] | flatAllowHidden scope -> Right (Just (alias (globalNameModule global)))
         [] ->
           Left
             ( "No module that the module can import exports "
@@ -159,6 +167,36 @@ qualifierOf scope global
         best : _ -> Right (Just (alias best))
   where
     alias home = flatImportPrefix <> "." <> home
+
+-- | The names of a module after its splices that no module exports. The
+-- flat module has these names only when the scope permits them.
+hiddenNames :: FlatScope -> Module -> [GlobalName]
+hiddenNames scope modu =
+  [ global
+  | global <- nub (sort (exactNames (removeTypedSpliceResults modu))),
+    not (isBuiltinSyntax (globalNameText global)),
+    (globalNamePackage global, globalNameModule global) /= (flatPackage scope, flatModule scope),
+    null (flatExporters scope global)
+  ]
+
+-- | The line of the comment at the start of a flat module that gives a
+-- hidden name: its namespace, its package, its module, and the name.
+hiddenNameLine :: GlobalName -> Text
+hiddenNameLine global =
+  T.unwords [hiddenNameMark, if globalNameNamespace global == ResolutionNamespaceType then "type" else "term", packageIdText (globalNamePackage global), globalNameModule global, globalNameText global]
+
+-- | The hidden name that a line of a flat module gives. See
+-- 'hiddenNameLine'.
+parseHiddenNameLine :: Text -> Maybe GlobalName
+parseHiddenNameLine line =
+  case T.words line of
+    ["--", mark, space, package, home, text]
+      | mark == hiddenNameMark ->
+          Just (GlobalName text (PackageId package) home (if space == "type" then ResolutionNamespaceType else ResolutionNamespaceTerm))
+    _ -> Nothing
+
+hiddenNameMark :: Text
+hiddenNameMark = "hidden-name:"
 
 -- | True for the text of a name that the source syntax gives with special
 -- syntax, and that thus has no qualified form.

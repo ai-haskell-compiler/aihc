@@ -1067,7 +1067,7 @@ test_flattenOwnModule getStore =
     store <- sandboxStore sandbox "store"
     fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/flatten-own-module"
     let options = InstallOptions fixtureRoot (Just store) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
-    output <- flattenWith (quietProgress SystemIO.stdout) (withNativeSplices [(mkPackageName "flatten-own-module", Nothing)]) (FlattenOptions (sandboxRoot sandbox </> "flat") options)
+    output <- flattenWith (quietProgress SystemIO.stdout) (withNativeSplices [(mkPackageName "flatten-own-module", Nothing)]) (FlattenOptions (sandboxRoot sandbox </> "flat") False options)
     flat <- TIO.readFile (output </> "User.hs")
     assertBool ("the flat module imports Hidden:\n" <> T.unpack flat) ("import qualified Hidden as Flat.Hidden" `T.isInfixOf` flat)
 

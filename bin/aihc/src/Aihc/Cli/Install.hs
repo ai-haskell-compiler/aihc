@@ -880,6 +880,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- preprocessors and its splices to this directory, as @aihc flatten@
     -- asks. Only the package that the user named writes it.
     compileFlatRoot :: !(Maybe FilePath),
+    -- | Write a flat module also when no module exports a name of a splice.
+    -- See 'Flatten.flatAllowHidden'.
+    compileFlatHidden :: !Bool,
     -- | The level Clang receives for C sources and LLVM output.
     compileOptimization :: !OptimizationLevel,
     compileTarget :: !NativeTarget,
@@ -1302,6 +1305,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileInfoTableMap = False,
         compileNoCode = False,
         compileFlatRoot = Nothing,
+        compileFlatHidden = False,
         compileOptimization = level,
         compileTarget = target,
         compileCodeModel = Wasm.Static,
@@ -1343,6 +1347,7 @@ dependencyCompileConfig config =
   levelPasses
     { compileKeepCore = False,
       compileFlatRoot = Nothing,
+      compileFlatHidden = False,
       compileCoverage = False,
       compileInfoTableMap = False,
       compileRemarks = False,
@@ -4409,7 +4414,7 @@ profileKeyParts config = ["profile" | compileProfile config]
 -- must parse and expand each module, so a store entry or a cached unit of
 -- a different build cannot be its result.
 flatKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
-flatKeyParts config = ["flatten" | isJust (compileFlatRoot config)]
+flatKeyParts config = ["flatten" | isJust (compileFlatRoot config)] <> ["flatten-hidden" | compileFlatHidden config]
 
 -- | The compiler and the target.
 compilerKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
@@ -5709,7 +5714,8 @@ writeFlatModule root config provider ownPackage importedExports belowExports sou
           { flatPackage = ownPackage,
             flatModule = sourceModuleName source,
             flatExporters = preferred,
-            flatImplicitPrelude = moduleUsesImplicitPrelude source
+            flatImplicitPrelude = moduleUsesImplicitPrelude source,
+            flatAllowHidden = compileFlatHidden config
           }
       -- A module of the import list of the source comes first, in the
       -- order of the list. The Prelude is the last of these modules. Then
@@ -5726,7 +5732,7 @@ writeFlatModule root config provider ownPackage importedExports belowExports sou
     Left problems ->
       ioError (userError ("Cannot write the flat text of " <> T.unpack (sourceModuleName source) <> ":\n" <> unlines (map (("  " <>) . T.unpack) problems)))
     Right flat ->
-      writeFlatText root (sourceModuleFileName source) (renderFlatModule header flat)
+      writeFlatText root (sourceModuleFileName source) (renderFlatModule (header <> map Flatten.hiddenNameLine (Flatten.hiddenNames scope modu)) flat)
   where
     header =
       [ "aihc flatten wrote this module from " <> T.pack (sourceModuleFileName source) <> ".",

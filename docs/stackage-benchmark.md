@@ -23,6 +23,15 @@ A splice runs compiled code.
 Thus step 4 compiles the dependencies of the package.
 The corpus then has the text with no splices, and a measured run needs no code generation.
 
+A splice can use a name that its module does not export, as `deriveJSON` does.
+`aihc flatten --allow-hidden-names` lists such names in the flat module.
+The preparation then exports these names in the corpus.
+It also adds the packages of these names to the dependencies.
+Thus the corpus has some exports that the package on Hackage does not have.
+
+The compiler of step 4 is `aihc`, and the option `--aihc` gives a different compiler.
+A compiler with no option `--allow-hidden-names` cannot flatten a package that uses a hidden name.
+
 Step 4 can take hours, but it runs only one time for each package.
 If you stop the command, the next run continues.
 The option `--no-flatten` leaves out step 4.
