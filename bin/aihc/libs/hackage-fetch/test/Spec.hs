@@ -21,11 +21,11 @@ import Aihc.Hackage.Query
     queryCabalFile,
     queryPackageVersions,
   )
-import Aihc.Http (failureCanPass, failureReason)
+import Aihc.Http (failureCanPass, failureReason, limitConnectTime)
 import Codec.Archive.Tar qualified as Tar
 import Codec.Archive.Tar.Entry qualified as Tar
 import Codec.Compression.GZip qualified as GZip
-import Control.Concurrent (forkIO, newEmptyMVar, putMVar, readMVar, takeMVar)
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, readMVar, takeMVar, threadDelay)
 import Control.Exception (IOException, SomeException, bracket, toException, try)
 import Control.Monad (filterM, forM, forM_, void)
 import Data.ByteString.Char8 qualified as BSC
@@ -35,7 +35,8 @@ import Data.List (isInfixOf)
 import GHC.IO.Exception (IOErrorType (TimeExpired), IOException (ioe_type))
 import Hedgehog (Property, property, success)
 import Network.Connection (HostCannotConnect (..))
-import Network.HTTP.Client (HttpException (..), HttpExceptionContent (..), Request (..), parseRequest)
+import Network.HTTP.Client (HttpException (..), HttpExceptionContent (..), Proxy (..), Request (..), defaultManagerSettings, httpNoBody, managerSetProxy, newManager, parseRequest, proxyFromRequest)
+import Network.HTTP.Client.Internal (ManagerSettings (..))
 import Network.TLS (TLSError (Error_EOF, Error_Misc), TLSException (HandshakeFailed))
 import System.Directory (createDirectory, createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
@@ -53,6 +54,7 @@ main =
       testCase "answers from the cache without the network" test_answersFromCache,
       testCase "keeps version lists of names that differ only by case" test_caseDistinctVersionCache,
       testCase "gives the reason of a failed request without its headers" test_failureReason,
+      testCase "stops a connection that takes too long" test_limitConnectTime,
       testCase "unpacks one release in eight threads at the same time" test_unpacksAtTheSameTime,
       -- One case, because both parts change the same environment variable
       -- and tasty runs cases in parallel.
@@ -103,6 +105,28 @@ test_failureReason = do
         ]
     )
   assertEqual "invalid URL" "invalid URL: no host" (failureReason (toException (InvalidUrlException "https://user:secret@" "no host")))
+
+-- A server that does not answer must not stop a build for the response
+-- timeout. Each of the three functions that make a connection must have the
+-- limit. Without the limit, a function here fails with a different reason.
+-- No connection is made, and the proxy of the environment has no effect.
+test_limitConnectTime :: Assertion
+test_limitConnectTime = do
+  let slow = threadDelay 2000000 >> ioError (userError "no limit")
+      settings =
+        defaultManagerSettings
+          { managerRawConnection = pure (\_ _ _ -> slow),
+            managerTlsConnection = pure (\_ _ _ -> slow),
+            managerTlsProxyConnection = pure (\_ _ _ _ _ _ -> slow)
+          }
+      check url useProxy expected = do
+        manager <- newManager (managerSetProxy proxyFromRequest (limitConnectTime 1000 settings))
+        request <- parseRequest url
+        result <- try (httpNoBody request {proxy = useProxy} manager)
+        assertEqual url (Left ("ConnectionFailure: timeout (no connection to " <> expected <> " in the permitted time)", False)) (either (\failure -> Left (failureReason failure, failureCanPass failure)) (const (Right ())) result)
+  check "http://example.com/" Nothing "example.com"
+  check "https://example.com/" Nothing "example.com"
+  check "https://example.com/" (Just (Proxy "proxy.example.com" 8080)) "proxy.example.com"
 
 -- Each caller must get a directory with all the files, also while the other
 -- callers unpack the same release. Each caller starts from a directory

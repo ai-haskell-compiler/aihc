@@ -13,6 +13,7 @@ module Aihc.Http
     httpRequest,
     failureReason,
     failureCanPass,
+    limitConnectTime,
     retryCount,
     retryDelays,
   )
@@ -20,13 +21,15 @@ where
 
 import Aihc.Hackage.Url (hideUrlCredentials)
 import Control.Concurrent (threadDelay)
-import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
+import Control.Exception (SomeAsyncException, SomeException, displayException, evaluate, fromException, throwIO, try)
 import Control.Monad (unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.Char (toLower)
+import Data.List (isPrefixOf)
 import Data.Maybe (fromMaybe)
 import Data.String (fromString)
-import GHC.IO.Exception (IOErrorType (TimeExpired), IOException (ioe_type))
+import GHC.IO.Exception (IOErrorType (TimeExpired), IOException (IOError, ioe_type))
 import Network.Connection (HostCannotConnect (..))
 import Network.HTTP.Client
   ( HttpException (HttpExceptionRequest, InvalidUrlException),
@@ -37,16 +40,21 @@ import Network.HTTP.Client
     brRead,
     httpLbs,
     managerSetMaxHeaderLength,
+    newManager,
     parseRequest,
     responseBody,
     responseStatus,
     responseTimeoutMicro,
     withResponse,
   )
-import Network.HTTP.Client.TLS (getGlobalManager, newTlsManagerWith, tlsManagerSettings)
+import Network.HTTP.Client.Internal (ManagerSettings (managerRawConnection, managerTlsConnection, managerTlsProxyConnection))
+import Network.HTTP.Client.TLS (newTlsManagerWith, tlsManagerSettings)
 import Network.HTTP.Types.Status (Status, statusCode)
 import Network.TLS (TLSError (Error_EOF), TLSException (HandshakeFailed))
+import System.Environment (getEnvironment)
 import System.IO (IOMode (WriteMode), withBinaryFile)
+import System.IO.Unsafe (unsafePerformIO)
+import System.Timeout (timeout)
 
 -- | How many times a request is made again after a failure that can pass.
 retryCount :: Int
@@ -58,22 +66,65 @@ retryCount = 5
 retryDelays :: [Int]
 retryDelays = take retryCount (iterate (* 2) 1000000)
 
+-- | The most time to make a connection, in seconds: the name lookup, the
+-- connection, the proxy, and TLS together. http-client has no limit of its
+-- own for this. It uses the response timeout, which must be long for a
+-- large file. A server that does not answer would then stop a build for
+-- the time of the response timeout.
+connectTimeLimit :: Int
+connectTimeLimit = 15
+
+-- | Limit the time of each new connection, in microseconds. A connection
+-- that takes longer gives a 'ConnectionFailure'.
+limitConnectTime :: Int -> ManagerSettings -> ManagerSettings
+limitConnectTime limit settings =
+  settings
+    { managerRawConnection = (\connect address host port -> limited host (connect address host port)) <$> managerRawConnection settings,
+      managerTlsConnection = (\connect address host port -> limited host (connect address host port)) <$> managerTlsConnection settings,
+      managerTlsProxyConnection =
+        (\connect request check server address host port -> limited host (connect request check server address host port))
+          <$> managerTlsProxyConnection settings
+    }
+  where
+    limited host connect = timeout limit connect >>= maybe (ioError (tooLong host)) pure
+    tooLong host = IOError Nothing TimeExpired "" ("no connection to " <> host <> " in the permitted time") Nothing Nothing
+
+-- | Make a manager with 'connectTimeLimit'. 'newManager' uses the HTTP
+-- proxy of the environment. Only the functions of http-client-tls can use
+-- a SOCKS proxy, and they replace the functions of the settings. Thus there
+-- is no limit for a SOCKS proxy.
+newManagerWith :: ManagerSettings -> IO Manager
+newManagerWith settings = do
+  environment <- getEnvironment
+  if any isSocksProxy environment
+    then newTlsManagerWith settings
+    else newManager (limitConnectTime (connectTimeLimit * 1000 * 1000) settings)
+  where
+    isSocksProxy (name, value) = map toLower name `elem` ["http_proxy", "https_proxy"] && "socks5" `isPrefixOf` value
+
+-- | The manager of all requests, so that they use the same connections.
+getSharedManager :: IO Manager
+getSharedManager = evaluate sharedManager
+
+sharedManager :: Manager
+sharedManager = unsafePerformIO (newManagerWith tlsManagerSettings)
+{-# NOINLINE sharedManager #-}
+
 -- | Get a URL and return the whole body. A status outside 200 to 299 is an
 -- error, as is any failure of the connection.
 httpGet :: String -> IO (Either String LBS.ByteString)
 httpGet url = do
-  manager <- getGlobalManager
+  manager <- getSharedManager
   httpGetWith manager url
 
 -- | Get a release file, such as an asset of a GitHub release, as 'httpGet'
 -- does. GitHub answers with a @Content-Security-Policy@ header that is
 -- longer than 4096 bytes, the default limit of http-client for one header
 -- line. Thus this call makes a new connection manager that accepts header
--- lines of up to 64 KiB. The manager uses TLS and the proxy of the
--- environment, as the global manager of http-client-tls does.
+-- lines of up to 64 KiB.
 httpGetRelease :: String -> IO (Either String LBS.ByteString)
 httpGetRelease url = do
-  manager <- newTlsManagerWith (managerSetMaxHeaderLength 65536 tlsManagerSettings)
+  manager <- newManagerWith (managerSetMaxHeaderLength 65536 tlsManagerSettings)
   httpGetWith manager url
 
 -- | 'httpGet' with a connection manager.
@@ -92,14 +143,12 @@ httpGetWith manager url = do
 -- status and the body of the answer. Any status is a result, not an error.
 -- A failure of the connection is an error, and the request is not made
 -- again. See 'failureReason' for its text. The build cache uses this call
--- for its HTTP and S3 servers.
---
--- http-client uses the response timeout also for the connection. Thus each
--- of the two timeouts is 300 seconds.
+-- for its HTTP and S3 servers. The answer can take up to 300 seconds, but
+-- the connection has the limit of 'connectTimeLimit'.
 httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either SomeException (Int, LBS.ByteString))
 httpRequest requestMethod url headers body =
   trySync $ do
-    manager <- getGlobalManager
+    manager <- getSharedManager
     request <- parseRequest url
     let full =
           request
@@ -170,7 +219,7 @@ failureCanPass err =
 -- the file in an unspecified state.
 httpGetToFile :: String -> FilePath -> IO ()
 httpGetToFile url path = do
-  manager <- getGlobalManager
+  manager <- getSharedManager
   request <- either (\err -> ioError (userError (failureReason err <> " for " <> hideUrlCredentials url))) pure =<< trySync (parseRequest url)
   let patient = request {responseTimeout = responseTimeoutMicro (300 * 1000 * 1000)}
   answer <- withRetries url $
