@@ -1447,7 +1447,8 @@ inventedKindVariablesFirst variables =
   filter (not . given) ordered <> filter given ordered
   where
     ordered = closeKindVariables variables
-    given variable = tvUnique variable `elem` map tvUnique variables
+    given = (`memberTyVar` givenKeys)
+    givenKeys = tyVarKeys variables
 
 -- | Quantify the kind variables a scheme's binders mention but do not
 -- bind. The source never wrote them -- the checker invented them for a
@@ -1471,7 +1472,17 @@ withInventedKindVariables (Scheme inferred specified predicates body) =
   Scheme (filter (not . isSpecified) ordered) (filter isSpecified ordered) predicates body
   where
     ordered = inventedKindVariablesFirst (inferred <> specified)
-    isSpecified variable = tvUnique variable `elem` map tvUnique specified
+    isSpecified = (`memberTyVar` specifiedKeys)
+    specifiedKeys = tyVarKeys specified
+
+-- | The keys of the uniques of the variables, for 'memberTyVar'.
+tyVarKeys :: [TyVarId] -> IntSet.IntSet
+tyVarKeys variables = IntSet.fromList [key | variable <- variables, let Unique key = tvUnique variable]
+
+memberTyVar :: TyVarId -> IntSet.IntSet -> Bool
+memberTyVar variable = IntSet.member key
+  where
+    Unique key = tvUnique variable
 
 uniqueKindVariables :: [TyVarId] -> [TyVarId]
 uniqueKindVariables = go IntSet.empty
@@ -8720,7 +8731,8 @@ checkedDataConInfo strictData origin@(originPackage, originModule) sourceForm ga
           -- is @j@. Thus the result type is zonked: it then names @j@, and
           -- @j@ is a universal variable.
           zonkedResultType <- zonkType resultType
-          let (universalTyVars, existentialTyVars) = partition (`typeMentionsTyVar` zonkedResultType) tyVars
+          let mentioned = typesMentionedUniques [zonkedResultType]
+              (universalTyVars, existentialTyVars) = partition (`memberTyVar` mentioned) tyVars
           pure
             DataConInfo
               { dciName = constructorName,
