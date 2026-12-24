@@ -450,9 +450,10 @@ flattenPackage options paths constraints identity = do
         when partial (removeDirectoryRecursive partialOutput)
         when failedBefore (removeFile failedPath)
         code <- withFile logPath WriteMode $ \logHandle -> do
+          -- Some packages use all the memory. The limit protects the machine.
           (_, _, _, process) <-
             createProcess
-              (proc (prepareCompiler options) (["flatten", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "-o", partialOutput, identity] <> concat [["--constraint", constraint] | constraint <- constraints]))
+              (proc (prepareCompiler options) (["flatten", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "-o", partialOutput, identity] <> concat [["--constraint", constraint] | constraint <- constraints] <> ["+RTS", "-M8G", "-RTS"]))
                 { -- This directory has no directory with the name of a package.
                   cwd = Just (takeDirectory logPath),
                   std_in = NoStream,
