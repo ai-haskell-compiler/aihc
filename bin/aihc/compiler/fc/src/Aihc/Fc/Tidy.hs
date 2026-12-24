@@ -15,8 +15,6 @@ import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv (..))
 import Aihc.Tc.Types (Unique (..))
-import Aihc.Util.Parallel (parallelMap)
-import Control.DeepSeq (NFData (..))
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (foldl')
@@ -42,11 +40,6 @@ emptyTidyEnv = TidyEnv Map.empty MonoidMap.empty
 data Tidied a
   = Same
   | Changed !a
-
--- | The tidy builds a new object from evaluated parts. Thus an evaluated
--- tidy is already in normal form, and a walk of the object finds no work.
-instance NFData (Tidied a) where
-  rnf part = part `seq` ()
 
 -- | The part after its tidy.
 result :: a -> Tidied a -> a
@@ -137,19 +130,7 @@ tidyProgramWithTidiedImports program =
    in program {programDecls = decls}
 
 tidyDecls :: [Decl] -> [Decl]
-tidyDecls decls = result decls (collect decls (tidyAll decls))
-  where
-    -- A tidy reads only its own declaration, so the tidies run in
-    -- parallel. For a few declarations, the threads cost more than they
-    -- save.
-    tidyAll
-      | length decls >= parallelTidyLimit = parallelMap tidyDecl
-      | otherwise = map tidyDecl
-
--- | The smallest number of declarations that 'tidyDecls' gives to more
--- than one thread.
-parallelTidyLimit :: Int
-parallelTidyLimit = 64
+tidyDecls decls = result decls (tidyList tidyDecl decls)
 
 tidyTypeEnv :: TypeEnv -> TypeEnv
 tidyTypeEnv env =
