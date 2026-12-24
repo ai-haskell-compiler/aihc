@@ -35,7 +35,7 @@ import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Canonicalize
 import Aihc.Tc.Solve.Congruence (applyGivenSubst, currentKindContext)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, projectNominalEquality)
-import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, reportUnsolvedDict, rewriteWithRules, solveDict, solveDictWithGivens, splitTypeable)
+import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, reportUnsolvedDict, rewritePredicateWithRules, solveDict, solveDictWithGivens, splitTypeable)
 import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality)
 import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, isTypeFamilyTyCon, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveEntailedEquality, improveFunDeps, improveSuperClassEqualities, superClassEqualities)
@@ -43,7 +43,7 @@ import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyIne
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
 import Aihc.Tc.Solve.Worklist
-import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyCon, TyVarId, Unique, isUnknownConstraint, sameTyVar, sameType, tvName, typeMentionsMeta)
+import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyCon, TyVarId, Unique, isUnknownConstraint, samePred, sameTyVar, sameType, tvName, typeMentionsMeta)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, unless, when)
 import Data.List (nub, partition)
@@ -442,20 +442,13 @@ rewriteStuckDictionaries equalities dictionaries = do
   where
     rewriteOne context rules ct = do
       predicate <- zonkPred (ctPred ct)
-      case predicate of
-        ClassPred className arguments
-          | (arguments', proofs) <- unzip (map (rewriteWithRules context rules) arguments),
-            not (and (zipWith sameType arguments' arguments)) ->
-              castFrom ct (ClassPred className arguments') (TyConAppCo className arguments proofs [])
-        IrredPred constraint
-          | (constraint', proof) <- rewriteWithRules context rules constraint,
-            not (sameType constraint' constraint) ->
-              castFrom ct (IrredPred constraint') proof
+      case rewritePredicateWithRules context rules predicate of
+        Just (rewritten, proof)
+          | not (samePred rewritten predicate) -> do
+              evidence <- freshEvVar
+              bindEvidence (ctEvVar ct) (EvCast (EvVarTerm evidence) (Sym proof))
+              pure (ct {ctPred = rewritten, ctEvVar = evidence}, True)
         _ -> pure (ct {ctPred = predicate}, False)
-    castFrom ct predicate proof = do
-      evidence <- freshEvVar
-      bindEvidence (ctEvVar ct) (EvCast (EvVarTerm evidence) (Sym proof))
-      pure (ct {ctPred = predicate, ctEvVar = evidence}, True)
 
 -- | The equalities that the instances of a class give for the stuck family
 -- applications at the determined positions of its dictionary wanteds.
