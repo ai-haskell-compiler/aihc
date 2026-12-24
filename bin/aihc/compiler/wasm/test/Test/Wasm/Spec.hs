@@ -44,7 +44,7 @@ import Test.Lir.AsmSuite (AsmBackend (..))
 import Test.Lir.AsmSuite qualified as AsmSuite
 import Test.Lir.NativeSuite (uncheckedTraps)
 import Test.Lir.NativeSuite qualified as Source
-import Test.Lir.Observed (forceCollection, lowerObservedProgram)
+import Test.Lir.Observed (lowerObservedProgram, stressModule)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
@@ -585,7 +585,8 @@ programTestWith tools expected shouldFail stress cSource program = do
   entryLir <- either (assertFailure . show) pure (lowerEntry wasip3Target False [])
   assertEqual "module Lir lint" [] (map renderLintError (lintModule moduleLir))
   assertEqual "entry Lir lint" [] (map renderLintError (lintModule entryLir))
-  moduleAssembly <- compileText (if stress then forceCollection moduleLir else moduleLir)
+  stressed <- if stress then either (assertFailure . show) pure (stressModule wasip3Target moduleLir) else pure moduleLir
+  moduleAssembly <- compileText stressed
   entryAssembly <- compileText entryLir
   assertBool "the entry exports the P3 start" ("aihc_lir_program_start" `T.isInfixOf` entryAssembly)
   case tools of
