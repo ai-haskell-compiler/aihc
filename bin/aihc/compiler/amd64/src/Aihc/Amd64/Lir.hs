@@ -223,6 +223,7 @@ amd64Backend =
       nbFloatToVec = \ty register xmm -> [toFloat ty xmm register],
       nbJump = amd64Instruction . AmdJmp . Amd64JumpLabel,
       nbCanFuseBitTest = True,
+      nbCanFuseMaskTest = \mask -> mask > 0 && mask < 2 ^ (31 :: Int),
       nbCanFuseFloatCompare = \op -> op `elem` [Eq, Ne, FLt, FLe, FGt, FGe],
       nbCanFuseLoadCompare = True,
       nbConditionTest = \ctx fused condition ->
@@ -637,6 +638,12 @@ data Test
   | TestFloatEqual
   | TestFloatNotEqual
 
+-- | A test of the bits of a mask of 31 bits or less, for a branch on zero or
+-- not zero. A mask in the low byte uses the shorter byte form.
+testMask :: Amd64Register -> Integer -> Amd64Statement
+testMask register mask =
+  amd64Instruction (AmdTestImmediate (Amd64RmRegister (if mask < 256 then byteRegister register else register)) mask)
+
 conditionTest :: Ctx Amd64Register -> Maybe Fused -> Operand -> ([Amd64Statement], Test)
 conditionTest ctx fused condition =
   case fused of
@@ -644,10 +651,13 @@ conditionTest ctx fused condition =
       -- The 32-bit form tests a bit of the low half with one instruction.
       | bit < 32 ->
           let (loads, register) = operandIn' ctx 0 ty scratchLeft value
-           in (loads <> [amd64Instruction (AmdTestImmediate (Amd64RmRegister register) (2 ^ bit))], TestFlags (integerCondition op))
+           in (loads <> [testMask register (2 ^ bit)], TestFlags (integerCondition op))
       | otherwise ->
           let (loads, register) = operandIn' ctx 0 ty scratchLeft value
            in (loads <> [immediate scratchRight (2 ^ bit :: Integer), amd64Instruction (AmdTest (Amd64RmRegister register) scratchRight)], TestFlags (integerCondition op))
+    Just (FusedMask op ty value mask) ->
+      let (loads, register) = operandIn' ctx 0 ty scratchLeft value
+       in (loads <> [testMask register mask], TestFlags (integerCondition op))
     Just (Fused op ty left right)
       | op `elem` [Eq, Ne],
         not (isFloatType ty),

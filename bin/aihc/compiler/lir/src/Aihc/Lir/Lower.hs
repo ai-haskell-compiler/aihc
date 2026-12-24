@@ -115,7 +115,7 @@ import Data.Functor.Const (Const (..))
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Monoid (Sum (..))
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
@@ -717,7 +717,13 @@ data LowerState = LowerState
     stateStackWanted :: !Int,
     -- | The bytes above the stack pointer that a check found in the stack
     -- chunk. A push of a frame that fits needs no check of its own.
-    stateStackRoom :: !Integer
+    stateStackRoom :: !Integer,
+    -- | Each heap pointer after the first object of a reservation, as a
+    -- distance from the heap pointer before that object. Only a target with
+    -- pointer tags fills it. Code reads an object through its pointer with
+    -- the tag, so the address without the tag needs no register: the stores
+    -- into the new object use the distance. See 'bumpAllocate'.
+    stateHeapPlaces :: !(Map Var (Operand, Integer))
   }
 
 -- | The settings of the unit and the tables that its items fill.
@@ -883,7 +889,8 @@ initialLowerState options env gcProgram =
       stateSafepoint = Nothing,
       stateReplay = Nothing,
       stateStackWanted = 0,
-      stateStackRoom = 0
+      stateStackRoom = 0,
+      stateHeapPlaces = Map.empty
     }
   where
     externs =
@@ -1471,8 +1478,10 @@ loadSlotDependent region base ty object offset = do
       emitValue base ty (PtrFromInt (typedOperand word))
 
 storeSlot :: Region -> Type -> Operand -> Operand -> Integer -> LowerM ()
-storeSlot region ty value object offset = do
+storeSlot region ty value pointer distance = do
   target <- targetM
+  (object, start) <- heapPlace pointer
+  let offset = start + distance
   if lowerWordSize target == 8 || ty `notElem` [Ptr, Code]
     then emit [] (Store ty value (slotAddress region object offset) (byteAlignment 8))
     else do
@@ -2972,16 +2981,32 @@ compileIfWhnf :: FunctionCtx -> ValueEnv -> GrinValue -> GrinExpr -> GrinExpr ->
 compileIfWhnf ctx env value ready slow = compileIfWhnfWith ctx env value ready (\env' _ -> compileExpr ctx env' slow)
 
 -- | A WHNF test whose slow branch the given action compiles, with the
--- variable of the value bound to its target.
-compileIfWhnfWith :: FunctionCtx -> ValueEnv -> GrinValue -> GrinExpr -> (ValueEnv -> (Typed, Typed) -> LowerM ()) -> LowerM ()
+-- variable of the value bound to its target. The slow branch also gets an
+-- action that gives the header word and the info table of the value.
+compileIfWhnfWith :: FunctionCtx -> ValueEnv -> GrinValue -> GrinExpr -> (ValueEnv -> LowerM (Typed, Typed) -> LowerM ()) -> LowerM ()
 compileIfWhnfWith ctx env value ready slow = do
   object <- pointerValue ctx env value
   checkLabel <- freshLabel "eval_check"
   readyLabel <- freshLabel "eval_ready"
   slowLabel <- freshLabel "eval_slow"
-  current <- fresh "current"
-  terminate (Jump (Target checkLabel [object]))
-  beginBlock checkLabel [(current, Ptr)]
+  tags <- pointerTagsM
+  -- Only a variable can take the target. Another value keeps the slow
+  -- branch for an indirection. Without the fast paths of evaluation, a
+  -- variable keeps the slow branch too. See 'lowerInlineForce'.
+  let follows = case value of
+        GrinVarValue var | lowerInlineForce (envOptions (ctxEnv ctx)) -> Just var
+        _ -> Nothing
+      direct = tags && isNothing follows
+  -- A check that follows no target has one entry, so it needs no block. The
+  -- parameter of the block would cost a copy of the pointer.
+  current <-
+    if direct
+      then pure object
+      else do
+        parameter <- fresh "current"
+        terminate (Jump (Target checkLabel [object]))
+        beginBlock checkLabel [(parameter, Ptr)]
+        pure (OperandVar parameter)
   -- The check reads the needs_eval byte through the header word without a
   -- mask. Only a thunk header carries the two low bits, and then the load
   -- reads a later byte of the thunk table, which is not zero. See
@@ -2992,35 +3017,23 @@ compileIfWhnfWith ctx env value ready slow = do
   -- tag, so the check reads no memory. A pointer without a tag goes to the
   -- cold blocks. The slow branch is also correct for the few runtime objects
   -- that are values and have no tag.
-  tags <- pointerTagsM
   (notValue, checkedHeader) <-
     if tags
       then do
-        tag <- loadPointerTag (OperandVar current)
+        tag <- loadPointerTag current
         notValue <- emitValue "not_value" I1 (Compare Eq I64 (typedOperand tag) (OperandLiteral (LitInt 0)))
         pure (notValue, Nothing)
       else do
-        headerWord <- loadSlotDependent HeapRegion "header_word" I64 (OperandVar current) 0
+        headerWord <- loadSlotDependent HeapRegion "header_word" I64 current 0
         rawHeader <- emitValue "header" Ptr (PtrFromInt (typedOperand headerWord))
         needsEval <- loadInfoByte "needs_eval" (typedOperand rawHeader) infoNeedsEvalByte
         notValue <- emitValue "not_value" I1 (Compare Ne I64 (typedOperand needsEval) (OperandLiteral (LitInt 0)))
         pure (notValue, Just headerWord)
-  -- Only a variable can take the target. Another value keeps the slow
-  -- branch for an indirection. Without the fast paths of evaluation, a
-  -- variable keeps the slow branch too. See 'lowerInlineForce'.
-  let follows = case value of
-        GrinVarValue var | lowerInlineForce (envOptions (ctxEnv ctx)) -> Just var
-        _ -> Nothing
-      env' = maybe env (\var -> Map.insert var (Typed (OperandVar current) Ptr) env) follows
+  let env' = maybe env (\var -> Map.insert var (Typed current Ptr) env) follows
   case follows of
     Nothing -> case checkedHeader of
       Just headerWord -> terminate (Branch (typedOperand notValue) (Target slowLabel [typedOperand headerWord]) (Target readyLabel []))
-      Nothing -> do
-        headerLabel <- freshLabel "eval_header"
-        terminate (Branch (typedOperand notValue) (Target headerLabel []) (Target readyLabel []))
-        beginColdBlock headerLabel []
-        headerWord <- loadSlotDependent HeapRegion "header_word" I64 (OperandVar current) 0
-        terminate (Jump (Target slowLabel [typedOperand headerWord]))
+      Nothing -> terminate (Branch (typedOperand notValue) (Target slowLabel []) (Target readyLabel []))
     Just _ -> do
       notValueLabel <- freshLabel "eval_not_value"
       followLabel <- freshLabel "eval_follow"
@@ -3033,7 +3046,7 @@ compileIfWhnfWith ctx env value ready slow = do
       -- check, and on a wide function that pushes other values to the
       -- stack. Another capability can only claim or update the thunk
       -- between the two loads, so the second load is also a correct state.
-      (coldHeaderWord, coldHeader) <- loadObjectHeaderDependent HeapRegion (OperandVar current)
+      (coldHeaderWord, coldHeader) <- loadObjectHeaderDependent HeapRegion current
       coldNeedsEval <- loadInfoByte "needs_eval" (typedOperand coldHeader) infoNeedsEvalByte
       isIndirection <- emitValue "indirection" I1 (Compare Eq I64 (typedOperand coldNeedsEval) (OperandLiteral (LitInt needsEvalFollow)))
       terminate (Branch (typedOperand isIndirection) (Target followLabel []) (Target thunkLabel []))
@@ -3050,7 +3063,7 @@ compileIfWhnfWith ctx env value ready slow = do
       -- older field zero. The acquire fence gives the order. Only a claimed
       -- or an evaluated thunk takes this block.
       emit [] (Fence Acquire)
-      word <- loadSlotDependent HeapRegion "word" Ptr (OperandVar current) 8
+      word <- loadSlotDependent HeapRegion "word" Ptr current 8
       when tags $ do
         wordTag <- loadPointerTag (typedOperand word)
         wordTagged <- emitValue "word_tagged" I1 (Compare Ne I64 (typedOperand wordTag) (OperandLiteral (LitInt 0)))
@@ -3064,14 +3077,19 @@ compileIfWhnfWith ctx env value ready slow = do
       owned <- emitValue "owned" I1 (Binary Or I1 (typedOperand isThread) (typedOperand isQueue))
       terminate (Branch (typedOperand owned) slowTarget (Target checkLabel [typedOperand word]))
       beginColdBlock followLabel []
-      next <- loadSlotDependent HeapRegion "next" Ptr (OperandVar current) 8
+      next <- loadSlotDependent HeapRegion "next" Ptr current 8
       terminate (Jump (Target checkLabel [typedOperand next]))
   beginBlock readyLabel []
   branchWith (compileExpr ctx env' ready)
-  slowHeaderWord <- fresh "header_word"
-  beginBlock slowLabel [(slowHeaderWord, I64)]
-  slowHeader <- headerTable (Typed (OperandVar slowHeaderWord) I64)
-  branchWith (slow env' slowHeader)
+  if direct
+    then do
+      beginBlock slowLabel []
+      branchWith (slow env' (loadObjectHeaderDependent HeapRegion current))
+    else do
+      slowHeaderWord <- fresh "header_word"
+      beginBlock slowLabel [(slowHeaderWord, I64)]
+      slowHeader <- headerTable (Typed (OperandVar slowHeaderWord) I64)
+      branchWith (slow env' (pure slowHeader))
 
 -- | A WHNF test whose slow branch pushes the frame of a continuation and
 -- evaluates the value. The test and the ready branch stay in the function,
@@ -3085,7 +3103,7 @@ compileIfWhnfWith ctx env value ready slow = do
 -- 'lowerInlineForce', each object of the slow branch goes to that helper.
 compileForce :: FunctionCtx -> ValueEnv -> GrinVar -> GrinEvalUpdate -> GrinNode -> GrinExpr -> LowerM ()
 compileForce ctx env var update node ready =
-  compileIfWhnfWith ctx env (GrinVarValue var) ready $ \env' (headerWord, header) -> do
+  compileIfWhnfWith ctx env (GrinVarValue var) ready $ \env' loadHeader -> do
     object <- pointerValue ctx env' (GrinVarValue var)
     -- The fields have the types that 'initializeFields' stores them with.
     fields <- mapM (materialize ctx env') (grinNodeFields node)
@@ -3096,7 +3114,7 @@ compileForce ctx env var update node ready =
     -- Without the fast paths of evaluation, the helper does all the work.
     -- See 'lowerInlineForce'.
     if lowerInlineForce (envOptions (ctxEnv ctx))
-      then compileForceEntry update context object info helper fields (headerWord, header)
+      then loadHeader >>= compileForceEntry update context object info helper fields
       else do
         words' <- mapM (helperWord target) fields
         terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
@@ -4152,11 +4170,24 @@ bumpAllocate :: Int -> LowerM Typed
 bumpAllocate words' = do
   context <- currentContext
   eras <- eraWords
-  next <- emitValue "hp" Ptr (PtrAdd (contextHeap context) (OperandLiteral (LitInt (8 * (toInteger words' + eras)))))
+  tags <- pointerTagsM
+  (base, distance) <- heapPlace (contextHeap context)
+  let end = distance + 8 * (toInteger words' + eras)
+  next <- emitValue "hp" Ptr (PtrAdd base (OperandLiteral (LitInt end)))
+  case typedOperand next of
+    OperandVar var | tags -> modify' (\state -> state {stateHeapPlaces = Map.insert var (base, end) (stateHeapPlaces state)})
+    _ -> pure ()
   setContext context {contextHeap = typedOperand next}
   when (eras /= 0) $
     storeEra (contextHeap context) (OperandLiteral (LitInt (8 * toInteger words')))
   pure (Typed (contextHeap context) Ptr)
+
+-- | The base of a pointer and its distance from the base. See
+-- 'stateHeapPlaces'.
+heapPlace :: Operand -> LowerM (Operand, Integer)
+heapPlace operand = case operand of
+  OperandVar var -> gets (Map.findWithDefault (operand, 0) var . stateHeapPlaces)
+  _ -> pure (operand, 0)
 
 -- | The C arguments of the runtime of a build with 'lowerHeapEras'. The
 -- runtime then gives each heap object its era word. See
@@ -4421,7 +4452,9 @@ nodePointerTag env node = do
 tagPointer :: Integer -> Typed -> LowerM Typed
 tagPointer tag object
   | tag == 0 = pure object
-  | otherwise = emitValue "tagged" Ptr (PtrAdd (typedOperand object) (OperandLiteral (LitInt tag)))
+  | otherwise = do
+      (base, distance) <- heapPlace (typedOperand object)
+      emitValue "tagged" Ptr (PtrAdd base (OperandLiteral (LitInt (distance + tag))))
 
 -- | The tag of a pointer as a word.
 loadPointerTag :: Operand -> LowerM Typed
