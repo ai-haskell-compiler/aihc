@@ -363,7 +363,7 @@ import Aihc.Tc
     typecheckModuleSccWithFacts,
     typecheckModuleSccWithInterface,
   )
-import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface, shareTcInterface)
+import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
 import Aihc.Th.Flatten (FlatScope (..), flattenModule, renderFlatModule)
@@ -6191,9 +6191,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               putTMVar (runtimeDesugarInput runtime) (pure (pure Nothing))
             pure Nothing
             | otherwise -> do
-            ((checkedModules, newInterface), diagnostics, checkWarnings, unitBootFacts) <- checkUnit
-            let checkedInterface = shareTcInterface newInterface
-                -- The desugarer finds an imported fact in the tables of the
+            ((checkedModules, checkedInterface), diagnostics, checkWarnings, unitBootFacts) <- checkUnit
+            let -- The desugarer finds an imported fact in the tables of the
                 -- module that declares it. The extra tables hold the facts that
                 -- a unit below registered for a type constructor of a different
                 -- module. A build without code does not evaluate these.
