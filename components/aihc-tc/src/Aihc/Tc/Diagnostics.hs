@@ -11,6 +11,8 @@ module Aihc.Tc.Diagnostics
   )
 where
 
+import Aihc.Parser.Syntax (sourceSpanStartOffset)
+import Aihc.Resolve (moduleSourceBase)
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..), TcSeverity (..))
 import Aihc.Tc.Syntax
   ( SourceSpan,
@@ -32,17 +34,14 @@ import Aihc.Tc.Syntax
     SourceSpan,
     Type (..),
     knownSourceSpan,
-    sourceSpanSourceName,
   )
-import Aihc.Tc.Syntax.Traverse (Walk (..), collectSourceSpans, idWalk, walk)
+import Aihc.Tc.Syntax.Traverse (Walk (..), idWalk, walk)
 import Control.Applicative ((<|>))
 import Control.Monad.Trans.State.Strict (State, execState, get, modify', put)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, maybeToList)
-import Data.Set qualified as Set
-import Data.Text (Text)
+import Data.Maybe (isJust)
 
 -- | Attach the diagnostics of a type-checked SCC to its modules.
 --
@@ -54,25 +53,14 @@ attachSccDiagnostics :: [TcDiagnostic] -> [Module] -> [Module]
 attachSccDiagnostics diagnostics modules =
   zipWith annotateInOrder [0 :: Int ..] modules
   where
-    moduleNames = map moduleSourceNames modules
-    -- A module can contain syntax from other files, for example from a CPP
-    -- @#include@. The spans of that syntax have the source name of the
-    -- included file. Thus a diagnostic that matches no module source name
-    -- goes to the module that contains its exact span. The span sets are
-    -- lazy, so they are made only for such a diagnostic.
-    moduleSpans = map (Set.fromList . collectSourceSpans knownSourceSpan) modules
-    routed = concatMap route diagnostics
+    -- The modules of a component have different ranges of offsets, in the
+    -- order of the modules. Thus the start of a span gives its module.
+    bases = zip [0 ..] (map (moduleSourceBase . moduleSource) modules)
+    routed = map route diagnostics
     route diagnostic =
       case diagLoc diagnostic of
-        Nothing -> [(0, diagnostic)]
-        Just span' ->
-          let sourceName = sourceSpanSourceName span'
-           in case [index | (index, names) <- zip [0 ..] moduleNames, sourceName `elem` names] of
-                [] ->
-                  case [index | (index, spans) <- zip [0 ..] moduleSpans, span' `Set.member` spans] of
-                    index : _ -> [(index, diagnostic)]
-                    [] -> [(0, internalAbortDiagnostic "SCC diagnostic source did not match a module")]
-                indices -> [(index, diagnostic) | index <- indices]
+        Nothing -> (0, diagnostic)
+        Just span' -> (maximum (0 : [index | (index, base) <- bases, base <= sourceSpanStartOffset span']), diagnostic)
     annotateInOrder index m =
       foldl (flip annotateModuleDiagnostics) m (diagnosticRuns [diagnostic | (target, diagnostic) <- routed, target == index])
 
@@ -82,10 +70,6 @@ attachSccDiagnostics diagnostics modules =
 diagnosticRuns :: [TcDiagnostic] -> [[TcDiagnostic]]
 diagnosticRuns =
   List.groupBy (\left right -> isJust (diagLoc left) && isJust (diagLoc right))
-
-moduleSourceNames :: Module -> [Text]
-moduleSourceNames modu =
-  map sourceSpanSourceName (maybeToList (knownSourceSpan (moduleSourceSpan modu)))
 
 -- | Give a module one group of diagnostics.
 annotateModuleDiagnostics :: [TcDiagnostic] -> Module -> Module

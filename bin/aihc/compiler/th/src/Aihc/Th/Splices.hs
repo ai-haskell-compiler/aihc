@@ -56,7 +56,7 @@ import Aihc.Doc.Table (ModuleDocs)
 import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
-import Aihc.Resolve (OperatorFixity)
+import Aihc.Resolve (ModuleSource, OperatorFixity, SourceLocation (..), spanLocation)
 import Aihc.Resolve.Types (GlobalName, PackageId, ResolutionNamespace (..), knownSourceSpan)
 import Aihc.Tc.Interface (TcInterface)
 import Aihc.Th.Quote (quoteAlias, quoteImports)
@@ -155,6 +155,8 @@ data SpliceRequest = SpliceRequest
     spliceRequestSourceFile :: !FilePath,
     -- | The source span of each splice, in the order of 'moduleSplices'.
     spliceRequestSpans :: ![Maybe SourceSpan],
+    -- | The source of the spans of the module.
+    spliceRequestSource :: !ModuleSource,
     -- | The user trusts the package, so its splices run as native code with
     -- no sandbox (@--unsafe-disable-th-sandbox@).
     spliceRequestNative :: !Bool,
@@ -623,8 +625,8 @@ locateNestedSplices request = runIdentity . traverseSplicesAt expression typeSpl
     patternSplice here body = pure (PSplice (located here body))
     declaration _ decl _ = pure [decl]
     located here body =
-      case here of
-        Just (SourceSpan _ startLine startColumn endLine endColumn _ _) ->
+      case here >>= spanLocation (spliceRequestSource request) of
+        Just (SourceLocation _ startLine startColumn endLine endColumn) ->
           foldl
             EApp
             (EVar (mkName (Just "Aihc.TH.Splice") NameVarId "locatedSplice"))
@@ -635,7 +637,7 @@ locateNestedSplices request = runIdentity . traverseSplicesAt expression typeSpl
                 <> map number [startLine, startColumn, endLine, endColumn]
                 <> [EParen body]
             )
-        _ -> body
+        Nothing -> body
     text value = EString value (T.pack (show (T.unpack value)))
     number value = EInt (toInteger value) TInteger (T.pack (show value))
 

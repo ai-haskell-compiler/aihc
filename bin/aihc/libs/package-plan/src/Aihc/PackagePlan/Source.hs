@@ -1,5 +1,3 @@
-{-# LANGUAGE PatternSynonyms #-}
-
 -- |
 -- Module      : Aihc.PackagePlan.Source
 -- Description : Load and parse one module of a planned package
@@ -15,6 +13,7 @@ module Aihc.PackagePlan.Source
     parseInterfaceFile,
     parseInterfaceBytes,
     parseInterfaceSource,
+    interfaceParserConfig,
     bootFileInfo,
   )
 where
@@ -26,8 +25,9 @@ import Aihc.Hackage.Preprocessor (cppSourceExtension)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
 import Aihc.Hackage.Unlit (LayoutChecks (..), LiterateProblem (..), isLiterateFile, unlit)
 import Aihc.PackagePlan.Diagnostic (Diagnostic (..), DiagnosticSourceMap, diagnosticSourceMap)
-import Aihc.Parser (ParseResult (..), ParserConfig (..), ParserWarning, defaultConfig, parseModule)
+import Aihc.Parser (ParseResult (..), ParserConfig (..), ParserWarning (..), defaultConfig)
 import Aihc.Parser.Flat qualified as Flat
+import Aihc.Parser.SourceMap (SourceLocation (..), locateSpan, mkSourceMap)
 import Aihc.Parser.Syntax
   ( Extension (..),
     ImportDecl (..),
@@ -40,7 +40,6 @@ import Aihc.Parser.Syntax
     headerLanguageEdition,
     parseExtensionSettingName,
     parseLanguageEdition,
-    pattern SourceSpan,
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
 import Crypto.Hash.SHA256 qualified as SHA256
@@ -67,37 +66,34 @@ import System.FilePath (addTrailingPathSeparator, isRelative, makeRelative, norm
 -- of the preprocessor.
 parseInterfaceSource :: FilePath -> [Extension] -> Text -> Module
 parseInterfaceSource path extensions source =
-  let (_, _, modu) = parseInterfaceSourceWithErrors path extensions source
+  let (_, _, _, modu) = parseInterfaceSourceWithErrors path extensions source
    in modu
 
--- | The header with the imports, the errors, and the tree of a module. Each
--- of the two parses gets the same text and the same extensions.
+-- | The configuration of the parser for a module, from the file name in
+-- spans and 'parsedFileExtensions'.
+interfaceParserConfig :: FilePath -> [Extension] -> ParserConfig
+interfaceParserConfig path extensions = defaultConfig {parserSourceName = path, parserExtensions = extensions}
+
+-- | The header with the imports, the errors, the warnings, and the tree of
+-- a module. Each of the two parses gets the same text and the same
+-- extensions.
 --
 -- * 'Flat.parseModuleImports' gives the header and the imports. A build that
 --   finds a module up to date demands nothing else.
 --
--- * 'parseFullModule' gives the errors and all of the tree. It reads the
---   full module at once, thus it runs only when a caller demands them.
---   After an error in the imports, it also gives the header.
-parseInterfaceSourceWithErrors :: FilePath -> [Extension] -> Text -> ((Maybe ModuleHead, [ImportDecl]), [(SourceSpan, Text)], Module)
+-- * 'Flat.parseModuleWithWarnings' gives the errors, the warnings, and all
+--   of the tree. It reads the full module at once, thus it runs only when a
+--   caller demands them. After an error in the imports, it also gives the
+--   header.
+parseInterfaceSourceWithErrors :: FilePath -> [Extension] -> Text -> ((Maybe ModuleHead, [ImportDecl]), [(SourceSpan, Text)], [ParserWarning], Module)
 parseInterfaceSourceWithErrors path extensions source =
-  (map standinImport <$> header, parseErrs, standinImportPackages parsedModu)
+  (map standinImport <$> header, parseErrs, parserWarnings, standinImportPackages parsedModu)
   where
-    cfg = defaultConfig {parserSourceName = path, parserExtensions = extensions}
+    cfg = interfaceParserConfig path extensions
     header = case Flat.parseModuleImports cfg source of
       ParseOk parsed -> parsed
       ParseErr _ -> (moduleHead parsedModu, moduleImports parsedModu)
-    (parseErrs, parsedModu) = parseFullModule cfg source
-
--- | Parse a module with the flat parser. After an error, the main parser
--- parses the module again and gives the result. Its errors are better after
--- an incorrect import: the flat parser of @aihc-parser@ 10.0.0.0 gives one
--- more error for each import that follows.
-parseFullModule :: ParserConfig -> Text -> ([(SourceSpan, Text)], Module)
-parseFullModule cfg source =
-  case Flat.parseModule cfg source of
-    ([], modu) -> ([], modu)
-    _ -> parseModule cfg source
+    (parseErrs, parserWarnings, parsedModu) = Flat.parseModuleWithWarnings cfg source
 
 -- | One loaded source file. 'parsedFileSource' is what the parser saw, so
 -- offsets in the module's spans index into it directly.
@@ -113,9 +109,8 @@ data ParsedInterfaceFile = ParsedInterfaceFile
     -- consumer that renders no excerpt never builds it.
     parsedFileSourceLines :: DiagnosticSourceMap,
     parsedFileParseDiagnostics :: [Diagnostic],
-    -- | The warnings of the parser, in source order. The flat parser gives
-    -- no warnings, thus the list is empty at this time.
-    parsedFileParserWarnings :: [ParserWarning],
+    -- | The warnings of the parser with their locations, in source order.
+    parsedFileParserWarnings :: [(Maybe SourceLocation, ParserWarning)],
     parsedFileCppDiagnostics :: [Diagnostic],
     parsedFileExtensions :: [Extension],
     parsedFileSource :: !Text,
@@ -232,8 +227,14 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
   -- computed once more from its output. Without it the source is unchanged
   -- and so is the set.
   let extensions = if cppEnabled then extensionsOf source else normalizedExtensions
-      ((moduleHeader, imports), parseErrs, modu) = parseInterfaceSourceWithErrors path extensions source
-      parseDiagnostics = literateDiagnostics <> map (uncurry (ParseDiagnostic path)) parseErrs
+      ((moduleHeader, imports), parseErrs, parserWarnings, modu) = parseInterfaceSourceWithErrors path extensions source
+      -- The map is lazy. A module without errors and warnings makes no map.
+      sourceMap = mkSourceMap (interfaceParserConfig path extensions) source
+      parseDiagnostics =
+        literateDiagnostics
+          <> [ maybe (ParseDiagnostic path 1 1) (\at -> ParseDiagnostic path (locationStartLine at) (locationStartCol at)) (locateSpan sourceMap span') message
+             | (span', message) <- parseErrs
+             ]
       sourceLines = diagnosticSourceMap path source
       dependencies = HackageCabal.fileInfoDependencies fileInfo
       deps =
@@ -279,7 +280,7 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
         parsedFileModule = modu,
         parsedFileSourceLines = sourceLines,
         parsedFileParseDiagnostics = parseDiagnostics,
-        parsedFileParserWarnings = [],
+        parsedFileParserWarnings = [(locateSpan sourceMap (parserWarningSpan warning), warning) | warning <- parserWarnings],
         parsedFileCppDiagnostics = cppDiagnostics,
         parsedFileExtensions = extensions,
         parsedFileSource = source,
@@ -494,8 +495,7 @@ normalizeSource fileInfo source
     withoutBom = T.dropWhile (== '\xfeff') source
     name = HackageCabal.fileInfoName fileInfo
     problemDiagnostic problem =
-      let line = literateProblemLine problem
-       in ParseDiagnostic name (SourceSpan (T.pack name) line 1 line 1 0 0) (literateProblemMessage problem)
+      ParseDiagnostic name (literateProblemLine problem) 1 (literateProblemMessage problem)
 
 -- | Change the package of each package-qualified import of a boot library
 -- to the standin of that library. A @build-depends@ entry on a boot

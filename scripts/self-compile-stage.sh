@@ -33,6 +33,7 @@ Usage: scripts/self-compile-stage.sh --work-dir DIR --output FILE [OPTION]...
 
 The compiler is taken from $AIHC, and defaults to `aihc` on PATH.
 The build uses the flags of cabal.project and the default flags of aihc.
+The package versions come from bin/aihc/aihc.lock.
 The logs are in DIR/logs.
 USAGE
 }
@@ -139,10 +140,15 @@ export AIHC_CORE_LIBS_ROOT="$repo_root"
 
 # The level is part of the identity of an installed package, so each build
 # step uses the level of the stage.
+#
+# With --locked, the build takes the plan of the lock and does not write the
+# lock. Otherwise the checkout changes, and Nix builds stage 0 again for the
+# next stage.
 aihc_build=(
 	"$aihc" build exe:aihc
 	--store "$work_directory/store" --build-root "$work_directory/build"
 	--target "$target" -O "$level"
+	--locked
 )
 
 # The embedded sources are a C file that the embed-core-libs flag of

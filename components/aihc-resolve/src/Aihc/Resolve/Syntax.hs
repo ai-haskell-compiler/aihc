@@ -164,7 +164,6 @@ module Aihc.Resolve.Syntax
     primitiveLiteralTypeName,
     primitiveFloatTypeName,
     primitiveNumericTypeName,
-    sourceSpanSourceName,
     pattern SourceSpan,
 
     -- * Types of the parser tree
@@ -176,6 +175,7 @@ module Aihc.Resolve.Syntax
     ExtensionSetting (..),
     FixityAssoc (..),
     FloatType (..),
+    FloatValue (..),
     ForallVis (..),
     ForeignDirection (..),
     ForeignEntitySpec (..),
@@ -216,6 +216,7 @@ import Aihc.Parser.Syntax
     ExtensionSetting (..),
     FixityAssoc (..),
     FloatType (..),
+    FloatValue (..),
     ForallVis (..),
     ForeignDirection (..),
     ForeignEntitySpec (..),
@@ -246,7 +247,6 @@ import Aihc.Parser.Syntax
     TypeSyntaxForm (..),
     noSourceSpan,
     peelLiteralSourceSpan,
-    sourceSpanSourceName,
     pattern SourceSpan,
   )
 import Aihc.Resolve.Types
@@ -1360,7 +1360,7 @@ data Expr
   | -- | @1@, @1#@, @1#Word8@
     EInt LiteralSyntax Integer NumericType Text
   | -- | @1.0@, @1.0#@, @1.0##@
-    EFloat LiteralSyntax Rational FloatType Text
+    EFloat LiteralSyntax FloatValue FloatType Text
   | -- | @'x'@
     EChar Char Text
   | -- | @'x'#@. The name is the type @Char#@.

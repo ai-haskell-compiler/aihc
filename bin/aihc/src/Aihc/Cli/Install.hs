@@ -274,15 +274,12 @@ import Aihc.PackagePlan.Project
     withProject,
   )
 import Aihc.PackagePlan.Solver (Solution)
-import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, parseInterfaceBytes, parseInterfaceSource)
+import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, interfaceParserConfig, parseInterfaceBytes, parseInterfaceSource)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
     ImportDecl (..),
     Module,
-    SourceSpan,
     moduleName,
-    sourceSpanSourceName,
-    pattern SourceSpan,
   )
 import Aihc.Parser.Syntax qualified as Syntax
 import Aihc.Prim.Wiring (builtinFunctionModules, primDerivingReferences, primTcConfig, primTcWiring)
@@ -290,8 +287,10 @@ import Aihc.Resolve
   ( Builtins,
     Entity (..),
     GlobalName (..),
+    Located (..),
     ModuleExports,
     ModuleKey (..),
+    ModuleSource,
     ModuleUnit (..),
     Package (..),
     PackageId (..),
@@ -302,6 +301,7 @@ import Aihc.Resolve
     ResolveFailure (..),
     ResolvedModule (..),
     ResolvedUnit,
+    SourceLocation (..),
     builtins,
     exportedTerms,
     exportedTypes,
@@ -311,13 +311,16 @@ import Aihc.Resolve
     modulesExporting,
     moduleExportsWithOrigins,
     moduleTopLevelName,
+    mkModuleSource,
     modulesInPackage,
+    noModuleSource,
     prepareUnitWithAliases,
     prepareUnitWithBoots,
     preparedBuiltins,
     preparedOwnExports,
     resolvedBoots,
     resolvedModules,
+    spanLocation,
     withResolveWarnings,
   )
 import Aihc.Resolve.Syntax qualified as R
@@ -357,7 +360,7 @@ import Aihc.Tc
     tcInterfaceInstanceFacts,
     tcInterfaceWithoutInstanceFacts,
     tcModuleBindings,
-    tcModuleDiagnostics,
+    tcModuleLocatedDiagnostics,
     tyConKey,
     typecheckImportedBoots,
     typecheckModuleSccWithFacts,
@@ -463,8 +466,9 @@ data SourceModule = SourceModule
     -- resolves most of them, and the trees of all the modules of a large
     -- graph do not fit in a small heap. The resolve task of the unit calls
     -- this once, so the tree lives only from the resolve of the unit to
-    -- its type check. A second call parses the source again.
-    sourceModuleLoad :: !(IO Module),
+    -- its type check. A second call parses the source again. The second
+    -- value finds the locations of the spans of the tree.
+    sourceModuleLoad :: !(IO (Module, ModuleSource)),
     sourceModuleName :: !Text,
     -- | The directory of the module's artifacts, relative to the package.
     sourceModuleDirectory :: !FilePath,
@@ -490,13 +494,14 @@ data SourceModule = SourceModule
     sourceModuleWarningOptions :: ![Text],
     -- | The parse diagnostics of the module and of its boot file.
     sourceModuleParseDiagnostics :: [Diagnostic],
-    -- | The warnings of the parser for the module, in source order.
-    sourceModuleParserWarnings :: [ParserWarning],
+    -- | The warnings of the parser for the module with their locations, in
+    -- source order.
+    sourceModuleParserWarnings :: [(Maybe SourceLocation, ParserWarning)],
     -- | The documentation table of the module from its tree. The
     -- function reads the documentation comments from the text of the
     -- module. That text and the tree of 'sourceModuleLoad' are from the
     -- same parse.
-    sourceModuleDocs :: !(Module -> ModuleDocs),
+    sourceModuleDocs :: !(ModuleSource -> Module -> ModuleDocs),
     -- | The request that runs the splices of the module, with no imports,
     -- pragmas, or splices yet. The resolve task of the unit adds them and
     -- runs the splices. A module with no splice to run has 'Nothing'.
@@ -525,7 +530,7 @@ data SourceBoot = SourceBoot
     sourceBootSourceImports :: ![Text],
     sourceBootExtensions :: ![Extension],
     -- | Parse the boot file again.
-    sourceBootLoad :: !(IO Module)
+    sourceBootLoad :: !(IO (Module, ModuleSource))
   }
 
 data InstalledPackage = InstalledPackage
@@ -684,7 +689,7 @@ data ResolveUnitResult = ResolveUnitResult
     -- reused its resolve artifacts did not parse its declarations, and
     -- its stamp shows that the parse has no diagnostics.
     resolveUnitParseDiagnostics :: ![Diagnostic],
-    resolveUnitErrors :: ![ResolveError],
+    resolveUnitErrors :: ![Located ResolveError],
     resolveUnitSuccess :: !Bool,
     -- | A module of this unit or below it has splices that did not run,
     -- because a module below them has an error.
@@ -701,7 +706,7 @@ data TypeUnitResult = TypeUnitResult
     -- only when a unit above checks its modules, one time. The digests
     -- above are sufficient for the stamp check of a unit above.
     typeUnitFacts :: IO UnitFacts,
-    typeUnitDiagnostics :: ![TcDiagnostic],
+    typeUnitDiagnostics :: ![Located TcDiagnostic],
     -- | The warnings of the unit, for a unit of a local package. A unit
     -- that is reused gives the warnings of its warning file.
     typeUnitWarnings :: ![Warning],
@@ -1848,7 +1853,7 @@ compileSessionModule compiler path = do
       versions = sessionCompilerVersions compiler
       resolvePackage = taskResolvePackage base
       fileInfo = sessionFileInfo compiler path
-  (source, _, _) <- parseSource (reportLog config) headerDirectory root versions fileInfo
+  (source, _, _, _) <- parseSource (reportLog config) headerDirectory root versions fileInfo
   known <- readIORef (sessionCompilerUnits compiler)
   identifier <- atomicModifyIORef' (sessionCompilerNext compiler) (\current -> (current + 1, current))
   let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
@@ -1887,7 +1892,7 @@ compileSessionModule compiler path = do
       (excerptSourceLoader headerDirectory root versions [fileInfo])
       (sourceModuleParseDiagnostics source)
       (resolveUnitErrors resolved)
-      [(unitLabel unit, diagnostic) | diagnostic <- typeUnitDiagnostics typed, diagSeverity diagnostic == TcError]
+      [(unitLabel unit, diagnostic) | diagnostic <- typeUnitDiagnostics typed, diagSeverity (located diagnostic) == TcError]
   let message = dropWhileEnd (== '\n') failure
   unless (null message) (ioError (userError (message <> "\n")))
   unless (typeUnitSuccess typed) (ioError (userError ("The module " <> T.unpack (sourceName source) <> " does not compile.")))
@@ -1925,7 +1930,7 @@ sessionScope compiler path = do
       config = taskModuleCompileConfig base
       resolvePackage = taskResolvePackage base
       provider = taskModuleProvider base
-  (source, _, _) <- parseSource (reportLog config) (compileHeaderDirectory config) (taskPackageRoot base) (sessionCompilerVersions compiler) (sessionFileInfo compiler path)
+  (source, _, _, _) <- parseSource (reportLog config) (compileHeaderDirectory config) (taskPackageRoot base) (sessionCompilerVersions compiler) (sessionFileInfo compiler path)
   known <- readIORef (sessionCompilerUnits compiler)
   let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
       below = nub [unitId | name <- sourceLocalDependencyNames (packageName resolvePackage) source, Just unitId <- [Map.lookup name unitOfModule]]
@@ -3306,7 +3311,7 @@ sourceFileModuleName config packageRoot dependencies file = do
   let versions =
         dependencyVersionsFromManifests
           [(installedName dependency, installedVersion dependency) | dependency <- dependencies]
-  sourceName . (\(source, _, _) -> source) <$> parseSource (reportLog config) (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
+  sourceName . (\(source, _, _, _) -> source) <$> parseSource (reportLog config) (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
 
 -- | The objects of a set of modules: one for each module when the modules
 -- have objects, the objects of the capi wrappers of the package, and the
@@ -3657,7 +3662,7 @@ addModuleBuild graph shared build = do
 -- | Parse one source file of a module build.
 parseBuildFile :: InstallShared -> ModuleBuild -> HackageCabal.FileInfo -> IO SourceModule
 parseBuildFile shared build file = do
-  ((parsedSource, parsedModule, sourceText), parseNs) <- measureTime (parseSource (reportLog (moduleBuildConfig build)) (compileHeaderDirectory (moduleBuildConfig build)) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
+  ((parsedSource, parsedModule, _, sourceText), parseNs) <- measureTime (parseSource (reportLog (moduleBuildConfig build)) (compileHeaderDirectory (moduleBuildConfig build)) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
   -- The count is not part of the parse time.
   tokens <-
     if isJust (compileTimingReport (moduleBuildConfig build))
@@ -3741,6 +3746,7 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestSplices = [],
                       spliceRequestSourceFile = makeRelative (moduleBuildPackageRoot build) (HackageCabal.fileInfoPath file),
                       spliceRequestSpans = [],
+                      spliceRequestSource = noModuleSource,
                       spliceRequestNative = compileNativeSplices (moduleBuildConfig build),
                       spliceRequestStagedPackages = Map.empty,
                       spliceRequestOnce = \_ action -> action,
@@ -3787,7 +3793,7 @@ addQuoteImports library source modu
     moduleHasQuote modu || moduleHasTypedSplice modu =
       ( source
           { sourceModuleImports = nub (sourceModuleImports source <> [(Nothing, importDeclModule importDecl) | importDecl <- quoteImports]),
-            sourceModuleLoad = addImports <$> sourceModuleLoad source
+            sourceModuleLoad = (\(parsed, moduleSource) -> (addImports parsed, moduleSource)) <$> sourceModuleLoad source
           },
         addImports modu
       )
@@ -4119,7 +4125,7 @@ finishModules build runtimes parsed = do
       -- An unlocated diagnostic names the modules of its unit.
       typeDiagnostics =
         concat
-          [ [(unitLabel (runtimeUnit runtime), diagnostic) | diagnostic <- typeUnitDiagnostics result, diagSeverity diagnostic == TcError]
+          [ [(unitLabel (runtimeUnit runtime), diagnostic) | diagnostic <- typeUnitDiagnostics result, diagSeverity (located diagnostic) == TcError]
           | (runtime, result) <- zip runtimes typeResults
           ]
   let loadSource = excerptSourceLoader (compileHeaderDirectory config) packageRoot (moduleBuildVersions build) (moduleBuildFiles build)
@@ -4133,7 +4139,7 @@ finishModules build runtimes parsed = do
           action /= WarningHidden
         ]
   frontendFailure <- renderFrontendFailure loadSource parseDiagnostics resolveDiagnostics typeDiagnostics
-  warningLines <- loadExcerptSources loadSource [sourceSpan | (_, Warning {warningSpan = Just sourceSpan}) <- selected]
+  warningLines <- loadExcerptSources loadSource [location | (_, Warning {warningLocation = Just location}) <- selected]
   let shownWarnings = renderWarnings warningLines [selection | selection@(WarningShown, _) <- selected]
       fatalWarnings = renderWarnings warningLines [selection | selection@(WarningFatal, _) <- selected]
       failure = intercalate "\n\n" (filter (not . null) [dropWhileEnd (== '\n') frontendFailure, fatalWarnings])
@@ -4624,7 +4630,7 @@ reportLog config = progressReport (compileProgress config) . ProgressLog
 -- text after CPP. The declarations of the tree and their diagnostics are
 -- suspended until a caller demands them, see 'sourceModuleLoad'. The
 -- first argument shows the CPP warnings.
-parseSource :: (String -> IO ()) -> FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO (SourceModule, Module, Text)
+parseSource :: (String -> IO ()) -> FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO (SourceModule, Module, ModuleSource, Text)
 parseSource warn headerDir root versions fileInfo = do
   bytes <- BS.readFile (HackageCabal.fileInfoPath fileInfo)
   ParsedInterfaceFile
@@ -4652,15 +4658,18 @@ parseSource warn headerDir root versions fileInfo = do
       -- The second parse starts from the text that the first parse read.
       -- The suspended parse keeps that text, so the source does not also
       -- keep the bytes of the file.
-      parseAgain = evaluate (parseInterfaceSource (HackageCabal.fileInfoName fileInfo) extensions sourceText)
+      parseAgain = withSource <$> evaluate (parseInterfaceSource (HackageCabal.fileInfoName fileInfo) extensions sourceText)
+      -- Each load gives a new source. Thus, the module does not keep the
+      -- source map after the last use of the tree.
+      withSource tree = (tree, mkModuleSource (interfaceParserConfig (HackageCabal.fileInfoName fileInfo) extensions) sourceText)
       -- The parse task of a module with one of these extensions examines
       -- the declarations for quotes and splices. That forces the tree long
       -- before the resolve of the unit, so the source does not keep it.
       examinedEarly = any (`elem` extensions) [Syntax.TemplateHaskell, Syntax.TemplateHaskellQuotes, Syntax.QuasiQuotes]
       -- The warnings share the suspended parse with the tree, as the
-      -- diagnostics do. The fields of a warning are strict, so the spine
-      -- is sufficient.
-      forceParserWarnings = evaluate (foldr seq () parserWarnings)
+      -- diagnostics do. The fields of a warning and of a location are
+      -- strict, so the evaluation of each pair is sufficient.
+      forceParserWarnings = evaluate (foldr (\(at, warning) rest -> foldr seq () at `seq` warning `seq` rest) () parserWarnings)
   -- The header fields are forced in full. A lazy tail would keep the tree
   -- after the resolve task took it.
   imports <- evaluate (force [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- importDecls])
@@ -4695,7 +4704,7 @@ parseSource warn headerDir root versions fileInfo = do
               -- Forced now, they do not keep the tree after its last use.
               _ <- evaluate (force parseDiagnostics)
               forceParserWarnings
-              pure tree
+              pure (withSource tree)
             Nothing -> parseAgain
   -- Built here rather than returned as a thunk: the strict fields below
   -- are what the phases after this one read instead of the parse tree,
@@ -4724,10 +4733,10 @@ parseSource warn headerDir root versions fileInfo = do
           sourceModuleWarningOptions = warningOptions,
           sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
           sourceModuleParserWarnings = parserWarnings,
-          sourceModuleDocs = moduleDocs (HackageCabal.fileInfoName fileInfo) extensions sourceText,
+          sourceModuleDocs = moduleDocs (HackageCabal.fileInfoName fileInfo) extensions sourceText . spanLocation,
           sourceModuleSpliceRequest = Nothing
         }
-  pure (source, modu, sourceText)
+  pure (source, modu, snd (withSource modu), sourceText)
 
 -- | Parse the boot file of a module: the boot file record and the parse
 -- diagnostics of the boot file. The last argument is the name of the
@@ -4759,7 +4768,9 @@ parseBoot warn headerDir root versions name fileInfo = do
           sourceBootImports = imports <> implicitPrelude,
           sourceBootSourceImports = sourceImports,
           sourceBootExtensions = extensions,
-          sourceBootLoad = parsedFileModule <$> parseInterfaceBytes headerDir root versions fileInfo bytes
+          sourceBootLoad = do
+            parsed <- parseInterfaceBytes headerDir root versions fileInfo bytes
+            pure (parsedFileModule parsed, mkModuleSource (interfaceParserConfig (HackageCabal.fileInfoName fileInfo) extensions) (parsedFileSource parsed))
         }
   pure (boot, parseDiagnostics)
 
@@ -4792,7 +4803,7 @@ attachImportedBoots sources = map attach sources
 takeUnitBootUnits :: Package -> [SourceModule] -> IO [ModuleUnit]
 takeUnitBootUnits package sources =
   forM (unitBoots sources) $ \boot ->
-    (\modu -> ModuleUnit package (sourceBootExtensions boot) modu mempty []) <$> sourceBootLoad boot
+    (\(modu, source) -> ModuleUnit package (sourceBootExtensions boot) modu mempty [] source) <$> sourceBootLoad boot
 
 -- | The boot files that the modules of a unit import with a SOURCE pragma,
 -- and the boot files of the modules of the unit, each one time. The unit
@@ -4898,25 +4909,25 @@ canonicalTopologicalOrder components dependencies label = go initialWaits initia
       let count = waits IntMap.! index - 1
        in (IntMap.insert index count waits, if count == 0 then Set.insert (entry index) ready else ready)
 
-renderResolveErrors :: DiagnosticSourceMap -> [ResolveError] -> String
+renderResolveErrors :: DiagnosticSourceMap -> [Located ResolveError] -> String
 renderResolveErrors sourceLines errors =
   "Name resolution failed:\n"
     <> intercalate "\n\n" (map (renderResolveError sourceLines) errors)
     <> "\n"
 
-renderResolveError :: DiagnosticSourceMap -> ResolveError -> String
-renderResolveError sourceLines resolveError =
-  case resolveError of
-    ResolveError Nothing name namespace message ->
+renderResolveError :: DiagnosticSourceMap -> Located ResolveError -> String
+renderResolveError sourceLines (Located at (ResolveError _ name namespace message)) =
+  case at of
+    Nothing ->
       "error: " <> renderResolveMessage message name namespace
-    ResolveError (Just sourceSpan) name namespace message ->
-      renderResolveLocation sourceSpan
+    Just location ->
+      renderResolveLocation location
         <> ": error: "
         <> renderResolveMessage message name namespace
-        <> renderResolveExcerpt sourceLines sourceSpan
+        <> renderResolveExcerpt sourceLines location
 
-renderResolveLocation :: SourceSpan -> String
-renderResolveLocation (SourceSpan sourcePath startLine startColumn _ _ _ _) =
+renderResolveLocation :: SourceLocation -> String
+renderResolveLocation (SourceLocation sourcePath startLine startColumn _ _) =
   T.unpack sourcePath <> ":" <> show startLine <> ":" <> show startColumn
 
 renderResolveMessage :: String -> Text -> ResolutionNamespace -> String
@@ -4931,10 +4942,10 @@ renderResolveMessage message name namespace
         ResolutionNamespaceType -> "type"
         ResolutionNamespaceModule -> "module"
 
-renderResolveExcerpt :: DiagnosticSourceMap -> SourceSpan -> String
-renderResolveExcerpt sourceLines sourceSpan =
-  case sourceSpan of
-    SourceSpan sourcePath startLine startColumn endLine endColumn _ _ ->
+renderResolveExcerpt :: DiagnosticSourceMap -> SourceLocation -> String
+renderResolveExcerpt sourceLines location =
+  case location of
+    SourceLocation sourcePath startLine startColumn endLine endColumn ->
       case Map.lookup startLine (MonoidMap.get (T.unpack sourcePath) sourceLines) of
         Nothing -> ""
         Just sourceLine ->
@@ -4957,14 +4968,12 @@ renderResolveExcerpt sourceLines sourceSpan =
 -- | The report of a failed frontend. The excerpts load the source files
 -- again here: nothing keeps the lines of every module in memory for the
 -- rare build that needs a few of them.
-renderFrontendFailure :: (FilePath -> IO DiagnosticSourceMap) -> [Diagnostic] -> [ResolveError] -> [(Text, TcDiagnostic)] -> IO String
+renderFrontendFailure :: (FilePath -> IO DiagnosticSourceMap) -> [Diagnostic] -> [Located ResolveError] -> [(Text, Located TcDiagnostic)] -> IO String
 renderFrontendFailure loadSource parseDiagnostics resolveDiagnostics typeDiagnostics = do
   sourceLines <-
     loadExcerptSources
       loadSource
-      ( [sourceSpan | ResolveError (Just sourceSpan) _ _ _ <- resolveDiagnostics]
-          <> [sourceSpan | (_, diagnostic) <- typeDiagnostics, Just sourceSpan <- [diagLoc diagnostic]]
-      )
+      (mapMaybe locatedAt resolveDiagnostics <> mapMaybe (locatedAt . snd) typeDiagnostics)
   let sections =
         [renderParseDiagnostics parseDiagnostics | not (null parseDiagnostics)]
           <> [renderResolveErrors sourceLines resolveDiagnostics | not (null resolveDiagnostics)]
@@ -4976,11 +4985,11 @@ renderFrontendFailure loadSource parseDiagnostics resolveDiagnostics typeDiagnos
   where
     dropFinalNewlines = reverse . dropWhile (== '\n') . reverse
 
--- | The lines of the files that some spans point into, by file and line.
-loadExcerptSources :: (FilePath -> IO DiagnosticSourceMap) -> [SourceSpan] -> IO DiagnosticSourceMap
-loadExcerptSources loadSource spans =
+-- | The lines of the files of some locations, by file and line.
+loadExcerptSources :: (FilePath -> IO DiagnosticSourceMap) -> [SourceLocation] -> IO DiagnosticSourceMap
+loadExcerptSources loadSource locations =
   mconcat
-    <$> mapM loadSource (nub (map (T.unpack . sourceSpanSourceName) spans))
+    <$> mapM loadSource (nub (map (T.unpack . locationSourceName) locations))
 
 -- | How the excerpts of a package's diagnostics find their lines. A module
 -- of the package is read through the preprocessor again, so an excerpt
@@ -5018,20 +5027,20 @@ renderParseDiagnostics :: [Diagnostic] -> String
 renderParseDiagnostics diagnostics =
   "Parse failed:\n" <> intercalate "\n" (map renderHumanDiagnostic diagnostics)
 
-renderTypeErrors :: DiagnosticSourceMap -> [(Text, TcDiagnostic)] -> String
+renderTypeErrors :: DiagnosticSourceMap -> [(Text, Located TcDiagnostic)] -> String
 renderTypeErrors sourceLines diagnostics =
   "Type check failed:\n"
     <> intercalate "\n\n" (map renderTypeError diagnostics)
     <> "\n"
   where
-    renderTypeError (label, diagnostic) =
-      case diagLoc diagnostic of
+    renderTypeError (label, Located at diagnostic) =
+      case at of
         Nothing -> "<unknown location in " <> T.unpack label <> ">: error: " <> renderTypeErrorKind (diagKind diagnostic)
-        Just sourceSpan ->
-          renderResolveLocation sourceSpan
+        Just location ->
+          renderResolveLocation location
             <> ": error: "
             <> renderTypeErrorKind (diagKind diagnostic)
-            <> renderResolveExcerpt sourceLines sourceSpan
+            <> renderResolveExcerpt sourceLines location
 
 -- | The warnings of a package, one after the other. A warning that the
 -- flags make an error names the flag that does so.
@@ -5042,11 +5051,11 @@ renderWarnings sourceLines = intercalate "\n\n" . map render
       location warning
         <> severity action (warningFlag warning)
         <> T.unpack (warningMessage warning)
-        <> maybe "" (renderResolveExcerpt sourceLines) (warningSpan warning)
+        <> maybe "" (renderResolveExcerpt sourceLines) (warningLocation warning)
     location warning =
-      case warningSpan warning of
+      case warningLocation warning of
         Nothing -> "<unknown location in " <> T.unpack (warningUnit warning) <> ">"
-        Just sourceSpan -> renderResolveLocation sourceSpan
+        Just at -> renderResolveLocation at
     severity action flag =
       case (action, flag) of
         (WarningFatal, Just name) -> ": error: [-W" <> T.unpack name <> ", -Werror=" <> T.unpack name <> "] "
@@ -5100,7 +5109,7 @@ sourceName = sourceModuleName
 takePackageModuleUnits :: Package -> [SourceModule] -> IO [ModuleUnit]
 takePackageModuleUnits package sources = do
   parsed <- mapM sourceModuleLoad sources
-  pure (modulesInPackage package (zip parsed (map sourceModuleExtensions sources)))
+  pure (modulesInPackage package [(modu, moduleSource, sourceModuleExtensions source) | (source, (modu, moduleSource)) <- zip sources parsed])
 
 sourceDependencyNames :: SourceModule -> [Text]
 sourceDependencyNames = map snd . sourceDependencies
@@ -5319,7 +5328,7 @@ runResolveUnit context runtimes runtime = do
           then do
             digests <- forM sources $ \source -> writeArtifact verbose unitExports resolvePackage (storePath </> resolvePath source) source
             forM_ (zip sources packageModules) $ \(source, moduleUnit) ->
-              BL.writeFile (storePath </> docsPath source) (encodeModuleDocs (sourceModuleDocs source (moduleUnitAst moduleUnit)))
+              BL.writeFile (storePath </> docsPath source) (encodeModuleDocs (sourceModuleDocs source (moduleUnitSource moduleUnit) (moduleUnitAst moduleUnit)))
             files <- stampFiles (taskStampRoots context) (map resolvePath sources <> map docsPath sources)
             let newInputs = inputsWith fileInputs
             writeStamp stampPath ResolveStamp {resolveStampInputs = newInputs, resolveStampScopes = Map.fromList digests, resolveStampFiles = files}
@@ -5517,6 +5526,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                 template
                   { spliceRequestSplices = splices,
                     spliceRequestSpans = preparedSpans prepared,
+                    spliceRequestSource = moduleUnitSource moduleUnit,
                     spliceRequestImports = usedImports,
                     spliceRequestModuleImports = sourceImportModules template (moduleUsesImplicitPrelude source),
                     spliceRequestUnavailableImports = [importDeclModule importDecl | importDecl <- spliceRequestImports template, importDeclModule importDecl `Set.member` unavailableModules],
@@ -5528,7 +5538,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                     -- splices.
                     spliceRequestDocs = \package name ->
                       if package == ownPackage && name == sourceModuleName source
-                        then pure (Just (sourceModuleDocs source (moduleUnitAst moduleUnit)))
+                        then pure (Just (sourceModuleDocs source (moduleUnitSource moduleUnit) (moduleUnitAst moduleUnit)))
                         else taskModuleDocs context package name,
                     spliceRequestAddDependentFile = addFile,
                     spliceRequestDependencies =
@@ -5641,7 +5651,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
             Left failure -> Left (T.pack ("The compiler cannot resolve the declarations above the splice. " <> renderResolveErrors mempty (failureErrors failure)))
             Right resolved ->
               let (checked, interface) = typecheckModuleSccWithInterface (primTcConfig (taskPrimIdentity context)) importedTypes resolved
-                  errors = [("", diagnostic) | modu' <- checked, diagnostic <- tcModuleDiagnostics modu', diagSeverity diagnostic == TcError]
+                  errors = [("", diagnostic) | modu' <- checked, diagnostic <- tcModuleLocatedDiagnostics modu', diagSeverity (located diagnostic) == TcError]
                in if null errors
                     then Right interface
                     else Left (T.pack ("The compiler cannot check the declarations above the splice. " <> renderTypeErrors mempty errors))
@@ -6163,19 +6173,20 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   -- An error in an imported boot file stops the unit. The unit of
                   -- the real module is above this unit, thus no other unit
                   -- reports the error first.
-                  checkedDiagnostics = bootDiagnostics <> concatMap tcModuleDiagnostics (fst checked)
+                  checkedDiagnostics = bootDiagnostics <> concatMap tcModuleLocatedDiagnostics (fst checked)
                   -- The two lists of modules have the same order.
                   names = either (const []) (map (fromMaybe "Main" . R.moduleName . resolvedModuleSyntax) . resolvedModules) resolved
                   warnings =
-                    [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning) (warningOptionsOf name)
+                    [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning >>= spanLocation (resolvedModuleSource modu)) (unitLabel unit) (resolveWarningMessage warning) (warningOptionsOf name)
                     | (name, modu) <- zip names (either (const []) resolvedModules resolved),
                       warning <- resolvedModuleWarnings modu
                     ]
-                      <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic))) (warningOptionsOf name)
+                      <> [ Warning flag at (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic))) (warningOptionsOf name)
                          | (name, modu) <- zip names (fst checked),
-                           diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- tcModuleDiagnostics modu
+                           Located at diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- tcModuleLocatedDiagnostics modu
                          ]
-              _ <- evaluate (length checkedDiagnostics)
+              -- A diagnostic that is not evaluated keeps the tree of its module.
+              _ <- evaluate (foldr seq () checkedDiagnostics)
               pure (checked, checkedDiagnostics, warnings, bootFacts)
             warningOptionsOf name = concat [sourceModuleWarningOptions source | source <- sources, sourceModuleName source == name]
             -- The facts of the boot files of the units below. They give the
@@ -6274,16 +6285,16 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
                 completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
                 instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
-                typeSuccess = not (any ((== TcError) . diagSeverity) diagnostics)
+                typeSuccess = not (any ((== TcError) . diagSeverity . located) diagnostics)
                 -- The user cannot change the generated entry module. Thus the
                 -- warnings of that module, such as the missing signature of
                 -- @entry@, do not help.
                 unitWarnings = taskWarnings context && not (any ((== entryModuleName) . sourceModuleName) sources)
                 warnings =
-                  [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning) (sourceModuleWarningOptions source)
+                  [ Warning (Just (parserWarningFlag warning)) at (unitLabel unit) (parserWarningMessage warning) (sourceModuleWarningOptions source)
                   | unitWarnings,
                     source <- sources,
-                    warning <- sourceModuleParserWarnings source
+                    (at, warning) <- sourceModuleParserWarnings source
                   ]
                     <> (if unitWarnings then checkWarnings else [])
                 success = resolveSuccess && dependencySuccess && typeSuccess
@@ -6292,7 +6303,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 | UnitCheckAgain recorded _ <- check -> do
                   -- The same inputs passed this check before.
                   unless success $
-                    ioError (userError ("The second check of the unit failed: " <> T.unpack (unitLabel unit) <> "\n" <> unlines [renderTypeErrorKind (diagKind diagnostic) | diagnostic <- diagnostics, diagSeverity diagnostic == TcError]))
+                    ioError (userError ("The second check of the unit failed: " <> T.unpack (unitLabel unit) <> "\n" <> unlines [renderTypeErrorKind (diagKind diagnostic) | Located _ diagnostic <- diagnostics, diagSeverity diagnostic == TcError]))
                   pure (unitStampTypes recorded, unitStampFacts recorded)
                 | success -> do
                   let writeArtifacts pathOf = zipWithM (writeTypeArtifact uniqueBase ((storePath </>) . pathOf) importedOrigins unitNames) sources

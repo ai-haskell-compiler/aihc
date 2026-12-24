@@ -7,9 +7,9 @@ module GHC.Internal.ByteOrder
   )
 where
 
-import GHC.Generics (Generic)
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Enum (Bounded (..), Enum (..))
+import GHC.Internal.Generics (Generic)
 import GHC.Internal.Read (Read (..))
 import GHC.Internal.Show (Show (..))
 

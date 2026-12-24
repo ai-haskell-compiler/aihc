@@ -31,7 +31,7 @@ import Aihc.Parser.Syntax
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
 import Aihc.Prim.Wiring (primTcConfig, primTcWiring)
-import Aihc.Resolve (Builtins, ModuleExports, Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModules)
+import Aihc.Resolve (Builtins, ModuleExports, ModuleSource, Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), mkModuleSource, modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModules)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
   ( MergeCheck (..),
@@ -475,8 +475,8 @@ preparePrimitiveSupport primitiveModules =
 
 -- | A fixture module as the pipeline takes it: a fixture has no cabal file,
 -- so its own pragmas decide its extensions.
-withPragmaExtensions :: Module -> (Module, [Extension])
-withPragmaExtensions modu = (modu, fixtureExtensions fixtureLanguageEdition modu)
+withPragmaExtensions :: (Module, ModuleSource) -> (Module, ModuleSource, [Extension])
+withPragmaExtensions (modu, source) = (modu, source, fixtureExtensions fixtureLanguageEdition modu)
 
 -- | Fixtures have no cabal file. They compile under one language edition,
 -- with whatever their own pragmas add to it.
@@ -537,11 +537,11 @@ desugarConfig :: Package -> ModuleExports -> TcSyntax.Module -> DesugarConfig
 desugarConfig package exports modu =
   moduleDesugarConfig fixtureKinds (PackageId "aihc-prim") package (fromMaybe "Main" (TcSyntax.moduleName modu)) exports
 
-parsePrimitiveModule :: FilePath -> Text -> Either String Module
+parsePrimitiveModule :: FilePath -> Text -> Either String (Module, ModuleSource)
 parsePrimitiveModule sourceName input =
   parseModuleText sourceName (primitiveExtensions input) input
 
-parseModuleText :: FilePath -> [Extension] -> Text -> Either String Module
+parseModuleText :: FilePath -> [Extension] -> Text -> Either String (Module, ModuleSource)
 parseModuleText sourceName extensions input =
   let config =
         defaultConfig
@@ -550,7 +550,7 @@ parseModuleText sourceName extensions input =
           }
       (errs, ast) = parseModule config input
    in if null errs
-        then Right ast
+        then Right (ast, mkModuleSource config input)
         else Left (show errs)
 
 primitiveExtensions :: Text -> [Extension]

@@ -1,0 +1,30 @@
+extensions: [DataKinds, ExplicitForAll, KindSignatures, PolyKinds, StandaloneKindSignatures, TypeFamilies, UndecidableInstances]
+modules:
+  - |
+    {-# LANGUAGE DataKinds, PolyKinds, StandaloneKindSignatures, TypeFamilies, UndecidableInstances #-}
+    module Test where
+
+    import GHC.Types (Int, Type)
+
+    data P (a :: k) = P
+
+    type G :: Type -> (k -> Type) -> Type
+    type family G a b
+
+    data D a b = K (P (F a))
+    type family F a where
+      F a = D a
+
+    g :: P (b :: k) -> P (G k (F Int :: k -> Type))
+    g _ = P
+
+    h :: P Int -> P Int
+    h p = p
+
+    x p = h (g p)
+typechecks: [false]
+status: pass
+reason: >-
+  No equation reduces G k (D Int), thus it is not equal to Int. The kind k is
+  an argument of G and stays open. The type checker must report the error and
+  stop.

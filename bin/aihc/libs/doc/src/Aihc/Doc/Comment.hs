@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 -- |
 -- Module      : Aihc.Doc.Comment
@@ -32,11 +33,10 @@ module Aihc.Doc.Comment
     namedChunkComments,
     unclaimedComments,
     spanOffsets,
-    spanStartColumn,
   )
 where
 
-import Aihc.Parser.Syntax (Extension, SourceSpan (..), applyExtensionSettings, applyImpliedExtensions, mergeSourceSpans, sourceSpanEndLine, sourceSpanEndOffset, sourceSpanStartCol, sourceSpanStartLine, sourceSpanStartOffset)
+import Aihc.Parser.Syntax (Extension, SourceSpan, applyExtensionSettings, applyImpliedExtensions, mergeSourceSpans, sourceSpanEndOffset, sourceSpanStartOffset, pattern SourceSpan)
 import Aihc.Parser.Token
   ( LexToken (..),
     LexTokenKind (..),
@@ -73,6 +73,8 @@ data DocCommentKind
 data DocComment = DocComment
   { docCommentKind :: DocCommentKind,
     docCommentSpan :: SourceSpan,
+    -- | The column of the start of the comment. The first column is 1.
+    docCommentColumn :: Int,
     -- | The comment text with the comment syntax and the marker removed,
     -- lines joined with newlines. Leading whitespace on continuation lines
     -- is kept because the markup parser needs it.
@@ -98,7 +100,7 @@ docCommentPlainText comment =
 -- | Lex the module and return its documentation comments in source order.
 collectDocComments :: FilePath -> [Extension] -> Text -> [DocComment]
 collectDocComments sourceName extensions input =
-  tokenDocComments (lexModuleTokensWithSourceNameAndExtensions sourceName extensions input)
+  tokenDocComments input (lexModuleTokensWithSourceNameAndExtensions sourceName extensions input)
 
 -- | The @-- |@ comments and the @-- ^@ comments of a module that can
 -- document a declaration or the module, in source order. The spans are those
@@ -112,9 +114,8 @@ collectDocComments sourceName extensions input =
 -- before it. Also, the function does not lex the text between two such
 -- declarations if that text has no marker.
 --
--- The offsets of the spans of a comment are those in the text. The lines of
--- the spans are not those of the text. The column of a @-- ^@ comment is
--- correct. The result can have other comments, but it does not have all
+-- The offsets of the spans of a comment are those in the text. The column
+-- of a @-- ^@ comment is correct. The result can have other comments, but it does not have all
 -- headings and all named chunks.
 declarationDocComments :: FilePath -> [Extension] -> Text -> [SourceSpan] -> [DocComment]
 declarationDocComments sourceName extensions input spans =
@@ -176,15 +177,11 @@ declarationDocComments sourceName extensions input spans =
                 docCommentNextToken = (moveSpan <$> docCommentNextToken comment) <|> following,
                 docCommentPrevToken = moveSpan <$> docCommentPrevToken comment
               }
-          | comment <- tokenDocComments (lexTokensWithSourceNameAndExtensions sourceName effective (slice start end))
+          | let part = slice start end, comment <- tokenDocComments part (lexTokensWithSourceNameAndExtensions sourceName effective part)
           ]
       | otherwise = []
       where
-        moveSpan span' =
-          span'
-            { sourceSpanStartOffset = sourceSpanStartOffset span' + start,
-              sourceSpanEndOffset = sourceSpanEndOffset span' + start
-            }
+        moveSpan span' = SourceSpan (sourceSpanStartOffset span' + start) (sourceSpanEndOffset span' + start)
 
 -- | A position in a text that can be the start of a @-- |@ comment or a
 -- @-- ^@ comment. The position can also be in a string or in a different
@@ -222,9 +219,9 @@ docCommentMarkers input = go 2
 textByte :: Text -> Int -> Word8
 textByte (Text array offset _) index = A.unsafeIndex array (offset + index)
 
--- | The documentation comments in a list of tokens.
-tokenDocComments :: [LexToken] -> [DocComment]
-tokenDocComments = go Nothing . filter fromSource
+-- | The documentation comments in the list of tokens of a text.
+tokenDocComments :: Text -> [LexToken] -> [DocComment]
+tokenDocComments input = go Nothing . filter fromSource
   where
     fromSource tok = lexTokenOrigin tok == FromSource
 
@@ -246,6 +243,7 @@ tokenDocComments = go Nothing . filter fromSource
                       { docCommentKind = kind,
                         docCommentText = text,
                         docCommentSpan = mergeSourceSpans (lexTokenSpan tok) (lexTokenSpan lastTok),
+                        docCommentColumn = lexTokenStartCol tok,
                         docCommentNextToken = lexTokenSpan <$> firstCodeToken rest',
                         docCommentPrevToken = prevCode
                       }
@@ -256,11 +254,17 @@ tokenDocComments = go Nothing . filter fromSource
             case remaining of
               tok : more
                 | lexTokenKind tok == TkLineComment,
-                  startLineOf tok == endLineOf prev + 1,
+                  isOnNextLine prev tok,
                   not (startsNewDocComment tok) ->
                     step (tok, tok : acc) more
               _ -> (reverse acc, remaining)
        in step (start, []) toks
+
+    -- The text between the two tokens has one line break.
+    isOnNextLine prev tok =
+      let (_, end) = spanOffsets (lexTokenSpan prev)
+          (start, _) = spanOffsets (lexTokenSpan tok)
+       in T.count "\n" (TU.takeWord8 (start - end) (TU.dropWord8 end input)) == 1
 
     firstCodeToken toks =
       case filter isCodeToken toks of
@@ -328,17 +332,8 @@ docCommentStart tok =
 continuationText :: LexToken -> Text
 continuationText tok = T.dropWhile (== '-') (lexTokenText tok)
 
-startLineOf :: LexToken -> Int
-startLineOf = sourceSpanStartLine . lexTokenSpan
-
-endLineOf :: LexToken -> Int
-endLineOf = sourceSpanEndLine . lexTokenSpan
-
 spanOffsets :: SourceSpan -> (Int, Int)
 spanOffsets sp = (sourceSpanStartOffset sp, sourceSpanEndOffset sp)
-
-spanStartColumn :: SourceSpan -> Int
-spanStartColumn = sourceSpanStartCol
 
 -- Attachment index -------------------------------------------------------------
 
@@ -381,7 +376,7 @@ claimPrevWithin :: Int -> SourceSpan -> CommentIndex -> ([DocComment], CommentIn
 claimPrevWithin parentColumn nodeSpan index =
   let (nodeStart, nodeEnd) = spanOffsets nodeSpan
       eligible comment =
-        spanStartColumn (docCommentSpan comment) > parentColumn
+        docCommentColumn comment > parentColumn
           && case spanOffsets <$> docCommentPrevToken comment of
             Just (tokStart, tokEnd) -> nodeStart <= tokStart && tokEnd <= nodeEnd
             Nothing -> False

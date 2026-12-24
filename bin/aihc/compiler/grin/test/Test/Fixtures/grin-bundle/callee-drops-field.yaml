@@ -1,0 +1,48 @@
+program: |
+  constructor Four [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  $force (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
+
+  $loop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) -> BoxedRep Lifted =
+    done :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (first :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted)
+
+  $start (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) (third :: BoxedRep Lifted) -> BoxedRep Lifted =
+    done :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (third :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted)
+
+  pub $entry (four :: BoxedRep Lifted) -> BoxedRep Lifted =
+    one :: BoxedRep Lifted, two :: BoxedRep Lifted, three :: BoxedRep Lifted, four_ :: BoxedRep Lifted <-
+      fetch (CFour) (four :: BoxedRep Lifted)
+    result :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $start (one :: BoxedRep Lifted) (two :: BoxedRep Lifted) (three :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $force (four_ :: BoxedRep Lifted)
+expected: |-
+  constructor Four [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  $force (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
+
+  $loop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) -> BoxedRep Lifted =
+    done :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (first :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted)
+
+  $start (bundle%1 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    first :: BoxedRep Lifted, second :: BoxedRep Lifted, third :: BoxedRep Lifted, four_%5 :: BoxedRep Lifted <-
+      fetch (CFour) (bundle%1 :: BoxedRep Lifted)
+    done :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (third :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted)
+
+  pub $entry (four :: BoxedRep Lifted) -> BoxedRep Lifted =
+    one :: BoxedRep Lifted, two :: BoxedRep Lifted, three :: BoxedRep Lifted, four_ :: BoxedRep Lifted <-
+      fetch (CFour) (four :: BoxedRep Lifted)
+    result :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $start (four :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $force (four_ :: BoxedRep Lifted)
+status: pass
+reason: The entry keeps only the fourth field during the call. The third field is dead when the start calls the loop, so the loop keeps its two fields.

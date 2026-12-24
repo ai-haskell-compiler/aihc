@@ -1,0 +1,62 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data N = N
+       │   └─ type: N
+       └─ type: Type
+  data R a = R
+       │     └─ type: ∀ k0 a. R a
+       └─ type: k0 → Type
+  type T :: forall j. j -> forall k. k -> Type
+  data T a b where
+       └─ type: j → k → Type
+    MkT :: T a a
+    └─ type: ∀ j a k b. (k ~ j, b ~ a) ⇒ T a b
+  class C (w :: forall k. k -> Type) where
+  └─ class methods: m ∷ ∀ w i a j b. (C w) ⇒ w i a → w j b → R a
+    m :: forall i (a :: i) j (b :: j). w a -> w b -> R a
+  instance C (T a) where
+  └─ $fCT ∷ ∀ k0 a. () ⇒ C (∀ k. T a)
+    m MkT MkT = R
+    │ │   │     └─ type: R a; type-args: k0, a
+    │ │   └─ type: T a b; type-args: k0, a, j, b; evidence: given j ~ k0, given b ~ a
+    │ └─ type: T a a; type-args: k0, a, i, a; evidence: given i ~ k0, given a ~ a
+    └─ m ∷ ∀ i a j b. T a a → T a b → R a
+  use :: T N N -> R N
+  use x = m x x
+  │   │   └─ type: T N N → T N N → R N; type-args: ∀ k. T N, Type, N, Type, N; evidence: $fCT @Type @N
+  │   └─ type: T N N
+  └─ type: T N N → R N
+  pass :: forall (w :: forall k. k -> Type). C w => w N -> R N
+  pass x = m x x
+  │    │   └─ type: w Type N → w Type N → R N; type-args: w, Type, N, Type, N; evidence: given C w
+  │    └─ type: w Type N
+  └─ type: ∀ w. (C w) ⇒ w Type N → R N
+extensions:
+- DataKinds
+- GADTs
+- PolyKinds
+- RankNTypes
+- StandaloneKindSignatures
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data N = N
+  data R a = R
+  type T :: forall j. j -> forall k. k -> Type
+  data T a b where
+    MkT :: T a a
+  class C (w :: forall k. k -> Type) where
+    m :: forall i (a :: i) j (b :: j). w a -> w b -> R a
+  instance C (T a) where
+    m MkT MkT = R
+  use :: T N N -> R N
+  use x = m x x
+  pass :: forall (w :: forall k. k -> Type). C w => w N -> R N
+  pass x = m x x
+reason: a class parameter with a forall kind takes a partial application whose next argument is a kind
+status: pass

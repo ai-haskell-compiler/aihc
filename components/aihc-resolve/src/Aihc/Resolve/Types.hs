@@ -47,6 +47,7 @@ import Aihc.Parser.Syntax
     UnqualifiedName (..),
   )
 import Aihc.Parser.Instances.NFData ()
+import Aihc.Resolve.Location (ModuleSource)
 import Control.DeepSeq (NFData)
 import Data.Set qualified as Set
 import Data.String (IsString (..))
@@ -93,15 +94,17 @@ data ModuleUnit = ModuleUnit
     -- group, and its results are the first declarations of that group. As
     -- in GHC, a declaration sees only the declarations of its own group
     -- and of the groups above it. An empty list gives one group.
-    moduleUnitGroupStarts :: ![Int]
+    moduleUnitGroupStarts :: ![Int],
+    -- | The source of the spans of 'moduleUnitAst'.
+    moduleUnitSource :: !ModuleSource
   }
   deriving (Show)
 
 -- | Attach one package to modules that already know their extensions.
-modulesInPackage :: Package -> [(Module, [Extension])] -> [ModuleUnit]
+modulesInPackage :: Package -> [(Module, ModuleSource, [Extension])] -> [ModuleUnit]
 modulesInPackage package = map unitInPackage
   where
-    unitInPackage (modu, extensions) = ModuleUnit package extensions modu mempty []
+    unitInPackage (modu, source, extensions) = ModuleUnit package extensions modu mempty [] source
 
 -- | The identity of one top-level entity: the package and the module that
 -- define it, its name there, and the namespace it lives in. Every phase
