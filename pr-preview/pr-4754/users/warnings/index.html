@@ -1659,7 +1659,7 @@ You cannot change the code of such a package, so its warnings do not help you.</
 AIHC shows no warnings for this module, because you cannot change it.</p>
 <h2 id="how-a-warning-looks">How a warning looks<a class="headerlink" href="#how-a-warning-looks" title="Permanent link">&para;</a></h2>
 <p>Each warning has a location, the name of its flag, a message, and the source line.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>src/Demo.hs:10:13: warning: [-Wderiving-defaults] ...
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>src/Demo.hs:13:15: warning: [-Woperator-whitespace-ext-conflict] The prefix operator `$` starts ...
 </code></pre></div>
 <p>The name in the brackets is the flag that controls the warning.
 Some warnings have no flag.
@@ -1788,6 +1788,11 @@ Each group contains the groups above it in this table.</p>
 <td>An instance declaration does not define a class method that has no default.</td>
 </tr>
 <tr>
+<td><code>operator-whitespace-ext-conflict</code></td>
+<td><code>default</code></td>
+<td>A prefix <code>$x</code> or <code>$$x</code> occurs while <code>TemplateHaskell</code> and <code>TemplateHaskellQuotes</code> are off, or a prefix <code>%x</code> occurs while <code>LinearTypes</code> is off.</td>
+</tr>
+<tr>
 <td><code>incomplete-patterns</code></td>
 <td><code>all</code></td>
 <td>A value exists that no clause of a match accepts. See <a href="#incomplete-patterns">Incomplete patterns</a>.</td>
@@ -1830,7 +1835,6 @@ Each group contains the groups above it in this table.</p>
 </tbody>
 </table>
 <p>AIHC does not give the other warnings of GHC at this time.
-For example, AIHC does not give <code>operator-whitespace-ext-conflict</code>.
 If you give the name of such a flag, AIHC accepts the option, and the option has no effect.</p>
 <p>A name that starts with an underscore, such as <code>_unused</code>, gives no <code>unused-*-binds</code> warning and no <code>name-shadowing</code> warning.</p>
 <p>AIHC finds a binding unused when only unused bindings use it.
