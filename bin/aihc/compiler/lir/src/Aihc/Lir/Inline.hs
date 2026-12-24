@@ -28,7 +28,7 @@ where
 import Aihc.Lir.Lint (LintError, lintModuleFor)
 import Aihc.Lir.RegAlloc (readCounts)
 import Aihc.Lir.Resolve (resolveConstants)
-import Aihc.Lir.Simplify (eliminateCommonSubexpressions, eliminateRedundantBlockParameters, simplifyBooleanBranches, simplifyMultiplications, simplifyRotations, simplifyWidths, threadConstantBranches)
+import Aihc.Lir.Simplify (eliminateCommonSubexpressions, eliminateRedundantBlockParameters, simplifyBooleanBranches, simplifyMultiplications, simplifyRotations, simplifyWidths, sinkLoads, threadConstantBranches)
 import Aihc.Lir.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad.Trans.State.Strict (State, runState, state)
@@ -58,7 +58,7 @@ prepareModule wordBytes = simplify . inlineModule . resolveConstants wordBytes
           branched = simplifyBooleanBranches counts shared
           rotated = simplifyRotations branched
           counts' = if sameObject rotated branched then counts else readCounts rotated
-       in ItemFunction (threadConstantBranches (simplifyWidths counts' rotated))
+       in ItemFunction (sinkLoads (threadConstantBranches (simplifyWidths counts' rotated)))
     simplifyItem item = item
 
 -- | 'prepareModule', with the module linted as it was written and again as
