@@ -1300,8 +1300,9 @@ sharedHelperSignature helper =
 -- | The helpers that push a frame or replay a function with a usual number
 -- of words. The runtime unit has the only copy of each of them, and
 -- 'runtimeLirUnit' makes the code. Each word has the type 'Ptr'. A helper of
--- another shape stays in the module that uses it. A target with 64-bit pointers needs the local copies only above the limit,
--- because 'helperShape' gives each word the type 'Ptr' there.
+-- another shape stays in the module that uses it. A target with 64-bit
+-- pointers needs the local copies only above the limit, because
+-- 'helperShape' gives each word the type 'Ptr' there.
 runtimeShapeHelpers :: Set Helper
 runtimeShapeHelpers =
   Set.fromList [make (replicate count Ptr) | count <- [0 .. runtimeShapeLimit], make <- [HelperForce EvalUpdate, HelperCollectReplay, HelperReplayEntry]]
