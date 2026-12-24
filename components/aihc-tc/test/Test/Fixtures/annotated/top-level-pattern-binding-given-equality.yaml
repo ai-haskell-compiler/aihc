@@ -1,0 +1,33 @@
+annotated:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Mark = Marked
+       │      └─ type: Mark
+       └─ type: Type
+  data E where
+       └─ type: Type
+    E :: (a ~ Mark) => a -> E
+    └─ type: ∀ a. (a ~ Mark) ⇒ a → E
+  E v = E Marked
+  ││ │   └─ type: Mark → E; type-args: Mark; evidence: refl Mark
+  ││ └─ type: Mark
+  └─ type: E
+  └─ type: a → E; type-args: a; evidence: given a ~ Mark
+  w :: Mark
+  w = v
+  └─ type: Mark
+extensions:
+- GADTs
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Mark = Marked
+  data E where
+    E :: (a ~ Mark) => a -> E
+  E v = E Marked
+  w :: Mark
+  w = v
+reason: the given a ~ Mark makes the type of v a type of the enclosing scope, thus v can be in scope outside the match
+status: pass

@@ -318,8 +318,7 @@ floatableWanteds = floatAll [] []
 -- The test reads only the level of each skolem, because a wanted can leave
 -- its implication before the group is generalized. Thus each check of a
 -- pattern and of an argument with a polytype gives its skolems a level below
--- the group (see 'pushTcLevel'). The check of a top-level pattern binding
--- does not do this. A skolem that is only the binder of a
+-- the group (see 'pushTcLevel'). A skolem that is only the binder of a
 -- polytype, as in the types of the arrow methods, has no such level. It is
 -- not free in a wanted, because the check of the argument makes new skolems.
 mentionsInnerSkolem :: Pred -> TcM Bool

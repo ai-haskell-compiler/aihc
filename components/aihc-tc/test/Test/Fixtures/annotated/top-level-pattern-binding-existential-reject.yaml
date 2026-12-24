@@ -1,0 +1,13 @@
+extensions:
+- GADTs
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data U = U
+  data E where
+    E :: a -> E
+  E v = E U
+typechecks: [false]
+reason: the type of v is the existential variable of the constructor E, thus v cannot be in scope outside the match
+status: pass
