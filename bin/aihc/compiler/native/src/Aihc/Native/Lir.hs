@@ -456,25 +456,24 @@ compileNativeStatementsWith lint backend lirModule = concat <$> sequence (compil
 compileNativeChunksWith :: (Ord register) => Bool -> NativeBackend statement register error -> Module -> [Either error [statement]]
 compileNativeChunksWith lint backend lirModule =
   case prepared of
-    Right _ -> functionChunks initialState (zip [0 ..] [function | ItemFunction function <- items])
+    Right _ -> functionChunks (initialSelectionState backend) [function | ItemFunction function <- items]
     Left errors -> [Left (nbLintErrors backend errors)]
   where
     functionChunks state remaining =
       case remaining of
-        (index, function) : rest ->
-          case runStateT (compileFunction backend signatures index function) state of
+        function : rest ->
+          case selectNativeFunction backend signatures function state of
             Left err -> [Left err]
             Right (statements, next) -> Right statements : functionChunks next rest
         [] ->
-          case runStateT (renderTraps backend) state of
+          case runStateT (renderTraps backend) (selectionObject state) of
             Left err -> [Left err]
-            Right (trapStatements, _) -> [Right (trapStatements <> dataStatements <> globalStatements <> infoSourceStatements <> nbAfterObject backend)]
+            Right (trapStatements, _) -> [Right (heldJump backend state <> trapStatements <> dataStatements <> globalStatements <> infoSourceStatements <> nbAfterObject backend)]
     dataStatements = concatMap (compileData backend) [dataItem | ItemData dataItem <- items]
     globalStatements = concatMap (compileGlobal backend) [global | ItemGlobal global <- items]
     infoSourceStatements = concatMap (compileInfoSources backend) [symbol | ItemInfoSources symbol <- items]
     prepared = if lint then prepareCheckedModule wordBytes lirModule else Right (prepareModule wordBytes lirModule)
     Module items = fromRight (Module []) prepared
-    initialState = initialObjectState backend
     signatures =
       Map.fromList
         ( [(functionName function, functionSignature function) | ItemFunction function <- items]
@@ -738,23 +737,6 @@ overflowSlot backend bytes position
   | otherwise = 8 * position
 
 -- Functions
-
-compileFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Int -> Function -> NativeM error [statement]
-compileFunction backend signatures index function = StateT $ \state ->
-  let (result, statements) = runState (compileFunctionTo backend (\statement -> modify' (statement :)) signatures index function state) []
-   in fmap (reverse statements,) result
-
--- | Select the instructions of one function, then give each statement to the
--- output. The selection of the function ends before its first statement goes
--- to the output, so an error gives no statement of the function.
-compileFunctionTo :: (Monad m, Ord register) => NativeBackend statement register error -> (statement -> m ()) -> Map Symbol Signature -> Int -> Function -> ObjectState -> m (Either error ObjectState)
-{-# INLINEABLE compileFunctionTo #-}
-compileFunctionTo backend output signatures index input state =
-  case selectFunction backend signatures index input state of
-    Left err -> pure (Left err)
-    Right (statements, next) -> do
-      mapM_ output statements
-      pure (Right next)
 
 -- | The statements of one function and the next object state. The list is
 -- lazy: the reload filter of 'releaseStatements' runs as the caller reads

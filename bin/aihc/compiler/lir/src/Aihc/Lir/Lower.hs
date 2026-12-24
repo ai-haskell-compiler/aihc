@@ -474,7 +474,11 @@ data RuntimeEnter = RuntimeEnter
     enterTargetParameters :: ![Type],
     enterPassesContinuation :: !Bool,
     -- | The target loads its fields from the frame.
-    enterDirect :: !Bool
+    enterDirect :: !Bool,
+    -- | The stub goes directly before the target. The function group of the
+    -- target emits it, and not the info table. Each part of a module makes
+    -- this decision from the unit alone. See 'envEnterStubs'.
+    enterPlaced :: !Bool
   }
 
 data RuntimeInfo = RuntimeInfo
@@ -905,21 +909,29 @@ lowerEnvironment options gcProgram =
       envForwardingFunctions = forwardingFunctions,
       envExportedFunctions = Set.fromList (grinExportedFunctions program),
       envInfoSymbols = Map.fromList [(key, infoSymbol info) | (key, info) <- constructorEntries <> functionEntries],
-      envInfos = map snd (constructorEntries <> functionEntries),
-      envEnterStubs =
-        Map.fromListWith
-          (\_ first -> first)
-          [ (enterTarget enter, (enterStubSymbol (infoSymbol info), enter))
-          | (_, info) <- functionEntries,
-            Just enter <- [infoEnter info],
-            not (enterDirect enter)
-          ],
+      envInfos = map (placeEnter . snd) (constructorEntries <> functionEntries),
+      envEnterStubs = enterStubs,
       envStaticReferences = staticReferences,
       envSrtSymbols = srtSymbols,
       envAddrLiterals = Map.fromList [(bytes, Symbol ("aihc_lir_addr_" <> T.pack (show index))) | (index, (bytes, _)) <- zip [0 :: Int ..] (buildAddrLiteralPool program)]
     }
   where
     program = gcGrinProgram gcProgram
+    -- An extern function has no code in this unit, so its stub stays with
+    -- the info table.
+    ownFunctions = Set.fromList [Map.findWithDefault (functionSymbol name) name functionSymbols | name <- map grinFunctionName (grinFunctions program)]
+    enterStubs =
+      Map.fromListWith
+        (\_ first -> first)
+        [ (enterTarget enter, (enterStubSymbol (infoSymbol info), enter))
+        | (_, info) <- functionEntries,
+          Just enter <- [infoEnter info],
+          not (enterDirect enter),
+          Set.member (enterTarget enter) ownFunctions
+        ]
+    placeEnter info = info {infoEnter = place <$> infoEnter info}
+      where
+        place enter = enter {enterPlaced = fmap fst (Map.lookup (enterTarget enter) enterStubs) == Just (enterStubSymbol (infoSymbol info))}
     -- The nodes of the program, found once for the tables that read them.
     nodes = programNodes program
     continuationFunctions = gcContinuationFunctions gcProgram
@@ -1073,7 +1085,8 @@ lowerEnvironment options gcProgram =
                     enterSupplied = map repType (concat layouts),
                     enterTargetParameters = targetParameters name,
                     enterPassesContinuation = name `Set.notMember` continuationFunctions,
-                    enterDirect = Map.member name frameEntries
+                    enterDirect = Map.member name frameEntries,
+                    enterPlaced = False
                   }
         ThunkRuntimeInfo _ fields ->
           Just
@@ -1084,7 +1097,8 @@ lowerEnvironment options gcProgram =
                 enterSupplied = [],
                 enterTargetParameters = targetParameters name,
                 enterPassesContinuation = True,
-                enterDirect = Map.member name thunkEntries
+                enterDirect = Map.member name thunkEntries,
+                enterPlaced = False
               }
         _ -> Nothing
 
@@ -2260,8 +2274,7 @@ enterFunction :: Symbol -> RuntimeEnter -> LowerM Symbol
 enterFunction _ enter | enterDirect enter = pure (enterTarget enter)
 enterFunction info enter = do
   let stub = enterStubSymbol info
-  placed <- gets (Set.member stub . unitDefined . stateUnit)
-  unless placed (lowerEnterStub stub enter)
+  unless (enterPlaced enter) (lowerEnterStub stub enter)
   pure stub
 
 enterStubSymbol :: Symbol -> Symbol
@@ -2326,7 +2339,8 @@ continuationInfoItems spec = lowerInfo info
                   enterSupplied = continuationSupplied spec,
                   enterTargetParameters = storedTypes <> continuationSupplied spec,
                   enterPassesContinuation = False,
-                  enterDirect = False
+                  enterDirect = False,
+                  enterPlaced = False
                 },
           infoFrameKind = Just (continuationFrame spec),
           infoObjectKind = runtimeObjectClosure,
