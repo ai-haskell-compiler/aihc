@@ -2679,6 +2679,7 @@ graphPackageSource package code outputRoot unitsVar =
           TypedModuleFacts
             { typedModuleInterface = fromMaybe emptyTcInterface (lookup package (byModuleLookupName name (unitFactsTypes facts))),
               typedModuleReach = fromMaybe (moduleReach (name, packageId package) [] []) (lookup package (byModuleLookupName name (unitFactsReach facts))),
+              typedModuleBootFacts = unitFactsBootFacts facts,
               typedModuleTypeDigests = fromMaybe noTypeDigests (lookup package (byModuleLookupName name (typeUnitHashes result))),
               typedModuleFactsDigest = typeUnitFactsDigest result,
               typedModuleInstanceProviders = unitFactsInstanceProviders facts,
@@ -5757,6 +5758,7 @@ unitExactTypedFacts context runtimes keys = do
               TypedModuleFacts
                 { typedModuleInterface = interface,
                   typedModuleReach = reach,
+                  typedModuleBootFacts = unitFactsBootFacts unitFacts,
                   typedModuleTypeDigests = fromMaybe noTypeDigests (lookup own (byModuleLookupName (moduleKeyName key) (typeUnitHashes result))),
                   typedModuleFactsDigest = typeUnitFactsDigest result,
                   typedModuleInstanceProviders = unitFactsInstanceProviders unitFacts,
@@ -6172,7 +6174,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             -- checked yet.
             -- The modules of this unit are not in them: the unit checks their
             -- real facts.
-            inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts dependencyFacts)) (Set.fromList (map ownOrigin unitNames))
+            inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts dependencyFacts <> map (typedModuleBootFacts . snd) (externalTyped <> exactTyped))) (Set.fromList (map ownOrigin unitNames))
             factsBelow = factEnvWithBoots inheritedBoots importedFacts
             -- The boot facts that the units above see. The modules of this unit
             -- have their real facts from here.
@@ -6284,7 +6286,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                     ioError (userError ("The second check of the unit failed: " <> T.unpack (unitLabel unit) <> "\n" <> unlines [renderTypeErrorKind (diagKind diagnostic) | Located _ diagnostic <- diagnostics, diagSeverity diagnostic == TcError]))
                   pure (unitStampTypes recorded, unitStampFacts recorded)
                 | success -> do
-                  let writeArtifacts pathOf = zipWithM (writeTypeArtifact uniqueBase ((storePath </>) . pathOf) importedOrigins unitNames) sources
+                  let bootNames = [name | (name, _) <- Map.keys unitBootFacts, name `notElem` unitNames]
+                      writeArtifacts pathOf = zipWithM (writeTypeArtifact uniqueBase ((storePath </>) . pathOf) importedOrigins bootNames unitNames) sources
                   publicHashes <- writeArtifacts typePath unitTypes
                   privateHashes <- writeArtifacts privatePath [Map.findWithDefault emptyTcInterface name privateInterfaces | name <- unitNames]
                   forM_ unitNames $ \name -> verbose ("Write type interface: " <> T.unpack name)
@@ -6300,7 +6303,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   -- The artifact names the providers of each module of the unit,
                   -- so a consumer finds the facts the module sees without the
                   -- closure in memory.
-                  let (factsBytes, factsDigestBytes) = encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] uniqueBase ownInstanceInterface)
+                  let (factsBytes, factsDigestBytes) = encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] [] uniqueBase ownInstanceInterface)
                   createDirectoryIfMissing True (takeDirectory (storePath </> factsPath))
                   BL.writeFile (storePath </> factsPath) factsBytes
                   -- The file holds each warning, and it does not depend on the
@@ -9293,11 +9296,11 @@ addReferencedFacts extraRoots extraTerms complete = go
 
 -- | Write the type artifact of a module and return the digest of the
 -- facts inside it.
-writeTypeArtifact :: Int -> (SourceModule -> FilePath) -> [(PackageId, Text)] -> [Text] -> SourceModule -> TcInterface -> IO Text
-writeTypeArtifact uniqueBase artifactPath imports unitNames source interface = do
+writeTypeArtifact :: Int -> (SourceModule -> FilePath) -> [(PackageId, Text)] -> [Text] -> [Text] -> SourceModule -> TcInterface -> IO Text
+writeTypeArtifact uniqueBase artifactPath imports boots unitNames source interface = do
   let path = artifactPath source
       name = sourceModuleName source
-      (artifactBytes, digestBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports (filter (/= name) unitNames) uniqueBase interface)
+      (artifactBytes, digestBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports boots (filter (/= name) unitNames) uniqueBase interface)
   createDirectoryIfMissing True (takeDirectory path)
   BL.writeFile path artifactBytes
   pure (T.pack (stableHash [BL.toStrict digestBytes]))

@@ -83,6 +83,10 @@ data TypeArtifact = TypeArtifact
     -- module imports, each with its package. The facts of this module can
     -- refer to the facts of these modules and of the modules below them.
     typeArtifactImports :: ![(PackageId, Text)],
+    -- | The modules of this package that the module group imports only with
+    -- a SOURCE pragma, also through a boot file. The facts of this module
+    -- can refer to their types, but they are not below this module.
+    typeArtifactBoots :: ![Text],
     -- | The other modules of the module group of this module.
     typeArtifactSiblings :: ![Text],
     -- | The first unique of the facts. Each module group has its own
@@ -106,11 +110,12 @@ data PartTable = PartTable
 encodeTypeArtifactParts :: TypeArtifact -> (BL.ByteString, BL.ByteString)
 encodeTypeArtifactParts artifact =
   ( Builder.toLazyByteString $
-      cborArray 8
+      cborArray 9
         <> cborText "aihc-type"
         <> cborText (typeArtifactModuleName artifact)
         <> encodeList encodeModuleProviders (Map.toAscList (typeArtifactInstanceProviders artifact))
         <> encodeList encodeProvider (typeArtifactImports artifact)
+        <> encodeList cborText (typeArtifactBoots artifact)
         <> encodeList cborText (typeArtifactSiblings artifact)
         <> cborInt (typeArtifactUniqueBase artifact)
         <> Builder.lazyByteString interfaceBytes,
@@ -158,18 +163,19 @@ decodeTypeArtifact bytes =
 
 getArtifact :: Get.Get TypeArtifact
 getArtifact = do
-  expectArray 8
+  expectArray 9
   expectText "aihc-type"
   typeArtifactModuleName <- getText
   typeArtifactInstanceProviders <- Map.fromList <$!> getList getModuleProviders
   typeArtifactImports <- getList getProvider
+  typeArtifactBoots <- getList getText
   typeArtifactSiblings <- getList getText
   typeArtifactUniqueBase <- getInt
   tyCons <- getList getTyConDefinition
   let tyConTable = listArray (0, length tyCons - 1) tyCons
   interfaceBytes <- Get.getRemainingLazyByteString
   typeArtifactInterface <- either fail pure (runInterface typeArtifactUniqueBase tyConTable interfaceBytes)
-  pure TypeArtifact {typeArtifactModuleName, typeArtifactInstanceProviders, typeArtifactImports, typeArtifactSiblings, typeArtifactUniqueBase, typeArtifactInterface}
+  pure TypeArtifact {typeArtifactModuleName, typeArtifactInstanceProviders, typeArtifactImports, typeArtifactBoots, typeArtifactSiblings, typeArtifactUniqueBase, typeArtifactInterface}
   where
     getModuleProviders = expectArray 2 >> ((,) <$!> getText <*!> getList getProvider)
     getProvider = expectArray 2 >> ((,) <$!> getPackageId <*!> getText)
