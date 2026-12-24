@@ -20,6 +20,7 @@ module Aihc.Tc.Solve.Dict
     mostSpecificInstances,
     matchInstanceKinds,
     typeLitClassSort,
+    rewriteWithRules,
   )
 where
 
@@ -36,7 +37,7 @@ import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
 import Aihc.Tc.Monad (TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getDataFamilyInstances, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
-import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
+import Aihc.Tc.Solve.Decompose (projectNominalEquality)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
 import Aihc.Tc.Solve.FunDep (improveFromGivens, improveFunDeps, improveSuperClassEqualities, superClassClosure, superClassFuel)
@@ -1816,30 +1817,11 @@ givenRewriteRuleSets givens = do
     -- A given equality between two applications of one constructor also
     -- gives the equalities of their arguments: @M1 f ~ M1 g@ gives @f ~
     -- g@, which can rewrite a wanted @C f@ to the given @C g@. Each part
-    -- keeps the given and its projection, and the projection numbers the
-    -- arguments from the last one, as 'NthCo' does.
-    --
-    -- A split of an application @f a ~ g b@ gives the function and the
-    -- argument, not the constructor arguments. 'NthCo' numbers the
-    -- arguments of the outer constructor, so these parts use 'LeftCo' and
-    -- 'RightCo'. The function part is sound only when the two arguments
-    -- have one kind.
+    -- keeps the given and its projection. See 'projectNominalEquality'.
     decomposeGiven depth equality@(left, right, proof)
       | depth <= 0 || not (decomposable left && decomposable right) = pure [equality]
       | otherwise = do
-          children <- decomposeNominalEquality left right
-          split <- isApplicationSplit left right
-          projected <- case children of
-            Nothing -> pure Nothing
-            Just [(leftFunction, rightFunction), (leftArgument, rightArgument)]
-              | split -> do
-                  leftKind <- tcTypeKind leftArgument >>= zonkType
-                  rightKind <- tcTypeKind rightArgument >>= zonkType
-                  pure . Just $
-                    [(leftFunction, rightFunction, LeftCo proof) | sameType leftKind rightKind]
-                      <> [(leftArgument, rightArgument, RightCo proof)]
-            Just pairs ->
-              pure (Just [(childLeft, childRight, NthCo index proof) | (index, (childLeft, childRight)) <- zip [0 ..] (reverse pairs)])
+          projected <- projectNominalEquality left right proof
           case projected of
             Nothing -> pure [equality]
             Just parts -> do

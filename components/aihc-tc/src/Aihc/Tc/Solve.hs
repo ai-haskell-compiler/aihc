@@ -28,14 +28,14 @@ where
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (ClassInfo (..), FunDep (..))
 import Aihc.Tc.Error (TcErrorKind (..))
-import Aihc.Tc.Evidence (EvVar)
+import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Generalize (escapedSkolems)
 import Aihc.Tc.Kind (tcTypeKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Canonicalize
-import Aihc.Tc.Solve.Congruence (applyGivenSubst)
-import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
-import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens, splitTypeable)
+import Aihc.Tc.Solve.Congruence (applyGivenSubst, currentKindContext)
+import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, projectNominalEquality)
+import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, reportUnsolvedDict, rewriteWithRules, solveDict, solveDictWithGivens, splitTypeable)
 import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality)
 import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, isTypeFamilyTyCon, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveEntailedEquality, improveFunDeps, improveSuperClassEqualities, superClassEqualities)
@@ -393,7 +393,7 @@ drained inerts
           if improved
             then solveLoop (foldr addEq emptyWorkList stuck) inerts {inertEqs = []}
             else do
-              (rewritten, kept) <- rewriteStuckDictionaries (map ctPred stuck) (inertDicts inerts)
+              (rewritten, kept) <- rewriteStuckDictionaries stuck (inertDicts inerts)
               if null rewritten
                 then finish stuck inerts {inertEqs = []}
                 else solveLoop (foldr addDict (foldr addEq emptyWorkList stuck) rewritten) inerts {inertEqs = [], inertDicts = kept}
@@ -419,20 +419,43 @@ drained inerts
 -- := a@. After that, each family application reduces.
 --
 -- The equality stays a wanted. If it has no solution, the solver reports it.
-rewriteStuckDictionaries :: [Pred] -> [Ct] -> TcM ([Ct], [Ct])
+--
+-- The evidence of the original dictionary is the evidence of the changed
+-- dictionary, cast along the proof of the equality. The wanted equality can
+-- get its proof later, thus the cast names its evidence variable.
+rewriteStuckDictionaries :: [Ct] -> [Ct] -> TcM ([Ct], [Ct])
 rewriteStuckDictionaries equalities dictionaries = do
-  rewrites <- concat <$> mapM wantedRewrites equalities
-  if null rewrites
+  rules <-
+    concat
+      <$> mapM
+        ( \equality -> do
+            rewrites <- wantedRewrites (ctPred equality) (Just (CoVar (ctEvVar equality)))
+            pure [(from, to, proof) | (from, to, Just proof) <- rewrites]
+        )
+        equalities
+  if null rules
     then pure ([], dictionaries)
     else do
-      kinds <- getKinds
-      results <- mapM (rewriteOne kinds rewrites) dictionaries
+      context <- currentKindContext
+      results <- mapM (rewriteOne context rules) dictionaries
       pure ([ct | (ct, True) <- results], [ct | (ct, False) <- results])
   where
-    rewriteOne kinds rewrites ct = do
+    rewriteOne context rules ct = do
       predicate <- zonkPred (ctPred ct)
-      let rewritten = rewritePred kinds rewrites predicate
-      pure (ct {ctPred = rewritten}, rewritten /= predicate)
+      case predicate of
+        ClassPred className arguments
+          | (arguments', proofs) <- unzip (map (rewriteWithRules context rules) arguments),
+            not (and (zipWith sameType arguments' arguments)) ->
+              castFrom ct (ClassPred className arguments') (TyConAppCo className arguments proofs [])
+        IrredPred constraint
+          | (constraint', proof) <- rewriteWithRules context rules constraint,
+            not (sameType constraint' constraint) ->
+              castFrom ct (IrredPred constraint') proof
+        _ -> pure (ct {ctPred = predicate}, False)
+    castFrom ct predicate proof = do
+      evidence <- freshEvVar
+      bindEvidence (ctEvVar ct) (EvCast (EvVarTerm evidence) (Sym proof))
+      pure (ct {ctPred = predicate, ctEvVar = evidence}, True)
 
 -- | The equalities that the instances of a class give for the stuck family
 -- applications at the determined positions of its dictionary wanteds.
@@ -549,7 +572,7 @@ improveStuckEqualities givens entailed stuck = do
 -- each equality would then become trivial.
 improveFromWantedFamilyEqualities :: [(TcType, TcType)] -> [Pred] -> TcM Bool
 improveFromWantedFamilyEqualities givenRewriteList predicates = do
-  rewriteSets <- mapM wantedRewrites predicates
+  rewriteSets <- mapM (\predicate -> map (\(from, to, _) -> (from, to)) <$> wantedRewrites predicate Nothing) predicates
   let indexed = zip [0 :: Int ..] predicates
       othersOf index = concat [rewrites | (other, rewrites) <- zip [0 ..] rewriteSets, other /= index]
   if all null rewriteSets
@@ -583,32 +606,47 @@ improveFromWantedFamilyEqualities givenRewriteList predicates = do
 -- that the equality equates with another type, after the decomposition of
 -- the outer structure. When both sides are family applications, the side
 -- with meta variables rewrites to the side without them.
-wantedRewrites :: Pred -> TcM [(TcType, TcType)]
-wantedRewrites predicate =
+--
+-- With a proof of the equality, each rewrite has its proof. The parts of
+-- two polymorphic or qualified types have no projection, thus a rewrite
+-- from such a part has no proof.
+wantedRewrites :: Pred -> Maybe Coercion -> TcM [(TcType, TcType, Maybe Coercion)]
+wantedRewrites predicate evidence =
   case predicate of
     EqPred left right -> do
       left' <- zonkType left
       right' <- zonkType right
-      sidesOf left' right'
+      sidesOf left' right' evidence
     _ -> pure []
   where
-    sidesOf left right
+    sidesOf left right proof
       | sameType left right = pure []
       | otherwise = do
           leftIsFamily <- isTypeFamilyApplication left
           rightIsFamily <- isTypeFamilyApplication right
+          let toRight = (left, right, proof)
+              toLeft = (right, left, Sym <$> proof)
           case (leftIsFamily, rightIsFamily) of
-            (True, False) -> pure [(left, right) | not (occursIn left right)]
-            (False, True) -> pure [(right, left) | not (occursIn right left)]
+            (True, False) -> pure [toRight | not (occursIn left right)]
+            (False, True) -> pure [toLeft | not (occursIn right left)]
             (True, True)
-              | typeMentionsMeta left && not (typeMentionsMeta right) -> pure [(left, right)]
-              | typeMentionsMeta right && not (typeMentionsMeta left) -> pure [(right, left)]
+              | typeMentionsMeta left && not (typeMentionsMeta right) -> pure [toRight]
+              | typeMentionsMeta right && not (typeMentionsMeta left) -> pure [toLeft]
               | otherwise -> pure []
-            (False, False) -> do
-              children <- decomposeNominalEquality left right
-              case children of
-                Just pairs -> concat <$> mapM (uncurry sidesOf) pairs
-                Nothing -> pure []
+            (False, False)
+              | Just whole <- proof, projects left right -> do
+                  parts <- projectNominalEquality left right whole
+                  concat <$> mapM (\(partLeft, partRight, part) -> sidesOf partLeft partRight (Just part)) (fromMaybe [] parts)
+              | otherwise -> do
+                  children <- decomposeNominalEquality left right
+                  concat <$> mapM (\(partLeft, partRight) -> sidesOf partLeft partRight Nothing) (fromMaybe [] children)
+    projects left right =
+      case (left, right) of
+        (TcForAllTy {}, _) -> False
+        (TcQualTy {}, _) -> False
+        (_, TcForAllTy {}) -> False
+        (_, TcQualTy {}) -> False
+        _ -> True
     occursIn = containsType
     containsType needle ty
       | ty == needle = True
