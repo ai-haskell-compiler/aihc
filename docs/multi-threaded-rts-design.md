@@ -83,7 +83,7 @@ When the promotion needs a collection, the store site spills its roots, collects
 A store safepoint ends a heap reservation, because the collection resets the nursery.
 A put into a global `MVar` promotes its value, and `tryPutMVar#`, `makeStableName#`, and the boxed-array copies give a sentinel that makes the caller collect at its store safepoint.
 A waiter or a blackhole queue of a global object is allocated in gen2, and a name record of a stable name is always global.
-A weak object is global with several capabilities, and `aihcWeakNew#` also gives a sentinel. The escape collection then moves only the young graph of the key, the value, and the finalizers.
+A weak object with a local mutable key is local. Each other weak object is global with several capabilities, and `aihcWeakNew#` then also gives a sentinel. The escape collection then moves only the young graph of the key, the value, and the finalizers.
 Transactions are optimistic: a transaction logs its reads and its writes, and a read sees the newest write of the transaction.
 The commit checks that each read still holds, promotes each written value of a global variable, and then applies the writes.
 A commit whose reads no longer hold makes `atomically` run the transaction again, and so does an abort with such a read.

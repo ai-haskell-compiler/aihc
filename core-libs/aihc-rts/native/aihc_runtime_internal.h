@@ -285,6 +285,8 @@ enum {
   AIHC_WEAK_HAS_FINALIZER = 4,
   /* The weak object is on the old list. */
   AIHC_WEAK_ON_OLD_LIST = 8,
+  /* The weak object is on the gen1 list of a capability. */
+  AIHC_WEAK_ON_GEN1_LIST = 16,
 };
 
 /* The results of aihc_weak_kill and aihc_weak_set_foreign_finalizers when
@@ -1022,12 +1024,9 @@ AihcSlot aihc_escape_in_operation(AihcCapability *capability,
    several capabilities, and the value is young. */
 int64_t aihc_stable_name_escapes(AihcCapability *capability,
                                  const AihcValue *value);
-/* Whether dead weak objects wait for a finalizer thread that did not
-   start. The check does not change the machine. */
-int aihc_weak_batch_waiting(AihcMachine *machine);
-/* Whether the scheduler must start a finalizer thread now. When the result
-   is one, the caller starts the thread. */
-int aihc_weak_batch_wanted(AihcMachine *machine);
+/* Whether dead weak objects of the capability wait for a finalizer thread
+   that did not start. The scheduler then starts the thread. */
+int aihc_weak_batch_waiting(const AihcCapability *capability);
 /* The copy of a run into a global array with several capabilities: zero when
    the copy is not an escape, one when this function copied, and two when a
    promotion needs a collection and nothing was stored. */
