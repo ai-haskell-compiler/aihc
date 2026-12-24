@@ -7409,7 +7409,7 @@ void aihc_machine_set_capabilities(AihcCapability *capability, uint64_t count) {
     AihcCapability *removed = machine->capabilities[index];
     if (removed->current_thread != NULL || removed->run_queue_head != NULL ||
         removed->io_requests_head != NULL || removed->foreign_frames != NULL ||
-        removed->root_frames != NULL) {
+        removed->root_frames != NULL || removed->weak_thread != 0) {
       aihc_fail("a removed capability is not idle");
     }
     if (removed->gen1.first != NULL) {
