@@ -292,7 +292,8 @@ struct AihcGcContext {
   AihcCapability *local;
   /* Set for a local collection that runs while the other capabilities run.
      It holds the heap lock, which is also the object lock, while it visits
-     its roots and while it sweeps, and it traces without the lock. It
+     its roots and while it sweeps, and it traces without the lock. It also
+     traces the graphs that it moves into gen2 without the lock. It
      touches no state of another capability and no global object, because
      no global object names an object of a local heap. See "Local heaps" in
      docs/multi-threaded-rts-design.md. */
@@ -6176,15 +6177,6 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
       unsigned where;
       (void)aihc_evacuate_at(&context, escape_values[index], 2, &where);
     }
-    if (promote_old) {
-      AihcValueWorklist *old = &context.work->old_objects;
-      while (old->count != 0) {
-        AihcValue *object = old->items[--old->count];
-        unsigned where;
-        (void)aihc_evacuate_at(&context, (AihcSlot)(uintptr_t)object, 2,
-                               &where);
-      }
-    }
     /* A thread that a push moves: the roots of its record and its stack. */
     for (uint64_t index = 0; index < promote_thread_count; ++index) {
       AihcThread *thread = promote_threads[index];
@@ -6199,8 +6191,31 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
         }
       }
     }
+    /* The graph can be large, and the other capabilities need the heap lock
+       for each global object. Thus a collection without a stop copies and
+       traces the graph without the lock, as it does for the other survivors
+       below. The copies stay private until the collection ends. The records
+       of the threads are global, so their roots are visited above, under the
+       lock. The roots of the capability are visited below, under the lock
+       again: a change that another capability made to a thread in the
+       meantime is a change before that visit. */
+    if (context.concurrent) {
+      aihc_heap_unlock(machine);
+    }
+    if (promote_old) {
+      AihcValueWorklist *old = &context.work->old_objects;
+      while (old->count != 0) {
+        AihcValue *object = old->items[--old->count];
+        unsigned where;
+        (void)aihc_evacuate_at(&context, (AihcSlot)(uintptr_t)object, 2,
+                               &where);
+      }
+    }
     aihc_trace(&context);
     aihc_weak_promote_keys(&context);
+    if (context.concurrent) {
+      aihc_heap_lock(machine);
+    }
     context.young_target = young_target;
     context.gen1_target = gen1_target;
   }

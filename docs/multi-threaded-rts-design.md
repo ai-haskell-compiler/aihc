@@ -170,6 +170,9 @@ As in GHC, `forkIO` catches an exception that the action does not catch, writes 
 A local collection does not stop the other capabilities.
 It holds the heap lock, which is also the object lock, only while it visits its roots and while it sweeps.
 Between these two steps, it traces its local heap without a lock, so local collections on several capabilities trace at the same time.
+An escape, a push, or the byte maximum of gen1 first moves a graph of young objects into gen2.
+The collection visits the roots of the pushed threads under the lock, and it releases the lock to copy and trace the graph.
+Then it takes the lock again and visits the roots of its capability.
 Each capability has its own collector worklists and its own set of the marked static objects and frames.
 The trace takes the stacks of the threads of its capability under the lock, because other capabilities add stacks to the list of the machine.
 It claims the global thunks of the update frames that it scans after it takes the lock again.
