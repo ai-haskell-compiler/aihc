@@ -1598,6 +1598,12 @@ test_buildSpliceModeReusesStore getStore =
 -- variable. Before, each run gave the same name with no module. Then, the
 -- inner variable hid the outer variables, and the program printed @-1@.
 -- @inline-c@ makes the call of its foreign function in this way.
+--
+-- The fixture also has a quote with a type variable, and a quote with a
+-- variable of a type splice. Before, the compiler gave such a variable the
+-- number of a parameter of the function. Then the quote did not get the
+-- value of the parameter, and it used a variable of the module that has the
+-- splice.
 test_buildQuoteNewNames :: IO SeedStore -> Assertion
 test_buildQuoteNewNames getStore =
   withBuildModuleSandbox getStore "aihc-quote-new-names" $ \sandbox _fixtureRoot _storeRoot options -> do
@@ -1615,7 +1621,7 @@ test_buildQuoteNewNames getStore =
         (withNativeSplices [(mkPackageName "renamed", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "renamed") [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "7\n" out
+    assertEqual "stdout" "7\nthe value of the parameter\n" out
     assertEqual "stderr" "" err
 
 -- | A package can use a quote when @aihc-internal@, which has the quote

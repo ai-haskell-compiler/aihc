@@ -1755,8 +1755,8 @@ quoteSpliceHooks :: SpliceHooks ResolveM
 quoteSpliceHooks =
   SpliceHooks
     { hookExprSplice = resolveExpr,
-      hookTypeSplice = withResetLocalSupply . resolveExpr,
-      hookPatternSplice = withResetLocalSupply . resolveExpr,
+      hookTypeSplice = resolveExpr,
+      hookPatternSplice = resolveExpr,
       hookDeclSplice = resolveExpr
     }
 
@@ -3234,7 +3234,7 @@ resolvePatternDefinition termDefinition pat =
       operands <- traverse (resolvePatternDefinition termDefinition) (flattenInfixPattern pat)
       resolveInfixChain R.PInfix operands
     PView expr inner ->
-      R.PView <$> withResetLocalSupply (resolveExpr expr) <*> resolvePatternDefinition termDefinition inner
+      R.PView <$> resolveExpr expr <*> resolvePatternDefinition termDefinition inner
     POr {} -> fromParserPattern pat <$ unhandledSyntax ResolutionNamespaceTerm "POr"
     PAs alias inner -> do
       sp <- currentSpan
@@ -3282,7 +3282,7 @@ resolvePatternDefinition termDefinition pat =
     PTypeSig inner ty ->
       R.PTypeSig <$> resolvePatternDefinition termDefinition inner <*> resolveType ty
     PSplice expr ->
-      R.PSplice <$> withResetLocalSupply (resolveExpr expr)
+      R.PSplice <$> resolveExpr expr
 
 bindRecordWildcardFields :: Name -> [RecordField Pattern] -> Bool -> ResolveM [(Text, Entity)]
 bindRecordWildcardFields conName fields wildcard =
@@ -3611,7 +3611,7 @@ resolveType ty =
     TTypeLit {} -> pure (fromParserType ty)
     TStar {} -> pure (fromParserType ty)
     TForall telescope inner -> do
-      (binderScope, binders') <- withResetLocalSupply (bindTyVarBinders (forallTelescopeBinders telescope))
+      (binderScope, binders') <- bindTyVarBinders (forallTelescopeBinders telescope)
       inner' <- extendScope binderScope (resolveType inner)
       pure (R.TForall (R.ForallTelescope (forallTelescopeVisibility telescope) binders') inner')
     TApp left right ->
@@ -3640,7 +3640,7 @@ resolveType ty =
     TContext constraints inner ->
       R.TContext <$> mapM resolveType constraints <*> resolveType inner
     TSplice expr ->
-      R.TSplice <$> withExpressionQuote False (withResetLocalSupply (resolveExpr expr))
+      R.TSplice <$> withExpressionQuote False (resolveExpr expr)
     TWildcard -> pure R.TWildcard
     TQuasiQuote {} -> fromParserType ty <$ unhandledSyntax ResolutionNamespaceType "TQuasiQuote"
 
