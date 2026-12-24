@@ -277,6 +277,7 @@ library
     Aihc.Cli.ResolveArtifact
     Aihc.Cli.Run
     Aihc.Cli.RunStamp
+    Aihc.Cli.SecondTry
     Aihc.Cli.Splice
     Aihc.Cli.StageReport
     Aihc.Cli.Store

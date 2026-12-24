@@ -9,11 +9,13 @@ module Aihc.Http
     httpGetRelease,
     httpGetToFile,
     httpRequest,
+    failureReason,
+    failureCanPass,
   )
 where
 
 import Aihc.Hackage.Url (hideUrlCredentials)
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, SomeException, displayException, toException, try)
 import Control.Monad (unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
@@ -74,5 +76,13 @@ describe url err = case ioe_errno err of
 
 -- | A request with a method, headers, and a body. The wasi:http host of
 -- aihc only opens a URL for a read, so this call is not available.
-httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, LBS.ByteString))
-httpRequest _ url _ _ = pure (Left ("HTTP requests other than GET are not available on wasm32-wasip3: " <> hideUrlCredentials url))
+httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either SomeException (Int, LBS.ByteString))
+httpRequest _ url _ _ = pure (Left (toException (userError ("HTTP requests other than GET are not available on wasm32-wasip3: " <> hideUrlCredentials url))))
+
+-- | The reason of a failure of 'httpRequest'.
+failureReason :: SomeException -> String
+failureReason = displayException
+
+-- | Whether a new request can correct a failure of 'httpRequest'.
+failureCanPass :: SomeException -> Bool
+failureCanPass _ = False

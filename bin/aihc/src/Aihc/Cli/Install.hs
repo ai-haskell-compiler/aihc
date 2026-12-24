@@ -2053,9 +2053,11 @@ installGraph config locations plans components = do
           writeFile path (renderStageReport capabilities units)
   let finishCache =
         forM_ buildCache $ \cache -> do
-          (hits, misses) <- finishBuild cache
+          (hits, misses, secondTries) <- finishBuild cache
           when (hits + misses > 0) $
             compileVerbose config ("Build cache: " <> show hits <> " hits, " <> show misses <> " misses")
+          when (secondTries > 0) $
+            compileVerbose config ("Build cache: second tries with an answer: " <> show secondTries)
   outcome <- try (runTaskGraphWithSlots (progressTaskObserver (compileProgress config)) workerSlots cacheWaitingThreads seed `finally` writeTimingReport)
   -- The publish of a store package starts its upload to the remote build
   -- cache. Thus the cache finishes after the publish, and it waits for the
