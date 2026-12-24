@@ -12,12 +12,13 @@ module Aihc.Http
   )
 where
 
+import Aihc.Hackage.Url (hideUrlCredentials)
 import Control.Exception (IOException, try)
 import Control.Monad (unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Foreign.C.Types (CInt (..))
-import GHC.IO.Exception (IOException (ioe_errno))
+import GHC.IO.Exception (IOException (ioe_errno, ioe_filename))
 import System.IO (Handle, IOMode (ReadMode, WriteMode), withBinaryFile)
 
 -- | The host reports HTTP status @s@ as the error number @statusErrnoBase + s@.
@@ -62,14 +63,16 @@ readChunks chunks source = do
     then pure (LBS.fromChunks (reverse chunks))
     else readChunks (chunk : chunks) source
 
+-- | The reason of a failure. The file name of the exception is the URL, so
+-- the text does not have it.
 describe :: String -> IOException -> String
 describe url err = case ioe_errno err of
   Just code
     | code > statusErrnoBase && code < statusErrnoBase + 1000 ->
-        "HTTP " ++ show (code - statusErrnoBase) ++ " for " ++ url
-  _ -> "Failed to get " ++ url ++ ": " ++ show err
+        "HTTP " ++ show (code - statusErrnoBase) ++ " for " ++ hideUrlCredentials url
+  _ -> "Failed to get " ++ hideUrlCredentials url ++ ": " ++ show err {ioe_filename = Nothing}
 
 -- | A request with a method, headers, and a body. The wasi:http host of
 -- aihc only opens a URL for a read, so this call is not available.
 httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, LBS.ByteString))
-httpRequest _ url _ _ = pure (Left ("HTTP requests other than GET are not available on wasm32-wasip3: " <> url))
+httpRequest _ url _ _ = pure (Left ("HTTP requests other than GET are not available on wasm32-wasip3: " <> hideUrlCredentials url))

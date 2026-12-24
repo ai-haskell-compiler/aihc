@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 module Main (main) where
 
 import Aihc.Hackage.Cache (HackageCache (..), hackageCacheUnder)
@@ -19,17 +21,19 @@ import Aihc.Hackage.Query
     queryCabalFile,
     queryPackageVersions,
   )
+import Aihc.Http (failureReason)
 import Codec.Archive.Tar qualified as Tar
 import Codec.Archive.Tar.Entry qualified as Tar
 import Codec.Compression.GZip qualified as GZip
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, readMVar, takeMVar)
-import Control.Exception (IOException, SomeException, bracket, try)
+import Control.Exception (IOException, SomeException, bracket, toException, try)
 import Control.Monad (filterM, forM, forM_, void)
 import Data.ByteString.Char8 qualified as BSC
 import Data.ByteString.Lazy.Char8 qualified as LBSC
 import Data.Char (toLower)
 import Data.List (isInfixOf)
 import Hedgehog (Property, property, success)
+import Network.HTTP.Client (HttpException (..), HttpExceptionContent (..), Request (..), parseRequest)
 import System.Directory (createDirectory, createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath ((</>))
@@ -45,6 +49,7 @@ main =
       testCase "reads the revision a cabal file is at" test_readsCabalFileRevision,
       testCase "answers from the cache without the network" test_answersFromCache,
       testCase "keeps version lists of names that differ only by case" test_caseDistinctVersionCache,
+      testCase "gives the reason of a failed request without its headers" test_failureReason,
       testCase "unpacks one release in eight threads at the same time" test_unpacksAtTheSameTime,
       -- One case, because both parts change the same environment variable
       -- and tasty runs cases in parallel.
@@ -53,6 +58,20 @@ main =
         test_overrideHackageUrl,
       testProperty "Hedgehog options" prop_dummy
     ]
+
+-- The build cache shows the reason in a warning. The request can have a
+-- credential in a header, in the URL, or in the query string. Also the
+-- reason itself can have a header.
+test_failureReason :: Assertion
+test_failureReason = do
+  plain <- parseRequest "https://user:secret@example.com/path?token=secret"
+  let request = plain {requestHeaders = ("x-amz-security-token", "secret") : requestHeaders plain}
+      check expected content = assertEqual expected expected (failureReason (toException (HttpExceptionRequest request content)))
+  check "ConnectionTimeout" ConnectionTimeout
+  check "ConnectionFailure: user error (refused)" (ConnectionFailure (toException (userError "refused")))
+  check "InternalException: NoResponseDataReceived" (InternalException (toException (HttpExceptionRequest request NoResponseDataReceived)))
+  check "InvalidRequestHeader" (InvalidRequestHeader "x-amz-security-token: secret")
+  assertEqual "invalid URL" "invalid URL: no host" (failureReason (toException (InvalidUrlException "https://user:secret@" "no host")))
 
 -- Each caller must get a directory with all the files, also while the other
 -- callers unpack the same release. Each caller starts from a directory
