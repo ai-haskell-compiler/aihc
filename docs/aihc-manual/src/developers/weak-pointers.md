@@ -265,15 +265,20 @@ Each stage leaves the compiler shippable and is one PR or a short series.
 
 The runtime has these differences from the design:
 
-- The machine has one young weak list and one gen2 weak list.
-  The capabilities do not have their own lists.
-  A collection with a stop reads the young list, and the end of a gen2 cycle reads the gen2 list.
-- A weak object goes on the gen2 list only when the weak object, its key, and its referents are in gen2.
-- With two or more capabilities, a weak object is global.
+- A weak object goes on the list of the youngest generation of the weak object, its key, and its referents.
+- With two or more capabilities, a weak object is local when its key is a `MutVar#`, an `MVar#`, a `TVar#`, or an array of the local heap.
+  Only a collection moves such a key into gen2, because a copy of a mutable object is not correct.
+  A local collection finds the key dead without a stop of the other capabilities.
+- With two or more capabilities, each other weak object is global.
   `mkWeak#` promotes its key, value, and finalizer, as a store into a global object does.
-- A local collection does not run concurrently while the young list holds a weak object.
-- The finalizer queue is a root of the machine.
-  One finalizer thread takes the dead weak objects from the queue one at a time.
+  A promotion can copy a key of these types, and a weak object of the original would not know the copy.
+- When a collection moves the key of a local weak object into gen2, the weak object, its value, and its finalizers go into gen2 in the same collection.
+  Thus a gen2 key has no local weak object, and a gen2 weak object names no object of a local heap.
+- Each capability has its own finalizer queue and its own finalizer thread.
+  A collection with a stop moves all survivors into gen2, so it puts all dead weak objects on the queue of its capability.
+  The finalizer thread does not move to another capability, because its queue can name local objects.
+  The thread takes the dead weak objects from the queue one at a time.
+  The finalizer thread is not a reason to move the thread that the collection interrupted to an idle capability.
   The scheduler starts the thread at the front of the run queue.
   Thus the finalizers usually start before a thread that calls `performGC` continues.
   A finalizer that blocks or yields lets that thread continue before the finalizer completes.
@@ -292,6 +297,7 @@ The runtime has these differences from the design:
 - The size of a finalizer batch. GHC puts all dead weak pointers of one collection in one batch.
   A large batch makes one long thread, and a small batch makes many threads.
 - Local heaps. The [multi-threaded runtime design](https://github.com/ai-haskell-compiler/aihc/blob/main/docs/multi-threaded-rts-design.md) promotes an object when it escapes its capability.
-  A weak object whose key escapes must move to the gen2 list at that time, or a local collection must treat the key as live.
+  A weak object whose key escapes moves into gen2 at that time.
+  A weak object with an immutable key is global from its start, and only a gen2 cycle finds its key dead.
 - The cost of `deRefWeak#`. The read barrier is one test of the cycle state.
   A measurement must show that this cost is small for programs that use weak pointers in a hot loop.
