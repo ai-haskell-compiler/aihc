@@ -329,6 +329,10 @@ entry:
 }
 ```
 
+A data item can also have a tag of one to seven, as in `data @value align 8 tag 1 = { ... }`.
+The symbol then names the start of the item plus the tag.
+See the pointer tags section of [native-runtime-objects.md](native-runtime-objects.md).
+
 ### Info tables
 
 `aihc_constants.lir` defines the named field offsets for runtime info tables.

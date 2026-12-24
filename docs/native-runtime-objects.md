@@ -913,11 +913,43 @@ Both bits mark a claim between its two stores, which one capability never shows.
 In an update frame, bit one marks a frame that a pause processed.
 Header readers mask both bits before they read the info table.
 
+### Pointer tags
+
 A pointer to a heap object can carry a pointer tag in its low three bits.
 Every object is word aligned, so the bits are free.
-A tag of one to six is the constructor index plus one, or the arity of a function.
+Only the native `linux-amd64` target gives tags now.
+The field `lowerPointerTags` of the Lir target is the switch.
+On each other target, every pointer has tag zero.
+
+A target with tags obeys this rule: each pointer to an object of the first four rows always has the tag of its row.
+
+| Object | Tag |
+| --- | --- |
+| Saturated constructor with an index of zero to five | The index plus one |
+| Saturated constructor with a larger index | Seven |
+| Function closure with a remaining arity of one to six | The arity |
+| Partial application of a constructor, and a function closure with a larger arity | Seven |
+| Thunk, indirection, blackhole, frame, and runtime object | Zero |
+
+Thus code can read a field of a known constructor at a constant offset that includes the tag.
+A pointer with a tag is a value, and the evaluated check reads no memory.
 A tag of seven says that the reader must read the header.
-No producer sets the bits yet.
+A pointer with tag zero can also be a value: a mutable variable or an array is a runtime object.
+Thus the slow path of the evaluated check reads the header and accepts each value.
+
+The code that makes an object also makes the pointer with the tag.
+No other code calculates a tag, with one exception.
+The slow application in `aihc_copy_with_fields` makes a new stage of an object, and it takes the tag from the new info table.
+An evaluation returns the pointer that the code of the thunk returns.
+An update stores the same pointer in field zero of the thunk.
+A primitive operation returns the pointer that a store put in the mutable object.
+
+The symbol of a static object is the address of the object plus the tag.
+Thus code of another module needs no data about the object.
+A static thunk has tag zero, so its symbol is its address.
+
+Two pointers to one object always have the same tag, so a compare of two pointers needs no mask.
+
 The collector preserves the low three bits of each pointer field, root, remembered-set entry, and resume record it moves.
 It masks the tag before it reads an object, looks up a region, or compares an address.
 When the collector shortcuts an evaluated thunk or an indirection to its value, the result takes the tag of the value field it read.

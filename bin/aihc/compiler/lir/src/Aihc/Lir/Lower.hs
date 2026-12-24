@@ -6426,13 +6426,13 @@ pointerTagChecks object possible tests fallback
     -- get here.
     tagTest value others
       | Just known <- others,
-        bit : _ <- [candidate | candidate <- [1, 2, 4], all (\other -> hasBit candidate other /= hasBit candidate value) known] = do
-          masked <- maskPointer "tag_bit" bit object
-          emitValue "matches" I1 (Compare (if hasBit bit value then Ne else Eq) I64 (typedOperand masked) (OperandLiteral (LitInt 0)))
+        single : _ <- [candidate | candidate <- [1, 2, 4], all (\other -> hasBit candidate other /= hasBit candidate value) known] = do
+          masked <- maskPointer "tag_bit" single object
+          emitValue "matches" I1 (Compare (if hasBit single value then Ne else Eq) I64 (typedOperand masked) (OperandLiteral (LitInt 0)))
       | otherwise = do
           tag <- loadPointerTag object
           emitValue "matches" I1 (Compare Eq I64 (typedOperand tag) (OperandLiteral (LitInt value)))
-    hasBit bit value = odd (value `div` bit)
+    hasBit single value = odd (value `div` single)
 
 -- | A case with this many constructor alternatives or more selects its
 -- alternative from the constructor index of the info table. A case with
