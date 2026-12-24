@@ -766,6 +766,7 @@ The first three parameters are the context of the thread.
 The other parameters of an exported function are the GRIN parameters in order.
 A private function can take its GRIN parameters in a different order.
 Then a value keeps the register that it has in the first caller of the function.
+This rule also applies when a heap reservation or a safepoint gives the value a new name.
 The third context parameter is the capability.
 The capability points to the process-wide `AihcMachine`.
 A GRIN pointer or address becomes `ptr`.

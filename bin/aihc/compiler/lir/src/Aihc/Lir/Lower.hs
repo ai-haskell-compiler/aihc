@@ -1189,8 +1189,10 @@ inParameterOrder env name = maybe id inPositions (Map.lookup name (envParameterP
 -- function and in the function that it calls needs no move.
 --
 -- The first call of a private function gives the positions: an argument that
--- is a parameter of the caller keeps its position. A function that only an
--- enter stub calls takes the supplied values where the stub receives them.
+-- is a parameter of the caller keeps its position. A reservation gives new
+-- names to the live values, and they keep the positions too. A function that
+-- only an enter stub calls takes the supplied values where the stub receives
+-- them.
 --
 -- Most jumps go to the continuation of an evaluation. The ready branch of the
 -- WHNF test calls it with the parameters of the caller, and the enter stub of
@@ -1226,24 +1228,35 @@ privateParameterPositions exported frames directEntries shapes called program =
                   stored = map (const Nothing) fields
                   supplied = length (concat layouts)
               _ -> grinOrder count
-    visit known function positions = calls known (grinFunctionBody function)
+    visit known function positions = calls initial known (grinFunctionBody function)
       where
         -- A direct entry receives the object first, and it loads the stored
         -- values.
-        places = Map.fromList $ case Map.lookup (grinFunctionName function) directEntries of
+        initial = Map.fromList $ case Map.lookup (grinFunctionName function) directEntries of
           Just stored -> zip (drop stored (grinFunctionParameters function)) [1 ..]
           Nothing -> zip (grinFunctionParameters function) positions
-        calls current expression = case expression of
+        calls places current expression = case expression of
+          GrinBind vars bound body
+            | renamed@(_ : _) <- renamedRoots vars bound ->
+                let moved = Map.fromList [(var, position) | (var, root) <- renamed, Just position <- [wanted places root]]
+                 in calls (Map.union moved places) current body
           GrinCall _ callee arguments
             | Map.notMember callee current,
               not (fixed callee),
               Just target <- Map.lookup callee functions ->
-                let chosen = place (map wanted arguments)
+                let chosen = place (map (wanted places) arguments)
                  in visit (Map.insert callee chosen current) target chosen
-          _ -> foldl' calls current (grinSubexpressions expression)
-        wanted argument = case argument of
+          _ -> foldl' (calls places) current (grinSubexpressions expression)
+        wanted places argument = case argument of
           GrinVarValue var -> Map.lookup var places
           _ -> Nothing
+    -- A collection can move the live values, so these operations give each
+    -- live value a new name.
+    renamedRoots vars bound = case bound of
+      GrinEnsureHeap _ roots -> zip vars roots
+      GrinSafepoint _ roots -> zip vars roots
+      GrinAllocate _ _ roots -> zip (drop 1 vars) roots
+      _ -> []
     -- Each value gets the position that it wants, if the function has that
     -- position and no earlier value has it. The other values take the free
     -- positions in their order.
