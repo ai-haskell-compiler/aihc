@@ -221,6 +221,7 @@ tests =
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
                        testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedStore),
+                       testCase "checks a module again when the set of visible instances changes, but not for a new import below" (test_buildVisibleFacts coreStore),
                        testGroup "fuzz" (fuzzCommandTests coreStore),
                        testGroup
                          "splices"
@@ -1434,6 +1435,55 @@ test_buildPrivateValue getStore =
     writeLow ["hidden :: Double", "hidden = extra", "extra :: Double", "extra = 5"]
     second <- expectOutput "after the edit" "5.06\n"
     assertEqual "the build does not check Main again" first second
+
+-- | The inputs of a unit name the facts that it can read, and not the import
+-- structure below it. Before, a new import in @Right@ made the build check
+-- @Main@ again, although @Main@ saw the imported module already.
+--
+-- The instance is in an orphan module. When it moves to a different module,
+-- the build must check @Main@ again: its objects name the old module. When the last import of the instance goes away, the build must
+-- stop.
+test_buildVisibleFacts :: IO SeedStore -> Assertion
+test_buildVisibleFacts getStore =
+  withBuildModuleSandbox getStore "aihc-visible-facts" $ \sandbox _fixtureRoot _storeRoot options -> do
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        buildRoot = sandboxRoot sandbox </> "build"
+        output = sandboxRoot sandbox </> "program"
+        mainTypes = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "Main" </> "type.cbor"
+        writeModule name = writeFile (sourceRoot </> name <> ".hs") . unlines
+        writeSide name imports value orphan =
+          writeModule name (["module " <> name <> " where", "import Key"] <> imports <> [value] <> ["instance Show Key where show _ = " <> show name | orphan])
+        runBuild =
+          build
+            options
+              { buildInput = sourceRoot </> "Main.hs",
+                buildSourceDirectories = [sourceRoot],
+                buildPackageConstraints = [],
+                buildBuildRoot = Just buildRoot,
+                buildOutput = Just output
+              }
+        expectOutput change expected = do
+          void runBuild
+          (status, out, _) <- readProcessWithExitCode output [] ""
+          assertEqual ("exit status " <> change) ExitSuccess status
+          assertEqual ("stdout " <> change) expected out
+          getModificationTime mainTypes
+    createDirectoryIfMissing True sourceRoot
+    writeModule "Key" ["module Key where", "data Key = Key"]
+    writeModule "Extra" ["module Extra where", "extra :: Int", "extra = 1"]
+    writeSide "Left" [] "left = 1 :: Int" True
+    writeSide "Right" [] "right = 2 :: Int" False
+    writeModule "Main" ["module Main (main) where", "import Extra", "import Key", "import Left", "import Right", "main :: IO ()", "main = putStrLn (show Key <> show (left + right + extra))"]
+    first <- expectOutput "of the first build" "Left4\n"
+    writeSide "Right" ["import Extra"] "right = 1 + extra :: Int" False
+    second <- expectOutput "after a new import below" "Left4\n"
+    assertEqual "the build does not check Main again" first second
+    writeSide "Left" [] "left = 1 :: Int" False
+    writeSide "Right" ["import Extra"] "right = 1 + extra :: Int" True
+    _ <- expectOutput "after the instance moved" "Right4\n"
+    writeSide "Right" ["import Extra"] "right = 1 + extra :: Int" False
+    withoutInstance <- try (void runBuild) :: IO (Either IOException ())
+    assertBool "the build stops without the instance" (either (const True) (const False) withoutInstance)
 
 -- | A build runs the splices of a module again after a change of a file
 -- that a splice gave to @addDependentFile@. The change is in no Haskell
