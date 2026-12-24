@@ -1,0 +1,19 @@
+extensions:
+  - PolyKinds
+  - RankNTypes
+  - StandaloneKindSignatures
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, RankNTypes, StandaloneKindSignatures #-}
+    module Test where
+    import GHC.Types (Type)
+    type T :: forall j. j -> forall k. k -> Type
+    data T a b = MkT
+    class C (w :: forall k. k -> Type) where
+      m :: w a -> w a
+    instance C (T a) where
+      m x = x
+expected: |-
+  placeholder
+status: pass
+reason: 'The instance argument T a has the kind forall k. k -> Type. The kind argument k thus comes after the visible argument a, and the conversion must give the partial application tT @j a.'

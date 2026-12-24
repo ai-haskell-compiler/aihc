@@ -1561,19 +1561,24 @@ hasTypeVariable ty =
 
 kindFunctionsEqual :: TypeEnv -> Type -> Type -> Bool
 kindFunctionsEqual env left right =
-  compareKinds (reduceType env left) (reduceType env right)
+  compareKinds env (reduceType env left) (reduceType env right)
   where
-    compareKinds first second
-      | typesEqual env first second = True
-    compareKinds (TyFun _ _ argument result) (TyForAll binder body) =
+    compareKinds scope first second
+      | typesEqual scope first second = True
+    compareKinds scope (TyFun _ _ argument result) (TyForAll binder body) =
       not (typeUsesName (binderName binder) body)
-        && typesEqual env argument (binderType binder)
-        && compareKinds result body
-    compareKinds (TyForAll binder body) (TyFun _ _ argument result) =
+        && typesEqual scope argument (binderType binder)
+        && compareKinds scope result body
+    compareKinds scope (TyForAll binder body) (TyFun _ _ argument result) =
       not (typeUsesName (binderName binder) body)
-        && typesEqual env (binderType binder) argument
-        && compareKinds body result
-    compareKinds _ _ = False
+        && typesEqual scope (binderType binder) argument
+        && compareKinds scope body result
+    -- The kind @forall k. k -> Type@ of a class parameter and the kind
+    -- @forall (k : Type). forall (b : k). Type@ of a partial application.
+    compareKinds scope (TyForAll binder1 body1) (TyForAll binder2 body2) =
+      typesEqual scope (binderType binder1) (binderType binder2)
+        && compareKinds (extendBinder scope binder1) body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
+    compareKinds _ _ _ = False
 
 typeUsesName :: Name -> Type -> Bool
 typeUsesName target ty =
