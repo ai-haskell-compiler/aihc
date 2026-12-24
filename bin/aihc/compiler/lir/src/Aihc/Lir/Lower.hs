@@ -3071,6 +3071,7 @@ compileForceEntry :: GrinEvalUpdate -> Context -> Operand -> Symbol -> Symbol ->
 compileForceEntry update context object info helper fields (headerWord, header) = do
   thunkLabel <- freshLabel "force_thunk"
   stackLabel <- freshLabel "force_stack"
+  enterLabel <- freshLabel "force_enter"
   helperLabel <- freshLabel "force_helper"
   -- A heap forwarding header has bit one alone, but no mutator sees it.
   -- Both claim states set bit zero. The object-kind check follows this test.
@@ -3082,26 +3083,25 @@ compileForceEntry update context object info helper fields (headerWord, header) 
   isThunk <- emitValue "thunk" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectThunk))))
   terminate (Branch (typedOperand isThunk) (Target stackLabel []) (Target helperLabel []))
   beginBlock stackLabel []
-  enterForced update context object (OperandLiteral (LitSymbol info)) fields header helperLabel
+  (end, fits) <- forcedFramesFit update context (length fields)
+  terminate (Branch (typedOperand fits) (Target enterLabel []) (Target helperLabel []))
   beginColdBlock helperLabel []
   target <- targetM
   words' <- mapM (helperWord target) fields
   terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
+  beginBlock enterLabel []
+  enterForced update context object (OperandLiteral (LitSymbol info)) fields header (typedOperand end)
 
--- | Push the frame of a continuation with the given info table and fields,
--- push the update frame, and enter a thunk that no thread claimed. The two
--- frames get one check of the stack chunk. If they do not fit, or if the
--- heap pointer is above the heap limit, control goes to the given label. The
--- frames are then not pushed.
-enterForced :: GrinEvalUpdate -> Context -> Operand -> Operand -> [Typed] -> Typed -> Label -> LowerM ()
-enterForced update context object info fields header otherwiseLabel = do
-  let frameWords = 1 + length fields
-      updateWords = case update of
+-- | One check for the frame of a continuation with the given number of
+-- fields and the update frame. The results are the stack pointer after the two
+-- frames, and whether they fit in the stack chunk and the heap pointer is not
+-- above the heap limit.
+forcedFramesFit :: GrinEvalUpdate -> Context -> Int -> LowerM (Typed, Typed)
+forcedFramesFit update context fieldCount = do
+  let updateWords = case update of
         EvalUpdate -> 3
         EvalSingleEntry -> 0
-      stack = contextStack context
-  enterLabel <- freshLabel "force_enter"
-  end <- emitValue "sp" Ptr (PtrAdd stack (OperandLiteral (LitInt (8 * toInteger (frameWords + updateWords)))))
+  end <- emitValue "sp" Ptr (PtrAdd (contextStack context) (OperandLiteral (LitInt (8 * toInteger (1 + fieldCount + updateWords)))))
   stackLimit <- loadStackLimit context
   stackFits <- emitValue "stack_fits" I1 (Compare LeU Ptr (typedOperand end) stackLimit)
   -- The entry of a thunk is a safepoint, as in GHC. A tick or an
@@ -3111,8 +3111,16 @@ enterForced update context object info fields header otherwiseLabel = do
   heapLimit <- loadHeapLimit context
   heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
   fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
-  terminate (Branch (typedOperand fits) (Target enterLabel []) (Target otherwiseLabel []))
-  beginBlock enterLabel []
+  pure (end, fits)
+
+-- | Push the frame of a continuation with the given info table and fields,
+-- push the update frame, and enter a thunk that no thread claimed. The frames
+-- fit, and the last operand is the stack pointer after them. See
+-- 'forcedFramesFit'.
+enterForced :: GrinEvalUpdate -> Context -> Operand -> Operand -> [Typed] -> Typed -> Operand -> LowerM ()
+enterForced update context object info fields header end = do
+  let frameWords = 1 + length fields
+      stack = contextStack context
   storeSlot StackRegion Ptr info stack 0
   forM_ (zip [0 :: Int ..] fields) $ \(index, field) ->
     storeSlot StackRegion (typedType field) (typedOperand field) stack (toInteger (8 * (index + 1)))
@@ -3130,7 +3138,7 @@ enterForced update context object info fields header otherwiseLabel = do
   terminate
     ( TailCallIndirect
         (typedOperand entry)
-        (contextOperands context {contextStack = typedOperand end} <> [object, continuation])
+        (contextOperands context {contextStack = end} <> [object, continuation])
         (Signature (contextTypes <> [Ptr, Ptr]) [] AihcConvention)
     )
 
@@ -6656,6 +6664,7 @@ generateHelper env helper =
       -- without a mask of the header, as in 'compileIfWhnfWith'. A header
       -- with a tag bit does not give the byte of such a thunk.
       thunkLabel <- freshLabel "force_thunk"
+      enterLabel <- freshLabel "force_enter"
       otherLabel <- freshLabel "force_other"
       headerWord <- loadSlotDependent HeapRegion "header_word" I64 (OperandVar value) 0
       header <- emitValue "header" Ptr (PtrFromInt (typedOperand headerWord))
@@ -6663,7 +6672,10 @@ generateHelper env helper =
       isThunk <- emitValue "thunk" I1 (Compare Eq I64 (typedOperand needsEval) (OperandLiteral (LitInt needsEvalEnter)))
       terminate (Branch (typedOperand isThunk) (Target thunkLabel []) (Target otherLabel []))
       beginBlock thunkLabel []
-      enterForced update context (OperandVar value) (OperandVar info) [Typed (OperandVar field) ty | (field, ty) <- fields] header otherLabel
+      (framesEnd, framesFit) <- forcedFramesFit update context (length shape)
+      terminate (Branch (typedOperand framesFit) (Target enterLabel []) (Target otherLabel []))
+      beginBlock enterLabel []
+      enterForced update context (OperandVar value) (OperandVar info) [Typed (OperandVar field) ty | (field, ty) <- fields] header (typedOperand framesEnd)
       beginBlock otherLabel []
       -- An evaluated thunk and an indirection give field zero. If that object
       -- is a value and the frame fits, the helper pushes the frame and enters
