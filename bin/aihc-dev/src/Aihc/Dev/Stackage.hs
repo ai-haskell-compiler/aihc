@@ -31,6 +31,7 @@ import Data.ByteString qualified as BS
 import Data.List (foldl')
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing, mapMaybe)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -123,11 +124,12 @@ measure options name phase paths = do
   prepared <- doesFileExist (stateIndex paths)
   unless prepared $ ioError (userError ("The snapshot " <> T.unpack name <> " has no corpus. Run aihc-dev stackage prepare."))
   corpus <- selectPackages (stackagePackages options) <$> readCorpus (stateIndex paths)
+  let selected = Set.fromList (map corpusIdentity corpus)
   -- A run must not read an interface of an earlier run.
   old <- doesDirectoryExist (stateRun paths)
   when old (removeDirectoryRecursive (stateRun paths))
   createDirectoryIfMissing True (stateRun paths)
-  when (stackageRetryFailures options) $ readFailures (stateFailures paths) >>= writeFailures (stateFailures paths) . filter (not . failureHides phase)
+  when (stackageRetryFailures options) $ readFailures (stateFailures paths) >>= writeFailures (stateFailures paths) . filter (\failure -> not (failureHides phase failure && failurePackage failure `Set.member` selected))
   TIO.putStrLn ("Measure " <> phaseName phase <> " on " <> name <> " with one core, at most " <> decimals 1 (stackageTimeout options) <> " min")
   hFlush stdout
   started <- getMonotonicTime

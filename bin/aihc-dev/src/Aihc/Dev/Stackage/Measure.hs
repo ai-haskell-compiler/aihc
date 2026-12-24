@@ -52,11 +52,9 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Dev.Stackage.Corpus
 import Aihc.Doc.Table (emptyModuleDocs)
 import Aihc.Fc qualified as Fc
-import Aihc.PackagePlan.Source (interfaceParserConfig)
-import Aihc.Parser.Flat qualified as Flat
+import Aihc.PackagePlan.Source (interfaceParserConfig, parseInterfaceSource, parseInterfaceSourceWithErrors)
 import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
-import Aihc.Parser (ParseResult (..))
 import Aihc.Prim.Wiring (primTcConfig)
 import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
 import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), emptyTcInterface, factEnvFromModules, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
@@ -198,7 +196,12 @@ measurePackage phase paths events hidden finished directory corpus = do
             contextPrimitive = primitiveOf resolvePackage dependencies,
             contextEvents = events,
             contextFailures = stateFailures paths,
-            contextUnavailable = unavailable <> Set.fromList [name | found <- dependencies, name <- corpusExposed (finishedPackage found), not (finishedHas finished found name)],
+            contextUnavailable =
+              Set.unions
+                [ unavailable,
+                  Set.fromList [name | found <- dependencies, name <- corpusExposed (finishedPackage found), not (finishedHas finished found name)],
+                  Map.keysSet (Map.filter (not . originalHas finished) (externalReexports corpus))
+                ],
             contextIncomplete = broken || not (null (corpusAbsent corpus)) || length dependencies /= length (corpusDependencies corpus),
             contextNumbers = numbers
           }
@@ -224,7 +227,18 @@ finishedHas :: Map Text Finished -> Finished -> Text -> Bool
 finishedHas finished found name =
   case Map.lookup name (corpusReexports (finishedPackage found)) of
     Nothing -> name `Set.member` finishedModules found
-    Just (unit, original) -> any (\other -> corpusIdentity (finishedPackage other) == unit && original `Set.member` finishedModules other) (Map.lookup (T.dropEnd 1 (fst (T.breakOnEnd "-" unit))) finished)
+    Just original -> originalHas finished original
+
+-- | Whether the interface of the original module of a reexport is on the
+-- disk. The original has the unit id of its package.
+originalHas :: Map Text Finished -> (Text, Text) -> Bool
+originalHas finished (unit, original) =
+  any (\found -> corpusIdentity (finishedPackage found) == unit && original `Set.member` finishedModules found) (Map.lookup (T.dropEnd 1 (fst (T.breakOnEnd "-" unit))) finished)
+
+-- | The reexports of modules of other packages. The modules of the package
+-- see them.
+externalReexports :: CorpusPackage -> Map Text (Text, Text)
+externalReexports corpus = Map.filter ((/= corpusIdentity corpus) . fst) (corpusReexports corpus)
 
 -- | The unit id of the primitive package.
 primitiveOf :: Package -> [Finished] -> PackageId
@@ -251,9 +265,7 @@ packageProvider corpus resolvePackage directory finished dependencies = do
           StorePackage (finishedDirectory found)
         )
       quoteLibrary = [source found quoteLibraryModules | corpusQuoteLibraryBelow corpus, any corpusModuleQuotes (corpusModules corpus), Just found <- [Map.lookup "aihc-internal" finished]]
-      -- The modules of the package see the reexports of a different
-      -- package, but not the reexports of the package itself.
-      external = Map.filter ((/= packageIdText (packageId resolvePackage)) . fst) (corpusReexports corpus)
+      external = Map.filter (originalHas finished) (externalReexports corpus)
   newModuleProvider
     (Fc.factIndex (primKinds primitive) primitive)
     cache
@@ -327,7 +339,7 @@ parseOnly context modu = do
   _ <- evaluate text
   void . runUnit context (corpusModuleName modu) [corpusModuleName modu] PhaseParse $ \clock _ ->
     charge clock parseCost $ do
-      let (errors, _, tree) = Flat.parseModuleWithWarnings (interfaceParserConfig (corpusModuleFile modu) (corpusModuleExtensions modu)) text
+      let (_, errors, _, tree) = parseInterfaceSourceWithErrors (corpusModuleFile modu) (corpusModuleExtensions modu) text
       evaluate (rnf tree)
       parseOutcome errors
 
@@ -348,8 +360,7 @@ loadModule context modu = do
     Left failure
       | Just asynchronous <- fromException failure -> throwIO (asynchronous :: SomeAsyncException)
       | otherwise -> Nothing <$ report (T.pack (displayException (failure :: SomeException)))
-    Right Nothing -> Nothing <$ report "the header of the module does not parse"
-    Right (Just imports) -> do
+    Right imports -> do
       let quoted = if corpusModuleQuotes modu then quoteImports else []
       Just
         <$> evaluate
@@ -362,7 +373,7 @@ loadModule context modu = do
               sourceModuleTokens = corpusModuleTokens modu,
               sourceModuleHash = "",
               sourceModuleLoad = do
-                let (errors, _, tree) = Flat.parseModuleWithWarnings (interfaceParserConfig file (corpusModuleExtensions modu)) text
+                let (_, errors, _, tree) = parseInterfaceSourceWithErrors file (corpusModuleExtensions modu) text
                 evaluate (rnf tree)
                 parseOutcome errors >>= either (\(Stop _ _ message) -> ioError (userError (T.unpack message))) pure
                 pure (tree {moduleImports = moduleImports tree <> quoted}, sourceOf (corpusModuleExtensions modu) text),
@@ -386,7 +397,7 @@ loadModule context modu = do
     importPairs imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- imports]
     sourceImports imports = [importDeclModule importDecl | importDecl <- imports, isJust (importDeclSourcePragma importDecl)]
     bootOf (extensions, text) =
-      let imports = maybe [] id (importsOf file extensions text)
+      let imports = importsOf file extensions text
        in SourceBoot
             { sourceBootModuleName = corpusModuleName modu,
               sourceBootFileName = file,
@@ -395,19 +406,15 @@ loadModule context modu = do
               sourceBootSourceImports = sourceImports imports,
               sourceBootExtensions = extensions,
               sourceBootLoad = do
-                let (_, _, tree) = Flat.parseModuleWithWarnings (interfaceParserConfig file extensions) text
-                pure (tree, sourceOf extensions text)
+                pure (parseInterfaceSource file extensions text, sourceOf extensions text)
             }
     report message = do
       let identity = corpusIdentity (contextCorpus context)
       appendFailure (contextFailures context) (Failure PhaseParse identity [corpusModuleName modu] "error" message)
       contextEvents context (UnitFailed identity (corpusModuleName modu) 1 mempty)
     importsOf path extensions text =
-      case Flat.parseModuleImports (interfaceParserConfig path extensions) text of
-        ParseOk (_, imports) -> Just (force imports)
-        ParseErr _ ->
-          let (_, _, tree) = Flat.parseModuleWithWarnings (interfaceParserConfig path extensions) text
-           in Just (force (moduleImports tree))
+      let ((_, imports), _, _, _) = parseInterfaceSourceWithErrors path extensions text
+       in force imports
 
 -- | Resolve, and perhaps type check, one module group. The map has the
 -- groups that the package completed.

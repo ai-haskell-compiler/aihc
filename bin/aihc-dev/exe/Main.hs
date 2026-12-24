@@ -164,7 +164,7 @@ stackageParser =
         <*> strOption (long "state" <> metavar "DIR" <> value ".aihc-target/stackage-bench" <> showDefault <> help "The directory of the corpora, the known failures, and the interfaces of the current run")
         <*> option auto (long "timeout" <> metavar "MINUTES" <> value 10 <> showDefault <> help "Stop a measured run after MINUTES, and print the results so far")
         <*> option auto (long "unit-timeout" <> metavar "SECONDS" <> value 60 <> showDefault <> help "Stop a module group after SECONDS, and store it as a failure")
-        <*> switch (long "retry-failures" <> help "Try the stored failures again: the failures of the phase, or the packages that 'prepare' could not flatten")
+        <*> switch (long "retry-failures" <> help "Try the stored failures again: the failures of the phase, or the modules and the packages that 'prepare' could not make")
         <*> (not <$> switch (long "no-flatten" <> help "Do not expand splices in the preparation"))
         <*> strOption (long "aihc" <> metavar "FILE" <> value "aihc" <> showDefault <> help "The compiler that expands the splices")
         <*> option auto (long "flatten-timeout" <> metavar "SECONDS" <> value 1800 <> showDefault <> help "The most time to flatten one package")

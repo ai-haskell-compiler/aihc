@@ -98,7 +98,7 @@ data PrepareOptions = PrepareOptions
     prepareCompiler :: !FilePath,
     -- | The most time to flatten one package, in seconds.
     prepareFlattenSeconds :: !Int,
-    -- | Try again to flatten the packages that failed before.
+    -- | Try the failures of an earlier preparation again.
     prepareRetry :: !Bool
   }
 
@@ -237,7 +237,7 @@ prepareCorpus options paths snapshot = do
             let versions = dependencyVersionsFromManifests [(T.pack (unPackageName dependency), versionOf dependency) | dependency <- dependencies]
                 stamp = T.pack (show (corpusFormat, plannedPackageFlags package, plannedPackageSubLibraries package, map identityOf dependencies, sourceRoot source))
                 complete = blank {corpusExposed = exposureModules exposure, corpusReexports = exposureReexports exposure, corpusAliases = exposureAliases exposure}
-            result <- attempt (preparePackage config paths (name `Set.member` coreNames) stamp versions includes source identity)
+            result <- attempt (preparePackage (prepareRetry options) config paths (name `Set.member` coreNames) stamp versions includes source identity)
             pure $ case result of
               Left problem -> broken problem
               Right (modules, problems) -> complete {corpusModules = modules, corpusProblems = problems}
@@ -327,18 +327,16 @@ packageExposure identity source dependencies =
 -- | Write the text of the modules of a package. A package that did not
 -- change keeps its text. The sources of a core library can change, thus the
 -- preparation always writes them again.
-preparePackage :: ModuleCompileConfig -> StatePaths -> Bool -> Text -> DependencyVersions -> [FilePath] -> Source -> Text -> IO ([CorpusModule], [CorpusProblem])
-preparePackage config paths isCore stamp versions includes source identity = do
+preparePackage :: Bool -> ModuleCompileConfig -> StatePaths -> Bool -> Text -> DependencyVersions -> [FilePath] -> Source -> Text -> IO ([CorpusModule], [CorpusProblem])
+preparePackage retry config paths isCore stamp versions includes source identity = do
   flat <- doesDirectoryExist flatRoot
-  let fullStamp = stamp <> if flat then " flat" else ""
+  let fullStamp = T.unwords (T.words stamp <> ["flat" | flat]) <> "\n"
   current <- doesFileExist recordPath
   recorded <- if current && not isCore then readText recordPath else pure ""
-  case T.breakOn "\n" recorded of
-    (found, _)
-      | found == "H\t" <> oneLineOf fullStamp -> do
-          packages <- readCorpus partPath
-          pure (concatMap corpusModules packages, concatMap corpusProblems packages)
-    _ -> do
+  before <- if recorded == fullStamp then readCorpus partPath else pure []
+  if not (null before) && not (retry && any (not . null . corpusProblems) before)
+    then pure (concatMap corpusModules before, concatMap corpusProblems before)
+    else do
       exists <- doesDirectoryExist textRoot
       when exists (removeDirectoryRecursive textRoot)
       createDirectoryIfMissing True textRoot
@@ -348,7 +346,7 @@ preparePackage config paths isCore stamp versions includes source identity = do
           problems = toolProblems <> lefts results
           part = CorpusPackage {corpusName = identity, corpusVersion = "", corpusDependencies = [], corpusAbsent = [], corpusQuoteLibraryBelow = False, corpusExposed = [], corpusReexports = Map.empty, corpusAliases = Map.empty, corpusModules = modules, corpusProblems = problems}
       writeText partPath (renderCorpusPackage part)
-      writeText recordPath ("H\t" <> oneLineOf fullStamp <> "\n")
+      writeText recordPath fullStamp
       pure (modules, problems)
   where
     textRoot = stateText paths </> T.unpack identity
@@ -356,7 +354,6 @@ preparePackage config paths isCore stamp versions includes source identity = do
     workRoot = stateWork paths </> T.unpack identity
     recordPath = textRoot </> "stamp"
     partPath = textRoot </> "modules.tsv"
-    oneLineOf = T.unwords . T.words
     root = sourceRoot source
     cInfo = (sourceCInfo source) {HackageCabal.cCompileIncludeDirs = nub (HackageCabal.cCompileIncludeDirs (sourceCInfo source) <> includes)}
     ownFiles = map (appendIncludeDirs includes) (sourceFiles source)

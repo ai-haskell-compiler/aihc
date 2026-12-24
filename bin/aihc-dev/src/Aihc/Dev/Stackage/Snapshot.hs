@@ -100,7 +100,7 @@ loadSnapshot directory name = do
       -- A core library of aihc replaces each of these packages, or the
       -- package is a part of GHC. The emulated GHC names the parts of GHC
       -- that aihc takes from Hackage.
-      replaced package = Map.member (mkPackageName (T.unpack package)) packageAliases || "ghc" `T.isPrefixOf` package || package `elem` ["haddock-api", "integer-gmp", "Win32", "system-cxx-std-lib"]
+      replaced package = Map.member (mkPackageName (T.unpack package)) packageAliases || "ghc" `T.isPrefixOf` package || package `elem` ["haddock-api", "Win32", "system-cxx-std-lib"]
       fromHackage = Map.fromList [(T.pack package, T.pack (showVersionBranch version)) | (package, version) <- releaseHackageBootLibraries emulatedGhc]
   if Map.null boot
     then failure ("global-hints.yaml has no boot packages for GHC " <> T.unpack (snapshotCompiler snapshot))
