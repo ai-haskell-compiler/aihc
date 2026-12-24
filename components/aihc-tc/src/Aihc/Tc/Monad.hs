@@ -259,6 +259,7 @@ module Aihc.Tc.Monad
     TcSnapshot,
     saveTcSnapshot,
     restoreTcSnapshot,
+    restoreMetaSolutions,
     currentErrorCount,
 
     -- * Speculation
@@ -2586,6 +2587,18 @@ saveTcSnapshot = getsTcState TcSnapshot
 restoreTcSnapshot :: TcSnapshot -> TcM ()
 restoreTcSnapshot (TcSnapshot saved) =
   modifyTcState $ \current -> saved {tcsNextUnique = tcsNextUnique current}
+
+-- | Remove the solutions that the meta-variables got after the save. The
+-- tables of the solver stay, thus the checker does not do that work again.
+restoreMetaSolutions :: TcSnapshot -> TcM ()
+restoreMetaSolutions (TcSnapshot saved) =
+  modifyTcState $ \current ->
+    current
+      { tcsMetaSolutions = tcsMetaSolutions saved,
+        tcsLowestSolvedMeta = tcsLowestSolvedMeta saved,
+        tcsMetaLevels = IntMap.union (tcsMetaLevels saved) (tcsMetaLevels current),
+        tcsEscapedSkolems = tcsEscapedSkolems saved
+      }
 
 currentErrorCount :: TcM Int
 currentErrorCount =

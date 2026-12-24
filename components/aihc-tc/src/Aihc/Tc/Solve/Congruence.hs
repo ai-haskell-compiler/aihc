@@ -144,7 +144,13 @@ proveFromEqualitiesDirect written left right
                 restoreTcSnapshot before
                 withExactFamilyKinds False prove
               else pure exactResult
-          when (isNothing result) (recordFailedGivenProof key)
+          -- The search makes types that are equal only up to their kinds, as
+          -- @'MkP s ('[] \@x)@ from @'MkP s ('[] \@k0)@ and the given @l ~
+          -- '[] \@x@. The kind of such a type can unify @k0@ and @x@. A
+          -- search with no proof must not keep this solution.
+          when (isNothing result) $ do
+            restoreMetaSolutions before
+            recordFailedGivenProof key
           pure result
     prove = do
       -- Taking a function type apart names the arrow, so the constructor
