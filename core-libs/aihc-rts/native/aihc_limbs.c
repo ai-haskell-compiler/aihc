@@ -16,9 +16,10 @@
 
    The x86-64 and AArch64 kernels are hand-scheduled assembly. They do four
    limbs in each iteration and keep the carry in the flags in a group of
-   four limbs. The x86-64 kernels use mulx (BMI2): the code that aihc
-   generates for x86-64 also uses mulx. All other targets use the portable
-   C kernels. */
+   four limbs. The x86-64 kernels use mulx (BMI2). The llvm target of aihc
+   also makes programs for processors without BMI2. Thus, on x86-64, each
+   kernel examines the processor and uses the portable C kernel when there
+   is no mulx. All other targets use the portable C kernels. */
 
 #include <stdint.h>
 
@@ -80,184 +81,184 @@ static inline void aihc_limbs_product(uint64_t left, uint64_t right,
    the processor can do the two chains at the same time. r12 holds the
    iteration count. mulx, lea, mov and dec do not change the carry flag. */
 __asm__(".text\n" AIHC_LIMBS_ENTRY(
-    aihc_limbs_addmul_1) "  pushq %rbx\n"
-                         "  pushq %rbp\n"
-                         "  pushq %r12\n"
-                         "  movq %rdx, %r8\n"
-                         "  movq %rcx, %rdx\n"
-                         "  xorl %eax, %eax\n"
-                         "  movq %r8, %rcx\n"
-                         "  shrq $2, %r8\n"
-                         "  andq $3, %rcx\n"
-                         "  jz 2f\n"
-                         "1:\n"
-                         "  mulxq (%rsi), %r9, %r10\n"
-                         "  addq %rax, %r9\n"
-                         "  adcq $0, %r10\n"
-                         "  addq %r9, (%rdi)\n"
-                         "  adcq $0, %r10\n"
-                         "  movq %r10, %rax\n"
-                         "  leaq 8(%rsi), %rsi\n"
-                         "  leaq 8(%rdi), %rdi\n"
-                         "  decq %rcx\n"
-                         "  jnz 1b\n"
-                         "2:\n"
-                         "  movq %r8, %r10\n"
-                         "  xorl %r8d, %r8d\n"
-                         "  testq %r10, %r10\n"
-                         "  jz 4f\n"
-                         "  movq %r10, %r12\n"
-                         ".p2align 5\n"
-                         "3:\n"
-                         "  mulxq (%rsi), %r9, %r10\n"
-                         "  addq %rax, %r9\n"
-                         "  mulxq 8(%rsi), %r11, %rbx\n"
-                         "  adcq %r10, %r11\n"
-                         "  mulxq 16(%rsi), %rcx, %r10\n"
-                         "  adcq %rbx, %rcx\n"
-                         "  mulxq 24(%rsi), %rbp, %rax\n"
-                         "  adcq %r10, %rbp\n"
-                         "  adcq $0, %rax\n"
-                         "  addq %r8, %r8\n"
-                         "  adcq (%rdi), %r9\n"
-                         "  adcq 8(%rdi), %r11\n"
-                         "  adcq 16(%rdi), %rcx\n"
-                         "  adcq 24(%rdi), %rbp\n"
-                         "  sbbq %r8, %r8\n"
-                         "  movq %r9, (%rdi)\n"
-                         "  movq %r11, 8(%rdi)\n"
-                         "  movq %rcx, 16(%rdi)\n"
-                         "  movq %rbp, 24(%rdi)\n"
-                         "  leaq 32(%rsi), %rsi\n"
-                         "  leaq 32(%rdi), %rdi\n"
-                         "  decq %r12\n"
-                         "  jnz 3b\n"
-                         "4:\n"
-                         "  subq %r8, %rax\n"
-                         "  popq %r12\n"
-                         "  popq %rbp\n"
-                         "  popq %rbx\n"
-                         "  retq\n");
+    aihc_limbs_addmul_1_mulx) "  pushq %rbx\n"
+                              "  pushq %rbp\n"
+                              "  pushq %r12\n"
+                              "  movq %rdx, %r8\n"
+                              "  movq %rcx, %rdx\n"
+                              "  xorl %eax, %eax\n"
+                              "  movq %r8, %rcx\n"
+                              "  shrq $2, %r8\n"
+                              "  andq $3, %rcx\n"
+                              "  jz 2f\n"
+                              "1:\n"
+                              "  mulxq (%rsi), %r9, %r10\n"
+                              "  addq %rax, %r9\n"
+                              "  adcq $0, %r10\n"
+                              "  addq %r9, (%rdi)\n"
+                              "  adcq $0, %r10\n"
+                              "  movq %r10, %rax\n"
+                              "  leaq 8(%rsi), %rsi\n"
+                              "  leaq 8(%rdi), %rdi\n"
+                              "  decq %rcx\n"
+                              "  jnz 1b\n"
+                              "2:\n"
+                              "  movq %r8, %r10\n"
+                              "  xorl %r8d, %r8d\n"
+                              "  testq %r10, %r10\n"
+                              "  jz 4f\n"
+                              "  movq %r10, %r12\n"
+                              ".p2align 5\n"
+                              "3:\n"
+                              "  mulxq (%rsi), %r9, %r10\n"
+                              "  addq %rax, %r9\n"
+                              "  mulxq 8(%rsi), %r11, %rbx\n"
+                              "  adcq %r10, %r11\n"
+                              "  mulxq 16(%rsi), %rcx, %r10\n"
+                              "  adcq %rbx, %rcx\n"
+                              "  mulxq 24(%rsi), %rbp, %rax\n"
+                              "  adcq %r10, %rbp\n"
+                              "  adcq $0, %rax\n"
+                              "  addq %r8, %r8\n"
+                              "  adcq (%rdi), %r9\n"
+                              "  adcq 8(%rdi), %r11\n"
+                              "  adcq 16(%rdi), %rcx\n"
+                              "  adcq 24(%rdi), %rbp\n"
+                              "  sbbq %r8, %r8\n"
+                              "  movq %r9, (%rdi)\n"
+                              "  movq %r11, 8(%rdi)\n"
+                              "  movq %rcx, 16(%rdi)\n"
+                              "  movq %rbp, 24(%rdi)\n"
+                              "  leaq 32(%rsi), %rsi\n"
+                              "  leaq 32(%rdi), %rdi\n"
+                              "  decq %r12\n"
+                              "  jnz 3b\n"
+                              "4:\n"
+                              "  subq %r8, %rax\n"
+                              "  popq %r12\n"
+                              "  popq %rbp\n"
+                              "  popq %rbx\n"
+                              "  retq\n");
 
 __asm__(".text\n" AIHC_LIMBS_ENTRY(
-    aihc_limbs_submul_1) "  pushq %rbx\n"
-                         "  pushq %rbp\n"
-                         "  pushq %r12\n"
-                         "  pushq %r13\n"
-                         "  pushq %r14\n"
-                         "  movq %rdx, %r8\n"
-                         "  movq %rcx, %rdx\n"
-                         "  xorl %eax, %eax\n"
-                         "  movq %r8, %rcx\n"
-                         "  shrq $2, %r8\n"
-                         "  andq $3, %rcx\n"
-                         "  jz 2f\n"
-                         "1:\n"
-                         "  mulxq (%rsi), %r9, %r10\n"
-                         "  addq %rax, %r9\n"
-                         "  adcq $0, %r10\n"
-                         "  subq %r9, (%rdi)\n"
-                         "  adcq $0, %r10\n"
-                         "  movq %r10, %rax\n"
-                         "  leaq 8(%rsi), %rsi\n"
-                         "  leaq 8(%rdi), %rdi\n"
-                         "  decq %rcx\n"
-                         "  jnz 1b\n"
-                         "2:\n"
-                         "  movq %r8, %r10\n"
-                         "  xorl %r8d, %r8d\n"
-                         "  testq %r10, %r10\n"
-                         "  jz 4f\n"
-                         "  movq %r10, %r12\n"
-                         ".p2align 5\n"
-                         "3:\n"
-                         "  mulxq (%rsi), %r9, %r10\n"
-                         "  addq %rax, %r9\n"
-                         "  mulxq 8(%rsi), %r11, %rbx\n"
-                         "  adcq %r10, %r11\n"
-                         "  mulxq 16(%rsi), %rcx, %r10\n"
-                         "  adcq %rbx, %rcx\n"
-                         "  mulxq 24(%rsi), %rbp, %rax\n"
-                         "  adcq %r10, %rbp\n"
-                         "  adcq $0, %rax\n"
-                         "  movq (%rdi), %r10\n"
-                         "  movq 8(%rdi), %rbx\n"
-                         "  movq 16(%rdi), %r13\n"
-                         "  movq 24(%rdi), %r14\n"
-                         "  addq %r8, %r8\n"
-                         "  sbbq %r9, %r10\n"
-                         "  sbbq %r11, %rbx\n"
-                         "  sbbq %rcx, %r13\n"
-                         "  sbbq %rbp, %r14\n"
-                         "  sbbq %r8, %r8\n"
-                         "  movq %r10, (%rdi)\n"
-                         "  movq %rbx, 8(%rdi)\n"
-                         "  movq %r13, 16(%rdi)\n"
-                         "  movq %r14, 24(%rdi)\n"
-                         "  leaq 32(%rsi), %rsi\n"
-                         "  leaq 32(%rdi), %rdi\n"
-                         "  decq %r12\n"
-                         "  jnz 3b\n"
-                         "4:\n"
-                         "  subq %r8, %rax\n"
-                         "  popq %r14\n"
-                         "  popq %r13\n"
-                         "  popq %r12\n"
-                         "  popq %rbp\n"
-                         "  popq %rbx\n"
-                         "  retq\n");
+    aihc_limbs_submul_1_mulx) "  pushq %rbx\n"
+                              "  pushq %rbp\n"
+                              "  pushq %r12\n"
+                              "  pushq %r13\n"
+                              "  pushq %r14\n"
+                              "  movq %rdx, %r8\n"
+                              "  movq %rcx, %rdx\n"
+                              "  xorl %eax, %eax\n"
+                              "  movq %r8, %rcx\n"
+                              "  shrq $2, %r8\n"
+                              "  andq $3, %rcx\n"
+                              "  jz 2f\n"
+                              "1:\n"
+                              "  mulxq (%rsi), %r9, %r10\n"
+                              "  addq %rax, %r9\n"
+                              "  adcq $0, %r10\n"
+                              "  subq %r9, (%rdi)\n"
+                              "  adcq $0, %r10\n"
+                              "  movq %r10, %rax\n"
+                              "  leaq 8(%rsi), %rsi\n"
+                              "  leaq 8(%rdi), %rdi\n"
+                              "  decq %rcx\n"
+                              "  jnz 1b\n"
+                              "2:\n"
+                              "  movq %r8, %r10\n"
+                              "  xorl %r8d, %r8d\n"
+                              "  testq %r10, %r10\n"
+                              "  jz 4f\n"
+                              "  movq %r10, %r12\n"
+                              ".p2align 5\n"
+                              "3:\n"
+                              "  mulxq (%rsi), %r9, %r10\n"
+                              "  addq %rax, %r9\n"
+                              "  mulxq 8(%rsi), %r11, %rbx\n"
+                              "  adcq %r10, %r11\n"
+                              "  mulxq 16(%rsi), %rcx, %r10\n"
+                              "  adcq %rbx, %rcx\n"
+                              "  mulxq 24(%rsi), %rbp, %rax\n"
+                              "  adcq %r10, %rbp\n"
+                              "  adcq $0, %rax\n"
+                              "  movq (%rdi), %r10\n"
+                              "  movq 8(%rdi), %rbx\n"
+                              "  movq 16(%rdi), %r13\n"
+                              "  movq 24(%rdi), %r14\n"
+                              "  addq %r8, %r8\n"
+                              "  sbbq %r9, %r10\n"
+                              "  sbbq %r11, %rbx\n"
+                              "  sbbq %rcx, %r13\n"
+                              "  sbbq %rbp, %r14\n"
+                              "  sbbq %r8, %r8\n"
+                              "  movq %r10, (%rdi)\n"
+                              "  movq %rbx, 8(%rdi)\n"
+                              "  movq %r13, 16(%rdi)\n"
+                              "  movq %r14, 24(%rdi)\n"
+                              "  leaq 32(%rsi), %rsi\n"
+                              "  leaq 32(%rdi), %rdi\n"
+                              "  decq %r12\n"
+                              "  jnz 3b\n"
+                              "4:\n"
+                              "  subq %r8, %rax\n"
+                              "  popq %r14\n"
+                              "  popq %r13\n"
+                              "  popq %r12\n"
+                              "  popq %rbp\n"
+                              "  popq %rbx\n"
+                              "  retq\n");
 
 __asm__(".text\n" AIHC_LIMBS_ENTRY(
-    aihc_limbs_mul_1) "  pushq %rbx\n"
-                      "  pushq %rbp\n"
-                      "  pushq %r12\n"
-                      "  movq %rdx, %r8\n"
-                      "  movq %rcx, %rdx\n"
-                      "  xorl %eax, %eax\n"
-                      "  movq %r8, %rcx\n"
-                      "  shrq $2, %r8\n"
-                      "  andq $3, %rcx\n"
-                      "  jz 2f\n"
-                      "1:\n"
-                      "  mulxq (%rsi), %r9, %r10\n"
-                      "  addq %rax, %r9\n"
-                      "  adcq $0, %r10\n"
-                      "  movq %r9, (%rdi)\n"
-                      "  movq %r10, %rax\n"
-                      "  leaq 8(%rsi), %rsi\n"
-                      "  leaq 8(%rdi), %rdi\n"
-                      "  decq %rcx\n"
-                      "  jnz 1b\n"
-                      "2:\n"
-                      "  movq %r8, %r10\n"
-                      "  xorl %r8d, %r8d\n"
-                      "  testq %r10, %r10\n"
-                      "  jz 4f\n"
-                      "  movq %r10, %r12\n"
-                      ".p2align 5\n"
-                      "3:\n"
-                      "  mulxq (%rsi), %r9, %r10\n"
-                      "  addq %rax, %r9\n"
-                      "  mulxq 8(%rsi), %r11, %rbx\n"
-                      "  adcq %r10, %r11\n"
-                      "  mulxq 16(%rsi), %rcx, %r10\n"
-                      "  adcq %rbx, %rcx\n"
-                      "  mulxq 24(%rsi), %rbp, %rax\n"
-                      "  adcq %r10, %rbp\n"
-                      "  adcq $0, %rax\n"
-                      "  movq %r9, (%rdi)\n"
-                      "  movq %r11, 8(%rdi)\n"
-                      "  movq %rcx, 16(%rdi)\n"
-                      "  movq %rbp, 24(%rdi)\n"
-                      "  leaq 32(%rsi), %rsi\n"
-                      "  leaq 32(%rdi), %rdi\n"
-                      "  decq %r12\n"
-                      "  jnz 3b\n"
-                      "4:\n"
-                      "  popq %r12\n"
-                      "  popq %rbp\n"
-                      "  popq %rbx\n"
-                      "  retq\n");
+    aihc_limbs_mul_1_mulx) "  pushq %rbx\n"
+                           "  pushq %rbp\n"
+                           "  pushq %r12\n"
+                           "  movq %rdx, %r8\n"
+                           "  movq %rcx, %rdx\n"
+                           "  xorl %eax, %eax\n"
+                           "  movq %r8, %rcx\n"
+                           "  shrq $2, %r8\n"
+                           "  andq $3, %rcx\n"
+                           "  jz 2f\n"
+                           "1:\n"
+                           "  mulxq (%rsi), %r9, %r10\n"
+                           "  addq %rax, %r9\n"
+                           "  adcq $0, %r10\n"
+                           "  movq %r9, (%rdi)\n"
+                           "  movq %r10, %rax\n"
+                           "  leaq 8(%rsi), %rsi\n"
+                           "  leaq 8(%rdi), %rdi\n"
+                           "  decq %rcx\n"
+                           "  jnz 1b\n"
+                           "2:\n"
+                           "  movq %r8, %r10\n"
+                           "  xorl %r8d, %r8d\n"
+                           "  testq %r10, %r10\n"
+                           "  jz 4f\n"
+                           "  movq %r10, %r12\n"
+                           ".p2align 5\n"
+                           "3:\n"
+                           "  mulxq (%rsi), %r9, %r10\n"
+                           "  addq %rax, %r9\n"
+                           "  mulxq 8(%rsi), %r11, %rbx\n"
+                           "  adcq %r10, %r11\n"
+                           "  mulxq 16(%rsi), %rcx, %r10\n"
+                           "  adcq %rbx, %rcx\n"
+                           "  mulxq 24(%rsi), %rbp, %rax\n"
+                           "  adcq %r10, %rbp\n"
+                           "  adcq $0, %rax\n"
+                           "  movq %r9, (%rdi)\n"
+                           "  movq %r11, 8(%rdi)\n"
+                           "  movq %rcx, 16(%rdi)\n"
+                           "  movq %rbp, 24(%rdi)\n"
+                           "  leaq 32(%rsi), %rsi\n"
+                           "  leaq 32(%rdi), %rdi\n"
+                           "  decq %r12\n"
+                           "  jnz 3b\n"
+                           "4:\n"
+                           "  popq %r12\n"
+                           "  popq %rbp\n"
+                           "  popq %rbx\n"
+                           "  retq\n");
 
 #elif defined(__aarch64__)
 
@@ -406,10 +407,12 @@ __asm__(
                                                  "  mov x0, x4\n"
                                                  "  ret\n");
 
-#else
+#endif
 
-uint64_t aihc_limbs_mul_1(uint64_t *rp, const uint64_t *up, int64_t n,
-                          uint64_t v) {
+#if !defined(__aarch64__)
+
+static uint64_t aihc_limbs_mul_1_portable(uint64_t *rp, const uint64_t *up,
+                                          int64_t n, uint64_t v) {
   uint64_t carry = 0;
   for (int64_t index = 0; index < n; index++) {
     uint64_t high;
@@ -422,8 +425,8 @@ uint64_t aihc_limbs_mul_1(uint64_t *rp, const uint64_t *up, int64_t n,
   return carry;
 }
 
-uint64_t aihc_limbs_addmul_1(uint64_t *rp, const uint64_t *up, int64_t n,
-                             uint64_t v) {
+static uint64_t aihc_limbs_addmul_1_portable(uint64_t *rp, const uint64_t *up,
+                                             int64_t n, uint64_t v) {
   uint64_t carry = 0;
   for (int64_t index = 0; index < n; index++) {
     uint64_t high;
@@ -438,8 +441,8 @@ uint64_t aihc_limbs_addmul_1(uint64_t *rp, const uint64_t *up, int64_t n,
   return carry;
 }
 
-uint64_t aihc_limbs_submul_1(uint64_t *rp, const uint64_t *up, int64_t n,
-                             uint64_t v) {
+static uint64_t aihc_limbs_submul_1_portable(uint64_t *rp, const uint64_t *up,
+                                             int64_t n, uint64_t v) {
   uint64_t carry = 0;
   for (int64_t index = 0; index < n; index++) {
     uint64_t high;
@@ -452,6 +455,41 @@ uint64_t aihc_limbs_submul_1(uint64_t *rp, const uint64_t *up, int64_t n,
     carry = high + (word < low);
   }
   return carry;
+}
+
+#if defined(__x86_64__)
+
+uint64_t aihc_limbs_mul_1_mulx(uint64_t *rp, const uint64_t *up, int64_t n,
+                               uint64_t v);
+uint64_t aihc_limbs_addmul_1_mulx(uint64_t *rp, const uint64_t *up, int64_t n,
+                                  uint64_t v);
+uint64_t aihc_limbs_submul_1_mulx(uint64_t *rp, const uint64_t *up, int64_t n,
+                                  uint64_t v);
+
+/* The test is one load and one branch. The compiler runtime library reads
+   the properties of the processor before main starts. */
+#define AIHC_LIMBS_KERNEL(name)                                                \
+  (__builtin_cpu_supports("bmi2") ? name##_mulx : name##_portable)
+
+#else
+
+#define AIHC_LIMBS_KERNEL(name) name##_portable
+
+#endif
+
+uint64_t aihc_limbs_mul_1(uint64_t *rp, const uint64_t *up, int64_t n,
+                          uint64_t v) {
+  return AIHC_LIMBS_KERNEL(aihc_limbs_mul_1)(rp, up, n, v);
+}
+
+uint64_t aihc_limbs_addmul_1(uint64_t *rp, const uint64_t *up, int64_t n,
+                             uint64_t v) {
+  return AIHC_LIMBS_KERNEL(aihc_limbs_addmul_1)(rp, up, n, v);
+}
+
+uint64_t aihc_limbs_submul_1(uint64_t *rp, const uint64_t *up, int64_t n,
+                             uint64_t v) {
+  return AIHC_LIMBS_KERNEL(aihc_limbs_submul_1)(rp, up, n, v);
 }
 
 #endif
