@@ -1,0 +1,70 @@
+program: |
+  primitive compareInt#%1 :: IntRep/2
+
+  $entry (left :: IntRep) (right :: IntRep) -> IntRep =
+    (order%2 :: IntRep) <- primitive-call @IntRep compareInt# (left :: IntRep) (right :: IntRep)
+    case (order%2 :: IntRep) as scrutinee%3 :: IntRep of
+      0 ->
+        constant (20 :: IntRep)
+      1 ->
+        constant (30 :: IntRep)
+      _ ->
+        constant (10 :: IntRep)
+expected: |
+  extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
+
+  func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %left_3: i64, %right_4: i64, %$cps_return_5: ptr) {
+  entry:
+    %less_6 = lt.s i64 %left_3, %right_4
+    br %less_6, alt_13, entry$order0
+
+  entry$order0:
+    %greater_8 = gt.s i64 %left_3, %right_4
+    br %greater_8, alt_12, alt_11
+
+  alt_11:
+    %header_word_14 = load i64 [%$cps_return_5] align 8 region stack
+    %info_word_15 = and i64 %header_word_14, -4
+    %header_16 = ptr.from_int %info_word_15
+    %entry_17 = load.invariant code [%header_16 + 16] align 1 word
+    %forward_20 = eq code %entry_17, null
+    br %forward_20, continue_slow_18, continue_enter_19
+
+  cold continue_slow_18:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_5, 20)
+
+  continue_enter_19:
+    tailcall.indirect %entry_17(%hp_0, %$cps_return_5, %base_2, %$cps_return_5, 20) : (ptr, ptr, ptr, ptr, i64)
+
+  alt_12:
+    %header_word_21 = load i64 [%$cps_return_5] align 8 region stack
+    %info_word_22 = and i64 %header_word_21, -4
+    %header_23 = ptr.from_int %info_word_22
+    %entry_24 = load.invariant code [%header_23 + 16] align 1 word
+    %forward_27 = eq code %entry_24, null
+    br %forward_27, continue_slow_25, continue_enter_26
+
+  cold continue_slow_25:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_5, 30)
+
+  continue_enter_26:
+    tailcall.indirect %entry_24(%hp_0, %$cps_return_5, %base_2, %$cps_return_5, 30) : (ptr, ptr, ptr, ptr, i64)
+
+  alt_13:
+    %header_word_28 = load i64 [%$cps_return_5] align 8 region stack
+    %info_word_29 = and i64 %header_word_28, -4
+    %header_30 = ptr.from_int %info_word_29
+    %entry_31 = load.invariant code [%header_30 + 16] align 1 word
+    %forward_34 = eq code %entry_31, null
+    br %forward_34, continue_slow_32, continue_enter_33
+
+  cold continue_slow_32:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_5, 10)
+
+  continue_enter_33:
+    tailcall.indirect %entry_31(%hp_0, %$cps_return_5, %base_2, %$cps_return_5, 10) : (ptr, ptr, ptr, ptr, i64)
+  }
+status: pass
+reason: |
+  A case on the order of two integers compares the integers and branches. It does
+  not make minus one, zero, or one first.
