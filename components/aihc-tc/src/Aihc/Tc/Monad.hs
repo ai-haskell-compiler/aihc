@@ -1,10 +1,13 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE RankNTypes #-}
 
 -- | The type checker monad and state.
 module Aihc.Tc.Monad
   ( -- * Monad
     TcM,
     runTcM,
+    Snapshot (..),
+    takeSnapshot,
     TcAbort,
     abortTc,
     tcAbortMessage,
@@ -68,6 +71,7 @@ module Aihc.Tc.Monad
     getDerivingReferences,
     getPrimPackage,
     getWiring,
+    isCoverageEnabled,
     getKinds,
     arrowType,
     TcWiring (..),
@@ -129,6 +133,8 @@ module Aihc.Tc.Monad
     addDeclaredRecordPatSyn,
     addDeclaredCompletePatSyn,
     declaredCompletePatSyn,
+    addCompleteSet,
+    visibleCompleteSets,
     declaredRecordPatSynOwners,
     recordPatSynHeads,
     getPatSyns,
@@ -273,10 +279,10 @@ import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), Resolved (..), di
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAfter, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAfter, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
@@ -340,9 +346,12 @@ instance Monad TcM where
       TcAborted abort -> TcAborted abort
   (>>) = (*>)
 
--- | One part of the local environment.
+-- | One part of the local environment. The part is evaluated now. A lazy
+-- part allocates a thunk for each call, and the thunk keeps the full
+-- environment.
 asks :: (TcEnv -> a) -> TcM a
-asks select = TcM $ \env state -> TcDone (select env) state
+asks select = TcM $ \env state -> case select env of
+  !part -> TcDone part state
 
 -- | Run an action with a changed local environment.
 local :: (TcEnv -> TcEnv) -> TcM a -> TcM a
@@ -354,7 +363,8 @@ getTcState = TcM $ \_ state -> TcDone state state
 
 -- | One part of the current state.
 getsTcState :: (TcState -> a) -> TcM a
-getsTcState select = TcM $ \_ state -> TcDone (select state) state
+getsTcState select = TcM $ \_ state -> case select state of
+  !part -> TcDone part state
 
 -- | Replace the current state.
 putTcState :: TcState -> TcM ()
@@ -392,6 +402,15 @@ runTcM env st m =
   case unTcM m env st of
     TcDone value st' -> Right (value, st')
     TcAborted abort -> Left abort
+
+-- | A run of an action from one saved state. The result is 'Nothing' when
+-- the action stops. The changes that the action makes to the state are lost.
+newtype Snapshot = Snapshot (forall a. TcM a -> Maybe a)
+
+-- | Save the state for lookups from pure code.
+takeSnapshot :: TcM Snapshot
+takeSnapshot =
+  TcM $ \env state -> TcDone (Snapshot (either (const Nothing) (Just . fst) . runTcM env state)) state
 
 abortTc :: String -> TcM a
 abortTc msg = TcM $ \_ state -> TcAborted (TcAbort msg (reverse (tcsDiagnostics (tcsDeclarations state))))
@@ -517,7 +536,10 @@ data TcConfig = TcConfig
     tcConfigDerivingReferences :: !DerivingReferences,
     tcConfigWiring :: !TcWiring,
     -- | The kind vocabulary of the wiring, resolved once.
-    tcConfigKinds :: !TcKinds
+    tcConfigKinds :: !TcKinds,
+    -- | Whether to run the check for incomplete patterns. The check costs
+    -- time, so a build that shows no warning of the package omits it.
+    tcConfigCoverage :: !Bool
   }
   deriving (Show)
 
@@ -525,7 +547,7 @@ data TcConfig = TcConfig
 -- no default: every table names a library it does not itself define.
 mkTcConfig :: PackageId -> DerivingReferences -> TcWiring -> TcConfig
 mkTcConfig primPackage references wiring =
-  TcConfig primPackage references wiring (mkTcKinds wiring)
+  TcConfig primPackage references wiring (mkTcKinds wiring) False
 
 getDerivingReferences :: TcM DerivingReferences
 getDerivingReferences = asks (tcConfigDerivingReferences . tcEnvConfig)
@@ -534,6 +556,10 @@ getDerivingReferences = asks (tcConfigDerivingReferences . tcEnvConfig)
 -- body names its helpers from.
 getPrimPackage :: TcM PackageId
 getPrimPackage = asks (tcConfigPrimPackage . tcEnvConfig)
+
+-- | Whether the configuration has the check for incomplete patterns.
+isCoverageEnabled :: TcM Bool
+isCoverageEnabled = asks (tcConfigCoverage . tcEnvConfig)
 
 getWiring :: TcM TcWiring
 getWiring = asks (tcConfigWiring . tcEnvConfig)
@@ -786,7 +812,7 @@ data TcState = TcState
     -- | Declared kinds of representation-polymorphic meta-variables.
     tcsMetaKinds :: !(IntMap TcType),
     -- | Evidence bindings accumulated during solving.
-    tcsEvBinds :: !(Map Unique EvTerm),
+    tcsEvBinds :: !(IntMap EvTerm),
     -- | The tables of the solver and of the zonk.
     tcsTables :: !TcTables,
     -- | The facts of the module group, and its diagnostics.
@@ -933,6 +959,8 @@ data TcDeclarations = TcDeclarations
     -- synonym alone, by the key of the pattern synonym. Each item is the
     -- type that the pragma gives, if it gives one.
     tcsDeclaredCompletePatSyns :: !(Map Entity [Maybe Entity]),
+    -- | The @COMPLETE@ pragmas of the component.
+    tcsCompleteSets :: !(Set CompleteSet),
     -- | The checked calling convention of each foreign import in scope.
     tcsForeignImports :: !(Map Entity TcForeignImportInfo),
     -- | Kind meta-variables a generalization left open on purpose.
@@ -988,7 +1016,7 @@ initTcState =
       tcsEscapedSkolems = IntMap.empty,
       tcsTrackedKindMetas = IntSet.empty,
       tcsMetaKinds = IntMap.empty,
-      tcsEvBinds = Map.empty,
+      tcsEvBinds = IntMap.empty,
       tcsTables =
         TcTables
           { tcsFunDepFuel = funDepFuel,
@@ -1028,6 +1056,7 @@ initTcState =
             tcsPatSyns = Map.empty,
             tcsDeclaredRecordPatSyns = Map.empty,
             tcsDeclaredCompletePatSyns = Map.empty,
+            tcsCompleteSets = Set.empty,
             tcsForeignImports = Map.empty,
             tcsDeferredKindMetas = IntSet.empty,
             tcsTopLevelDeferredCts = [],
@@ -1645,13 +1674,13 @@ isTrackedKindMeta (Unique key) =
 
 -- | Bind an evidence variable to an evidence term.
 bindEvidence :: EvVar -> EvTerm -> TcM ()
-bindEvidence (EvVar u) ev = modifyTcState $ \s ->
-  s {tcsEvBinds = Map.insert u ev (tcsEvBinds s)}
+bindEvidence (EvVar (Unique key)) ev = modifyTcState $ \s ->
+  s {tcsEvBinds = IntMap.insert key ev (tcsEvBinds s)}
 
 -- | Look up an evidence binding.
 lookupEvidence :: EvVar -> TcM (Maybe EvTerm)
-lookupEvidence (EvVar u) = getsTcState $ \s ->
-  Map.lookup u (tcsEvBinds s)
+lookupEvidence (EvVar (Unique key)) = getsTcState $ \s ->
+  IntMap.lookup key (tcsEvBinds s)
 
 lookupResolvedTerm :: Text -> Entity -> TcM (Maybe TcBinder)
 lookupResolvedTerm displayName resolved =
@@ -2059,6 +2088,17 @@ addDeclaredCompletePatSyn key typeKey =
 declaredCompletePatSyn :: Entity -> TcM [Maybe Entity]
 declaredCompletePatSyn key =
   getsDeclarations (Map.findWithDefault [] key . tcsDeclaredCompletePatSyns)
+
+-- | Register a @COMPLETE@ pragma of the component.
+addCompleteSet :: CompleteSet -> TcM ()
+addCompleteSet set =
+  modifyDeclarations $ \state -> state {tcsCompleteSets = Set.insert set (tcsCompleteSets state)}
+
+-- | The @COMPLETE@ pragmas of the component and of each module below it.
+visibleCompleteSets :: TcM [CompleteSet]
+visibleCompleteSets =
+  getsDeclarations $ \state ->
+    Set.toList (tcsCompleteSets state) <> Set.toList (tcInterfaceCompleteSets (factEnvExtra (tcsFacts state)))
 
 -- | The keys of the declared record pattern synonyms that own the given
 -- field labels. Dependency analysis uses them: a record update that names

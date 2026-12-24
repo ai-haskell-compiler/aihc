@@ -23,10 +23,11 @@ module Aihc.Hackage.Preprocessor
     literateFilter,
     ignoreAssertsOption,
     moduleIgnoreAsserts,
+    moduleWarningOptions,
   )
 where
 
-import Data.List (stripPrefix)
+import Data.List (isPrefixOf, stripPrefix)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -179,6 +180,12 @@ moduleIgnoreAsserts componentChoice source =
   case ignoreAssertsOption (concat (headerOptions source)) of
     Just choice -> Just choice
     Nothing -> componentChoice
+
+-- | The options for warnings in the @OPTIONS_GHC@ and @OPTIONS@ pragmas of
+-- a module, in their order.
+moduleWarningOptions :: Text -> [Text]
+moduleWarningOptions source =
+  [T.pack option | option <- concat (headerOptions source), any (`isPrefixOf` option) ["-w", "-W", "-fwarn-", "-fno-warn-"]]
 
 -- | The words of each @OPTIONS_GHC@ and @OPTIONS@ pragma before the first
 -- token of the module that is not a comment or a pragma.

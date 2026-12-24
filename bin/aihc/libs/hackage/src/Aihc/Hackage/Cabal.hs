@@ -140,19 +140,19 @@ import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc)
 import Aihc.Hackage.Unlit (LayoutChecks (..), layoutChecksOption)
 import Aihc.Hackage.Util (existingPaths, moduleFilesForBuildInfo, moduleNameFilePath, sourceDirs)
 import Control.Exception (bracket)
-import Control.Monad (when)
+import Control.Monad (unless, when)
 import Data.ByteString qualified as BS
-import Data.List (isPrefixOf, nub, stripPrefix)
+import Data.List (intercalate, isPrefixOf, nub, stripPrefix)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile, renameFile)
 import System.FilePath (isRelative, makeRelative, normalise, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
-import System.IO (hClose, openBinaryTempFileWithDefaultPermissions)
+import System.IO (hClose, hPutStrLn, openBinaryTempFileWithDefaultPermissions, stderr)
 
 -- | Information about a Haskell source file discovered via a @.cabal@ file.
 data FileInfo = FileInfo
@@ -711,7 +711,7 @@ libraryFilesFor platform package evalCond packageRoot libName tree = do
   if not (isBuildable build)
     then pure []
     else do
-      paths <- moduleFilesForBuildInfo packageRoot build moduleNames
+      paths <- listedModuleFiles package (maybe "the library" (("the library " <>) . T.unpack) libName) packageRoot build moduleNames
       generatedPaths <- generatedPathsFiles platform packageRoot package (maybe "" (("-lib-" <>) . T.unpack) libName) moduleNames
       pure $
         [sourceFileInfo packageRoot build path | path <- paths]
@@ -724,13 +724,48 @@ executableFilesFor platform package evalCond packageRoot suffix exeName tree = d
   if not (isBuildable build)
     then pure []
     else do
-      moduleFiles <- moduleFilesForBuildInfo packageRoot build moduleNames
+      moduleFiles <- listedModuleFiles package ("the program " <> T.unpack exeName) packageRoot build moduleNames
       mainFiles <- executableMainFiles packageRoot build
       generatedPaths <- generatedPathsFiles platform packageRoot package (suffix <> T.unpack exeName) moduleNames
       pure $
         [sourceFileInfo packageRoot build path | path <- moduleFiles]
           <> mainFiles
           <> [generatedPathsFileInfo packageRoot path | path <- generatedPaths]
+
+-- | The source files of the modules that a component lists. As in Cabal, a
+-- module without a source file is an error. The error names each such
+-- module of the component. Without it, the build is a success without the
+-- module, and the store keeps an incomplete package.
+--
+-- A generated module can have no file: a module in @autogen-modules@, and
+-- a @Paths_@ or @PackageInfo_@ module. Many packages list the last two only
+-- in @other-modules@. The setup program or the configure script of a package
+-- can also make a module, so a package that is not @Simple@ only gets a
+-- warning.
+listedModuleFiles :: Package -> String -> FilePath -> BuildInfo -> [Text] -> IO [FilePath]
+listedModuleFiles package component packageRoot build moduleNames = do
+  found <- moduleFilesForBuildInfo packageRoot build moduleNames
+  let missing = [name | (name, Nothing) <- found, not (isGenerated name)]
+      message =
+        "The package "
+          <> unPackageName (packageNameOf package)
+          <> "-"
+          <> T.unpack (Cabal.renderVersion (packageVersion package))
+          <> " has no source file for these modules of "
+          <> component
+          <> ": "
+          <> intercalate ", " (map T.unpack missing)
+          <> ". The source directories are: "
+          <> intercalate ", " (sourceDirs packageRoot build)
+  unless (null missing) $
+    if packageBuildType package == Simple
+      then ioError (userError message)
+      else hPutStrLn stderr ("warning: " <> message)
+  pure (mapMaybe snd found)
+  where
+    isGenerated name =
+      name `elem` autogenModules build
+        || any ((`T.isPrefixOf` name) . T.pack) ["Paths_", "PackageInfo_"]
 
 -- | The @main-is@ file of an executable in each source directory that has it.
 executableMainFiles :: FilePath -> BuildInfo -> IO [FileInfo]

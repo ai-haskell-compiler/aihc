@@ -1928,9 +1928,6 @@ desugarDefaultMethod annotation dictionaries methodName = do
       (_, methodAfterForAlls) = peelForAlls (tcClassMethodType method)
       (methodPredicates, _) = peelConstraints methodAfterForAlls
       extraPredicates = map (applySubstPred substitution) (dropClassPredicate (tcInstanceClassTyCon annotation) methodPredicates)
-  -- The evidence and the types of the default signature can use the type
-  -- variables of the method as kind arguments. Thus, those variables are in
-  -- scope here.
   withTypeVariables extraTyVars $ do
     extraTypeBinders <- convertTypeBinders extraTyVars
     convertedExtraTypes <- mapM (convertCheckedType . TcTyVar) extraTyVars
@@ -8594,6 +8591,15 @@ desugarTypeableKind kind =
       kindName <- primitiveName "GHC.Types" "KindRep" SortTypeConstructor
       argList <- desugarFcList (TyCon kindName) args
       construct "KindRepTyConApp" [con, argList]
+    Ev.TypeableKindLit literal -> do
+      -- The text is the source text of the literal.
+      let (sort, text) = case literal of
+            Tc.TyLitNat natural -> ("TypeLitNat", show natural)
+            Tc.TyLitSymbol symbol -> ("TypeLitSymbol", show (T.unpack symbol))
+            Tc.TyLitChar character -> ("TypeLitChar", show character)
+      sortValue <- construct sort []
+      textValue <- desugarStringValue (T.pack text)
+      construct "KindRepTypeLitD" [sortValue, textValue]
   where
     construct name arguments = do
       constructor <- primitiveName "GHC.Types" name SortDataConstructor

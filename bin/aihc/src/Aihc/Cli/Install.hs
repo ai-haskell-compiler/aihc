@@ -1,4 +1,5 @@
 {-# LANGUAGE GADTs #-}
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE PatternSynonyms #-}
 
 module Aihc.Cli.Install
@@ -108,13 +109,14 @@ import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
 import Aihc.Cli.DocArtifact (docArtifactName, encodeModuleDocs, readModuleDocs)
 import Aihc.Doc.Table (ModuleDocs, moduleDocs)
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity, hashChunks, locateTool, sourceFilesHash, toolchainIdentity)
-import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
+import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, lowerTargetFor, nativeSourceExtension, nativeSourceIsLir)
 import Aihc.Cli.BuildCache (BuildCache, CacheFile (..), CacheSettings, cacheKey, fetchStorePackage, finishBuild, lookupEntries, openBuildCache, publishEntry, recordHit, recordMiss, remoteStorePackages, restoreEntry, uploadStorePackage)
 import Aihc.Cli.BuildStamp
   ( BackendStamp (..),
     FileDigests,
     FileStamp (..),
     ModuleDigests (..),
+    TypeDigests (..),
     PackageDigests (..),
     ResolveStamp (..),
     StampBase (..),
@@ -173,6 +175,8 @@ import Aihc.Cli.ModuleProvider
     providerTyped,
     providerTypedDigests,
     reachModules,
+    privateTypeArtifactName,
+    readPrivateTypeArtifactFile,
   )
 import Aihc.Cli.OptimizationPlan (OptimizationPlan (..), optimizationPlan)
 import Aihc.Cli.Options (InstallOptions (..), PlanOptions (..))
@@ -206,8 +210,8 @@ import Aihc.Cli.TaskGraph
     runTaskGraphWithSlots,
   )
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
-import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, warningAction)
-import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts, withoutUniqueBound)
+import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, reportAction)
+import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifactParts)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
 import Aihc.Fc qualified as Fc
 import Aihc.Fc.Coverage qualified as Coverage
@@ -217,7 +221,7 @@ import Aihc.Hackage.Cpp (cabalMacrosHeader)
 import Aihc.Hackage.FileLock (withFileLock)
 import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName, versionToList)
 import Aihc.Hackage.Package qualified as HackagePackage
-import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, moduleIgnoreAsserts, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
+import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, moduleIgnoreAsserts, moduleWarningOptions, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
 import Aihc.Hackage.Source (HackageSource)
 import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Lir.Lower qualified as Lower
@@ -320,8 +324,10 @@ import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.Traverse qualified as RWalk
 import Aihc.Resolve.Types (exactTerm, exactType)
 import Aihc.Tc
-  ( ClassInfo (..),
+  ( CompleteSet (..),
+    ClassInfo (..),
     termKeysNamed,
+    DataConFieldInfo (..),
     DataConInfo (..),
     DataFamilyInstanceInfo (..),
     DataTypeInfo (..),
@@ -331,6 +337,7 @@ import Aihc.Tc
     ModuleOrigin,
     TcDiagnostic (..),
     TcErrorKind (..),
+    TcConfig (tcConfigCoverage),
     TcInterface (..),
     TcKinds,
     TcSeverity (..),
@@ -356,7 +363,7 @@ import Aihc.Tc
     typecheckModuleSccWithFacts,
     typecheckModuleSccWithInterface,
   )
-import Aihc.Tc.Share (shareTcInterface)
+import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
 import Aihc.Th.Flatten (FlatScope (..), flattenModule, renderFlatModule)
@@ -381,7 +388,7 @@ import Control.Monad (filterM, foldM, forM, forM_, join, unless, void, when, zip
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
-import Data.Char (isDigit)
+import Data.Char (digitToInt, isAlpha, isDigit, isUpper)
 import Data.Data (Data)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -478,6 +485,9 @@ data SourceModule = SourceModule
     -- of its component and from its own @OPTIONS_GHC@ pragmas. With
     -- 'Nothing', the optimization level decides. See 'ignoresAsserts'.
     sourceModuleIgnoreAsserts :: !(Maybe Bool),
+    -- | The options for warnings from the @OPTIONS_GHC@ pragmas of the
+    -- module.
+    sourceModuleWarningOptions :: ![Text],
     -- | The parse diagnostics of the module and of its boot file.
     sourceModuleParseDiagnostics :: [Diagnostic],
     -- | The warnings of the parser for the module, in source order.
@@ -682,7 +692,7 @@ data ResolveUnitResult = ResolveUnitResult
   }
 
 data TypeUnitResult = TypeUnitResult
-  { typeUnitHashes :: !(ByModule Text),
+  { typeUnitHashes :: !(ByModule TypeDigests),
     -- | The digest of the instance facts of the unit. The facts artifact
     -- carries the facts digests of the dependencies, so this digest changes
     -- when an instance anywhere below the unit changes.
@@ -745,7 +755,7 @@ data UnitFacts = UnitFacts
 data PendingStamp = PendingStamp
   { pendingStampPath :: !FilePath,
     pendingStampInputs :: ![(Text, Text)],
-    pendingStampTypes :: !(Map.Map Text Text),
+    pendingStampTypes :: !(Map.Map Text TypeDigests),
     pendingStampFacts :: !Text,
     -- | The type artifacts and the facts artifact, relative to the package.
     pendingStampFrontendFiles :: ![FilePath]
@@ -1180,7 +1190,7 @@ installPlanned reporter options adjust plan = do
 -- | The compile config and the locations of an install of a plan.
 plannedConfig :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> IO (ModuleCompileConfig, InstallLocations)
 plannedConfig reporter options adjust plan = do
-  storeRoot <- maybe defaultStoreRoot pure (installStoreRoot options)
+  storeRoot <- maybe defaultStoreRoot makeAbsolute (installStoreRoot options)
   let target = installTarget options
       targetDirectory = nativeTargetStoreDirectory target
       useColor = progressColor reporter
@@ -1188,7 +1198,9 @@ plannedConfig reporter options adjust plan = do
   let verbose message = when (installVerbose options) (report (ProgressLog message))
       printTimings = if installPrintTimings options then Just (report . ProgressLog) else Nothing
   report (ProgressPlan (planProgressItems [plan]))
-  buildRoot <- maybe (pure (defaultBuildRoot (planSourcePath plan))) pure (installBuildRoot options)
+  -- The build tools run in the package root, so the paths of their outputs
+  -- are absolute. See also 'planSourcePath'.
+  buildRoot <- maybe (pure (defaultBuildRoot (planSourcePath plan))) makeAbsolute (installBuildRoot options)
   levelConfig <- newModuleCompileConfig target (storeRoot </> targetDirectory) (installLto options) (installOptimization options)
   let config =
         adjust
@@ -2653,7 +2665,7 @@ graphPackageSource package code outputRoot unitsVar =
           TypedModuleFacts
             { typedModuleInterface = fromMaybe emptyTcInterface (lookup package (byModuleLookupName name (unitFactsTypes facts))),
               typedModuleReach = fromMaybe (moduleReach (name, packageId package) [] []) (lookup package (byModuleLookupName name (unitFactsReach facts))),
-              typedModuleTypeDigest = fromMaybe "" (lookup package (byModuleLookupName name (typeUnitHashes result))),
+              typedModuleTypeDigests = fromMaybe noTypeDigests (lookup package (byModuleLookupName name (typeUnitHashes result))),
               typedModuleFactsDigest = typeUnitFactsDigest result,
               typedModuleInstanceProviders = unitFactsInstanceProviders facts,
               typedModuleSuccess = typeUnitSuccess result
@@ -2663,7 +2675,7 @@ graphPackageSource package code outputRoot unitsVar =
         result <- unitResult name (runtimeTypeResult runtime)
         pure
           TypedModuleDigests
-            { typedDigestType = fromMaybe "" (lookup package (byModuleLookupName name (typeUnitHashes result))),
+            { typedDigestType = fromMaybe noTypeDigests (lookup package (byModuleLookupName name (typeUnitHashes result))),
               typedDigestFacts = typeUnitFactsDigest result,
               typedDigestSuccess = typeUnitSuccess result,
               typedDigestSettled = typeUnitSettled result
@@ -4085,7 +4097,7 @@ finishModules build runtimes parsed = do
       selected =
         [ (action, warning)
         | warning <- concatMap typeUnitWarnings typeResults,
-          let action = warningAction (compileWarningOptions config) (warningFlag warning),
+          let action = reportAction (compileWarningOptions config) warning,
           action /= WarningHidden
         ]
   frontendFailure <- renderFrontendFailure loadSource parseDiagnostics resolveDiagnostics typeDiagnostics
@@ -4115,10 +4127,10 @@ finishModules build runtimes parsed = do
     PackageDigests
       { packageDigestsModules =
           Map.fromList
-            [ (sourceName source, ModuleDigests scopeDigest typeDigest factsDigest factsArtifact)
+            [ (sourceName source, ModuleDigests scopeDigest typeDigests factsDigest factsArtifact)
             | source <- parsed,
               Just scopeDigest <- [lookup resolvePackage (byModuleLookupName (sourceName source) localScopeHashes)],
-              Just typeDigest <- [lookup resolvePackage (byModuleLookupName (sourceName source) localTypeHashes)],
+              Just typeDigests <- [lookup resolvePackage (byModuleLookupName (sourceName source) localTypeHashes)],
               Just factsDigest <- [lookup resolvePackage (byModuleLookupName (sourceName source) localFactsDigests)],
               Just factsArtifact <- [Map.lookup (sourceName source) factsArtifacts]
             ]
@@ -4628,12 +4640,11 @@ parseSource warn headerDir root versions fileInfo = do
   -- lines, thus the text after the unlit pass is the source of its
   -- pragmas. The choice is forced now, so the module does not keep the
   -- bytes of the file.
-  ignoreAsserts <-
-    evaluate . force $
-      moduleIgnoreAsserts (HackageCabal.fileInfoIgnoreAsserts fileInfo) $
-        if takeExtension (HackageCabal.fileInfoPath fileInfo) == ".lhs"
-          then sourceText
-          else TE.decodeUtf8With lenientDecode bytes
+  let pragmaText
+        | takeExtension (HackageCabal.fileInfoPath fileInfo) == ".lhs" = sourceText
+        | otherwise = TE.decodeUtf8With lenientDecode bytes
+  ignoreAsserts <- evaluate (force (moduleIgnoreAsserts (HackageCabal.fileInfoIgnoreAsserts fileInfo) pragmaText))
+  warningOptions <- evaluate (force (moduleWarningOptions pragmaText))
   load <-
     if examinedEarly
       then do
@@ -4678,6 +4689,7 @@ parseSource warn headerDir root versions fileInfo = do
           sourceModuleImportedBoots = [],
           sourceModuleExtensions = extensions,
           sourceModuleIgnoreAsserts = ignoreAsserts,
+          sourceModuleWarningOptions = warningOptions,
           sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
           sourceModuleParserWarnings = parserWarnings,
           sourceModuleDocs = moduleDocs (HackageCabal.fileInfoName fileInfo) extensions sourceText,
@@ -5496,7 +5508,8 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                   Just result -> pure result
                   Nothing -> do
                     exactTyped <- unitExactTypedFacts context runtimes (exactModuleKeys resolvePackage [sourceModuleName source] (parsedExactNames prefix))
-                    let types = mergeTcInterfaces TrustMergedFacts (importedTypes : map (typedModuleInterface . snd) exactTyped)
+                    exactPrivate <- exactPrivateValues context exactTyped
+                    let types = mergeTcInterfaces TrustMergedFacts (importedTypes : map (typedModuleInterface . snd) exactTyped <> map snd exactPrivate)
                     result <- evaluate (checkPrefix types moduleUnit bound prefix starts)
                     modifyIORef' prefixFacts (Map.insert (length prefix) result)
                     pure result
@@ -5511,11 +5524,17 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                     checked <- prefixInterface (prefix, starts)
                     pure (Just (checked >>= \interface -> answer (mergeTcInterfaces TrustMergedFacts [importedTypes, interface]) global))
                 | otherwise =
-                    pure $ case answer importedTypes global of
-                      Right info -> Just (Right info)
-                      Left message
-                        | globalNamePackage global == ownPackage -> Just (Left message)
-                        | otherwise -> Nothing
+                    case answer importedTypes global of
+                      Right info -> pure (Just (Right info))
+                      -- The imported facts do not have the private values of
+                      -- the modules below. The reifier of the splice also
+                      -- reads the private values of a different package.
+                      Left _
+                        | globalNamePackage global == ownPackage -> do
+                            below <- unitExactTypedFacts context runtimes [ModuleKey resolvePackage name | let name = globalNameModule global, name `Map.member` belowByName]
+                            private <- exactPrivateValues context below
+                            pure (Just (answer (mergeTcInterfaces TrustMergedFacts (importedTypes : map snd private)) global))
+                        | otherwise -> pure Nothing
               -- The fixity of a name of this module comes from the
               -- declarations above the splice. The fixity of a name of a
               -- different module comes from the exports of that module.
@@ -5712,7 +5731,7 @@ unitExactTypedFacts context runtimes keys = do
               TypedModuleFacts
                 { typedModuleInterface = interface,
                   typedModuleReach = reach,
-                  typedModuleTypeDigest = fromMaybe "" (lookup own (byModuleLookupName (moduleKeyName key) (typeUnitHashes result))),
+                  typedModuleTypeDigests = fromMaybe noTypeDigests (lookup own (byModuleLookupName (moduleKeyName key) (typeUnitHashes result))),
                   typedModuleFactsDigest = typeUnitFactsDigest result,
                   typedModuleInstanceProviders = unitFactsInstanceProviders unitFacts,
                   typedModuleSuccess = typeUnitSuccess result
@@ -5720,6 +5739,20 @@ unitExactTypedFacts context runtimes keys = do
             )
       [] -> pure Nothing
   pure (other <> ownFacts)
+
+-- | The private values of the modules that the result of a splice names. The
+-- facts of a module do not have them, because no other use can name them.
+-- A module that did not check has no private artifact, and its errors stop
+-- the build.
+exactPrivateValues :: PackageTaskContext -> [(ModuleKey, TypedModuleFacts)] -> IO [(ModuleOrigin, TcInterface)]
+exactPrivateValues context typed =
+  forM [reachOrigin (typedModuleReach facts) | (_, facts) <- typed, typedModuleSuccess facts] $ \origin@(name, package) -> do
+    let root
+          | package == packageId (taskResolvePackage context) = Just (taskStorePath context)
+          | otherwise = providerPackageRoot (taskModuleProvider context) package
+    directory <- maybe (ioError (userError ("The package of a module that a splice names is not available: " <> T.unpack (packageIdText package)))) pure root
+    artifact <- readPrivateTypeArtifactFile directory name
+    pure (origin, typeArtifactInterface artifact)
 
 -- | The type facts of modules that the provider has. A module that the
 -- provider does not have is not in the result.
@@ -5908,6 +5941,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       verbose = compileVerbose config
       sources = sourceUnitSources unit
       unitNames = map sourceName sources
+      hasSplice = any (isJust . sourceModuleSpliceRequest) sources
       dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
   externalResolved <- externalResolvedFacts provider resolvePackage unitNames dependencies
   -- The stamp check needs only the digests of the imported modules. The
@@ -5922,7 +5956,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
   -- modules that the recorded stamp names. If the splices give different
   -- modules, other inputs of the stamp also changed.
   exactTyped <-
-    if any (isJust . sourceModuleSpliceRequest) sources
+    if hasSplice
       then do
         exactKeys <- case typeInput of
           TypeInputDeferred _ _ -> do
@@ -5933,7 +5967,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       else pure []
   let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin (taskModuleProvider context) key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
       dependencyScopeHashes = byModuleFromList [(key, resolvedModuleScopeDigest facts) | (key, facts) <- externalResolved]
-      exactInputs = [("exact:" <> packageIdText (packageId package) <> ":" <> name, typedModuleTypeDigest facts) | (ModuleKey package name, facts) <- exactTyped]
+      exactInputs = [("exact:" <> packageIdText (packageId package) <> ":" <> name, typeDigestFull (typedModuleTypeDigests facts)) | (ModuleKey package name, facts) <- exactTyped]
       dependencyTypeHashes = byModuleFromList [(key, typedDigestType digests) | (key, digests) <- externalDigests]
       dependencyFactsDigests = byModuleFromList [(key, typedDigestFacts digests) | (key, digests) <- externalDigests]
       availableTypeHashes = localReexportFacts context (byModuleUnions (map typeUnitHashes dependencyResults ++ [dependencyTypeHashes]))
@@ -5941,7 +5975,12 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       availableScopeHashes = localReexportFacts context (byModuleUnions (map resolveUnitScopeHashes dependencyResolveResults ++ [dependencyScopeHashes]))
       sourceHashes = unitSourceHashes sources
       scopeInputs = dependencyInputs "scope:" resolvePackage unitNames dependencies availableScopeHashes
-      typeInputs = dependencyInputs "type:" resolvePackage unitNames dependencies availableTypeHashes
+      -- The digests of the imports, for a use that needs the public facts and
+      -- for a use that needs all facts. The result of a splice can name a
+      -- private value of a module below, so a unit with a splice needs all.
+      publicTypeInputs = dependencyInputs "type:" resolvePackage unitNames dependencies (MonoidMap.map (Map.map typeDigestPublic) availableTypeHashes)
+      fullTypeInputs = dependencyInputs "type:" resolvePackage unitNames dependencies (MonoidMap.map (Map.map typeDigestFull) availableTypeHashes)
+      typeInputs = if hasSplice then fullTypeInputs else publicTypeInputs
       -- The instances a unit sees come from every unit below it and from
       -- the dependency packages that supply an imported module. A facts
       -- digest covers the facts of the units below the one it names.
@@ -5967,6 +6006,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                  ("options:extensions", T.pack (show (map sourceModuleExtensions sources)))
                ]
       typePath source = sourceModuleDirectory source </> "type.cbor"
+      privatePath source = sourceModuleDirectory source </> privateTypeArtifactName
       factsPath = unitFactsPath unit
       stampPath = storePath </> unitStampPath unit
       -- The desugar step of this task writes the optimizer interface of
@@ -5985,7 +6025,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       -- that is reused does not run its splices, so it must still have
       -- these files: the end of the build compiles them.
       foreignPaths = [sourceModuleDirectory source </> spliceForeignFileName | source <- sources, isJust (sourceModuleSpliceRequest source)]
-      frontendFiles = factsPath : map typePath sources <> interfacePaths <> foreignPaths <> [warningsPath | taskWarnings context]
+      frontendFiles = factsPath : map typePath sources <> map privatePath sources <> interfacePaths <> foreignPaths <> [warningsPath | taskWarnings context]
       dependencySuccess = all typeUnitSuccess dependencyResults && all (typedDigestSuccess . snd) externalDigests
       resolveSuccess = resolveUnitSuccess resolvedOutput
       -- Whether the optimizer interfaces of the units below do not change
@@ -6027,6 +6067,12 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
         instanceFacts <-
           (if isJust reusedStamp then unsafeInterleaveIO else id) $
             importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped
+        -- Only the result of a splice can name a private value of a module
+        -- below. A unit that did not check has no private artifact.
+        exactPrivate <-
+          if isJust reusedStamp
+            then pure []
+            else exactPrivateValues context exactTyped
         let
             (importedInstanceInterface, importedInstanceProviders) = instanceFacts
             -- The modules that the unit imports, and the modules that the result
@@ -6035,7 +6081,10 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             importedReaches =
               importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped
                 <> map (typedModuleReach . snd) exactTyped
-            importedModules = reachModules importedReaches
+            importedModules = foldl' (\modules (origin, private) -> Map.adjust (withPrivateValues private) origin modules) (reachModules importedReaches) exactPrivate
+            withPrivateValues private facts =
+              let interface = mergeTcInterfaces TrustMergedFacts [moduleFactsInterface facts, private]
+               in ModuleFacts interface (indexOf interface)
             importedOrigins = Set.toAscList (Set.fromList [(package', name') | (name', package') <- map reachOrigin importedReaches])
             -- No merge of the imported facts: a lookup finds a fact in the
             -- interface of the module that declares it. The instances are the
@@ -6071,15 +6120,26 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   checked =
                     either
                       (const ([], emptyTcInterface))
-                      (typecheckModuleSccWithFacts (primTcConfig primIdentity) (factEnvWithBoots bootFacts factsBelow))
+                      (typecheckModuleSccWithFacts (primTcConfig primIdentity) {tcConfigCoverage = taskWarnings context} (factEnvWithBoots bootFacts factsBelow))
                       resolved
                   -- An error in an imported boot file stops the unit. The unit of
                   -- the real module is above this unit, thus no other unit
                   -- reports the error first.
                   checkedDiagnostics = bootDiagnostics <> concatMap tcModuleDiagnostics (fst checked)
-                  resolverWarnings = either (const []) (concatMap resolvedModuleWarnings . resolvedModules) resolved
+                  -- The two lists of modules have the same order.
+                  names = either (const []) (map (fromMaybe "Main" . R.moduleName . resolvedModuleSyntax) . resolvedModules) resolved
+                  warnings =
+                    [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning) (warningOptionsOf name)
+                    | (name, modu) <- zip names (either (const []) resolvedModules resolved),
+                      warning <- resolvedModuleWarnings modu
+                    ]
+                      <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic))) (warningOptionsOf name)
+                         | (name, modu) <- zip names (fst checked),
+                           diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- tcModuleDiagnostics modu
+                         ]
               _ <- evaluate (length checkedDiagnostics)
-              pure (checked, checkedDiagnostics, resolverWarnings, bootFacts)
+              pure (checked, checkedDiagnostics, warnings, bootFacts)
+            warningOptionsOf name = concat [sourceModuleWarningOptions source | source <- sources, sourceModuleName source == name]
             -- The facts of the boot files of the units below. They give the
             -- modules that the imported facts can name and that no unit below
             -- checked yet.
@@ -6148,9 +6208,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               putTMVar (runtimeDesugarInput runtime) (pure (pure Nothing))
             pure Nothing
             | otherwise -> do
-            ((checkedModules, newInterface), diagnostics, resolverWarnings, unitBootFacts) <- checkUnit
-            let checkedInterface = shareTcInterface newInterface
-                -- The desugarer finds an imported fact in the tables of the
+            ((checkedModules, checkedInterface), diagnostics, checkWarnings, unitBootFacts) <- checkUnit
+            let -- The desugarer finds an imported fact in the tables of the
                 -- module that declares it. The extra tables hold the facts that
                 -- a unit below registered for a type constructor of a different
                 -- module. A build without code does not evaluate these.
@@ -6163,10 +6222,17 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           (LazyMap.map indexOf (Map.union unitBootFacts inheritedBoots)),
                       Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts importedInstanceInterface)
                     }
-                (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId resolvePackage) unitNames checkedInterface
+                -- The modules above get facts with their own numbers of the
+                -- uniques. The desugarer of this unit reads the facts of the
+                -- check, because the checked tree has the uniques of the check.
+                uniqueBase = unitUniqueBase resolvePackage unitNames
+                PublishedInterface publicInterface privateInterface =
+                  publishTcInterface uniqueBase (isPrivateValue resolvePackage unitNames (resolveUnitExports resolvedOutput) checkedInterface) checkedInterface
+                (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId resolvePackage) unitNames publicInterface
+                (privateInterfaces, _) = partitionTcInterfaceByModule (packageId resolvePackage) unitNames privateInterface
                 -- The instances go to each unit above this one, and so do the
                 -- facts that have no module of the unit as their origin.
-                ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts checkedInterface, foreignFacts]
+                ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts publicInterface, foreignFacts]
                 unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
                 completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
                 instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
@@ -6176,19 +6242,12 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 -- @entry@, do not help.
                 unitWarnings = taskWarnings context && not (any ((== entryModuleName) . sourceModuleName) sources)
                 warnings =
-                  [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning)
+                  [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning) (sourceModuleWarningOptions source)
                   | unitWarnings,
                     source <- sources,
                     warning <- sourceModuleParserWarnings source
                   ]
-                    <> [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning)
-                       | unitWarnings,
-                         warning <- resolverWarnings
-                       ]
-                    <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
-                       | unitWarnings,
-                         diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
-                       ]
+                    <> (if unitWarnings then checkWarnings else [])
                 success = resolveSuccess && dependencySuccess && typeSuccess
             (ownTypeHashes, factsDigest) <-
               if
@@ -6198,17 +6257,23 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                     ioError (userError ("The second check of the unit failed: " <> T.unpack (unitLabel unit) <> "\n" <> unlines [renderTypeErrorKind (diagKind diagnostic) | diagnostic <- diagnostics, diagSeverity diagnostic == TcError]))
                   pure (unitStampTypes recorded, unitStampFacts recorded)
                 | success -> do
-                  interfaceHashes <- zipWithM (writeTypeArtifact verbose ((storePath </>) . typePath) importedOrigins unitNames) sources unitTypes
+                  let writeArtifacts pathOf = zipWithM (writeTypeArtifact uniqueBase ((storePath </>) . pathOf) importedOrigins unitNames) sources
+                  publicHashes <- writeArtifacts typePath unitTypes
+                  privateHashes <- writeArtifacts privatePath [Map.findWithDefault emptyTcInterface name privateInterfaces | name <- unitNames]
+                  forM_ unitNames $ \name -> verbose ("Write type interface: " <> T.unpack name)
                   -- A module can refer to the facts of each module below its
                   -- imports, and to the facts of the other modules of its unit.
                   -- Thus one digest covers the facts of the unit and the digests
-                  -- of the imports, which cover the modules below them.
-                  let unitDigest = T.pack (stableHash (map (TE.encodeUtf8 . snd) interfaceHashes <> [BS8.pack (show typeInputs)]))
-                      typeHashes = Map.fromList [(name, unitDigest) | (name, _) <- interfaceHashes]
+                  -- of the imports, which cover the modules below them. The
+                  -- public digest does not change with a private value here or
+                  -- in a module below.
+                  let digestOf hashes belowInputs = T.pack (stableHash (map TE.encodeUtf8 hashes <> [BS8.pack (show belowInputs)]))
+                      unitDigests = TypeDigests (digestOf publicHashes publicTypeInputs) (digestOf (publicHashes <> privateHashes) fullTypeInputs)
+                      typeHashes = Map.fromList [(name, unitDigests) | name <- unitNames]
                   -- The artifact names the providers of each module of the unit,
                   -- so a consumer finds the facts the module sees without the
                   -- closure in memory.
-                  let factsBytes = encodeTypeArtifact (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] ownInstanceInterface)
+                  let (factsBytes, factsDigestBytes) = encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] uniqueBase ownInstanceInterface)
                   createDirectoryIfMissing True (takeDirectory (storePath </> factsPath))
                   BL.writeFile (storePath </> factsPath) factsBytes
                   -- The file holds each warning, and it does not depend on the
@@ -6217,9 +6282,9 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                     writeRecord (storePath </> warningsPath) (WarningFile warnings)
                   -- The facts digest covers the facts digests of the units below
                   -- this one, so it changes with any of them.
-                  -- The digest leaves out the unique bound, because a
-                  -- change to a body only changes it.
-                  pure (typeHashes, T.pack (stableHash [BL.toStrict (withoutUniqueBound ownInstanceInterface factsBytes), BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
+                  -- The header names the providers of all instances below, so
+                  -- it is a part of the digest.
+                  pure (typeHashes, T.pack (stableHash [BL.toStrict factsBytes, BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
                 | otherwise -> pure (Map.empty, "")
             let unitSet = Set.fromList unitNames
                 -- A unit with warnings also gets a stamp. The install reports
@@ -6979,6 +7044,7 @@ selectInstanceProviders complete providers
           { tcInterfaceInstanceMap = Map.filter ((`Set.member` providers) . first PackageId . iiDictOrigin) (tcInterfaceInstanceMap complete),
             tcInterfaceDataFamilyInstanceMap = Map.filter ((`Set.member` providers) . tyConOrigin . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstanceMap complete),
             tcInterfaceTypeFamilyInstanceMap = Map.filter ((`Set.member` providers) . tfiiOrigin) (tcInterfaceTypeFamilyInstanceMap complete),
+            tcInterfaceCompleteSets = Set.filter ((`Set.member` providers) . completeSetOrigin) (tcInterfaceCompleteSets complete),
             tcInterfaceUniqueBound = tcInterfaceUniqueBound complete
           }
   where
@@ -7815,7 +7881,7 @@ removeFileIfPresent path = do
 --
 -- A @--profile@ build gives each heap object an era word. The C sources
 -- then get the define of 'Lower.heapErasCArguments', and the Lir sources
--- get the constant of 'Lower.heapErasRuntimeUnit'. Only the runtime reads
+-- get the constant of 'Lower.runtimeLirUnit'. Only the runtime reads
 -- them. The store keeps the packages of such a build apart, because the
 -- name of the store entry has the profile: see 'profileKeyParts'.
 compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
@@ -7838,7 +7904,8 @@ compilePackageCFiles target level lto heapEras headerDirectory verbose packageRo
       lirObjects <- forM (HackageCabal.cCompileLirSources info) $ \source -> do
         exists <- doesFileExist source
         unless exists (ioError (userError ("Lir source is absent: " <> source)))
-        lirModule <- (if heapEras then Lower.heapErasRuntimeUnit else id) <$> (either (ioError . userError . Lir.renderLoadError) pure =<< Lir.loadModule source)
+        loaded <- either (ioError . userError . Lir.renderLoadError) pure =<< Lir.loadModule source
+        lirModule <- either (ioError . userError . show) pure (Lower.runtimeLirUnit (lowerTargetFor target) heapEras loaded)
         -- A unit of constants alone is there to be included by the others
         -- and has no object.
         if lirModuleDefinesCode lirModule
@@ -8984,7 +9051,8 @@ moduleTypeInterface kinds supportTerms exports package interface = go
             tcInterfaceDataFamilyInstanceMap = Map.filter visibleDataFamilyInstance (tcInterfaceDataFamilyInstanceMap interface),
             tcInterfaceTypeFamilyInstanceMap = Map.filter visibleTypeFamilyInstance (tcInterfaceTypeFamilyInstanceMap interface),
             tcInterfacePatSynMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfacePatSynMap interface),
-            tcInterfaceForeignImportMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfaceForeignImportMap interface)
+            tcInterfaceForeignImportMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfaceForeignImportMap interface),
+            tcInterfaceCompleteSets = Set.filter ((== (packageId package, name)) . completeSetOrigin) (tcInterfaceCompleteSets interface)
           }
       where
         name = sourceModuleName source
@@ -9191,16 +9259,72 @@ addReferencedFacts extraRoots extraTerms complete = go
 
 -- | Write the type artifact of a module and return the digest of the
 -- facts inside it.
-writeTypeArtifact :: (String -> IO ()) -> (SourceModule -> FilePath) -> [(PackageId, Text)] -> [Text] -> SourceModule -> TcInterface -> IO (Text, Text)
-writeTypeArtifact verbose artifactPath imports unitNames source interface = do
+writeTypeArtifact :: Int -> (SourceModule -> FilePath) -> [(PackageId, Text)] -> [Text] -> SourceModule -> TcInterface -> IO Text
+writeTypeArtifact uniqueBase artifactPath imports unitNames source interface = do
   let path = artifactPath source
       name = sourceModuleName source
-      (artifactBytes, digestBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports (filter (/= name) unitNames) interface)
+      (artifactBytes, digestBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports (filter (/= name) unitNames) uniqueBase interface)
   createDirectoryIfMissing True (takeDirectory path)
   BL.writeFile path artifactBytes
-  verbose ("Write type interface: " <> T.unpack name)
-  -- The digest bytes have no unique bound, see 'withoutUniqueBound'.
-  pure (name, T.pack (stableHash [BL.toStrict digestBytes]))
+  pure (T.pack (stableHash [BL.toStrict digestBytes]))
+
+-- | The first unique of the facts of a unit. Each unit has its own range of
+-- uniques, because a substitution into a type does not rename the bound
+-- variables of the type. The range comes from the names of the modules, and
+-- not from the modules below. Thus a change below does not change it.
+--
+-- There are 2^40 ranges with 2^20 numbers each. A check starts its uniques
+-- above each range that it imports, and the numbers of a machine word go up
+-- to 2^63. The largest unit of the core libraries, lens, aeson and servant
+-- uses 15,265 numbers. If a unit uses more than 2^20 numbers, the rest are in
+-- the next range. This is only a problem if a unit in the same program has
+-- that range.
+unitUniqueBase :: Package -> [Text] -> Int
+unitUniqueBase package unitNames =
+  foldl' (\number digit -> number * 16 + digitToInt digit) 0 (take 10 identity) * 2 ^ (20 :: Int)
+  where
+    identity = stableHash (map TE.encodeUtf8 (packageIdText (packageId package) : unitNames))
+
+-- | Whether a term is a private value of the unit: a function or a constant
+-- that no module of the unit exports. Without a splice, a module above
+-- cannot name it. The optimizer interface has the private values that an
+-- unfolding names.
+--
+-- All other facts are public, also when no module exports them. A type, a
+-- class, a constructor, or a field can come to a module above through the
+-- type of an exported value or through an instance. The compiler itself can
+-- name a generated name, for example a default method.
+isPrivateValue :: Package -> [Text] -> ModuleExports -> TcInterface -> Entity -> Bool
+isPrivateValue package unitNames exports interface = \entity ->
+  case entity of
+    EntityGlobal global ->
+      globalNamePackage global == packageId package
+        && Set.member (globalNameModule global) modules
+        && Set.notMember entity exported
+        && valueName (globalNameText global)
+        && Set.notMember (globalNameText global) memberNames
+    _ -> False
+  where
+    modules = Set.fromList unitNames
+    exported = Set.fromList (concat [Map.elems (exportedTerms scope) | name <- unitNames, Just scope <- [lookupModuleExport (ModuleKey package name) exports]])
+    valueName name =
+      case T.unpack (T.take 2 name) of
+        ['$', next] | isAlpha next -> False
+        first : _ -> not (isUpper first) && first /= ':'
+        [] -> False
+    constructors =
+      concatMap dtiConstructors (Map.elems (tcInterfaceDataTypeMap interface))
+        <> concatMap dfiiConstructors (Map.elems (tcInterfaceDataFamilyInstanceMap interface))
+    memberNames =
+      Set.fromList $
+        map dciName constructors
+          <> mapMaybe dcfiLabel (concatMap dciFields constructors)
+          <> concatMap (map fst . ciMethods) (Map.elems (tcInterfaceClassMap interface))
+          <> [globalNameText global | EntityGlobal global <- Map.keys (tcInterfacePatSynMap interface)]
+
+-- | The digests of the facts of a unit that did not check.
+noTypeDigests :: TypeDigests
+noTypeDigests = TypeDigests "" ""
 
 -- | Write the resolve artifact of a module and return the digest of the
 -- scope inside it, taken from the bytes as written.
@@ -9226,4 +9350,4 @@ stableHash :: [BS.ByteString] -> String
 stableHash = hashChunks
 
 packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-74"
+packageArtifactFormatVersion = "aihc-artifacts-76"

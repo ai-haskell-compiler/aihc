@@ -113,6 +113,7 @@ data TypeableKind
   | TypeableKindFun !TypeableKind !TypeableKind
   | TypeableKindCon !TypeableTyCon ![TypeableKind]
   | TypeableKindApp !TypeableKind !TypeableKind
+  | TypeableKindLit !TyLit
   deriving (Eq, Ord, Show, Read)
 
 -- | The source position of one call site.

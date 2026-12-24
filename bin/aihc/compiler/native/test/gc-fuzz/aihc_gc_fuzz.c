@@ -48,6 +48,10 @@
      global I V           write value V to global I
      root I V             write value V to root slot I
      stable ID            make a stable name for object ID
+     weak K V F           make a weak object with key K, value V, and finalizer
+                          F, and finalize it; this can collect
+     liveweak K V F       make a weak object and do not finalize it; this can
+                          collect
      promote ID G         promote object ID and store the result in global G;
                           this can collect
      push F normal BITS S v...   push a frame with pointer bitmap BITS for
@@ -115,6 +119,8 @@
 
 /* The info table of an indirection, defined by aihc_helpers.lir. */
 extern const AihcInfo aihc_indirection_info;
+/* A check of the verifier, defined by aihc_gc.c. */
+extern int aihc_verify_local_keys;
 
 #include <inttypes.h>
 #include <pthread.h>
@@ -850,9 +856,9 @@ static int in_some_nursery(const AihcValue *object) {
 static void print_object(AihcValue *object) {
   AihcObjectKind kind = aihc_value_kind(object);
   if (kind == AIHC_OBJECT_MVAR_WAITER || kind == AIHC_OBJECT_BLACKHOLE_WAITER ||
-      kind == AIHC_OBJECT_STABLE_NAME || kind == AIHC_OBJECT_INDIRECTION ||
-      kind == AIHC_OBJECT_BYTE_ARRAY || kind == AIHC_OBJECT_BLACKHOLE_QUEUE ||
-      is_indirection(object) ||
+      kind == AIHC_OBJECT_STABLE_NAME || kind == AIHC_OBJECT_WEAK ||
+      kind == AIHC_OBJECT_INDIRECTION || kind == AIHC_OBJECT_BYTE_ARRAY ||
+      kind == AIHC_OBJECT_BLACKHOLE_QUEUE || is_indirection(object) ||
       aihc_value_info_table(object) == &aihc_lir_ap_stack_info) {
     /* Runtime records without an identity of their own. The owners of the
        waiters report them, and an indirection reports only its age. An
@@ -1476,6 +1482,7 @@ static void command_machine(char **tokens, size_t count) {
   current_srt = NULL;
   memset(reserved, 0, sizeof(reserved));
   promoted_ever = 0;
+  aihc_verify_local_keys = 1;
   gen1_limited = 0;
   /* The model supplies external roots and excludes process startup objects. */
   for (uint64_t index = 0; index < 3; ++index) {
@@ -1815,7 +1822,15 @@ static void command_set(char **tokens, size_t count) {
   }
   /* Compiled code puts the write barrier before a store into an existing
      object, so the driver does the same for its direct stores. A store into
-     an array gives the index, as the compiled array stores do. */
+     an array gives the index, as the compiled array stores do. The driver
+     does not promote the value of a store into a global object. A collection
+     then finds the value from the remembered set and can move a key into gen2
+     without its weak object. */
+  if (!is_word && capability->machine->capability_count > 1 &&
+      !aihc_value_is_young(capability->machine, entry->address) &&
+      aihc_value_is_young(capability->machine, aihc_untag(value))) {
+    aihc_verify_local_keys = 0;
+  }
   if (entry->info->object_kind == AIHC_OBJECT_ARRAY) {
     aihc_write_barrier_at(writer_of(entry->address), entry->address, index);
     aihc_array_elements(entry->address)[index] = value;
@@ -2659,6 +2674,46 @@ static void run_command(char **tokens, size_t count) {
       ++stable_count;
     }
     /* The report shows the state after the command. */
+    if (collected) {
+      report_collection();
+    }
+  } else if (strcmp(name, "weak") == 0 || strcmp(name, "liveweak") == 0) {
+    if (count != 4) {
+      fail("weak expects three arguments");
+    }
+    AihcSlot fields[3];
+    for (size_t index = 0; index < 3; ++index) {
+      fields[index] = (AihcSlot)(uintptr_t)parse_object(tokens[index + 1]);
+    }
+    const uint8_t *before = capability->heap_next;
+    void *weak;
+    int collected = 0;
+    while ((weak = aihc_weak_new(capability, (void *)(uintptr_t)fields[0],
+                                 (void *)(uintptr_t)fields[1],
+                                 (void *)(uintptr_t)fields[2], NULL, 1)) ==
+           NULL) {
+      if (collected) {
+        fail("one collection did not promote the fields of a weak object");
+      }
+      size_t total = 0;
+      AihcSlot *roots = gather_roots(&total);
+      AihcSlot *extended = checked_calloc(total + 3, sizeof(*extended));
+      memcpy(extended, roots, total * sizeof(*extended));
+      memcpy(extended + total, fields, sizeof(fields));
+      aihc_escape_collect(capability, total + 3, extended, current_srt);
+      memcpy(roots, extended, total * sizeof(*extended));
+      memcpy(fields, extended + total, sizeof(fields));
+      free(extended);
+      scatter_roots(roots, total);
+      before = capability->heap_next;
+      collected = 1;
+    }
+    consume_reservation(before);
+    /* A finalized weak object keeps nothing alive, so the model does not
+       need its liveness rule. */
+    if (name[0] == 'w') {
+      (void)aihc_weak_kill(capability, weak, NULL);
+    }
     if (collected) {
       report_collection();
     }
