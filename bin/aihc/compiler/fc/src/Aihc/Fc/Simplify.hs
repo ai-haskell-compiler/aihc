@@ -1015,7 +1015,11 @@ simplifyExpr env0 expr =
           -- chain again. The instance of @Read@ that is derived for a type
           -- of n constructors has such a chain.
           --
-          -- Only a lambda moves early. The body of a constructor or of a
+          -- A function can also move below a repeated lambda when its one
+          -- use is a call. The call does the same work there, and 'mkLet'
+          -- makes the same move. See 'movableArity'.
+          --
+          -- Only a function moves early. The body of a constructor or of a
           -- thunk is simplified with the binding in scope, as before: a
           -- case of case can then give the fields of a known constructor
           -- to its join point.
@@ -1027,9 +1031,9 @@ simplifyExpr env0 expr =
             spEarlyMoves env'
               && not strict
               && isLiftedBinder (spEnv env') binder
-              && isLambdaHead rhs'
+              && not (isTrivial rhs')
               && not (ignoresParameter rhs')
-              && oneUse (occurrencesUnder True (spCredit env') (spInside env') bound body)
+              && movesTo env' rhs' (occurrencesUnder True (spCredit env') (spInside env') bound body)
               && not (usedInCoercion (spEnv env') binder body)
               && not (letConstructorField bound body)
           -- A function that ignores its parameter. 'mkLet' gives each of
@@ -1038,9 +1042,14 @@ simplifyExpr env0 expr =
             case rhs' of
               ExLam parameter inner -> unused (binderName parameter) inner
               _ -> False
-          oneUse found =
+          movesTo env' rhs' found =
             case found of
-              Occurrences 1 False -> True
+              Occurrences 1 False -> isLambdaHead rhs'
+              Occurrences 1 True
+                | (arity, cast) <- movableArity (arityInScope env') rhs',
+                  arity > 0 ->
+                    saturatedCalls bound 1 body == 1
+                      && maybe True (\coercion -> castedBackUses (spEnv env') bound coercion body == 1) cast
               _ -> False
           bound = binderName binder
           fields env' (binds, value) = do
