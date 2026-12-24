@@ -817,14 +817,17 @@ inlineRound config st0 = shared `seq` List.foldl' level st0 levels
           uses > 0
         ]
     -- A use that does not give a template each argument can become a
-    -- call in a later pass, and then it takes a copy. Before the last
-    -- phase, such a use counts too. If it does not count, the worker of
-    -- a split function has one use, in its wrapper, and it moves back.
-    -- The later call then finds no wrapper that is small. In the last
-    -- phase, only the calls count, so that a wrapper that no call copied
-    -- takes its worker back.
+    -- call in a later pass, and then it takes a copy. In phase 1, such a
+    -- use counts too. If it does not count, the worker of a split
+    -- function has one use, in its wrapper, and it moves back. The later
+    -- call then finds no wrapper that is small.
+    --
+    -- In phase 2, only the calls count, because the functions are not
+    -- split yet. A helper that stays out of an INLINE value of the source
+    -- made a loop slower at -O2. In the last phase, only the calls count
+    -- too, so that a wrapper that no call copied takes its worker back.
     templateUses
-      | inlinePhase config > 0 = inCounts st0
+      | inlinePhase config == 1 = inCounts st0
       | otherwise = inCalls st0
 
 -- | Keep enough calls opaque to break every cycle. Prefer a value that
