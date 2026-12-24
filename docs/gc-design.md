@@ -292,12 +292,13 @@ December 2026 and rejected:
 | Large map with random updates, `-N1` | Largest gen2 | 1,209 MB | See below | 503 MB |
 | 64 shared maps with random updates, `-N4` | Largest gen2 | 2,061 MB | 1,288 MB | 1,583 MB |
 
-The values are means or medians of 2 to 6 runs. For the large map, change A was
-measured on an older base only, where it decreased gen2 from 1,085 MB to
-481 MB. The gain is memory for programs that replace much old data. The cost is time in the compiler. Change A was
-slower in 8 of 9 pairs of this compile, with a mean of 4.4%. Change B was
-slower in 3 of 4 pairs, with a mean of 3.5% and a median of 1.5%. The noise of
-the machine is of the same size, so the exact cost is not known.
+The values are means or medians of 2 to 6 runs. For the large map, change A
+was measured on an older base only, where it decreased gen2 from 1,085 MB to
+481 MB. The gain is memory for programs that replace much old data. The cost
+is time in the compiler. Change A was slower in 8 of 9 pairs of this compile,
+with a mean of 4.4%. Change B was slower in 3 of 4 pairs, with a mean of 3.5%
+and a median of 1.5%. The noise of the machine is of the same size, so the
+exact cost is not known.
 
 The cause is not known. `cachegrind` shows 0.03% more instructions and no more
 cache misses for the compile of `aihc-resolve` with change A. That compile
