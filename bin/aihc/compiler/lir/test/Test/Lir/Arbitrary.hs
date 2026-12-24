@@ -136,6 +136,7 @@ genData =
     <*> genLinkage
     <*> Gen.bool
     <*> genNatural
+    <*> genNatural
     <*> Gen.list (Range.linear 1 4) genDataField
 
 genDataField :: Gen DataField

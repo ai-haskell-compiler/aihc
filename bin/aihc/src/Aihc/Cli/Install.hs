@@ -117,6 +117,9 @@ import Aihc.Cli.BuildStamp
     FileStamp (..),
     ModuleDigests (..),
     TypeDigests (..),
+    VisibleFacts,
+    visibleDigests,
+    visibleFact,
     PackageDigests (..),
     ResolveStamp (..),
     StampBase (..),
@@ -697,11 +700,12 @@ data ResolveUnitResult = ResolveUnitResult
   }
 
 data TypeUnitResult = TypeUnitResult
-  { typeUnitHashes :: !(ByModule TypeDigests),
-    -- | The digest of the instance facts of the unit. The facts artifact
-    -- carries the facts digests of the dependencies, so this digest changes
-    -- when an instance anywhere below the unit changes.
-    typeUnitFactsDigest :: !Text,
+  { -- | The digests of the facts of the unit and of each unit below it. A
+    -- unit that imports this unit adds them to its own table.
+    typeUnitVisible :: !VisibleFacts,
+    -- | The digests of that table, as a consumer of a module of the unit
+    -- records them. The field is lazy, because not each build needs it.
+    typeUnitDigests :: TypeDigests,
     -- | The facts of the unit. A unit that reused its artifacts reads them
     -- only when a unit above checks its modules, one time. The digests
     -- above are sufficient for the stamp check of a unit above.
@@ -760,8 +764,7 @@ data UnitFacts = UnitFacts
 data PendingStamp = PendingStamp
   { pendingStampPath :: !FilePath,
     pendingStampInputs :: ![(Text, Text)],
-    pendingStampTypes :: !(Map.Map Text TypeDigests),
-    pendingStampFacts :: !Text,
+    pendingStampTypes :: !TypeDigests,
     -- | The type artifacts and the facts artifact, relative to the package.
     pendingStampFrontendFiles :: ![FilePath]
   }
@@ -2177,6 +2180,7 @@ planSlot shared graph slotsRef root plan = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.empty,
+              taskCost = 0,
               taskAction = inProgressItem (planProgressItem (slotPlan slot)) (readSlotInputs shared slot)
             },
           -- The name of a store entry needs only the names of the entries
@@ -2188,6 +2192,7 @@ planSlot shared graph slotsRef root plan = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.fromList (slotConfigureTask slot : map slotIdentityTask dependencies),
+              taskCost = 0,
               taskAction = identifySlot shared slot
             },
           Task
@@ -2195,6 +2200,7 @@ planSlot shared graph slotsRef root plan = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.singleton (slotIdentityTask slot),
+              taskCost = 0,
               taskAction = inProgressItem (planProgressItem (slotPlan slot)) (prefetchSlot shared slot)
             },
           Task
@@ -2202,6 +2208,7 @@ planSlot shared graph slotsRef root plan = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.singleton (slotPrefetchTask slot),
+              taskCost = 0,
               taskAction = inProgressItem (planProgressItem (slotPlan slot)) (configureSlot shared slot)
             },
           Task
@@ -2209,6 +2216,7 @@ planSlot shared graph slotsRef root plan = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.fromList (slotScriptTask slot : map slotPrepareTask dependencies),
+              taskCost = 0,
               taskAction = inProgressItem (planProgressItem (slotPlan slot)) (preparePackage shared graph slot)
             }
         ]
@@ -2343,6 +2351,7 @@ executableSlot shared graph order (component, dependencies) = do
           taskKind = TaskPackage,
           taskOrder = order,
           taskDependencies = Set.fromList (map slotPrepareTask closure),
+          taskCost = 0,
           taskAction = inProgressItem (componentItem component) (prepareExecutable shared graph slot)
         }
     ]
@@ -2499,6 +2508,7 @@ preparePackage shared graph slot = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.fromList (map slotPartitionTask (slotDependencies slot)),
+              taskCost = 0,
               taskAction = pure ()
             },
           Task
@@ -2508,6 +2518,7 @@ preparePackage shared graph slot = do
               -- A package the store holds can have a dependency that
               -- builds, whose finish task is not in the graph yet.
               taskDependencies = Set.singleton (slotPartitionTask slot),
+              taskCost = 0,
               taskAction = releaseReaders (slot : slotClosure slot)
             }
         ]
@@ -2679,8 +2690,7 @@ graphPackageSource package code outputRoot unitsVar =
           TypedModuleFacts
             { typedModuleInterface = fromMaybe emptyTcInterface (lookup package (byModuleLookupName name (unitFactsTypes facts))),
               typedModuleReach = fromMaybe (moduleReach (name, packageId package) [] []) (lookup package (byModuleLookupName name (unitFactsReach facts))),
-              typedModuleTypeDigests = fromMaybe noTypeDigests (lookup package (byModuleLookupName name (typeUnitHashes result))),
-              typedModuleFactsDigest = typeUnitFactsDigest result,
+              typedModuleTypeDigests = typeUnitDigests result,
               typedModuleInstanceProviders = unitFactsInstanceProviders facts,
               typedModuleSuccess = typeUnitSuccess result
             },
@@ -2689,8 +2699,11 @@ graphPackageSource package code outputRoot unitsVar =
         result <- unitResult name (runtimeTypeResult runtime)
         pure
           TypedModuleDigests
-            { typedDigestType = fromMaybe noTypeDigests (lookup package (byModuleLookupName name (typeUnitHashes result))),
-              typedDigestFacts = typeUnitFactsDigest result,
+            { -- The next build finds a store package in the store. Its
+              -- modules must have the same entries in the two builds.
+              typedDigestVisible = case code of
+                StoreCode _ -> visibleFact (packageIdText (packageId package)) name (typeUnitDigests result)
+                LocalCode _ -> typeUnitVisible result,
               typedDigestSuccess = typeUnitSuccess result,
               typedDigestSettled = typeUnitSettled result
             },
@@ -3635,6 +3648,7 @@ addModuleBuild graph shared build = do
               taskKind = TaskParse,
               taskOrder = order,
               taskDependencies = Set.empty,
+              taskCost = 0,
               taskAction = inItem (parseBuildFile shared build file >>= atomically . putTMVar slot)
             }
         | (index, file, slot) <- zip3 [0 ..] files sourceSlots
@@ -3645,6 +3659,7 @@ addModuleBuild graph shared build = do
             taskKind = TaskPackage,
             taskOrder = order,
             taskDependencies = Set.fromList (map taskId parseTasks <> moduleBuildPartitionAfter build),
+            taskCost = 0,
             taskAction = inItem (partitionModules graph shared build sourceSlots)
           }
   addTasks graph (parseTasks <> [partitionTask])
@@ -3989,6 +4004,13 @@ partitionParsedModules graph shared build dependencies parsed = do
       unitTasks runtime =
         let unit = runtimeUnit runtime
             unitOrder = order * 1000000 + sourceUnitOrder unit
+            size = sum (map sourceModuleSize (sourceUnitSources unit))
+            -- The mean time of each stage for one byte of source in a build
+            -- of aihc. The backend needs 85 ms for one kilobyte.
+            resolveCost = 16 * size
+            typeCost = 50 * size
+            desugarCost = 30 * size
+            backendCost = 850 * size
             below = localRuntimes unit <> importedRuntimes unit
          in [ Task
                 { taskId = runtimeResolveTask runtime,
@@ -4014,6 +4036,7 @@ partitionParsedModules graph shared build dependencies parsed = do
                           then map runtimeTypeTask below <> moduleBuildFinishAfter build
                           else map runtimeResolveTask below
                       ),
+                  taskCost = resolveCost,
                   taskAction = inItem (timeStage (runtimeClock runtime) StageResolve (runResolveUnit context runtimeMap runtime))
                 },
               Task
@@ -4021,6 +4044,7 @@ partitionParsedModules graph shared build dependencies parsed = do
                   taskKind = TaskTypeCheck,
                   taskOrder = unitOrder,
                   taskDependencies = Set.fromList (runtimeResolveTask runtime : map runtimeTypeTask below),
+                  taskCost = typeCost,
                   taskAction = reportCompiling >> inItem (timeStage (runtimeClock runtime) StageTypeCheck (runTypeUnit context runtimeMap runtime)) >> when noCode (reportCompiled unit)
                 }
             ]
@@ -4037,13 +4061,15 @@ partitionParsedModules graph shared build dependencies parsed = do
                         -- modules below its imports. Thus, the desugar task
                         -- of a unit ends after those of the units below it.
                         taskDependencies = Set.fromList (runtimeTypeTask runtime : map runtimeDesugarTask below),
+                        taskCost = desugarCost,
                         taskAction = inItem (runDesugarUnit runtime)
                       },
                     Task
                       { taskId = runtimeBackendTask runtime,
                         taskKind = TaskBackend,
-                        taskOrder = negate (sum (map sourceModuleSize (sourceUnitSources unit))),
+                        taskOrder = negate size,
                         taskDependencies = Set.singleton (runtimeDesugarTask runtime),
+                        taskCost = backendCost,
                         taskAction = inItem (runBackendUnit context runtime) >> reportCompiled unit
                       }
                   ]
@@ -4059,6 +4085,7 @@ partitionParsedModules graph shared build dependencies parsed = do
                 ( concat [runtimeTypeTask runtime : concat [[runtimeDesugarTask runtime, runtimeBackendTask runtime] | not noCode] | runtime <- runtimes]
                     <> moduleBuildFinishAfter build
                 ),
+            taskCost = 0,
             taskAction = inItem (finishModules build runtimes parsed >>= moduleBuildFinished build)
           }
   addTasks graph (concatMap unitTasks runtimes <> [finishTask])
@@ -4124,10 +4151,9 @@ finishModules build runtimes parsed = do
   unless (null shownWarnings) (progressReport (compileProgress config) (ProgressLog shownWarnings))
   unless (null failure) (ioError (userError (failure <> "\n")))
   let localScopeHashes = byModuleUnions (map resolveUnitScopeHashes resolveResults)
-      localTypeHashes = byModuleUnions (map typeUnitHashes typeResults)
-      localFactsDigests =
+      localTypeDigests =
         byModuleUnions
-          [ ownModules resolvePackage (Map.fromList [(sourceName source, typeUnitFactsDigest result) | source <- sourceUnitSources (runtimeUnit runtime)])
+          [ ownModules resolvePackage (Map.fromList [(sourceName source, typeUnitDigests result) | source <- sourceUnitSources (runtimeUnit runtime)])
           | (runtime, result) <- zip runtimes typeResults
           ]
       factsArtifacts =
@@ -4143,11 +4169,10 @@ finishModules build runtimes parsed = do
     PackageDigests
       { packageDigestsModules =
           Map.fromList
-            [ (sourceName source, ModuleDigests scopeDigest typeDigests factsDigest factsArtifact)
+            [ (sourceName source, ModuleDigests scopeDigest typeDigests factsArtifact)
             | source <- parsed,
               Just scopeDigest <- [lookup resolvePackage (byModuleLookupName (sourceName source) localScopeHashes)],
-              Just typeDigests <- [lookup resolvePackage (byModuleLookupName (sourceName source) localTypeHashes)],
-              Just factsDigest <- [lookup resolvePackage (byModuleLookupName (sourceName source) localFactsDigests)],
+              Just typeDigests <- [lookup resolvePackage (byModuleLookupName (sourceName source) localTypeDigests)],
               Just factsArtifact <- [Map.lookup (sourceName source) factsArtifacts]
             ]
       }
@@ -5757,8 +5782,7 @@ unitExactTypedFacts context runtimes keys = do
               TypedModuleFacts
                 { typedModuleInterface = interface,
                   typedModuleReach = reach,
-                  typedModuleTypeDigests = fromMaybe noTypeDigests (lookup own (byModuleLookupName (moduleKeyName key) (typeUnitHashes result))),
-                  typedModuleFactsDigest = typeUnitFactsDigest result,
+                  typedModuleTypeDigests = typeUnitDigests result,
                   typedModuleInstanceProviders = unitFactsInstanceProviders unitFacts,
                   typedModuleSuccess = typeUnitSuccess result
                 }
@@ -5994,36 +6018,25 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
   let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin (taskModuleProvider context) key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
       dependencyScopeHashes = byModuleFromList [(key, resolvedModuleScopeDigest facts) | (key, facts) <- externalResolved]
       exactInputs = [("exact:" <> packageIdText (packageId package) <> ":" <> name, typeDigestFull (typedModuleTypeDigests facts)) | (ModuleKey package name, facts) <- exactTyped]
-      dependencyTypeHashes = byModuleFromList [(key, typedDigestType digests) | (key, digests) <- externalDigests]
-      dependencyFactsDigests = byModuleFromList [(key, typedDigestFacts digests) | (key, digests) <- externalDigests]
-      availableTypeHashes = localReexportFacts context (byModuleUnions (map typeUnitHashes dependencyResults ++ [dependencyTypeHashes]))
       availableExports = localReexportExports context (mconcat (map resolveUnitExports dependencyResolveResults) <> dependencyExports)
       availableScopeHashes = localReexportFacts context (byModuleUnions (map resolveUnitScopeHashes dependencyResolveResults ++ [dependencyScopeHashes]))
       sourceHashes = unitSourceHashes sources
       scopeInputs = dependencyInputs "scope:" resolvePackage unitNames dependencies availableScopeHashes
-      -- The digests of the imports, for a use that needs the public facts and
-      -- for a use that needs all facts. The result of a splice can name a
-      -- private value of a module below, so a unit with a splice needs all.
-      publicTypeInputs = dependencyInputs "type:" resolvePackage unitNames dependencies (MonoidMap.map (Map.map typeDigestPublic) availableTypeHashes)
-      fullTypeInputs = dependencyInputs "type:" resolvePackage unitNames dependencies (MonoidMap.map (Map.map typeDigestFull) availableTypeHashes)
-      typeInputs = if hasSplice then fullTypeInputs else publicTypeInputs
-      -- The instances a unit sees come from every unit below it and from
-      -- the dependency packages that supply an imported module. A facts
-      -- digest covers the facts of the units below the one it names.
-      factsInputs =
-        [ ("facts:" <> unitLabel (runtimeUnit (lookupRuntime runtimes dependency)), typeUnitFactsDigest result)
-        | (dependency, result) <- zip (sourceUnitDependencies unit) dependencyResults
-        ]
-      -- The facts of a dependency package reach the unit through the units
-      -- that hold the modules it imports, so their digests are its inputs.
-      packageFactsInputs = dependencyInputs "facts:" resolvePackage unitNames dependencies dependencyFactsDigests
+      -- The facts that the unit can read: those of each unit below it, and
+      -- those of each module that it imports from a store package. The table
+      -- does not have the import structure, see 'VisibleFacts'. The digests
+      -- of the scopes cover the names that each import gives.
+      visibleBelow = Map.unions (map typeUnitVisible dependencyResults <> map (typedDigestVisible . snd) externalDigests)
+      visibleTypes = visibleDigests visibleBelow
+      -- The result of a splice can name a private value of a module below, so
+      -- a unit with a splice needs all facts.
+      factInputs = [("facts", (if hasSplice then typeDigestFull else typeDigestPublic) visibleTypes)]
+      visibleWith own = visibleFact (packageIdText (packageId resolvePackage)) (unitLabel unit) own <> visibleBelow
       inputs =
         sortOn fst $
           sourceHashes
             <> scopeInputs
-            <> typeInputs
-            <> factsInputs
-            <> packageFactsInputs
+            <> factInputs
             <> exactInputs
             <> [docsFormatInput]
             <> resolveUnitSpliceInputs resolvedOutput
@@ -6213,8 +6226,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               putTMVar
                 (runtimeTypeResult runtime)
                 TypeUnitResult
-                  { typeUnitHashes = MonoidMap.empty,
-                    typeUnitFactsDigest = "",
+                  { typeUnitVisible = Map.empty,
+                    typeUnitDigests = noTypeDigests,
                     typeUnitFacts =
                       pure
                         UnitFacts
@@ -6276,43 +6289,37 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   ]
                     <> (if unitWarnings then checkWarnings else [])
                 success = resolveSuccess && dependencySuccess && typeSuccess
-            (ownTypeHashes, factsDigest) <-
+            ownDigests <-
               if
                 | UnitCheckAgain recorded _ <- check -> do
                   -- The same inputs passed this check before.
                   unless success $
                     ioError (userError ("The second check of the unit failed: " <> T.unpack (unitLabel unit) <> "\n" <> unlines [renderTypeErrorKind (diagKind diagnostic) | Located _ diagnostic <- diagnostics, diagSeverity diagnostic == TcError]))
-                  pure (unitStampTypes recorded, unitStampFacts recorded)
+                  pure (unitStampTypes recorded)
                 | success -> do
                   let writeArtifacts pathOf = zipWithM (writeTypeArtifact uniqueBase ((storePath </>) . pathOf) importedOrigins unitNames) sources
                   publicHashes <- writeArtifacts typePath unitTypes
                   privateHashes <- writeArtifacts privatePath [Map.findWithDefault emptyTcInterface name privateInterfaces | name <- unitNames]
                   forM_ unitNames $ \name -> verbose ("Write type interface: " <> T.unpack name)
-                  -- A module can refer to the facts of each module below its
-                  -- imports, and to the facts of the other modules of its unit.
-                  -- Thus one digest covers the facts of the unit and the digests
-                  -- of the imports, which cover the modules below them. The
-                  -- public digest does not change with a private value here or
-                  -- in a module below.
-                  let digestOf hashes belowInputs = T.pack (stableHash (map TE.encodeUtf8 hashes <> [BS8.pack (show belowInputs)]))
-                      unitDigests = TypeDigests (digestOf publicHashes publicTypeInputs) (digestOf (publicHashes <> privateHashes) fullTypeInputs)
-                      typeHashes = Map.fromList [(name, unitDigests) | name <- unitNames]
+                  -- The digests cover only the facts of the unit. The table of a
+                  -- unit above also has the digests of each unit below this
+                  -- one. The public digest does not change with a private value.
+                  let digestOf hashes = T.pack (stableHash (map TE.encodeUtf8 hashes))
                   -- The artifact names the providers of each module of the unit,
                   -- so a consumer finds the facts the module sees without the
                   -- closure in memory.
-                  let (factsBytes, factsDigestBytes) = encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] uniqueBase ownInstanceInterface)
+                  let (factsBytes, _) = encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] uniqueBase ownInstanceInterface)
                   createDirectoryIfMissing True (takeDirectory (storePath </> factsPath))
                   BL.writeFile (storePath </> factsPath) factsBytes
                   -- The file holds each warning, and it does not depend on the
                   -- warning flags. The report applies the flags.
                   when (taskWarnings context) $
                     writeRecord (storePath </> warningsPath) (WarningFile warnings)
-                  -- The facts digest covers the facts digests of the units below
-                  -- this one, so it changes with any of them.
-                  -- The header names the providers of all instances below, so
-                  -- it is a part of the digest.
-                  pure (typeHashes, T.pack (stableHash [BL.toStrict factsBytes, BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
-                | otherwise -> pure (Map.empty, "")
+                  -- The facts artifact needs no digest. The type artifacts have
+                  -- the same instances, and the table of visible facts has the
+                  -- units that supply the other instances.
+                  pure (TypeDigests (digestOf publicHashes) (digestOf (publicHashes <> privateHashes)))
+                | otherwise -> pure noTypeDigests
             let unitSet = Set.fromList unitNames
                 -- A unit with warnings also gets a stamp. The install reports
                 -- only errors, so a unit without a stamp only compiles again
@@ -6324,8 +6331,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                         PendingStamp
                           { pendingStampPath = stampPath,
                             pendingStampInputs = inputs,
-                            pendingStampTypes = ownTypeHashes,
-                            pendingStampFacts = factsDigest,
+                            pendingStampTypes = ownDigests,
                             pendingStampFrontendFiles = frontendFiles
                           }
                   | otherwise = Nothing
@@ -6417,8 +6423,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             typeResult <-
               evaluate
                 TypeUnitResult
-                  { typeUnitHashes = ownModules resolvePackage ownTypeHashes,
-                    typeUnitFactsDigest = factsDigest,
+                  { typeUnitVisible = visibleWith ownDigests,
+                    typeUnitDigests = visibleDigests (visibleWith ownDigests),
                     typeUnitFacts = pure facts,
                     typeUnitDiagnostics = diagnostics,
                     typeUnitWarnings = warnings,
@@ -6477,8 +6483,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
         putTMVar
           (runtimeTypeResult runtime)
           TypeUnitResult
-            { typeUnitHashes = ownModules resolvePackage (unitStampTypes recorded),
-              typeUnitFactsDigest = unitStampFacts recorded,
+            { typeUnitVisible = visibleWith (unitStampTypes recorded),
+              typeUnitDigests = visibleDigests (visibleWith (unitStampTypes recorded)),
               typeUnitFacts = facts,
               typeUnitDiagnostics = [],
               typeUnitWarnings = storedWarnings,
@@ -6534,7 +6540,6 @@ writeUnitStamp roots pending backendStamp = do
     UnitStamp
       { unitStampInputs = pendingStampInputs pending,
         unitStampTypes = pendingStampTypes pending,
-        unitStampFacts = pendingStampFacts pending,
         unitStampFiles = files,
         unitStampBackend = backendStamp
       }
@@ -7990,6 +7995,7 @@ foreignCompiles target level lto heapEras headerDirectory packageRoot storePath 
           <> cOptions
           <> handwrittenCOverrideArguments level
           <> [argument | heapEras, argument <- Lower.heapErasCArguments]
+          <> Lower.pointerTagCArguments (lowerTargetFor target)
           <> includeArguments
           <> versionArguments
       cxxArguments source =

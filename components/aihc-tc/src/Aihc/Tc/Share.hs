@@ -18,6 +18,8 @@ import Aihc.Tc.Env
 import Aihc.Tc.Interface
 import Aihc.Tc.Types
 import Control.Monad (mapAndUnzipM)
+import Data.IntMap.Strict (IntMap)
+import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
@@ -83,6 +85,11 @@ data ShareState = ShareState
     -- checker makes this kind once for a unit, and most type variables
     -- have it. Thus a comparison of two pointers replaces seven lookups.
     stateLiftedKind :: !(Maybe (LiftedKind, (Int, TcType))),
+    -- | The object of each type variable that the pass met last, by its
+    -- unique, and its shared object. A declaration often has one object
+    -- for all occurrences of a variable. Thus a comparison of two pointers
+    -- replaces the walk of the kind.
+    stateSeenTyVars :: !(IntMap SeenTyVar),
     -- | The new numbers of the uniques, when the pass gives new numbers.
     stateNumbers :: !(Maybe Numbers),
     stateNextId :: !Int
@@ -96,6 +103,10 @@ data Numbers = Numbers
 
 -- | One heap object of the kind 'Type'.
 newtype LiftedKind = LiftedKind TcType
+
+-- | One heap object of a type variable, with its identity and its shared
+-- object.
+data SeenTyVar = SeenTyVar !TyVarId !(Int, TyVarId)
 
 -- | A type variable as its unique, the identity of its kind, and its name.
 -- The unique comes first, because it is the cheapest part to compare.
@@ -132,7 +143,7 @@ data SchemeKey = SchemeKey ![Int] ![Int] ![Int] !Int
   deriving (Eq, Ord)
 
 emptyState :: Map GlobalName TyConInfo -> ShareState
-emptyState declared = ShareState declared Map.empty Map.empty Map.empty Map.empty Map.empty Nothing Nothing 0
+emptyState declared = ShareState declared Map.empty Map.empty Map.empty Map.empty Map.empty Nothing IntMap.empty Nothing 0
 
 -- | A strict state monad: every result is evaluated as it is produced, so
 -- the rebuilt interface holds no thunk that could keep a table alive.
@@ -231,7 +242,22 @@ shareTyVar :: TyVarId -> Share TyVarId
 shareTyVar variable = snd <$> shareTyVarKeyed variable
 
 shareTyVarKeyed :: TyVarId -> Share (Int, TyVarId)
-shareTyVarKeyed variable = do
+shareTyVarKeyed variable =
+  Share
+    ( \state ->
+        case IntMap.lookup key (stateSeenTyVars state) of
+          Just (SeenTyVar seen known)
+            | sameObject seen variable -> Result known state
+          _ ->
+            case runShare (shareTyVarParts variable) state of
+              Result known state' ->
+                Result known state' {stateSeenTyVars = IntMap.insert key (SeenTyVar variable known) (stateSeenTyVars state')}
+    )
+  where
+    Unique key = tvUnique variable
+
+shareTyVarParts :: TyVarId -> Share (Int, TyVarId)
+shareTyVarParts variable = do
   (kindId, kind) <- shareTypeKeyed (tvKind variable)
   unique <- shareUnique (tvUnique variable)
   let name = tvName variable

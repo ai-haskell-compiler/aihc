@@ -28,7 +28,7 @@ where
 import Aihc.Lir.Lint (LintError, lintModuleFor)
 import Aihc.Lir.RegAlloc (readCounts)
 import Aihc.Lir.Resolve (resolveConstants)
-import Aihc.Lir.Simplify (eliminateCommonSubexpressions, eliminateRedundantBlockParameters, simplifyBooleanBranches, simplifyMultiplications, simplifyRotations, simplifyWidths, sinkLoads, threadConstantBranches)
+import Aihc.Lir.Simplify (eliminateCommonSubexpressions, eliminateRedundantBlockParameters, foldConstantMasks, simplifyBooleanBranches, simplifyMultiplications, simplifyRotations, simplifyWidths, sinkLoads, threadConstantBranches)
 import Aihc.Lir.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad.Trans.State.Strict (State, runState, state)
@@ -45,6 +45,7 @@ import Data.Text qualified as T
 
 -- | Prepare LIR for each backend and the interpreter.
 -- Resolve constants before inline expansion to avoid repeated work.
+-- Remove the code that a constant of the target switches off.
 -- Simplify Boolean branches after inline expansion. Remove the block
 -- parameters that always receive one value first, so that the later passes
 -- see the values that the blocks share.
@@ -53,7 +54,7 @@ prepareModule wordBytes = simplify . inlineModule . resolveConstants wordBytes
   where
     simplify (Module items) = Module (map simplifyItem items)
     simplifyItem (ItemFunction function) =
-      let shared = eliminateCommonSubexpressions (simplifyMultiplications (eliminateRedundantBlockParameters function))
+      let shared = eliminateCommonSubexpressions (simplifyMultiplications (eliminateRedundantBlockParameters (foldConstantMasks function)))
           counts = readCounts shared
           branched = simplifyBooleanBranches counts shared
           rotated = simplifyRotations branched

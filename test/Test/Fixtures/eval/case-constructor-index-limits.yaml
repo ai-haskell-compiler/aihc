@@ -1,0 +1,68 @@
+modules:
+  - |
+    module Test where
+
+    import Prelude
+
+    data Large = L0 Int | L1 Int | L2 Int | L3 Int | L4 Int | L5 Int | L6 Int | L7 Int | L8 Int
+
+    -- Each constructor has its alternative.
+    total :: Large -> Int
+    total value = case value of
+      L0 n -> n
+      L1 n -> 10 + n
+      L2 n -> 20 + n
+      L3 n -> 30 + n
+      L4 n -> 40 + n
+      L5 n -> 50 + n
+      L6 n -> 60 + n
+      L7 n -> 70 + n
+      L8 n -> 80 + n
+    {-# NOINLINE total #-}
+
+    -- One small index and two large ones, with a default.
+    few :: Large -> Int
+    few value = case value of
+      L5 n -> 500 + n
+      L6 n -> 600 + n
+      L7 n -> 700 + n
+      _ -> -1
+    {-# NOINLINE few #-}
+
+    -- One large index, with a default.
+    one :: Large -> Int
+    one value = case value of
+      L7 n -> 700 + n
+      _ -> -1
+    {-# NOINLINE one #-}
+
+    -- Four alternatives, with a default.
+    many :: Large -> Int
+    many value = case value of
+      L0 n -> n
+      L5 n -> 500 + n
+      L6 n -> 600 + n
+      L8 n -> 800 + n
+      _ -> -1
+    {-# NOINLINE many #-}
+
+    values :: Int -> [Large]
+    values n = [L0 n, L1 n, L2 n, L3 n, L4 n, L5 n, L6 n, L7 n, L8 n]
+    {-# NOINLINE values #-}
+
+    main :: IO ()
+    main = do
+      print (map total (values 1))
+      print (map few (values 2))
+      print (map one (values 3))
+      print (map many (values 4))
+expression: main
+stdout: |
+  [1,11,21,31,41,51,61,71,81]
+  [-1,-1,-1,-1,-1,502,602,702,-1]
+  [-1,-1,-1,-1,-1,-1,-1,703,-1]
+  [4,-1,-1,-1,-1,504,604,-1,804]
+output: |
+  ()
+status: pass
+reason: a pointer tag names constructor index zero to five, and a larger index shares tag seven, so the case reads the info table
