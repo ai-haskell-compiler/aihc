@@ -180,7 +180,7 @@ import Aihc.Cli.ModuleProvider
   )
 import Aihc.Cli.OptimizationPlan (OptimizationPlan (..), optimizationPlan)
 import Aihc.Cli.Options (InstallOptions (..), PlanOptions (..))
-import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
+import Aihc.Cli.PackageManifest (PackageManifest (..), packageArtifactFormatVersion, packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.Progress (ProgressEvent (..), ProgressItem (..), ProgressReporter (..), progressTaskObserver, quietProgress, renderProgressItem, withProgress)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifactParts)
 import Aihc.Cli.StageReport
@@ -9369,6 +9369,3 @@ readTypeArtifact path bytes =
 
 stableHash :: [BS.ByteString] -> String
 stableHash = hashChunks
-
-packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-76"

@@ -19,7 +19,9 @@
 # The other arguments go to each `aihc install` command, for example --store
 # and --build-root. Without them, the store and the build root are in
 # .aihc-target/core-libs-warnings. The libraries then do not go into the
-# default store.
+# default store. The script makes that store again on each run. Thus the
+# store has only the entries of the given aihc and of the present sources.
+# The aihc-play tests read that store.
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
@@ -38,6 +40,7 @@ export AIHC_CORE_LIBS_ROOT="${AIHC_CORE_LIBS_ROOT:-$PWD}"
 
 if [ "$#" -eq 0 ]; then
   root=.aihc-target/core-libs-warnings
+  rm -rf "$root/store"
   set -- --store "$root/store" --build-root "$root/build"
 fi
 
