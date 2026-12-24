@@ -882,8 +882,8 @@ static inline const AihcSrt *aihc_object_srt(const AihcInfo *info,
    header. Every object is word aligned, so the bits are free. On a target
    with pointer tags, the producer of an object sets the tag. The collector
    keeps the tag of every pointer it moves, and the runtime masks the tag
-   before it reads an object that compiled code hands it. A frame, an info table, and a runtime record are never
-   tagged. */
+   before it reads an object that compiled code hands it. A frame, an info
+   table, and a runtime record are never tagged. */
 #define AIHC_POINTER_TAG_MASK UINT64_C(7)
 
 /* The tag of a slot that holds a pointer. */
