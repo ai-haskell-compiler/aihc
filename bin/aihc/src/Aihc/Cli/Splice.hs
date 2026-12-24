@@ -64,7 +64,7 @@ where
 import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Cli.Build (buildWithConfig)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), capiWrapperObjects, installWithConfig, moduleObjectPaths, spliceForeignObjects)
-import Aihc.Cli.ModuleProvider (moduleNameDirectory, readTypeArtifactFile)
+import Aihc.Cli.ModuleProvider (moduleNameDirectory, readPrivateTypeArtifactFile, readTypeArtifactFile)
 import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), SpliceOptions (..), ThSandboxing (..), defaultPlanOptions)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest)
 import Aihc.Cli.Progress (quietProgress)
@@ -75,6 +75,7 @@ import Aihc.Hackage.Package (PackageName, Version, mkPackageName, versionFromLis
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.Resolve (OperatorFixity)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
+import Aihc.Tc (MergeCheck (..), mergeTcInterfaces)
 import Aihc.Th.Convert (typeResultFromTree)
 import Aihc.Th.Reify (exportedFixity)
 import Aihc.Th.Request (RequestName (..), requestName)
@@ -744,7 +745,15 @@ newReifier packages = do
           Nothing -> do
             let path = directory </> moduleNameDirectory home </> "type.cbor"
             exists <- doesFileExist path
-            artifact <- if exists then Just <$> readTypeArtifactFile path else pure Nothing
+            -- A splice can reify a private value, so the reifier also reads
+            -- the private facts.
+            artifact <-
+              if exists
+                then do
+                  public <- typeArtifactInterface <$> readTypeArtifactFile path
+                  private <- typeArtifactInterface <$> readPrivateTypeArtifactFile directory home
+                  pure (Just (mergeTcInterfaces TrustMergedFacts [public, private]))
+                else pure Nothing
             atomicModifyIORef' artifacts (\known -> (Map.insert (directory, home) artifact known, ()))
             pure artifact
   pure $ \answer global ->
@@ -754,7 +763,7 @@ newReifier packages = do
         artifact <- artifactOf directory (globalNameModule global)
         pure $ case artifact of
           Nothing -> Left ("The package " <> packageIdText (globalNamePackage global) <> " has no type facts of the module " <> globalNameModule global <> ".")
-          Just found -> answer (typeArtifactInterface found) global
+          Just found -> answer found global
 
 -- | Give the fixity of a name from the resolve artifact of its module.
 -- The reader reads each artifact one time.

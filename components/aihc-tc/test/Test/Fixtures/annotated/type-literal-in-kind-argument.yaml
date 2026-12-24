@@ -1,0 +1,14 @@
+extensions:
+- DataKinds
+- KindSignatures
+- PolyKinds
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, PolyKinds #-}
+  module Test where
+  data Proxy (a :: k) = Proxy
+  data N (a :: Proxy 3) = N
+  n :: N ('Proxy :: Proxy 3)
+  n = N
+status: pass
+reason: two equal type literals in a kind unify

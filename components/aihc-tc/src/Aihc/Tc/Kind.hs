@@ -1804,6 +1804,8 @@ unifyZonkedKindsAt sp expected' actual' =
     (kind, TcMetaTv unique) -> bindToKind unique kind
     (TcTyVar left, TcTyVar right)
       | left == right -> pure ()
+    (TcTyLit left, TcTyLit right)
+      | left == right -> pure ()
     (TcTyVar {}, _) -> refineOr (if isConcreteRuntimeRep actual' then pure () else differentForms)
     (_, TcTyVar {}) -> refineOr (if isConcreteRuntimeRep expected' then pure () else differentForms)
     -- The kind arguments unify when both sides have them. A bare

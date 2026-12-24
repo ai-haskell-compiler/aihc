@@ -26,8 +26,11 @@
 #define AIHC_NURSERY_BLOCK_BYTES (UINT64_C(32) << 10)
 #define AIHC_GEN1_COLLECTIONS UINT64_C(1)
 /* The upper limit of the gen1 of a capability in a program with several
-   capabilities. See aihc_choose_generation. */
-#define AIHC_GEN1_MAXIMUM_BYTES (UINT64_C(128) << 20)
+   capabilities. The default is no limit, because a limit moves objects that
+   die soon into gen2. A limit below the live local data also makes the state
+   of the thread global. Then almost all later data becomes global. The
+   collector fuzz driver sets a small limit. See aihc_choose_generation. */
+#define AIHC_GEN1_MAXIMUM_BYTES UINT64_MAX
 #ifndef AIHC_GEN2_MINIMUM_BYTES
 #define AIHC_GEN2_MINIMUM_BYTES (UINT64_C(8) << 20)
 #endif
@@ -530,6 +533,23 @@ struct AihcCapability {
   uint64_t stm_read_capacity;
   uint64_t stm_reads_unknown;
   AihcValue **stm_reads;
+  /* The live weak objects of the local heap. A weak object is on the first
+     list when the object, its key, or a field is in the nursery, and on the
+     second list when all of them are in gen1 or older. The lists are not
+     roots. See "Weak pointers" in aihc_gc.c. */
+  AihcWeak *weak_young[2];
+  /* Not zero when a weak object of the second list got a finalizer in the
+     nursery. The next collection of the nursery then reads that list. */
+  uint64_t weak_gen1_changed;
+  /* The dead weak objects whose finalizers did not run yet. The array is
+     outside the heap, and its elements are roots. Only this capability and
+     a collection with a stop use it. */
+  AihcWeak **weak_queue;
+  uint64_t weak_queue_count;
+  uint64_t weak_queue_capacity;
+  /* The number of the finalizer thread, or zero. The thread takes the
+     objects of the queue of this capability, so it stays here. */
+  uint64_t weak_thread;
 };
 
 /* The reason that starts a collection. The statistics report a count for
@@ -588,26 +608,16 @@ struct AihcMachine {
   uint8_t program_started;
   AihcStableName *stable_names;
   uint64_t next_stable_name;
-  /* The weak objects. A weak object is on the old list when the object,
-     its key, and its fields are in gen2 or static. Only the gen2 cycle
-     reads that list. Each other weak object is on the young list, and each
-     collection with a stop reads that list. The lists are not roots. See
-     "Weak pointers" in aihc_gc.c. */
-  AihcWeak *weak_young;
+  /* The weak objects that are in gen2 or static, with a key and fields that
+     are in gen2 or static. Only the gen2 cycle and a full collection read
+     the list. The object lock guards it. The list is not a root. The other
+     weak objects are on the lists of a capability. See "Weak pointers" in
+     aihc_gc.c. */
   AihcWeak *weak_old;
-  /* The dead weak objects whose finalizers did not run yet. The array is
-     outside the heap, and its elements are roots. The object lock guards
-     it. */
-  AihcWeak **weak_queue;
   /* The action of a finalizer thread, or null before the first
      aihc_weak_set_dispatch. It is a root. The pointers are in pairs, so a
      32-bit target adds no padding. */
   AihcValue *weak_dispatch;
-  uint64_t weak_queue_count;
-  uint64_t weak_queue_capacity;
-  /* Not zero while a finalizer thread runs or waits to run. The object
-     lock guards it. */
-  uint64_t weak_batch_running;
   /* The number of the next new thread. The counter starts at one, it gives the
      main thread the number one, and it does not give a number again. */
   uint64_t next_thread_id;
@@ -821,8 +831,8 @@ void aihc_lir_take_resume(AihcCapability *capability, AihcResume *resume,
 /* Info tables have at least four-byte alignment on every target.
    These bits belong to the thunk header, not to references to the thunk.
    Bit zero alone marks a claimed or evaluated thunk: field zero names its
-   owner or its value. Both bits mark a claim between its two stores. Bit one
-   of a frame marks a frame that a pause processed. */
+   owner or its value. Both bits mark a claim or an update between its two
+   stores. Bit one of a frame marks a frame that a pause processed. */
 #define AIHC_HEADER_EVALUATING UINT64_C(1)
 #define AIHC_HEADER_CLAIMING UINT64_C(2)
 #define AIHC_FRAME_PROCESSED UINT64_C(2)
@@ -1145,9 +1155,10 @@ AihcValue *aihc_mutvar_new(AihcCapability *capability, AihcSlot initial);
    Consume at most four reserved slots without collection. */
 void *aihc_stable_name_make(AihcCapability *capability, AihcValue *value);
 /* The runtime calls of weak pointers. See "Weak pointers" in aihc_gc.c.
-   aihc_weak_new gives null when the machine has several capabilities and
-   an argument is young: the caller collects and calls again. Consume at
-   most AIHC_WEAK_WORDS reserved slots without collection. */
+   aihc_weak_new gives null when the machine has several capabilities, the
+   key is not a young mutable object, and an argument is young: the caller
+   collects and calls again. Consume at most AIHC_WEAK_WORDS reserved slots
+   without collection. */
 void *aihc_weak_new(AihcCapability *capability, void *key, void *value,
                     void *finalizer, void *foreign_finalizers,
                     uint64_t has_finalizer);

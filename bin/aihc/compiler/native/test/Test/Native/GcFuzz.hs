@@ -39,6 +39,7 @@ import Data.Bits (shiftL, (.|.))
 import Data.Char (isSpace)
 import Data.Either (fromRight)
 import Data.Functor ((<&>))
+import Data.List (partition)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
@@ -93,6 +94,9 @@ tests =
           testCase "grows the nursery after a local collection beside a young large array" (checkScript getDriver localGrowthScript),
           testCase "updates a gen2 referrer of a bridge survivor in a later local collection" (checkScript getDriver bridgeSurvivorScript),
           testCase "promotes what an old object of a full gen1 names" (checkScript getDriver oldPromotionScript),
+          testCase "promotes the gen1 value of a weak object when its new key escapes" (checkScript getDriver escapedKeyScript),
+          testCase "keeps the MVar of a blocked thread in its local heap with its weak object" (checkScript getDriver waitedKeyScript),
+          testCase "names the original of an exception that a raise promoted by a copy" (checkScript getDriver raisedOriginalScript),
           testCase "keeps what a frame names when a pop passes the frame in a cycle" (checkScript getDriver passedFrameScript),
           testCase "promotes gen1 at a bridge collection with several capabilities" (checkScript getDriver bridgeGen1Script),
           testCase "copies a young thunk into the value of a global thunk without a collection" (checkScript getDriver globalUpdateScript),
@@ -338,6 +342,71 @@ bridgeSurvivorScript =
     CGen2Limit 0,
     CFill 0,
     CReserve 1
+  ]
+
+-- | A local collection moves object 2 into gen1. Then object 2 becomes the
+-- value of a local weak object with the new key 3. A store into a global
+-- moves the key into gen2, and the weak object goes with it. Thus the escape
+-- collection must copy gen1 too, although the key does not name object 2.
+escapedKeyScript :: [Command]
+escapedKeyScript =
+  [ CMachine 1 1 512 0,
+    CCapabilities 2,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 1,
+    CNew 2 KNode [] Nothing,
+    CRoot 0 (VHeap 2),
+    CFill 0,
+    CReserve (3 + 7),
+    CArray 3 1 Nothing,
+    CLiveWeak 3 2 2,
+    CPromote 3 0,
+    CCollect
+  ]
+
+-- | The first thread waits on the young MVar 4, which is the key of a local
+-- weak object. The thread record is in gen2. A local collection must keep
+-- the MVar local: a scan of the record moved it into gen2 without its weak
+-- object.
+waitedKeyScript :: [Command]
+waitedKeyScript =
+  [ CMachine 0 1 512 0,
+    CCapabilities 2,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 32,
+    CNew 2 KClosure [] Nothing,
+    CMVar 4,
+    CLiveWeak 4 2 2,
+    CRoot 0 (VHeap 2),
+    CFork 5 2 (VHeap 2),
+    CTake 4,
+    CFill 0,
+    CReserve 1
+  ]
+
+-- | The static thunk moves the claimed thunk 2 into gen2. The raise updates
+-- thunk 2 and promotes the exception 3 by a copy. The original of the
+-- exception does not change, so the driver can still name it. Its stable
+-- name must be the name of the copy.
+raisedOriginalScript :: [Command]
+raisedOriginalScript =
+  [ CMachine 0 1 512 0,
+    CCapabilities 2,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CPush 2 (FSCatch Nothing (VStatic 0)),
+    CReserve 32,
+    CNew 2 KThunk [] Nothing,
+    CPush 3 (FSUpdate 2),
+    CSUpdate 1 (VHeap 2),
+    CReserve 32,
+    CNew 3 KNode [] Nothing,
+    CRoot 0 (VHeap 3),
+    CRaise (VHeap 3),
+    CStable (VHeap 3),
+    CCollect
   ]
 
 -- | Object 2 is in gen1 before the last collection, and objects 3 and 4 are
@@ -782,6 +851,8 @@ prop_collect getDriver = withTests 500 . property $ do
           classify (fromString "tagged reference") (has (any isTagged . commandValues))
           classify (fromString "decoy word") (has (\case CSet _ _ (VDecoy _) -> True; _ -> False))
           classify (fromString "stable name") (has (\case CStable _ -> True; _ -> False))
+          classify (fromString "weak object") (has (\case CWeak {} -> True; _ -> False))
+          classify (fromString "live weak object") (has (\case CLiveWeak {} -> True; _ -> False))
           unless (null problems) $ do
             annotate ("driver output:\n" <> unlines output)
             annotate (unlines problems)
@@ -902,6 +973,10 @@ data Model = Model
     mRoots :: [Value],
     -- | Weak referents of names retained by the driver, newest first.
     mStable :: [Value],
+    -- | The key, the value, and the finalizer of each weak object that the
+    -- script did not finalize. The driver does not run finalizers, so the
+    -- finalizer of a dead weak object stays on the queue.
+    mWeaks :: [(Id, Id, Id)],
     mRunning :: Id,
     mQueue :: [Id],
     -- | The waiters of each contended thunk, in wake order.
@@ -991,6 +1066,7 @@ emptyModel =
       mGlobals = [],
       mRoots = [],
       mStable = [],
+      mWeaks = [],
       mRunning = initialThread,
       mQueue = [],
       mBlackholes = Map.empty,
@@ -1027,10 +1103,11 @@ threadWords = 17
 
 -- | The words of an MVar waiter, a blackhole waiter with the queue that the
 -- first waiter of a thunk makes, and a stable name.
-mvarWaiterWords, blackholeWaiterWords, stableNameWords :: Int
+mvarWaiterWords, blackholeWaiterWords, stableNameWords, weakWords :: Int
 mvarWaiterWords = 6
 blackholeWaiterWords = 11
 stableNameWords = 4
+weakWords = 7
 
 -- | The words of frames one stack chunk holds. A chunk after the first one
 -- of a stack starts with the forward frame of two words that
@@ -1150,6 +1227,13 @@ escapeStoreWith copyThunks global value model = case untagValue value of
 isGlobal :: Model -> Id -> Bool
 isGlobal model identity = Map.findWithDefault 0 identity (mAges model) >= 2
 
+-- | Whether a heap object is an array or an MVar.
+isMutable :: Model -> Id -> Bool
+isMutable model identity = case Map.lookup identity (mHeap model) of
+  Just Array {} -> True
+  Just MVar {} -> True
+  _ -> False
+
 -- | Follow heap indirections to the value they name. A reference through
 -- an indirection takes the pointer tag of the target field, so the tag of
 -- the reference to the indirection goes.
@@ -1204,6 +1288,11 @@ data Command
   | CGlobal Int Value
   | CRoot Int Value
   | CStable Value
+  | -- | Make a weak object with a key, a value, and a finalizer, and finalize
+    -- it.
+    CWeak Id Id Id
+  | -- | Make a weak object with a mutable key, a value, and a finalizer.
+    CLiveWeak Id Id Id
   | -- | Promote an object and store the result in a global.
     CPromote Id Int
   | CPush Fid FrameSpec
@@ -1262,6 +1351,8 @@ renderCommand command = unwords $ case command of
   CGlobal index value -> ["global", show index, renderValue value]
   CRoot index value -> ["root", show index, renderValue value]
   CStable value -> ["stable", renderValue value]
+  CLiveWeak key value finalizer -> "liveweak" : map (renderValue . VHeap) [key, value, finalizer]
+  CWeak key value finalizer -> "weak" : map (renderValue . VHeap) [key, value, finalizer]
   CPromote identity index -> ["promote", renderValue (VHeap identity), show index]
   CPush fid spec -> ["push", show fid] <> renderSpec spec
   CEnter fid value -> ["enter", show fid] <> maybe [] (pure . renderValue) value
@@ -1340,7 +1431,15 @@ applyCommand command model = case command of
   -- The runtime gives one name to an object, and it looks the object up
   -- through the indirections of the names it holds.
   -- With several capabilities, the name of a young object runs the
-  -- collection of an escape first.
+  -- collection of an escape first. The original of a promotion by a copy
+  -- is young until the next collection of its generation, and the model
+  -- does not know which of the two objects the driver names.
+  CStable value
+    | mCapabilities model > 1,
+      VHeap identity <- untagValue value,
+      Set.member identity (mPromoted model) ->
+        let after = applyCommand command model {mCapabilities = 1, mEscapeMayCollect = True}
+         in after {mCapabilities = mCapabilities model}
   CStable value
     | mCapabilities model > 1,
       VHeap identity <- untagValue value,
@@ -1350,6 +1449,16 @@ applyCommand command model = case command of
   CStable value
     | resolve model value `elem` map (resolve model) (mStable model) -> model
     | otherwise -> model {mStable = value : mStable model}
+  -- With several capabilities, the weak object of a young mutable key is
+  -- local. Each other weak object with a young field runs the collection of
+  -- an escape first. The object is finalized, so it keeps nothing alive.
+  CWeak key value finalizer
+    | not (isGlobal model key), isMutable model key -> model
+    | mCapabilities model > 1, not (all (isGlobal model) [key, value, finalizer]) -> model {mEscapeCollected = True}
+    | otherwise -> model
+  CLiveWeak key value finalizer ->
+    let made = applyCommand (CWeak key value finalizer) model
+     in made {mWeaks = (key, value, finalizer) : mWeaks made}
   -- A promotion that collects is a pause of the running thread. The pause
   -- claims the thunk of each update frame, and a later raise updates the
   -- claimed thunks.
@@ -1694,7 +1803,13 @@ raise thread exception = go
                 updated = escaped {mHeap = Map.insert thunk (Ind (VRaise exception)) (mHeap escaped), mBlackholes = Map.delete thunk (mBlackholes escaped)}
              in foldl' (\m waiter -> enqueue (wThread waiter) (suspend (wThread waiter) (RRaise exception (wFrame waiter)) m)) updated waiters
         | owner == thread -> model {mFailed = True}
-      Just (Object _ _ _ _ Nothing) -> model {mUnwound = Set.insert thunk (mUnwound model)}
+      -- If a collection claimed the thunk in the run, the update can promote
+      -- the exception by a copy. Then a command must not name the old object.
+      Just (Object _ _ _ _ Nothing) ->
+        let promoted = case untagValue exception of
+              VHeap identity | mCapabilities model > 1 -> maybe Set.empty pSeen (promotionWith True model identity)
+              _ -> Set.empty
+         in model {mUnwound = Set.insert thunk (mUnwound model), mPromoted = Set.union promoted (mPromoted model)}
       Just Object {} -> model
       other -> error ("abandoned thunk is " <> show other)
 
@@ -1740,12 +1855,18 @@ data Item = IHeap Id | IFrame Fid | IStatic Int | ISrt Int
 -- same way, a raise can have replaced a thunk in 'mUnwound', and then the
 -- free variables and the table of the thunk are gone.
 liveness :: Model -> Live
-liveness = livenessFrom False False []
+liveness = livenessWith CertainWeaks False False []
+
+-- | The objects that the mutator can name. A command must not name an
+-- object that only a weak object keeps, because the mutator gets such an
+-- object only through a read barrier.
+mutatorLiveness :: Model -> Live
+mutatorLiveness = livenessWith NoWeaks False False []
 
 -- | The objects that can survive: the free variables of a claimed thunk
 -- are roots too.
 possibleLiveness :: Model -> Live
-possibleLiveness = livenessFrom False True []
+possibleLiveness = livenessWith PossibleWeaks False True []
 
 -- | The objects the snapshot of a gen2 cycle reaches. The snapshot scans
 -- the top chunk of every stack, so the frames of a thread that nothing
@@ -1758,7 +1879,39 @@ possibleLiveness = livenessFrom False True []
 -- thunk names. The caller gives the values of the young objects at the
 -- snapshot, and the cycle keeps what they reach.
 snapshotLiveness :: [Value] -> Model -> Live
-snapshotLiveness = livenessFrom True True
+snapshotLiveness = livenessWith AllWeaks True True
+
+-- | What the weak objects keep.
+data Weaks
+  = NoWeaks
+  | -- | The value of a key that the roots reach, and each finalizer.
+    CertainWeaks
+  | -- | The same, but a finalizer on the queue also reaches keys. A weak
+    -- object whose key died after such a finalizer went on the queue is
+    -- still live.
+    PossibleWeaks
+  | -- | Each key, value, and finalizer. A cycle keeps the fields of the
+    -- weak objects that the young collections decide.
+    AllWeaks
+
+livenessWith :: Weaks -> Bool -> Bool -> [Value] -> Model -> Live
+livenessWith weaks stacksAreRoots claimedFields extraRoots model = case weaks of
+  NoWeaks -> from extraRoots
+  CertainWeaks -> from (finalizers <> keyed extraRoots)
+  PossibleWeaks -> from (keyed (finalizers <> extraRoots))
+  AllWeaks -> from ([VHeap identity | (key, value, _) <- mWeaks model, identity <- [key, value]] <> finalizers <> extraRoots)
+  where
+    from roots = livenessFrom stacksAreRoots claimedFields roots model
+    finalizers = [VHeap finalizer | (_, _, finalizer) <- mWeaks model]
+    -- The roots with the fields of each weak object whose key is live.
+    keyed roots
+      | null (mWeaks model) = roots
+      | otherwise = grow [] (mWeaks model)
+      where
+        grow fields waiting =
+          let live = liveHeap (from (fields <> roots))
+              (found, others) = partition (\(key, _, _) -> Set.member key live) waiting
+           in if null found then fields <> roots else grow (concat [[VHeap value, VHeap finalizer] | (_, value, finalizer) <- found] <> fields) others
 
 livenessFrom :: Bool -> Bool -> [Value] -> Model -> Live
 livenessFrom stacksAreRoots claimedFields extraRoots model = go initial (Live Set.empty Set.empty Set.empty Set.empty) Set.empty
@@ -2616,7 +2769,7 @@ poolOf model =
   -- of each update frame that no pause processed. The collector can then
   -- delete the free variables of the thunk. The generator does not know
   -- which command collects, so the pool uses the liveness after a pause.
-  let live = liveness (pause model)
+  let live = mutatorLiveness (pause model)
       stale = taintedStatics model
       usableSrts = [index | index <- Map.keys (mSrts model), Set.null (Set.intersection stale (srtClosure model index))]
       values = [identity | identity <- Set.toList (liveHeap live), isValue (mHeap model Map.! identity), not (Set.member identity (mPromoted model)), not (Set.member identity (mUnwound model))]
@@ -2727,6 +2880,8 @@ apStackWords = 6
 commandWords :: Command -> Int
 commandWords command = case command of
   CStable _ -> stableNameWords
+  CWeak {} -> weakWords
+  CLiveWeak {} -> weakWords
   CFork {} -> threadWords
   CBlock _ -> blackholeWaiterWords
   CTake _ -> mvarWaiterWords
@@ -2893,6 +3048,9 @@ genOp profile model = do
     -- A name on an object whose value another name resolves to would be
     -- the same name in the runtime, so the generator names each value once.
     unnamed = [identity | identity <- poolHeap pool, VHeap identity `notElem` map (resolve model) (mStable model), not (Set.member identity (mPromoted model))]
+    -- The driver does not know the copy of an object that a promotion copied.
+    unpromoted = [identity | identity <- poolHeap pool, not (Set.member identity (mPromoted model))]
+    mutableKeys = filter (isMutable model) unpromoted
     promotable = [identity | identity <- poolHeap pool, isJust (promotionOf model identity)]
     staticThunks = [slot | (slot, SThunk) <- zip [0 ..] (mStaticThunks model), slot `elem` poolStatics pool]
     staticNodes = [slot | slot <- [staticThunkCount .. staticRootedCount - 1], slot `elem` poolStatics pool]
@@ -2948,6 +3106,20 @@ genOp profile model = do
             pure [CRoot index value]
         ),
         (1, nonEmpty unnamed (CStable . VHeap <$> Gen.element unnamed <&> pure)),
+        ( 1,
+          nonEmpty unpromoted $ do
+            key <- Gen.element unpromoted
+            value <- Gen.element unpromoted
+            finalizer <- Gen.element unpromoted
+            pure [CWeak key value finalizer]
+        ),
+        ( 2,
+          nonEmpty mutableKeys $ do
+            key <- Gen.element mutableKeys
+            value <- Gen.element unpromoted
+            finalizer <- Gen.element unpromoted
+            pure [CLiveWeak key value finalizer]
+        ),
         ( 3,
           nonEmpty (if null (mGlobals model) then [] else promotable) $ do
             identity <- Gen.element promotable
