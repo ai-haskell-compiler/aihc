@@ -52,19 +52,22 @@ import Aihc.Parser.Syntax qualified as Surface
 import Aihc.Prim.Wiring (primTcConfig, primTcWiring)
 import Aihc.Resolve
   ( Builtins,
+    Located (..),
     ModuleExports,
     ModuleSource,
     ModuleUnit (..),
-    mkModuleSource,
-    noModuleSource,
     Package (..),
     PackageId (..),
     PreparedUnit,
+    ResolveError (..),
     ResolveFailure (..),
     ResolvedModule (..),
     ResolvedUnit,
+    SourceLocation (..),
     collectModuleExports,
     exportedLocalNames,
+    mkModuleSource,
+    noModuleSource,
     prepareUnit,
     preparedBuiltins,
     preparedOwnExports,
@@ -85,12 +88,14 @@ import Control.Monad (filterM, forM, unless, void, when)
 import Data.Bifunctor (first)
 import Data.Char (isAlpha, isAlphaNum, isSpace, toLower)
 import Data.Graph (SCC (..), stronglyConnComp)
-import Data.List (dropWhileEnd, nub, sort, sortOn)
+import Data.ByteString qualified as BS
+import Data.List (dropWhileEnd, intercalate, nub, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
 import System.Directory (doesDirectoryExist, getCurrentDirectory, listDirectory)
 import System.Environment (lookupEnv)
@@ -339,8 +344,8 @@ loadCapiWrappers options wrappers =
 -- | The desugared fixture program and the capi wrappers its modules declare.
 compileEvalCaseWithWrappers :: EvalEnvironment -> EvalCase -> Either String (Fc.Program, [CapiWrapper])
 compileEvalCaseWithWrappers env tc = do
-  (modules, expr) <- parseInputs tc
-  let packageModules = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition modu) modu mempty [] source | (modu, source) <- combineModules modules expr]
+  modules <- parseInputs tc
+  let packageModules = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition modu) modu mempty [] source | (modu, source) <- modules]
   let prepared = prepareUnit (envExports env) packageModules
       fixtureExports = preparedOwnExports prepared
   -- The fixture modules read the builtins of the core libraries, which the
@@ -362,7 +367,15 @@ compileEvalCaseWithWrappers env tc = do
       -- environment already holds aihc-prim and aihc-base.
       pure (Fc.mergePrograms (map Fc.dsProgram results), interfaceCapiWrappers localInterface)
     Left failure ->
-      Left ("resolve error: " <> show (failureErrors failure))
+      Left ("resolve error: " <> intercalate ", " (map renderResolveError (failureErrors failure)))
+
+-- | A resolve error with its lines and columns.
+renderResolveError :: Located ResolveError -> String
+renderResolveError (Located location failure) =
+  maybe "" place location <> resolveErrorMessage failure <> ": " <> T.unpack (resolveErrorName failure)
+  where
+    place (SourceLocation _ startLine startCol endLine endCol) =
+      show startLine <> ":" <> show startCol <> "-" <> show endLine <> ":" <> show endCol <> ": "
 
 evalTcConfig :: TcConfig
 evalTcConfig = primTcConfig primPackageId
@@ -412,15 +425,26 @@ evalBuiltinScope :: PreparedUnit -> Builtins
 evalBuiltinScope =
   preparedBuiltins unnamedPackage ["Control.Arrow", "Control.Monad", "Data.Either", "GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.Enum", "GHC.Prim.MonadFail", "GHC.Prim.MonadFix", "GHC.Prim.String", "GHC.Real", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types", "Control.Exception.Base"]
 
-parseInputs :: EvalCase -> Either String ([(Module, ModuleSource)], (Expr, ModuleSource))
+-- | The modules of a fixture. The last module also has the expression. The
+-- source of that module is its text with the text of the expression after
+-- it, thus each span has a location.
+parseInputs :: EvalCase -> Either String [(Module, ModuleSource)]
 parseInputs tc = do
   modules <- mapM (parseOneModuleWithExtensions (evalCaseExtensions tc)) (evalCaseModules tc)
-  expr <- parseOneExpr (evalCaseExpression tc)
-  pure (modules, expr)
+  _ <- parseOneExpr (evalCaseExpression tc)
+  -- The empty lines give each token of the expression its offset in the
+  -- text of the module. They do not change a column.
+  expr <- parseOneExpr (T.replicate (BS.length (TE.encodeUtf8 textBefore)) "\n" <> evalCaseExpression tc)
+  pure (combineModules modules (expr, mkModuleSource (config moduleName) (textBefore <> evalCaseExpression tc)))
   where
+    expressionName = evalCasePath tc <> ":expression"
+    (moduleName, textBefore) =
+      case reverse (evalCaseModules tc) of
+        [] -> (expressionName, "")
+        input : _ -> (T.unpack (T.takeWhile (/= '\n') input), input <> "\n{-# LINE 1 " <> T.pack (show expressionName) <> " #-}\n")
     parseOneExpr input =
-      case parseExpr (config (evalCasePath tc <> ":expression")) input of
-        ParseOk expr -> Right (expr, mkModuleSource (config (evalCasePath tc <> ":expression")) input)
+      case parseExpr (config expressionName) input of
+        ParseOk expr -> Right expr
         ParseErr err -> Left ("parse expression error: " <> show err)
     config source =
       defaultConfig
@@ -445,18 +469,18 @@ parseOneModule sourceName extensions input =
         else Left ("parse module error: " <> show errs)
 
 combineModules :: [(Module, ModuleSource)] -> (Expr, ModuleSource) -> [(Module, ModuleSource)]
-combineModules modules (expr, exprSource) =
+combineModules modules (expr, source) =
   case modules of
-    [] -> [(emptyEvalModule expr, exprSource)]
+    [] -> [(emptyEvalModule expr, source)]
     _ ->
       let depModules = init modules
-          (evalModule, moduleSource) = last modules
+          (evalModule, _) = last modules
        in depModules
             <> [ ( evalModule
                      { moduleImports = primitiveImports evalModule <> moduleImports evalModule,
                        moduleDecls = moduleDecls evalModule <> [evalDecl expr]
                      },
-                   moduleSource
+                   source
                  )
                ]
   where

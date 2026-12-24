@@ -8,7 +8,7 @@ import Aihc.Parser (ParserConfig (..), defaultConfig)
 import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
-import Aihc.Resolve (noModuleSource)
+import Aihc.Resolve (mkModuleSource)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType, nameOccurrence)
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, typeResultFromTree)
 import Aihc.Th.Flatten (FlatScope (..), flattenModule)
@@ -973,9 +973,12 @@ spliceSource =
 
 parseSpliceSource :: IO Module
 parseSpliceSource = do
-  let (errors, modu) = parseModule defaultConfig {parserExtensions = [TemplateHaskell]} spliceSource
+  let (errors, modu) = parseModule spliceParserConfig spliceSource
   assertEqual "parse errors" [] errors
   pure modu
+
+spliceParserConfig :: ParserConfig
+spliceParserConfig = defaultConfig {parserExtensions = [TemplateHaskell]}
 
 -- | The text of a syntax tree with one space between its words. The
 -- layout of the pretty-printer is not the subject of these tests.
@@ -1042,7 +1045,7 @@ demoRequest modu =
       spliceRequestOwnResults = [],
       spliceRequestSourceFile = "Main.hs",
       spliceRequestSpans = [],
-      spliceRequestSource = noModuleSource,
+      spliceRequestSource = mkModuleSource spliceParserConfig spliceSource,
       spliceRequestNative = False,
       spliceRequestStagedPackages = Map.empty,
       spliceRequestOnce = \_ action -> action,
