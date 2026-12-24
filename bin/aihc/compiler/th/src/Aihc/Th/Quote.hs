@@ -1037,7 +1037,7 @@ isQuoteBinder entity = Map.member entity . quoteEntities
 localBinders :: (RWalk.Walkable syntax) => syntax -> QuoteBinders
 localBinders syntax = mempty {quoteEntities = Map.fromSet (`Set.member` newNames) binders}
   where
-    binders = Set.fromList (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkUnqualifiedName = visit}) syntax)
+    binders = Set.fromList (RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkUnqualifiedName = visit})) syntax)
     newNames = Set.fromList (map fst (newNameBinders syntax))
     visit children binder =
       case R.resolvedBinderEntity binder of
@@ -1050,7 +1050,7 @@ localBinders syntax = mempty {quoteEntities = Map.fromSet (`Set.member` newNames
 newNameBinders :: (RWalk.Walkable syntax) => syntax -> [(Entity, Text)]
 newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables syntax) <> filter ((`elem` typeNames) . snd) constructors
   where
-    constructors = RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkDataConDecl = visitConstructor}) syntax
+    constructors = RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkDataConDecl = visitConstructor})) syntax
     visitConstructor children dataCon = RWalk.collected (concatMap variable (constructorBinders dataCon)) *> children dataCon
     constructorBinders dataCon =
       case dataCon of
@@ -1059,7 +1059,7 @@ newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables 
         R.RecordCon _ _ name _ -> [name]
         R.GadtCon _ _ names _ -> names
         _ -> []
-    typeNames = RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkDecl = visitTypeDecl}) syntax
+    typeNames = RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkDecl = visitTypeDecl})) syntax
     visitTypeDecl children decl = RWalk.collected (typeName decl) *> children decl
     typeName decl =
       case decl of
@@ -1069,7 +1069,7 @@ newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables 
         R.DeclClass classDecl -> [headText (R.classDeclHead classDecl)]
         _ -> []
     headText = R.unqualifiedNameText . R.binderHeadName
-    kept = Set.fromList (map fst (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkDecl = visitDecl, RWalk.walkClassDeclItem = visitClassItem, RWalk.walkInstanceDeclItem = visitInstanceItem}) syntax))
+    kept = Set.fromList (map fst (RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkDecl = visitDecl, RWalk.walkClassDeclItem = visitClassItem, RWalk.walkInstanceDeclItem = visitInstanceItem})) syntax))
     visitDecl children decl =
       case decl of
         R.DeclValue valueDecl -> keptVariables valueDecl *> children decl
@@ -1089,7 +1089,7 @@ newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables 
         R.PatternBind _ pattern' _ -> RWalk.collected (patternVariables pattern')
         _ -> pure ()
     patternVariables :: (RWalk.Walkable tree) => tree -> [(Entity, Text)]
-    patternVariables = RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkPattern = visitPattern, RWalk.walkExpr = visitExpr})
+    patternVariables = RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkPattern = visitPattern, RWalk.walkExpr = visitExpr}))
     -- As in GHC, a variable of a pattern quote keeps its name with no
     -- module.
     visitExpr children expr =
@@ -1105,6 +1105,32 @@ newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables 
       case R.resolvedBinderEntity binder of
         Just entity@(EntityLocal _) -> [(entity, R.unqualifiedNameText binder)]
         _ -> []
+
+-- | Do not go into the splices of a quote. The body of a splice is code of
+-- the level outside the quote. Thus, a binder in the body is not a binder of
+-- the quote: a nested quote that uses it gets its value with @lift@. A
+-- nested quote in the body finds its own binders.
+quoteLevel :: (Applicative f) => RWalk.Walk f -> RWalk.Walk f
+quoteLevel visitor =
+  visitor
+    { RWalk.walkExpr = \children expr ->
+        case expr of
+          R.ETHSplice _ -> pure expr
+          R.ETHTypedSplice _ -> pure expr
+          _ -> RWalk.walkExpr visitor children expr,
+      RWalk.walkPattern = \children pattern' ->
+        case pattern' of
+          R.PSplice _ -> pure pattern'
+          _ -> RWalk.walkPattern visitor children pattern',
+      RWalk.walkType = \children ty ->
+        case ty of
+          R.TSplice _ -> pure ty
+          _ -> RWalk.walkType visitor children ty,
+      RWalk.walkDecl = \children decl ->
+        case decl of
+          R.DeclSplice _ -> pure decl
+          _ -> RWalk.walkDecl visitor children decl
+    }
 
 -- | The variable of the new expression that has the name from @newName@
 -- of a binder.
