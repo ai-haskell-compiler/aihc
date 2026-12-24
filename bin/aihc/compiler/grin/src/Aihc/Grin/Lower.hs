@@ -22,7 +22,7 @@ import Aihc.Grin.Tidy (tidyGrinProgram)
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Types (Unique (..))
 import Control.Applicative ((<|>))
-import Control.Monad (forM, forM_, mfilter, unless, when, zipWithM)
+import Control.Monad (foldM, forM, forM_, mfilter, unless, when, zipWithM)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, mapStateT, modify', put, runStateT)
 import Data.List qualified as List
@@ -336,8 +336,10 @@ lowerTypeDecl env declaration = do
 --
 -- A constructor application with a strict field is such a value only when
 -- the operand of the field is one. Thus the set grows until no more
--- declaration joins it. Each check runs the classification of 'lazyNode'
--- and then puts the state back, so it emits no code.
+-- declaration joins it. A declaration joins immediately, so one round is
+-- sufficient for a chain of constants that has each constant after its
+-- operands. Each check runs the classification of 'lazyNode' and then puts
+-- the state back, so it emits no code.
 valueGlobalNames :: LowerEnv -> [Fc.ValDecl] -> LowerM (Set Fc.Name)
 valueGlobalNames env declarations = grow functions [declaration | declaration <- declarations, not (isFunction declaration)]
   where
@@ -345,14 +347,15 @@ valueGlobalNames env declarations = grow functions [declaration | declaration <-
     functions = Set.fromList [Fc.valName declaration | declaration <- declarations, isFunction declaration]
     grow known pending = do
       saved <- get
-      put saved {lowerValueGlobalNames = known}
-      results <- mapM (lazyNodeIsValue env . Fc.valBody) pending
+      let check (current, rest) declaration = do
+            put saved {lowerValueGlobalNames = current}
+            isValue <- lazyNodeIsValue env (Fc.valBody declaration)
+            pure (if isValue then (Set.insert (Fc.valName declaration) current, rest) else (current, declaration : rest))
+      (known', rest) <- foldM check (known, []) pending
       put saved
-      let found = [Fc.valName declaration | (declaration, True) <- zip pending results]
-          rest = [declaration | (declaration, False) <- zip pending results]
-      if null found
+      if Set.size known' == Set.size known
         then pure known
-        else grow (foldr Set.insert known found) rest
+        else grow known' (reverse rest)
 
 -- | Whether 'lazyNode' gives a node in weak-head normal form for an
 -- expression.

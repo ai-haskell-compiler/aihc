@@ -66,7 +66,7 @@ liftDecl env declaration =
         walkRoot expression =
           case expression of
             ExCast inner coercion -> (`ExCast` coercion) <$> walkRoot inner
-            _ -> traverseChildren (fmap walkedExpr . liftExpr env (valName value)) expression
+            _ -> traverseChildren (\part -> liftExpr env (valName value) part >>= settle (valName value)) expression
     _ -> pure declaration
 
 -- | An expression after the walk, with two facts for the expression around
@@ -80,14 +80,20 @@ data Walked = Walked
     -- | Whether each strict field of the constructor application, and of
     -- each constructor application in its fields, gets a static value. See
     -- 'constantType'.
-    walkedStatic :: Bool
+    walkedStatic :: Bool,
+    -- | The type of a constant that the pass did not lift yet, because it
+    -- is no static object. A constant around it holds it, and then the two
+    -- are one thunk. See 'settle'.
+    walkedPending :: Maybe Type
   }
 
 -- | Lift the constructor applications in an expression.
 --
 -- The pass lifts the applications in the fields first. A static object
 -- holds only names and literals, so a field with an application would make
--- the constant a thunk.
+-- the constant a thunk. A field with a call makes each constant around it a
+-- thunk. A lift of its parts would only give more thunks, so the outermost
+-- constant keeps them.
 liftExpr :: TypeEnv -> Name -> Expr -> State LiftState Walked
 liftExpr env owner expression =
   case collectSpine expression of
@@ -97,33 +103,60 @@ liftExpr env owner expression =
           let walkedArguments = fmap walkedExpr <$> walked
               closed = isTop constructor && all (either (all isTop . typeReferences) walkedClosed) walked
               static = strictFieldsStatic env constructor (rights arguments) && all walkedStatic (rights walked)
+              rebuild = foldl' applyArgument (ExVar constructor)
           case guard (closed && static) *> constantType env constructor arguments of
-            Nothing -> pure (Walked (foldl' applyArgument (ExVar constructor) walkedArguments) closed static)
-            Just ty -> do
-              name <- liftConstant owner ty (foldl' applyArgument (ExVar constructor) walkedArguments)
-              pure (Walked (ExVar name) True True)
+            Nothing -> do
+              settled <- mapM (traverse (settle owner)) walked
+              pure (Walked (rebuild settled) closed static Nothing)
+            Just ty
+              | all (isOperand . walkedExpr) (rights walked) -> do
+                  constant <- liftConstant owner ty (rebuild walkedArguments)
+                  pure (Walked constant True True Nothing)
+              | otherwise -> pure (Walked (rebuild walkedArguments) True True (Just ty))
     _ -> do
       (All closedParts, walked) <- getCompose (traverseChildren walkPart expression)
-      pure (Walked walked (closedParts && all isTop ownReferences) True)
+      pure (Walked walked (closedParts && all isTop ownReferences) True Nothing)
   where
     applyArgument function = either (ExTyApp function) (ExApp function)
-    walkPart part = Compose ((\walked -> (All (walkedClosed walked), walkedExpr walked)) <$> liftExpr env owner part)
+    walkPart part = Compose $ do
+      walked <- liftExpr env owner part
+      settled <- settle owner walked
+      pure (All (walkedClosed walked), settled)
     -- The references of the expression without its parts. The owner is a
     -- top-level name.
     ownReferences = exprReferences (runIdentity (traverseChildren (const (Identity (ExVar owner))) expression))
 
+-- | Whether a field of a static object can hold the expression: a name or a
+-- literal.
+isOperand :: Expr -> Bool
+isOperand expression =
+  case expression of
+    ExVar {} -> True
+    ExLit {} -> True
+    ExCoercion {} -> True
+    ExTyApp body _ -> isOperand body
+    ExCast body _ -> isOperand body
+    _ -> False
+
+-- | Lift a constant that no other constant holds.
+settle :: Name -> Walked -> State LiftState Expr
+settle owner walked =
+  case walkedPending walked of
+    Just ty -> liftConstant owner ty (walkedExpr walked)
+    Nothing -> pure (walkedExpr walked)
+
 -- | The name of the constant for a closed constructor application.
-liftConstant :: Name -> Type -> Expr -> State LiftState Name
+liftConstant :: Name -> Type -> Expr -> State LiftState Expr
 liftConstant owner ty constant = do
   state <- get
   modify' (\current -> current {liftSites = liftSites current + 1})
   case Map.lookup constant (liftKnown state) of
-    Just name -> pure name
+    Just name -> pure (ExVar name)
     Nothing -> do
       name <- freshConstant (constantBaseName (liftHome state) owner constant)
       let declaration = DeclVal (ValDecl Private name ty constant (InlineNever NeverActive))
       modify' (\current -> current {liftKnown = Map.insert constant name (liftKnown current), liftDecls = declaration : liftDecls current})
-      pure name
+      pure (ExVar name)
 
 traverseChildren :: (Applicative f) => (Expr -> f Expr) -> Expr -> f Expr
 traverseChildren walk expression =
