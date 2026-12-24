@@ -57,25 +57,25 @@ runCommand session host command source =
     CommandFc ->
       case parseUserExpression source of
         Left problems -> pure (result [] problems)
-        Right (modu, expressionExtensions) ->
-          withSplices userPackage modu expressionExtensions [] $ \expandedModule ->
-            case desugarExpression session expandedModule expressionExtensions of
+        Right (modu, expressionSource, expressionExtensions) ->
+          withSplices userPackage modu expressionSource expressionExtensions [] $ \expandedModule ->
+            case desugarExpression session expandedModule expressionSource expressionExtensions of
               Left problems -> result [] problems
               Right body -> result [("fc", JString body)] []
     CommandCompile
       | not (null parseProblems) -> pure (result [] parseProblems)
-      | otherwise -> expanded (Package "exe" (PackageId "exe")) [] $ \modu -> compileProgram session modu extensions
+      | otherwise -> expanded (Package "exe" (PackageId "exe")) [] $ \modu -> compileProgram session modu moduleSource extensions
     CommandNames
       | not (null parseProblems) -> pure (result [("names", JArray [])] parseProblems)
       | otherwise -> expanded userPackage [("names", JArray [])] $ \modu ->
-          let outcome = resolveUserModule session modu extensions
+          let outcome = resolveUserModule session modu moduleSource extensions
               problems = either (map resolveProblem . failureErrors) (const []) outcome
-              names = concatMap (occurrences . resolvedModuleSyntax) (either failureModules resolvedModules outcome)
+              names = concatMap (\resolved -> occurrences (resolvedModuleSource resolved) (resolvedModuleSyntax resolved)) (either failureModules resolvedModules outcome)
            in result [("names", JArray (map occurrenceJson names))] problems
     CommandTypes
       | not (null parseProblems) -> pure (result noSignatures parseProblems)
       | otherwise -> expanded userPackage noSignatures $ \modu ->
-          case resolveUserModule session modu extensions of
+          case resolveUserModule session modu moduleSource extensions of
             Left failure -> result noSignatures (map resolveProblem (failureErrors failure))
             Right resolved ->
               let (problems, checked) = typecheckUserModule session resolved
@@ -86,13 +86,13 @@ runCommand session host command source =
                     ]
                     problems
   where
-    (parseProblems, parsed, extensions) = parseUserModule source
+    (parseProblems, parsed, moduleSource, extensions) = parseUserModule source
     noSignatures = [("source", JString source), ("signatures", JArray [])]
     -- Run the splices, then the command. A problem of a splice gives the
     -- empty fields of the command.
-    expanded package = withSplices package parsed extensions
-    withSplices package modu exts empty continue = do
-      outcome <- expandUserSplices session host package (withQuoteImports modu) exts
+    expanded package = withSplices package parsed moduleSource extensions
+    withSplices package modu spans exts empty continue = do
+      outcome <- expandUserSplices session host package (withQuoteImports modu) spans exts
       pure $ case outcome of
         Left problems -> result empty problems
         Right expandedModule -> continue expandedModule

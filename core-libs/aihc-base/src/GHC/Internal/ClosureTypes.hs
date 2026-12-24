@@ -8,9 +8,9 @@ module GHC.Internal.ClosureTypes
   )
 where
 
-import GHC.Generics (Generic)
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Enum (Enum (..))
+import GHC.Internal.Generics (Generic)
 import GHC.Internal.Show (Show (..))
 
 -- | One constructor for each kind of GHC heap object, in the order of the

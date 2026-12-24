@@ -31,7 +31,7 @@ import Aihc.Parser.Syntax
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
 import Aihc.Prim.Wiring (primTcConfig, primTcWiring)
-import Aihc.Resolve (Builtins, ModuleExports, Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModules)
+import Aihc.Resolve (Builtins, ModuleExports, ModuleSource, Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), mkModuleSource, modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModules)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
   ( MergeCheck (..),
@@ -155,7 +155,7 @@ buildFcPrograms extensions sources = do
             [] -> Right fixturePrograms
             errors -> Left (unlines ["System FC lint error: " <> show errorValue | errorValue <- errors])
 
-parseFixtureModule :: [Extension] -> Text -> Either String Module
+parseFixtureModule :: [Extension] -> Text -> Either String (Module, ModuleSource)
 parseFixtureModule extensions input =
   parseModuleText (T.unpack (T.takeWhile (/= '\n') input)) extensions input
 
@@ -276,8 +276,8 @@ preparePrimitiveSupport sources = do
 
 -- | A fixture module as the pipeline takes it: a fixture has no cabal file,
 -- so its own pragmas decide its extensions.
-withPragmaExtensions :: Module -> (Module, [Extension])
-withPragmaExtensions modu = (modu, fixtureExtensions fixtureLanguageEdition modu)
+withPragmaExtensions :: (Module, ModuleSource) -> (Module, ModuleSource, [Extension])
+withPragmaExtensions (modu, source) = (modu, source, fixtureExtensions fixtureLanguageEdition modu)
 
 -- | Fixtures have no cabal file. They compile under one language edition,
 -- with whatever their own pragmas add to it.
@@ -307,11 +307,11 @@ desugarConfig :: Package -> ModuleExports -> TcSyntax.Module -> DesugarConfig
 desugarConfig package exports modu =
   moduleDesugarConfig fixtureKinds (PackageId "aihc-prim") package (fromMaybe "Main" (TcSyntax.moduleName modu)) exports
 
-parsePrimitiveModule :: FilePath -> Text -> Either String Module
+parsePrimitiveModule :: FilePath -> Text -> Either String (Module, ModuleSource)
 parsePrimitiveModule sourceName input =
   parseModuleText sourceName (primitiveExtensions input) input
 
-parseModuleText :: FilePath -> [Extension] -> Text -> Either String Module
+parseModuleText :: FilePath -> [Extension] -> Text -> Either String (Module, ModuleSource)
 parseModuleText sourceName extensions input =
   let config =
         defaultConfig
@@ -319,7 +319,7 @@ parseModuleText sourceName extensions input =
             parserExtensions = extensions
           }
       (errors, ast) = parseModule config input
-   in if null errors then Right ast else Left (show errors)
+   in if null errors then Right (ast, mkModuleSource config input) else Left (show errors)
 
 primitiveExtensions :: Text -> [Extension]
 primitiveExtensions source =

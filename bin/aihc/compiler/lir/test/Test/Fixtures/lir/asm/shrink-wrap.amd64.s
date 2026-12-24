@@ -7,13 +7,13 @@ reserve:
 	jmp next
 .Llir_0_1:
 	sub rsp, 0x18
-	lea r13, [rsp]
-	mov [r13], r12
+	lea rsi, [rsp]
+	mov [rsi], r12
 	mov rdi, rbx
-	mov rsi, r13
 	xor eax, eax
 	call collect
-	mov r12, [r13]
+	lea r9, [rsp]
+	mov r12, [r9]
 	add rsp, 0x18
 	jmp .Llir_0_2
 	.section .note.GNU-stack

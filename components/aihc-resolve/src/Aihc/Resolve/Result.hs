@@ -9,6 +9,7 @@ module Aihc.Resolve.Result
 where
 
 import Aihc.Parser.Syntax (Extension)
+import Aihc.Resolve.Location (Located, ModuleSource)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Types (GlobalName, Package, ResolveError, ResolveWarning)
 
@@ -22,7 +23,9 @@ data ResolvedModule = ResolvedModule
     resolvedVisibleTerms :: ![GlobalName],
     -- | The warnings of the module. The list is lazy: a build that shows
     -- no warnings does not compute them.
-    resolvedModuleWarnings :: [ResolveWarning]
+    resolvedModuleWarnings :: [ResolveWarning],
+    -- | The source of the spans of 'resolvedModuleSyntax'.
+    resolvedModuleSource :: !ModuleSource
   }
   deriving (Show)
 
@@ -52,7 +55,7 @@ resolvedBoots (ResolvedUnit _ boots) = boots
 -- resolutions that succeeded and each 'ResolveError'. Tools render them.
 -- The compiler does not go on from here.
 data ResolveFailure = ResolveFailure
-  { failureErrors :: [ResolveError],
+  { failureErrors :: [Located ResolveError],
     failureModules :: [ResolvedModule]
   }
   deriving (Show)

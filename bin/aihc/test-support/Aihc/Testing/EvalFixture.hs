@@ -52,16 +52,22 @@ import Aihc.Parser.Syntax qualified as Surface
 import Aihc.Prim.Wiring (primTcConfig, primTcWiring)
 import Aihc.Resolve
   ( Builtins,
+    Located (..),
     ModuleExports,
+    ModuleSource,
     ModuleUnit (..),
     Package (..),
     PackageId (..),
     PreparedUnit,
+    ResolveError (..),
     ResolveFailure (..),
     ResolvedModule (..),
     ResolvedUnit,
+    SourceLocation (..),
     collectModuleExports,
     exportedLocalNames,
+    mkModuleSource,
+    noModuleSource,
     prepareUnit,
     preparedBuiltins,
     preparedOwnExports,
@@ -80,14 +86,16 @@ import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import Control.Monad (filterM, forM, unless, void, when)
 import Data.Bifunctor (first)
+import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isAlphaNum, isSpace, toLower)
 import Data.Graph (SCC (..), stronglyConnComp)
-import Data.List (dropWhileEnd, nub, sort, sortOn)
+import Data.List (dropWhileEnd, intercalate, nub, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
 import System.Directory (doesDirectoryExist, getCurrentDirectory, listDirectory)
 import System.Environment (lookupEnv)
@@ -336,8 +344,8 @@ loadCapiWrappers options wrappers =
 -- | The desugared fixture program and the capi wrappers its modules declare.
 compileEvalCaseWithWrappers :: EvalEnvironment -> EvalCase -> Either String (Fc.Program, [CapiWrapper])
 compileEvalCaseWithWrappers env tc = do
-  (modules, expr) <- parseInputs tc
-  let packageModules = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition modu) modu mempty [] | modu <- combineModules modules expr]
+  modules <- parseInputs tc
+  let packageModules = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition modu) modu mempty [] source | (modu, source) <- modules]
   let prepared = prepareUnit (envExports env) packageModules
       fixtureExports = preparedOwnExports prepared
   -- The fixture modules read the builtins of the core libraries, which the
@@ -359,7 +367,23 @@ compileEvalCaseWithWrappers env tc = do
       -- environment already holds aihc-prim and aihc-base.
       pure (Fc.mergePrograms (map Fc.dsProgram results), interfaceCapiWrappers localInterface)
     Left failure ->
-      Left ("resolve error: " <> show (failureErrors failure))
+      Left ("resolve error: [" <> intercalate "," (map renderResolveError (failureErrors failure)) <> "]")
+
+-- | A resolve error with the lines and columns of its span.
+renderResolveError :: Located ResolveError -> String
+renderResolveError (Located location failure) =
+  "ResolveError {resolveErrorSpan = "
+    <> maybe "Nothing" place location
+    <> ", resolveErrorName = "
+    <> show (resolveErrorName failure)
+    <> ", resolveErrorNamespace = "
+    <> show (resolveErrorNamespace failure)
+    <> ", resolveErrorMessage = "
+    <> show (resolveErrorMessage failure)
+    <> "}"
+  where
+    place (SourceLocation _ startLine startCol endLine endCol) =
+      "Just SourceSpan " <> unwords (map show [startLine, startCol, endLine, endCol])
 
 evalTcConfig :: TcConfig
 evalTcConfig = primTcConfig primPackageId
@@ -409,14 +433,25 @@ evalBuiltinScope :: PreparedUnit -> Builtins
 evalBuiltinScope =
   preparedBuiltins unnamedPackage ["Control.Arrow", "Control.Monad", "Data.Either", "GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.Enum", "GHC.Prim.MonadFail", "GHC.Prim.MonadFix", "GHC.Prim.String", "GHC.Real", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types", "Control.Exception.Base"]
 
-parseInputs :: EvalCase -> Either String ([Module], Expr)
+-- | The modules of a fixture. The last module also has the expression. The
+-- source of that module is its text with the text of the expression after
+-- it, thus each span has a location.
+parseInputs :: EvalCase -> Either String [(Module, ModuleSource)]
 parseInputs tc = do
   modules <- mapM (parseOneModuleWithExtensions (evalCaseExtensions tc)) (evalCaseModules tc)
-  expr <- parseOneExpr (evalCaseExpression tc)
-  pure (modules, expr)
+  _ <- parseOneExpr (evalCaseExpression tc)
+  -- The empty lines give each token of the expression its offset in the
+  -- text of the module. They do not change a column.
+  expr <- parseOneExpr (T.replicate (BS.length (TE.encodeUtf8 textBefore)) "\n" <> evalCaseExpression tc)
+  pure (combineModules modules (expr, mkModuleSource (config moduleName) (textBefore <> evalCaseExpression tc)))
   where
+    expressionName = evalCasePath tc <> ":expression"
+    (moduleName, textBefore) =
+      case reverse (evalCaseModules tc) of
+        [] -> (expressionName, "")
+        input : _ -> (T.unpack (T.takeWhile (/= '\n') input), input <> "\n{-# LINE 1 " <> T.pack (show expressionName) <> " #-}\n")
     parseOneExpr input =
-      case parseExpr (config (evalCasePath tc <> ":expression")) input of
+      case parseExpr (config expressionName) input of
         ParseOk expr -> Right expr
         ParseErr err -> Left ("parse expression error: " <> show err)
     config source =
@@ -425,11 +460,11 @@ parseInputs tc = do
           parserExtensions = evalCaseExtensions tc
         }
 
-parseOneModuleWithExtensions :: [Extension] -> Text -> Either String Module
+parseOneModuleWithExtensions :: [Extension] -> Text -> Either String (Module, ModuleSource)
 parseOneModuleWithExtensions extensions input =
   parseOneModule (T.unpack (T.takeWhile (/= '\n') input)) extensions input
 
-parseOneModule :: FilePath -> [Extension] -> Text -> Either String Module
+parseOneModule :: FilePath -> [Extension] -> Text -> Either String (Module, ModuleSource)
 parseOneModule sourceName extensions input =
   let cfg =
         defaultConfig
@@ -438,21 +473,23 @@ parseOneModule sourceName extensions input =
           }
       (errs, ast) = parseModule cfg input
    in if null errs
-        then Right ast
+        then Right (ast, mkModuleSource cfg input)
         else Left ("parse module error: " <> show errs)
 
-combineModules :: [Module] -> Expr -> [Module]
-combineModules modules expr =
+combineModules :: [(Module, ModuleSource)] -> (Expr, ModuleSource) -> [(Module, ModuleSource)]
+combineModules modules (expr, source) =
   case modules of
-    [] -> [emptyEvalModule expr]
+    [] -> [(emptyEvalModule expr, source)]
     _ ->
       let depModules = init modules
-          evalModule = last modules
+          (evalModule, _) = last modules
        in depModules
-            <> [ evalModule
-                   { moduleImports = primitiveImports evalModule <> moduleImports evalModule,
-                     moduleDecls = moduleDecls evalModule <> [evalDecl expr]
-                   }
+            <> [ ( evalModule
+                     { moduleImports = primitiveImports evalModule <> moduleImports evalModule,
+                       moduleDecls = moduleDecls evalModule <> [evalDecl expr]
+                     },
+                   source
+                 )
                ]
   where
     -- The harness, not the fixture, adds this import, so that the
@@ -461,7 +498,7 @@ combineModules modules expr =
     -- of the module, and is not ambiguous.
     primitiveImports evalModule =
       case parseOneModule "eval-primitive-import" [MagicHash] ("module AihcEvalImports where\nimport GHC.Prim hiding (" <> T.intercalate ", " (mapMaybe hiddenItem (ownTopLevelNames evalModule)) <> ")\n") of
-        Right modu -> moduleImports modu
+        Right (modu, _) -> moduleImports modu
         Left problem -> error problem
     -- The resolver also gives internal names to some record fields. They
     -- are not source names, and no import can bring them into scope.
@@ -483,7 +520,7 @@ ownTopLevelNames modu =
   where
     name = moduleKeyOf modu
     withoutExportList = modu {moduleHead = fmap (\header -> header {moduleHeadExports = Nothing}) (moduleHead modu)}
-    exports = collectModuleExports [ModuleUnit unnamedPackage [] withoutExportList mempty []]
+    exports = collectModuleExports [ModuleUnit unnamedPackage [] withoutExportList mempty [] noModuleSource]
 
 emptyEvalModule :: Expr -> Module
 emptyEvalModule expr =
@@ -682,7 +719,7 @@ loadPackageModules package root = do
       -- The cabal files of the core libraries give NoImplicitPrelude as a
       -- default extension. A module of them does not import Prelude unless
       -- it says so.
-      Right modu -> pure (ModuleUnit package (filter (/= ImplicitPrelude) (fixtureExtensions fixtureLanguageEdition modu)) modu mempty [])
+      Right (modu, moduleSource) -> pure (ModuleUnit package (filter (/= ImplicitPrelude) (fixtureExtensions fixtureLanguageEdition modu)) modu mempty [] moduleSource)
 
 -- | The source directories of a core library: the ones that belong to this
 -- platform, where the library has them, and the shared @src@.

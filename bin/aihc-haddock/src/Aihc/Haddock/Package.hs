@@ -23,9 +23,9 @@ import Aihc.Haddock.Model
 import Aihc.Haddock.Resolve (resolveDocumentation)
 import Aihc.PackagePlan (dependencyVersionsFromManifests, packageSpecFromSource)
 import Aihc.PackagePlan.Diagnostic (renderHumanDiagnostic)
-import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, parseInterfaceFile)
+import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, interfaceParserConfig, parseInterfaceFile)
 import Aihc.Parser.Syntax (moduleName)
-import Aihc.Resolve (ModuleUnit (..), Package (..), PackageId (..))
+import Aihc.Resolve (ModuleSource, ModuleUnit (..), Package (..), PackageId (..), mkModuleSource)
 import Data.ByteString qualified as BS
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
@@ -73,8 +73,8 @@ loadPackageDoc headerDir root dependencies = do
   parsed <- mapM (parseInterfaceFile headerDir root versions) files
   bootFiles <- catMaybes <$> mapM (bootFileInfo root) files
   boots <- mapM (parseInterfaceFile headerDir root versions) bootFiles
-  let bootUnits = [ModuleUnit package (parsedFileExtensions file) (parsedFileModule file) mempty [] | file <- boots]
-      modules = resolveDocumentation package dependencies bootUnits [(ModuleUnit package (parsedFileExtensions file) (parsedFileModule file) mempty [], buildParsedModule root exposed file) | file <- parsed]
+  let bootUnits = [ModuleUnit package (parsedFileExtensions file) (parsedFileModule file) mempty [] (parsedModuleSource file) | file <- boots]
+      modules = resolveDocumentation package dependencies bootUnits [(ModuleUnit package (parsedFileExtensions file) (parsedFileModule file) mempty [] (parsedModuleSource file), buildParsedModule root exposed file) | file <- parsed]
   pure
     PackageDoc
       { packageDocFormatVersion = docModelFormatVersion,
@@ -84,11 +84,15 @@ loadPackageDoc headerDir root dependencies = do
         packageDocModules = modules
       }
 
+-- | The locations of the spans of a parsed file.
+parsedModuleSource :: ParsedInterfaceFile -> ModuleSource
+parsedModuleSource file = mkModuleSource (interfaceParserConfig (parsedFilePath file) (parsedFileExtensions file)) (parsedFileSource file)
+
 buildParsedModule :: FilePath -> [Text] -> ParsedInterfaceFile -> ModuleDoc
 buildParsedModule
   root
   exposed
-  ParsedInterfaceFile
+  parsedFile@ParsedInterfaceFile
     { parsedFilePath = path,
       parsedFileModule = modu,
       parsedFileParseDiagnostics = parseDiagnostics,
@@ -108,6 +112,7 @@ buildParsedModule
               buildRelativize = normalise . makeRelative root,
               buildModule = modu,
               buildSource = source,
+              buildModuleSource = parsedModuleSource parsedFile,
               buildExtensions = extensions,
               buildExposed = name `elem` exposed,
               buildFallbackName = fallbackName,
