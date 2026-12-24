@@ -1200,6 +1200,12 @@ quoted dynamic binders = go
         -- OverloadedLists is outside the subset.
         -- With OverloadedLists, GHC gives the same syntax tree.
         R.EArithSeq _ sequence' -> arithmeticSequence sequence'
+        -- A tuple without fields is a constructor, as in GHC. The package
+        -- th-desugar makes a lambda expression from a tuple section.
+        R.ETuple _ Boxed fields
+          | all isNothing fields,
+            Just name <- builtinDataName (ETuple Boxed (map (const Nothing) fields)) ->
+              pure (call "conE" [name])
         -- A tuple section has 'Nothing' for each missing field.
         R.ETuple _ Boxed fields -> (\fields' -> call "tupE" [EList fields']) <$> mapM optionalField fields
         R.EList _ _ elements -> (\elements' -> call "listE" [EList elements']) <$> mapM go elements

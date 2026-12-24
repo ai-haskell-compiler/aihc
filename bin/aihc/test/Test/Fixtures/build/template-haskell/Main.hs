@@ -825,6 +825,8 @@ main = do
   print (groupNumber /= gatedNumber)
   print (held 'x' (Just (7 :: Int)))
   print (second 'x' (8 :: Int))
+  -- A quoted tuple constructor is a constructor, not a tuple section.
+  print $(do constructor <- [|(,)|]; lift (constructor == ConE '(,)))
   -- The instances of a type family that unify with the types of
   -- reifyInstances, as the package data-dword asks for them.
   putStrLn $(do
