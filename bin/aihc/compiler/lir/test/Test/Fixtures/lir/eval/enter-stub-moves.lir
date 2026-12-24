@@ -1,0 +1,95 @@
+; expect: 21323111, 31113221, 32313433, 32333111, 32323111, 11311132, 21311132
+; A function that only loads values and gives them to one tail call. The
+; loads and the moves of the arguments are one group. The order of the group
+; must keep each value until its last use.
+
+data @cell align 8 = { i64 11, i64 21 }
+
+data @outer align 8 = { ptr @cell }
+
+data mut @seen align 8 = { i64 0 }
+
+func @pack(%a: i64, %b: i64, %c: i64, %d: i64) {
+entry:
+  %a1 = mul i64 %a, 1000000
+  %b1 = mul i64 %b, 10000
+  %c1 = mul i64 %c, 100
+  %ab = add i64 %a1, %b1
+  %cd = add i64 %c1, %d
+  %all = add i64 %ab, %cd
+  store i64 %all, [@seen] align 8
+  return
+}
+
+; The last load writes the register of its own base, and two supplied values
+; change places.
+func @base_last(%base: ptr, %a: i64, %b: i64) {
+entry:
+  %y = load i64 [%base + 8] align 8
+  %x = load i64 [%base] align 8
+  tailcall @pack(%y, %b, %a, %x)
+}
+
+; The base is in a cycle: a supplied value takes the register of the base,
+; and a load takes the register of that supplied value.
+func @base_in_cycle(%base: ptr, %a: i64, %b: i64) {
+entry:
+  %x = load i64 [%base] align 8
+  %y = load i64 [%base + 8] align 8
+  tailcall @pack(%a, %x, %b, %y)
+}
+
+; Two swaps, one after the other.
+func @two_cycles(%a: i64, %b: i64, %c: i64, %d: i64) {
+entry:
+  tailcall @pack(%b, %a, %d, %c)
+}
+
+; A cycle of three values, and a load that writes its own base.
+func @cycle_of_three(%a: i64, %b: i64, %c: i64, %base: ptr) {
+entry:
+  %x = load i64 [%base] align 8
+  tailcall @pack(%b, %c, %a, %x)
+}
+
+; One supplied value goes to two places.
+func @supplied_twice(%a: i64, %b: i64, %base: ptr) {
+entry:
+  %x = load i64 [%base] align 8
+  tailcall @pack(%b, %b, %a, %x)
+}
+
+; One stored value goes to two places.
+func @stored_twice(%base: ptr, %a: i64, %b: i64) {
+entry:
+  %x = load i64 [%base] align 8
+  tailcall @pack(%x, %a, %x, %b)
+}
+
+; The base of a load is a loaded value.
+func @loaded_base(%outer: ptr, %a: i64, %b: i64) {
+entry:
+  %base = load ptr [%outer] align 8
+  %x = load i64 [%base] align 8
+  %y = load i64 [%base + 8] align 8
+  tailcall @pack(%y, %a, %x, %b)
+}
+
+func @main() -> (i64, i64, i64, i64, i64, i64, i64) {
+entry:
+  call @base_last(@cell, 31, 32)
+  %r1 = load i64 [@seen] align 8
+  call @base_in_cycle(@cell, 31, 32)
+  %r2 = load i64 [@seen] align 8
+  call @two_cycles(31, 32, 33, 34)
+  %r3 = load i64 [@seen] align 8
+  call @cycle_of_three(31, 32, 33, @cell)
+  %r4 = load i64 [@seen] align 8
+  call @supplied_twice(31, 32, @cell)
+  %r5 = load i64 [@seen] align 8
+  call @stored_twice(@cell, 31, 32)
+  %r6 = load i64 [@seen] align 8
+  call @loaded_base(@outer, 31, 32)
+  %r7 = load i64 [@seen] align 8
+  return %r1, %r2, %r3, %r4, %r5, %r6, %r7
+}
