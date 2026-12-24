@@ -1,0 +1,36 @@
+extensions:
+  - DataKinds
+modules:
+  - |
+    {-# LANGUAGE DataKinds, NoListTuplePuns #-}
+    module Test where
+    data T
+    data P a
+    type Empty = P []
+    type One = P [T]
+    type Pair = P (T, T)
+annotated:
+  - |
+    {-# LANGUAGE DataKinds, NoListTuplePuns #-}
+    module Test where
+    data T
+         └─ t Test
+    data P a
+         └─ t Test
+    type Empty = P []
+         │       │ └─ v Builtin []
+         │       └─ t Test
+         └─ t Test
+    type One = P [T]
+         │     │ │└─ t Test
+         │     │ └─ v Builtin []
+         │     └─ t Test
+         └─ t Test
+    type Pair = P (T, T)
+         │      │ ││  └─ t Test
+         │      │ │└─ t Test
+         │      │ └─ v Builtin (,)
+         │      └─ t Test
+         └─ t Test
+status: pass
+reason: without ListTuplePuns, a list or a tuple in a type is a data constructor
