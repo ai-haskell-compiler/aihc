@@ -199,8 +199,11 @@ maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
   where
     -- Each step takes the largest unique so far and gives the new largest
     -- one, so the walk makes no list and no box. Each list has its own
-    -- loop: a loop that takes its step as an argument calls an unknown
-    -- function, and such a call returns a box.
+    -- loop, which evaluates its accumulator before it looks at the list.
+    -- The loop of @foldl'@ gives its accumulator back for an empty list
+    -- without an evaluation, so the worker/wrapper split keeps the box of
+    -- the accumulator and of the result. Each function that ends with such
+    -- a loop then returns a box too.
     nameUnique !acc name = case nameOrigin name of
       OriginLocal (Unique unique) -> if unique > acc then unique else acc
       OriginTop {} -> acc
