@@ -2505,7 +2505,9 @@ desugarMatches ty matches = do
       let (shownArguments, hiddenArguments) = splitAt (length shownTypes) arguments
           hiddenFunction = foldr ExLam matched hiddenArguments
       casted <- case hiddenProof of
-        Just proof -> withCoercion proof (pure . ExCast hiddenFunction)
+        -- The proof can be a dictionary of the function, as the @cat ~
+        -- (->)@ of @f :: (cat ~ (->)) => cat () Int@.
+        Just proof -> withDictionaryScope (zipWith Dictionary predicates dictionaries) (withCoercion proof (pure . ExCast hiddenFunction))
         Nothing -> pure hiddenFunction
       pure (dictionaries, foldr ExLam casted shownArguments)
   pure (foldr ExTyLam (foldr ExLam body dictionaries) typeBinders)
