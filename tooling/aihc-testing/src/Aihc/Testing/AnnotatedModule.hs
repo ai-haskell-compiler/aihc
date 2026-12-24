@@ -9,28 +9,28 @@ module Aihc.Testing.AnnotatedModule
   )
 where
 
-import Aihc.Parser.Syntax
-  ( SourceSpan,
-    sourceSpanStartCol,
-    sourceSpanStartLine,
-  )
+import Aihc.Parser.SourceMap (SourceLocation (..))
+import Aihc.Parser.Syntax (SourceSpan)
 import Data.List (intercalate, sortOn)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
 import Data.Text qualified as T
 import Prettyprinter (Doc, defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
 
 -- | Render a source text with labels that the caller placed. Each label
--- goes below the start of its span.
-renderLabeledSource :: T.Text -> [(SourceSpan, Doc ann)] -> String
-renderLabeledSource source placed =
+-- goes below the start of its span. The first argument gives the location of
+-- a span.
+renderLabeledSource :: (SourceSpan -> Maybe SourceLocation) -> T.Text -> [(SourceSpan, Doc ann)] -> String
+renderLabeledSource locate source placed =
   length labels `seq` renderAnnotatedSource (T.unpack source) labels
   where
-    labels = [PlacedLabel span' (renderLabelDoc doc) | (span', doc) <- placed]
+    labels = [PlacedLabel (location span') (renderLabelDoc doc) | (span', doc) <- placed]
+    location span' = fromMaybe (error ("renderLabeledSource: no location for " <> show span')) (locate span')
 
 data PlacedLabel = PlacedLabel
-  { placedSpan :: !SourceSpan,
+  { placedAt :: !SourceLocation,
     placedText :: !String
   }
   deriving (Eq, Show)
@@ -55,7 +55,7 @@ groupByLine :: [PlacedLabel] -> Map.Map Int [PlacedLabel]
 groupByLine = foldr insertLabel Map.empty
   where
     insertLabel label =
-      Map.insertWith (<>) (sourceSpanStartLine (placedSpan label)) [label]
+      Map.insertWith (<>) (locationStartLine (placedAt label)) [label]
 
 renderSourceLine :: Map.Map Int [PlacedLabel] -> (Int, String) -> [String]
 renderSourceLine grouped (lineNum, srcLine) =
@@ -67,7 +67,7 @@ labelKey label =
   (labelStartCol label, placedText label)
 
 labelStartCol :: PlacedLabel -> Int
-labelStartCol = sourceSpanStartCol . placedSpan
+labelStartCol = locationStartCol . placedAt
 
 type AnnotationItem = (Int, String)
 

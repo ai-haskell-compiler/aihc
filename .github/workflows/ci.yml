@@ -113,7 +113,7 @@ jobs:
 
       # The executables are 0.9 GB. zstd with all processors is faster than
       # the gzip of the upload action, and tar keeps the file modes. The
-      # spec suite has its own archive, because seven of the eight shards
+      # spec suite has its own archive, because seven of the nine shards
       # use only that executable. The other archive has all other executables.
       - name: Pack the executables
         run: |
@@ -162,10 +162,12 @@ jobs:
     # The tests run the compiler that aihc builds at -O0. That compiler is
     # 10 to 20 times slower than the compiler that aihc builds at -O1.
     timeout-minutes: 120
+    env:
+      AIHC_CI_CACHE: /home/runner/aihc-ci
     strategy:
       fail-fast: false
       matrix:
-        shard: [cli-build-1, cli-build-2, cli-splice, cli-engine, cli-install, compiler, grin, other]
+        shard: [cli-build-1, cli-build-2, cli-splice, cli-engine, cli-install, compiler, grin, self-compile, other]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -186,12 +188,27 @@ jobs:
       - name: Start the download of the dev shell
         run: nohup nix develop .#ci --command true >"$RUNNER_TEMP/dev-shell.log" 2>&1 &
 
-      # Only the shard `other` uses executables other than the spec suite.
+      # Only the shards `other` and `self-compile` use executables other than
+      # the spec suite.
       - name: Download the executables
         uses: actions/download-artifact@v8
         with:
-          name: ${{ matrix.shard == 'other' && 'aihc-bundle-other' || 'aihc-bundle-spec' }}
+          name: ${{ (matrix.shard == 'other' || matrix.shard == 'self-compile') && 'aihc-bundle-other' || 'aihc-bundle-spec' }}
           path: ${{ runner.temp }}/aihc-artifact
+
+      # The self-compile needs the sources of all dependencies of aihc. The
+      # aihc build job saves this entry. Without an entry, aihc downloads the
+      # releases from Hackage.
+      - name: Restore the Hackage downloads
+        if: matrix.shard == 'self-compile'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage-query
+          key: aihc-hackage-${{ runner.os }}-${{ hashFiles('bin/aihc/aihc.lock', 'bin/aihc-dev/aihc.lock', 'bin/aihc-play/aihc.lock') }}
+          restore-keys: |
+            aihc-hackage-${{ runner.os }}-
 
       - name: Run the tests
         env:

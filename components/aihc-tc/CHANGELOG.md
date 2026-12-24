@@ -1,5 +1,20 @@
 # Changelog for aihc-tc
 
+## 0.6.0
+
+- Use `aihc-parser` 11.0.0.0 and `aihc-resolve` 0.5.0.
+  A `SourceSpan` now contains byte offsets of the source text.
+  This change breaks the interface.
+- Add the check for incomplete patterns.
+- Accept a class parameter that has a `forall` kind.
+- Accept type literals in the kinds of type constructors.
+- Improve an injective type family through an inner family.
+- Cast a dictionary that a wanted equality rewrites.
+- Correct many defects of kinds and type families.
+  Most of them come from `singletons-base` and `free-foil`.
+- Keep private values out of the type interface.
+- Decrease the memory allocation of the type checker.
+
 ## 0.5.0
 
 - Use `aihc-parser` 10.0.0.0 and `aihc-resolve` 0.4.0.
