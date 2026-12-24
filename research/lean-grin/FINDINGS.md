@@ -300,6 +300,7 @@ We also put defects into the generated code to see which check finds them:
 | A known `case` takes the default alternative | fail | fail | pass |
 | Two nodes with different constructors share a cell | fail | **pass** | **pass** |
 | An evaluation without a use disappears | fail | fail | fail |
+| The library function `any` uses `&&` in place of `||` | fail | fail | fail |
 | A proof uses `sorry` | the axiom check fails | pass | pass |
 
 Two rows are important:
