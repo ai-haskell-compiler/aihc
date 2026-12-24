@@ -97,7 +97,9 @@ flattenModule scope modu =
     qualifiers = Map.fromList [(global, home) | (global, Right (Just home)) <- chosen]
     builtins = Set.fromList [global | (global, Right Nothing) <- chosen]
     exactProblems = [problem | (_, Left problem) <- chosen]
-    qualified = rewriteNames (qualifyName' qualifiers builtins) plain
+    -- A binder, such as a method of an instance, has no qualifier. Its name
+    -- is the name of the entity.
+    qualified = rewriteNameTexts (\text -> maybe text globalNameText (decodeExactText text)) (rewriteNames (qualifyName' qualifiers builtins) plain)
     (renames, uniqueProblems) = uniqueRenames qualified
     modu' = renameUniques renames qualified
     problems = exactProblems <> uniqueProblems

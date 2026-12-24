@@ -1121,6 +1121,7 @@ flatScope =
         case globalNameText global of
           "Int" -> ["Prelude", "GHC.Types"]
           "g" -> ["Dep"]
+          "C" -> ["Dep"]
           _ -> [],
       flatImplicitPrelude = True,
       flatAllowHidden = False
@@ -1162,6 +1163,13 @@ flatInput global = do
                         list []
                       ]
                   ]
+              ],
+            TreeNode
+              "InstanceD"
+              [ TreeNode "Nothing" [],
+                list [],
+                TreeNode "AppT" [TreeNode "ConT" [bound "TcClsName" "dep-1.0" "Dep.Internal" "C"], int],
+                list [TreeNode "ValD" [TreeNode "VarP" [bound "VarName" "dep-1.0" "Dep.Internal" "g"], TreeNode "NormalB" [TreeNode "VarE" [name "y"]], list []]]
               ]
           ]
   assertEqual "the parse errors" [] errors
@@ -1172,15 +1180,16 @@ flatInput global = do
 -- | The defects that the test finds: a name of a module that the module
 -- does not import has no import, a name from @newName@ gets a name that
 -- the module already has, the added import of the Prelude stops the
--- implicit import of the Prelude, and the result of a typed splice keeps a
--- function of the quote library of aihc.
+-- implicit import of the Prelude, the result of a typed splice keeps a
+-- function of the quote library of aihc, and a method of an instance keeps
+-- the text that binds it to its package and its module.
 flattenTest :: IO ()
 flattenTest = do
   modu <- flatInput "g"
   assertEqual
     "the flat module"
     ( Right
-        "module M where import Prelude import qualified Dep as Flat.Dep import qualified Prelude as Flat.Prelude x_1 = () y = (r) f :: Flat.Prelude.Int -> Flat.Prelude.Int f x_2 = Flat.Dep.g x_2"
+        "module M where import Prelude import qualified Dep as Flat.Dep import qualified Prelude as Flat.Prelude x_1 = () y = (r) f :: Flat.Prelude.Int -> Flat.Prelude.Int f x_2 = Flat.Dep.g x_2 instance Flat.Dep.C Flat.Prelude.Int where g = y"
     )
     (render <$> flattenModule flatScope modu)
 
