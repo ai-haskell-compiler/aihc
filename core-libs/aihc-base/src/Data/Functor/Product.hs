@@ -1,4 +1,8 @@
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE PolyKinds #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE TypeOperators #-}
 
 -- | The product of two functors.
 module Data.Functor.Product
@@ -11,10 +15,12 @@ import Data.Foldable (Foldable (..))
 import Data.Functor.Classes (Eq1 (..), Ord1 (..), Read1 (..), Show1 (..))
 import Data.Monoid (Monoid (..))
 import Data.Traversable (Traversable (..))
+import GHC.Generics
 import GHC.Internal.Base (Alternative (..))
 import GHC.Internal.Base (Alternative (..), MonadPlus (..))
 import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..))
 import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), String, ($), (++), (.))
+import GHC.Internal.Base (Maybe (..))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.Classes (Ord (..))
 import GHC.Internal.Data.Bool (Bool (..))
@@ -178,3 +184,15 @@ instance (Read1 f, Read1 g) => Read1 (Product f g) where
 instance (MonadZip f, MonadZip g) => MonadZip (Product f g) where
   mzipWith f (Pair leftFirst leftSecond) (Pair rightFirst rightSecond) =
     Pair (mzipWith f leftFirst rightFirst) (mzipWith f leftSecond rightSecond)
+
+instance Generic (Product f g a) where
+  type Rep (Product f g a) = D1 ('MetaData "Product" "Data.Functor.Product" "base" 'False :: Meta) (C1 ('MetaCons "Pair" 'PrefixI 'False :: Meta) (S1 ('MetaSel 'Nothing 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta) (Rec0 (f a)) :*: S1 ('MetaSel 'Nothing 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta) (Rec0 (g a))))
+  from (Pair x y) = M1 (M1 (M1 (K1 x) :*: M1 (K1 y)))
+  to r = case unM1 (unM1 r) of
+    x :*: y -> Pair (unK1 (unM1 x)) (unK1 (unM1 y))
+
+instance Generic1 (Product f g) where
+  type Rep1 (Product f g) = D1 ('MetaData "Product" "Data.Functor.Product" "base" 'False :: Meta) (C1 ('MetaCons "Pair" 'PrefixI 'False :: Meta) (S1 ('MetaSel 'Nothing 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta) (Rec1 f) :*: S1 ('MetaSel 'Nothing 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta) (Rec1 g)))
+  from1 (Pair x y) = M1 (M1 (M1 (Rec1 x) :*: M1 (Rec1 y)))
+  to1 r = case unM1 (unM1 r) of
+    x :*: y -> Pair (unRec1 (unM1 x)) (unRec1 (unM1 y))

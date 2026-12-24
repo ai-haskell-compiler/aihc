@@ -34,6 +34,7 @@ import Control.Applicative ((<|>))
 import Aihc.Resolve.Types (knownSourceSpan)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Unsafe (lengthWord8)
 
 -- | The innermost span of a chain of span wrappers: the span of the
 -- wrapper if it comes from a source file, and otherwise the span already in
@@ -84,16 +85,8 @@ spanStartNameSpan :: Maybe SourceSpan -> Text -> Maybe SourceSpan
 spanStartNameSpan span' name = flip spanStartNameSpanAt name <$> span'
 
 spanStartNameSpanAt :: SourceSpan -> Text -> SourceSpan
-spanStartNameSpanAt (SourceSpan sourceName startLine startCol _ _ startOffset endOffset) name =
-  let width = T.length name
-   in SourceSpan
-        sourceName
-        startLine
-        startCol
-        startLine
-        (startCol + width)
-        startOffset
-        (min endOffset (startOffset + width))
+spanStartNameSpanAt (SourceSpan startOffset endOffset) name =
+  SourceSpan startOffset (min endOffset (startOffset + lengthWord8 name))
 
 importModuleNameSpan :: ImportDecl -> Maybe SourceSpan
 importModuleNameSpan importDecl =
@@ -124,41 +117,19 @@ importModuleNameSpan importDecl =
         Nothing -> 0
     packageWidth =
       case importDeclPackage importDecl of
-        Just packageName -> T.length packageName + T.length "\"\" "
+        Just packageName -> lengthWord8 packageName + T.length "\"\" "
         Nothing -> 0
 
 importMemberNameSpan :: Maybe SourceSpan -> Text -> Maybe SourceSpan
 importMemberNameSpan span' name = flip importMemberNameSpanAt name <$> span'
 
 importMemberNameSpanAt :: SourceSpan -> Text -> SourceSpan
-importMemberNameSpanAt (SourceSpan sourceName startLine startCol endLine endCol startOffset endOffset) memberName =
-  let width = T.length memberName
-      (memberStartCol, memberStartOffset)
-        | startLine == endLine =
-            let col = max startCol (endCol - width - 1)
-             in (col, startOffset + (col - startCol))
-        | otherwise = (startCol, startOffset)
-   in SourceSpan
-        sourceName
-        startLine
-        memberStartCol
-        endLine
-        endCol
-        memberStartOffset
-        endOffset
+importMemberNameSpanAt (SourceSpan startOffset endOffset) memberName =
+  SourceSpan (max startOffset (endOffset - lengthWord8 memberName - 1)) endOffset
 
 shiftSpanStartNameSpanAt :: SourceSpan -> Int -> Text -> SourceSpan
-shiftSpanStartNameSpanAt (SourceSpan sourceName startLine startCol _ _ startOffset endOffset) offset name =
-  let shifted =
-        SourceSpan
-          sourceName
-          startLine
-          (startCol + offset)
-          startLine
-          (startCol + offset)
-          (startOffset + offset)
-          endOffset
-   in spanStartNameSpanAt shifted name
+shiftSpanStartNameSpanAt (SourceSpan startOffset endOffset) offset name =
+  spanStartNameSpanAt (SourceSpan (startOffset + offset) endOffset) name
 
 -- | Narrow a declaration's span to the name that follows its keyword.
 declKeywordNameSpan :: Text -> Maybe SourceSpan -> Text -> Maybe SourceSpan

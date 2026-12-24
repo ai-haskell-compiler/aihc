@@ -26,7 +26,7 @@ import Aihc.Parser.Syntax
     ImportSpec (..),
     Name (..),
     SourceSpan,
-    pattern SourceSpan,
+    sourceSpanStartOffset,
   )
 import Aihc.Resolve.Scope
 import Aihc.Resolve.Span (peelExportSpecSpan, peelImportItemSpan)
@@ -70,7 +70,7 @@ data WarningInput = WarningInput
 moduleWarnings :: WarningInput -> [ResolveWarning]
 moduleWarnings input =
   sortOn
-    (fmap spanKey . resolveWarningSpan)
+    (fmap sourceSpanStartOffset . resolveWarningSpan)
     ( warningInputShadowing input
         <> topLevelWarnings
         <> concatMap (unusedBindingWarnings "unused-local-binds" total Set.empty) (warningInputLocalGroups input)
@@ -101,10 +101,6 @@ moduleWarnings input =
     roots
       | warningInputHasHead input = exported `Set.union` warningInputSpliceUses input
       | otherwise = Set.fromList [entity | decl <- topLevelDecls, Binder entity "main" _ <- declBinders decl] `Set.union` warningInputSpliceUses input
-
--- | The start of a span, to sort the warnings.
-spanKey :: SourceSpan -> (Text, Int, Int)
-spanKey (SourceSpan name startLine startCol _ _ _ _) = (T.pack (show name), startLine, startCol)
 
 -- | The number of uses of each entity in a piece of syntax. The binder of
 -- a declaration is one of them.

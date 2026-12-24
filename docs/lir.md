@@ -1259,6 +1259,10 @@ change of allocation or of instruction selection reads as a diff of real code
 rather than as a change of some object bytes. Run the suite with
 `AIHC_ACCEPT_ASM=1` to rewrite the companion files.
 
+The AMD64 and AArch64 backends compute the address of a `stack.alloc` in each block that reads it.
+A block computes the address before its first read, and computes it again after each call.
+Thus the address needs no register on other paths and no slot across a call.
+
 An enter stub only loads stored values and jumps to its target.
 The AMD64 and AArch64 backends do not use the allocator for a stub when all its values fit in registers.
 They put the loads and the moves of the supplied values in one group.

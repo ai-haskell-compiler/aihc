@@ -15,6 +15,7 @@ where
 
 import Aihc.Resolve (Entity (..), GlobalName (..), ResolutionResult (..), Resolved (..))
 import Aihc.Tc.Annotations (TcAnnotation (..), TcBinderAnnotation (..), TcOccurrence (..), TcPatternAnnotation (..), TcWrapped (..), typeAnnotation)
+import Aihc.Parser.Syntax (floatValueToRational)
 import Aihc.Tc.Coverage.Model
 import Aihc.Tc.Coverage.Types
 import Aihc.Tc.Env (DataConInfo (..), PatSynInfo (..))
@@ -310,7 +311,7 @@ matchPattern facts pat var model =
         LitChar char _ -> matchKey (LiteralChar char) (T.pack (show char))
         LitCharHash char source -> matchKey (LiteralChar char) source
         LitInt value _ source -> matchKey (number (fromInteger value)) (signed source)
-        LitFloat value _ source -> matchKey (number value) (signed source)
+        LitFloat value _ source -> matchKey (number (floatValueToRational value)) (signed source)
         _ -> undecided
       where
         number value = LiteralNumber (if negated then negate value else value)

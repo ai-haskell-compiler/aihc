@@ -33,10 +33,11 @@ module Aihc.Doc.Table
 where
 
 import Aihc.Doc.Comment
+import Aihc.Parser.SourceMap (SourceLocation (..))
 import Aihc.Parser.Syntax
 import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, void)
-import Control.Monad.Trans.State.Strict (State, evalState, execState, modify', state)
+import Control.Monad.Trans.State.Strict (State, evalState, execState, gets, modify', state)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
@@ -143,16 +144,19 @@ instanceHeadKeyWith rename head' = evalState (go head') Map.empty
 
 data WalkState = WalkState
   { walkIndex :: !CommentIndex,
-    walkDocs :: !ModuleDocs
+    walkDocs :: !ModuleDocs,
+    -- | The column of the start of a span.
+    walkColumn :: !(SourceSpan -> Int)
   }
 
 type Walk = State WalkState
 
 -- | The documentation table of a module from the name of its source, its
--- extensions, the text of the source, and the tree of that text.
-moduleDocs :: FilePath -> [Extension] -> Text -> Module -> ModuleDocs
-moduleDocs sourceName extensions source modu =
-  walkDocs (execState walk (WalkState (buildCommentIndex comments) emptyModuleDocs))
+-- extensions, the text of the source, the location of a span in that text,
+-- and the tree of that text.
+moduleDocs :: FilePath -> [Extension] -> Text -> (SourceSpan -> Maybe SourceLocation) -> Module -> ModuleDocs
+moduleDocs sourceName extensions source locate modu =
+  walkDocs (execState walk (WalkState (buildCommentIndex comments) emptyModuleDocs (maybe 0 locationStartCol . locate)))
   where
     comments = declarationDocComments sourceName extensions source (mapMaybe (fst . peelDecl) (moduleDecls modu))
     walk = do
@@ -240,14 +244,14 @@ peelDecl decl =
        in (found <|> known span', inner')
     _ -> (Nothing, decl)
 
-startColumn :: Maybe SourceSpan -> Int
-startColumn = maybe 0 spanStartColumn
+startColumn :: Maybe SourceSpan -> Walk Int
+startColumn span' = gets (\st -> maybe 0 (walkColumn st) span')
 
 topDecl :: Decl -> Walk ()
 topDecl decl = do
   let (span', inner) = peelDecl decl
-      column = startColumn span'
       simple namespace name = documented 0 span' (pure ()) >>= record namespace name . fst
+  column <- startColumn span'
   case inner of
     DeclTypeSig names ty -> signature 0 column span' names ty
     DeclPatSynSig names ty -> signature 0 column span' names ty
@@ -396,7 +400,9 @@ classItem :: Int -> ClassDeclItem -> Walk ()
 classItem classColumn item = do
   let (span', inner) = peel item
   case inner of
-    ClassItemTypeSig names ty -> signature classColumn (startColumn span') span' names ty
+    ClassItemTypeSig names ty -> do
+      column <- startColumn span'
+      signature classColumn column span' names ty
     ClassItemDefault valueDecl -> binding classColumn span' valueDecl
     ClassItemTypeFamilyDecl family' -> typeFamily classColumn span' family'
     ClassItemDataFamilyDecl family' ->

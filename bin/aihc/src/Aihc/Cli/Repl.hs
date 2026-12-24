@@ -77,7 +77,7 @@ import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget)
 import Aihc.Parser (ParserConfig (..), defaultConfig)
 import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Syntax (Decl (..), Extension, LanguageEdition (..), Module (..), effectiveExtensions, nameFromText, parseExtensionSettingName)
-import Aihc.Resolve (ExportEntry (..), GlobalName (..), ModuleUnit (..), Package (..), PackageId (..), ResolutionNamespace (..), exportsEntries, moduleDeclarationExports)
+import Aihc.Resolve (ExportEntry (..), GlobalName (..), ModuleUnit (..), Package (..), PackageId (..), ResolutionNamespace (..), exportsEntries, noModuleSource, moduleDeclarationExports)
 import Aihc.Wasm.Engine (Engine, EngineStream (..), engineGuestPath, guestIsRunning, linkSharedModule, loadNativeObject, loadSharedModule, nativeGuestPaths, nativeLoaderPath, newNativeLoader, startGuest, tryRunClosure, tryRunNativeClosure, withNativeReplEngine, withOutputEngine)
 import Control.Exception (IOException, bracket, catch, finally, try)
 import Control.Monad (unless, when)
@@ -401,7 +401,7 @@ splitBind text = go (0 :: Int) (0 :: Int) ' '
 -- members of the types and the classes.
 definedNames :: Text -> [Text]
 definedNames declarations =
-  nub (concatMap names (exportsEntries (moduleDeclarationExports mempty (ModuleUnit package probeExtensions modu mempty []))))
+  nub (concatMap names (exportsEntries (moduleDeclarationExports mempty (ModuleUnit package probeExtensions modu mempty [] noModuleSource))))
   where
     (_, modu) = parseModule probeConfig ("module AihcReplProbe where\n" <> declarations)
     package = Package sessionPackage (PackageId sessionPackageId)

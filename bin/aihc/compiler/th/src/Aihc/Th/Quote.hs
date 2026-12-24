@@ -2198,7 +2198,7 @@ fractionalLiteralFunction floatType =
 -- | An expression of the type @Rational@ with the value of a fractional
 -- literal. The source text of the literal has the exact value, with no
 -- suffix of a primitive literal.
-rationalExpression :: Rational -> Text -> Expr
+rationalExpression :: FloatValue -> Text -> Expr
 rationalExpression value source = EFloat value TFractional (T.dropWhileEnd (== '#') source)
 
 -- | The list of the bytes of a primitive string literal. The literal has

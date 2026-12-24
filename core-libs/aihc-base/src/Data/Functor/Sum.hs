@@ -1,4 +1,8 @@
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE PolyKinds #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE TypeOperators #-}
 
 -- | The sum of two functors.
 module Data.Functor.Sum
@@ -9,7 +13,9 @@ where
 import Data.Foldable (Foldable (..))
 import Data.Functor.Classes (Eq1 (..), Ord1 (..), Read1 (..), Show1 (..))
 import Data.Traversable (Traversable (..))
+import GHC.Generics
 import GHC.Internal.Base (Functor (..), String, ($), (++), (.))
+import GHC.Internal.Base (Maybe (..))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.Data.Bool (Bool (..), not)
 import GHC.Internal.Data.Foldable (Foldable (..))
@@ -143,3 +149,19 @@ instance (Read1 f, Read1 g) => Read1 (Sum f g) where
   liftReadsPrec rp rl precedence = readParen (precedence > 10) $ \input ->
     [(InL value, rest) | (name, afterName) <- lex input, name == "InL", (value, rest) <- liftReadsPrec rp rl 11 afterName]
       ++ [(InR value, rest) | (name, afterName) <- lex input, name == "InR", (value, rest) <- liftReadsPrec rp rl 11 afterName]
+
+instance Generic (Sum f g a) where
+  type Rep (Sum f g a) = D1 ('MetaData "Sum" "Data.Functor.Sum" "base" 'False :: Meta) (C1 ('MetaCons "InL" 'PrefixI 'False :: Meta) (S1 ('MetaSel 'Nothing 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta) (Rec0 (f a))) :+: C1 ('MetaCons "InR" 'PrefixI 'False :: Meta) (S1 ('MetaSel 'Nothing 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta) (Rec0 (g a))))
+  from (InL x) = M1 (L1 (M1 (M1 (K1 x))))
+  from (InR x) = M1 (R1 (M1 (M1 (K1 x))))
+  to r = case unM1 r of
+    L1 left -> InL (unK1 (unM1 (unM1 left)))
+    R1 right -> InR (unK1 (unM1 (unM1 right)))
+
+instance Generic1 (Sum f g) where
+  type Rep1 (Sum f g) = D1 ('MetaData "Sum" "Data.Functor.Sum" "base" 'False :: Meta) (C1 ('MetaCons "InL" 'PrefixI 'False :: Meta) (S1 ('MetaSel 'Nothing 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta) (Rec1 f)) :+: C1 ('MetaCons "InR" 'PrefixI 'False :: Meta) (S1 ('MetaSel 'Nothing 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta) (Rec1 g)))
+  from1 (InL x) = M1 (L1 (M1 (M1 (Rec1 x))))
+  from1 (InR x) = M1 (R1 (M1 (M1 (Rec1 x))))
+  to1 r = case unM1 r of
+    L1 left -> InL (unRec1 (unM1 (unM1 left)))
+    R1 right -> InR (unRec1 (unM1 (unM1 right)))
