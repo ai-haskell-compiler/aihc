@@ -44,6 +44,9 @@ data TcErrorKind
     KindMismatch !TcType !TcType
   | -- | Unsolved wanted constraint.
     UnsolvedWanted !Pred !CtOrigin
+  | -- | Unsolved equality at which the improvements of an injective type
+    -- family stopped. The number is the limit of the improvements.
+    InjectivityLimit !Int !Pred
   | -- | A source top-level value has an unlifted runtime representation.
     TopLevelUnliftedBinding !Text !TcType
   | -- | A source top-level value has no type signature. The type is the

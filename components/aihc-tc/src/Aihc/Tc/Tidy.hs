@@ -10,6 +10,8 @@ module Aihc.Tc.Tidy
   ( tidyDiagnostic,
     tidyErrorKind,
     tidyType,
+    typeMetas,
+    predMetas,
   )
 where
 
@@ -45,6 +47,9 @@ tidyErrorKind kinds kind =
     UnsolvedWanted predicate origin ->
       let env = mkTidyEnv kinds [] [predicate]
        in UnsolvedWanted (tidyPredWith env predicate) origin
+    InjectivityLimit limit predicate ->
+      let env = mkTidyEnv kinds [] [predicate]
+       in InjectivityLimit limit (tidyPredWith env predicate)
     TopLevelUnliftedBinding name ty ->
       TopLevelUnliftedBinding name (tidyType kinds ty)
     MissingTopLevelSignature name ty ->

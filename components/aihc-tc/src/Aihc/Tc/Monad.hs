@@ -160,6 +160,9 @@ module Aihc.Tc.Monad
     getExtendedDefaultRules,
     getUndecidableInstances,
     useFunDepFuel,
+    useInjectivityFuel,
+    injectivityFuel,
+    injectivityFuelUsed,
     resetFunDepFuel,
     lookupSolvedDict,
     lookupRecursiveGroup,
@@ -821,6 +824,13 @@ data TcTables = TcTables
   { -- | The functional dependency improvements with fresh variables that
     -- the current declaration can still make. See 'useFunDepFuel'.
     tcsFunDepFuel :: !Int,
+    -- | The meta variables that an injectivity improvement made in the
+    -- current declaration, each with the first meta variable of its chain.
+    -- See 'useInjectivityFuel'.
+    tcsInjectivityOrigins :: !(IntMap Int),
+    -- | The injectivity improvements with fresh variables of each chain in
+    -- 'tcsInjectivityOrigins', by its first meta variable.
+    tcsInjectivityUses :: !(IntMap Int),
     -- | The wanteds of the current declaration whose reduction reached the
     -- depth limit of the dictionary solver, by predicate. A failed instance
     -- candidate restores the state, but keeps this field. A wanted that the
@@ -1008,6 +1018,8 @@ initTcState =
       tcsTables =
         TcTables
           { tcsFunDepFuel = funDepFuel,
+            tcsInjectivityOrigins = IntMap.empty,
+            tcsInjectivityUses = IntMap.empty,
             tcsReductionOverflow = [],
             tcsSolvedDicts = Map.empty,
             tcsRecursiveGroup = Nothing,
@@ -1232,6 +1244,50 @@ useFunDepFuel = do
       modifyTables (\s -> s {tcsFunDepFuel = fuel - 1})
       pure True
 
+-- | The injectivity improvements with fresh variables that one chain can
+-- make. With @type instance D (M a) = M (D a)@, the wanted @D t0 ~ M t0@
+-- gives @t0 := M t1@ and then the wanted @D t1 ~ M t1@. This does not end.
+-- When the fuel of the chain is used, the improvement stops, and the wanted
+-- stays unsolved with a diagnostic.
+--
+-- The chain of @t0@ has each variable that comes from @t0@. The limit is
+-- not for the declaration, because a large declaration can have many
+-- chains that end. The limit is not for the depth, because one step can
+-- make two variables, as in @D t0 ~ P t0 t0@.
+--
+-- The types in such a chain can become very large. For a step that makes
+-- three variables, a fuel of 30 needs approximately 20 seconds.
+injectivityFuel :: Int
+injectivityFuel = 15
+
+-- | Use one unit of the fuel of an injectivity improvement that gave a new
+-- form to an argument with the given meta variables. The other meta
+-- variables are the fresh ones of the improvement.
+useInjectivityFuel :: [Unique] -> [Unique] -> TcM ()
+useInjectivityFuel argumentMetas fresh = do
+  origins <- getsTables tcsInjectivityOrigins
+  uses <- getsTables tcsInjectivityUses
+  let chains = [IntMap.findWithDefault key key origins | Unique key <- argumentMetas]
+      used = maximum (0 : [IntMap.findWithDefault 0 chain uses | chain <- chains])
+  -- The kind arguments of a type come first, and many arguments can share
+  -- one. Thus the last chain gets the use.
+  case reverse [chain | chain <- chains, IntMap.findWithDefault 0 chain uses == used] of
+    chain : _ ->
+      modifyTables $ \s ->
+        s
+          { tcsInjectivityOrigins = foldr (\(Unique key) -> IntMap.insert key chain) (tcsInjectivityOrigins s) fresh,
+            tcsInjectivityUses = IntMap.insert chain (used + 1) (tcsInjectivityUses s)
+          }
+    [] -> pure ()
+
+-- | Whether one of the meta variables is in a chain that has no fuel.
+injectivityFuelUsed :: [Unique] -> TcM Bool
+injectivityFuelUsed metas = do
+  origins <- getsTables tcsInjectivityOrigins
+  uses <- getsTables tcsInjectivityUses
+  let chainUses key = IntMap.findWithDefault 0 (IntMap.findWithDefault key key origins) uses
+  pure (any (\(Unique key) -> chainUses key >= injectivityFuel) metas)
+
 -- | Record that the reduction of a wanted reached the depth limit of the
 -- dictionary solver.
 recordReductionOverflow :: Pred -> TcM ()
@@ -1256,7 +1312,7 @@ reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOve
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds

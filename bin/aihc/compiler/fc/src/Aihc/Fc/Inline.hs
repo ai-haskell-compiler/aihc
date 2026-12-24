@@ -38,7 +38,7 @@ module Aihc.Fc.Inline
   )
 where
 
-import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelSignatures)
+import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelStrictness)
 import Aihc.Fc.Diverge (Diverging, divergingValues)
 import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
@@ -468,10 +468,12 @@ data Inliner = Inliner
     -- | The growth that the free sites may still give each value in
     -- this pass. See 'policyExemptGrowth'.
     inExemptAllowances :: !(Map Name Int),
-    -- | How often each top-level value occurs in the live bodies: the
-    -- values a root still reaches, as far as the counts tell.
+    -- | How often each top-level value occurs in the bodies at the start
+    -- of the round. The walks of a round do not change the counts, and
+    -- 'dropUnused' counts again at the end of the round. Thus the class
+    -- of a candidate does not depend on the other walks of the round.
     inCounts :: !(MonoidMap Name (Sum Int)),
-    -- | How many of those occurrences are calls that give the value
+    -- | How many of these occurrences are calls that give the value
     -- every parameter, by the arities below.
     inCalls :: !(MonoidMap Name (Sum Int)),
     -- | The arity of each value at the start of the round. The call
@@ -489,10 +491,6 @@ data Inliner = Inliner
     -- exported values, and the values a rule names. Their call arity is
     -- zero.
     inEscaping :: !(Set Name),
-    -- | The values no live body references any more. They are not
-    -- simplified and their references count for nothing, so a value
-    -- whose last use went with a dead original is free to go too.
-    inDead :: !(Set Name),
     inSupply :: !Int,
     inSites :: !Int,
     -- | Whether a body changed in the current round. A round that
@@ -544,11 +542,7 @@ data Inliner = Inliner
     -- | The size and guidance of each unfolding.
     inUnfoldingGuidance :: !(Map Name Guidance),
     -- | The values each unfolding references.
-    inUnfoldingRefs :: !(MonoidMap Name (Set Name)),
-    -- | The values that some unfolding references. A copy of the
-    -- unfolding can put a use of such a value back, so no value of the
-    -- set is dead while its count is zero.
-    inUnfoldingNames :: !(Set Name)
+    inUnfoldingRefs :: !(MonoidMap Name (Set Name))
   }
 
 initialInliner :: InlineConfig -> TypeEnv -> Offers -> [Decl] -> Map Name Expr -> Int -> Inliner
@@ -577,7 +571,6 @@ initialInliner config env offers decls givenUnfoldings supply =
       inCallArities = topCallAritiesFrom escaping (Map.elems topUsesOfBodies),
       inTopUses = topUsesOfBodies,
       inEscaping = escaping,
-      inDead = Set.empty,
       inSupply = supply,
       inSites = 0,
       inChanged = False,
@@ -587,7 +580,7 @@ initialInliner config env offers decls givenUnfoldings supply =
       inRuleLhsNames = lhsNames,
       inListBuild = listBuildName decls,
       inRuleNames = lhsNames <> Set.unions [exprValueNames (ruleRhs rule) | entries <- Map.elems rules, rule <- entries],
-      inSignatures = topLevelSignatures env decls,
+      inSignatures = topLevelStrictness env decls,
       inSpecs = Map.union (Map.map snd aliases) (Map.map valInline declarations),
       inDictionaryFunctions = Map.keysSet (Map.filter (\declaration -> isDictionaryFunction (valType declaration) (valBody declaration)) declarations),
       inAliases = Map.map fst aliases,
@@ -597,8 +590,7 @@ initialInliner config env offers decls givenUnfoldings supply =
       inMissed = mempty,
       inUnfoldings = unfoldings,
       inUnfoldingGuidance = Map.map (candidateGuidance env arities) unfoldings,
-      inUnfoldingRefs = unfoldingRefs,
-      inUnfoldingNames = fold unfoldingRefs
+      inUnfoldingRefs = unfoldingRefs
     }
   where
     -- An unfolding that names its own value would copy a call of the
@@ -895,186 +887,184 @@ copiedReferences st name
 -- new body, so that the thread that decides also does the work. See
 -- 'applyDecision'.
 decideValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Map Name Int -> Inliner -> Name -> Decision
-decideValue config known knownVersions knownNames diverging blocked reducing inTemplates offerArities st name
-  | name `Set.member` inDead st = DecisionNone
-  | otherwise =
-      case Map.lookup name (inBodies st) of
-        Nothing -> DecisionNone
-        Just body ->
-          let references = MonoidMap.get name (inRefs st)
-              -- A copy of a candidate brings the calls of its own body. They
-              -- stayed calls in the candidate because nothing was known about
-              -- its parameters; at a site that gives a known argument, such a
-              -- call can reduce, so the callees of the candidates are
-              -- candidates too. Deeper callees are not: every level would
-              -- try copies of copies at each site, for little more.
-              -- The references and their callees, each one time. A map
-              -- of the candidates collects them without a set of all of
-              -- them first.
-              candidates =
-                List.foldl'
-                  (\found callee -> maybe found (\candidate -> Map.insert callee candidate found) (candidateOf callee))
-                  Map.empty
-                  (Set.toList references <> concatMap (Set.toList . copiedReferences st) (Set.toList references))
-              candidateOf callee =
-                listToMaybe
-                  [ Candidate calleeBody sites requested calleeGuidance
-                  | callee /= name,
-                    callee `Set.notMember` blocked,
-                    callee `Set.notMember` inDictionaryFunctions st,
-                    Map.lookup name (inAliases st) /= Just callee,
-                    let spec = Map.findWithDefault InlineDefault callee (inSpecs st),
-                    inliningAllowed (inlinePhase config) spec,
-                    Just currentBody <- [Map.lookup callee (inBodies st)],
-                    let unfolding = mfilter (usableUnfolding currentBody) (Map.lookup callee (inUnfoldings st))
-                        calleeBody = fromMaybe currentBody unfolding
-                        calleeGuidance = fromMaybe (inGuidance st Map.! callee) (unfolding *> Map.lookup callee (inUnfoldingGuidance st)),
-                    isInlinable calleeBody,
-                    let size = guidanceSize calleeGuidance
-                        every = unconditional callee (Sum size)
-                        requested = inliningRequested (inlinePhase config) spec
-                        withinLimit = size <= policyCalleeLimit policy
-                        sites
-                          | callee `Set.member` reducing = SitesReducing
-                          | every = SitesUnconditional
-                          | requested = SitesRequested
-                          | otherwise = SitesMeasured,
-                    -- A copy of a large value that diverges only brings the
-                    -- code of its error into the caller. A small one, such as
-                    -- @throwIO@, is a cheap copy.
-                    callee `Map.notMember` diverging || size <= divergingCopyLimit,
-                    -- A callee over the limit is never copied, unless every
-                    -- copy together replaces it or its pragma asks for it.
-                    every || requested || withinLimit
-                  ]
-              candidateVersions =
-                Map.mapWithKey
-                  ( \callee candidate ->
-                      CandidateVersion
-                        (inVersions st Map.! callee)
-                        (candidateSites candidate)
-                        (candidateRequested candidate)
-                        (guidanceTailsKnown (candidateGuidanceOf candidate))
-                  )
-                  candidates
-              -- The bodies that a call with constant arguments can
-              -- specialise. See 'constantCallPattern'.
-              patternBodies =
-                Map.filterWithKey
-                  ( \callee _ ->
-                      callee /= name
-                        && callPatternSpec (Map.findWithDefault InlineDefault callee (inSpecs st))
-                        && Set.notMember callee (inRuleNames st)
-                        && guidanceSize (inGuidance st Map.! callee) <= callPatternBodyLimit
-                  )
-                  (Map.restrictKeys (inBodies st) references)
-              oldSize = guidanceSize (inGuidance st Map.! name)
-              credit = Map.findWithDefault 0 name (inCallArities st)
-              allowance = max 0 (Map.findWithDefault 0 name (inLimits st) - oldSize)
-              exemptAllowance = max 0 (Map.findWithDefault 0 name (inExemptAllowances st))
-              sameVisit previous =
-                visitCandidates previous == candidateVersions
-                  && visitCredit previous == credit
-                  && visitAllowance previous == allowance
-                  && visitExemptAllowance previous == exemptAllowance
-                  && sameLookups (visitKnown previous) knownVersions
-                  && sameLookups (visitArities previous) arities
-                  && sameLookups (visitDiverging previous) diverging
-              cached = Map.lookup name (inVisits st) >>= \previous -> if sameVisit previous then Just previous else Nothing
-              -- Follow only bodies that the simplifier can expose at this visit.
-              -- Ordinary callees outside the candidate map remain opaque.
-              dependencies = close Set.empty (Set.toList initialReferences)
-                where
-                  initialReferences =
-                    MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))
-                      <> Map.keysSet candidates
-                      <> Set.unions [MonoidMap.nonNullKeys (MonoidMap.get callee (inBodyUses st)) | callee <- Map.keys candidates]
-                  close visited pending = case pending of
-                    [] -> visited
-                    callee : rest
-                      | Set.member callee visited -> close visited rest
-                      | otherwise ->
-                          close
-                            (Set.insert callee visited)
-                            ( Set.toList
-                                ( Map.findWithDefault Set.empty callee knownNames
-                                    <> MonoidMap.get callee (inRuleRefs st)
-                                )
-                                <> rest
+decideValue config known knownVersions knownNames diverging blocked reducing inTemplates offerArities st name =
+  case Map.lookup name (inBodies st) of
+    Nothing -> DecisionNone
+    Just body ->
+      let references = MonoidMap.get name (inRefs st)
+          -- A copy of a candidate brings the calls of its own body. They
+          -- stayed calls in the candidate because nothing was known about
+          -- its parameters; at a site that gives a known argument, such a
+          -- call can reduce, so the callees of the candidates are
+          -- candidates too. Deeper callees are not: every level would
+          -- try copies of copies at each site, for little more.
+          -- The references and their callees, each one time. A map
+          -- of the candidates collects them without a set of all of
+          -- them first.
+          candidates =
+            List.foldl'
+              (\found callee -> maybe found (\candidate -> Map.insert callee candidate found) (candidateOf callee))
+              Map.empty
+              (Set.toList references <> concatMap (Set.toList . copiedReferences st) (Set.toList references))
+          candidateOf callee =
+            listToMaybe
+              [ Candidate calleeBody sites requested calleeGuidance
+              | callee /= name,
+                callee `Set.notMember` blocked,
+                callee `Set.notMember` inDictionaryFunctions st,
+                Map.lookup name (inAliases st) /= Just callee,
+                let spec = Map.findWithDefault InlineDefault callee (inSpecs st),
+                inliningAllowed (inlinePhase config) spec,
+                Just currentBody <- [Map.lookup callee (inBodies st)],
+                let unfolding = mfilter (usableUnfolding currentBody) (Map.lookup callee (inUnfoldings st))
+                    calleeBody = fromMaybe currentBody unfolding
+                    calleeGuidance = fromMaybe (inGuidance st Map.! callee) (unfolding *> Map.lookup callee (inUnfoldingGuidance st)),
+                isInlinable calleeBody,
+                let size = guidanceSize calleeGuidance
+                    every = unconditional callee (Sum size)
+                    requested = inliningRequested (inlinePhase config) spec
+                    withinLimit = size <= policyCalleeLimit policy
+                    sites
+                      | callee `Set.member` reducing = SitesReducing
+                      | every = SitesUnconditional
+                      | requested = SitesRequested
+                      | otherwise = SitesMeasured,
+                -- A copy of a large value that diverges only brings the
+                -- code of its error into the caller. A small one, such as
+                -- @throwIO@, is a cheap copy.
+                callee `Map.notMember` diverging || size <= divergingCopyLimit,
+                -- A callee over the limit is never copied, unless every
+                -- copy together replaces it or its pragma asks for it.
+                every || requested || withinLimit
+              ]
+          candidateVersions =
+            Map.mapWithKey
+              ( \callee candidate ->
+                  CandidateVersion
+                    (inVersions st Map.! callee)
+                    (candidateSites candidate)
+                    (candidateRequested candidate)
+                    (guidanceTailsKnown (candidateGuidanceOf candidate))
+              )
+              candidates
+          -- The bodies that a call with constant arguments can
+          -- specialise. See 'constantCallPattern'.
+          patternBodies =
+            Map.filterWithKey
+              ( \callee _ ->
+                  callee /= name
+                    && callPatternSpec (Map.findWithDefault InlineDefault callee (inSpecs st))
+                    && Set.notMember callee (inRuleNames st)
+                    && guidanceSize (inGuidance st Map.! callee) <= callPatternBodyLimit
+              )
+              (Map.restrictKeys (inBodies st) references)
+          oldSize = guidanceSize (inGuidance st Map.! name)
+          credit = Map.findWithDefault 0 name (inCallArities st)
+          allowance = max 0 (Map.findWithDefault 0 name (inLimits st) - oldSize)
+          exemptAllowance = max 0 (Map.findWithDefault 0 name (inExemptAllowances st))
+          sameVisit previous =
+            visitCandidates previous == candidateVersions
+              && visitCredit previous == credit
+              && visitAllowance previous == allowance
+              && visitExemptAllowance previous == exemptAllowance
+              && sameLookups (visitKnown previous) knownVersions
+              && sameLookups (visitArities previous) arities
+              && sameLookups (visitDiverging previous) diverging
+          cached = Map.lookup name (inVisits st) >>= \previous -> if sameVisit previous then Just previous else Nothing
+          -- Follow only bodies that the simplifier can expose at this visit.
+          -- Ordinary callees outside the candidate map remain opaque.
+          dependencies = close Set.empty (Set.toList initialReferences)
+            where
+              initialReferences =
+                MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))
+                  <> Map.keysSet candidates
+                  <> Set.unions [MonoidMap.nonNullKeys (MonoidMap.get callee (inBodyUses st)) | callee <- Map.keys candidates]
+              close visited pending = case pending of
+                [] -> visited
+                callee : rest
+                  | Set.member callee visited -> close visited rest
+                  | otherwise ->
+                      close
+                        (Set.insert callee visited)
+                        ( Set.toList
+                            ( Map.findWithDefault Set.empty callee knownNames
+                                <> MonoidMap.get callee (inRuleRefs st)
                             )
-              visit start simplState =
-                StableVisit
-                  candidateVersions
-                  (Map.fromSet (`Map.lookup` knownVersions) dependencies)
-                  (Map.fromSet (`Map.lookup` arities) dependencies)
-                  (Map.fromSet (`Map.lookup` diverging) dependencies)
-                  credit
-                  allowance
-                  exemptAllowance
-                  (exemptAllowance - ssExemptAllowance simplState)
-                  (ssSupply simplState - start)
-                  (ssInlined simplState)
-                  (ssRulesFired simplState)
-                  (ssExempt simplState)
-              -- A body that references no candidate, scrutinises nothing
-              -- known, and binds no local function that a call can reduce
-              -- is left alone.
-              skip =
-                Map.null candidates
-                  && Map.null known
-                  && not (takesOffers && any offered (MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))))
-                  && not (hasLocalCandidate body)
-                  && not (hasLiteralPrimitiveCall body)
-                  && not (any (`Map.member` inRules st) (Set.toList (exprValueNames body)))
-           in case cached of
-                Just previous -> DecisionCached previous
-                Nothing ->
-                  if skip
-                    then DecisionNone
-                    else
-                      let simpl =
-                            Simpl
-                              { spEnv = if takesOffers then inOfferEnv st else inEnv st,
-                                spInline = candidates,
-                                spLocals = emptyScoped,
-                                spLocalArities = Map.empty,
-                                spLocalPartials = Map.empty,
-                                spLocalDictionaries = Map.empty,
-                                spExcluded = MonoidMap.empty,
-                                spCse = Map.empty,
-                                spEvaluated = Set.empty,
-                                spDone = Map.empty,
-                                spEarlyMoves = True,
-                                spCredit = credit,
-                                spInside = False,
-                                spCredits = localCredits credit body,
-                                spSpeculative = False,
-                                spLazyField = False,
-                                spCaseContext = Nothing,
-                                spWeight = 1,
-                                spTailCost = 0,
-                                spInScrutinee = False,
-                                spLocalCandidates = emptyScoped,
-                                spFacts = emptyFacts,
-                                spEscapes = True,
-                                spOfferSites = takesOffers,
-                                spOfferPath = Set.empty,
-                                spFixed = SimplFixed {spKnown = known, spArity = if takesOffers then offerArities else arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config, spOffers = if takesOffers then offerLookup config st else noOffers}
-                              }
-                          (walked, simplState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance exemptAllowance)
-                          changed = walked /= body
-                       in DecisionWalked
-                            Walk
-                              { walkBody = walked,
-                                walkState = simplState,
-                                walkChanged = changed,
-                                walkExemptPaid = exemptAllowance - ssExemptAllowance simplState,
-                                walkVisit =
-                                  if changed || inlineRounds config <= 1
-                                    then Nothing
-                                    else Just (visit (inSupply st) simplState),
-                                walkFacts = if changed then Just (bodyFacts st name walked) else Nothing
-                              }
+                            <> rest
+                        )
+          visit start simplState =
+            StableVisit
+              candidateVersions
+              (Map.fromSet (`Map.lookup` knownVersions) dependencies)
+              (Map.fromSet (`Map.lookup` arities) dependencies)
+              (Map.fromSet (`Map.lookup` diverging) dependencies)
+              credit
+              allowance
+              exemptAllowance
+              (exemptAllowance - ssExemptAllowance simplState)
+              (ssSupply simplState - start)
+              (ssInlined simplState)
+              (ssRulesFired simplState)
+              (ssExempt simplState)
+          -- A body that references no candidate, scrutinises nothing
+          -- known, and binds no local function that a call can reduce
+          -- is left alone.
+          skip =
+            Map.null candidates
+              && Map.null known
+              && not (takesOffers && any offered (MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))))
+              && not (hasLocalCandidate body)
+              && not (hasLiteralPrimitiveCall body)
+              && not (any (`Map.member` inRules st) (Set.toList (exprValueNames body)))
+       in case cached of
+            Just previous -> DecisionCached previous
+            Nothing ->
+              if skip
+                then DecisionNone
+                else
+                  let simpl =
+                        Simpl
+                          { spEnv = if takesOffers then inOfferEnv st else inEnv st,
+                            spInline = candidates,
+                            spLocals = emptyScoped,
+                            spLocalArities = Map.empty,
+                            spLocalPartials = Map.empty,
+                            spLocalDictionaries = Map.empty,
+                            spExcluded = MonoidMap.empty,
+                            spCse = Map.empty,
+                            spEvaluated = Set.empty,
+                            spDone = Map.empty,
+                            spEarlyMoves = True,
+                            spCredit = credit,
+                            spInside = False,
+                            spCredits = localCredits credit body,
+                            spSpeculative = False,
+                            spLazyField = False,
+                            spCaseContext = Nothing,
+                            spWeight = 1,
+                            spTailCost = 0,
+                            spInScrutinee = False,
+                            spLocalCandidates = emptyScoped,
+                            spFacts = emptyFacts,
+                            spEscapes = True,
+                            spOfferSites = takesOffers,
+                            spOfferPath = Set.empty,
+                            spFixed = SimplFixed {spKnown = known, spArity = if takesOffers then offerArities else arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config, spOffers = if takesOffers then offerLookup config st else noOffers}
+                          }
+                      (walked, simplState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance exemptAllowance)
+                      changed = walked /= body
+                   in DecisionWalked
+                        Walk
+                          { walkBody = walked,
+                            walkState = simplState,
+                            walkChanged = changed,
+                            walkExemptPaid = exemptAllowance - ssExemptAllowance simplState,
+                            walkVisit =
+                              if changed || inlineRounds config <= 1
+                                then Nothing
+                                else Just (visit (inSupply st) simplState),
+                            walkFacts = if changed then Just (bodyFacts st name walked) else Nothing
+                          }
   where
     policy = inlinePolicy config
     arities = inBodyArities st
@@ -1207,59 +1197,47 @@ bodyFacts st name body =
 
 -- | Put the result of a visit into the state.
 applyDecision :: InlineConfig -> Inliner -> Name -> Decision -> Inliner
-applyDecision config st name decision
-  | name `Set.member` inDead st = st
-  | otherwise =
-      case decision of
-        DecisionNone -> st
-        DecisionCached previous ->
-          killDead
-            st
-              { inSupply = inSupply st + visitSupply previous,
-                inSites = inSites st + visitSites previous,
-                inRulesFired = inRulesFired st + visitRules previous,
-                inLimits = Map.adjust (+ visitExempt previous) name (inLimits st),
-                inExemptAllowances = Map.adjust (subtract (visitExemptPaid previous)) name (inExemptAllowances st)
-              }
-            (Set.toList (MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))))
-        DecisionWalked walk ->
-          let simplState = walkState walk
-              changed = walkChanged walk
-              (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (Occurrences.count (ssRemarks simplState))
-              isInlined reason = case reason of
-                Inlined {} -> True
-                _ -> False
-              visits = case walkVisit walk of
-                Just stable -> Map.insert name stable (inVisits st)
-                Nothing
-                  | changed -> Map.delete name (inVisits st)
-                  | otherwise -> inVisits st
-              updated = case walkFacts walk of
-                Just facts | changed -> updateBodyWith st name (walkBody walk) facts
-                _ -> st
-              oldUses = MonoidMap.get name (inBodyUses st)
-              newUses = MonoidMap.get name (inBodyUses updated)
-              counts' = (inCounts st <> newUses) `MonoidMap.minus` oldUses
-              calls' = (inCalls st <> MonoidMap.get name (inBodyCalls updated)) `MonoidMap.minus` MonoidMap.get name (inBodyCalls st)
-           in killDead
-                updated
-                  { inVisits = visits,
-                    inLimits = Map.adjust (+ ssExempt simplState) name (inLimits st),
-                    inExemptAllowances = Map.adjust (subtract (walkExemptPaid walk)) name (inExemptAllowances st),
-                    inCounts = counts',
-                    inCalls = calls',
-                    -- A walk that ran against an older state started
-                    -- from an older supply. Its names are new in its own
-                    -- body, and the supply stays above every name.
-                    inSupply = max (inSupply st) (ssSupply simplState),
-                    inSites = inSites st + ssInlined simplState,
-                    inRulesFired = inRulesFired st + ssRulesFired simplState,
-                    inKnownUsed = inKnownUsed st + ssKnownUsed simplState,
-                    inChanged = inChanged st || changed,
-                    inApplied = if inlineRemarks config then MonoidMap.adjust (applied <>) name (inApplied st) else inApplied st,
-                    inMissed = if inlineRemarks config then MonoidMap.set name missed (inMissed st) else inMissed st
-                  }
-                (Set.toList (MonoidMap.nonNullKeys oldUses))
+applyDecision config st name decision =
+  case decision of
+    DecisionNone -> st
+    DecisionCached previous ->
+      st
+        { inSupply = inSupply st + visitSupply previous,
+          inSites = inSites st + visitSites previous,
+          inRulesFired = inRulesFired st + visitRules previous,
+          inLimits = Map.adjust (+ visitExempt previous) name (inLimits st),
+          inExemptAllowances = Map.adjust (subtract (visitExemptPaid previous)) name (inExemptAllowances st)
+        }
+    DecisionWalked walk ->
+      let simplState = walkState walk
+          changed = walkChanged walk
+          (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (Occurrences.count (ssRemarks simplState))
+          isInlined reason = case reason of
+            Inlined {} -> True
+            _ -> False
+          visits = case walkVisit walk of
+            Just stable -> Map.insert name stable (inVisits st)
+            Nothing
+              | changed -> Map.delete name (inVisits st)
+              | otherwise -> inVisits st
+          updated = case walkFacts walk of
+            Just facts | changed -> updateBodyWith st name (walkBody walk) facts
+            _ -> st
+       in updated
+            { inVisits = visits,
+              inLimits = Map.adjust (+ ssExempt simplState) name (inLimits st),
+              inExemptAllowances = Map.adjust (subtract (walkExemptPaid walk)) name (inExemptAllowances st),
+              -- A walk that ran against an older state started
+              -- from an older supply. Its names are new in its own
+              -- body, and the supply stays above every name.
+              inSupply = max (inSupply st) (ssSupply simplState),
+              inSites = inSites st + ssInlined simplState,
+              inRulesFired = inRulesFired st + ssRulesFired simplState,
+              inKnownUsed = inKnownUsed st + ssKnownUsed simplState,
+              inChanged = inChanged st || changed,
+              inApplied = if inlineRemarks config then MonoidMap.adjust (applied <>) name (inApplied st) else inApplied st,
+              inMissed = if inlineRemarks config then MonoidMap.set name missed (inMissed st) else inMissed st
+            }
 
 -- | Whether each key of the stored lookups gives the same answer in the
 -- given map. The check makes no new map.
@@ -1317,32 +1295,6 @@ updateBodyWith st name body facts =
               else Map.delete user (inKnown current)
         }
 
--- | Mark the given values dead when no live body references them any
--- more, and release their own references, which may leave further
--- values dead.
-killDead :: Inliner -> [Name] -> Inliner
-killDead st names =
-  case names of
-    [] -> st
-    name : rest
-      | name `Set.member` inDead st
-          || name `Set.member` inKept st
-          || name `Set.member` inUnfoldingNames st
-          || MonoidMap.get name (inCounts st) > 0 ->
-          killDead st rest
-      | Map.member name (inBodies st) ->
-          let uses = MonoidMap.get name (inBodyUses st)
-              counts' = inCounts st `MonoidMap.minus` uses
-              calls' = inCalls st `MonoidMap.minus` MonoidMap.get name (inBodyCalls st)
-           in killDead
-                st
-                  { inDead = Set.insert name (inDead st),
-                    inCounts = counts',
-                    inCalls = calls'
-                  }
-                (Set.toList (MonoidMap.nonNullKeys uses) ++ rest)
-      | otherwise -> killDead st rest
-
 -- | Drop every value that no root reaches.
 dropUnused :: Inliner -> Inliner
 dropUnused st
@@ -1355,8 +1307,7 @@ dropUnused st
           inCounts = fold uses,
           inCalls = fold calls,
           inArities = arities,
-          inCallArities = topCallAritiesFrom (inEscaping st) (Map.elems liveUses),
-          inDead = Set.empty
+          inCallArities = topCallAritiesFrom (inEscaping st) (Map.elems liveUses)
         }
   | otherwise =
       st
@@ -1375,11 +1326,9 @@ dropUnused st
           inArities = arities,
           inCallArities = topCallAritiesFrom (inEscaping st) (Map.elems liveUses),
           inTopUses = liveUses,
-          inDead = Set.empty,
           inUnfoldings = Map.restrictKeys (inUnfoldings st) called,
           inUnfoldingGuidance = Map.restrictKeys (inUnfoldingGuidance st) called,
-          inUnfoldingRefs = liveUnfoldingRefs,
-          inUnfoldingNames = fold liveUnfoldingRefs
+          inUnfoldingRefs = liveUnfoldingRefs
         }
   where
     liveUnfoldingRefs = MonoidMap.nullifyKeysNotIn called (inUnfoldingRefs st)

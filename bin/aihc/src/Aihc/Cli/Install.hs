@@ -5040,6 +5040,12 @@ renderTypeErrorKind kind =
       "kind mismatch: expected " <> renderTcType expected <> ", got " <> renderTcType actual
     UnsolvedWanted pred' _ ->
       "unsolved constraint " <> renderPred pred'
+    InjectivityLimit limit predicate ->
+      "unsolved constraint "
+        <> renderPred predicate
+        <> ". The injectivity of a type family gave no solution after "
+        <> show limit
+        <> " steps, which is the limit. If the constraint has a solution, add a type annotation that gives it."
     TopLevelUnliftedBinding name ty ->
       "top-level binding " <> T.unpack name <> " has unlifted type " <> renderTcType ty
     MissingTopLevelSignature name ty ->
@@ -7337,8 +7343,13 @@ optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> LiveProbe -> (String -
 optimizeFcProgram env0 config probe verbose name remarksPath graft0 input = do
   (output, finalGraft, _, reports, times) <- foldM step (Fc.startPasses input, fmap snd graft0, env0, [], []) (compilePasses config)
   writeRemarks (reverse reports)
-  pure (Fc.canonicalForeignCalls (Fc.finishPasses (compilePasses config) (Fc.passProgram output)), finalGraft, reverse times)
+  pure (Fc.canonicalForeignCalls (finish (Fc.passProgram output)), finalGraft, reverse times)
   where
+    -- The caller strips a program with a graft, and the strip prunes the
+    -- imports. See 'Fc.stripInterfaces'.
+    finish
+      | isJust graft0 = id
+      | otherwise = Fc.finishPasses (compilePasses config)
     primPackage = Fc.envPrimPackage env0
     timed = configTimesPasses config
     -- Before a pass that can copy an imported body, the offered bodies
