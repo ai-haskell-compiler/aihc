@@ -1006,6 +1006,9 @@ lowerEnvironment options gcProgram =
         Just name <- [runtimeInfoFunctionName key],
         name `Map.member` functionSymbols
       ]
+    -- The tables of the frame entries and of the thunk entries.
+    shapes = Map.fromListWith (<>) [(name, [key]) | key <- infoKeys, Just name <- [runtimeInfoFunctionName key]]
+    called = calledFunctions program
     infoSymbols = Map.fromList [(key, Symbol ("aihc_lir_info_" <> T.pack (show index))) | (index, key) <- zip [0 :: Int ..] infoKeys]
     functionEntries =
       [ ( key,
@@ -1034,10 +1037,10 @@ lowerEnvironment options gcProgram =
       ]
     frameEntries
       | lowerExposeFunctions options = Map.empty
-      | otherwise = directFrameEntries continuationFunctions forwardingFunctions functionParameters infoKeys program
+      | otherwise = directFrameEntries continuationFunctions forwardingFunctions functionParameters shapes called
     thunkEntries
       | lowerExposeFunctions options = Map.empty
-      | otherwise = directThunkEntries functionParameters infoKeys program
+      | otherwise = directThunkEntries functionParameters shapes called program
     targetParameters name = Map.findWithDefault [] name functionParameters
     -- A closure stage takes all its remaining groups in one entry. An
     -- application supplies at most 'grinApplyGroupLimit' groups, so a stage
@@ -1072,8 +1075,8 @@ lowerEnvironment options gcProgram =
 
 -- | A frame can enter its body when no direct call needs the original ABI.
 -- A body with a reservation replays through its frame: see 'Replay'.
-directFrameEntries :: Set FunctionName -> Set FunctionName -> Map FunctionName [Type] -> [RuntimeInfoKey] -> GrinProgram -> Map FunctionName Int
-directFrameEntries frames forwards parameters keys program =
+directFrameEntries :: Set FunctionName -> Set FunctionName -> Map FunctionName [Type] -> Map FunctionName [RuntimeInfoKey] -> Set FunctionName -> Map FunctionName Int
+directFrameEntries frames forwards parameters shapes called =
   Map.fromList
     [ (name, length fields)
     | (name, [ClosureRuntimeInfo _ fields layouts]) <- Map.toList shapes,
@@ -1084,19 +1087,24 @@ directFrameEntries frames forwards parameters keys program =
       length layouts <= grinApplyGroupLimit,
       Map.lookup name parameters == Just (map repType (fields <> concat layouts))
     ]
+
+-- | The functions that a direct call of the program names.
+calledFunctions :: GrinProgram -> Set FunctionName
+calledFunctions program = foldl' (\names function -> calls names (grinFunctionBody function)) Set.empty (grinFunctions program)
   where
-    shapes = Map.fromListWith (<>) [(name, [key]) | key <- keys, Just name <- [runtimeInfoFunctionName key]]
-    called = foldMap (calls . grinFunctionBody) (grinFunctions program)
-    children expression = case expression of
-      GrinBind _ value body -> [value, body]
-      GrinStoreRec _ body -> [body]
-      GrinStoreRecUnchecked _ body -> [body]
-      GrinIfWhnf _ ready slow -> [ready, slow]
-      GrinCase _ _ alternatives -> map grinAltRhs alternatives
-      _ -> []
-    calls expression = case expression of
-      GrinCall _ name _ -> Set.singleton name
-      _ -> foldMap calls (children expression)
+    calls names expression = case expression of
+      GrinCall _ name _ -> Set.insert name names
+      _ -> foldl' calls names (grinSubexpressions expression)
+
+-- | The expressions directly in an expression.
+grinSubexpressions :: GrinExpr -> [GrinExpr]
+grinSubexpressions expression = case expression of
+  GrinBind _ value body -> [value, body]
+  GrinStoreRec _ body -> [body]
+  GrinStoreRecUnchecked _ body -> [body]
+  GrinIfWhnf _ ready slow -> [ready, slow]
+  GrinCase _ _ alternatives -> map grinAltRhs alternatives
+  _ -> []
 
 -- | A thunk can enter its body directly when no direct call needs the
 -- original ABI and the body has no reservation. The body then takes the
@@ -1105,8 +1113,8 @@ directFrameEntries frames forwards parameters keys program =
 -- variables again, because another capability can update the thunk in the
 -- meantime, and the collector does not scan the free variables of an
 -- evaluated thunk.
-directThunkEntries :: Map FunctionName [Type] -> [RuntimeInfoKey] -> GrinProgram -> Map FunctionName Int
-directThunkEntries parameters keys program =
+directThunkEntries :: Map FunctionName [Type] -> Map FunctionName [RuntimeInfoKey] -> Set FunctionName -> GrinProgram -> Map FunctionName Int
+directThunkEntries parameters shapes called program =
   Map.fromList
     [ (name, length fields)
     | (name, [ThunkRuntimeInfo _ fields]) <- Map.toList shapes,
@@ -1115,24 +1123,12 @@ directThunkEntries parameters keys program =
       Map.lookup name parameters == Just (map repType fields <> [Ptr])
     ]
   where
-    shapes = Map.fromListWith (<>) [(name, [key]) | key <- keys, Just name <- [runtimeInfoFunctionName key]]
-    called = foldMap (calls . grinFunctionBody) (grinFunctions program)
     reserved = Set.fromList [grinFunctionName function | function <- grinFunctions program, reservation (grinFunctionBody function)]
-    children expression = case expression of
-      GrinBind _ value body -> [value, body]
-      GrinStoreRec _ body -> [body]
-      GrinStoreRecUnchecked _ body -> [body]
-      GrinIfWhnf _ ready slow -> [ready, slow]
-      GrinCase _ _ alternatives -> map grinAltRhs alternatives
-      _ -> []
-    calls expression = case expression of
-      GrinCall _ name _ -> Set.singleton name
-      _ -> foldMap calls (children expression)
     reservation expression = case expression of
       GrinEnsureHeap {} -> True
       GrinAllocate {} -> True
       GrinSafepoint {} -> True
-      _ -> any reservation (children expression)
+      _ -> any reservation (grinSubexpressions expression)
 
 -- | The Lir symbol of one GRIN function.
 functionSymbol :: FunctionName -> Symbol
@@ -2016,20 +2012,29 @@ tailCallCallers :: LowerEnv -> GrinProgram -> Map FunctionName FunctionName
 tailCallCallers env program =
   Map.fromList
         [ (callee, caller)
-        | (callee, callers@(caller : _)) <- Map.toList tailCalls,
-          all (== caller) callers,
-          caller /= callee,
-          Set.notMember caller (envForwardingFunctions env),
-          MonoidMap.get callee occurrences == Sum (length callers),
-          eligible callee
+        | (callee, (caller, calls)) <- Map.toList candidates,
+          MonoidMap.get callee occurrences == Sum calls
         ]
   where
     functions = grinFunctions program
+    -- The functions that only one other function calls in tail position,
+    -- each with that caller and the number of the calls.
+    candidates = Map.mapMaybeWithKey candidate tailCalls
+    candidate callee callers = case callers of
+      caller : _
+        | all (== caller) callers,
+          caller /= callee,
+          Set.notMember caller (envForwardingFunctions env),
+          eligible callee ->
+            Just (caller, length callers)
+      _ -> Nothing
+    -- Only the occurrences of the candidates are necessary, and most of the
+    -- functions are not candidates.
     occurrences =
-      Occurrences.count
-        ( [name | function <- functions, name <- grinExprFunctionNames (grinFunctionBody function)]
-            <> [name | global <- grinGlobals program, name <- grinNodeFunctionNames (grinGlobalNode global)]
-        )
+      Occurrences.countST $ \yield -> do
+        let count name = when (Map.member name candidates) (yield name)
+        for_ functions (mapM_ count . grinExprFunctionNames . grinFunctionBody)
+        for_ (grinGlobals program) (mapM_ count . grinNodeFunctionNames . grinGlobalNode)
     tailCalls = Map.fromListWith (<>) [(callee, [grinFunctionName function]) | function <- functions, callee <- tailCallees (grinFunctionBody function)]
     eligible name =
       not
@@ -2711,7 +2716,13 @@ infoSourcesSymbol = Symbol "aihc_info_sources_table"
 infoSourcesStringsSymbol = Symbol "aihc_info_sources_strings"
 
 varBase :: GrinVar -> Text
-varBase var = T.filter (\character -> character /= '"' && character /= '\\') (grinVarName var)
+varBase var
+  -- Most names have no such character, and they need no copy.
+  | T.any special name = T.filter (not . special) name
+  | otherwise = name
+  where
+    name = grinVarName var
+    special character = character == '"' || character == '\\'
 
 -- | The largest root list of a reservation in the expression.
 maximumRoots :: GrinExpr -> Int
