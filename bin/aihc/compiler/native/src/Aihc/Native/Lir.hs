@@ -662,7 +662,9 @@ stubBody :: (Eq register) => NativeBackend statement register error -> Map Symbo
 stubBody backend signatures function (StubShape parameters loads arguments _)
   | parameterCount <= length registers,
     length arguments <= length registers,
-    and [base < parameterCount | StubLoad base _ _ _ <- loads],
+    -- An address with a large offset can need the cycle scratch register on
+    -- arm64. A small offset does not, also if it is negative or not aligned.
+    and [base < parameterCount && abs (addressByteOffset wordBytes address) < 4096 | StubLoad base _ address _ <- loads],
     -- One load for each stored value, and one argument for each load.
     List.sort (filter (>= parameterCount) arguments) == map fst numberedLoads =
       Just (releaseStatements backend (concatMap emit (ordered (moves <> stored))))
