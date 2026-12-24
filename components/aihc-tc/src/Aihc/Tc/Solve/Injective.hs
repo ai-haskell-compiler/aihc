@@ -38,16 +38,19 @@ where
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..))
 import Aihc.Tc.FunDep (atPositions)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, freshSkolemTv, getWiring, lookupTyConByIdentity)
+import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, freshSkolemTv, getWiring, injectivityFuelUsed, lookupTyConByIdentity, useInjectivityFuel)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Family (builtinArgumentView, familyEquations, isTypeFamilyApplication, reduceTypeFamilies, unsaturateFamilyApplication, wiredBuiltinFamily)
+import Aihc.Tc.Tidy (typeMetas)
 import Aihc.Tc.TypeLitFamily (BuiltinFamily (..))
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (forM_, unless, void, zipWithM_)
-import Data.List (nubBy)
+import Control.Monad (foldM, forM_, unless, void, zipWithM_)
+import Data.List (nubBy, partition)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
+import Data.Set qualified as Set
 import Data.Tuple (swap)
 
 -- | Improve the wanted predicates from the injectivity annotations of the
@@ -202,49 +205,73 @@ improveInjectivePair left right = do
 -- Only an equation whose right-hand side matches the type can have
 -- produced it, so its left-hand side names the arguments. A type that more
 -- than one equation can produce says nothing. The annotation would not
--- permit it, but nothing here has checked.
---
--- The match can leave a variable of the determined patterns without a
--- value. In @Demote (Maybe k) = Maybe (Demote k)@, the variable @k@ is only
--- in a family application. Then a fresh meta-variable is its value, as in
--- GHC: the wanted @Demote t0 ~ Maybe Char@ gives @t0 := Maybe t1@, and then
--- @Demote t1 ~ Char@. An argument that already has the form of its pattern
--- gets nothing from this. Without that test, the solver would replace one
--- meta-variable by a new one without end.
+-- permit it, but nothing here has checked that.
 --
 -- A family application inside the right-hand side can reduce to each type.
 -- In @X (G p) a = Loc (An a) a@, the target @Loc Bool T@ has @Bool@ in the
 -- position of @An a@. Thus a new variable stands for the application in the
 -- match, as in GHC.
+--
+-- The match can leave a variable of the determined patterns open. In
+-- @Demote (Maybe a) = Maybe (Demote a)@, the target @Maybe Bool@ gives no
+-- type for @a@, but the argument must be @Maybe a@ for some @a@. An equation
+-- that the match completes comes first. If there is none, the open variables
+-- get new meta variables, as in GHC (see 'closeDetermined').
 improveFromEquations :: InjectiveApplication -> TcType -> TcM ()
 improveFromEquations (InjectiveApplication tyCon positions arguments) target = do
   targetIsFamily <- isTypeFamilyApplication target
   unless (targetIsFamily || isMetaTv target) $ do
     equations <- familyEquations tyCon >>= mapM openInnerFamilies
     let candidates = concatMap (determinedByEquation positions target) equations
-        injectiveArguments = atPositions positions arguments
-    case ([determined | ([], determined) <- candidates], candidates) of
-      ([determined], _) -> improveEqualities determined injectiveArguments
-      ([], [(open, patterns)]) -> do
-        let news = [(pattern', argument) | (pattern', argument) <- zip patterns injectiveArguments, not (hasForm open pattern' argument)]
-        unless (null news) $ do
-          fresh <- mapM (\variable -> (,) (tvUnique variable) <$> freshMetaTvOfKind (tvKind variable)) open
-          improveEqualities (map (applySubst (Map.fromList fresh) . fst) news) (map snd news)
+    case partition (null . determinedOpen) candidates of
+      ([complete], _) -> improve (determinedTypes complete)
+      ([], [open]) -> improveOpen open
       _ -> pure ()
   where
-    -- Whether some values of the open variables make the pattern the same
-    -- type as the argument. The other variables stand for themselves.
-    hasForm open pattern' argument =
-      case matchTypes [pattern'] [argument] of
-        Just found -> and [sameType (TcTyVar variable) value | variable <- typeTyVars pattern', variable `notElem` open, Just value <- [Map.lookup (tvUnique variable) found]]
-        Nothing -> False
-    typeTyVars ty =
-      case ty of
-        TcTyVar variable -> [variable]
-        TcTyConApp _ kindArguments parts -> concatMap typeTyVars (kindArguments <> parts)
-        TcFunTy argument result -> typeTyVars argument <> typeTyVars result
-        TcAppTy function argument -> typeTyVars function <> typeTyVars argument
-        _ -> []
+    determinedArguments = atPositions positions arguments
+    argumentMetas = concatMap typeMetas determinedArguments
+    -- The new variables can make the same equality again without an end.
+    -- The fuel stops this. If the target has no meta variable, each step
+    -- goes to a smaller part of it, thus the steps end without fuel.
+    improveOpen open = do
+      (determined, fresh) <- closeDetermined determinedArguments open
+      if null fresh || null (typeMetas target)
+        then improve determined
+        else do
+          noFuel <- injectivityFuelUsed argumentMetas
+          unless noFuel $ do
+            before <- mapM zonkType (target : determinedArguments)
+            improve determined
+            after <- mapM zonkType (target : determinedArguments)
+            -- A meta variable of an enclosing scope can be untouchable
+            -- here. The improvement then changes nothing, and it must not
+            -- use the fuel of a later improvement in that scope.
+            unless (before == after) (useInjectivityFuel argumentMetas fresh)
+    improve determined = improveEqualities determined determinedArguments
+
+-- | The arguments that an equation determines, and the variables of the
+-- equation in them that the match did not fix.
+data Determined = Determined
+  { determinedTypes :: ![TcType],
+    determinedOpen :: ![TyVarId]
+  }
+
+-- | Give a type to each open variable of the determined arguments. If an
+-- argument already has the form of its pattern, the variable stands for the
+-- part of the argument in that position. Thus a second improvement of the
+-- same equality changes nothing. Each other variable gets a new meta
+-- variable. The result also has the new meta variables.
+closeDetermined :: [TcType] -> Determined -> TcM ([TcType], [Unique])
+closeDetermined arguments (Determined patterns open) = do
+  substitution <- foldM close present absent
+  pure (map (applySubst substitution) patterns, [unique | variable <- absent, Just (TcMetaTv unique) <- [Map.lookup (tvUnique variable) substitution]])
+  where
+    matched = fromMaybe Map.empty (matchTypes patterns arguments)
+    present = Map.restrictKeys matched (Set.fromList (map tvUnique open))
+    absent = [variable | variable <- open, not (Map.member (tvUnique variable) present)]
+    close substitution variable = do
+      meta <- freshMetaTvOfKind (applySubst substitution (tvKind variable))
+      pure (Map.insert (tvUnique variable) meta substitution)
 
 -- | Put a new variable in the position of each family application inside
 -- the right-hand side of an equation.
@@ -269,15 +296,14 @@ isMetaTv ty = case ty of
   _ -> False
 
 -- | The arguments that one equation determines for a target type, when it
--- produces that type at all. The first part has the variables of these
--- arguments that the match does not fix.
-determinedByEquation :: [Int] -> TcType -> TypeFamilyInstanceInfo -> [([TyVarId], [TcType])]
+-- produces that type at all.
+determinedByEquation :: [Int] -> TcType -> TypeFamilyInstanceInfo -> [Determined]
 determinedByEquation positions target equation =
   case (tfiiLeft equation, matchTypes [tfiiRight equation] [target]) of
     (TcTyCon _ patterns, Just substitution)
       | length patterns > maximum positions,
         determined <- map (applySubst substitution) (atPositions positions patterns) ->
-          [([setTyVarKind (applySubst substitution (tvKind tyVar)) tyVar | tyVar <- tfiiTyVars equation, any (typeMentionsTyVar tyVar) determined], determined)]
+          [Determined determined [setTyVarKind (applySubst substitution (tvKind tyVar)) tyVar | tyVar <- tfiiTyVars equation, any (typeMentionsTyVar tyVar) determined]]
     _ -> []
 
 -- | Equate the determined arguments. Improvement carries no evidence, so

@@ -110,7 +110,7 @@ module Aihc.Fc.WorkerWrapper
   )
 where
 
-import Aihc.Fc.Demand (Demand (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, topLevelSignaturesWith, topValueNames)
+import Aihc.Fc.Demand (Demand (..), DemandShape (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, topLevelSignaturesWith, topValueNames)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Simplify (castedSpine, coercionVariables, collectSpine, exprValueNames, freshenExprFrom, isDictionaryValueBody, isTrivial, maxLocalUnique, safePrimitiveCall, substExpr)
@@ -552,8 +552,8 @@ productWidth env binder =
 takesProduct :: Int -> [Demand] -> Bool
 takesProduct position demands =
   case drop position demands of
-    StrictProduct : _ -> True
-    StrictFields {} : _ -> True
+    Strict Product : _ -> True
+    Strict ProductFields {} : _ -> True
     _ -> False
 
 -- | Whether a body needs a parameter only as its fields. Each use of the
@@ -1009,8 +1009,8 @@ splitFunction takesApart types self declaredType workerName demands function =
         (ReturnTuple _ ty, _) -> Just (ty, repOf env ty)
         _ -> Nothing
     returnedOf env (ResultNested _ _ _ _ _ ty) = Just (ty, repOf env ty)
-    productDemand StrictProduct = True
-    productDemand StrictFields {} = True
+    productDemand (Strict Product) = True
+    productDemand (Strict ProductFields {}) = True
     productDemand _ = False
     -- A constructor with a lifted strict field is returned as its fields
     -- only when they are few. See 'maxStrictWorkerArguments'.
@@ -1042,7 +1042,7 @@ splitFunction takesApart types self declaredType workerName demands function =
         let demands'
               | hasStrictLiftedField env parentCon (map fst fields) = repeat Lazy
               | otherwise = case demand of
-                  StrictFields ds -> ds <> repeat Lazy
+                  Strict (ProductFields ds) -> ds <> repeat Lazy
                   _ -> repeat Lazy
         children <-
           sequence

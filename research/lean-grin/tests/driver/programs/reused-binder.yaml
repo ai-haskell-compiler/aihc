@@ -1,0 +1,9 @@
+program: |
+  constructor Box [BoxedRep Lifted]
+
+  $entry (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    q :: BoxedRep Lifted <-
+      store (CBox (x :: BoxedRep Lifted))
+    x :: BoxedRep Lifted <-
+      constant (y :: BoxedRep Lifted)
+    fetch (CBox) (q :: BoxedRep Lifted)

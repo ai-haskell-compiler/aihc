@@ -88,7 +88,7 @@ module Aihc.Fc.Simplify
   )
 where
 
-import Aihc.Fc.Demand (Signature (..), Signatures, evaluateSignatures, isStrict, topLevelSignatures)
+import Aihc.Fc.Demand (Signature (..), Signatures, evaluateSignatures, isStrict, topLevelStrictness)
 import Aihc.Fc.Diverge (Diverging, bottomAt, diverges, divergingValues, exprTypeVariables, floatBottoms)
 import Aihc.Fc.Equivalence (alphaCorrespondence, alphaEquivalent)
 import Aihc.Fc.Facts qualified as Facts
@@ -178,7 +178,7 @@ simplifyProgram primPackage phase siteLimit program =
             spEscapes = True,
             spOfferSites = False,
             spOfferPath = Set.empty,
-            spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False, spOffers = noOffers}
+            spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelStrictness env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False, spOffers = noOffers}
           }
       diverging = divergingValues env (Map.toList bodies)
       ruleNames = ruleValueNames (programDecls program)
@@ -1015,7 +1015,11 @@ simplifyExpr env0 expr =
           -- chain again. The instance of @Read@ that is derived for a type
           -- of n constructors has such a chain.
           --
-          -- Only a lambda moves early. The body of a constructor or of a
+          -- A function can also move below a repeated lambda when its one
+          -- use is a call. The call does the same work there, and 'mkLet'
+          -- makes the same move. See 'movableArity'.
+          --
+          -- Only a function moves early. The body of a constructor or of a
           -- thunk is simplified with the binding in scope, as before: a
           -- case of case can then give the fields of a known constructor
           -- to its join point.
@@ -1027,9 +1031,9 @@ simplifyExpr env0 expr =
             spEarlyMoves env'
               && not strict
               && isLiftedBinder (spEnv env') binder
-              && isLambdaHead rhs'
+              && not (isTrivial rhs')
               && not (ignoresParameter rhs')
-              && oneUse (occurrencesUnder True (spCredit env') (spInside env') bound body)
+              && movesTo env' rhs' (occurrencesUnder True (spCredit env') (spInside env') bound body)
               && not (usedInCoercion (spEnv env') binder body)
               && not (letConstructorField bound body)
           -- A function that ignores its parameter. 'mkLet' gives each of
@@ -1038,9 +1042,14 @@ simplifyExpr env0 expr =
             case rhs' of
               ExLam parameter inner -> unused (binderName parameter) inner
               _ -> False
-          oneUse found =
+          movesTo env' rhs' found =
             case found of
-              Occurrences 1 False -> True
+              Occurrences 1 False -> isLambdaHead rhs'
+              Occurrences 1 True
+                | (arity, cast) <- movableArity (arityInScope env') rhs',
+                  arity > 0 ->
+                    saturatedCalls bound 1 body == 1
+                      && maybe True (\coercion -> castedBackUses (spEnv env') bound coercion body == 1) cast
               _ -> False
           bound = binderName binder
           fields env' (binds, value) = do
@@ -1054,16 +1063,11 @@ simplifyExpr env0 expr =
       -- chain of the right-hand side can move out of the let as it moves
       -- out of a scrutinee. See 'floatChain'. The body is then simplified
       -- once, where the chain knows its scrutinees.
-      if isStrictBinder (spEnv env) binder && isChain rhs
+      if isStrictBinder (spEnv env) binder && canFloat env rhs
         then do
           chain <- freshenExpr rhs
-          floatChain env chain continue
+          floatChain env (exprType (extendBinder (spEnv env) binder) body) chain continue
         else continue env rhs
-    -- A loop evaluates a parameter that it never changes once, in front
-    -- of the loop. See 'hoistLoopEvaluations'.
-    ExRec [bind] body
-      | Just (bind', body') <- hoistLoopEvaluations bind body ->
-          simplifyExpr env (ExRec [bind'] body')
     -- A dictionary that a loop takes apart is taken apart once, in
     -- front of the loop. See 'loopDictionary'.
     ExRec binds _
@@ -1113,10 +1117,10 @@ simplifyExpr env0 expr =
           inlineScrutinee (noOneShot env) (spTailCost env) name candidate args binder alternatives
       | otherwise -> do
           scrutinee' <- simplifyExpr (noOneShot env) {spTailCost = scrutineeTailCost env alternatives, spInScrutinee = True} scrutinee
-          if isChain scrutinee'
+          if canFloat env scrutinee'
             then do
               chain <- freshenExpr scrutinee'
-              floatChainWith True env chain (\env' tailExpr -> simplifyCase env' tailExpr binder alternatives)
+              floatChainWith True env (caseResultType (spEnv env) binder alternatives) chain (\env' tailExpr -> simplifyCase env' tailExpr binder alternatives)
             else simplifyCase env scrutinee' binder alternatives
     ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> simplifyExpr (noOneShot env) scrutinee
     ExCast body coercion -> do
@@ -1367,128 +1371,6 @@ loopDictionary env binds =
         ExAbsurd inner _ -> matches inner found
         _ -> found
 
--- | A loop whose body first evaluates parameters that each recursive
--- call gives again unchanged, with the evaluations moved to the calls
--- from outside the loop. The first entry evaluates such a parameter, and
--- each later entry gets the same value, so the evaluation at each
--- iteration only finds a value. The calls from outside evaluate the
--- argument instead, where the simplifier often knows it is a value
--- already. A worker gets such parameters for the fields of a value that
--- a loop never changes, such as the key of a lookup in a map.
---
--- The loop must call itself only with all its value arguments, and the
--- body after the move must not give such a parameter to a constructor,
--- where a strict field needs a value that the body can show.
-hoistLoopEvaluations :: Bind -> Expr -> Maybe (Bind, Expr)
-hoistLoopEvaluations (Bind binder rhs) body = do
-  let (tyBinders, valueBinders, inner) = splitValueLambdas rhs
-      arity = length valueBinders
-      parameters = Map.fromList (zip (map binderName valueBinders) [0 :: Int ..])
-      (evaluations, rest) = leadingEvaluations inner
-      -- The binder of an evaluation is the parameter too.
-      aliases = MonoidMap.fromList [(variable, Set.singleton (binderName named)) | (variable, Just named) <- evaluations]
-      namesOf parameter = Set.insert parameter (MonoidMap.get parameter aliases)
-      static = [position | (position, parameter) <- zip [0 ..] valueBinders, all (staticAt position (namesOf (binderName parameter))) (selfCalls rest)]
-      hoisted = [(variable, position) | (variable, _) <- evaluations, Just position <- [Map.lookup variable parameters], position `elem` static]
-      hoistedNames = Set.fromList (map fst hoisted)
-      substitution = Map.fromList [(binderName named, ExVar variable) | (variable, Just named) <- evaluations, Set.member variable hoistedNames]
-  guard (arity > 0 && not (null hoisted))
-  guard (all (\(_, args) -> length (rights args) == arity) (selfCalls rest))
-  guard (callsOnly rest && callsOnly body)
-  guard (not (givenToConstructor (hoistedNames <> Set.fromList (Map.keys substitution)) rest))
-  let kept = foldr (\(variable, named) inner' -> if Set.member variable hoistedNames then inner' else ExCase (ExVar variable) named (Alt AltDefault [] [] inner' NE.:| [])) (substExpr substitution rest) evaluations
-      rhs' = foldr ExTyLam (foldr ExLam kept valueBinders) tyBinders
-  body' <- rewriteCalls arity (map snd hoisted) body
-  pure (Bind binder rhs', body')
-  where
-    name = binderName binder
-    evaluate variable inner = ExCase (ExVar variable) Nothing (Alt AltDefault [] [] inner NE.:| [])
-    splitValueLambdas expr =
-      case expr of
-        ExTyLam tyBinder inner -> let (tys, values, body') = splitValueLambdas inner in (tyBinder : tys, values, body')
-        _ -> let (values, body') = valueLambdas expr in ([], values, body')
-    valueLambdas expr =
-      case expr of
-        ExLam valueBinder inner -> let (values, body') = valueLambdas inner in (valueBinder : values, body')
-        _ -> ([], expr)
-    leadingEvaluations expr =
-      case expr of
-        ExCase (ExVar variable) named (Alt AltDefault [] [] inner NE.:| []) ->
-          let (names, rest') = leadingEvaluations inner in ((variable, named) : names, rest')
-        _ -> ([], expr)
-    -- The calls of the loop in an expression, with their arguments.
-    selfCalls expr = [(head', args) | (head', args) <- calls expr, head' == name]
-    calls expr =
-      case expr of
-        ExApp {} -> spineCalls expr
-        ExTyApp {} -> spineCalls expr
-        ExVar {} -> []
-        ExLit {} -> []
-        ExCoercion {} -> []
-        ExLam _ inner -> calls inner
-        ExTyLam _ inner -> calls inner
-        ExLet bind inner -> calls (bindRhs bind) <> calls inner
-        ExRec binds inner -> concatMap (calls . bindRhs) binds <> calls inner
-        ExCase scrutinee _ alternatives -> calls scrutinee <> concatMap (calls . altRhs) alternatives
-        ExAbsurd scrutinee _ -> calls scrutinee
-        ExCast inner _ -> calls inner
-        ExForeignCall _ _ arguments -> concatMap calls arguments
-    spineCalls expr =
-      case collectSpine expr of
-        (ExVar head', args) -> (head', args) : concatMap (either (const []) calls) args
-        (headExpr, args) -> calls headExpr <> concatMap (either (const []) calls) args
-    staticAt position names (_, args) =
-      case drop position (rights args) of
-        ExVar given : _ -> Set.member given names
-        _ -> False
-    -- Whether each occurrence of the loop is the head of a call.
-    callsOnly expr = occurrenceCount expr == length (selfCalls expr)
-    occurrenceCount expr = length (filter (== name) (variables expr))
-    variables expr =
-      case expr of
-        ExVar found -> [found]
-        ExApp function argument -> variables function <> variables argument
-        ExTyApp function _ -> variables function
-        ExLam _ inner -> variables inner
-        ExTyLam _ inner -> variables inner
-        ExLet bind inner -> variables (bindRhs bind) <> variables inner
-        ExRec binds inner -> concatMap (variables . bindRhs) binds <> variables inner
-        ExCase scrutinee _ alternatives -> variables scrutinee <> concatMap (variables . altRhs) alternatives
-        ExAbsurd scrutinee _ -> variables scrutinee
-        ExCast inner _ -> variables inner
-        ExForeignCall _ _ arguments -> concatMap variables arguments
-        _ -> []
-    givenToConstructor names expr =
-      or
-        [ True
-        | (head', args) <- calls expr,
-          isConstructorName head',
-          ExVar given <- rights args,
-          Set.member given names
-        ]
-    -- The calls from outside evaluate the hoisted arguments first.
-    rewriteCalls arity positions expr =
-      case expr of
-        _
-          | (ExVar head', args) <- collectSpine expr,
-            head' == name -> do
-              guard (length (rights args) >= arity)
-              let values = rights args
-              given <- traverse (\position -> case drop position values of ExVar given : _ -> Just given; _ -> Nothing) positions
-              args' <- traverse (either (pure . Left) (fmap Right . rewriteCalls arity positions)) args
-              pure (foldr evaluate (rebuildSpine (ExVar head') args') given)
-        ExApp function argument -> ExApp <$> rewriteCalls arity positions function <*> rewriteCalls arity positions argument
-        ExTyApp function ty -> (`ExTyApp` ty) <$> rewriteCalls arity positions function
-        ExLam valueBinder inner -> ExLam valueBinder <$> rewriteCalls arity positions inner
-        ExTyLam tyBinder inner -> ExTyLam tyBinder <$> rewriteCalls arity positions inner
-        ExLet bind inner -> (\rhs' inner' -> ExLet bind {bindRhs = rhs'} inner') <$> rewriteCalls arity positions (bindRhs bind) <*> rewriteCalls arity positions inner
-        ExRec binds inner -> ExRec <$> traverse (\bind -> (\rhs' -> bind {bindRhs = rhs'}) <$> rewriteCalls arity positions (bindRhs bind)) binds <*> rewriteCalls arity positions inner
-        ExCase scrutinee caseBinder alternatives -> ExCase <$> rewriteCalls arity positions scrutinee <*> pure caseBinder <*> traverse (\alternative -> (\rhs' -> alternative {altRhs = rhs'}) <$> rewriteCalls arity positions (altRhs alternative)) alternatives
-        ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> rewriteCalls arity positions scrutinee
-        ExCast inner coercion -> (`ExCast` coercion) <$> rewriteCalls arity positions inner
-        ExForeignCall call tys arguments -> ExForeignCall call tys <$> traverse (rewriteCalls arity positions) arguments
-        _ -> Just expr
-
 -- | Whether a name is bound inside a value. A case on a top-level
 -- dictionary is a case on a known value, which selects its fields where
 -- it stands.
@@ -1526,6 +1408,26 @@ isChain expr =
     ExCase _ _ (NE.toList -> [_]) -> True
     _ -> False
 
+-- | Whether 'floatChain' can move the first part of an expression.
+canFloat :: Simpl -> Expr -> Bool
+canFloat env expr = isChain expr || oneReturns env expr
+
+-- | Whether an expression is a case in which all the alternatives except
+-- one raise an exception.
+oneReturns :: Simpl -> Expr -> Bool
+oneReturns env expr =
+  case expr of
+    ExCase scrutinee binder (NE.toList -> alternatives@(_ : _ : _)) ->
+      case filter (not . raises env scrutinee binder alternatives) alternatives of
+        [_] -> True
+        _ -> False
+    _ -> False
+
+-- | Whether an alternative of a case raises an exception.
+raises :: Simpl -> Expr -> Maybe Binder -> [Alt] -> Alt -> Bool
+raises env scrutinee binder alternatives alternative =
+  diverges (spEnv (alternativeEnv env scrutinee binder alternatives alternative)) (spDiverging (spFixed env)) (altRhs alternative)
+
 -- | Move the chain of a simplified scrutinee out of its case:
 -- @case (let x = a in case s of K y -> b) of alts@ is
 -- @let x = a in case s of K y -> case b of alts@. A strict let in the
@@ -1541,34 +1443,54 @@ isChain expr =
 -- 'floatPrimitiveArgument' moves out ends up here, in the scrutinee of
 -- the case or in the strict let around the next read.
 --
+-- A case of more alternatives is also a part of the chain when all of
+-- them except one raise an exception. The code around the chain goes only
+-- into the alternative that returns, so it is not copied:
+-- @case (case i <# n of 1# -> I# (read a i); _ -> raise# x) of I# y -> b@
+-- is @case i <# n of 1# -> case read a i of y -> b; _ -> raise# x@. A
+-- checked read of an array and a checked shift have this form. The other
+-- alternatives get the type of the result, so the caller gives this type.
+-- Without the type, such a case stays in the tail.
+--
 -- The parts of the chain are simplified already and stay as they are.
 -- The caller gives the chain fresh binders, so that they capture no
 -- name of the alternatives.
-floatChain :: Simpl -> Expr -> (Simpl -> Expr -> SimplM Expr) -> SimplM Expr
+floatChain :: Simpl -> Maybe Type -> Expr -> (Simpl -> Expr -> SimplM Expr) -> SimplM Expr
 floatChain = floatChainWith False
 
 -- | 'floatChain' that can stop at a join point. The chain of a scrutinee
 -- keeps a let of a join point and the rest of the chain in the tail, so
 -- that a case of a case moves into the body of the join point and the
 -- calls of the join point stay in tail position. See 'pushSmall'.
-floatChainWith :: Bool -> Simpl -> Expr -> (Simpl -> Expr -> SimplM Expr) -> SimplM Expr
-floatChainWith keepJoins env expr continue =
+floatChainWith :: Bool -> Simpl -> Maybe Type -> Expr -> (Simpl -> Expr -> SimplM Expr) -> SimplM Expr
+floatChainWith keepJoins env resultType expr continue =
   case expr of
     ExLet bind inner
       | keepJoins,
         isJust (joinParameters bind inner) ->
           continue env expr
       | isStrictBinder (spEnv env) binder,
-        isChain (bindRhs bind) ->
-          floatChain env (bindRhs bind) $ \env' rhs ->
-            ExLet bind {bindRhs = rhs} <$> floatChainWith keepJoins (bindingEnv env' binder rhs) inner continue
+        canFloat env (bindRhs bind) ->
+          floatChain env resultType (bindRhs bind) $ \env' rhs ->
+            ExLet bind {bindRhs = rhs} <$> floatChainWith keepJoins (bindingEnv env' binder rhs) resultType inner continue
       | otherwise ->
-          floatChainWith keepJoins (bindingEnv env binder (bindRhs bind)) inner continue >>= mkLet env bind
+          floatChainWith keepJoins (bindingEnv env binder (bindRhs bind)) resultType inner continue >>= mkLet env bind
       where
         binder = bindBinder bind
     ExCase scrutinee binder (NE.toList -> [alternative]) -> do
-      rhs <- floatChainWith keepJoins (alternativeEnv env scrutinee binder [alternative] alternative) (altRhs alternative) continue
+      rhs <- floatChainWith keepJoins (alternativeEnv env scrutinee binder [alternative] alternative) resultType (altRhs alternative) continue
       pure (mkCase (spEnv env) scrutinee binder (alternative {altRhs = rhs} NE.:| []))
+    ExCase scrutinee binder alternatives
+      | Just ty <- resultType,
+        oneReturns env expr -> do
+          let moveInto alternative = do
+                let env' = alternativeEnv env scrutinee binder (NE.toList alternatives) alternative
+                rhs <-
+                  if raises env scrutinee binder (NE.toList alternatives) alternative
+                    then pure (bottomAt (spEnv env') (spDiverging (spFixed env)) (altRhs alternative) ty)
+                    else floatChainWith keepJoins env' resultType (altRhs alternative) continue
+                pure alternative {altRhs = rhs}
+          mkCase (spEnv env) scrutinee binder <$> traverse moveInto alternatives
     _ -> continue env expr
 
 -- | Get the expression type from the FC type environment.
@@ -1676,7 +1598,7 @@ simplifyCaseOf env scrutinee binder originalAlternatives =
                   -- moves out of the scrutinee with the rest of the
                   -- chain. See 'floatChainWith'.
                   | (_ : _, _) <- peelJoinLets scrutinee ->
-                      floatChain env scrutinee $ \env' tailExpr -> do
+                      floatChain env Nothing scrutinee $ \env' tailExpr -> do
                         alternatives' <- mapM (simplifyAlt (altContext env' tailExpr binder alternatives)) remaining
                         pure (mkCase (spEnv env') tailExpr binder alternatives')
                   | otherwise -> do
@@ -4460,6 +4382,11 @@ moveArguments env binds body
 -- terminate either. A chain is a let or a case of one alternative, so
 -- no part of the call is copied.
 --
+-- A case of more alternatives moves out too when all of them except one
+-- raise an exception. The call goes only into the alternative that
+-- returns: @f (case b of 1# -> raise# x; _ -> e)@ is
+-- @case b of 1# -> raise# x; _ -> f e@. A checked shift has this form.
+--
 -- Every argument that the call evaluates before the moved one is
 -- trivial or a value, so that the evaluations keep their order. A lazy argument
 -- before it is a thunk and evaluates nothing. The moved chain gets fresh
@@ -4470,15 +4397,17 @@ floatStrictArgument :: Simpl -> Expr -> [Arg] -> SimplM (Maybe Expr)
 floatStrictArgument env headExpr args =
   case headExpr of
     ExVar name
-      | any (either (const False) isChain) args,
+      | any (either (const False) canMove) args,
         Just headType <- exprTypeUnreduced (spEnv env) headExpr,
         Just evaluated <- evaluatedArguments name headType,
-        (before, (_, Right argument) : after) <- break (\(strict, arg) -> either (const False) isChain arg && strict) (zip evaluated args),
+        (before, (_, Right argument) : after) <- break (\(strict, arg) -> either (const False) canMove arg && strict) (zip evaluated args),
         all (\(strict, arg) -> either (const True) (\value -> isTrivial value || isValue env value) arg || not strict) before -> do
           chain <- freshenExpr argument
-          Just <$> floatChain env chain (\env' tailExpr -> rebuildApp env' headExpr (map snd before <> (Right tailExpr : map snd after)))
+          let call env' tailExpr = rebuildApp env' headExpr (map snd before <> (Right tailExpr : map snd after))
+          Just <$> floatChain env (exprType (spEnv env) (rebuildSpine headExpr args)) chain call
     _ -> pure Nothing
   where
+    canMove argument = canFloat env argument
     -- Whether the call evaluates each argument. A type argument
     -- evaluates nothing.
     evaluatedArguments name headType = do

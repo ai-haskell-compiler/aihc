@@ -336,6 +336,8 @@ zonkErrorKind kind =
       KindMismatch <$> zonkType expected <*> zonkType actual
     UnsolvedWanted predicate origin ->
       UnsolvedWanted <$> zonkPred predicate <*> pure origin
+    InjectivityLimit limit predicate ->
+      InjectivityLimit limit <$> zonkPred predicate
     TopLevelUnliftedBinding name ty ->
       TopLevelUnliftedBinding name <$> zonkType ty
     MissingTopLevelSignature name ty ->

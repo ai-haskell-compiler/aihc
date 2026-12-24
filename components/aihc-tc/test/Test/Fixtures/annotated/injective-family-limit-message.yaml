@@ -1,0 +1,46 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilyDependencies, UndecidableInstances #-}
+  module Test where
+  data M a = M a
+       │     └─ type: ∀ a. a → M a
+       └─ type: Type → Type
+  type family D k = r | r -> k
+              └─ type: Type → Type
+  type instance D (M a) = M (D a)
+  same :: a -> a -> M ()
+  same _ _ = M ()
+  │    │ │   │ └─ type: ()
+  │    │ │   └─ type: () → M (); type-args: ()
+  │    │ └─ type: a
+  │    └─ type: a
+  └─ type: ∀ a. a → a → M ()
+  d :: k -> D k
+  d = d
+  │   └─ type: k → D k; type-args: k
+  └─ type: ∀ k. k → D k
+  one :: M ()
+  one = (\t -> same (d t) (M t)) loop
+               └─ error: unsolved constraint M (M (M (M (M (M (M (M (M (M (M (M (M (M (M (D t0))))))))))))))) ~ M (M (M (M (M (M (M (M (M (M (M (M (M (M (M (M t0))))))))))))))). The injectivity of a type family gave no solution after 15 steps, which is the limit. If the constraint has a solution, add a type annotation that gives it.
+  loop :: a
+  loop = loop
+  │      └─ type: a; type-args: a
+  └─ type: ∀ a. a
+extensions: [TypeFamilyDependencies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilyDependencies, UndecidableInstances #-}
+  module Test where
+  data M a = M a
+  type family D k = r | r -> k
+  type instance D (M a) = M (D a)
+  same :: a -> a -> M ()
+  same _ _ = M ()
+  d :: k -> D k
+  d = d
+  one :: M ()
+  one = (\t -> same (d t) (M t)) loop
+  loop :: a
+  loop = loop
+status: pass
+reason: The type M a contains the argument a, thus the improvement of D a ~ M a does not end. The diagnostic must name the limit.
