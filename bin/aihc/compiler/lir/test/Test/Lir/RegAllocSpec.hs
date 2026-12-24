@@ -14,9 +14,11 @@ import Aihc.Lir (Item (..), Module (..), parseModule, renderParseError)
 import Aihc.Lir.RegAlloc
   ( Allocation (..),
     Interval (..),
+    RegisterTables,
     Registers (..),
     allocateRegistersFor,
     functionIntervals,
+    registerTables,
   )
 import Aihc.Lir.Syntax (ExternFunction (..), Function (..), Signature, Symbol, Var (..), functionSignature)
 import Aihc.Testing.RuntimeArchive (withFixtureRuntimeUnits)
@@ -32,16 +34,17 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 -- | A pool of made-up preserved registers that cost a save, with no
 -- volatile register and no convention to hint from. The allocator never
 -- looks inside a register.
-pool :: Int -> Registers Text
+pool :: Int -> RegisterTables Text
 pool count =
-  Registers
-    { registersVolatile = [],
-      registersPreserved = take count ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9"],
-      registersPreservedCost = True,
-      registersArgument = \_ _ -> Nothing,
-      registersResult = const Nothing,
-      registersPairedSaves = False
-    }
+  registerTables
+    Registers
+      { registersVolatile = [],
+        registersPreserved = take count ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9"],
+        registersPreservedCost = True,
+        registersArgument = \_ _ -> Nothing,
+        registersResult = const Nothing,
+        registersPairedSaves = False
+      }
 
 -- | Allocate with a preserved pool and no signatures.
 allocatePool :: Int -> Function -> Allocation Text
@@ -50,16 +53,17 @@ allocatePool count = allocateRegistersFor (pool count) Map.empty
 -- | A made-up target: four volatile registers that carry no argument, the
 -- argument registers @a0@ to @a7@, the result register @r0@, and two
 -- preserved registers.
-target :: Bool -> Registers Text
+target :: Bool -> RegisterTables Text
 target preservedCost =
-  Registers
-    { registersVolatile = ["t0", "t1", "t2", "t3"] <> arguments <> ["r0"],
-      registersPreserved = ["s0", "s1"],
-      registersPreservedCost = preservedCost,
-      registersArgument = const (carrier arguments),
-      registersResult = carrier results,
-      registersPairedSaves = False
-    }
+  registerTables
+    Registers
+      { registersVolatile = ["t0", "t1", "t2", "t3"] <> arguments <> ["r0"],
+        registersPreserved = ["s0", "s1"],
+        registersPreservedCost = preservedCost,
+        registersArgument = const (carrier arguments),
+        registersResult = carrier results,
+        registersPairedSaves = False
+      }
   where
     arguments = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
     results = ["r0", "a1", "a2"]

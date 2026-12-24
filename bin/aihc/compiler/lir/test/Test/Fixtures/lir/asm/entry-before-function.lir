@@ -1,0 +1,26 @@
+; An entry directly before its function runs into it. The entry has no jump,
+; and the function has no alignment. An entry before a different function
+; keeps its jump, and that function keeps its alignment.
+func @enter(%hp: ptr, %sp: ptr, %base: ptr, %object: ptr, %next: ptr) {
+entry:
+  %field = load ptr [%object + 8] align 8
+  tailcall @body(%hp, %sp, %base, %field, %next)
+}
+
+func @body(%hp: ptr, %sp: ptr, %base: ptr, %value: ptr, %next: ptr) {
+entry:
+  %code = load code [%next] align 8
+  tailcall.indirect %code(%hp, %sp, %base, %next, %value) : (ptr, ptr, ptr, ptr, ptr)
+}
+
+func @enter_far(%hp: ptr, %sp: ptr, %base: ptr, %object: ptr, %next: ptr) {
+entry:
+  %field = load ptr [%object + 16] align 8
+  tailcall @body(%hp, %sp, %base, %field, %next)
+}
+
+func @last(%hp: ptr, %sp: ptr, %base: ptr, %value: ptr, %next: ptr) {
+entry:
+  %code = load code [%value] align 8
+  tailcall.indirect %code(%hp, %sp, %base, %value, %next) : (ptr, ptr, ptr, ptr, ptr)
+}

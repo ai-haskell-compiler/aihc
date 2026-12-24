@@ -265,7 +265,8 @@ putSymbol sections stringOffset symbol = do
         Just (ordinal, section) -> do
           putWord8 (if symbolGlobal symbol then 0x0f else 0x0e)
           putWord8 (fromIntegral ordinal)
-          putWord16le 0
+          -- N_ALT_ENTRY: the symbol starts no atom of its own.
+          putWord16le (if symbolInner symbol then 0x0200 else 0)
           putWord64le (placedAddress section + symbolOffset symbol)
         Nothing -> do
           putWord8 0x01

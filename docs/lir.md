@@ -400,6 +400,12 @@ A thunk can also use its body as the `backend_entry`, when the body has no direc
 The body accepts the thunk and the continuation, and loads the free variables after the owner word.
 A thunk body with a reservation keeps its stub: a replay could not load the free variables again, because another capability can update the thunk in the meantime, and the collector does not scan the free variables of an evaluated thunk.
 
+The lowering puts a stub directly before its function.
+If a function has more than one stub, only the first one goes there.
+The amd64 and arm64 backends then leave out the jump and the alignment, and the stub runs into the function.
+The symbol of the function starts no atom of its own, so a linker keeps the two together.
+The other backends keep the tail call.
+
 A body with a GC reservation replays through its frame.
 The entry popped the frame, so the slow path of the reservation first moves the stack pointer back above the frame.
 It passes the frame as a root, so the collector relocates the slots of the frame.
@@ -857,7 +863,7 @@ The lowering keeps the control model of CPS-GRIN:
   code after a reservation names them the same way whichever path reached
   it.
 - When the code before a reservation only reads values (constants, fields,
-  WHNF tests, and case tests), the slow block is one `tailcall` of a shared
+  WHNF tests, case tests, and cheap primitives without effects), the slow block is one `tailcall` of a shared
   helper `aihc_lir_collect_replay_<shape>`. It takes the context, the
   arguments of the function, the code of the function, the static reference
   table of the function, the words, and the info table of the replay

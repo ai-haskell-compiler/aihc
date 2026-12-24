@@ -1,8 +1,8 @@
 -- | The tests of @aihc fuzz@. The Cabal flag @fuzz@ selects this module.
 module Test.Aihc.FuzzCommand (fuzzCommandTests) where
 
-import Aihc.Cli.Fuzz (FuzzOptions (..), fuzzOptionsParser, runFuzz)
-import Aihc.Cli.Options (BuildOptions (..), defaultPlanOptions, planUseLock)
+import Aihc.Cli.Fuzz (runFuzz)
+import Aihc.Cli.Options (BuildOptions (..), FuzzOptions (..), defaultPlanOptions, fuzzOptionsParser, planUseLock)
 import Control.Exception (try)
 import Data.ByteString.Char8 qualified as BS8
 import Data.List (sort)
