@@ -77,6 +77,7 @@ module Aihc.Lir.Lower
   )
 where
 
+import Aihc.Fc.Fold (isCheapPrimitive)
 import Aihc.Grin.Analysis (freeExprVars)
 import Aihc.Grin.Cps (ContinuationFrameKind (..), continuationFrameKindCode)
 import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, nodeWords)
@@ -499,7 +500,11 @@ data RuntimeEnter = RuntimeEnter
     enterTargetPositions :: !(Maybe ParameterPositions),
     enterPassesContinuation :: !Bool,
     -- | The target loads its fields from the frame.
-    enterDirect :: !Bool
+    enterDirect :: !Bool,
+    -- | The stub goes directly before the target. The function group of the
+    -- target emits it, and not the info table. Each part of a module makes
+    -- this decision from the unit alone. See 'envEnterStubs'.
+    enterPlaced :: !Bool
   }
 
 data RuntimeInfo = RuntimeInfo
@@ -565,6 +570,11 @@ data LowerEnv = LowerEnv
     envExportedFunctions :: !(Set FunctionName),
     envInfoSymbols :: !(Map RuntimeInfoKey Symbol),
     envInfos :: ![RuntimeInfo],
+    -- | The stub that goes directly before each function. A native backend
+    -- then lets the stub run into the function. A function with more than
+    -- one stub gets the first one here, and the info tables emit the
+    -- others.
+    envEnterStubs :: !(Map Symbol (Symbol, RuntimeEnter)),
     envStaticReferences :: !StaticReferences,
     envSrtSymbols :: !(Map FunctionName Symbol),
     envAddrLiterals :: !(Map BS.ByteString Symbol)
@@ -760,6 +770,13 @@ data UnitState = UnitState
     unitCoverageModules :: !(Map BS.ByteString (Int, Integer, Integer)),
     unitExterns :: !(Map Symbol Signature),
     unitExternData :: !(Set Symbol),
+    -- | The symbol of each global that the unit named so far. Each symbol
+    -- is also in 'unitExternData'. See 'referenceGlobal'.
+    unitGlobalSymbols :: !(Map Text Symbol),
+    -- | The symbol of each constructor info table of another unit that the
+    -- unit named so far. Each symbol is also in 'unitExternData'. See
+    -- 'referenceConstructorInfo'.
+    unitConstructorSymbols :: !(Map RuntimeInfoKey Symbol),
     unitHelpers :: !(Set Helper),
     -- | The pointer-bitmap array emitted for each distinct bitmap so far.
     unitBitmaps :: !(Map BS.ByteString Symbol),
@@ -874,6 +891,8 @@ initialLowerState options env gcProgram =
             -- An extern function of the program is an entry of another unit.
             unitExterns = externs,
             unitExternData = Set.empty,
+            unitGlobalSymbols = Map.empty,
+            unitConstructorSymbols = Map.empty,
             unitHelpers = Set.empty,
             unitBitmaps = Map.empty,
             unitDefined = Set.empty,
@@ -923,13 +942,29 @@ lowerEnvironment options gcProgram =
       envForwardingFunctions = forwardingFunctions,
       envExportedFunctions = exportedFunctions,
       envInfoSymbols = Map.fromList [(key, infoSymbol info) | (key, info) <- constructorEntries <> functionEntries],
-      envInfos = map snd (constructorEntries <> functionEntries),
+      envInfos = map (placeEnter . snd) (constructorEntries <> functionEntries),
+      envEnterStubs = enterStubs,
       envStaticReferences = staticReferences,
       envSrtSymbols = srtSymbols,
       envAddrLiterals = Map.fromList [(bytes, Symbol ("aihc_lir_addr_" <> T.pack (show index))) | (index, (bytes, _)) <- zip [0 :: Int ..] (buildAddrLiteralPool program)]
     }
   where
     program = gcGrinProgram gcProgram
+    -- An extern function has no code in this unit, so its stub stays with
+    -- the info table.
+    ownFunctions = Set.fromList [Map.findWithDefault (functionSymbol name) name functionSymbols | name <- map grinFunctionName (grinFunctions program)]
+    enterStubs =
+      Map.fromListWith
+        (\_ first -> first)
+        [ (enterTarget enter, (enterStubSymbol (infoSymbol info), enter))
+        | (_, info) <- functionEntries,
+          Just enter <- [infoEnter info],
+          not (enterDirect enter),
+          Set.member (enterTarget enter) ownFunctions
+        ]
+    placeEnter info = info {infoEnter = place <$> infoEnter info}
+      where
+        place enter = enter {enterPlaced = fmap fst (Map.lookup (enterTarget enter) enterStubs) == Just (enterStubSymbol (infoSymbol info))}
     -- The nodes of the program, found once for the tables that read them.
     nodes = programNodes program
     continuationFunctions = gcContinuationFunctions gcProgram
@@ -997,7 +1032,7 @@ lowerEnvironment options gcProgram =
           RuntimeInfo
             { infoSymbol = symbol,
               infoLinkage = Map.findWithDefault Export name constructorLinkage,
-              infoIdentity = DataSymbol (constructorInfoSymbol name 0) 0,
+              infoIdentity = DataSymbol saturated 0,
               -- Both tables describe the saturated slots. A partial object
               -- has filled a prefix of them.
               infoFields = concat layouts,
@@ -1008,7 +1043,7 @@ lowerEnvironment options gcProgram =
               -- A class dictionary can have more than 255 fields, and the
               -- byte cannot hold that width.
               infoRemainingArity = 0,
-              infoNext = if stage == SaturatedConstructor then Nothing else Just (constructorInfoSymbol name 0),
+              infoNext = if stage == SaturatedConstructor then Nothing else Just saturated,
               infoEnter = Nothing,
               infoFrameKind = Nothing,
               infoObjectKind = runtimeInfoKeyObjectKind key,
@@ -1023,9 +1058,10 @@ lowerEnvironment options gcProgram =
             }
         )
       | (name, layouts) <- constructorLayouts,
+        let saturated = constructorStageSymbol name SaturatedConstructor,
         stage <- [SaturatedConstructor, PartialConstructor],
         let key = ConstructorRuntimeInfo name stage,
-        let symbol = constructorStageSymbol name stage,
+        let symbol = if stage == SaturatedConstructor then saturated else constructorStageSymbol name stage,
         key `Set.member` requiredConstructorInfos
       ]
     infoKeys =
@@ -1091,7 +1127,8 @@ lowerEnvironment options gcProgram =
                     enterTargetParameters = targetParameters name,
                     enterTargetPositions = Map.lookup name parameterPositions,
                     enterPassesContinuation = name `Set.notMember` continuationFunctions,
-                    enterDirect = Map.member name frameEntries
+                    enterDirect = Map.member name frameEntries,
+                    enterPlaced = False
                   }
         ThunkRuntimeInfo _ fields ->
           Just
@@ -1103,7 +1140,8 @@ lowerEnvironment options gcProgram =
                 enterTargetParameters = targetParameters name,
                 enterTargetPositions = Map.lookup name parameterPositions,
                 enterPassesContinuation = True,
-                enterDirect = Map.member name thunkEntries
+                enterDirect = Map.member name thunkEntries,
+                enterPlaced = False
               }
         _ -> Nothing
 
@@ -1161,8 +1199,10 @@ inParameterOrder env name = maybe id inPositions (Map.lookup name (envParameterP
 -- function and in the function that it calls needs no move.
 --
 -- The first call of a private function gives the positions: an argument that
--- is a parameter of the caller keeps its position. A function that only an
--- enter stub calls takes the supplied values where the stub receives them.
+-- is a parameter of the caller keeps its position. A reservation gives new
+-- names to the live values, and they keep the positions too. A function that
+-- only an enter stub calls takes the supplied values where the stub receives
+-- them.
 --
 -- Most jumps go to the continuation of an evaluation. The ready branch of the
 -- WHNF test calls it with the parameters of the caller, and the enter stub of
@@ -1198,24 +1238,35 @@ privateParameterPositions exported frames directEntries shapes called program =
                   stored = map (const Nothing) fields
                   supplied = length (concat layouts)
               _ -> grinOrder count
-    visit known function positions = calls known (grinFunctionBody function)
+    visit known function positions = calls initial known (grinFunctionBody function)
       where
         -- A direct entry receives the object first, and it loads the stored
         -- values.
-        places = Map.fromList $ case Map.lookup (grinFunctionName function) directEntries of
+        initial = Map.fromList $ case Map.lookup (grinFunctionName function) directEntries of
           Just stored -> zip (drop stored (grinFunctionParameters function)) [1 ..]
           Nothing -> zip (grinFunctionParameters function) positions
-        calls current expression = case expression of
+        calls places current expression = case expression of
+          GrinBind vars bound body
+            | renamed@(_ : _) <- renamedRoots vars bound ->
+                let moved = Map.fromList [(var, position) | (var, root) <- renamed, Just position <- [wanted places root]]
+                 in calls (Map.union moved places) current body
           GrinCall _ callee arguments
             | Map.notMember callee current,
               not (fixed callee),
               Just target <- Map.lookup callee functions ->
-                let chosen = place (map wanted arguments)
+                let chosen = place (map (wanted places) arguments)
                  in visit (Map.insert callee chosen current) target chosen
-          _ -> foldl' calls current (grinSubexpressions expression)
-        wanted argument = case argument of
+          _ -> foldl' (calls places) current (grinSubexpressions expression)
+        wanted places argument = case argument of
           GrinVarValue var -> Map.lookup var places
           _ -> Nothing
+    -- A collection can move the live values, so these operations give each
+    -- live value a new name.
+    renamedRoots vars bound = case bound of
+      GrinEnsureHeap _ live -> zip vars live
+      GrinSafepoint _ live -> zip vars live
+      GrinAllocate _ _ live -> zip (drop 1 vars) live
+      _ -> []
     -- Each value gets the position that it wants, if the function has that
     -- position and no earlier value has it. The other values take the free
     -- positions in their order.
@@ -1336,6 +1387,34 @@ requireExtern symbol parameters results =
 
 requireExternData :: Symbol -> LowerM ()
 requireExternData symbol = modifyUnit $ \unit -> unit {unitExternData = Set.insert symbol (unitExternData unit)}
+
+-- | The symbol of a global that the unit names. The unit records the
+-- symbol as external data. A unit names the same global many times, so the
+-- unit renders the symbol one time and keeps it.
+referenceGlobal :: Text -> LowerM Symbol
+referenceGlobal name = do
+  known <- getsUnit (Map.lookup name . unitGlobalSymbols)
+  case known of
+    Just symbol -> pure symbol
+    Nothing -> do
+      let symbol = globalSymbol name
+      requireExternData symbol
+      modifyUnit $ \unit -> unit {unitGlobalSymbols = Map.insert name symbol (unitGlobalSymbols unit)}
+      pure symbol
+
+-- | The symbol of a constructor info table that the unit names and does not
+-- define. The unit renders the symbol one time, as 'referenceGlobal' does.
+referenceConstructorInfo :: Text -> ConstructorStage -> LowerM Symbol
+referenceConstructorInfo name stage = do
+  let key = ConstructorRuntimeInfo name stage
+  known <- getsUnit (Map.lookup key . unitConstructorSymbols)
+  case known of
+    Just symbol -> pure symbol
+    Nothing -> do
+      let symbol = constructorStageSymbol name stage
+      requireExternData symbol
+      modifyUnit $ \unit -> unit {unitConstructorSymbols = Map.insert key symbol (unitConstructorSymbols unit)}
+      pure symbol
 
 requireHelper :: Helper -> LowerM Symbol
 requireHelper helper = do
@@ -2206,6 +2285,13 @@ lowerFunctionGroup env root members copies = do
   before <- gets stateItemsRev
   modify' (\state -> state {stateItemsRev = []})
   lowerFunctionGroupItems env root members copies
+  items <- gets stateItemsRev
+  modify' (\state -> state {stateItemsRev = []})
+  forM_ (reverse items) $ \item -> do
+    case item of
+      ItemFunction function -> mapM_ (uncurry lowerEnterStub) (Map.lookup (functionName function) (envEnterStubs env))
+      _ -> pure ()
+    modify' (\state -> state {stateItemsRev = item : stateItemsRev state})
   modify' (\state -> state {stateItemsRev = stateItemsRev state <> before})
 
 -- | The work of 'lowerFunctionGroup' on a state that holds only the items of
@@ -2365,9 +2451,12 @@ lowerInfo info = do
 enterFunction :: Symbol -> RuntimeEnter -> LowerM Symbol
 enterFunction _ enter | enterDirect enter = pure (enterTarget enter)
 enterFunction info enter = do
-  let stub = Symbol (unSymbol info <> "_e")
-  lowerEnterStub stub enter
+  let stub = enterStubSymbol info
+  unless (enterPlaced enter) (lowerEnterStub stub enter)
   pure stub
+
+enterStubSymbol :: Symbol -> Symbol
+enterStubSymbol info = Symbol (unSymbol info <> "_e")
 
 -- | The dynamic entry of one enterable object. It loads the stored fields,
 -- takes the supplied values as parameters, and tail-calls the code.
@@ -2430,7 +2519,8 @@ continuationInfoItems spec = lowerInfo info
                   enterTargetParameters = storedTypes <> continuationSupplied spec,
                   enterTargetPositions = Nothing,
                   enterPassesContinuation = False,
-                  enterDirect = False
+                  enterDirect = False,
+                  enterPlaced = False
                 },
           infoFrameKind = Just (continuationFrame spec),
           infoObjectKind = runtimeObjectClosure,
@@ -2472,17 +2562,16 @@ lowerStaticObject env object = do
       _ -> False
     staticField target value =
       case value of
-        GrinVarValue var -> referenceGlobal target (grinVarName var)
-        GrinGlobalValue name -> referenceGlobal target name
+        GrinVarValue var -> globalField target (grinVarName var)
+        GrinGlobalValue name -> globalField target name
         GrinLitValue literal ->
           case literal of
             GrinLitAddr bytes -> do
               symbol <- addrLiteralSymbol env bytes
               pure (slotPointerFields target (DataSymbol symbol 0))
             _ -> maybe (failWith (LowerUnsupportedValue "string literal")) (pure . (: []) . DataInt I64) (normalizedLiteralInteger literal)
-    referenceGlobal target name = do
-      let symbol = globalSymbol name
-      requireExternData symbol
+    globalField target name = do
+      symbol <- referenceGlobal name
       pure (slotPointerFields target (DataSymbol symbol 0))
 
 nodeInfoSymbol :: LowerEnv -> GrinNode -> LowerM Symbol
@@ -2498,10 +2587,7 @@ nodeInfoSymbol env node =
         Just symbol -> pure symbol
         Nothing ->
           case key of
-            ConstructorRuntimeInfo name stage -> do
-              let symbol = constructorStageSymbol name stage
-              requireExternData symbol
-              pure symbol
+            ConstructorRuntimeInfo name stage -> referenceConstructorInfo name stage
             ClosureRuntimeInfo name _ _ -> failWith (LowerMissingFunction name)
             ThunkRuntimeInfo name _ -> failWith (LowerMissingFunction name)
 
@@ -2539,9 +2625,8 @@ lowerStaticReferenceTables env = do
             | otherwise -> close (Set.insert symbol seen) (foldMap tableChildren (Map.lookup symbol symbolTables) <> rest)
   forM_ (Map.toList tables) $ \(name, table) ->
     forM_ (mfilter (`Set.member` named) (Map.lookup name (envSrtSymbols env))) $ \symbol -> do
-      let objects = map globalSymbol (srtObjects table)
-          children = [child | name' <- srtChildren table, Just child <- [Map.lookup name' (envSrtSymbols env)]]
-      mapM_ requireExternData objects
+      let children = [child | name' <- srtChildren table, Just child <- [Map.lookup name' (envSrtSymbols env)]]
+      objects <- mapM referenceGlobal (srtObjects table)
       emitItem
         ( ItemData
             ( DataItem
@@ -2922,6 +3007,8 @@ compileExpr ctx env expression =
           onlyReads = case value of
             GrinConstant {} -> True
             GrinEnsureHeap {} -> True
+            -- A second run of such a primitive gives the same result.
+            GrinPrimitiveCall _ name _ -> isCheapPrimitive name
             GrinFetch tag _ -> not (isFrameNode (ctxEnv ctx) (GrinNode tag []))
             _ -> False
       unless onlyReads endReplay
@@ -4470,8 +4557,7 @@ materialize ctx env value =
           Nothing -> failWith (LowerUnsupportedValue "string literal")
   where
     globalReference name = do
-      let symbol = globalSymbol name
-      requireExternData symbol
+      symbol <- referenceGlobal name
       pure (Typed (OperandLiteral (LitSymbol symbol)) Ptr)
 
 pointerValue :: FunctionCtx -> ValueEnv -> GrinValue -> LowerM Operand
@@ -6288,8 +6374,8 @@ compileCase ctx env scrutinee binder alternatives = do
               -- table address itself is the identity.
               identity <- loadConstructorInfo (typedOperand typed)
               checks <- forM constructors $ \(name, _, label) -> do
-                let symbol = constructorInfoSymbol name 0
-                unless (Map.member (ConstructorRuntimeInfo name SaturatedConstructor) (envInfoSymbols (ctxEnv ctx))) (requireExternData symbol)
+                let own = Map.lookup (ConstructorRuntimeInfo name SaturatedConstructor) (envInfoSymbols (ctxEnv ctx))
+                symbol <- maybe (referenceConstructorInfo name SaturatedConstructor) pure own
                 pure (symbol, label)
               pointerChecks identity checks fallback
     else do

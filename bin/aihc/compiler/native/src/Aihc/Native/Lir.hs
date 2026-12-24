@@ -52,7 +52,7 @@ where
 import Aihc.Lir.Division (lowerWideDivision)
 import Aihc.Lir.Inline (prepareCheckedModule, prepareModule)
 import Aihc.Lir.Lint (LintError)
-import Aihc.Lir.RegAlloc (Allocation (..), Interval (..), Registers, allocateRegistersFor, operationReads, readCounts, terminatorReads)
+import Aihc.Lir.RegAlloc (Allocation (..), Interval (..), RegisterTables, allocateRegistersFor, operationReads, readCounts, terminatorReads)
 import Aihc.Lir.Resolve (resolvedSwitchCaseValue, unresolvedConstant)
 import Aihc.Lir.Syntax
 import Aihc.Native.Move (orderMoves)
@@ -60,7 +60,7 @@ import Aihc.Native.Object (Name (..), SectionRole (..))
 import Control.Applicative ((<|>))
 import Control.Monad (forM, when)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT (..), get, modify, modify', put, runState, runStateT)
+import Control.Monad.Trans.State.Strict (StateT (..), get, modify, put, runStateT)
 import Data.Bits qualified as Bits
 import Data.ByteString qualified as BS
 import Data.Either (fromRight)
@@ -140,11 +140,13 @@ data NativeBackend statement register error = NativeBackend
     nbMaxFrameBytes :: !(Maybe Int),
     nbCodeAlign :: Int,
     nbAfterObject :: ![statement],
-    nbRegistersFor :: CallingConvention -> Function -> Registers register,
+    nbRegistersFor :: CallingConvention -> Function -> RegisterTables register,
     nbSection :: SectionRole -> statement,
     nbAlign :: Int -> statement,
     nbGlobal :: Text -> statement,
     nbLabel :: Name -> statement,
+    -- | The label of a function that the code before it runs into.
+    nbInnerLabel :: Text -> statement,
     nbBytes :: BS.ByteString -> statement,
     nbWord :: Int -> Word64 -> statement,
     nbQuad :: Word64 -> statement,
@@ -454,25 +456,24 @@ compileNativeStatementsWith lint backend lirModule = concat <$> sequence (compil
 compileNativeChunksWith :: (Ord register) => Bool -> NativeBackend statement register error -> Module -> [Either error [statement]]
 compileNativeChunksWith lint backend lirModule =
   case prepared of
-    Right _ -> functionChunks initialState (zip [0 ..] [function | ItemFunction function <- items])
+    Right _ -> functionChunks (initialSelectionState backend) [function | ItemFunction function <- items]
     Left errors -> [Left (nbLintErrors backend errors)]
   where
     functionChunks state remaining =
       case remaining of
-        (index, function) : rest ->
-          case runStateT (compileFunction backend signatures index function) state of
+        function : rest ->
+          case selectNativeFunction backend signatures function state of
             Left err -> [Left err]
             Right (statements, next) -> Right statements : functionChunks next rest
         [] ->
-          case runStateT (renderTraps backend) state of
+          case runStateT (renderTraps backend) (selectionObject state) of
             Left err -> [Left err]
-            Right (trapStatements, _) -> [Right (trapStatements <> dataStatements <> globalStatements <> infoSourceStatements <> nbAfterObject backend)]
+            Right (trapStatements, _) -> [Right (heldJump backend state <> trapStatements <> dataStatements <> globalStatements <> infoSourceStatements <> nbAfterObject backend)]
     dataStatements = concatMap (compileData backend) [dataItem | ItemData dataItem <- items]
     globalStatements = concatMap (compileGlobal backend) [global | ItemGlobal global <- items]
     infoSourceStatements = concatMap (compileInfoSources backend) [symbol | ItemInfoSources symbol <- items]
     prepared = if lint then prepareCheckedModule wordBytes lirModule else Right (prepareModule wordBytes lirModule)
     Module items = fromRight (Module []) prepared
-    initialState = initialObjectState backend
     signatures =
       Map.fromList
         ( [(functionName function, functionSignature function) | ItemFunction function <- items]
@@ -495,11 +496,15 @@ data SelectionState statement = SelectionState
   { selectionObject :: !ObjectState,
     -- | The statements of each shape of stub that the object has so far,
     -- without the header of the function and the jump to the target.
-    selectionStubs :: !(Map StubShape [statement])
+    selectionStubs :: !(Map StubShape [statement]),
+    -- | The target of the last stub, while its jump is not written. A stub
+    -- directly before its target runs into it and has no jump. See
+    -- 'selectNativeFunction'.
+    selectionHeldJump :: !(Maybe Text)
   }
 
 initialSelectionState :: NativeBackend statement register error -> SelectionState statement
-initialSelectionState backend = SelectionState {selectionObject = initialObjectState backend, selectionStubs = Map.empty}
+initialSelectionState backend = SelectionState {selectionObject = initialObjectState backend, selectionStubs = Map.empty, selectionHeldJump = Nothing}
 
 -- | Consume each statement before selection proceeds to the next instruction.
 compileNativeTo :: (Monad m, Ord register) => Bool -> NativeBackend statement register error -> (statement -> m ()) -> m () -> Module -> m (Either error ())
@@ -542,31 +547,51 @@ selectNativeItem :: (Ord register) => NativeBackend statement register error -> 
 {-# INLINEABLE selectNativeItem #-}
 selectNativeItem backend signatures item state = case item of
   ItemFunction function -> selectNativeFunction backend signatures function state
-  ItemData value -> Right (compileData backend value, state)
-  ItemGlobal value -> Right (compileGlobal backend value, state)
-  ItemInfoSources symbol -> Right (compileInfoSources backend symbol, state)
+  ItemData value -> Right (compileData backend value `after` state)
+  ItemGlobal value -> Right (compileGlobal backend value `after` state)
+  ItemInfoSources symbol -> Right (compileInfoSources backend symbol `after` state)
   _ -> Right ([], state)
+  where
+    after statements state' = (heldJump backend state' <> statements, state' {selectionHeldJump = Nothing})
+
+-- | The jump that the last stub still needs, when its target does not
+-- follow it.
+heldJump :: NativeBackend statement register error -> SelectionState statement -> [statement]
+heldJump backend state =
+  concat [[nbSection backend TextSection, nbJump backend (SymbolName target)] | Just target <- [selectionHeldJump state]]
 
 -- | Select one function. Each shape of stub is selected one time. A later
 -- stub of the shape differs only in its name, its linkage, and its target.
+--
+-- The jump at the end of a stub waits for the next item. When that item is
+-- the target of the stub, the stub runs into it: the target has no
+-- alignment, and its symbol starts no atom, so the linker keeps the two
+-- together. Before each other item, the jump is written.
 selectNativeFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Function -> SelectionState statement -> Either error ([statement], SelectionState statement)
 {-# INLINEABLE selectNativeFunction #-}
-selectNativeFunction backend signatures function (SelectionState object stubs) =
+selectNativeFunction backend signatures function state@(SelectionState object stubs held) =
   case stubShape signatures function of
     Nothing -> do
       (statements, next) <- selected
-      Right (statements, SelectionState next stubs)
+      Right (placed <> drop (length header) statements, SelectionState next stubs Nothing)
     Just (target, shape) -> case Map.lookup shape stubs of
-      Just body ->
-        -- The entry block takes one label number, and no statement names it.
-        let next = object {objectNextId = objectNextId object + 1, objectFunctionIndex = objectFunctionIndex object + 1, objectFunctionTraps = Map.empty}
-         in Right (header <> body <> [nbJump backend (SymbolName (nbSymbol backend target))], SelectionState next stubs)
-      Nothing -> do
-        (statements, next) <- selected
-        let body = List.init (drop (length header) statements)
-        Right (statements, SelectionState next (Map.insert shape body stubs))
+      Just body -> known target stubs body
+      Nothing
+        | Just body <- stubBody backend signatures function shape -> known target (Map.insert shape body stubs) body
+        | otherwise -> do
+            (statements, next) <- selected
+            let body = List.init (drop (length header) statements)
+            Right (placed <> body, SelectionState next (Map.insert shape body stubs) (Just (nbSymbol backend target)))
   where
+    known target shapes body =
+      -- The entry block takes one label number, and no statement names it.
+      let next = object {objectNextId = objectNextId object + 1, objectFunctionIndex = objectFunctionIndex object + 1, objectFunctionTraps = Map.empty}
+       in Right (placed <> body, SelectionState next shapes (Just (nbSymbol backend target)))
     header = functionHeader backend function
+    symbol = nbSymbol backend (functionName function)
+    placed
+      | held == Just symbol = [nbGlobal backend symbol | functionLinkage function == Export] <> [nbInnerLabel backend symbol]
+      | otherwise = heldJump backend state <> header
     selected = do
       (statements, next) <- selectFunction backend signatures (objectFunctionIndex object) function object
       Right (statements, next {objectFunctionIndex = objectFunctionIndex object + 1})
@@ -619,10 +644,105 @@ stubShape signatures function
        in go (Map.fromList (zip (map fst parameters) [0 ..])) [] (blockInstructions block)
   | otherwise = Nothing
 
+-- | One value that a stub puts into an argument register.
+data StubMove register
+  = StubMove !register !register
+  | -- | The destination, the type, the base, and the byte offset.
+    StubLoadInto !register !Type !register !Integer
+
+-- | The statements of a stub before its jump, when all its values fit in
+-- registers.
+--
+-- The register allocator gives a value one register for its full life. A
+-- supplied value can hold the register of a stored value up to the jump.
+-- Then the allocator loads the stored value into another register, and the
+-- jump moves it. Here, the loads and the moves are one group in one order,
+-- so each value goes directly into its argument register.
+stubBody :: (Eq register) => NativeBackend statement register error -> Map Symbol Signature -> Function -> StubShape -> Maybe [statement]
+stubBody backend signatures function (StubShape parameters loads arguments _)
+  | parameterCount <= length registers,
+    length arguments <= length registers,
+    -- An address with a large offset can need the cycle scratch register on
+    -- arm64. A small offset does not, also if it is negative or not aligned.
+    and [base < parameterCount && abs (addressByteOffset wordBytes address) < 4096 | StubLoad base _ address _ <- loads],
+    -- One load for each stored value, and one argument for each load.
+    List.sort (filter (>= parameterCount) arguments) == map fst numberedLoads =
+      Just (releaseStatements backend (concatMap emit (ordered (moves <> stored))))
+  | otherwise = Nothing
+  where
+    registers = nbAihcArgumentRegisters backend
+    parameterCount = length parameters
+    incoming = IntMap.fromList (zip [0 .. parameterCount - 1] registers)
+    destinations = IntMap.fromList [(argument, register) | (argument, register) <- zip arguments registers, argument >= parameterCount]
+    numberedLoads = zip [parameterCount ..] loads
+    moves =
+      [ StubMove destination source
+      | (argument, destination) <- zip arguments registers,
+        Just source <- [IntMap.lookup argument incoming],
+        source /= destination
+      ]
+    -- The loads keep their order, so a backend can join two of them.
+    stored =
+      [ StubLoadInto destination ty source (addressByteOffset wordBytes address)
+      | (number, StubLoad base ty address _) <- numberedLoads,
+        Just destination <- [IntMap.lookup number destinations],
+        Just source <- [IntMap.lookup base incoming]
+      ]
+    ordered pending = case pending of
+      [] -> []
+      first : _ -> case break (isReady pending) pending of
+        (before, ready : after) -> ready : ordered (before <> after)
+        -- Each destination is the source of another entry. The entries are
+        -- then cycles that have no entry in common. The scratch register
+        -- breaks one cycle, and it is free again at the end of that cycle.
+        (_, []) -> StubMove scratch (destinationOf first) : ordered (map (readFrom (destinationOf first)) pending)
+    isReady pending entry = length [() | other <- pending, sourceOf other == destinationOf entry] == (if sourceOf entry == destinationOf entry then 1 else 0)
+    scratch = nbCycleScratch backend
+    destinationOf entry = case entry of
+      StubMove destination _ -> destination
+      StubLoadInto destination _ _ _ -> destination
+    sourceOf entry = case entry of
+      StubMove _ source -> source
+      StubLoadInto _ _ source _ -> source
+    readFrom saved entry
+      | sourceOf entry /= saved = entry
+      | otherwise = case entry of
+          StubMove destination _ -> StubMove destination scratch
+          StubLoadInto destination ty _ offset -> StubLoadInto destination ty scratch offset
+    emit entry = case entry of
+      StubMove destination source -> nbMove backend destination source
+      StubLoadInto destination ty source offset -> nbLoad backend (baseIn source) ty (OperandVar baseVar) offset destination
+    baseVar = Var "base"
+    -- The load reads only the register of its base from the context.
+    baseIn register =
+      Ctx
+        { ctxFunction = function,
+          ctxLayout =
+            Layout
+              { layoutRegisters = Map.singleton baseVar register,
+                layoutSlots = Map.empty,
+                layoutSaved = [],
+                layoutColdSaves = IntMap.empty,
+                layoutAllocs = Map.empty,
+                layoutSize = 0,
+                layoutFramed = False,
+                layoutBlockFrames = Nothing
+              },
+          ctxLabels = Map.empty,
+          ctxBlockParameters = MonoidMap.empty,
+          ctxSignatures = signatures,
+          ctxIncomingOverflow = 0,
+          ctxReads = MonoidMap.empty,
+          ctxRotations = Map.empty,
+          ctxFusions = Map.empty,
+          ctxNonNullCode = Set.empty,
+          ctxSlotBias = 0
+        }
+
 finishNativeTo :: (Monad m) => NativeBackend statement register error -> (statement -> m ()) -> SelectionState statement -> m (Either error ())
 finishNativeTo backend output state = case runStateT (renderTraps backend) (selectionObject state) of
   Left err -> pure (Left err)
-  Right (statements, _) -> mapM_ output statements >> pure (Right ())
+  Right (statements, _) -> mapM_ output (heldJump backend state <> statements) >> pure (Right ())
 
 renderTraps :: NativeBackend statement register error -> NativeM error [statement]
 renderTraps backend = do
@@ -715,23 +835,6 @@ overflowSlot backend bytes position
   | otherwise = 8 * position
 
 -- Functions
-
-compileFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Int -> Function -> NativeM error [statement]
-compileFunction backend signatures index function = StateT $ \state ->
-  let (result, statements) = runState (compileFunctionTo backend (\statement -> modify' (statement :)) signatures index function state) []
-   in fmap (reverse statements,) result
-
--- | Select the instructions of one function, then give each statement to the
--- output. The selection of the function ends before its first statement goes
--- to the output, so an error gives no statement of the function.
-compileFunctionTo :: (Monad m, Ord register) => NativeBackend statement register error -> (statement -> m ()) -> Map Symbol Signature -> Int -> Function -> ObjectState -> m (Either error ObjectState)
-{-# INLINEABLE compileFunctionTo #-}
-compileFunctionTo backend output signatures index input state =
-  case selectFunction backend signatures index input state of
-    Left err -> pure (Left err)
-    Right (statements, next) -> do
-      mapM_ output statements
-      pure (Right next)
 
 -- | The statements of one function and the next object state. The list is
 -- lazy: the reload filter of 'releaseStatements' runs as the caller reads
@@ -929,6 +1032,8 @@ jumpArgumentInPlace ctx original instructions terminator =
 -- value needs no null check. The analysis meets the sets of the
 -- predecessors until no set changes. The entry block knows no value.
 --
+-- The results of 'invariantCode' are also known values, in each block.
+--
 -- The analysis starts with every block unknown and visits the blocks in
 -- order. A block whose set changes puts its successors at the front of the
 -- list. The sets only shrink, so the list empties at the greatest solution.
@@ -936,11 +1041,13 @@ nonNullCode :: Function -> Map Label (Set Var)
 nonNullCode function
   -- With no null test, or with only the entry block, each block knows no
   -- value. A caller reads a missing block as one that knows no value.
-  | Map.null nullTests || length blocks < 2 = Map.empty
-  | otherwise = Map.mapMaybe id (solve (Map.fromList [(blockLabel block, Nothing) | block <- blocks]) (map blockLabel blocks))
+  | Map.null nullTests || length blocks < 2 =
+      if Set.null invariant then Map.empty else Map.fromList [(blockLabel block, invariant) | block <- blocks]
+  | otherwise = Map.map (maybe invariant (Set.union invariant)) (solve (Map.fromList [(blockLabel block, Nothing) | block <- blocks]) (map blockLabel blocks))
   where
     blocks = functionBlocks function
     entryLabel = blockLabel <$> take 1 blocks
+    invariant = invariantCode function
     nullTests =
       Map.fromList
         [ (result, (op, tested))
@@ -1321,7 +1428,7 @@ functionLayout backend signatures function = do
 shareSlots :: Function -> [Interval] -> Map Var Int
 shareSlots function intervals
   | length spilled < 2 = Map.fromList (zip spilled [0 ..])
-  | otherwise = scan (List.sortOn (\(_, (start, _)) -> start) ordered) [] [] 0 Map.empty
+  | otherwise = scan (List.sortOn (\(_, (start, _)) -> start) ordered) Map.empty [] 0 Map.empty
   where
     spilled = map intervalVar intervals
     spilledSet = Set.fromList spilled
@@ -1341,19 +1448,20 @@ shareSlots function intervals
             ]
         )
     parametersOf = Map.fromList [(blockLabel block, map fst (blockParameters block)) | block <- functionBlocks function]
-    -- The active slots, with the end of the interval that holds each one,
-    -- the free slots, and the next new slot.
+    -- The active slots by the end of the interval that holds each one, with
+    -- the number of the values before it, the free slots, and the next new
+    -- slot. The slot that a later value took is the first free slot.
     scan pending active free next assigned =
       case pending of
         [] -> assigned
         (var, (start, end)) : rest ->
-          let (expired, still) = List.partition (\(activeEnd, _) -> activeEnd < start) active
-              free' = map snd expired <> free
+          let (expired, still) = Map.spanAntitone ((< start) . fst) active
+              free' = map snd (List.sortOn (negate . fst) [(number, slot') | ((_, number), slot') <- Map.toList expired]) <> free
               preferred = [partnerSlot | partner <- Map.findWithDefault [] var partners, Just partnerSlot <- [Map.lookup partner assigned], partnerSlot `elem` free']
               (slot, free'', next') = case preferred <> free' of
                 chosen : _ -> (chosen, List.delete chosen free', next)
                 [] -> (next, free', next + 1)
-           in scan rest ((end, slot) : still) free'' next' (Map.insert var slot assigned)
+           in scan rest (Map.insert (end, Map.size assigned) slot still) free'' next' (Map.insert var slot assigned)
 
 -- | The blocks that make a call, when each of them can have a frame of its
 -- own instead of a frame for the full function.

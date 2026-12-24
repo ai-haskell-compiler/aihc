@@ -400,6 +400,12 @@ A thunk can also use its body as the `backend_entry`, when the body has no direc
 The body accepts the thunk and the continuation, and loads the free variables after the owner word.
 A thunk body with a reservation keeps its stub: a replay could not load the free variables again, because another capability can update the thunk in the meantime, and the collector does not scan the free variables of an evaluated thunk.
 
+The lowering puts a stub directly before its function.
+If a function has more than one stub, only the first one goes there.
+The amd64 and arm64 backends then leave out the jump and the alignment, and the stub runs into the function.
+The symbol of the function starts no atom of its own, so a linker keeps the two together.
+The other backends keep the tail call.
+
 A body with a GC reservation replays through its frame.
 The entry popped the frame, so the slow path of the reservation first moves the stack pointer back above the frame.
 It passes the frame as a root, so the collector relocates the slots of the frame.
@@ -695,7 +701,7 @@ message of a `trap` terminator:
 | `memory access out of bounds` | A load or a store outside mapped memory. |
 | `misaligned memory access` | A load or a store with an address that is not a multiple of the alignment. |
 | `store to read-only data` | A store to a data object without `mut`. |
-| `indirect call to a non-function` | `call.indirect` of a `code` value that is not the address of a function, for example `null`. |
+| `indirect call to a non-function` | `call.indirect` of a `code` value that is not the address of a function, for example `null`. The native backends and the LLVM backend do not check a callee that a `load.invariant code` gives. |
 | `indirect call signature mismatch` | `call.indirect` of a function with a different signature. |
 | `switch without a matching case` | A `switch` without a default and without a matching case. |
 | `stack overflow` | The stack memory is exhausted. |
@@ -760,6 +766,7 @@ The first three parameters are the context of the thread.
 The other parameters of an exported function are the GRIN parameters in order.
 A private function can take its GRIN parameters in a different order.
 Then a value keeps the register that it has in the first caller of the function.
+This rule also applies when a heap reservation or a safepoint gives the value a new name.
 The third context parameter is the capability.
 The capability points to the process-wide `AihcMachine`.
 A GRIN pointer or address becomes `ptr`.
@@ -857,7 +864,7 @@ The lowering keeps the control model of CPS-GRIN:
   code after a reservation names them the same way whichever path reached
   it.
 - When the code before a reservation only reads values (constants, fields,
-  WHNF tests, and case tests), the slow block is one `tailcall` of a shared
+  WHNF tests, case tests, and cheap primitives without effects), the slow block is one `tailcall` of a shared
   helper `aihc_lir_collect_replay_<shape>`. It takes the context, the
   arguments of the function, the code of the function, the static reference
   table of the function, the words, and the info table of the replay
@@ -1234,7 +1241,10 @@ a frame slot.
 Every backend lints the module first. No backend checks the alignment of a memory access, a store to read-only
 data, or the signature of an indirect call. A misaligned access gives the result of the hardware, and a store to
 read-only data is a memory fault. Every backend checks an indirect call of
-`null`.
+`null`, with one exception. The native backends and the LLVM backend do not
+check a callee that a `load.invariant code` gives. That load reads the entry of
+an info table, and code enters only an object with an entry. A `null` callee is
+then a memory fault.
 
 The fixtures in `bin/aihc/compiler/lir/test/Test/Fixtures/lir/asm` are Lir
 modules with one companion file per native backend holding the assembly that
@@ -1242,6 +1252,13 @@ backend produces. They are small and aimed at the register allocator, so a
 change of allocation or of instruction selection reads as a diff of real code
 rather than as a change of some object bytes. Run the suite with
 `AIHC_ACCEPT_ASM=1` to rewrite the companion files.
+
+An enter stub only loads stored values and jumps to its target.
+The AMD64 and AArch64 backends do not use the allocator for a stub when all its values fit in registers.
+They put the loads and the moves of the supplied values in one group.
+An entry of the group comes after all other entries that read its destination.
+Thus each value goes directly into its argument register, and a load can write the register of its own base.
+A cycle first copies one register to a scratch register.
 
 ### AArch64
 

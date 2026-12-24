@@ -62,7 +62,9 @@ import Aihc.Cbor (Cbor (..), cborArray, cborBytes, cborText, decodeCbor, encodeC
 import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Cli.BuildStamp (StampRoots, rememberFileDigest)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), compressBlob, decompressBlob, openRemote)
+import Aihc.Cli.SecondTry (SecondTries (..), newSecondTries, secondTryLimit)
 import Aihc.Cli.WorkerSlots (WorkerSlots, withoutWorkerSlot)
+import Aihc.Hackage.Url (hideUrlCredentials)
 import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (mapConcurrently, mapConcurrently_)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
@@ -133,6 +135,8 @@ data BuildCache = BuildCache
     cacheBytesAdded :: !(IORef Integer),
     -- | The remote store: not open, open, or failed. See 'withRemote'.
     cacheRemote :: !(MVar RemoteState),
+    -- | The second tries of the requests to the remote store.
+    cacheSecondTries :: !SecondTries,
     -- | The uploads to the remote store that did not end.
     cacheUploads :: !(TVar Int),
     cacheUploadSlots :: !QSem,
@@ -186,7 +190,7 @@ readCacheSettings storeRoot = do
     if exists
       then do
         contents <- TIO.readFile configPath
-        either (\message -> ioError (userError (configPath <> ": " <> message))) pure (parseToml configPath contents)
+        either (\message -> ioError (userError (configPath <> ": " <> hideSourceLines message))) pure (parseToml configPath contents)
       else pure Map.empty
   let local = case Map.lookup "local" table of
         Just (Table values) -> values
@@ -257,6 +261,11 @@ readCacheSettings storeRoot = do
       }
   where
     configError path message = ioError (userError (path <> ": " <> message))
+    -- A syntax error shows the source line after its number and a bar. The
+    -- line can have the URL of the remote store with a password. The
+    -- message also has the line number and the column, so they are enough.
+    hideSourceLines = unlines . filter (not . isSourceLine) . lines
+    isSourceLine line = take 1 (dropWhile (`elem` (' ' : ['0' .. '9'])) line) == "|"
     expandHome ('~' : '/' : rest) = do
       home <- fromMaybe "" <$> lookupEnv "HOME"
       pure (home </> rest)
@@ -287,10 +296,11 @@ openBuildCache given workerSlots storeRoot buildRoot = do
           misses <- newIORef 0
           added <- newIORef 0
           remote <- newMVar (maybe RemoteNone RemoteClosed (settingsRemote settings))
+          secondTries <- newSecondTries secondTryLimit
           uploads <- newTVarIO 0
           slots <- newQSem maxConcurrentUploads
           downloads <- newQSem maxConcurrentDownloads
-          pure (Just (BuildCache root settings buildRoot registered hits misses added remote uploads slots downloads workerSlots))
+          pure (Just (BuildCache root settings buildRoot registered hits misses added remote secondTries uploads slots downloads workerSlots))
 
 -- | The most blob downloads from the remote store at one time. A request
 -- to a remote store takes a long time and uses little processor time.
@@ -484,11 +494,11 @@ withRemote :: BuildCache -> (Remote -> IO a) -> IO (Maybe a)
 withRemote cache action = do
   state <- modifyMVar (cacheRemote cache) $ \current -> case current of
     RemoteClosed url -> do
-      opened <- trySync (openRemote (settingsRemotePublicUrl (cacheSettings cache)) url)
+      opened <- trySync (openRemote (cacheSecondTries cache) (settingsRemotePublicUrl (cacheSettings cache)) url)
       case opened of
         Right remote -> pure (RemoteOpen remote, RemoteOpen remote)
         Left (failure :: SomeException) -> do
-          warnRemote url failure
+          warnRemote (hideUrlCredentials url) failure
           pure (RemoteFailed, RemoteFailed)
     other -> pure (other, other)
   case state of
@@ -506,9 +516,11 @@ withRemote cache action = do
           pure Nothing
     _ -> pure Nothing
 
+-- | Show the warning for a remote store that failed. The description must
+-- not have a credential.
 warnRemote :: String -> SomeException -> IO ()
-warnRemote url failure =
-  hPutStrLn stderr ("warning: the remote build cache " <> url <> " failed, and this build does not use it again: " <> take 300 (unwords (words (displayException failure))))
+warnRemote description failure =
+  hPutStrLn stderr ("warning: the remote build cache " <> description <> " failed, and this build does not use it again: " <> take 300 (unwords (words (displayException failure))))
 
 -- | Put the artifacts of an entry in the build directory of a package and
 -- write its stamp. The result is false when a blob is not there. Then the
@@ -802,8 +814,9 @@ trySync action = do
 
 -- | Record the counts of this process, and collect the garbage when the
 -- cache grew by more than a tenth of its limit or when the last collection
--- is more than one day old. The result is the hits and the misses.
-finishBuild :: BuildCache -> IO (Int, Int)
+-- is more than one day old. The result is the hits, the misses, and the
+-- second tries that got an answer from the remote store.
+finishBuild :: BuildCache -> IO (Int, Int, Int)
 finishBuild cache = do
   atomically (readTVar (cacheUploads cache) >>= \pending -> when (pending > 0) retry)
   remote <- modifyMVar (cacheRemote cache) $ \current -> case current of
@@ -818,7 +831,8 @@ finishBuild cache = do
     ignoreErrors $
       appendFile (cacheRoot cache </> "stats.log") (unwords [show (posixSeconds now), show hits, show misses, show added] <> "\n")
   collectIfDue (cacheRoot cache) (cacheSettings cache)
-  pure (hits, misses)
+  answered <- readIORef (secondTriesAnswered (cacheSecondTries cache))
+  pure (hits, misses, answered)
 
 -- | Collect the garbage of a cache when the builds added more than a tenth
 -- of its limit since the last collection, or when the last collection is

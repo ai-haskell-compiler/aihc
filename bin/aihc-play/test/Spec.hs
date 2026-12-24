@@ -3,23 +3,26 @@
 module Main (main) where
 
 import Aihc.Cli.PlayBundleStore (storeBundle)
-import Aihc.Native (hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.Play
 import Aihc.Play.Json (renderJson)
+import Control.Exception (try)
+import Data.Bifunctor (first)
 import Data.ByteString.Lazy qualified as BL
+import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
-import System.Directory (XdgDirectory (XdgCache), doesDirectoryExist, getXdgDirectory)
+import System.Directory (doesDirectoryExist)
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))
+import System.IO.Error (ioeGetErrorString)
 import Test.Tasty (defaultMain, testGroup, withResource)
 import Test.Tasty.HUnit (assertBool, assertFailure, testCase)
 
 -- | The suite runs over the bundle of a store. AIHC_PLAY_STORE names the
--- store; without it, the default store of the user must hold the core
--- libraries. The default store can have a directory for each target, thus
--- the suite uses the directory of the host target when it is present. The
--- bundle is written when the first test runs, so a run
--- that selects no test needs no store.
+-- store. Without it, the suite uses the store of @just core-libs-warnings@,
+-- which the aihc of this checkout writes. The suite does not use the default
+-- store of the user, because a different aihc can write that store. The
+-- bundle is written when the first test runs, so a run that selects no test
+-- needs no store.
 main :: IO ()
 main =
   defaultMain $
@@ -81,19 +84,20 @@ main =
 
 openSession :: IO Session
 openSession = do
-  named <- lookupEnv "AIHC_PLAY_STORE"
-  store <- case named of
-    Just path -> pure path
-    Nothing -> do
-      cache <- getXdgDirectory XdgCache "aihc"
-      let path = cache </> "store"
-          hostPath = (path </>) . nativeTargetStoreDirectory <$> hostNativeTarget
-      hostPresent <- maybe (pure False) doesDirectoryExist hostPath
-      present <- doesDirectoryExist path
-      case hostPath of
-        Just directory | hostPresent -> pure directory
-        _
-          | present -> pure path
-          | otherwise -> fail "no store: set AIHC_PLAY_STORE to a store with aihc-base"
-  (_, bytes) <- storeBundle store
-  either fail pure (bundleSession (BL.toStrict bytes))
+  store <- fromMaybe checkoutStore <$> lookupEnv "AIHC_PLAY_STORE"
+  present <- doesDirectoryExist store
+  result <- if present then first ioeGetErrorString <$> try (storeBundle store) else pure (Left "the directory is absent")
+  case result of
+    Right (_, bytes) -> either fail pure (bundleSession (BL.toStrict bytes))
+    Left reason ->
+      fail
+        ( "The store "
+            <> store
+            <> " is not usable: "
+            <> reason
+            <> ". Run `just core-libs-warnings` to write the store of this checkout, or set AIHC_PLAY_STORE to a store that this aihc wrote."
+        )
+
+-- | The store of @just core-libs-warnings@, from the directory of the package.
+checkoutStore :: FilePath
+checkoutStore = ".." </> ".." </> ".aihc-target" </> "core-libs-warnings" </> "store"

@@ -21,21 +21,36 @@
 -- thunk that keeps the pointer is smaller, because the pointer replaces
 -- two or more fields. A loop over an array makes a thunk for each element
 -- and a thunk for each tail of the list, and each of them took the four
--- fields of the array. A thunk can stay alive for a long time, and the
--- pointer keeps all the fields of the node alive. Thus a function that a
--- thunk node names takes the pointer only when its parameters hold each
--- pointer field of the node. Then the thunk keeps no other value alive.
+-- fields of the array.
+--
+-- A thunk can stay alive for a long time. A frame that keeps the pointer
+-- for a later call can stay alive for the same time as the first call. The
+-- pointer keeps all the fields of the node alive. Thus a function takes the
+-- pointer only when that keeps no other value alive. See
+-- 'keepsNoOtherField'.
+--
+-- The code after a call that is not a tail call keeps its values alive
+-- during the call. When the function and that code together need each field,
+-- the pointer keeps no other value alive during the call. This is
+-- also true for a call that the function makes, when no code drops a field
+-- before that call. It is not true for a thunk, because a thunk can stay
+-- alive after the call.
+--
+-- There is one limit. @control0#@ can capture the frames of the function
+-- without the frame of the caller, when the prompt is between them. The
+-- captured frames can then keep the pointer after the call ends.
 --
 -- The pass changes only a function that no other unit can call, and that
 -- only direct calls and the stores of thunk nodes name.
 module Aihc.Grin.Bundle (bundleFetchedArguments) where
 
-import Aihc.Grin.Analysis (maximumProgramVarUnique)
+import Aihc.Grin.Analysis (freeExprVars, keepsNoOtherField, maximumProgramVarUnique, nodeHolders)
 import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -58,9 +73,11 @@ isFetched value =
     _ -> False
 
 -- | A call of a function, or a store of a thunk node that names the
--- function: the function that the site is in, and the origin of each
--- argument.
-data Site = Site !FunctionName ![Origin]
+-- function: the function that the site is in, the variables that the code
+-- after a call needs, and the origin of each argument. A store of a thunk
+-- node has no such variables, because the thunk can stay alive after the
+-- function ends.
+data Site = Site !FunctionName (Maybe (Set GrinVar)) ![Origin]
 
 -- | The fields of one node that a function takes in place of the pointer:
 -- the tag, the variables that a fetch of such a node binds, and the pairs
@@ -90,7 +107,9 @@ bundleFetchedArguments program
   | otherwise = program {grinFunctions = map rewriteFunction (grinFunctions program)}
   where
     functions = grinFunctions program
-    parameterCounts = Map.fromList [(grinFunctionName f, length (grinFunctionParameters f)) | f <- functions]
+    holders = nodeHolders program
+    functionParameters = Map.fromList [(grinFunctionName f, grinFunctionParameters f) | f <- functions]
+    parameterCounts = Map.map length functionParameters
     -- The number of times that the nodes of the program name each function.
     named :: MonoidMap FunctionName (Sum Int)
     named =
@@ -124,9 +143,9 @@ bundleFetchedArguments program
     -- the pass can also change gives parameters, so the first site with
     -- fetched fields counts.
     fetchedGroups name calls =
-      case [origins | Site caller origins <- calls, caller /= name, any isFetched origins] of
+      case [(live, origins) | Site caller live origins <- calls, caller /= name, any isFetched origins] of
         [] -> []
-        first : _ ->
+        (live, first) : _ ->
           let fieldsByNode =
                 Map.fromListWith
                   (flip (<>))
@@ -142,17 +161,24 @@ bundleFetchedArguments program
               | ((tag, pointer), unsorted) <- Map.toList fieldsByNode,
                 let fields = List.sortOn fst unsorted,
                 binders <- maybe [] pure (Map.lookup (tag, pointer) bindersByNode),
-                acceptable name (Group tag binders fields)
+                let group = Group tag binders fields,
+                bundled group,
+                acceptable group || keptAfter live group binders
               ]
-    -- A group has two or more distinct fields. A group of a function that a
-    -- thunk node names holds each pointer field of the node.
-    acceptable name group =
-      length (groupFields group) >= 2
-        && distinct (map snd (groupFields group))
-        && (Set.notMember name thunkFunctions || holdsPointers group)
-    holdsPointers group =
-      let indices = Set.fromList (map snd (groupFields group))
-       in and [Set.member index indices | (index, binder) <- zip [0 ..] (groupBinders group), isPointerRuntimeRep (grinVarRuntimeRep binder)]
+    -- A group has two or more distinct fields.
+    bundled group = length (groupFields group) >= 2 && distinct (map snd (groupFields group))
+    -- Whether the pointer of the node keeps no other field alive, also when
+    -- it stays alive after the call. See 'keepsNoOtherField'.
+    acceptable group = keepsNoOther (groupBinders group) group []
+    keepsNoOther binders group others =
+      keepsNoOtherField holders (groupTag group) binders ([binders !! index | (_, index) <- groupFields group] <> others) (const False)
+    -- Whether the code after a call keeps the fields that the group does not
+    -- have. A use of the pointer in that code does not count, because the
+    -- simplifier can replace a fetch of a known node by its fields.
+    keptAfter live group binders =
+      case live of
+        Nothing -> False
+        Just vars -> keepsNoOther binders group (filter (`Set.member` vars) binders)
     -- A site that gives the parameters of a group of its function gives the
     -- callee a group of the same node. The groups only grow, and a position
     -- takes at most one group, so the iteration stops.
@@ -161,29 +187,52 @@ bundleFetchedArguments program
       Map.foldlWithKey' addFrom current sites
     addFrom current callee calls =
       List.foldl' (addSite callee) current calls
-    addSite callee current (Site caller origins) =
-      List.foldl' (addGroup callee origins) current (Map.findWithDefault [] caller current)
-    addGroup callee origins current group =
+    addSite callee current (Site caller live origins) =
+      List.foldl' (addGroup callee caller live origins) current (Map.findWithDefault [] caller current)
+    addGroup callee caller live origins current group =
       let fields = [(position, index) | (position, Param parameter) <- zip [0 ..] origins, Just index <- [lookup parameter (groupFields group)]]
           candidate = Group (groupTag group) (groupBinders group) fields
           existing = Map.findWithDefault [] callee current
           taken = Set.fromList [position | other <- existing, (position, _) <- groupFields other]
-       in if acceptable callee candidate && all ((`Set.notMember` taken) . fst) fields
+       in if bundled candidate && (acceptable candidate || keptByCaller caller live group candidate) && all ((`Set.notMember` taken) . fst) fields
             then Map.insert callee (existing <> [candidate]) current
             else current
+    -- Whether the pointer keeps no other field alive in a call, when the
+    -- function that makes the call has the first group and the callee gets
+    -- the second group. The code after this call keeps its fields. When the
+    -- first group is not acceptable, the code after each call of the
+    -- function keeps the fields that are not in that group. No code keeps a
+    -- field of the first group that the callee and this function no longer
+    -- need.
+    keptByCaller caller live group candidate =
+      isJust live && keepsNoOther (groupBinders group) candidate (keptParameters caller live group <> keptOutside group)
+    keptOutside group
+      | acceptable group = []
+      | otherwise = [binder | (index, binder) <- zip [0 ..] (groupBinders group), index `notElem` map snd (groupFields group)]
+    -- The fields of a group that the code after a call needs.
+    keptParameters caller live group =
+      [ groupBinders group !! index
+      | let parameters = Map.findWithDefault [] caller functionParameters,
+        (position, index) <- groupFields group,
+        maybe False (Set.member (parameters !! position)) live
+      ]
     -- Each site of a function must agree with each group of the function. A
     -- group that one site does not agree with goes, and this can make other
     -- sites disagree, so the check repeats.
     checked = fixpoint check propagated
     check current = Map.filter (not . null) (Map.mapWithKey (\name groups -> filter (\group -> all (agrees current group) (Map.findWithDefault [] name sites)) groups) current)
-    agrees current group (Site caller origins) =
+    agrees current group (Site caller live origins) =
       let fields = groupFields group
           at position = if position < length origins then origins !! position else Other
-          fetched = [(pointer, index') | (position, index) <- fields, Fetched tag' pointer index' _ <- [at position], tag' == groupTag group, index' == index]
+          fetched = [(pointer, binders, index') | (position, index) <- fields, Fetched tag' pointer index' binders <- [at position], tag' == groupTag group, index' == index]
           parameters = [(parameter, index) | (position, index) <- fields, Param parameter <- [at position]]
           callerGroups = [other | other <- Map.findWithDefault [] caller current, groupTag other == groupTag group]
-          fromCaller = any (\other -> all (`elem` groupFields other) parameters) callerGroups
-       in (length fetched == length fields && allSame (map fst fetched))
+          fromCaller = any (\other -> all (`elem` groupFields other) parameters && (acceptable group || keptByCaller caller live other group)) callerGroups
+          fromNode =
+            case fetched of
+              (_, binders, _) : _ -> allSame [pointer | (pointer, _, _) <- fetched] && (acceptable group || keptAfter live group binders)
+              [] -> False
+       in (length fetched == length fields && fromNode)
             || (length parameters == length fields && fromCaller)
     plans = snd (Map.mapAccum planFunction (maximumProgramVarUnique program + 1) checked)
     planFunction unique groups =
@@ -279,29 +328,31 @@ rewriteSites plans thunkFunctions function = go Map.empty
 -- | The sites of candidates in the body of a function, with the origin of
 -- each argument.
 functionSites :: Set FunctionName -> Set FunctionName -> GrinFunction -> [(FunctionName, Site)]
-functionSites candidates thunkFunctions function = go Map.empty (grinFunctionBody function)
+functionSites candidates thunkFunctions function = go Map.empty Set.empty (grinFunctionBody function)
   where
     name = grinFunctionName function
     parameters = Map.fromList (zip (grinFunctionParameters function) [0 :: Int ..])
-    site env callee values = (callee, Site name (map (origin parameters env) values))
-    go env expression =
+    site env live callee values = (callee, Site name live (map (origin parameters env) values))
+    -- The set has the variables that the code after the expression needs.
+    go env live expression =
       case expression of
-        GrinBind vars value body -> go env value <> go (bindFetch vars value env) body
+        GrinBind vars value body ->
+          go env (live <> (freeExprVars body `Set.difference` Set.fromList vars)) value <> go (bindFetch vars value env) live body
         GrinCall _ callee arguments
-          | Set.member callee candidates -> [site env callee arguments]
+          | Set.member callee candidates -> [site env (Just live) callee arguments]
         GrinStore node -> storeSite env node
         GrinStoreUnchecked node -> storeSite env node
-        GrinStoreRec _ body -> go env body
-        GrinStoreRecUnchecked _ body -> go env body
-        GrinIfWhnf _ ready slow -> go env ready <> go env slow
-        GrinCase _ _ alternatives -> concatMap (go env . grinAltRhs) alternatives
+        GrinStoreRec _ body -> go env live body
+        GrinStoreRecUnchecked _ body -> go env live body
+        GrinIfWhnf _ ready slow -> go env live ready <> go env live slow
+        GrinCase _ _ alternatives -> concatMap (go env live . grinAltRhs) alternatives
         _ -> []
     storeSite env node =
       case grinNodeTag node of
         GrinThunk callee
           | Set.member callee candidates,
             Set.member callee thunkFunctions ->
-              [site env callee (grinNodeFields node)]
+              [site env Nothing callee (grinNodeFields node)]
         _ -> []
 
 type FetchEnv = Map GrinVar (GrinNodeTag, GrinVar, Int, [GrinVar])

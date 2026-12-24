@@ -78,6 +78,12 @@ module Aihc.Tc.Types
     visibleDependentPred,
     isVisibleDependentPred,
     visibleDependentBinders,
+    nestedKindPred,
+    nestedKindBinders,
+    isKindSchemePred,
+    typeAbstraction,
+    splitKindArgument,
+    isTypeAbstractionKind,
     TelescopeParam (..),
     kindTelescope,
     telescopeArguments,
@@ -403,6 +409,8 @@ mkAppTy function argument
       case function of
         TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon kindArguments (arguments <> [argument])
         TcAppTy TcArrowTy domain -> TcFunTy domain argument
+        -- A type abstraction takes its kind argument. See 'typeAbstraction'.
+        TcForAllTy binder body -> applySubst (Map.singleton (tvUnique binder) argument) body
         _ -> TcAppTy function argument
 
 -- | Whether the visible arguments of a saturated application do not give
@@ -806,6 +814,105 @@ visibleDependentBinders (ForAll variables predicates _) =
   | EqPred (TcTyVar binder) (TcTyLit (TyLitNat position)) <- predicates
   ]
 
+-- | The mark of a kind variable that a nested @forall@ of a kind binds. The
+-- kind @forall ka. ka -> forall kb. kb -> Type@ has the scheme @forall ka
+-- kb. ka -> kb -> Type@ and this mark for the position 1 and the variable
+-- @kb@. The position is the number of the visible arguments before the
+-- @forall@. The type constructor then takes the kind argument after these
+-- visible arguments, and a partial application to them has the kind
+-- @forall kb. kb -> Type@.
+--
+-- As the mark of 'visibleDependentPred', it is a predicate of the scheme.
+-- The two sides are in the opposite order.
+nestedKindPred :: Int -> TyVarId -> Pred
+nestedKindPred position binder =
+  EqPred (TcTyLit (TyLitNat (fromIntegral position))) (TcTyVar binder)
+
+-- | The kind variables of a kind scheme that nested foralls bind, each
+-- with its position. See 'nestedKindPred'.
+nestedKindBinders :: TypeScheme -> [(Int, TyVarId)]
+nestedKindBinders (ForAll _ predicates _) =
+  [(fromIntegral position, binder) | EqPred (TcTyLit (TyLitNat position)) (TcTyVar binder) <- predicates]
+
+-- | Whether a predicate of a kind scheme is a mark of
+-- 'visibleDependentPred' or of 'nestedKindPred'.
+isKindSchemePred :: Pred -> Bool
+isKindSchemePred predicate =
+  case predicate of
+    EqPred (TcTyLit (TyLitNat _)) (TcTyVar _) -> True
+    _ -> isVisibleDependentPred predicate
+
+-- | Abstract a type over the last kind arguments that it takes. The result
+-- has a @forall@ kind. For @HetEqual :: forall ka. ka -> forall kb. kb ->
+-- Type@, the type @HetEqual \@ka a :: forall kb. kb -> Type@ is the
+-- 'TcForAllTy' @forall kb. HetEqual \@ka \@kb a@. The body of such a
+-- 'TcForAllTy' does not have a kind of values or constraints, thus it is
+-- not a polytype (see 'isTypeAbstractionKind'). 'mkAppTy' applies it to a
+-- kind argument.
+--
+-- There are no type-level functions. Thus the variables must be the last
+-- arguments of the type, in order, and no other part of the type can name
+-- them. A variable applied to its kind arguments, as @w \@k@, becomes @w@.
+typeAbstraction :: KindLookup -> [TyVarId] -> TcType -> Maybe TcType
+typeAbstraction lookupKind binders ty =
+  case ty of
+    TcTyConApp tyCon kindArguments arguments
+      | Just ordered <- orderedArguments lookupKind tyCon kindArguments arguments,
+        (first, final) <- splitAt (length ordered - length binders) (map (either snd id) ordered),
+        length final == length binders,
+        and (zipWith isBinder binders final),
+        closed first ->
+          Just (foldr TcForAllTy ty binders)
+    _ -> stripApplications (reverse binders) ty
+  where
+    isBinder binder argument =
+      case argument of
+        TcTyVar variable -> sameTyVar variable binder
+        _ -> False
+    closed types = not (or [typeMentionsTyVar binder part | binder <- binders, part <- types])
+    stripApplications remaining function =
+      case (remaining, function) of
+        ([], _) | closed [function] -> Just function
+        (binder : rest, TcAppTy inner argument) | isBinder binder argument -> stripApplications rest inner
+        _ -> Nothing
+
+-- | Split the last argument from an application of a type constructor when
+-- that argument is a kind argument. The type @HetEqual \@ka \@kb a@ gives
+-- @kb@, and @HetEqual \@ka a@ as a type abstraction over the variable that
+-- the caller gives.
+splitKindArgument :: KindLookup -> TcType -> Maybe (TyVarId -> TcType, TcType)
+splitKindArgument lookupKind ty =
+  case ty of
+    TcTyConApp tyCon kindArguments arguments
+      | Just ordered@(_ : _) <- orderedArguments lookupKind tyCon kindArguments arguments,
+        Left (index, kindArgument) <- last ordered ->
+          let abstraction binder = TcForAllTy binder (TcTyConApp tyCon (take index kindArguments <> [TcTyVar binder] <> drop (index + 1) kindArguments) arguments)
+           in Just (abstraction, kindArgument)
+    _ -> Nothing
+
+-- | The arguments of an application of a type constructor in the order of
+-- 'kindTelescope'. A 'Left' is a kind argument with its index. The result
+-- is 'Nothing' when no nested @forall@ and no bare constructor can put a
+-- kind argument at the end.
+orderedArguments :: KindLookup -> TyCon -> [TcType] -> [TcType] -> Maybe [Either (Int, TcType) TcType]
+orderedArguments lookupKind tyCon kindArguments arguments = do
+  scheme@(ForAll variables _ _) <- if null kindArguments then Nothing else lookupKind (tyConKey tyCon)
+  if length variables == length kindArguments && (null arguments || not (null (nestedKindBinders scheme)))
+    then do
+      let byVariable = Map.fromList (zip (map tvUnique variables) (zip [0 ..] kindArguments))
+      sequence (telescopeArguments scheme (length arguments) (\variable -> Left <$> Map.lookup (tvUnique variable) byVariable) (map (Just . Right) arguments))
+    else Nothing
+
+-- | Whether a 'TcForAllTy' with this binder and a body of this kind is a
+-- type abstraction, not a polytype. See 'typeAbstraction'.
+isTypeAbstractionKind :: TyVarId -> TcType -> Bool
+isTypeAbstractionKind binder bodyKind =
+  case bodyKind of
+    TcFunTy {} -> True
+    TcForAllTy {} -> True
+    TcTyVar variable -> sameTyVar variable binder
+    _ -> False
+
 -- | A parameter of a type constructor in System FC: a kind variable of the
 -- kind scheme, or the visible argument at a position.
 data TelescopeParam
@@ -820,7 +927,8 @@ data TelescopeParam
 -- that its kind names. Thus @forall (n :: Name) -> forall (ks :: Params n).
 -- Proxy ks -> Type@ gives @n@, then @ks@, then the visible argument at
 -- position 1. A kind variable whose kind names no visible dependent binder
--- comes before all visible arguments. The list stops after the last kind
+-- comes before all visible arguments. A nested @forall@ of the kind puts its
+-- variables later (see 'nestedKindPred'). The list stops after the last kind
 -- variable and the last visible dependent binder. The visible arguments
 -- after the list follow in order.
 kindTelescope :: TypeScheme -> [TelescopeParam]
@@ -837,8 +945,9 @@ kindTelescope scheme@(ForAll variables _ _) =
     addSlot found variable =
       Map.insert
         (tvUnique variable)
-        (maximum (0 : [slotOf found other | other <- Map.elems dependentBinders <> kindVariables, tvUnique other /= tvUnique variable, typeMentionsTyVar other (tvKind variable)]))
+        (maximum (Map.findWithDefault 0 (tvUnique variable) nested : [slotOf found other | other <- Map.elems dependentBinders <> kindVariables, tvUnique other /= tvUnique variable, typeMentionsTyVar other (tvKind variable)]))
         found
+    nested = Map.fromList [(tvUnique binder, position) | (position, binder) <- nestedKindBinders scheme]
     dependentBinders = Map.fromList [(tvUnique binder, binder) | (_, binder) <- visibleDependentBinders scheme]
     slotOf found other =
       case Map.lookup (tvUnique other) dependent of
@@ -1265,7 +1374,9 @@ typeKindWith kinds lookupKind = go
           Right (applySubst (Map.fromList (zip (map tvUnique quantified) kindArguments)) body)
         TcArrowTy -> Right (KFun (typeKind kinds) (KFun (typeKind kinds) (typeKind kinds)))
         TcFunTy {} -> Right (typeKind kinds)
-        TcForAllTy _ body -> go body
+        TcForAllTy binder body -> do
+          bodyKind <- go body
+          Right (if isTypeAbstractionKind binder bodyKind then TcForAllTy binder bodyKind else bodyKind)
         -- Dictionary arguments make a qualified type a lifted function.
         TcQualTy (_ : _) _ -> Right (typeKind kinds)
         TcQualTy [] body -> go body
@@ -1302,6 +1413,8 @@ typeKindWith kinds lookupKind = go
       actual <- go argument
       substitution <- matchKinds quantified (argumentKindVariablesWith lookupKind argument) formal actual
       Right (applySubst substitution result)
+    -- The argument of a @forall@ kind is a kind argument.
+    applyKindWith _ (TcForAllTy binder kind) argument = Right (applySubst (Map.singleton (tvUnique binder) argument) kind)
     applyKindWith _ kind _ = Left ("type application uses a non-function kind: " <> show kind)
 
     matchKinds quantified argumentQuantified formal actual =
@@ -1624,12 +1737,13 @@ typeShape ty =
 -- promoted constructor can differ only in their kind arguments, as
 -- @'Custom \@t s@ and @'Custom \@'Request s@. A proof that takes them as
 -- one type is ill-kinded. The arguments of another application give its
--- kinds, and it has the shape that 'typeShape' gives.
+-- kinds, and it has the shape that 'typeShape' gives. No argument gives the
+-- kind of a constructor with the arity 0, as @'[] \@x@ and @'[] \@y@.
 kindedTypeShape :: TcType -> TypeShape
 kindedTypeShape ty =
   case ty of
     TcTyConApp tyCon kindArguments arguments
-      | tyConKeepsKindArguments tyCon,
+      | tyConKeepsKindArguments tyCon || tyConArity tyCon == 0,
         not (null kindArguments) ->
           ShapeKinded (ShapeTyCon tyCon (map kindedTypeShape arguments)) (map kindedTypeShape kindArguments)
       | otherwise -> ShapeTyCon tyCon (map kindedTypeShape arguments)

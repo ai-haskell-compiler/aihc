@@ -1,0 +1,17 @@
+extensions: [DataKinds, PolyKinds, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, NoCUSKs #-}
+  module Test where
+  data N = Z | S N
+  data P (a :: k) = MkP
+  type family Go (z :: a) n where
+    Go z n = Case n z
+  type family Case n (z :: a) where
+    Case 'Z z = z
+    Case ('S n) z = Go z n
+  f :: P (Go z n) -> P (Case n z)
+  f x = x
+typechecks: [true]
+status: pass
+reason: Two families use each other, and each head has a parameter with no kind. The two families infer their kinds together, thus the variable a of each head is open until the group is complete.

@@ -118,6 +118,13 @@ main = do
   print =<< timeout 20000 (evaluate (length [1 :: Integer ..]))
   print =<< timeout 1000000 (pure (42 :: Int))
 
+  -- A handler for synchronous exceptions does not catch the timeout. Many
+  -- libraries have such a handler.
+  let synchronous e = case fromException e of
+        Just (SomeAsyncException _) -> Nothing
+        Nothing -> Just e
+  print =<< timeout 20000 (handleJust synchronous (\e -> putStrLn ("caught " ++ show e)) (threadDelay 10000000))
+
   -- An interrupted evaluation is frozen. The next evaluation continues it
   -- and does not start it again.
   freeze =<< readIORef size

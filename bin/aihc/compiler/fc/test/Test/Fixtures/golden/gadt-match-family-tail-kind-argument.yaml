@@ -1,0 +1,21 @@
+extensions: [DataKinds, GADTs, PolyKinds, TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  data LoT k where
+    LoT0 :: LoT Type
+    LoTA :: k -> LoT ks -> LoT (k -> ks)
+  type family Head (ts :: LoT (k -> k')) :: k where
+    Head ('LoTA t _) = t
+  type family Tail (ts :: LoT (k -> k')) :: LoT k' where
+    Tail ('LoTA _ ts) = ts
+  data SLoT (ts :: LoT k) where
+    SLoT0 :: SLoT 'LoT0
+    SLoTA :: SLoT ts -> SLoT ('LoTA (t :: Type) ts)
+  data Box a = Box
+  second :: forall (ts :: LoT (Type -> Type -> Type)). SLoT ts -> Box (Head (Tail ts)) -> Box (Head (Tail ts))
+  second (SLoTA (SLoTA SLoT0)) (Box :: Box t) = Box
+status: pass
+reason: The match gives Tail ts the kind LoT k with a rigid k, and Head needs a function kind there. Before the fix, a later rewrite of the argument of Head did not change the kind arguments of Head, and the FC lint refused the cast.

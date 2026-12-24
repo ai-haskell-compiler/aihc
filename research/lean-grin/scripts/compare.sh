@@ -27,5 +27,5 @@ mkdir -p tests/driver/autogen/Aihc/Fc
 
 nix develop --quiet "$repository" --command \
   aihc build tests/driver --ignore-project -O0 --executable aihc-lean-compare -o "$repository/.aihc-target/bin"
-"$repository/.aihc-target/bin/aihc-lean-compare" tests/Compare \
+"$repository/.aihc-target/bin/aihc-lean-compare" tests \
   "$repository/bin/aihc/compiler/grin/test/Test/Fixtures/grin-simplify" tests/driver/programs

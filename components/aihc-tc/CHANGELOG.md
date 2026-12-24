@@ -1,5 +1,11 @@
 # Changelog for aihc-tc
 
+## Unreleased
+
+- Use `aihc-parser` 11.0.0.0.
+  A `SourceSpan` now contains byte offsets of the source text.
+  This change breaks the interface.
+
 ## 0.5.0
 
 - Use `aihc-parser` 10.0.0.0 and `aihc-resolve` 0.4.0.

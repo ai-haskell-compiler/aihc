@@ -1,0 +1,18 @@
+extensions: [DataKinds, GADTs, KindSignatures, PolyKinds, RankNTypes, StandaloneKindSignatures]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, PolyKinds, RankNTypes, StandaloneKindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  newtype T (f :: k -> Type) (g :: l -> k) (a :: l) = T (f (g a))
+  data P (x :: k) = P
+  type S :: forall k. k -> Type
+  data S z where
+    S :: forall k l (f :: k -> Type) (g :: l -> k) (a :: l) (n :: f (g a)). S ('T n)
+  class C (x :: k) where
+    c :: P x -> S x
+  instance C ('T (n :: f (g a))) where
+    c _ = S
+typechecks: [true]
+status: pass
+reason: The solution f of a meta variable gives the kind argument k of T.

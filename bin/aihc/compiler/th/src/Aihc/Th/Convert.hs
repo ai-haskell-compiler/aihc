@@ -55,7 +55,51 @@ patternResultFromTree = fmap addPatternParens . patternFromTree
 
 -- | The declarations of a list of @Dec@ trees.
 declarationsFromTree :: Tree -> Either Text [Decl]
-declarationsFromTree tree = map (addDeclParens . captureTypeVariables) <$> declarations tree
+declarationsFromTree tree = map (addDeclParens . captureTypeVariables) . plainConstructors <$> declarations tree
+
+-- | Remove the unique number of each data constructor that has the
+-- occurrence name of a type of the same declarations. A declaration quote
+-- makes such a constructor for @newtype T a = T a@. As in GHC, the code below
+-- the splice finds the constructor by its occurrence name. A type constructor
+-- with the unique name of the constructor becomes a promoted constructor.
+plainConstructors :: [Decl] -> [Decl]
+plainConstructors decls
+  | Map.null plain = decls
+  | otherwise = map go decls
+  where
+    plain = Map.fromList [(text, occurrence) | text <- concatMap constructorNames decls, let occurrence = fst (T.breakOn "#u" text), occurrence /= text, occurrence `elem` typeNames]
+    typeNames = concatMap typeName decls
+    typeName decl =
+      case decl of
+        DeclData dataDecl -> [headText (dataDeclHead dataDecl)]
+        DeclNewtype newtypeDecl -> [headText (newtypeDeclHead newtypeDecl)]
+        DeclTypeSyn synonym -> [headText (typeSynHead synonym)]
+        DeclClass classDecl -> [headText (classDeclHead classDecl)]
+        _ -> []
+    headText = unqualifiedNameText . binderHeadName
+    constructorNames decl =
+      case decl of
+        DeclData dataDecl -> concatMap constructorTexts (dataDeclConstructors dataDecl)
+        DeclNewtype newtypeDecl -> concatMap constructorTexts (newtypeDeclConstructor newtypeDecl)
+        _ -> []
+    constructorTexts dataCon =
+      case dataCon of
+        PrefixCon _ _ name _ -> [unqualifiedNameText name]
+        InfixCon _ _ _ name _ -> [unqualifiedNameText name]
+        RecordCon _ _ name _ -> [unqualifiedNameText name]
+        GadtCon _ _ names _ -> map unqualifiedNameText names
+        _ -> []
+    go :: forall value. (Data value) => value -> value
+    go value
+      | Just Refl <- eqT @value @Type =
+          case value of
+            TCon name Unpromoted | nameText name `Map.member` plain -> TCon (go name) Promoted
+            TInfix left name Unpromoted right | nameText name `Map.member` plain -> TInfix (go left) (go name) Promoted (go right)
+            _ -> gmapT go value
+      | Just Refl <- eqT @value @Name = value {nameText = plainText (nameText value)}
+      | Just Refl <- eqT @value @UnqualifiedName = value {unqualifiedNameText = plainText (unqualifiedNameText value)}
+      | otherwise = gmapT go value
+    plainText text = Map.findWithDefault text text plain
 
 -- | A pragma, such as @INLINE@ or @SPECIALISE@, does not change the
 -- meaning of the declarations. The conversion leaves it out.

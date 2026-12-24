@@ -36,11 +36,10 @@ expected: |-
     constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
     2.tState# :: ∀(s : sType). tTYPE (cTupleRep (c[] tRuntimeRep));
     3.tTYPE :: ∀(rep : tRuntimeRep). sType;
-    2.tThreadId# :: sUnliftedType;
+    2.tThreadId# :: tTYPE sUnliftedRep;
     constructors [3.cTuple2#] 3.tTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep))));
     3.sType :: sType;
     3.sUnliftedRep :: tRuntimeRep;
-    3.sUnliftedType :: sType;
     constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
     3.c: :: ∀(a : sType). a → t[] a → t[] a;
     3.cBoxedRep :: tLevity → tRuntimeRep;
@@ -52,8 +51,7 @@ expected: |-
   import synonyms
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep;
-    3.sUnliftedRep = cBoxedRep cUnlifted;
-    3.sUnliftedType = tTYPE sUnliftedRep
+    3.sUnliftedRep = cBoxedRep cUnlifted
 
   pub val 1.vspawn :: ∀(a : sType). (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) a)) → FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sUnliftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sUnliftedRep (tState# tRealWorld) tThreadId#)
     = Λ(a : sType).

@@ -253,6 +253,9 @@ The size limit of a collection counts the raw size of the blobs.
 A directory of compressed blobs thus uses less disk space than its limit.
 
 If the remote store fails, AIHC shows one warning and continues the build without the remote store.
+An HTTP or S3 server can have a short fault: it refuses or closes a connection, or it gives the status 408, 429, or 5xx.
+AIHC then waits for one second and makes the request one more time.
+It does this for at most 20 requests of a build, and it does not do this after a timeout.
 
 Uploads run in the background.
 At most 16 requests of all uploads run at one time.

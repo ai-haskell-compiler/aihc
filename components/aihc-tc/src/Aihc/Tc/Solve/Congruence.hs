@@ -24,7 +24,7 @@ import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types hiding (typeShape)
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, when)
+import Control.Monad (filterM, unless, when, zipWithM)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
 import Data.List qualified as List
@@ -132,8 +132,26 @@ proveFromEqualitiesDirect written left right
       if failed
         then pure Nothing
         else do
-          result <- prove
-          when (isNothing result) (recordFailedGivenProof key)
+          before <- saveTcSnapshot
+          ((exactResult, conflict), failing) <- withErrorTracking (observingKindConflict (withExactFamilyKinds True prove))
+          -- A reduction whose kind arguments do not agree has no exact
+          -- proof in System FC. It can also hide a longer proof that is
+          -- exact. Thus the solver uses such a reduction only when no exact
+          -- proof exists. The exact search can also rewrite a type to an
+          -- ill-kinded type and give an error, which does not count.
+          result <-
+            if failing || (conflict && isNothing exactResult)
+              then do
+                restoreTcSnapshot before
+                withExactFamilyKinds False prove
+              else pure exactResult
+          -- The search makes types that are equal only up to their kinds, as
+          -- @'MkP s ('[] \@x)@ from @'MkP s ('[] \@k0)@ and the given @l ~
+          -- '[] \@x@. The kind of such a type can unify @k0@ and @x@. A
+          -- search with no proof must not keep this solution.
+          when (isNothing result) $ do
+            restoreMetaSolutions before
+            recordFailedGivenProof key
           pure result
     prove = do
       -- Taking a function type apart names the arrow, so the constructor
@@ -173,9 +191,9 @@ proveFromEqualitiesDirect written left right
             Nothing -> do
               let vertices = Map.elems (Map.unions (map subterms (concat [[a, b] | (a, b, _) <- equalities])))
               closed <- closeWithProjections context vertices graph
-              (_, expandedClosed, expandedComponents, _) <- expand context Nothing expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed (components closed)
+              ((_, expandedClosed, expandedComponents, _), conflict) <- observingKindConflict $ expand context Nothing expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed (components closed)
               let closure = GivenClosure expandedClosed expandedComponents
-              recordGivenClosure equalities closure
+              unless conflict (recordGivenClosure equalities closure)
               pure (Just closure)
     -- The closure for one wanted, with the family reductions of its
     -- vertices.
@@ -298,13 +316,13 @@ proveFromEqualitiesDirect written left right
                   let new = plainVariables `Set.difference` before
                    in [vertex | vertex <- vertices, Set.member (typeShape vertex) initial, any (`Set.member` new) (Map.keys (subterms vertex))]
               missing = [vertex | vertex <- searched, not (Map.member vertex known)]
-          found <-
+          (found, conflict) <-
             if null missing
-              then pure []
-              else do
+              then pure ([], False)
+              else observingKindConflict $ do
                 reduceVertex <- reduceRewritten rules
                 traverse (\vertex -> (vertex,) . distinctEqualities <$> reduceVertex vertex) missing
-          when cacheable $
+          when (cacheable && not conflict) $
             recordGivenReductions rules (Map.fromList [(vertex, reduced) | (vertex, reduced) <- found, not (typeMentionsMeta vertex)])
           let reductions = concat (mapMaybe (`Map.lookup` known) searched) <> concatMap snd found
           let expanded = List.foldl' addGiven closed reductions
@@ -480,6 +498,15 @@ rewriteTyConArguments :: KindContext -> [(TcType, TcType, Coercion)] -> TyCon ->
 rewriteTyConArguments context rules constructor kindArguments arguments rewritten proofs
   | tyConKeepsKindArguments constructor && not (null kindArguments) =
       case kindArgumentProofs context proveKind constructor arguments rewritten of
+        _
+          -- The left side of each proof is the kind argument that the
+          -- application carries. The arguments before the rewrite do not
+          -- always give it. In @HeadLoT \@k \@Type ts@, the given @LoT k' ~
+          -- LoT (k -> Type)@ can relate the kind of the tail @ts :: LoT
+          -- k'@ to the kind that @HeadLoT@ needs.
+          | rewrittenKinds <- rewrittenKindArguments context constructor kindArguments rewritten,
+            Just kindProofs <- zipWithM proveKind kindArguments rewrittenKinds ->
+              (TcTyConApp constructor rewrittenKinds rewritten, tyConAppCongruence constructor arguments proofs kindProofs)
         Just kindProofs@(_ : _)
           | length kindProofs == length kindArguments ->
               (TcTyConApp constructor (rewrittenKindArguments context constructor kindArguments rewritten) rewritten, tyConAppCongruence constructor arguments proofs (zipWith carriedProof kindArguments kindProofs))
@@ -502,18 +529,30 @@ rewriteTyConArguments context rules constructor kindArguments arguments rewritte
         _ -> proof
     proveKind left right
       | sameType left right = Just (Refl left)
-      | otherwise =
-          listToMaybe
-            ( [proof | (a, b, proof) <- both, sameType a left, sameType b right]
-                <> [ NthCo index proof
-                   | (TcTyCon leftCon leftArgs, TcTyCon rightCon rightArgs, proof) <- both,
-                     leftCon == rightCon,
-                     length leftArgs == length rightArgs,
-                     (index, (a, b)) <- zip [0 ..] (reverse (zip leftArgs rightArgs)),
-                     sameType a left,
-                     sameType b right
-                   ]
-            )
+      | otherwise = provenKind left right <|> congruentKind left right
+    -- The two kinds can differ only in their parts. With the given @LoT k
+    -- ~ LoT Type@, the kind @Type -> k@ is equal to @Type -> Type@, and no
+    -- given has these two kinds.
+    congruentKind left right =
+      case (left, right) of
+        (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
+          FunCo <$> proveKind leftArgument rightArgument <*> proveKind leftResult rightResult
+        _ -> Nothing
+    provenKind left right =
+      listToMaybe [proof | (a, b, proof) <- concatMap kindParts both, sameType a left, sameType b right]
+    -- An equality and the equalities of its parts. The given @LoT (k ->
+    -- Type) ~ LoT (k -> k')@ gives @Type ~ k'@ from its second level.
+    kindParts equality@(a, b, proof) =
+      equality : case (a, b) of
+        (TcTyCon leftCon leftArgs, TcTyCon rightCon rightArgs)
+          | leftCon == rightCon,
+            length leftArgs == length rightArgs ->
+              projections proof (zip leftArgs rightArgs)
+        (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
+          projections proof [(leftArgument, rightArgument), (leftResult, rightResult)]
+        _ -> []
+    projections proof pairs =
+      concat [kindParts (a, b, NthCo index proof) | (index, (a, b)) <- zip [0 ..] (reverse pairs)]
     both = rules <> [(b, a, Sym proof) | (a, b, proof) <- rules]
 
 -- | The kinds of the current module, for a strict proof of kind arguments.
