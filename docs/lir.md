@@ -707,7 +707,7 @@ message of a `trap` terminator:
 | `memory access out of bounds` | A load or a store outside mapped memory. |
 | `misaligned memory access` | A load or a store with an address that is not a multiple of the alignment. |
 | `store to read-only data` | A store to a data object without `mut`. |
-| `indirect call to a non-function` | `call.indirect` of a `code` value that is not the address of a function, for example `null`. |
+| `indirect call to a non-function` | `call.indirect` of a `code` value that is not the address of a function, for example `null`. The native backends and the LLVM backend do not check a callee that a `load.invariant code` gives. |
 | `indirect call signature mismatch` | `call.indirect` of a function with a different signature. |
 | `switch without a matching case` | A `switch` without a default and without a matching case. |
 | `stack overflow` | The stack memory is exhausted. |
@@ -1246,7 +1246,10 @@ a frame slot.
 Every backend lints the module first. No backend checks the alignment of a memory access, a store to read-only
 data, or the signature of an indirect call. A misaligned access gives the result of the hardware, and a store to
 read-only data is a memory fault. Every backend checks an indirect call of
-`null`.
+`null`, with one exception. The native backends and the LLVM backend do not
+check a callee that a `load.invariant code` gives. That load reads the entry of
+an info table, and code enters only an object with an entry. A `null` callee is
+then a memory fault.
 
 The fixtures in `bin/aihc/compiler/lir/test/Test/Fixtures/lir/asm` are Lir
 modules with one companion file per native backend holding the assembly that

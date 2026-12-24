@@ -40,6 +40,7 @@ module Aihc.Cli.CacheRemote
 where
 
 import Aihc.Cli.CacheHttp (cacheHttpRequest)
+import Aihc.Hackage.Url (hideUrlCredentials)
 import Codec.Compression.Zstd qualified as Zstd
 import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Exception (IOException, SomeException, try)
@@ -49,7 +50,7 @@ import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
-import Data.Char (isAlphaNum, ord, toLower)
+import Data.Char (isAlphaNum, isDigit, ord, toLower)
 import Data.List (isPrefixOf, sortOn)
 import Data.Ord (Down (..))
 import Data.Text (Text)
@@ -91,7 +92,7 @@ openRemote publicUrl url
   | "http://" `isPrefixOf` url || "https://" `isPrefixOf` url = httpRemote url
   | Just rest <- stripScheme "s3://" url = s3Remote url publicUrl rest
   | Just rest <- stripScheme "ssh://" url = sshRemote url rest
-  | otherwise = ioError (userError ("unknown build cache URL: " <> url <> ": use file://, http://, https://, s3://, or ssh://"))
+  | otherwise = ioError (userError ("unknown build cache URL: " <> hideUrlCredentials url <> ": use file://, http://, https://, s3://, or ssh://"))
   where
     stripScheme scheme value = if scheme `isPrefixOf` value then Just (drop (length scheme) value) else Nothing
 
@@ -203,7 +204,7 @@ httpRemote url = do
           [("Accept-Encoding", "zstd")]
           (\bytes -> [("Content-Encoding", "zstd"), ("X-Digest-SizeBytes", BS8.pack (show (maybe 0 id (Zstd.decompressedSize bytes))))])
           (\method path headers body -> request method (base <> "/" <> path) headers body)
-  pure (Remote url operations (pure ()))
+  pure (Remote (hideUrlCredentials url) operations (pure ()))
 
 -- | The operations of an HTTP server with paths @ac/KEY@ and @cas/DIGEST@,
 -- through a function that makes one request. The first argument gives the
@@ -223,7 +224,7 @@ httpOperations blobGetHeaders blobPutHeaders request =
         answer <- request "HEAD" ("cas/" <> T.unpack digest) [] BS.empty
         case answer of
           Right (status, _) -> pure (status >= 200 && status < 300)
-          Left message -> ioError (userError message),
+          Left message -> ioError (userError (message <> " for a check of cas/" <> T.unpack digest)),
       storePutBlob = \digest bytes -> put ("cas/" <> T.unpack digest) (blobPutHeaders bytes) bytes
     }
   where
@@ -234,20 +235,20 @@ httpOperations blobGetHeaders blobPutHeaders request =
           | status >= 200 && status < 300 -> pure (Just (BL.toStrict body))
           | status == 404 || status == 403 -> pure Nothing
           | otherwise -> ioError (userError ("HTTP " <> show status <> " for a get of " <> path))
-        Left message -> ioError (userError message)
+        Left message -> ioError (userError (message <> " for a get of " <> path))
     put path headers bytes = do
       answer <- request "PUT" path headers bytes
       case answer of
         Right (status, _)
           | status >= 200 && status < 300 -> pure ()
           | otherwise -> ioError (userError ("HTTP " <> show status <> " for a put of " <> path))
-        Left message -> ioError (userError message)
+        Left message -> ioError (userError (message <> " for a put of " <> path))
 
 requireHttp :: String -> IO (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, BL.ByteString)))
 requireHttp url =
   case cacheHttpRequest of
     Just request -> pure request
-    Nothing -> ioError (userError ("this aihc has no HTTP client, so it cannot use " <> url))
+    Nothing -> ioError (userError ("this aihc has no HTTP client, so it cannot use " <> hideUrlCredentials url))
 
 dropTrailingSlash :: String -> String
 dropTrailingSlash = reverse . dropWhile (== '/') . reverse
@@ -274,7 +275,7 @@ s3Remote url publicUrl rest = do
   request <- requireHttp url
   let (bucket, prefixPart) = break (== '/') rest
       prefix = dropTrailingSlash (drop 1 prefixPart)
-  when (null bucket) $ ioError (userError ("no bucket in " <> url))
+  when (null bucket) $ ioError (userError ("no bucket in " <> hideUrlCredentials url))
   accessKey <- nonEmptyVariable "AWS_ACCESS_KEY_ID"
   secretKey <- nonEmptyVariable "AWS_SECRET_ACCESS_KEY"
   sessionToken <- lookupEnv "AWS_SESSION_TOKEN"
@@ -296,9 +297,9 @@ s3Remote url publicUrl rest = do
       unsigned public method objectPath body =
         request method (dropTrailingSlash public <> "/" <> uriEncodePath objectPath) [] body
   (send, limit, description) <- case (accessKey, secretKey, publicUrl) of
-    (Just access, Just secret, _) -> pure (signed access secret, id, url)
-    (_, _, Just public) | not (null public) -> pure (unsigned public, readOnlyOperations, url <> " (read only through " <> public <> ")")
-    _ -> ioError (userError ("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set to use " <> url <> ", or give a public URL"))
+    (Just access, Just secret, _) -> pure (signed access secret, id, hideUrlCredentials url)
+    (_, _, Just public) | not (null public) -> pure (unsigned public, readOnlyOperations, hideUrlCredentials url <> " (read only through " <> hideUrlCredentials public <> ")")
+    _ -> ioError (userError ("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set to use " <> hideUrlCredentials url <> ", or give a public URL"))
   let generation offset = do
         now <- getCurrentTime
         let month = addGregorianMonthsClip offset (utctDay now)
@@ -423,14 +424,17 @@ sshRemote :: String -> String -> IO Remote
 sshRemote url rest = do
   let (authority, path) = break (== '/') rest
       (host, port) = break (== ':') authority
-  when (null host || null path) $ ioError (userError ("give a host and a path in " <> url))
+  when (null host || null path) $ ioError (userError ("give a host and a path in " <> hideUrlCredentials url))
+  -- In a URL with a password, the port here has the password. The command
+  -- ssh would show it in an error.
+  unless (all isDigit (drop 1 port)) $ ioError (userError ("the port is not a number in " <> hideUrlCredentials url <> ". An ssh:// URL cannot have a password"))
   command <- maybe "aihc" id <$> lookupEnv "AIHC_CACHE_SSH_COMMAND"
   let arguments =
         ["-o", "BatchMode=yes"]
           <> (if null port then [] else ["-p", drop 1 port])
           <> [host, "--", command, "cache", "serve", "--stdio", "--dir", dropTrailingSlash path <> "/" <> layoutName]
   (Just input, Just output, _, process) <- createProcess (proc "ssh" arguments) {std_in = CreatePipe, std_out = CreatePipe, std_err = Inherit}
-  remote <- streamRemote url output input
+  remote <- streamRemote (hideUrlCredentials url) output input
   pure
     remote
       { remoteClose = do

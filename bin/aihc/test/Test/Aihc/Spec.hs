@@ -8,7 +8,7 @@ import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
-import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
+import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, openRemote, serveStream, signV4, streamRemote)
 import Aihc.Cli.Coverage (ModuleCoverage (coverageName), findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
@@ -17,6 +17,7 @@ import Aihc.Cli.TaskGraph (Task (..), TaskId (..), TaskKind (..), addTasks, noTa
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
 import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
+import Aihc.Cli.PlayBundleStore (StoreBundleInfo, storeBundle)
 import Aihc.Cli.Progress (quietProgress, withProgress)
 import Aihc.Cli.Warning (WarningOptions (..), WarningSetting (..))
 import Aihc.Cli.Repl (ReplStreams (..), replSession)
@@ -172,7 +173,9 @@ tests =
                        testCase "makes the archive again after a build that failed" (test_buildArchiveAfterFailure coreStore),
                        testCase "gives the same object in each build root" (test_buildRootObjects optimizedStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
+                       testCase "names the format of a store that a different aihc wrote" test_foreignStoreFormat,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
+                       testCase "hides the credentials of a remote store URL" test_buildCacheUrlCredentials,
                        testCase "gives one toolchain identity to the same C compiler at two paths" test_toolchainIdentityPaths,
                        testCase "gives a new toolchain identity when a C compiler at the same path adds a macro" test_toolchainIdentityMacro,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
@@ -2604,6 +2607,21 @@ test_buildRootObjects getStore =
     after <- mainObject "z-build"
     assertBool "the objects of the two build roots are the same" (before == after)
 
+-- | A bundle takes the entries of a store by their names, so it can find an
+-- entry of a different aihc. Defect: the bundle can report only that the
+-- store has no entry, or a decoder error of a file in the entry.
+test_foreignStoreFormat :: Assertion
+test_foreignStoreFormat =
+  withSystemTempDirectory "aihc-foreign-store" $ \store -> do
+    let entry = store </> "aihc-base-1-0123456789abcdef"
+    createDirectoryIfMissing True entry
+    -- An array of two elements that starts with a text of 16 bytes.
+    BS.writeFile (packageManifestPath entry) (BS.pack [0x82, 0x70] <> "aihc-artifacts-0" <> BS.pack [0])
+    result <- try (storeBundle store) :: IO (Either IOException (StoreBundleInfo, BL.ByteString))
+    case result of
+      Right _ -> assertFailure "the bundle took an entry of a different aihc"
+      Left err -> assertBool (ioeGetErrorString err) ("a different aihc wrote this entry, with the format aihc-artifacts-0" `isInfixOf` ioeGetErrorString err)
+
 -- | A client and a server of the stream protocol of @ssh://@ caches. The
 -- server keeps what the client puts, gives it back, and answers with no
 -- value for a key or a digest that it does not have.
@@ -2702,6 +2720,29 @@ test_buildCacheSignature = do
     "authorization"
     (Just "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
     (lookup "Authorization" headers)
+
+-- | The warnings of the build cache show the description of the remote
+-- store. A log keeps them, so the description must not have a password or
+-- a token of the URL. No request is made, and @ssh@ does not start.
+test_buildCacheUrlCredentials :: Assertion
+test_buildCacheUrlCredentials = do
+  forM_
+    [ ("https://user:secret@cache.example.com:8080/team", "https://***@cache.example.com:8080/team"),
+      ("https://user:se/cr@et@cache.example.com/team", "https://***@cache.example.com/team"),
+      ("https://user:se?cret@cache.example.com/team", "https://***"),
+      ("https://user:se#cret@cache.example.com/team", "https://***"),
+      ("https://cache.example.com/team?mail=a@secret", "https://***"),
+      ("http://cache.example.com/team?token=secret", "http://cache.example.com/team"),
+      ("http://cache.example.com/team", "http://cache.example.com/team")
+    ]
+    $ \(url, expected) -> do
+      remote <- openRemote Nothing url
+      assertEqual url expected (remoteDescription remote)
+  opened <- try (void (openRemote Nothing "ssh://user:secret@cache.example.com/team")) :: IO (Either IOException ())
+  assertEqual
+    "a password in an ssh URL"
+    (Left "user error (the port is not a number in ssh://***@cache.example.com/team. An ssh:// URL cannot have a password)")
+    (either (Left . show) Right opened)
 
 -- | A test suite can name an executable of its own package in
 -- @build-tool-depends@. The build makes the executable first, and the test

@@ -93,6 +93,7 @@ Use these commands:
 - `just fmt` formats all Nix, Cabal, and C files.
   It does not format Haskell files.
 - `just test` runs all tests and hides successful results.
+  The `aihc-play` tests need the store of `just core-libs-warnings`, thus run that command one time first.
 - `just replay "<seed>"` runs one Hedgehog case again.
   Example: `just replay "3:b2 Seed 10332913068362713902 1302058653756691475"`.
 - `just hedgehog` runs 10,000 Hedgehog tests in a continuous cycle until a test fails.
