@@ -112,7 +112,8 @@ These steps read the profile or a flag of the plan.
 | Step | `-O0` | `-O1` | `-O2` | `-Os` | Control |
 | --- | --- | --- | --- | --- | --- |
 | Heap points-to analysis and its rewrites | No | No | Yes | Yes | `planGrinPointsTo` |
-| Array loop rewrites and argument bundles | No | No | Yes | Yes | Run after the points-to analysis only |
+| Array loop rewrites | No | No | Yes | Yes | Run after the points-to analysis only |
+| Argument bundles (`Aihc.Grin.Bundle`) | No | Yes | Yes | Yes | The profile. At `-O2` and `-Os`, the step runs after the points-to analysis |
 | Copy of small continuations into callers | No | No | Yes | No | The Lir `moduleCopyContinuations` setting |
 | Copy of the evaluation fast paths into each force site | No | No | Yes | Yes | The Lir `moduleInlineForce` setting |
 | Lir simplification (`Aihc.Lir.Simplify`): simplify Boolean switches, rotations, and widths, and remove repeated calculations | No | Yes | Yes | Yes | The Lir `moduleSimplify` setting |

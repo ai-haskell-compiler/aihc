@@ -177,6 +177,11 @@ pass has at most 2 rounds. At `-O2` and `-Os`, most have at most 4 rounds. At
 `-O2` and `-Os` also run the heap points-to analysis of GRIN on the lowered
 whole program. See "Heap points-to analysis" below.
 
+At `-O1` and higher, GRIN also bundles arguments (`Aihc.Grin.Bundle`). When
+each call of a function gives fields of one fetched node, the function takes
+the pointer of the node. At `-O1` the step reads one module and has no
+points-to result. It does not change a function that another module can name.
+
 `-Os` and `-O2` share their initial shrinking passes. Their early demand pass runs after the
 shrinking inliner, so that the calls it sees are the calls that remain
 after the dictionary selections and the aliases are gone, and before the

@@ -7692,7 +7692,7 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
       (plainProgram, pointsTo) <-
         if compileGrinPointsTo config
           then nextHeapEra >> optimizeGrinPointsTo probe verbose name loweredProgram
-          else pure (loweredProgram, PointsToFigures 0 Nothing 0 Nothing 0)
+          else pure (bundleArguments loweredProgram, PointsToFigures 0 Nothing 0 Nothing 0)
       when (compileLint config) $ do
         let plainErrors = Grin.lintProgram plainProgram
         unless (null plainErrors) (ioError (userError ("GRIN lint failed in " <> T.unpack name <> ": " <> show plainErrors)))
@@ -7713,6 +7713,14 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
         writeGrinFile (outputGcGrinPath paths) (Grin.gcGrinProgram gcProgram)
         verbose ("Write GC-GRIN: " <> T.unpack name)
       pure (plainProgram, cpsProgram, gcProgram, pointsTo)
+
+    -- The points-to phase bundles the arguments itself. The step needs no
+    -- points-to result, so it also runs for one module. It changes only a
+    -- function that no other module can name: an exported function and a
+    -- function of a global node keep their parameters.
+    bundleArguments
+      | compileOptimization config == O0 = id
+      | otherwise = Grin.bundleFetchedArguments
 
     writeGrinFile path program = do
       createDirectoryIfMissing True (takeDirectory path)
