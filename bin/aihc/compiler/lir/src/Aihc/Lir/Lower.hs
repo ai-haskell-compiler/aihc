@@ -79,6 +79,7 @@ module Aihc.Lir.Lower
   )
 where
 
+import Aihc.Fc.Fold (isCheapPrimitive)
 import Aihc.Grin.Analysis (freeExprVars)
 import Aihc.Grin.Cps (ContinuationFrameKind (..), continuationFrameKindCode)
 import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, nodeWords)
@@ -2957,6 +2958,8 @@ compileExpr ctx env expression =
           onlyReads = case value of
             GrinConstant {} -> True
             GrinEnsureHeap {} -> True
+            -- A second run of such a primitive gives the same result.
+            GrinPrimitiveCall _ name _ -> isCheapPrimitive name
             GrinFetch tag _ -> not (isFrameNode (ctxEnv ctx) (GrinNode tag []))
             _ -> False
       unless onlyReads endReplay
