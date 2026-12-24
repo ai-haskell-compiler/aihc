@@ -87,6 +87,9 @@ extra-source-files:
   test/Test/Fixtures/build/source-directories/SocketChecks.hs
   test/Test/Fixtures/build/source-directories/SumChecks.hs
   test/Test/Fixtures/build/source-directories/SumProducer.hs
+  test/Test/Fixtures/build/splice-above-error/Broken.hs
+  test/Test/Fixtures/build/splice-above-error/Main.hs
+  test/Test/Fixtures/build/splice-above-error/Middle.hs
   test/Test/Fixtures/build/splice-local-package/quoter/quoter.cabal
   test/Test/Fixtures/build/splice-local-package/quoter/src/Quoter.hs
   test/Test/Fixtures/build/splice-local-package/quoter/src/Quoter/Number.hs
@@ -95,8 +98,6 @@ extra-source-files:
   test/Test/Fixtures/build/splice-own-library/app/Main.hs
   test/Test/Fixtures/build/splice-own-library/splice-own-library.cabal
   test/Test/Fixtures/build/splice-own-library/src/Answer.hs
-  test/Test/Fixtures/build/splice-above-error/Broken.hs
-  test/Test/Fixtures/build/splice-above-error/Main.hs
   test/Test/Fixtures/build/splice-reexported-module/quoter/quoter.cabal
   test/Test/Fixtures/build/splice-reexported-module/quoter/src/Quoter/Number.hs
   test/Test/Fixtures/build/splice-reexported-module/user/app/Main.hs

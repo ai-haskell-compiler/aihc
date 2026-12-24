@@ -1,9 +1,9 @@
-{-# LANGUAGE DataKinds, KindSignatures, TemplateHaskell #-}
+{-# LANGUAGE DataKinds, KindSignatures, ScopedTypeVariables, TemplateHaskell #-}
 
 -- | A top-level declaration splice starts a declaration group. A
 -- declaration sees only the declarations of its own group and of the
 -- groups above it, as in GHC. The package plotlyhs uses this.
-module Groups (Held (..), groupAnswer, groupNumber, Answer (..), made, madeCount, madeName, sameField) where
+module Groups (Held (..), groupAnswer, groupNumber, Answer (..), made, madeCount, madeName, sameField, second) where
 
 import Data.Proxy (Proxy (..))
 import Language.Haskell.TH
@@ -78,3 +78,16 @@ instance Held Maybe where
   held _ value = case value of
     Just inner -> inner
     Nothing -> error "The value is empty."
+
+-- The variables of the forall of a quoted signature also have unique names.
+-- The signature and the binding use the same name.
+$(do
+    decls <- [d|second :: forall t. t -> t; second = \value -> (value :: t)|]
+    bound <- newName "t"
+    case decls of
+      [SigD name (ForallT binders context ty), ValD pattern' (NormalB body) []] ->
+        pure
+          [ SigD name (ForallT (binders <> [PlainTV bound SpecifiedSpec]) context (AppT (AppT ArrowT (VarT bound)) ty)),
+            ValD pattern' (NormalB (LamE [WildP] body)) []
+          ]
+      _ -> fail "The quote has a different form.")

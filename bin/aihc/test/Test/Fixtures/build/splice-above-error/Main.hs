@@ -1,12 +1,7 @@
-{-# LANGUAGE TemplateHaskell #-}
-
--- | A module with a splice that needs the facts of a module with an error.
+-- | A module that imports a name from a splice.
 module Main (main) where
 
-import Broken (Broken (..))
-import Language.Haskell.TH
-
-$(reify ''Broken >> pure [])
+import Middle (middle)
 
 main :: IO ()
-main = pure ()
+main = pure middle

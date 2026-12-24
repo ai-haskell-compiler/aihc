@@ -20,7 +20,7 @@ import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedNested, typedOffset, typedParsed, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
-import Groups (Held (..), groupAnswer, groupNumber, made, madeCount, madeName, sameField)
+import Groups (Held (..), groupAnswer, groupNumber, made, madeCount, madeName, sameField, second)
 import Lower (Commented, Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Kinded, Linked (..), Mode (..), Mood (..), Op (..), PolyFam (..), Signed (..), lowerCommented, lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
@@ -824,6 +824,7 @@ main = do
   -- makes the text of an exported name from such a number.
   print (groupNumber /= gatedNumber)
   print (held 'x' (Just (7 :: Int)))
+  print (second 'x' (8 :: Int))
   -- The instances of a type family that unify with the types of
   -- reifyInstances, as the package data-dword asks for them.
   putStrLn $(do

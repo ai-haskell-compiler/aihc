@@ -771,9 +771,9 @@ quotedType = quotedTypeIn Map.empty False
 -- @[t| forall a. Functor (MyEither a) |]@ into the reified signature
 -- @forall a b. (a -> b) -> f a -> f b@.
 --
--- A forall in a signature of an expression quote or of a declaration
--- quote keeps names with no module, because its variables can scope over
--- the body of a binding.
+-- A forall in a signature of an expression quote keeps names with no module.
+-- The outer forall of a signature of a declaration gets its names in
+-- 'quotedDeclarationList', because its variables scope over the binding.
 quotedTypeQuote :: Set Text -> QuoteBinders -> R.Type -> QuoteM Expr
 quotedTypeQuote = quotedTypeIn Map.empty True
 
@@ -1245,7 +1245,7 @@ quoted dynamic binders = go
         R.ELetDecls decls body -> do
           decls' <- quotedDeclarationList dynamic binders decls
           body' <- go body
-          pure (call "letE" [EList decls', body'])
+          pure (withDeclarations decls' (\decls'' -> call "letE" [decls'', body']))
         R.EDo statements flavor -> (\statements' -> call function [qualifier, EList statements']) <$> mapM statement statements
           where
             (function, qualifier) =
@@ -1274,7 +1274,7 @@ quoted dynamic binders = go
           pattern'' <- quotedPattern dynamic binders pattern'
           body' <- go body
           pure (call "bindS" [pattern'', body'])
-        R.DoLetDecls decls -> (\decls' -> call "letS" [EList decls']) <$> quotedDeclarationList dynamic binders decls
+        R.DoLetDecls decls -> (`withDeclarations` (\decls' -> call "letS" [decls'])) <$> quotedDeclarationList dynamic binders decls
         R.DoExpr _ body -> (\body' -> call "noBindS" [body']) <$> go body
         R.DoRecStmt _ statements -> (\statements' -> call "recS" [EList statements']) <$> mapM statement statements
     recordField fieldName field = do
@@ -1292,13 +1292,13 @@ quoted dynamic binders = go
     lambdaCasesAlternative (R.LambdaCaseAlt _ patterns rhs) = do
       patterns' <- mapM (quotedPattern dynamic binders) patterns
       (body, locals) <- quotedRhs dynamic binders rhs
-      pure (call "clause" [EList patterns', body, EList locals])
+      pure (withDeclarations locals (\locals' -> call "clause" [EList patterns', body, locals']))
     -- An alternative of a case expression or a lambda case, with its
     -- guards and its where clause.
     alternative (R.CaseAlt _ pattern' rhs) = do
       pattern'' <- quotedPattern dynamic binders pattern'
       (body, locals) <- quotedRhs dynamic binders rhs
-      pure (call "match" [pattern'', body, EList locals])
+      pure (withDeclarations locals (\locals' -> call "match" [pattern'', body, locals']))
     variable name =
       maybe (notInSubset ("the name " <> R.nameText name)) pure (variableExpression name)
     variableExpression name =
@@ -1409,7 +1409,7 @@ quotedPattern dynamic binders = go
 -- | The syntax tree of a right side: the body and the declarations of the
 -- where clause. A guard can be a Boolean expression, a pattern guard, or a
 -- let guard. The sets and the state are the same as for 'quoted'.
-quotedRhs :: Set Text -> QuoteBinders -> R.Rhs R.Expr -> QuoteM (Expr, [Expr])
+quotedRhs :: Set Text -> QuoteBinders -> R.Rhs R.Expr -> QuoteM (Expr, QuotedDeclarations)
 quotedRhs dynamic binders rhs =
   case rhs of
     R.UnguardedRhs _ body locals -> do
@@ -1421,7 +1421,7 @@ quotedRhs dynamic binders rhs =
       locals' <- whereDeclarations locals
       pure (call "guardedB" [EList alternatives'], locals')
   where
-    whereDeclarations = maybe (pure []) (quotedDeclarationList dynamic binders)
+    whereDeclarations = maybe (pure (QuotedDeclarations [] [])) (quotedDeclarationList dynamic binders)
 
 -- | The syntax tree of one guarded alternative. As in GHC, one Boolean
 -- guard is a normal guard, and other guards are a list of statements.
@@ -1445,7 +1445,7 @@ quotedGuardedRhs dynamic binders (R.GuardedRhs _ guards body) =
           pattern'' <- quotedPattern dynamic binders pattern'
           value' <- quoted dynamic binders value
           pure (call "bindS" [pattern'', value'])
-        R.GuardLet decls -> (\decls' -> call "letS" [EList decls']) <$> quotedDeclarationList dynamic binders decls
+        R.GuardLet decls -> (`withDeclarations` (\decls' -> call "letS" [decls'])) <$> quotedDeclarationList dynamic binders decls
     withoutGuardAnnotations guard =
       case guard of
         R.GuardSourceSpan _ inner -> withoutGuardAnnotations inner
@@ -1463,7 +1463,7 @@ quotedCompStatement dynamic binders statement =
       value' <- quoted dynamic binders value
       pure (call "bindS" [pattern'', value'])
     R.CompGuard condition -> (\condition' -> call "noBindS" [condition']) <$> quoted dynamic binders condition
-    R.CompLetDecls decls -> (\decls' -> call "letS" [EList decls']) <$> quotedDeclarationList dynamic binders decls
+    R.CompLetDecls decls -> (`withDeclarations` (\decls' -> call "letS" [decls'])) <$> quotedDeclarationList dynamic binders decls
     _ -> notInSubset ("the comprehension statement " <> constructorText statement)
 
 -- | The expression that builds the syntax trees of a resolved declaration
@@ -1476,17 +1476,64 @@ quotedCompStatement dynamic binders statement =
 --
 -- The sets and the state are the same as for 'quoted'.
 quotedDeclarations :: Set Text -> QuoteBinders -> [R.Decl] -> QuoteM Expr
-quotedDeclarations dynamic binders decls = (\decls' -> call "sequenceQ" [EList decls']) <$> quotedDeclarationList dynamic binders decls
+quotedDeclarations dynamic binders decls = (`withDeclarations` (\decls' -> call "sequenceQ" [decls'])) <$> quotedDeclarationList dynamic binders decls
+
+-- | The expressions that build the syntax tree of each declaration of a
+-- group. The first part has the type variables that more than one declaration
+-- of the group uses, with the variables of the new expression that hold their
+-- names from @newName@. See 'withDeclarations'.
+data QuotedDeclarations = QuotedDeclarations ![(Text, Text)] ![Expr]
+
+-- | Use the list of the declarations of a group in an expression.
+withDeclarations :: QuotedDeclarations -> (Expr -> Expr) -> Expr
+withDeclarations (QuotedDeclarations variables decls) use = foldr bindFreshName (use (EList decls)) variables
 
 -- | The expressions that build the syntax tree of each declaration, as
 -- 'quotedDeclarations' does.
-quotedDeclarationList :: Set Text -> QuoteBinders -> [R.Decl] -> QuoteM [Expr]
-quotedDeclarationList dynamic outerBinders decls = concat <$> mapM inScope (joinEquations declarationValue R.DeclValue decls)
+--
+-- As in GHC, a variable of the outer forall of a signature gets a name from
+-- @newName@. The variable scopes over the binding, thus the signature and the
+-- binding use one name. The package singletons-th makes its own variables with
+-- @newName "t"@. It puts the variable @t@ of @forall t. ...@ below a forall
+-- that binds such a variable. With no unique number, @t@ would then be a use
+-- of the inner variable.
+quotedDeclarationList :: Set Text -> QuoteBinders -> [R.Decl] -> QuoteM QuotedDeclarations
+quotedDeclarationList dynamic outerBinders decls =
+  QuotedDeclarations (map snd signatureVariables) . concat <$> mapM inScope (joinEquations declarationValue R.DeclValue decls)
   where
     inScope decl = do
       let variables = [(name, "aihcQuoteHeadVar" <> T.pack (show index)) | (index, name) <- zip [0 :: Int ..] (Set.toList (headTypeVariables decl))]
-          declBinders = mempty {quoteScopedTypeVariables = declarationTypeVariables decls decl, quoteTypeVariableNames = typeVariableScope variables}
+          scoped = [variable | (signature, variable) <- signatureVariables, not (Set.disjoint signature (signedNames decl))]
+          declBinders = mempty {quoteScopedTypeVariables = declarationTypeVariables decls decl, quoteTypeVariableNames = typeVariableScope (scoped <> variables)}
       map (\expression -> foldr bindFreshName expression variables) <$> quotedDeclaration dynamic (declBinders <> binders) decl
+    -- The names of each signature with each variable of its outer forall.
+    signatureVariables =
+      zipWith
+        (\variable (names, name) -> (names, (name, variable)))
+        freeVariables
+        [(names, name) | decl <- decls, Just (names, tyVars) <- [signatureForall decl], name <- tyVars]
+    -- The names of the scopes around the group are different.
+    freeVariables = filter (`notElem` outerVariables) ["aihcQuoteSigVar" <> T.pack (show index) | index <- [0 :: Int ..]]
+    outerVariables = [nameText name | EVar name <- Map.elems (quoteTypeVariableNames outerBinders)]
+    signatureForall decl =
+      case decl of
+        R.DeclSourceSpan _ inner -> signatureForall inner
+        R.DeclError _ inner -> signatureForall inner
+        R.DeclTypeSig names ty -> (,) (Set.fromList (map R.unqualifiedNameText names)) <$> outerForall ty
+        _ -> Nothing
+    outerForall ty =
+      case ty of
+        R.TSourceSpan _ inner -> outerForall inner
+        R.TParen inner -> outerForall inner
+        R.TForall (R.ForallTelescope ForallInvisible tyVars) _ -> Just (map R.tyVarBinderName tyVars)
+        _ -> Nothing
+    signedNames decl =
+      case decl of
+        R.DeclSourceSpan _ inner -> signedNames inner
+        R.DeclError _ inner -> signedNames inner
+        R.DeclTypeSig names _ -> Set.fromList (map R.unqualifiedNameText names)
+        R.DeclValue valueDecl -> valueBoundNames valueDecl
+        _ -> Set.empty
     -- The head of a type family is a type in the resolved syntax, not a
     -- binder. Thus the binders of the quote do not have it.
     binders = outerBinders <> mempty {quoteEntities = Map.fromList [(entity, False) | entity <- concatMap familyHeads decls]}
@@ -1551,7 +1598,7 @@ declarationTypeVariables decls = go
       case decl of
         R.DeclSourceSpan _ inner -> go inner
         R.DeclError _ inner -> go inner
-        R.DeclValue valueDecl -> bodyTypeVariables valueDecl <> foldMap (signatureTypeVariables (boundNames valueDecl)) decls
+        R.DeclValue valueDecl -> bodyTypeVariables valueDecl <> foldMap (signatureTypeVariables (valueBoundNames valueDecl)) decls
         R.DeclClass classDecl -> Set.fromList (map R.tyVarBinderName (R.binderHeadParams (R.classDeclHead classDecl))) <> bodyTypeVariables decl <> foldMap forallTypeVariables (itemTypes decl)
         R.DeclInstance instanceDecl -> typeVariables (R.instanceDeclHead instanceDecl) <> bodyTypeVariables decl <> foldMap forallTypeVariables (itemTypes decl)
         _ -> Set.empty
@@ -1561,15 +1608,6 @@ declarationTypeVariables decls = go
         R.DeclError _ inner -> signatureTypeVariables bound inner
         R.DeclTypeSig names ty | any ((`Set.member` bound) . R.unqualifiedNameText) names -> forallTypeVariables ty
         _ -> Set.empty
-    boundNames valueDecl =
-      case valueDecl of
-        R.FunctionBind name _ -> Set.singleton (R.unqualifiedNameText name)
-        R.PatternBind _ pattern' _ -> Set.fromList (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkPattern = visitBinder}) pattern')
-    visitBinder children pattern' =
-      case pattern' of
-        R.PVar binder -> pattern' <$ RWalk.collected [R.unqualifiedNameText binder]
-        R.PAs binder _ -> RWalk.collected [R.unqualifiedNameText binder] *> children pattern'
-        _ -> children pattern'
     itemTypes = RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkClassDeclItem = visitClassItem, RWalk.walkInstanceDeclItem = visitInstanceItem})
     visitClassItem children item =
       case item of
@@ -1594,6 +1632,19 @@ declarationTypeVariables decls = go
         R.PCon _ types _ -> foldMap typeVariables types
         R.PBuiltinCon _ types _ -> foldMap typeVariables types
         _ -> Set.empty
+
+-- | The names that a value binding binds.
+valueBoundNames :: R.ValueDecl -> Set Text
+valueBoundNames valueDecl =
+  case valueDecl of
+    R.FunctionBind name _ -> Set.singleton (R.unqualifiedNameText name)
+    R.PatternBind _ pattern' _ -> Set.fromList (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkPattern = visitBinder}) pattern')
+  where
+    visitBinder children pattern' =
+      case pattern' of
+        R.PVar binder -> pattern' <$ RWalk.collected [R.unqualifiedNameText binder]
+        R.PAs binder _ -> RWalk.collected [R.unqualifiedNameText binder] *> children pattern'
+        _ -> children pattern'
 
 -- | The type variables that a type uses.
 typeVariables :: R.Type -> Set Text
@@ -2060,19 +2111,19 @@ quotedDeclaration dynamic binders = declaration
         -- A binding with no arguments is a value, as in GHC.
         R.FunctionBind name [R.Match _ _ [] rhs] -> do
           (body, locals) <- rightSide rhs
-          pure (call "valD" [call "varP" [binderName name], body, EList locals])
+          pure (withDeclarations locals (\locals' -> call "valD" [call "varP" [binderName name], body, locals']))
         R.FunctionBind name matches -> do
           clauses <- mapM clause matches
           pure (call "funD" [binderName name, EList clauses])
         R.PatternBind R.NoMultiplicityTag pattern' rhs -> do
           pattern'' <- quotedPattern dynamic binders pattern'
           (body, locals) <- rightSide rhs
-          pure (call "valD" [pattern'', body, EList locals])
+          pure (withDeclarations locals (\locals' -> call "valD" [pattern'', body, locals']))
         _ -> notInSubset ("the binding " <> constructorText valueDecl)
     clause (R.Match _ _ patterns rhs) = do
       patterns' <- mapM (quotedPattern dynamic binders) patterns
       (body, locals) <- rightSide rhs
-      pure (call "clause" [EList patterns', body, EList locals])
+      pure (withDeclarations locals (\locals' -> call "clause" [EList patterns', body, locals']))
     rightSide = quotedRhs dynamic binders
     binderName name = dynamicName (R.unqualifiedNameText name)
 

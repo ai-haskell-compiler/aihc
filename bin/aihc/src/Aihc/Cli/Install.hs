@@ -675,7 +675,10 @@ data ResolveUnitResult = ResolveUnitResult
     -- its stamp shows that the parse has no diagnostics.
     resolveUnitParseDiagnostics :: ![Diagnostic],
     resolveUnitErrors :: ![ResolveError],
-    resolveUnitSuccess :: !Bool
+    resolveUnitSuccess :: !Bool,
+    -- | A module of this unit or below it has splices that did not run,
+    -- because a module below them has an error.
+    resolveUnitSplicesMissing :: !Bool
   }
 
 data TypeUnitResult = TypeUnitResult
@@ -5237,26 +5240,30 @@ runResolveUnit context runtimes runtime = do
               resolveUnitSpliceInputs = spliceInputsWith recordedFileInputs,
               resolveUnitParseDiagnostics = [],
               resolveUnitErrors = [],
-              resolveUnitSuccess = True
+              resolveUnitSuccess = True,
+              resolveUnitSplicesMissing = False
             },
           TypeInputDeferred bootUnits (fst <$> expand)
         )
     Nothing -> do
       -- A splice above a module with an error does not get the facts of that
       -- module. Its failure would hide the error. Thus, the splices of the
-      -- unit do not run, and the unit gives no errors of its own.
-      belowFailed <-
-        if unitHasSplices
+      -- unit do not run, and the unit gives no errors of its own. The units
+      -- above it also give no errors, because they do not see the names from
+      -- these splices.
+      let missingBelow = any resolveUnitSplicesMissing dependencyResults
+      splicesMissing <-
+        if unitHasSplices && not missingBelow
           then (\types -> not dependenciesSucceeded || not (all typeUnitSuccess types)) <$> readDependencyResults runtimeTypeResult runtimes (sourceUnitDependencies unit)
-          else pure False
-      (packageModules, dependentFiles) <- if belowFailed then (,[]) <$> takePackageModuleUnits resolvePackage sources else expand
+          else pure missingBelow
+      (packageModules, dependentFiles) <- if splicesMissing then (,[]) <$> takePackageModuleUnits resolvePackage sources else expand
       fileInputs <- dependentFileInputs context dependentFiles
       let parseSuccess = null parseDiagnostics
           prepared = prepareInstallUnit context availableExports bootUnits packageModules
           unitExports = preparedOwnExports prepared
           outcome = resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
-          errors = if belowFailed then [] else either failureErrors (const []) outcome
-          success = not belowFailed && parseSuccess && dependenciesSucceeded && null errors
+          errors = if splicesMissing then [] else either failureErrors (const []) outcome
+          success = not splicesMissing && parseSuccess && dependenciesSucceeded && null errors
       scopeHashes <-
         if success
           then do
@@ -5284,7 +5291,8 @@ runResolveUnit context runtimes runtime = do
               resolveUnitSpliceInputs = spliceInputsWith fileInputs,
               resolveUnitParseDiagnostics = parseDiagnostics,
               resolveUnitErrors = errors,
-              resolveUnitSuccess = success
+              resolveUnitSuccess = success,
+              resolveUnitSplicesMissing = splicesMissing
             },
           either TypeInputUnresolved TypeInputResolved outcome
         )
