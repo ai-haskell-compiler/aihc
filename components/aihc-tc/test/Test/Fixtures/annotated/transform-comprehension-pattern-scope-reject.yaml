@@ -1,0 +1,79 @@
+annotated:
+- |-
+  {-# LANGUAGE ExistentialQuantification, GADTs, ScopedTypeVariables, TransformListComp #-}
+  module Test where
+  data N = Z
+       │   └─ type: N
+       └─ type: Type
+  class C a where
+  └─ class methods: name ∷ ∀ a. (C a) ⇒ a → N
+    name :: a -> N
+  data G a where
+       └─ type: Type → Type
+    GI :: G N
+    └─ type: ∀ a. (a ~ N) ⇒ G a
+  data D a = C a => D
+       │     └─ type: ∀ a. (C a) ⇒ D a
+       └─ type: Type → Type
+  data E = forall a. C a => E a
+       │   └─ type: ∀ a. (C a) ⇒ a → E
+       └─ type: Type
+  keep :: [t] -> [t]
+  keep ys = ys
+  │    └─ type: [t]
+  └─ type: ∀ t. [t] → [t]
+  keepFor :: C a => a -> [t] -> [t]
+  keepFor _ ys = ys
+  │       │ └─ type: [t]
+  │       └─ type: a
+  └─ type: ∀ a t. (C a) ⇒ a → [t] → [t]
+  use :: N -> N
+  use n = n
+  │   └─ type: N
+  └─ type: N → N
+  laterLet :: [G a] -> [a] -> [N]
+  laterLet gs xs = [y | GI <- gs, x <- xs, then keep, let { y = use x }]
+                                                                └─ error: couldn't match N with a
+  dictionary :: [D a] -> [a] -> [N]
+  dictionary ds xs = [name x | D <- ds, x <- xs, then keep]
+                      └─ error: unsolved constraint C a
+  existential :: [E] -> [N]
+  existential es = [name x | E x <- es, then keep]
+                    │                   └─ error: the type of the variable x has an existential type variable, thus the variable cannot have a use after a transform statement
+                    └─ error: unsolved constraint C a
+  function :: a -> [D a] -> [N]
+  function a ds = [Z | D <- ds, then keepFor a]
+                                     └─ error: unsolved constraint C a
+  copy :: [G a] -> [a] -> [N]
+  copy gs xs = [y | GI <- gs, x <- xs, let { y = x }, then keep]
+               └─ error: expression has type [a], but expected [N] from the type signature for copy
+extensions: [ExistentialQuantification, GADTs, ScopedTypeVariables, TransformListComp]
+modules:
+- |
+  {-# LANGUAGE ExistentialQuantification, GADTs, ScopedTypeVariables, TransformListComp #-}
+  module Test where
+  data N = Z
+  class C a where
+    name :: a -> N
+  data G a where
+    GI :: G N
+  data D a = C a => D
+  data E = forall a. C a => E a
+  keep :: [t] -> [t]
+  keep ys = ys
+  keepFor :: C a => a -> [t] -> [t]
+  keepFor _ ys = ys
+  use :: N -> N
+  use n = n
+  laterLet :: [G a] -> [a] -> [N]
+  laterLet gs xs = [y | GI <- gs, x <- xs, then keep, let { y = use x }]
+  dictionary :: [D a] -> [a] -> [N]
+  dictionary ds xs = [name x | D <- ds, x <- xs, then keep]
+  existential :: [E] -> [N]
+  existential es = [name x | E x <- es, then keep]
+  function :: a -> [D a] -> [N]
+  function a ds = [Z | D <- ds, then keepFor a]
+  copy :: [G a] -> [a] -> [N]
+  copy gs xs = [y | GI <- gs, x <- xs, let { y = x }, then keep]
+reason: "A transform statement ends the scope of the pattern before it. The function, the later statements and the head do not see its equalities, its dictionaries or its existential type variables."
+status: pass

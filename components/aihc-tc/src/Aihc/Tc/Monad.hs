@@ -52,6 +52,9 @@ module Aihc.Tc.Monad
     readSkolemLevel,
     inImplication,
     withGivenEqualityScope,
+    LexicalScope,
+    getLexicalScope,
+    withLexicalScope,
     withoutUntouchables,
     withMetaProgress,
     forgetSkolemEscapes,
@@ -220,6 +223,8 @@ module Aihc.Tc.Monad
     getTyVarTypes,
     withGivenPredicates,
     getGivenPredicates,
+    enterClosedScope,
+    withClosedScopeGivens,
     withTrialSolve,
     inTrialSolve,
     withRecursiveDictionary,
@@ -292,7 +297,7 @@ import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (BuiltinDataCon, TcWiring (..), builtinDataCon, mkTcKinds, tupleDataCon, tupleTyCon)
 import Control.Applicative ((<|>))
-import Control.Monad (foldM, unless, when)
+import Control.Monad (foldM, forM_, unless, when)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet (IntSet)
@@ -516,6 +521,9 @@ data TcEnv = TcEnv
     -- checked came first, so that their placeholder types are what the
     -- equations are checked against.
     tcEnvLocalUsesFirst :: !Bool,
+    -- | In a scope that only names leave, the givens outside that scope.
+    -- See 'enterClosedScope'.
+    tcEnvClosedScopeGivens :: !(Maybe [Pred]),
     -- | The type that the body of the local declarations that are being
     -- checked must have, when the body is checked against a type.
     tcEnvLocalBodyExpected :: !(Maybe TcType),
@@ -790,6 +798,7 @@ emptyTcEnv config =
       tcEnvSources = [],
       tcEnvVisibleTerms = Set.empty,
       tcEnvLocalUsesFirst = False,
+      tcEnvClosedScopeGivens = Nothing,
       tcEnvLocalBodyExpected = Nothing,
       tcEnvMonoLocalBinderTypes = [],
       tcEnvLevel = TcLevel 0,
@@ -1724,6 +1733,37 @@ inImplication level givesEquality =
 withGivenEqualityScope :: TcM a -> TcM a
 withGivenEqualityScope = local (\env -> env {tcEnvGivenEqLevel = tcEnvLevel env})
 
+-- | The names of a scope: its term binders and its type variables. It does
+-- not have the givens or the level of the scope.
+data LexicalScope = LexicalScope
+  { lexicalTerms :: !(Map Entity TcBinder),
+    lexicalRecBinders :: !(Set.Set Entity),
+    lexicalTyVars :: !(Map Text (TyVarId, TcType)),
+    lexicalTyVarTypes :: !(Map Unique TcType)
+  }
+
+getLexicalScope :: TcM LexicalScope
+getLexicalScope =
+  asks $ \env ->
+    LexicalScope
+      { lexicalTerms = tcEnvTerms env,
+        lexicalRecBinders = tcEnvRecBinders env,
+        lexicalTyVars = tcEnvScopedTyVars env,
+        lexicalTyVarTypes = tcEnvTyVarTypes env
+      }
+
+-- | Run an action with the names of an inner scope, but with the givens
+-- and the level of the current scope.
+withLexicalScope :: LexicalScope -> TcM a -> TcM a
+withLexicalScope scope =
+  local $ \env ->
+    env
+      { tcEnvTerms = lexicalTerms scope,
+        tcEnvRecBinders = lexicalRecBinders scope,
+        tcEnvScopedTyVars = lexicalTyVars scope,
+        tcEnvTyVarTypes = lexicalTyVarTypes scope
+      }
+
 trackKindMeta :: Unique -> TcM ()
 trackKindMeta (Unique key) =
   modifyTcState $ \state ->
@@ -2583,6 +2623,21 @@ withGivenPredicates predicates = local (\env -> env {tcEnvGivenPredicates = pred
 
 getGivenPredicates :: TcM [Pred]
 getGivenPredicates = asks tcEnvGivenPredicates
+
+-- | Run an action in a scope that only the names of its variables leave, as
+-- the statements before a transform statement. The givens of this scope have
+-- no use for these variables outside the scope. An inner closed scope has
+-- the givens of the outermost one.
+enterClosedScope :: TcM a -> TcM a
+enterClosedScope =
+  local $ \env -> env {tcEnvClosedScopeGivens = tcEnvClosedScopeGivens env <|> Just (tcEnvGivenPredicates env)}
+
+-- | In a closed scope, run an action with only the givens outside that scope.
+-- Elsewhere, do nothing.
+withClosedScopeGivens :: TcM () -> TcM ()
+withClosedScopeGivens action = do
+  outside <- asks tcEnvClosedScopeGivens
+  forM_ outside $ \givens -> local (\env -> env {tcEnvGivenPredicates = givens}) action
 
 -- | Run a trial solve. See 'tcEnvTrialSolve'.
 withTrialSolve :: TcM a -> TcM a

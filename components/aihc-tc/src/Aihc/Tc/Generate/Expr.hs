@@ -20,7 +20,7 @@ import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (EvTerm (..), EvVar)
-import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, inferGuardQualifiers, inferGuardedRhss, inferLocalDecls, localSigToScheme, prepareScrutinee)
+import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, freeVarsCompStmts, freeVarsExpr, inferGuardQualifiers, inferGuardedRhss, inferLocalDecls, localSigToScheme, prepareScrutinee)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields, recordFieldLabel, recordHeadNameSyntax, recordUpdateHeads, synthesizedRecordLocal)
@@ -28,10 +28,12 @@ import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (checkSurfaceType, explicitForallNames, scopedSigTyVars, tcTypeKind, unboxedSumType)
 import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (quickLookUnify)
+import Aihc.Tc.Solve (SolveResult (..), solveTree, typeTyVars, unifyWithoutGivens)
 import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
+import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan,
     ArithSeq (..),
@@ -2881,7 +2883,7 @@ instantiateListConstructor sp select = do
 inferListComp :: Maybe SourceSpan -> Expr -> [CompStmt] -> TcM (Expr, TcType, WantedConstraints)
 inferListComp sp body quals = do
   listTyCon' <- resolvedListTyCon
-  listCompWith listTyCon' sp quals (inferExpr body)
+  listCompWith listTyCon' sp quals body (inferExpr body)
 
 -- | Check a list comprehension against an expected type. When the expected
 -- type is a list type, the body is checked against its element type.
@@ -2890,12 +2892,12 @@ checkListComp expected sp body quals = do
   listTyCon' <- resolvedListTyCon
   zonked <- zonkType expected
   case zonked of
-    TcTyCon tyCon [elementTy] | tyCon == listTyCon' -> listCompWith listTyCon' sp quals (checkExpr elementTy body)
-    _ -> listCompWith listTyCon' sp quals (inferExpr body)
+    TcTyCon tyCon [elementTy] | tyCon == listTyCon' -> listCompWith listTyCon' sp quals body (checkExpr elementTy body)
+    _ -> listCompWith listTyCon' sp quals body (inferExpr body)
 
-listCompWith :: TyCon -> Maybe SourceSpan -> [CompStmt] -> TcM (Expr, TcType, WantedConstraints) -> TcM (Expr, TcType, WantedConstraints)
-listCompWith listTyCon' sp quals checkBody = do
-  (quals', body', bodyTy, cts) <- inferCompQuals listTyCon' sp quals checkBody
+listCompWith :: TyCon -> Maybe SourceSpan -> [CompStmt] -> Expr -> TcM (Expr, TcType, WantedConstraints) -> TcM (Expr, TcType, WantedConstraints)
+listCompWith listTyCon' sp quals body checkBody = do
+  (quals', body', bodyTy, cts) <- inferCompQuals listTyCon' sp quals body checkBody
   let resultTy = TcTyCon listTyCon' [bodyTy]
       pending = pendingAnnotation resultTy [bodyTy] [] []
   pure (atSpan sp (EListComp (Just (fromTcAnnotation pending)) body' quals'), resultTy, cts)
@@ -2930,7 +2932,7 @@ inferListCompParallel sp body branches = do
       binderTys <- mapM (const freshMetaTv) keys
       tupleTy <- recTupleType binderTys
       let branchBinders = zip keys binderTys
-      (quals', _, _, cts) <- inferCompQuals listTyCon' sp quals (finishBranch tupleTy branchBinders)
+      (quals', _, _, cts) <- inferCompQuals listTyCon' sp quals body (finishBranch tupleTy branchBinders)
       let tupleAnn = pendingAnnotation tupleTy binderTys [] []
           annotated =
             case quals' of
@@ -2951,23 +2953,78 @@ inferListCompParallel sp body branches = do
           emitError sp (OtherError "a variable of a parallel list comprehension branch must have a monomorphic type")
           pure []
 
+-- | What comes after the statements of a list comprehension scope.
+data CompEnd
+  = -- | The head of the comprehension, with its type.
+    CompHead Expr TcType
+  | -- | The names of the scope of the last statement. A transform statement
+    -- comes next, and it takes only the variables out of the scope.
+    CompScope LexicalScope
+
 -- | Check the statements of a list comprehension, and then run the action
--- in the scope of their variables.
-inferCompQuals :: TyCon -> Maybe SourceSpan -> [CompStmt] -> TcM (Expr, TcType, WantedConstraints) -> TcM ([CompStmt], Expr, TcType, WantedConstraints)
-inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
+-- in the scope of their variables. The third argument is the head.
+--
+-- A transform statement ends the scope of the statements before it. The
+-- desugaring of @[e | Q, then f by k, R]@ is
+--
+-- > [e | vs <- f (\vs -> k) [vs | Q], R]
+--
+-- where @vs@ is the tuple of the variables of @Q@. Thus @k@, @f@, @R@ and
+-- @e@ see the variables of @Q@ with their types, but not the givens of its
+-- patterns. GHC has the same rule for @f@, @R@ and @e@.
+inferCompQuals :: TyCon -> Maybe SourceSpan -> [CompStmt] -> Expr -> TcM (Expr, TcType, WantedConstraints) -> TcM ([CompStmt], Expr, TcType, WantedConstraints)
+inferCompQuals listTyCon' ambient0 quals0 body0 action = do
+  outerScope <- getLexicalScope
+  segments outerScope [] quals0
   where
-    -- The first argument has the statements before the current statement,
-    -- in reverse order. A transform statement uses their variables.
-    go _ _ [] = do
-      (body', bodyTy, bodyCts) <- action
-      pure ([], body', bodyTy, bodyCts)
-    go seen ambient (qual : rest) =
+    -- The second argument has the variables of the statements before the
+    -- current ones.
+    segments outerScope seen quals =
+      case break isTransformStmt quals of
+        (prefix, transformStmt : rest) -> do
+          (prefix', end, prefixCts) <- enterClosedScope $ do
+            (prefix', end, wantedPrefixCts) <- go ambient0 prefix ((,mempty) . CompScope <$> getLexicalScope)
+            (prefix',end,) <$> solveClosedScope wantedPrefixCts
+          scope <- case end of
+            CompScope scope -> pure scope
+            CompHead {} -> getLexicalScope
+          let variables = seen <> compStmtBinderNames prefix
+          (transformStmt', rebind, transformCts) <- withLexicalScope scope (transform outerScope variables ambient0 transformStmt rest)
+          (rest', body', bodyTy, restCts) <- withLexicalScope scope (rebind (segments outerScope variables rest))
+          pure (prefix' <> (transformStmt' : rest'), body', bodyTy, prefixCts <> transformCts <> restCts)
+        _ -> do
+          (quals', end, cts) <- go ambient0 quals $ do
+            (body', bodyTy, bodyCts) <- action
+            pure (CompHead body' bodyTy, bodyCts)
+          case end of
+            CompHead body' bodyTy -> pure (quals', body', bodyTy, cts)
+            CompScope {} -> abortTc "a list comprehension has no checked head"
+
+    -- The scope of a pattern with givens ends at a transform statement. The
+    -- meta variables of its variables then go to the enclosing scope, where
+    -- the branch cannot fix them. Thus the branch fixes them first, as for a
+    -- local binding group. In @[y | (TInt, x) <- ps, y <- [x], then f]@ with
+    -- @x :: a@ and the given @a ~ Int@, the type of @y@ must be @a@, because
+    -- the given has no use after the statement.
+    solveClosedScope cts
+      | null (wcImplications cts) = pure cts
+      | otherwise = do
+          withClosedScopeGivens (unifyWithoutGivens cts)
+          result <- solveTree cts
+          pure (WantedConstraints (srResidual result <> inertDicts (srInerts result)) (srImplications result))
+
+    -- Check statements without a transform statement, and then run the
+    -- action in their scope.
+    go _ [] end = do
+      (result, cts) <- end
+      pure ([], result, cts)
+    go ambient (qual : rest) end =
       case qual of
         CompSourceSpan ann inner -> do
-          (stmts', body', bodyTy, cts) <- go seen (compStmtSpan qual <|> ambient) (inner : rest)
+          (stmts', result, cts) <- go (compStmtSpan qual <|> ambient) (inner : rest) end
           case stmts' of
-            inner' : rest' -> pure (CompSourceSpan ann inner' : rest', body', bodyTy, cts)
-            [] -> pure ([], body', bodyTy, cts)
+            inner' : rest' -> pure (CompSourceSpan ann inner' : rest', result, cts)
+            [] -> pure ([], result, cts)
         CompGen tc pat src -> do
           (src', srcTy, srcCts) <- inferExpr src
           -- A source with a known list type gives its element type to the
@@ -2990,48 +3047,50 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
                 srcListTy = TcTyCon listTyCon' [elemTy]
                 srcListCt = mkWantedCt (EqPred srcTy srcListTy) ev (AppOrigin srcSp) srcSp
                 src'' = annotateGeneratorCast srcListTy ev src'
-            (rest', body', bodyTy, bodyCts) <- withPatternScope patCheck (go (qual : seen) ambient rest)
+            -- A let statement can use a variable of the pattern, thus the
+            -- source fixes the types of the variables before that.
+            withClosedScopeGivens (unifyWithoutGivens (srcCts <> simpleWanted srcListCt))
+            (rest', result, bodyCts) <- withPatternScope patCheck (go ambient rest end)
             let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
-            -- After a transform statement, the desugarer lowers the head
-            -- outside the scope of the pattern. A head cast there cannot use
-            -- the givens of the pattern. Thus such a generator keeps the body
-            -- type.
-            if (null (pcGivenCts patCheck) && null (pcSkolems patCheck)) || any isTransformStmt rest
-              then do
+            case result of
+              CompHead body' bodyTy
+                | not (null (pcGivenCts patCheck) && null (pcSkolems patCheck)) -> do
+                    -- As for a case alternative, the type of the body outside
+                    -- the pattern is a fresh meta variable, and a wanted
+                    -- equality in the branch fixes it. Then the givens can
+                    -- replace a skolem of the pattern in that type (see
+                    -- 'solvePatternBranch'). In @case xs of (There _ : _) ->
+                    -- [i | There i <- xs]@, the outer given gives @i@ a type
+                    -- of the enclosing scope.
+                    let resultTy = outerResultTy
+                    resultEv <- freshEvVar
+                    let bodySp = exprSpan body' <|> ambient
+                        resultCt = mkWantedCt (EqPred bodyTy resultTy) resultEv (AppOrigin bodySp) bodySp
+                    remainingCts <- solvePatternBranch ambient patCheck (bodyCts <> simpleWanted resultCt)
+                    pure (CompGen tc pat' src'' : rest', CompHead (annotateBranchCast resultTy resultEv body') resultTy, srcCts <> simpleWanted srcListCt <> remainingCts)
+              _ -> do
                 remainingCts <- solvePatternBranch ambient patCheck bodyCts
-                pure (CompGen tc pat' src'' : rest', body', bodyTy, srcCts <> simpleWanted srcListCt <> remainingCts)
-              else do
-                -- As for a case alternative, the type of the body outside
-                -- the pattern is a fresh meta variable, and a wanted
-                -- equality in the branch fixes it. Then the givens can
-                -- replace a skolem of the pattern in that type (see
-                -- 'solvePatternBranch'). In @case xs of (There _ : _) ->
-                -- [i | There i <- xs]@, the outer given gives @i@ a type
-                -- of the enclosing scope.
-                let resultTy = outerResultTy
-                resultEv <- freshEvVar
-                let bodySp = exprSpan body' <|> ambient
-                    resultCt = mkWantedCt (EqPred bodyTy resultTy) resultEv (AppOrigin bodySp) bodySp
-                remainingCts <- solvePatternBranch ambient patCheck (bodyCts <> simpleWanted resultCt)
-                pure (CompGen tc pat' src'' : rest', annotateBranchCast resultTy resultEv body', resultTy, srcCts <> simpleWanted srcListCt <> remainingCts)
+                pure (CompGen tc pat' src'' : rest', result, srcCts <> simpleWanted srcListCt <> remainingCts)
         CompGuard tc guard -> do
           (guard', guardTy, guardCts) <- inferExpr guard
           ev <- freshEvVar
           expectedBoolTy <- boolType
           let guardSp = exprSpan guard <|> ambient
               guardCt = mkWantedCt (EqPred guardTy expectedBoolTy) ev (AppOrigin guardSp) guardSp
-          (rest', body', bodyTy, bodyCts) <- go (qual : seen) ambient rest
-          pure (CompGuard tc guard' : rest', body', bodyTy, guardCts <> simpleWanted guardCt <> bodyCts)
+          (rest', result, bodyCts) <- go ambient rest end
+          pure (CompGuard tc guard' : rest', result, guardCts <> simpleWanted guardCt <> bodyCts)
         CompLetDecls tc decls -> do
-          (decls', (rest', body'), bodyTy, bodyCts) <-
+          (decls', (rest', result), _, bodyCts) <-
             inferLocalDecls inferExpr decls $ do
-              (rest', body', bodyTy, bodyCts) <- go (qual : seen) ambient rest
-              pure ((rest', body'), bodyTy, bodyCts)
-          pure (CompLetDecls tc decls' : rest', body', bodyTy, bodyCts)
-        CompThen tc function -> transform seen ambient qual rest False Nothing function (\_ function' -> CompThen tc function')
-        CompThenBy tc function key -> transform seen ambient qual rest False (Just key) function (\key' function' -> CompThenBy tc function' (fromMaybe key key'))
-        CompGroupUsing tc function -> transform seen ambient qual rest True Nothing function (\_ function' -> CompGroupUsing tc function')
-        CompGroupByUsing tc key function -> transform seen ambient qual rest True (Just key) function (CompGroupByUsing tc . fromMaybe key)
+              (rest', result, bodyCts) <- go ambient rest end
+              resultTy <- case result of
+                CompHead _ bodyTy -> pure bodyTy
+                -- The caller needs the type of a body, but a transform
+                -- statement is not a body. Nothing reads this type.
+                CompScope {} -> freshMetaTv
+              pure ((rest', result), resultTy, bodyCts)
+          pure (CompLetDecls tc decls' : rest', result, bodyCts)
+        _ -> abortTc "a transform statement is not in the scope of the statements before it"
 
     isTransformStmt stmt = case stmt of
       CompSourceSpan _ inner -> isTransformStmt inner
@@ -3050,30 +3109,59 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
     -- The statement gets a tuple annotation. The annotation has the tuple
     -- type, the variable types as type arguments, and the key type as
     -- term argument type.
-    transform seen ambient qual rest isGroup maybeKey function rebuild = do
-      let qualSp = compStmtSpan qual <|> ambient
-          listOf ty = TcTyCon listTyCon' [ty]
-      keys <- mapM resolvedUnqualifiedTermKey (compStmtBinderNames (reverse seen))
-      binderTys <- mapM (transformBinderType qualSp) keys
-      tupleTy <- recTupleType binderTys
-      keyPart <- traverse inferExpr maybeKey
-      (function', functionTy, functionCts) <- inferExpr function
-      let resultTy
-            | isGroup = listOf (listOf tupleTy)
-            | otherwise = listOf tupleTy
-          keyArgTys = [TcFunTy tupleTy keyTy | (_, keyTy, _) <- maybe [] pure keyPart]
-          expectedTy = foldr TcFunTy (TcFunTy (listOf tupleTy) resultTy) keyArgTys
-          functionSp = exprSpan function <|> qualSp
-      functionCt <- wantedDoEq functionSp functionTy expectedTy
-      let rebind action'
-            | isGroup = foldr (\(key, ty) -> rebindTermEnv key (TcMonoIdBinder (listOf ty))) action' (zip keys binderTys)
-            | otherwise = action'
-      (rest', body', bodyTy, bodyCts) <- rebind (go (qual : seen) ambient rest)
-      let keyTys = [keyTy | (_, keyTy, _) <- maybe [] pure keyPart]
-          keyCts = maybe mempty (\(_, _, cts) -> cts) keyPart
-          tupleAnn = pendingAnnotation tupleTy binderTys [] keyTys
-          qual' = setCompStmtTc (fromTcAnnotation tupleAnn) (rebuild (fmap (\(key', _, _) -> key') keyPart) function')
-      pure (qual' : rest', body', bodyTy, keyCts <> functionCts <> simpleWanted functionCt <> bodyCts)
+    --
+    -- The function does not see the variables, thus it has the scope of the
+    -- comprehension.
+    transform outerScope variables ambient qual rest =
+      case qual of
+        CompSourceSpan ann inner -> do
+          (inner', rebind, cts) <- transform outerScope variables (compStmtSpan qual <|> ambient) inner rest
+          pure (CompSourceSpan ann inner', rebind, cts)
+        CompThen tc function -> transformWith False Nothing function (\_ function' -> CompThen tc function')
+        CompThenBy tc function key -> transformWith False (Just key) function (\key' function' -> CompThenBy tc function' (fromMaybe key key'))
+        CompGroupUsing tc function -> transformWith True Nothing function (\_ function' -> CompGroupUsing tc function')
+        CompGroupByUsing tc key function -> transformWith True (Just key) function (CompGroupByUsing tc . fromMaybe key)
+        _ -> abortTc "a statement of a list comprehension is not a transform statement"
+      where
+        transformWith isGroup maybeKey function rebuild = do
+          let qualSp = compStmtSpan qual <|> ambient
+              listOf ty = TcTyCon listTyCon' [ty]
+          keys <- mapM resolvedUnqualifiedTermKey variables
+          binderTys <- mapM (transformBinderType qualSp) keys
+          level <- getTcLevel
+          promoteTypes level binderTys
+          usedLater <- freeVarsCompStmts rest (freeVarsExpr body0)
+          usedInKey <- maybe (pure Set.empty) freeVarsExpr maybeKey
+          forM_ (zip3 variables keys binderTys) $ \(name, key, ty) ->
+            when (key `Set.member` (usedLater <> usedInKey)) $ do
+              escapes <- typeEscapes level ty
+              when escapes $
+                emitError qualSp (OtherError ("the type of the variable " <> T.unpack (unqualifiedNameText name) <> " has an existential type variable, thus the variable cannot have a use after a transform statement"))
+          tupleTy <- recTupleType binderTys
+          keyPart <- traverse inferExpr maybeKey
+          (function', functionTy, functionCts) <- withLexicalScope outerScope (inferExpr function)
+          let resultTy
+                | isGroup = listOf (listOf tupleTy)
+                | otherwise = listOf tupleTy
+              keyArgTys = [TcFunTy tupleTy keyTy | (_, keyTy, _) <- maybeToList keyPart]
+              expectedTy = foldr TcFunTy (TcFunTy (listOf tupleTy) resultTy) keyArgTys
+              functionSp = exprSpan function <|> qualSp
+          functionCt <- wantedDoEq functionSp functionTy expectedTy
+          let rebind :: TcM a -> TcM a
+              rebind action'
+                | isGroup = foldr (\(key, ty) -> rebindTermEnv key (TcMonoIdBinder (listOf ty))) action' (zip keys binderTys)
+                | otherwise = action'
+              keyTys = [keyTy | (_, keyTy, _) <- maybeToList keyPart]
+              keyCts = maybe mempty (\(_, _, cts) -> cts) keyPart
+              tupleAnn = pendingAnnotation tupleTy binderTys [] keyTys
+              qual' = setCompStmtTc (fromTcAnnotation tupleAnn) (rebuild (fmap (\(key', _, _) -> key') keyPart) function')
+          pure (qual', rebind, keyCts <> functionCts <> simpleWanted functionCt)
+
+    -- Whether a type mentions a type variable of a scope below the given
+    -- level.
+    typeEscapes (TcLevel level) ty = do
+      zonked <- zonkType ty
+      or <$> mapM (fmap (> level) . readSkolemLevel) (typeTyVars zonked)
 
     transformBinderType sp key = do
       binder <- lookupTermKey key
