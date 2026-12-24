@@ -64,12 +64,21 @@ generalizeMetasOfKinds excluded scope kindTypes = do
         metaKind <- readMetaTvKind (Unique meta) >>= zonkKind
         tracked <- isTrackedKindMeta (Unique meta)
         let quantified = tracked || scope == AllKindMetas
-        if quantified && (quantifiableKind kinds metaKind || closedDataKind metaKind) && not (IntSet.member meta reserved)
+        if quantified && (quantifiableKind kinds metaKind || closedDataKind metaKind || isKindVariable metaKind) && not (IntSet.member meta reserved)
           then do
             variable <- freshSkolemTvOfKind ("k" <> T.pack (show index)) metaKind
             writeMetaTv (Unique meta) (TcTyVar variable)
             pure [variable]
           else pure []
+  where
+    -- A meta of the kind @k@ is a variable too. In @instance C ('Const
+    -- (n :: a))@ with @newtype Const a (b :: k) = Const a@, the constructor
+    -- has the arguments @k@, @a@, and @b@. The instance quantifies @k@ and
+    -- @b :: k@, as in GHC.
+    isKindVariable metaKind =
+      case metaKind of
+        TcTyVar _ -> True
+        _ -> False
 
 -- | The kind meta-variables the component's own type constructors still
 -- hold in their kind schemes, as they stand now. Unification rewrites
