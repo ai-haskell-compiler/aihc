@@ -19,7 +19,7 @@ import Aihc.Cli.LiveHeap (renderLiveHeap)
 import Aihc.Cli.TaskGraph (renderDuration)
 import Aihc.Fc qualified as Fc
 import Aihc.Native (NativeTarget, executableEntryParts)
-import Aihc.Native.Emit (largeModuleParts)
+import Aihc.Native.Emit (ModuleParts (..))
 import Aihc.Resolve (PackageId (..))
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (forConcurrently)
@@ -122,9 +122,10 @@ compileLtoProgram primPackage config buildRoot corePaths = do
         verbose "Write FC: program"
       -- The program is one module, and nothing else compiles while the
       -- backend writes its object. Thus the backend writes it in parts, on
-      -- all the capabilities. The object does not depend on their number.
+      -- all the capabilities, also when it is smaller than a large module
+      -- of a package. The object does not depend on their number.
       capabilities <- getNumCapabilities
-      lowered <- compileFcModules primPackage config probe verbose (const paths) (largeModuleParts capabilities id) [FcModule "program" Nothing pruned]
+      lowered <- compileFcModules primPackage config probe verbose (const paths) ModuleParts {modulePartsLeastSize = 8192, modulePartsThreads = capabilities, modulePartsSlot = id} [FcModule "program" Nothing pruned]
       writeFile stampPath current
       finished <- getMonotonicTimeNSec
       forM_ (compilePrintTimings config) $ \printTimings ->
