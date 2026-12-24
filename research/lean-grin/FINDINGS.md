@@ -452,8 +452,8 @@ We put three defects into the generated library and simplifier code:
 
 | Defect | Test |
 | --- | --- |
-| `Map.lookup` goes to the wrong subtree | 17 cases fail |
-| A thunk counts as a value | 7 cases fail |
+| `Map.lookup` goes to the wrong subtree | 16 cases fail |
+| A thunk counts as a value | 6 cases fail |
 | `Set.delete` does not remove the element | **all cases pass** |
 
 The simplifier calls `Set.delete` in one rule only, and no input shows its result.
