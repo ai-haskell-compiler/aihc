@@ -1,0 +1,17 @@
+extensions: [DataKinds, GADTs, KindSignatures, PolyKinds, RankNTypes, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, PolyKinds, RankNTypes, TypeFamilies #-}
+  module Test where
+  newtype C a (b :: k) = C a
+  data E (a :: k) (b :: k) where
+    MkE :: E a a
+  class N a where
+    type F x :: a
+  instance N (C a b) where
+    type F x = 'C (F x)
+  f :: forall k a (b :: k) x. E (F x :: C a b) ('C (F x))
+  f = MkE
+typechecks: [true]
+status: pass
+reason: The instance head gives the kind C a b of the family result. The equation does not give b.

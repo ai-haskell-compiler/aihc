@@ -114,7 +114,7 @@ expected: |-
 
   pub type 1.tSndSigma (s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t) :: tApply s sType t (tFstSigma s t sig) @N @N @N {}
 
-  axiom 1.$ax$SndSigma$19 (a : sType) (a{1} : tTyFun a sType → sType) (a{2} : a) (b : tApply a sType a{1} a{2}) (_ : tSing a a{2}) : tSndSigma a a{1} (c:&: a a{1} a{2} _ b) ~N b
+  axiom 1.$ax$SndSigma$19 (k0 : sType) (a : tTyFun k0 sType → sType) (a{1} : k0) (b : tApply k0 sType a a{1}) (_ : tSing k0 a{1}) : tSndSigma k0 a (c:&: k0 a a{1} _ b) ~N b
 
   pub type 1.sΣ (s : sType) :: ∀(eta0 : tTyFun s sType → sType). sType =
     tSigma s

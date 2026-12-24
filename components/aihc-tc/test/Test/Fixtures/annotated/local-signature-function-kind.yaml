@@ -1,0 +1,15 @@
+extensions: [PolyKinds]
+modules:
+- |
+  {-# LANGUAGE PolyKinds, DataKinds, TypeFamilies, KindSignatures, RankNTypes, NoCUSKs #-}
+  module Test where
+  import GHC.Types (Type)
+  data P f g a = P (f a) (g a)
+  data Px a = Px
+  type family First x where
+    First ('P a _) = a
+  use :: forall k (f :: k -> Type) (g :: k -> Type) (b :: k) (h :: P f g b). Px h -> Px (First h)
+  use p = let { first :: forall x. Px x -> Px (First x); first _ = Px } in first p
+typechecks: [true]
+status: pass
+reason: The local signature of first quantifies the variables f and g in the kind P f g a, which have a function kind.

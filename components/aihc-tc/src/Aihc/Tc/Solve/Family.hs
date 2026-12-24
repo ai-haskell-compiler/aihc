@@ -28,11 +28,11 @@ where
 
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), typeFamilyAxiomIndex)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, TcState, freshMetaTvOfKind, getKindLookup, getKinds, getTcState, getTypeFamilyEquations, getWiring, lookupHeadReduction, lookupTypeFamilyByIdentity, recordHeadReduction, readMetaTv, readMetaTvKind, stateTypeFamily, trackKindMeta)
+import Aihc.Tc.Monad (TcM, TcState, freshMetaTvOfKind, getKindLookup, getKinds, getTcState, getTypeFamilyEquations, getWiring, lookupHeadReduction, lookupTypeFamilyByIdentity, needsExactFamilyKinds, observingKindConflict, readMetaTv, readMetaTvKind, recordHeadReduction, recordKindConflict, stateTypeFamily, trackKindMeta)
 import Aihc.Tc.TypeLitFamily (ArgumentView (..), BuiltinFamily (..), TypeLitValue (..), builtinFamily)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
-import Control.Monad (zipWithM, (>=>))
+import Control.Monad (unless, zipWithM, (>=>))
 import Data.List (sortOn, unsnoc)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing)
@@ -382,8 +382,8 @@ reduceHead ty =
                   case known of
                     Just reduced -> pure reduced
                     Nothing -> do
-                      reduced <- reduceFamilyHead info tyCon arguments
-                      if typeMentionsMeta reduced then pure () else recordHeadReduction ty reduced
+                      (reduced, conflict) <- observingKindConflict (reduceFamilyHead info tyCon arguments)
+                      unless (conflict || typeMentionsMeta reduced) (recordHeadReduction ty reduced)
                       pure reduced
         _ -> pure ty
     _ -> pure ty
@@ -444,9 +444,19 @@ reduceHead ty =
                         TcTyConApp _ kindArguments _ -> kindArguments
                         _ -> []
                   case argumentKinds >>= \actualKinds -> firstEquation family kindOf bareKindArguments openKindPositions targetKinds equations familyArguments viewedArguments actualKinds extraKindViews of
-                    Just (reduced, unmatched) -> do
-                      instantiated <- instantiateUnmatched unmatched reduced
-                      reduceTypeFamilies (foldl mkAppTy instantiated extraArguments)
+                    Just (reduced, unmatched, agreeing) -> do
+                      unless agreeing recordKindConflict
+                      exact <- needsExactFamilyKinds
+                      if exact && not agreeing
+                        then pure ty
+                        else do
+                          -- An equation can take a kind from the viewed
+                          -- arguments. The variables of the view must not
+                          -- leave this function: no one solves them.
+                          let viewed = Map.fromList [(unique, TcMetaTv unique) | unique <- concatMap viewedMetas (familyArguments <> extraArguments)]
+                              restored = if Map.null viewed then reduced else applySubst viewed reduced
+                          instantiated <- instantiateUnmatched unmatched restored
+                          reduceTypeFamilies (foldl mkAppTy instantiated extraArguments)
                     Nothing -> pure ty
 
 -- | The type with each meta variable replaced by a variable of the same
@@ -464,6 +474,16 @@ metasAsVariables ty =
     TcAppTy function argument -> TcAppTy <$> metasAsVariables function <*> metasAsVariables argument
     TcFunTy argument result -> TcFunTy <$> metasAsVariables argument <*> metasAsVariables result
     _ -> pure ty
+
+-- | The meta variables that 'metasAsVariables' replaces.
+viewedMetas :: TcType -> [Unique]
+viewedMetas ty =
+  case ty of
+    TcMetaTv unique -> [unique]
+    TcTyConApp _ kindArguments arguments -> concatMap viewedMetas (kindArguments <> arguments)
+    TcAppTy function argument -> viewedMetas function <> viewedMetas argument
+    TcFunTy argument result -> viewedMetas argument <> viewedMetas result
+    _ -> []
 
 -- | The type with each solved meta variable replaced by its solution.
 -- The kind of a meta variable is stored as it was when the meta variable
@@ -559,6 +579,8 @@ familyEquations tyCon = inOrder . Map.elems <$> getTypeFamilyEquations tyCon
 -- The result also lists the variables of the equation that the match did
 -- not bind and that the reduced type still mentions.
 --
+-- The last part of the result tells whether the kind arguments agree.
+--
 -- The positions are the kind arguments that the application does not
 -- give. An equation that fixes one of these kind arguments can match only
 -- when the kind is known. In a closed family, such an equation blocks the
@@ -567,7 +589,7 @@ familyEquations tyCon = inOrder . Map.elems <$> getTypeFamilyEquations tyCon
 -- The viewed arguments are the arguments with each meta variable replaced
 -- by a variable of its kind. They give the kinds of the types that the
 -- equation variables match.
-firstEquation :: (TyCon -> Bool) -> (TcType -> Maybe TcType) -> (TyCon -> TcType -> Maybe [TcType]) -> [Int] -> [TcType] -> [TypeFamilyInstanceInfo] -> [TcType] -> [TcType] -> [TcType] -> [TcType] -> Maybe (TcType, [TyVarId])
+firstEquation :: (TyCon -> Bool) -> (TcType -> Maybe TcType) -> (TyCon -> TcType -> Maybe [TcType]) -> [Int] -> [TcType] -> [TypeFamilyInstanceInfo] -> [TcType] -> [TcType] -> [TcType] -> [TcType] -> Maybe (TcType, [TyVarId], Bool)
 firstEquation family kindOf bareKindArguments openKindPositions targetKinds equations0 arguments viewedArguments argumentKinds extraArguments =
   search [] equations0
   where
@@ -604,7 +626,7 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
                       not (Map.member (tvUnique variable) completeSubstitution),
                       typeMentionsTyVar variable reduced
                     ]
-               in if all (compatibleEquations family equation) blockers then Just (reduced, unmatched) else Nothing
+               in if all (compatibleEquations family equation) blockers then Just (reduced, unmatched, agreeingKinds equation targetKindSubstitution argumentSubstitution fullSubstitution) else Nothing
           | tfiiClosed equation,
             not (variableKindsApart equation patterns),
             couldUnifyAll family patterns arguments,
@@ -623,6 +645,25 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
     matchTargetKinds equation
       | null (equationKindPatterns equation) || length (equationKindPatterns equation) /= length targetKinds = Just Map.empty
       | otherwise = matchTypes (equationKindPatterns equation) targetKinds
+    -- Whether the kind arguments of the application and those of an
+    -- argument give the same type for each kind variable of the equation,
+    -- and whether each argument has the kind of its equation variable. A
+    -- bare constructor gets its kind from the equation, thus it agrees.
+    -- See 'withExactFamilyKinds'.
+    agreeingKinds equation targetKindSubstitution argumentSubstitution fullSubstitution =
+      and (Map.elems (Map.intersectionWith agree targetKindSubstitution argumentSubstitution))
+        && and
+          [ agree (applySubst fullSubstitution (tvKind variable)) actualKind
+          | variable <- tfiiTyVars equation,
+            Just actual <- [Map.lookup (tvUnique variable) argumentSubstitution],
+            not (isBareConstructor actual),
+            Just actualKind <- [kindOf actual]
+          ]
+    isBareConstructor ty =
+      case ty of
+        TcTyConApp _ [] [] -> True
+        _ -> False
+    agree left right = sameType left right || typeMentionsMeta left || typeMentionsMeta right
     fixesOpenKind equation =
       case tfiiLeft equation of
         TcTyConApp _ kindPatterns _ ->

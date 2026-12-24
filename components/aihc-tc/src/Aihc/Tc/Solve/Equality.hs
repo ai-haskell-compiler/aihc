@@ -640,9 +640,13 @@ solveEq ct rawLeft rawRight = do
         then do
           bindEvidence (ctEvVar ct) (EvCoercion (Refl t1))
           pure EqSolved
-        else -- A type family application that no equation reduces waits for
-        -- its arguments to become known.
-          pure (EqStuck ct)
+        else do
+          kindsKnown <- alignStuckKinds (ctLoc ct) t1 t2
+          if kindsKnown
+            then solveWithoutGivens ct
+            else -- A type family application that no equation reduces waits
+            -- for its arguments to become known.
+              pure (EqStuck ct)
     else solveEqShapes ct t1 t2
 
 -- | Whether two applications of a type family are the same type. When
@@ -675,6 +679,60 @@ alignFamilyKindArguments loc left right
   where
     openOrSame (leftKind, rightKind) =
       sameType leftKind rightKind || typeMentionsMeta leftKind || typeMentionsMeta rightKind
+
+-- | Unify the open kinds of the two sides of an equality that waits for a
+-- type family application. The result says whether a kind meta-variable
+-- got a solution.
+--
+-- The two sides of an equality have one kind. An equation can match only
+-- when it knows the kind arguments of the application. Thus the kind of the
+-- other side can be necessary to reduce the application. With
+-- @FromInteger :: Natural -> k@, the wanted @FromInteger \@k0 1 ~ FromEnum
+-- x@ gives @k0 := Natural@. As in GHC, the wanted @Sing \@k0 (FromInteger
+-- \@k0 1) ~ SNat (FromEnum x)@ gives this wanted as one of its parts.
+--
+-- Only an open kind at the same position of the two kinds gets a solution.
+-- Rigid kinds that differ give no error here, because a given can prove
+-- that they are equal.
+alignStuckKinds :: Maybe SourceSpan -> TcType -> TcType -> TcM Bool
+alignStuckKinds loc left right
+  | hasOpenKindArgument left || hasOpenKindArgument right = do
+      leftKind <- tcTypeKind left >>= zonkType
+      rightKind <- tcTypeKind right >>= zonkType
+      go leftKind rightKind
+  | otherwise = pure False
+  where
+    hasOpenKindArgument ty =
+      case ty of
+        TcTyConApp _ kindArguments _ -> any typeMentionsMeta kindArguments
+        TcKindedTyCon _ kindArguments -> any typeMentionsMeta kindArguments
+        TcAppTy function _ -> hasOpenKindArgument function
+        _ -> False
+    go leftKind rightKind
+      | sameType leftKind rightKind = pure False
+      | otherwise =
+          case (leftKind, rightKind) of
+            (TcMetaTv unique, _) -> solve unique rightKind
+            (_, TcMetaTv unique) -> solve unique leftKind
+            (TcTyConApp leftCon _ leftArguments, TcTyConApp rightCon _ rightArguments)
+              | leftCon == rightCon,
+                length leftArguments == length rightArguments -> do
+                  isFamily <- isTypeFamilyTyCon
+                  if isFamily leftCon then pure False else goAll leftArguments rightArguments
+            (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
+              goAll [leftArgument, leftResult] [rightArgument, rightResult]
+            _ -> pure False
+    goAll leftKinds rightKinds = or <$> zipWithM goZonked leftKinds rightKinds
+    -- An earlier pair can solve a meta-variable of this pair.
+    goZonked leftKind rightKind = do
+      leftKind' <- zonkType leftKind
+      rightKind' <- zonkType rightKind
+      go leftKind' rightKind'
+    solve unique kind = do
+      untouchable <- isUntouchableMeta unique
+      if untouchable || occursIn unique kind
+        then pure False
+        else True <$ unifyKindsAt loc (TcMetaTv unique) kind
 
 isMetaTv :: TcType -> Bool
 isMetaTv ty =

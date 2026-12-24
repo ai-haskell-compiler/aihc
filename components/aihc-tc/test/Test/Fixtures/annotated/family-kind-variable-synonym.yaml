@@ -1,0 +1,18 @@
+extensions: [DataKinds, PolyKinds, TypeFamilies, TypeOperators]
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, NoCUSKs #-}
+  module Test where
+  import GHC.Types (Type)
+  data TyFun a b
+  type a ~> b = TyFun a b -> Type
+  infixr 0 ~>
+  type family Apply (f :: a ~> b) (x :: a) :: b
+  data P (a :: k) = MkPr
+  type family Call (f :: a ~> b) (x :: a) where
+    Call f x = Apply f x
+  f :: P (Call f x) -> P (Apply f x)
+  f x = x
+typechecks: [true]
+status: pass
+reason: The kind of the parameter f is a synonym. The equation gives the family the result kind b of that synonym.

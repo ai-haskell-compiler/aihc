@@ -1,0 +1,46 @@
+---
+extensions: [TypeFamilies]
+modules:
+- |
+  module Base (C(..)) where
+  class C a where
+    type T a
+- |
+  module A (C) where
+  import Base
+- |
+  module B (T) where
+  import Base
+- |
+  module Prel (C(T)) where
+  import A
+  import B
+- |
+  module Main where
+  import Prel
+  type U = T
+annotated:
+- |
+  module A (C) where
+  import Base
+- |
+  module B (T) where
+  import Base
+- |
+  module Base (C(..)) where
+  class C a where
+        └─ t Base
+    type T a
+         └─ t Base
+- |
+  module Main where
+  import Prel
+  type U = T
+       │   └─ t Base
+       └─ t Main
+- |
+  module Prel (C(T)) where
+  import A
+  import B
+status: pass
+reason: The import of B gives the associated type T without its class C.
