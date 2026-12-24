@@ -1,8 +1,18 @@
 # Changelog for aihc-tc
 
-## Unreleased
+## 0.5.0
 
-- Use `aihc-parser` 10.0.0.0.
+- Use `aihc-parser` 10.0.0.0 and `aihc-resolve` 0.4.0.
+  This change breaks the interface.
+- Replace `TcEtaExpansion` and `TcEtaArgument` with `TcWrapped` and `TcWrapper`.
+- Solve each pattern branch as an implication, and give each implication and each meta variable a level.
+- Make the type checker faster and decrease its memory allocation.
+- Make less code for the derived instances of `Generic`, `Data`, and `Read`.
+- Correct many defects of type families, functional dependencies, `Coercible`, kinds, and given equalities.
+  Most of them come from packages on Stackage and from `ghc-lib-parser`.
+- In a standalone deriving declaration, ignore the constructors that cannot have the type of the instance head.
+- Reject a constructor pattern with a wrong argument count.
+- Keep the diagnostics that come before an abort.
 
 ## 0.4.1
 

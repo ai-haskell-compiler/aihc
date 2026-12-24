@@ -35,6 +35,7 @@ module Aihc.Fc.TypeOf
     substType,
     substTypes,
     freshTypeVariableName,
+    headCanReduce,
     reduceType,
     reducedTypeHead,
     typesEqual,
@@ -56,7 +57,7 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.Wired
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Env (typeFamilyAxiomIndex)
-import Aihc.Tc.TypeLitFamily (TypeLitValue (..), evaluateTypeLitFamily, simplifyTypeLitFamily, typeLitFamilyModules)
+import Aihc.Tc.TypeLitFamily (TypeLitValue (..), evaluateTypeLitFamily, isTypeLitFamilyModule, simplifyTypeLitFamily)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
@@ -68,7 +69,6 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
-import Data.Text.Unsafe qualified as T (lengthWord8)
 
 -- | Local headers, synonym bodies, and binder types used by typeOf.
 data TypeEnv = TypeEnv
@@ -559,23 +559,24 @@ representationFromKind env kind =
   case kind of
     TyApp (TyCon name) representation
       | isWiredGhcTypes (tePrimPackage env) "TYPE" SortTypeConstructor name -> Just representation
-    _
-      | unfolded <- unfoldType env kind,
-        unfolded /= kind ->
-          representationFromKind env unfolded
-      | otherwise ->
-          case reduceType env kind of
-            TyApp (TyCon name) representation
-              | isWiredGhcTypes (tePrimPackage env) "TYPE" SortTypeConstructor name -> Just representation
-            _
-              -- A local kind equality can fix a kind variable. In @case
-              -- eqTypeRep con (typeRep \@[]) of Just HRefl -> ...@, the
-              -- argument @e@ of @con e@ has the kind variable @k@, and the
-              -- match gives @k ~ Type@.
-              | refined <- refineKind env kind,
-                refined /= kind ->
-                  representationFromKind env refined
-              | otherwise -> Nothing
+    -- The body of a synonym is a different type, so the test needs no
+    -- comparison of the two types.
+    TyCon name
+      | Just body <- Map.lookup name (teSynonyms env) ->
+          representationFromKind env body
+    _ ->
+      case reduceType env kind of
+        TyApp (TyCon name) representation
+          | isWiredGhcTypes (tePrimPackage env) "TYPE" SortTypeConstructor name -> Just representation
+        _
+          -- A local kind equality can fix a kind variable. In @case
+          -- eqTypeRep con (typeRep \@[]) of Just HRefl -> ...@, the
+          -- argument @e@ of @con e@ has the kind variable @k@, and the
+          -- match gives @k ~ Type@.
+          | refined <- refineKind env kind,
+            refined /= kind ->
+              representationFromKind env refined
+          | otherwise -> Nothing
 
 repOf :: TypeEnv -> Type -> Maybe Type
 repOf env ty = do
@@ -1020,22 +1021,12 @@ applyFamilyEquations env equations source = snd <$> select equations
         Nothing -> False
     builtinFamilyHead = builtinFamilyName
 
--- | The modules of the built-in type-literal families, as a set: every
--- family reduction step tests a head against them.
-typeLitFamilyModuleSet :: Set.Set T.Text
-typeLitFamilyModuleSet = Set.fromList typeLitFamilyModules
-
 -- | Whether a name is the head of a built-in type-literal family.
 builtinFamilyName :: Name -> Bool
 builtinFamilyName name =
   case nameOrigin name of
-    -- Most names fail the test of the length, which reads no byte.
-    OriginTop _ moduleName -> T.lengthWord8 moduleName `elem` typeLitFamilyModuleLengths && Set.member moduleName typeLitFamilyModuleSet
+    OriginTop _ moduleName -> isTypeLitFamilyModule moduleName
     _ -> False
-
--- | The lengths of the module names of 'typeLitFamilyModuleSet'.
-typeLitFamilyModuleLengths :: [Int]
-typeLitFamilyModuleLengths = Set.toList (Set.map T.lengthWord8 typeLitFamilyModuleSet)
 
 -- | The value of a built-in type-literal family -- the comparisons and the
 -- arithmetic on naturals -- at literal arguments. The solver computes the

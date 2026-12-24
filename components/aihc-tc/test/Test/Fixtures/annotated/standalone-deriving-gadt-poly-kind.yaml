@@ -1,0 +1,16 @@
+extensions: [GADTs, DataKinds, PolyKinds, FlexibleInstances, StandaloneDeriving, KindSignatures]
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, FlexibleInstances, StandaloneDeriving, KindSignatures #-}
+  module Test where
+  import GHC.Classes (Eq)
+  import GHC.Types (Type)
+  data Option a = None | Some a
+  data M (t :: k -> Type) (m :: Option k) where
+    N :: M t 'None
+    J :: t a -> M t ('Some a)
+  deriving instance Eq (M t 'None)
+  deriving instance Eq (t a) => Eq (M t ('Some a))
+typechecks: [true]
+status: pass
+reason: A constructor whose result type does not match the instance head gives no constraint.

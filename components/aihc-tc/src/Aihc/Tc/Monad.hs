@@ -180,6 +180,8 @@ module Aihc.Tc.Monad
     recordFailedGivenProof,
     lookupGivenRewrites,
     recordGivenRewrites,
+    lookupGivenEqualities,
+    recordGivenEqualities,
     recordFailedDict,
     clearFailedDicts,
     recordReductionOverflow,
@@ -212,6 +214,8 @@ module Aihc.Tc.Monad
     addInstance,
     getModuleInstances,
     getBootInstances,
+    addInstanceSpan,
+    getInstanceSpan,
     getInstanceEnv,
     getClassInstances,
     getClassInstancesForArguments,
@@ -843,7 +847,10 @@ data TcTables = TcTables
     -- | The rewrites of 'Aihc.Tc.Solve.Equality.givenRewrites' in the
     -- current declaration, by the givens. No key has meta variables. See
     -- 'lookupGivenRewrites'.
-    tcsGivenRewrites :: !(Map (Exact [Pred]) [(TcType, TcType)])
+    tcsGivenRewrites :: !(Map (Exact [Pred]) [(TcType, TcType)]),
+    -- | The equalities of the givens that the solver found before in the
+    -- current declaration. See 'lookupGivenEqualities'.
+    tcsGivenEqualities :: !(Map (Exact [Pred]) [(TcType, TcType, Coercion)])
   }
   deriving (Show)
 
@@ -870,6 +877,12 @@ data TcDeclarations = TcDeclarations
     -- instance with the same class and head takes the dictionary name of
     -- the boot instance, because the importers of the boot file use it.
     tcsBootInstances :: ![InstanceInfo],
+    -- | The place of the head of each instance that the module group
+    -- declares, by the module and the dictionary name. Two instances can
+    -- have the same checked head, because an arrow does not keep its
+    -- multiplicity: @C (->)@ and @C (FUN 'One)@. The place then tells
+    -- which dictionary a declaration has.
+    tcsInstanceSpans :: !(Map ((Text, Text), Text) SourceSpan),
     -- | Checked constructor layouts for data and newtype declarations.
     tcsDataTypes :: !(Map GlobalName DataTypeInfo),
     -- | Type classes in scope, including their superclass layouts and defaults.
@@ -978,7 +991,8 @@ initTcState =
             tcsKindArgumentsRecords = Map.empty,
             tcsFailedDicts = Set.empty,
             tcsFailedGivenProofs = Set.empty,
-            tcsGivenRewrites = Map.empty
+            tcsGivenRewrites = Map.empty,
+            tcsGivenEqualities = Map.empty
           },
       tcsDeclarations =
         TcDeclarations
@@ -988,6 +1002,7 @@ initTcState =
             tcsGlobalTyCons = Map.empty,
             tcsReplacedImports = Set.empty,
             tcsBootInstances = [],
+            tcsInstanceSpans = Map.empty,
             tcsDataTypes = Map.empty,
             tcsClasses = Map.empty,
             tcsInstances = emptyInstanceEnv,
@@ -1212,7 +1227,7 @@ reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOve
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1380,6 +1395,21 @@ lookupGivenRewrites givens = getsTables (Map.lookup (Exact givens) . tcsGivenRew
 recordGivenRewrites :: [Pred] -> [(TcType, TcType)] -> TcM ()
 recordGivenRewrites givens rewrites =
   modifyTables (\s -> s {tcsGivenRewrites = Map.insert (Exact givens) rewrites (tcsGivenRewrites s)})
+
+-- | The equalities that some givens with no meta variable gave before in
+-- the current declaration. The solver proves many wanteds from one set of
+-- givens, and the equalities of the set are the same each time.
+--
+-- No type or kind in the givens, the equalities, or their proofs has a
+-- meta variable.
+-- Thus a later solution cannot change an entry.
+lookupGivenEqualities :: [Pred] -> TcM (Maybe [(TcType, TcType, Coercion)])
+lookupGivenEqualities givens = getsTables (Map.lookup (Exact givens) . tcsGivenEqualities)
+
+-- | Record a result for 'lookupGivenEqualities'.
+recordGivenEqualities :: [Pred] -> [(TcType, TcType, Coercion)] -> TcM ()
+recordGivenEqualities givens equalities =
+  modifyTables (\s -> s {tcsGivenEqualities = Map.insert (Exact givens) equalities (tcsGivenEqualities s)})
 
 -- | Forget all failed class wanteds.
 clearFailedDicts :: TcM ()
@@ -2052,6 +2082,16 @@ getModuleInstances origin = getsDeclarations $ \state ->
 -- | The instances of the boot files of the module group.
 getBootInstances :: TcM [InstanceInfo]
 getBootInstances = getsDeclarations tcsBootInstances
+
+-- | Record the place of the head of an instance of a module, by its
+-- dictionary name.
+addInstanceSpan :: (Text, Text) -> Text -> SourceSpan -> TcM ()
+addInstanceSpan origin dictName place =
+  modifyDeclarations $ \state -> state {tcsInstanceSpans = Map.insert (origin, dictName) place (tcsInstanceSpans state)}
+
+-- | The place of the head of an instance that the module group declares.
+getInstanceSpan :: (Text, Text) -> Text -> TcM (Maybe SourceSpan)
+getInstanceSpan origin dictName = getsDeclarations (Map.lookup (origin, dictName) . tcsInstanceSpans)
 
 -- | The instances in scope, grouped by class.
 getInstanceEnv :: TcM InstanceEnv

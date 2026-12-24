@@ -2700,7 +2700,8 @@ typedef enum {
 static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
                                              AihcValue *object,
                                              AihcValue *value,
-                                             AihcWakeMode mode);
+                                             AihcWakeMode mode,
+                                             AihcValue **exception);
 
 /* Record the wait of a thread, so an asynchronous exception can cancel it.
    The caller holds the object lock. A thread record is in gen2, so the
@@ -4233,10 +4234,10 @@ const AihcResume *aihc_await_io(AihcCapability *capability,
 }
 
 /* The header of a thunk that is not in the state Claiming. The object lock
-   does not exclude that state: a collection without a stop claims at its end
-   under the heap lock. The claiming worker does two stores and takes no lock
-   between them, so the wait is short, and the caller can hold the object
-   lock. */
+   does not exclude that state: the entry of an AP_STACK thunk claims without
+   a lock. See aihc_ap_stack_enter. The claiming worker does two stores and
+   takes no lock between them, so the wait is short, and the caller can hold the
+   object lock. */
 static AihcSlot aihc_thunk_settled_header(const AihcValue *thunk) {
   unsigned spins = 0;
   for (;;) {
@@ -4596,18 +4597,22 @@ AihcValue *aihc_update(AihcCapability *capability, AihcValue *object,
    thunk to its value, as it follows an indirection. */
 AihcValue *aihc_update_blackhole(AihcCapability *capability, AihcValue *object,
                                  AihcValue *value) {
-  return aihc_update_blackhole_mode(capability, object, value, AIHC_WAKE_VALUE);
+  return aihc_update_blackhole_mode(capability, object, value, AIHC_WAKE_VALUE,
+                                    NULL);
 }
 
 /* The update of a thunk. The waiters of its queue get the value, or with
    AIHC_WAKE_EVAL, they evaluate the thunk again. A frozen evaluation uses
    that mode: the value is an AP_STACK thunk, not a value in weak head
    normal form. With AIHC_WAKE_RAISE, the value is a frozen raise, and the
-   waiters get its exception, as an evaluation of the thunk gives it. */
+   waiters get its exception, as an evaluation of the thunk gives it. The
+   update then gives that exception to the caller too, because a promotion
+   can move it. */
 static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
                                              AihcValue *object,
                                              AihcValue *value,
-                                             AihcWakeMode mode) {
+                                             AihcWakeMode mode,
+                                             AihcValue **exception) {
   if (object == NULL || value == NULL) {
     aihc_fail("attempted to update with null");
   }
@@ -4660,6 +4665,15 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
      variable, so the barrier shades them. */
   aihc_count_escape(capability, object, (AihcSlot)(uintptr_t)value);
   value = (AihcValue *)(uintptr_t)stored;
+  if (mode == AIHC_WAKE_RAISE) {
+    /* Field two of a frozen raise is its exception. The read comes before
+       the stores below: after them, another capability can enter the frozen
+       raise, and that entry clears its fields. The object lock does not
+       prevent this, because the entry takes no lock. The rest of this
+       update has no safepoint, so no collection can move or free the
+       exception before the caller gets it. */
+    *exception = (AihcValue *)(uintptr_t)aihc_value_fields_const(value)[2];
+  }
   aihc_write_barrier_update(capability, object);
   /* A thunk that no pause claimed has no waiters, so the update needs no
      lock. The swap of the header publishes the value. A claim that comes
@@ -4713,8 +4727,7 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
     if (mode == AIHC_WAKE_EVAL) {
       wake = (AihcSlot)(uintptr_t)object;
     } else if (mode == AIHC_WAKE_RAISE) {
-      /* The value is a frozen raise. Field two is its exception. */
-      wake = aihc_value_fields_const(value)[2];
+      wake = (AihcSlot)(uintptr_t)*exception;
     }
     aihc_wake_queue(capability, queue, wake, mode);
   }
@@ -5792,8 +5805,8 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
       for (;;) {
         AihcValue *thunk =
             (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1];
-        if (aihc_update_blackhole_mode(capability, thunk, ap, AIHC_WAKE_EVAL) !=
-            NULL) {
+        if (aihc_update_blackhole_mode(capability, thunk, ap, AIHC_WAKE_EVAL,
+                                       NULL) != NULL) {
           break;
         }
         /* The copies of the frames above the update frame are in the
@@ -5823,6 +5836,9 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
   AihcValue *exception = thread->async_exception;
   aihc_write_barrier(capability, (AihcValue *)thread);
   thread->async_exception = NULL;
+  if (thread->transaction != NULL) {
+    thread->stm_retry_token = AIHC_STM_INTERRUPTED;
+  }
   return aihc_raise(capability, exception, segment);
 }
 
@@ -5838,8 +5854,11 @@ const AihcResume *aihc_ap_stack_enter(AihcCapability *capability, AihcValue *ap,
      does with an AP_STACK under evaluation. Otherwise the copies of the
      frames keep what they named alive while the work runs: a list that
      the work consumes, for example. Another evaluation of the thunk waits
-     for this one, so it does not read the cleared fields. */
+     for this one, so it does not read the cleared fields. The claim leaves
+     a thunk that another capability claims now, and field zero names no owner
+     until that claim ends. */
   aihc_thunk_claim(ap, thread);
+  (void)aihc_thunk_settled_header(ap);
   AihcBlackholeQueue *queue = NULL;
   if (aihc_thunk_owner(ap, &queue) != thread) {
     aihc_suspend_eval(thread, ap, continuation);
@@ -5940,14 +5959,10 @@ static AihcValue *aihc_update_with_raise(AihcCapability *capability,
   for (;;) {
     AihcValue *thunk =
         (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1];
-    AihcValue *stored =
-        aihc_update_blackhole_mode(capability, thunk, ap, AIHC_WAKE_RAISE);
-    if (stored != NULL) {
-      /* An escape promotes the AP_STACK thunk and the exception that it
-         names. The raise continues with the promoted exception. */
-      if (stored != ap) {
-        exception = (AihcValue *)(uintptr_t)aihc_value_fields_const(stored)[2];
-      }
+    /* An escape promotes the AP_STACK thunk and the exception that it
+       names. The raise continues with the promoted exception. */
+    if (aihc_update_blackhole_mode(capability, thunk, ap, AIHC_WAKE_RAISE,
+                                   &exception) != NULL) {
       return exception;
     }
     roots[0] = (AihcSlot)(uintptr_t)ap;
@@ -6509,6 +6524,7 @@ uint64_t aihc_stm_begin(AihcCapability *capability) {
     capability->stm_deadline = UINT64_MAX;
     capability->stm_read_count = 0;
     capability->stm_reads_unknown = 0;
+    capability->current_thread->stm_retry_token = 0;
   }
   uint64_t words = aihc_record_words(sizeof(AihcTransaction));
   AihcTransaction *transaction =
@@ -6552,28 +6568,25 @@ uint64_t aihc_tvar_write(AihcCapability *capability, AihcValue *variable,
   return 0;
 }
 
-/* Whether every read of a transaction and of its parents still sees the
-   value that it saw. */
+/* Whether every read in the log of a transaction still sees the value that
+   it saw. */
 static int aihc_transaction_valid(const AihcTransaction *transaction) {
-  for (; transaction != NULL; transaction = transaction->parent) {
-    for (const AihcTransactionWrite *read = transaction->reads; read != NULL;
-         read = read->next) {
-      if (__atomic_load_n(&read->variable->fields[1], __ATOMIC_ACQUIRE) !=
-          read->value) {
-        return 0;
-      }
+  for (const AihcTransactionWrite *read = transaction->reads; read != NULL;
+       read = read->next) {
+    if (__atomic_load_n(&read->variable->fields[1], __ATOMIC_ACQUIRE) !=
+        read->value) {
+      return 0;
     }
   }
   return 1;
 }
 
-/* Add the variables that an aborted transaction read to the reads of the
-   capability. A retry waits for a commit that writes one of them. The
-   reads of an aborted nested transaction count too: the left branch of
-   orElse can read a variable and retry, and a change of that variable can
-   let the branch succeed. A young variable can move, so its address does
-   not identify it. Then the retry waits for any commit, as when the reads
-   belong to another thread. See aihc_stm_wait_request. */
+/* Add the variables that an aborted top-level transaction read to the reads
+   of the capability. A retry waits for a commit that writes one of them.
+   The log has the reads of the nested transactions too. A young variable can
+   move, so its address does not identify it. Then the retry waits for any
+   commit, as when the reads belong to another thread. See
+   aihc_stm_wait_request. */
 static void aihc_stm_record_reads(AihcCapability *capability,
                                   const AihcTransaction *transaction) {
   if (capability->stm_deadline_thread != capability->current_thread->id ||
@@ -6602,25 +6615,6 @@ static void aihc_stm_record_reads(AihcCapability *capability,
   }
 }
 
-uint64_t aihc_stm_abort(AihcCapability *capability) {
-  AihcTransaction *transaction = capability->current_thread->transaction;
-  if (transaction == NULL) {
-    aihc_fail("STM abort outside a transaction");
-  }
-  aihc_object_lock(capability->machine);
-  int valid = aihc_transaction_valid(transaction);
-  aihc_stm_record_reads(capability, transaction);
-  /* The reads of a valid transaction hold at this commit count. A retry
-     that follows waits for a later commit. The count is a field of the
-     thread: a context switch can run another thread of this capability
-     before the wait, and an abort of that thread must not change it. */
-  capability->current_thread->stm_retry_token =
-      capability->machine->stm_commit_count;
-  aihc_object_unlock(capability->machine);
-  capability->current_thread->transaction = transaction->parent;
-  return (uint64_t)valid;
-}
-
 /* Put a log in front of another one. */
 static void aihc_log_prepend(AihcCapability *capability, AihcTransaction *owner,
                              AihcTransactionWrite **log,
@@ -6636,6 +6630,47 @@ static void aihc_log_prepend(AihcCapability *capability, AihcTransaction *owner,
   last->next = *log;
   aihc_write_barrier(capability, (AihcValue *)owner);
   *log = first;
+}
+
+/* The abort gives 1 when each read still holds. The abort of a nested
+   transaction drops its writes and gives its reads to its parent. The
+   result of the parent depends on them: when the left branch of orElse
+   retries, a change of a variable that it read can let it succeed. Thus
+   the parent must validate them at its own end. The nested abort does not
+   validate the reads of its parents, because the top-level transaction
+   does this at its end. Otherwise a transaction with many nested aborts
+   validates its first reads many times.
+
+   An asynchronous exception does not come from the reads. Its abort always
+   gives 1, because the caller drops the exception at 0, and the throwTo is
+   already done. */
+uint64_t aihc_stm_abort(AihcCapability *capability) {
+  AihcTransaction *transaction = capability->current_thread->transaction;
+  if (transaction == NULL) {
+    aihc_fail("STM abort outside a transaction");
+  }
+  aihc_object_lock(capability->machine);
+  AihcThread *thread = capability->current_thread;
+  int interrupted = thread->stm_retry_token == AIHC_STM_INTERRUPTED;
+  int valid = interrupted || aihc_transaction_valid(transaction);
+  if (transaction->parent != NULL) {
+    aihc_log_prepend(capability, transaction->parent,
+                     &transaction->parent->reads, transaction->reads);
+  } else {
+    aihc_stm_record_reads(capability, transaction);
+  }
+  /* The reads of a valid transaction hold at this commit count. A retry
+     that follows waits for a later commit. The count is a field of the
+     thread: a context switch can run another thread of this capability
+     before the wait, and an abort of that thread must not change it. If a
+     handler in the transaction caught an asynchronous exception, the reads
+     are not validated. The mark stays then, and a retry does not wait. */
+  if (!interrupted) {
+    thread->stm_retry_token = capability->machine->stm_commit_count;
+  }
+  aihc_object_unlock(capability->machine);
+  capability->current_thread->transaction = transaction->parent;
+  return (uint64_t)valid;
 }
 
 /* The commit gives 1 when it applied the writes, 0 when a read no longer

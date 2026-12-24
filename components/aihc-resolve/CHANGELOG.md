@@ -1,13 +1,19 @@
 # Changelog for aihc-resolve
 
-## Unreleased
+## 0.4.0
 
 - Use `aihc-parser` 10.0.0.0.
+  This change breaks the interface.
+- Add `modulesExporting`.
+  It gives the modules that export a top-level entity.
+- Make name resolution faster.
+- Give a type operator a fixity of its own namespace.
+- Bind the wildcard fields that two imports give for one constructor.
+- Permit a closed local binding, and a local variable in a splice, in the operand of a static form.
+- Resolve a splice constructor name in a type to the constructor.
 
 ## 0.3.9
 
-- Add `modulesExporting`.
-  It gives the modules that export a top-level entity.
 - Add `prepareUnitWithAliases`.
   It prepares a unit whose package gives other names to some of its modules.
 - An export item `T(f)` without the constructor of `T` keeps the field `f` as a field of its constructor.

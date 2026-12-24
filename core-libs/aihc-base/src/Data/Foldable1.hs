@@ -6,7 +6,9 @@
 module Data.Foldable1
   ( Foldable1 (..),
     foldr1,
+    foldr1',
     foldl1,
+    foldl1',
     intercalate1,
     foldrM1,
     foldlM1,
@@ -23,14 +25,19 @@ import Data.Functor.Compose (Compose (..))
 import Data.Functor.Identity (Identity (..))
 import Data.Functor.Product qualified as Functor
 import Data.Functor.Sum qualified as Functor
-import Data.Kind (Type)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Monoid (Alt (..))
 import Data.Ord (Down (..))
-import Data.Semigroup (Dual (..), First (..), Last (..), Max (..), Min (..), Product (..), Semigroup (..), Sum (..))
+import Data.Semigroup (First (..), Last (..), Max (..), Min (..))
 import GHC.Generics (M1 (..), Par1 (..), Rec1 (..), V1, (:*:) (..), (:+:) (..), (:.:) (..))
+import GHC.Internal.Base (Maybe (..), Monad (..), const, flip, id, (.))
+import GHC.Internal.Classes (Ord (..), Ordering (..))
+import GHC.Internal.Data.Foldable (Foldable (fold, foldMap, foldMap', foldr, foldr', foldl, foldl', toList, null, length, elem, sum, product))
+import GHC.Internal.Data.Semigroup.Internal (Dual (..), Product (..), Semigroup (..), Sum (..))
+import GHC.Internal.Data.Semigroup.Internal (Semigroup (..))
+import GHC.Internal.List (reverse)
 import GHC.Tuple (Solo (..))
-import Prelude hiding (foldl1, foldr1, head, last, maximum, minimum)
+import GHC.Types (Type)
 
 -- | Non-empty data structures that can be folded.
 --
@@ -92,9 +99,17 @@ class (Foldable t) => Foldable1 (t :: Type -> Type) where
 foldr1 :: (Foldable1 t) => (a -> a -> a) -> t a -> a
 foldr1 = foldrMap1 id
 
+-- | Right-associative fold of a structure, strict in the accumulator.
+foldr1' :: (Foldable1 t) => (a -> a -> a) -> t a -> a
+foldr1' = foldrMap1' id
+
 -- | Left-associative fold of a structure.
 foldl1 :: (Foldable1 t) => (a -> a -> a) -> t a -> a
 foldl1 = foldlMap1 id
+
+-- | Left-associative fold of a structure, strict in the accumulator.
+foldl1' :: (Foldable1 t) => (a -> a -> a) -> t a -> a
+foldl1' = foldlMap1' id
 
 -- | Insert an @m@ between each pair of @t m@.
 intercalate1 :: (Foldable1 t, Semigroup m) => m -> t m -> m

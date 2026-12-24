@@ -239,7 +239,6 @@ openInnerFamilies equation = do
 isMetaTv :: TcType -> Bool
 isMetaTv ty = case ty of
   TcMetaTv _ -> True
-  TcArrowTy -> True
   _ -> False
 
 -- | The arguments that one equation determines for a target type, when it

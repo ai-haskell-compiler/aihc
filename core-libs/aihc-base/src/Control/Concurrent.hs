@@ -42,7 +42,6 @@ import Control.Concurrent.MVar
 import Control.Concurrent.QSem
 import Control.Concurrent.QSemN
 import Control.Exception.Base (SomeException, mask, try)
-import Data.Int (Int64)
 import GHC.Conc.IO (threadDelay, threadWaitRead, threadWaitReadSTM, threadWaitWrite, threadWaitWriteSTM)
 import GHC.Conc.Sync (ThreadId (..), forkIO, getNumCapabilities, killThread, myThreadId, setNumCapabilities, threadCapability, throwTo, yield)
 import GHC.IO (IO (..), throwIO, unsafeUnmask)
@@ -55,6 +54,7 @@ import GHC.Internal.Data.Either (Either (..), either)
 import GHC.Internal.IO (IO (..))
 import GHC.Internal.IO.Exception (ioError, userError)
 import GHC.Internal.Int (Int (..))
+import GHC.Internal.Int (Int64)
 import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Integer (Integer)
 import GHC.Internal.Num (Num (..))
