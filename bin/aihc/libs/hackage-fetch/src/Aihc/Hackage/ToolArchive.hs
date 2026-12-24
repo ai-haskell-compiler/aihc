@@ -9,6 +9,15 @@
 -- destination. Thus, a destination that exists always has all the files of
 -- the archive. Two processes can download the same tool at the same time.
 -- Then the first move wins, and the other process removes its copy.
+--
+-- The caller can start the tool immediately. While this process unpacks
+-- the archive, it has the files open for a write. A different thread can
+-- start a child process at that time, such as a C compiler. The child
+-- process inherits the open files and keeps them until it ends. Linux does
+-- not start a file that a process has open for a write ("Text file busy").
+-- A move does not help, because the moved file is the same file. Thus a
+-- separate @cp@ process copies the files, and the destination gets the
+-- copy. This process never opens the files of the copy.
 module Aihc.Hackage.ToolArchive
   ( fetchToolArchive,
   )
@@ -30,6 +39,7 @@ import System.Directory
     renameDirectory,
   )
 import System.FilePath (takeDirectory, (</>))
+import System.Process (callProcess)
 
 -- | Download the archive at the URL, check its SHA-256 digest (in
 -- hexadecimal), and unpack its top directory to the destination. If the
@@ -55,7 +65,9 @@ fetchToolArchive url digest destination = do
         entries <- listDirectory scratch
         case entries of
           [top] -> do
-            moved <- try (renameDirectory (scratch </> top) destination)
+            let copy = scratch </> "copy"
+            callProcess "cp" ["-R", "-P", "-p", scratch </> top, copy]
+            moved <- try (renameDirectory copy destination)
             case moved of
               Right () -> pure ()
               Left err -> do
