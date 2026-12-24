@@ -24,6 +24,7 @@ import Control.Exception (SomeAsyncException, SomeException, displayException, f
 import Control.Monad (unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe)
 import Data.String (fromString)
 import GHC.IO.Exception (IOErrorType (TimeExpired), IOException (ioe_type))
@@ -133,6 +134,11 @@ failureReason err =
 -- | Whether a new request at once can correct a failure: the server refused,
 -- reset, or closed the connection. A timeout is not such a failure, because
 -- a new request can wait for the full time again.
+--
+-- The timeout of http-client can come while the server must answer the
+-- start of TLS. In a program of an aihc release up to 1.1.0, the exception
+-- of 'System.Timeout.timeout' is not asynchronous. Thus the package tls
+-- catches it, and gives a failure of TLS that has only its text.
 failureCanPass :: SomeException -> Bool
 failureCanPass err =
   case fromException err of
@@ -148,7 +154,9 @@ failureCanPass err =
         _ -> False
     _ -> False
   where
-    notTimeout cause = fmap ioe_type (fromException cause) /= Just TimeExpired
+    notTimeout cause =
+      fmap ioe_type (fromException cause) /= Just TimeExpired
+        && not ("<<timeout>>" `isInfixOf` displayException cause)
 
 -- | Get a URL and stream the body to a file, replacing the file. The body
 -- is never held in memory, so this is the call for a large download. The

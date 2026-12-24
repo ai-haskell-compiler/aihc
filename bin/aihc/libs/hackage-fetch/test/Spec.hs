@@ -74,9 +74,10 @@ test_failureReason = do
   check "InvalidRequestHeader" (InvalidRequestHeader "x-amz-security-token: secret")
   -- A second try after a timeout can wait for the full time again.
   let canPass content = failureCanPass (toException (HttpExceptionRequest request content))
+      tlsTimeout = InternalException (toException (userError "HandshakeFailed (Error_Misc \"<<timeout>>\")"))
       refused = userError "refused"
   assertEqual "faults that a second try can correct" [True, True, True] (map canPass [ConnectionClosed, NoResponseDataReceived, ConnectionFailure (toException refused)])
-  assertEqual "timeouts" [False, False, False] (map canPass [ConnectionTimeout, ResponseTimeout, ConnectionFailure (toException refused {ioe_type = TimeExpired})])
+  assertEqual "timeouts" [False, False, False, False] (map canPass [ConnectionTimeout, ResponseTimeout, ConnectionFailure (toException refused {ioe_type = TimeExpired}), tlsTimeout])
   assertEqual "invalid URL" "invalid URL: no host" (failureReason (toException (InvalidUrlException "https://user:secret@" "no host")))
 
 -- Each caller must get a directory with all the files, also while the other
