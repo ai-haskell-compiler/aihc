@@ -10,6 +10,7 @@ module Aihc.Play.Names
     Target (..),
     occurrences,
     occurrenceJson,
+    locationFields,
   )
 where
 
@@ -20,10 +21,13 @@ import Aihc.Resolve
   ( Entity (..),
     GlobalName (..),
     LocalId (..),
+    ModuleSource,
     PackageId (..),
     ResolutionNamespace (..),
     ResolveError (..),
     Resolved (..),
+    SourceLocation (..),
+    spanLocation,
   )
 import Aihc.Resolve.Syntax (Module, Name (..), ResolutionResult (..), UnqualifiedName (..))
 import Aihc.Resolve.Syntax.Traverse (Collect, Walk (..), collected, idWalk, runCollect, walk)
@@ -45,6 +49,7 @@ data Target
 
 data Occurrence = Occurrence
   { occurrenceSpan :: !SourceSpan,
+    occurrenceLocation :: !(Maybe SourceLocation),
     occurrenceText :: !Text,
     occurrenceNamespace :: !ResolutionNamespace,
     occurrenceTarget :: !Target,
@@ -54,13 +59,11 @@ data Occurrence = Occurrence
   deriving (Eq, Show)
 
 -- | The occurrences of a resolved module, in source order.
-occurrences :: Module -> [Occurrence]
-occurrences = sortOn (\o -> (spanStart (occurrenceSpan o), occurrenceBinder o)) . runCollect (walk occurrenceWalk)
-  where
-    spanStart = spanStartPosition
-
-spanStartPosition :: SourceSpan -> (Int, Int)
-spanStartPosition span' = (Syntax.sourceSpanStartLine span', Syntax.sourceSpanStartCol span')
+occurrences :: ModuleSource -> Module -> [Occurrence]
+occurrences source =
+  map (\o -> o {occurrenceLocation = spanLocation source (occurrenceSpan o)})
+    . sortOn (\o -> (Syntax.sourceSpanStartOffset (occurrenceSpan o), occurrenceBinder o))
+    . runCollect (walk occurrenceWalk)
 
 occurrenceWalk :: Walk (Collect Occurrence)
 occurrenceWalk =
@@ -89,6 +92,7 @@ resolved nodeSpan text binder resolution = do
   pure
     Occurrence
       { occurrenceSpan = span',
+        occurrenceLocation = Nothing,
         occurrenceText = text,
         occurrenceNamespace = resolutionNamespace resolution,
         occurrenceTarget = target (resolutionTarget resolution),
@@ -103,6 +107,7 @@ unresolved nodeSpan text binder failure = do
   pure
     Occurrence
       { occurrenceSpan = span',
+        occurrenceLocation = Nothing,
         occurrenceText = text,
         occurrenceNamespace = resolveErrorNamespace failure,
         occurrenceTarget = TargetUnresolved (T.pack (resolveErrorMessage failure)),
@@ -120,17 +125,24 @@ target entity =
 occurrenceJson :: Occurrence -> Json
 occurrenceJson occurrence =
   JObject
-    [ ("line", JInt (Syntax.sourceSpanStartLine span')),
-      ("col", JInt (Syntax.sourceSpanStartCol span')),
-      ("endLine", JInt (Syntax.sourceSpanEndLine span')),
-      ("endCol", JInt (Syntax.sourceSpanEndCol span')),
-      ("text", JString (occurrenceText occurrence)),
-      ("namespace", JString (namespaceText (occurrenceNamespace occurrence))),
-      ("binder", JBool (occurrenceBinder occurrence)),
-      ("target", targetJson (occurrenceTarget occurrence))
-    ]
+    ( locationFields (occurrenceLocation occurrence)
+        <> [ ("text", JString (occurrenceText occurrence)),
+             ("namespace", JString (namespaceText (occurrenceNamespace occurrence))),
+             ("binder", JBool (occurrenceBinder occurrence)),
+             ("target", targetJson (occurrenceTarget occurrence))
+           ]
+    )
+
+-- | The fields of a location in the source.
+locationFields :: Maybe SourceLocation -> [(Text, Json)]
+locationFields = maybe [] fields
   where
-    span' = occurrenceSpan occurrence
+    fields location =
+      [ ("line", JInt (locationStartLine location)),
+        ("col", JInt (locationStartCol location)),
+        ("endLine", JInt (locationEndLine location)),
+        ("endCol", JInt (locationEndCol location))
+      ]
 
 namespaceText :: ResolutionNamespace -> Text
 namespaceText namespace =
