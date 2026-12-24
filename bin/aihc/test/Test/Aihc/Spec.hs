@@ -42,7 +42,7 @@ import Aihc.Tc (TyConInfo (..), tcInterfaceTyCons, tyConName)
 import Aihc.Testing.EvalFixture (packageSourceRoot, posixWidthModuleDirectory)
 import Aihc.Th.Convert (expressionFromTree)
 import Aihc.Th.Request (Request (..), requestFromTree)
-import Aihc.Th.Wire (decodeTree)
+import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
 import Aihc.Yaml (decodeYamlFile)
 import Aihc.Wasm.Engine (Engine, engineGuestPath, linkSharedModule, loadSharedModule, runClosure, startGuest, withEngine)
 import Control.Concurrent (newEmptyMVar, putMVar, takeMVar, threadDelay)
@@ -890,7 +890,12 @@ test_engineSplice getStore =
   withEngineFixture getStore ["aihc-template-haskell"] "splices" $ \engine -> do
     let spliceWithRequests name = do
           requests <- newIORef []
-          let answer bytes = BS.empty <$ modifyIORef' requests ((decodeTree bytes >>= requestFromTree) :)
+          let position = TreeNode "(,)" [TreeInteger 1, TreeInteger 1]
+              location = TreeNode "Loc" [TreeString "Splices.hs", TreeString "engine-splices", TreeString "Splices", position, position]
+              answer bytes = do
+                let request = decodeTree bytes >>= requestFromTree
+                modifyIORef' requests (request :)
+                pure (if request == Right RequestLocation then encodeTree location else BS.empty)
           messages <- runClosure engine answer "engine-splices-0.1.0.0" "Splices" name
           made <- reverse <$> readIORef requests
           case messages of
@@ -909,9 +914,10 @@ test_engineSplice getStore =
       text
     -- The splice reports a warning, and the compiler gets the report as a
     -- request. The binder and the use of the new name are the same name,
-    -- and the text of the name has the mark of a unique name.
+    -- and the text of the name has the mark of a unique name. The first new
+    -- name of a module needs the location of the splice.
     (uniqueRequests, unique) <- spliceWithRequests "unique"
-    assertEqual "the request of a report" [Right (RequestReport False "a warning")] uniqueRequests
+    assertEqual "the requests of a report and a new name" [Right (RequestReport False "a warning"), Right RequestLocation] uniqueRequests
     case unique of
       Right (Syntax.ELambdaPats [Syntax.PVar binder] (Syntax.EVar use)) -> do
         assertEqual "the binder and the use" (Syntax.unqualifiedNameText binder) (Syntax.nameText use)
