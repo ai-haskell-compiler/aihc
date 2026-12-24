@@ -294,6 +294,11 @@ splitConditionBranches uses function
 -- A jump can also give a choice between two constants. When each of them
 -- decides the switch, the jump becomes a branch on the condition of the
 -- choice.
+--
+-- The pass looks at each jump one time, and it does not look at the new
+-- jump again. Thus it ends, also when the block is the head of a loop. The
+-- block has no effect, no call, and no collection. Thus a jump past it
+-- leaves out only the compares.
 threadDecidedSwitches :: MonoidMap Var (Sum Int) -> Function -> Function
 threadDecidedSwitches uses function
   | Map.null deciders = function
@@ -309,7 +314,8 @@ threadDecidedSwitches uses function
     decides block =
       case blockTerminator block of
         Switch I64 (OperandVar _) _ (Just _) ->
-          not (null (blockParameters block))
+          not (blockCold block)
+            && not (null (blockParameters block))
             && all (foldable . instructionOperation) (blockInstructions block)
             && all local (map fst (blockParameters block) <> concatMap instructionResults (blockInstructions block))
           where
@@ -384,6 +390,15 @@ decide value cases fallback = do
 -- | Make branches from a switch on the order of two values. The order is
 -- minus one, zero, or one, as the difference of two Booleans. The branches
 -- test the two values directly, so the order itself is not necessary.
+--
+-- The two compares have the same integer or pointer type, the same
+-- signedness, and the same operands in the same sequence. A compare of
+-- floating values stays as it is, because a NaN is not less, equal, or
+-- greater.
+--
+-- The test for less comes first and the test for greater comes second. Equal
+-- comes last, because a search in a tree finds it at most one time. When less
+-- and greater have the same destination, one test for equal is sufficient.
 branchOnOrders :: MonoidMap Var (Sum Int) -> Function -> Function
 branchOnOrders uses function
   | all (isNothing . order) blocks = function
