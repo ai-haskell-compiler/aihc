@@ -4175,7 +4175,9 @@ bumpAllocate words' = do
   let end = distance + 8 * (toInteger words' + eras)
   next <- emitValue "hp" Ptr (PtrAdd base (OperandLiteral (LitInt end)))
   case typedOperand next of
-    OperandVar var | tags -> modify' (\state -> state {stateHeapPlaces = Map.insert var (base, end) (stateHeapPlaces state)})
+    -- A distance of more than one signed byte makes each store longer, so
+    -- the next object then starts a new base.
+    OperandVar var | tags, end <= 96 -> modify' (\state -> state {stateHeapPlaces = Map.insert var (base, end) (stateHeapPlaces state)})
     _ -> pure ()
   setContext context {contextHeap = typedOperand next}
   when (eras /= 0) $
