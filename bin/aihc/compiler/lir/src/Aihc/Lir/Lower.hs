@@ -1853,7 +1853,7 @@ data UnitActions = UnitActions
 unitActions :: LowerEnv -> GrinProgram -> UnitActions
 unitActions env program@(GrinProgram _ _ _ _ functions _ _ _) =
   UnitActions
-    { unitChecks = [mapM_ validateRuntimeRep (programRuntimeReps program), mapM_ validateSlotRep (programSlotReps program)],
+    { unitChecks = [mapM_ failWith (programRepError program)],
       unitGroups =
         [ (sum (map (grinExprSizeOf . grinFunctionBody) (function : members function <> copies)), lowerFunctionGroup env function (members function) copies)
         | function <- functions,
@@ -2080,20 +2080,21 @@ lowerFunctionGroupItems env root members copies = do
         <> getConst (forTerminatorOperands (\value -> Const [value]) (blockTerminator block))
 
 -- | Aggregate representations describe results, never individual slots.
-validateSlotRep :: GrinRep -> LowerM ()
-validateSlotRep representation =
+-- | A slot holds one scalar.
+slotRepError :: GrinRep -> Maybe LowerError
+slotRepError representation =
   case representation of
-    SumRep {} -> failWith (LowerUnsupportedRuntimeRep representation)
-    TupleRep {} -> failWith (LowerUnsupportedRuntimeRep representation)
-    _ -> validateRuntimeRep representation
+    SumRep {} -> Just (LowerUnsupportedRuntimeRep representation)
+    TupleRep {} -> Just (LowerUnsupportedRuntimeRep representation)
+    _ -> runtimeRepError representation
 
-validateRuntimeRep :: GrinRep -> LowerM ()
-validateRuntimeRep runtimeRep =
+runtimeRepError :: GrinRep -> Maybe LowerError
+runtimeRepError runtimeRep =
   case runtimeRep of
-    VecRep {} -> failWith (LowerUnsupportedRuntimeRep runtimeRep)
-    TupleRep reps -> mapM_ validateRuntimeRep reps
-    SumRep reps -> mapM_ validateRuntimeRep reps
-    _ -> pure ()
+    VecRep {} -> Just (LowerUnsupportedRuntimeRep runtimeRep)
+    TupleRep reps -> firstError runtimeRepError reps
+    SumRep reps -> firstError runtimeRepError reps
+    _ -> Nothing
 
 -- | The pointer bitmap one info table describes.
 infoBitmap :: RuntimeInfo -> BS.ByteString
@@ -6752,28 +6753,44 @@ programIdentityCaseConstructors program = concatMap (exprConstructors . grinFunc
                 <> concatMap (exprConstructors . grinAltRhs) alternatives
         _ -> []
 
-programRuntimeReps :: GrinProgram -> [GrinRep]
-programRuntimeReps program =
-  [rep | function <- grinFunctions program, ResultRep rep <- [grinFunctionResultRep function]] <> programSlotReps program
-
-programSlotReps :: GrinProgram -> [GrinRep]
-programSlotReps program =
-  map (grinValueRuntimeRep . GrinLitValue) (grinProgramLiterals program)
-    <> [rep | node <- nodes, GrinClosure _ layouts <- [grinNodeTag node], layout <- layouts, rep <- layout]
-    <> concatMap (concat . grinConstructorLayouts) (grinConstructors program)
-    <> concatMap (map grinValueRuntimeRep . grinNodeFields) nodes
-    <> concatMap functionReps (grinFunctions program)
+-- | The first error of a check of each representation in the program. Each
+-- representation of a slot must be scalar: see 'slotRepError'. The walk
+-- makes no list of the representations, because a program has one for each
+-- variable and each value.
+programRepError :: GrinProgram -> Maybe LowerError
+programRepError program =
+  firstError resultError (grinFunctions program)
+    <|> firstError (slotRepError . grinValueRuntimeRep . GrinLitValue) (grinProgramLiterals program)
+    <|> firstError nodeError (programNodes program)
+    <|> firstError (firstError (firstError slotRepError) . grinConstructorLayouts) (grinConstructors program)
+    <|> firstError functionError (grinFunctions program)
   where
-    nodes = programNodes program
-    functionReps function = map grinVarRuntimeRep (grinFunctionParameters function) <> exprReps (grinFunctionBody function)
-    exprReps expression =
+    resultError function = case grinFunctionResultRep function of
+      ResultRep rep -> runtimeRepError rep
+      _ -> Nothing
+    nodeError node = tagError (grinNodeTag node) <|> firstError (slotRepError . grinValueRuntimeRep) (grinNodeFields node)
+    tagError tag = case tag of
+      GrinClosure _ layouts -> firstError (firstError slotRepError) layouts
+      _ -> Nothing
+    functionError function = varsError (grinFunctionParameters function) <|> exprError (grinFunctionBody function)
+    varError = slotRepError . grinVarRuntimeRep
+    varsError = firstError varError
+    exprError expression =
       case expression of
-        GrinBind vars value body -> map grinVarRuntimeRep vars <> exprReps value <> exprReps body
-        GrinStoreRec bindings body -> map (grinVarRuntimeRep . fst) bindings <> exprReps body
-        GrinStoreRecUnchecked bindings body -> map (grinVarRuntimeRep . fst) bindings <> exprReps body
-        GrinIfWhnf value ready slow -> grinValueRuntimeRep value : (exprReps ready <> exprReps slow)
-        GrinCase value binder alternatives -> grinValueRuntimeRep value : grinVarRuntimeRep binder : concatMap (\alternative -> map grinVarRuntimeRep (grinAltBinders alternative) <> exprReps (grinAltRhs alternative)) alternatives
-        _ -> []
+        GrinBind vars value body -> varsError vars <|> exprError value <|> exprError body
+        GrinStoreRec bindings body -> firstError (varError . fst) bindings <|> exprError body
+        GrinStoreRecUnchecked bindings body -> firstError (varError . fst) bindings <|> exprError body
+        GrinIfWhnf value ready slow -> slotRepError (grinValueRuntimeRep value) <|> exprError ready <|> exprError slow
+        GrinCase value binder alternatives ->
+          slotRepError (grinValueRuntimeRep value)
+            <|> varError binder
+            <|> firstError (\alternative -> varsError (grinAltBinders alternative) <|> exprError (grinAltRhs alternative)) alternatives
+        _ -> Nothing
+
+firstError :: (value -> Maybe LowerError) -> [value] -> Maybe LowerError
+firstError check values = case values of
+  [] -> Nothing
+  value : rest -> check value <|> firstError check rest
 
 -- | The info tables one node needs. An unsaturated constructor names the
 -- saturated table too: its own table points at it, and the runtime reads the
