@@ -1029,11 +1029,13 @@ cold waiters:
 
 ; Whether the result of a thunk is a value. The result is usually a value,
 ; and then the parent continuation takes it directly. Another object goes
-; to @aihc_lir_eval.
+; to @aihc_lir_eval. The load does not mask the header, as in
+; @aihc_lir_eval: the byte is not zero for a header with a tag bit.
 inline func @aihc_result_ready(%result: ptr) -> i1 {
 entry:
-  %header = call @aihc_info_table(%result)
-  %needs_eval = load i8 [%header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
+  %header_word = call @aihc_object_header_word(%result)
+  %raw_header = ptr.from_int %header_word
+  %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
   %ready = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_NONE
   return %ready
 }
@@ -1089,10 +1091,10 @@ entry:
   %outer = ptr.from_int %outer_word
   %blackhole_word = load i64 [%frame + 16] align 8
   %blackhole = ptr.from_int %blackhole_word
+  ; Each state of a thunk after the state Thunk has bit zero.
   %header_word = call @aihc_object_header_word(%blackhole)
-  %tag = and i64 %header_word, @AIHC_HEADER_TAG_MASK
-  %unclaimed = eq i64 %tag, 0
-  br %unclaimed, young_check, shared
+  %claimed = call @aihc_header_is_evaluating(%header_word)
+  br %claimed, shared, young_check
 
 ; The usual update: a young thunk that no pause claimed, and a result that
 ; is a value. The update and the return to the parent continuation happen
