@@ -184,6 +184,7 @@ amd64Backend =
       nbAlign = amd64Align,
       nbGlobal = amd64Global,
       nbLabel = Amd64Label,
+      nbInnerLabel = Amd64InnerLabel,
       nbBytes = amd64Bytes,
       nbWord = \width value -> amd64Bytes (littleEndian width value),
       nbQuad = amd64Quad,

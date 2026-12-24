@@ -538,6 +538,11 @@ data LowerEnv = LowerEnv
     envExportedFunctions :: !(Set FunctionName),
     envInfoSymbols :: !(Map RuntimeInfoKey Symbol),
     envInfos :: ![RuntimeInfo],
+    -- | The stub that goes directly before each function. A native backend
+    -- then lets the stub run into the function. A function with more than
+    -- one stub gets the first one here, and the info tables emit the
+    -- others.
+    envEnterStubs :: !(Map Symbol (Symbol, RuntimeEnter)),
     envStaticReferences :: !StaticReferences,
     envSrtSymbols :: !(Map FunctionName Symbol),
     envAddrLiterals :: !(Map BS.ByteString Symbol)
@@ -890,6 +895,14 @@ lowerEnvironment options gcProgram =
       envExportedFunctions = Set.fromList (grinExportedFunctions program),
       envInfoSymbols = Map.fromList [(key, infoSymbol info) | (key, info) <- constructorEntries <> functionEntries],
       envInfos = map snd (constructorEntries <> functionEntries),
+      envEnterStubs =
+        Map.fromListWith
+          (\_ first -> first)
+          [ (enterTarget enter, (enterStubSymbol (infoSymbol info), enter))
+          | (_, info) <- functionEntries,
+            Just enter <- [infoEnter info],
+            not (enterDirect enter)
+          ],
       envStaticReferences = staticReferences,
       envSrtSymbols = srtSymbols,
       envAddrLiterals = Map.fromList [(bytes, Symbol ("aihc_lir_addr_" <> T.pack (show index))) | (index, (bytes, _)) <- zip [0 :: Int ..] (buildAddrLiteralPool program)]
@@ -2060,6 +2073,13 @@ lowerFunctionGroup env root members copies = do
   before <- gets stateItemsRev
   modify' (\state -> state {stateItemsRev = []})
   lowerFunctionGroupItems env root members copies
+  items <- gets stateItemsRev
+  modify' (\state -> state {stateItemsRev = []})
+  forM_ (reverse items) $ \item -> do
+    case item of
+      ItemFunction function -> mapM_ (uncurry lowerEnterStub) (Map.lookup (functionName function) (envEnterStubs env))
+      _ -> pure ()
+    modify' (\state -> state {stateItemsRev = item : stateItemsRev state})
   modify' (\state -> state {stateItemsRev = stateItemsRev state <> before})
 
 -- | The work of 'lowerFunctionGroup' on a state that holds only the items of
@@ -2218,9 +2238,13 @@ lowerInfo info = do
 enterFunction :: Symbol -> RuntimeEnter -> LowerM Symbol
 enterFunction _ enter | enterDirect enter = pure (enterTarget enter)
 enterFunction info enter = do
-  let stub = Symbol (unSymbol info <> "_e")
-  lowerEnterStub stub enter
+  let stub = enterStubSymbol info
+  placed <- gets (Set.member stub . stateDefined)
+  unless placed (lowerEnterStub stub enter)
   pure stub
+
+enterStubSymbol :: Symbol -> Symbol
+enterStubSymbol info = Symbol (unSymbol info <> "_e")
 
 -- | The dynamic entry of one enterable object. It loads the stored fields,
 -- takes the supplied values as parameters, and tail-calls the code.
