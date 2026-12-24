@@ -1624,12 +1624,13 @@ typeShape ty =
 -- promoted constructor can differ only in their kind arguments, as
 -- @'Custom \@t s@ and @'Custom \@'Request s@. A proof that takes them as
 -- one type is ill-kinded. The arguments of another application give its
--- kinds, and it has the shape that 'typeShape' gives.
+-- kinds, and it has the shape that 'typeShape' gives. No argument gives the
+-- kind of a constructor with the arity 0, as @'[] \@x@ and @'[] \@y@.
 kindedTypeShape :: TcType -> TypeShape
 kindedTypeShape ty =
   case ty of
     TcTyConApp tyCon kindArguments arguments
-      | tyConKeepsKindArguments tyCon,
+      | tyConKeepsKindArguments tyCon || tyConArity tyCon == 0,
         not (null kindArguments) ->
           ShapeKinded (ShapeTyCon tyCon (map kindedTypeShape arguments)) (map kindedTypeShape kindArguments)
       | otherwise -> ShapeTyCon tyCon (map kindedTypeShape arguments)

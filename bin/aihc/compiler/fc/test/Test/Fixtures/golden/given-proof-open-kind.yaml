@@ -1,0 +1,27 @@
+extensions: [DataKinds, GADTs, PolyKinds, StandaloneKindSignatures, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, StandaloneKindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  type Sing :: k -> Type
+  type family Sing
+  type SList :: [a] -> Type
+  data SList l where SNil :: SList '[]
+  type STuple :: (a, b) -> Type
+  data STuple p where STuple :: Sing x -> Sing y -> STuple '(x, y)
+  type instance Sing = SList
+  type instance Sing = STuple
+  type Sym :: a -> b -> (a, b) -> Type
+  data Sym x y z
+  type Apply :: (y -> z -> Type) -> y -> z
+  type family Apply f y
+  type instance Apply (Sym x) y = '(x, y)
+  type M :: acc -> [x] -> (acc, [y])
+  type family M s l where M s '[] = '(s, '[])
+  pair :: Sing x -> Sing y -> Sing (Apply (Sym x) y)
+  pair = STuple
+  f :: Sing s -> SList l -> Sing (M s l :: (acc, [y]))
+  f s SNil = pair s SNil
+status: pass
+reason: The body gives the empty list an open kind, and the family M needs the kind of the result. A proof attempt from the match on SNil failed, but it gave the open kind the kind of the argument.

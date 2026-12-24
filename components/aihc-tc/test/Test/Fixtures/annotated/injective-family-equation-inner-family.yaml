@@ -1,0 +1,21 @@
+extensions: [TypeFamilyDependencies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilyDependencies, UndecidableInstances #-}
+  module Test where
+  data B = B
+  data M a = M a
+  data S k = S
+  type family D k = r | r -> k
+  type instance D B = B
+  type instance D (M a) = M (D a)
+  to :: D k -> S k
+  to = to
+  f :: M B -> N
+  f x = use (to x)
+  data N = N
+  use :: S k -> N
+  use _ = N
+typechecks: [true]
+status: pass
+reason: The equation for M must give the form M a to the argument of D, although the inner family hides a.

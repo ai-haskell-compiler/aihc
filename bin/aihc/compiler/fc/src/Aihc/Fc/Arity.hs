@@ -993,9 +993,9 @@ occurrenceViolations env arities candidates rejected self parameter body =
     -- An argument of a top-level function that is a partial application of
     -- a candidate is accepted when the parameter at its position is in the
     -- set for the missing arguments.
-    walkArguments aliases function arguments acc0 = List.foldl' step acc0 (zip [0 ..] (rights arguments))
+    walkArguments aliases function arguments acc0 = foldValueArguments step acc0 arguments
       where
-        step acc (index, argument) =
+        step acc index argument =
           case spine (uncast argument) of
             (ExVar name, inner)
               | Just (key, needed) <- candidate aliases name,
@@ -1051,7 +1051,7 @@ occurrenceViolations env arities candidates rejected self parameter body =
                   -- that applies the result at most once.
                   used = valueCount arguments >= needed || isResultTail position
                in Occ (addCount One count) (applied && used) asked
-        (ExVar name, arguments) -> List.foldl' (\current (index, argument) -> given name (valueCount arguments) index argument current) acc (zip [0 ..] (rights arguments))
+        (ExVar name, arguments) -> foldValueArguments (\current index argument -> given name (valueCount arguments) index argument current) acc arguments
         (function, arguments@(_ : _)) -> occurrencesAll deep targets (rights arguments) (occurrences deep targets Inner function acc)
         _ -> case expr of
           ExLet bind inner ->
@@ -1180,7 +1180,7 @@ occurrenceViolations env arities candidates rejected self parameter body =
       ExVar _ -> True
       _ -> False
     mentions binder = exprMentionsAny (Set.singleton binder)
-    valueCount arguments = length [() | Right _ <- arguments]
+    valueCount arguments = foldValueArguments (\count _ _ -> count + 1) (0 :: Int) arguments
 
 -- | The head of an application and its arguments, through casts on the
 -- function.
@@ -1193,6 +1193,18 @@ spine = go []
         ExTyApp function argument -> go (Left argument : arguments) function
         ExCast function _ | not (null arguments) -> go arguments function
         _ -> (expr, arguments)
+
+-- | Fold over the value arguments of an application, each with its
+-- position among the value arguments. The walks do this at each call, so
+-- the fold makes no list of the positions.
+foldValueArguments :: (a -> Int -> Expr -> a) -> a -> [Either Type Expr] -> a
+foldValueArguments step = go 0
+  where
+    go !_ !acc [] = acc
+    go index acc (argument : rest) =
+      case argument of
+        Left _ -> go index acc rest
+        Right value -> go (index + 1) (step acc index value) rest
 
 -- | The number of leading value lambdas of an expression, through type
 -- lambdas, and the body under them.

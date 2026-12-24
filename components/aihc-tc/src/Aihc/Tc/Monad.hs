@@ -160,6 +160,9 @@ module Aihc.Tc.Monad
     getExtendedDefaultRules,
     getUndecidableInstances,
     useFunDepFuel,
+    useInjectivityFuel,
+    injectivityFuel,
+    injectivityFuelUsed,
     resetFunDepFuel,
     lookupSolvedDict,
     lookupRecursiveGroup,
@@ -171,6 +174,10 @@ module Aihc.Tc.Monad
     lookupGivenClosure,
     lookupHeadReduction,
     recordHeadReduction,
+    withExactFamilyKinds,
+    needsExactFamilyKinds,
+    recordKindConflict,
+    observingKindConflict,
     lookupPlainSuperClasses,
     recordPlainSuperClasses,
     isLargeType,
@@ -240,6 +247,7 @@ module Aihc.Tc.Monad
     lookupConVisibleTyVars,
     addTypeFamilyInstance,
     sameTypeFamilyEquation,
+    sameTypeFamilyLeftSide,
     getTypeFamilyInstances,
     getTypeFamilyEquations,
     setTypeFamilyInstances,
@@ -261,6 +269,7 @@ module Aihc.Tc.Monad
     TcSnapshot,
     saveTcSnapshot,
     restoreTcSnapshot,
+    restoreMetaSolutions,
     currentErrorCount,
 
     -- * Speculation
@@ -821,6 +830,13 @@ data TcTables = TcTables
   { -- | The functional dependency improvements with fresh variables that
     -- the current declaration can still make. See 'useFunDepFuel'.
     tcsFunDepFuel :: !Int,
+    -- | The meta variables that an injectivity improvement made in the
+    -- current declaration, each with the first meta variable of its chain.
+    -- See 'useInjectivityFuel'.
+    tcsInjectivityOrigins :: !(IntMap Int),
+    -- | The injectivity improvements with fresh variables of each chain in
+    -- 'tcsInjectivityOrigins', by its first meta variable.
+    tcsInjectivityUses :: !(IntMap Int),
     -- | The wanteds of the current declaration whose reduction reached the
     -- depth limit of the dictionary solver, by predicate. A failed instance
     -- candidate restores the state, but keeps this field. A wanted that the
@@ -851,6 +867,12 @@ data TcTables = TcTables
     -- application keeps them: @TypeError \@Constraint msg@ and
     -- @TypeError \@Type msg@ are two types. See 'lookupHeadReduction'.
     tcsHeadReductions :: !(Map (Exact TcType) TcType),
+    -- | Whether a family equation matches only when the kind arguments of
+    -- the application and of its arguments agree. See 'withExactFamilyKinds'.
+    tcsExactFamilyKinds :: !Bool,
+    -- | Whether a family reduction found kind arguments that do not agree.
+    -- See 'observingKindConflict'.
+    tcsKindConflict :: !Bool,
     -- | The classes of the current declaration whose superclasses are all
     -- plain, at each depth. See 'lookupPlainSuperClasses'.
     tcsPlainSuperClasses :: !(Map TyCon Bool),
@@ -1008,12 +1030,16 @@ initTcState =
       tcsTables =
         TcTables
           { tcsFunDepFuel = funDepFuel,
+            tcsInjectivityOrigins = IntMap.empty,
+            tcsInjectivityUses = IntMap.empty,
             tcsReductionOverflow = [],
             tcsSolvedDicts = Map.empty,
             tcsRecursiveGroup = Nothing,
             tcsGivenReductions = MonoidMap.empty,
             tcsGivenClosures = Map.empty,
             tcsHeadReductions = Map.empty,
+            tcsExactFamilyKinds = False,
+            tcsKindConflict = False,
             tcsPlainSuperClasses = Map.empty,
             tcsSettledTypes = Map.empty,
             tcsKindArgumentsRecords = Map.empty,
@@ -1232,6 +1258,50 @@ useFunDepFuel = do
       modifyTables (\s -> s {tcsFunDepFuel = fuel - 1})
       pure True
 
+-- | The injectivity improvements with fresh variables that one chain can
+-- make. With @type instance D (M a) = M (D a)@, the wanted @D t0 ~ M t0@
+-- gives @t0 := M t1@ and then the wanted @D t1 ~ M t1@. This does not end.
+-- When the fuel of the chain is used, the improvement stops, and the wanted
+-- stays unsolved with a diagnostic.
+--
+-- The chain of @t0@ has each variable that comes from @t0@. The limit is
+-- not for the declaration, because a large declaration can have many
+-- chains that end. The limit is not for the depth, because one step can
+-- make two variables, as in @D t0 ~ P t0 t0@.
+--
+-- The types in such a chain can become very large. For a step that makes
+-- three variables, a fuel of 30 needs approximately 20 seconds.
+injectivityFuel :: Int
+injectivityFuel = 15
+
+-- | Use one unit of the fuel of an injectivity improvement that gave a new
+-- form to an argument with the given meta variables. The other meta
+-- variables are the fresh ones of the improvement.
+useInjectivityFuel :: [Unique] -> [Unique] -> TcM ()
+useInjectivityFuel argumentMetas fresh = do
+  origins <- getsTables tcsInjectivityOrigins
+  uses <- getsTables tcsInjectivityUses
+  let chains = [IntMap.findWithDefault key key origins | Unique key <- argumentMetas]
+      used = maximum (0 : [IntMap.findWithDefault 0 chain uses | chain <- chains])
+  -- The kind arguments of a type come first, and many arguments can share
+  -- one. Thus the last chain gets the use.
+  case reverse [chain | chain <- chains, IntMap.findWithDefault 0 chain uses == used] of
+    chain : _ ->
+      modifyTables $ \s ->
+        s
+          { tcsInjectivityOrigins = foldr (\(Unique key) -> IntMap.insert key chain) (tcsInjectivityOrigins s) fresh,
+            tcsInjectivityUses = IntMap.insert chain (used + 1) (tcsInjectivityUses s)
+          }
+    [] -> pure ()
+
+-- | Whether one of the meta variables is in a chain that has no fuel.
+injectivityFuelUsed :: [Unique] -> TcM Bool
+injectivityFuelUsed metas = do
+  origins <- getsTables tcsInjectivityOrigins
+  uses <- getsTables tcsInjectivityUses
+  let chainUses key = IntMap.findWithDefault 0 (IntMap.findWithDefault key key origins) uses
+  pure (any (\(Unique key) -> chainUses key >= injectivityFuel) metas)
+
 -- | Record that the reduction of a wanted reached the depth limit of the
 -- dictionary solver.
 recordReductionOverflow :: Pred -> TcM ()
@@ -1256,7 +1326,7 @@ reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOve
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1277,6 +1347,43 @@ lookupHeadReduction ty = getsTables (Map.lookup (Exact ty) . tcsHeadReductions)
 recordHeadReduction :: TcType -> TcType -> TcM ()
 recordHeadReduction ty reduced =
   modifyTables (\s -> s {tcsHeadReductions = Map.insert (Exact ty) reduced (tcsHeadReductions s)})
+
+-- | Select how a family equation matches in the action.
+--
+-- The kind arguments of an application and those of its arguments can give
+-- two kinds for one kind variable of an equation. In @App \@(Type -> Type)
+-- f ('LoTA \@Type \@k t ts)@, the first gives @k1 := Type@ and the second
+-- gives @k1 := k@. A GADT match can prove @k ~ Type@, but the reduction
+-- has no evidence for it, and the axiom of System FC does not match. With
+-- exact kinds, such an equation does not match.
+withExactFamilyKinds :: Bool -> TcM a -> TcM a
+withExactFamilyKinds exact action = do
+  outer <- getsTables tcsExactFamilyKinds
+  modifyTables (\s -> s {tcsExactFamilyKinds = exact})
+  result <- action
+  modifyTables (\s -> s {tcsExactFamilyKinds = outer})
+  pure result
+
+-- | Whether 'withExactFamilyKinds' asks for exact kinds.
+needsExactFamilyKinds :: TcM Bool
+needsExactFamilyKinds = getsTables tcsExactFamilyKinds
+
+-- | Record a family reduction whose kind arguments do not agree.
+recordKindConflict :: TcM ()
+recordKindConflict = modifyTables (\s -> s {tcsKindConflict = True})
+
+-- | The result of the action, and whether a family reduction in it found
+-- kind arguments that do not agree. A result without such a conflict does
+-- not depend on 'withExactFamilyKinds'. Thus only such a result goes into
+-- the tables of reductions.
+observingKindConflict :: TcM a -> TcM (a, Bool)
+observingKindConflict action = do
+  outer <- getsTables tcsKindConflict
+  modifyTables (\s -> s {tcsKindConflict = False})
+  result <- action
+  conflict <- getsTables tcsKindConflict
+  modifyTables (\s -> s {tcsKindConflict = outer || conflict})
+  pure (result, conflict)
 
 -- | Whether the superclasses of the class are all plain, when an earlier
 -- solve in the current declaration found it. The congruence solver asks
@@ -2215,15 +2322,36 @@ addTypeFamilyInstance instanceInfo = do
 -- occurrence of the variable has the zonked kind, so the comparison of the
 -- two sides also compares the kinds, and the binder kinds are not compared.
 sameTypeFamilyEquation :: TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
-sameTypeFamilyEquation left right =
+sameTypeFamilyEquation = sameEquationParts (\info -> [tfiiLeft info, tfiiRight info])
+
+-- | Whether the left sides of two equations are the same up to the names of
+-- their variables.
+sameTypeFamilyLeftSide :: TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
+sameTypeFamilyLeftSide = sameEquationParts (\info -> [tfiiLeft info])
+
+-- | The kind arguments of the left sides are also compared. The instances of
+-- @class PEq a where type (x :: a) == (y :: a) :: Bool@ at two types can both
+-- have @type x == y = DefaultEq x y@. Only the kind argument @a@ of @==@ is
+-- different. A kind argument that is still open agrees with each kind.
+sameEquationParts :: (TypeFamilyInstanceInfo -> [TcType]) -> TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
+sameEquationParts parts left right =
   tfiiClosed left == tfiiClosed right
-    && equivalentTypeSchemes (equationScheme left) (equationScheme right)
+    && equivalentTypeSchemes (equationScheme (map fst closedKinds) left) (equationScheme (map snd closedKinds) right)
   where
-    equationScheme info =
+    closedKinds =
+      [ (leftKind, rightKind)
+      | (leftKind, rightKind) <- pairedKindArguments (headKinds left) (headKinds right),
+        not (typeMentionsMeta leftKind || typeMentionsMeta rightKind)
+      ]
+    headKinds info =
+      case tfiiLeft info of
+        TcTyConApp _ kindArguments _ -> kindArguments
+        _ -> []
+    equationScheme kindArguments info =
       specifiedScheme
         [mkTyVarId (tvName tyVar) (tvUnique tyVar) TcArrowTy | tyVar <- tfiiTyVars info]
         []
-        (TcFunTy (tfiiLeft info) (tfiiRight info))
+        (foldr1 TcFunTy (kindArguments <> parts info))
 
 insertTypeFamilyInstance :: TcAxiomKey -> TypeFamilyInstanceInfo -> TcM ()
 insertTypeFamilyInstance key instanceInfo =
@@ -2577,6 +2705,18 @@ saveTcSnapshot = getsTcState TcSnapshot
 restoreTcSnapshot :: TcSnapshot -> TcM ()
 restoreTcSnapshot (TcSnapshot saved) =
   modifyTcState $ \current -> saved {tcsNextUnique = tcsNextUnique current}
+
+-- | Remove the solutions that the meta-variables got after the save. The
+-- tables of the solver stay, thus the checker does not do that work again.
+restoreMetaSolutions :: TcSnapshot -> TcM ()
+restoreMetaSolutions (TcSnapshot saved) =
+  modifyTcState $ \current ->
+    current
+      { tcsMetaSolutions = tcsMetaSolutions saved,
+        tcsLowestSolvedMeta = tcsLowestSolvedMeta saved,
+        tcsMetaLevels = IntMap.union (tcsMetaLevels saved) (tcsMetaLevels current),
+        tcsEscapedSkolems = tcsEscapedSkolems saved
+      }
 
 currentErrorCount :: TcM Int
 currentErrorCount =

@@ -8,7 +8,7 @@ import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
-import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
+import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, openRemote, serveStream, signV4, streamRemote)
 import Aihc.Cli.Coverage (ModuleCoverage (coverageName), findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
@@ -17,6 +17,7 @@ import Aihc.Cli.TaskGraph (Task (..), TaskId (..), TaskKind (..), addTasks, noTa
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
 import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
+import Aihc.Cli.PlayBundleStore (StoreBundleInfo, storeBundle)
 import Aihc.Cli.Progress (quietProgress, withProgress)
 import Aihc.Cli.Warning (WarningOptions (..), WarningSetting (..))
 import Aihc.Cli.Repl (ReplStreams (..), replSession)
@@ -42,7 +43,7 @@ import Aihc.Tc (TyConInfo (..), tcInterfaceTyCons, tyConName)
 import Aihc.Testing.EvalFixture (packageSourceRoot, posixWidthModuleDirectory)
 import Aihc.Th.Convert (expressionFromTree)
 import Aihc.Th.Request (Request (..), requestFromTree)
-import Aihc.Th.Wire (decodeTree)
+import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
 import Aihc.Yaml (decodeYamlFile)
 import Aihc.Wasm.Engine (Engine, engineGuestPath, linkSharedModule, loadSharedModule, runClosure, startGuest, withEngine)
 import Control.Concurrent (newEmptyMVar, putMVar, takeMVar, threadDelay)
@@ -172,7 +173,9 @@ tests =
                        testCase "makes the archive again after a build that failed" (test_buildArchiveAfterFailure coreStore),
                        testCase "gives the same object in each build root" (test_buildRootObjects optimizedStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
+                       testCase "names the format of a store that a different aihc wrote" test_foreignStoreFormat,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
+                       testCase "hides the credentials of a remote store URL" test_buildCacheUrlCredentials,
                        testCase "gives one toolchain identity to the same C compiler at two paths" test_toolchainIdentityPaths,
                        testCase "gives a new toolchain identity when a C compiler at the same path adds a macro" test_toolchainIdentityMacro,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
@@ -261,6 +264,7 @@ tests =
                            testCase "converts the result of a Template Haskell computation in an engine image" (test_engineSplice engineStore),
                            testCase "runs the splices and quotes of a program" (test_buildSplices templateHaskellStore engineStore),
                            testCase "runs the splices of a test suite" (test_testSuiteSplices templateHaskellStore engineStore),
+                           testCase "reports the error of a module below a splice" (test_buildSpliceAboveError templateHaskellStore engineStore),
                            testCase "evaluates the inputs of a session in one instance" (test_replWasmSession engineStore)
                          ],
                        testCase "gives the same store in each place" (test_installReproducibleStore coreStore),
@@ -889,7 +893,12 @@ test_engineSplice getStore =
   withEngineFixture getStore ["aihc-template-haskell"] "splices" $ \engine -> do
     let spliceWithRequests name = do
           requests <- newIORef []
-          let answer bytes = BS.empty <$ modifyIORef' requests ((decodeTree bytes >>= requestFromTree) :)
+          let position = TreeNode "(,)" [TreeInteger 1, TreeInteger 1]
+              location = TreeNode "Loc" [TreeString "Splices.hs", TreeString "engine-splices", TreeString "Splices", position, position]
+              answer bytes = do
+                let request = decodeTree bytes >>= requestFromTree
+                modifyIORef' requests (request :)
+                pure (if request == Right RequestLocation then encodeTree location else BS.empty)
           messages <- runClosure engine answer "engine-splices-0.1.0.0" "Splices" name
           made <- reverse <$> readIORef requests
           case messages of
@@ -908,9 +917,10 @@ test_engineSplice getStore =
       text
     -- The splice reports a warning, and the compiler gets the report as a
     -- request. The binder and the use of the new name are the same name,
-    -- and the text of the name has the mark of a unique name.
+    -- and the text of the name has the mark of a unique name. The first new
+    -- name of a module needs the location of the splice.
     (uniqueRequests, unique) <- spliceWithRequests "unique"
-    assertEqual "the request of a report" [Right (RequestReport False "a warning")] uniqueRequests
+    assertEqual "the requests of a report and a new name" [Right (RequestReport False "a warning"), Right RequestLocation] uniqueRequests
     case unique of
       Right (Syntax.ELambdaPats [Syntax.PVar binder] (Syntax.EVar use)) -> do
         assertEqual "the binder and the use" (Syntax.unqualifiedNameText binder) (Syntax.nameText use)
@@ -970,8 +980,37 @@ test_buildSplices getStore getEngineStore = do
           withSandboxedSplices
       (status, out, err) <- readProcessWithExitCode output [] ""
       assertEqual "exit status" ExitSuccess status
-      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (414,12) (414,177)\nMain (417,28) (417,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nsignature fixity signature right signature kept\ngo 2 quotedEmpty 2 quotedSize 2 stacked 2\nmethods quotedJoin quotedJoin\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\n[[True,True,True],[True,True,True]]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n(Groups.Made,Groups.Made)\n[\"Bool\"]\n[\"Bool\"]\n(True,True,True,True)\nkind QuotedKinded data\nrecord Just\nProxy\nkind signature Box data unpack Box role Box family Pick synonym Pair pattern signature Boxed pattern Boxed negated negate halves 1 % 2 view rec\n([\"Data.Kind\",\"Helper\",\"Language.Haskell.TH\",\"Language.Haskell.TH.Syntax\",\"Prelude\"],True)\n42\n" out
+      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (414,12) (414,177)\nMain (417,28) (417,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nTrue\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nsignature fixity signature right signature kept\ngo 2 quotedEmpty 2 quotedSize 2 stacked 2\nmethods quotedJoin quotedJoin\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\n[[True,True,True],[True,True,True]]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n(Groups.Made,Groups.Made)\n1\n6\nTrue\n7\n8\nTrue\n[\"Bool\"]\n[\"Bool\"]\n(True,True,True,True)\nkind QuotedKinded data\nrecord Just\nProxy\nkind signature Box data unpack Box role Box family Pick synonym Pair pattern signature Boxed pattern Boxed negated negate halves 1 % 2 view rec\n([\"Data.Kind\",\"Helper\",\"Language.Haskell.TH\",\"Language.Haskell.TH.Syntax\",\"Prelude\"],True)\n42\n" out
       assertEqual "stderr" "" err
+
+-- | A splice above a module with an error does not run. Before, the splice
+-- did not get the facts of that module, and the build reported only the
+-- failure of the splice. The package singletons-base showed this.
+test_buildSpliceAboveError :: IO SeedStore -> IO (Maybe SeedStore) -> Assertion
+test_buildSpliceAboveError getStore getEngineStore = do
+  available <- getEngineStore
+  forM_ available $ \engineStore ->
+    withBuildModuleSandbox getStore "aihc-splice-above-error" $ \sandbox _fixtureRoot storeRoot options -> do
+      copyWritable (seedStoreRoot engineStore) storeRoot
+      fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-above-error"
+      result <-
+        try . void $
+          buildWithConfig
+            (quietProgress SystemIO.stdout)
+            options
+              { buildInput = fixtureRoot </> "Main.hs",
+                buildSourceDirectories = [fixtureRoot],
+                buildPackageConstraints = buildPackageConstraints options <> ["template-haskell"],
+                buildOutput = Just (sandboxRoot sandbox </> "program")
+              }
+            withSandboxedSplices
+      case result of
+        Right () -> assertFailure "the build must fail"
+        Left failure -> do
+          let message = ioeGetErrorString failure
+          assertBool ("names the unbound type: " <> message) ("unbound type name ‘Missing’" `isInfixOf` message)
+          assertBool ("reports no name from the splice: " <> message) (not ("middle" `isInfixOf` message))
+          assertBool ("does not run the splice: " <> message) (not ("Template Haskell failed" `isInfixOf` message))
 
 -- | The test command runs the splices of the packages of a test suite, as
 -- build does. Before, it compiled them with no splice runner, and a test
@@ -2568,6 +2607,21 @@ test_buildRootObjects getStore =
     after <- mainObject "z-build"
     assertBool "the objects of the two build roots are the same" (before == after)
 
+-- | A bundle takes the entries of a store by their names, so it can find an
+-- entry of a different aihc. Defect: the bundle can report only that the
+-- store has no entry, or a decoder error of a file in the entry.
+test_foreignStoreFormat :: Assertion
+test_foreignStoreFormat =
+  withSystemTempDirectory "aihc-foreign-store" $ \store -> do
+    let entry = store </> "aihc-base-1-0123456789abcdef"
+    createDirectoryIfMissing True entry
+    -- An array of two elements that starts with a text of 16 bytes.
+    BS.writeFile (packageManifestPath entry) (BS.pack [0x82, 0x70] <> "aihc-artifacts-0" <> BS.pack [0])
+    result <- try (storeBundle store) :: IO (Either IOException (StoreBundleInfo, BL.ByteString))
+    case result of
+      Right _ -> assertFailure "the bundle took an entry of a different aihc"
+      Left err -> assertBool (ioeGetErrorString err) ("a different aihc wrote this entry, with the format aihc-artifacts-0" `isInfixOf` ioeGetErrorString err)
+
 -- | A client and a server of the stream protocol of @ssh://@ caches. The
 -- server keeps what the client puts, gives it back, and answers with no
 -- value for a key or a digest that it does not have.
@@ -2666,6 +2720,29 @@ test_buildCacheSignature = do
     "authorization"
     (Just "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
     (lookup "Authorization" headers)
+
+-- | The warnings of the build cache show the description of the remote
+-- store. A log keeps them, so the description must not have a password or
+-- a token of the URL. No request is made, and @ssh@ does not start.
+test_buildCacheUrlCredentials :: Assertion
+test_buildCacheUrlCredentials = do
+  forM_
+    [ ("https://user:secret@cache.example.com:8080/team", "https://***@cache.example.com:8080/team"),
+      ("https://user:se/cr@et@cache.example.com/team", "https://***@cache.example.com/team"),
+      ("https://user:se?cret@cache.example.com/team", "https://***"),
+      ("https://user:se#cret@cache.example.com/team", "https://***"),
+      ("https://cache.example.com/team?mail=a@secret", "https://***"),
+      ("http://cache.example.com/team?token=secret", "http://cache.example.com/team"),
+      ("http://cache.example.com/team", "http://cache.example.com/team")
+    ]
+    $ \(url, expected) -> do
+      remote <- openRemote Nothing url
+      assertEqual url expected (remoteDescription remote)
+  opened <- try (void (openRemote Nothing "ssh://user:secret@cache.example.com/team")) :: IO (Either IOException ())
+  assertEqual
+    "a password in an ssh URL"
+    (Left "user error (the port is not a number in ssh://***@cache.example.com/team. An ssh:// URL cannot have a password)")
+    (either (Left . show) Right opened)
 
 -- | A test suite can name an executable of its own package in
 -- @build-tool-depends@. The build makes the executable first, and the test

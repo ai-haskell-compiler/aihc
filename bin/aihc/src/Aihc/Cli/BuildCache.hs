@@ -63,6 +63,7 @@ import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Cli.BuildStamp (StampRoots, rememberFileDigest)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), compressBlob, decompressBlob, openRemote)
 import Aihc.Cli.WorkerSlots (WorkerSlots, withoutWorkerSlot)
+import Aihc.Hackage.Url (hideUrlCredentials)
 import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (mapConcurrently, mapConcurrently_)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
@@ -186,7 +187,7 @@ readCacheSettings storeRoot = do
     if exists
       then do
         contents <- TIO.readFile configPath
-        either (\message -> ioError (userError (configPath <> ": " <> message))) pure (parseToml configPath contents)
+        either (\message -> ioError (userError (configPath <> ": " <> hideSourceLines message))) pure (parseToml configPath contents)
       else pure Map.empty
   let local = case Map.lookup "local" table of
         Just (Table values) -> values
@@ -257,6 +258,11 @@ readCacheSettings storeRoot = do
       }
   where
     configError path message = ioError (userError (path <> ": " <> message))
+    -- A syntax error shows the source line after its number and a bar. The
+    -- line can have the URL of the remote store with a password. The
+    -- message also has the line number and the column, so they are enough.
+    hideSourceLines = unlines . filter (not . isSourceLine) . lines
+    isSourceLine line = take 1 (dropWhile (`elem` (' ' : ['0' .. '9'])) line) == "|"
     expandHome ('~' : '/' : rest) = do
       home <- fromMaybe "" <$> lookupEnv "HOME"
       pure (home </> rest)
@@ -488,7 +494,7 @@ withRemote cache action = do
       case opened of
         Right remote -> pure (RemoteOpen remote, RemoteOpen remote)
         Left (failure :: SomeException) -> do
-          warnRemote url failure
+          warnRemote (hideUrlCredentials url) failure
           pure (RemoteFailed, RemoteFailed)
     other -> pure (other, other)
   case state of
@@ -506,9 +512,11 @@ withRemote cache action = do
           pure Nothing
     _ -> pure Nothing
 
+-- | Show the warning for a remote store that failed. The description must
+-- not have a credential.
 warnRemote :: String -> SomeException -> IO ()
-warnRemote url failure =
-  hPutStrLn stderr ("warning: the remote build cache " <> url <> " failed, and this build does not use it again: " <> take 300 (unwords (words (displayException failure))))
+warnRemote description failure =
+  hPutStrLn stderr ("warning: the remote build cache " <> description <> " failed, and this build does not use it again: " <> take 300 (unwords (words (displayException failure))))
 
 -- | Put the artifacts of an entry in the build directory of a package and
 -- write its stamp. The result is false when a blob is not there. Then the

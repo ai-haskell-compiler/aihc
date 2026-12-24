@@ -80,6 +80,13 @@
       sha256 = entry.cabal-sha256 or (throw "aihc-lock: ${release entry} has no cabal-sha256 key; plan the lock again");
     };
 
+  # The name of a package in the file name of a cabal file in the aihc
+  # cache. It stays distinct when the file system ignores case. An uppercase
+  # letter is an underscore and the lowercase letter, and an underscore is
+  # two underscores. See caseDistinctComponent in Aihc.Hackage.Query.
+  caseDistinctComponent =
+    builtins.replaceStrings (["_"] ++ lib.upperChars) (["__"] ++ map (letter: "_" + letter) lib.lowerChars);
+
   # Shell commands that put the Hackage entries into the aihc cache at
   # "$XDG_CACHE_HOME/aihc". A locked plan reads only these files. The plan
   # writes generated files into the source of each package, also of a
@@ -90,7 +97,7 @@
     mkdir -p "$XDG_CACHE_HOME/aihc/hackage" "$XDG_CACHE_HOME/aihc/hackage-query/cabal"
     ${lib.concatMapStrings (entry: ''
         cp -R --no-preserve=mode ${hackageSource entry} "$XDG_CACHE_HOME/aihc/hackage/${release entry}"
-        ln -s ${hackageCabalFile entry} "$XDG_CACHE_HOME/aihc/hackage-query/cabal/${release entry}-r${toString entry.revision}.cabal"
+        ln -s ${hackageCabalFile entry} "$XDG_CACHE_HOME/aihc/hackage-query/cabal/${caseDistinctComponent entry.name}-${entry.version}-r${toString entry.revision}.cabal"
       '')
       hackage}
   '';
