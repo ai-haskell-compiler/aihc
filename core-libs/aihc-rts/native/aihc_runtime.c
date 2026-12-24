@@ -4478,15 +4478,19 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
       continue;
     }
     AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
-    AihcSlot header = aihc_thunk_settled_header(thunk);
     if (aihc_value_info_table(thunk)->object_kind == AIHC_OBJECT_INDIRECTION) {
       /* Another evaluation finished the thunk, and a collection made it an
          indirection. Field zero is the value. */
       lowest = frame;
-    } else if ((header & AIHC_HEADER_TAG_MASK) == 0) {
-      aihc_write_barrier(capability, thunk);
-      aihc_thunk_claim(thunk, current);
     } else {
+      if ((aihc_thunk_settled_header(thunk) & AIHC_HEADER_TAG_MASK) == 0) {
+        aihc_write_barrier(capability, thunk);
+        aihc_thunk_claim(thunk, current);
+        /* An update takes no lock for a thunk that no thread claimed. It
+           can thus finish the thunk before this claim, which then does
+           nothing. */
+        (void)aihc_thunk_settled_header(thunk);
+      }
       AihcBlackholeQueue *queue = NULL;
       if (aihc_thunk_owner(thunk, &queue) != current) {
         lowest = frame;
