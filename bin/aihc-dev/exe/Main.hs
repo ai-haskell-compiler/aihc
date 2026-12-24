@@ -257,6 +257,7 @@ frontendParser =
               <> help "Target whose headers the preprocessor sees: apple-arm64, linux-amd64, llvm, or wasm32-wasip3 (default: the host)"
           )
       )
+    <*> pure (\_ _ -> pure ())
 
 runCommand :: Command -> IO ()
 runCommand (Fuzz fuzzCommand) =
