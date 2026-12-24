@@ -85,15 +85,15 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import GHC.Conc (getNumCapabilities)
+import GHC.Clock (getMonotonicTime)
+import GHC.Conc (getNumCapabilities, threadDelay)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile, renameDirectory)
 import System.Environment (setEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (dropExtension, replaceExtension, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (IOMode (WriteMode), hFlush, stdout, withFile)
 import System.Posix.Signals (sigKILL, signalProcessGroup)
-import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid, proc, readProcessWithExitCode, waitForProcess)
-import System.Timeout (timeout)
+import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid, getProcessExitCode, proc, readProcessWithExitCode, waitForProcess)
 
 data PrepareOptions = PrepareOptions
   { prepareTarget :: !NativeTarget,
@@ -532,7 +532,15 @@ flattenPackage options hidden paths constraints identity = do
                   create_group = True
                 }
           group <- getPid process
-          finished <- timeout (prepareFlattenSeconds options * 1000000) (waitForProcess process)
+          -- A wait for the process stops all threads, thus this is a poll.
+          started <- getMonotonicTime
+          let poll = do
+                exit <- getProcessExitCode process
+                now <- getMonotonicTime
+                if isJust exit || now - started > fromIntegral (prepareFlattenSeconds options)
+                  then pure exit
+                  else threadDelay 100000 >> poll
+          finished <- poll
           when (isNothing finished) $ do
             forM_ group (signalProcessGroup sigKILL)
             void (waitForProcess process)
