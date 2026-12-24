@@ -4,6 +4,7 @@
 -- and WebAssembly.
 module Aihc.Cli.Backend
   ( BackendOutput (..),
+    ModuleParts (..),
     compileLirWith,
     compileLirTo,
     compileLirObject,
@@ -28,7 +29,7 @@ import Aihc.Lir.Pretty (renderModule)
 import Aihc.Lir.Syntax (Item (..), Module (..))
 import Aihc.Llvm.Lir qualified as Llvm
 import Aihc.Native (NativeTarget (..), backendCompiler, llvmLtoArguments, optimizationArgument, runtimeOptimizationLevel)
-import Aihc.Native.Emit (ModuleParts, NativeSteps)
+import Aihc.Native.Emit (ModuleParts (..), NativeSteps)
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Monad (unless, when)
 import Data.ByteString.Lazy qualified as BL

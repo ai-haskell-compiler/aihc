@@ -379,9 +379,10 @@ lowerPartitionable settings =
 -- name.
 --
 -- A part names a function, a table, a helper, or a static object of another
--- part by its symbol. Two parts can make their own pointer bitmaps with the
--- same name. Thus the consumer must keep the private symbols of each part
--- apart, and must let a part name a private symbol of another part. See
+-- part by its symbol. Two parts can make their own pointer bitmaps and
+-- replay info tables with the same names. Thus the consumer must keep the
+-- private symbols of each part apart, and must let a part name a private
+-- symbol of another part. See
 -- 'Aihc.Native.Object.mergeImages'.
 lowerModulePartsTo :: (Monad m) => Int -> LowerTarget -> ModuleSettings -> GcGrinProgram -> Maybe ([(Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses)], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
 lowerModulePartsTo leastSize target settings gcProgram
@@ -1299,8 +1300,7 @@ sharedHelperSignature helper =
 -- | The helpers that push a frame or replay a function with a usual number
 -- of words. The runtime unit has the only copy of each of them, and
 -- 'runtimeLirUnit' makes the code. Each word has the type 'Ptr'. A helper of
--- another shape stays in the module that uses it, one copy in each part. A
--- target with 64-bit pointers needs the local copies only above the limit,
+-- another shape stays in the module that uses it. A target with 64-bit pointers needs the local copies only above the limit,
 -- because 'helperShape' gives each word the type 'Ptr' there.
 runtimeShapeHelpers :: Set Helper
 runtimeShapeHelpers =

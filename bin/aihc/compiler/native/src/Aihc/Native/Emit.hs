@@ -244,8 +244,8 @@ data ModuleParts = ModuleParts
 largeModuleParts :: Int -> (IO () -> IO ()) -> ModuleParts
 largeModuleParts = ModuleParts Lower.partitionedModuleSize
 
--- | 'writeGrinObjectWith' for a large module, on the given
--- threads. The lowering divides the module into parts (see
+-- | 'writeGrinObjectWith' for a large module, on more than one thread. The
+-- lowering divides the module into parts (see
 -- 'Lower.lowerModulePartsTo'). Each part goes to its own object in memory,
 -- on the next free thread. Then the images of the parts join into one
 -- object, in the order of the parts (see 'mergeImages'). Only the module

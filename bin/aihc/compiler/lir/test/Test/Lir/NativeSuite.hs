@@ -13,7 +13,7 @@ module Test.Lir.NativeSuite
   )
 where
 
-import Aihc.Cli.Backend (BackendOutput (..), compileGrinTo, compileGrinToFor, compileLirTo, lowerTargetFor)
+import Aihc.Cli.Backend (BackendOutput (..), ModuleParts (..), compileGrinTo, compileGrinToFor, compileLirTo, lowerTargetFor)
 import Aihc.Grin hiding (renderParseError)
 import Aihc.Grin qualified as Grin
 import Aihc.Lir
@@ -23,7 +23,6 @@ import Aihc.Lir.Interpret (Value (..), renderValues)
 import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule, runtimeLirUnit)
 import Aihc.Llvm.Lir (CodeGoal (..))
 import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
-import Aihc.Native.Emit (ModuleParts (..))
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
 import Aihc.Resolve (PackageId (..))
 import Aihc.Testing.ExceptionProgram (synchronousExceptionProgram)
@@ -480,8 +479,9 @@ programTest backend expected program = do
 -- | The object writer of a native target writes the module in parts, and
 -- joins them into one object. A part names the functions, the info tables,
 -- the static objects, and the helpers of the other parts. The least size of
--- zero gives parts to this small program. The object must be the same with one thread and
--- with four threads, and the program must link and give the correct output.
+-- zero gives parts to this small program. The object must be the same with
+-- one thread and with four threads, and the program must link and give the
+-- correct output.
 partsProgramTest :: NativeBackend -> String -> GrinProgram -> IO ()
 partsProgramTest backend expected program =
   when (backendTarget backend `elem` [AppleArm64, LinuxAmd64]) $ do
