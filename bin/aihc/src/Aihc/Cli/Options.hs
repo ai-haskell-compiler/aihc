@@ -7,6 +7,7 @@ module Aihc.Cli.Options
     CoverageAction (..),
     CoverageOptions (..),
     FlattenOptions (..),
+    FuzzOptions (..),
     InstallOptions (..),
     LinkExeOptions (..),
     PlanCommandOptions (..),
@@ -23,10 +24,7 @@ module Aihc.Cli.Options
     parseCommandIO,
     parseCommandPure,
     parserInfo,
-    buildOptionsParser,
-    hsc2hsOption,
-    spliceOptionsParser,
-    warningOptionsParser,
+    fuzzOptionsParser,
   )
 where
 
@@ -39,6 +37,7 @@ import Aihc.PackagePlan (CoreLibsMode (..), parseCoreLibsMode, renderCoreLibsMod
 import Aihc.PackagePlan.Project (ProjectSelection (..))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Word (Word64)
 import Options.Applicative qualified as OA
 
 data Command
@@ -46,6 +45,7 @@ data Command
   | CmdCache !CacheOptions
   | CmdCoverage !CoverageOptions
   | CmdFlatten !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !FlattenOptions
+  | CmdFuzz !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !FuzzOptions
   | CmdInstall !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !InstallOptions
   | CmdLinkExe !LinkExeOptions
   | CmdPlan !PlanCommandOptions
@@ -108,6 +108,25 @@ data RunOptions = RunOptions
     runBuildOptions :: !BuildOptions,
     -- | The arguments of the executable. Put them after @--@.
     runArguments :: ![String]
+  }
+  deriving (Eq, Show)
+
+-- | Build one executable with edge counters, and then fuzz it.
+data FuzzOptions = FuzzOptions
+  { fuzzBuildOptions :: !BuildOptions,
+    -- | The directory of the corpus and of the failures. The default is
+    -- @.aihc-fuzz/NAME@ in the working directory.
+    fuzzDirectory :: !(Maybe FilePath),
+    fuzzSeedInputs :: ![FilePath],
+    fuzzDictionaries :: ![FilePath],
+    fuzzRandomSeed :: !(Maybe Word64),
+    fuzzJobs :: !(Maybe Int),
+    fuzzRuns :: !(Maybe Int),
+    fuzzMaxTime :: !(Maybe Int),
+    fuzzTimeout :: !Int,
+    fuzzMemory :: !Int,
+    fuzzMaxLength :: !Int,
+    fuzzCull :: !Bool
   }
   deriving (Eq, Show)
 
@@ -404,11 +423,8 @@ data InstallOptions = InstallOptions
   }
   deriving (Eq, Show)
 
--- | Parse the command line. The first parser gives the commands that only
--- some executables have. The function makes the same type from the other
--- commands.
-parseCommandIO :: OA.Parser a -> (Command -> a) -> IO a
-parseCommandIO extra run = OA.execParser (parserInfoWith ((run <$> commandParser) OA.<|> extra) run)
+parseCommandIO :: IO Command
+parseCommandIO = OA.execParser parserInfo
 
 parseCommandPure :: [String] -> Either String Command
 parseCommandPure args =
@@ -420,12 +436,9 @@ parseCommandPure args =
     OA.CompletionInvoked _ -> Left "completion invoked"
 
 parserInfo :: OA.ParserInfo Command
-parserInfo = parserInfoWith commandParser id
-
-parserInfoWith :: OA.Parser a -> (Command -> a) -> OA.ParserInfo a
-parserInfoWith commands run =
+parserInfo =
   OA.info
-    ((commands OA.<|> (run <$> versionCommand)) OA.<**> OA.helper)
+    ((commandParser OA.<|> versionCommand) OA.<**> OA.helper)
     ( OA.fullDesc
         <> OA.header "aihc - command-line interface for the aihc compiler"
     )
@@ -465,6 +478,12 @@ commandParser =
           ( OA.info
               (CmdFlatten <$> spliceOptionsParser <*> warningOptionsParser <*> hsc2hsOption <*> flattenOptionsParser OA.<**> OA.helper)
               (OA.progDesc "Write the library of a Cabal package as plain Haskell, after its preprocessors and its Template Haskell splices. The result is correct only for the target, the dependency versions, and the flags of the build")
+          )
+        <> OA.command
+          "fuzz"
+          ( OA.info
+              (CmdFuzz <$> spliceOptionsParser <*> warningOptionsParser <*> hsc2hsOption <*> fuzzOptionsParser OA.<**> OA.helper)
+              (OA.progDesc "Build one Haskell executable that reads its standard input, and find inputs that make it fail. The coverage of each input guides the search")
           )
         <> OA.command
           "install"
@@ -672,6 +691,28 @@ runOptionsParser =
               <> OA.help "The arguments of the executable"
           )
       )
+
+fuzzOptionsParser :: OA.Parser FuzzOptions
+fuzzOptionsParser =
+  FuzzOptions
+    <$> buildOptionsParser O1
+    <*> OA.optional (OA.strOption (OA.long "directory" <> OA.metavar "DIR" <> OA.help "Keep the corpus in DIR/corpus and the failures in DIR/failures. The default is .aihc-fuzz/NAME"))
+    <*> OA.many (OA.strOption (OA.long "seeds" <> OA.metavar "PATH" <> OA.help "Use the file PATH, or each file below the directory PATH, as a first input. Give the option again to add a path"))
+    <*> OA.many (OA.strOption (OA.long "dictionary" <> OA.metavar "FILE" <> OA.help "Put the tokens of FILE into the inputs. The file has the format of an AFL dictionary. Give the option again to add a file"))
+    <*> OA.optional (OA.option OA.auto (OA.long "random-seed" <> OA.metavar "N" <> OA.help "Start the random numbers with N. The same number, first inputs, and executable give the same run. The default is a new number for each run"))
+    <*> OA.optional (positive "jobs" "N" "Run N programs at the same time. The number does not change the result. The default is the number of capabilities of aihc")
+    <*> OA.optional (positive "runs" "N" "Stop after N mutated inputs")
+    <*> OA.optional (positive "max-time" "SECONDS" "Stop after SECONDS")
+    <*> (positive "timeout" "MS" "The limit of the CPU time of one run. A run that uses more is a failure. The default is 2000" OA.<|> pure 2000)
+    <*> (positive "memory" "MIB" "The limit of the heap of one run. The default is 1024" OA.<|> pure 1024)
+    <*> (positive "max-length" "BYTES" "The largest length of an input. The default is 4096" OA.<|> pure 4096)
+    <*> OA.switch (OA.long "cull" <> OA.help "Do not fuzz. Remove each file of the corpus that the coverage of the corpus does not need")
+  where
+    positive name metavar help = OA.option (OA.eitherReader (parsePositive name)) (OA.long name <> OA.metavar metavar <> OA.help help)
+    parsePositive name text =
+      case reads text of
+        [(number, "")] | number > (0 :: Int) -> Right number
+        _ -> Left ("--" <> name <> " needs a positive number")
 
 -- | The options of a build. The parameter is the default optimization
 -- level.

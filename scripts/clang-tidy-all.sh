@@ -17,5 +17,5 @@ fi
 
 jobs=$(getconf _NPROCESSORS_ONLN)
 find components tooling bin core-libs scripts test -type f -name "*.c" \
-  -not -path "*/dist-newstyle/*" -not -path "*/test/Test/Fixtures/*" -not -path "*/generated/*" -print0 |
+  -not -path "*/dist-newstyle/*" -not -path "*/.aihc-target/*" -not -path "*/test/Test/Fixtures/*" -not -path "*/generated/*" -print0 |
   xargs -0 -r -n 1 -P "$jobs" "$0" --file

@@ -31,6 +31,7 @@ statement value =
     Arm64Align alignment -> indent (".p2align " <> show alignment)
     Arm64Global symbol -> indent (".globl " <> T.unpack symbol)
     Arm64Label symbol -> T.unpack (nameText symbol) <> ":"
+    Arm64InnerLabel symbol -> T.unpack symbol <> ":"
     Arm64Quad word -> indent (".quad " <> hex (toInteger word))
     Arm64Word width word -> indent ("." <> widthDirective width <> " " <> hex (toInteger word))
     Arm64QuadSymbol symbol -> indent (".quad " <> T.unpack symbol)

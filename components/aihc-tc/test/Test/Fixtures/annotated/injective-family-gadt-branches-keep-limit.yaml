@@ -1,0 +1,42 @@
+extensions: [GADTs, TypeFamilyDependencies]
+modules:
+- |
+  {-# LANGUAGE GADTs, TypeFamilyDependencies, UndecidableInstances #-}
+  module Test where
+  data U = U
+  data M a = M a
+  type family D k = r | r -> k
+  type instance D (M a) = M (D a)
+  data T a where
+    I :: T U
+    C :: T (M U)
+  d :: k -> D k
+  d = d
+  same :: a -> a -> U
+  same _ _ = U
+  loop :: a
+  loop = loop
+  f :: T a -> [U]
+  f g = (\t ->
+    [ U
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , case g of { I -> same (d t) (M loop); _ -> U }
+    , same (d t) (M loop)
+    ]) loop
+typechecks: [true]
+status: pass
+reason: The type of t is untouchable in each GADT branch, thus the improvement of D t ~ M x changes nothing there. The branches must not use the limit of the last equality, which gives t its form.

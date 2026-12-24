@@ -75,11 +75,14 @@ typedef uint8_t AihcObjectKind;
 
 /* The values of the needs_eval byte of an info table. Compiled code goes to
    its ready branch when the byte is zero. It follows an indirection itself,
-   and it gives a thunk or a blackhole to aihc_lir_eval. */
+   and it gives a thunk or a blackhole to aihc_lir_eval. A blackhole keeps the
+   table of its thunk, and its header has the tag bits of a claimed thunk. */
 enum {
   AIHC_NEEDS_EVAL_NONE = 0,
   AIHC_NEEDS_EVAL_ENTER = 1,
   AIHC_NEEDS_EVAL_FOLLOW = 2,
+  /* A thread record or a blackhole queue: field zero of a claimed thunk. */
+  AIHC_NEEDS_EVAL_OWNER = 3,
 };
 
 typedef struct AihcValue AihcValue;
@@ -208,7 +211,8 @@ struct AihcInfo {
      backend-independent so the runtime can unwind them uniformly. */
   AihcFrameKind frame_kind;
   /* Nonzero for an object that is not a value: AIHC_NEEDS_EVAL_FOLLOW for
-     an indirection, and AIHC_NEEDS_EVAL_ENTER for a thunk or a blackhole.
+     an indirection, AIHC_NEEDS_EVAL_ENTER for a thunk or a blackhole, and
+     AIHC_NEEDS_EVAL_OWNER for a thread record or a blackhole queue.
      AIHC_NEEDS_EVAL_NONE for every other kind. The inline evaluation check
      of compiled code reads only this byte. A thunk under evaluation keeps
      its thunk table, and an update changes the header to the indirection

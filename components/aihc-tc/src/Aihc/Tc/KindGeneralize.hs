@@ -10,6 +10,7 @@ module Aihc.Tc.KindGeneralize
     generalizeKindMetas,
     generalizeKindMetasExcept,
     generalizeMetasOfKinds,
+    metasWithKindMetas,
     reservedKindMetas,
   )
 where
@@ -19,7 +20,7 @@ import Aihc.Tc.Generalize (collectMetaVars)
 import Aihc.Tc.Kind (closedDataKind, kindMentionsMeta, quantifiableKind, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Types
-import Control.Monad (forM, void)
+import Control.Monad (filterM, foldM, forM, void)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (nub)
@@ -54,7 +55,8 @@ generalizeKindMetasExcept excluded scope variables = do
 generalizeMetasOfKinds :: [Unique] -> GeneralizedKindMetas -> [TcType] -> TcM [TyVarId]
 generalizeMetasOfKinds excluded scope kindTypes = do
   kinds <- getKinds
-  let candidates = zip [0 :: Int ..] (filter (`notElem` excluded) (nub (concatMap collectMetaVars kindTypes)))
+  ordered <- metasWithKindMetas (nub (concatMap collectMetaVars kindTypes))
+  let candidates = zip [0 :: Int ..] (filter (`notElem` excluded) ordered)
   -- An empty candidate list needs no scan of the component's kinds.
   if null candidates
     then pure []
@@ -64,12 +66,46 @@ generalizeMetasOfKinds excluded scope kindTypes = do
         metaKind <- readMetaTvKind (Unique meta) >>= zonkKind
         tracked <- isTrackedKindMeta (Unique meta)
         let quantified = tracked || scope == AllKindMetas
-        if quantified && (quantifiableKind kinds metaKind || closedDataKind metaKind) && not (IntSet.member meta reserved)
+        if quantified && variableKind kinds metaKind && not (IntSet.member meta reserved)
           then do
             variable <- freshSkolemTvOfKind ("k" <> T.pack (show index)) metaKind
             writeMetaTv (Unique meta) (TcTyVar variable)
             pure [variable]
           else pure []
+  where
+    -- A meta of the kind @k@ is a variable too. In @instance C ('Const
+    -- (n :: a))@ with @newtype Const a (b :: k) = Const a@, the constructor
+    -- has the arguments @k@, @a@, and @b@. The instance quantifies @k@ and
+    -- @b :: k@, as in GHC. The same applies to @f :: k -> Type@ in
+    -- @instance C1 'Compose@.
+    variableKind kinds metaKind =
+      case metaKind of
+        TcTyVar _ -> True
+        TcFunTy argument result -> variableKind kinds argument && variableKind kinds result
+        _ -> quantifiableKind kinds metaKind || closedDataKind metaKind
+
+-- | These open metas and the open metas of their kinds. A meta comes after
+-- the metas of its kind. In @type family L x where L x = 'Proxy@, the result
+-- kind is @Proxy t0@ with @t0 :: k0@. The variable for @t0@ needs the
+-- variable for @k0@ in its kind. A levity or a representation of a kind
+-- does not join, because no declaration quantifies it here.
+metasWithKindMetas :: [Unique] -> TcM [Unique]
+metasWithKindMetas = fmap reverse . foldM visit []
+  where
+    visit found meta
+      | meta `elem` found = pure found
+      | otherwise = do
+          kindMetas <- collectMetaVars <$> (readMetaTvKind meta >>= zonkKind)
+          kindVariables <- filterM (fmap not . isRepresentationMeta) kindMetas
+          -- The list gets the meta last. A meta that is in progress is not
+          -- in the list, and no kind contains its own meta.
+          (meta :) <$> foldM visit found kindVariables
+    isRepresentationMeta meta = do
+      metaKind <- readMetaTvKind meta >>= zonkKind
+      pure $ case metaKind of
+        KLevity -> True
+        KRuntimeRep -> True
+        _ -> False
 
 -- | The kind meta-variables the component's own type constructors still
 -- hold in their kind schemes, as they stand now. Unification rewrites

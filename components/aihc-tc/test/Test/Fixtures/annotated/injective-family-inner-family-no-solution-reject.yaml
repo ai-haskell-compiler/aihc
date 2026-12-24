@@ -1,0 +1,52 @@
+extensions: [TypeFamilyDependencies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilyDependencies, UndecidableInstances #-}
+  module One where
+  data M a = M a
+  type family D k = r | r -> k
+  type instance D (M a) = M (D a)
+  data U = U
+  eq :: a -> a -> U
+  eq _ _ = U
+  f :: k -> D k
+  f = f
+  wrong :: U
+  wrong = (\t -> eq (f t) (M t)) loop
+  loop :: a
+  loop = loop
+- |
+  {-# LANGUAGE TypeFamilyDependencies, UndecidableInstances #-}
+  module Two where
+  data M a = M a
+  type family E k = r | r -> k
+  type instance E (M a) = M (G a)
+  type family G k = r | r -> k
+  type instance G (M a) = M (E a)
+  data U = U
+  eq :: a -> a -> U
+  eq _ _ = U
+  f :: k -> E k
+  f = f
+  wrong :: U
+  wrong = (\t -> eq (f t) (M t)) loop
+  loop :: a
+  loop = loop
+- |
+  {-# LANGUAGE TypeFamilyDependencies, UndecidableInstances #-}
+  module Three where
+  data P a b = P a b
+  type family H k = r | r -> k
+  type instance H (P a b) = P (H a) (H b)
+  data U = U
+  eq :: a -> a -> U
+  eq _ _ = U
+  f :: k -> H k
+  f = f
+  wrong :: U
+  wrong = (\t -> eq (f t) (P t t)) loop
+  loop :: a
+  loop = loop
+typechecks: [false, false, false]
+status: pass
+reason: The equality D t ~ M t gives t the form M a, and then D a ~ M a, without an end. The limit of the improvement must stop this for one family, for two families that need each other, and for a type that becomes two times larger at each step.

@@ -575,18 +575,23 @@ convertNonSynonymTypeWithKinds tvEnv ty = do
       | (TCon name _, kindArguments@(_ : _)) <- kindApplicationSpine ty -> do
           -- A visible kind application, as @Maybe# \@r a@, gives the
           -- specified kind variables of the constructor in order. The use
-          -- keeps these variables as its kind arguments.
+          -- keeps these variables as its kind arguments. An inferred
+          -- variable, as @k@ of @type T :: forall {k} (a :: k). Type@, takes
+          -- no visible argument.
           (function, kind) <- inferTypeConstructor name
-          case function of
-            TcKindedTyCon _ instantiated
-              | length kindArguments <= length instantiated -> do
-                  zipWithM_ (applyKindArgument tvEnv) instantiated kindArguments
-                  (,) <$> zonkKind function <*> zonkKind kind
-            TcTyConApp _ instantiated@(_ : _) []
-              | length kindArguments <= length instantiated -> do
-                  zipWithM_ (applyKindArgument tvEnv) instantiated kindArguments
-                  (,) <$> zonkKind function <*> zonkKind kind
-            _ -> do
+          maybeInfo <- lookupResolvedTyCon name
+          let inferredCount = maybe 0 (length . typeSchemeInferred . tciKindScheme) maybeInfo
+              instantiated =
+                case function of
+                  TcKindedTyCon _ instantiation -> instantiation
+                  TcTyConApp _ instantiation [] -> instantiation
+                  _ -> []
+              specified = drop inferredCount instantiated
+          if length kindArguments <= length specified
+            then do
+              zipWithM_ (applyKindArgument tvEnv) specified kindArguments
+              (,) <$> zonkKind function <*> zonkKind kind
+            else do
               emitError (surfaceTypeSpan ty) (OtherError ("too many kind arguments for " <> T.unpack (nameText name)))
               pure (function, kind)
     TTypeApp f a -> do
@@ -970,7 +975,7 @@ expandTypeSynonym tvEnv ty =
                   kindVariables = [(variable, argument) | (variable, argument) <- zip variables (instTypeArgs instantiation), tvUnique variable `Set.notMember` parameterUniques]
                   parameterInstantiations = Map.fromList [(tvUnique variable, argument) | (variable, argument) <- zip variables (instTypeArgs instantiation), tvUnique variable `Set.member` parameterUniques]
               mapM_ trackKindMeta [meta | (_, TcMetaTv meta) <- kindVariables]
-              applySynonymKindArguments tvEnv name (instTypeArgs instantiation) kindArguments
+              applySynonymKindArguments tvEnv name (drop (length (typeSchemeInferred (tciKindScheme info))) (instTypeArgs instantiation)) kindArguments
               let substitution = Map.fromList [(tvUnique variable, argument) | (variable, argument) <- kindVariables]
                   specialize variable = do
                     kind <- zonkKind (tvKind variable)
@@ -1136,7 +1141,7 @@ unsaturatedSynonymArgument tvEnv argument =
               let ForAll variables _ _ = tciKindScheme info
               instantiation <- instantiateWithArgs (tciKindScheme info)
               mapM_ trackKindMeta [meta | TcMetaTv meta <- instTypeArgs instantiation]
-              applySynonymKindArguments tvEnv name (instTypeArgs instantiation) kindArguments
+              applySynonymKindArguments tvEnv name (drop (length (typeSchemeInferred (tciKindScheme info))) (instTypeArgs instantiation)) kindArguments
               let substitution = Map.fromList (zip (map tvUnique variables) (instTypeArgs instantiation))
               parameterKinds <- mapM (fmap (applySubst substitution) . zonkKind . tvKind) (tsiParams synonym)
               checked <- zipWithM (checkSurfaceType tvEnv) arguments parameterKinds
@@ -1865,7 +1870,13 @@ unifyZonkedKindsAt sp expected' actual' =
       metaKind <- readMetaTvKind unique >>= zonkKind
       case metaKind of
         KTYPE (TcMetaTv {}) -> tcTypeKind kind >>= zonkKind >>= unifyRepresentation metaKind
-        _ -> pure ()
+        -- The solution also gives the open parts of the kind. With @newtype
+        -- Compose (f :: k -> Type) (g :: l -> k) a = Compose (f (g a))@, the
+        -- head @C ('Compose (n :: f (g a)))@ has the kind argument @k@. Only
+        -- the kind of @f@ gives it.
+        _
+          | typeMentionsMeta metaKind -> tcTypeKind kind >>= unifyKindsAt sp metaKind
+          | otherwise -> pure ()
     unifyRepresentation left right =
       case (left, right) of
         (KTYPE open@TcMetaTv {}, KTYPE representation) -> unifyKindsAt sp open representation
@@ -1948,13 +1959,25 @@ refineGivenKind kind
   | not (rewritable kind) = pure kind
   | otherwise = do
       predicates <- getGivenPredicates
-      case [(left, right) | EqPred left right <- predicates] of
+      reduced <- concat <$> mapM reducedGiven predicates
+      case [(left, right) | EqPred left right <- predicates <> reduced] of
         [] -> pure kind
         givenEqualities -> do
           equalities <- mapM zonkEquality givenEqualities
           kindEqualities <- concat <$> mapM givenKindEqualities givenEqualities
           pure (rewriteGivenKind (equalities <> kindEqualities) kind)
   where
+    -- A given whose head is a type family can reduce to an equality. With
+    -- @Interpret ('Kon (~~) ':@: a ':@: b) tys = Interpret a tys ~~
+    -- Interpret b tys@ of @kind-generics@, the given gives the equality of
+    -- the kinds of @a@ and @b@.
+    reducedGiven predicate =
+      case predicate of
+        IrredPred constraint -> do
+          kinds <- getKinds
+          constraint' <- reduceTypeFamilies =<< zonkKind constraint
+          pure (fromMaybe [] (constraintTypeToPreds kinds constraint'))
+        _ -> pure []
     -- The positions that 'rewriteGivenKind' visits.
     rewritable ty = case ty of
       TcTyVar {} -> True
@@ -2020,15 +2043,17 @@ acyclicRewrites equalities =
           | tvUnique variable `Set.member` seen = go seen rest
           | otherwise = go (Set.insert (tvUnique variable) seen) (successors next <> rest)
 
--- | The kind equalities that a given equality with a type variable on one
--- side implies, split into the equalities of their parts. The kind of a
--- variable is at hand. The kind of another type comes from the pure
--- 'typeKindInEnv'. 'tcTypeKind' would unify kinds and so ask for the given
--- equalities again.
+-- | The kind equalities that a given equality implies, split into the
+-- equalities of their parts. The kind of a variable is at hand. The kind
+-- of another type comes from the pure 'typeKindInEnv'. 'tcTypeKind' would
+-- unify kinds and so ask for the given equalities again.
 --
 -- The given @tup ~ (,)@ of a match on @HRefl@, with @tup :: k1 -> k2 ->
 -- Type@, gives @k1 ~ Type@ and @k2 ~ Type@, as in the @Binary@ instances of
 -- @Distribution.Simple.SetupHooks.Rule@ in Cabal.
+--
+-- The two sides of a heterogeneous given can also be applications whose
+-- kinds are variables, as in @Interpret a tys ~~ Interpret b tys@.
 givenKindEqualities :: (TcType, TcType) -> TcM [(TcType, TcType)]
 givenKindEqualities (TcTyVar left, TcTyVar right) = do
   leftKind <- zonkKind (tvKind left)
@@ -2042,6 +2067,19 @@ givenKindEqualities (left, TcTyVar right) = do
   leftKind <- pureTypeKind left
   rightKind <- zonkKind (tvKind right)
   pure (maybe [] (`splitKindEquality` rightKind) leftKind)
+givenKindEqualities (left, right)
+  | hasKindArguments left && hasKindArguments right = do
+      leftKind <- pureTypeKind left
+      rightKind <- pureTypeKind right
+      pure (fromMaybe [] (splitKindEquality <$> leftKind <*> rightKind))
+  where
+    -- An application of a constructor without kind arguments has a kind
+    -- that no given changes.
+    hasKindArguments ty =
+      case ty of
+        TcTyConApp _ kindArguments _ -> not (null kindArguments)
+        TcAppTy {} -> True
+        _ -> False
 givenKindEqualities _ = pure []
 
 -- | The kind of a type without kind unification, if the type gives it.

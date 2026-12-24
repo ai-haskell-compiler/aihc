@@ -36,10 +36,12 @@ module Aihc.Cli.ModuleProvider
     providerReadInterface,
     moduleNameDirectory,
     readTypeArtifactFile,
+    readPrivateTypeArtifactFile,
+    privateTypeArtifactName,
   )
 where
 
-import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), packageDigestsPath, readStamp)
+import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), packageDigestsPath, readStamp)
 import Aihc.Cli.InterfaceReach (InterfacePartIndex)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
@@ -61,6 +63,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import System.Directory (doesFileExist)
 import System.FilePath (takeFileName, (</>))
 import System.IO.Unsafe (unsafeInterleaveIO)
 
@@ -109,7 +112,7 @@ data TypedModuleFacts = TypedModuleFacts
     -- | The module with its package, and the facts of each module that
     -- its facts can refer to.
     typedModuleReach :: !ModuleReach,
-    typedModuleTypeDigest :: !Text,
+    typedModuleTypeDigests :: !TypeDigests,
     -- | The digest of the instance facts of the unit of the module, which
     -- covers every unit below it.
     typedModuleFactsDigest :: !Text,
@@ -123,7 +126,7 @@ data TypedModuleFacts = TypedModuleFacts
 -- artifacts can be reused: the digests of 'TypedModuleFacts' and the
 -- success. A query of the digests reads no facts.
 data TypedModuleDigests = TypedModuleDigests
-  { typedDigestType :: !Text,
+  { typedDigestType :: !TypeDigests,
     typedDigestFacts :: !Text,
     typedDigestSuccess :: !Bool,
     -- | Whether the optimizer interfaces of the module and of each module
@@ -384,7 +387,7 @@ newModuleProvider indexOf cache locator dependencies = do
           GraphPackage {graphTypedDigests} -> graphTypedDigests name
           StorePackage directory -> do
             digests <- moduleDigests directory name
-            pure (TypedModuleDigests (moduleTypeDigest digests) (moduleFactsDigest digests) True True)
+            pure (TypedModuleDigests (moduleTypeDigests digests) (moduleFactsDigest digests) True True)
       -- The type artifact of a module of a store package. The memo of the
       -- facts artifacts also holds these, by their path.
       moduleArtifact directory name = do
@@ -411,7 +414,7 @@ newModuleProvider indexOf cache locator dependencies = do
                   interface = typeArtifactInterface artifact
                   origin = (name, identity)
                   reach = moduleReach origin ((origin, moduleFacts interface) : siblings) imports
-              evaluate (force (TypedModuleFacts interface reach (moduleTypeDigest digests) (moduleFactsDigest digests) providers True))
+              evaluate (force (TypedModuleFacts interface reach (moduleTypeDigests digests) (moduleFactsDigest digests) providers True))
       -- Many units of a package see the same providers.
       instanceFacts providers = instanceMemo providers $ do
         let byPackage = Map.fromListWith (<>) [(packageId', [name]) | (packageId', name) <- Set.toList providers]
@@ -444,10 +447,27 @@ readTypeArtifactFile path = do
   bytes <- BL.readFile path
   either (ioError . userError . (("Invalid type artifact " <> path <> ": ") <>)) pure (decodeTypeArtifact bytes)
 
+-- | The file with the types of the private values of a module, beside its
+-- type artifact.
+privateTypeArtifactName :: FilePath
+privateTypeArtifactName = "type.private.cbor"
+
+-- | Read the private values of a module, from the directory of its package.
+-- Only a use that can name a private value reads them: the check of a
+-- module with a splice, and the reifier. A build writes the file for each
+-- module, also when the module has no private value.
+readPrivateTypeArtifactFile :: FilePath -> Text -> IO TypeArtifact
+readPrivateTypeArtifactFile directory name = do
+  let path = directory </> moduleNameDirectory name </> privateTypeArtifactName
+  exists <- doesFileExist path
+  unless exists $
+    ioError (userError ("The types of the private values of the module " <> T.unpack name <> " are missing: " <> path))
+  readTypeArtifactFile path
+
 moduleNameDirectory :: Text -> FilePath
 moduleNameDirectory = foldl (</>) "" . map T.unpack . T.splitOn "."
 
 instance NFData TypedModuleFacts where
   -- Each interface of the reach is in normal form when the reach gets it.
-  rnf (TypedModuleFacts interface reach typeDigest factsDigest providers success) =
-    rnf interface `seq` rnf (reachOrigin reach) `seq` rnf typeDigest `seq` rnf factsDigest `seq` rnf providers `seq` rnf success
+  rnf (TypedModuleFacts interface reach typeDigests factsDigest providers success) =
+    rnf interface `seq` rnf (reachOrigin reach) `seq` typeDigests `seq` rnf factsDigest `seq` rnf providers `seq` rnf success

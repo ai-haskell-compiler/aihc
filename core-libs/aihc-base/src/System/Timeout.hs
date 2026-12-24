@@ -11,7 +11,7 @@ module System.Timeout
 where
 
 import Control.Concurrent (forkIOWithUnmask, killThread, myThreadId, threadDelay, throwTo)
-import Control.Exception (Exception, bracket, handleJust, uninterruptibleMask_)
+import Control.Exception (Exception (..), asyncExceptionFromException, asyncExceptionToException, bracket, handleJust, uninterruptibleMask_)
 import Data.Unique (Unique, newUnique)
 import GHC.IO (IO)
 import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), Monad (..), ($), (.))
@@ -26,11 +26,14 @@ import GHC.Internal.Show (Show (..), showString)
 
 -- | The exception that the watchdog of 'timeout' raises. Each call of
 -- 'timeout' has its own value, so nested calls do not catch the exception
--- of another call.
+-- of another call. It is an asynchronous exception, as in GHC. Thus an
+-- action that catches only its own errors does not catch it.
 newtype Timeout = Timeout Unique
   deriving (Eq)
 
-instance Exception Timeout
+instance Exception Timeout where
+  toException = asyncExceptionToException
+  fromException = asyncExceptionFromException
 
 instance Show Timeout where
   showsPrec _ _ = showString "<<timeout>>"

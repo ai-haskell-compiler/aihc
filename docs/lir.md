@@ -364,7 +364,7 @@ or `0`. The fields are, in order:
 | `field_count` | `i16` | The number of payload words. A thunk counts its owner word, which is field zero and is not a pointer. A partial constructor is the exception: every stage of one constructor shares a single table, so this field names the saturated width and the object stores what it holds in its own first payload word. The lowering rejects an object with more than 65535 payload words. The collector computes the size of a node, a closure, or a thunk from this field. An empty thunk has two words. |
 | `remaining_arity` | `i8` | The number of arguments the object still requires. The lowering rejects a function with more than 255 arguments. |
 | `frame_kind` | `i8` | The continuation frame kind for stack unwinding. |
-| `needs_eval` | `i8` | `@AIHC_NEEDS_EVAL_FOLLOW` (`2`) for an indirection, `@AIHC_NEEDS_EVAL_ENTER` (`1`) for a thunk and a blackhole, and `@AIHC_NEEDS_EVAL_NONE` (`0`) for every other kind. The inline evaluation check reads only this field, at `[%header + @AIHC_INFO_NEEDS_EVAL_OFFSET]`, and it does not mask the header. |
+| `needs_eval` | `i8` | `@AIHC_NEEDS_EVAL_FOLLOW` (`2`) for an indirection, `@AIHC_NEEDS_EVAL_ENTER` (`1`) for a thunk and a blackhole, `@AIHC_NEEDS_EVAL_OWNER` (`3`) for a thread record and a blackhole queue, and `@AIHC_NEEDS_EVAL_NONE` (`0`) for every other kind. A blackhole keeps the table of its thunk, with the tag bits in the header. The inline evaluation check reads only this field, at `[%header + @AIHC_INFO_NEEDS_EVAL_OFFSET]`, and it does not mask the header. |
 | `object_kind` | `i8` | Node, closure, thunk, partial constructor, or a runtime object kind. |
 | `constructor_index` | `i16` | The index of a constructor in its data declaration, from zero, and `0` for every other object that is a value. A table whose `needs_eval` is not zero has `@AIHC_INFO_NOT_VALUE_INDEX` (`65535`). Only a thunk header carries the two tag bits. With the bits, the unmasked check reads `object_kind` or a byte of this field, and each of them is not zero. Both tables of one constructor have the same index. A case with four constructor alternatives or more loads this field at `[%header + @AIHC_INFO_CONSTRUCTOR_INDEX_OFFSET]` and selects its alternative with a `switch`. A case with fewer alternatives compares the table address in the header. The lowering rejects a data type with more than 65536 constructors. |
 | `next` | `ptr` | Only in the table of a partial constructor or of a closure that takes two or more argument groups. For a partial constructor, the saturated table of that constructor. For a closure, the table of the next application stage. |
@@ -399,6 +399,12 @@ Forward frames and externally exposed functions keep their existing entries.
 A thunk can also use its body as the `backend_entry`, when the body has no direct caller and no GC reservation.
 The body accepts the thunk and the continuation, and loads the free variables after the owner word.
 A thunk body with a reservation keeps its stub: a replay could not load the free variables again, because another capability can update the thunk in the meantime, and the collector does not scan the free variables of an evaluated thunk.
+
+The lowering puts a stub directly before its function.
+If a function has more than one stub, only the first one goes there.
+The amd64 and arm64 backends then leave out the jump and the alignment, and the stub runs into the function.
+The symbol of the function starts no atom of its own, so a linker keeps the two together.
+The other backends keep the tail call.
 
 A body with a GC reservation replays through its frame.
 The entry popped the frame, so the slow path of the reservation first moves the stack pointer back above the frame.
@@ -695,7 +701,7 @@ message of a `trap` terminator:
 | `memory access out of bounds` | A load or a store outside mapped memory. |
 | `misaligned memory access` | A load or a store with an address that is not a multiple of the alignment. |
 | `store to read-only data` | A store to a data object without `mut`. |
-| `indirect call to a non-function` | `call.indirect` of a `code` value that is not the address of a function, for example `null`. |
+| `indirect call to a non-function` | `call.indirect` of a `code` value that is not the address of a function, for example `null`. The native backends and the LLVM backend do not check a callee that a `load.invariant code` gives. |
 | `indirect call signature mismatch` | `call.indirect` of a function with a different signature. |
 | `switch without a matching case` | A `switch` without a default and without a matching case. |
 | `stack overflow` | The stack memory is exhausted. |
@@ -757,7 +763,9 @@ fixture also passes the linter and the pretty-printer round-trip.
 `Aihc.Lir.Lower` produces one Lir module for one GC-GRIN program. Every GRIN
 function becomes a Lir function with the `aihc` convention and no results.
 The first three parameters are the context of the thread.
-The other parameters are the GRIN parameters in order.
+The other parameters of an exported function are the GRIN parameters in order.
+A private function can take its GRIN parameters in a different order.
+Then a value keeps the register that it has in the first caller of the function.
 The third context parameter is the capability.
 The capability points to the process-wide `AihcMachine`.
 A GRIN pointer or address becomes `ptr`.
@@ -855,7 +863,7 @@ The lowering keeps the control model of CPS-GRIN:
   code after a reservation names them the same way whichever path reached
   it.
 - When the code before a reservation only reads values (constants, fields,
-  WHNF tests, and case tests), the slow block is one `tailcall` of a shared
+  WHNF tests, case tests, and cheap primitives without effects), the slow block is one `tailcall` of a shared
   helper `aihc_lir_collect_replay_<shape>`. It takes the context, the
   arguments of the function, the code of the function, the static reference
   table of the function, the words, and the info table of the replay
@@ -916,8 +924,7 @@ The lowering keeps the control model of CPS-GRIN:
   of zero words before each push, so that reservation can be the next one.
   A push whose frame only goes to an evaluation gets no reservation:
   `aihc_lir_eval` and `aihc_lir_eval_single_entry` collect at their entry
-  when `%hp` is above the heap limit, and `aihc_lir_eval_pushed` goes to
-  `aihc_lir_eval` in that condition.
+  when `%hp` is above the heap limit.
 - The slow branch of a WHNF test that pushes a frame and evaluates the value
   enters a thunk directly. When the value is a thunk with no tag bits and
   the frame and the update frame fit in the stack chunk, the branch pushes
@@ -925,8 +932,13 @@ The lowering keeps the control model of CPS-GRIN:
   evaluation pushes no update frame. Any other value, and a push that needs
   a new chunk, goes to a shared helper `aihc_lir_force_<shape>`. It takes the
   value, the info table of the frame, and the fields of the frame. The
-  helper pushes the frame and tail-calls `aihc_lir_eval_pushed`, or
-  `aihc_lir_eval_single_entry` for a single-entry evaluation. The test,
+  helper does the two usual cases without a call of `aihc_lir_eval`. It enters
+  a thunk with no tag bits as the branch does. For an evaluated thunk or an
+  indirection whose field zero is a value, it pushes the frame and tail-calls
+  the code of the frame with that value. In each other case, and when `%hp`
+  is above the heap limit, the helper pushes the frame and tail-calls
+  `aihc_lir_eval`, or `aihc_lir_eval_single_entry` for a single-entry
+  evaluation. The test,
   the cold blocks that follow indirections and evaluated thunks, and the
   ready branch stay in the function.
 - The `collect_replay`, `replay_entry`, and `force` helpers have one copy in
@@ -937,15 +949,16 @@ The lowering keeps the control model of CPS-GRIN:
   A module has its own copy of each other shape. These are the shapes with
   more words, and on WebAssembly also the shapes with an integer. The linker
   removes the copies that a program does not use.
-- `aihc_lir_eval_pushed` evaluates an object with the frame that the caller
-  pushed last. It follows indirections and evaluated thunks. When the target
-  is a value, it tail-calls the code of the frame. The frame is at the top
-  of the stack, so this path does not compare the chunk of the frame with
-  the stack limit. When the object is a thunk that no thread claimed, and
-  the update frame fits in the chunk, the helper pushes the update frame and
-  enters the thunk. Each other object goes to `aihc_lir_eval`. When `%hp` is
-  above the heap limit, a value and a thunk also go there, so each path is a
-  safepoint.
+- `aihc_lir_eval` does the usual cases without a C stack frame. It selects
+  the case with the `needs_eval` byte, which it reads through the header
+  without a mask. It follows indirections and evaluated thunks. When the
+  target is a value, it tail-calls the code of the continuation frame. A
+  frame with an entry is in the chunk of the stack pointer, so this path does
+  not compare the chunk of the frame with the stack limit. When the object
+  is a thunk that no thread claimed, and the update frame fits in the chunk,
+  the helper pushes the update frame and enters the thunk. Each other case
+  goes to `aihc_lir_eval_slow`. When `%hp` is above the heap limit, a value
+  and a thunk also go there, so each path is a safepoint.
 - A continue helper enters a frame: the frame becomes `%sp`. That pops the
   frame and every frame above it. When the end of the chunk of the frame
   differs from the stack limit, the frame is in a lower chunk, and a cold
@@ -1227,7 +1240,10 @@ a frame slot.
 Every backend lints the module first. No backend checks the alignment of a memory access, a store to read-only
 data, or the signature of an indirect call. A misaligned access gives the result of the hardware, and a store to
 read-only data is a memory fault. Every backend checks an indirect call of
-`null`.
+`null`, with one exception. The native backends and the LLVM backend do not
+check a callee that a `load.invariant code` gives. That load reads the entry of
+an info table, and code enters only an object with an entry. A `null` callee is
+then a memory fault.
 
 The fixtures in `bin/aihc/compiler/lir/test/Test/Fixtures/lir/asm` are Lir
 modules with one companion file per native backend holding the assembly that

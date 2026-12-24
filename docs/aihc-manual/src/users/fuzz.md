@@ -69,6 +69,9 @@ The command also has the options of `aihc build`.
 It accepts `-O0` and `-O1`, and not `--lto` or `--profile`.
 The target must be the host.
 
+The Cabal flag `fuzz` of the package `aihc` controls the fuzzer, and it is on by default.
+If you build `aihc` with the flag off, `aihc fuzz --help` shows the options, but `aihc fuzz` fails with a message.
+
 The compiler puts counters only into the local packages.
 Code of Hackage packages and of the core libraries gets no counters.
 To also count in a dependency, add its source directory to `cabal.project`.
