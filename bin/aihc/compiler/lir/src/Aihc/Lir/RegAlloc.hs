@@ -53,7 +53,10 @@
 module Aihc.Lir.RegAlloc
   ( Allocation (..),
     Registers (..),
+    RegisterTables,
+    registerTables,
     allocateRegistersFor,
+    allocateRegistersWith,
     Interval (..),
     functionIntervals,
     readCounts,
@@ -144,8 +147,49 @@ data Registers register = Registers
 
 -- | Assign the registers of the target to the values of the function. The
 -- signatures resolve the convention of every direct call.
-allocateRegistersFor :: (Ord register) => Registers register -> Map Symbol Signature -> Function -> Allocation register
-allocateRegistersFor target signatures function =
+allocateRegistersFor :: (Eq register) => Registers register -> Map Symbol Signature -> Function -> Allocation register
+allocateRegistersFor = allocateRegistersWith . registerTables
+
+-- | 'Registers' in the form that the allocator reads. A backend makes these
+-- tables one time, and all its functions share them.
+data RegisterTables register = RegisterTables
+  { -- | The registers by pool index.
+    tablePool :: !(Array Int register),
+    tablePoolSize :: !Int,
+    -- | How many registers at the front of the pool are volatile.
+    tableVolatileCount :: !Int,
+    tablePreservedCost :: !Bool,
+    tablePairedSaves :: !Bool,
+    -- | The pool index of the register that carries each argument under each
+    -- convention, and of the register that carries each result, or -1.
+    tableAihcArguments :: !(Int -> Int),
+    tableCArguments :: !(Int -> Int),
+    tableResults :: !(Int -> Int)
+  }
+
+registerTables :: (Eq register) => Registers register -> RegisterTables register
+registerTables target =
+  RegisterTables
+    { tablePool = boxedArray poolSize pool,
+      tablePoolSize = poolSize,
+      tableVolatileCount = min poolSize (length (registersVolatile target)),
+      tablePreservedCost = registersPreservedCost target,
+      tablePairedSaves = registersPairedSaves target,
+      tableAihcArguments = carrier (registersArgument target AihcConvention),
+      tableCArguments = carrier (registersArgument target CConvention),
+      tableResults = carrier (registersResult target)
+    }
+  where
+    -- The allocator keeps a set of registers in one word. No target has more
+    -- than 62 registers, so the limit removes no register of a target.
+    pool = take 62 (registersVolatile target <> registersPreserved target)
+    poolSize = length pool
+    carrier which = memoise (maybe (-1) indexOf . which)
+    indexOf register = fromMaybe (-1) (elemIndex register pool)
+
+-- | 'allocateRegistersFor' with the tables of the target.
+allocateRegistersWith :: RegisterTables register -> Map Symbol Signature -> Function -> Allocation register
+allocateRegistersWith target signatures function =
   Allocation
     { allocationRegisters =
         Map.fromDistinctAscList
@@ -156,7 +200,7 @@ allocateRegistersFor target signatures function =
           ],
       allocationSpills = [boxedAt (encNames encoded) value | value <- spilled],
       allocationSpillIntervals = [Interval {intervalVar = boxedAt (encNames encoded) value, intervalStart = starts ! value, intervalEnd = ends ! value} | value <- spilled],
-      allocationUsed = [register | (index, register) <- zip [0 ..] pool, flagAt used index],
+      allocationUsed = [boxedAt registers index | index <- [0 .. tablePoolSize target - 1], flagAt used index],
       allocationColdSaves =
         IntMap.fromList
           [ (number, [(boxedAt registers register, if keeper < 0 then Nothing else Just (boxedAt registers keeper)) | (register, keeper) <- saves])
@@ -164,23 +208,14 @@ allocateRegistersFor target signatures function =
           ]
     }
   where
-    -- The allocator keeps a set of registers in one word. No target has more
-    -- than 62 registers, so the limit removes no register of a target.
-    pool = take 62 (registersVolatile target <> registersPreserved target)
-    registers = boxedArray (length pool) pool
-    -- The pool is small, so a register finds its index by a walk, and a
-    -- table then holds the answer for the positions a convention uses.
-    carrier which = memoise (maybe (-1) indexOf . which)
-    indexOf register = fromMaybe (-1) (elemIndex register pool)
-    aihcArguments = carrier (registersArgument target AihcConvention)
-    cArguments = carrier (registersArgument target CConvention)
+    registers = tablePool target
     arguments convention = case convention of
-      AihcConvention -> aihcArguments
-      CConvention -> cArguments
-    encoded = encodeFunction arguments (carrier (registersResult target)) signatures function
+      AihcConvention -> tableAihcArguments target
+      CConvention -> tableCArguments target
+    encoded = encodeFunction arguments (tableResults target) signatures function
     spilled = [value | value <- elems (encDefinitions encoded), assigned ! value < 0]
     (assigned, used, callSaves, starts, ends) =
-      runAllocation encoded (length pool) (min (length pool) (length (registersVolatile target))) (registersPreservedCost target) (registersPairedSaves target)
+      runAllocation encoded (tablePoolSize target) (tableVolatileCount target) (tablePreservedCost target) (tablePairedSaves target)
 
 -- | The live interval of every value of the function, in name order.
 functionIntervals :: Function -> [Interval]
@@ -196,7 +231,7 @@ functionIntervals function =
 -- | The answer of a function on the first positions, in a table.
 memoise :: (Int -> Int) -> Int -> Int
 memoise carrier =
-  let table = listArray (0, limit) (map carrier [0 .. limit]) :: UArray Int Int
+  let !table = listArray (0, limit) (map carrier [0 .. limit]) :: UArray Int Int
    in \position -> if position <= limit then table ! position else carrier position
   where
     limit = 15
@@ -268,6 +303,13 @@ callColdC = 4
 {-# INLINE isColdCall #-}
 isColdCall :: Int -> Bool
 isColdCall convention = convention >= callColdAihc
+
+-- | Whether the convention of an instruction in a range passes a test.
+{-# INLINE anyCall #-}
+anyCall :: (Int -> Bool) -> Encoded -> Int -> Int -> Bool
+anyCall test encoded first end = go first
+  where
+    go !number = number < end && (test (encInstructionCall encoded ! number) || go (number + 1))
 
 -- | Run an action on every block, and on every instruction of one block.
 forBlocks :: Encoded -> (Int -> ST s ()) -> ST s ()
@@ -999,7 +1041,7 @@ coldSaves encoded poolSize volatileCount preservedCost pairedSaves starts ends o
       forBlocks encoded $ \index -> do
         let first = encBlockInstructions encoded ! index
             end = encBlockInstructions encoded ! (index + 1)
-        when (any (isColdCall . (encInstructionCall encoded !)) [first .. end - 1]) $ do
+        when (anyCall isColdCall encoded first end) $ do
           clearRow scratch 0
           traverse_ (\sets -> forLive sets liveOut index (setBit scratch 0)) live
           forRow (encTerminatorReads encoded) index (setBit scratch 0)
@@ -1070,7 +1112,7 @@ callCrossings encoded live = do
   forBlocks encoded $ \index -> do
     let first = encBlockInstructions encoded ! index
         end = encBlockInstructions encoded ! (index + 1)
-    when (any ((/= callNone) . (encInstructionCall encoded !)) [first .. end - 1]) $ do
+    when (anyCall (/= callNone) encoded first end) $ do
       clearRow scratch 0
       traverse_ (\sets -> forLive sets liveOut index (setBit scratch 0)) live
       forRow (encTerminatorReads encoded) index (setBit scratch 0)
@@ -1164,7 +1206,18 @@ loopWeight depth
 -- costs a little code quality and no correctness: the depth only weights
 -- the count of touches.
 loopDepths :: Encoded -> ST s (STUArray s Int Int)
-loopDepths encoded = do
+loopDepths encoded
+  -- Most functions have no loop, and then no block needs a walk.
+  | hasBackEdge 0 = loopBodies encoded
+  | otherwise = newInts (encBlocks encoded) 0
+  where
+    targets = encTargets encoded
+    hasBackEdge !index = index < encBlocks encoded && (goesBack index (rowFrom targets index) || hasBackEdge (index + 1))
+    goesBack !index !at = at < rowTo targets index && (rowAt targets at <= index || goesBack index (at + 1))
+
+-- | 'loopDepths' for a function that has a loop.
+loopBodies :: Encoded -> ST s (STUArray s Int Int)
+loopBodies encoded = do
   let blockCount = encBlocks encoded
   !predecessors <- buildRows blockCount (\act -> forBlocks encoded (\index -> forRow (encTargets encoded) index (`act` index)))
   !depths <- newInts blockCount 0
