@@ -1,0 +1,15 @@
+extensions: [KindSignatures, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeAbstractions, TypeApplications, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE KindSignatures, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeAbstractions, TypeApplications, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data P (a :: Type) (b :: k) = MkP
+  type T :: forall {k} (a :: Type) (b :: k). P a b -> Type
+  type family T @a @b x where
+    T @a @b x = a
+  f :: T (x :: P a b) -> a
+  f x = x
+typechecks: [true]
+status: pass
+reason: The visible kind arguments of T are a and b. They skip the inferred variable k.

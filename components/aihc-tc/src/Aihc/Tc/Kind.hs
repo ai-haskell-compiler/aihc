@@ -575,18 +575,23 @@ convertNonSynonymTypeWithKinds tvEnv ty = do
       | (TCon name _, kindArguments@(_ : _)) <- kindApplicationSpine ty -> do
           -- A visible kind application, as @Maybe# \@r a@, gives the
           -- specified kind variables of the constructor in order. The use
-          -- keeps these variables as its kind arguments.
+          -- keeps these variables as its kind arguments. An inferred
+          -- variable, as @k@ of @type T :: forall {k} (a :: k). Type@, takes
+          -- no visible argument.
           (function, kind) <- inferTypeConstructor name
-          case function of
-            TcKindedTyCon _ instantiated
-              | length kindArguments <= length instantiated -> do
-                  zipWithM_ (applyKindArgument tvEnv) instantiated kindArguments
-                  (,) <$> zonkKind function <*> zonkKind kind
-            TcTyConApp _ instantiated@(_ : _) []
-              | length kindArguments <= length instantiated -> do
-                  zipWithM_ (applyKindArgument tvEnv) instantiated kindArguments
-                  (,) <$> zonkKind function <*> zonkKind kind
-            _ -> do
+          maybeInfo <- lookupResolvedTyCon name
+          let inferredCount = maybe 0 (length . typeSchemeInferred . tciKindScheme) maybeInfo
+              instantiated =
+                case function of
+                  TcKindedTyCon _ instantiation -> instantiation
+                  TcTyConApp _ instantiation [] -> instantiation
+                  _ -> []
+              specified = drop inferredCount instantiated
+          if length kindArguments <= length specified
+            then do
+              zipWithM_ (applyKindArgument tvEnv) specified kindArguments
+              (,) <$> zonkKind function <*> zonkKind kind
+            else do
               emitError (surfaceTypeSpan ty) (OtherError ("too many kind arguments for " <> T.unpack (nameText name)))
               pure (function, kind)
     TTypeApp f a -> do
@@ -970,7 +975,7 @@ expandTypeSynonym tvEnv ty =
                   kindVariables = [(variable, argument) | (variable, argument) <- zip variables (instTypeArgs instantiation), tvUnique variable `Set.notMember` parameterUniques]
                   parameterInstantiations = Map.fromList [(tvUnique variable, argument) | (variable, argument) <- zip variables (instTypeArgs instantiation), tvUnique variable `Set.member` parameterUniques]
               mapM_ trackKindMeta [meta | (_, TcMetaTv meta) <- kindVariables]
-              applySynonymKindArguments tvEnv name (instTypeArgs instantiation) kindArguments
+              applySynonymKindArguments tvEnv name (drop (length (typeSchemeInferred (tciKindScheme info))) (instTypeArgs instantiation)) kindArguments
               let substitution = Map.fromList [(tvUnique variable, argument) | (variable, argument) <- kindVariables]
                   specialize variable = do
                     kind <- zonkKind (tvKind variable)
@@ -1136,7 +1141,7 @@ unsaturatedSynonymArgument tvEnv argument =
               let ForAll variables _ _ = tciKindScheme info
               instantiation <- instantiateWithArgs (tciKindScheme info)
               mapM_ trackKindMeta [meta | TcMetaTv meta <- instTypeArgs instantiation]
-              applySynonymKindArguments tvEnv name (instTypeArgs instantiation) kindArguments
+              applySynonymKindArguments tvEnv name (drop (length (typeSchemeInferred (tciKindScheme info))) (instTypeArgs instantiation)) kindArguments
               let substitution = Map.fromList (zip (map tvUnique variables) (instTypeArgs instantiation))
               parameterKinds <- mapM (fmap (applySubst substitution) . zonkKind . tvKind) (tsiParams synonym)
               checked <- zipWithM (checkSurfaceType tvEnv) arguments parameterKinds

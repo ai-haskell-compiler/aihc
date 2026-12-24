@@ -1,0 +1,23 @@
+extensions: [DataKinds, GADTs, KindSignatures, PolyKinds, RankNTypes, TypeFamilies, TypeApplications]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, PolyKinds, RankNTypes, TypeFamilies, TypeApplications #-}
+  module Test where
+  import GHC.Types (Type, Int)
+  data P (t :: k) = P
+  data S (z :: P t) = S
+  type family Sing :: k -> Type
+  type instance Sing @(P t) = S
+  type family Er x :: a
+  type family L n where
+    L Int = 'P
+    L () = Er ()
+  data D n where
+    D :: D ()
+  g :: D n -> Sing (Er n)
+  g = g
+  f :: D n -> Sing (L n)
+  f D = g D
+typechecks: [true]
+status: pass
+reason: The constructor 'P has the kind P @k t. The kind argument k gives the instance Sing @(P t) its variable k.

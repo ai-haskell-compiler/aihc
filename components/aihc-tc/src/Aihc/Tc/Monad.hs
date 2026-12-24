@@ -238,6 +238,7 @@ module Aihc.Tc.Monad
     lookupConVisibleTyVars,
     addTypeFamilyInstance,
     sameTypeFamilyEquation,
+    sameTypeFamilyLeftSide,
     getTypeFamilyInstances,
     getTypeFamilyEquations,
     setTypeFamilyInstances,
@@ -2225,15 +2226,36 @@ addTypeFamilyInstance instanceInfo = do
 -- occurrence of the variable has the zonked kind, so the comparison of the
 -- two sides also compares the kinds, and the binder kinds are not compared.
 sameTypeFamilyEquation :: TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
-sameTypeFamilyEquation left right =
+sameTypeFamilyEquation = sameEquationParts (\info -> [tfiiLeft info, tfiiRight info])
+
+-- | Whether the left sides of two equations are the same up to the names of
+-- their variables.
+sameTypeFamilyLeftSide :: TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
+sameTypeFamilyLeftSide = sameEquationParts (\info -> [tfiiLeft info])
+
+-- | The kind arguments of the left sides are also compared. The instances of
+-- @class PEq a where type (x :: a) == (y :: a) :: Bool@ at two types can both
+-- have @type x == y = DefaultEq x y@. Only the kind argument @a@ of @==@ is
+-- different. A kind argument that is still open agrees with each kind.
+sameEquationParts :: (TypeFamilyInstanceInfo -> [TcType]) -> TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
+sameEquationParts parts left right =
   tfiiClosed left == tfiiClosed right
-    && equivalentTypeSchemes (equationScheme left) (equationScheme right)
+    && equivalentTypeSchemes (equationScheme (map fst closedKinds) left) (equationScheme (map snd closedKinds) right)
   where
-    equationScheme info =
+    closedKinds =
+      [ (leftKind, rightKind)
+      | (leftKind, rightKind) <- pairedKindArguments (headKinds left) (headKinds right),
+        not (typeMentionsMeta leftKind || typeMentionsMeta rightKind)
+      ]
+    headKinds info =
+      case tfiiLeft info of
+        TcTyConApp _ kindArguments _ -> kindArguments
+        _ -> []
+    equationScheme kindArguments info =
       specifiedScheme
         [mkTyVarId (tvName tyVar) (tvUnique tyVar) TcArrowTy | tyVar <- tfiiTyVars info]
         []
-        (TcFunTy (tfiiLeft info) (tfiiRight info))
+        (foldr1 TcFunTy (kindArguments <> parts info))
 
 insertTypeFamilyInstance :: TcAxiomKey -> TypeFamilyInstanceInfo -> TcM ()
 insertTypeFamilyInstance key instanceInfo =

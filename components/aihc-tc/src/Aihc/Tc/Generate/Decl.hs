@@ -57,7 +57,7 @@ import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
-import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, generalizeKindMetasExcept, generalizeMetasOfKinds)
+import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, generalizeKindMetasExcept, generalizeMetasOfKinds, metasWithKindMetas)
 import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, prenexPolytype, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, expandTcTypeSynonyms, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
@@ -180,7 +180,7 @@ import Aihc.Tc.Wiring (BuiltinDataCon (..), TcWiring (..), builtinDataCon)
 import Aihc.Tc.Zonk (defaultPartialSchemeKinds, defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
 import Aihc.Tc.Zonk qualified as Zonk
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, foldM, forM, forM_, mapAndUnzipM, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
+import Control.Monad (filterM, foldM, forM, forM_, guard, mapAndUnzipM, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
 import Data.Char (isAlpha, isAlphaNum, isSpace, ord)
 import Data.Either (partitionEithers)
 import Data.Graph (SCC (..), flattenSCC, stronglyConnComp, stronglyConnCompR)
@@ -401,7 +401,7 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   -- the header of that constructor. See 'headerDeclGroups'.
   forM_ (headerDeclGroups associatedFamilyClasses standaloneKindSignatures declarations) $ \group -> do
     let groupKeys = Set.fromList (concatMap declarationTypeKeys group)
-    signatureSchemes <- convertStandaloneKindSignatures group (Map.restrictKeys standaloneKindSignatures groupKeys)
+    signatureSchemes <- convertStandaloneKindSignatures initialKeys polyKindOrigins group (Map.restrictKeys standaloneKindSignatures groupKeys)
     headerSchemes <- completeClassHeaderSchemes (Map.keysSet standaloneKindSignatures) group
     mapM_ (atDecl (registerTypeDeclHeader associatedFamilyClasses (signatureSchemes <> headerSchemes))) group
   let structuralDeclarations =
@@ -1261,11 +1261,32 @@ closePromotedDataConKinds polyKindOrigins keys = do
       inferred' <- mapM zonkBinder inferred
       specified' <- mapM zonkBinder specified
       predicates' <- mapM zonkPred predicates
-      body' <- zonkType body
+      body' <- zonkType body >>= keepResultKinds
       let bound = map tvUnique (inferred' <> specified')
           invented = filter ((`notElem` bound) . tvUnique) (closeKindVariables (inferred' <> specified'))
       pure info {tciKindScheme = Scheme inferred' (invented <> specified') predicates' body'}
     zonkBinder variable = (`setTyVarKind` variable) <$> zonkKind (tvKind variable)
+    -- The result type of the declaration has no kind arguments. Its type
+    -- parameters give them: @'Proxy@ has the kind @forall k (t :: k). Proxy
+    -- \@k t@. A use of the constructor then has the kind argument, and an
+    -- equation as @type instance Sing \@(Proxy (t :: k)) = SProxy@ finds
+    -- its variable @k@.
+    keepResultKinds ty =
+      case ty of
+        TcFunTy argument result -> TcFunTy argument <$> keepResultKinds result
+        TcTyConApp tyCon [] arguments@(_ : _) -> do
+          kinds <- getKinds
+          kindEnv <- getKindLookup
+          resultInfo <- lookupTyConByIdentity tyCon
+          pure $ fromMaybe ty $ do
+            info <- resultInfo
+            guard (tciFlavor info `elem` [DataTyCon, NewtypeTyCon])
+            let ForAll variables predicates _ = tciKindScheme info
+            guard (not (null variables) && null predicates)
+            checked <- either (const Nothing) Just (typeApplicationKindsWith kinds kindEnv tyCon arguments Nothing)
+            kindArguments <- mapM (\variable -> Map.lookup (tvUnique variable) (tcInvisibleKindSubstitution checked)) variables
+            pure (TcTyConApp tyCon kindArguments arguments)
+        _ -> pure ty
 
 -- | Zonk the stored body of a synonym after the kind generalization of its
 -- group. The body can use a kind variable of a parameter kind as a type.
@@ -1288,7 +1309,7 @@ generalizeDataKindInfo info = do
   pure info {tciKindScheme = scheme}
 
 generalizeDataKind :: TypeScheme -> TcM TypeScheme
-generalizeDataKind (ForAll variables predicates body) = do
+generalizeDataKind scheme@(ForAll variables predicates body) = do
   kinds <- getKinds
   open <- zonkKind body
   -- GHC does not quantify a data type over a levity or a representation.
@@ -1306,17 +1327,23 @@ generalizeDataKind (ForAll variables predicates body) = do
   -- @Proxy@. Each use of @F@ gives it a new value. A representation or a
   -- levity in a kind argument stays open, as before: the module settles it.
   let typeMetas = collectMetaVars kind
-  argumentMetas <- flip filterM (declarationKindMetas kind) $ \meta -> do
-    metaKind <- readMetaTvKind meta >>= zonkKind
-    pure $ case metaKind of
-      KLevity -> False
-      KRuntimeRep -> False
-      _ -> True
+      representationMeta meta = do
+        metaKind <- readMetaTvKind meta >>= zonkKind
+        pure $ case metaKind of
+          KLevity -> True
+          KRuntimeRep -> True
+          _ -> False
+  argumentMetas <- filterM (fmap not . representationMeta) (declarationKindMetas kind)
   let metas = nub (typeMetas <> argumentMetas)
   -- A kind variable keeps the kind of its meta. In @type FMap = Map@ with
   -- @data Map :: (a -> b -> Type) -> f a -> f b -> Type@, the variable
   -- for @f@ has the kind @Type -> Type@.
-  forM_ (zip [0 :: Int ..] metas) $ \(index, meta) -> do
+  --
+  -- The open metas of that kind become variables first. In @type family L x
+  -- where L x = 'Proxy@, the result kind is @Proxy \@k0 t0@, and @t0@ has the
+  -- kind @k0@. The variable for @t0@ needs the variable for @k0@ in its kind.
+  ordered <- metasWithKindMetas metas
+  forM_ (zip [0 :: Int ..] ordered) $ \(index, meta) -> do
     metaKind <- readMetaTvKind meta >>= zonkKind
     variable <- freshSkolemTvOfKind ("k" <> T.pack (show index)) metaKind
     writeMetaTv meta (TcTyVar variable)
@@ -1324,7 +1351,16 @@ generalizeDataKind (ForAll variables predicates body) = do
   -- A variable of the scheme keeps the zonked kind, and a kind variable
   -- that its kind names comes before it.
   variables' <- forM variables $ \variable -> (`setTyVarKind` variable) <$> zonkKind (tvKind variable)
-  pure (specifiedScheme (closeKindVariables (variables' <> freeKindVariables kind')) predicates kind')
+  pure (headerKindScheme (Just scheme) (closeKindVariables (variables' <> freeKindVariables kind')) predicates kind')
+
+-- | The kind scheme of a declaration with these variables. A variable that
+-- the earlier scheme infers stays inferred, as @k@ of @type T :: forall {k}
+-- (a :: k). Type@. A visible kind argument skips it.
+headerKindScheme :: Maybe TypeScheme -> [TyVarId] -> [Pred] -> TcType -> TypeScheme
+headerKindScheme earlier variables = Scheme inferred specified
+  where
+    inferredUniques = maybe [] (map tvUnique . typeSchemeInferred) earlier
+    (inferred, specified) = partition ((`elem` inferredUniques) . tvUnique) variables
 
 -- | The metas of the kind of a declaration, with the metas of its kind
 -- arguments. See 'generalizeDataKind'.
@@ -1456,7 +1492,7 @@ defaultGlobalKindMetas initialKeys = do
     defaultTyConInfoKinds info = do
       defaulted <- defaultTyConKindScheme (tciKindScheme info)
       let ForAll variables predicates body = defaulted
-      let kindScheme = specifiedScheme (closeKindVariables variables) predicates body
+      let kindScheme = headerKindScheme (Just defaulted) (closeKindVariables variables) predicates body
       synonym <- traverse defaultTypeSynonymKinds (tciTypeSynonym info)
       pure
         info
@@ -2039,7 +2075,7 @@ annotateTypeFamilyInstTc (packageName, moduleName') familyInst = do
   let expectedKeys =
         map
           (TcAxiomKey (PackageId packageName) moduleName')
-          (sourceTypeFamilyAxiomNames (packageName, moduleName') (typeFamilyInstLhs familyInst) (typeFamilyInstRhs familyInst))
+          (sourceTypeFamilyAxiomNames (packageName, moduleName') Nothing (typeFamilyInstLhs familyInst) (typeFamilyInstRhs familyInst))
       findKey key = find ((== key) . typeFamilyAxiomKey) familyInstances
   case listToMaybe (mapMaybe findKey expectedKeys) of
     Just familyInstance ->
@@ -2878,7 +2914,7 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
       let lookupEquation axiomName =
             find ((== TcAxiomKey (PackageId (fst origin)) (snd origin) axiomName) . typeFamilyAxiomKey) familyInstances
           explicitNames = mapMaybe typeFamilyInstName (instanceDeclTypeFamilyInsts instanceDecl)
-          explicitEquation familyInst = listToMaybe (mapMaybe lookupEquation (sourceTypeFamilyAxiomNames origin (typeFamilyInstLhs familyInst) (typeFamilyInstRhs familyInst)))
+          explicitEquation familyInst = listToMaybe (mapMaybe lookupEquation (sourceTypeFamilyAxiomNames origin (Just dictName) (typeFamilyInstLhs familyInst) (typeFamilyInstRhs familyInst)))
           defaultEquations =
             [ equation
             | associated <- ciAssociatedTypes info,
@@ -5398,8 +5434,8 @@ classParamKinds classHead = do
 -- take the kind @k1 -> Type@ of the first use, and then disagree with the
 -- signature @k -> Type@. Thus, the signatures are converted in dependency
 -- order, and each scheme replaces the provisional kind of its constructor.
-convertStandaloneKindSignatures :: [Decl] -> Map GlobalName Type -> TcM (Map GlobalName TypeScheme)
-convertStandaloneKindSignatures declarations signatures = foldM convert Map.empty ordered
+convertStandaloneKindSignatures :: GlobalStateKeys -> [(Text, Text)] -> [Decl] -> Map GlobalName Type -> TcM (Map GlobalName TypeScheme)
+convertStandaloneKindSignatures initialKeys polyKindOrigins declarations signatures = foldM convert Map.empty ordered
   where
     ordered = concatMap flattenSignatures (stronglyConnComp [(key, key, references kind) | (key, kind) <- Map.toList signatures])
     flattenSignatures (AcyclicSCC key) = [key]
@@ -5413,10 +5449,31 @@ convertStandaloneKindSignatures declarations signatures = foldM convert Map.empt
       ]
     owners = Map.fromListWith (\_ first -> first) [(key, declaration) | declaration <- declarations, key <- declarationTypeKeys declaration]
     convert schemes key = do
-      scheme <- standaloneKindSigToScheme (signatures Map.! key)
+      open <- standaloneKindSigToScheme (signatures Map.! key)
+      scheme <- if (packageIdText (globalNamePackage key), globalNameModule key) `elem` polyKindOrigins then generalizeKindSignature initialKeys open else pure open
       forM_ (Map.lookup key owners) $
         atDecl (predeclareTypeConstructor (Just (key, scheme)))
       pure (Map.insert key scheme schemes)
+
+-- | Quantify the kinds that a standalone kind signature leaves open, as in
+-- GHC. The signature is complete, so its declaration cannot give these kinds.
+-- @type T :: forall s. Proxy s@ has the kind @forall {k} (s :: k). Proxy s@.
+-- The provisional kinds of the other declarations of the group stay open.
+generalizeKindSignature :: GlobalStateKeys -> TypeScheme -> TcM TypeScheme
+generalizeKindSignature initialKeys scheme@(Scheme inferred specified predicates body)
+  | all (null . collectMetaVars) kinds = pure scheme
+  | otherwise = do
+      componentTyCons <- componentTyConKeys initialKeys
+      variables <- withComponentTyCons componentTyCons (generalizeMetasOfKinds [] AllKindMetas kinds)
+      Scheme . (variables <>) <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> mapM zonkMark predicates <*> zonkKind body
+  where
+    kinds = body : map tvKind (inferred <> specified)
+    zonkBinder variable = (`setTyVarKind` variable) <$> zonkKind (tvKind variable)
+    -- A mark of a visible dependent binder names the binder.
+    zonkMark predicate =
+      case predicate of
+        EqPred (TcTyVar binder) position -> (`EqPred` position) . TcTyVar <$> zonkBinder binder
+        _ -> pure predicate
 
 -- | The kind schemes of the class headers that have a complete kind and no
 -- standalone kind signature. A class header has a complete kind when each
@@ -5743,7 +5800,7 @@ registerClassDecl origin classDecl = do
     forM_ familyInfo $ \info -> do
       body <- zonkKind (typeSchemeBody (tciKindScheme info))
       let ForAll variables predicates _ = tciKindScheme info
-          kindScheme = specifiedScheme (uniqueKindVariables (variables <> freeKindVariables body)) predicates body
+          kindScheme = headerKindScheme (Just (tciKindScheme info)) (uniqueKindVariables (variables <> freeKindVariables body)) predicates body
       storeTyConInfo info {tciKindScheme = kindScheme}
   funDeps <- catMaybes <$> mapM (checkClassFunDep className (map tyVarBinderName params <> map paramName kindParams)) (classDeclFundeps classDecl)
   addClass
@@ -5907,7 +5964,7 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
   -- :: Type) a)@, the equation @type Body (R ct a) = Bytes@ has @ct ::
   -- Type@. Without the head kind, the equation quantifies a kind variable
   -- and also matches @R '() a@ of another instance.
-  mapM_ (\familyInst -> registerTypeFamilyEquationWith checkIndices instanceTyVars origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)) explicit
+  mapM_ (\familyInst -> registerTypeFamilyEquationWith (Just dictName) checkIndices classArguments instanceTyVars origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)) explicit
   mapM_
     (\(info, defaultEquation) -> instantiateAssociatedDefault origin dictName (ciTyVars classInfo) instanceTyVars headTys info defaultEquation >>= addTypeFamilyInstance)
     [ (info, defaultEquation)
@@ -5916,6 +5973,7 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
       Just defaultEquation <- [atiDefault info]
     ]
   where
+    classArguments = zip (map tvName (ciTyVars classInfo)) headTys
     -- The class arguments of an explicit equation must be the head types.
     checkIndices equation =
       case tfiiLeft equation of
@@ -6305,7 +6363,7 @@ registerDataFamilyDeclHeaderWith sharedKinds maybeKindScheme familyDecl = do
       { tciName = familyName,
         tciArity = arity,
         tciTyCon = familyTyCon,
-        tciKindScheme = specifiedScheme kindTyVars (maybe inlineMarks (const []) maybeKindScheme) declaredKind,
+        tciKindScheme = headerKindScheme maybeKindScheme kindTyVars (maybe inlineMarks (const []) maybeKindScheme) declaredKind,
         tciFlavor = DataFamilyTyCon,
         tciTypeSynonym = Nothing,
         tciInjectivity = Nothing
@@ -6514,10 +6572,11 @@ sourceTypeFamilyAxiomName home ty = "$ax$" <> sourceTypeKey home ty
 
 -- | The axiom names that an open family instance can have, in the order
 -- that a lookup tries them. A second instance with the same left side
--- adds the key of its right side (see 'registerTypeFamilyEquation').
-sourceTypeFamilyAxiomNames :: (Text, Text) -> Type -> Type -> [Text]
-sourceTypeFamilyAxiomNames home lhs rhs =
-  [name <> "$" <> sourceTypeKey home rhs, name]
+-- adds the dictionary name of its class instance, or the key of its right
+-- side if it is not in a class instance (see 'registerTypeFamilyEquationWith').
+sourceTypeFamilyAxiomNames :: (Text, Text) -> Maybe Text -> Type -> Type -> [Text]
+sourceTypeFamilyAxiomNames home maybeDictName lhs rhs =
+  [name <> "$" <> fromMaybe (sourceTypeKey home rhs) maybeDictName, name]
   where
     name = sourceTypeFamilyAxiomName home lhs
 
@@ -6652,7 +6711,7 @@ registerTypeFamilyDeclHeaderWith inferredClassKind sharedKinds classKindNames ma
             -- at every result kind. They are binders of the declaration,
             -- as they are for a data type, so the scheme keeps them.
             -- The marks of the visible dependent binders stay with them.
-            tciKindScheme = specifiedScheme (map paramTyVar kindParams <> map snd dependent) (maybe (map (uncurry visibleDependentPred) dependent) visibleDependentMarks maybeKindScheme) declaredKind,
+            tciKindScheme = headerKindScheme maybeKindScheme (map paramTyVar kindParams <> map snd dependent) (maybe (map (uncurry visibleDependentPred) dependent) visibleDependentMarks maybeKindScheme) declaredKind,
             tciFlavor = TypeFamilyTyCon,
             tciTypeSynonym = Nothing,
             tciInjectivity = typeFamilyInjectivePositions familyDecl
@@ -6836,13 +6895,14 @@ registerTypeFamilyEquation = registerTypeFamilyEquationIn []
 -- scope, as the variables of an associated equation from the head of its
 -- instance.
 registerTypeFamilyEquationIn :: [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
-registerTypeFamilyEquationIn = registerTypeFamilyEquationWith (const (pure ()))
+registerTypeFamilyEquationIn = registerTypeFamilyEquationWith Nothing (const (pure ())) []
 
 -- | 'registerTypeFamilyEquationIn' with one more check of the checked
 -- equation, as the check of the class arguments of an associated equation.
-registerTypeFamilyEquationWith :: (TypeFamilyInstanceInfo -> TcM ()) -> [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
-registerTypeFamilyEquationWith extraCheck scopeKinds origin isClosed extraBinders equation =
-  checkTypeFamilyEquationIn scopeKinds origin isClosed extraBinders equation >>= mapM_ (mapM_ register <=< distinctAxiomName)
+-- An associated equation also gives the dictionary name of its instance.
+registerTypeFamilyEquationWith :: Maybe Text -> (TypeFamilyInstanceInfo -> TcM ()) -> [(Text, TcType)] -> [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
+registerTypeFamilyEquationWith maybeDictName extraCheck classArguments scopeKinds origin isClosed extraBinders equation =
+  checkTypeFamilyEquationIn classArguments scopeKinds origin isClosed extraBinders equation >>= mapM_ (mapM_ register <=< distinctAxiomName)
   where
     register info = do
       extraCheck info
@@ -6853,7 +6913,9 @@ registerTypeFamilyEquationWith extraCheck scopeKinds origin isClosed extraBinder
     -- 'Nothing@ for @type family MEmpty :: a@. Their left sides have the
     -- same source text, thus the same axiom name. When a different
     -- equation has the name already, the name also gets the key of the
-    -- right side. 'sourceTypeFamilyAxiomNames' gives the two names in the
+    -- right side. Two associated equations can also have the same right
+    -- side, thus an associated equation gets the name of the dictionary of
+    -- its instance. 'sourceTypeFamilyAxiomNames' gives the two names in the
     -- order that a lookup tries them.
     --
     -- Two instances with the same checked left side and different right
@@ -6868,7 +6930,7 @@ registerTypeFamilyEquationWith extraCheck scopeKinds origin isClosed extraBinder
           case filter taken instances of
             [] -> pure (Just info)
             existing
-              | any (sameLeftSide info) existing -> do
+              | any (sameTypeFamilyLeftSide info) existing -> do
                   emitError
                     Nothing
                     ( OtherError
@@ -6879,14 +6941,12 @@ registerTypeFamilyEquationWith extraCheck scopeKinds origin isClosed extraBinder
                     )
                   pure Nothing
               | otherwise ->
-                  pure (Just info {tfiiAxiomName = tfiiAxiomName info <> "$" <> sourceTypeKey origin (typeFamilyEqRhs equation)})
-    sameLeftSide left right = equivalentTypeSchemes (leftScheme left) (leftScheme right)
-    leftScheme info = specifiedScheme (tfiiTyVars info) [] (tfiiLeft info)
+                  pure (Just info {tfiiAxiomName = tfiiAxiomName info <> "$" <> fromMaybe (sourceTypeKey origin (typeFamilyEqRhs equation)) maybeDictName})
 
 -- | Check one type family equation. The result is @Nothing@ when the
 -- equation head does not name a type family.
 checkTypeFamilyEquation :: (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM (Maybe TypeFamilyInstanceInfo)
-checkTypeFamilyEquation = checkTypeFamilyEquationIn []
+checkTypeFamilyEquation = checkTypeFamilyEquationIn [] []
 
 -- | Check an equation whose variables can be variables of an enclosing
 -- scope, as the variables of an associated equation are the variables of
@@ -6901,8 +6961,11 @@ checkTypeFamilyEquation = checkTypeFamilyEquationIn []
 -- @type MkLink (arr :> sub) _ = ...@ gets @arr :: k1 -> k2@. Without the
 -- arrow, the equation also matches @MkLink (sym :> sub) a@ of the
 -- instance for a 'Symbol'.
-checkTypeFamilyEquationIn :: [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM (Maybe TypeFamilyInstanceInfo)
-checkTypeFamilyEquationIn scopeTyVars (packageName, moduleName') isClosed extraBinders equation = do
+--
+-- The class arguments are the head types of the instance with the names of
+-- the class parameters.
+checkTypeFamilyEquationIn :: [(Text, TcType)] -> [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM (Maybe TypeFamilyInstanceInfo)
+checkTypeFamilyEquationIn classArguments scopeTyVars (packageName, moduleName') isClosed extraBinders equation = do
   paramInfos <- typeFamilyEquationParams extraBinders equation
   let shared =
         [ (scopeTyVar, param)
@@ -6944,6 +7007,7 @@ checkTypeFamilyEquationIn scopeTyVars (packageName, moduleName') isClosed extraB
               <> [(name, (paramTyVar param, paramKind param)) | (name, param) <- wildcardParams]
           )
   (rawLhs, lhsKind) <- convertSurfaceTypeWithKinds tvEnv namedLhs
+  headParams <- bindClassKinds paramInfos rawLhs
   -- A family kind that still has metas is a kind that its equations
   -- infer. Read it before the right side can solve these metas.
   inferredKindMetas <- maybe (pure []) tyConKindMetas (typeFamilyApplicationHead rawLhs)
@@ -6970,7 +7034,7 @@ checkTypeFamilyEquationIn scopeTyVars (packageName, moduleName') isClosed extraB
   -- @gt@. The System FC axiom is quantified exactly as the equation is,
   -- and it applies only when every binder is matched.
   let mentioned param = typeMentionsTyVar (paramTyVar param) lhs || typeMentionsTyVar (paramTyVar param) rhs
-      allParamInfos = filter mentioned (paramInfos <> map snd wildcardParams <> metaParams)
+      allParamInfos = filter mentioned (paramInfos <> map snd wildcardParams <> metaParams <> headParams)
   case typeFamilyApplicationHead lhs of
     Just familyTyCon -> do
       maybeFamilyInfo <- lookupTyConByIdentity familyTyCon
@@ -7000,6 +7064,30 @@ checkTypeFamilyEquationIn scopeTyVars (packageName, moduleName') isClosed extraB
     Nothing -> do
       emitError Nothing (OtherError ("invalid type-family instance head: " <> show lhs))
       pure Nothing
+  where
+    -- A class parameter can be only a kind variable of the associated
+    -- family. In @class Num a where type FromInteger (n :: Nat) :: a@, the
+    -- left side @FromInteger n@ does not give @a@. The instance head gives
+    -- it, as in GHC. A variable of the head that the equation does not name
+    -- then becomes a variable of the equation.
+    bindClassKinds paramInfos lhs =
+      case (classArguments, lhs) of
+        (_ : _, TcTyConApp familyTyCon kindArguments@(_ : _) _) -> do
+          familyInfo <- lookupTyConByIdentity familyTyCon
+          let variables = maybe [] ((\(ForAll binders _ _) -> binders) . tciKindScheme) familyInfo
+              named = Map.fromList [(paramName param, TcTyVar (paramTyVar param)) | param <- paramInfos]
+          bound <- forM (zip variables kindArguments) $ \(variable, kindArgument) -> do
+            open <- zonkKind kindArgument
+            case (open, lookup (tvName variable) classArguments) of
+              (TcMetaTv _, Just headType) -> do
+                zonked <- zonkType headType
+                let headVariables = closeKindVariables (typeTyVars zonked)
+                    renaming = Map.fromList [(tvUnique headVariable, param) | headVariable <- headVariables, Just param <- [Map.lookup (tvName headVariable) named]]
+                unifyKinds open (applySubst renaming zonked)
+                pure [ParamInfo {paramName = tvName headVariable, paramTyVar = headVariable, paramKind = tvKind headVariable} | headVariable <- headVariables, tvUnique headVariable `Map.notMember` renaming]
+              _ -> pure []
+          pure (nubBy (\left right -> tvUnique (paramTyVar left) == tvUnique (paramTyVar right)) (concat bound))
+        _ -> pure []
 
 -- | The left side of a family equation with each wildcard replaced by a
 -- variable, and the names of these variables. A name has a space, thus no
@@ -7329,7 +7417,7 @@ registerDataDeclHeader maybeKindScheme dd = do
       { tciName = tyName,
         tciArity = arity,
         tciTyCon = tc,
-        tciKindScheme = specifiedScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent <> inlineMarks) visibleDependentMarks maybeKindScheme) declaredKind,
+        tciKindScheme = headerKindScheme maybeKindScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent <> inlineMarks) visibleDependentMarks maybeKindScheme) declaredKind,
         tciFlavor = DataTyCon,
         tciTypeSynonym = Nothing,
         tciInjectivity = Nothing
@@ -7499,7 +7587,7 @@ registerNewtypeDeclHeader maybeKindScheme nd = do
       { tciName = tyName,
         tciArity = arity,
         tciTyCon = tc,
-        tciKindScheme = specifiedScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent) visibleDependentMarks maybeKindScheme) declaredKind,
+        tciKindScheme = headerKindScheme maybeKindScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent) visibleDependentMarks maybeKindScheme) declaredKind,
         tciFlavor = NewtypeTyCon,
         tciTypeSynonym = Nothing,
         tciInjectivity = Nothing
