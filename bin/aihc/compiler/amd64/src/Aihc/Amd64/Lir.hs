@@ -48,7 +48,7 @@ import Aihc.Amd64.Assemble
 import Aihc.Grin.Gc (GcGrinProgram)
 import Aihc.Lir.Convert (integerConversionBounds)
 import Aihc.Lir.Lint (LintError)
-import Aihc.Lir.Lower (ModuleSettings, posixTarget64)
+import Aihc.Lir.Lower (ModuleSettings, amd64Target)
 import Aihc.Lir.RegAlloc (Registers (..))
 import Aihc.Lir.Syntax
 import Aihc.Native.Elf (writeAmd64ElfWith)
@@ -107,7 +107,7 @@ objectBackend :: Emit.ObjectBackend Amd64Statement Amd64Register Amd64LirError
 objectBackend =
   Emit.ObjectBackend
     { Emit.obNative = amd64Backend,
-      Emit.obLowerTarget = posixTarget64,
+      Emit.obLowerTarget = amd64Target,
       Emit.obStatement = applyStatement,
       Emit.obImage = writeAmd64ElfWith,
       Emit.obError = Amd64LirObjectError . T.pack . show
@@ -184,6 +184,7 @@ amd64Backend =
       nbAlign = amd64Align,
       nbGlobal = amd64Global,
       nbLabel = Amd64Label,
+      nbLabelAfter = Amd64LabelAfter,
       nbBytes = amd64Bytes,
       nbWord = \width value -> amd64Bytes (littleEndian width value),
       nbQuad = amd64Quad,

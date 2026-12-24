@@ -241,6 +241,7 @@ arm64Backend =
       nbAlign = arm64Align,
       nbGlobal = arm64Global,
       nbLabel = Arm64Label,
+      nbLabelAfter = Arm64LabelAfter,
       nbBytes = arm64Bytes,
       nbWord = arm64Word,
       nbQuad = arm64Quad,

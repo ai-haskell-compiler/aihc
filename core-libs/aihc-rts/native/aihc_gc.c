@@ -3449,7 +3449,7 @@ static void aihc_trace(AihcGcContext *context) {
     if (context->collected == 2 && aihc_srt_worklist.count != 0) {
       const AihcSrt *srt = aihc_srt_worklist.items[--aihc_srt_worklist.count];
       for (uintptr_t index = 0; index < srt->object_count; ++index) {
-        aihc_mark_static(context->work, (AihcValue *)srt->entries[index]);
+        aihc_mark_static(context->work, aihc_untag(srt->entries[index]));
       }
       for (uintptr_t index = 0; index < srt->child_count; ++index) {
         aihc_walk_srt((const AihcSrt *)srt->entries[srt->object_count + index]);
@@ -5542,7 +5542,7 @@ static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
     if (aihc_srt_worklist.count != 0) {
       const AihcSrt *srt = aihc_srt_worklist.items[--aihc_srt_worklist.count];
       for (uintptr_t index = 0; index < srt->object_count; ++index) {
-        aihc_mark_old(capability, (AihcValue *)srt->entries[index]);
+        aihc_mark_old(capability, aihc_untag(srt->entries[index]));
       }
       for (uintptr_t index = 0; index < srt->child_count; ++index) {
         aihc_walk_srt((const AihcSrt *)srt->entries[srt->object_count + index]);
@@ -9097,7 +9097,7 @@ static void aihc_gc_verify(AihcCapability *capability, uint64_t root_count,
       /* A static reference table belongs to no local heap. */
       aihc_verify_parent_owner = -1;
       for (uintptr_t index = 0; index < table_entry->object_count; ++index) {
-        aihc_verify_value((AihcValue *)table_entry->entries[index]);
+        aihc_verify_value(aihc_untag(table_entry->entries[index]));
       }
       for (uintptr_t index = 0; index < table_entry->child_count; ++index) {
         aihc_verify_srt((const AihcSrt *)table_entry

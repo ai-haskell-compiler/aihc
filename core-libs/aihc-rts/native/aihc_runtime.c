@@ -2260,7 +2260,20 @@ static AihcValue *aihc_copy_with_fields(AihcCapability *capability,
         field_is_pointer[original_count + index] ? roots[root_index++]
                                                  : fields[index];
   }
+#if defined(AIHC_POINTER_TAGS)
+  /* The result is a value, so its pointer has a tag. Compiled code has the
+     same tags: see constructorPointerTag and closurePointerTag in the Lir
+     lowering. */
+  uint64_t tag = 7;
+  if (next_info->object_kind == AIHC_OBJECT_NODE) {
+    tag = (uint64_t)next_info->constructor_index + 1;
+  } else if (!next_partial) {
+    tag = next_info->remaining_arity;
+  }
+  return (AihcValue *)((uintptr_t)copy + (tag < 7 ? tag : 7));
+#else
   return copy;
+#endif
 }
 
 /* A thread record is in the global heap from the start: a ThreadId# can

@@ -7888,6 +7888,7 @@ foreignCompiles target level lto heapEras headerDirectory packageRoot storePath 
           <> cOptions
           <> handwrittenCOverrideArguments level
           <> [argument | heapEras, argument <- Lower.heapErasCArguments]
+          <> Lower.pointerTagCArguments (lowerTargetFor target)
           <> includeArguments
           <> versionArguments
       cxxArguments source =

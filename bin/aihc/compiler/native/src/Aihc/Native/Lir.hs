@@ -145,6 +145,8 @@ data NativeBackend statement register error = NativeBackend
     nbAlign :: Int -> statement,
     nbGlobal :: Text -> statement,
     nbLabel :: Name -> statement,
+    -- | A label that is some bytes after this position.
+    nbLabelAfter :: Int -> Name -> statement,
     nbBytes :: BS.ByteString -> statement,
     nbWord :: Int -> Word64 -> statement,
     nbQuad :: Word64 -> statement,
@@ -637,7 +639,7 @@ compileData backend dataItem =
     nbAlign backend (log2 (dataAlignment dataItem))
   ]
     <> [nbGlobal backend symbol | dataLinkage dataItem == Export]
-    <> [nbLabel backend (SymbolName symbol)]
+    <> [if dataTag dataItem == 0 then nbLabel backend (SymbolName symbol) else nbLabelAfter backend (fromInteger (dataTag dataItem)) (SymbolName symbol)]
     <> concatMap field (dataFields dataItem)
   where
     symbol = nbSymbol backend (dataName dataItem)

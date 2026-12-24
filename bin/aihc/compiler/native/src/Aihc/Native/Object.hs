@@ -187,6 +187,8 @@ data Item
   | -- | A little-endian word of the given byte width.
     Word !Int !Word64
   | Label !Name
+  | -- | A label that is the given number of bytes after this position.
+    LabelAfter !Int !Name
   | Apply !Fixup
   deriving (Eq, Show)
 
@@ -723,9 +725,9 @@ addGlobal name object = do
 localText :: Int -> Text
 localText identifier = ".L" <> T.pack (show identifier)
 
-defineLabel :: Object s -> Section s -> Name -> ST s (Either ObjectError ())
-defineLabel object section name = do
-  size <- sectionSize section
+defineLabel :: Object s -> Section s -> Int -> Name -> ST s (Either ObjectError ())
+defineLabel object section offset name = do
+  size <- (+ offset) <$> sectionSize section
   let role = fromIntegral (fromEnum (sectionRole section)) :: Int8
   case name of
     SymbolName text -> do
@@ -758,7 +760,8 @@ emitItem object item = do
       case item of
         Word width value -> emitWord section width value >> pure ok
         Bytes value -> emitBytes section value >> pure ok
-        Label name -> defineLabel object section name
+        Label name -> defineLabel object section 0 name
+        LabelAfter offset name -> defineLabel object section offset name
         Apply fixup -> do
           size <- sectionSize section
           target <- case fixupTarget fixup of

@@ -205,6 +205,11 @@ data DataItem = DataItem
     dataLinkage :: !Linkage,
     dataMutable :: !Bool,
     dataAlignment :: !Integer,
+    -- | The symbol names the address of the first byte plus this number of
+    -- bytes. A static value has its pointer tag there, so each reference to
+    -- the symbol is a tagged pointer, also from another unit. Other data has
+    -- zero.
+    dataTag :: !Integer,
     dataFields :: ![DataField]
   }
   deriving (Eq, Ord, Show)

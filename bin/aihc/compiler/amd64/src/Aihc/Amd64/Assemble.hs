@@ -50,6 +50,8 @@ data Amd64Statement
   | Amd64Align !Int
   | Amd64Global !Text
   | Amd64Label !Name
+  | -- | A label that is the given number of bytes after this position.
+    Amd64LabelAfter !Int !Name
   | Amd64Quad !Word64
   | Amd64QuadSymbol !Text
   | Amd64QuadSymbolAddend !Text !Int64
@@ -340,6 +342,7 @@ statementItems :: Amd64Statement -> [Item]
 statementItems statement =
   case statement of
     Amd64Label name -> [Label name]
+    Amd64LabelAfter offset name -> [LabelAfter offset name]
     Amd64Quad value -> [Word 8 value]
     Amd64QuadSymbol symbol -> [Apply (Fixup Absolute64 (SymbolName symbol) 0 8 0)]
     Amd64QuadSymbolAddend symbol addend -> [Apply (Fixup Absolute64 (SymbolName symbol) addend 8 0)]

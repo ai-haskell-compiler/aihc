@@ -215,7 +215,13 @@ lowerProgram primPackage program = do
         grinFunctions = reverse (lowerFunctionsRev finalState),
         grinExternFunctions = Map.elems (lowerExternFunctions finalState),
         grinExportedFunctions = map publicEntryName (Map.elems publicEntries),
-        grinSourceLocations = sourceLocations program (lowerFunctionValuesRev finalState)
+        grinSourceLocations = sourceLocations program (lowerFunctionValuesRev finalState),
+        grinImportedConstructors =
+          Map.fromList
+            [ (constructorTag name, index)
+            | (name, index) <- Map.toList (constructorIndexTable types),
+              name `Set.notMember` declaredConstructors
+            ]
       }
 
 -- | The source locations of the functions and the constructors of a
