@@ -757,7 +757,9 @@ fixture also passes the linter and the pretty-printer round-trip.
 `Aihc.Lir.Lower` produces one Lir module for one GC-GRIN program. Every GRIN
 function becomes a Lir function with the `aihc` convention and no results.
 The first three parameters are the context of the thread.
-The other parameters are the GRIN parameters in order.
+The other parameters of an exported function are the GRIN parameters in order.
+A private function can take its GRIN parameters in a different order.
+Then a value keeps the register that it has in the first caller of the function.
 The third context parameter is the capability.
 The capability points to the process-wide `AihcMachine`.
 A GRIN pointer or address becomes `ptr`.
