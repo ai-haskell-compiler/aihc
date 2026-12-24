@@ -11,7 +11,6 @@
 read_untagged:
 	.functype	read_untagged (i32) -> (i64)
 # entry
-# untagged
 	local.get	0
 	i64.load	8
 	return

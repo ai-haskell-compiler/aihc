@@ -62,8 +62,8 @@ simplifyFunction function0 =
 --
 -- The pass changes only a function that has a mask of zero or of all bits,
 -- or a compare of two constants. It gives their values to their readers,
--- makes a jump from a branch on a constant, and drops the blocks that
--- nothing reaches. The function is in SSA form, thus the substitution can
+-- makes a jump from a branch on a constant, drops the blocks that nothing
+-- reaches, and joins a block with the one block that jumps to it. The function is in SSA form, thus the substitution can
 -- cover the whole function.
 foldConstantMasks :: Function -> Function
 foldConstantMasks function
@@ -118,7 +118,29 @@ foldConstantMasks function
     clean current =
       let reached = reach (functionBlocks current)
           kept = current {functionBlocks = [block | block <- functionBlocks current, Set.member (blockLabel block) reached]}
-       in fst (eliminateDeadInstructions (readCounts kept) kept)
+          joined = join kept
+       in fst (eliminateDeadInstructions (readCounts joined) joined)
+    -- Join a block with the one block that jumps to it. The later passes and
+    -- the backends see the condition of a branch only in its own block.
+    join current =
+      case [ (blockLabel block, target, next)
+           | block <- functionBlocks current,
+             Jump target <- [blockTerminator block],
+             targetLabel target /= blockLabel block,
+             next <- drop 1 (functionBlocks current),
+             blockLabel next == targetLabel target,
+             MonoidMap.get (blockLabel next) entries == 1,
+             length (blockParameters next) == length (targetArguments target)
+           ] of
+        [] -> current
+        (label, target, next) : _ ->
+          let arguments = Map.fromList (zip (map fst (blockParameters next)) (targetArguments target))
+              append block
+                | blockLabel block == label = block {blockInstructions = blockInstructions block <> blockInstructions next, blockTerminator = blockTerminator next}
+                | otherwise = block
+           in join current {functionBlocks = [rewrite arguments (append block) | block <- functionBlocks current, blockLabel block /= blockLabel next]}
+      where
+        entries = foldMap (\target -> MonoidMap.singleton (targetLabel target) (1 :: Sum Int)) (concatMap (terminatorTargets . blockTerminator) (functionBlocks current))
     reach [] = Set.empty
     reach blocks@(entry : _) = go Set.empty [blockLabel entry]
       where

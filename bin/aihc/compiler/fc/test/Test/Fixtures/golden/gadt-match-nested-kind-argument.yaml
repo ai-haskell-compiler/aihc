@@ -1,0 +1,23 @@
+extensions: [DataKinds, GADTs, PolyKinds, TypeFamilies, TypeOperators, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, TypeFamilies, TypeOperators, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  data LoT k where
+    LoT0 :: LoT Type
+    LoTA :: k -> LoT ks -> LoT (k -> ks)
+  type family App (f :: k) (ts :: LoT k) :: Type where
+    App f 'LoT0 = f
+    App f ('LoTA t ts) = App (f t) ts
+  data SLoT (ts :: LoT k) where
+    SLoT0 :: SLoT 'LoT0
+    SLoTA :: SLoT ts -> SLoT ('LoTA (t :: Type) ts)
+  data Box a = Box
+  data Two a b = Two a b
+  two :: SLoT ts -> App Two ts -> Two () ()
+  two (SLoTA (SLoTA SLoT0)) (Two _ _) = Two () ()
+  three :: SLoT ts -> Box (App Two ts)
+  three (SLoTA (SLoTA SLoT0)) = Box
+status: pass
+reason: The match gives the kind of the outer LoTA in two steps, and the last step changes the kind argument Type -> k to Type -> Type. Before the fix, the proof of two kept that kind argument, and the proof of three reduced App while its kind arguments did not agree. The FC lint refused the casts.

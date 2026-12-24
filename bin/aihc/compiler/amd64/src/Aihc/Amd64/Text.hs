@@ -35,6 +35,7 @@ statement value =
     Amd64Global symbol -> indent (".globl " <> T.unpack symbol)
     Amd64Label symbol -> T.unpack (nameText symbol) <> ":"
     Amd64LabelAfter offset symbol -> indent (".set " <> T.unpack (nameText symbol) <> ", . + " <> show offset)
+    Amd64InnerLabel symbol -> T.unpack symbol <> ":"
     Amd64Quad word -> indent (".quad " <> hex (toInteger word))
     Amd64QuadSymbol symbol -> indent (".quad " <> T.unpack symbol)
     Amd64QuadSymbolAddend symbol addend -> indent (".quad " <> T.unpack symbol <> signed (toInteger addend))

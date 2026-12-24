@@ -1,0 +1,25 @@
+extensions: [DataKinds, GADTs, PolyKinds, RankNTypes, TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, RankNTypes, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  data LoT k where
+    LoT0 :: LoT Type
+    LoTA :: k -> LoT ks -> LoT (k -> ks)
+  type family Head (ts :: LoT (k -> k')) :: k where
+    Head ('LoTA t _) = t
+  type family Tail (ts :: LoT (k -> k')) :: LoT k' where
+    Tail ('LoTA _ ts) = ts
+  type family App (f :: k) (ts :: LoT k) :: Type where
+    App f _ = f
+    App f ts = App (f (Head ts)) (Tail ts)
+  data S = V
+  data Pair (a :: S) (b :: S) = Pair
+  data SLoT (as :: LoT k) (bs :: LoT k) where
+    SLoT0 :: SLoT 'LoT0 'LoT0
+    SLoTA :: SLoT as bs -> SLoT ('LoTA (a :: S) as) ('LoTA (b :: S) bs)
+  pair :: SLoT as bs -> (forall (cs :: LoT (S -> S -> Type)). SLoT as cs -> App Pair cs -> r) -> r
+  pair s@(SLoTA (SLoTA SLoT0)) k = k s Pair
+status: pass
+reason: The match gives the list bs the kind LoT (S -> k) with a rigid k, and the reduction of App needs the function kind there. Before the fix, the proof went through types with kind arguments that did not agree, and the FC lint refused the cast.

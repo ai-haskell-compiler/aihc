@@ -1,0 +1,14 @@
+extensions: [DataKinds, KindSignatures, PolyKinds]
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, PolyKinds #-}
+  module Test where
+  newtype Const a (b :: k) = Const a
+  data P (a :: k) = MkP
+  class C (a :: k) where
+    c :: P a
+  instance C ('Const (n :: a)) where
+    c = MkP
+typechecks: [true]
+status: pass
+reason: The promoted constructor has the argument b of the kind k. The instance quantifies b and k.

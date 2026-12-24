@@ -513,7 +513,11 @@ data RuntimeEnter = RuntimeEnter
     enterTargetPositions :: !(Maybe ParameterPositions),
     enterPassesContinuation :: !Bool,
     -- | The target loads its fields from the frame.
-    enterDirect :: !Bool
+    enterDirect :: !Bool,
+    -- | The stub goes directly before the target. The function group of the
+    -- target emits it, and not the info table. Each part of a module makes
+    -- this decision from the unit alone. See 'envEnterStubs'.
+    enterPlaced :: !Bool
   }
 
 data RuntimeInfo = RuntimeInfo
@@ -582,6 +586,11 @@ data LowerEnv = LowerEnv
     -- constructor of another unit.
     envConstructorIndices :: !(Map Text Int),
     envInfos :: ![RuntimeInfo],
+    -- | The stub that goes directly before each function. A native backend
+    -- then lets the stub run into the function. A function with more than
+    -- one stub gets the first one here, and the info tables emit the
+    -- others.
+    envEnterStubs :: !(Map Symbol (Symbol, RuntimeEnter)),
     envStaticReferences :: !StaticReferences,
     envSrtSymbols :: !(Map FunctionName Symbol),
     envAddrLiterals :: !(Map BS.ByteString Symbol)
@@ -949,13 +958,29 @@ lowerEnvironment options gcProgram =
       envExportedFunctions = exportedFunctions,
       envInfoSymbols = Map.fromList [(key, infoSymbol info) | (key, info) <- constructorEntries <> functionEntries],
       envConstructorIndices = constructorIndices <> grinImportedConstructors program,
-      envInfos = map snd (constructorEntries <> functionEntries),
+      envInfos = map (placeEnter . snd) (constructorEntries <> functionEntries),
+      envEnterStubs = enterStubs,
       envStaticReferences = staticReferences,
       envSrtSymbols = srtSymbols,
       envAddrLiterals = Map.fromList [(bytes, Symbol ("aihc_lir_addr_" <> T.pack (show index))) | (index, (bytes, _)) <- zip [0 :: Int ..] (buildAddrLiteralPool program)]
     }
   where
     program = gcGrinProgram gcProgram
+    -- An extern function has no code in this unit, so its stub stays with
+    -- the info table.
+    ownFunctions = Set.fromList [Map.findWithDefault (functionSymbol name) name functionSymbols | name <- map grinFunctionName (grinFunctions program)]
+    enterStubs =
+      Map.fromListWith
+        (\_ first -> first)
+        [ (enterTarget enter, (enterStubSymbol (infoSymbol info), enter))
+        | (_, info) <- functionEntries,
+          Just enter <- [infoEnter info],
+          not (enterDirect enter),
+          Set.member (enterTarget enter) ownFunctions
+        ]
+    placeEnter info = info {infoEnter = place <$> infoEnter info}
+      where
+        place enter = enter {enterPlaced = fmap fst (Map.lookup (enterTarget enter) enterStubs) == Just (enterStubSymbol (infoSymbol info))}
     -- The nodes of the program, found once for the tables that read them.
     nodes = programNodes program
     continuationFunctions = gcContinuationFunctions gcProgram
@@ -1118,7 +1143,8 @@ lowerEnvironment options gcProgram =
                     enterTargetParameters = targetParameters name,
                     enterTargetPositions = Map.lookup name parameterPositions,
                     enterPassesContinuation = name `Set.notMember` continuationFunctions,
-                    enterDirect = Map.member name frameEntries
+                    enterDirect = Map.member name frameEntries,
+                    enterPlaced = False
                   }
         ThunkRuntimeInfo _ fields ->
           Just
@@ -1131,7 +1157,8 @@ lowerEnvironment options gcProgram =
                 enterTargetParameters = targetParameters name,
                 enterTargetPositions = Map.lookup name parameterPositions,
                 enterPassesContinuation = True,
-                enterDirect = Map.member name thunkEntries
+                enterDirect = Map.member name thunkEntries,
+                enterPlaced = False
               }
         _ -> Nothing
 
@@ -2237,6 +2264,13 @@ lowerFunctionGroup env root members copies = do
   before <- gets stateItemsRev
   modify' (\state -> state {stateItemsRev = []})
   lowerFunctionGroupItems env root members copies
+  items <- gets stateItemsRev
+  modify' (\state -> state {stateItemsRev = []})
+  forM_ (reverse items) $ \item -> do
+    case item of
+      ItemFunction function -> mapM_ (uncurry lowerEnterStub) (Map.lookup (functionName function) (envEnterStubs env))
+      _ -> pure ()
+    modify' (\state -> state {stateItemsRev = item : stateItemsRev state})
   modify' (\state -> state {stateItemsRev = stateItemsRev state <> before})
 
 -- | The work of 'lowerFunctionGroup' on a state that holds only the items of
@@ -2397,9 +2431,12 @@ lowerInfo info = do
 enterFunction :: Symbol -> RuntimeEnter -> LowerM Symbol
 enterFunction _ enter | enterDirect enter = pure (enterTarget enter)
 enterFunction info enter = do
-  let stub = Symbol (unSymbol info <> "_e")
-  lowerEnterStub stub enter
+  let stub = enterStubSymbol info
+  unless (enterPlaced enter) (lowerEnterStub stub enter)
   pure stub
+
+enterStubSymbol :: Symbol -> Symbol
+enterStubSymbol info = Symbol (unSymbol info <> "_e")
 
 -- | The dynamic entry of one enterable object. It loads the stored fields,
 -- takes the supplied values as parameters, and tail-calls the code.
@@ -2463,7 +2500,8 @@ continuationInfoItems spec = lowerInfo info
                   enterTargetParameters = storedTypes <> continuationSupplied spec,
                   enterTargetPositions = Nothing,
                   enterPassesContinuation = False,
-                  enterDirect = False
+                  enterDirect = False,
+                  enterPlaced = False
                 },
           infoFrameKind = Just (continuationFrame spec),
           infoObjectKind = runtimeObjectClosure,
