@@ -9,6 +9,8 @@ of the translated code.
   that it uses. The Haskell code did not change for this study.
 - The generated code has 24 types and 51 functions, without the equality tests.
   Lean accepts it without a manual change.
+- The translator also reads the library `aihc-base`. The 34 library functions for
+  lists, pairs, and `Maybe` thus come from their Haskell source.
 - The generated and the Haskell functions gave the same result for 332 inputs.
 - Lean proves that `simplifyExpr` is correct for code with binds, `case`,
   stores, evaluations, and direct calls. The proof has no `sorry` and uses only
@@ -25,7 +27,7 @@ one added `case` and stores, the comparison with the interpreter, and the report
 of the included functions.
 
 AIHC had no Haskell-to-Lean translator before. This study wrote one, with about
-1800 lines of Haskell. It includes only the Haskell features that the simplifier
+2000 lines of Haskell. It includes only the Haskell features that the simplifier
 uses. It is a part of the trusted base.
 
 ## Experiment 1: the optimization
@@ -76,6 +78,8 @@ each binder has a type.
 | Structural recursion | A normal Lean function. Recursion through a list needs a termination argument in the table `terminationHint`. |
 | General recursion | A function in the `Option` monad, with `partial_fixpoint`. `none` means that the function does not end. |
 | Local function | A top-level function. The captured variables become parameters. |
+| Library function | A translation of its source in `aihc-base` |
+| Method of `Foldable`, `Traversable`, or `Bifunctor` | The method of the instance for lists or pairs, or the default method |
 | `Map` and `Set` | `Std.TreeMap` and `Std.TreeSet`, through `runtime/Hs.lean` |
 | Derived `Eq` | A generated function. Lean could derive it, but then a proof cannot open it. |
 | Type class with an instance | `BEq` and `Ord` only |
@@ -88,17 +92,49 @@ solves this. Lean gives an equation for the function, and a proof can use it.
 The cost is that each result has the type `Option`. The theorem
 `simplifyExpr_correct` proves that the function ends for the included code.
 
+### The libraries
+
+At first, a person wrote all library functions in `runtime/Hs.lean`. Now this
+file has 85 lines, and it had 218. The table shows where each part comes from.
+
+| Part | Origin |
+| --- | --- |
+| `map`, `foldr`, `foldl'`, `foldMap`, `traverse`, `all`, `any`, `find`, `zip`, and similar functions | Translated from `aihc-base` |
+| `Map` and `Set` | By hand: one line for each function, on the trees of the Lean library |
+| `show` for `Int`, and `pack` | By hand |
+| The order on pairs, `Text`, and `ByteString` | By hand |
+| `stronglyConnComp` | An opaque name. The proofs are true for each function of its type. |
+
+The termination rules in `runtime/Hs/Termination.lean` are theorems, so they are
+not trusted. The code of `stronglyConnComp` in `runtime/Hs/Graph.lean` runs only
+in the tests.
+
+The translated functions have small internal functions, such as a loop with an
+accumulator for `length`. `proofs/Grin/Library.lean` proves one time that they are
+equal to the list functions of Lean. The other proofs did not change much.
+
+The next candidate is `Data.Map` and `Data.Set` of `containers`. Their source has
+these parts that the translator does not support:
+
+- `ptrEq`, which compares two addresses,
+- branches with `error` in the functions that balance a tree,
+- a builder for `fromList`, with a stack of trees.
+
+The proofs then also need the invariant of the search trees. This removes about
+30 more lines from the trusted base.
+
 ### Features without support
 
 The translator stops with an error for these features. It never writes a part of
 a file.
 
 - Partial functions, `error`, incomplete matches, and `IO`
-- Type classes other than `Eq` and `Ord`, and classes that the source defines
+- Type classes that the tables in `Lean/Names.hs` do not have
 - GADTs, type families, and existential types
-- `where` functions with a constraint other than `Num` or `Foldable`. For these
-  two, the translator uses `Int` and `List`.
-- View patterns, irrefutable patterns, `mapM_`, and monads other than `Maybe`
+- Functions that are used at two instances of `Num`, `Foldable`, `Traversable`,
+  `Applicative`, or `Bifunctor`. The translator uses `Int`, `List`, `List`,
+  `Option`, and pairs for them. Lean rejects a use at a different type.
+- View patterns, `mapM_`, and monads other than `Maybe`
 
 ### What can differ from Haskell
 
@@ -116,7 +152,7 @@ The theorems are true for the compiler only if these parts are correct:
 
 1. The parser, the resolver, and the type checker of AIHC.
 2. The translator, with its tables in `Lean/Names.hs`.
-3. `runtime/Hs.lean`, as a description of the Haskell libraries.
+3. `runtime/Hs.lean`, as a description of `containers` and `text`.
 4. The machine in `model/`, as a description of GRIN.
 5. The compiler that builds AIHC, and the kernel of Lean.
 
@@ -292,8 +328,8 @@ changed a copy of the Haskell source in three ways:
 
 Conclusions:
 
-- `regenerate.sh --check` finds a generated file that is old or that a person
-  changed.
+- The repository does not have the generated files, so they cannot be old. Each
+  run of `check.sh` writes them again.
 - A defect in the code that the theorem includes stops a proof. A defect in the
   other code passes. A reader must thus know what the theorem includes.
 - The proofs were too close to the form of the code at first. Now each generated
@@ -309,15 +345,14 @@ We repeated the experiment after the second milestone, with the same results.
 `scripts/check.sh` has the steps:
 
 1. Build `aihc-lean` with the released `aihc`, and use the build cache.
-2. Translate, and compare with `generated/`.
-3. Run the Haskell simplifier and the Haskell interpreter on the test inputs,
-   and compare with `tests/Compare`.
+2. Translate the present Haskell code.
+3. Run the Haskell simplifier and the Haskell interpreter on the test inputs.
 4. Run Lean on all files. This includes the axiom check.
 
 Automatic: steps 1 to 4. Manual and trusted: the tables of the translator,
 `runtime/Hs.lean`, and the model. A change of the interpreter must also change
-the model. The comparison of step 3 finds many differences between them, but not
-all.
+the model. Step 4 compares the results of step 3 with Lean. This comparison finds
+many differences, but not all.
 
 Do not make the job a required check at first. A correct change of the
 simplifier can break a proof, and few contributors know Lean.

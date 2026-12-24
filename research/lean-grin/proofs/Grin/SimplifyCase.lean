@@ -35,13 +35,13 @@ theorem selectAlternative_correct (inside : inFragment E S (.GrinCase v binder a
       alternative.grinAltBinders.length = fields.length → (∀ u ∈ fields, ValueIn S u) →
       (∀ {ρ H}, EnvOK P env ρ H → ∃ w i ws, value P ρ v = some w ∧ inspect H w = some i ∧
         values P ρ fields = some ws ∧ select w i alternatives = some (alternative, ws)) →
-      e = bindCopies ((binder, v) :: Hs.zip alternative.grinAltBinders fields) alternative.grinAltRhs →
+      e = bindCopies ((binder, v) :: GHC.Internal.List.zip alternative.grinAltBinders fields) alternative.grinAltRhs →
       inFragment E S e = true ∧ weight e < weight (.GrinCase v binder alternatives) ∧
         ∀ {ρ H}, EnvOK P env ρ H → exec P L ρ (.GrinCase v binder alternatives) H = exec P L ρ e H := by
     rintro alternative fields member length fieldsIn semantic rfl
     obtain ⟨_, fresh', rhs⟩ := plain alternative member
-    have chain : bindCopies ((binder, v) :: Hs.zip alternative.grinAltBinders fields) alternative.grinAltRhs =
-        bindCopies (Hs.zip (binder :: alternative.grinAltBinders) (v :: fields)) alternative.grinAltRhs := rfl
+    have chain : bindCopies ((binder, v) :: GHC.Internal.List.zip alternative.grinAltBinders fields) alternative.grinAltRhs =
+        bindCopies (GHC.Internal.List.zip (binder :: alternative.grinAltBinders) (v :: fields)) alternative.grinAltRhs := rfl
     have all : Fresh S (binder :: alternative.grinAltBinders) := by
       have := fresh.2 binder (.head _)
       simp only [Fresh, Scope.add, List.map_cons, List.map_nil, List.mem_append, not_or,
@@ -57,7 +57,7 @@ theorem selectAlternative_correct (inside : inFragment E S (.GrinCase v binder a
       simp [Scope.add, or_left_comm]
     · have := altWeight_le member
       rw [weight_bindCopies, weight]
-      simp only [List.length_cons, Hs.zip, List.length_zip]
+      simp only [List.length_cons, Hs.zip_eq, List.length_zip]
       omega
     · obtain ⟨w, i, ws, found, seen, values', choice⟩ := semantic ok
       rw [chain, exec_copies (ws := w :: ws) (by simp [length]) all operands (by simp [values, found, values']),
@@ -86,7 +86,7 @@ theorem selectAlternative_correct (inside : inFragment E S (.GrinCase v binder a
         · cases copies
           have length : alternative.grinAltBinders.length = fields.length := by
             have := eq_of_beq length
-            simp only [Hs.length] at this
+            simp only [Hs.length_eq] at this
             omega
           refine finish member length fieldsIn (fun {ρ H} ok => ?_) rfl
           obtain ⟨a, ws, pointer, values', seen⟩ := semantic ok
@@ -103,7 +103,7 @@ theorem selectAlternative_correct (inside : inFragment E S (.GrinCase v binder a
       · cases copies
         have noBinders : alternative.grinAltBinders = [] := (plain alternative member).plain fun name arity con =>
           other name arity con
-        refine finish (fields := []) member (by simp [noBinders]) (by simp) (fun {ρ H} ok => ?_) (by simp [noBinders, Hs.zip])
+        refine finish (fields := []) member (by simp [noBinders]) (by simp) (fun {ρ H} ok => ?_) (by simp [noBinders, Hs.zip_eq])
         obtain ⟨a, ws, pointer, values', seen⟩ := semantic ok
         refine ⟨_, _, [], pointer, seen, rfl, ?_⟩
         rcases select_data (tag := .GrinConstructor name 0) (w := .loc a) (ws := ws) rfl last plain found with
@@ -117,7 +117,7 @@ theorem selectAlternative_correct (inside : inFragment E S (.GrinCase v binder a
       obtain ⟨alternative, found, rfl⟩ := selected
       obtain ⟨noBinders, choice⟩ := select_literal (w := .lit l) last plain found
       exact finish (fields := []) (find_mem found) (by simp [noBinders]) (by simp)
-        (fun _ => ⟨.lit l, .lit l, [], rfl, rfl, rfl, choice⟩) (by simp [noBinders, Hs.zip])
+        (fun _ => ⟨.lit l, .lit l, [], rfl, rfl, rfl, choice⟩) (by simp [noBinders, Hs.zip_eq])
     · simp at selected
 
 /-! ## The claims in an alternative -/
@@ -150,10 +150,10 @@ theorem simplifyAlternative_added : ∃ env', AltAdded env v binder alternative 
   · split
     · next con =>
       refine ⟨_, .node con, fun rhs fv h => ?_⟩
-      cases v <;> simp only [matchedVars, pointerNode] at h <;> simp only [Hs.foldl', Hs.map, h] <;> rfl
+      cases v <;> simp only [matchedVars, pointerNode] at h <;> simp only [Hs.foldl'_eq, Hs.map_eq, h] <;> rfl
     · refine ⟨_, .evaluated, fun rhs fv h => ?_⟩
       cases v <;> simp only [matchedVars] at h <;>
-        simp only [Hs.foldl', show Hs.flip evaluated = fun current x => evaluated x current from rfl, h] <;> rfl
+        simp only [Hs.foldl'_eq, show GHC.Internal.Base.flip evaluated = fun current x => evaluated x current from rfl, h] <;> rfl
 
 theorem matched_in (scrutinee : ValueIn S v) (member : x ∈ matchedVars v binder) : key x ∈ S.add [binder] := by
   simp only [matchedVars, List.mem_cons] at member

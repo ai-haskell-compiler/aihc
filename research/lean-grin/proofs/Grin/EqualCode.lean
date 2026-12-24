@@ -90,7 +90,7 @@ theorem value_related (set : Setting P P' Inv) (conf : Conf P Inv R H H') (env :
   | GrinLitValue l => cases found; exact ⟨_, rfl, rfl⟩
 
 theorem values_related (set : Setting P P' Inv) (conf : Conf P Inv R H H') (env : ERel R K ρ ρ')
-    (has : ∀ x, (Hs.foldMap freeValueVars vs).Has x → K (key x)) (found : values P ρ vs = some ws) :
+    (has : ∀ x, (GHC.Internal.Foldable.foldMap freeValueVars vs).Has x → K (key x)) (found : values P ρ vs = some ws) :
     ∃ ws', values P' ρ' vs = some ws' ∧ VRels R ws ws' := by
   induction vs generalizing ws with
   | nil => cases found; exact ⟨[], rfl, trivial⟩

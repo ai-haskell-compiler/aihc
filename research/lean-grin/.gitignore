@@ -1,3 +1,8 @@
+# The scripts write these files.
+/generated/
+/tests/Compare/Fixtures.lean
+/tests/Compare/Random.lean
+/tests/Compare/Runs.lean
 /.lake/
 /tests/driver/autogen/
 .aihc-target/

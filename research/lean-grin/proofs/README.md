@@ -7,7 +7,7 @@
 | `Grin/Executable.lean` | The executable machine agrees with the relation. |
 | `Grin/Heap.lean` | How a cell can change. |
 | `Grin/Relation.lean` | `HRel`: the relation between two heaps. Two evaluations that go on together. |
-| `Grin/Library.lean` | Membership in sets and lookup in maps. |
+| `Grin/Library.lean` | The meaning of the translated list functions. Membership in sets and lookup in maps. |
 | `Grin/Equality.lean` | The meaning of the generated `==` functions. |
 | `Grin/Invariant.lean` | `EnvOK`: the facts of the simplifier are true for a heap. |
 | `Grin/EqualCode.lean` | One expression in two related states. |
@@ -156,6 +156,9 @@ A proof that opens a generated definition breaks when the form of the Haskell
 code changes. Thus each generated function has one lemma that gives its
 meaning, for example `isEvaluated_reason` and `selectAlternative_correct`. The other
 proofs use only this lemma.
+
+The library functions have the same method. For example, `foldr_eq` says that the
+translated `foldr` is equal to `List.foldr` of Lean.
 
 ## Trusted parts
 

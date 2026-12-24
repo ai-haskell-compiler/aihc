@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # Translate the GRIN simplifier to Lean, and write the result to `generated`.
-#
-# With `--check`, the script fails when a file in `generated` is not equal to
-# the new translation.
+# The repository does not have these files.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repository=$(git rev-parse --show-toplevel)
@@ -28,9 +26,5 @@ rm -rf .lake/generated
 mkdir -p .lake/generated
 develop "$bin/aihc-lean" .lake/generated "${packages[@]}" source/slice
 
-if [ "${1:-}" = "--check" ]; then
-  diff -r generated .lake/generated
-else
-  rm -rf generated
-  cp -r .lake/generated generated
-fi
+rm -rf generated
+mv .lake/generated generated

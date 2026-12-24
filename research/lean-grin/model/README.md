@@ -1,8 +1,8 @@
 # The GRIN machine
 
 `Grin/Machine.lean` defines a small-step semantics for a part of GRIN. The
-syntax comes from the generated file `Aihc/Grin/Syntax.lean`, so the model and
-the optimizer use the same types. `Grin/Run.lean` has an executable form.
+syntax comes from the generated file `generated/Aihc/Grin/Syntax.lean`, so the
+model and the optimizer use the same types. `Grin/Run.lean` has an executable form.
 
 ## State
 

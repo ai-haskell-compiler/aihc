@@ -1,13 +1,17 @@
 -- | The tables that connect Haskell library names to Lean names.
 --
--- The tables are part of the trusted base. A name that has no entry stops
--- the translation.
+-- The tables are part of the trusted base. The translator reads a function that
+-- has no entry from the source of @aihc-base@. If it is not there, then the
+-- translation stops.
 module Lean.Names
   ( libraryTerm,
     libraryConstructor,
     libraryType,
     libraryClass,
+    constraintClasses,
     specialClass,
+    classInstance,
+    identityFunctions,
     operatorTerm,
     partialFunctional,
     escape,
@@ -45,16 +49,16 @@ terminationHint =
       ("doesNotReturn", ["termination_by sizeOf expression", "decreasing_by all_goals hs_decreasing"])
     ]
 
--- | A library function, by its name. The key is the source name, because
--- the module that defines it is an internal module of a package.
+-- | A library function that has a definition by hand, or a definition in Lean.
+-- The key is the source name, because the module that defines it is an
+-- internal module of a package. The translator reads all other library functions
+-- from the source of @aihc-base@.
 libraryTerm :: Map Text Text
 libraryTerm =
   Map.fromList
-    [ ("Map.empty", "Hs.Map.empty"),
-      ("Map.lookup", "Hs.Map.lookup"),
+    [ ("Map.lookup", "Hs.Map.lookup"),
       ("Map.insert", "Hs.Map.insert"),
       ("Map.delete", "Hs.Map.delete"),
-      ("Map.member", "Hs.Map.member"),
       ("Map.notMember", "Hs.Map.notMember"),
       ("Map.findWithDefault", "Hs.Map.findWithDefault"),
       ("Map.filterWithKey", "Hs.Map.filterWithKey"),
@@ -71,36 +75,21 @@ libraryTerm =
       ("Set.difference", "Hs.Set.difference"),
       ("Set.intersection", "Hs.Set.intersection"),
       ("Set.disjoint", "Hs.Set.disjoint"),
-      ("List.foldl'", "Hs.foldl'"),
-      ("List.find", "Hs.find"),
       ("Text.pack", "Hs.pack"),
-      ("map", "Hs.map"),
-      ("all", "Hs.all"),
-      ("any", "Hs.any"),
-      ("and", "Hs.and"),
-      ("null", "Hs.null"),
-      ("length", "Hs.length"),
-      ("elem", "Hs.elem"),
-      ("notElem", "Hs.notElem"),
-      ("concat", "Hs.concat"),
-      ("take", "Hs.take"),
-      ("drop", "Hs.drop"),
-      ("zip", "Hs.zip"),
-      ("zipWith", "Hs.zipWith"),
-      ("foldr", "Hs.foldr"),
-      ("foldMap", "Hs.foldMap"),
-      ("concatMap", "Hs.concatMap"),
-      ("traverse", "Hs.traverse"),
-      ("flip", "Hs.flip"),
-      ("first", "Hs.first"),
+      ("show", "Hs.show"),
       ("fst", "Prod.fst"),
       ("snd", "Prod.snd"),
-      ("maybe", "Hs.maybe"),
-      ("show", "Hs.show"),
       ("not", "Bool.not"),
       ("compare", "compare"),
+      ("mempty", "∅"),
+      ("fmap", "Option.map"),
       ("stronglyConnComp", "Hs.stronglyConnComp")
     ]
+
+-- | Functions that give their argument. The constructor @I#@ makes an 'Int'
+-- from a machine integer, and the two are the same type in Lean.
+identityFunctions :: [Text]
+identityFunctions = ["id", "I#"]
 
 -- | A library function that takes a function, with its form for a function
 -- in the 'Option' monad. The effects go from left to right.
@@ -142,6 +131,9 @@ operatorTerm =
       (">>=", ">>="),
       ("=<<", "=<<"),
       ("<|>", "<|>"),
+      ("<*>", "<*>"),
+      ("++", "++"),
+      ("+#", "+"),
       (":", "::")
     ]
 
@@ -154,6 +146,7 @@ libraryType =
       ("ByteString", "Hs.ByteString"),
       ("Int", "Int"),
       ("Integer", "Int"),
+      ("Int#", "Int"),
       ("Char", "Char"),
       ("Bool", "Bool"),
       ("Maybe", "Option"),
@@ -170,10 +163,19 @@ libraryClass =
       ("Ord", ("Ord", Map.fromList [("compare", "compare")]))
     ]
 
+-- | The Lean classes for a class constraint.
+constraintClasses :: Map Text [Text]
+constraintClasses = Map.insert "Monoid" ["Append", "EmptyCollection"] (fmap (pure . fst) libraryClass)
+
 -- | The Lean type for a type variable with a class that has no Lean class.
--- The literals of the source are integers, and the containers are lists.
+-- The literals of the source are integers, and the containers are lists. The
+-- only applicative functor is 'Maybe', and the only bifunctor is the pair.
 specialClass :: Map Text Text
-specialClass = Map.fromList [("Num", "Int"), ("Foldable", "List")]
+specialClass = Map.fromList [("Num", "Int"), ("Foldable", "List"), ("Traversable", "List"), ("Applicative", "Option"), ("Bifunctor", "Prod")]
+
+-- | The instance that gives the methods of a library class.
+classInstance :: Map Text Text
+classInstance = Map.fromList [("Foldable", "List"), ("Traversable", "List"), ("Bifunctor", "(,)")]
 
 -- | Quote a name that is a Lean keyword.
 escape :: Text -> Text

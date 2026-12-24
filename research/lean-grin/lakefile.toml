@@ -1,5 +1,5 @@
 name = "aihcGrin"
-defaultTargets = ["Hs", "Aihc", "Model", "Proofs", "Tests"]
+defaultTargets = ["Hs", "GHC", "Data", "Aihc", "Model", "Proofs", "Tests"]
 
 # The files use lower case names for the variables of a statement.
 [leanOptions]
@@ -9,8 +9,19 @@ relaxedAutoImplicit = true
 [[lean_lib]]
 name = "Hs"
 srcDir = "runtime"
+globs = ["Hs", "Hs.+"]
 
-# The generated files. Do not edit them.
+# The scripts write the files of the next three libraries. Do not edit them.
+[[lean_lib]]
+name = "GHC"
+srcDir = "generated"
+globs = ["GHC.+"]
+
+[[lean_lib]]
+name = "Data"
+srcDir = "generated"
+globs = ["Data.+"]
+
 [[lean_lib]]
 name = "Aihc"
 srcDir = "generated"

@@ -37,14 +37,14 @@ theorem know_statics : (know x n env).envStatics = env.envStatics := by
   all_goals rfl
 
 theorem pointerKey_node (h : pointerKey n = some k) : n = pointerNode k := by
-  have all : ∀ {vs : List GrinValue} {xs}, Hs.traverse pointerKey_fieldVar vs = some xs →
+  have all : ∀ {vs : List GrinValue} {xs}, GHC.Internal.Traversable.traverse pointerKey_fieldVar vs = some xs →
       vs = xs.map .GrinVarValue := by
     intro vs
     induction vs with
-    | nil => intro xs h; simp [Hs.traverse] at h; simp [h]
+    | nil => intro xs h; simp [Hs.traverse_eq] at h; simp [h]
     | cons v vs ih =>
       intro xs h
-      simp only [Hs.traverse, List.mapM_cons, Option.pure_def, Option.bind_eq_bind,
+      simp only [Hs.traverse_eq, List.mapM_cons, Option.pure_def, Option.bind_eq_bind,
         Option.bind_eq_some_iff, Option.some.injEq] at h ih
       obtain ⟨x, first, ys, rest, rfl⟩ := h
       cases v <;> simp [pointerKey_fieldVar] at first
@@ -74,7 +74,7 @@ theorem know_pointers (h : (know x n env).envPointers.lookup k = some y) :
 
 theorem forget_known (x : GrinVar) :
     (forget xs env).envKnown.lookup x = if ∃ y ∈ xs, key y = key x then none else env.envKnown.lookup x := by
-  have : (forget xs env).envKnown = Hs.foldl' (Hs.flip Hs.Map.delete) env.envKnown xs := by
+  have : (forget xs env).envKnown = GHC.Internal.Foldable.foldl' (GHC.Internal.Base.flip Hs.Map.delete) env.envKnown xs := by
     simp only [forget]
     repeat' split
     all_goals rfl
@@ -320,7 +320,7 @@ inductive Added (env : Env) : List GrinVar → GrinExpr → Env → Prop
 
 theorem bindResults_added : Added env xs e (bindResults env xs e) := by
   unfold bindResults
-  simp only []
+  simp only [Hs.map_eq]
   repeat' split
   all_goals try simp only [reduceCtorEq] at *
   all_goals try simp only [List.cons.injEq, and_true] at *

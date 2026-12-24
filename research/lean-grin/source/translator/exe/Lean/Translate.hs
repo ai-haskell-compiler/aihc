@@ -21,6 +21,10 @@
 -- * Strictness has no effect. All generated functions either have a result
 --   or give @none@.
 --
+-- * The code of a library function comes from the source of the library, unless
+--   "Lean.Names" has an entry for it. A method of a class is the function of
+--   one instance. See 'classInstance'.
+--
 -- A construct without a rule is an error. The translator then writes no file.
 module Lean.Translate
   ( Generated (..),
@@ -30,7 +34,7 @@ where
 
 import Aihc.Resolve (GlobalName (..), LocalId (..))
 import Aihc.Resolve.Types (Entity (..), Resolved (..))
-import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..))
+import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), TcInstanceMethodAnnotation (..))
 import Aihc.Tc.Syntax
 import Aihc.Tc.Types (Pred (..), TcType (..), TyVarId (..), tyConName)
 import Control.Monad (forM, when, zipWithM)
@@ -82,26 +86,89 @@ data Source = Source
     sourceConstructors :: !(Map Text (DataInfo, Int)),
     -- | The type that has each field.
     sourceFields :: !(Map Text Text),
+    -- | The functions, by their keys. See 'functionKey'.
     sourceFunctions :: !(Map Text FunctionInfo),
-    sourceInstances :: ![InstanceInfo]
+    sourceInstances :: ![InstanceInfo],
+    -- | The modules of the package to translate.
+    sourceModules :: !(Set Text)
   }
 
-readSource :: [Module] -> Source
-readSource modules =
+-- | The key of a function. A function of the package to translate has its name
+-- as the key. A function of a library has its module in front.
+functionKey :: Source -> Name -> Maybe Text
+functionKey source name =
+  case resolvedNameEntity name of
+    Just (EntityGlobal global) -> found (if Set.member (globalNameModule global) (sourceModules source) then globalNameText global else libraryKey (globalNameModule global) (globalNameText global))
+    _ -> Nothing
+  where
+    found key = if Map.member key (sourceFunctions source) then Just key else Nothing
+
+libraryKey :: Text -> Text -> Text
+libraryKey modu name = modu <> "." <> name
+
+-- | The name of a function in its module.
+nameInModule :: Text -> Text -> Text
+nameInModule modu key = fromMaybe key (T.stripPrefix (modu <> ".") key)
+
+-- | The functions of the libraries. A method of a class in 'classInstance' is
+-- the function of that instance, or the default method.
+libraryFunctions :: [Module] -> [(Text, FunctionInfo)]
+libraryFunctions modules = functions <> methods
+  where
+    decls = [(fromMaybe "" (moduleName modu), decl) | modu <- modules, decl <- moduleDecls modu]
+    entry modu name ty matches = let key = libraryKey modu name in (key, FunctionInfo modu key ty matches)
+    functions = [entry (fromMaybe "" (moduleName modu)) (unqualifiedNameText name) ty matches | modu <- modules, (name, ty, matches) <- functionDecls (moduleDecls modu)]
+    methods =
+      [ entry modu method ty matches
+      | (modu, decl) <- decls,
+        DeclClass declaration <- [peelDeclSourceSpan decl],
+        let className = unqualifiedNameText (binderHeadName (classDeclHead declaration)),
+        Just instanceName <- [Map.lookup className classInstance],
+        let defaults = methodMap [bind | item <- classDeclItems declaration, ClassItemDefault annotation value <- [peelClassDeclItemSourceSpan item], Just bind <- [methodBind annotation value]]
+            chosen = methodMap (concat [mapMaybe instanceBind (instanceDeclItems found) | (_, other) <- decls, DeclInstance found <- [peelDeclSourceSpan other], instanceOf className instanceName (instanceDeclHead found)]),
+        (method, (ty, matches)) <- Map.toList (Map.union chosen defaults)
+      ]
+    instanceBind item =
+      case peelInstanceDeclItemSourceSpan item of
+        InstanceItemBind annotation value -> methodBind annotation value
+        _ -> Nothing
+    methodMap = Map.fromListWith (\(_, later) (ty, first) -> (ty, first <> later))
+    methodBind annotation value =
+      case functionDecl (DeclValue value) of
+        Just (name, ty, matches) -> Just (unqualifiedNameText name, (maybe ty tcInstanceMethodType annotation, matches))
+        Nothing -> Nothing
+    instanceOf className instanceName headType =
+      (nameText <$> instanceHeadName headType) == Just className && map constructorName (instanceHeadTypes headType) == [Just instanceName]
+    constructorName ty =
+      case peelTypeHead ty of
+        TCon name _ -> Just (nameText name)
+        TBuiltinCon constructor _ -> Just (builtinName constructor)
+        TList _ _ [] -> Just "List"
+        _ -> Nothing
+    builtinName constructor =
+      case constructor of
+        BuiltinList -> "List"
+        BuiltinTuple _ 2 -> "(,)"
+        _ -> T.pack (show constructor)
+
+-- | Read the package to translate, and the libraries that it uses.
+readSource :: [Module] -> [Module] -> Source
+readSource libraries modules =
   Source
     { sourceData = Map.fromList [(dataName info, info) | info <- datas],
       sourceConstructors = Map.fromList [(constructor, (info, length fields)) | info <- datas, (constructor, fields) <- dataConstructors info],
       sourceFields = Map.fromList [(field, dataName info) | info <- datas, (_, fields) <- dataConstructors info, (Just field, _) <- fields],
+      sourceModules = Set.fromList (mapMaybe moduleName modules),
       sourceFunctions =
-        Map.fromList
+        Map.fromList $
+          libraryFunctions libraries <>
           [ (unqualifiedNameText name, FunctionInfo modu (unqualifiedNameText name) ty matches)
           | modu <- modules,
-            decl <- moduleDecls modu,
-            Just (name, ty, matches) <- [functionDecl decl],
+            (name, ty, matches) <- functionDecls (moduleDecls modu),
             modu <- [fromMaybe "" (moduleName modu)]
           ],
       sourceInstances =
-        [ InstanceInfo modu (nameText className) typeName (mapMaybe method (instanceDeclItems decl))
+        [ InstanceInfo modu (nameText className) typeName (joinEquations id (mapMaybe method (instanceDeclItems decl)))
         | (modu, DeclInstance decl) <- decls,
           Nothing <- [instanceDeclDerived decl],
           Just className <- [instanceHeadName (instanceDeclHead decl)],
@@ -143,6 +210,20 @@ declType decl =
 
 -- | A declaration of one name. A bind of a variable is a function without
 -- parameters.
+-- | The functions of a list of declarations.
+functionDecls :: [Decl] -> [(UnqualifiedName, TcType, [Match])]
+functionDecls = joinEquations unqualifiedNameText . mapMaybe functionDecl
+
+-- | The type checker gives each equation as a separate declaration. Join the
+-- equations of one function.
+joinEquations :: (name -> Text) -> [(name, TcType, [Match])] -> [(name, TcType, [Match])]
+joinEquations text = foldr join []
+  where
+    join (name, ty, matches) rest =
+      case rest of
+        (next, _, later) : others | text next == text name -> (name, ty, matches <> later) : others
+        _ -> (name, ty, matches) : rest
+
 functionDecl :: Decl -> Maybe (UnqualifiedName, TcType, [Match])
 functionDecl decl =
   case peelDeclSourceSpan decl of
@@ -233,17 +314,22 @@ shorten value = T.pack (take 300 (show value))
 -- * Entry
 
 -- | Translate the root functions and all that they use.
-translate :: [Module] -> Either [Text] [Generated]
-translate modules = rounds (12 :: Int) (Facts generalRecursion Map.empty)
+translate :: [Module] -> [Module] -> Either [Text] [Generated]
+translate libraries modules = rounds (12 :: Int) (Facts generalRecursion Map.empty)
   where
-    source = readSource modules
+    source = readSource libraries modules
     rounds count facts
       | not (null errors) = Left (reverse errors)
       | facts' == facts = Right (files source outputs facts)
-      | count == 0 = Left ["the facts about the functions do not settle"]
+      | count == 0 = Left ["the facts about the functions do not settle: " <> shorten (changes facts facts')]
       | otherwise = rounds (count - 1) facts'
       where
         (outputs, errors, facts') = oneRound source facts
+
+    changes old new =
+      ( Set.toList (Set.difference (factPartial new) (factPartial old)),
+        [(name, Map.lookup name (factCaptures old), captures) | (name, captures) <- Map.toList (factCaptures new), Map.lookup name (factCaptures old) /= Just captures]
+      )
 
 oneRound :: Source -> Facts -> ([Output], [Text], Facts)
 oneRound source facts = go Set.empty rootFunctions [] [] facts
@@ -368,9 +454,9 @@ typeParameters ty =
       constraints <- forM [predicate | predicate <- predicates, not (isSpecial special predicate)] $ \predicate ->
         case predicate of
           ClassPred tyCon [argument]
-            | Just (className, _) <- Map.lookup (tyConName tyCon) libraryClass -> do
+            | Just classNames <- Map.lookup (tyConName tyCon) constraintClasses -> do
                 argument' <- leanType argument
-                pure ("[" <> T.unwords (className : atom argument') <> "]")
+                pure (T.unwords ["[" <> T.unwords (className : atom argument') <> "]" | className <- classNames])
           _ -> T.unwords <$> unsupported ("constraint " <> shorten predicate)
       (constraints <>) <$> typeParameters inner
     _ -> pure []
@@ -431,7 +517,7 @@ function name ty matches = do
           [match] | Just variables <- mapM plainVariable (matchPats match) -> variables
           _ -> ["arg" <> T.pack (show index) | index <- [1 .. arity]]
       argumentBinders = ["(" <> argument <> " : " <> T.unwords doc <> ")" | (argument, doc) <- zip argumentNames argumentDocs]
-      header = T.unwords (["def", name] <> typeBinders <> captureBinders <> argumentBinders <> [":", if isPartial then T.unwords ("Option" : atom resultDoc) else T.unwords resultDoc, ":=" <> (if isPartial then " do" else "")])
+      header = T.unwords (["def", nameInModule (workModule outer) name] <> typeBinders <> captureBinders <> argumentBinders <> [":", if isPartial then T.unwords ("Option" : atom resultDoc) else T.unwords resultDoc, ":=" <> (if isPartial then " do" else "")])
   body <- alternatives isPartial [[argument] | argument <- argumentNames] argumentDocs [(matchPats match, matchRhs match) | match <- matches]
   inner <- gets id
   let effect = workEffect inner
@@ -444,7 +530,7 @@ function name ty matches = do
       hint
         | isPartial = ["partial_fixpoint"]
         | otherwise = Map.findWithDefault [] name terminationHint
-      doc = ["/-- `" <> workModule outer <> "." <> T.replace "_" "` / `" name <> "` -/"] <> [header] <> indent 2 body
+      doc = ["/-- `" <> workModule outer <> "." <> T.replace "_" "` / `" (nameInModule (workModule outer) name) <> "` -/"] <> [header] <> indent 2 body
   modify' $ \work ->
     work
       { workFunction = workFunction outer,
@@ -471,6 +557,8 @@ peelPattern pat =
   case peelPatternSourceSpan pat of
     PParen inner -> peelPattern inner
     PStrict inner -> peelPattern inner
+    -- All values are complete, so a lazy pattern is a normal pattern.
+    PIrrefutable inner -> peelPattern inner
     PTypeSig inner _ -> peelPattern inner
     other -> other
 
@@ -826,7 +914,7 @@ withDecls monadic decls body
   | otherwise = do
       modu <- gets workModule
       parent <- gets workFunction
-      let named = mapMaybe functionDecl decls
+      let named = functionDecls decls
           functions = [(name, ty, matches) | (name, ty, matches) <- named, any (not . null . matchPats) matches]
           values =
             [(Left (name, ty), matchRhs match) | (name, ty, [match]) <- named, null (matchPats match)]
@@ -1149,7 +1237,8 @@ comprehension element statements =
           list' <- term list
           pat' <- patternDoc pat
           element' <- term element
-          pure (apply ["Hs.map"] [hang ("fun " <> T.unwords (atom pat') <> " =>") element', list'])
+          callee <- libraryCallee "GHC.Internal.Base.map"
+          pure (apply callee [hang ("fun " <> T.unwords (atom pat') <> " =>") element', list'])
         else step (CompGen Nothing pat list) []
     first : rest -> step first rest
     [] -> listDoc . pure <$> term element
@@ -1162,7 +1251,8 @@ comprehension element statements =
           pat' <- patternDoc pat
           rest' <- comprehension element rest
           let miss = ["| _ => []" | not (irrefutable source pat)]
-          pure (apply ["Hs.concatMap"] ["fun item => match item with" : indent 2 (hang ("| " <> flat pat' <> " =>") rest' <> miss), list'])
+          callee <- libraryCallee "GHC.Internal.Data.Foldable.concatMap"
+          pure (apply callee ["fun item => match item with" : indent 2 (hang ("| " <> flat pat' <> " =>") rest' <> miss), list'])
         CompGuard _ condition -> do
           condition' <- term condition
           rest' <- comprehension element rest
@@ -1228,7 +1318,7 @@ isPartialFunction expression = do
       | Just (EntityLocal identifier) <- resolvedNameEntity name,
         Just (LocalFunction lifted) <- Map.lookup identifier (workLocals work) ->
           Set.member lifted (factPartial (workFacts work))
-      | Just (EntityGlobal _) <- resolvedNameEntity name -> Map.member (nameText name) (sourceFunctions (workSource work)) && Set.member (nameText name) (factPartial (workFacts work))
+      | Just key <- functionKey (workSource work) name -> Set.member key (factPartial (workFacts work))
     _ -> False
 
 partialFunction :: Expr -> M Doc
@@ -1282,10 +1372,18 @@ calleeDoc name = do
             case Map.lookup capture (workLocals work) of
               Just (LocalVariable variable' _) -> pure [variable']
               _ -> unsupported "captured variable that is not in scope"
-          pure (apply [lifted] docs, Set.member lifted (factPartial (workFacts work)))
+          pure (apply [nameInModule (workModule work) lifted] docs, Set.member lifted (factPartial (workFacts work)))
     _ -> do
-      useGlobal (nameText name)
-      pure ([nameText name], Set.member (nameText name) (factPartial (workFacts work)))
+      let key = fromMaybe (nameText name) (functionKey (workSource work) name)
+      callee <- libraryCallee key
+      pure (callee, Set.member key (factPartial (workFacts work)))
+
+-- | The Lean name of a function, by its key.
+libraryCallee :: Text -> M Doc
+libraryCallee key = do
+  modu <- gets workModule
+  useGlobal key
+  pure [nameInModule modu key]
 
 -- | A name applied to arguments.
 variable :: Name -> [Doc] -> M Doc
@@ -1300,7 +1398,7 @@ variable name arguments = do
               _ -> apply' callee arguments
             -- Lean finds the termination argument only when the call has all
             -- its arguments.
-            lacksOne = case Map.lookup text (sourceFunctions source) of
+            lacksOne = case (`Map.lookup` sourceFunctions source) =<< functionKey source name of
               Just info -> Map.member text terminationHint && length arguments + 1 == maximum (map (length . matchPats) (functionMatches info))
               Nothing -> False
         if isPartial
@@ -1320,7 +1418,7 @@ variable name arguments = do
         Nothing -> unsupported ("local name " <> text)
     _
       | text == "otherwise" -> pure ["true"]
-      | text == "id" , [argument] <- arguments -> pure argument
+      | text `elem` identityFunctions, [argument] <- arguments -> pure argument
       | Just owner <- Map.lookup text (sourceFields source) -> do
           useGlobal ("type:" <> owner)
           case arguments of
@@ -1329,11 +1427,12 @@ variable name arguments = do
       | Just (info, _) <- Map.lookup text (sourceConstructors source) -> do
           useGlobal ("type:" <> dataName info)
           pure (apply [dataName info <> "." <> constructorField info text] arguments)
-      | Map.member text (sourceFunctions source), Nothing <- Map.lookup (rendered name) libraryTerm -> call
+      | Just _ <- functionKey source name, Nothing <- Map.lookup (rendered name) libraryTerm, Map.notMember text operatorTerm -> call
       | text == "pure", [argument] <- arguments -> pure (apply [".some"] [argument])
       | Just constructor <- Map.lookup text libraryConstructor -> pure (apply [constructor] arguments)
       | Just lean <- Map.lookup (rendered name) libraryTerm -> pure (apply [lean] arguments)
       | Just operator <- Map.lookup text operatorTerm, [left, right] <- arguments -> pure (infixed operator left right)
+      | Just operator <- Map.lookup text operatorTerm, [] <- arguments -> pure ["(· " <> operator <> " ·)"]
       | otherwise -> unsupported ("library name " <> rendered name <> origin)
       where
         origin = case resolvedNameEntity name of
@@ -1436,7 +1535,7 @@ typeNames ty =
 
 files :: Source -> [Output] -> Facts -> [Generated]
 files source outputs facts =
-  [ Generated modu (render (fileHeader modu (importsOf modu) <> typeDocs modu <> functionDocs modu <> ["", "end " <> modu]))
+  [ Generated modu (render (fileHeader (sourceModules source) modu (importsOf modu) <> typeDocs modu <> functionDocs modu <> ["", "end " <> modu]))
   | modu <- modules
   ]
   where
@@ -1497,9 +1596,9 @@ componentItems component =
     AcyclicSCC item -> [item]
     CyclicSCC items -> items
 
-fileHeader :: Text -> [Text] -> Doc
-fileHeader modu imports =
-  ["import Hs"]
+fileHeader :: Set Text -> Text -> [Text] -> Doc
+fileHeader package modu imports =
+  [if Set.member modu package then "import Hs.Termination" else "import Hs"]
     <> map ("import " <>) imports
     <> [ "",
          "/-!",
@@ -1513,4 +1612,7 @@ fileHeader modu imports =
          "",
          "namespace " <> modu
        ]
-    <> ["open " <> T.unwords imports | not (null imports)]
+    <> ["open " <> T.unwords opened | not (null opened)]
+  where
+    -- A name of a library has its module in front.
+    opened = filter (`Set.member` package) imports

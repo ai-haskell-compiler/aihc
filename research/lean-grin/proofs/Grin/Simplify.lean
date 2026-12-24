@@ -30,7 +30,7 @@ structure Good (E : Env) (S : Scope) (e e' : GrinExpr) (fv : Hs.Set GrinVar) : P
   /-- The free variables include the operands. -/
   operands : ∀ S', (∀ x, fv.Has x → key x ∈ S') → OperandsIn S' e'
   /-- For a constant, there are no other free variables. -/
-  exact : ∀ vs, e' = .GrinConstant vs → ∀ x, fv.Has x → (Hs.foldMap freeValueVars vs).Has x
+  exact : ∀ vs, e' = .GrinConstant vs → ∀ x, fv.Has x → (GHC.Internal.Foldable.foldMap freeValueVars vs).Has x
   call : ∀ rep f vs, e' = .GrinCall rep f vs → direct E f = true
   /-- The simplifier does not add a case. -/
   noCase : unboxedCase_isCaseValue e' = true → hasCase e = true
@@ -54,11 +54,11 @@ def Correct (P P' : Program) (Inv : Heap → Prop) (E env : Env) (S : Scope) (e 
 
 /-! ## Expressions that the simplifier keeps -/
 
-theorem values_inside (h : ∀ v ∈ vs, ValueIn S v) (has : (Hs.foldMap freeValueVars vs).Has x) : key x ∈ S := by
+theorem values_inside (h : ∀ v ∈ vs, ValueIn S v) (has : (GHC.Internal.Foldable.foldMap freeValueVars vs).Has x) : key x ∈ S := by
   obtain ⟨v, member, has⟩ := Hs.Set.has_foldMap.mp has
   exact (h v member).inside has
 
-theorem values_of_inside (h : ∀ x, (Hs.foldMap freeValueVars vs).Has x → key x ∈ S) : ∀ v ∈ vs, ValueIn S v :=
+theorem values_of_inside (h : ∀ x, (GHC.Internal.Foldable.foldMap freeValueVars vs).Has x → key x ∈ S) : ∀ v ∈ vs, ValueIn S v :=
   fun v member => .of_inside fun x has => h x (Hs.Set.has_foldMap.mpr ⟨v, member, has⟩)
 
 /-- The class of the atomic expressions that the simplifier can keep. -/
@@ -141,7 +141,7 @@ theorem evalWith_whnf {L : Level} (whnf : Whnf H w) : evalWith P L .EvalUpdate w
     simp [evalWith, forceWith, cell]
 
 /-- The source gives the values of the constant, or a runtime error. -/
-theorem keeps_constant (set : Setting P P' Inv) (scope : ∀ x, fv.Has x ↔ (Hs.foldMap freeValueVars vs).Has x)
+theorem keeps_constant (set : Setting P P' Inv) (scope : ∀ x, fv.Has x ↔ (GHC.Internal.Foldable.foldMap freeValueVars vs).Has x)
     (source : ∀ {L : Level} {ρ H}, EnvOK P env ρ H →
       exec P L ρ e H = .err ∨ ∃ ws, exec P L ρ e H = .ok ws H ∧ values P ρ vs = some ws) :
     Keeps P P' Inv env e (.GrinConstant vs) fv where
@@ -163,7 +163,7 @@ theorem keeps_constant (set : Setting P P' Inv) (scope : ∀ x, fv.Has x ↔ (Hs
     · exact .inl bad
     · exact .inr ⟨ws, [], by simpa using result⟩
 
-theorem good_constant (h : ∀ v ∈ vs, ValueIn S v) (scope : ∀ x, fv.Has x ↔ (Hs.foldMap freeValueVars vs).Has x) :
+theorem good_constant (h : ∀ v ∈ vs, ValueIn S v) (scope : ∀ x, fv.Has x ↔ (GHC.Internal.Foldable.foldMap freeValueVars vs).Has x) :
     Good E S e (.GrinConstant vs) fv where
   inside x has := values_inside h ((scope x).mp has)
   operands _ h' := values_of_inside fun x has => h' x ((scope x).mpr has)
@@ -171,7 +171,7 @@ theorem good_constant (h : ∀ v ∈ vs, ValueIn S v) (scope : ∀ x, fv.Has x �
   call := by simp
   noCase := by simp [unboxedCase_isCaseValue]
 
-theorem one_scope {v : GrinValue} (x : GrinVar) : (freeValueVars v).Has x ↔ (Hs.foldMap freeValueVars [v]).Has x := by
+theorem one_scope {v : GrinValue} (x : GrinVar) : (freeValueVars v).Has x ↔ (GHC.Internal.Foldable.foldMap freeValueVars [v]).Has x := by
   simp
 
 theorem eval_correct (set : Setting P P' Inv) (inside : ValueIn S v) :
@@ -231,7 +231,7 @@ theorem store_correct (set : Setting P P' Inv) (inside : ∀ v ∈ n.grinNodeFie
       obtain ⟨a, ws, pointer, fields, c, cell, stored⟩ := claims.pointers k y found
       obtain rfl := stored
       exact ⟨a, ws, pointer, fields, cell⟩
-    have only : ∀ x, (Hs.Set.singleton y).Has x ↔ (Hs.foldMap freeValueVars [.GrinVarValue y]).Has x := by
+    have only : ∀ x, (Hs.Set.singleton y).Has x ↔ (GHC.Internal.Foldable.foldMap freeValueVars [.GrinVarValue y]).Has x := by
       simp [freeValueVars]
     refine ⟨_, _, equation, good_constant ?_ only, ?_, ?_, ?_⟩
     · intro v member
@@ -380,7 +380,7 @@ theorem Binders.values (h : Binders us xs) : ∀ ρ, values P ρ us = Grin.value
   | nil => rfl
   | cons same _ ih => simp [Grin.values, value, same, ih]
 
-theorem Binders.scope (h : Binders us xs) (has : (Hs.foldMap freeValueVars us).Has y) : ∃ x ∈ xs, key x = key y := by
+theorem Binders.scope (h : Binders us xs) (has : (GHC.Internal.Foldable.foldMap freeValueVars us).Has y) : ∃ x ∈ xs, key x = key y := by
   induction h with
   | nil => simp at has
   | cons same _ ih =>
@@ -436,7 +436,7 @@ theorem bindSimplified_correct (set : Setting P P' Inv) (scope : EnvIn env S) (f
   split
   · -- The body does not use the value, and the value has no effect.
     next unused =>
-    simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true, Hs.any, List.any_eq_false] at unused
+    simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true, Hs.any_eq, List.any_eq_false] at unused
     obtain ⟨pure, unused⟩ := unused
     have other : ∀ x, fv₂.Has x → ∀ y ∈ xs, key y ≠ key x := fun x has y member same =>
       unused y member (has_key has same.symm)
@@ -480,7 +480,7 @@ theorem bindSimplified_correct (set : Setting P P' Inv) (scope : EnvIn env S) (f
   · split
     · -- The body only gives the binders.
       next same =>
-      obtain ⟨us, rfl, binders⟩ := constant_beq same
+      obtain ⟨us, rfl, binders⟩ := constant_beq (Hs.map_eq .. ▸ same)
       have onlyBinders : ∀ x, fv₂.Has x → ∃ y ∈ xs, key y = key x := fun x has =>
         binders.scope (good₂.exact us rfl x has)
       refine ⟨_, _, rfl, ⟨good₁.inside, good₁.operands, good₁.exact, good₁.call, fun isCase => by
@@ -641,7 +641,7 @@ theorem alternatives_correct (set : Setting P P' Inv) (scope : EnvIn env S)
       exact ⟨_, equation _ _ result, rfl, rfl, env', fv, added, rfl, good.inside, keeps⟩)
   -- The result with a case.
   have related : ∀ {L L' R ρ ρ' H H'}, LevelRel P P' Inv L L' → LevelOK L → EnvOK P env ρ H → Conf P Inv R H H' →
-      ERel R (In (freeValueVars v ++ Hs.foldMap Prod.snd results)) ρ ρ' →
+      ERel R (In (freeValueVars v ++ GHC.Internal.Foldable.foldMap Prod.snd results)) ρ ρ' →
       Related P Inv R (exec P L ρ (.GrinCase v binder alternatives) H)
         (exec P' L' ρ' (.GrinCase v binder (results.map Prod.fst)) H') := by
     intro L L' R ρ ρ' H H' levels ok claims conf envs
@@ -696,7 +696,7 @@ theorem alternatives_correct (set : Setting P P' Inv) (scope : EnvIn env S)
     split
     · next rhs one =>
       -- The simplified case has only a default alternative.
-      change List.map Prod.fst results = _ at one
+      rw [Hs.map_eq] at one
       rw [one] at general
       cases found : value P ρ v with
       | none => simp only [exec, found]; trivial
@@ -709,9 +709,9 @@ theorem alternatives_correct (set : Setting P P' Inv) (scope : EnvIn env S)
           obtain ⟨i', seen', _⟩ := inspect_related conf.heap rel seen
           rw [exec_default found' seen']
           exact general
-    · exact general
+    · rw [Hs.map_eq]; exact general
   · intro L ρ H ws H₁ _ _ _; split <;> trivial
-  · intro L ρ H _ _ pure; revert pure; split <;> simp [isPureExpression, bindCopies, Hs.foldr]
+  · intro L ρ H _ _ pure; revert pure; split <;> simp [isPureExpression, bindCopies, Hs.foldr_eq]
 
 /-- A case without alternatives is a runtime error, so the simplifier removes
 the body of the bind. -/
@@ -730,7 +730,7 @@ theorem failure_correct (inside : inFragment E S e = true) (failure : isMatchFai
     refine ⟨.GrinCase v binder [], freeExprVars (.GrinCase v binder []), ?_,
       ⟨fun x has => ?_, fun _ _ => trivial, by simp, by simp, fun _ => rfl⟩, ?_, ?_, ?_⟩
     · have never : ∀ {f}, distributeCaseCall env f binder [] body = false := by
-        simp [distributeCaseCall, Hs.any]
+        simp [distributeCaseCall, Hs.any_eq]
       rw [simplifyExpr.eq_def]
       simp only [isMatchFailure]
       split

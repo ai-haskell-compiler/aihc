@@ -181,7 +181,7 @@ theorem altWeight_le {alternatives : List GrinAlt} (member : alternative ∈ alt
 
 theorem weight_bindCopies : weight (bindCopies copies rhs) = 2 * copies.length + weight rhs := by
   induction copies with
-  | nil => simp [bindCopies, Hs.foldr]
+  | nil => simp [bindCopies, Hs.foldr_eq]
   | cons copy rest ih =>
     have : bindCopies (copy :: rest) rhs = .GrinBind [copy.1] (.GrinConstant [copy.2]) (bindCopies rest rhs) := rfl
     simp only [this, weight, ih, List.length_cons]
@@ -193,11 +193,11 @@ variable {P : Program} {L : Level}
 
 theorem inFragment_copies : ∀ {xs : List GrinVar} {vs : List GrinValue} {S}, xs.length = vs.length → Fresh S xs →
     (∀ v ∈ vs, ValueIn S v) → inFragment E (S.add xs) rhs = true →
-    inFragment E S (bindCopies (Hs.zip xs vs) rhs) = true
+    inFragment E S (bindCopies (GHC.Internal.List.zip xs vs) rhs) = true
   | [], [], _, _, _, _, h => h
   | x :: xs, v :: vs, S, length, fresh, fields, h => by
-    have chain : bindCopies (Hs.zip (x :: xs) (v :: vs)) rhs =
-      .GrinBind [x] (.GrinConstant [v]) (bindCopies (Hs.zip xs vs) rhs) := rfl
+    have chain : bindCopies (GHC.Internal.List.zip (x :: xs) (v :: vs)) rhs =
+      .GrinBind [x] (.GrinConstant [v]) (bindCopies (GHC.Internal.List.zip xs vs) rhs) := rfl
     simp only [Fresh, List.map_cons, List.nodup_cons, List.mem_cons, forall_eq_or_imp] at fresh
     have fresh' : Fresh (S.add [x]) xs := by
       refine ⟨fresh.1.2, fun y member => ?_⟩
@@ -214,11 +214,11 @@ theorem inFragment_copies : ∀ {xs : List GrinVar} {vs : List GrinValue} {S}, x
 /-- The chain gives the binders the values of the fields. -/
 theorem exec_copies : ∀ {xs : List GrinVar} {vs : List GrinValue} {S : Scope} {ρ : Rho} {ws},
     xs.length = vs.length → Fresh S xs → (∀ v ∈ vs, ValueIn S v) → values P ρ vs = some ws →
-    exec P L ρ (bindCopies (Hs.zip xs vs) rhs) H = exec P L (ρ.bind xs ws) rhs H
+    exec P L ρ (bindCopies (GHC.Internal.List.zip xs vs) rhs) H = exec P L (ρ.bind xs ws) rhs H
   | [], [], _, _, _, _, _, _, found => by cases found; rfl
   | x :: xs, v :: vs, S, ρ, ws, length, fresh, fields, found => by
-    have chain : bindCopies (Hs.zip (x :: xs) (v :: vs)) rhs =
-      .GrinBind [x] (.GrinConstant [v]) (bindCopies (Hs.zip xs vs) rhs) := rfl
+    have chain : bindCopies (GHC.Internal.List.zip (x :: xs) (v :: vs)) rhs =
+      .GrinBind [x] (.GrinConstant [v]) (bindCopies (GHC.Internal.List.zip xs vs) rhs) := rfl
     simp only [values] at found
     split at found
     · next w ws first rest =>
@@ -238,20 +238,20 @@ theorem exec_copies : ∀ {xs : List GrinVar} {vs : List GrinValue} {S : Scope} 
 first alternative that matches. A default alternative must be the last. -/
 theorem select_data {tag : GrinNodeTag} (con : tag = .GrinConstructor name 0) (last : DefaultLast alternatives)
     (plain : ∀ alternative ∈ alternatives, AltIn E S alternative)
-    (found : (Hs.find (fun x => isDataAlt name x.grinAltCon) alternatives <|>
-      Hs.find (fun x => (· == GrinAltCon.GrinDefaultAlt) x.grinAltCon) alternatives) = some alternative) :
+    (found : (GHC.Internal.Data.Foldable.find (fun x => isDataAlt name x.grinAltCon) alternatives <|>
+      GHC.Internal.Data.Foldable.find (fun x => (· == GrinAltCon.GrinDefaultAlt) x.grinAltCon) alternatives) = some alternative) :
     (∃ arity, alternative.grinAltCon = .GrinDataAlt name arity ∧
         (alternative.grinAltBinders.length = ws.length → select w (.node tag ws) alternatives = some (alternative, ws))) ∨
       (alternative.grinAltCon = .GrinDefaultAlt ∧ alternative.grinAltBinders = [] ∧
         select w (.node tag ws) alternatives = some (alternative, [])) := by
   subst con
   induction alternatives with
-  | nil => simp [Hs.find] at found
+  | nil => simp [Hs.find_eq] at found
   | cons first rest ih =>
     have ih := ih last.2 fun a member => plain a (.tail _ member)
     have firstIn := plain first (.head _)
     obtain ⟨con, xs, rhs⟩ := first
-    simp only [Hs.find, List.find?_cons] at found ih
+    simp only [Hs.find_eq, List.find?_cons] at found ih
     cases con with
     | GrinDefaultAlt =>
       obtain rfl := last.1 rfl
@@ -280,16 +280,16 @@ theorem select_data {tag : GrinNodeTag} (con : tag = .GrinConstructor name 0) (l
 
 theorem select_literal (last : DefaultLast alternatives)
     (plain : ∀ alternative ∈ alternatives, AltIn E S alternative)
-    (found : (Hs.find (fun x => (· == GrinAltCon.GrinLitAlt l) x.grinAltCon) alternatives <|>
-      Hs.find (fun x => (· == GrinAltCon.GrinDefaultAlt) x.grinAltCon) alternatives) = some alternative) :
+    (found : (GHC.Internal.Data.Foldable.find (fun x => (· == GrinAltCon.GrinLitAlt l) x.grinAltCon) alternatives <|>
+      GHC.Internal.Data.Foldable.find (fun x => (· == GrinAltCon.GrinDefaultAlt) x.grinAltCon) alternatives) = some alternative) :
     alternative.grinAltBinders = [] ∧ select w (.lit l) alternatives = some (alternative, []) := by
   induction alternatives with
-  | nil => simp [Hs.find] at found
+  | nil => simp [Hs.find_eq] at found
   | cons first rest ih =>
     have ih := ih last.2 fun a member => plain a (.tail _ member)
     have firstIn := plain first (.head _)
     obtain ⟨con, xs, rhs⟩ := first
-    simp only [Hs.find, List.find?_cons] at found ih
+    simp only [Hs.find_eq, List.find?_cons] at found ih
     cases con with
     | GrinDefaultAlt =>
       obtain rfl := last.1 rfl
@@ -318,9 +318,9 @@ theorem select_literal (last : DefaultLast alternatives)
         simpa [select, matchAlt, same] using ih found
 
 theorem find_mem {alternatives : List GrinAlt}
-    (found : (Hs.find p alternatives <|> Hs.find q alternatives) = some alternative) :
+    (found : (GHC.Internal.Data.Foldable.find p alternatives <|> GHC.Internal.Data.Foldable.find q alternatives) = some alternative) :
     alternative ∈ alternatives := by
-  simp only [Hs.find] at found
+  simp only [Hs.find_eq] at found
   cases first : List.find? p alternatives with
   | some a => simp [first] at found; subst found; exact List.mem_of_find?_eq_some first
   | none => simp [first] at found; exact List.mem_of_find?_eq_some found
