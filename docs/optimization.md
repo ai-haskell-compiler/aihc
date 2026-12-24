@@ -170,6 +170,10 @@ The plans are:
 | `-O2` | the same as `-O1`, on the whole program, with demand before the first inline `growPolicy` [2], and with inline `shrinkPolicy` [2] and demand after specialise top |
 | `-Os` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], demand, specialise top, inline `shrinkPolicy` [2], inline `shrinkPolicy` [1], inline `shrinkPolicy` [0], eta expand, demand loop arguments, simplify [0], state tokens, cse, full laziness, lift constants |
 
+An inliner pass stops when a round makes no progress. At `-O1`, each inliner
+pass has at most 2 rounds. At `-O2` and `-Os`, most have at most 4 rounds. At
+`-O1`, the later passes do most of the work of a third and a fourth round.
+
 `-O2` and `-Os` also run the heap points-to analysis of GRIN on the lowered
 whole program. See "Heap points-to analysis" below.
 

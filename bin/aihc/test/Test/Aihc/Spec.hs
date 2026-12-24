@@ -228,6 +228,7 @@ tests =
                            testCase "runs a splice that calls a function of a module that a library of its package gives again" (test_buildSpliceReexportedModule templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
                            testCase "runs the splices of a module again when the code that they run changes" (test_buildSpliceRunsAgain templateHaskellStore engineStore),
+                           testCase "checks a module again for a private value of an import only when a splice can name it" (test_buildPrivateValue templateHaskellStore),
                            testCase "runs the splices of a module again when a file of addDependentFile changes" (test_buildDependentFile templateHaskellStore),
                            testCase "runs the actions of addModFinalizer after the last splice of a module" (test_buildModuleFinalizers templateHaskellStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
@@ -1338,6 +1339,58 @@ test_buildSpliceRunsAgain getStore getEngineStore =
     writeGen "2"
     writeHelper "1"
     expectOutput "after a change of the imported module and of the local package" "(54,6)\n"
+
+-- | The type of a private value is an input of a module above only when that
+-- module has a splice. Before, each new private value in @Low@ made the
+-- build check @Main@ again. The splice in @Gen@ names the private value
+-- @hidden@, so a change of its type must give a new check of @Gen@. With
+-- the old type, the program shows a @Double@ as an @Integer@.
+test_buildPrivateValue :: IO SeedStore -> Assertion
+test_buildPrivateValue getStore =
+  withBuildModuleSandbox getStore "aihc-private-value" $ \sandbox _fixtureRoot _storeRoot options -> do
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        buildRoot = sandboxRoot sandbox </> "build"
+        output = sandboxRoot sandbox </> "program"
+        mainTypes = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "Main" </> "type.cbor"
+        writeModule name = writeFile (sourceRoot </> name <> ".hs") . unlines
+        writeLow hidden =
+          writeModule
+            "Low"
+            ( [ "{-# LANGUAGE TemplateHaskell #-}",
+                "module Low (shown, twice) where",
+                "import Language.Haskell.TH (Exp, Q)",
+                "shown :: Q Exp",
+                "shown = [| show hidden |]",
+                "twice :: Int -> Int",
+                "twice n = n * 2"
+              ]
+                <> hidden
+            )
+        expectOutput change expected = do
+          void $
+            buildWithConfig
+              (quietProgress SystemIO.stdout)
+              options
+                { buildInput = sourceRoot </> "Main.hs",
+                  buildSourceDirectories = [sourceRoot],
+                  buildPackageConstraints = buildPackageConstraints options <> ["template-haskell"],
+                  buildBuildRoot = Just buildRoot,
+                  buildOutput = Just output
+                }
+              (withNativeSplices [(mkPackageName "program", Nothing)])
+          (status, out, _) <- readProcessWithExitCode output [] ""
+          assertEqual ("exit status " <> change) ExitSuccess status
+          assertEqual ("stdout " <> change) expected out
+          getModificationTime mainTypes
+    createDirectoryIfMissing True sourceRoot
+    writeModule "Gen" ["{-# LANGUAGE TemplateHaskell #-}", "module Gen (text) where", "import Low (shown)", "text :: String", "text = $shown"]
+    writeModule "Main" ["module Main (main) where", "import Gen (text)", "import Low (twice)", "main :: IO ()", "main = putStrLn (text <> show (twice 3))"]
+    writeLow ["hidden :: Integer", "hidden = 4"]
+    first <- expectOutput "of the first build" "46\n"
+    -- One edit adds a private value and changes the type of @hidden@.
+    writeLow ["hidden :: Double", "hidden = extra", "extra :: Double", "extra = 5"]
+    second <- expectOutput "after the edit" "5.06\n"
+    assertEqual "the build does not check Main again" first second
 
 -- | A build runs the splices of a module again after a change of a file
 -- that a splice gave to @addDependentFile@. The change is in no Haskell

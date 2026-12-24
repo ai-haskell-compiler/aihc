@@ -78,7 +78,7 @@ each step.
 The new option `lowerInlineForce` (`moduleInlineForce`) controls the copies.
 At `-O0`, it is off. Then a force site has only the test for a value. Each
 other object goes to the force helper of the shape of the fields. The helper
-pushes the frame and calls `aihc_lir_eval_pushed`, which does the same work as
+pushes the frame and calls `aihc_lir_eval`, which does the same work as
 the fast paths. At `-O2` and `-Os`, the option is on, and the code is the same as
 before. A later change also set the option to off at `-O1`.
 

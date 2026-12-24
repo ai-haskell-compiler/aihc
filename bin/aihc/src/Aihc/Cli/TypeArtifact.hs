@@ -3,10 +3,7 @@
 module Aihc.Cli.TypeArtifact
   ( TypeArtifact (..),
     decodeTypeArtifact,
-    encodeTypeArtifact,
     encodeTypeArtifactParts,
-    withoutUniqueBound,
-    encodeTypeInterface,
     encodeTypeInterfaceBody,
     decodeTypeInterfaceBody,
     putTyConDefinition,
@@ -88,6 +85,10 @@ data TypeArtifact = TypeArtifact
     typeArtifactImports :: ![(PackageId, Text)],
     -- | The other modules of the module group of this module.
     typeArtifactSiblings :: ![Text],
+    -- | The first unique of the facts. Each module group has its own
+    -- range of uniques, see 'Aihc.Tc.Share.publishTcInterface'. The bytes
+    -- of the facts have the difference from this number.
+    typeArtifactUniqueBase :: !Int,
     -- | The facts that the module declares. Each fact is in the artifact
     -- of one module only.
     typeArtifactInterface :: TcInterface
@@ -101,69 +102,51 @@ data PartTable = PartTable
     tableParts :: !(IntMap InterfacePart)
   }
 
-encodeTypeArtifact :: TypeArtifact -> BL.ByteString
-encodeTypeArtifact = fst . encodeTypeArtifactParts
-
 -- | The bytes of an artifact, and the bytes of its facts for a digest.
--- The digest bytes are the interface without its unique bound, see
--- 'withoutUniqueBound'.
 encodeTypeArtifactParts :: TypeArtifact -> (BL.ByteString, BL.ByteString)
 encodeTypeArtifactParts artifact =
   ( Builder.toLazyByteString $
-      cborArray 7
+      cborArray 8
         <> cborText "aihc-type"
         <> cborText (typeArtifactModuleName artifact)
         <> encodeList encodeModuleProviders (Map.toAscList (typeArtifactInstanceProviders artifact))
         <> encodeList encodeProvider (typeArtifactImports artifact)
         <> encodeList cborText (typeArtifactSiblings artifact)
+        <> cborInt (typeArtifactUniqueBase artifact)
         <> Builder.lazyByteString interfaceBytes,
-    withoutUniqueBound (typeArtifactInterface artifact) interfaceBytes
+    interfaceBytes
   )
   where
-    interfaceBytes = encodeTypeInterface (typeArtifactInterface artifact)
+    interfaceBytes = encodeTypeInterface (typeArtifactUniqueBase artifact) (typeArtifactInterface artifact)
     encodeModuleProviders (name, providers) = cborArray 2 <> cborText name <> encodeList encodeProvider providers
     encodeProvider (packageId, moduleName) = cborArray 2 <> putPackageId packageId <> cborText moduleName
 
--- | Remove the unique bound of an interface from the end of its encoded
--- bytes. The bytes must end with the encoded interface, as an artifact
--- and an interface do.
---
--- The bound is the next unique of the type checker after the check. A
--- change to a body only, such as @f = g x@ to @f = id (g x)@, uses more
--- uniques. Thus it changes the bound, but not the facts. A digest of the
--- facts must not change in this case, or each importer compiles again.
---
--- An importer that a build reuses keeps the bound of the old facts. This
--- is safe: the bound only makes sure that a check starts its unique
--- supply above each unique of the facts that it imports, and the new
--- bound is also above the uniques of the new facts. Two imported facts
--- can have one unique, as two modules that import one module can already.
-withoutUniqueBound :: TcInterface -> BL.ByteString -> BL.ByteString
-withoutUniqueBound interface bytes = BL.take (BL.length bytes - BL.length bound) bytes
-  where
-    bound = Builder.toLazyByteString (cborInt (tcInterfaceUniqueBound interface))
-
-encodeTypeInterface :: TcInterface -> BL.ByteString
-encodeTypeInterface interface =
+encodeTypeInterface :: Int -> TcInterface -> BL.ByteString
+encodeTypeInterface base interface =
   let tyCons = Set.toAscList (interfaceTyCons interface)
       tyConTable = Map.fromList (zip tyCons [0 ..])
    in Builder.toLazyByteString
         ( encodeList putTyConDefinition tyCons
-            <> encodeTypeInterfaceBody tyConTable interface
+            <> putInterfaceBody base tyConTable interface
         )
 
 -- | The parts and the facts of an interface, against a table of type
 -- constructors the caller writes on its own. Every type constructor of
 -- the interface must be in the table.
 encodeTypeInterfaceBody :: Map TyCon Word64 -> TcInterface -> Builder.Builder
-encodeTypeInterfaceBody tyConTable interface =
+encodeTypeInterfaceBody = putInterfaceBody 0
+
+-- | The body of an interface. The bytes have each unique as its difference
+-- from the given number.
+putInterfaceBody :: Int -> Map TyCon Word64 -> TcInterface -> Builder.Builder
+putInterfaceBody base tyConTable interface =
   let (parts, index) = interfaceParts tyConTable interface
-   in encodeList (putPart index) parts <> putInterface index interface
+   in encodeList (putPart base index) parts <> putInterface base index interface
 
 -- | The inverse of 'encodeTypeInterfaceBody', against the type
 -- constructor table of the caller.
 decodeTypeInterfaceBody :: Array Int TyCon -> BL.ByteString -> Either String TcInterface
-decodeTypeInterfaceBody = runInterface
+decodeTypeInterfaceBody = runInterface 0
 
 decodeTypeArtifact :: BL.ByteString -> Either String TypeArtifact
 decodeTypeArtifact bytes =
@@ -175,31 +158,32 @@ decodeTypeArtifact bytes =
 
 getArtifact :: Get.Get TypeArtifact
 getArtifact = do
-  expectArray 7
+  expectArray 8
   expectText "aihc-type"
   typeArtifactModuleName <- getText
   typeArtifactInstanceProviders <- Map.fromList <$!> getList getModuleProviders
   typeArtifactImports <- getList getProvider
   typeArtifactSiblings <- getList getText
+  typeArtifactUniqueBase <- getInt
   tyCons <- getList getTyConDefinition
   let tyConTable = listArray (0, length tyCons - 1) tyCons
   interfaceBytes <- Get.getRemainingLazyByteString
-  typeArtifactInterface <- either fail pure (runInterface tyConTable interfaceBytes)
-  pure TypeArtifact {typeArtifactModuleName, typeArtifactInstanceProviders, typeArtifactImports, typeArtifactSiblings, typeArtifactInterface}
+  typeArtifactInterface <- either fail pure (runInterface typeArtifactUniqueBase tyConTable interfaceBytes)
+  pure TypeArtifact {typeArtifactModuleName, typeArtifactInstanceProviders, typeArtifactImports, typeArtifactSiblings, typeArtifactUniqueBase, typeArtifactInterface}
   where
     getModuleProviders = expectArray 2 >> ((,) <$!> getText <*!> getList getProvider)
     getProvider = expectArray 2 >> ((,) <$!> getPackageId <*!> getText)
 
 -- | The interface part of an artifact. It is decoded on its own because the
 -- type constructor table comes before it.
-runInterface :: Array Int TyCon -> BL.ByteString -> Either String TcInterface
-runInterface tyCons bytes =
-  case Get.runGetOrFail (getPartTable tyCons >>= getInterface) bytes of
+runInterface :: Int -> Array Int TyCon -> BL.ByteString -> Either String TcInterface
+runInterface base tyCons bytes =
+  case Get.runGetOrFail (getPartTable base tyCons >>= getInterface base) bytes of
     Left (_, _, message) -> Left message
     Right (_, _, interface) -> Right interface
 
-putInterface :: PartIndex -> TcInterface -> Builder.Builder
-putInterface table interface =
+putInterface :: Int -> PartIndex -> TcInterface -> Builder.Builder
+putInterface base table interface =
   cborArray 11
     <> encodeList (putTerm table) (tcInterfaceTerms interface)
     <> encodeList (putTyConInfo table) (tcInterfaceTyCons interface)
@@ -211,10 +195,10 @@ putInterface table interface =
     <> encodeList (putPatSynInfo table) (tcInterfacePatSyns interface)
     <> encodeList (putForeignImport table) (tcInterfaceForeignImports interface)
     <> encodeList putCompleteSet (Set.toList (tcInterfaceCompleteSets interface))
-    <> cborInt (tcInterfaceUniqueBound interface)
+    <> cborInt (tcInterfaceUniqueBound interface - base)
 
-getInterface :: PartTable -> Get.Get TcInterface
-getInterface table = do
+getInterface :: Int -> PartTable -> Get.Get TcInterface
+getInterface base table = do
   length' <- getArrayLength
   terms <- getList (getTerm table)
   tyCons <- getList (getTyConInfo table)
@@ -240,7 +224,7 @@ getInterface table = do
       else pure []
   uniqueBound <-
     if length' >= 10
-      then getInt
+      then (base +) <$!> getInt
       else pure 0
   when (length' < 6 || length' > 11) $
     fail ("unsupported type interface array length: " <> show length')
@@ -535,11 +519,11 @@ putTyVar index variable = putNumber "type variable" (Map.lookup (Exact variable)
 getTyVar :: PartTable -> Get.Get TyVarId
 getTyVar table = getWord >>= partTyVar (tableParts table)
 
-putUnique :: Unique -> Builder.Builder
-putUnique (Unique value) = cborInt value
+putUnique :: Int -> Unique -> Builder.Builder
+putUnique base (Unique value) = cborInt (value - base)
 
-getUnique :: Get.Get Unique
-getUnique = Unique <$!> getInt
+getUnique :: Int -> Get.Get Unique
+getUnique base = Unique . (base +) <$!> getInt
 
 putTyConDefinition :: TyCon -> Builder.Builder
 putTyConDefinition tyCon =
@@ -612,13 +596,13 @@ putNumber what = maybe (error ("missing interface " <> what <> " number")) cborW
 
 -- | The table of parts: each is built from the parts before it, so one
 -- pass over the table is enough to read it.
-putPart :: PartIndex -> InterfacePart -> Builder.Builder
-putPart index part = case part of
+putPart :: Int -> PartIndex -> InterfacePart -> Builder.Builder
+putPart base index part = case part of
   PartTyVar variable ->
-    cborArray 4 <> cborWord 0 <> cborText (tvName variable) <> putUnique (tvUnique variable) <> putType index (tvKind variable)
+    cborArray 4 <> cborWord 0 <> cborText (tvName variable) <> putUnique base (tvUnique variable) <> putType index (tvKind variable)
   PartType ty -> case ty of
     TcTyVar variable -> sum1 1 (putTyVar index variable)
-    TcMetaTv unique -> sum1 2 (putUnique unique)
+    TcMetaTv unique -> sum1 2 (putUnique base unique)
     -- An application that keeps its kind arguments has a form of its own.
     TcTyConApp tyCon [] arguments -> sum2 3 (putTyCon index tyCon) (encodeList (putType index) arguments)
     TcTyConApp tyCon kindArguments arguments ->
@@ -674,29 +658,29 @@ getTyLit sort = do
       _ -> fail "malformed type-level character literal"
     _ -> fail "unsupported type-level literal sort"
 
-getPartTable :: Array Int TyCon -> Get.Get PartTable
-getPartTable tyCons = do
+getPartTable :: Int -> Array Int TyCon -> Get.Get PartTable
+getPartTable base tyCons = do
   count <- getArrayLength
   PartTable tyCons <$!> readParts 0 count IntMap.empty
   where
     readParts position count parts
       | position >= count = pure parts
       | otherwise = do
-          part <- getPart tyCons parts
+          part <- getPart base tyCons parts
           readParts (position + 1) count (IntMap.insert position part parts)
 
-getPart :: Array Int TyCon -> IntMap InterfacePart -> Get.Get InterfacePart
-getPart tyCons parts = do
+getPart :: Int -> Array Int TyCon -> IntMap InterfacePart -> Get.Get InterfacePart
+getPart base tyCons parts = do
   length' <- getArrayLength
   tag <- getWord
   case (length', tag) of
     (4, 0) -> do
       name <- getText
-      unique <- getUnique
+      unique <- getUnique base
       kind <- refType
       pure $! PartTyVar (mkTyVarId name unique kind)
     (2, 1) -> typePart (TcTyVar <$!> refTyVar)
-    (2, 2) -> typePart (TcMetaTv <$!> getUnique)
+    (2, 2) -> typePart (TcMetaTv <$!> getUnique base)
     (3, 3) -> typePart (TcTyCon <$!> refTyCon <*!> getList refType)
     (3, 4) -> typePart (TcFunTy <$!> refType <*!> refType)
     (3, 5) -> typePart (TcForAllTy <$!> refTyVar <*!> refType)

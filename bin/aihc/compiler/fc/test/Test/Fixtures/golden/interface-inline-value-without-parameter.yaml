@@ -1,0 +1,96 @@
+---
+extensions: []
+scope: module
+modules:
+- |
+  module Lib (Light (..), late) where
+
+  data Light = Red | Yellow | Green
+
+  {-# INLINE compose #-}
+  compose :: (Light -> Light) -> (Light -> Light) -> Light -> Light
+  compose f g x = f (g x)
+
+  {-# INLINE next #-}
+  next :: Light -> Light
+  next Red = Green
+  next Yellow = Red
+  next Green = Yellow
+
+  {-# INLINE late #-}
+  late :: Light -> Light
+  late = compose next next
+- |
+  module Test (use) where
+  import Lib (Light, late)
+
+  use :: Light -> Light
+  use x = late x
+passes:
+- inline: grow
+expected: |-
+  scope 1 = "" Lib
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tLight :: sType {
+    pub 1.cRed :: tLight;
+    pub 1.cYellow :: tLight;
+    pub 1.cGreen :: tLight
+  }
+
+  pub val 1.vlate inline :: tLight → tLight
+    = λ(z : tLight).
+      case z of {
+        cRed →
+          cYellow;
+        cYellow →
+          cGreen;
+        cGreen →
+          cRed
+      }
+  scope 1 = "" Lib
+  scope 2 = "" Test
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [1.cRed, 1.cYellow, 1.cGreen] 1.tLight :: sType;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    1.cGreen :: tLight;
+    3.cLifted :: tLevity;
+    1.cRed :: tLight;
+    1.cYellow :: tLight
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 2.vuse :: tLight → tLight
+    = λ(x : tLight).
+      case x of {
+        cRed →
+          cYellow;
+        cYellow →
+          cGreen;
+        cGreen →
+          cRed
+      }
+status: pass
+reason: The INLINE value late has no parameter in its source, so its source body is no function to copy. The inliner makes its body a function that calls no other function, but this body is larger than the source body. The unfolding of late thus stays the source body. The inliner must then copy the body, so use has a case and no call of late.
