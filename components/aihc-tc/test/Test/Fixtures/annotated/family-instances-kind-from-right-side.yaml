@@ -1,0 +1,19 @@
+extensions: [DataKinds]
+modules:
+- |
+  {-# LANGUAGE PolyKinds, DataKinds, TypeFamilies, KindSignatures, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  data O = O
+  data N = N
+  data Y = Y
+  type family CN (a :: N) (b :: N) :: O
+  type family CY (a :: Y) (b :: Y) :: O
+  type Exp a = a -> Type
+  type family Eval (e :: Exp a) :: a
+  data Compare :: a -> a -> Exp O
+  type instance Eval (Compare a b) = CN a b
+  type instance Eval (Compare a b) = CY a b
+typechecks: [true]
+status: pass
+reason: The right side gives the kind of a and b. The kind makes the two instances different.
