@@ -4152,7 +4152,9 @@ resolveDataConDefinitions scope firstConstructor =
     -- A duplicate record field, and a field that a module declares with
     -- NoFieldSelectors, has a selector with its own name. The field binder
     -- gets that selector, so the type checker and the desugarer use the
-    -- same name. Other field binders keep no resolution.
+    -- same name. A field of a declaration quote is local to the quote, and
+    -- the change of the quote gives it a new name. Thus the field binder gets
+    -- the local entity. Other field binders keep no resolution.
     resolveFieldSelectors field =
       field {R.fieldNames = map (resolveFieldSelector (knownSourceSpan (R.fieldSourceSpan field))) (R.fieldNames field)}
 
@@ -4161,7 +4163,11 @@ resolveDataConDefinitions scope firstConstructor =
           ownSelector constructor =
             Map.lookup (fieldSelectorName rendered constructor) (scopeTerms scope)
               <|> Map.lookup (fieldOnlyName rendered constructor) (scopeTerms scope)
-       in case firstConstructor >>= ownSelector of
+          quotedField =
+            case Map.lookup rendered (scopeTerms scope) of
+              Just entity@(EntityLocal _) -> Just entity
+              _ -> Nothing
+       in case (firstConstructor >>= ownSelector) <|> quotedField of
             Just entity ->
               name {R.unqualifiedNameResolution = Just (ResolutionOk (Resolved (spanStartNameSpan span' rendered) (IdentifierNamed rendered) ResolutionNamespaceTerm entity))}
             Nothing -> name
