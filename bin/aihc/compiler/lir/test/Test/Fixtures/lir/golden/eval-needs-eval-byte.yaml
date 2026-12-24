@@ -132,6 +132,12 @@ expected: |
     tailcall.indirect %inl0$entry_77(%hp_12, %$cps_return_16, %base_14, %$cps_return_16, %inl0$payload_73) : (ptr, ptr, ptr, ptr, i64)
   }
 
+  func @aihc_lir_info_0_e(%hp_94: ptr, %sp_95: ptr, %base_96: ptr, %object_97: ptr, %supplied_99: ptr) {
+  entry:
+    %stored_100 = load ptr [%object_97 + 8] align 8
+    tailcall @aihc_f_aihc_entry___sentry__ucont(%hp_94, %sp_95, %base_96, %stored_100, %supplied_99)
+  }
+
   func @aihc_f_aihc_entry___sentry__ucont(%hp_81: ptr, %sp_82: ptr, %base_83: ptr, %$cps_return_84: ptr, %ready_85: ptr) {
   entry:
     %payload_86 = load i64 [%ready_85 + 8] align 8 region heap
@@ -156,12 +162,6 @@ expected: |
   data @aihc_c_aihc_entry_Nothing_0 align 8 = { ptr @aihc_c_aihc_entry_Nothing_0, ptr null, code null, ptr null, i16 0, i8 0, i8 0, i8 0, i8 0, i16 0 }
 
   data @aihc_lir_bitmap_0 align 1 = { bytes "\x01\x01" }
-
-  func @aihc_lir_info_0_e(%hp_94: ptr, %sp_95: ptr, %base_96: ptr, %object_97: ptr, %supplied_99: ptr) {
-  entry:
-    %stored_100 = load ptr [%object_97 + 8] align 8
-    tailcall @aihc_f_aihc_entry___sentry__ucont(%hp_94, %sp_95, %base_96, %stored_100, %supplied_99)
-  }
 
   data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry__ucont, ptr @aihc_lir_bitmap_0, code @aihc_lir_info_0_e, ptr null, i16 1, i8 1, i8 1, i8 0, i8 1, i16 0 }
 
