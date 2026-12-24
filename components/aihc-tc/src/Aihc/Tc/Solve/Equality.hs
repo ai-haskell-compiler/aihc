@@ -722,7 +722,12 @@ alignStuckKinds loc left right
       | otherwise =
           case (leftKind, rightKind) of
             (TcMetaTv leftMeta, TcMetaTv rightMeta)
-              | isNew leftMeta || isNew rightMeta -> False <$ unifyKindsAt loc leftKind rightKind
+              -- The older variable can get the solution when only the new one
+              -- is tracked. Thus it must not belong to an outer scope.
+              | isNew leftMeta || isNew rightMeta -> do
+                  untouchable <- (||) <$> isUntouchableMeta leftMeta <*> isUntouchableMeta rightMeta
+                  unless untouchable (unifyKindsAt loc leftKind rightKind)
+                  pure False
             (TcMetaTv unique, _) -> solve isNew unique rightKind
             (_, TcMetaTv unique) -> solve isNew unique leftKind
             (TcTyConApp leftCon _ leftArguments, TcTyConApp rightCon _ rightArguments)
