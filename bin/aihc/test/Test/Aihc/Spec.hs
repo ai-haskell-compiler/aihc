@@ -13,7 +13,7 @@ import Aihc.Cli.Coverage (ModuleCoverage (coverageName), findMixDirectories, loa
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
-import Aihc.Cli.TaskGraph (Task (..), TaskId (..), TaskKind (..), addTasks, noTaskObserver, renderTaskTimeline, runTaskGraphWithSlots)
+import Aihc.Cli.TaskGraph (Task (..), TaskGraph, TaskId (..), TaskKind (..), addTasks, noTaskObserver, renderTaskTimeline, runTaskGraphWithSlots)
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
 import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
@@ -299,7 +299,9 @@ tests =
                    testGroup
                      "tasks"
                      [ testCase "a cancelled memo owner gives no result to the tasks that wait" test_memoCancelledOwner,
-                       testCase "the timeline has no more rows than slots" test_timelineSlotRows
+                       testCase "the timeline has no more rows than slots" test_timelineSlotRows,
+                       testCase "a task with a critical chain goes first" test_criticalChainFirst,
+                       testCase "a task with a short chain keeps its place" test_shortChainKeepsPlace
                      ],
                    testGroup
                      "artifacts"
@@ -5573,7 +5575,38 @@ test_memoCancelledOwner = do
 test_timelineSlotRows :: Assertion
 test_timelineSlotRows = do
   slots <- newWorkerSlots 2
-  let task number = Task (TaskId number) TaskParse number Set.empty (threadDelay 200)
+  let task number = Task (TaskId number) TaskParse number Set.empty 0 (threadDelay 200)
   timings <- runTaskGraphWithSlots noTaskObserver slots 16 (`addTasks` map task [1 .. 64])
   let rows = [line | line <- lines (renderTaskTimeline False [] timings), " |" `isInfixOf` line]
   assertEqual "the rows of the timeline" 2 (length rows)
+
+-- | Task 2 is ready when task 0 adds task 3 above it. The chain of task 2
+-- is then longer than task 1, and most of the remaining time.
+test_criticalChainFirst :: Assertion
+test_criticalChainFirst = do
+  order <- startOrder $ \task graph ->
+    [ task 0 TaskPackage [] 0 (addTasks graph [task 3 TaskBackend [2] 20 (pure ())]),
+      task 1 TaskBackend [] 5 (pure ()),
+      task 2 TaskBackend [] 3 (pure ())
+    ]
+  assertEqual "the order of the tasks" [0, 2, 3, 1] order
+
+-- | Task 5 has the longest chain, but it is only a small part of the
+-- remaining time. If it went first, a type check with a short chain would
+-- come last, and its errors also.
+test_shortChainKeepsPlace :: Assertion
+test_shortChainKeepsPlace = do
+  order <- startOrder $ \task _ ->
+    task 5 TaskBackend [] 8 (pure ()) : [task number TaskBackend [] 5 (pure ()) | number <- [1 .. 4]]
+  assertEqual "the order of the tasks" [1 .. 5] order
+
+-- | Run a graph on one slot, and give the numbers of its tasks in the
+-- order in which they started.
+startOrder :: ((Int -> TaskKind -> [Int] -> Int -> IO () -> Task) -> TaskGraph -> [Task]) -> IO [Int]
+startOrder graphTasks = do
+  slots <- newWorkerSlots 1
+  started <- newIORef []
+  let task number kind dependencies cost action =
+        Task (TaskId number) kind number (Set.fromList (map TaskId dependencies)) cost (modifyIORef' started (number :) >> action)
+  _ <- runTaskGraphWithSlots noTaskObserver slots 0 (\graph -> addTasks graph (graphTasks task graph))
+  reverse <$> readIORef started

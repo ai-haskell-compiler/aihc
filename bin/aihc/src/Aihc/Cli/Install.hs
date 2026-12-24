@@ -2177,6 +2177,7 @@ planSlot shared graph slotsRef root plan = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.empty,
+              taskCost = 0,
               taskAction = inProgressItem (planProgressItem (slotPlan slot)) (readSlotInputs shared slot)
             },
           -- The name of a store entry needs only the names of the entries
@@ -2188,6 +2189,7 @@ planSlot shared graph slotsRef root plan = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.fromList (slotConfigureTask slot : map slotIdentityTask dependencies),
+              taskCost = 0,
               taskAction = identifySlot shared slot
             },
           Task
@@ -2195,6 +2197,7 @@ planSlot shared graph slotsRef root plan = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.singleton (slotIdentityTask slot),
+              taskCost = 0,
               taskAction = inProgressItem (planProgressItem (slotPlan slot)) (prefetchSlot shared slot)
             },
           Task
@@ -2202,6 +2205,7 @@ planSlot shared graph slotsRef root plan = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.singleton (slotPrefetchTask slot),
+              taskCost = 0,
               taskAction = inProgressItem (planProgressItem (slotPlan slot)) (configureSlot shared slot)
             },
           Task
@@ -2209,6 +2213,7 @@ planSlot shared graph slotsRef root plan = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.fromList (slotScriptTask slot : map slotPrepareTask dependencies),
+              taskCost = 0,
               taskAction = inProgressItem (planProgressItem (slotPlan slot)) (preparePackage shared graph slot)
             }
         ]
@@ -2343,6 +2348,7 @@ executableSlot shared graph order (component, dependencies) = do
           taskKind = TaskPackage,
           taskOrder = order,
           taskDependencies = Set.fromList (map slotPrepareTask closure),
+          taskCost = 0,
           taskAction = inProgressItem (componentItem component) (prepareExecutable shared graph slot)
         }
     ]
@@ -2499,6 +2505,7 @@ preparePackage shared graph slot = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.fromList (map slotPartitionTask (slotDependencies slot)),
+              taskCost = 0,
               taskAction = pure ()
             },
           Task
@@ -2508,6 +2515,7 @@ preparePackage shared graph slot = do
               -- A package the store holds can have a dependency that
               -- builds, whose finish task is not in the graph yet.
               taskDependencies = Set.singleton (slotPartitionTask slot),
+              taskCost = 0,
               taskAction = releaseReaders (slot : slotClosure slot)
             }
         ]
@@ -3635,6 +3643,7 @@ addModuleBuild graph shared build = do
               taskKind = TaskParse,
               taskOrder = order,
               taskDependencies = Set.empty,
+              taskCost = 0,
               taskAction = inItem (parseBuildFile shared build file >>= atomically . putTMVar slot)
             }
         | (index, file, slot) <- zip3 [0 ..] files sourceSlots
@@ -3645,6 +3654,7 @@ addModuleBuild graph shared build = do
             taskKind = TaskPackage,
             taskOrder = order,
             taskDependencies = Set.fromList (map taskId parseTasks <> moduleBuildPartitionAfter build),
+            taskCost = 0,
             taskAction = inItem (partitionModules graph shared build sourceSlots)
           }
   addTasks graph (parseTasks <> [partitionTask])
@@ -3989,6 +3999,13 @@ partitionParsedModules graph shared build dependencies parsed = do
       unitTasks runtime =
         let unit = runtimeUnit runtime
             unitOrder = order * 1000000 + sourceUnitOrder unit
+            size = sum (map sourceModuleSize (sourceUnitSources unit))
+            -- The mean time of each stage for one byte of source in a build
+            -- of aihc. The backend needs 85 ms for one kilobyte.
+            resolveCost = 16 * size
+            typeCost = 50 * size
+            desugarCost = 30 * size
+            backendCost = 850 * size
             below = localRuntimes unit <> importedRuntimes unit
          in [ Task
                 { taskId = runtimeResolveTask runtime,
@@ -4014,6 +4031,7 @@ partitionParsedModules graph shared build dependencies parsed = do
                           then map runtimeTypeTask below <> moduleBuildFinishAfter build
                           else map runtimeResolveTask below
                       ),
+                  taskCost = resolveCost,
                   taskAction = inItem (timeStage (runtimeClock runtime) StageResolve (runResolveUnit context runtimeMap runtime))
                 },
               Task
@@ -4021,6 +4039,7 @@ partitionParsedModules graph shared build dependencies parsed = do
                   taskKind = TaskTypeCheck,
                   taskOrder = unitOrder,
                   taskDependencies = Set.fromList (runtimeResolveTask runtime : map runtimeTypeTask below),
+                  taskCost = typeCost,
                   taskAction = reportCompiling >> inItem (timeStage (runtimeClock runtime) StageTypeCheck (runTypeUnit context runtimeMap runtime)) >> when noCode (reportCompiled unit)
                 }
             ]
@@ -4037,13 +4056,15 @@ partitionParsedModules graph shared build dependencies parsed = do
                         -- modules below its imports. Thus, the desugar task
                         -- of a unit ends after those of the units below it.
                         taskDependencies = Set.fromList (runtimeTypeTask runtime : map runtimeDesugarTask below),
+                        taskCost = desugarCost,
                         taskAction = inItem (runDesugarUnit runtime)
                       },
                     Task
                       { taskId = runtimeBackendTask runtime,
                         taskKind = TaskBackend,
-                        taskOrder = negate (sum (map sourceModuleSize (sourceUnitSources unit))),
+                        taskOrder = negate size,
                         taskDependencies = Set.singleton (runtimeDesugarTask runtime),
+                        taskCost = backendCost,
                         taskAction = inItem (runBackendUnit context runtime) >> reportCompiled unit
                       }
                   ]
@@ -4059,6 +4080,7 @@ partitionParsedModules graph shared build dependencies parsed = do
                 ( concat [runtimeTypeTask runtime : concat [[runtimeDesugarTask runtime, runtimeBackendTask runtime] | not noCode] | runtime <- runtimes]
                     <> moduleBuildFinishAfter build
                 ),
+            taskCost = 0,
             taskAction = inItem (finishModules build runtimes parsed >>= moduleBuildFinished build)
           }
   addTasks graph (concatMap unitTasks runtimes <> [finishTask])
