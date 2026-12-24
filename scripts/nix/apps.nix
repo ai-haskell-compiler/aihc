@@ -539,6 +539,13 @@ in {
     exec bash ./scripts/release-smoke-test.sh "$@"
   '';
 
+  # Test the portable x86-64 executable on an emulated processor without
+  # BMI2. qemu-user runs only on Linux.
+  portable-smoke-test = mkAppWithInputs "portable-smoke-test" (selfCompileInputs ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.qemu-user) ''
+    ${selfCompileEnvironment}
+    exec bash ./scripts/portable-smoke-test.sh "$@"
+  '';
+
   # Make the Debian and RPM packages from the Linux release archive.
   release-packages = mkAppWithInputs "release-packages" [pkgs.bash pkgs.coreutils pkgs.gzip pkgs.nfpm] ''
     exec bash ./scripts/release-packages.sh "$@"

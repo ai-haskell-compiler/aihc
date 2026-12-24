@@ -1390,6 +1390,8 @@ design of the AArch64 backend:
   `pdep` and `pext` are the BMI2 instructions of the same name. This backend
   targets modern hardware and assumes SSE4.2, LZCNT, BMI1, BMI2, and FMA3; a host
   without them uses the LLVM backend.
+  The runtime uses `mulx` only when the processor has BMI2, so a program of the
+  LLVM backend runs on each x86-64 processor.
 - `fma` is `vfmadd213sd` or `vfmadd213ss`.
 - A trap writes its message and a newline to the standard error stream and
   exits with status one.

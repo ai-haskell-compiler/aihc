@@ -42,6 +42,13 @@ name: Release
 # gives their dependencies. A test installs each package in a container of
 # its distribution, and builds and runs an example with it.
 #
+# The build-portable job makes a second Linux executable, for x86-64
+# processors without BMI2. The native backend uses BMI2 instructions, such as
+# mulx. Thus this job uses the LLVM backend. It runs at the same time as the
+# other build jobs. It compiles aihc one time, and it does not compare stages:
+# the build job makes sure that aihc compiles itself. A test runs the
+# executable on an emulated processor without BMI2.
+#
 # The homebrew workflow updates the Homebrew formula after you publish the
 # draft release.
 #
@@ -217,29 +224,7 @@ jobs:
       # store in its library paths, so a run outside Nix is a real test.
       - name: Check the static executable
         if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          file="$RUNNER_TEMP/stages/aihc-stage2"
-          chmod +x "$file"
-          {
-            echo "### Executable of aihc for $TARGET"
-            echo
-            echo "- $(file -b "$file")"
-          } >>"$GITHUB_STEP_SUMMARY"
-          status=0
-          if readelf -l "$file" | grep -q INTERP; then
-            echo "::error::The executable has a program interpreter."
-            status=1
-          fi
-          if readelf -d "$file" | grep -q NEEDED; then
-            echo "::error::The executable loads shared libraries: $(readelf -d "$file" | grep NEEDED | tr -s ' ')"
-            status=1
-          fi
-          env -i "$file" --help >/dev/null || {
-            echo "::error::The executable does not run outside Nix."
-            status=1
-          }
-          exit "$status"
+        run: scripts/check-static-executable.sh "$RUNNER_TEMP/stages/aihc-stage2"
 
       # The executable must run on a Mac without Nix. Thus it may only load
       # libraries of macOS, and it must run on macOS 12. Aihc.Native links for macOS 12.
@@ -407,12 +392,85 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  build-portable:
+    name: Build linux-amd64-portable
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      TARGET: linux-amd64-portable
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Nix CI
+        uses: ./.github/actions/setup-nix-ci
+        with:
+          r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
+          r2-access-key: ${{ vars.R2_ACCESS_KEY }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+
+      - name: Add swap
+        uses: ./.github/actions/add-swap
+
+      # Without AIHC, the app uses stage 0, which the released aihc builds.
+      - name: Compile aihc with the LLVM backend
+        run: |
+          nix run .#release-compile-stage -- \
+            --work-dir "$WORK_DIR" \
+            --output "$RUNNER_TEMP/aihc" \
+            --target llvm \
+            -O "$OPTIMIZATION" \
+            --embed-core-libs
+
+      - name: Check the executable for build paths
+        run: |
+          scripts/check-build-paths.sh "$RUNNER_TEMP/aihc" \
+            "$GITHUB_WORKSPACE" \
+            "$RUNNER_TEMP" \
+            "$HOME" \
+            "$WORK_DIR"
+
+      - name: Check the static executable
+        run: scripts/check-static-executable.sh "$RUNNER_TEMP/aihc"
+
+      - name: Test the executable on a processor without BMI2
+        run: nix run .#portable-smoke-test -- --aihc "$RUNNER_TEMP/aihc"
+
+      - name: Compress the executable
+        run: |
+          set -euo pipefail
+          name="aihc-$VERSION-$TARGET"
+          nix shell --inputs-from . nixpkgs#gzip --command \
+            gzip -9 -n -c "$RUNNER_TEMP/aihc" >"$RUNNER_TEMP/$name.gz"
+          echo "Wrote $name.gz ($(wc -c <"$RUNNER_TEMP/$name.gz" | tr -d ' ') bytes)" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the compressed executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: aihc-${{ env.VERSION }}-${{ env.TARGET }}
+          path: ${{ runner.temp }}/aihc-${{ env.VERSION }}-${{ env.TARGET }}.gz
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-logs-${{ env.TARGET }}
+          path: ${{ env.WORK_DIR }}/logs
+          retention-days: 14
+          if-no-files-found: ignore
+
   release:
     name: Make the draft release
     needs:
       - version
       - ghc-compat
       - build
+      - build-portable
     if: inputs.draft-release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -439,7 +497,7 @@ jobs:
         run: |
           set -euo pipefail
           cd archives
-          for target in apple-arm64 linux-amd64; do
+          for target in apple-arm64 linux-amd64 linux-amd64-portable; do
             cp "aihc-$VERSION-$target.gz" "aihc-$target.gz"
           done
 
@@ -468,6 +526,7 @@ jobs:
             echo "The core libraries are embedded in each binary."
             echo "The web archive is aihc for the browser, also at https://assets.aihc.app/play/releases/$VERSION/manifest.json."
             echo "The .deb and .rpm packages contain the Linux AMD64 binary."
+            echo "The linux-amd64-portable binary is for x86-64 processors without BMI2. Compile with its option --target llvm, because the linux-amd64 target makes programs that need BMI2."
             echo
             echo "| File | SHA-256 |"
             echo "| --- | --- |"
