@@ -53,7 +53,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Read (decimal)
 import Data.Word (Word64)
-import System.Directory (doesFileExist)
+import System.Directory (doesFileExist, renameFile)
 import System.FilePath ((</>))
 
 -- | Where the parts of the state of one snapshot are.
@@ -381,5 +381,8 @@ parseEvent line =
 readText :: FilePath -> IO Text
 readText path = TE.decodeUtf8Lenient <$> BS.readFile path
 
+-- | Write a UTF-8 file. A run that stops here leaves no part of the file.
 writeText :: FilePath -> Text -> IO ()
-writeText path = BS.writeFile path . TE.encodeUtf8
+writeText path text = do
+  BS.writeFile (path <> ".partial") (TE.encodeUtf8 text)
+  renameFile (path <> ".partial") path

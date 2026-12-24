@@ -21,7 +21,7 @@ import Aihc.Hackage.Package (Arch, FlagAssignment, OS, PackageName, mkFlagAssign
 import Aihc.Hackage.Release (emulatedGhc, releaseHackageBootLibraries, showVersionBranch)
 import Aihc.Http (httpGet)
 import Aihc.PackagePlan (packageAliases)
-import Aihc.PackagePlan.Solver (candidateDependencies, searchableFlags, usedSubLibraries)
+import Aihc.PackagePlan.Solver (candidateDependencies, searchableFlags, unbuildableLibraries, usedSubLibraries)
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isDigit)
 import Data.Graph (flattenSCC, stronglyConnComp)
@@ -37,7 +37,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
 import Data.Time.Calendar (fromGregorianValid)
-import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Directory (createDirectoryIfMissing, doesFileExist, renameFile)
 import System.FilePath ((</>))
 import Text.Read (readMaybe)
 
@@ -114,7 +114,9 @@ loadSnapshot directory name = do
         then TIO.readFile path
         else do
           bytes <- httpGet url >>= either failure pure
-          BL.writeFile path bytes
+          -- A run that stops here must not leave a part of the file.
+          BL.writeFile (path <> ".partial") bytes
+          renameFile (path <> ".partial") path
           pure (TE.decodeUtf8Lenient (BL.toStrict bytes))
 
 -- | Read the packages, the flags and the compiler of a snapshot file. The
@@ -214,9 +216,12 @@ planSnapshot platform coreLibraries givenFlags descriptions = ordered (settle Ma
         needs assignment = Map.toList (candidateDependencies platform packageAliases coreLibraries assignment demanded Nothing description)
         available (dependency, _) = Map.member dependency descriptions
         inRange (dependency, range) = maybe False ((`withinRange` range) . Cabal.packageVersion) (Map.lookup dependency descriptions) || dependency `Set.member` coreLibraries
+        -- An assignment with a library that is not buildable can have no
+        -- dependencies. It is not a good assignment.
+        buildable assignment = null (unbuildableLibraries platform assignment demanded description)
         flags =
           fromMaybe (maybe (mkFlagAssignment (Map.toList fixed)) id (listToMaybe assignments)) $
-            listToMaybe [found | test <- [all inRange, all available], Just found <- [find (test . needs) assignments]]
+            listToMaybe [found | test <- [all inRange, all available], Just found <- [find (\assignment -> buildable assignment && test (needs assignment)) assignments]]
         (present, absent) = partition (`Map.member` descriptions) (implicit (map fst (needs flags)))
         -- The syntax uses names of the primitive package, thus each package
         -- can see it.

@@ -43,7 +43,7 @@ import Aihc.Dev.Stackage.Corpus
 import Aihc.Dev.Stackage.Snapshot
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (PackageName, mkPackageName, packageNameOf, parsePackageDescription, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName)
-import Aihc.Native (NativeTarget, OptimizationLevel (..), nativeTargetStoreDirectory)
+import Aihc.Native (NativeTarget, OptimizationLevel (..), nativeTargetStoreDirectory, renderNativeTarget)
 import Aihc.PackagePlan
   ( DependencyVersions,
     PackagePlan (..),
@@ -457,7 +457,7 @@ flattenPackage options paths constraints identity = do
           -- Some packages use all the memory. The limit protects the machine.
           (_, _, _, process) <-
             createProcess
-              (proc (prepareCompiler options) (["flatten", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "-o", partialOutput, identity] <> concat [["--constraint", constraint] | constraint <- constraints] <> ["+RTS", "-M8G", "-RTS"]))
+              (proc (prepareCompiler options) (["flatten", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "-o", partialOutput, identity, "--target", renderNativeTarget (prepareTarget options)] <> concat [["--constraint", constraint] | constraint <- constraints] <> ["+RTS", "-M8G", "-RTS"]))
                 { -- This directory has no directory with the name of a package.
                   cwd = Just (takeDirectory logPath),
                   std_in = NoStream,

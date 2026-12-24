@@ -73,6 +73,7 @@ module Aihc.PackagePlan.Solver
     -- * Cabal file inspection
     candidateDependencies,
     searchableFlags,
+    unbuildableLibraries,
     usedSubLibraries,
     BuildTool (..),
     BuildToolNeed (..),

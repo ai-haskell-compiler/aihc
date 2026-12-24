@@ -305,15 +305,18 @@ data Stop = Stop !Phase !Text !Text
 
 -- | Run the phases of one module group. A failure goes to the file of the
 -- known failures at once, because the process can stop later.
-runUnit :: PackageContext -> Text -> [Text] -> Phase -> (Clock -> IORef Phase -> IO (Either Stop result)) -> IO (Maybe result)
-runUnit context label modules firstPhase action = do
+runUnit :: PackageContext -> Text -> [Text] -> (Clock -> (Phase -> IO ()) -> IO (Either Stop result)) -> IO (Maybe result)
+runUnit context label modules action = do
   let identity = corpusIdentity (contextCorpus context)
       count = length modules
       sizes = [Map.findWithDefault (0, 0) name (contextNumbers context) | name <- modules]
   clock@(Clock cost) <- newClock
-  current <- newIORef firstPhase
-  contextEvents context (UnitStarted firstPhase identity label)
-  outcome <- try (action clock current)
+  current <- newIORef PhaseParse
+  let enter phase = do
+        writeIORef current phase
+        contextEvents context (UnitStarted phase identity label)
+  enter PhaseParse
+  outcome <- try (action clock enter)
   spent <- readIORef cost
   phase <- readIORef current
   let failed (Stop stopPhase kind message) = do
@@ -337,7 +340,7 @@ parseOnly :: PackageContext -> CorpusModule -> IO ()
 parseOnly context modu = do
   text <- readText (corpusModuleText modu)
   _ <- evaluate text
-  void . runUnit context (corpusModuleName modu) [corpusModuleName modu] PhaseParse $ \clock _ ->
+  void . runUnit context (corpusModuleName modu) [corpusModuleName modu] $ \clock _ ->
     charge clock parseCost $ do
       let (_, errors, _, tree) = parseInterfaceSourceWithErrors (corpusModuleFile modu) (corpusModuleExtensions modu) text
       evaluate (rnf tree)
@@ -424,15 +427,15 @@ measureUnit context done unit
       contextEvents context (UnitSkipped (corpusIdentity corpus) (length sources) "blocked by a failure below")
       pure done
   | otherwise = do
-      result <- runUnit context (unitLabel unit) unitNames PhaseParse $ \clock current -> do
-        resolved <- resolveStep context clock current below unit
+      result <- runUnit context (unitLabel unit) unitNames $ \clock enter -> do
+        resolved <- resolveStep context clock enter below unit
         case resolved of
           Left stop -> pure (Left stop)
           Right (exports, tree)
             | contextPhase context == PhaseResolve ->
                 pure (Right (UnitResult unit exports Nothing (Map.fromList [(name, digestsFor unit) | name <- unitNames])))
             | otherwise -> do
-                writeIORef current PhaseTypecheck
+                enter PhaseTypecheck
                 fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor unit) | name <- unitNames])) <$> typecheckStep context clock below unit exports tree
       pure (maybe done (\found -> Map.insert (sourceUnitId unit) found done) result)
   where
@@ -465,14 +468,14 @@ digestsFor unit =
 unitDependencies :: SourceUnit -> [(Maybe Text, Text)]
 unitDependencies unit = nub (concatMap sourceDependencies (sourceUnitSources unit) <> map (Nothing,) wiredInterfaceModules)
 
-resolveStep :: PackageContext -> Clock -> IORef Phase -> [UnitResult] -> SourceUnit -> IO (Either Stop (ModuleExports, ResolvedUnit))
-resolveStep context clock current below unit = do
+resolveStep :: PackageContext -> Clock -> (Phase -> IO ()) -> [UnitResult] -> SourceUnit -> IO (Either Stop (ModuleExports, ResolvedUnit))
+resolveStep context clock enter below unit = do
   packageModules <- charge clock parseCost $ do
     found <- takePackageModuleUnits package sources
     evaluate (length found)
     pure found
   bootUnits <- charge clock parseCost (takeUnitBootUnits package sources)
-  writeIORef current PhaseResolve
+  enter PhaseResolve
   external <- charge clock readCost $ do
     found <- externalResolvedFacts provider package unitNames (unitDependencies unit)
     forM_ found (evaluate . resolvedModuleScope . snd)

@@ -23,7 +23,7 @@ import Aihc.Dev.Stackage.Measure (measureCorpus, selectPackages)
 import Aihc.Dev.Stackage.Prepare (PrepareOptions (..), prepareCorpus)
 import Aihc.Dev.Stackage.Report (corpusLines, count, decimals, renderReport, summarizeEvents)
 import Aihc.Dev.Stackage.Snapshot (loadSnapshot, resolveSnapshot)
-import Aihc.Native (NativeTarget, hostNativeTarget)
+import Aihc.Native (NativeTarget, hostNativeTarget, nativeTargetStoreDirectory)
 import Control.Concurrent (threadDelay)
 import Control.Exception (bracket)
 import Control.Monad (unless, when)
@@ -78,7 +78,10 @@ runStackage options = do
   root <- makeAbsolute (stackageState options)
   createDirectoryIfMissing True root
   let aliasFile = root </> filter (/= '/') (stackageSnapshot options) <> ".name"
-      pathsOf name = statePaths (root </> T.unpack name)
+      -- The texts of two targets can differ. Thus each target that is not
+      -- the host has a directory of its own.
+      pathsOf name = statePaths (root </> T.unpack name <> maybe "" (("-" <>) . nativeTargetStoreDirectory) otherTarget)
+      otherTarget = if stackageTarget options == hostNativeTarget then Nothing else stackageTarget options
       prepare = do
         name <- resolveSnapshot (stackageSnapshot options)
         let paths = pathsOf name
@@ -129,6 +132,8 @@ measure options name phase paths = do
   old <- doesDirectoryExist (stateRun paths)
   when old (removeDirectoryRecursive (stateRun paths))
   createDirectoryIfMissing True (stateRun paths)
+  -- The time can end before the process writes its first event.
+  writeText (stateEvents paths) ""
   when (stackageRetryFailures options) $ readFailures (stateFailures paths) >>= writeFailures (stateFailures paths) . filter (\failure -> not (failureHides phase failure && failurePackage failure `Set.member` selected))
   TIO.putStrLn ("Measure " <> phaseName phase <> " on " <> name <> " with one core, at most " <> decimals 1 (stackageTimeout options) <> " min")
   hFlush stdout
@@ -201,14 +206,24 @@ supervise options phase paths corpus deadline = loop
         | Just (_, since) <- next, now - since > stackageUnitTimeout options -> pure (Right ("timeout", work))
         | otherwise -> threadDelay 50000 >> watch size rest next process
     readFrom offset size = withBinaryFile (stateEvents paths) ReadMode $ \handle -> hSeek handle AbsoluteSeek offset >> BS.hGet handle size
-    follow now _ event =
+    -- A module group starts one time for each of its phases. The time limit
+    -- is for all of its phases. The process reads the imports of a package
+    -- before its first module group.
+    follow now before event =
       case event of
-        UnitStarted at package unit -> Just ((at, package, T.splitOn "+" unit), now)
-        PackageStarted package -> whole package
-        UnitFinished package _ _ _ _ _ -> whole package
-        UnitFailed package _ _ _ -> whole package
-        UnitSkipped package _ _ -> whole package
-        PackageFinished package -> whole package
+        UnitStarted at package unit
+          | Just ((_, samePackage, sameModules), since) <- before,
+            samePackage == package,
+            sameModules == modules ->
+              Just ((at, package, modules), since)
+          | otherwise -> Just ((at, package, modules), now)
+          where
+            modules = T.splitOn "+" unit
+        PackageStarted package -> whole PhaseParse package
+        UnitFinished package _ _ _ _ _ -> whole phase package
+        UnitFailed package _ _ _ -> whole phase package
+        UnitSkipped package _ _ -> whole phase package
+        PackageFinished package -> whole phase package
         RunFinished -> Nothing
       where
-        whole package = Just ((PhaseParse, package, Map.findWithDefault [] package modulesOf), now)
+        whole at package = Just ((at, package, Map.findWithDefault [] package modulesOf), now)
