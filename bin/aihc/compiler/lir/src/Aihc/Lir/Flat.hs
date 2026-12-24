@@ -269,21 +269,22 @@ buildRows rowCount walk = do
   walk (\ !row !value -> pushInt entries row >> pushInt entries value)
   !pairs <- freezeBuffer entries
   let entryCount = lengthOf pairs `div` 2
-  !offsets <- newInts (rowCount + 1) 0
-  forUpTo entryCount (\at -> addTo offsets (pairs ! (2 * at) + 1) 1)
-  scanSums offsets rowCount
-  !cursor <- newInts (rowCount + 1) 0
-  forUpTo (rowCount + 1) (\index -> readInt offsets index >>= writeInt cursor index)
+  -- The element after a row is the cursor of the row: it starts at the
+  -- offset of the row, and it ends at the offset of the next row.
+  !offsets <- newInts (rowCount + 2) 0
+  forUpTo entryCount (\at -> addTo offsets (pairs ! (2 * at) + 2) 1)
+  scanSums offsets (rowCount + 1)
   !values <- newInts entryCount 0
   forUpTo entryCount $ \at -> do
-    let row = pairs ! (2 * at)
-    !position <- readInt cursor row
-    writeInt cursor row (position + 1)
+    let !cursor = pairs ! (2 * at) + 1
+    !position <- readInt offsets cursor
+    writeInt offsets cursor (position + 1)
     writeInt values position (pairs ! (2 * at + 1))
   Rows <$> freezeInts offsets <*> freezeInts values
 
--- | A growable array of integers. The count lives in the first element, so
--- a push writes no boxed value.
+-- | A growable array of integers. The count lives in the last element of
+-- the array, so a push writes no boxed value, and the values start at the
+-- first element. Thus a frozen buffer is the same array with a smaller size.
 newtype IntBuffer s = IntBuffer (STRef s (STUArray s Int Int))
 
 newIntBuffer :: Int -> ST s (IntBuffer s)
@@ -293,44 +294,55 @@ newIntBuffer capacity = IntBuffer <$> (newInts (max 4 capacity + 1) 0 >>= newSTR
 pushInt :: IntBuffer s -> Int -> ST s ()
 pushInt (IntBuffer arrayRef) value = do
   !array <- readSTRef arrayRef
-  !count <- readInt array 0
-  let capacity = intsSize array
-  !target <-
-    if count + 1 < capacity
-      then pure array
-      else do
-        !bigger <- newInts (capacity * 2) 0
-        forUpTo capacity (\index -> readInt array index >>= writeInt bigger index)
-        writeSTRef arrayRef bigger
-        pure bigger
-  writeInt target (count + 1) value
-  writeInt target 0 (count + 1)
+  let !capacity = intsSize array - 1
+  !count <- readInt array capacity
+  if count < capacity
+    then writeInt array count value >> writeInt array capacity (count + 1)
+    else growBuffer arrayRef array value
+
+-- | Put a value into a full buffer, in an array of twice the size.
+{-# NOINLINE growBuffer #-}
+growBuffer :: STRef s (STUArray s Int Int) -> STUArray s Int Int -> Int -> ST s ()
+growBuffer arrayRef array value = do
+  let !count = intsSize array - 1
+      !capacity = 2 * count + 1
+  !bigger <- newInts (capacity + 1) 0
+  forUpTo count (\index -> readInt array index >>= writeInt bigger index)
+  writeInt bigger count value
+  writeInt bigger capacity (count + 1)
+  writeSTRef arrayRef bigger
 
 {-# INLINE bufferLength #-}
 bufferLength :: IntBuffer s -> ST s Int
-bufferLength (IntBuffer arrayRef) = readSTRef arrayRef >>= (`readInt` 0)
+bufferLength (IntBuffer arrayRef) = do
+  !array <- readSTRef arrayRef
+  readInt array (intsSize array - 1)
 
--- | The elements of a buffer.
+-- | The elements of a buffer. The buffer must not change after this.
 freezeBuffer :: IntBuffer s -> ST s (UArray Int Int)
 freezeBuffer (IntBuffer arrayRef) = do
   !array <- readSTRef arrayRef
-  !count <- readInt array 0
-  !result <- newInts count 0
-  forUpTo count (\index -> readInt array (index + 1) >>= writeInt result index)
-  freezeInts result
+  !count <- readInt array (intsSize array - 1)
+  freezePrefix array count
+
+-- | Freeze the first elements of an array, without a copy.
+freezePrefix :: STUArray s Int Int -> Int -> ST s (UArray Int Int)
+freezePrefix (STUArray _ _ _ bytes) !count = ST $ \state -> case unsafeFreezeByteArray# bytes state of
+  (# state', frozen #) -> (# state', UArray 0 (count - 1) count frozen #)
 
 -- | The elements of a buffer of tuples, with a new number for the first
 -- element of each tuple. The size of a tuple is one or two. A negative
--- element stays as it is.
+-- element stays as it is. The buffer must not change after this.
 freezeBufferRanked :: Int -> UArray Int Int -> IntBuffer s -> ST s (UArray Int Int)
 freezeBufferRanked !size !ranks (IntBuffer arrayRef) = do
   !array <- readSTRef arrayRef
-  !count <- readInt array 0
-  !result <- newInts count 0
-  forUpTo count $ \index -> do
-    !value <- readInt array (index + 1)
-    writeInt result index (if value < 0 || index .&. (size - 1) /= 0 then value else ranks ! value)
-  freezeInts result
+  !count <- readInt array (intsSize array - 1)
+  let go !index = when (index < count) $ do
+        !value <- readInt array index
+        when (value >= 0) (writeInt array index (ranks ! value))
+        go (index + size)
+  go 0
+  freezePrefix array count
 
 -- | Rows under construction. The encoder opens each row in turn and pushes
 -- the values of the row into it.

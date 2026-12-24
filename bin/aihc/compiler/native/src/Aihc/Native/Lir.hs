@@ -52,7 +52,7 @@ where
 import Aihc.Lir.Division (lowerWideDivision)
 import Aihc.Lir.Inline (prepareCheckedModule, prepareModule)
 import Aihc.Lir.Lint (LintError)
-import Aihc.Lir.RegAlloc (Allocation (..), Interval (..), Registers, allocateRegistersFor, operationReads, readCounts, terminatorReads)
+import Aihc.Lir.RegAlloc (Allocation (..), Interval (..), RegisterTables, allocateRegistersFor, operationReads, readCounts, terminatorReads)
 import Aihc.Lir.Resolve (resolvedSwitchCaseValue, unresolvedConstant)
 import Aihc.Lir.Syntax
 import Aihc.Native.Move (orderMoves)
@@ -140,7 +140,7 @@ data NativeBackend statement register error = NativeBackend
     nbMaxFrameBytes :: !(Maybe Int),
     nbCodeAlign :: Int,
     nbAfterObject :: ![statement],
-    nbRegistersFor :: CallingConvention -> Function -> Registers register,
+    nbRegistersFor :: CallingConvention -> Function -> RegisterTables register,
     nbSection :: SectionRole -> statement,
     nbAlign :: Int -> statement,
     nbGlobal :: Text -> statement,
