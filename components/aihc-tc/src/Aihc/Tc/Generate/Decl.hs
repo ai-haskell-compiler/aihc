@@ -386,26 +386,29 @@ sccPolyKindOrigins resolvedModules' =
 tcModuleSccHeaders :: [ResolvedModule] -> TcM (GlobalStateKeys, GlobalStateKeys, [Map Entity CheckedSig], [Module])
 tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   initialKeys <- globalStateKeys <$> getsDeclarations id
-  -- Phase 1: register type constructor headers before expanding synonym
-  -- bodies, then register value-level declarations against those expanded
-  -- types. This permits forward references from synonyms to data types while
-  -- making aliases available in constructor fields and class methods.
+  -- Phase 1: for each component of the type declarations, register the type
+  -- constructor headers before the synonym bodies. Then register the
+  -- value-level declarations against those expanded types. This permits
+  -- forward references from synonyms to data types. It also makes aliases
+  -- available in constructor fields and class methods.
   let moduleExtensions = map resolvedModuleExtensions resolvedModules'
       declarations = concatMap moduleDecls modules
       standaloneKindSignatures = collectStandaloneKindSignatures declarations
+      signedKeys = Map.keysSet standaloneKindSignatures
+      -- The headers are registered in dependency order. A signature or a
+      -- header kind that names a type constructor of the group comes after
+      -- the header of that constructor. See 'headerDeclGroups'.
+      registerHeaders component =
+        forM_ (headerDeclGroups associatedFamilyClasses standaloneKindSignatures component) $ \group -> do
+          let groupKeys = Set.fromList (concatMap declarationTypeKeys group)
+          signatureSchemes <- convertStandaloneKindSignatures initialKeys polyKindOrigins group (Map.restrictKeys standaloneKindSignatures groupKeys)
+          headerSchemes <- completeClassHeaderSchemes signedKeys group
+          mapM_ (atDecl (registerTypeDeclHeader associatedFamilyClasses (signatureSchemes <> headerSchemes))) group
   mapM_ (atDecl (predeclareTypeConstructor Nothing)) declarations
   mapM_ (atDecl predeclareTypeLevelDataConstructors) declarations
   mapM_ (atDecl registerDeclaredRecordPatSyn) declarations
   mapM_ (atDecl registerCompletePatSyn) declarations
   forM_ modules $ \modu -> mapM_ (registerCompleteSet (resolvedModuleOrigin modu)) (moduleDecls modu)
-  -- The headers are registered in dependency order. A signature or a
-  -- header kind that names a type constructor of the group comes after
-  -- the header of that constructor. See 'headerDeclGroups'.
-  forM_ (headerDeclGroups associatedFamilyClasses standaloneKindSignatures declarations) $ \group -> do
-    let groupKeys = Set.fromList (concatMap declarationTypeKeys group)
-    signatureSchemes <- convertStandaloneKindSignatures initialKeys polyKindOrigins group (Map.restrictKeys standaloneKindSignatures groupKeys)
-    headerSchemes <- completeClassHeaderSchemes (Map.keysSet standaloneKindSignatures) group
-    mapM_ (atDecl (registerTypeDeclHeader associatedFamilyClasses (signatureSchemes <> headerSchemes))) group
   let structuralDeclarations =
         [ (resolvedModuleOrigin modu, declaration)
         | modu <- modules,
@@ -417,14 +420,20 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   -- W (E -> s -> Int)@, only @W@ gives the kind of @a@. The set of the
   -- component keeps such a kind open. See 'reservedKindMetas'.
   headerTyCons <- componentTyConKeys initialKeys
-  forM_ (structuralDeclGroups associatedFamilyClasses (filter (not . isInstanceDecl . snd) structuralDeclarations)) $ \group -> withComponentTyCons headerTyCons $ do
-    mapM_ (atDecl registerTypeSynonymBody . snd) group
-    mapM_ (atDecl checkTypeSynonymBody . snd) group
-    inferDependentParamKinds group
-    mapM_ (atDeclOf registerStructuralDecl) group
-    settleFamilyResultKindUses
-    generalizeDeclarationKinds polyKindOrigins (Set.fromList (concatMap (declarationTypeKeys . snd) group))
-    closePromotedDataConKinds polyKindOrigins (Set.fromList (concatMap (declarationDataConKeys . snd) group))
+  -- The kinds of a component are complete before the headers of a later
+  -- component use them, as in GHC. In @data P f a = P (f a)@ with @data S ::
+  -- forall k (f :: k -> Type) (a :: k). P f a -> Type@, the header of @S@
+  -- must not give its own @k@ to the open kind of @P@.
+  forM_ (structuralDeclComponents associatedFamilyClasses (filter (not . isInstanceDecl . snd) structuralDeclarations)) $ \component -> do
+    registerHeaders (map snd (concat component))
+    forM_ component $ \group -> withComponentTyCons headerTyCons $ do
+      mapM_ (atDecl registerTypeSynonymBody . snd) group
+      mapM_ (atDecl checkTypeSynonymBody . snd) group
+      inferDependentParamKinds group
+      mapM_ (atDeclOf registerStructuralDecl) group
+      settleFamilyResultKindUses
+      generalizeDeclarationKinds polyKindOrigins (Set.fromList (concatMap (declarationTypeKeys . snd) group))
+      closePromotedDataConKinds polyKindOrigins (Set.fromList (concatMap (declarationDataConKeys . snd) group))
   mapM_ (atDecl registerRoleAnnotations) declarations
   componentTyCons <- componentTyConKeys initialKeys
   withComponentTyCons componentTyCons $
@@ -1005,9 +1014,10 @@ componentTyConKeys initialKeys = do
 -- only the signature. Thus, the cycle breaks at that class, as in GHC. In
 -- @type Sub (p :: k -> Type) = forall a. p a -> Dict (Is p a)@ with a
 -- signature for @Is@, and @class Rep r where get :: Sub r@ with @class Rep
--- r => Is r a@, the kind of @Sub@ is general before @Rep@ uses it.
-structuralDeclGroups :: Map GlobalName (BinderHead UnqualifiedName) -> [((Text, Text), Decl)] -> [[((Text, Text), Decl)]]
-structuralDeclGroups associatedClasses declarations = concatMap flatten (stronglyConnCompR nodes)
+-- r => Is r a@, the kind of @Sub@ is general before @Rep@ uses it. The
+-- headers of all the groups of such a component come before the groups.
+structuralDeclComponents :: Map GlobalName (BinderHead UnqualifiedName) -> [((Text, Text), Decl)] -> [[[((Text, Text), Decl)]]]
+structuralDeclComponents associatedClasses declarations = map flatten (stronglyConnCompR nodes)
   where
     numbered = zip [0 :: Int ..] declarations
     owners = Map.fromList [(key, index) | (index, (_, declaration)) <- numbered, key <- declarationTypeKeys declaration <> declarationDataConKeys declaration]
@@ -1066,7 +1076,7 @@ structuralDeclGroups associatedClasses declarations = concatMap flatten (strongl
 --
 -- In a cycle, all signatures of the cycle come first, and then all headers,
 -- in source order. A hoisted associated data family comes after its class,
--- as in 'structuralDeclGroups'.
+-- as in 'structuralDeclComponents'.
 headerDeclGroups :: Map GlobalName (BinderHead UnqualifiedName) -> Map GlobalName Type -> [Decl] -> [[Decl]]
 headerDeclGroups associatedClasses signatures declarations = map flatten (stronglyConnComp nodes)
   where
