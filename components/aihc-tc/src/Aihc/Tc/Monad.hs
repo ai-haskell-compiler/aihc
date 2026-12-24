@@ -1260,36 +1260,25 @@ useFunDepFuel = do
 injectivityFuel :: Int
 injectivityFuel = 15
 
--- | Use one unit of the fuel of an injectivity improvement that gives a new
+-- | Use one unit of the fuel of an injectivity improvement that gave a new
 -- form to an argument with the given meta variables. The other meta
--- variables are those of the type opposite the family application. The
--- action makes the fresh variables. The result is 'Nothing' if no fuel was
--- left.
---
--- If the opposite type has no meta variable, the improvement uses no fuel.
--- Each step then goes to a smaller part of that type, thus the steps end.
-useInjectivityFuel :: [Unique] -> [Unique] -> TcM (a, [Unique]) -> TcM (Maybe a)
-useInjectivityFuel _ [] makeFresh = Just . fst <$> makeFresh
-useInjectivityFuel argumentMetas _ makeFresh = do
+-- variables are the fresh ones of the improvement.
+useInjectivityFuel :: [Unique] -> [Unique] -> TcM ()
+useInjectivityFuel argumentMetas fresh = do
   origins <- getsTables tcsInjectivityOrigins
   uses <- getsTables tcsInjectivityUses
   let chains = [IntMap.findWithDefault key key origins | Unique key <- argumentMetas]
       used = maximum (0 : [IntMap.findWithDefault 0 chain uses | chain <- chains])
-  if used >= injectivityFuel
-    then pure Nothing
-    else do
-      (result, fresh) <- makeFresh
-      -- The kind arguments of a type come first, and many arguments can share
-      -- one. Thus the last chain gets the use.
-      case reverse [chain | chain <- chains, IntMap.findWithDefault 0 chain uses == used] of
-        chain : _ ->
-          modifyTables $ \s ->
-            s
-              { tcsInjectivityOrigins = foldr (\(Unique key) -> IntMap.insert key chain) (tcsInjectivityOrigins s) fresh,
-                tcsInjectivityUses = IntMap.insert chain (used + 1) (tcsInjectivityUses s)
-              }
-        [] -> pure ()
-      pure (Just result)
+  -- The kind arguments of a type come first, and many arguments can share
+  -- one. Thus the last chain gets the use.
+  case reverse [chain | chain <- chains, IntMap.findWithDefault 0 chain uses == used] of
+    chain : _ ->
+      modifyTables $ \s ->
+        s
+          { tcsInjectivityOrigins = foldr (\(Unique key) -> IntMap.insert key chain) (tcsInjectivityOrigins s) fresh,
+            tcsInjectivityUses = IntMap.insert chain (used + 1) (tcsInjectivityUses s)
+          }
+    [] -> pure ()
 
 -- | Whether one of the meta variables is in a chain that has no fuel.
 injectivityFuelUsed :: [Unique] -> TcM Bool

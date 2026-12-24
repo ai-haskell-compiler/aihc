@@ -38,7 +38,7 @@ where
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..))
 import Aihc.Tc.FunDep (atPositions)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, freshSkolemTv, getWiring, lookupTyConByIdentity, useInjectivityFuel)
+import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, freshSkolemTv, getWiring, injectivityFuelUsed, lookupTyConByIdentity, useInjectivityFuel)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Family (builtinArgumentView, familyEquations, isTypeFamilyApplication, reduceTypeFamilies, unsaturateFamilyApplication, wiredBuiltinFamily)
 import Aihc.Tc.Tidy (typeMetas)
@@ -223,13 +223,31 @@ improveFromEquations (InjectiveApplication tyCon positions arguments) target = d
   unless (targetIsFamily || isMetaTv target) $ do
     equations <- familyEquations tyCon >>= mapM openInnerFamilies
     let candidates = concatMap (determinedByEquation positions target) equations
-        improve determined = improveEqualities determined determinedArguments
     case partition (null . determinedOpen) candidates of
       ([complete], _) -> improve (determinedTypes complete)
-      ([], [open]) -> closeDetermined target determinedArguments open >>= mapM_ improve
+      ([], [open]) -> improveOpen open
       _ -> pure ()
   where
     determinedArguments = atPositions positions arguments
+    argumentMetas = concatMap typeMetas determinedArguments
+    -- The new variables can make the same equality again without an end.
+    -- The fuel stops this. If the target has no meta variable, each step
+    -- goes to a smaller part of it, thus the steps end without fuel.
+    improveOpen open = do
+      (determined, fresh) <- closeDetermined determinedArguments open
+      if null fresh || null (typeMetas target)
+        then improve determined
+        else do
+          noFuel <- injectivityFuelUsed argumentMetas
+          unless noFuel $ do
+            before <- mapM zonkType (target : determinedArguments)
+            improve determined
+            after <- mapM zonkType (target : determinedArguments)
+            -- A meta variable of an enclosing scope can be untouchable
+            -- here. The improvement then changes nothing, and it must not
+            -- use the fuel of a later improvement in that scope.
+            unless (before == after) (useInjectivityFuel argumentMetas fresh)
+    improve determined = improveEqualities determined determinedArguments
 
 -- | The arguments that an equation determines, and the variables of the
 -- equation in them that the match did not fix.
@@ -242,17 +260,11 @@ data Determined = Determined
 -- argument already has the form of its pattern, the variable stands for the
 -- part of the argument in that position. Thus a second improvement of the
 -- same equality changes nothing. Each other variable gets a new meta
--- variable.
---
--- The new variables can make the same equality again without an end. The
--- fuel stops this, and the result is then 'Nothing' (see
--- 'useInjectivityFuel').
-closeDetermined :: TcType -> [TcType] -> Determined -> TcM (Maybe [TcType])
-closeDetermined target arguments (Determined patterns open)
-  | null absent = pure (Just (map (applySubst present) patterns))
-  | otherwise = useInjectivityFuel (concatMap typeMetas arguments) (typeMetas target) $ do
-      substitution <- foldM close present absent
-      pure (map (applySubst substitution) patterns, [unique | variable <- absent, Just (TcMetaTv unique) <- [Map.lookup (tvUnique variable) substitution]])
+-- variable. The result also has the new meta variables.
+closeDetermined :: [TcType] -> Determined -> TcM ([TcType], [Unique])
+closeDetermined arguments (Determined patterns open) = do
+  substitution <- foldM close present absent
+  pure (map (applySubst substitution) patterns, [unique | variable <- absent, Just (TcMetaTv unique) <- [Map.lookup (tvUnique variable) substitution]])
   where
     matched = fromMaybe Map.empty (matchTypes patterns arguments)
     present = Map.restrictKeys matched (Set.fromList (map tvUnique open))
