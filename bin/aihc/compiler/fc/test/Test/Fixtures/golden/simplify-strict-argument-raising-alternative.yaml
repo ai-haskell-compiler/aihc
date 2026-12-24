@@ -1,0 +1,117 @@
+extensions:
+- MagicHash
+modules:
+- |
+  module Test where
+
+  import GHC.Prim (Int#, Word#, raise#, word2Int#, (<#))
+
+  data Big = Small Int# | Large Int#
+
+  data Failure = Failure
+
+  toBig :: Word# -> Big
+  toBig w = Small (word2Int# w)
+  {-# NOINLINE toBig #-}
+
+  -- fromBig evaluates its argument, so its demand signature is strict.
+  fromBig :: Big -> Int#
+  fromBig b = case b of
+    Small i -> i
+    Large i -> i
+  {-# NOINLINE fromBig #-}
+
+  {-# RULES
+  "fromBig/toBig" forall w. fromBig (toBig w) = word2Int# w
+    #-}
+
+  -- One alternative raises an exception. The call moves into the other
+  -- one, and the rule then matches fromBig (toBig w).
+  oneReturns :: Int# -> Word# -> Int#
+  oneReturns i w = fromBig (case i <# 0# of
+    1# -> raise# Failure
+    _ -> toBig w)
+
+  -- Two alternatives return, so the call stays outside of the case.
+  twoReturn :: Int# -> Word# -> Int#
+  twoReturn i w = fromBig (case i of
+    0# -> raise# Failure
+    1# -> Large i
+    _ -> toBig w)
+passes:
+- simplify
+status: pass
+reason: A strict call moves into the only alternative of its argument that raises no exception, so that a rule matches the call.
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    <# = 2.v<# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    raise# = 2.vraise# :: ∀(a : tRuntimeRep) (b : sType) (c : tTYPE a). FUN @sLiftedRep @a b c;
+    word2Int# = 2.vword2Int# :: FUN @cWordRep @cIntRep tWord# tInt#
+
+  import headers
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    2.tWord# :: tTYPE cWordRep;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cWordRep :: tRuntimeRep
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tBig :: sType {
+    pub 1.cSmall :: FUN @cIntRep @sLiftedRep tInt# tBig;
+    pub 1.cLarge :: FUN @cIntRep @sLiftedRep tInt# tBig
+  }
+
+  pub type 1.tFailure :: sType {
+    pub 1.cFailure :: tFailure
+  }
+
+  pub val 1.vtoBig noinline :: FUN @cWordRep @sLiftedRep tWord# tBig
+    = λ(x : tWord#).
+      cSmall (prim word2Int# x)
+
+  pub val 1.vfromBig noinline :: FUN @sLiftedRep @cIntRep tBig tInt#
+    = λ(x : tBig).
+      case x of {
+        cSmall (i : tInt#) →
+          i;
+        cLarge (i : tInt#) →
+          i
+      }
+
+  pub val 1.voneReturns :: FUN @cIntRep @sLiftedRep tInt# (FUN @cWordRep @cIntRep tWord# tInt#)
+    = λ(x : tInt#) (y : tWord#).
+      case prim <# x lit (0#cIntRep) :: tInt# of {
+        1#cIntRep →
+          absurd prim raise# @sLiftedRep @tFailure @tBig cFailure return (tInt#);
+        _ →
+          prim word2Int# y
+      }
+
+  pub val 1.vtwoReturn :: FUN @cIntRep @sLiftedRep tInt# (FUN @cWordRep @cIntRep tWord# tInt#)
+    = λ(x : tInt#) (y : tWord#).
+      vfromBig (case x of {
+        0#cIntRep →
+          prim raise# @sLiftedRep @tFailure @tBig cFailure;
+        1#cIntRep →
+          cLarge x;
+        _ →
+          vtoBig y
+      })
+
+  rule "fromBig/toBig" λ(w : tWord#).
+    vfromBig (vtoBig w)
+   = prim word2Int# w
+   :: tInt#

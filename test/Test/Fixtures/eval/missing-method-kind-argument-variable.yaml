@@ -1,0 +1,31 @@
+extensions:
+  - DataKinds
+  - PolyKinds
+  - TypeFamilies
+modules:
+  - |
+    module Test where
+
+    import Data.Kind (Constraint, Type)
+
+    type P :: k -> Type
+    type family P
+
+    type F :: forall (f :: Type -> Type) a. f a -> f a
+    type family F x
+
+    type C :: (Type -> Type) -> Constraint
+    class C f where
+      used :: f a -> Int
+      -- The instance below leaves this method out. The kind argument of
+      -- P is f a, and a is a variable of the method.
+      ignored :: f a -> P (F s :: f a)
+
+    instance C Maybe where
+      used _ = 7
+output: |
+  I# 7
+expression: |
+  used (Just True)
+status: pass
+reason: The body of a missing method has the type of the method. The variables of the method must be in scope in this type, also when one of them is in a kind argument.

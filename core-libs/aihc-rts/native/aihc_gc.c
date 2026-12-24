@@ -6720,7 +6720,17 @@ int64_t aihc_stable_name_escapes(AihcCapability *capability,
 /* A copy into a global array with several capabilities promotes each
    element. The first pass promotes into a buffer and stores nothing, so a
    promotion that needs a collection leaves the target as it was, and the
-   copy runs again after the collection. The second pass stores. */
+   copy runs again after the collection. The second pass stores. Another
+   capability can read the target now. The release fence orders the stores
+   into the promoted copies before each store of the second pass, as the
+   release store of writeArray# does for one element. An element that needed
+   no promotion was published before, and its data dependency gives the
+   order.
+
+   The memcpy needs one assumption that the C standard does not give: it
+   writes each element as one unit, so a reader never finds a part of a new
+   element. The source, the target, and the size are multiples of eight
+   bytes. See "Access rules" in docs/multi-threaded-rts-design.md. */
 int64_t aihc_array_copy_escaping(AihcCapability *capability, AihcValue *source,
                                  uint64_t source_offset, AihcValue *target,
                                  uint64_t target_offset, uint64_t count) {
@@ -6745,13 +6755,15 @@ int64_t aihc_array_copy_escaping(AihcCapability *capability, AihcValue *source,
   const AihcSlot *from = aihc_array_elements(source) + source_offset;
   for (uint64_t index = 0; index < count; ++index) {
     capability->pause_top = top;
-    buffer[index] = aihc_escape(capability, target, from[index]);
+    buffer[index] = aihc_escape(
+        capability, target, __atomic_load_n(&from[index], __ATOMIC_ACQUIRE));
     if (buffer[index] == AIHC_ESCAPE_COLLECT) {
       free(buffer);
       return 2;
     }
   }
   aihc_write_barrier_range(capability, target, target_offset, count);
+  __atomic_thread_fence(__ATOMIC_RELEASE);
   memcpy(aihc_array_elements(target) + target_offset, buffer,
          count * sizeof(*buffer));
   free(buffer);

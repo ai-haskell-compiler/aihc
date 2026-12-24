@@ -105,6 +105,7 @@ import Aihc.Tc
     typecheckModuleSccWithFacts,
   )
 import Aihc.Tc.Share (shareTcInterface)
+import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.STM (TMVar, atomically, newEmptyTMVarIO, putTMVar, readTMVar)
@@ -147,7 +148,10 @@ data FrontendOptions = FrontendOptions
     frontendSlowest :: !Int,
     -- | The target whose headers the preprocessor and CPP see; the host
     -- when not given.
-    frontendTarget :: !(Maybe NativeTarget)
+    frontendTarget :: !(Maybe NativeTarget),
+    -- | An action on each module after its type check, with the name of its
+    -- package. Units run in parallel, so the action must be safe for threads.
+    frontendOnModule :: !(Text -> TcSyntax.Module -> IO ())
   }
 
 -- | What the packages after one on the command line see of it: the same
@@ -409,7 +413,7 @@ runPackage options isFlat config jobs headerDirectory dependencies root = do
         dependencyInstanceProviders = Map.unionsWith Set.union (map checkedInstanceProviders dependencies)
     _ <- evaluate (rnf (dependencyTypes, dependencyInstanceFacts, dependencyInstanceProviders))
     (checked, typecheckTime, typecheckAllocated, typecheckUnitTimes) <-
-      if frontendResolveOnly options then pure ([], 0, 0, []) else measureUnits (typecheckUnits jobs config resolvePackage primIdentity dependencyTypes dependencyInstanceFacts dependencyInstanceProviders resolved)
+      if frontendResolveOnly options then pure ([], 0, 0, []) else measureUnits (typecheckUnits jobs (frontendOnModule options name) config resolvePackage primIdentity dependencyTypes dependencyInstanceFacts dependencyInstanceProviders resolved)
     unless (frontendResolveOnly options) (reportPhase "typecheck" typecheckTime (checkerTime (sum (map snd typecheckUnitTimes))))
     stopOnFailure loader [] [] [diagnostic | unit <- checked, diagnostic@(_, TcDiagnostic {diagSeverity = TcError}) <- checkedUnitDiagnostics unit]
     let exposedNames = Set.fromList (HackageCabal.collectLibraryExposedModules gpd)
@@ -511,6 +515,7 @@ resolveUnits jobs resolvePackage dependencyExports units = do
 -- it imports.
 typecheckUnits ::
   Int ->
+  (TcSyntax.Module -> IO ()) ->
   ModuleCompileConfig ->
   Package ->
   PackageId ->
@@ -519,7 +524,7 @@ typecheckUnits ::
   Map.Map Text (Set.Set InstanceProvider) ->
   [ResolvedSourceUnit] ->
   IO ([CheckedUnit], [Word64])
-typecheckUnits jobs config resolvePackage primIdentity dependencyTypes dependencyInstanceFacts dependencyInstanceProviders resolvedUnits = do
+typecheckUnits jobs onModule config resolvePackage primIdentity dependencyTypes dependencyInstanceFacts dependencyInstanceProviders resolvedUnits = do
   let units = map resolvedUnit resolvedUnits
       kinds = primKinds primIdentity
       supportTerms = typeLiteralSupportTerms primIdentity
@@ -578,6 +583,7 @@ typecheckUnits jobs config resolvePackage primIdentity dependencyTypes dependenc
               _ <- evaluate (force checkedInterface)
               ended <- stageClockNSec
               _ <- evaluate checked
+              mapM_ onModule checkedModules
               atomically (putTMVar (unitResult results unit) (checked, ended - started))
   _ <- runTaskGraph jobs (map task resolvedUnits)
   unzip <$> mapM (atomically . readTMVar . unitResult results) units

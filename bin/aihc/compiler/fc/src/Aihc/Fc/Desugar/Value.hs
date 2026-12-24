@@ -1887,23 +1887,24 @@ desugarMissingMethod annotation headSpan methodName = do
       )
       pure
       (tcInstanceNoMethodError annotation)
-  extraTypeBinders <- convertTypeBinders extraTyVars
-  extraDictionaries <- mapM freshDictionaryBinder extraPredicates
-  -- The function has the type @forall a. Addr# -> a@. The one type
-  -- argument is the type of the method.
-  let occurrence =
-        TcAnnotation
-          { tcAnnType = resultType,
-            tcAnnTypeBinders = [],
-            tcAnnTypeArgs = [resultType],
-            tcAnnEvidenceTerms = [],
-            tcAnnEvidenceBinders = [],
-            tcAnnTermArgTypes = [],
-            tcAnnInferredTypeArgs = 0
-          }
-  function <- desugarResolvedOccurrence occurrence resolution
-  coded <- desugarUtf8AddrLiteral (maybe "<unknown>" renderSourceSpan headSpan <> "|" <> methodName)
-  pure (foldr ExTyLam (foldr ExLam (ExApp function coded) extraDictionaries) extraTypeBinders)
+  withTypeVariables extraTyVars $ do
+    extraTypeBinders <- convertTypeBinders extraTyVars
+    extraDictionaries <- mapM freshDictionaryBinder extraPredicates
+    -- The function has the type @forall a. Addr# -> a@. The one type
+    -- argument is the type of the method.
+    let occurrence =
+          TcAnnotation
+            { tcAnnType = resultType,
+              tcAnnTypeBinders = [],
+              tcAnnTypeArgs = [resultType],
+              tcAnnEvidenceTerms = [],
+              tcAnnEvidenceBinders = [],
+              tcAnnTermArgTypes = [],
+              tcAnnInferredTypeArgs = 0
+            }
+    function <- desugarResolvedOccurrence occurrence resolution
+    coded <- desugarUtf8AddrLiteral (maybe "<unknown>" renderSourceSpan headSpan <> "|" <> methodName)
+    pure (foldr ExTyLam (foldr ExLam (ExApp function coded) extraDictionaries) extraTypeBinders)
 
 -- | A UTF-8 @Addr#@ literal, as GHC gives to the run-time error functions.
 desugarUtf8AddrLiteral :: Text -> ValueM Expr
@@ -1927,34 +1928,35 @@ desugarDefaultMethod annotation dictionaries methodName = do
       (_, methodAfterForAlls) = peelForAlls (tcClassMethodType method)
       (methodPredicates, _) = peelConstraints methodAfterForAlls
       extraPredicates = map (applySubstPred substitution) (dropClassPredicate (tcInstanceClassTyCon annotation) methodPredicates)
-  extraTypeBinders <- convertTypeBinders extraTyVars
-  convertedExtraTypes <- mapM (convertCheckedType . TcTyVar) extraTyVars
-  extraDictionaries <- mapM freshDictionaryBinder extraPredicates
-  -- A default signature gives the worker its own constraints, which the
-  -- type checker solved at the instance head.
-  signatureEvidence <-
-    withDictionaries (zipWith Dictionary extraPredicates extraDictionaries) $
-      traverse (mapM desugarEvidence) (lookup methodName (tcInstanceDefaultMethodEvidence annotation))
-  -- A default signature quantifies binders of its own. One the method type
-  -- shares is the method's own variable, bound here; one the signature keeps
-  -- to itself -- @f@ in @(RandomGen f, FrozenGen f m, g ~ MutableGen f m)@ --
-  -- is not in the method type at all, and only the type checker knows what it
-  -- solved it to.
-  signatureTypes <-
-    traverse (mapM convertCheckedType) (lookup methodName (tcInstanceDefaultMethodTypes annotation))
-  let workerOrigin =
-        case tcInstanceClassOrigin annotation of
-          Just (packageName, moduleName') -> OriginTop (PackageId packageName) moduleName'
-          Nothing -> OriginLocal (Unique 0)
-      workerTypes = convertedHeadTypes <> fromMaybe convertedExtraTypes signatureTypes
-      worker = foldl ExTyApp (ExVar (Name (defaultMethodName methodName) SortValue workerOrigin)) workerTypes
-      dictionaryArguments = map (ExVar . binderName . dictionaryBinder) dictionaries
-  moduleOrigin <- gets vsModuleOrigin
-  let selfName = topName moduleOrigin (tcInstanceDictName annotation)
-      self = foldl ExApp (foldl ExTyApp (ExVar selfName) convertedInstanceTypes) dictionaryArguments
-      workerDictionaries = fromMaybe (map (ExVar . binderName) extraDictionaries) signatureEvidence
-      body = foldl ExApp (ExApp worker self) workerDictionaries
-  pure (foldr ExTyLam (foldr ExLam body extraDictionaries) extraTypeBinders)
+  withTypeVariables extraTyVars $ do
+    extraTypeBinders <- convertTypeBinders extraTyVars
+    convertedExtraTypes <- mapM (convertCheckedType . TcTyVar) extraTyVars
+    extraDictionaries <- mapM freshDictionaryBinder extraPredicates
+    -- A default signature gives the worker its own constraints, which the
+    -- type checker solved at the instance head.
+    signatureEvidence <-
+      withDictionaries (zipWith Dictionary extraPredicates extraDictionaries) $
+        traverse (mapM desugarEvidence) (lookup methodName (tcInstanceDefaultMethodEvidence annotation))
+    -- A default signature quantifies binders of its own. One the method type
+    -- shares is the method's own variable, bound here; one the signature keeps
+    -- to itself -- @f@ in @(RandomGen f, FrozenGen f m, g ~ MutableGen f m)@ --
+    -- is not in the method type at all, and only the type checker knows what it
+    -- solved it to.
+    signatureTypes <-
+      traverse (mapM convertCheckedType) (lookup methodName (tcInstanceDefaultMethodTypes annotation))
+    let workerOrigin =
+          case tcInstanceClassOrigin annotation of
+            Just (packageName, moduleName') -> OriginTop (PackageId packageName) moduleName'
+            Nothing -> OriginLocal (Unique 0)
+        workerTypes = convertedHeadTypes <> fromMaybe convertedExtraTypes signatureTypes
+        worker = foldl ExTyApp (ExVar (Name (defaultMethodName methodName) SortValue workerOrigin)) workerTypes
+        dictionaryArguments = map (ExVar . binderName . dictionaryBinder) dictionaries
+    moduleOrigin <- gets vsModuleOrigin
+    let selfName = topName moduleOrigin (tcInstanceDictName annotation)
+        self = foldl ExApp (foldl ExTyApp (ExVar selfName) convertedInstanceTypes) dictionaryArguments
+        workerDictionaries = fromMaybe (map (ExVar . binderName) extraDictionaries) signatureEvidence
+        body = foldl ExApp (ExApp worker self) workerDictionaries
+    pure (foldr ExTyLam (foldr ExLam body extraDictionaries) extraTypeBinders)
 
 dropClassPredicate :: TyCon -> [Pred] -> [Pred]
 dropClassPredicate classTyCon predicates =

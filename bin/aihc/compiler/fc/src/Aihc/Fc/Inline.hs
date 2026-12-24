@@ -54,6 +54,7 @@ import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
 import Aihc.Util.Parallel (parallelMap)
 import Control.DeepSeq (NFData (..))
+import Control.Monad (mfilter)
 import Control.Monad.Trans.State.Strict (State, runState)
 import Data.Foldable (fold)
 import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
@@ -925,8 +926,9 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                     let spec = Map.findWithDefault InlineDefault callee (inSpecs st),
                     inliningAllowed (inlinePhase config) spec,
                     Just currentBody <- [Map.lookup callee (inBodies st)],
-                    let calleeBody = Map.findWithDefault currentBody callee (inUnfoldings st)
-                        calleeGuidance = fromMaybe (inGuidance st Map.! callee) (Map.lookup callee (inUnfoldingGuidance st)),
+                    let unfolding = mfilter (usableUnfolding currentBody) (Map.lookup callee (inUnfoldings st))
+                        calleeBody = fromMaybe currentBody unfolding
+                        calleeGuidance = fromMaybe (inGuidance st Map.! callee) (unfolding *> Map.lookup callee (inUnfoldingGuidance st)),
                     isInlinable calleeBody,
                     let size = guidanceSize calleeGuidance
                         every = unconditional callee (Sum size)
@@ -1478,6 +1480,25 @@ countTopUses expr0 = go mempty expr0
 -- is a cheap value or the alternative does not use it.
 knownValues :: Inliner -> Map Name Expr
 knownValues = withoutKnownLoops . inKnown
+
+-- | Whether a site copies the unfolding of a value, and not its body.
+--
+-- An unfolding without a parameter is no function to copy. The source
+-- body of @i2w = fromIntegral@ is such an unfolding. The simplifier makes
+-- the body a function that converts the number, but the unfolding stays,
+-- because this body is larger. The copy is then the body, when the body
+-- names no other top-level value. A body with such a name keeps its call.
+-- For example, the copies of @map = M.map@ of the @vector@ package start
+-- a fusion that does not finish, and some programs then ran 76% more
+-- instructions.
+usableUnfolding :: Expr -> Expr -> Bool
+usableUnfolding body unfolding =
+  isInlinable unfolding || any namesTopValue (exprValueNames body)
+  where
+    namesTopValue name =
+      case nameOrigin name of
+        OriginTop {} -> not (isConstructorName name)
+        OriginLocal {} -> False
 
 -- | The largest value that diverges and that the inliner still copies.
 divergingCopyLimit :: Int
