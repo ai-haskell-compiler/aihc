@@ -209,7 +209,7 @@ import Aihc.Cli.TaskGraph
     renderTaskTimeline,
     runTaskGraphWithSlots,
   )
-import Aihc.Cli.WorkerSlots (newWorkerSlots)
+import Aihc.Cli.WorkerSlots (WorkerSlots, newWorkerSlots, withWorkerSlot, workerSlotCount)
 import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, reportAction)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifactParts)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
@@ -228,7 +228,7 @@ import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Resolve qualified as Lir
 import Aihc.Llvm.Lir qualified as Llvm
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), WasmSysroot (..), backendArchiver, backendCompiler, cxxStandardLibraryArguments, defaultOptimizationLevel, filePrefixMapArguments, handwrittenCArguments, handwrittenCOverrideArguments, hostNativeTarget, llvmLto, llvmLtoArguments, nativeTargetHasFrameworks, nativeTargetStoreDirectory, optimizationArgument, renderOptimizationLevel, wasmSysroot, wasmSysrootArchives)
-import Aihc.Native.Emit (NativeStep, nativeStepName, newNativeSteps, readNativeSteps)
+import Aihc.Native.Emit (ModuleParts, NativeStep, largeModuleParts, nativeStepName, newNativeSteps, readNativeSteps)
 import Aihc.PackagePlan
   ( BuildTool (..),
     DependencyVersions,
@@ -1109,6 +1109,8 @@ data PackageTaskContext = PackageTaskContext
     -- | The shared build cache of a local package. A store package has
     -- none: the store already shares it.
     taskBuildCache :: !(Maybe BuildCache),
+    -- | How to write a large module in parts.
+    taskModuleParts :: !ModuleParts,
     taskBackendPhaseTimings :: !(IORef BackendPhaseTimings),
     -- | The splices of one module of the graph run while the task holds
     -- this lock. See 'sharedSpliceLock'.
@@ -1594,6 +1596,9 @@ data InstallShared = InstallShared
     sharedStagedDigests :: !FileDigests,
     -- | The shared build cache, if it is on. See "Aihc.Cli.BuildCache".
     sharedBuildCache :: !(Maybe BuildCache),
+    -- | The slots of the tasks of the graph. The additional threads of a
+    -- large module also use them. See 'compileFcModules'.
+    sharedWorkerSlots :: !WorkerSlots,
     -- | Held while the splices of one module run. Each run builds packages
     -- and starts an engine, so the modules take turns. The first run builds
     -- the packages of the engine image for @wasm32-wasip3@ and the next
@@ -1813,6 +1818,7 @@ newSessionCompiler reporter options adjust plan language = do
               taskCapiStubOptions = noCapiStubOptions,
               taskStampRoots = stampRoots,
               taskBuildCache = Nothing,
+              taskModuleParts = largeModuleParts 1 id,
               taskBackendPhaseTimings = phaseTimings,
               taskSpliceLock = spliceLock,
               taskFinishedStaged = finishedStaged,
@@ -2019,6 +2025,7 @@ installGraph config locations plans components = do
             sharedFileDigests = fileDigests,
             sharedStagedDigests = stagedDigests,
             sharedBuildCache = buildCache,
+            sharedWorkerSlots = workerSlots,
             sharedSpliceLock = spliceLock,
             sharedFinishedStaged = finishedStaged,
             sharedSpliceOnce = spliceOnce,
@@ -3927,6 +3934,7 @@ partitionParsedModules graph shared build dependencies parsed = do
             taskCapiStubOptions = moduleBuildCapiOptions build,
             taskStampRoots = stampRoots,
             taskBuildCache = if temporary then Nothing else sharedBuildCache shared,
+            taskModuleParts = largeModuleParts (workerSlotCount (sharedWorkerSlots shared)) (withWorkerSlot (sharedWorkerSlots shared)),
             taskBackendPhaseTimings = sharedBackendPhaseTimings shared,
             taskSpliceLock = sharedSpliceLock shared,
             taskFinishedStaged = sharedFinishedStaged shared,
@@ -6632,6 +6640,7 @@ runBackendUnit context runtime = do
                   (compileVerbose config)
                   (moduleOutputPaths storePath (compileTarget config))
                   (map snd interfaces)
+                  (taskModuleParts context)
                   backend
               when (recordsReach context) $
                 writeRecord (storePath </> unitReachPath (runtimeUnit runtime)) unitReach
@@ -7205,8 +7214,8 @@ desugarCheckedModules config withDigests verbose primIdentity interface outputPa
 -- The result also has the time of each FC step of each module, in the
 -- order of the unit. The times are zero when the build prints no timings
 -- and writes no timing report. See 'ModuleFcTimes'.
-compileUnitFcModules :: PackageId -> ModuleCompileConfig -> CapiStubOptions -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> [Fc.Program] -> PendingBackend -> IO (BackendPhaseTimings, [CapiStubOutput], [ModuleFcTimes])
-compileUnitFcModules primPackage config capiOptions verbose outputPaths interfaces pending = do
+compileUnitFcModules :: PackageId -> ModuleCompileConfig -> CapiStubOptions -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> [Fc.Program] -> ModuleParts -> PendingBackend -> IO (BackendPhaseTimings, [CapiStubOutput], [ModuleFcTimes])
+compileUnitFcModules primPackage config capiOptions verbose outputPaths interfaces moduleParts pending = do
   (optimizeNs, grinNs, nativeNs, nativeSteps, moduleTimes) <-
     if lto
       then pure (0, 0, 0, Map.empty, [])
@@ -7264,7 +7273,7 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
           stripLive <- probe
           pure (fcModule {fcProgram = stripped}, ModuleFcTimes name graft passes (stripElapsed, stripLive))
         probed <- readIORef probeNs
-        lowered <- compileFcModules primPackage config noLiveProbe verbose outputPaths Nothing optimized
+        lowered <- compileFcModules primPackage config noLiveProbe verbose outputPaths moduleParts optimized
         pure (optimizeElapsed - min optimizeElapsed probed, lowerGrinNs lowered, lowerNativeNs lowered, lowerNativeSteps lowered, times)
   -- The wrappers are part of the native phase: they are the last sources the
   -- backend writes for a unit. The finish of the package compiles the
@@ -7580,14 +7589,13 @@ instance Monoid LowerTimings where
 
 -- | Lower System FC modules to objects: GRIN, then Lir, then the object of
 -- the target. A module with no declarations gets an empty object. Returns
--- the time of each phase. With a number of threads, the object backends
--- write each module in parts on these threads. The modules of a package
--- compile at the same time, so they give none. The program of a
--- whole-program build is one large module, so it gives all the
--- capabilities. The object does not depend on the number. See
--- 'compileGrinToFor'.
-compileFcModules :: PackageId -> ModuleCompileConfig -> LiveProbe -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> Maybe Int -> [FcModule] -> IO LowerTimings
-compileFcModules primPackage config probe verbose outputPaths parts = foldM compileOne mempty
+-- the time of each phase. The object backends write a large module in
+-- parts. The additional threads of the parts of a build use only the slots
+-- that no task of the graph uses. Thus the parts do not delay other
+-- modules, and the last large modules of a build use all the slots. The
+-- object does not depend on the threads. See 'compileGrinToFor'.
+compileFcModules :: PackageId -> ModuleCompileConfig -> LiveProbe -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> ModuleParts -> [FcModule] -> IO LowerTimings
+compileFcModules primPackage config probe verbose outputPaths moduleParts = foldM compileOne mempty
   where
     keepGrin = compileKeepGrin config
     keepNative = compileKeepNative config
@@ -7646,7 +7654,7 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     writeModule steps name gcProgram = do
       let paths = outputPaths name
       createDirectoryIfMissing True (takeDirectory (outputObjectPath paths))
-      wroteSource <- compileGrinToFor (compileCodeModel config) parts steps (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
+      wroteSource <- compileGrinToFor (compileCodeModel config) (Just moduleParts) steps (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
       when keepLir (verbose ("Write Lir: " <> T.unpack name))
       when wroteSource (verbose ("Write native source: " <> T.unpack name))
       when wroteSource $ do
@@ -7690,7 +7698,9 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
       when keepGrin $ do
         writeGrinFile (outputCpsGrinPath paths) (Grin.cpsGrinProgram cpsProgram)
         verbose ("Write CPS-GRIN: " <> T.unpack name)
-      let gcProgram = Grin.mergeIdenticalFunctions (Grin.lowerGc cpsProgram)
+      -- The program is evaluated here, so that its time is GRIN time and not
+      -- native time.
+      gcProgram <- evaluate (Grin.mergeIdenticalFunctions (Grin.lowerGc cpsProgram))
       when (compileLint config) $ do
         let gcErrors = Grin.lintGcProgram gcProgram
         unless (null gcErrors) (ioError (userError ("GC-GRIN lint failed in " <> T.unpack name <> ": " <> show gcErrors)))
