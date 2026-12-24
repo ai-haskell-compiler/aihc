@@ -1,0 +1,59 @@
+extensions: []
+modules:
+- |
+  module Test where
+  data Box a = Box a
+  first :: () -> Box (Box ())
+  first _ = Box (Box ())
+  second :: () -> Box ()
+  second _ = Box ()
+  third :: () -> Box (Box (Box ()))
+  third _ = Box (Box (second ()))
+passes:
+- lift-constants
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    2.c() :: tUnit;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tBox (a : sType) :: sType {
+    pub 1.cBox :: ∀(a : sType). a → tBox a
+  }
+
+  pub val 1.vfirst :: tUnit → tBox (tBox tUnit)
+    = λ(unused x : tUnit).
+      vfirst$constant$1
+
+  pub val 1.vsecond :: tUnit → tBox tUnit
+    = λ(unused x : tUnit).
+      vfirst$constant$0
+
+  pub val 1.vthird :: tUnit → tBox (tBox (tBox tUnit))
+    = λ(unused x : tUnit).
+      vthird$constant$2
+
+  val 1.vfirst$constant$0 noinline :: tBox tUnit
+    = cBox @tUnit c()
+
+  val 1.vfirst$constant$1 noinline :: tBox (tBox tUnit)
+    = cBox @(tBox tUnit) vfirst$constant$0
+
+  val 1.vthird$constant$2 noinline :: tBox (tBox (tBox tUnit))
+    = cBox @(tBox (tBox tUnit)) (cBox @(tBox tUnit) (vsecond c()))
+status: pass
+reason: A constructor application in a field of a constant is a constant too, and the two sites share it. A constant with a call is a thunk, so its parts stay in it.

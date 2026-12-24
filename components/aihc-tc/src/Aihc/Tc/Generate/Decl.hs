@@ -41,11 +41,12 @@ import Aihc.Tc.Annotations
     typeAnnotation,
   )
 import Aihc.Tc.Constraint
+import Aihc.Tc.Coverage (checkModuleCoverage)
 import Aihc.Tc.Deriving (annotateAttachedDerivingTc, annotateDataFamilyInstDerivingTc, annotateStandaloneDerivingTc)
 import Aihc.Tc.Deriving.Cast (checkCoercedInstance)
 import Aihc.Tc.Deriving.Context (functorClassTyCon, inferDerivingContexts, isContextFreeStockPlan, settleContextFreePlans, typeTyVars)
 import Aihc.Tc.Deriving.Generate (generateDerivedInstances)
-import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceEnv, InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo (..), addInstanceEnv, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, instanceEnvSince, instanceIsForClass, typeFamilyAxiomKey, typeFamilyAxiomName)
+import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceEnv, InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo (..), addInstanceEnv, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, instanceEnvSince, instanceIsForClass, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Env qualified as Env (Role (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
@@ -183,7 +184,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, forM_, mapAndUnzipM, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
 import Data.Char (isAlpha, isAlphaNum, isSpace, ord)
 import Data.Either (partitionEithers)
-import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
+import Data.Graph (SCC (..), flattenSCC, stronglyConnComp, stronglyConnCompR)
 import Data.IntSet qualified as IntSet
 import Data.List (elemIndex, find, mapAccumL, nub, nubBy, partition, sortOn, zip4, (\\))
 import Data.List qualified as List
@@ -396,6 +397,7 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   mapM_ (atDecl predeclareTypeLevelDataConstructors) declarations
   mapM_ (atDecl registerDeclaredRecordPatSyn) declarations
   mapM_ (atDecl registerCompletePatSyn) declarations
+  forM_ modules $ \modu -> mapM_ (registerCompleteSet (resolvedModuleOrigin modu)) (moduleDecls modu)
   -- The headers are registered in dependency order. A signature or a
   -- header kind that names a type constructor of the group comes after
   -- the header of that constructor. See 'headerDeclGroups'.
@@ -496,6 +498,8 @@ tcModuleSccBodies resolvedModules' initialKeys derivedKeys schemes derivingFinal
   annotated <- zipWithM (\extensions -> withModuleExtensions extensions . annotatePendingModule) moduleExtensions pending
   finalized <- zipWithM (\extensions -> withModuleExtensions extensions . finalizeModuleTc) moduleExtensions annotated
   recordGlobalTermKindArguments initialKeys
+  coverage <- isCoverageEnabled
+  when coverage $ zipWithM_ (\extensions -> withModuleExtensions extensions . checkModuleCoverage) moduleExtensions finalized
   pure finalized
   where
     modules = [withModuleIdentity (resolvedModulePackage resolved) (hoistAssociatedDataFamilies (workingSyntax resolved)) | resolved <- resolvedModules']
@@ -995,8 +999,14 @@ componentTyConKeys initialKeys = do
 -- this dependency, @data instance Adaptation NoAdaptation i i e@ can set
 -- the shared kinds to the kinds of its arguments before the class reads
 -- its own annotations, as @(t :: k)@.
+--
+-- In a cycle, a use of a class that has a standalone kind signature needs
+-- only the signature. Thus, the cycle breaks at that class, as in GHC. In
+-- @type Sub (p :: k -> Type) = forall a. p a -> Dict (Is p a)@ with a
+-- signature for @Is@, and @class Rep r where get :: Sub r@ with @class Rep
+-- r => Is r a@, the kind of @Sub@ is general before @Rep@ uses it.
 structuralDeclGroups :: Map GlobalName (BinderHead UnqualifiedName) -> [((Text, Text), Decl)] -> [[((Text, Text), Decl)]]
-structuralDeclGroups associatedClasses declarations = map flatten (stronglyConnComp nodes)
+structuralDeclGroups associatedClasses declarations = concatMap flatten (stronglyConnCompR nodes)
   where
     numbered = zip [0 :: Int ..] declarations
     owners = Map.fromList [(key, index) | (index, (_, declaration)) <- numbered, key <- declarationTypeKeys declaration <> declarationDataConKeys declaration]
@@ -1027,8 +1037,21 @@ structuralDeclGroups associatedClasses declarations = map flatten (stronglyConnC
         EntityGlobal global <- [resolutionTarget resolution],
         Just owner <- [Map.lookup global {globalNameNamespace = resolutionNamespace resolution} owners]
       ]
-    flatten (AcyclicSCC declaration) = [declaration]
-    flatten (CyclicSCC group) = group
+    flatten (AcyclicSCC (declaration, _, _)) = [[declaration]]
+    flatten (CyclicSCC group)
+      | any (\(_, index, _) -> index `Set.member` signedClasses) group =
+          [ [declaration | (declaration, _, _) <- flattenSCC component]
+          | component <- stronglyConnCompR [(declaration, index, filter (`Set.notMember` signedClasses) owned) | (declaration, index, owned) <- group]
+          ]
+      | otherwise = [[declaration | (declaration, _, _) <- group]]
+    -- The class declarations that have a standalone kind signature.
+    signedClasses =
+      Set.fromList
+        [ index
+        | (index, (_, declaration)) <- numbered,
+          DeclClass {} <- [peelDeclSourceSpan declaration],
+          any (`Map.member` signatures) (declarationTypeKeys declaration)
+        ]
 
 -- | The type declarations of a component in the order of their headers.
 --
@@ -1601,9 +1624,39 @@ defaultGlobalKindMetas initialKeys = do
       pure
         info
           { tfiiTyVars = orderTyVarsByKind (closeKindVariables (tyVars <> resultOnly)),
-            tfiiLeft = left,
+            tfiiLeft = maybe left (\tyConInfo -> keepResultKindArguments kinds kindEnv tyConInfo right left) familyInfo,
             tfiiRight = right
           }
+
+-- | Give the left side of a family equation its kind arguments when only
+-- the result kind of the family gives one of them. The kind of a closed
+-- family with no signature is inferred from its equations, thus a left side
+-- has no kind arguments when its equation is checked, or only the arguments
+-- for the kind variables that the header names. In @type family Lc f x
+-- where Lc f x = Apply RetSym0 (Apply f x)@ with @RetSym0 :: a ~> m a@, the
+-- family has the kind @(a ~> r) -> a -> m r@. The left side is @Lc \@a \@r
+-- \@m f x@, and an application with kind arguments then gives @m@ its value.
+-- See 'firstEquation' in "Aihc.Tc.Solve.Family".
+--
+-- An equation that fixes such a kind stays as it is.
+keepResultKindArguments :: TcKinds -> KindLookup -> TyConInfo -> TcType -> TcType -> TcType
+keepResultKindArguments kinds kindEnv tyConInfo right left =
+  case left of
+    TcTyConApp tyCon given arguments
+      | length given /= length variables,
+        hasResultOnlyKindVariable scheme (length arguments),
+        Right rightKind <- typeKindWith kinds kindEnv right,
+        Right checked <- typeApplicationKindsWith kinds kindEnv tyCon arguments (Just rightKind),
+        Just kindArguments <- mapM (\variable -> Map.lookup (tvUnique variable) (tcInvisibleKindSubstitution checked)) variables,
+        and [isVariable kindArgument | (variable, kindArgument) <- zip variables kindArguments, variable `notElem` argumentVariables arguments] ->
+          TcTyConApp tyCon kindArguments arguments
+    _ -> left
+  where
+    scheme@(ForAll variables _ body) = tciKindScheme tyConInfo
+    argumentVariables arguments = concatMap freeKindVariables (fst (splitKindArrows (length arguments) body))
+    isVariable ty = case ty of
+      TcTyVar {} -> True
+      _ -> False
 
 -- | The kind arguments of each constructor application in a type.
 typeKindArguments :: TcType -> [TcType]
@@ -2670,7 +2723,7 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
       kinds <- getKinds
       classInfo <- lookupClassNamed className
       info <- maybe (missingTypeInfo ("class " <> T.unpack classNameText)) pure classInfo
-      dictName <- lookupInstanceDictName origin (ciTyCon info) headTys
+      dictName <- lookupInstanceDictName origin (knownSourceSpan (nameSourceSpan className)) (ciTyCon info) headTys
       kindSubstitution <- instanceKindSubstitution info headTys
       let classSubstitution =
             Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip (ciTyVars info) headTys] <> kindSubstitution
@@ -3057,7 +3110,13 @@ tcInstanceDeclBodies (DeclInstance instanceDecl)
       let givens = map tcDictBinderPred (tcInstanceContextDicts annotation)
       classInfo <- lookupClass (tcInstanceClassTyCon annotation) >>= maybe (missingTypeInfo ("class " <> T.unpack classNameText)) pure
       schemes <- freshMethodSchemes classInfo headTys
-      let instanceScope = tyVarScope (tcInstanceTyVars annotation)
+      -- The kind generalization gives a name such as @k1@ to each kind
+      -- variable that it adds. The source does not have these variables, so
+      -- their names must not capture a @k1@ of a method signature.
+      let sourceNames =
+            map tyVarBinderName (instanceDeclForall instanceDecl)
+              <> concatMap freeTypeVars (instanceDeclHead instanceDecl : instanceDeclContext instanceDecl)
+          instanceScope = tyVarScope (filter ((`elem` sourceNames) . tvName) (tcInstanceTyVars annotation))
       items <-
         withScopedTyVars instanceScope $
           mapM (tcInstanceItemBody instanceScope schemes givens (instanceMethodSignatures (instanceDeclItems instanceDecl))) (instanceDeclItems instanceDecl)
@@ -4431,6 +4490,20 @@ registerCompletePatSyn decl =
           addDeclaredCompletePatSyn (resolutionTarget resolution) (resolutionTarget <$> (typeResolved =<< typeName))
     _ -> pure ()
 
+-- | Register a @COMPLETE@ pragma for the check of incomplete patterns.
+registerCompleteSet :: (Text, Text) -> Decl -> TcM ()
+registerCompleteSet (package, moduleName') decl =
+  case peelDeclSourceSpan decl of
+    DeclComplete names typeName
+      | Just members <- mapM (fmap resolutionTarget . termResolved) names ->
+          addCompleteSet (CompleteSet (PackageId package, moduleName') members (resolvedGlobal =<< typeResolved =<< typeName))
+    _ -> pure ()
+  where
+    resolvedGlobal resolution =
+      case resolutionTarget resolution of
+        EntityGlobal global -> Just global
+        _ -> Nothing
+
 -- | The field labels of a record pattern synonym. Other forms have none.
 patSynRecordFields :: PatSynArgs -> [Text]
 patSynRecordFields args =
@@ -5579,7 +5652,10 @@ registerClassDecl origin classDecl = do
   -- component of a constraint tuple.
   checkedSuperClassTypes <- mapM (\ty -> checkSurfaceType paramTvEnv ty (constraintKind kinds)) (flattenSurfaceContext (fromMaybe [] (classDeclContext classDecl)))
   let superClassTypes = concatMap (flattenConstraintType kinds) checkedSuperClassTypes
-  let classKind = foldr KFun (constraintKind kinds) paramKinds
+  -- The kind of a parameter can be a solved meta-variable that hides the
+  -- kind variable of the signature. An instantiation of the scheme would
+  -- then keep that variable.
+  classKind <- zonkKind (foldr KFun (constraintKind kinds) paramKinds)
   let classPred = ClassPred classTyCon (map TcTyVar paramTyVars)
   storeTyConInfo
     TyConInfo
@@ -6020,6 +6096,7 @@ registerInstanceDecl origin instanceDecl =
             iiHead = headTys,
             iiIncoherent = PragmaInstanceOverlap Incoherent `elem` map pragmaType (instanceDeclPragmas instanceDecl)
           }
+      mapM_ (addInstanceSpan origin dictName) (knownSourceSpan (nameSourceSpan className))
       pure [TcBindingResult (originTermKey origin dictName) dictName dictTy]
 
 predType :: Pred -> TcM TcType
@@ -6085,8 +6162,11 @@ allocateInstanceDictName origin className headTys = do
             else shortName <> "$" <> T.pack (show (Set.size taken))
     )
 
-lookupInstanceDictName :: (Text, Text) -> TyCon -> [TcType] -> TcM Text
-lookupInstanceDictName origin classTyCon headTys = do
+-- | The name of the registered instance with the class and the head. If
+-- more than one instance has the head, the place of the declaration
+-- selects one of them.
+lookupInstanceDictName :: (Text, Text) -> Maybe SourceSpan -> TyCon -> [TcType] -> TcM Text
+lookupInstanceDictName origin place classTyCon headTys = do
   instances <- getModuleInstances origin
   let matches info =
         instanceIsForClass classTyCon info
@@ -6094,7 +6174,10 @@ lookupInstanceDictName origin classTyCon headTys = do
           && isJust (matchTypes (iiHead info) headTys)
           && isJust (matchTypes headTys (iiHead info))
   matched <- filterM sameKinds (filter matches instances)
-  case listToMaybe matched of
+  atPlace <- case matched of
+    _ : _ : _ | isJust place -> filterM (fmap (== place) . getInstanceSpan origin . iiDictName) matched
+    _ -> pure []
+  case listToMaybe (atPlace <> matched) of
     Just info -> pure (iiDictName info)
     Nothing ->
       bootInstanceDictName origin classTyCon headTys
@@ -7683,9 +7766,18 @@ registerRecordSelectors origin declarations constructors = do
       -- relates the two by the equality of the context.
       renamed <- forM (determinedExistentials constructor) $ \tyVar -> freshSkolemTvOfKind (tvName tyVar) (tvKind tyVar)
       let renaming = Map.fromList (zip (map tvUnique (determinedExistentials constructor)) (map TcTyVar renamed))
+          universals = filter (\tyVar -> Map.notMember (tvUnique tyVar) values) (dciUnivTyVars constructor)
+          -- A visible type application of the selector skips the variables
+          -- that the constructor signature does not write, as for the
+          -- constructor. In @Field :: {unField :: Interpret t x} -> Field t
+          -- x@ with @t :: Atom d Type@, the variable @d@ is inferred.
+          (inferred, specified) = case dciVisibleTyVars constructor of
+            Just visible -> break (`elem` map tvUnique visible) (map tvUnique universals)
+            Nothing -> ([], map tvUnique universals)
           scheme =
-            specifiedScheme
-              (filter (\tyVar -> Map.notMember (tvUnique tyVar) values) (dciUnivTyVars constructor) <> renamed)
+            Scheme
+              (filter ((`elem` inferred) . tvUnique) universals)
+              (filter ((`elem` specified) . tvUnique) universals <> renamed)
               []
               (applySubst renaming (TcFunTy (selectorResultType constructor) (dcfiType field)))
       let binder = TcIdBinder scheme Closed

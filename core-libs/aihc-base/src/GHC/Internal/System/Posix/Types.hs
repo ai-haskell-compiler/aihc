@@ -53,14 +53,14 @@ module GHC.Internal.System.Posix.Types
   )
 where
 
+import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Data.Bits (Bits, FiniteBits)
+import GHC.Internal.Enum (Bounded (..), Enum (..))
 import GHC.Internal.Foreign.C.Types (CClock, CInt (..), CLong, CSize, CTime)
 import GHC.Internal.Foreign.C.Types.Repr (CSsizeRep)
 import GHC.Internal.Foreign.Storable (Storable)
-import GHC.Internal.Enum (Bounded (..), Enum (..))
-import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Num (Num (..))
-import GHC.Read (Read)
+import GHC.Internal.Read (Read)
 import GHC.Internal.Real (Integral (..), Real (..))
 import GHC.Internal.Show (Show)
 import System.Posix.Types.Repr

@@ -364,7 +364,7 @@ or `0`. The fields are, in order:
 | `field_count` | `i16` | The number of payload words. A thunk counts its owner word, which is field zero and is not a pointer. A partial constructor is the exception: every stage of one constructor shares a single table, so this field names the saturated width and the object stores what it holds in its own first payload word. The lowering rejects an object with more than 65535 payload words. The collector computes the size of a node, a closure, or a thunk from this field. An empty thunk has two words. |
 | `remaining_arity` | `i8` | The number of arguments the object still requires. The lowering rejects a function with more than 255 arguments. |
 | `frame_kind` | `i8` | The continuation frame kind for stack unwinding. |
-| `needs_eval` | `i8` | `@AIHC_NEEDS_EVAL_FOLLOW` (`2`) for an indirection, `@AIHC_NEEDS_EVAL_ENTER` (`1`) for a thunk and a blackhole, and `@AIHC_NEEDS_EVAL_NONE` (`0`) for every other kind. The inline evaluation check reads only this field, at `[%header + @AIHC_INFO_NEEDS_EVAL_OFFSET]`, and it does not mask the header. |
+| `needs_eval` | `i8` | `@AIHC_NEEDS_EVAL_FOLLOW` (`2`) for an indirection, `@AIHC_NEEDS_EVAL_ENTER` (`1`) for a thunk and a blackhole, `@AIHC_NEEDS_EVAL_OWNER` (`3`) for a thread record and a blackhole queue, and `@AIHC_NEEDS_EVAL_NONE` (`0`) for every other kind. A blackhole keeps the table of its thunk, with the tag bits in the header. The inline evaluation check reads only this field, at `[%header + @AIHC_INFO_NEEDS_EVAL_OFFSET]`, and it does not mask the header. |
 | `object_kind` | `i8` | Node, closure, thunk, partial constructor, or a runtime object kind. |
 | `constructor_index` | `i16` | The index of a constructor in its data declaration, from zero, and `0` for every other object that is a value. A table whose `needs_eval` is not zero has `@AIHC_INFO_NOT_VALUE_INDEX` (`65535`). Only a thunk header carries the two tag bits. With the bits, the unmasked check reads `object_kind` or a byte of this field, and each of them is not zero. Both tables of one constructor have the same index. A case with four constructor alternatives or more loads this field at `[%header + @AIHC_INFO_CONSTRUCTOR_INDEX_OFFSET]` and selects its alternative with a `switch`. A case with fewer alternatives compares the table address in the header. The lowering rejects a data type with more than 65536 constructors. |
 | `next` | `ptr` | Only in the table of a partial constructor or of a closure that takes two or more argument groups. For a partial constructor, the saturated table of that constructor. For a closure, the table of the next application stage. |
@@ -858,14 +858,16 @@ The lowering keeps the control model of CPS-GRIN:
   WHNF tests, and case tests), the slow block is one `tailcall` of a shared
   helper `aihc_lir_collect_replay_<shape>`. It takes the context, the
   arguments of the function, the code of the function, the static reference
-  table of the function, and the words. The helper stores the code and the
-  arguments in the replay slots of the capability and calls
+  table of the function, the words, and the info table of the replay
+  closure. The helper stores the code and the arguments in the replay slots
+  of the capability and calls
   `aihc_heap_collect_replay`. Then `aihc_lir_replay_entry_<shape>` loads the
   relocated arguments from the slots and enters the function again. The
   function then makes the reservation again. When the runtime suspends the
   thread, it puts the code, the table, and the arguments into a replay
   closure. The info table of the closure is `aihc_lir_replay_info_<shape>`,
-  one for each shape in the unit. A function with more than 128 arguments
+  one for each shape in the unit. Only this table says which arguments are
+  roots. A function with more than 128 arguments
   does not use the slots, and its slow block collects. A read from a frame that the entry popped ends the
   replay, because a collection does not relocate that frame.
 - A reservation of a dynamic size compares the room below the heap limit
@@ -922,9 +924,28 @@ The lowering keeps the control model of CPS-GRIN:
   evaluation pushes no update frame. Any other value, and a push that needs
   a new chunk, goes to a shared helper `aihc_lir_force_<shape>`. It takes the
   value, the info table of the frame, and the fields of the frame. The
-  helper pushes the frame and tail-calls the evaluation helper. The test,
+  helper pushes the frame and tail-calls `aihc_lir_eval`, or
+  `aihc_lir_eval_single_entry` for a single-entry evaluation. The test,
   the cold blocks that follow indirections and evaluated thunks, and the
   ready branch stay in the function.
+- The `collect_replay`, `replay_entry`, and `force` helpers have one copy in
+  the runtime unit for each count of pointer words from 0 to 48. The build of
+  the runtime adds them to the unit of `rts.lir`: see `runtimeLirUnit`. On a
+  target with 64-bit pointers, a caller gives a 64-bit integer to these
+  helpers as a pointer word, so the count of the words is the full shape.
+  A module has its own copy of each other shape. These are the shapes with
+  more words, and on WebAssembly also the shapes with an integer. The linker
+  removes the copies that a program does not use.
+- `aihc_lir_eval` does the usual cases without a C stack frame. It selects
+  the case with the `needs_eval` byte, which it reads through the header
+  without a mask. It follows indirections and evaluated thunks. When the
+  target is a value, it tail-calls the code of the continuation frame. A
+  frame with an entry is in the chunk of the stack pointer, so this path does
+  not compare the chunk of the frame with the stack limit. When the object
+  is a thunk that no thread claimed, and the update frame fits in the chunk,
+  the helper pushes the update frame and enters the thunk. Each other case
+  goes to `aihc_lir_eval_slow`. When `%hp` is above the heap limit, a value
+  and a thunk also go there, so each path is a safepoint.
 - A continue helper enters a frame: the frame becomes `%sp`. That pops the
   frame and every frame above it. When the end of the chunk of the frame
   differs from the stack limit, the frame is in a lower chunk, and a cold

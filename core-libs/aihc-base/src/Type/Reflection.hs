@@ -64,6 +64,8 @@ pattern TypeRep <- (typeableInstance -> TypeableInstance)
   where
     TypeRep = typeRep
 
+{-# COMPLETE TypeRep #-}
+
 -- | Decide if two type representations are equal.
 decTypeRep :: forall k1 k2 (a :: k1) (b :: k2). TypeRep a -> TypeRep b -> Either (a :~~: b -> Void) (a :~~: b)
 decTypeRep left right =

@@ -209,6 +209,7 @@ tests =
                        testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
                        testCase "runs the finalizer of a weak pointer after its key dies" (test_buildWeakPointers coreStore),
                        testCase "ends an STM wait at a commit of a variable that the transaction read" (test_buildStmSelectiveWake coreStore),
+                       testCase "gives an exception to each thread that evaluates its thunk" (test_buildSharedException coreStore),
                        testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                        testCase "uses LLD unless a package selects a linker" (test_buildLinker coreStore),
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
@@ -227,6 +228,7 @@ tests =
                            testCase "runs a splice that calls a function of a module that a library of its package gives again" (test_buildSpliceReexportedModule templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
                            testCase "runs the splices of a module again when the code that they run changes" (test_buildSpliceRunsAgain templateHaskellStore engineStore),
+                           testCase "checks a module again for a private value of an import only when a splice can name it" (test_buildPrivateValue templateHaskellStore),
                            testCase "runs the splices of a module again when a file of addDependentFile changes" (test_buildDependentFile templateHaskellStore),
                            testCase "runs the actions of addModFinalizer after the last splice of a module" (test_buildModuleFinalizers templateHaskellStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
@@ -271,6 +273,7 @@ tests =
                        testCase "defines the GHC version macros for a C source" (test_installCSourceGhcVersion coreStore),
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
                        testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
+                       testCase "compiles the importers after a change of a COMPLETE pragma" (test_installCompletePragma primStore),
                        testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody optimizedPrimStore),
                        testCase "compiles an importer only for a change to the part of an interface that it uses" (test_installInterfaceParts optimizedPrimStore),
                        testCase "keeps an importer when a different interface still has the same facts of a name" (test_installInterfaceFacts optimizedPrimStore),
@@ -558,6 +561,7 @@ test_moduleDepsIncludedHeader =
               HackageCabal.fileInfoDependencies = [],
               HackageCabal.fileInfoBuildTools = [],
               HackageCabal.fileInfoPreprocessor = Nothing,
+              HackageCabal.fileInfoC2hsHeader = Nothing,
               HackageCabal.fileInfoLiterateFilter = Nothing,
               HackageCabal.fileInfoLayoutChecks = CheckLayout,
               HackageCabal.fileInfoIgnoreAsserts = Nothing
@@ -627,6 +631,9 @@ data InstallFixture = InstallFixture
     installFixtureGrin :: [(String, String)],
     installFixtureOptimization :: OptimizationLevel,
     installFixtureInput :: FilePath,
+    -- | Give the input as a relative path from the working directory, as a
+    -- user does with @aihc install .@.
+    installFixtureRelativeInput :: Bool,
     installFixtureImmutable :: Bool,
     installFixtureNoCode :: Bool,
     installFixtureReinstall :: Bool,
@@ -657,6 +664,7 @@ installFixture = D.objectWithExtraKeys $ do
         <*> D.fieldOr "expect-grin" [] (D.list (pair string string))
         <*> D.fieldOr "optimization" O0 (D.int >=> parseOptimization)
         <*> D.fieldOr "input" "." string
+        <*> D.fieldOr "relative-input" False D.bool
         <*> D.fieldOr "immutable" False D.bool
         <*> D.fieldOr "no-code" True D.bool
         <*> D.fieldOr "check-reinstall" False D.bool
@@ -706,8 +714,9 @@ testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name = d
         | otherwise = getPrimStore
   withSandbox getStore ("aihc-" <> name) $ \sandbox -> do
     store <- sandboxStore sandbox "store"
-    let input = if installFixtureInput fixture == "." then directory else directory </> installFixtureInput fixture
-        options =
+    let absoluteInput = if installFixtureInput fixture == "." then directory else directory </> installFixtureInput fixture
+    input <- if installFixtureRelativeInput fixture then relativeToCurrentDirectory absoluteInput else pure absoluteInput
+    let options =
           (InstallOptions input (Just store) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False True False False False Nothing buildHostTarget Nothing defaultPlanOptions)
             { installImmutable = installFixtureImmutable fixture,
               installOptimization = installFixtureOptimization fixture,
@@ -840,7 +849,8 @@ withBuildModuleSandbox getStore prefix action = do
 -- not stop the guest. A static thunk that a closure evaluated keeps its
 -- value after collections between the closures. A module of the package
 -- includes @sys/mman.h@ for its constants, and a module reads declarations
--- that the WASI libc leaves out.
+-- that the WASI libc leaves out. The C types with the width of a pointer have
+-- the 32-bit size of the target.
 test_engineClosures :: IO (Maybe SeedStore) -> Assertion
 test_engineClosures getStore =
   withEngineFixture getStore [] "closures" $ \engine -> do
@@ -868,6 +878,8 @@ test_engineClosures getStore =
     assertEqual "PROT_READ | PROT_WRITE" ["3"] memoryMap
     wasiHeaders <- run "wasiHeaders"
     assertEqual "sun_path, struct winsize, SCM_RIGHTS, and &pthread_exit" ["[108,8,1,4]"] wasiHeaders
+    cTypeSizes <- run "cTypeSizes"
+    assertEqual "the sizes of CLong, CIntPtr, and CSize" ["[4,4,4]"] cTypeSizes
 
 -- | A closure runs a Template Haskell computation in the guest and sends
 -- its result. The compiler decodes the message and converts it to the
@@ -958,7 +970,7 @@ test_buildSplices getStore getEngineStore = do
           withSandboxedSplices
       (status, out, err) <- readProcessWithExitCode output [] ""
       assertEqual "exit status" ExitSuccess status
-      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (414,12) (414,177)\nMain (417,28) (417,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nsignature fixity signature right signature kept\ngo 2 quotedEmpty 2 quotedSize 2 stacked 2\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n(Groups.Made,Groups.Made)\n[\"Bool\"]\n[\"Bool\"]\n(True,True,True,True)\nkind QuotedKinded data\nrecord Just\nProxy\nkind signature Box data unpack Box role Box family Pick synonym Pair pattern signature Boxed pattern Boxed negated negate halves 1 % 2 view rec\n([\"Data.Kind\",\"Helper\",\"Language.Haskell.TH\",\"Language.Haskell.TH.Syntax\",\"Prelude\"],True)\n42\n" out
+      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (414,12) (414,177)\nMain (417,28) (417,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nsignature fixity signature right signature kept\ngo 2 quotedEmpty 2 quotedSize 2 stacked 2\nmethods quotedJoin quotedJoin\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\n[[True,True,True],[True,True,True]]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n(Groups.Made,Groups.Made)\n[\"Bool\"]\n[\"Bool\"]\n(True,True,True,True)\nkind QuotedKinded data\nrecord Just\nProxy\nkind signature Box data unpack Box role Box family Pick synonym Pair pattern signature Boxed pattern Boxed negated negate halves 1 % 2 view rec\n([\"Data.Kind\",\"Helper\",\"Language.Haskell.TH\",\"Language.Haskell.TH.Syntax\",\"Prelude\"],True)\n42\n" out
       assertEqual "stderr" "" err
 
 -- | The test command runs the splices of the packages of a test suite, as
@@ -1327,6 +1339,58 @@ test_buildSpliceRunsAgain getStore getEngineStore =
     writeGen "2"
     writeHelper "1"
     expectOutput "after a change of the imported module and of the local package" "(54,6)\n"
+
+-- | The type of a private value is an input of a module above only when that
+-- module has a splice. Before, each new private value in @Low@ made the
+-- build check @Main@ again. The splice in @Gen@ names the private value
+-- @hidden@, so a change of its type must give a new check of @Gen@. With
+-- the old type, the program shows a @Double@ as an @Integer@.
+test_buildPrivateValue :: IO SeedStore -> Assertion
+test_buildPrivateValue getStore =
+  withBuildModuleSandbox getStore "aihc-private-value" $ \sandbox _fixtureRoot _storeRoot options -> do
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        buildRoot = sandboxRoot sandbox </> "build"
+        output = sandboxRoot sandbox </> "program"
+        mainTypes = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "Main" </> "type.cbor"
+        writeModule name = writeFile (sourceRoot </> name <> ".hs") . unlines
+        writeLow hidden =
+          writeModule
+            "Low"
+            ( [ "{-# LANGUAGE TemplateHaskell #-}",
+                "module Low (shown, twice) where",
+                "import Language.Haskell.TH (Exp, Q)",
+                "shown :: Q Exp",
+                "shown = [| show hidden |]",
+                "twice :: Int -> Int",
+                "twice n = n * 2"
+              ]
+                <> hidden
+            )
+        expectOutput change expected = do
+          void $
+            buildWithConfig
+              (quietProgress SystemIO.stdout)
+              options
+                { buildInput = sourceRoot </> "Main.hs",
+                  buildSourceDirectories = [sourceRoot],
+                  buildPackageConstraints = buildPackageConstraints options <> ["template-haskell"],
+                  buildBuildRoot = Just buildRoot,
+                  buildOutput = Just output
+                }
+              (withNativeSplices [(mkPackageName "program", Nothing)])
+          (status, out, _) <- readProcessWithExitCode output [] ""
+          assertEqual ("exit status " <> change) ExitSuccess status
+          assertEqual ("stdout " <> change) expected out
+          getModificationTime mainTypes
+    createDirectoryIfMissing True sourceRoot
+    writeModule "Gen" ["{-# LANGUAGE TemplateHaskell #-}", "module Gen (text) where", "import Low (shown)", "text :: String", "text = $shown"]
+    writeModule "Main" ["module Main (main) where", "import Gen (text)", "import Low (twice)", "main :: IO ()", "main = putStrLn (text <> show (twice 3))"]
+    writeLow ["hidden :: Integer", "hidden = 4"]
+    first <- expectOutput "of the first build" "46\n"
+    -- One edit adds a private value and changes the type of @hidden@.
+    writeLow ["hidden :: Double", "hidden = extra", "extra :: Double", "extra = 5"]
+    second <- expectOutput "after the edit" "5.06\n"
+    assertEqual "the build does not check Main again" first second
 
 -- | A build runs the splices of a module again after a change of a file
 -- that a splice gave to @addDependentFile@. The change is in no Haskell
@@ -2567,12 +2631,18 @@ hostToolchain = do
 
 -- | Write a shell script @clang@ in a directory. The script runs the C
 -- compiler with the extra arguments first.
+--
+-- A @cp@ process makes the script. If this process wrote the script, a child
+-- process of a concurrent test could inherit the open file. The start of the
+-- script then fails with "Text file busy".
 writeCompilerWrapper :: FilePath -> FilePath -> [String] -> IO FilePath
 writeCompilerWrapper directory compiler extraArguments = do
   createDirectoryIfMissing True directory
   let wrapper = directory </> "clang"
-  writeFile wrapper (unlines ["#!/bin/sh", unwords (["exec", "'" <> compiler <> "'"] <> extraArguments <> ["\"$@\""])])
-  setPermissions wrapper (setOwnerWritable True (setOwnerExecutable True (setOwnerReadable True emptyPermissions)))
+      source = directory </> "clang.sh"
+  writeFile source (unlines ["#!/bin/sh", unwords (["exec", "'" <> compiler <> "'"] <> extraArguments <> ["\"$@\""])])
+  setPermissions source (setOwnerWritable True (setOwnerExecutable True (setOwnerReadable True emptyPermissions)))
+  _ <- readProcess "cp" [source, wrapper] ""
   pure wrapper
 
 -- | The signature of the GET example of the AWS Signature Version 4
@@ -3753,6 +3823,66 @@ test_buildStmSelectiveWake getStore = do
           assertEqual "stm-selective-wake exit status" ExitSuccess status
           assertEqual "stm-selective-wake stdout" "left\nleft after a commit\nleft after a commit\nLeft thread killed\ndone\n" stdout
 
+-- Many threads evaluate one thunk, and its evaluation throws. The runtime
+-- updates the thunk with a thunk that raises the exception again. Before,
+-- the thread that made the update read the exception back from that thunk,
+-- when another capability could already enter it and clear its fields. The
+-- handler then got a null exception, and the program stopped with a
+-- segmentation fault.
+test_buildSharedException :: IO SeedStore -> Assertion
+test_buildSharedException getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/shared-exception"
+  withSandbox getStore "aihc-build-shared-exception" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildCoverage = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildEngineImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "shared-exception"
+    assertEqual "built executables" [executable] outputs
+    result <- timeout (30 * 1000000) (readProcessWithExitCode executable ["+RTS", "-N4", "-RTS"] "")
+    case result of
+      Nothing -> assertFailure "shared-exception did not complete"
+      Just (status, stdout, stderr) -> do
+        assertEqual "shared-exception stderr" "" stderr
+        assertEqual "shared-exception exit status" ExitSuccess status
+        assertEqual "shared-exception stdout" "12000\n" stdout
+
 -- At a deadlock, the runtime raises an exception in the newest blocked
 -- thread. The fixture keeps its main thread with a stable pointer, as the
 -- thread pool of test-framework does. Before, each thread that waited for
@@ -3878,7 +4008,7 @@ test_buildWeakPointers getStore = do
           assertEqual "weak-pointers exit status" ExitSuccess status
           assertEqual
             "weak-pointers stdout"
-            "young\ndead\nfinalizer key 2\ninner dead\nalive\n5\n4\nalive\nold\ndead\n8\ndead\n"
+            "young\ndead\nfinalizer key 2\ninner dead\nalive\n5\n4\nalive\nold\ndead\n8\ndead\nforeign second\nforeign first\n9\nmalloc 9\nforeign second\nforeign first\nmalloc 9\nkilled\nafter the kill\n"
             stdout
 
 -- | A build compiles a store package in a staging directory, and the
@@ -4255,13 +4385,16 @@ test_installStoredWarnings getStore = do
           case outcome of
             Right result -> do
               assertEqual (label <> ": written modules") [] (installWrittenModules result)
-              assertEqual (label <> ": reused modules") ["Demo"] (installReusedModules result)
+              assertEqual (label <> ": reused modules") ["Demo", "Quiet"] (sort (installReusedModules result))
             Left err -> assertFailure (label <> ": unexpected error: " <> show err)
     (first, firstOutput) <- run []
     case first of
-      Right result -> assertEqual "first install: written modules" ["Demo"] (installWrittenModules result)
+      Right result -> assertEqual "first install: written modules" ["Demo", "Quiet"] (sort (installWrittenModules result))
       Left err -> assertFailure ("first install: unexpected error: " <> show err)
     assertBool ("first install shows the warning:\n" <> firstOutput) (shown `isInfixOf` firstOutput && warning `isInfixOf` firstOutput)
+    -- The pragma of the module hides one warning. It cannot show the other
+    -- one, because the command line does not show it.
+    assertBool ("the OPTIONS_GHC pragma hides the warning of its module:\n" <> firstOutput) (not ("src/Quiet.hs:" `isInfixOf` firstOutput))
     (hidden, hiddenOutput) <- run [WarningDisable "deriving-defaults"]
     reused "hidden warning" hidden
     assertBool ("-Wno-deriving-defaults hides the warning:\n" <> hiddenOutput) (not (warning `isInfixOf` hiddenOutput))
@@ -4277,6 +4410,7 @@ test_installStoredWarnings getStore = do
     (again, againOutput) <- run []
     reused "stored warning" again
     assertBool ("a reused module shows its stored warning:\n" <> againOutput) (warning `isInfixOf` againOutput)
+    assertBool ("a reused module keeps its hidden warning:\n" <> againOutput) (not ("src/Quiet.hs:" `isInfixOf` againOutput))
 
 -- A Hackage release that depends on a local package cannot go into the
 -- store, because the local package changes. It builds in place under the
@@ -4842,6 +4976,42 @@ test_installReusesImportersOfBodyChange getStore =
     written "a body change compiles only its module" ["A"]
     writeA ["value :: a -> b -> a", "value x _ = x"]
     written "a type change compiles the importers" ["A", "B", "C"]
+
+-- | The warnings of an importer depend on the @COMPLETE@ pragmas of the
+-- modules below it, also when it gets the pattern synonyms through a
+-- re-export. Thus a change of a pragma compiles the importers again.
+test_installCompletePragma :: IO SeedStore -> Assertion
+test_installCompletePragma getStore =
+  withSandbox getStore "aihc-install-complete-pragma" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        sourceDir = sourceRoot </> "src"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions
+        writeA pragmas = writeFile (sourceDir </> "A.hs") (unlines (["module A where", "data T = L | R", "pattern P :: T", "pattern P = L"] <> pragmas))
+        written label expected = do
+          result <- install options
+          assertEqual label expected (sort (installWrittenModules result))
+    createDirectoryIfMissing True sourceDir
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: A B C",
+            "  hs-source-dirs: src",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude PatternSynonyms"
+          ]
+      )
+    writeA ["{-# COMPLETE P, R #-}"]
+    writeFile (sourceDir </> "B.hs") (unlines ["module B (T (..), pattern P) where", "import A"])
+    writeFile (sourceDir </> "C.hs") (unlines ["module C where", "import B", "swap :: T -> T", "swap P = R", "swap R = L"])
+    written "the first install compiles each module" ["A", "B", "C"]
+    writeA []
+    written "a change of the pragma compiles the importers" ["A", "B", "C"]
 
 -- | At @-O1@, an importer can hold a copy of a body of the module that it
 -- imports. Thus a change to that body compiles the importer again, although

@@ -17,9 +17,10 @@ module GHC.Internal.Data.Type.Coercion
   )
 where
 
-import Data.Coerce (Coercible, coerce)
-import GHC.Internal.Data.Maybe (Maybe)
 import Data.Type.Equality ((:~:) (..))
+import GHC.Internal.Data.Maybe (Maybe)
+import GHC.Prim (coerce)
+import GHC.Types (Coercible)
 
 -- | Representational equality. A value of type @Coercion a b@ witnesses
 -- that @a@ and @b@ have the same representation, and matching on it brings

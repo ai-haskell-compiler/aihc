@@ -12,6 +12,7 @@ module Aihc.Lir.Resolve
     expandIncludesWith,
     loadModule,
     loadModuleWithIncludes,
+    mergeDeclarations,
     resolveConstants,
     evaluateConstants,
     unresolvedConstant,

@@ -7,7 +7,6 @@ module Data.Bifoldable1
 where
 
 import Data.Bifoldable (Bifoldable (..))
-import Data.Kind (Type)
 import Data.Semigroup (Arg (..))
 import GHC.Internal.Base (Maybe (..))
 import GHC.Internal.Base (Maybe (..), id, (.))
@@ -15,6 +14,7 @@ import GHC.Internal.Data.Either (Either (..))
 import GHC.Internal.Data.Functor.Const (Const (..))
 import GHC.Internal.Data.Semigroup.Internal (Semigroup (..))
 import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Types (Type)
 
 -- | A class of non-empty structures with two type parameters that can be folded with a 'Semigroup'.
 class (Bifoldable t) => Bifoldable1 (t :: Type -> Type -> Type) where

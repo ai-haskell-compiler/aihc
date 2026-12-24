@@ -1146,6 +1146,7 @@ capture scope value
     descend scope' = gmapT (capture scope') value
     withHead :: BinderHead UnqualifiedName -> syntax
     withHead head' = descend (bindTypeVariables (map tyVarBinderName (headBinders head')) scope)
+    withEquation :: [TyVarBinder] -> Type -> syntax
     withEquation binders left =
       let names = typeVariableNames left
           plains = filter (isNothing . uniqueOccurrence) names

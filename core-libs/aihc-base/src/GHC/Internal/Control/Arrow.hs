@@ -24,13 +24,13 @@ module GHC.Internal.Control.Arrow
   )
 where
 
-import GHC.Internal.Control.Category (Category (..), (<<<), (>>>))
-import Control.Monad.Fix (MonadFix (..))
-import Data.Kind (Type)
 import GHC.Internal.Base (Alternative (..), MonadPlus (..))
 import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), const, (=<<))
+import GHC.Internal.Control.Category (Category (..), (<<<), (>>>))
 import GHC.Internal.Data.Either (Either (..), either)
 import GHC.Internal.Data.Tuple (fst, snd, uncurry)
+import GHC.Prim.MonadFix (MonadFix (..))
+import GHC.Types (Type)
 
 infixr 5 <+>
 
@@ -83,7 +83,7 @@ instance Arrow (->) where
   (f &&& g) b = (f b, g b)
 
 -- | Kleisli arrows of a monad.
-newtype Kleisli m a b = Kleisli {runKleisli :: a -> m b}
+newtype Kleisli (m :: Type -> Type) a b = Kleisli {runKleisli :: a -> m b}
 
 instance (Functor m) => Functor (Kleisli m a) where
   fmap f (Kleisli g) = Kleisli (fmap f . g)

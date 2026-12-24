@@ -1468,9 +1468,17 @@ familyKindSchemeForUse info
 -- A use whose kind arguments are the kind variables of the family is the
 -- family at its own kind, as the left side of an equation of the family.
 -- Its result kind is the result kind of the family. Another use waits
--- until a use or an equation gives the result kind of the family. A use
--- that is still open when no use makes progress takes the result kind of
--- the family as it is.
+-- until a use or an equation gives the result kind of the family.
+--
+-- When no use makes progress, a use whose kind arguments are different type
+-- variables can give the result kind: its variables stand for the variables
+-- of the family. In @type family L a (x :: a) (y :: a) s where { L a x y 'T
+-- = y; L a x y 'F = x }@, each equation has its own @a@. The first one has
+-- the result kind @a@ of the equation, and the family has the result kind
+-- @a@ of its head.
+--
+-- A use that is then still open takes the result kind of the family as it
+-- is.
 settleFamilyResultKindUses :: TcM ()
 settleFamilyResultKindUses = do
   uses <- getsDeclarations tcsFamilyResultKindUses
@@ -1481,7 +1489,36 @@ settleFamilyResultKindUses = do
     settle uses = do
       results <- mapM settleUse uses
       let remaining = [use | (use, False) <- zip uses results]
-      if length remaining == length uses then pure remaining else settle remaining
+      if length remaining < length uses
+        then settle remaining
+        else do
+          (stuck, rest) <- breakM settleRenamedUse remaining
+          case rest of
+            _ : others -> settle (stuck <> others)
+            [] -> pure remaining
+    breakM check uses =
+      case uses of
+        [] -> pure ([], [])
+        use : others -> do
+          found <- check use
+          if found
+            then pure ([], uses)
+            else do
+              (before, rest) <- breakM check others
+              pure (use : before, rest)
+    settleRenamedUse use = do
+      useResult <- zonkKind (frkuUseResult use)
+      arguments <- mapM zonkKind (frkuArguments use)
+      let variables = [tvUnique variable | TcTyVar variable <- arguments]
+          renaming = Map.fromList (zip variables (map TcTyVar (frkuVariables use)))
+      case useResult of
+        TcMetaTv _ -> pure False
+        _
+          | length variables == length arguments,
+            Map.size renaming == length arguments -> do
+              unifyKinds (TcMetaTv (frkuFamilyResult use)) (applySubst renaming useResult)
+              pure True
+          | otherwise -> pure False
     settleUse use = do
       familyResult <- zonkKind (TcMetaTv (frkuFamilyResult use))
       arguments <- mapM zonkKind (frkuArguments use)
@@ -1760,9 +1797,14 @@ unifyZonkedKindsAt sp expected' actual' =
       if leftTracked && not rightTracked
         then bindKindMetaAt sp right expected'
         else bindKindMetaAt sp left actual'
-    (TcMetaTv unique, kind) -> kindInScopeOf unique kind >>= bindKindMetaAt sp unique
-    (kind, TcMetaTv unique) -> kindInScopeOf unique kind >>= bindKindMetaAt sp unique
+      leftKind <- readMetaTvKind left >>= zonkKind
+      rightKind <- readMetaTvKind right >>= zonkKind
+      unifyRepresentation leftKind rightKind
+    (TcMetaTv unique, kind) -> bindToKind unique kind
+    (kind, TcMetaTv unique) -> bindToKind unique kind
     (TcTyVar left, TcTyVar right)
+      | left == right -> pure ()
+    (TcTyLit left, TcTyLit right)
       | left == right -> pure ()
     (TcTyVar {}, _) -> refineOr (if isConcreteRuntimeRep actual' then pure () else differentForms)
     (_, TcTyVar {}) -> refineOr (if isConcreteRuntimeRep expected' then pure () else differentForms)
@@ -1813,6 +1855,22 @@ unifyZonkedKindsAt sp expected' actual' =
       if refinedExpected /= expected' || refinedActual /= actual'
         then unifyZonkedKindsAt sp refinedExpected refinedActual
         else otherwiseAction
+    -- The solution of a meta variable of the kind @TYPE r@ gives an open
+    -- @r@. With @data Atom d (k :: TYPE r)@ and the constructor @App ::
+    -- Atom d (k1 -> k2) -> Atom d k1 -> Atom d k2@, a use of @'App@ at @k2
+    -- := Type@ has the kind argument @r := LiftedRep@. No visible argument
+    -- gives it, and an equation that matches the kind arguments needs it.
+    bindToKind unique kind = do
+      kindInScopeOf unique kind >>= bindKindMetaAt sp unique
+      metaKind <- readMetaTvKind unique >>= zonkKind
+      case metaKind of
+        KTYPE (TcMetaTv {}) -> tcTypeKind kind >>= zonkKind >>= unifyRepresentation metaKind
+        _ -> pure ()
+    unifyRepresentation left right =
+      case (left, right) of
+        (KTYPE open@TcMetaTv {}, KTYPE representation) -> unifyKindsAt sp open representation
+        (KTYPE representation, KTYPE open@TcMetaTv {}) -> unifyKindsAt sp open representation
+        _ -> pure ()
     -- A meta variable of an outer scope cannot have a variable of an inner
     -- scope in its solution. The given equalities can rewrite such a
     -- variable to one of the outer scope.
@@ -2368,6 +2426,12 @@ settleKindMetas defer kind =
           kinds <- getKinds
           metaKind <- readMetaTvKind unique >>= zonkKind
           case (tracked, defer) of
+            -- A kind argument can be a representation or a levity. In @F
+            -- ('Var i) = 'Var i@ with @data V (k :: TYPE r)@, the kind of
+            -- @i@ is @V \@r k@. It settles as in @TYPE r@ below.
+            _
+              | KRuntimeRep <- metaKind -> settleMeta unique (liftedRep kinds)
+              | KLevity <- metaKind -> settleMeta unique (TcTyCon (kindsDataCon kinds "Lifted" 0) [])
             (False, _) -> pure kind
             -- A meta of a higher kind, as the @f :: Type -> Type@ of a bare
             -- poly-kinded constructor, cannot be 'Type'. It settles to
@@ -2411,6 +2475,7 @@ settleKindMetas defer kind =
     TcQualTy predicates body -> TcQualTy <$> mapM defaultKindPred predicates <*> recur body
     TcAppTy function argument -> TcAppTy <$> recur function <*> recur argument
   where
+    settleMeta unique value = writeMetaTv unique value >> pure value
     recur = settleKindMetas defer
     defaultKindPred predicate =
       case predicate of

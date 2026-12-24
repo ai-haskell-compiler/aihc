@@ -9,11 +9,21 @@
 -- destination. Thus, a destination that exists always has all the files of
 -- the archive. Two processes can download the same tool at the same time.
 -- Then the first move wins, and the other process removes its copy.
+--
+-- The caller can start the tool immediately. While this process unpacks
+-- the archive, it has the files open for a write. A different thread can
+-- start a child process at that time, such as a C compiler. The child
+-- process inherits the open files and keeps them until it ends. Linux does
+-- not start a file that a process has open for a write ("Text file busy").
+-- A move does not help, because the moved file is the same file. Thus a
+-- separate @cp@ process copies the files, and the destination gets the
+-- copy. This process never opens the files of the copy.
 module Aihc.Hackage.ToolArchive
   ( fetchToolArchive,
   )
 where
 
+import Aihc.Hackage.Scratch (withScratchDirectory)
 import Aihc.Http (httpGetRelease)
 import Codec.Archive.Tar qualified as Tar
 import Codec.Compression.GZip qualified as GZip
@@ -23,15 +33,13 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Numeric (showHex)
 import System.Directory
-  ( createDirectory,
-    createDirectoryIfMissing,
+  ( createDirectoryIfMissing,
     doesDirectoryExist,
     listDirectory,
-    removeDirectoryRecursive,
     renameDirectory,
   )
-import System.FilePath (takeDirectory, takeFileName, (</>))
-import System.IO.Error (isAlreadyExistsError)
+import System.FilePath (takeDirectory, (</>))
+import System.Process (callProcess)
 
 -- | Download the archive at the URL, check its SHA-256 digest (in
 -- hexadecimal), and unpack its top directory to the destination. If the
@@ -52,30 +60,21 @@ fetchToolArchive url digest destination = do
     parent = takeDirectory destination
     unpackTo bytes = do
       createDirectoryIfMissing True parent
-      scratch <- newScratchDirectory (parent </> ("." <> takeFileName destination <> ".partial")) (0 :: Int)
-      Tar.unpack scratch (Tar.read (GZip.decompress bytes))
-      entries <- listDirectory scratch
-      case entries of
-        [top] -> do
-          moved <- try (renameDirectory (scratch </> top) destination)
-          removeDirectoryRecursive scratch
-          case moved of
-            Right () -> pure ()
-            Left err -> do
-              -- A different process moved its copy first.
-              done <- doesDirectoryExist destination
-              if done then pure () else throwIO (err :: IOError)
-        _ -> do
-          removeDirectoryRecursive scratch
-          ioError (userError ("The archive " <> url <> " does not have exactly one top directory."))
-    newScratchDirectory stem number = do
-      let candidate = stem <> "-" <> show number
-      result <- try (createDirectory candidate)
-      case result of
-        Right () -> pure candidate
-        Left err
-          | isAlreadyExistsError err -> newScratchDirectory stem (number + 1)
-          | otherwise -> throwIO err
+      withScratchDirectory parent destination $ \scratch -> do
+        Tar.unpack scratch (Tar.read (GZip.decompress bytes))
+        entries <- listDirectory scratch
+        case entries of
+          [top] -> do
+            let copy = scratch </> "copy"
+            callProcess "cp" ["-R", "-P", "-p", scratch </> top, copy]
+            moved <- try (renameDirectory copy destination)
+            case moved of
+              Right () -> pure ()
+              Left err -> do
+                -- A different process moved its copy first.
+                done <- doesDirectoryExist destination
+                if done then pure () else throwIO (err :: IOError)
+          _ -> ioError (userError ("The archive " <> url <> " does not have exactly one top directory."))
 
 -- | The hexadecimal SHA-256 digest of the bytes.
 hexDigest :: LBS.ByteString -> String

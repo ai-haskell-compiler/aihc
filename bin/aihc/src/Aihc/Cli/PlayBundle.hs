@@ -59,6 +59,7 @@ import Aihc.Tc
     tyConArity,
     tyConKey,
   )
+import Aihc.Tc.Share (renumberTcInterface)
 import Control.Monad (replicateM, unless, (<$!>))
 import Data.Array (Array, listArray, (!))
 import Data.Binary.Get qualified as Get
@@ -103,7 +104,7 @@ data BundleStats = BundleStats
   deriving (Show)
 
 bundleMagic :: Text
-bundleMagic = "aihc-play-bundle-2"
+bundleMagic = "aihc-play-bundle-3"
 
 -- | Where the bytes of one fact are in the type section: the offset and
 -- the length.
@@ -129,7 +130,9 @@ encodeBundle :: PackageId -> [BundleModule] -> [TcInterface] -> BL.ByteString
 encodeBundle prim modules interfaces =
   Builder.toLazyByteString (putHeader <> Builder.lazyByteString typeSection)
   where
-    interface = mergeTcInterfaces TrustMergedFacts interfaces
+    -- The ranges of the uniques of the modules have large numbers. Small
+    -- numbers make the bundle smaller.
+    interface = renumberTcInterface (mergeTcInterfaces TrustMergedFacts interfaces)
     tyCons = Set.toAscList (interfaceTyCons interface)
     tyConTable = Map.fromList (zip tyCons [0 ..])
     (index, typeSection) = encodeTypeSection tyConTable interface
@@ -290,6 +293,9 @@ loadBundle bytes =
                 tcInterfaceTypeFamilyInstanceMap = byKey tcInterfaceTypeFamilyInstanceMap (indexTypeFamilyInstances index),
                 tcInterfacePatSynMap = byKey tcInterfacePatSynMap (indexPatSyns index),
                 tcInterfaceForeignImportMap = byKey tcInterfaceForeignImportMap (indexForeignImports index),
+                -- Only the check of incomplete patterns reads these facts, and
+                -- the playground does not run it.
+                tcInterfaceCompleteSets = Set.empty,
                 tcInterfaceUniqueBound = headerUniqueBound header
               }
           facts =

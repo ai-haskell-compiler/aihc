@@ -5,15 +5,19 @@ program: |
   $entry -> BoxedRep Lifted =
     store (CBox (1 :: IntRep))
 expected: |
-  extern func @aihc_heap_collect_replay(ptr, i64, ptr, ptr) -> ptr cc c
+  extern func @aihc_lir_collect_replay_p(ptr, ptr, ptr, ptr, code, ptr, i64, ptr)
 
   extern func @aihc_lir_continue_p(ptr, ptr, ptr, ptr, ptr)
 
   extern func @aihc_lir_replay_enter(ptr, ptr, ptr, ptr, ptr)
 
-  extern func @aihc_lir_resume(ptr, ptr)
+  extern func @aihc_lir_replay_entry_p(ptr, ptr, ptr)
 
   extern data @aihc_replay_srt
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00\x00\x01" }
+
+  data @aihc_lir_replay_info_p align 4 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_0, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
 
   func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %$cps_return_3: ptr) {
   entry:
@@ -24,7 +28,7 @@ expected: |
     br %heap_fits_7, gc_reserved_9, gc_collect_8
 
   cold gc_collect_8:
-    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 2)
+    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 2, @aihc_lir_replay_info_p)
 
   gc_reserved_9:
     %hp_10 = ptr.add %hp_0, 16
@@ -45,41 +49,9 @@ expected: |
     tailcall.indirect %entry_15(%hp_10, %$cps_return_3, %base_2, %$cps_return_3, %hp_0) : (ptr, ptr, ptr, ptr, ptr)
   }
 
-  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00" }
+  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00" }
 
-  data @aihc_c_aihc_entry_Box_0 align 4 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
-
-  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00\x00\x00\x01" }
-
-  data @aihc_lir_replay_info_p align 4 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_1, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
-
-  func @aihc_lir_collect_replay_p(%hp_19: ptr, %sp_20: ptr, %base_21: ptr, %value_22: ptr, %code_23: code, %srt_24: ptr, %words_25: i64) {
-  entry:
-    store code %code_23, [%base_21 + 64] align 8
-    %slot_26 = ptr.to_int %value_22
-    store i64 %slot_26, [%base_21 + 72] align 8
-    store ptr %hp_19, [%base_21 + 8] align 1 word
-    store ptr %sp_20, [%base_21 + 16] align 1 word
-    %result_27 = call @aihc_heap_collect_replay(%base_21, %words_25, %srt_24, @aihc_lir_replay_info_p)
-    %suspended_28 = ne ptr %result_27, null
-    br %suspended_28, suspend_29, enter_30
-
-  cold suspend_29:
-    tailcall @aihc_lir_resume(%base_21, %result_27)
-
-  enter_30:
-    %sp_31 = load ptr [%base_21 + 16] align 1 word
-    %hp_32 = load ptr [%base_21 + 8] align 1 word
-    tailcall @aihc_lir_replay_entry_p(%hp_32, %sp_31, %base_21)
-  }
-
-  func @aihc_lir_replay_entry_p(%hp_33: ptr, %sp_34: ptr, %base_35: ptr) {
-  entry:
-    %argument_36 = load i64 [%base_35 + 72] align 8
-    %argument_37 = ptr.from_int %argument_36
-    %code_38 = load code [%base_35 + 64] align 8
-    tailcall.indirect %code_38(%hp_33, %sp_34, %base_35, %argument_37) : (ptr, ptr, ptr, ptr)
-  }
+  data @aihc_c_aihc_entry_Box_0 align 4 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_1, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
 status: pass
 reason: |
   The same program on the 32-bit target. A heap slot is eight bytes everywhere,
