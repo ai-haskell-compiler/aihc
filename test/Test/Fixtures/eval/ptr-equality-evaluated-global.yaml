@@ -1,0 +1,27 @@
+extensions: [MagicHash]
+modules:
+  - |
+    module Test where
+    import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
+
+    data Box = Box Int Int
+
+    make :: Int -> Box
+    make n = Box n (n + 1)
+    {-# NOINLINE make #-}
+
+    shared :: Box
+    shared = make 1
+    {-# NOINLINE shared #-}
+
+    same :: Box -> Bool
+    same box = shared `seq` box `seq` isTrue# (reallyUnsafePtrEquality# shared box)
+    {-# NOINLINE same #-}
+
+    checks :: Bool
+    checks = same shared && not (same (make 1))
+output: |
+  True
+expression: checks
+status: pass
+reason: After the evaluation of a top-level thunk, reallyUnsafePtrEquality# compares the value and not the thunk
