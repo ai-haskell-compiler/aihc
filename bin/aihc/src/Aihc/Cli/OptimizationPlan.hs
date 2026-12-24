@@ -174,7 +174,11 @@ optimizationPlan lto level =
     -- lazily makes a chain of thunks. The evaluation of all strict
     -- arguments made the -Os executables approximately 9% larger.
     finish = [Fc.PassInline Fc.shrinkPolicy rounds 1, Fc.PassInline Fc.shrinkPolicy rounds 0, Fc.PassEtaExpand, Fc.PassDemand Fc.StrictLetsAndLoopArguments, Fc.PassSimplify 0, Fc.PassStateTokens, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
-    rounds = 4
+    -- The largest number of rounds of an inliner pass. At @-O1@, the later
+    -- passes do most of the work of a third and a fourth round.
+    rounds = case level of
+      O1 -> 2
+      _ -> 4
 
 -- | The super-specialisation of @-O2@. It runs after the first shrinking
 -- inliner and before the first demand analysis. The passes at the end

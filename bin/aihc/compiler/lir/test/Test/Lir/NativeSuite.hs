@@ -13,7 +13,7 @@ module Test.Lir.NativeSuite
   )
 where
 
-import Aihc.Cli.Backend (BackendOutput (..), compileGrinTo, compileGrinToFor, compileLirTo, lowerTargetFor)
+import Aihc.Cli.Backend (BackendOutput (..), ModuleParts (..), compileGrinTo, compileGrinToFor, compileLirTo, lowerTargetFor)
 import Aihc.Grin hiding (renderParseError)
 import Aihc.Grin qualified as Grin
 import Aihc.Lir
@@ -478,9 +478,10 @@ programTest backend expected program = do
 
 -- | The object writer of a native target writes the module in parts, and
 -- joins them into one object. A part names the functions, the info tables,
--- and the static objects of the other parts, and each part has its own
--- copies of the helpers. The object must be the same with one thread and
--- with four threads, and the program must link and give the correct output.
+-- the static objects, and the helpers of the other parts. The least size of
+-- zero gives parts to this small program. The object must be the same with
+-- one thread and with four threads, and the program must link and give the
+-- correct output.
 partsProgramTest :: NativeBackend -> String -> GrinProgram -> IO ()
 partsProgramTest backend expected program =
   when (backendTarget backend `elem` [AppleArm64, LinuxAmd64]) $ do
@@ -495,7 +496,7 @@ partsProgramTest backend expected program =
     entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False [])
     [oneThread, fourThreads] <- forM [1, 4] $ \threads -> withTempDirectory "aihc-grin-parts" $ \directory -> do
       let path = directory </> "parts.o"
-      _ <- compileGrinToFor Wasm.Static (Just threads) Nothing False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
+      _ <- compileGrinToFor Wasm.Static (Just (ModuleParts 0 threads id)) Nothing False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
       bytes <- BL.readFile path
       _ <- evaluate (BL.length bytes)
       pure bytes

@@ -12,6 +12,8 @@ module Aihc.Native.Emit
     writeLirObjectWith,
     writeGrinObjectWith,
     writeGrinObjectPartsWith,
+    ModuleParts (..),
+    largeModuleParts,
   )
 where
 
@@ -25,8 +27,8 @@ import Aihc.Native.Object (Image, Object, ObjectError, layoutObject, layoutObjec
 import Aihc.Native.ObjectWriter (withObjectWriter, writeObjectBytes)
 import Aihc.Native.ObjectWriter qualified as ObjectWriter
 import Control.Concurrent (forkIO)
-import Control.Concurrent.MVar (modifyMVar, newEmptyMVar, newMVar, putMVar, takeMVar)
-import Control.Exception (SomeException, throwIO, try)
+import Control.Concurrent.MVar (modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, takeMVar)
+import Control.Exception (SomeAsyncException (..), fromException, onException, throwIO, try)
 import Control.Monad (forM, forM_, replicateM_, when)
 import Control.Monad.ST (RealWorld, ST, runST, stToIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
@@ -226,8 +228,24 @@ writeGrinObjectWith backend steps lint settings dumpPath gcProgram path = do
       Nothing -> action (const (pure ()))
       Just dump -> withFile dump WriteMode $ \handle -> action (TIO.hPutStrLn handle . renderModule . Module . pure)
 
--- | 'writeGrinObjectWith' for a large module, on the given number of
--- threads. The lowering divides the module into parts (see
+-- | How to write one module in parts.
+data ModuleParts = ModuleParts
+  { -- | The least GRIN code of a module that has parts.
+    modulePartsLeastSize :: !Int,
+    -- | The threads that write the parts. The calling thread is one of them.
+    modulePartsThreads :: !Int,
+    -- | Each additional thread writes a part in this action. The action can
+    -- wait until the processor has no other work. The calling thread does
+    -- not wait, so it can write all the parts alone.
+    modulePartsSlot :: !(IO () -> IO ())
+  }
+
+-- | Write only a large module in parts.
+largeModuleParts :: Int -> (IO () -> IO ()) -> ModuleParts
+largeModuleParts = ModuleParts Lower.partitionedModuleSize
+
+-- | 'writeGrinObjectWith' for a large module, on more than one thread. The
+-- lowering divides the module into parts (see
 -- 'Lower.lowerModulePartsTo'). Each part goes to its own object in memory,
 -- on the next free thread. Then the images of the parts join into one
 -- object, in the order of the parts (see 'mergeImages'). Only the module
@@ -235,17 +253,17 @@ writeGrinObjectWith backend steps lint settings dumpPath gcProgram path = do
 -- depend on the number of threads.
 --
 -- The Lir dump holds the items of each part, in the order of the parts.
--- With a Lir lint, or with settings that 'Lower.lowerPartitionable'
--- refuses, this is 'writeGrinObjectWith'. These settings do not depend on
--- the number of threads either.
-writeGrinObjectPartsWith :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+-- For a small module, with a Lir lint, or with settings that
+-- 'Lower.lowerPartitionable' refuses, there is no action, and the caller
+-- uses 'writeGrinObjectWith'. These conditions do not depend on the number
+-- of threads either.
+writeGrinObjectPartsWith :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> ModuleParts -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
 {-# INLINEABLE writeGrinObjectPartsWith #-}
-writeGrinObjectPartsWith backend steps lint settings threads dumpPath gcProgram path
-  | lint || not (Lower.lowerPartitionable settings) =
-      writeGrinObjectWith backend steps lint settings dumpPath gcProgram path
-  | otherwise = do
-      let (parts, tables) = Lower.lowerModulePartsTo (obLowerTarget backend) settings gcProgram
-      results <- runConcurrently threads [writePart (fmap (fmap Just) . part . output) | part <- parts]
+writeGrinObjectPartsWith backend steps lint settings moduleParts dumpPath gcProgram path
+  | not lint,
+    Lower.lowerPartitionable settings,
+    Just (parts, tables) <- Lower.lowerModulePartsTo (modulePartsLeastSize moduleParts) (obLowerTarget backend) settings gcProgram = Just $ do
+      results <- runConcurrently moduleParts [writePart (fmap (fmap Just) . part . output) | part <- parts]
       (tableImage, _, tableDump) <- writePart (fmap (fmap (const Nothing)) . tables [uses | (_, Just uses, _) <- results] . output)
       forM_ dumpPath $ \dump ->
         withFile dump WriteMode $ \handle ->
@@ -257,6 +275,7 @@ writeGrinObjectPartsWith backend steps lint settings threads dumpPath gcProgram 
         image <- either (ioError . userError . (path <>) . (": " <>) . show) pure (mergeImages debugSymbols ([partImage | (partImage, _, _) <- results] <> [tableImage]))
         bytes <- ObjectWriter.checked (obImage backend debugSymbols image)
         writeObjectBytes path bytes
+  | otherwise = Nothing
   where
     native = obNative backend
     debugSymbols = Lower.moduleDebugSymbols settings
@@ -282,22 +301,41 @@ writeGrinObjectPartsWith backend steps lint settings threads dumpPath gcProgram 
       next <- emitItem steps consumed backend object signatures item current
       storeState state next
 
--- | Run the actions on the given number of threads, each action on the
--- next free thread. The results keep the order of the actions. If an action
+-- | Run the actions on the threads of the parts, each action on the next
+-- free thread. The results keep the order of the actions. If an action
 -- fails, the first failure in the order of the actions goes to the caller,
--- after all the actions end.
-runConcurrently :: Int -> [IO value] -> IO [value]
-runConcurrently threads actions = do
+-- after all the actions end. An additional thread can still wait for its
+-- slot then. It ends when it gets the slot, because no action is left.
+--
+-- An asynchronous exception of the calling thread, for example from a
+-- cancelled build, is not a failure of the action that it interrupts. It
+-- goes to the caller at once, and the additional threads start no more
+-- actions.
+runConcurrently :: ModuleParts -> [IO value] -> IO [value]
+runConcurrently moduleParts actions = do
   results <- forM actions (const newEmptyMVar)
   queue <- newMVar (zip actions results)
-  let worker = do
+  let runNext keep = do
         next <- modifyMVar queue (\pending -> pure (drop 1 pending, take 1 pending))
-        case next of
-          [(action, result)] -> (try action >>= putMVar result) >> worker
-          _ -> pure ()
-  replicateM_ (max 1 (min threads (length actions))) (forkIO worker)
-  outcomes <- mapM takeMVar results
-  mapM (either (\err -> throwIO (err :: SomeException)) pure) outcomes
+        forM_ next $ \(action, result) -> try action >>= keep >>= putMVar result
+        pure (not (null next))
+      worker = runNext rethrowAsync >>= \more -> when more worker
+      helper = do
+        more <- newIORef False
+        modulePartsSlot moduleParts (runNext pure >>= writeIORef more)
+        readIORef more >>= \again -> when again helper
+  outcomes <-
+    ( do
+        replicateM_ (min (modulePartsThreads moduleParts) (length actions) - 1) (forkIO helper)
+        worker
+        mapM takeMVar results
+      )
+      `onException` modifyMVar_ queue (const (pure []))
+  mapM (either throwIO pure) outcomes
+  where
+    rethrowAsync outcome = case outcome of
+      Left err | Just (SomeAsyncException _) <- fromException err -> throwIO err
+      _ -> pure outcome
 
 -- | Store the object state of the next item. The state is evaluated first.
 -- A long compile of a module can find the reference in the shared heap of
