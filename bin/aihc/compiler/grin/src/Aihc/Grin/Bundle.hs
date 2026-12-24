@@ -21,16 +21,19 @@
 -- thunk that keeps the pointer is smaller, because the pointer replaces
 -- two or more fields. A loop over an array makes a thunk for each element
 -- and a thunk for each tail of the list, and each of them took the four
--- fields of the array. A thunk can stay alive for a long time, and the
--- pointer keeps all the fields of the node alive. Thus a function that a
--- thunk node names takes the pointer only when its parameters hold each
--- pointer field of the node. Then the thunk keeps no other value alive.
+-- fields of the array.
+--
+-- A thunk can stay alive for a long time. A frame that keeps the pointer
+-- for a later call can stay alive for the same time as the first call. The
+-- pointer keeps all the fields of the node alive. Thus a function takes the
+-- pointer only when its parameters hold each pointer field of the node.
+-- Then the pointer keeps no other value alive.
 --
 -- The pass changes only a function that no other unit can call, and that
 -- only direct calls and the stores of thunk nodes name.
 module Aihc.Grin.Bundle (bundleFetchedArguments) where
 
-import Aihc.Grin.Analysis (maximumProgramVarUnique)
+import Aihc.Grin.Analysis (keepsNoOtherField, maximumProgramVarUnique)
 import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Data.List qualified as List
@@ -142,17 +145,14 @@ bundleFetchedArguments program
               | ((tag, pointer), unsorted) <- Map.toList fieldsByNode,
                 let fields = List.sortOn fst unsorted,
                 binders <- maybe [] pure (Map.lookup (tag, pointer) bindersByNode),
-                acceptable name (Group tag binders fields)
+                acceptable (Group tag binders fields)
               ]
-    -- A group has two or more distinct fields. A group of a function that a
-    -- thunk node names holds each pointer field of the node.
-    acceptable name group =
+    -- A group has two or more distinct fields, and it holds each pointer
+    -- field of the node. See 'keepsNoOtherField'.
+    acceptable group =
       length (groupFields group) >= 2
         && distinct (map snd (groupFields group))
-        && (Set.notMember name thunkFunctions || holdsPointers group)
-    holdsPointers group =
-      let indices = Set.fromList (map snd (groupFields group))
-       in and [Set.member index indices | (index, binder) <- zip [0 ..] (groupBinders group), isPointerRuntimeRep (grinVarRuntimeRep binder)]
+        && keepsNoOtherField (groupBinders group) [groupBinders group !! index | (_, index) <- groupFields group]
     -- A site that gives the parameters of a group of its function gives the
     -- callee a group of the same node. The groups only grow, and a position
     -- takes at most one group, so the iteration stops.
@@ -168,7 +168,7 @@ bundleFetchedArguments program
           candidate = Group (groupTag group) (groupBinders group) fields
           existing = Map.findWithDefault [] callee current
           taken = Set.fromList [position | other <- existing, (position, _) <- groupFields other]
-       in if acceptable callee candidate && all ((`Set.notMember` taken) . fst) fields
+       in if acceptable candidate && all ((`Set.notMember` taken) . fst) fields
             then Map.insert callee (existing <> [candidate]) current
             else current
     -- Each site of a function must agree with each group of the function. A

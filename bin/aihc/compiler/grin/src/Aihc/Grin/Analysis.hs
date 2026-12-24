@@ -3,6 +3,7 @@ module Aihc.Grin.Analysis
   ( freeExprVars,
     freeNodeVars,
     freeValueVars,
+    keepsNoOtherField,
     maximumProgramVarUnique,
     minimumProgramVarUnique,
     programVarUniqueRange,
@@ -13,6 +14,25 @@ import Aihc.Grin.Syntax
 import Data.List qualified as List
 import Data.Set (Set)
 import Data.Set qualified as Set
+
+-- | Whether the pointer of a node keeps no value alive except the given
+-- fields. The first list has each field of the node, and the second list
+-- has the fields that the code needs.
+--
+-- A pass can give the code the pointer of a node in place of its fields.
+-- The pointer keeps each pointer field of the node alive. Thus the pass can
+-- do this only when the code needs each pointer field. If not, a value that
+-- no later code uses stays in memory. The other fields are in the node
+-- itself, so they keep nothing alive.
+keepsNoOtherField :: [GrinVar] -> [GrinVar] -> Bool
+keepsNoOtherField fields needed = all (`elem` needed) (filter (holdsPointer . grinVarRuntimeRep) fields)
+  where
+    -- A field with components can have a pointer in one of them.
+    holdsPointer runtimeRep =
+      case runtimeRep of
+        SumRep {} -> True
+        TupleRep {} -> True
+        _ -> isPointerRuntimeRep runtimeRep
 
 freeExprVars :: GrinExpr -> Set GrinVar
 freeExprVars expression =

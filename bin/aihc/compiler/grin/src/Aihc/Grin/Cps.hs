@@ -19,7 +19,7 @@ module Aihc.Grin.Cps
   )
 where
 
-import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, maximumProgramVarUnique)
+import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, keepsNoOtherField, maximumProgramVarUnique)
 import Aihc.Grin.Anf (normalizeGrinProgram)
 import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
@@ -620,12 +620,14 @@ reifyContinuation parent bound resultRep outerContinuation resultVars body = do
 --
 -- A value that a fetch read from a constructor or a closure is a field of
 -- an object that never changes. When the continuation captures two or
--- more such fields of one object, or the object itself too, it captures
--- the pointer instead and fetches the fields again at its start. A frame
+-- more such fields of one object, or the object itself too, it can capture
+-- the pointer instead and fetch the fields again at its start. A frame
 -- then holds one word in place of the fields, and the fields cost one
--- load each where they are used. A large closure keeps its captured values
--- in such an object (see "Aihc.Grin.Lower"), so each continuation of its
--- entry keeps one pointer in place of all of them.
+-- load each where they are used.
+--
+-- The pointer keeps each pointer field of the object alive. Thus a
+-- continuation that does not capture the object itself takes the pointer
+-- only when it captures each pointer field. See 'keepsNoOtherField'.
 rematerialize :: Set GrinVar -> Set GrinVar -> GrinExpr -> CpsM (GrinExpr, Set GrinVar)
 rematerialize bound kept body = do
   fetched <- cpsFetchedFields <$> get
@@ -639,7 +641,7 @@ rematerialize bound kept body = do
             Just (tag, pointer, fields) <- [Map.lookup var fetched],
             Set.member pointer bound
           ]
-      chosen = Map.filterWithKey (\(pointer, _, _) vars -> Set.member pointer free || length vars >= 2) byFetch
+      chosen = Map.filterWithKey (\(pointer, _, fields) vars -> Set.member pointer free || (length vars >= 2 && keepsNoOtherField fields vars)) byFetch
       dropped = Set.fromList (concat (Map.elems chosen))
       captures = (free `Set.difference` dropped) <> Set.fromList [pointer | (pointer, _, _) <- Map.keys chosen]
   rebuilt <-
