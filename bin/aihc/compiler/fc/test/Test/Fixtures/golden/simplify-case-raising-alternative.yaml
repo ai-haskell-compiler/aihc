@@ -1,0 +1,37 @@
+extensions:
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  module Test where
+
+  import GHC.Prim (Int#, State#, MutableByteArray#, raise#, readIntArray#, (+#), (*#), (<#), (==#))
+
+  data Int = I# Int#
+
+  data Failure = Failure
+
+  readInt :: MutableByteArray# s -> Int# -> Int# -> State# s -> (# State# s, Int #)
+  readInt bytes size index state = case index <# size of
+    1# -> case readIntArray# bytes index state of
+      (# state', element #) -> (# state', I# element #)
+    _ -> raise# Failure
+  {-# INLINE readInt #-}
+
+  -- The case of each element moves into the alternative that returns, so
+  -- no element gets an I# box.
+  search :: MutableByteArray# s -> Int# -> Int# -> State# s -> (# State# s, Int #)
+  search bytes size index state = case readInt bytes size index state of
+    (# state1, I# x #) -> case x <# 0# of
+      1# -> (# state1, I# index #)
+      _ -> case readInt bytes size (2# *# x) state1 of
+        (# state2, I# y #) -> case readInt bytes size ((2# *# x) +# 1#) state2 of
+          (# state3, I# z #) -> case y ==# z of
+            1# -> (# state3, I# x #)
+            _ -> search bytes size (index +# 1#) state3
+passes:
+- simplify
+status: pass
+reason: The code that uses a checked read moves into the only alternative of the read that raises no exception, so the read makes no box.
+expected: |-
+  TODO

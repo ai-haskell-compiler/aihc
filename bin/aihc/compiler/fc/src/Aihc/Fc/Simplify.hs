@@ -1051,10 +1051,10 @@ simplifyExpr env0 expr =
       -- chain of the right-hand side can move out of the let as it moves
       -- out of a scrutinee. See 'floatChain'. The body is then simplified
       -- once, where the chain knows its scrutinees.
-      if isStrictBinder (spEnv env) binder && isChain rhs
+      if isStrictBinder (spEnv env) binder && canFloat env rhs
         then do
           chain <- freshenExpr rhs
-          floatChain env chain continue
+          floatChain env (exprType (extendBinder (spEnv env) binder) body) chain continue
         else continue env rhs
     -- A loop evaluates a parameter that it never changes once, in front
     -- of the loop. See 'hoistLoopEvaluations'.
@@ -1110,10 +1110,10 @@ simplifyExpr env0 expr =
           inlineScrutinee (noOneShot env) (spTailCost env) name candidate args binder alternatives
       | otherwise -> do
           scrutinee' <- simplifyExpr (noOneShot env) {spTailCost = scrutineeTailCost env alternatives, spInScrutinee = True} scrutinee
-          if isChain scrutinee'
+          if canFloat env scrutinee'
             then do
               chain <- freshenExpr scrutinee'
-              floatChainWith True env chain (\env' tailExpr -> simplifyCase env' tailExpr binder alternatives)
+              floatChainWith True env (caseResultType (spEnv env) binder alternatives) chain (\env' tailExpr -> simplifyCase env' tailExpr binder alternatives)
             else simplifyCase env scrutinee' binder alternatives
     ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> simplifyExpr (noOneShot env) scrutinee
     ExCast body coercion -> do
@@ -1523,6 +1523,26 @@ isChain expr =
     ExCase _ _ (NE.toList -> [_]) -> True
     _ -> False
 
+-- | Whether 'floatChain' can move the first part of an expression.
+canFloat :: Simpl -> Expr -> Bool
+canFloat env expr = isChain expr || oneReturns env expr
+
+-- | Whether an expression is a case in which all the alternatives except
+-- one raise an exception.
+oneReturns :: Simpl -> Expr -> Bool
+oneReturns env expr =
+  case expr of
+    ExCase scrutinee binder (NE.toList -> alternatives@(_ : _ : _)) ->
+      case filter (not . raises env scrutinee binder alternatives) alternatives of
+        [_] -> True
+        _ -> False
+    _ -> False
+
+-- | Whether an alternative of a case raises an exception.
+raises :: Simpl -> Expr -> Maybe Binder -> [Alt] -> Alt -> Bool
+raises env scrutinee binder alternatives alternative =
+  diverges (spEnv (alternativeEnv env scrutinee binder alternatives alternative)) (spDiverging (spFixed env)) (altRhs alternative)
+
 -- | Move the chain of a simplified scrutinee out of its case:
 -- @case (let x = a in case s of K y -> b) of alts@ is
 -- @let x = a in case s of K y -> case b of alts@. A strict let in the
@@ -1538,34 +1558,54 @@ isChain expr =
 -- 'floatPrimitiveArgument' moves out ends up here, in the scrutinee of
 -- the case or in the strict let around the next read.
 --
+-- A case of more alternatives is also a part of the chain when all of
+-- them except one raise an exception. The code around the chain goes only
+-- into the alternative that returns, so it is not copied:
+-- @case (case i <# n of 1# -> I# (read a i); _ -> raise# x) of I# y -> b@
+-- is @case i <# n of 1# -> case read a i of y -> b; _ -> raise# x@. A
+-- checked read of an array and a checked shift have this form. The other
+-- alternatives get the type of the result, so the caller gives this type.
+-- Without the type, such a case stays in the tail.
+--
 -- The parts of the chain are simplified already and stay as they are.
 -- The caller gives the chain fresh binders, so that they capture no
 -- name of the alternatives.
-floatChain :: Simpl -> Expr -> (Simpl -> Expr -> SimplM Expr) -> SimplM Expr
+floatChain :: Simpl -> Maybe Type -> Expr -> (Simpl -> Expr -> SimplM Expr) -> SimplM Expr
 floatChain = floatChainWith False
 
 -- | 'floatChain' that can stop at a join point. The chain of a scrutinee
 -- keeps a let of a join point and the rest of the chain in the tail, so
 -- that a case of a case moves into the body of the join point and the
 -- calls of the join point stay in tail position. See 'pushSmall'.
-floatChainWith :: Bool -> Simpl -> Expr -> (Simpl -> Expr -> SimplM Expr) -> SimplM Expr
-floatChainWith keepJoins env expr continue =
+floatChainWith :: Bool -> Simpl -> Maybe Type -> Expr -> (Simpl -> Expr -> SimplM Expr) -> SimplM Expr
+floatChainWith keepJoins env resultType expr continue =
   case expr of
     ExLet bind inner
       | keepJoins,
         isJust (joinParameters bind inner) ->
           continue env expr
       | isStrictBinder (spEnv env) binder,
-        isChain (bindRhs bind) ->
-          floatChain env (bindRhs bind) $ \env' rhs ->
-            ExLet bind {bindRhs = rhs} <$> floatChainWith keepJoins (bindingEnv env' binder rhs) inner continue
+        canFloat env (bindRhs bind) ->
+          floatChain env resultType (bindRhs bind) $ \env' rhs ->
+            ExLet bind {bindRhs = rhs} <$> floatChainWith keepJoins (bindingEnv env' binder rhs) resultType inner continue
       | otherwise ->
-          floatChainWith keepJoins (bindingEnv env binder (bindRhs bind)) inner continue >>= mkLet env bind
+          floatChainWith keepJoins (bindingEnv env binder (bindRhs bind)) resultType inner continue >>= mkLet env bind
       where
         binder = bindBinder bind
     ExCase scrutinee binder (NE.toList -> [alternative]) -> do
-      rhs <- floatChainWith keepJoins (alternativeEnv env scrutinee binder [alternative] alternative) (altRhs alternative) continue
+      rhs <- floatChainWith keepJoins (alternativeEnv env scrutinee binder [alternative] alternative) resultType (altRhs alternative) continue
       pure (mkCase (spEnv env) scrutinee binder (alternative {altRhs = rhs} NE.:| []))
+    ExCase scrutinee binder alternatives
+      | Just ty <- resultType,
+        oneReturns env expr -> do
+          let moveInto alternative = do
+                let env' = alternativeEnv env scrutinee binder (NE.toList alternatives) alternative
+                rhs <-
+                  if raises env scrutinee binder (NE.toList alternatives) alternative
+                    then pure (bottomAt (spEnv env') (spDiverging (spFixed env)) (altRhs alternative) ty)
+                    else floatChainWith keepJoins env' resultType (altRhs alternative) continue
+                pure alternative {altRhs = rhs}
+          mkCase (spEnv env) scrutinee binder <$> traverse moveInto alternatives
     _ -> continue env expr
 
 -- | Get the expression type from the FC type environment.
@@ -1673,7 +1713,7 @@ simplifyCaseOf env scrutinee binder originalAlternatives =
                   -- moves out of the scrutinee with the rest of the
                   -- chain. See 'floatChainWith'.
                   | (_ : _, _) <- peelJoinLets scrutinee ->
-                      floatChain env scrutinee $ \env' tailExpr -> do
+                      floatChain env Nothing scrutinee $ \env' tailExpr -> do
                         alternatives' <- mapM (simplifyAlt (altContext env' tailExpr binder alternatives)) remaining
                         pure (mkCase (spEnv env') tailExpr binder alternatives')
                   | otherwise -> do
@@ -4473,32 +4513,10 @@ floatStrictArgument env headExpr args =
         all (\(strict, arg) -> either (const True) (\value -> isTrivial value || isValue env value) arg || not strict) before -> do
           chain <- freshenExpr argument
           let call env' tailExpr = rebuildApp env' headExpr (map snd before <> (Right tailExpr : map snd after))
-          case chain of
-            ExCase scrutinee binder alternatives
-              | not (isChain chain) ->
-                  forM (exprType (spEnv env) (rebuildSpine headExpr args)) $ \resultType -> do
-                    let moveInto alternative = do
-                          let env' = alternativeEnv env scrutinee binder (NE.toList alternatives) alternative
-                              rhs = altRhs alternative
-                          rhs' <-
-                            if raises env' rhs
-                              then pure (bottomAt (spEnv env') (spDiverging (spFixed env)) rhs resultType)
-                              else call env' rhs
-                          pure alternative {altRhs = rhs'}
-                    mkCase (spEnv env) scrutinee binder <$> traverse moveInto alternatives
-            _ -> Just <$> floatChain env chain call
+          Just <$> floatChain env (exprType (spEnv env) (rebuildSpine headExpr args)) chain call
     _ -> pure Nothing
   where
-    raises env' = diverges (spEnv env') (spDiverging (spFixed env))
-    canMove argument = isChain argument || oneReturns argument
-    -- Whether all the alternatives of a case except one raise an exception.
-    oneReturns argument =
-      case argument of
-        ExCase scrutinee binder (NE.toList -> alternatives@(_ : _ : _)) ->
-          case [() | alternative <- alternatives, not (raises (alternativeEnv env scrutinee binder alternatives alternative) (altRhs alternative))] of
-            [_] -> True
-            _ -> False
-        _ -> False
+    canMove argument = canFloat env argument
     -- Whether the call evaluates each argument. A type argument
     -- evaluates nothing.
     evaluatedArguments name headType = do
