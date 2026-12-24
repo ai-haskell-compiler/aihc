@@ -1253,9 +1253,9 @@ privateParameterPositions exported frames directEntries shapes called program =
     -- A collection can move the live values, so these operations give each
     -- live value a new name.
     renamedRoots vars bound = case bound of
-      GrinEnsureHeap _ roots -> zip vars roots
-      GrinSafepoint _ roots -> zip vars roots
-      GrinAllocate _ _ roots -> zip (drop 1 vars) roots
+      GrinEnsureHeap _ live -> zip vars live
+      GrinSafepoint _ live -> zip vars live
+      GrinAllocate _ _ live -> zip (drop 1 vars) live
       _ -> []
     -- Each value gets the position that it wants, if the function has that
     -- position and no earlier value has it. The other values take the free
