@@ -4,13 +4,13 @@ module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.ArtifactCache (locateTool, toolchainIdentity)
-import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
+import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildPlannedExecutable, buildWith, buildWithConfig)
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, openRemote, serveStream, signV4, streamRemote)
 import Aihc.Cli.Coverage (ModuleCoverage (coverageName), findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
-import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
+import Aihc.Cli.Install (InstallLocations (..), InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, newModuleCompileConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.TaskGraph (Task (..), TaskGraph, TaskId (..), TaskKind (..), addTasks, noTaskObserver, renderTaskTimeline, runTaskGraphWithSlots)
@@ -35,7 +35,7 @@ import Aihc.Hackage.Package (mkPackageName)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
 import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), PositionIndependence (..), backendArchiver, backendCompiler, executableLinkArguments, hostNativeTarget, nativeTargetStoreDirectory)
-import Aihc.PackagePlan (CoreProvider (..), PackagePlan (..), PlanOrigin (..), coreProviderSourcePath, coreProviders)
+import Aihc.PackagePlan (CoreProvider (..), PackagePlan (..), PlanOrigin (..), canonicalPackageName, coreProviderSourcePath, coreProviders)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
 import Aihc.PackagePlan.Source (moduleDepsDigest, parseInterfaceFile, parsedFileDeps)
 import Aihc.Parser.Syntax qualified as Syntax
@@ -56,7 +56,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Char (isSpace)
 import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
-import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix)
+import Data.List (find, isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Set qualified as Set
@@ -222,6 +222,7 @@ tests =
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
                        testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedStore),
                        testCase "checks a module again when the set of visible instances changes, but not for a new import below" (test_buildVisibleFacts coreStore),
+                       testCase "checks the interfaces of the store entry that the build uses" (test_buildOtherStoreEntry optimizedStore),
                        testGroup "fuzz" (fuzzCommandTests coreStore),
                        testGroup
                          "splices"
@@ -4197,16 +4198,92 @@ test_buildReusesAfterStorePackage getStore = do
     unitStampTimes root = do
       paths <- filter (".unit.cbor" `isSuffixOf`) <$> filesBelow root
       forM (sort paths) $ \path -> (,) path <$> getModificationTime path
-    filesBelow directory = do
-      names <- listDirectory directory
-      concat
-        <$> forM
-          names
-          ( \name -> do
-              let path = directory </> name
-              isDirectory <- doesDirectoryExist path
-              if isDirectory then filesBelow path else pure [path]
-          )
+
+-- | The store keeps the entry of a package when a build uses another entry
+-- of the same version, for example with another cabal flag. Before, the build
+-- used the objects of the first build with the second entry. An object can
+-- hold inlined code of the first entry, so the program printed @-7@.
+--
+-- The package @answer@ takes the part of a Hackage release, so it goes into
+-- the store. Its function @difference@ calls a private function, and the flag
+-- @swapped@ changes the order of the arguments of the private function. Thus
+-- the program prints @7@ with each value of the flag. The flag @unused@
+-- changes no code. Then the interfaces are equal, and the build keeps the
+-- object.
+test_buildOtherStoreEntry :: IO SeedStore -> Assertion
+test_buildOtherStoreEntry getStore =
+  withSandbox getStore "aihc-build-other-store-entry" $ \sandbox -> do
+    store <- sandboxStore sandbox "store"
+    let directoryOf name = sandboxRoot sandbox </> "workspace" </> name
+        targetDirectory = nativeTargetStoreDirectory buildHostTarget
+        buildRoot = sandboxRoot sandbox </> "build"
+        reporter = quietProgress SystemIO.stdout
+        answer = mkPackageName "answer"
+        write path contents = do
+          createDirectoryIfMissing True (takeDirectory path)
+          writeFile path (unlines contents)
+        header name = ["cabal-version: 3.0", "name: " <> name, "version: 1.0.0", "build-type: Simple"]
+        flag name = ["flag " <> name, "  default: False", "  manual: True"]
+        library modules dependencies = ["library", "  exposed-modules: " <> modules, "  build-depends: base" <> dependencies, "  default-language: Haskell2010"]
+        answerModule helper =
+          [ "module Answer (difference) where",
+            "{-# INLINE difference #-}",
+            "difference :: Int -> Int -> Int",
+            "difference x y = " <> helper,
+            "{-# NOINLINE helper #-}",
+            "helper :: Int -> Int -> Int",
+            helper <> " = x - y"
+          ]
+        intoStore plan
+          | planName plan == answer = plan {planOrigin = PlanHackage}
+          | otherwise = plan
+        run constraints = do
+          let options =
+                (InstallOptions (directoryOf "asker") (Just store) (Just buildRoot) False False False False False False False False O1 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions)
+                  { installPlanOptions = defaultPlanOptions {planConstraints = constraints, planUseLock = False, planLocalPackages = Map.singleton answer (directoryOf "answer")}
+                  }
+          planned <- planInstall reporter options
+          let plan = planned {planDependencyPlans = map intoStore (planDependencyPlans planned)}
+              plansBelow found = found : concatMap plansBelow (planDependencyPlans found)
+              lookupPlan name = maybe (assertFailure ("no plan of " <> show name)) pure (find ((== canonicalPackageName name) . planName) (plansBelow plan))
+              locations = InstallLocations (store </> targetDirectory) (buildRoot </> targetDirectory) False False
+          config <- newModuleCompileConfig buildHostTarget (store </> targetDirectory) False O1
+          executable <- buildPlannedExecutable config {compileProgress = reporter} locations lookupPlan plan "asker"
+          (status, output, errors) <- readProcessWithExitCode executable [] ""
+          assertEqual ("exit status, stderr: " <> errors) ExitSuccess status
+          entries <- filter ("answer-1.0.0-" `isPrefixOf`) <$> listDirectory (store </> targetDirectory)
+          objects <- filter ("Ask.o" `isSuffixOf`) <$> filesBelow buildRoot
+          assertBool "the build makes the object of Ask" (not (null objects))
+          times <- mapM getModificationTime objects
+          pure (output, length entries, times)
+    write (directoryOf "answer" </> "answer.cabal") (header "answer" <> flag "swapped" <> flag "unused" <> library "Answer" "" <> ["  if flag(swapped)", "    hs-source-dirs: swapped", "  else", "    hs-source-dirs: plain"])
+    write (directoryOf "answer" </> "plain" </> "Answer.hs") (answerModule "helper x y")
+    write (directoryOf "answer" </> "swapped" </> "Answer.hs") (answerModule "helper y x")
+    write (directoryOf "asker" </> "asker.cabal") (header "asker" <> library "Ask" ", answer" <> ["  hs-source-dirs: src", "executable asker", "  main-is: Main.hs", "  build-depends: base, asker", "  default-language: Haskell2010"])
+    write (directoryOf "asker" </> "src" </> "Ask.hs") ["module Ask (ask) where", "import Answer (difference)", "ask :: Int -> Int", "ask x = difference x 3"]
+    write (directoryOf "asker" </> "Main.hs") ["module Main (main) where", "import Ask (ask)", "main :: IO ()", "main = print (ask 10)"]
+    (firstOutput, firstEntries, firstTimes) <- run []
+    assertEqual "output with the first entry" ("7\n", 1) (firstOutput, firstEntries)
+    (equalOutput, equalEntries, equalTimes) <- run ["answer +unused"]
+    assertEqual "output with an entry that has equal interfaces" ("7\n", 2) (equalOutput, equalEntries)
+    assertEqual "the build keeps the object when the interfaces are equal" firstTimes equalTimes
+    (otherOutput, otherEntries, _) <- run ["answer +swapped"]
+    assertEqual "output with an entry that has other interfaces" ("7\n", 3) (otherOutput, otherEntries)
+    (againOutput, againEntries, _) <- run []
+    assertEqual "output with the first entry again" ("7\n", 3) (againOutput, againEntries)
+
+-- | The files below a directory.
+filesBelow :: FilePath -> IO [FilePath]
+filesBelow directory = do
+  names <- listDirectory directory
+  concat
+    <$> forM
+      names
+      ( \name -> do
+          let path = directory </> name
+          isDirectory <- doesDirectoryExist path
+          if isDirectory then filesBelow path else pure [path]
+      )
 
 -- A package with @cxx-sources@ compiles them as C++ with its
 -- @cxx-options@, records in its manifest that its objects need the C++

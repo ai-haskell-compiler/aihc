@@ -125,7 +125,9 @@ import Aihc.Cli.BuildStamp
     StampBase (..),
     StampRoots,
     UnitStamp (..),
+    UsedPackages,
     bytesDigest,
+    fileOfUsedPackage,
     filesMatchStamps,
     knownFileDigest,
     newFileDigests,
@@ -136,6 +138,8 @@ import Aihc.Cli.BuildStamp
     stampExternalFiles,
     stampFiles,
     stampedPath,
+    storeEntryName,
+    usedPackages,
     writeRecord,
     writeStamp,
   )
@@ -1117,6 +1121,9 @@ data PackageTaskContext = PackageTaskContext
     taskCapiStubOptions :: !CapiStubOptions,
     -- | The roots of the paths in the stamps of the package.
     taskStampRoots :: !StampRoots,
+    -- | The packages below the package, for the check of the optimizer
+    -- interfaces that a stamp names.
+    taskUsedPackages :: !UsedPackages,
     -- | The shared build cache of a local package. A store package has
     -- none: the store already shares it.
     taskBuildCache :: !(Maybe BuildCache),
@@ -1805,6 +1812,7 @@ newSessionCompiler reporter options adjust plan language = do
       ]
   digests <- newFileDigests Nothing
   stampRoots <- newStampRoots outputRoot (takeDirectory outputRoot) [] (locationStoreRoot locations) (pure Nothing) (planSourcePath plan) digests
+  used <- usedPackages stampRoots (map snd (providerPackageRoots provider))
   phaseTimings <- newIORef mempty
   spliceLock <- newMVar ()
   finishedStaged <- newIORef Map.empty
@@ -1828,6 +1836,7 @@ newSessionCompiler reporter options adjust plan language = do
               taskModuleProvider = provider,
               taskCapiStubOptions = noCapiStubOptions,
               taskStampRoots = stampRoots,
+              taskUsedPackages = used,
               taskBuildCache = Nothing,
               taskModuleParts = largeModuleParts 1 id,
               taskBackendPhaseTimings = phaseTimings,
@@ -3941,10 +3950,12 @@ partitionParsedModules graph shared build dependencies parsed = do
       (readMVar (sharedStagingRoot shared))
       (moduleBuildPackageRoot build)
       (if temporary then sharedStagedDigests shared else sharedFileDigests shared)
+  used <- usedPackages stampRoots (map snd (providerPackageRoots provider))
   let runtimeMap = Map.fromList [(sourceUnitId (runtimeUnit runtime), runtime) | runtime <- runtimes]
       context =
         PackageTaskContext
           { taskModuleCompileConfig = config,
+            taskUsedPackages = used,
             taskFrontendOptionsKey = T.pack (frontendOptionsKey config),
             taskBackendOptionsKey = T.pack (backendOptionsKey config),
             taskStorePath = moduleBuildOutputRoot build,
@@ -4265,7 +4276,7 @@ storePackageIdentityFrom config dependencyIdentities inputs = do
                     <> sortOn id dependencyIdentities
               )
           )
-  let packageDirectory = T.unpack unitIdentity <> "-" <> take 16 fingerprint
+  let packageDirectory = T.unpack (storeEntryName unitIdentity (T.pack fingerprint))
   -- The name of the store entry has 16 digits of the fingerprint. The key
   -- of the remote build cache has all of them, because many machines can
   -- write to one remote store.
@@ -6952,17 +6963,26 @@ recordsReach context = taskWarnings context && compileModuleInterfaces (taskModu
 -- still the ones that the stamp names, or when each changed interface
 -- gives the unit the same parts as before. In the second case, the result
 -- names the new interfaces, and it replaces the stamp file.
+--
+-- An interface that the stamp names must also belong to a package that this
+-- build uses. The inputs of a unit name a package only by its name and its
+-- version. Thus they do not change when the build uses another store entry of
+-- that version, and the interfaces of the old entry stay in the store. When
+-- the interface in the new entry has the same bytes, the unit stays, and its
+-- stamp names the new entry.
 withCurrentInterfaces :: PackageTaskContext -> SourceUnit -> UnitStamp -> [FileStamp] -> IO (Maybe UnitStamp)
-withCurrentInterfaces context unit stamp files = do
-  matches <- forM files $ \file -> (file,) <$> filesMatchStamps roots [file]
-  let changed = [file | (file, False) <- matches]
-  if null changed
-    then pure (Just stamp)
-    else
-      if recordsReach context && not (compileOutputsHaveLocations config)
-        then readStamp (taskStorePath context </> unitReachPath unit) >>= maybe (pure Nothing) (renew matches changed)
-        else pure Nothing
+withCurrentInterfaces context unit stamp recordedFiles =
+  case mapM (fileOfUsedPackage roots (taskUsedPackages context)) recordedFiles of
+    Nothing -> pure Nothing
+    Just files -> do
+      matches <- forM files $ \file -> (file,) <$> filesMatchStamps roots [file]
+      compareInterfaces files matches [file | (file, False) <- matches]
   where
+    compareInterfaces files matches changed
+      | null changed = if files == recordedFiles then pure (Just stamp) else Just <$> renewStamp files
+      | recordsReach context && not (compileOutputsHaveLocations config) =
+          readStamp (taskStorePath context </> unitReachPath unit) >>= maybe (pure Nothing) (renew matches changed)
+      | otherwise = pure Nothing
     config = taskModuleCompileConfig context
     roots = taskStampRoots context
     renew matches changed reach = do
