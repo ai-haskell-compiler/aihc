@@ -12,12 +12,13 @@ module Whole.Strict
     demand,
     valueParameters,
     isUnlifted,
+    isDictionary,
   )
 where
 
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
-import Aihc.Fc.Views (collectSpine)
+import Aihc.Fc.Views (castedSpine)
 import Data.Foldable (toList)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -65,8 +66,8 @@ demand known = go
         ExVar name -> call name []
         ExLit {} -> nothing
         ExCoercion {} -> nothing
-        ExApp {} -> spine (collectSpine expr)
-        ExTyApp {} -> spine (collectSpine expr)
+        ExApp {} -> spine (castedSpine expr)
+        ExTyApp {} -> spine (castedSpine expr)
         ExLam {} -> nothing
         ExTyLam _ body -> go body
         ExLet (Bind binder rhs) body ->
@@ -106,7 +107,10 @@ demand known = go
                 else foldr both nothing [go argument | (True, argument) <- zip (signatureStrict signature) arguments]
           | otherwise -> nothing
         Nothing
-          | nameSort name == SortDataConstructor -> nothing
+          -- The methods of a dictionary are functions.
+          | isDictionary name -> nothing
+          -- The Lean code evaluates each field when it makes the value.
+          | nameSort name == SortDataConstructor -> foldr (both . go) nothing arguments
           | otherwise -> Forces (Set.singleton name)
 
 -- | The parameters of the leading lambdas, and the body below them.
@@ -115,6 +119,7 @@ valueParameters expr =
   case expr of
     ExLam binder body -> let (rest, inner) = valueParameters body in (binder : rest, inner)
     ExTyLam _ body -> valueParameters body
+    ExCast body@(ExLam {}) _ -> valueParameters body
     _ -> ([], expr)
 
 -- | The signatures of all values. The first approximation is that no function
@@ -142,3 +147,6 @@ isUnlifted ty =
     TyCon name -> "#" `T.isSuffixOf` nameText name
     TyApp function _ -> isUnlifted function
     _ -> False
+
+isDictionary :: Name -> Bool
+isDictionary name = "$Dict$" `T.isPrefixOf` nameText name || "$ax$Dict$" `T.isPrefixOf` nameText name

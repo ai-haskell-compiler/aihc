@@ -16,6 +16,7 @@ executable aihc-fc-lean
     Whole.Emit
     Whole.Lift
     Whole.Reduce
+    Whole.Specialize
     Whole.Strict
     Whole.Term
 

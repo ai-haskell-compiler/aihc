@@ -396,12 +396,13 @@ has only 13 forms of expressions, and no classes, guards, or records.
 | Measure | Number |
 | --- | --- |
 | Values that the simplifier reaches | 1204 |
-| Values after the reductions | 497 |
-| Values of AIHC / `base` / `containers` / `text` / `array` / `bytestring` | 151 / 174 / 123 / 28 / 18 / 3 |
-| Types after the reductions | 102 |
+| Values after the reductions | 480 |
+| Values of AIHC / `base` / `containers` / `text` / `array` / `bytestring` | 146 / 170 / 115 / 28 / 18 / 3 |
+| Types after the reductions | 101 |
 | Primitive operations after the reductions | 62 |
-| Lines of Lean | 10831 |
-| Time of the translation / of the check by Lean | 0.5 / 10 seconds |
+| Lines of Lean | 10568 |
+| Recursive functions that Lean can unfold in a proof | 107 of 107 |
+| Time of the translation / of the check by Lean | 0.7 / 10 seconds |
 | Lines by hand in `runtime/Primop.lean` and `runtime/External` | 277 |
 
 Lean accepts the output without a manual change. All 332 inputs give the same
@@ -419,6 +420,7 @@ the byte arrays of `text` are thus the real code. The functions by hand are
   without a limit, so this version is nearer to Haskell.
 - The translator first makes the program smaller. It selects the methods of known
   instances, and it removes error messages. These reductions are trusted.
+- The translator makes copies of library functions for recursive calls in arguments.
 
 ### Arrays
 
@@ -445,25 +447,43 @@ does not fit. A program that uses such arrays needs a different model.
 ### Recursive functions
 
 A proof needs a theorem that unfolds a recursive function. Lean can make this
-theorem if `partial_fixpoint` accepts the function. It accepts 81 of the 103
-recursive functions. These include all functions of `Map` and `Set` that the
-simplifier uses.
+theorem if `partial_fixpoint` accepts the function. Lean must then see that each
+recursive call keeps the order of partial results. At first, it accepted only 81
+of the 103 recursive functions, and `simplifyExpr` was not one of them. There
+were three causes. The translator now removes each one:
 
-The other 22 are `partial`, and a proof cannot use them. `simplifyExpr` is one of
-them. The causes are:
+| Cause | Example | Change in the translator |
+| --- | --- | --- |
+| The recursive call is in a function argument | `foldr (\alternative ...)` in `doesNotReturn` | A copy of `foldr` contains the argument |
+| The recursive call is in a dictionary | `Eq [GrinRep]` in `Eq GrinRep` | A copy of the list `==` contains the dictionary |
+| The recursive call is in an action of `ST` | `Text.pack`, and the search of `Data.Graph` | The function takes the state as a parameter |
 
-- The recursive call is in the function argument of `foldr` or `traverse`,
-  or of a similar function.
-- The recursive call is in a dictionary, such as `Eq [GrinRep]`.
-- The recursive call is in an action of `ST`. `Text.pack` and the
-  depth-first search of `Data.Graph` have this form.
+Lean now accepts all 107 recursive functions. No function is `partial`.
 
-A specialization pass can remove the first two causes. It makes a copy of `foldr`
-or `==` for the known argument. The recursive call is then direct.
+`Whole/Specialize.hs` makes the copies. It uses these rules:
+
+- It changes a call only if an argument contains a recursive call of the caller. Other
+  calls continue to use the library function.
+- A small function that is not recursive needs no copy. Its body replaces the call.
+- The free variables of the argument are parameters of the copy.
+- Two calls with equal arguments use one copy.
+
+The program needs only 8 copies. These are `foldr` (3 times), the loop of `foldl'`
+(2 times), `map`, and the list `==` (2 times). The name gives the caller and the
+function, for example `simplifyExpr.map`.
+
+The pass is trusted. But Lean can prove that a copy is correct. In
+`proofs/Grin/FromCore.lean`, `simplifyExpr_map` shows that `simplifyExpr.map` is
+equal to the library `map` with the known function. This proof has two lines, and
+a theorem about `map` then also applies to the copy.
+
+A copy of `foldr` can give a value where the library function gives `none`. The
+library function evaluates the result for the other elements first. The
+copy evaluates it only when the known function uses it, as Haskell does.
 
 ### The tests
 
-We put six defects into the generated library and simplifier code:
+We put ten defects into the generated library and simplifier code:
 
 | Defect | Test |
 | --- | --- |
@@ -471,12 +491,17 @@ We put six defects into the generated library and simplifier code:
 | A thunk counts as a value | 6 cases fail |
 | `accumArray` ignores the updates | 5 cases fail |
 | `listArray` reverses the elements | 5 cases fail |
+| The copy of `map` in `simplifyExpr` stops after the first element | 50 cases fail |
+| The copy of `foldr` in `doesNotReturn` gives `True` for `False` | 11 cases fail |
+| The copy of the `foldl'` loop in `fieldTails` gives no result | 11 cases fail |
+| The copy of `foldr` in `freeExprVars` stops after the first element | **all cases pass** |
 | `xor#` is `or#` | **all cases pass** |
 | `Set.delete` does not remove the element | **all cases pass** |
 
 The simplifier calls `Set.delete` in one rule only, and no input shows its result.
 The program uses `xor#` only to write `False` to an array of bits, and
-`Data.Graph` never does this. Thus the tests do not replace a proof of the library operations.
+`Data.Graph` never does this. No input shows the free variables that
+`freeExprVars` finds in a second alternative. Thus the tests do not replace a proof of the library operations.
 
 ### Conclusion
 
@@ -558,11 +583,10 @@ also have another form that stays outside.
 
 **The translation of the whole program.** Before the proofs move to the new code:
 
-1. Add the specialization pass, so that Lean can unfold `simplifyExpr`.
-2. Prove the operations of `Map` and `Set` one time, for all passes.
-3. Move the lemmas about the generated functions to the new code. The machine and
+1. Prove the operations of `Map` and `Set` one time, for all passes.
+2. Move the lemmas about the generated functions to the new code. The machine and
    the theorems about programs do not change.
-4. Remove the first translator and `runtime/Hs.lean`.
+3. Remove the first translator and `runtime/Hs.lean`.
 
 **Estimate.** The second milestone made the proofs about 2000 lines longer, and
 it changed most files. The next milestone has a similar size, because it also

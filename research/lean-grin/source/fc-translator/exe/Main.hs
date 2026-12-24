@@ -6,7 +6,6 @@
 --
 -- * @root@: Translate this value, and all values that it uses.
 -- * @external@: Do not translate this value. @runtime/External@ has it.
--- * @partial@: Lean cannot unfold this recursive function in a proof.
 module Main (main) where
 
 import Aihc.Fc.Binary (readProgramFile)
@@ -27,7 +26,8 @@ import System.FilePath (takeDirectory, (<.>), (</>))
 import System.IO (stderr)
 import Whole.Emit (LeanModule (..), emitProgram)
 import Whole.Lift (liftProgram)
-import Whole.Reduce (reach, reduceProgram)
+import Whole.Reduce (reach, reduceProgram, typeEnvironment)
+import Whole.Specialize (noCopies, specializeProgram)
 import Whole.Term
 
 main :: IO ()
@@ -39,21 +39,33 @@ main = do
       program <- either (die . T.unpack) pure loaded
       settings <- T.lines <$> TIO.readFile settingsFile
       let setting keyword = [T.strip rest | Just rest <- map (T.stripPrefix (keyword <> " ")) settings]
-          partials = Set.fromList (setting "partial")
       roots <- mapM (find' program) (setting "root")
       external <- Set.fromList <$> mapM (find' program) (setting "external")
       package <- maybe (die "The program has no package aihc-prim.") pure (primPackage program)
       let final = flip evalState 1 $ do
             unique <- uniqueProgram (reach external roots program)
             lifted <- liftProgram unique
-            reduceProgram package external roots lifted
+            reduced <- reduceProgram package external roots lifted
+            specializeAll package external roots reduced
       report "The roots reach" (reach external roots program)
       report "After the reductions" final
       createDirectoryIfMissing True output
       TIO.writeFile (output </> "program.fc.txt") (renderProgram final)
       let externalTypes = Map.fromList [(valName declaration, valType declaration) | DeclVal declaration <- programDecls program, valName declaration `Set.member` external]
-      mapM_ (writeModule output) (emitProgram partials package externalTypes final)
+      mapM_ (writeModule output) (emitProgram package externalTypes final)
     _ -> die "Usage: aihc-fc-lean CORE OUTPUT SETTINGS"
+
+-- | Make the copies for the recursive calls in arguments, and reduce them. A
+-- reduction can show a new argument with a recursive call.
+specializeAll :: PackageId -> Set.Set Name -> [Name] -> Program -> Fresh Program
+specializeAll package external roots = go (0 :: Int) noCopies
+  where
+    go steps copies program = do
+      (copies', copied) <- specializeProgram (typeEnvironment package program) external copies program
+      if steps == limit || copied == program
+        then pure program
+        else reduceProgram package external roots copied >>= go (steps + 1) copies'
+    limit = 8
 
 writeModule :: FilePath -> LeanModule -> IO ()
 writeModule output one = do

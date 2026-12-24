@@ -504,6 +504,7 @@ parametersOf expr
       case current of
         ExLam binder body -> let (rest, inner) = prefix body in (ValueParameter binder : rest, inner)
         ExTyLam binder body -> let (rest, inner) = prefix body in ([TypeParameter binder | not (isErasedKind (binderType binder))] <> rest, inner)
+        ExCast body@(ExLam {}) _ -> prefix body
         _ -> ([], current)
     takePrefix :: Int -> Expr -> ([Parameter], Expr)
     takePrefix count current
@@ -514,6 +515,7 @@ parametersOf expr
             ExTyLam binder body
               | isErasedKind (binderType binder) -> takePrefix count body
               | otherwise -> let (rest, inner) = takePrefix (count - 1) body in (TypeParameter binder : rest, inner)
+            ExCast body _ -> takePrefix count body
             _ -> ([], current)
 
 bindParameters :: Env -> [Parameter] -> ([Text], Env)
@@ -641,9 +643,8 @@ leanLiteral env literal =
 
 -- * Declarations
 
--- | The first argument has the recursive functions that Lean cannot unfold.
-emitProgram :: Set Text -> PackageId -> Map Name Type -> Program -> [LeanModule]
-emitProgram partials package external program =
+emitProgram :: PackageId -> Map Name Type -> Program -> [LeanModule]
+emitProgram package external program =
   [ LeanModule
       { moduleName = "Fc." <> name,
         moduleImports = "Primop.Recursion" : ["External.Foreign" | any (callsC . valBody) [declaration | declaration <- values', nameModule (valName declaration) == name]] <> importsOf name,
@@ -696,10 +697,7 @@ emitProgram partials package external program =
                   ]
               env' = env {envFunctions = functions <> envFunctions env}
               recursion = env' {envRecursive = Map.keysSet functions}
-              isPartial = any ((`Set.member` partials) . T.filter (`notElem` ("«»" :: String)) . globalName . valName) declarations
-              docs
-                | isPartial = map (valueDoc recursion "partial def ") declarations
-                | otherwise = map ((<> ["partial_fixpoint"]) . valueDoc recursion "def ") declarations
+              docs = map ((<> ["partial_fixpoint"]) . valueDoc recursion "def ") declarations
               whole =
                 case docs of
                   [doc] -> doc
@@ -730,6 +728,7 @@ emitProgram partials package external program =
               | isErasedKind (binderType binder) -> resultType env parameters body
               | TypeParameter own <- parameter -> resultType env rest (substType (binderName binder) (TyVar (binderName own)) body)
             (_, Just (_, _, _, result)) -> resultType env rest result
+            _ | body : _ <- mapMaybe (\axiom -> snd <$> matchRepresentationalAxiom (envTypes env) axiom ty) (Map.elems (teAxioms (envTypes env))) -> resultType env parameters body
             _ -> ty
     constructorsOf declaration =
       [ ( conName con,

@@ -16,18 +16,3 @@ external GHC.Arr.listArray
 external GHC.Arr.accumArray
 root GHC.Arr.safeRangeSize
 root GHC.Arr.safeIndex
-
-# Lean cannot see the order of partial results for these recursive functions.
-# The recursive call is in a dictionary, in the argument of another recursive
-# function, or in an action of `ST`.
-partial Data.Text.Internal.pack.outer.inner
-partial Data.Graph.stronglyConnCompR.dec
-partial Data.Graph.dfs.go
-partial Data.Tree.$fFoldablePostOrder$cfoldl'.go
-partial Aihc.Grin.Syntax.$fEqGrinRep
-partial Aihc.Grin.Syntax.$fEqGrinAlt
-partial Aihc.Grin.Analysis.freeExprVars
-partial Aihc.Grin.Simplify.doesNotReturn
-partial Aihc.Grin.Simplify.fieldTails.go
-partial Aihc.Grin.Simplify.inlineCall
-partial Aihc.Grin.Simplify.simplifyStoreRec.allocate

@@ -9,12 +9,15 @@
 -- * A small function replaces its call when the function does not always
 --   evaluate an argument. The Lean code thus does not evaluate the argument
 --   too early.
+-- * A function that only calls another function replaces its call.
 -- * A local definition with one use, which the program does not always
 --   evaluate, moves to its use.
+-- * A local action of @ST@ with one use moves to its use. A bind of two actions
+--   is then two calls with a state.
 -- * A dictionary has no field for a method that nothing selects.
 -- * A definition that gives a function without all its arguments takes them as
 --   parameters.
-module Whole.Reduce (reduceProgram, reach, typeEnvironment, raise) where
+module Whole.Reduce (reduceProgram, reach, typeEnvironment, raise, isAtom, isValue, isDictionaryReference, occurrences) where
 
 import Aihc.Fc.Imports (axiomReferences, declReferences, typeReferences)
 import Aihc.Fc.Name
@@ -29,6 +32,7 @@ import Data.List qualified as List
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -41,7 +45,7 @@ reduceProgram package external roots = go (0 :: Int)
   where
     go rounds program = do
       let known = facts package external program
-      next <- mapValues (\declaration -> reduceValue known declaration >>= etaExpand known (valType declaration)) (reach external roots program)
+      next <- mapValues (\declaration -> reduceValue known declaration >>= etaExpand known (valName declaration `Set.member` recursive known) (valType declaration)) (reach external roots program)
       let result = reach external roots (dropFields next)
       if rounds == limit || size result == size program then pure result else go (rounds + 1) result
     limit = 12
@@ -81,18 +85,27 @@ reduceValue :: Facts -> ValDecl -> Fresh Expr
 reduceValue known declaration = reduce known (types known) (valBody declaration)
 
 -- | Add the parameters that the type has and the definition does not have.
-etaExpand :: Facts -> Type -> Expr -> Fresh Expr
-etaExpand known = go
+--
+-- An action of @ST@ is a function of the state. A recursive function that gives
+-- an action also takes the state as a parameter. Without this parameter, the
+-- recursive call is in a function, and Lean does not accept the definition.
+etaExpand :: Facts -> Bool -> Type -> Expr -> Fresh Expr
+etaExpand known isRecursive = go
   where
     go ty expr =
       case (ty, expr) of
         (TyForAll binder rest, ExTyLam own body) -> ExTyLam own <$> go (substType (binderName binder) (TyVar (binderName own)) rest) body
         (TyFun _ _ _ rest, ExLam binder body) -> ExLam binder <$> go rest body
         (TyFun _ _ argument rest, _)
-          | waits expr -> do
+          | isRecursive || waits expr -> do
               name <- freshName (Name "x" SortValue (OriginLocal (Unique 0)))
               ExLam (Binder name argument) <$> go rest (ExApp (withoutCasts expr) (ExVar name))
-        _ -> pure expr
+        (_, ExCast (ExLam {}) _) -> pure expr
+        _
+          | isRecursive, Just (coercion, state) <- actionType (types known) ty -> do
+              name <- freshName (Name "state" SortValue (OriginLocal (Unique 0)))
+              pure (ExCast (ExLam (Binder name state) (ExApp (ExCast expr coercion) (ExVar name))) (CoSym coercion))
+          | otherwise -> pure expr
     withoutCasts expr = case expr of
       ExCast body _ -> withoutCasts body
       _ -> expr
@@ -104,6 +117,17 @@ etaExpand known = go
               let given = [argument | Right argument <- arguments]
                in length given < signatureArity signature && all isValue given
         _ -> False
+
+-- | The coercion from an action of the @ST@ monad to its function, and the type
+-- of the state.
+actionType :: TypeEnv -> Type -> Maybe (Coercion, Type)
+actionType env ty =
+  listToMaybe
+    [ (CoAxiom (axiomName axiom) arguments, state)
+    | axiom <- Map.elems (teAxioms env),
+      Just (arguments, TyFun _ _ state@(TyApp (TyCon token) _) _) <- [matchRepresentationalAxiom env axiom ty],
+      nameText token == "State#"
+    ]
 
 reduce :: Facts -> TypeEnv -> Expr -> Fresh Expr
 reduce known = go
@@ -124,7 +148,7 @@ reduce known = go
           if count == 0
             then go env body
             else
-              if isAtom rhs' || (count == 1 && (isScrutinee named body || not (isValue rhs') && not (underLambda named body) && not (forces named body)))
+              if isAtom rhs' || (count == 1 && (isScrutinee named body || (givesAction env (binderType binder) && isCalled named body && (isValue rhs' || not (underLambda named body))) || not (isValue rhs') && not (underLambda named body) && not (forces named body)))
                 then substitute noSubstitution {valuesOf = Map.singleton named rhs'} body >>= go env
                 else ExLet (Bind binder rhs') <$> go (extendBinder env binder) body
         ExRec binds body -> do
@@ -155,6 +179,11 @@ reduce known = go
         ExForeignCall call types' arguments
           | nameText (foreignCallName call) == "raise#", Just ty <- exprType env expr -> pure (raise (raiseName known) ty)
           | otherwise -> ExForeignCall call types' <$> mapM (go env) arguments
+    -- An action, or a function that gives an action.
+    givesAction env ty =
+      case viewFun env ty of
+        Just (_, _, _, result) -> givesAction env result
+        Nothing -> isJust (actionType env ty)
     -- An expression that the program evaluates at one place can move there.
     forces name body =
       case demand (demands known) body of
@@ -177,6 +206,15 @@ reduce known = go
         ExLam {} | not (null arguments) -> beta env function arguments
         ExTyLam {} | not (null arguments) -> beta env function arguments
         ExLet bind body | not (null arguments) -> ExLet bind <$> spine (extendBinder env (bindBinder bind)) body arguments
+        ExCase scrutinee binder alternatives
+          | not (null arguments),
+            all (either (const True) isAtom) arguments ->
+              branches env scrutinee binder (fmap (\alt -> alt {altRhs = applyArgs (altRhs alt) arguments}) alternatives)
+        ExCast (ExLet bind body) coercion | not (null arguments) -> ExLet bind <$> spine (extendBinder env (bindBinder bind)) (cancel body coercion) arguments
+        ExCast (ExCase scrutinee binder alternatives) coercion
+          | not (null arguments),
+            all (either (const True) isAtom) arguments ->
+              branches env scrutinee binder (fmap (\alt -> alt {altRhs = applyArgs (cancel (altRhs alt) coercion) arguments}) alternatives)
         ExVar name
           | Just signature <- Map.lookup name (demands known),
             signatureDiverges signature,
@@ -208,11 +246,16 @@ reduce known = go
             ExTyLam {} -> beta env function' arguments
             _ -> spine env function' arguments
     copies name body arguments =
-      saturated && (isSelection || isDefault || (size <= 6 && not (isCase inner)) || (size <= 60 && early))
+      saturated && (isSelection || isDefault || isCall inner || (size <= 6 && not (isCase inner)) || (size <= 60 && early))
       where
         (parameters, inner) = valueParameters body
         saturated = prefixLength body > 0 && prefixLength body <= length arguments
         size = sizeOf inner
+        -- The function only calls another function.
+        isCall body' =
+          case collectSpine body' of
+            (ExVar callee, given@(_ : _)) -> nameSort callee /= SortDataConstructor && all (either (const True) isAtom) given
+            _ -> False
         -- The default method of a class, for a known instance.
         isDefault = "$dm" `T.isPrefixOf` nameText name && any isKnown valueArguments
         valueArguments = [argument | Right argument <- arguments]
@@ -281,23 +324,33 @@ unwrap function arguments =
 
 -- | The constructor and the fields of a known dictionary or a known constant.
 knownConstructor :: Facts -> Expr -> Maybe (Fresh (Name, [Expr]))
-knownConstructor known expr =
-  case collectSpine expr of
-    (ExVar name, arguments)
-      | nameSort name == SortDataConstructor -> Just (pure (name, [argument | Right argument <- arguments]))
-      | Just body <- Map.lookup name (bodies known),
-        prefixLength body == length arguments,
-        (ExVar con, _) <- collectSpine (snd (valueParameters body)),
-        nameSort con == SortDataConstructor,
-        isDictionary con || null arguments,
-        all (either (const True) isReference) arguments ->
-          Just $ do
-            body' <- instantiate noSubstitution body
-            opened <- unwrap body' arguments
-            pure $ case opened of
-              Just inner | (_, fields) <- collectSpine inner -> (con, [field | Right field <- fields])
-              Nothing -> (con, [])
-    _ -> Nothing
+knownConstructor known = go (8 :: Int)
+  where
+    go steps expr =
+      case collectSpine expr of
+        (ExVar name, arguments)
+          | nameSort name == SortDataConstructor -> Just (pure (name, [argument | Right argument <- arguments]))
+          | Just con <- constructorOf steps name,
+            Just body <- Map.lookup name (bodies known),
+            prefixLength body == length arguments,
+            isDictionary con || null arguments,
+            all (either (const True) isReference) arguments ->
+              Just $ do
+                body' <- instantiate noSubstitution body
+                opened <- unwrap body' arguments
+                fromMaybe (pure (con, [])) (opened >>= go (steps - 1))
+        _ -> Nothing
+    -- The constructor that the body of a value gives.
+    constructorOf steps name = do
+      body <- Map.lookup name (bodies known)
+      case collectSpine (snd (valueParameters body)) of
+        (ExVar next, arguments)
+          | nameSort next == SortDataConstructor -> Just next
+          | steps > 0,
+            Just callee <- Map.lookup next (bodies known),
+            prefixLength callee == length arguments ->
+              constructorOf (steps - 1) next
+        _ -> Nothing
 
 select :: Name -> NonEmpty Alt -> Maybe Alt
 select con alternatives =
@@ -310,9 +363,6 @@ select con alternatives =
         AltData name -> name == con
         AltDefault -> True
         AltLit {} -> False
-
-isDictionary :: Name -> Bool
-isDictionary name = "$Dict$" `T.isPrefixOf` nameText name || "$ax$Dict$" `T.isPrefixOf` nameText name
 
 isDictionaryType :: Type -> Bool
 isDictionaryType ty =
@@ -370,6 +420,13 @@ isScrutinee name expr =
   case expr of
     ExCase (ExVar scrutinee) _ _ -> scrutinee == name
     _ -> False
+
+-- | Whether an expression calls the variable.
+isCalled :: Name -> Expr -> Bool
+isCalled name expr =
+  case castedSpine expr of
+    (ExVar function, _ : _) | function == name -> True
+    _ -> any (isCalled name) (children expr)
 
 -- | Whether a name occurs in a function. The program can then evaluate the name
 -- more than one time.

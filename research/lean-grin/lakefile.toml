@@ -73,6 +73,7 @@ globs = [
   "Grin.Refinement",
   "Grin.WholeProgram",
   "Grin.Simplify",
+  "Grin.FromCore",
 ]
 
 [[lean_lib]]

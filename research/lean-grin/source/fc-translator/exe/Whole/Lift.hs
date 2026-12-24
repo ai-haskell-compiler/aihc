@@ -3,7 +3,7 @@
 -- The new function has the type variables and the variables of its context as
 -- its first parameters. In Lean, each recursive function then has a name of
 -- its own, and a theorem can use it.
-module Whole.Lift (liftProgram) where
+module Whole.Lift (liftProgram, Scope, close) where
 
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
