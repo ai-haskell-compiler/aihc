@@ -1,0 +1,29 @@
+extensions: [DataKinds, GADTs, PolyKinds, StandaloneKindSignatures, TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, StandaloneKindSignatures, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Constraint, Type)
+  data Fun a b
+  data N = Z
+  data B = F
+  type Apply :: (Fun a b -> Type) -> a -> b
+  type family Apply f x
+  type Same (a :: k) (b :: k) = (() :: Constraint)
+  type Test0 :: Fun N B -> Type
+  data Test0 z
+  type family Case m a cnt (f :: m a) x where
+    Case m a cnt f 'F = Apply (Loop0 m a f) cnt
+  data Case0 m a cnt (f :: m a) x where
+    MkCase0 :: Same (Apply (Case0 m a cnt f) y) (Case m a cnt f y) => Case0 m a cnt f x
+  type family Lam m a (f :: m a) x where
+    Lam m a f cnt = Apply (Case0 m a cnt f) (Apply Test0 cnt)
+  data Lam0 m a (f :: m a) x where
+    MkLam0 :: Same (Apply (Lam0 m a f) y) (Lam m a f y) => Lam0 m a f x
+  data Loop0 m a (f :: m a) :: Fun N (m N) -> Type where
+    MkLoop0 :: Same (Apply (Loop0 m a f) y) (Loop m a f y) => Loop0 m a f x
+  type family Loop m a (f :: m a) (x :: N) :: m N where
+    Loop m a f x = Apply (Lam0 m a f) x
+typechecks: [true]
+status: pass
+reason: The constructors Case0 and Lam0 give the result kind m N to Case and Lam.

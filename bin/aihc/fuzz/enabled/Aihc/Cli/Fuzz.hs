@@ -1,24 +1,24 @@
--- | The @fuzz@ command: a build of one executable with edge counters, and
--- then a coverage-guided fuzz run of the executable.
+-- |
+-- Module      : Aihc.Cli.Fuzz
+-- Description : The fuzz command of a build with the Cabal flag +fuzz
+--
+-- The Cabal flag @fuzz@ selects this module or the one under
+-- @fuzz/disabled@. Both have the same interface.
+--
+-- The command builds one executable with edge counters, and then does a
+-- coverage-guided fuzz run of the executable.
 --
 -- The executable reads its input from the standard input. A run with an exit
 -- code that is not 0, a signal, or a timeout is a failure. Thus, an
 -- exception that the program does not catch is a failure.
---
--- The command is in its own library. Only an executable with the Cabal flag
--- @fuzz@ has the command. See @exe-fuzz/Main.hs@.
 module Aihc.Cli.Fuzz
-  ( FuzzOptions (..),
-    fuzzCommand,
-    fuzzOptionsParser,
-    runFuzz,
+  ( runFuzz,
   )
 where
 
-import Aihc.Cli (buildConfigChange)
 import Aihc.Cli.Build (BuiltProgram (..), buildExecutableToRun)
 import Aihc.Cli.Install (ModuleCompileConfig (..))
-import Aihc.Cli.Options (BuildOptions (..), buildOptionsParser, hsc2hsOption, spliceOptionsParser, warningOptionsParser)
+import Aihc.Cli.Options (BuildOptions (..), FuzzOptions (..))
 import Aihc.Cli.Progress (withProgress)
 import Aihc.Fuzz.Coverage (mapBytes)
 import Aihc.Fuzz.Dictionary (parseDictionary)
@@ -35,69 +35,12 @@ import Data.ByteString.Char8 qualified as BS8
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Word (Word32, Word64)
+import Data.Word (Word32)
 import GHC.Conc (getNumCapabilities)
-import Options.Applicative qualified as OA
 import System.Directory (makeAbsolute)
 import System.Exit (exitFailure)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr, stdout)
-
-data FuzzOptions = FuzzOptions
-  { fuzzBuildOptions :: !BuildOptions,
-    -- | The directory of the corpus and of the failures. The default is
-    -- @.aihc-fuzz/NAME@ in the working directory.
-    fuzzDirectory :: !(Maybe FilePath),
-    fuzzSeedInputs :: ![FilePath],
-    fuzzDictionaries :: ![FilePath],
-    fuzzRandomSeed :: !(Maybe Word64),
-    fuzzJobs :: !(Maybe Int),
-    fuzzRuns :: !(Maybe Int),
-    fuzzMaxTime :: !(Maybe Int),
-    fuzzTimeout :: !Int,
-    fuzzMemory :: !Int,
-    fuzzMaxLength :: !Int,
-    fuzzCull :: !Bool
-  }
-
--- | The @fuzz@ command of the command line.
-fuzzCommand :: OA.Parser (IO ())
-fuzzCommand =
-  OA.hsubparser
-    ( OA.commandGroup "Fuzz commands:"
-        <> OA.command
-          "fuzz"
-          ( OA.info
-              (run <$> spliceOptionsParser <*> warningOptionsParser <*> hsc2hsOption <*> fuzzOptionsParser)
-              (OA.progDesc "Build one Haskell executable that reads its standard input, and find inputs that make it fail. The coverage of each input guides the search")
-          )
-    )
-  where
-    run splices warnings hsc2hs options = do
-      change <- buildConfigChange splices warnings hsc2hs (fuzzBuildOptions options)
-      runFuzz change options
-
-fuzzOptionsParser :: OA.Parser FuzzOptions
-fuzzOptionsParser =
-  FuzzOptions
-    <$> buildOptionsParser O1
-    <*> OA.optional (OA.strOption (OA.long "directory" <> OA.metavar "DIR" <> OA.help "Keep the corpus in DIR/corpus and the failures in DIR/failures. The default is .aihc-fuzz/NAME"))
-    <*> OA.many (OA.strOption (OA.long "seeds" <> OA.metavar "PATH" <> OA.help "Use the file PATH, or each file below the directory PATH, as a first input. Give the option again to add a path"))
-    <*> OA.many (OA.strOption (OA.long "dictionary" <> OA.metavar "FILE" <> OA.help "Put the tokens of FILE into the inputs. The file has the format of an AFL dictionary. Give the option again to add a file"))
-    <*> OA.optional (OA.option OA.auto (OA.long "random-seed" <> OA.metavar "N" <> OA.help "Start the random numbers with N. The same number, first inputs, and executable give the same run. The default is a new number for each run"))
-    <*> OA.optional (positive "jobs" "N" "Run N programs at the same time. The number does not change the result. The default is the number of capabilities of aihc")
-    <*> OA.optional (positive "runs" "N" "Stop after N mutated inputs")
-    <*> OA.optional (positive "max-time" "SECONDS" "Stop after SECONDS")
-    <*> (positive "timeout" "MS" "The limit of the CPU time of one run. A run that uses more is a failure. The default is 2000" OA.<|> pure 2000)
-    <*> (positive "memory" "MIB" "The limit of the heap of one run. The default is 1024" OA.<|> pure 1024)
-    <*> (positive "max-length" "BYTES" "The largest length of an input. The default is 4096" OA.<|> pure 4096)
-    <*> OA.switch (OA.long "cull" <> OA.help "Do not fuzz. Remove each file of the corpus that the coverage of the corpus does not need")
-  where
-    positive name metavar help = OA.option (OA.eitherReader (parsePositive name)) (OA.long name <> OA.metavar metavar <> OA.help help)
-    parsePositive name text =
-      case reads text of
-        [(number, "")] | number > (0 :: Int) -> Right number
-        _ -> Left ("--" <> name <> " needs a positive number")
 
 -- | Build the executable and fuzz it. The command fails when it found a
 -- failure.

@@ -50,7 +50,7 @@ import Aihc.Grin.Gc (GcGrinProgram)
 import Aihc.Lir.Convert (integerConversionBounds)
 import Aihc.Lir.Lint (LintError)
 import Aihc.Lir.Lower (ModuleSettings, appleArm64Target)
-import Aihc.Lir.RegAlloc (Registers (..))
+import Aihc.Lir.RegAlloc (RegisterTables, Registers (..), registerTables)
 import Aihc.Lir.Syntax
 import Aihc.Native.Emit qualified as Emit
 import Aihc.Native.Lir
@@ -95,9 +95,9 @@ writeLirObjectWith = Emit.writeLirObjectWith objectBackend
 writeGrinObjectWith :: Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 writeGrinObjectWith = Emit.writeGrinObjectWith objectBackend
 
--- | 'writeGrinObjectWith' in parts, on the given number of threads. See
+-- | 'writeGrinObjectWith' for a large module in parts. See
 -- 'Emit.writeGrinObjectPartsWith'.
-writeGrinObjectPartsWith :: Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+writeGrinObjectPartsWith :: Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Emit.ModuleParts -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
 writeGrinObjectPartsWith = Emit.writeGrinObjectPartsWith objectBackend
 
 objectBackend :: Emit.ObjectBackend Arm64Statement Arm64Register Arm64LirError
@@ -236,11 +236,14 @@ arm64Backend =
       nbMaxFrameBytes = Just 32000,
       nbCodeAlign = 2,
       nbAfterObject = [],
-      nbRegistersFor = \convention _ -> registersFor convention,
+      nbRegistersFor = \convention _ -> case convention of
+        AihcConvention -> aihcRegisterTables
+        CConvention -> cRegisterTables,
       nbSection = arm64Section,
       nbAlign = arm64Align,
       nbGlobal = arm64Global,
       nbLabel = Arm64Label,
+      nbInnerLabel = Arm64InnerLabel,
       nbBytes = arm64Bytes,
       nbWord = arm64Word,
       nbQuad = arm64Quad,
@@ -342,6 +345,11 @@ scratchLeft = X16
 scratchRight = X17
 scratchExtra = X15
 scratchTarget = X14
+
+-- | The register tables of each convention. All functions share them.
+aihcRegisterTables, cRegisterTables :: RegisterTables Arm64Register
+aihcRegisterTables = registerTables (registersFor AihcConvention)
+cRegisterTables = registerTables (registersFor CConvention)
 
 registersFor :: CallingConvention -> Registers Arm64Register
 registersFor convention =

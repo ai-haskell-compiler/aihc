@@ -30,7 +30,7 @@ import Aihc.Lir.Inline (prepareCheckedModule)
 import Aihc.Lir.Lint (LintError)
 import Aihc.Lir.Resolve (resolvedSwitchCaseValue, unresolvedConstant)
 import Aihc.Lir.Syntax
-import Control.Monad (forM, forM_)
+import Control.Monad (forM, forM_, unless)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, get, modify', put, runStateT)
 import Data.Bits ((.&.))
@@ -119,13 +119,17 @@ compileLirModuleFor goal lirModule =
               ( [(functionName function, functionSignature function) | ItemFunction function <- items]
                   <> [(externFunctionName external, externFunctionSignature external) | ItemExternFunction external <- items]
               ),
-          ctxGlobals = Map.fromList [(globalName global, globalType global) | ItemGlobal global <- items]
+          ctxGlobals = Map.fromList [(globalName global, globalType global) | ItemGlobal global <- items],
+          ctxInvariantCode = Set.empty
         }
 
 -- | The module-level facts the functions need.
 data Ctx = Ctx
   { ctxSignatures :: !(Map Symbol Signature),
-    ctxGlobals :: !(Map Symbol Type)
+    ctxGlobals :: !(Map Symbol Type),
+    -- | The callees of the current function that need no comparison with
+    -- null. See 'invariantCode'.
+    ctxInvariantCode :: !(Set Var)
   }
 
 -- | The declarations that every module needs. The trap blocks call @write@
@@ -657,7 +661,7 @@ compileFunction ctx input = do
             stateNextEdge = 0
           }
       parameters = MonoidMap.fromList [(blockLabel block, blockParameters block) | block <- functionBlocks function]
-  (bodies, final) <- lift (runStateT (mapM (compileBlock ctx function parameters) (functionBlocks function)) initial)
+  (bodies, final) <- lift (runStateT (mapM (compileBlock ctx {ctxInvariantCode = invariantCode function} function parameters) (functionBlocks function)) initial)
   put (ModuleState (stateTraps final) (stateCallShims final) (stateMetadata final))
   let edges = stateEdges final
       -- The phi instructions of a block are known only after every edge is
@@ -743,8 +747,7 @@ compileTerminator ctx function parameters terminator =
     TailCall symbol arguments ->
       tailCall (renderSymbol symbol) (Map.findWithDefault (Signature [] [] AihcConvention) symbol (ctxSignatures ctx)) arguments
     TailCallIndirect target arguments signature -> do
-      continue <- guardCallee target
-      beginBlock continue
+      guardCallee ctx target
       tailCall (renderOperand Code target) signature arguments
     Trap message -> do
       name <- trapBlock message
@@ -782,10 +785,10 @@ buildAggregate types values = go "undef" (zip3 [0 :: Int ..] types values)
       emit (next <> " = insertvalue " <> aggregateType <> " " <> current <> ", " <> renderType ty <> " " <> value <> ", " <> tshow index)
       go next rest
 
--- | Branch to the trap block when a callee is null. Returns the name of the
--- block that continues the call.
-guardCallee :: Operand -> M Text
-guardCallee target = do
+-- | Branch to the trap block when a callee is null, and continue in a fresh
+-- block. A result of 'invariantCode' needs no comparison.
+guardCallee :: Ctx -> Operand -> M ()
+guardCallee ctx target = unless known $ do
   trap <- trapBlock "indirect call to a non-function"
   isNull <- fresh
   continue <- fresh
@@ -793,7 +796,11 @@ guardCallee target = do
   emit (isNull <> " = icmp eq ptr " <> renderOperand Code target <> ", null")
   weights <- unlikelyFirst
   emit ("br i1 " <> isNull <> ", label %" <> trap <> ", label %" <> continueName <> weights)
-  pure continueName
+  beginBlock continueName
+  where
+    known = case target of
+      OperandVar var -> Set.member var (ctxInvariantCode ctx)
+      _ -> False
 
 -- | Branch to a trap block when a condition holds and continue in a fresh
 -- block otherwise.
@@ -998,8 +1005,7 @@ compileInstruction ctx (Instruction results operation) =
     Call symbol arguments ->
       call (renderSymbol symbol) (Map.findWithDefault (Signature [] [] AihcConvention) symbol (ctxSignatures ctx)) arguments
     CallIndirect target arguments signature -> do
-      continue <- guardCallee target
-      beginBlock continue
+      guardCallee ctx target
       call (renderOperand Code target) signature arguments
   where
     naturalAlign ty = tshow (if ty == Ptr then wordBytes else toInteger (typeBits ty `div` 8))

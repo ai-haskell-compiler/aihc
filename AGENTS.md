@@ -93,6 +93,7 @@ Use these commands:
 - `just fmt` formats all Nix, Cabal, and C files.
   It does not format Haskell files.
 - `just test` runs all tests and hides successful results.
+  The `aihc-play` tests need the store of `just core-libs-warnings`, thus run that command one time first.
 - `just replay "<seed>"` runs one Hedgehog case again.
   Example: `just replay "3:b2 Seed 10332913068362713902 1302058653756691475"`.
 - `just hedgehog` runs 10,000 Hedgehog tests in a continuous cycle until a test fails.
@@ -118,7 +119,11 @@ Then, open a PR to merge the branch into `main`.
 
 - Each new test must fail without the other changes in the PR.
   Run the test on `main` or with the fix reverted.
-  If the test passes before and after, delete it.
+  If the test passes before and after, delete it, unless it protects new code.
+- A PR can add a test that protects its new code, even if the test passes on `main`.
+  The test must fail when you remove only the protection from the new code.
+  An example is a limit that stops an endless loop in the new code.
+  Show the failure and give the reason for the test in the PR.
 - Before you add a test, name the defect it finds.
   No existing test must find that defect.
   If you cannot name one, do not add the test.

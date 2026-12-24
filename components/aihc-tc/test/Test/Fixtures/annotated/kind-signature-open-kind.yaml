@@ -1,0 +1,16 @@
+extensions: [DataKinds, KindSignatures, PolyKinds, StandaloneKindSignatures, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, PolyKinds, StandaloneKindSignatures, TypeFamilies #-}
+  module Test where
+  data P (a :: k) = MkP
+  data E (a :: k) (b :: k) where
+    MkE :: E a a
+  type T :: forall s. P s
+  type family T where
+    T = 'MkP
+  f :: forall k (s :: k). E (T :: P s) 'MkP
+  f = MkE
+typechecks: [true]
+status: pass
+reason: The signature of T does not give the kind of s. The signature quantifies this kind, and the equation does not make it Type.

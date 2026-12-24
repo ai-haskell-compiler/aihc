@@ -24,7 +24,8 @@ import Aihc.Resolve (Package (..), PackageId (..))
 import Control.Monad (filterM, forM, unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
-import Data.List (sortOn)
+import Data.Either (lefts)
+import Data.List (isPrefixOf, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Ord (Down (..))
 import Data.Text (Text)
@@ -122,13 +123,19 @@ coreEntries matches platform = do
   firstWithBase candidates
 
 -- | The newest store entry of a package that matches, by the time of its
--- manifest.
+-- manifest. If the store has only entries that this aihc cannot read, the
+-- error gives the reason for one of them.
 newestEntryMatching :: (PackageManifest -> Bool) -> FilePath -> Text -> IO (FilePath, PackageManifest)
 newestEntryMatching matches platform name = do
   candidates <- entriesMatching matches platform name
   case candidates of
     entry : _ -> pure entry
-    [] -> ioError (userError ("no " <> T.unpack name <> " entry under " <> platform))
+    [] -> do
+      children <- filter ((T.unpack name <> "-") `isPrefixOf`) <$> listDirectory platform
+      paths <- filterM doesFileExist (map (packageManifestPath . (platform </>)) children)
+      reasons <- lefts <$> mapM readPackageManifest paths
+      ioError . userError $
+        "no " <> T.unpack name <> " entry that this aihc can read under " <> platform <> concatMap (": " <>) (take 1 reasons)
 
 -- | The store entries of a package that match, the newest first, by the
 -- time of their manifests.

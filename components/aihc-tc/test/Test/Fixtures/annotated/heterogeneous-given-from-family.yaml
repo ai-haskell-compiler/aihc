@@ -1,0 +1,19 @@
+extensions: [DataKinds, GADTs, PolyKinds, RankNTypes, TypeFamilies, TypeOperators, UndecidableInstances]
+modules:
+- |
+  module Test where
+  import GHC.Types (Constraint, Type, type (~~))
+  data Atom (k :: Type) where { Kon :: k -> Atom k ; App :: Atom (k1 -> k2) -> Atom k1 -> Atom k2 }
+  type family Eval (t :: Atom k) :: k where
+    Eval ('Kon t) = t
+    Eval ('App f x) = (Eval f) (Eval x)
+  data Dict (c :: Atom Constraint) where { Dict :: Eval c => Dict c }
+  data P (a :: k) = P
+  f :: forall k1 k2 (a :: Atom k1) (b :: Atom k2). Dict ('App ('App ('Kon (~~)) a) b) -> P (Eval a) -> P (Eval b)
+  f Dict x = x
+typechecks: [true]
+status: pass
+reason: >-
+  The given Eval c of the match reduces to Eval a ~~ Eval b. This equality
+  also makes the kinds k1 and k2 equal. Thus the types P (Eval a) and P
+  (Eval b) are equal.

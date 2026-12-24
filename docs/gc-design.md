@@ -277,6 +277,49 @@ bounded slice of the rest, so sweep work is paced by promotion and by
 collections. Unmarked `LARGE` regions return to `FREE` at the end of the
 cycle.
 
+**Free slots during a cycle.** While a cycle marks, the promotion allocator
+takes only new segments. It does not use the free slots of the segments that
+the last sweep visited. Two changes that use these slots were measured in
+December 2026 and rejected:
+
+- Change A uses each free slot of these segments.
+- Change B uses only the segments with half of their slots free or more.
+
+| Program | Measure | Base | Change A | Change B |
+| --- | --- | --- | --- | --- |
+| Compile of `aihc-resolve` and `aihc-tc`, `-N1` | Resident memory | 1,009 MB | 890 MB | 887 MB |
+| The same compile | CPU time outside the collection pauses | 229.5 s | 235.8 s | 237.5 s |
+| Large map with random updates, `-N1` | Largest gen2 | 1,209 MB | See below | 503 MB |
+| 64 shared maps with random updates, `-N4` | Largest gen2 | 2,061 MB | 1,288 MB | 1,583 MB |
+
+The values are means or medians of 2 to 6 runs. For the large map, change A
+was measured on an older base only, where it decreased gen2 from 1,085 MB to
+481 MB. The gain is memory for programs that replace much old data. The cost
+is time in the compiler. Change A was slower in 8 of 9 pairs of this compile,
+with a mean of 4.4%. Change B was slower in 3 of 4 pairs, with a mean of 3.5%
+and a median of 1.5%. The noise of the machine is of the same size, so the
+exact cost is not known.
+
+To repeat change A, change these functions of `aihc_gc.c`:
+
+- `aihc_gen2_begin_marking` keeps the current and the available segments on the
+  available list. Only full segments go to the unswept list.
+- `aihc_class_next_segment` gives an available segment the epoch of the active
+  cycle, clears its marks, and sets a `reused` flag in its header.
+- `aihc_gen2_allocate` puts a full segment with this flag on the unswept list,
+  because the segment can hold old dead objects.
+- `aihc_cycle_finish` puts the available segments and the current segments with
+  this flag on the unswept list before the cycle ends.
+
+For change B, `aihc_gen2_begin_marking` also puts each available segment with
+more than half of its slots occupied on the unswept list.
+
+The cause is not known. `cachegrind` shows 0.03% more instructions and no more
+cache misses for the compile of `aihc-resolve` with change A. That compile
+uses few free slots. It is possible that the objects of one collection are
+farther apart in memory. Before a new attempt, measure the instructions and
+the cache misses of the compile of `aihc-tc`.
+
 ## Pause bound
 
 A minor collection costs the sum of these terms:

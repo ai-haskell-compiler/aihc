@@ -1,0 +1,82 @@
+name = "aihcGrin"
+defaultTargets = ["Hs", "GHC", "Data", "Aihc", "Model", "Proofs", "Tests", "Primop", "Fc", "External", "Whole"]
+
+# The files use lower case names for the variables of a statement.
+[leanOptions]
+autoImplicit = true
+relaxedAutoImplicit = true
+
+[[lean_lib]]
+name = "Hs"
+srcDir = "runtime"
+globs = ["Hs", "Hs.+"]
+
+# The scripts write the files of the next three libraries. Do not edit them.
+[[lean_lib]]
+name = "GHC"
+srcDir = "generated"
+globs = ["GHC.+"]
+
+[[lean_lib]]
+name = "Data"
+srcDir = "generated"
+globs = ["Data.+"]
+
+[[lean_lib]]
+name = "Aihc"
+srcDir = "generated"
+globs = ["Aihc.+"]
+
+# The translation of the whole program, with the operations that it needs.
+[[lean_lib]]
+name = "Primop"
+srcDir = "runtime"
+globs = ["Primop", "Primop.+"]
+
+[[lean_lib]]
+name = "Fc"
+srcDir = "whole"
+globs = ["Fc.+"]
+
+[[lean_lib]]
+name = "External"
+srcDir = "runtime"
+globs = ["External.+"]
+
+[[lean_lib]]
+name = "Whole"
+srcDir = "tests"
+globs = ["Whole.Check", "Whole.Fixtures", "Whole.Random"]
+
+[[lean_lib]]
+name = "Model"
+srcDir = "model"
+globs = ["Grin.Machine", "Grin.Run"]
+
+[[lean_lib]]
+name = "Proofs"
+srcDir = "proofs"
+globs = [
+  "Grin.Semantics",
+  "Grin.Evaluator",
+  "Grin.Executable",
+  "Grin.Heap",
+  "Grin.Relation",
+  "Grin.Library",
+  "Grin.Invariant",
+  "Grin.EqualCode",
+  "Grin.Equality",
+  "Grin.EvalRule",
+  "Grin.BindResults",
+  "Grin.Fragment",
+  "Grin.SimplifyCase",
+  "Grin.Refinement",
+  "Grin.WholeProgram",
+  "Grin.Simplify",
+  "Grin.FromCore",
+]
+
+[[lean_lib]]
+name = "Tests"
+srcDir = "tests"
+globs = ["Compare.Check", "Compare.Fixtures", "Compare.Random", "Compare.Run", "Compare.Runs", "Coverage", "Examples", "Axioms"]

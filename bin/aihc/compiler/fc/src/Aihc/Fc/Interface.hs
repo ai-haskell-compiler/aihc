@@ -69,7 +69,7 @@ module Aihc.Fc.Interface
 where
 
 import Aihc.Fc.Demand (Signature (..), isStrict, topLevelSignatures)
-import Aihc.Fc.Imports (declReferencesWithEquality, declTopReferences, emptyImports, exprReferences, equationNames, importedNames, reachedNames, restrictImports, restrictProgram, restrictProgramWith)
+import Aihc.Fc.Imports (declReferencesWithEquality, declTopReferences, emptyImports, exprReferences, equationNames, importedNames, pruneImports, reachedNames, restrictImports, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
 import Aihc.Fc.Offers (Offers, isDictionaryApplication, unitOffers)
@@ -1010,9 +1010,20 @@ stripImportedValues primPackage removed program =
 
 -- | Remove the given public values, and each private value and each rule
 -- that only they need. See 'stripInterfaces'.
+--
+-- A plan can remove the public values before its last passes. Then the
+-- program has none of them, and no declaration that stays names a
+-- declaration that goes away. Thus no name needs a new import, and only
+-- the prune of the imports is necessary.
 removeValues :: TypeEnv -> Set Name -> Program -> Program
-removeValues env removed program = restrictProgramWith env keep program
+removeValues env removed program
+  | any isRemoved (programDecls program) = restrictProgramWith env keep program
+  | otherwise = pruneImports program {programDecls = filter keep (programDecls program)}
   where
+    isRemoved decl =
+      case decl of
+        DeclVal declaration -> Set.member (valName declaration) removed
+        _ -> False
     values = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- programDecls program, Set.notMember (valName declaration) removed]
     -- The values that the module must keep: its public values, the values
     -- a kept rule names, and the private values that those reach.

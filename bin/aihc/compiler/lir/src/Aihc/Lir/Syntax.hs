@@ -54,6 +54,7 @@ module Aihc.Lir.Syntax
     alignmentInBytes,
     Terminator (..),
     terminatorTargets,
+    invariantCode,
     Target (..),
     SwitchCase (..),
     Operand (..),
@@ -68,6 +69,8 @@ where
 
 import Data.ByteString (ByteString)
 import Data.Foldable (traverse_)
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 
@@ -476,6 +479,19 @@ data Terminator
   | TailCallIndirect !Operand ![Operand] !Signature
   | Trap !Text
   deriving (Eq, Ord, Show)
+
+-- | The code values that an invariant load gives. Such a load reads a field
+-- of an info table. Code enters an object only when its table has an entry,
+-- or the code does its own comparison with null first. Thus a backend with
+-- direct code addresses does not compare such a callee with null. If the
+-- callee is null, the call is a memory fault.
+invariantCode :: Function -> Set Var
+invariantCode function =
+  Set.fromList
+    [ result
+    | block <- functionBlocks function,
+      Instruction [result] (LoadInvariant Code _ _) <- blockInstructions block
+    ]
 
 -- | The blocks a terminator can continue at, in the order it names them.
 terminatorTargets :: Terminator -> [Target]

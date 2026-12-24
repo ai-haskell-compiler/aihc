@@ -38,6 +38,7 @@ module Aihc.Lir.Lower
     lowerModule,
     lowerModuleTo,
     LowerPartUses,
+    partitionedModuleSize,
     lowerModulePartsTo,
     lowerPartitionable,
     lowerProgramWith,
@@ -76,6 +77,7 @@ module Aihc.Lir.Lower
   )
 where
 
+import Aihc.Fc.Fold (isCheapPrimitive)
 import Aihc.Grin.Analysis (freeExprVars)
 import Aihc.Grin.Cps (ContinuationFrameKind (..), continuationFrameKindCode)
 import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, nodeWords)
@@ -322,16 +324,18 @@ lowerProgramWithEntry options runtimeOptions gcProgram =
 -- | Supply each complete item to the consumer before conversion proceeds.
 lowerModuleTo :: (Monad m) => LowerTarget -> ModuleSettings -> (Map Symbol Signature -> Item -> m ()) -> GcGrinProgram -> m (Either LowerError ())
 lowerModuleTo target settings output gcProgram =
-  fmap (const ()) <$> consumeActions env output (initialLowerState options env gcProgram) (lowerUnitActions env (gcGrinProgram gcProgram))
+  fmap (const ()) <$> consumeActions True env output (initialLowerState options env gcProgram) (lowerUnitActions env (gcGrinProgram gcProgram))
   where
     options = libraryOptions target settings
     env = lowerEnvironment options gcProgram
 
 -- | Run the actions in order, and give each item to the consumer when its
 -- action ends. Then generate the helpers that the actions need, and give
--- the extern declarations. The result is the final state.
-consumeActions :: (Monad m) => LowerEnv -> (Map Symbol Signature -> Item -> m ()) -> LowerState -> [LowerM ()] -> m (Either LowerError LowerState)
-consumeActions env output = consume Set.empty
+-- the extern declarations. The result is the final state. The flag is false
+-- for a part of a module, which only records the helpers that it needs. See
+-- 'lowerModulePartsTo'.
+consumeActions :: (Monad m) => Bool -> LowerEnv -> (Map Symbol Signature -> Item -> m ()) -> LowerState -> [LowerM ()] -> m (Either LowerError LowerState)
+consumeActions helpers env output = consume Set.empty
   where
     consume done state actions = case actions of
       action : rest -> case runStateT action state of
@@ -340,14 +344,15 @@ consumeActions env output = consume Set.empty
           mapM_ (output (unitCallSignatures (stateUnit next))) (reverse (stateItemsRev next))
           consume done next {stateItemsRev = []} rest
       [] ->
-        let pending = unitHelpers (stateUnit state) `Set.difference` done
+        let pending = if helpers then unitHelpers (stateUnit state) `Set.difference` done else Set.empty
          in if Set.null pending
               then mapM_ (output (unitCallSignatures (stateUnit state))) (externItems (stateUnit state)) >> pure (Right state)
               else consume (done <> pending) state (map (generateHelper env) (Set.toAscList pending))
 
--- | The static reference tables that the code of one part names. See
+-- | The items that the code of one part names and that the module emits one
+-- time for all its parts: the static reference tables and the helpers. See
 -- 'lowerModulePartsTo'.
-newtype LowerPartUses = LowerPartUses (Set Symbol)
+data LowerPartUses = LowerPartUses !(Set Symbol) !(Set Helper)
 
 -- | Whether 'lowerModulePartsTo' can lower a module with these settings.
 -- The profiles, the ticky counters, and the info table map keep one table
@@ -357,63 +362,83 @@ lowerPartitionable :: ModuleSettings -> Bool
 lowerPartitionable settings =
   not (moduleProfileAllocations settings || moduleTicky settings || moduleProfileCostCentres settings || moduleInfoTableMap settings)
 
--- | Lower one module in parts that are independent of each other, thus
--- they can run at the same time. The first list holds the parts. Each part
--- has its own state. The function groups of the module go to the parts in
--- order, with approximately the same quantity of GRIN code in each part.
--- Only the GRIN code sets the number of parts (see 'partCount'). Thus the
--- parts, and the object that a consumer makes from them, do not depend on
--- the number of capabilities that run them. One more part holds the static objects, the info
--- tables, and the other items that are not functions. The second function
--- lowers the static reference tables. It runs after all the parts, because
--- it emits only the tables that the parts name.
+-- | Lower one large module in parts that are independent of each other, thus
+-- they can run at the same time. A module with less GRIN code than the given
+-- size gives 'Nothing', and the consumer lowers it with 'lowerModuleTo'. See
+-- 'partitionedModuleSize'.
 --
--- Each part makes its own helpers and its own pointer bitmaps, with the same
--- names as the helpers and the bitmaps of the other parts. A part names a
--- function, a table, or a static object of another part by its symbol. Thus
--- the consumer must keep the private symbols of each part apart, and must
--- let a part name a private symbol of another part. See
+-- The first list holds the parts. Each part has its own state. The first
+-- part holds the static objects, the info tables, and the other items that
+-- are not functions. It takes more time than each other part, so it starts
+-- first. The function groups of the module go to the other parts in order.
+-- See 'splitGroups'. Only the GRIN code sets the parts. Thus the parts, and
+-- the object that a consumer makes from them, do not depend on the number
+-- of capabilities that run them.
+--
+-- The second function lowers the static reference tables and the helpers. It
+-- runs after all the parts, because it emits only the items that the parts
+-- name.
+--
+-- A part names a function, a table, a helper, or a static object of another
+-- part by its symbol. Two parts can make their own pointer bitmaps and
+-- replay info tables with the same names. Thus the consumer must keep the
+-- private symbols of each part apart, and must let a part name a private
+-- symbol of another part. See
 -- 'Aihc.Native.Object.mergeImages'.
-lowerModulePartsTo :: (Monad m) => LowerTarget -> ModuleSettings -> GcGrinProgram -> ([(Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses)], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
-lowerModulePartsTo target settings gcProgram =
-  (map runPart (filter (not . null) (splitGroups (partCount (unitGroups actions)) (unitGroups actions)) <> [unitChecks actions <> unitObjects actions <> unitLiterals actions]), runTables)
+lowerModulePartsTo :: (Monad m) => Int -> LowerTarget -> ModuleSettings -> GcGrinProgram -> Maybe ([(Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses)], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
+lowerModulePartsTo leastSize target settings gcProgram
+  -- The test reads only the program. The environment and the actions have a
+  -- cost, and 'lowerModuleTo' makes them again for a small module.
+  | sum (map (grinExprSizeOf . grinFunctionBody) (grinFunctions (gcGrinProgram gcProgram))) < leastSize = Nothing
+  | otherwise = Just (map runPart ((unitChecks actions <> unitObjects actions <> unitLiterals actions) : splitGroups (unitGroups actions)), runTables)
   where
     options = libraryOptions target settings
     env = lowerEnvironment options gcProgram
     actions = unitActions env (gcGrinProgram gcProgram)
     initial = initialLowerState options env gcProgram
-    runPart part output = fmap (LowerPartUses . unitSrtUses . stateUnit) <$> consumeActions env output initial part
+    runPart part output = fmap (partUses . stateUnit) <$> consumeActions False env output initial part
+    partUses unit = LowerPartUses (unitSrtUses unit) (unitHelpers unit)
     runTables uses output =
-      fmap (const ()) <$> consumeActions env output initial {stateUnit = (stateUnit initial) {unitSrtUses = Set.unions [names | LowerPartUses names <- uses]}} [unitTables actions]
+      fmap (const ()) <$> consumeActions True env output initial {stateUnit = tablesUnit uses} [unitTables actions]
+    tablesUnit uses =
+      (stateUnit initial)
+        { unitSrtUses = Set.unions [names | LowerPartUses names _ <- uses],
+          unitHelpers = Set.unions [helpers | LowerPartUses _ helpers <- uses]
+        }
 
--- | The number of parts for the function groups of a module: one part for
--- each 'minimumPartSize' of GRIN code, and not more than 'maximumParts'.
--- Each part has its own copies of the helpers, thus a small module stays in
--- one part. The number comes only from the module, so that the object of a
--- module is the same on each machine.
-partCount :: [(Int, LowerM ())] -> Int
-partCount weighted = max 1 (min maximumParts (sum (map fst weighted) `div` minimumPartSize))
+-- | The least GRIN code of a module that is lowered in parts, as
+-- 'grinExprSizeOf' counts it.
+partitionedModuleSize :: Int
+partitionedModuleSize = 32768
 
--- | The most parts of one module. A machine with more capabilities than
--- this uses only this number of them for one module.
-maximumParts :: Int
-maximumParts = 16
+-- | An action with the name and the GRIN size of its function group.
+data Weighted = Weighted
+  { weightedName :: !Symbol,
+    weightedSize :: !Int,
+    weightedAction :: LowerM ()
+  }
 
--- | The least GRIN code in one part, as 'grinExprSizeOf' counts it.
-minimumPartSize :: Int
-minimumPartSize = 4096
-
--- | Divide the weighted actions in order into the given number of parts.
--- An action goes to the part of the weight before it, so each part gets
--- approximately the same weight.
-splitGroups :: Int -> [(Int, LowerM ())] -> [[LowerM ()]]
-splitGroups count weighted =
-  [[action | (part', action) <- indexed, part' == part] | part <- [0 .. parts - 1]]
+-- | Divide the function groups in order into parts. A part ends after a
+-- group whose name has a hash of zero, when the part has the least size. It
+-- also ends when it has two times the least size.
+--
+-- Thus the end of a part does not depend on the size of the parts before
+-- it. A change in one function changes its own part, and the parts after it
+-- until the next common end. The least size is a power of two, so it stays
+-- the same for almost each change of the module. It gives fewer than 32
+-- parts.
+splitGroups :: [Weighted] -> [[LowerM ()]]
+splitGroups weighted = go 0 [] weighted
   where
-    parts = max 1 count
-    total = max 1 (sum (map fst weighted))
-    befores = scanl (+) 0 (map fst weighted)
-    indexed = [(min (parts - 1) (before * parts `div` total), action) | (before, (_, action)) <- zip befores weighted]
+    least = last (takeWhile (<= max 2048 (sum (map weightedSize weighted) `div` 16)) (iterate (* 2) 2048))
+    go _ part [] = [reverse part | not (null part)]
+    go size part (group : rest)
+      | size' >= 2 * least || (size' >= least && endsPart (weightedName group)) = reverse part' : go 0 [] rest
+      | otherwise = go size' part' rest
+      where
+        size' = size + weightedSize group
+        part' = weightedAction group : part
+    endsPart (Symbol name) = T.foldl' (\hash char -> (hash * 31 + ord char) `mod` 1000003) 7 name `mod` 32 == 0
 
 lowerProgramItems :: LowerOptions -> [Text] -> GcGrinProgram -> LowerUnit -> LowerM ()
 lowerProgramItems options runtimeOptions gcProgram env = do
@@ -472,9 +497,14 @@ data RuntimeEnter = RuntimeEnter
     enterStored :: ![Type],
     enterSupplied :: ![Type],
     enterTargetParameters :: ![Type],
+    enterTargetPositions :: !(Maybe ParameterPositions),
     enterPassesContinuation :: !Bool,
     -- | The target loads its fields from the frame.
-    enterDirect :: !Bool
+    enterDirect :: !Bool,
+    -- | The stub goes directly before the target. The function group of the
+    -- target emits it, and not the info table. Each part of a module makes
+    -- this decision from the unit alone. See 'envEnterStubs'.
+    enterPlaced :: !Bool
   }
 
 data RuntimeInfo = RuntimeInfo
@@ -524,6 +554,8 @@ data LowerEnv = LowerEnv
   { envOptions :: !LowerOptions,
     envFunctionSymbols :: !(Map FunctionName Symbol),
     envFunctionParameters :: !(Map FunctionName [Type]),
+    -- | See 'privateParameterPositions'.
+    envParameterPositions :: !(Map FunctionName ParameterPositions),
     envContinuationFunctions :: !(Set FunctionName),
     -- | The field count of each body that accepts a frame directly.
     envFrameEntries :: !(Map FunctionName Int),
@@ -538,6 +570,11 @@ data LowerEnv = LowerEnv
     envExportedFunctions :: !(Set FunctionName),
     envInfoSymbols :: !(Map RuntimeInfoKey Symbol),
     envInfos :: ![RuntimeInfo],
+    -- | The stub that goes directly before each function. A native backend
+    -- then lets the stub run into the function. A function with more than
+    -- one stub gets the first one here, and the info tables emit the
+    -- others.
+    envEnterStubs :: !(Map Symbol (Symbol, RuntimeEnter)),
     envStaticReferences :: !StaticReferences,
     envSrtSymbols :: !(Map FunctionName Symbol),
     envAddrLiterals :: !(Map BS.ByteString Symbol)
@@ -548,10 +585,6 @@ data Helper
   = HelperEval
   | -- | Evaluation without an update frame, for a single-entry thunk.
     HelperEvalSingleEntry
-  | -- | The evaluation of a value that is not in weak head normal form,
-    -- with a frame that the caller pushed last as the continuation. A value
-    -- behind an indirection goes directly to the code of the frame.
-    HelperEvalPushed
   | HelperResume
   | HelperExit
   | HelperCStringLength
@@ -594,7 +627,6 @@ helperSymbol helper =
   Symbol $ case helper of
     HelperEval -> "aihc_lir_eval"
     HelperEvalSingleEntry -> "aihc_lir_eval_single_entry"
-    HelperEvalPushed -> "aihc_lir_eval_pushed"
     HelperResume -> "aihc_lir_resume"
     HelperExit -> "aihc_lir_exit"
     HelperCStringLength -> "aihc_lir_cstring_length"
@@ -875,7 +907,7 @@ initialLowerState options env gcProgram =
         [ (envSymbol env (grinExternName extern), Signature (contextTypes <> map repType (grinExternParameters extern)) [] AihcConvention)
         | extern <- grinExternFunctions (gcGrinProgram gcProgram)
         ]
-    signatures = Map.fromList [(envSymbol env (grinFunctionName function), Signature (contextTypes <> map (repType . grinVarRuntimeRep) (grinFunctionParameters function)) [] AihcConvention) | function <- grinFunctions (gcGrinProgram gcProgram)]
+    signatures = Map.fromList [(envSymbol env (grinFunctionName function), Signature (contextTypes <> inParameterOrder env (grinFunctionName function) (map (repType . grinVarRuntimeRep) (grinFunctionParameters function))) [] AihcConvention) | function <- grinFunctions (gcGrinProgram gcProgram)]
 
 -- | The symbol of a function of the program, rendered once by the
 -- environment.
@@ -893,20 +925,37 @@ lowerEnvironment options gcProgram =
     { envOptions = options,
       envFunctionSymbols = functionSymbols,
       envFunctionParameters = functionParameters,
+      envParameterPositions = parameterPositions,
       envContinuationFunctions = continuationFunctions,
       envFrameEntries = frameEntries,
       envThunkEntries = thunkEntries,
       envFunctionContinuations = gcFunctionContinuations gcProgram,
       envForwardingFunctions = forwardingFunctions,
-      envExportedFunctions = Set.fromList (grinExportedFunctions program),
+      envExportedFunctions = exportedFunctions,
       envInfoSymbols = Map.fromList [(key, infoSymbol info) | (key, info) <- constructorEntries <> functionEntries],
-      envInfos = map snd (constructorEntries <> functionEntries),
+      envInfos = map (placeEnter . snd) (constructorEntries <> functionEntries),
+      envEnterStubs = enterStubs,
       envStaticReferences = staticReferences,
       envSrtSymbols = srtSymbols,
       envAddrLiterals = Map.fromList [(bytes, Symbol ("aihc_lir_addr_" <> T.pack (show index))) | (index, (bytes, _)) <- zip [0 :: Int ..] (buildAddrLiteralPool program)]
     }
   where
     program = gcGrinProgram gcProgram
+    -- An extern function has no code in this unit, so its stub stays with
+    -- the info table.
+    ownFunctions = Set.fromList [Map.findWithDefault (functionSymbol name) name functionSymbols | name <- map grinFunctionName (grinFunctions program)]
+    enterStubs =
+      Map.fromListWith
+        (\_ first -> first)
+        [ (enterTarget enter, (enterStubSymbol (infoSymbol info), enter))
+        | (_, info) <- functionEntries,
+          Just enter <- [infoEnter info],
+          not (enterDirect enter),
+          Set.member (enterTarget enter) ownFunctions
+        ]
+    placeEnter info = info {infoEnter = place <$> infoEnter info}
+      where
+        place enter = enter {enterPlaced = fmap fst (Map.lookup (enterTarget enter) enterStubs) == Just (enterStubSymbol (infoSymbol info))}
     -- The nodes of the program, found once for the tables that read them.
     nodes = programNodes program
     continuationFunctions = gcContinuationFunctions gcProgram
@@ -1046,6 +1095,10 @@ lowerEnvironment options gcProgram =
     thunkEntries
       | lowerExposeFunctions options = Map.empty
       | otherwise = directThunkEntries functionParameters shapes called program
+    parameterPositions
+      | lowerExposeFunctions options = Map.empty
+      | otherwise = privateParameterPositions exportedFunctions continuationFunctions (frameEntries <> thunkEntries) shapes called program
+    exportedFunctions = Set.fromList (grinExportedFunctions program)
     targetParameters name = Map.findWithDefault [] name functionParameters
     -- A closure stage takes all its remaining groups in one entry. An
     -- application supplies at most 'grinApplyGroupLimit' groups, so a stage
@@ -1062,8 +1115,10 @@ lowerEnvironment options gcProgram =
                     enterStored = map repType fields,
                     enterSupplied = map repType (concat layouts),
                     enterTargetParameters = targetParameters name,
+                    enterTargetPositions = Map.lookup name parameterPositions,
                     enterPassesContinuation = name `Set.notMember` continuationFunctions,
-                    enterDirect = Map.member name frameEntries
+                    enterDirect = Map.member name frameEntries,
+                    enterPlaced = False
                   }
         ThunkRuntimeInfo _ fields ->
           Just
@@ -1073,8 +1128,10 @@ lowerEnvironment options gcProgram =
                 enterStored = map repType fields,
                 enterSupplied = [],
                 enterTargetParameters = targetParameters name,
+                enterTargetPositions = Map.lookup name parameterPositions,
                 enterPassesContinuation = True,
-                enterDirect = Map.member name thunkEntries
+                enterDirect = Map.member name thunkEntries,
+                enterPlaced = False
               }
         _ -> Nothing
 
@@ -1110,6 +1167,99 @@ grinSubexpressions expression = case expression of
   GrinIfWhnf _ ready slow -> [ready, slow]
   GrinCase _ _ alternatives -> map grinAltRhs alternatives
   _ -> []
+
+-- | The Lir position of each GRIN parameter of a function, after the
+-- context: a permutation of the positions.
+type ParameterPositions = [Int]
+
+-- | Values in the order of the GRIN parameters, put in the order of the Lir
+-- parameters.
+inPositions :: ParameterPositions -> [a] -> [a]
+inPositions positions values = map snd (List.sortOn fst (zip positions values))
+
+-- | The arguments or the parameters of a function in the order of its Lir
+-- parameters. The definition, a replay, a direct call, and the enter stub
+-- all use this order.
+inParameterOrder :: LowerEnv -> FunctionName -> [a] -> [a]
+inParameterOrder env name = maybe id inPositions (Map.lookup name (envParameterPositions env))
+
+-- | The parameter positions of the private functions that do not take their
+-- parameters in the order of GRIN. The calling convention gives each
+-- position its own register, so a value that has the same position in a
+-- function and in the function that it calls needs no move.
+--
+-- The first call of a private function gives the positions: an argument that
+-- is a parameter of the caller keeps its position. A function that only an
+-- enter stub calls takes the supplied values where the stub receives them.
+--
+-- Most jumps go to the continuation of an evaluation. The ready branch of the
+-- WHNF test calls it with the parameters of the caller, and the enter stub of
+-- its frame can load the captures into any registers.
+--
+-- Another unit can call an exported function, and the runtime enters the
+-- functions of the direct entries, so these functions keep the order of GRIN.
+privateParameterPositions :: Set FunctionName -> Set FunctionName -> Map FunctionName Int -> Map FunctionName [RuntimeInfoKey] -> Set FunctionName -> GrinProgram -> Map FunctionName ParameterPositions
+privateParameterPositions exported frames directEntries shapes called program =
+  Map.filter (\positions -> positions /= grinOrder (length positions)) (foldl' visitRoot Map.empty (roots <> others))
+  where
+    functions = Map.fromList [(grinFunctionName function, function) | function <- grinFunctions program]
+    -- A caller comes before the functions that it calls.
+    (others, roots) = List.partition ((`Set.member` called) . grinFunctionName) (grinFunctions program)
+    fixed name = Set.member name exported || Map.member name directEntries
+    grinOrder count = [0 .. count - 1]
+    visitRoot known function
+      | Map.member name known = known
+      | otherwise = visit (Map.insert name positions known) function positions
+      where
+        name = grinFunctionName function
+        count = length (grinFunctionParameters function)
+        positions
+          | fixed name = grinOrder count
+          | otherwise = case Map.lookup name shapes of
+              -- The stub receives the object, the continuation if it takes
+              -- one, and the supplied values.
+              Just (ClosureRuntimeInfo _ fields layouts : _)
+                | length fields + length (concat layouts) + (if Set.member name frames then 0 else 1) /= count -> grinOrder count
+                | Set.member name frames -> place (stored <> map Just [1 .. supplied])
+                | otherwise -> place (stored <> map Just [2 .. supplied + 1] <> [Just 1])
+                where
+                  stored = map (const Nothing) fields
+                  supplied = length (concat layouts)
+              _ -> grinOrder count
+    visit known function positions = calls known (grinFunctionBody function)
+      where
+        -- A direct entry receives the object first, and it loads the stored
+        -- values.
+        places = Map.fromList $ case Map.lookup (grinFunctionName function) directEntries of
+          Just stored -> zip (drop stored (grinFunctionParameters function)) [1 ..]
+          Nothing -> zip (grinFunctionParameters function) positions
+        calls current expression = case expression of
+          GrinCall _ callee arguments
+            | Map.notMember callee current,
+              not (fixed callee),
+              Just target <- Map.lookup callee functions ->
+                let chosen = place (map wanted arguments)
+                 in visit (Map.insert callee chosen current) target chosen
+          _ -> foldl' calls current (grinSubexpressions expression)
+        wanted argument = case argument of
+          GrinVarValue var -> Map.lookup var places
+          _ -> Nothing
+    -- Each value gets the position that it wants, if the function has that
+    -- position and no earlier value has it. The other values take the free
+    -- positions in their order.
+    place :: [Maybe Int] -> ParameterPositions
+    place wants = fill 0 wants
+      where
+        count = length wants
+        owners = Map.fromListWith (\_ first -> first) [(position, index) | (index, Just position) <- zip [0 :: Int ..] wants, position < count]
+        fill = go [position | position <- [0 .. count - 1], Map.notMember position owners]
+        go free index rest = case rest of
+          [] -> []
+          Just position : more
+            | Map.lookup position owners == Just index -> position : go free (index + 1) more
+          _ : more -> case free of
+            position : others' -> position : go others' (index + 1) more
+            [] -> []
 
 -- | A thunk can enter its body directly when no direct call needs the
 -- original ABI and the body has no reservation. The body then takes the
@@ -1242,7 +1392,6 @@ helperSignature :: Helper -> Signature
 helperSignature helper = case helper of
   HelperEval -> running [Ptr, Ptr]
   HelperEvalSingleEntry -> running [Ptr, Ptr]
-  HelperEvalPushed -> running [Ptr, Ptr]
   HelperResume -> signature [Ptr, Ptr] []
   HelperContinue shape -> running (Ptr : shape)
   HelperApply groups -> running (Ptr : Ptr : map fst (concat groups))
@@ -1287,9 +1436,9 @@ sharedHelperSignature helper =
 -- | The helpers that push a frame or replay a function with a usual number
 -- of words. The runtime unit has the only copy of each of them, and
 -- 'runtimeLirUnit' makes the code. Each word has the type 'Ptr'. A helper of
--- another shape stays in the module that uses it, one copy in each part. A
--- target with 64-bit pointers needs the local copies only above the limit,
--- because 'helperShape' gives each word the type 'Ptr' there.
+-- another shape stays in the module that uses it. A target with 64-bit
+-- pointers needs the local copies only above the limit, because
+-- 'helperShape' gives each word the type 'Ptr' there.
 runtimeShapeHelpers :: Set Helper
 runtimeShapeHelpers =
   Set.fromList [make (replicate count Ptr) | count <- [0 .. runtimeShapeLimit], make <- [HelperForce EvalUpdate, HelperCollectReplay, HelperReplayEntry]]
@@ -1882,7 +2031,7 @@ lowerUnitItems (LowerUnit env program) = sequence_ (lowerUnitActions env program
 lowerUnitActions :: LowerEnv -> GrinProgram -> [LowerM ()]
 lowerUnitActions env program =
   unitChecks actions
-    <> map snd (unitGroups actions)
+    <> map weightedAction (unitGroups actions)
     <> unitObjects actions
     <> [unitTables actions]
     <> unitLiterals actions
@@ -1898,7 +2047,7 @@ lowerUnitActions env program =
 data UnitActions = UnitActions
   { unitChecks :: ![LowerM ()],
     -- | Each function group, with the size of its GRIN code.
-    unitGroups :: ![(Int, LowerM ())],
+    unitGroups :: ![Weighted],
     -- | The static objects, the info tables, the callback pools, and the
     -- entries of the foreign exports.
     unitObjects :: ![LowerM ()],
@@ -1912,7 +2061,7 @@ unitActions env program@(GrinProgram _ _ _ _ functions _ _ _) =
   UnitActions
     { unitChecks = [mapM_ failWith (programRepError program)],
       unitGroups =
-        [ (sum (map (grinExprSizeOf . grinFunctionBody) (function : members function <> copies)), lowerFunctionGroup env function (members function) copies)
+        [ Weighted (envSymbol env (grinFunctionName function)) (sum (map (grinExprSizeOf . grinFunctionBody) (function : members function <> copies))) (lowerFunctionGroup env function (members function) copies)
         | function <- functions,
           grinFunctionName function `Set.notMember` envForwardingFunctions env,
           grinFunctionName function `Set.notMember` grouped,
@@ -2085,6 +2234,13 @@ lowerFunctionGroup env root members copies = do
   before <- gets stateItemsRev
   modify' (\state -> state {stateItemsRev = []})
   lowerFunctionGroupItems env root members copies
+  items <- gets stateItemsRev
+  modify' (\state -> state {stateItemsRev = []})
+  forM_ (reverse items) $ \item -> do
+    case item of
+      ItemFunction function -> mapM_ (uncurry lowerEnterStub) (Map.lookup (functionName function) (envEnterStubs env))
+      _ -> pure ()
+    modify' (\state -> state {stateItemsRev = item : stateItemsRev state})
   modify' (\state -> state {stateItemsRev = stateItemsRev state <> before})
 
 -- | The work of 'lowerFunctionGroup' on a state that holds only the items of
@@ -2244,9 +2400,12 @@ lowerInfo info = do
 enterFunction :: Symbol -> RuntimeEnter -> LowerM Symbol
 enterFunction _ enter | enterDirect enter = pure (enterTarget enter)
 enterFunction info enter = do
-  let stub = Symbol (unSymbol info <> "_e")
-  lowerEnterStub stub enter
+  let stub = enterStubSymbol info
+  unless (enterPlaced enter) (lowerEnterStub stub enter)
   pure stub
+
+enterStubSymbol :: Symbol -> Symbol
+enterStubSymbol info = Symbol (unSymbol info <> "_e")
 
 -- | The dynamic entry of one enterable object. It loads the stored fields,
 -- takes the supplied values as parameters, and tail-calls the code.
@@ -2264,7 +2423,7 @@ lowerEnterStub stub enter = do
   when (length parameters /= length values) $
     failWith (LowerUnsupportedExpression ("enter stub arity mismatch for " <> unSymbol (enterTarget enter) <> T.pack (": " <> show (length parameters) <> " parameters, " <> show (length (enterStored enter)) <> " stored, " <> show (length (enterSupplied enter)) <> " supplied, continuation " <> show (enterPassesContinuation enter))))
   arguments <- zipWithM coerce parameters values
-  terminate (TailCall (enterTarget enter) (contextOperands context <> arguments))
+  terminate (TailCall (enterTarget enter) (contextOperands context <> maybe id inPositions (enterTargetPositions enter) arguments))
   -- Frame entries need only the frame and the supplied values after the context.
   -- Without a conversion, the stub has only loads and one tail call, and the
   -- Lir passes find nothing to change.
@@ -2273,7 +2432,8 @@ lowerEnterStub stub enter = do
 
 -- | A continuation object kind for an entry or a harness: the info table,
 -- and the stub that enters the target function with the stored fields and
--- the supplied values.
+-- the supplied values. The target is always a function that the lowering
+-- writes in Lir, not a GRIN function. Thus it has no 'ParameterPositions'.
 data ContinuationSpec = ContinuationSpec
   { continuationInfo :: !Symbol,
     continuationTarget :: !Symbol,
@@ -2306,8 +2466,10 @@ continuationInfoItems spec = lowerInfo info
                   enterStored = storedTypes,
                   enterSupplied = continuationSupplied spec,
                   enterTargetParameters = storedTypes <> continuationSupplied spec,
+                  enterTargetPositions = Nothing,
                   enterPassesContinuation = False,
-                  enterDirect = False
+                  enterDirect = False,
+                  enterPlaced = False
                 },
           infoFrameKind = Just (continuationFrame spec),
           infoObjectKind = runtimeObjectClosure,
@@ -2492,7 +2654,8 @@ lowerFunction env function = do
       pure ((object, Ptr) : [(lirVar, ty) | (_, lirVar, ty) <- rest], loaded <> rest, Nothing)
     (Nothing, Nothing) -> do
       beginBlock (Label "entry") []
-      pure ([(lirVar, ty) | (_, lirVar, ty) <- originalParameters], originalParameters, Nothing)
+      let ordered = inParameterOrder env (grinFunctionName function) originalParameters
+      pure ([(lirVar, ty) | (_, lirVar, ty) <- ordered], ordered, Nothing)
     (Just count, _) -> do
       object <- fresh "frame"
       beginBlock (Label "entry") []
@@ -2511,7 +2674,7 @@ lowerFunction env function = do
           Just (Replay symbol replayArguments (Just (OperandVar object, toInteger (8 * (count + 1)))))
         )
   when (lowerProfileCostCentres (envOptions env)) $
-    storeCostCentreEntry (costCentreFunction (envContinuationFunctions env) (grinFunctionName function)) (profileContinuation env function [lirVar | (_, lirVar, _) <- parameters])
+    storeCostCentreEntry (costCentreFunction (envContinuationFunctions env) (grinFunctionName function)) (profileContinuation env function [(var, lirVar) | (var, lirVar, _) <- parameters])
   let srt = maybe (OperandLiteral LitNull) (OperandLiteral . LitSymbol) (Map.lookup (grinFunctionName function) (envSrtSymbols env))
   roots <-
     case maximumRoots (grinFunctionBody function) of
@@ -2549,13 +2712,13 @@ lowerFunction env function = do
 -- continuation. The CPS pass gives the parent of a continuation the name of
 -- the hidden parameter of its function, and a continuation can take it at
 -- any position. See 'lowerProfileCostCentres'.
-profileContinuation :: LowerEnv -> GrinFunction -> [Var] -> Maybe Var
+profileContinuation :: LowerEnv -> GrinFunction -> [(GrinVar, Var)] -> Maybe Var
 profileContinuation env function parameters =
   case Map.lookup name (envFunctionContinuations env) of
-    Just continuation -> lookup continuation (zip (grinFunctionParameters function) parameters)
+    Just continuation -> lookup continuation parameters
     Nothing
       | name `Set.member` envContinuationFunctions env ->
-          listToMaybe [parameter | (var, parameter) <- zip (grinFunctionParameters function) parameters, grinVarName var == "$cps_return"]
+          listToMaybe [parameter | (var, parameter) <- parameters, grinVarName var == "$cps_return"]
       | otherwise -> Nothing
   where
     name = grinFunctionName function
@@ -2798,6 +2961,8 @@ compileExpr ctx env expression =
           onlyReads = case value of
             GrinConstant {} -> True
             GrinEnsureHeap {} -> True
+            -- A second run of such a primitive gives the same result.
+            GrinPrimitiveCall _ name _ -> isCheapPrimitive name
             GrinFetch tag _ -> not (isFrameNode (ctxEnv ctx) (GrinNode tag []))
             _ -> False
       unless onlyReads endReplay
@@ -2835,7 +3000,7 @@ compileExpr ctx env expression =
       values <- mapM (materialize ctx env) arguments
       operands <- zipWithM coerce parameters values
       running <- runningArguments
-      terminate (TailCall target (running <> operands))
+      terminate (TailCall target (running <> inParameterOrder (ctxEnv ctx) name operands))
     GrinCpsPrimitiveCall runtimeRep name arguments continuation -> compileCpsPrimitive ctx env runtimeRep name arguments continuation
     GrinCpsApply _ function groups continuation -> do
       when (null groups || length groups > grinApplyGroupLimit) $
@@ -3051,11 +3216,6 @@ compileForce ctx env var update node ready =
 -- any other object.
 compileForceEntry :: GrinEvalUpdate -> Context -> Operand -> Symbol -> Symbol -> [Typed] -> (Typed, Typed) -> LowerM ()
 compileForceEntry update context object info helper fields (headerWord, header) = do
-  let frameWords = 1 + length fields
-      updateWords = case update of
-        EvalUpdate -> 3
-        EvalSingleEntry -> 0
-      stack = contextStack context
   thunkLabel <- freshLabel "force_thunk"
   stackLabel <- freshLabel "force_stack"
   enterLabel <- freshLabel "force_enter"
@@ -3070,7 +3230,25 @@ compileForceEntry update context object info helper fields (headerWord, header) 
   isThunk <- emitValue "thunk" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectThunk))))
   terminate (Branch (typedOperand isThunk) (Target stackLabel []) (Target helperLabel []))
   beginBlock stackLabel []
-  end <- emitValue "sp" Ptr (PtrAdd stack (OperandLiteral (LitInt (8 * toInteger (frameWords + updateWords)))))
+  (end, fits) <- forcedFramesFit update context (length fields)
+  terminate (Branch (typedOperand fits) (Target enterLabel []) (Target helperLabel []))
+  beginColdBlock helperLabel []
+  target <- targetM
+  words' <- mapM (helperWord target) fields
+  terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
+  beginBlock enterLabel []
+  enterForced update context object (OperandLiteral (LitSymbol info)) fields header (typedOperand end)
+
+-- | One check for the frame of a continuation with the given number of
+-- fields and the update frame. The results are the stack pointer after the two
+-- frames, and whether they fit in the stack chunk and the heap pointer is not
+-- above the heap limit.
+forcedFramesFit :: GrinEvalUpdate -> Context -> Int -> LowerM (Typed, Typed)
+forcedFramesFit update context fieldCount = do
+  let updateWords = case update of
+        EvalUpdate -> 3
+        EvalSingleEntry -> 0
+  end <- emitValue "sp" Ptr (PtrAdd (contextStack context) (OperandLiteral (LitInt (8 * toInteger (1 + fieldCount + updateWords)))))
   stackLimit <- loadStackLimit context
   stackFits <- emitValue "stack_fits" I1 (Compare LeU Ptr (typedOperand end) stackLimit)
   -- The entry of a thunk is a safepoint, as in GHC. A tick or an
@@ -3080,13 +3258,17 @@ compileForceEntry update context object info helper fields (headerWord, header) 
   heapLimit <- loadHeapLimit context
   heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
   fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
-  terminate (Branch (typedOperand fits) (Target enterLabel []) (Target helperLabel []))
-  beginColdBlock helperLabel []
-  target <- targetM
-  words' <- mapM (helperWord target) fields
-  terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
-  beginBlock enterLabel []
-  storeSlot StackRegion Ptr (OperandLiteral (LitSymbol info)) stack 0
+  pure (end, fits)
+
+-- | Push the frame of a continuation with the given info table and fields,
+-- push the update frame, and enter a thunk that no thread claimed. The frames
+-- fit, and the last operand is the stack pointer after them. See
+-- 'forcedFramesFit'.
+enterForced :: GrinEvalUpdate -> Context -> Operand -> Operand -> [Typed] -> Typed -> Operand -> LowerM ()
+enterForced update context object info fields header end = do
+  let frameWords = 1 + length fields
+      stack = contextStack context
+  storeSlot StackRegion Ptr info stack 0
   forM_ (zip [0 :: Int ..] fields) $ \(index, field) ->
     storeSlot StackRegion (typedType field) (typedOperand field) stack (toInteger (8 * (index + 1)))
   continuation <- case update of
@@ -3103,7 +3285,7 @@ compileForceEntry update context object info helper fields (headerWord, header) 
   terminate
     ( TailCallIndirect
         (typedOperand entry)
-        (contextOperands context {contextStack = typedOperand end} <> [object, continuation])
+        (contextOperands context {contextStack = end} <> [object, continuation])
         (Signature (contextTypes <> [Ptr, Ptr]) [] AihcConvention)
     )
 
@@ -6625,6 +6807,57 @@ generateHelper env helper =
       info <- fresh "info"
       fields <- forM shape $ \ty -> (,ty) <$> fresh "field"
       beginBlock (Label "entry") []
+      -- A thunk that no thread claimed is the usual object. The byte is read
+      -- without a mask of the header, as in 'compileIfWhnfWith'. A header
+      -- with a tag bit does not give the byte of such a thunk.
+      thunkLabel <- freshLabel "force_thunk"
+      enterLabel <- freshLabel "force_enter"
+      otherLabel <- freshLabel "force_other"
+      headerWord <- loadSlotDependent HeapRegion "header_word" I64 (OperandVar value) 0
+      header <- emitValue "header" Ptr (PtrFromInt (typedOperand headerWord))
+      needsEval <- loadInfoByte "needs_eval" (typedOperand header) infoNeedsEvalByte
+      isThunk <- emitValue "thunk" I1 (Compare Eq I64 (typedOperand needsEval) (OperandLiteral (LitInt needsEvalEnter)))
+      terminate (Branch (typedOperand isThunk) (Target thunkLabel []) (Target otherLabel []))
+      beginBlock thunkLabel []
+      (framesEnd, framesFit) <- forcedFramesFit update context (length shape)
+      terminate (Branch (typedOperand framesFit) (Target enterLabel []) (Target otherLabel []))
+      beginBlock enterLabel []
+      enterForced update context (OperandVar value) (OperandVar info) [Typed (OperandVar field) ty | (field, ty) <- fields] header (typedOperand framesEnd)
+      beginBlock otherLabel []
+      -- An evaluated thunk and an indirection give field zero. If that object
+      -- is a value and the frame fits, the helper pushes the frame and enters
+      -- it. The states of a thunk, the fence, and the safepoint are as in
+      -- @aihc_lir_eval.
+      followLabel <- freshLabel "force_follow"
+      valueLabel <- freshLabel "force_value"
+      returnLabel <- freshLabel "force_return"
+      evalLabel <- freshLabel "force_eval"
+      follows <- emitValue "follows" I1 (Compare Eq I64 (typedOperand needsEval) (OperandLiteral (LitInt needsEvalFollow)))
+      terminate (Branch (typedOperand follows) (Target followLabel []) (Target evalLabel []))
+      beginBlock followLabel []
+      emit [] (Fence Acquire)
+      word <- loadSlotDependent HeapRegion "word" Ptr (OperandVar value) 8
+      wordHeaderWord <- loadSlotDependent HeapRegion "header_word" I64 (typedOperand word) 0
+      wordHeader <- emitValue "header" Ptr (PtrFromInt (typedOperand wordHeaderWord))
+      wordNeedsEval <- loadInfoByte "needs_eval" (typedOperand wordHeader) infoNeedsEvalByte
+      isValue <- emitValue "value" I1 (Compare Eq I64 (typedOperand wordNeedsEval) (OperandLiteral (LitInt 0)))
+      terminate (Branch (typedOperand isValue) (Target valueLabel []) (Target evalLabel []))
+      beginBlock valueLabel []
+      let stack = contextStack context
+      end <- emitValue "sp" Ptr (PtrAdd stack (OperandLiteral (LitInt (8 * toInteger (1 + length shape)))))
+      stackLimit <- loadStackLimit context
+      stackFits <- emitValue "stack_fits" I1 (Compare LeU Ptr (typedOperand end) stackLimit)
+      heapLimit <- loadHeapLimit context
+      heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
+      fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
+      terminate (Branch (typedOperand fits) (Target returnLabel []) (Target evalLabel []))
+      beginBlock returnLabel []
+      storeSlot StackRegion Ptr (OperandVar info) stack 0
+      forM_ (zip [1 :: Int ..] fields) $ \(index, (field, ty)) ->
+        storeSlot StackRegion ty (OperandVar field) stack (toInteger (8 * index))
+      frameEntry <- loadInfoCode "entry" (OperandVar info) infoBackendEntryIndex
+      terminate (TailCallIndirect (typedOperand frameEntry) (contextOperands context {contextStack = stack} <> [stack, typedOperand word]) (Signature (contextTypes <> [Ptr, Ptr]) [] AihcConvention))
+      beginBlock evalLabel []
       -- The first field of the frame is its parent continuation.
       let given = case fields of
             (field, _) : _ -> OperandVar field
@@ -6634,7 +6867,7 @@ generateHelper env helper =
       forM_ (zip [0 :: Int ..] fields) $ \(index, (field, ty)) ->
         storeSlot StackRegion ty (if index == 0 then parent else OperandVar field) frame (toInteger (8 * (index + 1)))
       eval <- requireHelper $ case update of
-        EvalUpdate -> HelperEvalPushed
+        EvalUpdate -> HelperEval
         EvalSingleEntry -> HelperEvalSingleEntry
       terminate (TailCall eval (contextOperands pushed <> [OperandVar value, frame]))
       finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, Ptr)] <> fields) [] AihcConvention
