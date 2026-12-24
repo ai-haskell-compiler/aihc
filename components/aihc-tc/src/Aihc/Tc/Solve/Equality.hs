@@ -16,7 +16,7 @@ import Aihc.Parser.Syntax (SourceSpan)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Evidence
-import Aihc.Tc.Kind (kindedTyConAt, tcTypeKind, unifyKindsAt)
+import Aihc.Tc.Kind (kindedTyConAt, tcTypeKind, unifyKindsAt, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, proveFromEqualities)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, predicateArgumentPairs)
@@ -798,18 +798,23 @@ solveMetaEq ct u ty
       outside <- occursOutsideFamilies
       if outside u ty then pure (EqError ct) else breakFamilyCycle ct u ty
   -- A meta-variable stands for a monotype. Binding it to a polytype
-  -- would let inference guess an impredicative instantiation.
-  | isPolyType ty = pure (EqError ct)
+  -- would let inference guess an impredicative instantiation. A type
+  -- abstraction is not a polytype, and only it has a @forall@ kind (see
+  -- 'typeAbstraction').
   | otherwise = do
       declaredKind <- readMetaTvKind u
-      -- A bare poly-kinded constructor keeps the kind of the meta, as in
-      -- 'Aihc.Tc.Unify.unifyMetaTv'.
-      solved <- kindedTyConAt declaredKind ty
-      solvedKind <- tcTypeKind solved
-      unifyKindsAt (ctLoc ct) declaredKind solvedKind
-      writeMetaTv u solved
-      bindEvidence (ctEvVar ct) (EvCoercion (Refl solved))
-      pure EqSolved
+      polytype <- if isPolyType ty then not . isPolyType <$> zonkKind declaredKind else pure False
+      if polytype
+        then pure (EqError ct)
+        else do
+          -- A bare poly-kinded constructor keeps the kind of the meta, as in
+          -- 'Aihc.Tc.Unify.unifyMetaTv'.
+          solved <- kindedTyConAt declaredKind ty
+          solvedKind <- tcTypeKind solved
+          unifyKindsAt (ctLoc ct) declaredKind solvedKind
+          writeMetaTv u solved
+          bindEvidence (ctEvVar ct) (EvCoercion (Refl solved))
+          pure EqSolved
 
 -- | Solve @u ~ ty@ when the meta variable @u@ occurs in @ty@ only in the
 -- arguments of type family applications.

@@ -3,16 +3,118 @@ module Aihc.Grin.Analysis
   ( freeExprVars,
     freeNodeVars,
     freeValueVars,
+    holdsPointer,
+    immutableTag,
+    NodeHolders,
+    keepsNoOtherField,
     maximumProgramVarUnique,
     minimumProgramVarUnique,
+    nodeHolders,
     programVarUniqueRange,
   )
 where
 
 import Aihc.Grin.Syntax
 import Data.List qualified as List
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
+
+-- | Whether the pointer of a node keeps no value alive except the given
+-- fields. The first list has each field of the node, and the second list
+-- has the fields that the code needs. The predicate tells which of the
+-- other fields keep nothing more alive.
+--
+-- A pass can give the code the pointer of a node in place of its fields.
+-- The pointer keeps each pointer field of the node alive. Thus the pass can
+-- do this only when the code needs each pointer field. If not, a value that
+-- no later code uses stays in memory. The other fields are in the node
+-- itself, so they keep nothing alive.
+--
+-- There is one exception. When the code needs a field that keeps the node
+-- itself alive, the pointer keeps nothing more alive. See 'nodeHolders'.
+keepsNoOtherField :: NodeHolders -> GrinNodeTag -> [GrinVar] -> [GrinVar] -> (GrinVar -> Bool) -> Bool
+keepsNoOtherField (NodeHolders holders) tag fields needed harmless =
+  all (\field -> field `elem` needed || harmless field) (filter holdsPointer fields)
+    || any (`elem` needed) [field | (index, field) <- zip [0 ..] fields, Set.member index holding]
+  where
+    holding = Map.findWithDefault Set.empty tag holders
+
+-- | Whether a variable can hold a pointer. A variable with components can
+-- have a pointer in one of them.
+holdsPointer :: GrinVar -> Bool
+holdsPointer var =
+  case grinVarRuntimeRep var of
+    SumRep {} -> True
+    TupleRep {} -> True
+    runtimeRep -> isPointerRuntimeRep runtimeRep
+
+-- | The positions of the fields that keep the node itself alive, for the
+-- constructors that have such fields.
+newtype NodeHolders = NodeHolders (Map GrinNodeTag (Set Int))
+
+-- | Find the fields that keep their own node alive.
+--
+-- The closure of a recursive local function captures itself. When the
+-- closure has an environment node, a field of that node is the closure,
+-- and the closure holds the node. A group of such functions makes a longer
+-- cycle. Only a recursive store can make a cycle, so the store shows it.
+--
+-- A field counts only when it holds the node at each store of the
+-- constructor. Thus only a private constructor counts, because no other
+-- unit stores it. A cycle through a thunk does not count, because the
+-- evaluation of the thunk removes its fields.
+--
+-- An application of an unsaturated constructor also makes a node, and no
+-- store shows the fields of that node. Thus a constructor with an
+-- unsaturated node does not count.
+nodeHolders :: GrinProgram -> NodeHolders
+nodeHolders program =
+  NodeHolders (Map.filter (not . Set.null) (Map.fromListWith Set.intersection (globalStores <> concatMap (stores . grinFunctionBody) (grinFunctions program))))
+  where
+    private = Set.fromList [grinConstructorName constructor | constructor <- grinConstructors program, grinConstructorVis constructor == GrinPrivate]
+    -- The node that a store makes, or that an application of it can make.
+    made node holding =
+      case grinNodeTag node of
+        GrinConstructor name remaining
+          | Set.member name private -> [(GrinConstructor name 0, if remaining == 0 then holding else Set.empty)]
+        _ -> []
+    globalStores = concat [made (grinGlobalNode global) Set.empty | global <- grinGlobals program]
+    stores expression =
+      case expression of
+        GrinBind _ value body -> stores value <> stores body
+        GrinStore node -> single node
+        GrinStoreUnchecked node -> single node
+        GrinStoreRec bindings body -> group bindings <> stores body
+        GrinStoreRecUnchecked bindings body -> group bindings <> stores body
+        GrinIfWhnf _ ready slow -> stores ready <> stores slow
+        GrinCase _ _ alternatives -> concatMap (stores . grinAltRhs) alternatives
+        _ -> []
+    single node = made node Set.empty
+    group bindings =
+      concat
+        [ made node (Set.fromList [index | (index, GrinVarValue field) <- zip [0 ..] (grinNodeFields node), Set.member field above])
+        | (var, node) <- bindings,
+          let above = reach Set.empty [var]
+        ]
+      where
+        -- The nodes of the group that hold each node of the group.
+        parents = Map.fromListWith (<>) [(field, [var]) | (var, node) <- bindings, immutableTag (grinNodeTag node), field <- Set.toList (freeNodeVars node)]
+        reach seen pending =
+          case pending of
+            [] -> seen
+            var : rest
+              | Set.member var seen -> reach seen rest
+              | otherwise -> reach (Set.insert var seen) (Map.findWithDefault [] var parents <> rest)
+
+-- | Whether a node with the tag never changes after its store.
+immutableTag :: GrinNodeTag -> Bool
+immutableTag tag =
+  case tag of
+    GrinConstructor {} -> True
+    GrinClosure {} -> True
+    GrinThunk {} -> False
 
 freeExprVars :: GrinExpr -> Set GrinVar
 freeExprVars expression =

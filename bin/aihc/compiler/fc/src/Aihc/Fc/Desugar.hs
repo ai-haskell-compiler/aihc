@@ -97,7 +97,7 @@ import Aihc.Tc.Types
     TelescopeParam (..),
     kindTelescope,
     telescopeArguments,
-    isVisibleDependentPred,
+    isKindSchemePred,
     visibleDependentBinders,
     pattern BoxedRep,
     pattern KConstraint,
@@ -411,7 +411,7 @@ convertKindScheme env scheme@(ForAll tyVars predicates body) = do
       isKind parameter = case parameter of
         TelescopeKind _ -> True
         TelescopeVisible _ -> False
-  convertedPredicates <- mapM (convertPred bindersEnv) (filter (not . isVisibleDependentPred) predicates)
+  convertedPredicates <- mapM (convertPred bindersEnv) (filter (not . isKindSchemePred) predicates)
   binders <- mapM (tyVarBinder bindersEnv) [variable | TelescopeKind variable <- leading]
   convertedBody <- telescopeKind bindersEnv dependent telescope body
   pure (foldr TyForAll (evidenceArrows bindersEnv body convertedPredicates convertedBody) binders)

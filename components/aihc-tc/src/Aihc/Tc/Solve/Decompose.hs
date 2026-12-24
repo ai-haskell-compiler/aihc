@@ -8,7 +8,7 @@ module Aihc.Tc.Solve.Decompose
 where
 
 import Aihc.Tc.Evidence (Coercion (..))
-import Aihc.Tc.Kind (tcTypeKind)
+import Aihc.Tc.Kind (tcTypeKind, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, unsaturateFamilyApplication)
 import Aihc.Tc.Types
@@ -57,12 +57,20 @@ decomposeNominalEquality rawLeft rawRight = do
     decompose (TcFunTy domain range) (TcAppTy function argument) = do
       arrow <- arrowType
       pure (Just [(TcAppTy arrow domain, function), (range, argument)])
-    decompose (TcAppTy function argument) (TcTyConApp tyCon kindArguments arguments)
-      | not (null arguments) =
-          pure (Just [(function, TcTyConApp tyCon kindArguments (init arguments)), (argument, last arguments)])
-    decompose (TcTyConApp tyCon kindArguments arguments) (TcAppTy function argument)
-      | not (null arguments) =
-          pure (Just [(TcTyConApp tyCon kindArguments (init arguments), function), (last arguments, argument)])
+    decompose (TcAppTy function argument) right@(TcTyConApp tyCon kindArguments arguments) = do
+      split <- splitKindApplication function right
+      pure $ case split of
+        Just (rightFunction, rightArgument) -> Just [(function, rightFunction), (argument, rightArgument)]
+        Nothing
+          | not (null arguments) -> Just [(function, TcTyConApp tyCon kindArguments (init arguments)), (argument, last arguments)]
+          | otherwise -> Nothing
+    decompose left@(TcTyConApp tyCon kindArguments arguments) (TcAppTy function argument) = do
+      split <- splitKindApplication function left
+      pure $ case split of
+        Just (leftFunction, leftArgument) -> Just [(leftFunction, function), (leftArgument, argument)]
+        Nothing
+          | not (null arguments) -> Just [(TcTyConApp tyCon kindArguments (init arguments), function), (last arguments, argument)]
+          | otherwise -> Nothing
     decompose (TcAppTy leftFunction leftArgument) (TcAppTy rightFunction rightArgument) =
       pure (Just [(leftFunction, rightFunction), (leftArgument, rightArgument)])
     -- Two polymorphic types are equal up to the names of their bound
@@ -74,6 +82,24 @@ decomposeNominalEquality rawLeft rawRight = do
       | length leftPredicates == length rightPredicates =
           pure ((<> [(leftBody, rightBody)]) . concat <$> sequence (zipWith predicateArgumentPairs leftPredicates rightPredicates))
     decompose _ _ = pure Nothing
+
+-- | Split a kind argument from an application of a type constructor, when
+-- the function on the other side takes a kind argument. In @w0 \@k0 a0 ~
+-- HetEqual \@ka \@kb a b@ with @w0 :: forall k. k -> Type@, the parts of
+-- @w0 \@k0 ~ HetEqual \@ka \@kb a@ are the abstraction @HetEqual \@ka a@
+-- for @w0@, and @kb@ for @k0@.
+splitKindApplication :: TcType -> TcType -> TcM (Maybe (TcType, TcType))
+splitKindApplication function application = do
+  lookupKind <- getKindLookup
+  case splitKindArgument lookupKind application of
+    Nothing -> pure Nothing
+    Just (abstraction, kindArgument) -> do
+      functionKind <- tcTypeKind function >>= zonkKind
+      case functionKind of
+        TcForAllTy binder _ -> do
+          variable <- freshSkolemTvOfKind (tvName binder) (tvKind binder)
+          pure (Just (abstraction variable, kindArgument))
+        _ -> pure Nothing
 
 -- | The equalities that 'decomposeNominalEquality' gives, each with its
 -- proof from the proof of the whole equality.
