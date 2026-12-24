@@ -2218,15 +2218,25 @@ lowerCase env scrutinee binder alternatives = do
       bindExpression env "case_value" scrutinee $ \case
         [value] -> do
           caseBinder <- freshVar (maybe "case_value" (Fc.nameText . Fc.binderName) binder) representation
-          let binderEnv = maybe scrutineeEnv (\named -> bindLocal scrutineeEnv named [caseBinder]) binder
+          valueGlobals <- gets lowerValueGlobalNames
+          let -- Whether the node of a global can be a thunk. An imported
+              -- global gives no fact, so it can be one.
+              isThunkGlobal name =
+                hasValueGlobal env name
+                  && not (isNullaryConstructor env name)
+                  && isNothing (privateFunctionNode env name)
+                  && Set.notMember name valueGlobals
+              binderEnv = maybe scrutineeEnv (\named -> bindLocal scrutineeEnv named [caseBinder]) binder
               -- System FC takes a lifted scrutinee variable as evaluated in
               -- the alternatives. Its own variable can point to the updated
-              -- thunk, so the alternatives read the value of the case.
+              -- thunk, so the alternatives read the value of the case. The
+              -- global of a top-level thunk points to its value in the same
+              -- way, and @reallyUnsafePtrEquality#@ can see the difference.
               scrutineeEnv =
                 case scrutineeVariable scrutinee of
                   Just name
                     | isLiftedRuntimeRep representation,
-                      Just [_] <- Map.lookup name (lowerLocals env) ->
+                      maybe (isThunkGlobal name) ((== 1) . length) (Map.lookup name (lowerLocals env)) ->
                         valueEnv {lowerLocals = Map.insert name [caseBinder] (lowerLocals env)}
                   _ -> valueEnv
               -- The value of a lifted case is in weak-head normal form.
