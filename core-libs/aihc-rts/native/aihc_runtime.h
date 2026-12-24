@@ -27,8 +27,9 @@
 #define AIHC_GEN1_COLLECTIONS UINT64_C(1)
 /* The upper limit of the gen1 of a capability in a program with several
    capabilities. The default is no limit, because a limit moves objects that
-   die soon into gen2. The collector fuzz driver sets a small limit. See
-   aihc_choose_generation. */
+   die soon into gen2. A limit below the live local data also makes the state
+   of the thread global. Then almost all later data becomes global. The
+   collector fuzz driver sets a small limit. See aihc_choose_generation. */
 #define AIHC_GEN1_MAXIMUM_BYTES UINT64_MAX
 #ifndef AIHC_GEN2_MINIMUM_BYTES
 #define AIHC_GEN2_MINIMUM_BYTES (UINT64_C(8) << 20)

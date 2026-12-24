@@ -111,14 +111,15 @@ chooseBestCabalFile extractedRoot files =
         "benchmarks"
       ]
 
--- | Resolve module names to existing source files for a 'BuildInfo'.
+-- | Resolve module names to source files for a 'BuildInfo'. The result
+-- gives each module, and its file if one exists.
 --
 -- Each module uses the first file that exists in @hs-source-dirs@ order.
-moduleFilesForBuildInfo :: FilePath -> BuildInfo -> [Text] -> IO [FilePath]
+moduleFilesForBuildInfo :: FilePath -> BuildInfo -> [Text] -> IO [(Text, Maybe FilePath)]
 moduleFilesForBuildInfo packageRoot build modules = do
   let dirs = sourceDirs packageRoot build
   listings <- newIORef Map.empty
-  fmap catMaybes (mapM (firstExistingModule listings dirs) modules)
+  mapM (\modu -> (,) modu <$> firstExistingModule listings dirs modu) modules
 
 -- | The file a module is found as. Like Cabal, the search covers the
 -- suffixes of the preprocessors after the plain Haskell ones, so a module

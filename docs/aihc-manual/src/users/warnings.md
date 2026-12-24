@@ -59,6 +59,26 @@ The message names the flag and the option that made it an error.
 src/Demo.hs:10:13: error: [-Wderiving-defaults, -Werror=deriving-defaults] ...
 ```
 
+## Warning options of a module
+
+AIHC also reads the `-W` options and the option `-w` in the `OPTIONS_GHC` pragmas of a module.
+AIHC applies them to the warnings of this module, after the options of the command line.
+
+```haskell
+{-# OPTIONS_GHC -Wno-incomplete-patterns #-}
+```
+
+These options can hide a warning, and they can stop a warning from being an error.
+They cannot show a warning that the command line hides.
+They also cannot make a warning an error.
+Thus a pragma with `-Werror` does not stop a build.
+
+GHC also accepts options in a pragma that show more warnings or make them errors.
+AIHC is different here because it does not give exactly the same warnings as GHC.
+A `-Werror` in a pragma could stop the build of a module that has no warnings with GHC.
+
+A parser from Happy has the option `-w` in such a pragma, so AIHC shows no warnings for it.
+
 ## Warning groups
 
 A group name selects many flags at one time.
@@ -87,6 +107,7 @@ AIHC gives these warnings at this time.
 | `deriving-defaults` | `default` | A `deriving` clause of a `newtype` has no strategy, and `DeriveAnyClass` and `GeneralizedNewtypeDeriving` are on at the same time. |
 | `duplicate-exports` | `default` | Two items of an export list export the same entity. Two `module` items that export the same entity give no warning. |
 | `missing-methods` | `default` | An instance declaration does not define a class method that has no default. |
+| `incomplete-patterns` | `all` | A value exists that no clause of a match accepts. See [Incomplete patterns](#incomplete-patterns). |
 | `missing-signatures` | `all` | A top-level binding has no type signature. The message gives the type that AIHC infers. |
 | `name-shadowing` | `all` | A local binder has the same name as a local binder, a top-level binding, or an unqualified import that is in scope. |
 | `unused-imports` | `all` | An import, or an item of an import list, gives no entity that the module uses or exports. |
@@ -108,6 +129,36 @@ If two imports give the same entity, AIHC uses both imports.
 Thus AIHC gives `unused-imports` only for an import that gives no used entity.
 GHC can give a warning for one of the two imports.
 
+## Incomplete patterns
+
+The flag `incomplete-patterns` controls the check of these matches:
+
+- The equations of a function, and the clauses of `case`, `\case`, and `\cases`.
+- The guards of an equation, a clause, or a pattern binding.
+- The guards of a multi-way `if`.
+
+The message gives a maximum of four examples of values that no clause accepts.
+AIHC uses the location that GHC uses.
+
+As GHC does, the check uses these facts:
+
+- The type of the matched value. For example, some constructors of a GADT are not possible for a type.
+- The clauses of the matches around a match. An inner match does not have to repeat an outer clause.
+- The patterns of a lambda expression and of a `do` statement, for the code after them.
+- The bindings of the `where` clause of the match, such as `otherwise = True`. The check does not use the bindings of a `let` expression.
+- The strict fields of a constructor, and the types that have no value.
+- The `COMPLETE` pragmas of the module and of each module that it imports, directly or indirectly.
+
+AIHC gives a warning only if it is sure that the value is possible.
+Thus these limits can hide a warning, but they cannot cause a false warning:
+
+- The check follows a maximum of 30 different cases for each match. GHC has the same default limit.
+- If AIHC cannot decide if a constructor is possible for a type, it gives no warning for that constructor.
+  For example, this occurs for a type family that AIHC cannot reduce.
+  It also occurs for a constructor with a class context, if a superclass of the class is a type equality.
+- The flags `-Wincomplete-uni-patterns` and `-Woverlapping-patterns` of GHC have no effect at this time.
+  Thus AIHC gives no warning for the pattern of a lambda expression or of a pattern binding.
+
 ## Warnings and the build cache
 
 AIHC always finds all warnings of a local package, and it keeps them with the compiled modules.
@@ -123,5 +174,4 @@ Thus these statements are true:
 ## Limits
 
 - AIHC does not read warning options from the `ghc-options` field of a `.cabal` file.
-- AIHC does not read warning options from an `OPTIONS_GHC` pragma.
 - AIHC shows the warnings of the C preprocessor each time. The `-W` options do not control them.

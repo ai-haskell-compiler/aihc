@@ -77,6 +77,7 @@ tests =
       runtimeProgramTest "a large environment leaves no stale words in the global table" [] largeEnvironmentSource,
       runtimeProgramTest "a store of a local value into a global object counts an escape" [] escapeCountSource,
       runtimeProgramTest "a frozen byte array escapes by a copy and without a collection" [] frozenByteArrayEscapeSource,
+      runtimeProgramTest "a new weak object moves only the graph of its fields into gen2" [] weakPromotionSource,
       runtimeProgramTest "a second promotion of a young original takes its first copy" [] repeatedPromotionSource,
       runtimeProgramTest "a minor collection keeps the young value of an old mutable variable out of gen2" [] mutableAgingSource,
       runtimeProgramTest "a replay heap check with a waiting tick and no frame among its roots continues" [] replayTickSource,
@@ -731,6 +732,34 @@ frozenByteArrayEscapeSource =
       "    if (aihc_byte_array_payload(copy)[index] != 7) return 6;",
       "  }",
       "  if (aihc_write_barrier_store(capability, global, (AihcSlot)(uintptr_t)mutable) != AIHC_ESCAPE_COLLECT) return 7;",
+      "  return 0;",
+      "}"
+    ]
+
+-- | With two capabilities, a weak object is global. Thus the collection
+-- before its construction moves its key, its value, and its finalizer into
+-- gen2, and one collection is sufficient for all of them. The other young
+-- data of the thread stays local. The defect was a promotion of the complete
+-- local heap: each later store into that data was then an escape.
+weakPromotionSource :: String
+weakPromotionSource =
+  unlines
+    [ "#include \"aihc_runtime_internal.h\"",
+      "int main(void) {",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  aihc_machine_set_capabilities(capability, 2);",
+      "  aihc_ensure_heap(capability, 32, 0, NULL, NULL);",
+      "  AihcSlot roots[4];",
+      "  for (int index = 0; index < 4; ++index) {",
+      "    roots[index] = (AihcSlot)(uintptr_t)aihc_mutvar_new(capability, 0);",
+      "  }",
+      "  void *state = (void *)(uintptr_t)roots[3];",
+      "  if (aihc_region_kind(state) == AIHC_REGION_GEN2) return 1;",
+      "  if (aihc_weak_new(capability, (void *)(uintptr_t)roots[0], (void *)(uintptr_t)roots[1], (void *)(uintptr_t)roots[2], NULL, 1) != NULL) return 2;",
+      "  aihc_escape_collect(capability, 4, roots, NULL);",
+      "  if (aihc_weak_new(capability, (void *)(uintptr_t)roots[0], (void *)(uintptr_t)roots[1], (void *)(uintptr_t)roots[2], NULL, 1) == NULL) return 3;",
+      "  state = (void *)(uintptr_t)roots[3];",
+      "  if (aihc_region_kind(state) == AIHC_REGION_GEN2) return 4;",
       "  return 0;",
       "}"
     ]

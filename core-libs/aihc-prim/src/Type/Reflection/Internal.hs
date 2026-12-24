@@ -47,11 +47,13 @@ import Data.Type.Equality (TestEquality (..), (:~:) (..), (:~~:) (..))
 import GHC.CString (unpackCString#)
 import GHC.Classes (Eq (..), Ord (..), (&&), (||))
 import GHC.Magic.Dict (withDict)
-import GHC.Prim (Addr#, Int#, eqAddr#, eqChar#, gtChar#, indexWord8OffAddr#, ord#, seq, unsafeCoerce#, word2Int#, word8ToWord#, (*#), (+#), (-#), (/=#), (==#), (>#))
+import GHC.Prim (Addr#, Int#, Word#, Word64#, andI#, eqAddr#, eqChar#, gtChar#, indexWord8OffAddr#, int2Word#, or64#, orI#, ord#, seq, timesWord64#, uncheckedIShiftRL#, uncheckedShiftL64#, unsafeCoerce#, word2Int#, word8ToWord#, wordToWord64#, xor64#, (*#), (+#), (-#), (/=#), (<#), (==#), (>#))
 import GHC.Prim.Base (List (..), Maybe (..), String)
+import GHC.Prim.Natural (Natural)
+import GHC.Prim.Panic (panicError)
 import GHC.Prim.Show (Show (..), ShowS)
 import GHC.Prim.String (eqString)
-import GHC.Types (Bool (..), Char (..), Int (..), KindRep (..), Levity (..), Module (..), Ordering (..), RuntimeRep (..), TYPE, TrName (..), TyCon (..), Type, VecCount (..), VecElem (..), isTrue#, type (~~))
+import GHC.Types (Bool (..), Char (..), Int (..), KindRep (..), Levity (..), Module (..), Ordering (..), RuntimeRep (..), Symbol, TYPE, TrName (..), TyCon (..), Type, TypeLitSort (..), VecCount (..), VecElem (..), isTrue#, type (~~))
 
 type role TypeRep nominal
 
@@ -216,11 +218,11 @@ data Application (a :: Type)
 
 splitApp :: forall k (a :: k). TypeRep a -> AppView a
 splitApp (TypeRep con kinds []) = IsCon con kinds
-splitApp (TypeRep con kinds args) = splitLast [] args
+splitApp (TypeRep con kinds (first : rest)) = splitLast [] first rest
   where
-    splitLast prefix [SomeTypeRep x] =
+    splitLast prefix (SomeTypeRep x) [] =
       unsafeCoerce# (IsApp (TypeRep con kinds prefix :: TypeRep Application) (unsafeCoerce# x :: TypeRep ()))
-    splitLast prefix (x : xs) = splitLast (append prefix x) xs
+    splitLast prefix x (next : others) = splitLast (append prefix x) next others
 
 pattern Con :: forall k (a :: k). TyCon -> TypeRep a
 pattern Con con <- (splitApp -> IsCon con _)
@@ -232,6 +234,12 @@ pattern App :: forall k2 (t :: k2). () => forall k1 (f :: k1 -> k2) (x :: k1). (
 pattern App f x <- (splitApp -> IsApp f x)
   where
     App f x = mkTrApp f x
+
+-- A type is an application or a type constructor. A function type is an
+-- application.
+{-# COMPLETE App, Con #-}
+
+{-# COMPLETE App, Con' #-}
 
 data FunView (a :: k) where
   IsFun :: forall k (t :: k) (a :: Type) (b :: Type). (k ~ Type, t ~~ (a -> b)) => TypeRep a -> TypeRep b -> FunView t
@@ -257,6 +265,7 @@ typeRepKind (TypeRep (TyCon _ _ _ _ _ kind) kinds args) =
 applyKinds :: SomeTypeRep -> [SomeTypeRep] -> SomeTypeRep
 applyKinds rep [] = rep
 applyKinds (SomeTypeRep (TypeRep _ _ [_, result])) (_ : args) = applyKinds result args
+applyKinds _ (_ : _) = panicError "Type.Reflection.Internal.applyKinds: a type has more arguments than its kind permits"#
 
 kindRep :: [SomeTypeRep] -> KindRep -> SomeTypeRep
 kindRep kinds (KindRepVar index) = indexKind kinds index
@@ -271,6 +280,49 @@ kindRep kinds (KindRepApp f x) =
   case (kindRep kinds f, kindRep kinds x) of
     (SomeTypeRep (TypeRep con ks args), arg) -> SomeTypeRep (TypeRep con ks (append args arg) :: TypeRep ())
 kindRep _ (KindRepTYPE representation) = representationNode (typeRep :: TypeRep TYPE) [runtimeRepresentation representation]
+kindRep _ (KindRepTypeLitS sort text) = literalKind sort (unpackCString# text)
+kindRep _ (KindRepTypeLitD sort text) = literalKind sort text
+
+-- | A type literal in a kind. The text is the source text of the literal, as
+-- in the representation of the same literal in a type.
+literalKind :: TypeLitSort -> String -> SomeTypeRep
+literalKind sort text =
+  case literalSortCon sort of
+    con@(TyCon _ _ modul _ _ _) ->
+      SomeTypeRep (TypeRep (TyCon (nameHash 0xcbf29ce4## 0x84222325## name) (nameHash 0x55c5e55d## 0xfb685f30## name) modul (TrNameD text) 0# (KindRepTyConApp con [])) [] [] :: TypeRep ())
+      where
+        name = tyConPackage con ++ ('\NUL' : tyConModule con ++ ('\NUL' : text))
+
+literalSortCon :: TypeLitSort -> TyCon
+literalSortCon TypeLitSymbol = typeRepTyCon (typeRep :: TypeRep Symbol)
+literalSortCon TypeLitNat = typeRepTyCon (typeRep :: TypeRep Natural)
+literalSortCon TypeLitChar = typeRepTyCon (typeRep :: TypeRep Char)
+
+-- | The FNV-1a hash of the UTF-8 encoding of a name, from the two halves of
+-- a start value. "GHC.Internal.Fingerprint" makes the same hash, but that
+-- module is above this one.
+nameHash :: Word# -> Word# -> String -> Word64#
+nameHash high low = go (or64# (uncheckedShiftL64# (wordToWord64# high) 32#) (wordToWord64# low))
+  where
+    go :: Word64# -> String -> Word64#
+    go hash [] = hash
+    go hash (C# char : rest) = go (hashPoint hash (ord# char)) rest
+    hashPoint :: Word64# -> Int# -> Word64#
+    hashPoint hash point =
+      if isTrue# (point <# 0x80#)
+        then hashByte hash point
+        else
+          if isTrue# (point <# 0x800#)
+            then more point (hashByte hash (orI# 0xc0# (uncheckedIShiftRL# point 6#)))
+            else
+              if isTrue# (point <# 0x10000#)
+                then more point (more (uncheckedIShiftRL# point 6#) (hashByte hash (orI# 0xe0# (uncheckedIShiftRL# point 12#))))
+                else more point (more (uncheckedIShiftRL# point 6#) (more (uncheckedIShiftRL# point 12#) (hashByte hash (orI# 0xf0# (uncheckedIShiftRL# point 18#)))))
+    more :: Int# -> Word64# -> Word64#
+    more bits hash = hashByte hash (orI# 0x80# (andI# bits 0x3f#))
+    hashByte :: Word64# -> Int# -> Word64#
+    hashByte hash byte =
+      timesWord64# (xor64# hash (wordToWord64# (int2Word# byte))) (or64# (uncheckedShiftL64# (wordToWord64# 1##) 40#) (wordToWord64# 0x1b3##))
 
 mapKinds :: [SomeTypeRep] -> [KindRep] -> [SomeTypeRep]
 mapKinds _ [] = []
@@ -278,6 +330,7 @@ mapKinds kinds (x : xs) = kindRep kinds x : mapKinds kinds xs
 
 indexKind :: [SomeTypeRep] -> Int -> SomeTypeRep
 indexKind (x : xs) index = if eqInt index (I# 0#) then x else indexKind xs (subInt index (I# 1#))
+indexKind [] _ = panicError "Type.Reflection.Internal.indexKind: a kind has a variable that has no kind argument"#
 
 -- | The type constructor of a function type. The compiler makes it, thus it
 -- has the same package name as the 'TypeRep' of each other function type.

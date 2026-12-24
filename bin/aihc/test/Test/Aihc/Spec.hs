@@ -209,6 +209,7 @@ tests =
                        testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
                        testCase "runs the finalizer of a weak pointer after its key dies" (test_buildWeakPointers coreStore),
                        testCase "ends an STM wait at a commit of a variable that the transaction read" (test_buildStmSelectiveWake coreStore),
+                       testCase "gives an exception to each thread that evaluates its thunk" (test_buildSharedException coreStore),
                        testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                        testCase "uses LLD unless a package selects a linker" (test_buildLinker coreStore),
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
@@ -271,6 +272,7 @@ tests =
                        testCase "defines the GHC version macros for a C source" (test_installCSourceGhcVersion coreStore),
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
                        testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
+                       testCase "compiles the importers after a change of a COMPLETE pragma" (test_installCompletePragma primStore),
                        testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody optimizedPrimStore),
                        testCase "compiles an importer only for a change to the part of an interface that it uses" (test_installInterfaceParts optimizedPrimStore),
                        testCase "keeps an importer when a different interface still has the same facts of a name" (test_installInterfaceFacts optimizedPrimStore),
@@ -3757,6 +3759,66 @@ test_buildStmSelectiveWake getStore = do
           assertEqual "stm-selective-wake exit status" ExitSuccess status
           assertEqual "stm-selective-wake stdout" "left\nleft after a commit\nleft after a commit\nLeft thread killed\ndone\n" stdout
 
+-- Many threads evaluate one thunk, and its evaluation throws. The runtime
+-- updates the thunk with a thunk that raises the exception again. Before,
+-- the thread that made the update read the exception back from that thunk,
+-- when another capability could already enter it and clear its fields. The
+-- handler then got a null exception, and the program stopped with a
+-- segmentation fault.
+test_buildSharedException :: IO SeedStore -> Assertion
+test_buildSharedException getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/shared-exception"
+  withSandbox getStore "aihc-build-shared-exception" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildCoverage = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildEngineImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "shared-exception"
+    assertEqual "built executables" [executable] outputs
+    result <- timeout (30 * 1000000) (readProcessWithExitCode executable ["+RTS", "-N4", "-RTS"] "")
+    case result of
+      Nothing -> assertFailure "shared-exception did not complete"
+      Just (status, stdout, stderr) -> do
+        assertEqual "shared-exception stderr" "" stderr
+        assertEqual "shared-exception exit status" ExitSuccess status
+        assertEqual "shared-exception stdout" "12000\n" stdout
+
 -- At a deadlock, the runtime raises an exception in the newest blocked
 -- thread. The fixture keeps its main thread with a stable pointer, as the
 -- thread pool of test-framework does. Before, each thread that waited for
@@ -4259,13 +4321,16 @@ test_installStoredWarnings getStore = do
           case outcome of
             Right result -> do
               assertEqual (label <> ": written modules") [] (installWrittenModules result)
-              assertEqual (label <> ": reused modules") ["Demo"] (installReusedModules result)
+              assertEqual (label <> ": reused modules") ["Demo", "Quiet"] (sort (installReusedModules result))
             Left err -> assertFailure (label <> ": unexpected error: " <> show err)
     (first, firstOutput) <- run []
     case first of
-      Right result -> assertEqual "first install: written modules" ["Demo"] (installWrittenModules result)
+      Right result -> assertEqual "first install: written modules" ["Demo", "Quiet"] (sort (installWrittenModules result))
       Left err -> assertFailure ("first install: unexpected error: " <> show err)
     assertBool ("first install shows the warning:\n" <> firstOutput) (shown `isInfixOf` firstOutput && warning `isInfixOf` firstOutput)
+    -- The pragma of the module hides one warning. It cannot show the other
+    -- one, because the command line does not show it.
+    assertBool ("the OPTIONS_GHC pragma hides the warning of its module:\n" <> firstOutput) (not ("src/Quiet.hs:" `isInfixOf` firstOutput))
     (hidden, hiddenOutput) <- run [WarningDisable "deriving-defaults"]
     reused "hidden warning" hidden
     assertBool ("-Wno-deriving-defaults hides the warning:\n" <> hiddenOutput) (not (warning `isInfixOf` hiddenOutput))
@@ -4281,6 +4346,7 @@ test_installStoredWarnings getStore = do
     (again, againOutput) <- run []
     reused "stored warning" again
     assertBool ("a reused module shows its stored warning:\n" <> againOutput) (warning `isInfixOf` againOutput)
+    assertBool ("a reused module keeps its hidden warning:\n" <> againOutput) (not ("src/Quiet.hs:" `isInfixOf` againOutput))
 
 -- A Hackage release that depends on a local package cannot go into the
 -- store, because the local package changes. It builds in place under the
@@ -4846,6 +4912,42 @@ test_installReusesImportersOfBodyChange getStore =
     written "a body change compiles only its module" ["A"]
     writeA ["value :: a -> b -> a", "value x _ = x"]
     written "a type change compiles the importers" ["A", "B", "C"]
+
+-- | The warnings of an importer depend on the @COMPLETE@ pragmas of the
+-- modules below it, also when it gets the pattern synonyms through a
+-- re-export. Thus a change of a pragma compiles the importers again.
+test_installCompletePragma :: IO SeedStore -> Assertion
+test_installCompletePragma getStore =
+  withSandbox getStore "aihc-install-complete-pragma" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        sourceDir = sourceRoot </> "src"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions
+        writeA pragmas = writeFile (sourceDir </> "A.hs") (unlines (["module A where", "data T = L | R", "pattern P :: T", "pattern P = L"] <> pragmas))
+        written label expected = do
+          result <- install options
+          assertEqual label expected (sort (installWrittenModules result))
+    createDirectoryIfMissing True sourceDir
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: A B C",
+            "  hs-source-dirs: src",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude PatternSynonyms"
+          ]
+      )
+    writeA ["{-# COMPLETE P, R #-}"]
+    writeFile (sourceDir </> "B.hs") (unlines ["module B (T (..), pattern P) where", "import A"])
+    writeFile (sourceDir </> "C.hs") (unlines ["module C where", "import B", "swap :: T -> T", "swap P = R", "swap R = L"])
+    written "the first install compiles each module" ["A", "B", "C"]
+    writeA []
+    written "a change of the pragma compiles the importers" ["A", "B", "C"]
 
 -- | At @-O1@, an importer can hold a copy of a body of the module that it
 -- imports. Thus a change to that body compiles the importer again, although
