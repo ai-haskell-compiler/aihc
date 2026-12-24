@@ -1,0 +1,48 @@
+program: |
+  constructor Environment [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  pub start (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store-rec
+      (loop :: BoxedRep Lifted) = (P$loop/1 (environment :: BoxedRep Lifted))
+      (environment :: BoxedRep Lifted) = (CEnvironment (loop :: BoxedRep Lifted) (first :: BoxedRep Lifted) (second :: BoxedRep Lifted))
+    constant (loop :: BoxedRep Lifted)
+
+  $loop (environment :: BoxedRep Lifted) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    (loop :: BoxedRep Lifted), (first :: BoxedRep Lifted), (second :: BoxedRep Lifted) <- fetch (CEnvironment) (environment :: BoxedRep Lifted)
+    (ready :: BoxedRep Lifted) <- eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
+    apply @(BoxedRep Lifted) (loop :: BoxedRep Lifted) (first :: BoxedRep Lifted)
+
+  pub other -> BoxedRep Lifted =
+    store (CEnvironment/3)
+expected: |
+  constructor Environment [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  pub start (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_return$gc :: BoxedRep Lifted, first$gc :: BoxedRep Lifted, second$gc :: BoxedRep Lifted <-
+      ensure-heap (6 :: WordRep) ($cps_return :: BoxedRep Lifted) (first :: BoxedRep Lifted) (second :: BoxedRep Lifted)
+    store-rec-unchecked
+      loop :: BoxedRep Lifted = (P$loop/1 (environment :: BoxedRep Lifted))
+      environment :: BoxedRep Lifted = (CEnvironment (loop :: BoxedRep Lifted) (first$gc :: BoxedRep Lifted) (second$gc :: BoxedRep Lifted))
+    continue ($cps_return$gc :: BoxedRep Lifted) (loop :: BoxedRep Lifted)
+
+  $loop (environment :: BoxedRep Lifted) (value :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    loop :: BoxedRep Lifted, first :: BoxedRep Lifted, second :: BoxedRep Lifted <-
+      fetch (CEnvironment) (environment :: BoxedRep Lifted)
+    if-whnf (value :: BoxedRep Lifted)
+      call @(TupleRep []) $loop_cont ($cps_return :: BoxedRep Lifted) (first :: BoxedRep Lifted) (loop :: BoxedRep Lifted) (value :: BoxedRep Lifted)
+    else
+      $cps_continuation :: BoxedRep Lifted <-
+        store-unchecked (P$loop_cont/1 ($cps_return :: BoxedRep Lifted) (first :: BoxedRep Lifted) (loop :: BoxedRep Lifted))
+      cps-eval @(BoxedRep Lifted) (value :: BoxedRep Lifted) ($cps_continuation :: BoxedRep Lifted)
+
+  pub other ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_return$gc :: BoxedRep Lifted <-
+      ensure-heap (2 :: WordRep) ($cps_return :: BoxedRep Lifted)
+    $cps_result :: BoxedRep Lifted <-
+      store-unchecked (CEnvironment/3)
+    continue ($cps_return$gc :: BoxedRep Lifted) ($cps_result :: BoxedRep Lifted)
+
+  $loop_cont ($cps_return :: BoxedRep Lifted) (first :: BoxedRep Lifted) (loop :: BoxedRep Lifted) (ready :: BoxedRep Lifted) -> BoxedRep Lifted =
+    cps-apply @(BoxedRep Lifted) (loop :: BoxedRep Lifted) (first :: BoxedRep Lifted) -> ($cps_return :: BoxedRep Lifted)
+status: pass
+reason: An application of the unsaturated constructor can make an environment that does not hold itself. The frame thus holds the fields.

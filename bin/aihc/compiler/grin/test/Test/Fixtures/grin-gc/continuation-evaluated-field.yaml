@@ -7,7 +7,7 @@ program: |
   pick (record :: BoxedRep Lifted) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
     (first :: BoxedRep Lifted), (second :: BoxedRep Lifted), (option :: BoxedRep Lifted) <- fetch (CTriple) (record :: BoxedRep Lifted)
     (evaluated :: BoxedRep Lifted) <- eval @(BoxedRep Lifted) (option :: BoxedRep Lifted)
-    case (evaluated :: BoxedRep Lifted) as scrutinee :: BoxedRep Lifted of
+    case (evaluated :: BoxedRep Lifted) as evaluated :: BoxedRep Lifted of
       data Nothing ->
         (ready :: BoxedRep Lifted) <- eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
         store (CPair (first :: BoxedRep Lifted) (second :: BoxedRep Lifted))
@@ -52,7 +52,7 @@ expected: |
   pick_cont_3 ($cps_return :: BoxedRep Lifted) (record :: BoxedRep Lifted) (value :: BoxedRep Lifted) (evaluated :: BoxedRep Lifted) -> BoxedRep Lifted =
     first :: BoxedRep Lifted, second :: BoxedRep Lifted, option :: BoxedRep Lifted <-
       fetch (CTriple) (record :: BoxedRep Lifted)
-    case (evaluated :: BoxedRep Lifted) as scrutinee :: BoxedRep Lifted of
+    case (evaluated :: BoxedRep Lifted) as evaluated%1 :: BoxedRep Lifted of
       data Nothing ->
         if-whnf (value :: BoxedRep Lifted)
           call @(TupleRep []) pick_cont ($cps_return :: BoxedRep Lifted) (record :: BoxedRep Lifted) (value :: BoxedRep Lifted)
@@ -68,4 +68,4 @@ expected: |
             store-unchecked (Ppick_cont_2/1 ($cps_return :: BoxedRep Lifted) (first :: BoxedRep Lifted) (second :: BoxedRep Lifted))
           cps-eval @(BoxedRep Lifted) (value :: BoxedRep Lifted) ($cps_continuation%1 :: BoxedRep Lifted)
 status: pass
-reason: The evaluation writes its result in the field. In the first alternative the result has no fields, so the record keeps nothing more alive and the frame holds the record. In the second alternative the record would keep the item alive, so the frame holds the two fields.
+reason: The evaluation writes its result in the field. In the first alternative the result has no fields, so the record keeps nothing more alive and the frame holds the record. In the second alternative the record would keep the item alive, so the frame holds the two fields. The case binder has the name of its scrutinee, and the search for harmless fields must stop.

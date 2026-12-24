@@ -714,7 +714,9 @@ withAlternativeFacts scrutinee binder alternative action = do
 --
 -- A join point fetches fields again, so a pointer can have many lists of
 -- fields with the same variables. The walk keeps the result of each
--- variable, so it examines each variable one time.
+-- variable, so it examines each variable one time. A case binder can have
+-- the name of its scrutinee. Thus the result of a variable is false until
+-- the walk of that variable ends, and the walk always stops.
 harmlessValue :: Set GrinVar -> Set GrinVar -> Map GrinVar [GrinVar] -> Map GrinVar [[GrinVar]] -> GrinVar -> Bool
 harmlessValue bound captured values fetches start = evalState (go start) Map.empty
   where
@@ -723,6 +725,7 @@ harmlessValue bound captured values fetches start = evalState (go start) Map.emp
       case known of
         Just result -> pure result
         Nothing -> do
+          modify' (Map.insert var False)
           result <-
             if Set.member var captured
               then pure True

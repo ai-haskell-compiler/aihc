@@ -65,16 +65,22 @@ newtype NodeHolders = NodeHolders (Map GrinNodeTag (Set Int))
 -- constructor. Thus only a private constructor counts, because no other
 -- unit stores it. A cycle through a thunk does not count, because the
 -- evaluation of the thunk removes its fields.
+--
+-- An application of an unsaturated constructor also makes a node, and no
+-- store shows the fields of that node. Thus a constructor with an
+-- unsaturated node does not count.
 nodeHolders :: GrinProgram -> NodeHolders
 nodeHolders program =
   NodeHolders (Map.filter (not . Set.null) (Map.fromListWith Set.intersection (globalStores <> concatMap (stores . grinFunctionBody) (grinFunctions program))))
   where
     private = Set.fromList [grinConstructorName constructor | constructor <- grinConstructors program, grinConstructorVis constructor == GrinPrivate]
-    counts tag =
-      case tag of
-        GrinConstructor name _ -> Set.member name private
-        _ -> False
-    globalStores = [(tag, Set.empty) | global <- grinGlobals program, let tag = grinNodeTag (grinGlobalNode global), counts tag]
+    -- The node that a store makes, or that an application of it can make.
+    made node holding =
+      case grinNodeTag node of
+        GrinConstructor name remaining
+          | Set.member name private -> [(GrinConstructor name 0, if remaining == 0 then holding else Set.empty)]
+        _ -> []
+    globalStores = concat [made (grinGlobalNode global) Set.empty | global <- grinGlobals program]
     stores expression =
       case expression of
         GrinBind _ value body -> stores value <> stores body
@@ -85,13 +91,13 @@ nodeHolders program =
         GrinIfWhnf _ ready slow -> stores ready <> stores slow
         GrinCase _ _ alternatives -> concatMap (stores . grinAltRhs) alternatives
         _ -> []
-    single node = [(grinNodeTag node, Set.empty) | counts (grinNodeTag node)]
+    single node = made node Set.empty
     group bindings =
-      [ (grinNodeTag node, Set.fromList [index | (index, GrinVarValue field) <- zip [0 ..] (grinNodeFields node), Set.member field above])
-      | (var, node) <- bindings,
-        counts (grinNodeTag node),
-        let above = reach Set.empty [var]
-      ]
+      concat
+        [ made node (Set.fromList [index | (index, GrinVarValue field) <- zip [0 ..] (grinNodeFields node), Set.member field above])
+        | (var, node) <- bindings,
+          let above = reach Set.empty [var]
+        ]
       where
         -- The nodes of the group that hold each node of the group.
         parents = Map.fromListWith (<>) [(field, [var]) | (var, node) <- bindings, immutableTag (grinNodeTag node), field <- Set.toList (freeNodeVars node)]
