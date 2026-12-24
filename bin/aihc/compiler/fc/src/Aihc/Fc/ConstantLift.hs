@@ -69,14 +69,18 @@ liftExpr :: TypeEnv -> Name -> Expr -> State LiftState Expr
 liftExpr env owner expression =
   case constantType env expression of
     Just ty -> do
+      -- Lift the constructor applications in the fields first. A static
+      -- object holds only names and literals, so a field with an
+      -- application would make this constant a thunk.
+      constant <- walkChildren env owner expression
       state <- get
       modify' (\current -> current {liftSites = liftSites current + 1})
-      case Map.lookup expression (liftKnown state) of
+      case Map.lookup constant (liftKnown state) of
         Just name -> pure (ExVar name)
         Nothing -> do
-          name <- freshConstant (constantBaseName (liftHome state) owner expression)
-          let declaration = DeclVal (ValDecl Private name ty expression (InlineNever NeverActive))
-          modify' (\current -> current {liftKnown = Map.insert expression name (liftKnown current), liftDecls = declaration : liftDecls current})
+          name <- freshConstant (constantBaseName (liftHome state) owner constant)
+          let declaration = DeclVal (ValDecl Private name ty constant (InlineNever NeverActive))
+          modify' (\current -> current {liftKnown = Map.insert constant name (liftKnown current), liftDecls = declaration : liftDecls current})
           pure (ExVar name)
     Nothing -> walkChildren env owner expression
 
