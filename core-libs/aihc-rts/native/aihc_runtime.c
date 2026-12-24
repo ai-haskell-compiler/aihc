@@ -2237,7 +2237,8 @@ static AihcValue *aihc_copy_with_fields(AihcCapability *capability,
     }
   }
   AihcSlot roots[2 + pointer_count];
-  roots[0] = (AihcSlot)value;
+  /* The caller removed the tag. A root obeys the rule for pointer tags. */
+  roots[0] = aihc_tag_pointer(value, aihc_info_tag(info));
   roots[1] = (AihcSlot)*continuation_pointer;
   uint64_t root_index = 2;
   for (uint64_t index = 0; index < count; ++index) {
@@ -2250,7 +2251,7 @@ static AihcValue *aihc_copy_with_fields(AihcCapability *capability,
      the function that applied the value are dead: the roots above carry
      everything the application needs. */
   aihc_ensure_heap(capability, words, 2 + pointer_count, roots, NULL);
-  value = (AihcValue *)roots[0];
+  value = aihc_untag(roots[0]);
   *value_pointer = value;
   *continuation_pointer = (AihcValue *)roots[1];
 
@@ -2273,7 +2274,8 @@ static AihcValue *aihc_copy_with_fields(AihcCapability *capability,
         field_is_pointer[original_count + index] ? roots[root_index++]
                                                  : fields[index];
   }
-  return copy;
+  return (AihcValue *)(uintptr_t)aihc_tag_pointer(copy,
+                                                  aihc_info_tag(next_info));
 }
 
 /* A thread record is in the global heap from the start: a ThreadId# can
@@ -6181,6 +6183,7 @@ static const AihcInfo aihc_continuation_info = {
     .field_is_pointer = aihc_continuation_field_is_pointer,
     .frame_kind = AIHC_FRAME_NONE,
     .object_kind = AIHC_OBJECT_NODE,
+    .constructor_index = AIHC_INFO_NO_CONSTRUCTOR_INDEX,
 };
 
 /* The parent of a frame in a chain that control0# or a resume walks. Both

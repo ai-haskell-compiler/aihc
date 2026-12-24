@@ -1,7 +1,8 @@
 -- | Simplify Boolean switches, rotate expressions, arithmetic widths, and
 -- repeated computations before register allocation.
 module Aihc.Lir.Simplify
-  ( simplifyBooleanBranches,
+  ( foldConstantMasks,
+    simplifyBooleanBranches,
     threadDecidedSwitches,
     branchOnOrders,
     eliminateDeadInstructions,
@@ -61,6 +62,105 @@ simplifyFunction function0 =
     step pass (function, counts) =
       let !function' = pass counts function
        in (function', if sameObject function function' then counts else readCounts function')
+
+-- | Remove the code that a constant of the target switches off. A runtime
+-- unit tests a mask that is zero on some targets, such as the pointer tag
+-- bits, or a count that is zero. Without this pass, each such target keeps
+-- the test and the branch.
+--
+-- The pass changes only a function that has a mask of zero or of all bits,
+-- or a compare of two constants. It gives their values to their readers,
+-- makes a jump from a branch on a constant, drops the blocks that nothing
+-- reaches, and joins a block with the one block that jumps to it. The
+-- function is in SSA form, thus the substitution can cover the whole
+-- function.
+foldConstantMasks :: Function -> Function
+foldConstantMasks function
+  | not (any (any (trigger . instructionOperation) . blockInstructions) (functionBlocks function)) = function
+  | otherwise = clean (settle function)
+  where
+    trigger operation = case operation of
+      Binary And _ _ _ -> isJust (known operation)
+      Compare {} -> isJust (known operation)
+      _ -> False
+    known operation = case operation of
+      Binary And _ _ (OperandLiteral (LitInt 0)) -> Just (OperandLiteral (LitInt 0))
+      Binary And I64 value (OperandLiteral (LitInt mask))
+        | mask `mod` 2 ^ (64 :: Int) == 2 ^ (64 :: Int) - 1 -> Just value
+      Compare Eq ty (OperandLiteral (LitInt left)) (OperandLiteral (LitInt right)) -> Just (boolean (sameLiteral ty left right))
+      Compare Ne ty (OperandLiteral (LitInt left)) (OperandLiteral (LitInt right)) -> Just (boolean (not (sameLiteral ty left right)))
+      PtrAdd base (OperandLiteral (LitInt 0)) -> Just base
+      _ -> Nothing
+    -- One word has a signed and an unsigned literal, such as -1 and
+    -- 18446744073709551615 for an I64.
+    sameLiteral ty left right = (left - right) `mod` (2 ^ typeBits ty) == 0
+    boolean value = OperandLiteral (LitInt (if value then 1 else 0))
+    settle current
+      | Map.null values = current
+      | otherwise = settle current {functionBlocks = map (rewrite values) (functionBlocks current)}
+      where
+        -- A pointer that goes to an integer and back is the same pointer.
+        integers = Map.fromList [(result, value) | block <- functionBlocks current, Instruction [result] (PtrToInt value) <- blockInstructions block]
+        values =
+          Map.fromList
+            [ (result, value)
+            | block <- functionBlocks current,
+              Instruction [result] operation <- blockInstructions block,
+              Just value <- [known operation <|> roundTrip integers operation]
+            ]
+    roundTrip integers operation = case operation of
+      PtrFromInt (OperandVar word) -> Map.lookup word integers
+      _ -> Nothing
+    -- A value can name another folded value, thus the lookup repeats.
+    resolve values operand = case operand of
+      OperandVar var | Just value <- Map.lookup var values -> resolve values value
+      _ -> operand
+    rewrite values block =
+      block
+        { blockInstructions =
+            [ instruction {instructionOperation = mapOperation (resolve values) (instructionOperation instruction)}
+            | instruction <- blockInstructions block,
+              not (any (`Map.member` values) (instructionResults instruction))
+            ],
+          blockTerminator = jump (mapTerminator (resolve values) id Return (blockTerminator block))
+        }
+    jump terminator = case terminator of
+      Branch (OperandLiteral (LitInt value)) whenTrue whenFalse -> Jump (if value /= 0 then whenTrue else whenFalse)
+      _ -> terminator
+    clean current =
+      let reached = reach (functionBlocks current)
+          kept = current {functionBlocks = [block | block <- functionBlocks current, Set.member (blockLabel block) reached]}
+          joined = join kept
+       in fst (eliminateDeadInstructions (readCounts joined) joined)
+    -- Join a block with the one block that jumps to it. The later passes and
+    -- the backends see the condition of a branch only in its own block.
+    join current =
+      case [ (blockLabel block, target, next)
+           | block <- functionBlocks current,
+             Jump target <- [blockTerminator block],
+             targetLabel target /= blockLabel block,
+             next <- drop 1 (functionBlocks current),
+             blockLabel next == targetLabel target,
+             MonoidMap.get (blockLabel next) entries == 1,
+             length (blockParameters next) == length (targetArguments target)
+           ] of
+        [] -> current
+        (label, target, next) : _ ->
+          let arguments = Map.fromList (zip (map fst (blockParameters next)) (targetArguments target))
+              append block
+                | blockLabel block == label = block {blockInstructions = blockInstructions block <> blockInstructions next, blockTerminator = blockTerminator next}
+                | otherwise = block
+           in join current {functionBlocks = [rewrite arguments (append block) | block <- functionBlocks current, blockLabel block /= blockLabel next]}
+      where
+        entries = foldMap (\target -> MonoidMap.singleton (targetLabel target) (1 :: Sum Int)) (concatMap (terminatorTargets . blockTerminator) (functionBlocks current))
+    reach [] = Set.empty
+    reach blocks@(entry : _) = go Set.empty [blockLabel entry]
+      where
+        targets = Map.fromList [(blockLabel block, map targetLabel (terminatorTargets (blockTerminator block))) | block <- blocks]
+        go seen [] = seen
+        go seen (label : rest)
+          | Set.member label seen = go seen rest
+          | otherwise = go (Set.insert label seen) (Map.findWithDefault [] label targets <> rest)
 
 -- | Drop each instruction whose results nothing reads and whose operation
 -- has no effect. The result has the counts of the reads that stay. A drop

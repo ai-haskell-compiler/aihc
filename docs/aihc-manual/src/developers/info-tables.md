@@ -27,7 +27,7 @@ Each info table contains these fields:
 | `frame_kind` | Identifies a continuation frame for stack unwind operations. |
 | `needs_eval` | Is `1` for a thunk, `2` for an indirection, and `0` for a value. A thunk under evaluation keeps the value `1`. |
 | `object_kind` | Identifies a node, closure, thunk, partial constructor, or special run-time object. |
-| `constructor_index` | Gives the index of a constructor in its data declaration, from zero. It is `0` for other values and `65535` for an object that is not a value. Two bytes: a data type has at most 65536 constructors. |
+| `constructor_index` | Gives the index of a constructor in its data declaration, from zero. It is `0` for other values and `65535` for an object that is not a value. Two bytes: a data type has at most 65535 constructors. |
 | `next` | Points to the table for the next application stage. Only the table of a partial constructor, or of a closure that requires two or more argument groups, has this field. |
 
 The garbage collector uses `field_count` and `field_is_pointer` to find managed pointers.
