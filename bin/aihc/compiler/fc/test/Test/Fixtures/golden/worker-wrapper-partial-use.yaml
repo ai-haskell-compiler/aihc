@@ -1,0 +1,99 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (add, addAll) where
+
+  import GHC.Prim ((+#))
+  import GHC.Types (Int (..))
+
+  data Ints = None | More Int Ints
+
+  add :: Int -> Int -> Int
+  add x y = case x of
+    I# a -> case y of
+      I# b -> case a of
+        0# -> y
+        _ -> I# (a +# b)
+
+  each :: (Int -> Int) -> Ints -> Ints
+  each f ints = case ints of
+    None -> None
+    More int rest -> More (f int) (each f rest)
+
+  addAll :: Int -> Ints -> Ints
+  addAll x ints = each (add x) ints
+passes:
+- worker-wrapper
+- inline:
+    policy: grow
+    phase: 1
+    callee-limit: 5
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tInts :: sType {
+    1.cNone :: tInts;
+    1.cMore :: tInt → tInts → tInts
+  }
+
+  pub val 1.vadd inline :: tInt → tInt → tInt
+    = λ(x : tInt) (y : tInt).
+      let! cI# (x{1} : tInt#) = x;
+      let! cI# (y{1} : tInt#) = y;
+      let! _ as (field : tInt#) = v$wadd x{1} y{1};
+      cI# field
+
+  val 1.v$wadd :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+    = λ(x : tInt#) (y : tInt#).
+      let x{1} : tInt =
+        cI# x;
+      let y{1} : tInt =
+        cI# y;
+      let! cI# (a : tInt#) = x{1};
+      let! cI# (b : tInt#) = y{1};
+      case a of {
+        0#cIntRep →
+          let! cI# (field : tInt#) = y{1};
+          field;
+        _ →
+          prim +# a b
+      }
+
+  val 1.veach :: (tInt → tInt) → tInts → tInts
+    = λ(x : tInt → tInt) (y : tInts).
+      case y of {
+        cNone →
+          cNone;
+        cMore (int : tInt) (rest : tInts) →
+          cMore (x int) (veach x rest)
+      }
+
+  pub val 1.vaddAll :: tInt → tInts → tInts
+    = λ(x : tInt) (y : tInts).
+      veach (vadd x) y
+status: pass
+reason: The only use of add outside its wrapper has one argument of two. It can become a call in a later pass. Before the last phase, the worker must thus stay apart from the wrapper, so that the call can use it.

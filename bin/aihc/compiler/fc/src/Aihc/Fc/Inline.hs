@@ -809,13 +809,23 @@ inlineRound config st0 = shared `seq` List.foldl' level st0 levels
     -- repeated once per call of the template.
     inTemplates =
       mconcat
-        [ MonoidMap.fromSet (const calls) references
+        [ MonoidMap.fromSet (const uses) references
         | name <- Map.keys (inSpecs st0),
           isTemplate st0 name,
           let references = copiedReferences st0 name,
-          let calls = MonoidMap.get name (inCalls st0),
-          calls > 0
+          let uses = MonoidMap.get name templateUses,
+          uses > 0
         ]
+    -- A use that does not give a template each argument can become a
+    -- call in a later pass, and then it takes a copy. Before the last
+    -- phase, such a use counts too. If it does not count, the worker of
+    -- a split function has one use, in its wrapper, and it moves back.
+    -- The later call then finds no wrapper that is small. In the last
+    -- phase, only the calls count, so that a wrapper that no call copied
+    -- takes its worker back.
+    templateUses
+      | inlinePhase config > 0 = inCounts st0
+      | otherwise = inCalls st0
 
 -- | Keep enough calls opaque to break every cycle. Prefer a value that
 -- cannot be copied, then a large body without an INLINE request.
