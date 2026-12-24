@@ -1,0 +1,10 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  data Unit = Unit
+  constant :: (t ~ (Unit -> Unit)) => t
+  constant x = x
+status: pass
+reason: The proof that the result of a signature is a function type can be a given equality of the same signature, so the cast is in the scope of its givens.

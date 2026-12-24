@@ -2498,7 +2498,9 @@ desugarMatches ty matches = do
       let (shownArguments, hiddenArguments) = splitAt (length shownTypes) arguments
           hiddenFunction = foldr ExLam matched hiddenArguments
       casted <- case hiddenProof of
-        Just proof -> withCoercion proof (pure . ExCast hiddenFunction)
+        Just proof ->
+          withDictionaryScope (zipWith Dictionary predicates dictionaries) $
+            withCoercion proof (pure . ExCast hiddenFunction)
         Nothing -> pure hiddenFunction
       pure (dictionaries, foldr ExLam casted shownArguments)
   pure (foldr ExTyLam (foldr ExLam body dictionaries) typeBinders)
