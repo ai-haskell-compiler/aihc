@@ -93,29 +93,15 @@ rebuild4 make a ta b tb c tc d td =
 tidyNonEmpty :: (a -> Tidied a) -> NE.NonEmpty a -> Tidied (NE.NonEmpty a)
 tidyNonEmpty tidy (first NE.:| rest) = rebuild2 (NE.:|) first (tidy first) rest (tidyList tidy rest)
 
--- | Tidy each element of a list.
+-- | Tidy each element of a list. The walk makes no list of the tidies.
+-- The end of the list after the last changed element stays the same object.
 tidyList :: (a -> Tidied a) -> [a] -> Tidied [a]
-tidyList tidy olds = collect olds (map tidy olds)
-
--- | Join the tidies of the elements of a list. Each tidy is evaluated
--- before the list is known to be the same or new.
-collect :: [a] -> [Tidied a] -> Tidied [a]
-collect olds parts = go False parts
+tidyList tidy = go
   where
-    go changed remaining =
-      case remaining of
-        [] -> if changed then Changed (rebuildList olds parts) else Same
-        Same : rest -> go changed rest
-        Changed _ : rest -> go True rest
-
-rebuildList :: [a] -> [Tidied a] -> [a]
-rebuildList olds parts =
-  case (olds, parts) of
-    (old : restOlds, part : restParts) ->
-      let !new = result old part
-          !rest = rebuildList restOlds restParts
-       in new : rest
-    _ -> []
+    go olds =
+      case olds of
+        [] -> Same
+        old : rest -> rebuild2 (:) old (tidy old) rest (go rest)
 
 -- | Give each local name the lowest number that its lexical scope permits.
 tidyProgram :: Program -> Program
@@ -190,7 +176,7 @@ tidyDecl decl =
         (valBody declaration)
         (tidyExpr emptyTidyEnv (valBody declaration))
     DeclRule declaration ->
-      let (typeBinders, typeEnv) = tidyBinders emptyTidyEnv (ruleTypeBinders declaration)
+      let !(typeBinders, typeEnv) = tidyBinders emptyTidyEnv (ruleTypeBinders declaration)
           (binders, env) = tidyBinders typeEnv (ruleBinders declaration)
           types = rebuild2 (,) (ruleTypeBinders declaration) typeBinders (ruleBinders declaration) binders
        in rebuild4
@@ -248,7 +234,7 @@ tidyType env ty =
         resultType
         (tidyType env resultType)
     TyForAll binder body ->
-      let (binder', bodyEnv) = tidyBinder env binder
+      let !(binder', bodyEnv) = tidyBinder env binder
        in rebuild2 TyForAll binder binder' body (tidyType bodyEnv body)
     TyEq left right -> rebuild2 TyEq left (tidyType env left) right (tidyType env right)
     TyLit kindName literal -> rebuild1 (`TyLit` literal) kindName (tidyUse env kindName)
@@ -274,25 +260,24 @@ tidyExpr env expr =
         arguments
         (tidyList (tidyExpr env) arguments)
     ExLam binder body ->
-      let (binder', bodyEnv) = tidyBinder env binder
+      let !(binder', bodyEnv) = tidyBinder env binder
        in rebuild2 ExLam binder binder' body (tidyExpr bodyEnv body)
     ExTyLam binder body ->
-      let (binder', bodyEnv) = tidyBinder env binder
+      let !(binder', bodyEnv) = tidyBinder env binder
        in rebuild2 ExTyLam binder binder' body (tidyExpr bodyEnv body)
     ExLet bind body ->
-      let (binder', bodyEnv) = tidyBinder env (bindBinder bind)
+      let !(binder', bodyEnv) = tidyBinder env (bindBinder bind)
           -- The binder is not in scope in its right-hand side. But a binder
           -- there with the same name prints as if it shadows this one, so
           -- the right-hand side does not use the number of this binder.
-          rhsEnv = reserveNames env [tidyBinderName env (binderName (bindBinder bind))]
+          rhsEnv = env {tidyUsed = tidyUsed bodyEnv}
           bind' = rebuild2 Bind (bindBinder bind) binder' (bindRhs bind) (tidyExpr rhsEnv (bindRhs bind))
        in rebuild2 ExLet bind bind' body (tidyExpr bodyEnv body)
     ExRec binds body ->
-      let (binders, bodyEnv) = tidyEachBinder env (map bindBinder binds)
-          binds' = zipWith (tidyRecBind bodyEnv) binders binds
-       in rebuild2 ExRec binds (collect binds binds') body (tidyExpr bodyEnv body)
+      let !(binders, bodyEnv) = tidyRecBinders env binds
+       in rebuild2 ExRec binds (tidyRecBinds bodyEnv binders binds) body (tidyExpr bodyEnv body)
     ExCase scrutinee binder alternatives ->
-      let (binder', caseEnv) = case binder of
+      let !(binder', caseEnv) = case binder of
             Nothing -> (Same, env)
             Just named
               | all (\alternative -> binderName named `elem` map binderName (altBinders alternative) || not (exprMentionsFree (binderName named) (altRhs alternative))) alternatives -> (Changed Nothing, env)
@@ -343,14 +328,33 @@ reserveNames env names = env {tidyUsed = foldl' reserve (tidyUsed env) names}
         OriginLocal (Unique unique) -> MonoidMap.adjust (IntSet.insert unique) (nameText name) used
         OriginTop {} -> used
 
-tidyRecBind :: TidyEnv -> Tidied Binder -> Bind -> Tidied Bind
-tidyRecBind env binder bind =
-  rebuild2 Bind (bindBinder bind) binder (bindRhs bind) (tidyExpr env (bindRhs bind))
+-- | Tidy the binders of a recursive group. The scope of each right-hand
+-- side has all of them, so this walk comes before the right-hand sides.
+tidyRecBinders :: TidyEnv -> [Bind] -> ([Tidied Binder], TidyEnv)
+tidyRecBinders env binds =
+  case binds of
+    [] -> ([], env)
+    bind : rest ->
+      let !(binder, nextEnv) = tidyBinder env (bindBinder bind)
+          !(binders, finalEnv) = tidyRecBinders nextEnv rest
+       in (binder : binders, finalEnv)
+
+tidyRecBinds :: TidyEnv -> [Tidied Binder] -> [Bind] -> Tidied [Bind]
+tidyRecBinds env binders binds =
+  case (binders, binds) of
+    (binder : restBinders, bind : restBinds) ->
+      rebuild2
+        (:)
+        bind
+        (rebuild2 Bind (bindBinder bind) binder (bindRhs bind) (tidyExpr env (bindRhs bind)))
+        restBinds
+        (tidyRecBinds env restBinders restBinds)
+    _ -> Same
 
 tidyAlt :: TidyEnv -> Alt -> Tidied Alt
 tidyAlt env alternative =
-  let (typeBinders, typeEnv) = tidyBinders env (altTypeBinders alternative)
-      (binders, rhsEnv) = tidyBinders typeEnv (altBinders alternative)
+  let !(typeBinders, typeEnv) = tidyBinders env (altTypeBinders alternative)
+      !(binders, rhsEnv) = tidyBinders typeEnv (altBinders alternative)
    in rebuild4
         Alt
         (altCon alternative)
@@ -392,7 +396,7 @@ tidyCoercion env coercion =
     CoFun domain range ->
       rebuild2 CoFun domain (tidyCoercion env domain) range (tidyCoercion env range)
     CoForAll binder body ->
-      let (binder', bodyEnv) = tidyBinder env binder
+      let !(binder', bodyEnv) = tidyBinder env binder
        in rebuild2 CoForAll binder binder' body (tidyCoercion bodyEnv body)
     CoTyConApp name arguments ->
       rebuild2 CoTyConApp name (tidyUse env name) arguments (tidyList (tidyCoercion env) arguments)
@@ -401,17 +405,13 @@ tidyCoercion env coercion =
 
 tidyBinders :: TidyEnv -> [Binder] -> (Tidied [Binder], TidyEnv)
 tidyBinders env binders =
-  let (tidiedBinders, finalEnv) = tidyEachBinder env binders
-   in (collect binders tidiedBinders, finalEnv)
-
-tidyEachBinder :: TidyEnv -> [Binder] -> ([Tidied Binder], TidyEnv)
-tidyEachBinder env binders =
   case binders of
-    [] -> ([], env)
+    [] -> (Same, env)
     binder : rest ->
-      let (binder', nextEnv) = tidyBinder env binder
-          (rest', finalEnv) = tidyEachBinder nextEnv rest
-       in (binder' : rest', finalEnv)
+      let !(binder', nextEnv) = tidyBinder env binder
+          !(rest', finalEnv) = tidyBinders nextEnv rest
+          !binders' = rebuild2 (:) binder binder' rest rest'
+       in (binders', finalEnv)
 
 tidyBinder :: TidyEnv -> Binder -> (Tidied Binder, TidyEnv)
 tidyBinder env binder =
@@ -421,8 +421,9 @@ tidyBinder env binder =
         | nameOrigin newName == nameOrigin oldName = Same
         | otherwise = Changed newName
       -- The record update keeps the place in the source of the binder.
-      binder' = rebuild2 (\name ty -> binder {binderName = name, binderType = ty}) oldName name' (binderType binder) (tidyType env (binderType binder))
-   in (binder', bindName env oldName newName)
+      !binder' = rebuild2 (\name ty -> binder {binderName = name, binderType = ty}) oldName name' (binderType binder) (tidyType env (binderType binder))
+      !env' = bindName env oldName newName
+   in (binder', env')
 
 tidyBinderName :: TidyEnv -> Name -> Name
 tidyBinderName env name =

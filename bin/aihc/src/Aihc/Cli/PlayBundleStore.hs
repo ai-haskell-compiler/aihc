@@ -16,9 +16,10 @@ module Aihc.Cli.PlayBundleStore
   )
 where
 
+import Aihc.Cli.ModuleProvider (moduleNameDirectory, readPrivateTypeArtifactFile, readTypeArtifactFile)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest)
 import Aihc.Cli.PlayBundle (BundleModule (..), encodeBundle)
-import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
+import Aihc.Cli.TypeArtifact (TypeArtifact (..))
 import Aihc.Resolve (Package (..), PackageId (..))
 import Control.Monad (filterM, forM, unless)
 import Data.ByteString qualified as BS
@@ -29,7 +30,7 @@ import Data.Ord (Down (..))
 import Data.Text (Text)
 import Data.Text qualified as T
 import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getModificationTime, listDirectory)
-import System.FilePath (joinPath, takeExtension, (</>))
+import System.FilePath (takeExtension, (</>))
 
 -- | What a bundle was built from.
 data StoreBundleInfo = StoreBundleInfo
@@ -73,12 +74,13 @@ storeBundle store = do
   interfaces <- fmap concat . forM ordered $ \(identity, manifest) -> do
     let directory = platform </> identity
     forM (packageManifestCompiledModules manifest) $ \name -> do
-      let path = directory </> moduleNameDirectory name </> "type.cbor"
-      bytes <- BL.readFile path
-      artifact <- either (ioError . userError . (("Invalid type artifact " <> path <> ": ") <>)) pure (decodeTypeArtifact bytes)
-      pure (typeArtifactInterface artifact)
+      -- The playground runs splices, and the result of a splice can name a
+      -- private value. Thus the bundle has the private values also.
+      public <- readTypeArtifactFile (directory </> moduleNameDirectory name </> "type.cbor")
+      private <- readPrivateTypeArtifactFile directory name
+      pure [typeArtifactInterface public, typeArtifactInterface private]
   let info = StoreBundleInfo {storeBundlePackages = map (T.pack . fst) ordered, storeBundleModules = length modules}
-  pure (info, encodeBundle prim modules interfaces)
+  pure (info, encodeBundle prim modules (concat interfaces))
 
 -- | The directory with the package entries: the given one, or the child
 -- that holds an @aihc-base@ entry.
@@ -163,11 +165,6 @@ closure platform known ((identity, manifest) : rest)
         value <- readPackageManifest manifestPath >>= either (ioError . userError) pure
         pure [(T.unpack dependency, value) | packageManifestName value `elem` ("aihc-rts" : corePackages)]
       closure platform (Map.insert identity (identity, manifest) known) (dependencies <> rest)
-
--- | The directory of a module inside a store entry, as the store lays it
--- out: one directory level for each part of the name.
-moduleNameDirectory :: Text -> FilePath
-moduleNameDirectory = joinPath . map T.unpack . T.splitOn "."
 
 -- | Copy the core archives and C objects for the browser linker.
 writeStoreRuntime :: FilePath -> FilePath -> IO ()
