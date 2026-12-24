@@ -38,6 +38,12 @@ module Aihc.Cli.BuildStamp
     PackageDigests (..),
     ModuleDigests (..),
     TypeDigests (..),
+    FactDigests (..),
+    VisibleFacts,
+    storeModuleFacts,
+    visibleTypeDigests,
+    visibleInstanceDigest,
+    visibleDigests,
     packageDigestsPath,
     readStamp,
     writeStamp,
@@ -53,6 +59,7 @@ module Aihc.Cli.BuildStamp
 where
 
 import Aihc.Cbor (Cbor (..), cborArray, cborText, decodeCbor, encodeCbor, expectArray, getText, (<*!>))
+import Aihc.Cli.ArtifactCache (hashChunks)
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (filterM, forM, forM_, unless, (<$!>))
 import Crypto.Hash.SHA256 qualified as SHA256
@@ -65,6 +72,7 @@ import Data.Map.Strict qualified as Map
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Numeric (showHex)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, renameFile)
 import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
@@ -222,10 +230,8 @@ data ResolveStamp = ResolveStamp
 -- produced.
 data UnitStamp = UnitStamp
   { unitStampInputs :: ![(Text, Text)],
-    -- | The digests of the type facts of each module of the unit.
-    unitStampTypes :: !(Map.Map Text TypeDigests),
-    -- | The digest of the instance facts of the unit.
-    unitStampFacts :: !Text,
+    -- | The digests of the facts that the unit declares.
+    unitStampFacts :: !FactDigests,
     -- | The type artifacts and the facts artifact.
     unitStampFiles :: ![FileStamp],
     -- | The objects, or nothing when the unit has none.
@@ -259,8 +265,8 @@ data BackendStamp = BackendStamp
   }
   deriving (Eq, Show)
 
--- | The digests of the type facts of a module. Each digest covers the
--- facts of the unit of the module and of each module below it.
+-- | The digests of the type facts of a unit, or of the type facts that a
+-- consumer of a module sees.
 data TypeDigests = TypeDigests
   { -- | The facts that each module above can read.
     typeDigestPublic :: !Text,
@@ -271,14 +277,55 @@ data TypeDigests = TypeDigests
   }
   deriving (Eq, Show)
 
+-- | The digests of the facts that one unit declares, or of the facts that
+-- one module of a store package gives to a consumer.
+data FactDigests = FactDigests
+  { factTypeDigests :: !TypeDigests,
+    factInstanceDigest :: !Text
+  }
+  deriving (Eq, Show)
+
+-- | The facts that a unit can read: the digests of each unit below it, by
+-- the package and the modules of the unit. A module of a store package is
+-- one entry.
+--
+-- The table does not have the import structure. Thus a unit below can
+-- import one more module, and a unit that sees the module already keeps its
+-- inputs.
+type VisibleFacts = Map.Map Text FactDigests
+
+-- | The entry of a module of a store package, by the package id and the
+-- name. The digests cover the unit of the module and each unit below it.
+storeModuleFacts :: Text -> Text -> FactDigests -> VisibleFacts
+storeModuleFacts package name = Map.singleton (package <> ":" <> name)
+
+-- | The digests of all the type facts of a table.
+visibleTypeDigests :: VisibleFacts -> TypeDigests
+visibleTypeDigests facts =
+  TypeDigests
+    (visibleDigest (typeDigestPublic . factTypeDigests) facts)
+    (visibleDigest (typeDigestFull . factTypeDigests) facts)
+
+-- | The digest of all the instance facts of a table.
+visibleInstanceDigest :: VisibleFacts -> Text
+visibleInstanceDigest = visibleDigest factInstanceDigest
+
+-- | The digests of a table for a consumer that takes it as one entry.
+visibleDigests :: VisibleFacts -> FactDigests
+visibleDigests facts = FactDigests (visibleTypeDigests facts) (visibleInstanceDigest facts)
+
+-- | The table is a map, so the order of the imports has no effect.
+visibleDigest :: (FactDigests -> Text) -> VisibleFacts -> Text
+visibleDigest select facts =
+  T.pack (hashChunks (concat [[TE.encodeUtf8 name, TE.encodeUtf8 (select digests)] | (name, digests) <- Map.toAscList facts]))
+
 -- | The digests of the interfaces of one module of an installed package.
 data ModuleDigests = ModuleDigests
   { moduleScopeDigest :: !Text,
-    moduleTypeDigests :: !TypeDigests,
-    -- | The digest of the instance facts of the unit of the module. It
-    -- covers the facts of every unit below that unit, in the package and
-    -- in the packages it depends on.
-    moduleFactsDigest :: !Text,
+    -- | The digests of the facts of the unit of the module and of every
+    -- unit below that unit, in the package and in the packages it depends
+    -- on.
+    moduleFactDigests :: !FactDigests,
     -- | The facts artifact of the unit of the module, relative to the
     -- package.
     moduleFactsArtifact :: !FilePath
@@ -379,22 +426,24 @@ instance Cbor BackendStamp where
 
 instance Cbor UnitStamp where
   toCbor value =
-    cborArray 6
-      <> cborText "aihc-unitstamp-2"
+    cborArray 5
+      <> cborText "aihc-unitstamp-3"
       <> toCbor (unitStampInputs value)
-      <> toCbor (unitStampTypes value)
       <> toCbor (unitStampFacts value)
       <> toCbor (unitStampFiles value)
       <> toCbor (unitStampBackend value)
   fromCbor = do
-    expectArray 6
-    "aihc-unitstamp-2" <- getText
+    expectArray 5
+    "aihc-unitstamp-3" <- getText
     UnitStamp
       <$!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
-        <*!> fromCbor
+
+instance Cbor FactDigests where
+  toCbor value = cborArray 2 <> toCbor (factTypeDigests value) <> toCbor (factInstanceDigest value)
+  fromCbor = expectArray 2 >> (FactDigests <$!> fromCbor <*!> fromCbor)
 
 instance Cbor TypeDigests where
   toCbor value = cborArray 2 <> toCbor (typeDigestPublic value) <> toCbor (typeDigestFull value)
@@ -402,18 +451,16 @@ instance Cbor TypeDigests where
 
 instance Cbor ModuleDigests where
   toCbor value =
-    cborArray 5
-      <> cborText "aihc-moduledigests-2"
+    cborArray 4
+      <> cborText "aihc-moduledigests-3"
       <> toCbor (moduleScopeDigest value)
-      <> toCbor (moduleTypeDigests value)
-      <> toCbor (moduleFactsDigest value)
+      <> toCbor (moduleFactDigests value)
       <> toCbor (moduleFactsArtifact value)
   fromCbor = do
-    expectArray 5
-    "aihc-moduledigests-2" <- getText
+    expectArray 4
+    "aihc-moduledigests-3" <- getText
     ModuleDigests
       <$!> fromCbor
-        <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
 
