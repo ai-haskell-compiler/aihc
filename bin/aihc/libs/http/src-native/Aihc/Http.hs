@@ -11,11 +11,13 @@ module Aihc.Http
     httpGetRelease,
     httpGetToFile,
     httpRequest,
+    failureReason,
     retryCount,
     retryDelays,
   )
 where
 
+import Aihc.Hackage.Url (hideUrlCredentials)
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
 import Control.Monad (unless)
@@ -24,7 +26,8 @@ import Data.ByteString.Lazy qualified as LBS
 import Data.Maybe (fromMaybe)
 import Data.String (fromString)
 import Network.HTTP.Client
-  ( HttpException (InvalidUrlException),
+  ( HttpException (HttpExceptionRequest, InvalidUrlException),
+    HttpExceptionContent (ConnectionFailure, InternalException),
     Manager,
     Request (method, requestBody, requestHeaders, responseTimeout),
     RequestBody (RequestBodyBS),
@@ -78,13 +81,14 @@ httpGetWith manager url = do
       response <- httpLbs request manager
       pure (responseStatus response, responseBody response)
   pure $ case result of
-    Left (err :: SomeException) -> Left (displayException err)
+    Left err -> Left (failureReason err <> " for " <> hideUrlCredentials url)
     Right answer -> answer
 
 -- | Make one request with a method, headers, and a body. The result is the
 -- status and the body of the answer. Any status is a result, not an error.
 -- A failure of the connection is an error, and the request is not made
--- again. The build cache uses this call for its HTTP and S3 servers.
+-- again. The error has the text of 'failureReason'. The build cache uses
+-- this call for its HTTP and S3 servers.
 httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, LBS.ByteString))
 httpRequest requestMethod url headers body = do
   result <- trySync $ do
@@ -100,8 +104,29 @@ httpRequest requestMethod url headers body = do
     response <- httpLbs full manager
     pure (statusCode (responseStatus response), responseBody response)
   pure $ case result of
-    Left (err :: SomeException) -> Left (displayException err)
+    Left err -> Left (failureReason err)
     Right answer -> Right answer
+
+-- | The reason of a failure of a request, without the request. The text of
+-- an 'HttpException' starts with the full request. That text can have a
+-- credential, such as the token of an S3 session in a header. It also has
+-- the reason only at its end.
+--
+-- Some kinds of 'HttpExceptionContent' have a header or an answer of the
+-- server. Thus the reason has only the name of the kind. The two kinds that
+-- hold a different exception also give the reason of that exception.
+failureReason :: SomeException -> String
+failureReason err =
+  case fromException err of
+    Just (HttpExceptionRequest _ content) -> contentReason content
+    Just (InvalidUrlException _ reason) -> "invalid URL: " <> reason
+    Nothing -> displayException err
+  where
+    contentReason content =
+      case content of
+        ConnectionFailure cause -> "ConnectionFailure: " <> failureReason cause
+        InternalException cause -> "InternalException: " <> failureReason cause
+        _ -> takeWhile (/= ' ') (show content)
 
 -- | Get a URL and stream the body to a file, replacing the file. The body
 -- is never held in memory, so this is the call for a large download. The
@@ -110,7 +135,7 @@ httpRequest requestMethod url headers body = do
 httpGetToFile :: String -> FilePath -> IO ()
 httpGetToFile url path = do
   manager <- getGlobalManager
-  request <- parseRequest url
+  request <- either (\err -> ioError (userError (failureReason err <> " for " <> hideUrlCredentials url))) pure =<< trySync (parseRequest url)
   let patient = request {responseTimeout = responseTimeoutMicro (300 * 1000 * 1000)}
   answer <- withRetries url $
     withResponse patient manager $ \response -> do
@@ -152,7 +177,7 @@ withRetries url attempt = go retryDelays
         Left (err :: SomeException)
           | Just (InvalidUrlException _ _) <- fromException err -> throwIO err
           | delay : rest <- delays -> threadDelay delay >> go rest
-          | otherwise -> pure (Left (displayException err <> tried))
+          | otherwise -> pure (Left (failureReason err <> " for " <> hideUrlCredentials url <> tried))
     failedStatus status = fromMaybe "" (statusError url status)
     tried = " (after " <> show (retryCount + 1) <> " tries)"
 
@@ -177,6 +202,6 @@ statusCanPass status = code >= 500 || code == 408 || code == 429
 statusError :: String -> Status -> Maybe String
 statusError url status
   | code >= 200 && code < 300 = Nothing
-  | otherwise = Just ("HTTP " ++ show code ++ " for " ++ url)
+  | otherwise = Just ("HTTP " ++ show code ++ " for " ++ hideUrlCredentials url)
   where
     code = statusCode status
