@@ -2322,19 +2322,23 @@ addTypeFamilyInstance instanceInfo = do
 -- occurrence of the variable has the zonked kind, so the comparison of the
 -- two sides also compares the kinds, and the binder kinds are not compared.
 sameTypeFamilyEquation :: TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
-sameTypeFamilyEquation = sameEquationParts (\info -> [tfiiLeft info, tfiiRight info])
+sameTypeFamilyEquation = sameEquationParts withoutKind (\info -> [tfiiLeft info, tfiiRight info])
+  where
+    withoutKind tyVar = mkTyVarId (tvName tyVar) (tvUnique tyVar) TcArrowTy
 
 -- | Whether the left sides of two equations are the same up to the names of
--- their variables.
+-- their variables. The kinds of the variables are part of the left side. In
+-- @type instance Eval (Compare a b) = CmpNat a b@, the right side gives the
+-- kind of @a@. The same left side with @CmpSymbol a b@ has a different kind.
 sameTypeFamilyLeftSide :: TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
-sameTypeFamilyLeftSide = sameEquationParts (\info -> [tfiiLeft info])
+sameTypeFamilyLeftSide = sameEquationParts id (\info -> [tfiiLeft info])
 
 -- | The kind arguments of the left sides are also compared. The instances of
 -- @class PEq a where type (x :: a) == (y :: a) :: Bool@ at two types can both
 -- have @type x == y = DefaultEq x y@. Only the kind argument @a@ of @==@ is
 -- different. A kind argument that is still open agrees with each kind.
-sameEquationParts :: (TypeFamilyInstanceInfo -> [TcType]) -> TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
-sameEquationParts parts left right =
+sameEquationParts :: (TyVarId -> TyVarId) -> (TypeFamilyInstanceInfo -> [TcType]) -> TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
+sameEquationParts binder parts left right =
   tfiiClosed left == tfiiClosed right
     && equivalentTypeSchemes (equationScheme (map fst closedKinds) left) (equationScheme (map snd closedKinds) right)
   where
@@ -2349,7 +2353,7 @@ sameEquationParts parts left right =
         _ -> []
     equationScheme kindArguments info =
       specifiedScheme
-        [mkTyVarId (tvName tyVar) (tvUnique tyVar) TcArrowTy | tyVar <- tfiiTyVars info]
+        (map binder (tfiiTyVars info))
         []
         (foldr1 TcFunTy (kindArguments <> parts info))
 
