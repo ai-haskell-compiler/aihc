@@ -75,7 +75,8 @@ typedef uint8_t AihcObjectKind;
 
 /* The values of the needs_eval byte of an info table. Compiled code goes to
    its ready branch when the byte is zero. It follows an indirection itself,
-   and it gives a thunk or a blackhole to aihc_lir_eval. */
+   and it gives a thunk or a blackhole to aihc_lir_eval. A blackhole keeps the
+   table of its thunk, and its header has the tag bits of a claimed thunk. */
 enum {
   AIHC_NEEDS_EVAL_NONE = 0,
   AIHC_NEEDS_EVAL_ENTER = 1,
