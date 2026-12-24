@@ -7,6 +7,8 @@ modules:
   first _ = Box (Box ())
   second :: () -> Box ()
   second _ = Box ()
+  third :: () -> Box (Box (Box ()))
+  third _ = Box (Box (second ()))
 passes:
 - lift-constants
 expected: |-
@@ -41,10 +43,17 @@ expected: |-
     = λ(unused x : tUnit).
       vfirst$constant$0
 
+  pub val 1.vthird :: tUnit → tBox (tBox (tBox tUnit))
+    = λ(unused x : tUnit).
+      vthird$constant$2
+
   val 1.vfirst$constant$0 noinline :: tBox tUnit
     = cBox @tUnit c()
 
   val 1.vfirst$constant$1 noinline :: tBox (tBox tUnit)
     = cBox @(tBox tUnit) vfirst$constant$0
+
+  val 1.vthird$constant$2 noinline :: tBox (tBox (tBox tUnit))
+    = cBox @(tBox (tBox tUnit)) (cBox @(tBox tUnit) (vsecond c()))
 status: pass
-reason: A constructor application in a field of a constant is a constant too, and the two sites share it.
+reason: A constructor application in a field of a constant is a constant too, and the two sites share it. A constant with a call is a thunk, so its parts stay in it.
