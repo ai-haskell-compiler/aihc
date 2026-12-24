@@ -31,9 +31,10 @@
 --
 -- The code after a call that is not a tail call keeps its values alive
 -- during the call. When the function and that code together need each field,
--- the pointer keeps no other value alive during the call. The same is true
--- for a call that the function makes with these fields. It is not true for
--- a thunk, because a thunk can stay alive after the call.
+-- the pointer keeps no other value alive during the call. This is
+-- also true for a call that the function makes, when no code drops a field
+-- before that call. It is not true for a thunk, because a thunk can stay
+-- alive after the call.
 --
 -- There is one limit. @control0#@ can capture the frames of the function
 -- without the frame of the caller, when the prompt is between them. The
@@ -196,13 +197,18 @@ bundleFetchedArguments program
        in if bundled candidate && (acceptable candidate || keptByCaller caller live group candidate) && all ((`Set.notMember` taken) . fst) fields
             then Map.insert callee (existing <> [candidate]) current
             else current
-    -- Whether a call in a function that has the first group keeps the node
-    -- alive for the second group of its callee. When the first group is not
-    -- acceptable, the code after each call of the caller keeps the node
-    -- alive. If not, the code after this call must do that.
+    -- Whether the pointer keeps no other field alive in a call, when the
+    -- function that makes the call has the first group and the callee gets
+    -- the second group. The code after this call keeps its fields. When the
+    -- first group is not acceptable, the code after each call of the
+    -- function keeps the fields that are not in that group. No code keeps a
+    -- field of the first group that the callee and this function no longer
+    -- need.
     keptByCaller caller live group candidate =
-      isJust live
-        && (not (acceptable group) || keepsNoOther (groupBinders group) candidate (keptParameters caller live group))
+      isJust live && keepsNoOther (groupBinders group) candidate (keptParameters caller live group <> keptOutside group)
+    keptOutside group
+      | acceptable group = []
+      | otherwise = [binder | (index, binder) <- zip [0 ..] (groupBinders group), index `notElem` map snd (groupFields group)]
     -- The fields of a group that the code after a call needs.
     keptParameters caller live group =
       [ groupBinders group !! index
