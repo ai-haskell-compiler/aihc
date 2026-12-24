@@ -1,0 +1,12 @@
+extensions: [TransformListComp, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TransformListComp, TypeFamilies #-}
+  module Test where
+  data Unit = Unit
+  order :: (a -> Unit) -> [a] -> [a]
+  order _ xs = xs
+  apply :: (a ~ Unit) => [a] -> [Unit]
+  apply xs = [x | x <- xs, then order by x]
+status: pass
+reason: A given equality is the only proof of the type of the function of a transform statement, so the function takes the cast of that proof.

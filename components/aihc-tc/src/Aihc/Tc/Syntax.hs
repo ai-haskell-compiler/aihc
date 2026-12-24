@@ -36,6 +36,9 @@ module Aihc.Tc.Syntax
     annotateSigCast,
     annotateBranchCast,
     annotateGeneratorCast,
+    annotateElementCast,
+    annotateGuardCast,
+    annotateTransformCast,
     addNameTc,
     addNameCast,
     ExprTc (..),
@@ -1998,6 +2001,31 @@ annotateBranchCast ty evidence =
 -- generator @x <- v@ with @v :: [b]@ can give @x@ the type @Int@.
 annotateGeneratorCast :: TcType -> EvVar -> Expr -> Expr
 annotateGeneratorCast ty evidence =
+  ETc (ExprCast (pendingCast CastToRight ty evidence))
+
+-- | Cast an element of a list expression onto the element type of the
+-- list. The element is equated as @actual ~ element@, so the proof runs
+-- forwards. A given equality can prove it: with the given @a ~ Int@, the
+-- list @[x, 1 :: Int]@ with @x :: a@ has elements of the types @a@ and
+-- @Int@.
+annotateElementCast :: TcType -> EvVar -> Expr -> Expr
+annotateElementCast ty evidence =
+  ETc (ExprCast (pendingCast CastToRight ty evidence))
+
+-- | Cast a guard onto 'Bool'. The guard is equated as @actual ~ Bool@, so
+-- the proof runs forwards. A given equality can prove it: with the given
+-- @a ~ Bool@, a variable of the type @a@ can be a guard.
+annotateGuardCast :: TcType -> EvVar -> Expr -> Expr
+annotateGuardCast ty evidence =
+  ETc (ExprCast (pendingCast CastToRight ty evidence))
+
+-- | Cast the function of a transform statement onto the type that the
+-- statement needs. The function is equated as @actual ~ needed@, so the
+-- proof runs forwards. A given equality can prove it: with the given
+-- @a ~ Int@, the function of @then order by x@ can take a key of the type
+-- @Int@ where @x@ has the type @a@.
+annotateTransformCast :: TcType -> EvVar -> Expr -> Expr
+annotateTransformCast ty evidence =
   ETc (ExprCast (pendingCast CastToRight ty evidence))
 
 -- | Give a name occurrence an annotation. A name that has an annotation

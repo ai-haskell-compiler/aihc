@@ -70,7 +70,10 @@ import Aihc.Tc.Syntax
     addNameCast,
     addNameTc,
     annotateBranchCast,
+    annotateElementCast,
     annotateGeneratorCast,
+    annotateGuardCast,
+    annotateTransformCast,
     annotateExprCast,
     annotateFunCast,
     annotateRhsCast,
@@ -95,7 +98,7 @@ import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (nubBy, partition)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -2749,36 +2752,38 @@ inferListParts expected sp elems = do
               quickLookUnify variables reducedExpected sourceResultTy
             Nothing -> pure ()
           results <- mapM (inferElem sourceElemTy) elems
-          let elems' = map (\(element, _, _, _) -> element) results
-              elemCts = foldMap (\(_, _, cts, _) -> cts) results
-              (firstElemTy, firstElemSp) = case results of
-                (_, ty, _, elemSp) : _ -> (ty, elemSp)
-                [] -> (sourceElemTy, sp)
+          let elemCts = foldMap (\(_, _, cts, _) -> cts) results
+              firstElemSp = case results of
+                (_, _, _, elemSp) : _ -> elemSp
+                [] -> sp
               pending = pendingAnnotation sourceResultTy [sourceElemTy] [] []
-          firstConstructorCt <- constructorEqualityCt firstElemSp firstElemTy sourceElemTy
           nilConstructorCt <- constructorEqualityCt sp (instType nilInstantiation) sourceTailTy
           resultConstructorCt <- constructorEqualityCt sp sourceResultTy sourceTailTy
-          elementEqualityCts <- mapM (elementEqualityCt firstElemSp firstElemTy) (drop 1 results)
-          let constructorCts = nilCts <> consPredicateCts <> [firstConstructorCt, nilConstructorCt, resultConstructorCt]
-          pure (elems', pending, sourceResultTy, elemCts <> simpleWanteds (elementEqualityCts <> constructorCts))
+          -- A given equality can be the only proof that an element has the
+          -- element type of the list, so each element takes the cast of its
+          -- proof. The first element comes first: it gives the element type.
+          elements <- zipWithM (castElement firstElemSp sourceElemTy) [0 :: Int ..] results
+          let constructorCts = nilCts <> consPredicateCts <> [nilConstructorCt, resultConstructorCt]
+          pure (map fst elements, pending, sourceResultTy, elemCts <> simpleWanteds (map snd elements <> constructorCts))
         _ -> abortTc "the wired list cons constructor has an invalid type"
   where
-    inferElem expectedElemTy elemExpr = case expected of
-      Just _ -> do
-        (elemExpr', elemTy, elemCts) <- checkExpr expectedElemTy elemExpr
-        -- A given equality can be the only proof that the element has the
-        -- expected element type, so the element takes the cast of that proof.
-        equality <- wantedDoEq elemSp expectedElemTy elemTy
-        pure (annotateExprCast expectedElemTy (ctEvVar equality) elemExpr', expectedElemTy, elemCts <> simpleWanted equality, elemSp)
-      Nothing -> do
-        (elemExpr', elemTy, elemCts) <- inferExpr elemExpr
-        pure (elemExpr', elemTy, elemCts, elemSp)
-      where
-        elemSp = exprSpan elemExpr <|> sp
+    inferElem expectedElemTy elemExpr = do
+      (elemExpr', elemTy, elemCts) <- maybe inferExpr (const (checkExpr expectedElemTy)) expected elemExpr
+      pure (elemExpr', elemTy, elemCts, exprSpan elemExpr <|> sp)
+    castElement firstElemSp sourceElemTy index (element, elemTy, _, elemSp)
+      | isJust expected = do
+          equality <- wantedDoEq elemSp sourceElemTy elemTy
+          pure (annotateExprCast sourceElemTy (ctEvVar equality) element, equality)
+      | otherwise = do
+          equality <-
+            if index == 0
+              then constructorEqualityCt elemSp elemTy sourceElemTy
+              else elementEqualityCt firstElemSp sourceElemTy elemTy elemSp
+          pure (annotateElementCast sourceElemTy (ctEvVar equality) element, equality)
     constructorEqualityCt loc left right = do
       ev <- freshEvVar
       pure (mkWantedCt (EqPred left right) ev (AppOrigin loc) loc)
-    elementEqualityCt firstElemSp firstElemTy (_, elemTy, _, elemSp) = do
+    elementEqualityCt firstElemSp sourceElemTy elemTy elemSp = do
       ev <- freshEvVar
       pure $
         mkWantedEqCt
@@ -2788,7 +2793,7 @@ inferListParts expected sp elems = do
               typeTraceOrigin = ExpressionTypeOrigin elemSp
             }
           TypeTrace
-            { typeTraceType = firstElemTy,
+            { typeTraceType = sourceElemTy,
               typeTraceRole = ExpectedType,
               typeTraceOrigin = ListElementTypeOrigin firstElemSp
             }
@@ -3078,7 +3083,7 @@ inferCompQuals listTyCon' ambient0 quals0 body0 action = do
           let guardSp = exprSpan guard <|> ambient
               guardCt = mkWantedCt (EqPred guardTy expectedBoolTy) ev (AppOrigin guardSp) guardSp
           (rest', result, bodyCts) <- go ambient rest end
-          pure (CompGuard tc guard' : rest', result, guardCts <> simpleWanted guardCt <> bodyCts)
+          pure (CompGuard tc (annotateGuardCast expectedBoolTy ev guard') : rest', result, guardCts <> simpleWanted guardCt <> bodyCts)
         CompLetDecls tc decls -> do
           (decls', (rest', result), _, bodyCts) <-
             inferLocalDecls inferExpr decls $ do
@@ -3154,7 +3159,7 @@ inferCompQuals listTyCon' ambient0 quals0 body0 action = do
               keyTys = [keyTy | (_, keyTy, _) <- maybeToList keyPart]
               keyCts = maybe mempty (\(_, _, cts) -> cts) keyPart
               tupleAnn = pendingAnnotation tupleTy binderTys [] keyTys
-              qual' = setCompStmtTc (fromTcAnnotation tupleAnn) (rebuild (fmap (\(key', _, _) -> key') keyPart) function')
+              qual' = setCompStmtTc (fromTcAnnotation tupleAnn) (rebuild (fmap (\(key', _, _) -> key') keyPart) (annotateTransformCast expectedTy (ctEvVar functionCt) function'))
           pure (qual', rebind, keyCts <> functionCts <> simpleWanted functionCt)
 
     -- Whether a type mentions a type variable of a scope below the given

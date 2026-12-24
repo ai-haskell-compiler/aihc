@@ -67,6 +67,7 @@ import Aihc.Tc.Syntax
     ValueDecl (..),
     addNameTc,
     annotateFunCast,
+    annotateGuardCast,
     annotateRhsCast,
     knownSourceSpan,
     arithSeqMethod,
@@ -875,7 +876,7 @@ inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
       ev <- freshEvVar
       let conditionCt = mkWantedCt (EqPred conditionTy boolTy) ev (AppOrigin sp) sp
       (more', result, cts) <- inferGuardQualifiers inferExpr sp resultTy more rest
-      pure (GuardExpr condition' : more', result, conditionCts <> simpleWanted conditionCt <> cts)
+      pure (GuardExpr (annotateGuardCast boolTy ev condition') : more', result, conditionCts <> simpleWanted conditionCt <> cts)
     GuardPat pat scrutinee : more -> do
       (scrutinee', scrutineeTy, scrutineeCts) <- inferExpr scrutinee
       -- A pattern guard is a case with one alternative.

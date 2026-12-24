@@ -1,0 +1,13 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  import GHC.Types (Bool (..))
+  select :: (b ~ Bool) => b -> Bool
+  select x | x = False
+           | True = True
+  keep :: (b ~ Bool) => b -> [Bool]
+  keep x = [False | x]
+status: pass
+reason: A given equality is the only proof that a guard is a Bool, so the condition takes the cast of that proof.
