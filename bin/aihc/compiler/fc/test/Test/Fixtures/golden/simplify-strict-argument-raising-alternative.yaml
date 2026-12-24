@@ -1,0 +1,46 @@
+extensions:
+- MagicHash
+modules:
+- |
+  module Test where
+
+  import GHC.Prim (Int#, Word#, raise#, word2Int#, (<#))
+
+  data Big = Small Int# | Large Int#
+
+  data Failure = Failure
+
+  toBig :: Word# -> Big
+  toBig w = Small (word2Int# w)
+  {-# NOINLINE toBig #-}
+
+  -- fromBig evaluates its argument, so its demand signature is strict.
+  fromBig :: Big -> Int#
+  fromBig b = case b of
+    Small i -> i
+    Large i -> i
+  {-# NOINLINE fromBig #-}
+
+  {-# RULES
+  "fromBig/toBig" forall w. fromBig (toBig w) = word2Int# w
+    #-}
+
+  -- One alternative raises an exception. The call moves into the other
+  -- one, and the rule then matches fromBig (toBig w).
+  oneReturns :: Int# -> Word# -> Int#
+  oneReturns i w = fromBig (case i <# 0# of
+    1# -> raise# Failure
+    _ -> toBig w)
+
+  -- Two alternatives return, so the call stays outside of the case.
+  twoReturn :: Int# -> Word# -> Int#
+  twoReturn i w = fromBig (case i of
+    0# -> raise# Failure
+    1# -> Large i
+    _ -> toBig w)
+passes:
+- simplify
+status: pass
+reason: A strict call moves into the only alternative of its argument that raises no exception, so that a rule matches the call.
+expected: |-
+  TODO
