@@ -300,6 +300,20 @@ with a mean of 4.4%. Change B was slower in 3 of 4 pairs, with a mean of 3.5%
 and a median of 1.5%. The noise of the machine is of the same size, so the
 exact cost is not known.
 
+To repeat change A, change these functions of `aihc_gc.c`:
+
+- `aihc_gen2_begin_marking` keeps the current and the available segments on the
+  available list. Only full segments go to the unswept list.
+- `aihc_class_next_segment` gives an available segment the epoch of the active
+  cycle, clears its marks, and sets a `reused` flag in its header.
+- `aihc_gen2_allocate` puts a full segment with this flag on the unswept list,
+  because the segment can hold old dead objects.
+- `aihc_cycle_finish` puts the available segments and the current segments with
+  this flag on the unswept list before the cycle ends.
+
+For change B, `aihc_gen2_begin_marking` also puts each available segment with
+more than half of its slots occupied on the unswept list.
+
 The cause is not known. `cachegrind` shows 0.03% more instructions and no more
 cache misses for the compile of `aihc-resolve` with change A. That compile
 uses few free slots. It is possible that the objects of one collection are
