@@ -162,7 +162,7 @@ bundleFetchedArguments program
                 binders <- maybe [] pure (Map.lookup (tag, pointer) bindersByNode),
                 let group = Group tag binders fields,
                 bundled group,
-                acceptable group || keptAfter live group pointer binders
+                acceptable group || keptAfter live group binders
               ]
     -- A group has two or more distinct fields.
     bundled group = length (groupFields group) >= 2 && distinct (map snd (groupFields group))
@@ -171,12 +171,13 @@ bundleFetchedArguments program
     acceptable group = keepsNoOther (groupBinders group) group []
     keepsNoOther binders group others =
       keepsNoOtherField holders (groupTag group) binders ([binders !! index | (_, index) <- groupFields group] <> others) (const False)
-    -- Whether the code after a call keeps the pointer, or the fields that
-    -- the group does not have.
-    keptAfter live group pointer binders =
+    -- Whether the code after a call keeps the fields that the group does not
+    -- have. A use of the pointer in that code does not count, because the
+    -- simplifier can replace a fetch of a known node by its fields.
+    keptAfter live group binders =
       case live of
         Nothing -> False
-        Just vars -> Set.member pointer vars || keepsNoOther binders group (filter (`Set.member` vars) binders)
+        Just vars -> keepsNoOther binders group (filter (`Set.member` vars) binders)
     -- A site that gives the parameters of a group of its function gives the
     -- callee a group of the same node. The groups only grow, and a position
     -- takes at most one group, so the iteration stops.
@@ -217,13 +218,13 @@ bundleFetchedArguments program
     agrees current group (Site caller live origins) =
       let fields = groupFields group
           at position = if position < length origins then origins !! position else Other
-          fetched = [((pointer, binders), index') | (position, index) <- fields, Fetched tag' pointer index' binders <- [at position], tag' == groupTag group, index' == index]
+          fetched = [(pointer, binders, index') | (position, index) <- fields, Fetched tag' pointer index' binders <- [at position], tag' == groupTag group, index' == index]
           parameters = [(parameter, index) | (position, index) <- fields, Param parameter <- [at position]]
           callerGroups = [other | other <- Map.findWithDefault [] caller current, groupTag other == groupTag group]
           fromCaller = any (\other -> all (`elem` groupFields other) parameters && (acceptable group || keptByCaller caller live other group)) callerGroups
           fromNode =
             case fetched of
-              ((pointer, binders), _) : _ -> allSame (map (fst . fst) fetched) && (acceptable group || keptAfter live group pointer binders)
+              (_, binders, _) : _ -> allSame [pointer | (pointer, _, _) <- fetched] && (acceptable group || keptAfter live group binders)
               [] -> False
        in (length fetched == length fields && fromNode)
             || (length parameters == length fields && fromCaller)
