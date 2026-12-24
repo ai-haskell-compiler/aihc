@@ -212,6 +212,7 @@ tests =
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
                        testCase "ends an STM descriptor wait when the descriptor becomes ready" (test_buildStmDescriptorWake coreStore),
                        testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
+                       testCase "waits for the action of runInBoundThread after an exception" (test_buildBoundWait coreStore),
                        testCase "runs the finalizer of a weak pointer after its key dies" (test_buildWeakPointers coreStore),
                        testCase "ends an STM wait at a commit of a variable that the transaction read" (test_buildStmSelectiveWake coreStore),
                        testCase "gives an exception to each thread that evaluates its thunk" (test_buildSharedException coreStore),
@@ -4054,6 +4055,69 @@ test_buildStmDeadlock getStore = do
             "stm-deadlock stdout"
             "Left thread blocked indefinitely in an MVar operation\n[\"blocked\",\"blocked\"]\n"
             stdout
+
+-- An asynchronous exception does not end the wait for the action of
+-- runInBoundThread or runInUnboundThread. Before, the call ended while the
+-- action still ran, and the caller could then free the data of the action.
+-- When a second exception comes before the action took the first one, the
+-- action gets both exceptions in the sequence of their arrival.
+test_buildBoundWait :: IO SeedStore -> Assertion
+test_buildBoundWait getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/bound-wait"
+  withSandbox getStore "aihc-build-bound-wait" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildCoverage = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildEngineImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "bound-wait"
+    assertEqual "built executables" [executable] outputs
+    forM_ [[], ["+RTS", "-N2", "-RTS"]] $ \arguments -> do
+      result <- timeout (30 * 1000000) (readProcessWithExitCode executable arguments "")
+      case result of
+        Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
+        Just (status, stdout, stderr) -> do
+          assertEqual
+            "bound-wait stdout"
+            "bound: the exception waits: True\nbound: the call gave Left stop, after the action: True\nunbound: the action got stop\nunbound: the call gave Left stop, after the action: True\ntwo exceptions: Right (), the action got [\"first\",\"second\"]\n"
+            stdout
+          assertEqual "bound-wait stderr" "" stderr
+          assertEqual "bound-wait exit status" ExitSuccess status
 
 -- A collection finds the weak pointers whose keys died, and a finalizer
 -- thread runs their finalizers. The fixture makes keys in the nursery and
