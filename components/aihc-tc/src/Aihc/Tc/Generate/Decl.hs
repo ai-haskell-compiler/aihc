@@ -58,7 +58,7 @@ import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, generalizeKindMetasExcept, generalizeMetasOfKinds)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, prenexPolytype, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, prenexPolytype, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, expandTcTypeSynonyms, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveInferredWanteds, solveWanteds, solveWithImpls)
@@ -418,6 +418,7 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   forM_ (structuralDeclGroups associatedFamilyClasses (filter (not . isInstanceDecl . snd) structuralDeclarations)) $ \group -> withComponentTyCons headerTyCons $ do
     mapM_ (atDecl registerTypeSynonymBody . snd) group
     mapM_ (atDecl checkTypeSynonymBody . snd) group
+    inferDependentParamKinds group
     mapM_ (atDeclOf registerStructuralDecl) group
     settleFamilyResultKindUses
     generalizeDeclarationKinds polyKindOrigins (Set.fromList (concatMap (declarationTypeKeys . snd) group))
@@ -1119,6 +1120,81 @@ declarationDataConKeys declaration =
   where
     constructorKeys constructor =
       [key | DeclaredDataCon name <- dataConIdentities constructor, Just key <- [resolvedTypeKey name]]
+
+-- | Infer the open parameter kinds of a declaration group that are
+-- dependent parameters of the same type constructor.
+--
+-- In @type family Case a x (l :: L a) t@, the parameter @a@ is a visible
+-- dependent binder, and the kind of @x@ is open. An equation of the group
+-- can use @Case a y l 'True@ with @y :: a@ for its own variable @a@. The
+-- kind of @x@ must then be the binder @a@ of 'Case'. It must not be the
+-- variable of one equation, because another equation has another variable.
+-- @singletons@ makes such families for a local function that has a type
+-- signature with a scoped type variable, as the local @nub'@ of @nub@.
+--
+-- The check of each equation is a trial, and the state then goes back. A
+-- type constructor gets only the kinds that name its own binders. The
+-- trials repeat while they find a kind.
+inferDependentParamKinds :: [((Text, Text), Decl)] -> TcM ()
+inferDependentParamKinds group = do
+  state <- getTcState
+  let infos = mapMaybe (`stateTyCon` state) (concatMap (declarationTypeKeys . snd) group)
+      candidates = [(tciTyCon info, binders) | info <- infos, binders@(_ : _) <- [visibleDependentBinders (tciKindScheme info)]]
+      equations = [(origin, equation) | (origin, declaration) <- group, DeclTypeFamilyDecl familyDecl <- [peelDeclSourceSpan declaration], equation <- fromMaybe [] (typeFamilyDeclEquations familyDecl)]
+      rounds = do
+        found <- or <$> mapM (uncurry (trial candidates)) equations
+        when found rounds
+  unless (null candidates || null equations) rounds
+  where
+    -- A use of the type constructor instantiates the binders of the stored
+    -- kind. Thus the stored kind must show the binders that a trial found.
+    storeKind tyCon = do
+      maybeInfo <- lookupTyConByIdentity tyCon
+      forM_ maybeInfo $ \info -> do
+        let Scheme inferred specified predicates body = tciKindScheme info
+        zonked <- zonkKind body
+        replaceTyConEnvPermanent info {tciKindScheme = Scheme inferred specified predicates zonked}
+    trial candidates origin equation = do
+      open <- concat <$> mapM (\(tyCon, binders) -> map (tyCon,binders,) . nub <$> tyConKindMetas tyCon) candidates
+      if null open
+        then pure False
+        else do
+          before <- saveTcSnapshot
+          checked <- checkTypeFamilyEquation origin True [] equation
+          solutions <- forM open $ \(tyCon, binders, meta) -> do
+            kind <- zonkKind (TcMetaTv meta)
+            pure (meta, checked >>= dependentKind tyCon binders kind)
+          restoreTcSnapshot before
+          found <- or <$> mapM (uncurry solve) solutions
+          when found (mapM_ (storeKind . fst) candidates)
+          pure found
+    solve meta maybeKind =
+      case maybeKind of
+        Nothing -> pure False
+        Just kind -> do
+          solution <- readMetaTv meta
+          let known = isNothing solution && null (tcTypeMetas kind)
+          when known (writeMetaTv meta kind)
+          pure known
+    -- The kind with the binders of the type constructor in place of the
+    -- variables that an application in the equation gives them.
+    dependentKind tyCon binders kind info =
+      listToMaybe
+        [ applySubst (Map.fromList renaming) kind
+        | variables@(_ : _) <- [nub (map tvUnique (freeKindVariables kind))],
+          arguments <- applicationsOf tyCon (tfiiLeft info) <> applicationsOf tyCon (tfiiRight info),
+          let renaming = [(tvUnique variable, TcTyVar binder) | (position, binder) <- binders, TcTyVar variable : _ <- [drop position arguments]],
+          all (`elem` map fst renaming) variables
+        ]
+    applicationsOf tyCon ty =
+      case ty of
+        TcFunTy argument result -> applicationsOf tyCon argument <> applicationsOf tyCon result
+        _ ->
+          case collectTypeApplications ty of
+            (TcTyConApp constructor kindArguments headArguments, arguments) ->
+              let allArguments = headArguments <> arguments
+               in [allArguments | constructor == tyCon] <> concatMap (applicationsOf tyCon) (kindArguments <> allArguments)
+            (_, arguments) -> concatMap (applicationsOf tyCon) arguments
 
 declarationTypeKeys :: Decl -> [GlobalName]
 declarationTypeKeys declaration =
@@ -6526,14 +6602,15 @@ registerTypeFamilyDeclHeaderWith inferredClassKind sharedKinds classKindNames ma
       -- :: k -> Type; push :: x a -> P x a@, the method makes @k@ the kind
       -- of @a@. Thus each such variable is a kind meta-variable until the
       -- class is registered. 'registerClassDecl' generalizes the open ones.
+      --
+      -- The same holds for a top-level closed family that leaves the kind of
+      -- a parameter open: its equations, and the other families of its
+      -- declaration group, infer the kind. The kind of the parameter must
+      -- not get a rigid variable of one family of the group.
       let inferWithClass = inferredClassKind && isNothing maybeKindScheme
-          openKindParams = [param | param <- declaredKindParams, inferWithClass, not (Map.member (paramName param) sharedKinds)]
-      openKinds <- forM openKindParams $ \param -> do
-        meta <- freshKindMeta
-        case meta of
-          TcMetaTv unique -> trackKindMeta unique
-          _ -> pure ()
-        pure (tvUnique (paramTyVar param), meta)
+          inferWithGroup = inferFromEquations && Map.null sharedKinds && any (isNothing . tyVarBinderKind) params
+          openKindParams = [param | param <- declaredKindParams, inferWithClass || inferWithGroup, not (Map.member (paramName param) sharedKinds)]
+      openKinds <- mapM openKindVariable openKindParams
       let openSubstitution = Map.fromList openKinds
           kindParams = [param | param <- declaredKindParams, tvUnique (paramTyVar param) `Map.notMember` openSubstitution]
           openParam param =
@@ -6550,7 +6627,6 @@ registerTypeFamilyDeclHeaderWith inferredClassKind sharedKinds classKindNames ma
       -- declaration group is registered, and 'defaultGlobalKindMetas' closes
       -- what the equations leave open. An open family has no equations to
       -- read, so it defaults to 'Type' here, as in GHC.
-      let inferFromEquations = isClosedFamily && isNothing maybeKindScheme
       inferredKind <-
         if inferFromEquations && isNothing (typeFamilyResultKindType familyDecl)
           then do
@@ -6591,7 +6667,19 @@ registerTypeFamilyDeclHeaderWith inferredClassKind sharedKinds classKindNames ma
               unless (Map.member (paramName param) sharedKinds) (void (defaultKindMetas (paramKind param)))
             void (defaultKindMetas (typeResultKind arity declaredKind))
   where
+    inferFromEquations = isClosedFamily && isNothing maybeKindScheme
     isClosedFamily = isJust (typeFamilyDeclEquations familyDecl)
+
+-- | A kind meta-variable for a kind variable that a header names. It has
+-- the kind of the variable: the @m@ of @(u :: m a)@ has the kind @Type ->
+-- Type@.
+openKindVariable :: ParamInfo -> TcM (Unique, TcType)
+openKindVariable param = do
+  meta <- freshMetaTvOfKind (paramKind param)
+  case meta of
+    TcMetaTv unique -> trackKindMeta unique
+    _ -> pure ()
+  pure (tvUnique (paramTyVar param), meta)
 
 -- | The argument positions that an injectivity annotation says the result
 -- determines. @type family F a b = r | r -> a@ gives @Just [0]@.
@@ -6701,8 +6789,12 @@ bindFamilyKindVariables lhs =
           ForAll variables _ body <- tciKindScheme familyInfo -> do
             let (parameters, _) = splitKindArrows (tyConArity (tciTyCon familyInfo)) body
                 arguments = take (length parameters) (familyApplicationArguments lhs)
-            argumentKinds <- mapM (zonkKind <=< tcTypeKind) arguments
-            forM_ (matchTypes (take (length argumentKinds) parameters) argumentKinds) $ \values ->
+                expanded = expandTcTypeSynonyms Set.empty <=< zonkKind
+            -- The match does not look through a synonym. The kind @a ~> b@
+            -- of a parameter must have the form of the kind of its argument.
+            parameterKinds <- mapM expanded (zipWith const parameters arguments)
+            argumentKinds <- mapM (expanded <=< tcTypeKind) arguments
+            forM_ (matchTypes parameterKinds argumentKinds) $ \values ->
               forM_ variables $ \variable ->
                 forM_ (Map.lookup (tvUnique variable) values) $ \value -> do
                   zonked <- zonkKind value
@@ -7205,8 +7297,20 @@ registerDataDeclHeader maybeKindScheme dd = do
   let tyBinder = binderHeadName (dataDeclHead dd)
       tyName = unqualifiedNameText tyBinder
       arity = dataDeclArity dd
-  (kindParams, paramInfos) <- dataDeclParamInfos maybeKindScheme dd
-  let kindEnv = Map.fromList [(paramName param, (paramTyVar param, paramKind param)) | param <- kindParams]
+  (declaredKindParams, declaredParamInfos) <- dataDeclParamInfos maybeKindScheme dd
+  -- A kind variable of an open head is a kind meta-variable until the
+  -- declaration group is complete, as in 'registerTypeFamilyDeclHeaderWith'.
+  openKinds <-
+    if isNothing maybeKindScheme && hasOpenKindVariables dd
+      then mapM openKindVariable declaredKindParams
+      else pure []
+  let openSubstitution = Map.fromList openKinds
+      kindParams = [param | param <- declaredKindParams, tvUnique (paramTyVar param) `Map.notMember` openSubstitution]
+      openParam param =
+        let kind = applySubst openSubstitution (paramKind param)
+         in param {paramTyVar = setTyVarKind kind (paramTyVar param), paramKind = kind}
+      paramInfos = map openParam declaredParamInfos
+      kindEnv = Map.fromList [(paramName param, (paramTyVar param, paramKind param)) | param <- kindParams]
   -- An inline kind can quantify its own variables, as in
   -- @data T :: forall r. TYPE r -> Type where@. These variables are kind
   -- parameters too, as in a standalone kind signature.
@@ -7234,6 +7338,26 @@ registerDataDeclHeader maybeKindScheme dd = do
   -- declaration group are checked; 'defaultGlobalKindMetas' closes them.
   pure ()
 
+-- | Whether the declaration group infers the kind variables that the head
+-- of a data type names. The head leaves the kind of a parameter open, thus
+-- the kind of the type is not complete. As for a closed family, that
+-- parameter must not get a rigid variable of one declaration of the group.
+--
+-- A constructor with Haskell 98 syntax can name a kind variable of the head.
+-- The variable is then rigid. The variables of the head do not scope over a
+-- constructor with GADT syntax.
+hasOpenKindVariables :: DataDecl -> Bool
+hasOpenKindVariables declaration =
+  any (isNothing . tyVarBinderKind) (binderHeadParams (dataDeclHead declaration))
+    && isNothing (dataDeclKind declaration)
+    && not (null (dataDeclConstructors declaration))
+    && all (isGadtCon . peelDataConSourceSpan) (dataDeclConstructors declaration)
+  where
+    isGadtCon constructor =
+      case constructor of
+        GadtCon {} -> True
+        _ -> False
+
 -- | The parameters, by position, that a later parameter kind or the result
 -- kind uses.
 dependentParams :: [ParamInfo] -> TcType -> TcM [(Int, TyVarId)]
@@ -7259,7 +7383,17 @@ registerDataConstructors typeData origin dataDecl = do
   case maybeInfo of
     Nothing -> missingTypeInfo ("data type " <> T.unpack tyName)
     Just info -> do
-      (allKindParams, paramInfos) <- dataDeclParamInfos (Just (tciKindScheme info)) dataDecl
+      -- The kind of the type constructor has all parameter kinds of an open
+      -- head. The variables that the head names are not in its scheme.
+      let ForAll schemeVariables _ _ = tciKindScheme info
+          inScope kind = all (`elem` (map tvName schemeVariables <> map tyVarBinderName (binderHeadParams (dataDeclHead dataDecl)))) (freeTypeVars kind)
+          withoutOpenKind binder
+            | maybe True inScope (tyVarBinderKind binder) = binder
+            | otherwise = binder {tyVarBinderKind = Nothing}
+          headBinders
+            | hasOpenKindVariables dataDecl = map withoutOpenKind (binderHeadParams (dataDeclHead dataDecl))
+            | otherwise = binderHeadParams (dataDeclHead dataDecl)
+      (allKindParams, paramInfos) <- typeDeclParamInfos (Just (tciKindScheme info)) headBinders
       -- A visible dependent binder of the kind is a parameter of the
       -- constructors, not a kind parameter.
       let dependentBinders = map (tvUnique . snd) (visibleDependentBinders (tciKindScheme info))
