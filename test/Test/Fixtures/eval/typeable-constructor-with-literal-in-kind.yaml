@@ -1,0 +1,23 @@
+extensions: [DataKinds]
+modules:
+  - |
+    module Test where
+    import Data.Kind (Type)
+    import Data.Proxy (Proxy)
+    import Type.Reflection
+
+    data N (a :: Proxy 3)
+    data S (a :: Proxy "x")
+
+    answer :: [Bool]
+    answer =
+      [ SomeTypeRep (typeRepKind (typeRep :: TypeRep N)) == SomeTypeRep (typeRep :: TypeRep (Proxy 3 -> Type)),
+        SomeTypeRep (typeRepKind (typeRep :: TypeRep S)) == SomeTypeRep (typeRep :: TypeRep (Proxy "x" -> Type)),
+        SomeTypeRep (typeRepKind (typeRep :: TypeRep N)) == SomeTypeRep (typeRep :: TypeRep (Proxy 4 -> Type))
+      ]
+output: |
+  : True (: True (: False []))
+expression: |
+  answer
+status: pass
+reason: the kind of a type constructor can contain a type literal

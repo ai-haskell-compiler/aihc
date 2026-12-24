@@ -110,8 +110,8 @@ loop(%current: ptr):
   %evaluating = call @aihc_header_is_evaluating(%header_word)
   br %evaluating, claimed, inspect
 
-; Bit zero marks a claimed or an evaluated thunk. Both bits mark a claim
-; between its two stores, which lasts two stores of another thread, so the
+; Bit zero marks a claimed or an evaluated thunk. Both bits mark a claim or an
+; update between its two stores, which lasts two stores of another thread, so the
 ; header is read again. Field zero names the owner, a thread record or a
 ; blackhole queue, or it is the value. No Haskell value has the kind of a
 ; thread record or a queue.
