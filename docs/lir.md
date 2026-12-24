@@ -857,7 +857,7 @@ The lowering keeps the control model of CPS-GRIN:
   code after a reservation names them the same way whichever path reached
   it.
 - When the code before a reservation only reads values (constants, fields,
-  WHNF tests, and case tests), the slow block is one `tailcall` of a shared
+  WHNF tests, case tests, and cheap primitives without effects), the slow block is one `tailcall` of a shared
   helper `aihc_lir_collect_replay_<shape>`. It takes the context, the
   arguments of the function, the code of the function, the static reference
   table of the function, the words, and the info table of the replay
