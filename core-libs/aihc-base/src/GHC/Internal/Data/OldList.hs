@@ -8,12 +8,11 @@ module GHC.Internal.Data.OldList
   )
 where
 
-import GHC.Internal.Data.Bool (Bool (..), (||))
 import GHC.Internal.Base (String, (++))
-import GHC.Internal.Char (Char (..))
 import GHC.Internal.Classes (Eq (..))
 import GHC.Internal.Data.Foldable (concatMap)
 import GHC.Internal.List (break, dropWhile)
+import GHC.Internal.Unicode (isSpace)
 
 -- | Split a string at each newline.
 -- The result does not include the newlines.
@@ -43,28 +42,11 @@ unlines = concatMap (++ "\n")
 -- ["a","b","c"]
 words :: String -> [String]
 words text =
-  case dropWhile isSpaceChar text of
+  case dropWhile isSpace text of
     [] -> []
     trimmed ->
-      case break isSpaceChar trimmed of
+      case break isSpace trimmed of
         (word, rest) -> word : words rest
-
-isSpaceChar :: Char -> Bool
-isSpaceChar character =
-  character
-    == ' '
-    || character
-    == '\t'
-    || character
-    == '\n'
-    || character
-    == '\r'
-    || character
-    == '\f'
-    || character
-    == '\v'
-    || character
-    == '\160'
 
 -- | Join strings and put one space between them.
 -- This is the opposite of 'words'.

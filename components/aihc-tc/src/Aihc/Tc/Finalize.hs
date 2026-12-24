@@ -506,13 +506,15 @@ openResultKindScheme globals tyCon arity = do
         _ -> []
 
 -- | Whether a type has an application that 'recordKindArguments' can
--- change. The walk allocates nothing.
+-- change. An application that has its kind arguments does not change, but
+-- its visible arguments can.
 typeHasOpenResultKind :: (TyCon -> Maybe TyConInfo) -> TcType -> Bool
 typeHasOpenResultKind globals = go
   where
     go ty =
       case ty of
-        TcTyCon tyCon arguments -> isJust (openResultKindScheme globals tyCon (length arguments)) || any go arguments
+        TcTyConApp tyCon headKinds arguments ->
+          (null headKinds && isJust (openResultKindScheme globals tyCon (length arguments))) || any go arguments
         TcFunTy argument result -> go argument || go result
         TcForAllTy _ body -> go body
         TcQualTy predicates body -> any (predHasOpenResultKind globals) predicates || go body

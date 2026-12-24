@@ -14,24 +14,23 @@ module GHC.Internal.InfoProv
   )
 where
 
-import Data.Int (Int64)
-import GHC.Internal.Foreign.C.String (CString, peekCString)
-import GHC.Internal.Foreign.Marshal.Alloc (allocaBytes)
-import GHC.Internal.IO (IO (..))
 import GHC.Internal.Base (Applicative (..), Maybe (..), Monad (..), String, ($), (++), (<$>))
 import GHC.Internal.Classes (Eq (..))
 import GHC.Internal.ClosureTypes (ClosureType)
 import GHC.Internal.Data.Bool (otherwise)
 import GHC.Internal.Enum (Enum (..))
 import GHC.Internal.Err (errorWithoutStackTrace)
+import GHC.Internal.Foreign.C.String (CString, peekCString)
+import GHC.Internal.Foreign.Marshal.Alloc (allocaBytes)
 import GHC.Internal.IO (IO (..))
+import GHC.Internal.Int (Int64)
 import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Integer (Integer)
 import GHC.Internal.Num (Num (..))
+import GHC.Internal.Ptr (Ptr (..), nullPtr)
 import GHC.Internal.Real (fromIntegral)
 import GHC.Internal.Show (Show (..))
 import GHC.Prim (aihcInfoSource#)
-import GHC.Internal.Ptr (Ptr (..), nullPtr)
 
 -- | The source of an info table.
 data InfoProv = InfoProv

@@ -19,11 +19,11 @@ module GHC.Internal.IORef
   )
 where
 
-import Data.Kind (Type)
-import GHC.Internal.IO (IO (..))
 import GHC.Internal.Classes (Eq (..))
-import GHC.Prim (MutVar#, RealWorld, State#, casMutVar#, newMutVar#, readMutVar#, seq, writeMutVar#)
+import GHC.Internal.IO (IO (..))
 import GHC.Internal.STRef (STRef (..))
+import GHC.Prim (MutVar#, RealWorld, State#, casMutVar#, newMutVar#, readMutVar#, seq, writeMutVar#)
+import GHC.Types (Type)
 
 -- | A mutable variable in the 'IO' monad. The representation deliberately
 -- shares the 'STRef' boundary used by @base@.

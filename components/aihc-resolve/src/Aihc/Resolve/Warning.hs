@@ -109,13 +109,18 @@ spanKey (SourceSpan name startLine startCol _ _ _ _) = (T.pack (show name), star
 -- | The number of uses of each entity in a piece of syntax. The binder of
 -- a declaration is one of them.
 occurrences :: (Walkable a) => a -> MonoidMap Entity (Sum Int)
-occurrences =
+occurrences = occurrencesOf (const True)
+
+-- | The number of uses of each entity that the function accepts.
+occurrencesOf :: (Walkable a) => (Entity -> Bool) -> a -> MonoidMap Entity (Sum Int)
+occurrencesOf accepts =
   MonoidMap.fromList . map (\entity -> (entity, 1)) . collectResolutions target
   where
     target result =
       case result of
-        ResolutionOk resolved -> Just (resolutionTarget resolved)
-        ResolutionError _ -> Nothing
+        ResolutionOk resolved
+          | accepts (resolutionTarget resolved) -> Just (resolutionTarget resolved)
+        _ -> Nothing
 
 -- | Whether a top-level declaration is a part of the binding group. A use
 -- of a binding in a declaration of the group counts only when that
@@ -225,8 +230,13 @@ unusedBindingWarnings flag total roots decls =
   ]
     <> concatMap (unusedPatternBindWarnings "unused-pattern-binds") decls
   where
-    infos = [(declBinders decl, occurrences decl) | decl <- decls]
-    binders = firstBinders Set.empty (concatMap fst infos)
+    -- The search reads only the uses of the binders of the group. A
+    -- declaration has many other names, and a nested group is a part of
+    -- each group around it. Thus the walk leaves out the other names.
+    infos = [(declared, occurrencesOf (`Set.member` groupEntities) decl) | (declared, decl) <- declaredBinders]
+    declaredBinders = [(declBinders decl, decl) | decl <- decls]
+    groupEntities = Set.fromList [entity | Binder entity _ _ <- binders]
+    binders = firstBinders Set.empty (concatMap fst declaredBinders)
     firstBinders _ [] = []
     firstBinders seen (binder@(Binder entity _ _) : rest)
       | Set.member entity seen = firstBinders seen rest
@@ -242,7 +252,7 @@ unusedBindingWarnings flag total roots decls =
       | Set.member entity seen = grow seen rest
       | otherwise =
           case Map.lookup entity ownerUses of
-            Just uses -> grow (Set.insert entity seen) ([used | used <- fst <$> MonoidMap.toList uses, Map.member used ownerUses] <> rest)
+            Just uses -> grow (Set.insert entity seen) (map fst (MonoidMap.toList uses) <> rest)
             Nothing -> grow seen rest
 
 -- | A @-Wunused-pattern-binds@ warning for a pattern binding that binds no

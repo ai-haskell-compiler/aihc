@@ -30,18 +30,19 @@ module GHC.Internal.ForeignPtr
   )
 where
 
-import Data.Kind (Type)
-import GHC.Internal.Data.Maybe (Maybe (..))
-import GHC.Internal.Ptr (FunPtr, Ptr (..))
-import GHC.Internal.Foreign.Storable (Storable (..))
-import GHC.Internal.Err (error, undefined)
-import GHC.Internal.IO (IO (..))
-import GHC.Internal.IORef (IORef, newIORef, readIORef, writeIORef)
-import GHC.Internal.Int (Int (..))
 import GHC.Internal.Base (Monad (..), foldr)
 import GHC.Internal.Classes (Eq (..), Ord (..))
-import GHC.Prim (Addr#, MutableByteArray#, RealWorld, mutableByteArrayContents#, newAlignedPinnedByteArray#, newPinnedByteArray#, plusAddr#, touch#)
+import GHC.Internal.Data.Maybe (Maybe (..))
+import GHC.Internal.Err (error, undefined)
+import GHC.Internal.Foreign.Storable (Storable (..))
+import GHC.Internal.IO (IO (..), unIO)
+import GHC.Internal.IORef (IORef (..), atomicModifyIORef', atomicSwapIORef, newIORef)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Ptr (FunPtr, Ptr (..))
+import GHC.Internal.STRef (STRef (..))
 import GHC.Internal.Show (Show (..))
+import GHC.Prim (Addr#, MutableByteArray#, RealWorld, keepAlive#, mkWeak#, mutableByteArrayContents#, newAlignedPinnedByteArray#, newPinnedByteArray#, plusAddr#, touch#)
+import GHC.Types (Bool (..), Type)
 
 sequence_ :: [IO ()] -> IO ()
 sequence_ = foldr (>>) (return ())
@@ -103,7 +104,10 @@ plusForeignPtr (ForeignPtr address contents) (I# offset) = ForeignPtr (plusAddr#
 
 -- | Keep the backing allocation alive until this point.
 touchForeignPtr :: ForeignPtr a -> IO ()
-touchForeignPtr (ForeignPtr _ contents) =
+touchForeignPtr (ForeignPtr _ contents) = touchContents contents
+
+touchContents :: ForeignPtrContents -> IO ()
+touchContents contents =
   IO
     ( \state ->
         case touch# contents state of
@@ -113,15 +117,17 @@ touchForeignPtr (ForeignPtr _ contents) =
 -- | Run an action with the address of a foreign pointer.
 -- Keep the foreign pointer alive until the action ends.
 withForeignPtr :: ForeignPtr a -> (Ptr a -> IO b) -> IO b
-withForeignPtr pointer action = do
+withForeignPtr pointer@(ForeignPtr _ contents) action =
+  IO (\state -> keepAlive# contents state (unIO (action (unsafeForeignPtrToPtr pointer))))
+
+-- | Run an action with the address of a foreign pointer.
+-- As in GHC, the foreign pointer can die too soon if the action never
+-- returns. Use 'withForeignPtr' for such an action.
+unsafeWithForeignPtr :: ForeignPtr a -> (Ptr a -> IO b) -> IO b
+unsafeWithForeignPtr pointer action = do
   result <- action (unsafeForeignPtrToPtr pointer)
   touchForeignPtr pointer
   return result
-
--- | Run an action with the address of a foreign pointer.
--- In this implementation, this function is the same as 'withForeignPtr'.
-unsafeWithForeignPtr :: ForeignPtr a -> (Ptr a -> IO b) -> IO b
-unsafeWithForeignPtr = withForeignPtr
 
 -- | Make a foreign pointer from a pointer.
 -- The foreign pointer has no finalizers.
@@ -206,16 +212,20 @@ mallocPlainForeignPtrAlignedBytes (I# size) (I# align) =
             (# allocatedState, ForeignPtr (mutableByteArrayContents# buffer) (PlainPtr buffer) #)
     )
 
-foreign import ccall "dynamic" callFinalizer :: FunPtr (Ptr a -> IO ()) -> Ptr a -> IO ()
+-- A foreign finalizer must not call back into Haskell, as in GHC. Thus the
+-- call can be unsafe. A safe call gives the capability to another thread for
+-- each finalizer, and a program can then make pointers faster than the
+-- finalizer thread frees them.
+foreign import ccall unsafe "dynamic" callFinalizer :: FunPtr (Ptr a -> IO ()) -> Ptr a -> IO ()
 
--- | A foreign finalizer runs with the Haskell finalizers of the pointer, so
--- it runs when 'finalizeForeignPtr' says so. The runtime does not finalize
--- a pointer when the garbage collector frees it.
+-- | Add a foreign finalizer. It runs with the Haskell finalizers of the
+-- pointer, in the same order. See 'addForeignPtrConcFinalizer'. In GHC, the
+-- foreign finalizers also run when the program ends. Here, they do not.
 addForeignPtrFinalizer :: FinalizerPtr a -> ForeignPtr a -> IO ()
 addForeignPtrFinalizer finalizer pointer =
   addForeignPtrConcFinalizer pointer (callFinalizer finalizer (unsafeForeignPtrToPtr pointer))
 
-foreign import ccall "dynamic" callFinalizerEnv :: FunPtr (Ptr env -> Ptr a -> IO ()) -> Ptr env -> Ptr a -> IO ()
+foreign import ccall unsafe "dynamic" callFinalizerEnv :: FunPtr (Ptr env -> Ptr a -> IO ()) -> Ptr env -> Ptr a -> IO ()
 
 -- | Add a foreign finalizer that also gets the environment pointer. See
 -- 'addForeignPtrFinalizer'.
@@ -223,15 +233,34 @@ addForeignPtrFinalizerEnv :: FinalizerEnvPtr env a -> Ptr env -> ForeignPtr a ->
 addForeignPtrFinalizerEnv finalizer environment pointer =
   addForeignPtrConcFinalizer pointer (callFinalizerEnv finalizer environment (unsafeForeignPtrToPtr pointer))
 
--- | Add a Haskell action as a finalizer to a foreign pointer.
+-- | Add a Haskell action as a finalizer to a foreign pointer. The finalizers
+-- run after the pointer dies, or when 'finalizeForeignPtr' says so. The last
+-- finalizer that was added runs first.
 -- This function reports an error for a pointer that cannot have finalizers.
+--
+-- The first finalizer also makes a weak object. Its key is the mutable
+-- variable with the finalizers. The key is not the 'ForeignPtr' box, because
+-- the optimizer can remove or copy a box. A pointer without a finalizer has
+-- no weak object.
 addForeignPtrConcFinalizer :: ForeignPtr a -> IO () -> IO ()
 addForeignPtrConcFinalizer (ForeignPtr _ contents) finalizer =
   case finalizerReference contents of
     Nothing -> error "GHC.ForeignPtr.addForeignPtrConcFinalizer: plain pointers cannot have finalizers"
-    Just reference ->
-      readIORef reference >>= \finalizers ->
-        writeIORef reference (HaskellFinalizers (finalizer : finalizerList finalizers))
+    Just reference@(IORef (STRef variable)) -> do
+      first <- atomicModifyIORef' reference (insertFinalizer finalizer)
+      case first of
+        False -> return ()
+        True ->
+          IO
+            ( \state ->
+                case mkWeak# variable () (unIO (runFinalizers reference >> touchContents contents)) state of
+                  (# nextState, _ #) -> (# nextState, () #)
+            )
+
+-- | Add a finalizer, and tell if it is the first one.
+insertFinalizer :: IO () -> Finalizers -> (Finalizers, Bool)
+insertFinalizer finalizer NoFinalizers = (HaskellFinalizers [finalizer], True)
+insertFinalizer finalizer (HaskellFinalizers finalizers) = (HaskellFinalizers (finalizer : finalizers), False)
 
 finalizerReference :: ForeignPtrContents -> Maybe (IORef Finalizers)
 finalizerReference (PlainForeignPtr reference) = Just reference
@@ -239,16 +268,18 @@ finalizerReference (MallocPtr _ reference) = Just reference
 finalizerReference FinalPtr = Nothing
 finalizerReference (PlainPtr _) = Nothing
 
-finalizerList :: Finalizers -> [IO ()]
-finalizerList NoFinalizers = []
-finalizerList (HaskellFinalizers finalizers) = finalizers
+-- | Take the finalizers and run them. The swap is atomic, so each finalizer
+-- runs one time, also when two threads finalize the pointer.
+runFinalizers :: IORef Finalizers -> IO ()
+runFinalizers reference = do
+  finalizers <- atomicSwapIORef reference NoFinalizers
+  case finalizers of
+    NoFinalizers -> return ()
+    HaskellFinalizers actions -> sequence_ actions
 
 -- | Run the registered finalizers now and remove them.
 finalizeForeignPtr :: ForeignPtr a -> IO ()
 finalizeForeignPtr (ForeignPtr _ contents) =
   case finalizerReference contents of
     Nothing -> return ()
-    Just reference -> do
-      finalizers <- readIORef reference
-      writeIORef reference NoFinalizers
-      sequence_ (finalizerList finalizers)
+    Just reference -> runFinalizers reference

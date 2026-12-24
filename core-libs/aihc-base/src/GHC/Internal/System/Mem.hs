@@ -18,15 +18,15 @@ module GHC.Internal.System.Mem
   )
 where
 
-import Data.Word (Word64)
-import GHC.Internal.Conc.Sync (disableAllocationLimit, enableAllocationLimit, getAllocationCounter, setAllocationCounter, yield)
 import GHC.Internal.Base (Monad (..))
 import GHC.Internal.Classes (Ord (..))
+import GHC.Internal.Conc.Sync (disableAllocationLimit, enableAllocationLimit, getAllocationCounter, setAllocationCounter, yield)
 import GHC.Internal.IO (IO (..))
 import GHC.Internal.Int (Int (..))
 import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Integer (Integer)
 import GHC.Internal.Num (Num (..))
+import GHC.Internal.Word (Word64)
 
 -- | Do a major garbage collection.
 performGC :: IO ()

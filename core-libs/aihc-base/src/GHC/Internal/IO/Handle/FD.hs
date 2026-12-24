@@ -17,19 +17,19 @@ module GHC.Internal.IO.Handle.FD
   )
 where
 
+import Data.Typeable.Internal (cast)
+import GHC.Internal.Base (Monad (..), String, (++))
 import GHC.Internal.Data.Bool (Bool (..))
 import GHC.Internal.Data.Maybe (Maybe (..), isJust)
-import Data.Typeable.Internal (cast)
 import GHC.Internal.IO (FilePath, IO)
 import GHC.Internal.IO.Encoding (utf8)
 import GHC.Internal.IO.Encoding.Types (TextEncoding)
 import GHC.Internal.IO.FD (mkFD)
 import GHC.Internal.IO.FD qualified as FD
 import GHC.Internal.IO.Handle.Internals (mkDuplexHandle, mkFileHandle)
-import GHC.IO.Handle.Types (Handle (..), Handle__ (..), nativeNewlineMode, noNewlineTranslation)
 import GHC.Internal.IO.IOMode (IOMode (..))
 import GHC.Internal.IO.StdHandles (openBinaryFile, openFile, openFileBlocking, stderr, stdin, stdout, withBinaryFile, withFile, withFileBlocking)
-import GHC.Internal.Base (Monad (..), String, (++))
+import GHC.Internal.IO.Types (Handle (..), Handle__ (..), nativeNewlineMode, noNewlineTranslation)
 import GHC.Internal.IO.Types (IODeviceType (..), IOErrorType (..), IOException (..), ioException)
 import GHC.Internal.MVar (readMVar)
 import GHC.Internal.Show (show)

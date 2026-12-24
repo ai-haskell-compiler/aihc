@@ -858,14 +858,16 @@ The lowering keeps the control model of CPS-GRIN:
   WHNF tests, and case tests), the slow block is one `tailcall` of a shared
   helper `aihc_lir_collect_replay_<shape>`. It takes the context, the
   arguments of the function, the code of the function, the static reference
-  table of the function, and the words. The helper stores the code and the
-  arguments in the replay slots of the capability and calls
+  table of the function, the words, and the info table of the replay
+  closure. The helper stores the code and the arguments in the replay slots
+  of the capability and calls
   `aihc_heap_collect_replay`. Then `aihc_lir_replay_entry_<shape>` loads the
   relocated arguments from the slots and enters the function again. The
   function then makes the reservation again. When the runtime suspends the
   thread, it puts the code, the table, and the arguments into a replay
   closure. The info table of the closure is `aihc_lir_replay_info_<shape>`,
-  one for each shape in the unit. A function with more than 128 arguments
+  one for each shape in the unit. Only this table says which arguments are
+  roots. A function with more than 128 arguments
   does not use the slots, and its slow block collects. A read from a frame that the entry popped ends the
   replay, because a collection does not relocate that frame.
 - A reservation of a dynamic size compares the room below the heap limit
@@ -914,7 +916,8 @@ The lowering keeps the control model of CPS-GRIN:
   of zero words before each push, so that reservation can be the next one.
   A push whose frame only goes to an evaluation gets no reservation:
   `aihc_lir_eval` and `aihc_lir_eval_single_entry` collect at their entry
-  when `%hp` is above the heap limit.
+  when `%hp` is above the heap limit, and `aihc_lir_eval_pushed` goes to
+  `aihc_lir_eval` in that condition.
 - The slow branch of a WHNF test that pushes a frame and evaluates the value
   enters a thunk directly. When the value is a thunk with no tag bits and
   the frame and the update frame fit in the stack chunk, the branch pushes
@@ -922,9 +925,27 @@ The lowering keeps the control model of CPS-GRIN:
   evaluation pushes no update frame. Any other value, and a push that needs
   a new chunk, goes to a shared helper `aihc_lir_force_<shape>`. It takes the
   value, the info table of the frame, and the fields of the frame. The
-  helper pushes the frame and tail-calls the evaluation helper. The test,
+  helper pushes the frame and tail-calls `aihc_lir_eval_pushed`, or
+  `aihc_lir_eval_single_entry` for a single-entry evaluation. The test,
   the cold blocks that follow indirections and evaluated thunks, and the
   ready branch stay in the function.
+- The `collect_replay`, `replay_entry`, and `force` helpers have one copy in
+  the runtime unit for each count of pointer words from 0 to 48. The build of
+  the runtime adds them to the unit of `rts.lir`: see `runtimeLirUnit`. On a
+  target with 64-bit pointers, a caller gives a 64-bit integer to these
+  helpers as a pointer word, so the count of the words is the full shape.
+  A module has its own copy of each other shape. These are the shapes with
+  more words, and on WebAssembly also the shapes with an integer. The linker
+  removes the copies that a program does not use.
+- `aihc_lir_eval_pushed` evaluates an object with the frame that the caller
+  pushed last. It follows indirections and evaluated thunks. When the target
+  is a value, it tail-calls the code of the frame. The frame is at the top
+  of the stack, so this path does not compare the chunk of the frame with
+  the stack limit. When the object is a thunk that no thread claimed, and
+  the update frame fits in the chunk, the helper pushes the update frame and
+  enters the thunk. Each other object goes to `aihc_lir_eval`. When `%hp` is
+  above the heap limit, a value and a thunk also go there, so each path is a
+  safepoint.
 - A continue helper enters a frame: the frame becomes `%sp`. That pops the
   frame and every frame above it. When the end of the chunk of the frame
   differs from the stack limit, the frame is in a lower chunk, and a cold

@@ -120,18 +120,22 @@ import System.Directory
     getCurrentDirectory,
     getXdgDirectory,
     listDirectory,
+    makeAbsolute,
     removeDirectoryRecursive,
     removeFile,
     renameDirectory,
   )
 import System.Environment (lookupEnv)
-import System.FilePath (normalise, takeDirectory, takeFileName, (</>))
+import System.FilePath (dropTrailingPathSeparator, normalise, takeDirectory, takeFileName, (</>))
 import System.IO (hClose, openBinaryTempFile)
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | One package of a plan, with the plans of its dependencies.
 data PackagePlan = PackagePlan
   { planName :: !PackageName,
+    -- | The absolute path of the package root. The build tools and the
+    -- configure script of a package do not run in the working directory of
+    -- the command, so a relative path is not correct for them.
     planSourcePath :: !FilePath,
     -- | The @.cabal@ file under 'planSourcePath'.
     planCabalFile :: !FilePath,
@@ -1059,7 +1063,7 @@ buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution =
               (_, gpd) <- inputsDescription inputs (assignmentCandidate name assignment)
               let dependencyNames = withImplicitPrimDependency name (dependenciesOf name assignment gpd)
               dependencies <- mapM (build built (name : stack)) (sort dependencyNames)
-              (sourcePath, origin, patchDigest) <-
+              (givenPath, origin, patchDigest) <-
                 case assignmentSource assignment of
                   CandidateLocal path -> pure (path, PlanLocal, Nothing)
                   CandidateCore path -> pure (path, PlanCore, Nothing)
@@ -1067,6 +1071,7 @@ buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution =
                     source <- requireHackage request
                     (path, digest) <- releaseSource request source (unPackageName name) (assignmentVersion assignment) (assignmentRevision assignment)
                     pure (path, PlanHackage, digest)
+              sourcePath <- dropTrailingPathSeparator . normalise <$> makeAbsolute givenPath
               cabalFiles <- HackageUtil.findCabalFiles sourcePath
               cabalFile <-
                 case cabalFiles of

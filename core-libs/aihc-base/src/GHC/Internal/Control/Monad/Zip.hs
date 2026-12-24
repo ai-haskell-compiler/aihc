@@ -6,14 +6,14 @@ module GHC.Internal.Control.Monad.Zip
   )
 where
 
+import GHC.Internal.Base (Functor (..), Maybe (..), Monad (..))
 import GHC.Internal.Data.Functor.Identity (Identity (..))
-import Data.Kind (Type)
 import GHC.Internal.Data.List.NonEmpty (NonEmpty (..))
 import GHC.Internal.Data.List.NonEmpty qualified as NonEmpty
-import GHC.Internal.Base (Functor (..), Maybe (..), Monad (..))
 import GHC.Internal.Data.Tuple (fst, snd, uncurry)
 import GHC.Internal.List (unzip, zip, zipWith)
 import GHC.Tuple (Solo (..))
+import GHC.Types (Type)
 
 -- | Instances should satisfy the laws:
 --
