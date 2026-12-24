@@ -1253,6 +1253,13 @@ change of allocation or of instruction selection reads as a diff of real code
 rather than as a change of some object bytes. Run the suite with
 `AIHC_ACCEPT_ASM=1` to rewrite the companion files.
 
+An enter stub only loads stored values and jumps to its target.
+The AMD64 and AArch64 backends do not use the allocator for a stub when all its values fit in registers.
+They put the loads and the moves of the supplied values in one group.
+An entry of the group comes after all other entries that read its destination.
+Thus each value goes directly into its argument register, and a load can write the register of its own base.
+A cycle first copies one register to a scratch register.
+
 ### AArch64
 
 `Aihc.Arm64.Lir` assembles the module with the direct Mach-O writer:
