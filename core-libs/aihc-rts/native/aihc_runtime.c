@@ -4565,6 +4565,11 @@ const AihcResume *aihc_complete_io(AihcCapability *capability, int64_t result) {
   return aihc_schedule(capability);
 }
 
+/* The direct update of GRIN: the thunk becomes an indirection. Only a
+   program in the GRIN text format has this operation. The lowering of
+   Haskell code makes update frames, which use aihc_update_blackhole. The
+   stores have no order and look for no waiters, so a thunk that two
+   capabilities share must not take this update. */
 AihcValue *aihc_update(AihcCapability *capability, AihcValue *object,
                        AihcValue *value) {
   if (object == NULL || value == NULL) {

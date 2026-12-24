@@ -853,7 +853,7 @@ object and its local graph into gen2 before it stores.
 | Escape | Where it is today | What the end state does |
 | --- | --- | --- |
 | Store into an object outside the local heap | The write barrier cold path | Promote the stored value, then store |
-| Update of a thunk outside the local heap, or of a CAF | `aihc_update`, the inline update cold path | Promote the result, then update |
+| Update of a thunk outside the local heap, or of a CAF | `aihc_update_blackhole`, the inline update cold path | Promote the result, then update |
 | Attach of a blackhole queue to a thunk outside the local heap | The pause walk, the blackhole wait | Promote the queue, then attach |
 | `putMVar#`, `writeTVar#`, a commit, a wake | Runtime calls on shared records | Promote the value and the waiter records, as a store |
 | A blackhole message, an inbox message | The scheduler | Promote the records that the message names |
@@ -1568,6 +1568,9 @@ The transitions are:
 
   The update of an unclaimed thunk in the nursery of the updater has no
   swap. Only the threads of its capability can read or claim the thunk.
+  The direct update `aihc_update` does not follow this protocol. Only a
+  program in the GRIN text format uses it. Compiled Haskell code updates a
+  thunk through an update frame.
 - **No recovery walk.** Each thread keeps the list of the queues it owns,
   and only an update takes a queue from its thunk. A store into field zero
   of a shared thunk occurs in the state Claiming, where no queue exists, or
