@@ -2400,7 +2400,8 @@ lowerEnterStub stub enter = do
 
 -- | A continuation object kind for an entry or a harness: the info table,
 -- and the stub that enters the target function with the stored fields and
--- the supplied values.
+-- the supplied values. The target is always a function that the lowering
+-- writes in Lir, not a GRIN function. Thus it has no 'ParameterPositions'.
 data ContinuationSpec = ContinuationSpec
   { continuationInfo :: !Symbol,
     continuationTarget :: !Symbol,
