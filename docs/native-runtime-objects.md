@@ -917,7 +917,8 @@ Header readers mask both bits before they read the info table.
 
 A pointer to a heap object can carry a pointer tag in its low three bits.
 Every object is word aligned, so the bits are free.
-Only the native `linux-amd64` target gives tags now.
+Only the native `linux-amd64` target (ELF objects) gives tags.
+The arm64, Mach-O, LLVM, and wasm32 targets do not.
 The field `lowerPointerTags` of the Lir target is the switch.
 On each other target, every pointer has tag zero.
 
@@ -931,6 +932,9 @@ A target with tags obeys this rule: each pointer to an object of the first four 
 | Partial application of a constructor, and a function closure with a larger arity | Seven |
 | Thunk, indirection, blackhole, frame, and runtime object | Zero |
 
+A function closure always wants one argument group or more.
+The lowering refuses a closure that wants none, and the collector verifier stops on one.
+
 Thus code can read a field of a known constructor at a constant offset that includes the tag.
 A pointer with a tag is a value, and the evaluated check reads no memory.
 A tag of seven says that the reader must read the header.
@@ -938,8 +942,9 @@ A pointer with tag zero can also be a value: a mutable variable or an array is a
 Thus the slow path of the evaluated check reads the header and accepts each value.
 
 The code that makes an object also makes the pointer with the tag.
-No other code calculates a tag, with one exception.
-The slow application in `aihc_copy_with_fields` makes a new stage of an object, and it takes the tag from the new info table.
+No other code calculates a tag, with one exception: an application that makes a new stage of an object takes the tag from the new info table.
+The fast path is `applyPartial` and `@aihc_lir_apply_partial`, and the slow path is `aihc_copy_with_fields`.
+A temporary root of the runtime also has its tag.
 An evaluation returns the pointer that the code of the thunk returns.
 An update stores the same pointer in field zero of the thunk.
 A primitive operation returns the pointer that a store put in the mutable object.
@@ -959,6 +964,22 @@ The collector preserves the low three bits of each pointer field, root, remember
 It masks the tag before it reads an object, looks up a region, or compares an address.
 When the collector shortcuts an evaluated thunk or an indirection to its value, the result takes the tag of the value field it read.
 A frame, an info table, and a record of the C runtime are never tagged.
+
+`anyToAddr#` gives the pointer with its tag, and `addrToAny#` takes that pointer back.
+Thus the address of a value is not always the address of its header.
+
+Obey these rules when you change the lowering or the runtime:
+
+- Make a pointer to a new object with `nodePointerTag` and `tagPointer`, or with `aihc_info_tag` in C.
+- Remove the tag before you read the header of an object whose constructor or arity you do not know.
+  Use `pointerAddress` in the lowering, `@aihc_pointer_address` in a `.lir` file, and `aihc_untag` in C.
+- Test for tag zero before you read the header of the result of an evaluation.
+- Do not use tag seven as an index or as an arity. It has more than one meaning.
+  The inline application uses the tag only for an arity below seven.
+- Give two alternatives of one case different constructor indices. The lowering refuses equal indices.
+- If you change the table of tags, change these places together: `constructorPointerTag`, `closurePointerTag`, and `applyPartial` in the lowering, `@aihc_lir_apply_partial` in `aihc_helpers.lir`, and `aihc_info_tag` in C.
+- After a change, run the `gc-stress` fixtures and a program with `AIHC_GC_VERIFY`.
+- If a build has a fixed `AIHC_COMPILER_IDENTITY`, use a new store after a change of the tags.
 The C runtime entries mask the tag of each value that compiled code hands them.
 The stable-name table keys a name by the raw reference without its tag.
 
