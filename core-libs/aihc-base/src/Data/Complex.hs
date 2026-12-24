@@ -1,3 +1,7 @@
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE KindSignatures #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE TypeOperators #-}
 -- | Complex numbers in rectangular form.
 module Data.Complex
   ( Complex (..),
@@ -18,7 +22,9 @@ import Foreign.Ptr (castPtr)
 import Foreign.Storable (Storable (..))
 import GHC.Float (Floating (..))
 import GHC.Float (Floating (..), RealFloat (..))
+import GHC.Generics
 import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..), (.), (<$>))
+import GHC.Internal.Base (Maybe (..))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.Data.Bool (Bool (..), not, (&&), (||))
 import GHC.Internal.Data.Foldable (Foldable (..))
@@ -234,3 +240,20 @@ instance (Storable a) => Storable (Complex a) where
     let parts = castPtr address
     poke parts real
     pokeElemOff parts 1 imaginary
+
+-- | The fields of 'Complex' are strict.
+type MetaStrict = ('MetaSel 'Nothing 'NoSourceUnpackedness 'SourceStrict 'DecidedStrict :: Meta)
+
+type MetaComplex = ('MetaCons ":+" ('InfixI 'NotAssociative 6) 'False :: Meta)
+
+instance Generic (Complex a) where
+  type Rep (Complex a) = D1 ('MetaData "Complex" "Data.Complex" "base" 'False :: Meta) (C1 MetaComplex (S1 MetaStrict (Rec0 a) :*: S1 MetaStrict (Rec0 a)))
+  from (a :+ b) = M1 (M1 (M1 (K1 a) :*: M1 (K1 b)))
+  to r = case unM1 (unM1 r) of
+    a :*: b -> unK1 (unM1 a) :+ unK1 (unM1 b)
+
+instance Generic1 Complex where
+  type Rep1 Complex = D1 ('MetaData "Complex" "Data.Complex" "base" 'False :: Meta) (C1 MetaComplex (S1 MetaStrict Par1 :*: S1 MetaStrict Par1))
+  from1 (a :+ b) = M1 (M1 (M1 (Par1 a) :*: M1 (Par1 b)))
+  to1 r = case unM1 (unM1 r) of
+    a :*: b -> unPar1 (unM1 a) :+ unPar1 (unM1 b)

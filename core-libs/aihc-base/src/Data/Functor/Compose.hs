@@ -1,7 +1,11 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE PolyKinds #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE TypeOperators #-}
 
 -- | The composition of two functors.
 module Data.Functor.Compose
@@ -16,9 +20,11 @@ import Data.Monoid (Monoid (..))
 import Data.Traversable (Traversable (..))
 import Data.Type.Equality (TestEquality (..), (:~:) (..))
 import GHC.Float (Floating (..), RealFloat (..))
+import GHC.Generics
 import GHC.Internal.Base (Alternative (..), Applicative (..), Functor (..), Maybe (..))
 import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), (.))
 import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), String, ($), (.))
+import GHC.Internal.Base (Maybe (..))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Data.Bool (Bool (..))
 import GHC.Internal.Data.Foldable (Foldable (..))
@@ -129,3 +135,23 @@ instance (Show1 f, Show1 g) => Show1 (Compose f g) where
 instance (Read1 f, Read1 g) => Read1 (Compose f g) where
   liftReadsPrec rp rl precedence = readParen (precedence > 10) $ \input ->
     [(Compose value, rest) | (name, afterName) <- lex input, name == "Compose", (value, rest) <- liftReadsPrec (liftReadsPrec rp rl) (liftReadList rp rl) 11 afterName]
+
+instance Generic (Compose f g a) where
+  type
+    Rep (Compose f g a) =
+      D1
+        ('MetaData "Compose" "Data.Functor.Compose" "base" 'True :: Meta)
+        (C1 ('MetaCons "Compose" 'PrefixI 'True :: Meta) (S1 ('MetaSel ('Just "getCompose") 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta) (Rec0 (f (g a)))))
+  from (Compose x) = M1 (M1 (M1 (K1 x)))
+  to r = Compose (unK1 (unM1 (unM1 (unM1 r))))
+
+-- | As in GHC, the outer functor has the kind @Type -> Type@, because the
+-- representation maps 'Rec1' over it.
+instance (Functor f) => Generic1 (Compose (f :: Type -> Type) g) where
+  type
+    Rep1 (Compose f g) =
+      D1
+        ('MetaData "Compose" "Data.Functor.Compose" "base" 'True :: Meta)
+        (C1 ('MetaCons "Compose" 'PrefixI 'True :: Meta) (S1 ('MetaSel ('Just "getCompose") 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta) (f :.: Rec1 g)))
+  from1 (Compose x) = M1 (M1 (M1 (Comp1 (fmap Rec1 x))))
+  to1 r = Compose (fmap unRec1 (unComp1 (unM1 (unM1 (unM1 r)))))
