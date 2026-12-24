@@ -105,4 +105,4 @@ reason: |
   -O0), the force site only tests the needs_eval byte. An object that is not
   a value goes directly to the shared force helper. The site has no follow,
   thunk, or owner blocks, and no direct entry of the thunk. The helper pushes
-  the frame and calls aihc_lir_eval_pushed, which does the work of the fast paths.
+  the frame and calls aihc_lir_eval, which does the work of the fast paths.
