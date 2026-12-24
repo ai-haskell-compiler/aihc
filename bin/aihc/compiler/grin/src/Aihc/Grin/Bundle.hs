@@ -35,6 +35,10 @@
 -- for a call that the function makes with these fields. It is not true for
 -- a thunk, because a thunk can stay alive after the call.
 --
+-- There is one limit. @control0#@ can capture the frames of the function
+-- without the frame of the caller, when the prompt is between them. The
+-- captured frames can then keep the pointer after the call ends.
+--
 -- The pass changes only a function that no other unit can call, and that
 -- only direct calls and the stores of thunk nodes name.
 module Aihc.Grin.Bundle (bundleFetchedArguments) where
