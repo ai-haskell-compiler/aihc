@@ -441,8 +441,10 @@ does not fit. A program that uses such arrays needs a different model.
   early. Haskell does not. Lean can then give an error or a loop where Haskell
   gives a value. By design, a value that Lean gives is the value of Haskell.
 - No test input shows such a difference.
-- `reallyUnsafePtrEquality#` has an unknown result in Lean. A proof about
-  `Set.insert` needs one more fact: if the result is 1, then the two values are equal.
+- `reallyUnsafePtrEquality#` has an unknown result in Lean. The proofs know one
+  fact only: if the result is 1, then the two values are equal. The type of the
+  operation in `runtime/Primop.lean` contains this fact, so it is not an axiom.
+  It is a trusted assumption about the runtime system.
 
 ### Recursive functions
 
@@ -502,6 +504,46 @@ The simplifier calls `Set.delete` in one rule only, and no input shows its resul
 The program uses `xor#` only to write `False` to an array of bits, and
 `Data.Graph` never does this. No input shows the free variables that
 `freeExprVars` finds in a second alternative. Thus the tests do not replace a proof of the library operations.
+
+### The proofs about maps and sets
+
+`proofs/Grin/Containers/` has theorems about the generated code of `Data.Map` and
+`Data.Set`. The proofs of all passes can use them. `Facts.lean` has the results:
+
+- An insertion, a deletion, a union, a difference, an intersection, a filter, and
+  `fromList` have a result. The result is a valid tree, and its keys are sorted.
+- For each of these operations, a theorem says what `member` or `lookup` then gives.
+- `disjoint`, `foldr`, `foldrWithKey`, `toAscList`, and `findWithDefault` have the
+  result that their names suggest.
+
+The theorems need an order that is transitive. `Order.lean` proves this for the
+generated `Ord` instances of `Int`, `Text`, pairs, `FunctionName`, and `GrinVar`.
+
+The proofs showed these facts:
+
+- **The balance is a part of the correctness.** `balanceL` removes elements from
+  some trees that are not in balance, and it stops with an error for others. The
+  theorems thus prove that each operation keeps the balance.
+- **The sizes must be correct.** `difference` and `union` compare size fields to
+  find their answer. A size field has 64 bits. The theorems have a condition: a
+  tree has less than 2^60 elements. A proof about a pass must show this condition.
+- **One proof is sufficient for the two modules.** The code that joins trees is the
+  same in `Data.Map` and `Data.Set`. `MapTree.lean` proves this, and the theorems
+  about sets then apply to maps. `MapTree.lean` has 230 lines.
+
+We put four defects into the generated code of the two modules. The tests find
+one of them. Lean rejects the proofs for each one:
+
+| Defect | Tests | Proofs |
+| --- | --- | --- |
+| `Set.delete` does not remove the element | all cases pass | Lean rejects them |
+| The limit for the balance of `Set` is 4 and not 3 | all cases pass | Lean rejects them |
+| A rotation in `Map.balanceR` uses a wrong subtree | all cases pass | Lean rejects them |
+| `Map.lookup` goes to the wrong subtree | 16 cases fail | Lean rejects them |
+
+The proofs have about 2600 lines, and the modules have 90 generated functions. Lean
+checks the proofs in approximately 30 seconds. A new version of `containers` can change the code, and
+then the proofs about the changed functions can need a repair.
 
 ### Conclusion
 
@@ -583,7 +625,8 @@ also have another form that stays outside.
 
 **The translation of the whole program.** Before the proofs move to the new code:
 
-1. Prove the operations of `Map` and `Set` one time, for all passes.
+1. Prove the operations of `Map` and `Set` one time, for all passes. This step is
+   complete.
 2. Move the lemmas about the generated functions to the new code. The machine and
    the theorems about programs do not change.
 3. Remove the first translator and `runtime/Hs.lean`.
