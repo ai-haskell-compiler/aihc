@@ -770,6 +770,13 @@ data UnitState = UnitState
     unitCoverageModules :: !(Map BS.ByteString (Int, Integer, Integer)),
     unitExterns :: !(Map Symbol Signature),
     unitExternData :: !(Set Symbol),
+    -- | The symbol of each global that the unit named so far. Each symbol
+    -- is also in 'unitExternData'. See 'referenceGlobal'.
+    unitGlobalSymbols :: !(Map Text Symbol),
+    -- | The symbol of each constructor info table of another unit that the
+    -- unit named so far. Each symbol is also in 'unitExternData'. See
+    -- 'referenceConstructorInfo'.
+    unitConstructorSymbols :: !(Map RuntimeInfoKey Symbol),
     unitHelpers :: !(Set Helper),
     -- | The pointer-bitmap array emitted for each distinct bitmap so far.
     unitBitmaps :: !(Map BS.ByteString Symbol),
@@ -884,6 +891,8 @@ initialLowerState options env gcProgram =
             -- An extern function of the program is an entry of another unit.
             unitExterns = externs,
             unitExternData = Set.empty,
+            unitGlobalSymbols = Map.empty,
+            unitConstructorSymbols = Map.empty,
             unitHelpers = Set.empty,
             unitBitmaps = Map.empty,
             unitDefined = Set.empty,
@@ -1023,7 +1032,7 @@ lowerEnvironment options gcProgram =
           RuntimeInfo
             { infoSymbol = symbol,
               infoLinkage = Map.findWithDefault Export name constructorLinkage,
-              infoIdentity = DataSymbol (constructorInfoSymbol name 0) 0,
+              infoIdentity = DataSymbol saturated 0,
               -- Both tables describe the saturated slots. A partial object
               -- has filled a prefix of them.
               infoFields = concat layouts,
@@ -1034,7 +1043,7 @@ lowerEnvironment options gcProgram =
               -- A class dictionary can have more than 255 fields, and the
               -- byte cannot hold that width.
               infoRemainingArity = 0,
-              infoNext = if stage == SaturatedConstructor then Nothing else Just (constructorInfoSymbol name 0),
+              infoNext = if stage == SaturatedConstructor then Nothing else Just saturated,
               infoEnter = Nothing,
               infoFrameKind = Nothing,
               infoObjectKind = runtimeInfoKeyObjectKind key,
@@ -1049,9 +1058,10 @@ lowerEnvironment options gcProgram =
             }
         )
       | (name, layouts) <- constructorLayouts,
+        let saturated = constructorStageSymbol name SaturatedConstructor,
         stage <- [SaturatedConstructor, PartialConstructor],
         let key = ConstructorRuntimeInfo name stage,
-        let symbol = constructorStageSymbol name stage,
+        let symbol = if stage == SaturatedConstructor then saturated else constructorStageSymbol name stage,
         key `Set.member` requiredConstructorInfos
       ]
     infoKeys =
@@ -1377,6 +1387,34 @@ requireExtern symbol parameters results =
 
 requireExternData :: Symbol -> LowerM ()
 requireExternData symbol = modifyUnit $ \unit -> unit {unitExternData = Set.insert symbol (unitExternData unit)}
+
+-- | The symbol of a global that the unit names. The unit records the
+-- symbol as external data. A unit names the same global many times, so the
+-- unit renders the symbol one time and keeps it.
+referenceGlobal :: Text -> LowerM Symbol
+referenceGlobal name = do
+  known <- getsUnit (Map.lookup name . unitGlobalSymbols)
+  case known of
+    Just symbol -> pure symbol
+    Nothing -> do
+      let symbol = globalSymbol name
+      requireExternData symbol
+      modifyUnit $ \unit -> unit {unitGlobalSymbols = Map.insert name symbol (unitGlobalSymbols unit)}
+      pure symbol
+
+-- | The symbol of a constructor info table that the unit names and does not
+-- define. The unit renders the symbol one time, as 'referenceGlobal' does.
+referenceConstructorInfo :: Text -> ConstructorStage -> LowerM Symbol
+referenceConstructorInfo name stage = do
+  let key = ConstructorRuntimeInfo name stage
+  known <- getsUnit (Map.lookup key . unitConstructorSymbols)
+  case known of
+    Just symbol -> pure symbol
+    Nothing -> do
+      let symbol = constructorStageSymbol name stage
+      requireExternData symbol
+      modifyUnit $ \unit -> unit {unitConstructorSymbols = Map.insert key symbol (unitConstructorSymbols unit)}
+      pure symbol
 
 requireHelper :: Helper -> LowerM Symbol
 requireHelper helper = do
@@ -2524,17 +2562,16 @@ lowerStaticObject env object = do
       _ -> False
     staticField target value =
       case value of
-        GrinVarValue var -> referenceGlobal target (grinVarName var)
-        GrinGlobalValue name -> referenceGlobal target name
+        GrinVarValue var -> globalField target (grinVarName var)
+        GrinGlobalValue name -> globalField target name
         GrinLitValue literal ->
           case literal of
             GrinLitAddr bytes -> do
               symbol <- addrLiteralSymbol env bytes
               pure (slotPointerFields target (DataSymbol symbol 0))
             _ -> maybe (failWith (LowerUnsupportedValue "string literal")) (pure . (: []) . DataInt I64) (normalizedLiteralInteger literal)
-    referenceGlobal target name = do
-      let symbol = globalSymbol name
-      requireExternData symbol
+    globalField target name = do
+      symbol <- referenceGlobal name
       pure (slotPointerFields target (DataSymbol symbol 0))
 
 nodeInfoSymbol :: LowerEnv -> GrinNode -> LowerM Symbol
@@ -2550,10 +2587,7 @@ nodeInfoSymbol env node =
         Just symbol -> pure symbol
         Nothing ->
           case key of
-            ConstructorRuntimeInfo name stage -> do
-              let symbol = constructorStageSymbol name stage
-              requireExternData symbol
-              pure symbol
+            ConstructorRuntimeInfo name stage -> referenceConstructorInfo name stage
             ClosureRuntimeInfo name _ _ -> failWith (LowerMissingFunction name)
             ThunkRuntimeInfo name _ -> failWith (LowerMissingFunction name)
 
@@ -2591,9 +2625,8 @@ lowerStaticReferenceTables env = do
             | otherwise -> close (Set.insert symbol seen) (foldMap tableChildren (Map.lookup symbol symbolTables) <> rest)
   forM_ (Map.toList tables) $ \(name, table) ->
     forM_ (mfilter (`Set.member` named) (Map.lookup name (envSrtSymbols env))) $ \symbol -> do
-      let objects = map globalSymbol (srtObjects table)
-          children = [child | name' <- srtChildren table, Just child <- [Map.lookup name' (envSrtSymbols env)]]
-      mapM_ requireExternData objects
+      let children = [child | name' <- srtChildren table, Just child <- [Map.lookup name' (envSrtSymbols env)]]
+      objects <- mapM referenceGlobal (srtObjects table)
       emitItem
         ( ItemData
             ( DataItem
@@ -4524,8 +4557,7 @@ materialize ctx env value =
           Nothing -> failWith (LowerUnsupportedValue "string literal")
   where
     globalReference name = do
-      let symbol = globalSymbol name
-      requireExternData symbol
+      symbol <- referenceGlobal name
       pure (Typed (OperandLiteral (LitSymbol symbol)) Ptr)
 
 pointerValue :: FunctionCtx -> ValueEnv -> GrinValue -> LowerM Operand
@@ -6342,8 +6374,8 @@ compileCase ctx env scrutinee binder alternatives = do
               -- table address itself is the identity.
               identity <- loadConstructorInfo (typedOperand typed)
               checks <- forM constructors $ \(name, _, label) -> do
-                let symbol = constructorInfoSymbol name 0
-                unless (Map.member (ConstructorRuntimeInfo name SaturatedConstructor) (envInfoSymbols (ctxEnv ctx))) (requireExternData symbol)
+                let own = Map.lookup (ConstructorRuntimeInfo name SaturatedConstructor) (envInfoSymbols (ctxEnv ctx))
+                symbol <- maybe (referenceConstructorInfo name SaturatedConstructor) pure own
                 pure (symbol, label)
               pointerChecks identity checks fallback
     else do
