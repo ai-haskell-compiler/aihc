@@ -581,15 +581,18 @@ selectNativeFunction backend signatures function state@(SelectionState object st
       (statements, next) <- selected
       Right (placed <> drop (length header) statements, SelectionState next stubs Nothing)
     Just (target, shape) -> case Map.lookup shape stubs of
-      Just body ->
-        -- The entry block takes one label number, and no statement names it.
-        let next = object {objectNextId = objectNextId object + 1, objectFunctionIndex = objectFunctionIndex object + 1, objectFunctionTraps = Map.empty}
-         in Right (placed <> body, SelectionState next stubs (Just (nbSymbol backend target)))
-      Nothing -> do
-        (statements, next) <- selected
-        let body = List.init (drop (length header) statements)
-        Right (placed <> body, SelectionState next (Map.insert shape body stubs) (Just (nbSymbol backend target)))
+      Just body -> known target stubs body
+      Nothing
+        | Just body <- stubBody backend signatures function shape -> known target (Map.insert shape body stubs) body
+        | otherwise -> do
+            (statements, next) <- selected
+            let body = List.init (drop (length header) statements)
+            Right (placed <> body, SelectionState next (Map.insert shape body stubs) (Just (nbSymbol backend target)))
   where
+    known target shapes body =
+      -- The entry block takes one label number, and no statement names it.
+      let next = object {objectNextId = objectNextId object + 1, objectFunctionIndex = objectFunctionIndex object + 1, objectFunctionTraps = Map.empty}
+       in Right (placed <> body, SelectionState next shapes (Just (nbSymbol backend target)))
     header = functionHeader backend function
     symbol = nbSymbol backend (functionName function)
     placed
@@ -646,6 +649,101 @@ stubShape signatures function
             _ -> Nothing
        in go (Map.fromList (zip (map fst parameters) [0 ..])) [] (blockInstructions block)
   | otherwise = Nothing
+
+-- | One value that a stub puts into an argument register.
+data StubMove register
+  = StubMove !register !register
+  | -- | The destination, the type, the base, and the byte offset.
+    StubLoadInto !register !Type !register !Integer
+
+-- | The statements of a stub before its jump, when all its values fit in
+-- registers.
+--
+-- The register allocator gives a value one register for its full life. A
+-- supplied value can hold the register of a stored value up to the jump.
+-- Then the allocator loads the stored value into another register, and the
+-- jump moves it. Here, the loads and the moves are one group in one order,
+-- so each value goes directly into its argument register.
+stubBody :: (Eq register) => NativeBackend statement register error -> Map Symbol Signature -> Function -> StubShape -> Maybe [statement]
+stubBody backend signatures function (StubShape parameters loads arguments _)
+  | parameterCount <= length registers,
+    length arguments <= length registers,
+    -- An address with a large offset can need the cycle scratch register on
+    -- arm64. A small offset does not, also if it is negative or not aligned.
+    and [base < parameterCount && abs (addressByteOffset wordBytes address) < 4096 | StubLoad base _ address _ <- loads],
+    -- One load for each stored value, and one argument for each load.
+    List.sort (filter (>= parameterCount) arguments) == map fst numberedLoads =
+      Just (releaseStatements backend (concatMap emit (ordered (moves <> stored))))
+  | otherwise = Nothing
+  where
+    registers = nbAihcArgumentRegisters backend
+    parameterCount = length parameters
+    incoming = IntMap.fromList (zip [0 .. parameterCount - 1] registers)
+    destinations = IntMap.fromList [(argument, register) | (argument, register) <- zip arguments registers, argument >= parameterCount]
+    numberedLoads = zip [parameterCount ..] loads
+    moves =
+      [ StubMove destination source
+      | (argument, destination) <- zip arguments registers,
+        Just source <- [IntMap.lookup argument incoming],
+        source /= destination
+      ]
+    -- The loads keep their order, so a backend can join two of them.
+    stored =
+      [ StubLoadInto destination ty source (addressByteOffset wordBytes address)
+      | (number, StubLoad base ty address _) <- numberedLoads,
+        Just destination <- [IntMap.lookup number destinations],
+        Just source <- [IntMap.lookup base incoming]
+      ]
+    ordered pending = case pending of
+      [] -> []
+      first : _ -> case break (isReady pending) pending of
+        (before, ready : after) -> ready : ordered (before <> after)
+        -- Each destination is the source of another entry. The entries are
+        -- then cycles that have no entry in common. The scratch register
+        -- breaks one cycle, and it is free again at the end of that cycle.
+        (_, []) -> StubMove scratch (destinationOf first) : ordered (map (readFrom (destinationOf first)) pending)
+    isReady pending entry = length [() | other <- pending, sourceOf other == destinationOf entry] == (if sourceOf entry == destinationOf entry then 1 else 0)
+    scratch = nbCycleScratch backend
+    destinationOf entry = case entry of
+      StubMove destination _ -> destination
+      StubLoadInto destination _ _ _ -> destination
+    sourceOf entry = case entry of
+      StubMove _ source -> source
+      StubLoadInto _ _ source _ -> source
+    readFrom saved entry
+      | sourceOf entry /= saved = entry
+      | otherwise = case entry of
+          StubMove destination _ -> StubMove destination scratch
+          StubLoadInto destination ty _ offset -> StubLoadInto destination ty scratch offset
+    emit entry = case entry of
+      StubMove destination source -> nbMove backend destination source
+      StubLoadInto destination ty source offset -> nbLoad backend (baseIn source) ty (OperandVar baseVar) offset destination
+    baseVar = Var "base"
+    -- The load reads only the register of its base from the context.
+    baseIn register =
+      Ctx
+        { ctxFunction = function,
+          ctxLayout =
+            Layout
+              { layoutRegisters = Map.singleton baseVar register,
+                layoutSlots = Map.empty,
+                layoutSaved = [],
+                layoutColdSaves = IntMap.empty,
+                layoutAllocs = Map.empty,
+                layoutSize = 0,
+                layoutFramed = False,
+                layoutBlockFrames = Nothing
+              },
+          ctxLabels = Map.empty,
+          ctxBlockParameters = MonoidMap.empty,
+          ctxSignatures = signatures,
+          ctxIncomingOverflow = 0,
+          ctxReads = MonoidMap.empty,
+          ctxRotations = Map.empty,
+          ctxFusions = Map.empty,
+          ctxNonNullCode = Set.empty,
+          ctxSlotBias = 0
+        }
 
 finishNativeTo :: (Monad m) => NativeBackend statement register error -> (statement -> m ()) -> SelectionState statement -> m (Either error ())
 finishNativeTo backend output state = case runStateT (renderTraps backend) (selectionObject state) of

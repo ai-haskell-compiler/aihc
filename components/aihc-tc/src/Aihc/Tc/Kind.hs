@@ -35,7 +35,7 @@ module Aihc.Tc.Kind
     scopedSigTyVars,
     standaloneKindSigToScheme,
     completeHeaderKindScheme,
-    prenexKindForalls,
+    prenexKindForallsFrom,
     prenexPolytype,
     surfaceContextToPreds,
     takeVisibleArgumentKinds,
@@ -359,12 +359,12 @@ standaloneKindSigToScheme ty = do
         pure (specifiedScheme (implicitTyVars <> spineTyVars) marks body)
       else do
         body <- kindFromSurfaceType tyVarEnv bodyType
-        let (nestedTyVars, body') = prenexKindForalls body
+        let (nestedTyVars, marks, body') = prenexKindForallsFrom 0 body
         -- A binder written as @forall {k}@ is inferred, as in GHC: a
         -- visible type application skips it.
         let inferredTyVars = [tyVar | (binder, tyVar) <- zip explicitBinders explicitTyVars, tyVarBinderSpecificity binder == TyVarBInferred]
             specifiedTyVars = [tyVar | (binder, tyVar) <- zip explicitBinders explicitTyVars, tyVarBinderSpecificity binder /= TyVarBInferred]
-        pure (Scheme inferredTyVars (implicitTyVars <> specifiedTyVars <> nestedTyVars) [] body')
+        pure (Scheme inferredTyVars (implicitTyVars <> specifiedTyVars <> nestedTyVars) marks body')
   where
     zonkSignatureScheme (Scheme inferred specified predicates body) =
       Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> mapM zonkMark predicates <*> zonkKind body
@@ -374,6 +374,7 @@ standaloneKindSigToScheme ty = do
     zonkMark predicate =
       case predicate of
         EqPred (TcTyVar binder) position -> (`EqPred` position) . TcTyVar <$> zonkBinder binder
+        EqPred position (TcTyVar binder) -> EqPred position . TcTyVar <$> zonkBinder binder
         _ -> pure predicate
     -- Whether the result spine of the signature has a visible dependent
     -- binder, as @forall (a :: Type) -> TYPE (Rep a)@.
@@ -407,15 +408,14 @@ visibleDependentKind tvEnv position ty =
             )
         ForallInvisible -> do
           (innerTyVars, marks, body) <- visibleDependentKind tvEnv' position inner
-          pure (tyVars <> innerTyVars, marks, body)
+          pure (tyVars <> innerTyVars, [nestedKindPred position tyVar | position > 0, tyVar <- tyVars] <> marks, body)
     TFun _ argument result -> do
       argumentKind <- kindFromSurfaceType tvEnv argument
       (tyVars, marks, body) <- visibleDependentKind tvEnv (position + 1) result
       pure (tyVars, marks, KFun argumentKind body)
     _ -> do
       body <- kindFromSurfaceType tvEnv ty
-      let (nestedTyVars, body') = prenexKindForalls body
-      pure (nestedTyVars, [], body')
+      pure (prenexKindForallsFrom position body)
 
 -- | Expand a type synonym in the result of a kind when the expansion is a
 -- kind arrow. The arrows of a kind give the visible arguments of a type
@@ -451,16 +451,20 @@ hasPendingSynonymResult kind =
         Nothing -> False
     _ -> pure False
 
-prenexKindForalls :: TcType -> ([TyVarId], TcType)
-prenexKindForalls kind =
+-- | Move the nested foralls of a kind to the front. The result has a mark
+-- for each variable that comes after a visible argument (see
+-- 'nestedKindPred'). The number is the count of the visible arguments
+-- before the kind.
+prenexKindForallsFrom :: Int -> TcType -> ([TyVarId], [Pred], TcType)
+prenexKindForallsFrom position kind =
   case kind of
     TcForAllTy tyVar body ->
-      let (tyVars, body') = prenexKindForalls body
-       in (tyVar : tyVars, body')
+      let (tyVars, marks, body') = prenexKindForallsFrom position body
+       in (tyVar : tyVars, [nestedKindPred position tyVar | position > 0] <> marks, body')
     TcFunTy argument result ->
-      let (tyVars, result') = prenexKindForalls result
-       in (tyVars, TcFunTy argument result')
-    _ -> ([], kind)
+      let (tyVars, marks, result') = prenexKindForallsFrom (position + 1) result
+       in (tyVars, marks, TcFunTy argument result')
+    _ -> ([], [], kind)
 
 checkSurfaceType :: TvKindEnv -> Type -> TcType -> TcM TcType
 checkSurfaceType tvEnv ty expected = do
@@ -480,10 +484,45 @@ checkSurfaceType tvEnv ty expected = do
     -- which is wrong wherever the expected kind is not a kind of values:
     -- @Assert 'True _ = ()@ has a wildcard at kind 'Constraint'.
     TWildcard -> freshMetaTvOfKind expected'
+    _ | TcForAllTy {} <- expected' -> checkForallKind tvEnv ty expected'
     _ -> do
       (tcTy, actual) <- convertSurfaceTypeWithKinds tvEnv ty
       unifyKindsAt (surfaceTypeSpan ty) expected actual
       pure tcTy
+
+-- | Check a type against a @forall@ kind, as the argument of a class
+-- parameter @w :: forall k. k -> Type@. The check opens the kind with new
+-- rigid variables. The type then takes these variables as its last kind
+-- arguments (see 'typeAbstraction'). A type that uses one of the variables
+-- at another place does not have the @forall@ kind.
+checkForallKind :: TvKindEnv -> Type -> TcType -> TcM TcType
+checkForallKind tvEnv ty expected = do
+  (binders, body) <- openForallKind expected
+  converted <- checkSurfaceType tvEnv ty body >>= zonkKind
+  lookupKind <- getKindLookup
+  isFamily <- maybe False ((== TypeFamilyTyCon) . tciFlavor) <$> headInfo converted
+  case typeAbstraction lookupKind binders converted of
+    Just abstraction | not isFamily -> pure abstraction
+    _ -> do
+      actual <- tcTypeKind converted
+      emitError (surfaceTypeSpan ty) (KindMismatch expected actual)
+      -- The result has the expected kind, so its uses give no more errors.
+      pure (foldr TcForAllTy converted binders)
+  where
+    headInfo converted =
+      case converted of
+        TcTyConApp tyCon _ _ -> lookupTyConByIdentity tyCon
+        _ -> pure Nothing
+
+-- | Replace the outer binders of a @forall@ kind with new rigid variables.
+openForallKind :: TcType -> TcM ([TyVarId], TcType)
+openForallKind kind =
+  case kind of
+    TcForAllTy binder body -> do
+      variable <- freshSkolemTvOfKind (tvName binder) (tvKind binder)
+      (variables, opened) <- openForallKind (applySubst (Map.singleton (tvUnique binder) (TcTyVar variable)) body)
+      pure (variable : variables, opened)
+    _ -> pure ([], kind)
 
 -- | The source span of a surface type, when its annotations give one.
 surfaceTypeSpan :: Type -> Maybe SourceSpan
@@ -594,6 +633,13 @@ convertNonSynonymTypeWithKinds tvEnv ty = do
             else do
               emitError (surfaceTypeSpan ty) (OtherError ("too many kind arguments for " <> T.unpack (nameText name)))
               pure (function, kind)
+    -- A visible kind application of a variable with a @forall@ kind, as @w
+    -- \@k a@ with @w :: forall k. k -> Type@.
+    TTypeApp {}
+      | (TVar name, kindArguments) <- kindApplicationSpine ty,
+        Just (tyVar, _) <- Map.lookup (unqualifiedNameText name) tvEnv,
+        TcForAllTy {} <- tvKind tyVar ->
+          lookupTypeVariable tvEnv name >>= applyForallKindArguments tvEnv kindArguments
     TTypeApp f a -> do
       function <- convertSurfaceTypeWithKinds tvEnv f
       applyOneArgument tvEnv function a
@@ -653,7 +699,7 @@ convertNonSynonymTypeWithKinds tvEnv ty = do
       -- binders are hoisted and instantiated before the inner type is
       -- checked against it.
       annotated <- kindFromSurfaceType tvEnv kindTy
-      let (nestedTyVars, annotated') = prenexKindForalls annotated
+      let (nestedTyVars, _, annotated') = prenexKindForallsFrom 0 annotated
       (expected, _) <- instantiate (specifiedScheme nestedTyVars [] annotated')
       innerTy <- checkSurfaceType tvEnv inner expected
       -- An annotated empty list, as in @type NoIx = ('[] :: [Type])@, keeps
@@ -841,18 +887,19 @@ applyOneArgument tvEnv (functionType, functionKind) argument = do
     -- against the parameter kind: @()@ is the unit type at kind 'Type' and
     -- the empty constraint tuple at kind 'Constraint', and a wildcard
     -- stands for a type of whatever kind is wanted (@Assert _ errMsg@ has
-    -- one at kind 'Bool').
+    -- one at kind 'Bool'). An argument of a @forall@ kind must take the
+    -- variables of that kind (see 'checkForallKind').
     --
     -- Every other argument is converted on its own and unified afterwards.
     -- Checking those against the parameter kind as well would pin the kind
     -- variables of a poly-kinded head that must stay open across an
     -- instance on it -- see @polykinded-newtype-deriving-instance@.
     KFun argumentKind resultKind
-      | argumentKind == constraintKind kinds || isWildcardArgument argument -> do
+      | argumentKind == constraintKind kinds || isForallKind argumentKind || isWildcardArgument argument -> do
           argumentType <- checkSurfaceType tvEnv argument argumentKind
           bindVisibleDependentArgument functionType argumentType
           resultKind' <- zonkKind resultKind
-          pure (mkAppTy functionType argumentType, resultKind')
+          instantiateForallKind (mkAppTy functionType argumentType, resultKind')
     _ -> do
       (argumentType, argumentKind) <- convertSurfaceTypeWithKinds tvEnv argument
       checkSaturatedFamily (surfaceTypeSpan argument) argumentType
@@ -860,7 +907,13 @@ applyOneArgument tvEnv (functionType, functionKind) argument = do
       unifyKindsAt (surfaceTypeSpan argument) functionKind' (KFun argumentKind resultKind)
       bindVisibleDependentArgument functionType argumentType
       resultKind' <- zonkKind resultKind
-      pure (mkAppTy functionType argumentType, resultKind')
+      instantiateForallKind (mkAppTy functionType argumentType, resultKind')
+
+isForallKind :: TcType -> Bool
+isForallKind kind =
+  case kind of
+    TcForAllTy {} -> True
+    _ -> False
 
 -- | Report a type family that a type argument does not give all of its
 -- parameters, as GHC does. A type family is not a type constructor, so it
@@ -1333,8 +1386,44 @@ typeVariableOperator name promotion
       Just (UnqualifiedName NameVarId (nameText name) (nameSourceSpan name) (nameResolution name) (fromTcAnnotation . toTcAnnotation <$> nameTc name))
   | otherwise = Nothing
 
+-- | A use of a type variable, and its kind. A use of a variable with a
+-- @forall@ kind instantiates the kind, as in GHC. The kind arguments are
+-- applications: @w a@ with @w :: forall k. k -> Type@ is @(w \@k) a@.
 inferTypeVariable :: TvKindEnv -> UnqualifiedName -> TcM (TcType, TcType)
-inferTypeVariable tvEnv name =
+inferTypeVariable tvEnv name = lookupTypeVariable tvEnv name >>= instantiateForallKind
+
+instantiateForallKind :: (TcType, TcType) -> TcM (TcType, TcType)
+instantiateForallKind (ty, kind) =
+  case kind of
+    TcForAllTy binder body -> do
+      kinds <- getKinds
+      binderKind <- zonkKind (tvKind binder)
+      argument <- if quantifiableKind kinds binderKind then freshTrackedMeta binderKind else freshMetaTvOfKind binderKind
+      instantiateForallKind (mkAppTy ty argument, applySubst (Map.singleton (tvUnique binder) argument) body)
+    _ -> pure (ty, kind)
+  where
+    freshTrackedMeta binderKind = do
+      meta <- freshMetaTvOfKind binderKind
+      case meta of
+        TcMetaTv unique -> trackKindMeta unique
+        _ -> pure ()
+      pure meta
+
+-- | Apply a type of a @forall@ kind to visible kind arguments, and
+-- instantiate the variables that are left.
+applyForallKindArguments :: TvKindEnv -> [Type] -> (TcType, TcType) -> TcM (TcType, TcType)
+applyForallKindArguments tvEnv kindArguments (ty, kind) =
+  case (kindArguments, kind) of
+    (kindArgument : rest, TcForAllTy binder body) -> do
+      argument <- checkSurfaceType tvEnv kindArgument (tvKind binder)
+      applyForallKindArguments tvEnv rest (mkAppTy ty argument, applySubst (Map.singleton (tvUnique binder) argument) body)
+    ([], _) -> instantiateForallKind (ty, kind)
+    (extra : _, _) -> do
+      emitError (surfaceTypeSpan extra) (OtherError "too many kind arguments for a type variable")
+      pure (ty, kind)
+
+lookupTypeVariable :: TvKindEnv -> UnqualifiedName -> TcM (TcType, TcType)
+lookupTypeVariable tvEnv name =
   let n = unqualifiedNameText name
    in case Map.lookup n tvEnv of
         Just (tv, kind) -> do
@@ -1736,8 +1825,7 @@ inlineDeclaredKind outerEnv params maybeResultKind =
           (tyVars, marks, body) <- visibleDependentKind tvEnv (length params) resultKind
           pure (tyVars, marks, foldr (KFun . paramKind) body params)
     _ -> do
-      (tyVars, kind) <- prenexKindForalls <$> tyConKindFromParamsWith outerEnv params maybeResultKind
-      pure (tyVars, [], kind)
+      prenexKindForallsFrom 0 <$> tyConKindFromParamsWith outerEnv params maybeResultKind
   where
     hasVisibleForall kind =
       case peelTypeHead kind of
@@ -1848,6 +1936,17 @@ unifyZonkedKindsAt sp expected' actual' =
       splitApplication function argument (TcTyConApp tyCon kindArguments (init arguments)) (last arguments)
     (TcForAllTy leftVar leftBody, TcForAllTy rightVar rightBody)
       | leftVar == rightVar -> unifyKindsAt sp leftBody rightBody
+      -- Two @forall@ kinds are equal up to the names of their variables. One
+      -- new rigid variable takes the place of the two. It must not go into
+      -- the solution of a meta variable of the kinds.
+      | otherwise -> do
+          unifyKindsAt sp (tvKind leftVar) (tvKind rightVar)
+          variable <- freshSkolemTvOfKind (tvName leftVar) (tvKind leftVar)
+          let open binder = applySubst (Map.singleton (tvUnique binder) (TcTyVar variable))
+          unifyKindsAt sp (open leftVar leftBody) (open rightVar rightBody)
+          zonkedExpected <- zonkKind expected'
+          zonkedActual <- zonkKind actual'
+          when (any (typeMentionsTyVar variable) [zonkedExpected, zonkedActual]) mismatch
     (TcQualTy leftPredicates leftBody, TcQualTy rightPredicates rightBody)
       | leftPredicates == rightPredicates -> unifyKindsAt sp leftBody rightBody
     _ -> refineOr differentForms
@@ -2649,7 +2748,9 @@ tcTypeKind ty =
             pure (foldr KFun (typeKind kinds) (replicate (tyConArity tyCon) (typeKind kinds)))
       foldM applyArgument initialKind arguments
     TcFunTy {} -> typeKind <$> getKinds
-    TcForAllTy _ body -> tcTypeKind body
+    TcForAllTy binder body -> do
+      bodyKind <- tcTypeKind body
+      pure (if isTypeAbstractionKind binder bodyKind then TcForAllTy binder bodyKind else bodyKind)
     -- A qualified type is a function from its dictionaries, so its kind
     -- is @Type@ also when the body is not lifted. When the body is a
     -- constraint, the type is a quantified constraint with a context, as
@@ -2684,6 +2785,11 @@ tcTypeKind ty =
           actualKind <- tcTypeKind argument
           unifyKinds argumentKind actualKind
           zonkKind resultKind
+        -- The argument of a @forall@ kind is a kind argument.
+        TcForAllTy binder resultKind -> do
+          argumentKind <- tcTypeKind argument
+          unifyKinds (tvKind binder) argumentKind
+          zonkKind (applySubst (Map.singleton (tvUnique binder) argument) resultKind)
         TcMetaTv {} -> do
           argumentKind <- tcTypeKind argument
           resultKind <- freshKindMeta

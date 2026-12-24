@@ -10,9 +10,10 @@ module Aihc.Cli.CacheHttp
   )
 where
 
+import Aihc.Cli.SecondTry (RequestFailure)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 
 -- | No HTTP client.
-cacheHttpRequest :: Maybe (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, LBS.ByteString)))
+cacheHttpRequest :: Maybe (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either RequestFailure (Int, LBS.ByteString)))
 cacheHttpRequest = Nothing

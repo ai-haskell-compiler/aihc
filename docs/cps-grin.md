@@ -37,6 +37,18 @@ deterministic. The administrative binds needed to receive results from
 `GrinStore` and the preceding operation remain GRIN sequencing; they are not
 user continuations and are not recursively closure-converted.
 
+There is one exception for the fields of a constructor or a closure.
+When a continuation needs two or more fields that one `fetch` gave, it can capture the pointer of the node.
+It then fetches the fields again at its start.
+The continuation does this only when it needs the pointer itself, or when the pointer keeps no other value alive.
+Without this rule, the frame keeps a field alive that no later code uses.
+
+The pointer keeps no other value alive in these conditions:
+
+- The continuation needs each pointer field of the node.
+- The continuation needs a field that holds the node itself, such as the closure of a recursive function in its own environment.
+- Each other pointer field was evaluated, and the continuation needs the result or all pointer fields of the result.
+
 ## Evaluation
 
 The runtime creates an update frame only when evaluation enters a thunk.

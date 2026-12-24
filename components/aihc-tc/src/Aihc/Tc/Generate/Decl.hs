@@ -59,7 +59,7 @@ import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, generalizeKindMetasExcept, generalizeMetasOfKinds, metasWithKindMetas)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, prenexPolytype, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, expandTcTypeSynonyms, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, prenexPolytype, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForallsFrom, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, expandTcTypeSynonyms, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveInferredWanteds, solveWanteds, solveWithImpls)
@@ -7250,10 +7250,10 @@ typeFamilyApplicationHead ty =
     TcAppTy function _ -> typeFamilyApplicationHead function
     _ -> Nothing
 
--- | The marks of the visible dependent binders of a standalone kind
--- signature (see 'visibleDependentPred').
+-- | The marks of a standalone kind signature (see 'visibleDependentPred'
+-- and 'nestedKindPred').
 visibleDependentMarks :: TypeScheme -> [Pred]
-visibleDependentMarks scheme = [visibleDependentPred position binder | (position, binder) <- visibleDependentBinders scheme]
+visibleDependentMarks (ForAll _ predicates _) = filter isKindSchemePred predicates
 
 typeFamilyEquationParams :: [TyVarBinder] -> TypeFamilyEq -> TcM [ParamInfo]
 typeFamilyEquationParams extraBinders equation = do
@@ -7633,7 +7633,7 @@ registerNewtypeDeclHeader maybeKindScheme nd = do
       pure (foldr (KFun . paramKind) resultKind paramInfos)
     Just _ -> tyConKindFromParamsWith (paramKindEnv kindParams) paramInfos (newtypeDeclKind nd)
   -- See 'registerDataDeclHeader' for the variables of an inline kind.
-  let (nestedTyVars, inferredKind') = prenexKindForalls inferredKind
+  let (nestedTyVars, nestedMarks, inferredKind') = prenexKindForallsFrom 0 inferredKind
   tc <- mkDeclaredTyCon tyBinder tyName arity
   -- As for a data type, a parameter that a later parameter kind uses is a
   -- visible dependent binder: @newtype N (t :: K) (m :: M t)@ has the kind
@@ -7648,7 +7648,7 @@ registerNewtypeDeclHeader maybeKindScheme nd = do
       { tciName = tyName,
         tciArity = arity,
         tciTyCon = tc,
-        tciKindScheme = headerKindScheme maybeKindScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent) visibleDependentMarks maybeKindScheme) declaredKind,
+        tciKindScheme = headerKindScheme maybeKindScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent <> nestedMarks) visibleDependentMarks maybeKindScheme) declaredKind,
         tciFlavor = NewtypeTyCon,
         tciTypeSynonym = Nothing,
         tciInjectivity = Nothing

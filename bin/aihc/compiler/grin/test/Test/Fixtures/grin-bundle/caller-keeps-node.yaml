@@ -1,0 +1,38 @@
+program: |
+  constructor Triple [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  $force (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
+
+  $loop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) -> BoxedRep Lifted =
+    done :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (first :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted)
+
+  pub $entry (triple :: BoxedRep Lifted) -> BoxedRep Lifted =
+    left :: BoxedRep Lifted, middle :: BoxedRep Lifted, right :: BoxedRep Lifted <-
+      fetch (CTriple) (triple :: BoxedRep Lifted)
+    result :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $loop (left :: BoxedRep Lifted) (middle :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $force (right :: BoxedRep Lifted)
+expected: |-
+  constructor Triple [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  $force (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
+
+  $loop (bundle%1 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    first :: BoxedRep Lifted, second :: BoxedRep Lifted, right%4 :: BoxedRep Lifted <-
+      fetch (CTriple) (bundle%1 :: BoxedRep Lifted)
+    done :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (first :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (bundle%1 :: BoxedRep Lifted)
+
+  pub $entry (triple :: BoxedRep Lifted) -> BoxedRep Lifted =
+    left :: BoxedRep Lifted, middle :: BoxedRep Lifted, right :: BoxedRep Lifted <-
+      fetch (CTriple) (triple :: BoxedRep Lifted)
+    result :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $loop (triple :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $force (right :: BoxedRep Lifted)
+status: pass
+reason: The code after the call needs the third field, so the caller keeps each field of the triple during the call. The pointer in the loop thus keeps nothing more alive.
