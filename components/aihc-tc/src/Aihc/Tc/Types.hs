@@ -880,15 +880,33 @@ typeAbstraction lookupKind binders ty =
 -- that argument is a kind argument. The type @HetEqual \@ka \@kb a@ gives
 -- @kb@, and @HetEqual \@ka a@ as a type abstraction over the variable that
 -- the caller gives.
+--
+-- A type abstraction already has its last arguments as binders. The split
+-- gives the kind argument before them. With @T :: forall j k. j -> k ->
+-- Type@, the type @forall k. T \@j \@k@ gives @j@ and an abstraction over
+-- two variables.
 splitKindArgument :: KindLookup -> TcType -> Maybe (TyVarId -> TcType, TcType)
-splitKindArgument lookupKind ty =
-  case ty of
-    TcTyConApp tyCon kindArguments arguments
-      | Just ordered@(_ : _) <- orderedArguments lookupKind tyCon kindArguments arguments,
-        Left (index, kindArgument) <- last ordered ->
-          let abstraction binder = TcForAllTy binder (TcTyConApp tyCon (take index kindArguments <> [TcTyVar binder] <> drop (index + 1) kindArguments) arguments)
-           in Just (abstraction, kindArgument)
-    _ -> Nothing
+splitKindArgument lookupKind = go []
+  where
+    go binders ty =
+      case ty of
+        TcForAllTy binder body -> go (binder : binders) body
+        TcTyConApp tyCon kindArguments arguments
+          | Just ordered <- orderedArguments lookupKind tyCon kindArguments arguments,
+            (first@(_ : _), final) <- splitAt (length ordered - length binders) ordered,
+            and (zipWith isBinder (reverse binders) (map (either snd id) final)),
+            Left (index, kindArgument) <- last first ->
+              let abstraction binder =
+                    foldr
+                      TcForAllTy
+                      (TcTyConApp tyCon (take index kindArguments <> [TcTyVar binder] <> drop (index + 1) kindArguments) arguments)
+                      (binder : reverse binders)
+               in Just (abstraction, kindArgument)
+        _ -> Nothing
+    isBinder binder argument =
+      case argument of
+        TcTyVar variable -> sameTyVar variable binder
+        _ -> False
 
 -- | The arguments of an application of a type constructor in the order of
 -- 'kindTelescope'. A 'Left' is a kind argument with its index. The result

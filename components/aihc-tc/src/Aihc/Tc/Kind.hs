@@ -191,8 +191,27 @@ floatResultQuantifiers ty =
 -- C b => b -> r@ then has the type @forall a b. (C a, C b) => a -> b -> r@.
 -- A binding with this signature has the same type, thus it can be the
 -- argument. The polytype arguments of the type get the same form.
+--
+-- A kind keeps its written form, as in GHC. The kinds @forall j. j ->
+-- forall k. k -> Type@ and @forall j k. j -> k -> Type@ are different.
 prenexPolytype :: TcType -> TcType
-prenexPolytype ty =
+prenexPolytype ty
+  | resultIsKind ty = ty
+  | otherwise = prenexTermType ty
+
+-- | Whether the last result of a function type is the kind of types or of
+-- constraints. Then the function type is a kind.
+resultIsKind :: TcType -> Bool
+resultIsKind ty =
+  case ty of
+    TcForAllTy _ body -> resultIsKind body
+    TcFunTy _ result -> resultIsKind result
+    KTYPE _ -> True
+    KConstraint -> True
+    _ -> False
+
+prenexTermType :: TcType -> TcType
+prenexTermType ty =
   let (tyVars, predicates, body) = floatResultQuantifiers (prenexArguments ty)
       qualified
         | null predicates = body
