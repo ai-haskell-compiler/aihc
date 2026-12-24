@@ -141,6 +141,9 @@ extra-source-files:
   test/Test/Fixtures/install/code-quality/**/*.hs
   test/Test/Fixtures/install/code-quality/**/*.hsc
   test/Test/Fixtures/install/code-quality/**/fixture.yaml
+  test/Test/Fixtures/install/code-quality/configure-relative-directory/cbits/helper.c
+  test/Test/Fixtures/install/code-quality/configure-relative-directory/configure
+  test/Test/Fixtures/install/code-quality/configure-relative-directory/include/DemoConfig.h.in
   test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/system/include/sysdep_answer.h
   test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/workspace/sysdep/configure
   test/Test/Fixtures/install/code-quality/dependency-headers/consumer/cbits/check.c
