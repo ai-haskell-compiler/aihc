@@ -8,6 +8,8 @@ program: |
         constant (20 :: IntRep)
       1 ->
         constant (30 :: IntRep)
+      7 ->
+        constant (70 :: IntRep)
       _ ->
         constant (10 :: IntRep)
 expected: |
@@ -16,55 +18,56 @@ expected: |
   func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %left_3: i64, %right_4: i64, %$cps_return_5: ptr) {
   entry:
     %less_6 = lt.s i64 %left_3, %right_4
-    br %less_6, alt_13, entry$order0
+    br %less_6, alt_14, entry$order0
 
   entry$order0:
     %greater_8 = gt.s i64 %left_3, %right_4
     br %greater_8, alt_12, alt_11
 
   alt_11:
-    %header_word_14 = load i64 [%$cps_return_5] align 8 region stack
-    %info_word_15 = and i64 %header_word_14, -4
-    %header_16 = ptr.from_int %info_word_15
-    %entry_17 = load.invariant code [%header_16 + 16] align 1 word
-    %forward_20 = eq code %entry_17, null
-    br %forward_20, continue_slow_18, continue_enter_19
+    %header_word_15 = load i64 [%$cps_return_5] align 8 region stack
+    %info_word_16 = and i64 %header_word_15, -4
+    %header_17 = ptr.from_int %info_word_16
+    %entry_18 = load.invariant code [%header_17 + 16] align 1 word
+    %forward_21 = eq code %entry_18, null
+    br %forward_21, continue_slow_19, continue_enter_20
 
-  cold continue_slow_18:
+  cold continue_slow_19:
     tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_5, 20)
 
-  continue_enter_19:
-    tailcall.indirect %entry_17(%hp_0, %$cps_return_5, %base_2, %$cps_return_5, 20) : (ptr, ptr, ptr, ptr, i64)
+  continue_enter_20:
+    tailcall.indirect %entry_18(%hp_0, %$cps_return_5, %base_2, %$cps_return_5, 20) : (ptr, ptr, ptr, ptr, i64)
 
   alt_12:
-    %header_word_21 = load i64 [%$cps_return_5] align 8 region stack
-    %info_word_22 = and i64 %header_word_21, -4
-    %header_23 = ptr.from_int %info_word_22
-    %entry_24 = load.invariant code [%header_23 + 16] align 1 word
-    %forward_27 = eq code %entry_24, null
-    br %forward_27, continue_slow_25, continue_enter_26
+    %header_word_22 = load i64 [%$cps_return_5] align 8 region stack
+    %info_word_23 = and i64 %header_word_22, -4
+    %header_24 = ptr.from_int %info_word_23
+    %entry_25 = load.invariant code [%header_24 + 16] align 1 word
+    %forward_28 = eq code %entry_25, null
+    br %forward_28, continue_slow_26, continue_enter_27
 
-  cold continue_slow_25:
+  cold continue_slow_26:
     tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_5, 30)
 
-  continue_enter_26:
-    tailcall.indirect %entry_24(%hp_0, %$cps_return_5, %base_2, %$cps_return_5, 30) : (ptr, ptr, ptr, ptr, i64)
+  continue_enter_27:
+    tailcall.indirect %entry_25(%hp_0, %$cps_return_5, %base_2, %$cps_return_5, 30) : (ptr, ptr, ptr, ptr, i64)
 
-  alt_13:
-    %header_word_28 = load i64 [%$cps_return_5] align 8 region stack
-    %info_word_29 = and i64 %header_word_28, -4
-    %header_30 = ptr.from_int %info_word_29
-    %entry_31 = load.invariant code [%header_30 + 16] align 1 word
-    %forward_34 = eq code %entry_31, null
-    br %forward_34, continue_slow_32, continue_enter_33
+  alt_14:
+    %header_word_36 = load i64 [%$cps_return_5] align 8 region stack
+    %info_word_37 = and i64 %header_word_36, -4
+    %header_38 = ptr.from_int %info_word_37
+    %entry_39 = load.invariant code [%header_38 + 16] align 1 word
+    %forward_42 = eq code %entry_39, null
+    br %forward_42, continue_slow_40, continue_enter_41
 
-  cold continue_slow_32:
+  cold continue_slow_40:
     tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_5, 10)
 
-  continue_enter_33:
-    tailcall.indirect %entry_31(%hp_0, %$cps_return_5, %base_2, %$cps_return_5, 10) : (ptr, ptr, ptr, ptr, i64)
+  continue_enter_41:
+    tailcall.indirect %entry_39(%hp_0, %$cps_return_5, %base_2, %$cps_return_5, 10) : (ptr, ptr, ptr, ptr, i64)
   }
 status: pass
 reason: |
   A case on the order of two integers compares the integers and branches. It does
-  not make minus one, zero, or one first.
+  not make minus one, zero, or one first. No path goes to the alternative for
+  seven, thus its block goes away.

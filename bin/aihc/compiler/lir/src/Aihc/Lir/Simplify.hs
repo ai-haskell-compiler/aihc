@@ -42,11 +42,14 @@ import Data.Text qualified as T
 simplifyFunction :: Function -> Function
 simplifyFunction function0 =
   let function1 = narrowExtendedCompares (eliminateCommonSubexpressions (simplifyMultiplications function0))
-      (function2, counts2) = eliminateDeadInstructions (readCounts function1) function1
+      !(!function2, counts2) = eliminateDeadInstructions (readCounts function1) function1
       (threaded, threadedCounts) = step threadDecidedSwitches (function2, counts2)
-      (ordered, orderedCounts) = step branchOnOrders (threaded, threadedCounts)
-      (function3, counts3) = step duplicateInvariantLoads (ordered, orderedCounts)
-      (function4, counts4) = if sameObject ordered function3 then (ordered, orderedCounts) else eliminateDeadInstructions counts3 function3
+      !ordered = branchOnOrders threadedCounts threaded
+      !(!direct, directCounts)
+        | sameObject function2 ordered = (function2, counts2)
+        | otherwise = let reached = dropUnreachedBlocks ordered in eliminateDeadInstructions (readCounts reached) reached
+      (function3, counts3) = step duplicateInvariantLoads (direct, directCounts)
+      (function4, counts4) = if sameObject direct function3 then (direct, directCounts) else eliminateDeadInstructions counts3 function3
       (function5, counts5) = step splitConditionBranches (function4, counts4)
       (function6, counts6) = step simplifyBooleanBranches (function5, counts5)
       (function7, counts7) = step (const simplifyRotations) (function6, counts6)
@@ -303,13 +306,9 @@ threadDecidedSwitches :: MonoidMap Var (Sum Int) -> Function -> Function
 threadDecidedSwitches uses function
   | Map.null deciders = function
   | not (any (isJust . threadBlock) blocks) = function
-  | otherwise = function {functionBlocks = filter reached threadedBlocks}
+  | otherwise = function {functionBlocks = map (\block -> fromMaybe block (threadBlock block)) blocks}
   where
     blocks = functionBlocks function
-    threadedBlocks = map (\block -> fromMaybe block (threadBlock block)) blocks
-    -- A block that has no more jumps to it goes away.
-    reached block = Map.notMember (blockLabel block) deciders || Set.member (blockLabel block) destinations
-    destinations = Set.fromList [targetLabel target | block <- threadedBlocks, target <- terminatorTargets (blockTerminator block)]
     deciders = Map.fromList [(blockLabel block, block) | block <- drop 1 blocks, decides block]
     decides block =
       case blockTerminator block of
@@ -375,6 +374,22 @@ threadDecidedSwitches uses function
     constant known operand = case resolve known operand of
       OperandLiteral (LitInt value) | value >= -(2 ^ (31 :: Int)), value < 2 ^ (31 :: Int) -> Just value
       _ -> Nothing
+
+-- | Drop each block that no path from the entry reaches. A pass that changes
+-- the destination of a jump can leave such a block. It costs code, and LLVM
+-- refuses one that has parameters.
+dropUnreachedBlocks :: Function -> Function
+dropUnreachedBlocks function =
+  function {functionBlocks = filter ((`Set.member` reached) . blockLabel) blocks}
+  where
+    blocks = functionBlocks function
+    destinations = Map.fromList [(blockLabel block, map targetLabel (terminatorTargets (blockTerminator block))) | block <- blocks]
+    reached = visit Set.empty (map blockLabel (take 1 blocks))
+    visit seen labels = case labels of
+      [] -> seen
+      label : rest
+        | Set.member label seen -> visit seen rest
+        | otherwise -> visit (Set.insert label seen) (Map.findWithDefault [] label destinations <> rest)
 
 -- | The destination of a switch for a value. A case on a symbol, or on a
 -- value with more than one spelling, gives no answer.
