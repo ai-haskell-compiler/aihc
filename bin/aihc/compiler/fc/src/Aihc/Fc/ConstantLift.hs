@@ -14,9 +14,13 @@ import Control.Monad (foldM, guard)
 import Control.Monad.Trans.State.Strict (State, get, modify', put, runState)
 import Data.Char (isAlphaNum, isAscii, ord)
 import Data.Either (rights)
+import Data.Functor.Compose (Compose (..))
+import Data.Functor.Identity (Identity (..))
+import Data.List (foldl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
+import Data.Monoid (All (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -62,30 +66,67 @@ liftDecl env declaration =
         walkRoot expression =
           case expression of
             ExCast inner coercion -> (`ExCast` coercion) <$> walkRoot inner
-            _ -> walkChildren env (valName value) expression
+            _ -> traverseChildren (fmap walkedExpr . liftExpr env (valName value)) expression
     _ -> pure declaration
 
-liftExpr :: TypeEnv -> Name -> Expr -> State LiftState Expr
-liftExpr env owner expression =
-  case constantType env expression of
-    Just ty -> do
-      -- Lift the constructor applications in the fields first. A static
-      -- object holds only names and literals, so a field with an
-      -- application would make this constant a thunk.
-      constant <- walkChildren env owner expression
-      state <- get
-      modify' (\current -> current {liftSites = liftSites current + 1})
-      case Map.lookup constant (liftKnown state) of
-        Just name -> pure (ExVar name)
-        Nothing -> do
-          name <- freshConstant (constantBaseName (liftHome state) owner constant)
-          let declaration = DeclVal (ValDecl Private name ty constant (InlineNever NeverActive))
-          modify' (\current -> current {liftKnown = Map.insert constant name (liftKnown current), liftDecls = declaration : liftDecls current})
-          pure (ExVar name)
-    Nothing -> walkChildren env owner expression
+-- | An expression after the walk, with two facts for the expression around
+-- it. Each fact comes from the facts of the parts, so the pass examines each
+-- part one time. A long list has a constructor application in each tail.
+-- The facts are lazy, because only a constructor application needs them.
+data Walked = Walked
+  { walkedExpr :: Expr,
+    -- | Whether the expression has no local reference.
+    walkedClosed :: Bool,
+    -- | Whether each strict field of the constructor application, and of
+    -- each constructor application in its fields, gets a static value. See
+    -- 'constantType'.
+    walkedStatic :: Bool
+  }
 
-walkChildren :: TypeEnv -> Name -> Expr -> State LiftState Expr
-walkChildren env owner expression =
+-- | Lift the constructor applications in an expression.
+--
+-- The pass lifts the applications in the fields first. A static object
+-- holds only names and literals, so a field with an application would make
+-- the constant a thunk.
+liftExpr :: TypeEnv -> Name -> Expr -> State LiftState Walked
+liftExpr env owner expression =
+  case collectSpine expression of
+    (ExVar constructor, arguments@(_ : _))
+      | isConstructorName constructor -> do
+          walked <- mapM (traverse (liftExpr env owner)) arguments
+          let walkedArguments = fmap walkedExpr <$> walked
+              closed = isTop constructor && all (either (all isTop . typeReferences) walkedClosed) walked
+              static = strictFieldsStatic env constructor (rights arguments) && all walkedStatic (rights walked)
+          case guard (closed && static) *> constantType env constructor arguments of
+            Nothing -> pure (Walked (foldl' applyArgument (ExVar constructor) walkedArguments) closed static)
+            Just ty -> do
+              name <- liftConstant owner ty (foldl' applyArgument (ExVar constructor) walkedArguments)
+              pure (Walked (ExVar name) True True)
+    _ -> do
+      (All closedParts, walked) <- getCompose (traverseChildren walkPart expression)
+      pure (Walked walked (closedParts && all isTop ownReferences) True)
+  where
+    applyArgument function = either (ExTyApp function) (ExApp function)
+    walkPart part = Compose ((\walked -> (All (walkedClosed walked), walkedExpr walked)) <$> liftExpr env owner part)
+    -- The references of the expression without its parts. The owner is a
+    -- top-level name.
+    ownReferences = exprReferences (runIdentity (traverseChildren (const (Identity (ExVar owner))) expression))
+
+-- | The name of the constant for a closed constructor application.
+liftConstant :: Name -> Type -> Expr -> State LiftState Name
+liftConstant owner ty constant = do
+  state <- get
+  modify' (\current -> current {liftSites = liftSites current + 1})
+  case Map.lookup constant (liftKnown state) of
+    Just name -> pure name
+    Nothing -> do
+      name <- freshConstant (constantBaseName (liftHome state) owner constant)
+      let declaration = DeclVal (ValDecl Private name ty constant (InlineNever NeverActive))
+      modify' (\current -> current {liftKnown = Map.insert constant name (liftKnown current), liftDecls = declaration : liftDecls current})
+      pure name
+
+traverseChildren :: (Applicative f) => (Expr -> f Expr) -> Expr -> f Expr
+traverseChildren walk expression =
   case expression of
     ExVar {} -> pure expression
     ExLit {} -> pure expression
@@ -95,39 +136,38 @@ walkChildren env owner expression =
     ExLam binder body -> ExLam binder <$> walk body
     ExTyLam binder body -> ExTyLam binder <$> walk body
     ExLet binding body -> ExLet <$> walkBind binding <*> walk body
-    ExRec bindings body -> ExRec <$> mapM walkBind bindings <*> walk body
-    ExCase scrutinee binder alternatives -> ExCase <$> walk scrutinee <*> pure binder <*> mapM walkAlt alternatives
+    ExRec bindings body -> ExRec <$> traverse walkBind bindings <*> walk body
+    ExCase scrutinee binder alternatives -> (`ExCase` binder) <$> walk scrutinee <*> traverse walkAlt alternatives
     ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> walk scrutinee
     ExCast body coercion -> (`ExCast` coercion) <$> walk body
-    ExForeignCall call types arguments -> ExForeignCall call types <$> mapM walk arguments
+    ExForeignCall call types arguments -> ExForeignCall call types <$> traverse walk arguments
   where
-    walk = liftExpr env owner
     walkBind binding = (\rhs -> binding {bindRhs = rhs}) <$> walk (bindRhs binding)
     walkAlt alternative = (\rhs -> alternative {altRhs = rhs}) <$> walk (altRhs alternative)
 
--- | Accept saturated, lifted constructors with no local references.
--- Nullary constructors already have static objects. Partial constructors,
--- unboxed results, and arbitrary calls are not candidates.
+isTop :: Name -> Bool
+isTop name = case nameOrigin name of
+  OriginTop {} -> True
+  OriginLocal {} -> False
+
+-- | The type of a constant: a saturated constructor application of a lifted
+-- type. Nullary constructors already have static objects. Partial
+-- constructors, unboxed results, and arbitrary calls are not candidates.
+-- 'liftExpr' also requires that the application has no local reference.
 --
 -- A strict field of the constructor gets a value that is in weak-head
 -- normal form by its syntax. The construction in the program evaluated
 -- the field first, and a constant has no code that evaluates it: a
 -- top-level thunk in a strict field would stay a thunk.
-constantType :: TypeEnv -> Expr -> Maybe Type
-constantType env expression = do
-  let (headExpr, arguments) = collectSpine expression
-  ExVar constructor <- pure headExpr
-  guard (isConstructorName constructor && any isValueArgument arguments)
-  guard (all isTop (exprReferences expression))
-  guard (strictFieldsStatic env expression)
+constantType :: TypeEnv -> Name -> [Either Type Expr] -> Maybe Type
+constantType env constructor arguments = do
+  guard (not (null (rights arguments)))
   header <- lookupHeaderType env constructor
   ty <- foldM applyArgument header arguments
   guard (isNothing (viewForAll env ty) && isNothing (viewFun env ty))
   guard (isLiftedType env ty && all isTop (typeReferences ty))
   pure ty
   where
-    isValueArgument (Right _) = True
-    isValueArgument _ = False
     applyArgument ty argument =
       case argument of
         Left actual -> do
@@ -136,23 +176,14 @@ constantType env expression = do
         Right _ -> do
           (_, _, _, result) <- viewFun env ty
           pure result
-    isTop name = case nameOrigin name of
-      OriginTop {} -> True
-      OriginLocal {} -> False
 
--- | Whether every strict field of a constructor application, and of
--- each constructor application nested in its arguments, gets a value
--- that is in weak-head normal form by its syntax.
-strictFieldsStatic :: TypeEnv -> Expr -> Bool
-strictFieldsStatic env expression =
-  case collectSpine expression of
-    (ExVar constructor, arguments)
-      | isConstructorName constructor ->
-          let strict = Map.findWithDefault [] constructor (teConStrictFields env)
-              values = rights arguments
-           in and [isStaticValue env argument | (position, argument) <- zip [0 :: Int ..] values, position `elem` strict]
-                && all (strictFieldsStatic env) values
-    _ -> True
+-- | Whether each strict field of a constructor gets a value that is in
+-- weak-head normal form by its syntax.
+strictFieldsStatic :: TypeEnv -> Name -> [Expr] -> Bool
+strictFieldsStatic env constructor values =
+  and [isStaticValue env value | (position, value) <- zip [0 :: Int ..] values, position `elem` strict]
+  where
+    strict = Map.findWithDefault [] constructor (teConStrictFields env)
 
 -- | The top-level values that are in weak-head normal form by their
 -- syntax. A value whose body names another top-level value is not one:
@@ -191,7 +222,9 @@ earlierConstants env program =
     | DeclVal declaration <- programDecls program,
       valVis declaration == Private,
       valInline declaration == InlineNever NeverActive,
-      Just _ <- [constantType env (valBody declaration)]
+      (ExVar constructor, arguments) <- [collectSpine (valBody declaration)],
+      isConstructorName constructor,
+      isJust (constantType env constructor arguments)
     ]
 
 -- | The name of a new constant, before the pass adds a number.
