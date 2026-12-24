@@ -247,17 +247,19 @@ prepareCorpus options paths snapshot = do
       hasContent package = not (null (corpusModules package) && null (corpusProblems package) && null (corpusExposed package))
   writeIndex prepared
   when (prepareFlatten options) $ do
-    let constraints =
-          concat
-            [ (T.unpack (corpusName package) <> " ==" <> T.unpack (corpusVersion package))
+    let constraintsOf plan package
+          | plannedPackageName plan `Set.member` coreNames = []
+          | otherwise =
+              (T.unpack (corpusName package) <> " ==" <> T.unpack (corpusVersion package))
                 : [T.unpack (corpusName package) <> (if value then " +" else " -") <> unFlagName flag | (flag, value) <- unFlagAssignment (plannedPackageFlags plan)]
-            | (plan, package) <- zip planned prepared,
-              plannedPackageName plan `Set.notMember` coreNames
-            ]
+        constraints = Map.fromList [(plannedPackageName plan, constraintsOf plan package) | (plan, package) <- zip planned prepared]
+        -- The solver asks for each package of a constraint, thus the
+        -- constraints name only the packages below the package.
+        constraintsFor name = concat (Map.elems (Map.restrictKeys constraints (Set.insert name (Map.findWithDefault Set.empty name closures))))
         pending = [(plan, package) | (plan, package) <- zip planned prepared, any corpusModuleSplices (corpusModules package), plannedPackageName plan `Set.notMember` coreNames]
     progress ("Flatten " <> show (length pending) <> " packages with splices")
     flattened <- forM (zip [1 :: Int ..] pending) $ \(index, (plan, package)) -> do
-      written <- flattenPackage options paths constraints (T.unpack (corpusIdentity package))
+      written <- flattenPackage options paths (constraintsFor (plannedPackageName plan)) (T.unpack (corpusIdentity package))
       progress ("  " <> show index <> "/" <> show (length pending) <> " " <> T.unpack (corpusIdentity package) <> ": " <> if written then "flat" else "failed")
       if written then Just . (,) (plannedPackageName plan) <$> write plan else pure Nothing
     let replaced = Map.fromList [entry | Just entry <- flattened]
