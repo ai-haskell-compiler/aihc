@@ -17,6 +17,7 @@ module Aihc.Cli.Warning
     defaultWarningOptions,
     parseWarningSetting,
     warningAction,
+    reportAction,
   )
 where
 
@@ -24,7 +25,7 @@ import Aihc.Cbor (Cbor (..), cborArray, cborText, expectArray, getText, (<*!>))
 import Aihc.Parser.Syntax (SourceSpan, pattern SourceSpan)
 import Control.Monad ((<$!>))
 import Data.List (foldl', stripPrefix)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -36,7 +37,10 @@ data Warning = Warning
     warningSpan :: !(Maybe SourceSpan),
     -- | The label of the unit, for a warning without a span.
     warningUnit :: !Text,
-    warningMessage :: !Text
+    warningMessage :: !Text,
+    -- | The options of the @OPTIONS_GHC@ pragmas of the module that are
+    -- for warnings. See 'reportAction'.
+    warningModuleOptions :: ![Text]
   }
   deriving (Eq, Show)
 
@@ -46,24 +50,26 @@ newtype WarningFile = WarningFile [Warning]
 
 instance Cbor WarningFile where
   toCbor (WarningFile warnings) =
-    cborArray 2 <> cborText "aihc-warnings-1" <> toCbor warnings
+    cborArray 2 <> cborText "aihc-warnings-2" <> toCbor warnings
   fromCbor = do
     expectArray 2
-    "aihc-warnings-1" <- getText
+    "aihc-warnings-2" <- getText
     WarningFile <$!> fromCbor
 
 instance Cbor Warning where
   toCbor warning =
-    cborArray 4
+    cborArray 5
       <> toCbor (warningFlag warning)
       <> toCbor (StoredSpan <$> warningSpan warning)
       <> toCbor (warningUnit warning)
       <> toCbor (warningMessage warning)
+      <> toCbor (warningModuleOptions warning)
   fromCbor = do
-    expectArray 4
+    expectArray 5
     Warning
       <$!> fromCbor
         <*!> (fmap storedSpan <$!> fromCbor)
+        <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
 
@@ -128,13 +134,25 @@ parseWarningSetting text
   | Just name <- stripPrefix "no-" text = WarningDisable (T.pack name)
   | otherwise = WarningEnable (T.pack text)
 
+-- | Read an option of an @OPTIONS_GHC@ pragma. The result is 'Nothing' for
+-- an option that is not for warnings.
+moduleWarningSetting :: Text -> Maybe WarningSetting
+moduleWarningSetting option =
+  case T.unpack option of
+    "-w" -> Just (parseWarningSetting "no-everything")
+    "-W" -> Just (parseWarningSetting "extra")
+    text
+      | Just name <- stripPrefix "-fno-warn-" text -> Just (parseWarningSetting ("no-" <> name))
+      | Just name <- stripPrefix "-fwarn-" text -> Just (parseWarningSetting name)
+      | otherwise -> parseWarningSetting <$> stripPrefix "-W" text
+
 -- | What the report does with a warning.
 data WarningAction
   = WarningHidden
   | WarningShown
   | -- | The report shows the warning as an error, and the build fails.
     WarningFatal
-  deriving (Eq, Show)
+  deriving (Eq, Ord, Show)
 
 -- | The warning groups of GHC. Each group contains the groups before it.
 data WarningGroup
@@ -154,6 +172,7 @@ flagGroup flag = fromMaybe GroupDefault (lookup flag groups)
         ("duplicate-exports", GroupDefault),
         ("missing-methods", GroupDefault),
         ("operator-whitespace-ext-conflict", GroupDefault),
+        ("incomplete-patterns", GroupAll),
         ("missing-signatures", GroupAll),
         ("name-shadowing", GroupAll),
         ("unused-imports", GroupAll),
@@ -192,6 +211,17 @@ covers name flag =
     (Just group, Just flag') -> flagGroup flag' <= group
     (Nothing, Just flag') -> name == flag' || flagParent flag' == Just name
     (_, Nothing) -> False
+
+-- | What the report does with a stored warning. As in GHC, the options of
+-- the module come after the options of the command line. But they cannot
+-- show more warnings or make more errors than the command line does: AIHC
+-- does not give the same warnings as GHC, so a @-Werror@ of a module could
+-- stop the build of a package that is correct with GHC.
+reportAction :: WarningOptions -> Warning -> WarningAction
+reportAction options@(WarningOptions settings) warning =
+  min
+    (warningAction options (warningFlag warning))
+    (warningAction (WarningOptions (settings <> mapMaybe moduleWarningSetting (warningModuleOptions warning))) (warningFlag warning))
 
 -- | Apply the warning flags to a warning with the given flag.
 warningAction :: WarningOptions -> Maybe Text -> WarningAction

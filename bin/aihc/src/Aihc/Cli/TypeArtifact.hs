@@ -23,7 +23,8 @@ import Aihc.Cli.InterfaceParts (InterfacePart (..), PartIndex (..), interfacePar
 import Aihc.Cli.InterfaceTyCons (interfaceTyCons)
 import Aihc.Resolve (GlobalName (..), LocalId (..), PackageId (..), ResolutionNamespace (..))
 import Aihc.Tc
-  ( AssociatedTypeInfo (..),
+  ( CompleteSet (..),
+    AssociatedTypeInfo (..),
     ClassInfo (..),
     DataConFieldInfo (..),
     DataConFieldUnpack (..),
@@ -199,7 +200,7 @@ runInterface tyCons bytes =
 
 putInterface :: PartIndex -> TcInterface -> Builder.Builder
 putInterface table interface =
-  cborArray 10
+  cborArray 11
     <> encodeList (putTerm table) (tcInterfaceTerms interface)
     <> encodeList (putTyConInfo table) (tcInterfaceTyCons interface)
     <> encodeList (putDataTypeInfo table) (tcInterfaceDataTypes interface)
@@ -209,6 +210,7 @@ putInterface table interface =
     <> encodeList (putTypeFamilyInstanceInfo table) (tcInterfaceTypeFamilyInstances interface)
     <> encodeList (putPatSynInfo table) (tcInterfacePatSyns interface)
     <> encodeList (putForeignImport table) (tcInterfaceForeignImports interface)
+    <> encodeList putCompleteSet (Set.toList (tcInterfaceCompleteSets interface))
     <> cborInt (tcInterfaceUniqueBound interface)
 
 getInterface :: PartTable -> Get.Get TcInterface
@@ -232,13 +234,33 @@ getInterface table = do
     if length' >= 9
       then getList (getForeignImport table)
       else pure []
+  completeSets <-
+    if length' >= 11
+      then getList getCompleteSet
+      else pure []
   uniqueBound <-
     if length' >= 10
       then getInt
       else pure 0
-  when (length' < 6 || length' > 10) $
+  when (length' < 6 || length' > 11) $
     fail ("unsupported type interface array length: " <> show length')
-  pure (tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports)
+  pure (tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports completeSets)
+
+putCompleteSet :: CompleteSet -> Builder.Builder
+putCompleteSet set =
+  cborArray 3
+    <> putOrigin (completeSetOrigin set)
+    <> encodeList putTermKey (completeSetMembers set)
+    <> putMaybe (putTermKey . EntityGlobal) (completeSetType set)
+
+getCompleteSet :: Get.Get CompleteSet
+getCompleteSet = expectArray 3 >> (CompleteSet <$!> getOrigin <*!> getList getTermKey <*!> getMaybe getGlobalKey)
+  where
+    getGlobalKey = do
+      key <- getTermKey
+      case key of
+        EntityGlobal global -> pure global
+        _ -> fail "the type of a COMPLETE pragma is not global"
 
 putForeignImport :: PartIndex -> (Entity, TcForeignImportInfo) -> Builder.Builder
 putForeignImport table (key, info) = cborArray 2 <> putTermKey key <> putForeignImportInfo table info

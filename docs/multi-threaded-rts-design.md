@@ -937,7 +937,15 @@ global objects.
 A maximum prevents this, but it has a cost. It moves objects that die soon
 into gen2, and gen2 keeps them until the end of the next cycle. With a
 maximum of 128 MiB, some programs needed more memory and had more escapes.
-Thus the default is no maximum: `AIHC_GEN1_MAXIMUM_BYTES` in
+
+The cost is largest when the live local data is larger than the maximum. The
+collection then moves the state of the running thread into gen2. Each later
+store into that state is an escape, so almost all new data becomes global.
+The `-O2` link of `aihc` has up to 7.7 GB of data in gen1. With a maximum of
+2 GiB, gen2 grew to 18.1 GB. With a maximum of 64 GiB, it grew to 7.7 GB.
+Thus set a maximum only above the largest live local data of the program.
+
+The default is no maximum: `AIHC_GEN1_MAXIMUM_BYTES` in
 `aihc_runtime.h`. Only the collector fuzz driver sets one.
 
 A local collection of a gen1 at its maximum records each live object that

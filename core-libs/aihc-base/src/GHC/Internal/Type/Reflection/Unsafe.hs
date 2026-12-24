@@ -55,6 +55,8 @@ pattern KindRepTypeLit sort text <- (kindRepTypeLit -> Just (sort, text))
   where
     KindRepTypeLit sort text = KindRepTypeLitD sort text
 
+{-# COMPLETE KindRepTyConApp, KindRepVar, KindRepApp, KindRepFun, KindRepTYPE, KindRepTypeLit #-}
+
 kindRepTypeLit :: KindRep -> Maybe (TypeLitSort, String)
 kindRepTypeLit (KindRepTypeLitS sort address) = Just (sort, unpackCString# address)
 kindRepTypeLit (KindRepTypeLitD sort text) = Just (sort, text)

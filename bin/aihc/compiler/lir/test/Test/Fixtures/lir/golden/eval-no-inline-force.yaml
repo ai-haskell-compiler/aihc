@@ -18,9 +18,7 @@ expected: |
 
   extern func @aihc_lir_continue_p(ptr, ptr, ptr, ptr, ptr)
 
-  extern func @aihc_lir_eval_pushed(ptr, ptr, ptr, ptr, ptr)
-
-  extern func @aihc_stack_grow(ptr, ptr, i64, ptr) -> ptr cc c
+  extern func @aihc_lir_force_p(ptr, ptr, ptr, ptr, ptr, ptr)
 
   func @aihc_f_aihc_entry___sdelayed(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %thunk_4: ptr, %$cps_return_3: ptr) {
   entry:
@@ -101,26 +99,6 @@ expected: |
   data @aihc_lir_bitmap_1 align 1 = { bytes "\x00" }
 
   data @aihc_lir_info_1 align 8 = { code @aihc_f_aihc_entry___sdelayed, ptr @aihc_lir_bitmap_1, code @aihc_f_aihc_entry___sdelayed, ptr null, i16 1, i8 0, i8 0, i8 1, i8 2, i16 65535 }
-
-  func @aihc_lir_force_p(%hp_62: ptr, %sp_63: ptr, %base_64: ptr, %value_65: ptr, %info_66: ptr, %field_67: ptr) {
-  entry:
-    %sp_68 = ptr.add %sp_63, 16
-    %sp_limit_69 = load ptr [%base_64 + 88] align 1 word
-    %stack_fits_70 = le.u ptr %sp_68, %sp_limit_69
-    br %stack_fits_70, stack_pushed_72(%sp_63, %sp_68, %field_67), stack_grow_71
-
-  cold stack_grow_71:
-    store ptr %hp_62, [%base_64 + 16] align 1 word
-    %result_73 = call @aihc_stack_grow(%base_64, %sp_63, 2, %field_67)
-    %sp_74 = ptr.add %result_73, 16
-    %parent_75 = ptr.add %result_73, -16
-    jump stack_pushed_72(%result_73, %sp_74, %parent_75)
-
-  stack_pushed_72(%frame_76: ptr, %sp_77: ptr, %parent_78: ptr):
-    store ptr %info_66, [%frame_76] align 8 region stack
-    store ptr %parent_78, [%frame_76 + 8] align 8 region stack
-    tailcall @aihc_lir_eval_pushed(%hp_62, %sp_77, %base_64, %value_65, %frame_76)
-  }
 status: pass
 reason: |
   Without the copies of the evaluation fast paths (inline-force false, as at

@@ -82,6 +82,8 @@ data Solo a = MkSolo a
 pattern Solo :: a -> Solo a
 pattern Solo a = MkSolo a
 
+{-# COMPLETE Solo #-}
+
 -- | Extract the value a one-tuple holds. It is a standalone function rather
 -- than a record selector because @Solo@ is wired in.
 getSolo :: Solo a -> a

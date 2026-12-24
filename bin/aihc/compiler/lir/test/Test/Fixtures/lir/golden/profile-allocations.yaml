@@ -10,15 +10,19 @@ program: |
 expected: |
   extern func @aihc_allocation_profile_register(ptr) cc c
 
-  extern func @aihc_heap_collect_replay(ptr, i64, ptr, ptr) -> ptr cc c
+  extern func @aihc_lir_collect_replay_p(ptr, ptr, ptr, ptr, code, ptr, i64, ptr)
 
   extern func @aihc_lir_continue_p(ptr, ptr, ptr, ptr, ptr)
 
   extern func @aihc_lir_replay_enter(ptr, ptr, ptr, ptr, ptr)
 
-  extern func @aihc_lir_resume(ptr, ptr)
+  extern func @aihc_lir_replay_entry_p(ptr, ptr, ptr)
 
   extern data @aihc_replay_srt
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00\x00\x01" }
+
+  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_0, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
 
   func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %$cps_return_3: ptr) {
   entry:
@@ -29,7 +33,7 @@ expected: |
     br %heap_fits_7, gc_reserved_9, gc_collect_8
 
   cold gc_collect_8:
-    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 7)
+    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 7, @aihc_lir_replay_info_p)
 
   gc_reserved_9:
     %objects_10 = load i64 [@aihc_allocation_profile_counts] align 8
@@ -98,13 +102,13 @@ expected: |
     tailcall.indirect %entry_37(%hp_33, %$cps_return_3, %base_2, %$cps_return_3, %hp_25) : (ptr, ptr, ptr, ptr, ptr)
   }
 
-  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00" }
+  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00" }
 
-  data @aihc_c_aihc_entry_Box_0 align 8 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
+  data @aihc_c_aihc_entry_Box_0 align 8 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_1, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
 
-  data @aihc_lir_bitmap_1 align 1 = { bytes "\x01\x01" }
+  data @aihc_lir_bitmap_2 align 1 = { bytes "\x01\x01" }
 
-  data @aihc_c_aihc_entry_Pair_0 align 8 = { ptr @aihc_c_aihc_entry_Pair_0, ptr @aihc_lir_bitmap_1, code null, ptr null, i16 2, i8 0, i8 0, i8 0, i8 0, i16 0 }
+  data @aihc_c_aihc_entry_Pair_0 align 8 = { ptr @aihc_c_aihc_entry_Pair_0, ptr @aihc_lir_bitmap_2, code null, ptr null, i16 2, i8 0, i8 0, i8 0, i8 0, i16 0 }
 
   data @aihc_allocation_profile_name_0 align 1 = { bytes "C Box", i8 0 }
 
@@ -115,34 +119,4 @@ expected: |
   data @aihc_allocation_profile_names align 8 = { ptr @aihc_allocation_profile_name_0, ptr @aihc_allocation_profile_name_1 }
 
   data mut @aihc_allocation_profile_table align 8 = { i64 2, i64 0, ptr @aihc_allocation_profile_names, ptr @aihc_allocation_profile_counts, ptr null }
-
-  data @aihc_lir_bitmap_2 align 1 = { bytes "\x00\x00\x00\x01" }
-
-  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_2, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
-
-  func @aihc_lir_collect_replay_p(%hp_41: ptr, %sp_42: ptr, %base_43: ptr, %value_44: ptr, %code_45: code, %srt_46: ptr, %words_47: i64) {
-  entry:
-    store code %code_45, [%base_43 + 104] align 8
-    store ptr %value_44, [%base_43 + 112] align 8
-    store ptr %hp_41, [%base_43 + 16] align 1 word
-    store ptr %sp_42, [%base_43 + 32] align 1 word
-    %result_48 = call @aihc_heap_collect_replay(%base_43, %words_47, %srt_46, @aihc_lir_replay_info_p)
-    %suspended_49 = ne ptr %result_48, null
-    br %suspended_49, suspend_50, enter_51
-
-  cold suspend_50:
-    tailcall @aihc_lir_resume(%base_43, %result_48)
-
-  enter_51:
-    %sp_52 = load ptr [%base_43 + 32] align 1 word
-    %hp_53 = load ptr [%base_43 + 16] align 1 word
-    tailcall @aihc_lir_replay_entry_p(%hp_53, %sp_52, %base_43)
-  }
-
-  func @aihc_lir_replay_entry_p(%hp_54: ptr, %sp_55: ptr, %base_56: ptr) {
-  entry:
-    %argument_57 = load ptr [%base_56 + 112] align 8
-    %code_58 = load code [%base_56 + 104] align 8
-    tailcall.indirect %code_58(%hp_54, %sp_55, %base_56, %argument_57) : (ptr, ptr, ptr, ptr)
-  }
 status: pass
