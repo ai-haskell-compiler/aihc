@@ -1990,6 +1990,7 @@ emits an acquire load, because LLVM gives no guarantee for a dependency.
 | Fields of a new object | The allocating thread | Nobody until publication | Plain |
 | Fields of an immutable object after publication | Nobody | Every reader | Plain, after a `load.dependent` or an acquire load of the pointer |
 | Pointer field of a mutable object | `writeMutVar#`, `writeArray#`, the CAS primitives, the runtime | `readMutVar#`, `readArray#`, the collector | `store.atomic release`, `load.dependent` |
+| Elements of a shared boxed array, copy of a run | `copyArray#` and the like | `readArray#`, the collector | `fence release` after the last promotion, then a `memcpy`. Readers use `load.dependent`. This needs an assumption that the C standard does not give: when the source, the target, and the size are multiples of eight bytes, the `memcpy` writes each element as one unit. |
 | Unboxed field of a mutable array | `writeByteArray#` and the like | `readByteArray#` | Plain. A race is a program error, as in GHC. |
 | `atomicReadIntArray#` and the atomic primitives | The primitive | The primitive | `seq_cst` |
 | Card byte | The write barrier | A collection worker | `store.atomic relaxed`, `xchg` |

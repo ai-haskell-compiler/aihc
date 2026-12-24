@@ -366,7 +366,10 @@ typedef AihcSlot (*AihcRootVisitor)(AihcSlot root, void *context);
    store of the value that the visit read would then delete the new value,
    for example the result of a casMutVar#. A visit changes a value only
    when it moves the object that the value names, and then no other
-   capability can store into the slot. */
+   capability can store into the slot. The load is relaxed: a visitor
+   reaches the object only through the value, and AMD64 and AArch64 order
+   loads with an address dependency. An acquire load makes the scan loops of
+   the collector longer on AArch64. */
 static inline void aihc_visit_slot(AihcSlot *slot, AihcRootVisitor visitor,
                                    void *context) {
   AihcSlot value = __atomic_load_n(slot, __ATOMIC_RELAXED);
