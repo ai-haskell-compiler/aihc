@@ -21,6 +21,14 @@ tests =
     [ testCase "a case reserves once for its largest branch" $ do
         reservations <- entryReservations caseProgram
         assertEqual "reservations" [7] reservations,
+      testCase "a branch that needs no heap runs no check" $ do
+        reservations <- entryPathReservations (oneStoreProgram "constant (value%1 :: BoxedRep Lifted)")
+        assertEqual "reservations of each path" [[2], []] reservations,
+      testCase "a branch that continues a loop runs the check of the other branch" $ do
+        reservations <- entryPathReservations (oneStoreProgram "call @(BoxedRep Lifted) $entry (count%2 :: IntRep) (value%1 :: BoxedRep Lifted)")
+        -- The check is the only safepoint of the loop. Without it, a timer
+        -- tick and an asynchronous exception cannot stop the thread.
+        assertEqual "reservations of each path" [[2], [2]] reservations,
       testCase "stores between two barriers share one reservation" $ do
         reservations <- entryReservations straightLineProgram
         -- Two two-word nodes, reserved once rather than twice.
@@ -77,12 +85,26 @@ tests =
 -- | The words of every reservation of the entry function, in the order the
 -- lowering left them.
 entryReservations :: Text -> IO [Integer]
-entryReservations source = do
+entryReservations = fmap reservationWords . entryBody
+
+-- | The words of the reservations on each path through the entry function.
+entryPathReservations :: Text -> IO [[Integer]]
+entryPathReservations = fmap paths . entryBody
+  where
+    paths expression =
+      case expression of
+        GrinBind _ value body -> (<>) <$> paths value <*> paths body
+        GrinCase _ _ alternatives -> concatMap (paths . grinAltRhs) alternatives
+        _ -> [reservationWords expression]
+
+-- | The body of the entry function after the GC lowering.
+entryBody :: Text -> IO GrinExpr
+entryBody source = do
   program <- either (assertFailure . renderParseError) pure (parseProgram source)
   cps <- either (assertFailure . show) pure (toCpsGrin program)
   let functions = grinFunctions (gcGrinProgram (lowerGc cps))
   case [function | function <- functions, grinFunctionName function == FunctionName "$entry"] of
-    [function] -> pure (reservationWords (grinFunctionBody function))
+    [function] -> pure (grinFunctionBody function)
     _ -> assertFailure "the program has no single entry function"
 
 -- | The reservations of every function that has one, by name.
@@ -124,6 +146,21 @@ caseProgram =
       "      store (CSmall (1 :: IntRep) (2 :: IntRep) (3 :: IntRep) (4 :: IntRep))",
       "    _ ->",
       "      store (CLarge (1 :: IntRep) (2 :: IntRep) (3 :: IntRep) (4 :: IntRep) (5 :: IntRep) (6 :: IntRep))"
+    ]
+
+-- | Two branches. The first one stores a node of two words, and the second
+-- one is the given expression.
+oneStoreProgram :: Text -> Text
+oneStoreProgram other =
+  T.unlines
+    [ "constructor Box/1 [IntRep]",
+      "",
+      "$entry (count%2 :: IntRep) (value%1 :: BoxedRep Lifted) -> BoxedRep Lifted =",
+      "  case (count%2 :: IntRep) as choice%3 :: IntRep of",
+      "    0 ->",
+      "      store (CBox (1 :: IntRep))",
+      "    _ ->",
+      "      " <> other
     ]
 
 -- | Two stores with nothing between them that can collect: one reservation

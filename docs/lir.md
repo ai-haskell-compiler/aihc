@@ -400,6 +400,12 @@ A thunk can also use its body as the `backend_entry`, when the body has no direc
 The body accepts the thunk and the continuation, and loads the free variables after the owner word.
 A thunk body with a reservation keeps its stub: a replay could not load the free variables again, because another capability can update the thunk in the meantime, and the collector does not scan the free variables of an evaluated thunk.
 
+The lowering puts a stub directly before its function.
+If a function has more than one stub, only the first one goes there.
+The amd64 and arm64 backends then leave out the jump and the alignment, and the stub runs into the function.
+The symbol of the function starts no atom of its own, so a linker keeps the two together.
+The other backends keep the tail call.
+
 A body with a GC reservation replays through its frame.
 The entry popped the frame, so the slow path of the reservation first moves the stack pointer back above the frame.
 It passes the frame as a root, so the collector relocates the slots of the frame.
@@ -757,7 +763,9 @@ fixture also passes the linter and the pretty-printer round-trip.
 `Aihc.Lir.Lower` produces one Lir module for one GC-GRIN program. Every GRIN
 function becomes a Lir function with the `aihc` convention and no results.
 The first three parameters are the context of the thread.
-The other parameters are the GRIN parameters in order.
+The other parameters of an exported function are the GRIN parameters in order.
+A private function can take its GRIN parameters in a different order.
+Then a value keeps the register that it has in the first caller of the function.
 The third context parameter is the capability.
 The capability points to the process-wide `AihcMachine`.
 A GRIN pointer or address becomes `ptr`.
@@ -855,7 +863,7 @@ The lowering keeps the control model of CPS-GRIN:
   code after a reservation names them the same way whichever path reached
   it.
 - When the code before a reservation only reads values (constants, fields,
-  WHNF tests, and case tests), the slow block is one `tailcall` of a shared
+  WHNF tests, case tests, and cheap primitives without effects), the slow block is one `tailcall` of a shared
   helper `aihc_lir_collect_replay_<shape>`. It takes the context, the
   arguments of the function, the code of the function, the static reference
   table of the function, the words, and the info table of the replay
@@ -924,8 +932,13 @@ The lowering keeps the control model of CPS-GRIN:
   evaluation pushes no update frame. Any other value, and a push that needs
   a new chunk, goes to a shared helper `aihc_lir_force_<shape>`. It takes the
   value, the info table of the frame, and the fields of the frame. The
-  helper pushes the frame and tail-calls `aihc_lir_eval`, or
-  `aihc_lir_eval_single_entry` for a single-entry evaluation. The test,
+  helper does the two usual cases without a call of `aihc_lir_eval`. It enters
+  a thunk with no tag bits as the branch does. For an evaluated thunk or an
+  indirection whose field zero is a value, it pushes the frame and tail-calls
+  the code of the frame with that value. In each other case, and when `%hp`
+  is above the heap limit, the helper pushes the frame and tail-calls
+  `aihc_lir_eval`, or `aihc_lir_eval_single_entry` for a single-entry
+  evaluation. The test,
   the cold blocks that follow indirections and evaluated thunks, and the
   ready branch stay in the function.
 - The `collect_replay`, `replay_entry`, and `force` helpers have one copy in
