@@ -109,7 +109,7 @@ import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
-import Control.Monad (foldM, guard, mapAndUnzipM, when, zipWithM)
+import Control.Monad (foldM, forM, guard, mapAndUnzipM, when, zipWithM)
 import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runState, state)
 import Data.Bifunctor (first)
 import Data.Either (isLeft, isRight, lefts, rights)
@@ -4451,6 +4451,11 @@ moveArguments env binds body
 -- terminate either. A chain is a let or a case of one alternative, so
 -- no part of the call is copied.
 --
+-- A case of more alternatives moves out too when all of them except one
+-- raise an exception. The call goes only into the alternative that
+-- returns: @f (case b of 1# -> raise# x; _ -> e)@ is
+-- @case b of 1# -> raise# x; _ -> f e@. A checked shift has this form.
+--
 -- Every argument that the call evaluates before the moved one is
 -- trivial or a value, so that the evaluations keep their order. A lazy argument
 -- before it is a thunk and evaluates nothing. The moved chain gets fresh
@@ -4461,15 +4466,39 @@ floatStrictArgument :: Simpl -> Expr -> [Arg] -> SimplM (Maybe Expr)
 floatStrictArgument env headExpr args =
   case headExpr of
     ExVar name
-      | any (either (const False) isChain) args,
+      | any (either (const False) canMove) args,
         Just headType <- exprTypeUnreduced (spEnv env) headExpr,
         Just evaluated <- evaluatedArguments name headType,
-        (before, (_, Right argument) : after) <- break (\(strict, arg) -> either (const False) isChain arg && strict) (zip evaluated args),
+        (before, (_, Right argument) : after) <- break (\(strict, arg) -> either (const False) canMove arg && strict) (zip evaluated args),
         all (\(strict, arg) -> either (const True) (\value -> isTrivial value || isValue env value) arg || not strict) before -> do
           chain <- freshenExpr argument
-          Just <$> floatChain env chain (\env' tailExpr -> rebuildApp env' headExpr (map snd before <> (Right tailExpr : map snd after)))
+          let call env' tailExpr = rebuildApp env' headExpr (map snd before <> (Right tailExpr : map snd after))
+          case chain of
+            ExCase scrutinee binder alternatives
+              | not (isChain chain) ->
+                  forM (exprType (spEnv env) (rebuildSpine headExpr args)) $ \resultType -> do
+                    let moveInto alternative = do
+                          let env' = alternativeEnv env scrutinee binder (NE.toList alternatives) alternative
+                              rhs = altRhs alternative
+                          rhs' <-
+                            if raises env' rhs
+                              then pure (bottomAt (spEnv env') (spDiverging (spFixed env)) rhs resultType)
+                              else call env' rhs
+                          pure alternative {altRhs = rhs'}
+                    mkCase (spEnv env) scrutinee binder <$> traverse moveInto alternatives
+            _ -> Just <$> floatChain env chain call
     _ -> pure Nothing
   where
+    raises env' = diverges (spEnv env') (spDiverging (spFixed env))
+    canMove argument = isChain argument || oneReturns argument
+    -- Whether all the alternatives of a case except one raise an exception.
+    oneReturns argument =
+      case argument of
+        ExCase scrutinee binder (NE.toList -> alternatives@(_ : _ : _)) ->
+          case [() | alternative <- alternatives, not (raises (alternativeEnv env scrutinee binder alternatives alternative) (altRhs alternative))] of
+            [_] -> True
+            _ -> False
+        _ -> False
     -- Whether the call evaluates each argument. A type argument
     -- evaluates nothing.
     evaluatedArguments name headType = do
