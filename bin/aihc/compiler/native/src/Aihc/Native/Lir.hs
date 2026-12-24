@@ -60,7 +60,7 @@ import Aihc.Native.Object (Name (..), SectionRole (..))
 import Control.Applicative ((<|>))
 import Control.Monad (forM, when)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT (..), get, modify, modify', put, runState, runStateT)
+import Control.Monad.Trans.State.Strict (StateT (..), get, modify, put, runStateT)
 import Data.Bits qualified as Bits
 import Data.ByteString qualified as BS
 import Data.Either (fromRight)
