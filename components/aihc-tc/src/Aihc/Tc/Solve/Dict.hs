@@ -24,8 +24,7 @@ module Aihc.Tc.Solve.Dict
   )
 where
 
-import Aihc.Parser.Syntax (pattern SourceSpan)
-import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), fieldOnlyName, fieldSelectorName)
+import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), SourceLocation (..), fieldOnlyName, fieldSelectorName)
 import Aihc.Tc.Annotations (renderPred, renderTcType)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
@@ -34,7 +33,7 @@ import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
-import Aihc.Tc.Monad (TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getDataFamilyInstances, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, injectivityFuel, injectivityFuelUsed, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
+import Aihc.Tc.Monad ( sourceLocation,TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getDataFamilyInstances, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, injectivityFuel, injectivityFuelUsed, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
 import Aihc.Tc.Solve.Decompose (projectNominalEquality)
@@ -303,7 +302,7 @@ solveNormalizedDictWith kindContext visited givens ct
               deferred <- unifyDeferring (ctLoc ct) (ctOrigin ct) payload' givenPayload
               if null deferred
                 then do
-                  bindEvidence (ctEvVar ct) (implicitParamEvidence ct name givenPayload (EvGiven given))
+                  implicitParamEvidence ct name givenPayload (EvGiven given) >>= bindEvidence (ctEvVar ct)
                   pure DictSolved
                 else pure (DictStuck ct)
             _ -> pure (DictStuck ct)
@@ -1984,13 +1983,17 @@ rewritePredicateWithRules context rules predicate =
 -- An occurrence of a function with a @HasCallStack@ constraint pushes its call
 -- site onto the parent call stack. As in GHC, the call stack names the
 -- function without the module qualifier of the occurrence. Thus @H.foo@
--- gives the name @foo@.
-implicitParamEvidence :: Ct -> Text -> TcType -> EvTerm -> EvTerm
+-- gives the name @foo@. An occurrence without a location pushes nothing.
+implicitParamEvidence :: Ct -> Text -> TcType -> EvTerm -> TcM EvTerm
 implicitParamEvidence ct name payload parent =
   case (callStackOrigin name payload, ctOrigin ct, ctLoc ct) of
-    (Just origin, OccurrenceOf function, Just (SourceSpan file startLine startColumn endLine endColumn _ _)) ->
-      EvCallStackPush origin (unqualifiedOccurrence function) (CallSite file startLine startColumn endLine endColumn) parent
-    _ -> parent
+    (Just origin, OccurrenceOf function, Just span') -> do
+      location <- sourceLocation span'
+      pure $ case location of
+        Just (SourceLocation file startLine startColumn endLine endColumn) ->
+          EvCallStackPush origin (unqualifiedOccurrence function) (CallSite file startLine startColumn endLine endColumn) parent
+        Nothing -> parent
+    _ -> pure parent
 
 -- | The name of an occurrence without its module qualifier. A qualifier is
 -- a sequence of module name parts, and each part is followed by a dot.
@@ -2218,7 +2221,7 @@ reportUnsolvedDict ct = do
       | limited -> emitError (ctLoc ct) (InjectivityLimit injectivityFuel predicate)
     IParamPred name payload
       | Just origin <- callStackOrigin name payload ->
-          bindEvidence (ctEvVar ct) (implicitParamEvidence ct name payload (EvCallStackEmpty origin))
+          implicitParamEvidence ct name payload (EvCallStackEmpty origin) >>= bindEvidence (ctEvVar ct)
     IParamPred _ payload
       | Just origin <- exceptionContextOrigin payload ->
           bindEvidence (ctEvVar ct) (EvExceptionContextEmpty origin)

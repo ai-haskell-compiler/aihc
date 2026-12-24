@@ -1,5 +1,13 @@
 # Changelog for aihc-resolve
 
+## Unreleased
+
+- Use `aihc-parser` 11.0.0.0.
+  A `SourceSpan` now contains byte offsets of the source text.
+  This change breaks the interface.
+- Add `Aihc.Resolve.Location`.
+  Its type `ModuleSource` changes a `SourceSpan` to a file name, a line, and a column.
+
 ## 0.4.0
 
 - Use `aihc-parser` 10.0.0.0.

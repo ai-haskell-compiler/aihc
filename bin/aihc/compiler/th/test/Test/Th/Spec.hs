@@ -8,6 +8,7 @@ import Aihc.Parser (ParserConfig (..), defaultConfig)
 import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
+import Aihc.Resolve (mkModuleSource)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType, nameOccurrence)
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, typeResultFromTree)
 import Aihc.Th.Flatten (FlatScope (..), flattenModule)
@@ -135,7 +136,7 @@ convertTest = do
   -- A derived Lift of a Float# or a Double# field gives these literals.
   assertEqual
     "a primitive float and a negative primitive double"
-    (Right (ETuple Boxed [Just (EFloat 1.5 TFloatHash "1.5#"), Just (EFloat (-2.5) TDoubleHash "-2.5##")]))
+    (Right (ETuple Boxed [Just (EFloat (FloatValue 15 (-1) FloatBase10) TFloatHash "1.5#"), Just (EFloat (FloatValue (-25) (-1) FloatBase10) TDoubleHash "-2.5##")]))
     ( expressionFromTree
         ( TreeNode
             "TupE"
@@ -972,9 +973,12 @@ spliceSource =
 
 parseSpliceSource :: IO Module
 parseSpliceSource = do
-  let (errors, modu) = parseModule defaultConfig {parserExtensions = [TemplateHaskell]} spliceSource
+  let (errors, modu) = parseModule spliceParserConfig spliceSource
   assertEqual "parse errors" [] errors
   pure modu
+
+spliceParserConfig :: ParserConfig
+spliceParserConfig = defaultConfig {parserExtensions = [TemplateHaskell]}
 
 -- | The text of a syntax tree with one space between its words. The
 -- layout of the pretty-printer is not the subject of these tests.
@@ -1041,6 +1045,7 @@ demoRequest modu =
       spliceRequestOwnResults = [],
       spliceRequestSourceFile = "Main.hs",
       spliceRequestSpans = [],
+      spliceRequestSource = mkModuleSource spliceParserConfig spliceSource,
       spliceRequestNative = False,
       spliceRequestStagedPackages = Map.empty,
       spliceRequestOnce = \_ action -> action,
