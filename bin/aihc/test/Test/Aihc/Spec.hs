@@ -43,7 +43,7 @@ import Aihc.Tc (TyConInfo (..), tcInterfaceTyCons, tyConName)
 import Aihc.Testing.EvalFixture (packageSourceRoot, posixWidthModuleDirectory)
 import Aihc.Th.Convert (expressionFromTree)
 import Aihc.Th.Request (Request (..), requestFromTree)
-import Aihc.Th.Wire (decodeTree)
+import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
 import Aihc.Yaml (decodeYamlFile)
 import Aihc.Wasm.Engine (Engine, engineGuestPath, linkSharedModule, loadSharedModule, runClosure, startGuest, withEngine)
 import Control.Concurrent (newEmptyMVar, putMVar, takeMVar, threadDelay)
@@ -263,6 +263,7 @@ tests =
                            testCase "converts the result of a Template Haskell computation in an engine image" (test_engineSplice engineStore),
                            testCase "runs the splices and quotes of a program" (test_buildSplices templateHaskellStore engineStore),
                            testCase "runs the splices of a test suite" (test_testSuiteSplices templateHaskellStore engineStore),
+                           testCase "reports the error of a module below a splice" (test_buildSpliceAboveError templateHaskellStore engineStore),
                            testCase "evaluates the inputs of a session in one instance" (test_replWasmSession engineStore)
                          ],
                        testCase "gives the same store in each place" (test_installReproducibleStore coreStore),
@@ -891,7 +892,12 @@ test_engineSplice getStore =
   withEngineFixture getStore ["aihc-template-haskell"] "splices" $ \engine -> do
     let spliceWithRequests name = do
           requests <- newIORef []
-          let answer bytes = BS.empty <$ modifyIORef' requests ((decodeTree bytes >>= requestFromTree) :)
+          let position = TreeNode "(,)" [TreeInteger 1, TreeInteger 1]
+              location = TreeNode "Loc" [TreeString "Splices.hs", TreeString "engine-splices", TreeString "Splices", position, position]
+              answer bytes = do
+                let request = decodeTree bytes >>= requestFromTree
+                modifyIORef' requests (request :)
+                pure (if request == Right RequestLocation then encodeTree location else BS.empty)
           messages <- runClosure engine answer "engine-splices-0.1.0.0" "Splices" name
           made <- reverse <$> readIORef requests
           case messages of
@@ -910,9 +916,10 @@ test_engineSplice getStore =
       text
     -- The splice reports a warning, and the compiler gets the report as a
     -- request. The binder and the use of the new name are the same name,
-    -- and the text of the name has the mark of a unique name.
+    -- and the text of the name has the mark of a unique name. The first new
+    -- name of a module needs the location of the splice.
     (uniqueRequests, unique) <- spliceWithRequests "unique"
-    assertEqual "the request of a report" [Right (RequestReport False "a warning")] uniqueRequests
+    assertEqual "the requests of a report and a new name" [Right (RequestReport False "a warning"), Right RequestLocation] uniqueRequests
     case unique of
       Right (Syntax.ELambdaPats [Syntax.PVar binder] (Syntax.EVar use)) -> do
         assertEqual "the binder and the use" (Syntax.unqualifiedNameText binder) (Syntax.nameText use)
@@ -972,8 +979,37 @@ test_buildSplices getStore getEngineStore = do
           withSandboxedSplices
       (status, out, err) <- readProcessWithExitCode output [] ""
       assertEqual "exit status" ExitSuccess status
-      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (414,12) (414,177)\nMain (417,28) (417,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nsignature fixity signature right signature kept\ngo 2 quotedEmpty 2 quotedSize 2 stacked 2\nmethods quotedJoin quotedJoin\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\n[[True,True,True],[True,True,True]]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n(Groups.Made,Groups.Made)\n[\"Bool\"]\n[\"Bool\"]\n(True,True,True,True)\nkind QuotedKinded data\nrecord Just\nProxy\nkind signature Box data unpack Box role Box family Pick synonym Pair pattern signature Boxed pattern Boxed negated negate halves 1 % 2 view rec\n([\"Data.Kind\",\"Helper\",\"Language.Haskell.TH\",\"Language.Haskell.TH.Syntax\",\"Prelude\"],True)\n42\n" out
+      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(-5,\"GHC.Types.->\")\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (414,12) (414,177)\nMain (417,28) (417,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42,4)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nTrue\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\ninstance Stack stacked stacked family Loose signature value pragma quotedInline fixity quotedInline class QuotedClass\nsignature fixity signature right signature kept\ngo 2 quotedEmpty 2 quotedSize 2 stacked 2\nmethods quotedJoin quotedJoin\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\n[[True,True,True],[True,True,True]]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n[Just \"The comment of the function.\",Just \"The comment of the first argument.\",Just \"The comment of the class.\",Just \"The comment of the instance.\",Just \"The comment of a declaration of this module.\"]\nFalse\n(Groups.Made,Groups.Made)\n1\n6\nTrue\n7\n8\nTrue\n[\"Bool\"]\n[\"Bool\"]\n(True,True,True,True)\nkind QuotedKinded data\nrecord Just\nProxy\nkind signature Box data unpack Box role Box family Pick synonym Pair pattern signature Boxed pattern Boxed negated negate halves 1 % 2 view rec\n([\"Data.Kind\",\"Helper\",\"Language.Haskell.TH\",\"Language.Haskell.TH.Syntax\",\"Prelude\"],True)\n42\n" out
       assertEqual "stderr" "" err
+
+-- | A splice above a module with an error does not run. Before, the splice
+-- did not get the facts of that module, and the build reported only the
+-- failure of the splice. The package singletons-base showed this.
+test_buildSpliceAboveError :: IO SeedStore -> IO (Maybe SeedStore) -> Assertion
+test_buildSpliceAboveError getStore getEngineStore = do
+  available <- getEngineStore
+  forM_ available $ \engineStore ->
+    withBuildModuleSandbox getStore "aihc-splice-above-error" $ \sandbox _fixtureRoot storeRoot options -> do
+      copyWritable (seedStoreRoot engineStore) storeRoot
+      fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-above-error"
+      result <-
+        try . void $
+          buildWithConfig
+            (quietProgress SystemIO.stdout)
+            options
+              { buildInput = fixtureRoot </> "Main.hs",
+                buildSourceDirectories = [fixtureRoot],
+                buildPackageConstraints = buildPackageConstraints options <> ["template-haskell"],
+                buildOutput = Just (sandboxRoot sandbox </> "program")
+              }
+            withSandboxedSplices
+      case result of
+        Right () -> assertFailure "the build must fail"
+        Left failure -> do
+          let message = ioeGetErrorString failure
+          assertBool ("names the unbound type: " <> message) ("unbound type name ‘Missing’" `isInfixOf` message)
+          assertBool ("reports no name from the splice: " <> message) (not ("middle" `isInfixOf` message))
+          assertBool ("does not run the splice: " <> message) (not ("Template Haskell failed" `isInfixOf` message))
 
 -- | The test command runs the splices of the packages of a test suite, as
 -- build does. Before, it compiled them with no splice runner, and a test

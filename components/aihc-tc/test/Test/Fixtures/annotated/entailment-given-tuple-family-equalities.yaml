@@ -89,7 +89,7 @@ annotated:
   └─ type: (c) ⇒ r
   └─ type: ∀ c e r. (HasDict c e) ⇒ ((c) ⇒ r) → e → r
   data Row k
-       └─ type: Type → Type
+       └─ type: k0 → Type
   type family Sel (r :: Row k) :: k
               └─ type: Row k → k
   type family Del (r :: Row k) :: Row k
