@@ -72,7 +72,7 @@ import Aihc.Fc.Demand (Signature (..), isStrict, topLevelSignatures)
 import Aihc.Fc.Imports (declReferencesWithEquality, declTopReferences, emptyImports, exprReferences, equationNames, importedNames, reachedNames, restrictImports, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
-import Aihc.Fc.Offers (Offers, unitOffers)
+import Aihc.Fc.Offers (Offers, isDictionaryApplication, unitOffers)
 import Aihc.Fc.Rules (ruleHeadName)
 import Aihc.Fc.Simplify (isDictionaryType, isDictionaryValueBody, isInlinable, isTrivial)
 import Aihc.Fc.Size (exprSize)
@@ -632,11 +632,10 @@ data InterfaceReach = InterfaceReach
 --
 -- The program of the unit names a reached value, or a body or a rule that
 -- a graft can give names it. A rule that comes into the program stays
--- there, and the next graft starts from all the values that the
--- declarations of the program name. See 'graftMore'. Thus the values of
--- the left-hand side of each rule that can come in are also reached. The
--- search itself does not follow them: no unit reads an interface only for
--- them.
+-- there, and it names the values of its left-hand side. Thus the values
+-- of the left-hand side of each rule that can come in are also reached.
+-- The search itself does not follow them: no unit reads an interface only
+-- for them.
 --
 -- The passes also ask for the facts of types and constructors. These
 -- start from the imports of the program and from the bodies and the rules
@@ -773,7 +772,7 @@ data Offer = Offer
 
 data IndexedRule = IndexedRule
   { ruleSource :: !Int,
-    -- | The values that the right-hand side names.
+    -- | The values that the rule brings. See 'ruleStartNames'.
     ruleNames :: Set Name
   }
 
@@ -783,7 +782,7 @@ interfaceIndex primPackage interfaces =
   InterfaceIndex
     { indexInterfaces = [IndexedInterface number interface (typeEnvFromProgram primPackage interface) | (number, interface) <- numbered],
       indexOffered = offeredValues,
-      indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (exprValueNames (ruleRhs rule))]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
+      indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (ruleStartNames offeredValues rule)]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
       indexStrictParameters = Map.unions [importStrictParameters (programImports interface) | interface <- interfaces],
       indexOffers = unitOffers primPackage interfaces (Map.map (\found -> (offerDecl found, offerNames found)) offeredValues)
     }
@@ -867,17 +866,15 @@ graftWith index limit earlier program =
       | Set.member name own = Nothing
       | otherwise = Map.lookup name (indexOffered index)
     exported name = maybe False ((== Pub) . valVis . offerDecl) (offered name)
-    reached =
-      Set.toList
-        ( foldMap
-            declValueNames
-            [ decl
-            | decl <- programDecls program,
-              case decl of
-                DeclVal declaration -> Set.notMember (valName declaration) fromInterfaces
-                _ -> True
-            ]
-        )
+    reached = Set.toList (foldMap startNames (programDecls program))
+    -- The rules of the program are the rules of the module and the rules
+    -- of the earlier grafts. Only the head of a rule and its start names
+    -- start a graft, see 'ruleStartNames'.
+    startNames decl =
+      case decl of
+        DeclVal declaration | Set.member (valName declaration) fromInterfaces -> Set.empty
+        DeclRule rule -> foldMap Set.singleton (ruleHeadName rule) <> ruleStartNames (indexOffered index) rule
+        _ -> declValueNames decl
     -- The values that come in, and the heads that a rule may have. A head
     -- is a name the program itself uses, a value that came in with an
     -- interface, or a name that the body of such a value uses. An example
@@ -1036,6 +1033,23 @@ removeValues env removed program = restrictProgramWith env keep program
         DeclVal declaration -> Set.member (valName declaration) reachable
         DeclRule rule -> keepsRule rule
         _ -> True
+
+-- | The values that a rule brings into a graft, other than its head.
+--
+-- The rewrite makes calls of the values that the right-hand side names.
+-- Most values of the left-hand side do not come in, because a match only
+-- compares their names. With all of them, a call of 'length' of @text@
+-- would bring the bodies of @intersperse@ and @replicate@ into each
+-- module.
+--
+-- The inliner puts the body of a constructor wrapper and of a dictionary
+-- application at each use, also in a rule. Without the body, the
+-- left-hand side keeps the name of the value. Then it does not match a
+-- call that has the body. Thus these values come in.
+ruleStartNames :: Map.Map Name Offer -> RuleDecl -> Set Name
+ruleStartNames offers rule = exprValueNames (ruleRhs rule) <> Set.filter expanded (exprValueNames (ruleLhs rule))
+  where
+    expanded name = isConstructorWrapperName name || maybe False (isDictionaryApplication . offerDecl) (Map.lookup name offers)
 
 -- | The value names that a declaration names.
 declValueNames :: Decl -> Set Name

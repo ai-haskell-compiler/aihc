@@ -272,6 +272,7 @@ tests =
                        testCase "defines the GHC version macros for a C source" (test_installCSourceGhcVersion coreStore),
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
                        testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
+                       testCase "compiles the importers after a change of a COMPLETE pragma" (test_installCompletePragma primStore),
                        testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody optimizedPrimStore),
                        testCase "compiles an importer only for a change to the part of an interface that it uses" (test_installInterfaceParts optimizedPrimStore),
                        testCase "keeps an importer when a different interface still has the same facts of a name" (test_installInterfaceFacts optimizedPrimStore),
@@ -629,6 +630,9 @@ data InstallFixture = InstallFixture
     installFixtureGrin :: [(String, String)],
     installFixtureOptimization :: OptimizationLevel,
     installFixtureInput :: FilePath,
+    -- | Give the input as a relative path from the working directory, as a
+    -- user does with @aihc install .@.
+    installFixtureRelativeInput :: Bool,
     installFixtureImmutable :: Bool,
     installFixtureNoCode :: Bool,
     installFixtureReinstall :: Bool,
@@ -659,6 +663,7 @@ installFixture = D.objectWithExtraKeys $ do
         <*> D.fieldOr "expect-grin" [] (D.list (pair string string))
         <*> D.fieldOr "optimization" O0 (D.int >=> parseOptimization)
         <*> D.fieldOr "input" "." string
+        <*> D.fieldOr "relative-input" False D.bool
         <*> D.fieldOr "immutable" False D.bool
         <*> D.fieldOr "no-code" True D.bool
         <*> D.fieldOr "check-reinstall" False D.bool
@@ -708,8 +713,9 @@ testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name = d
         | otherwise = getPrimStore
   withSandbox getStore ("aihc-" <> name) $ \sandbox -> do
     store <- sandboxStore sandbox "store"
-    let input = if installFixtureInput fixture == "." then directory else directory </> installFixtureInput fixture
-        options =
+    let absoluteInput = if installFixtureInput fixture == "." then directory else directory </> installFixtureInput fixture
+    input <- if installFixtureRelativeInput fixture then relativeToCurrentDirectory absoluteInput else pure absoluteInput
+    let options =
           (InstallOptions input (Just store) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False True False False False Nothing buildHostTarget Nothing defaultPlanOptions)
             { installImmutable = installFixtureImmutable fixture,
               installOptimization = installFixtureOptimization fixture,
@@ -2572,12 +2578,18 @@ hostToolchain = do
 
 -- | Write a shell script @clang@ in a directory. The script runs the C
 -- compiler with the extra arguments first.
+--
+-- A @cp@ process makes the script. If this process wrote the script, a child
+-- process of a concurrent test could inherit the open file. The start of the
+-- script then fails with "Text file busy".
 writeCompilerWrapper :: FilePath -> FilePath -> [String] -> IO FilePath
 writeCompilerWrapper directory compiler extraArguments = do
   createDirectoryIfMissing True directory
   let wrapper = directory </> "clang"
-  writeFile wrapper (unlines ["#!/bin/sh", unwords (["exec", "'" <> compiler <> "'"] <> extraArguments <> ["\"$@\""])])
-  setPermissions wrapper (setOwnerWritable True (setOwnerExecutable True (setOwnerReadable True emptyPermissions)))
+      source = directory </> "clang.sh"
+  writeFile source (unlines ["#!/bin/sh", unwords (["exec", "'" <> compiler <> "'"] <> extraArguments <> ["\"$@\""])])
+  setPermissions source (setOwnerWritable True (setOwnerExecutable True (setOwnerReadable True emptyPermissions)))
+  _ <- readProcess "cp" [source, wrapper] ""
   pure wrapper
 
 -- | The signature of the GET example of the AWS Signature Version 4
@@ -3943,7 +3955,7 @@ test_buildWeakPointers getStore = do
           assertEqual "weak-pointers exit status" ExitSuccess status
           assertEqual
             "weak-pointers stdout"
-            "young\ndead\nfinalizer key 2\ninner dead\nalive\n5\n4\nalive\nold\ndead\n8\ndead\n"
+            "young\ndead\nfinalizer key 2\ninner dead\nalive\n5\n4\nalive\nold\ndead\n8\ndead\nforeign second\nforeign first\n9\nmalloc 9\nforeign second\nforeign first\nmalloc 9\nkilled\nafter the kill\n"
             stdout
 
 -- | A build compiles a store package in a staging directory, and the
@@ -4320,13 +4332,16 @@ test_installStoredWarnings getStore = do
           case outcome of
             Right result -> do
               assertEqual (label <> ": written modules") [] (installWrittenModules result)
-              assertEqual (label <> ": reused modules") ["Demo"] (installReusedModules result)
+              assertEqual (label <> ": reused modules") ["Demo", "Quiet"] (sort (installReusedModules result))
             Left err -> assertFailure (label <> ": unexpected error: " <> show err)
     (first, firstOutput) <- run []
     case first of
-      Right result -> assertEqual "first install: written modules" ["Demo"] (installWrittenModules result)
+      Right result -> assertEqual "first install: written modules" ["Demo", "Quiet"] (sort (installWrittenModules result))
       Left err -> assertFailure ("first install: unexpected error: " <> show err)
     assertBool ("first install shows the warning:\n" <> firstOutput) (shown `isInfixOf` firstOutput && warning `isInfixOf` firstOutput)
+    -- The pragma of the module hides one warning. It cannot show the other
+    -- one, because the command line does not show it.
+    assertBool ("the OPTIONS_GHC pragma hides the warning of its module:\n" <> firstOutput) (not ("src/Quiet.hs:" `isInfixOf` firstOutput))
     (hidden, hiddenOutput) <- run [WarningDisable "deriving-defaults"]
     reused "hidden warning" hidden
     assertBool ("-Wno-deriving-defaults hides the warning:\n" <> hiddenOutput) (not (warning `isInfixOf` hiddenOutput))
@@ -4342,6 +4357,7 @@ test_installStoredWarnings getStore = do
     (again, againOutput) <- run []
     reused "stored warning" again
     assertBool ("a reused module shows its stored warning:\n" <> againOutput) (warning `isInfixOf` againOutput)
+    assertBool ("a reused module keeps its hidden warning:\n" <> againOutput) (not ("src/Quiet.hs:" `isInfixOf` againOutput))
 
 -- A Hackage release that depends on a local package cannot go into the
 -- store, because the local package changes. It builds in place under the
@@ -4907,6 +4923,42 @@ test_installReusesImportersOfBodyChange getStore =
     written "a body change compiles only its module" ["A"]
     writeA ["value :: a -> b -> a", "value x _ = x"]
     written "a type change compiles the importers" ["A", "B", "C"]
+
+-- | The warnings of an importer depend on the @COMPLETE@ pragmas of the
+-- modules below it, also when it gets the pattern synonyms through a
+-- re-export. Thus a change of a pragma compiles the importers again.
+test_installCompletePragma :: IO SeedStore -> Assertion
+test_installCompletePragma getStore =
+  withSandbox getStore "aihc-install-complete-pragma" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        sourceDir = sourceRoot </> "src"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions
+        writeA pragmas = writeFile (sourceDir </> "A.hs") (unlines (["module A where", "data T = L | R", "pattern P :: T", "pattern P = L"] <> pragmas))
+        written label expected = do
+          result <- install options
+          assertEqual label expected (sort (installWrittenModules result))
+    createDirectoryIfMissing True sourceDir
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: A B C",
+            "  hs-source-dirs: src",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude PatternSynonyms"
+          ]
+      )
+    writeA ["{-# COMPLETE P, R #-}"]
+    writeFile (sourceDir </> "B.hs") (unlines ["module B (T (..), pattern P) where", "import A"])
+    writeFile (sourceDir </> "C.hs") (unlines ["module C where", "import B", "swap :: T -> T", "swap P = R", "swap R = L"])
+    written "the first install compiles each module" ["A", "B", "C"]
+    writeA []
+    written "a change of the pragma compiles the importers" ["A", "B", "C"]
 
 -- | At @-O1@, an importer can hold a copy of a body of the module that it
 -- imports. Thus a change to that body compiles the importer again, although

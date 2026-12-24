@@ -1,7 +1,14 @@
 module Main (main) where
 
-import Control.Concurrent (MVar, getNumCapabilities, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (MVar, forkIO, getNumCapabilities, killThread, myThreadId, newEmptyMVar, putMVar, takeMVar, yield)
+import Control.Exception (mask_, throwIO)
+import Control.Monad (unless)
 import Data.IORef (IORef, mkWeakIORef, newIORef, readIORef)
+import Foreign.Concurrent (addForeignPtrFinalizer, newForeignPtr)
+import Foreign.ForeignPtr (ForeignPtr, finalizeForeignPtr, mallocForeignPtr, withForeignPtr)
+import Foreign.Ptr (nullPtr)
+import Foreign.Storable (peek, poke)
+import GHC.Conc (BlockReason (BlockedOnException), ThreadStatus (ThreadBlocked), threadStatus)
 import System.Mem (performMajorGC, performMinorGC)
 import System.Mem.Weak (Weak, deRefWeak, mkWeak)
 
@@ -67,6 +74,41 @@ newSurvivor = do
   return (key, weak)
 {-# NOINLINE newSurvivor #-}
 
+-- A foreign pointer that dies runs its finalizers. The last one that was
+-- added runs first.
+newForeign :: MVar String -> IO ()
+newForeign done = do
+  pointer <- newForeignPtr nullPtr (putMVar done "foreign first")
+  addForeignPtrFinalizer pointer (putMVar done "foreign second")
+{-# NOINLINE newForeign #-}
+
+-- A finalizer can read the memory of its foreign pointer.
+newMalloc :: MVar String -> IO (ForeignPtr Int)
+newMalloc done = do
+  pointer <- mallocForeignPtr
+  withForeignPtr pointer $ \address -> do
+    poke address 9
+    addForeignPtrFinalizer pointer (peek address >>= \value -> putMVar done ("malloc " <> show value))
+  return pointer
+{-# NOINLINE newMalloc #-}
+
+-- The finalizer lets another thread kill the finalizer thread. The kill waits
+-- while the finalizer masks it. The exception of the finalizer then ends the
+-- mask in the finalizer thread itself, outside each finalizer.
+newKilled :: MVar String -> IO ()
+newKilled done = do
+  key <- newIORef (0 :: Int)
+  _ <- mkWeakIORef key $ mask_ $ do
+    finalizerThread <- myThreadId
+    killer <- forkIO (killThread finalizerThread >> putMVar done "killed")
+    let wait = do
+          status <- threadStatus killer
+          unless (status == ThreadBlocked BlockedOnException) (yield >> wait)
+    wait
+    throwIO (userError "end of the finalizer")
+  return ()
+{-# NOINLINE newKilled #-}
+
 state :: Maybe a -> String
 state = maybe "dead" (const "alive")
 
@@ -113,3 +155,35 @@ main = do
   readIORef survivor >>= print
   youngGC
   deRefWeak survivorWeak >>= putStrLn . state
+  -- The finalizers of a foreign pointer run after it dies.
+  newForeign done
+  youngGC
+  takeMVar done >>= putStrLn
+  takeMVar done >>= putStrLn
+  -- A foreign pointer stays alive in withForeignPtr. Its finalizer runs one
+  -- time, although the program and the collector both finalize it.
+  allocated <- newMalloc done
+  withForeignPtr allocated $ \address -> do
+    performMajorGC
+    peek address >>= print
+  finalizeFirst <- newEmptyMVar
+  addForeignPtrFinalizer allocated (putMVar finalizeFirst ())
+  _ <- forkIO (finalizeForeignPtr allocated)
+  takeMVar finalizeFirst
+  takeMVar done >>= putStrLn
+  performMajorGC
+  newForeign done
+  youngGC
+  takeMVar done >>= putStrLn
+  takeMVar done >>= putStrLn
+  -- The collector finalizes the pointer that the program does not finalize.
+  _ <- newMalloc done
+  youngGC
+  takeMVar done >>= putStrLn
+  -- After a kill of the finalizer thread, a later finalizer still runs.
+  newKilled done
+  youngGC
+  takeMVar done >>= putStrLn
+  _ <- newNode done "after the kill"
+  youngGC
+  takeMVar done >>= putStrLn

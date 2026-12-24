@@ -1,6 +1,6 @@
 cabal-version: 3.8
 name: aihc-tc
-version: 0.4.1
+version: 0.5.0
 build-type: Simple
 license: Unlicense
 license-file: LICENSE
@@ -64,6 +64,11 @@ library
     Aihc.Tc.Zonk
 
   other-modules:
+    Aihc.Tc.Coverage
+    Aihc.Tc.Coverage.Match
+    Aihc.Tc.Coverage.Model
+    Aihc.Tc.Coverage.Quick
+    Aihc.Tc.Coverage.Types
     Aihc.Tc.Deriving
     Aihc.Tc.Deriving.Cast
     Aihc.Tc.Deriving.Coerce
@@ -105,7 +110,7 @@ library
   hs-source-dirs: src
   build-depends:
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=10.0.0.0,
-    aihc-resolve ==0.3.9,
+    aihc-resolve ==0.4.0,
     base >=4.16 && <5,
     containers >=0.6 && <0.9,
     deepseq >=1.4 && <1.6,
@@ -136,7 +141,7 @@ test-suite spec
   build-depends:
     aeson,
     aihc-parser:{aihc-parser, data, flat, generic, nfdata},
-    aihc-resolve ==0.3.9,
+    aihc-resolve ==0.4.0,
     aihc-tc,
     base >=4.16 && <5,
     containers,

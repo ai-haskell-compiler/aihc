@@ -1,0 +1,69 @@
+extensions: [DataKinds, EmptyCase, GADTs, KindSignatures]
+warnings: [incomplete-patterns]
+modules:
+- |-
+  module Test where
+  import GHC.Types (Type)
+  data Nat = Z | S Nat
+  data Vec (n :: Nat) where { Nil :: Vec 'Z; Cons :: Vec n -> Vec ('S n) }
+  f :: Vec ('S n) -> Vec n
+  f (Cons x) = x
+  g :: Vec n -> Vec n -> Nat
+  g Nil Nil = Z
+  class (a ~ Nat) => C a
+  data G a where { G1 :: C a => Nat -> G a; G2 :: G Type }
+  h :: G Type -> Nat
+  h (G1 Z) = Z
+  h G2 = Z
+  data V
+  newtype N = N V
+  k :: N -> Nat
+  k x = case x of {}
+annotated:
+- |-
+  module Test where
+  import GHC.Types (Type)
+  data Nat = Z | S Nat
+       │     │   └─ type: Nat → Nat
+       │     └─ type: Nat
+       └─ type: Type
+  data Vec (n :: Nat) where { Nil :: Vec 'Z; Cons :: Vec n -> Vec ('S n) }
+       └─ type: Nat → Type    │              └─ type: ∀ n n. (n ~ ('S n)) ⇒ Vec n → Vec n
+                              └─ type: ∀ n. (n ~ 'Z) ⇒ Vec n
+  f :: Vec ('S n) -> Vec n
+  f (Cons x) = x
+  │  │    └─ type: Vec n
+  │  └─ type: Vec n → Vec ('S n); type-args: 'S n, n; evidence: given 'S n ~ 'S n
+  └─ type: ∀ n. Vec ('S n) → Vec n
+  g :: Vec n -> Vec n -> Nat
+  g Nil Nil = Z
+  ││ │   └─ type: Vec n; type-args: n; evidence: given n ~ 'Z
+  ││ └─ type: Vec n; type-args: n; evidence: given n ~ 'Z
+  └─ type: ∀ n. Vec n → Vec n → Nat
+  └─ warning: incomplete patterns in an equation for g. No pattern matches these values of types Vec n, Vec n: (Cons _) _
+  class (a ~ Nat) => C a
+  └─ class methods:
+  data G a where { G1 :: C a => Nat -> G a; G2 :: G Type }
+       │           │                        └─ type: ∀ a. (a ~ Type) ⇒ G a
+       │           └─ type: ∀ a. (C a) ⇒ Nat → G a
+       └─ type: Type → Type
+  h :: G Type -> Nat
+  h (G1 Z) = Z
+  │  │  └─ type: Nat
+  │  └─ type: Nat → G Type; type-args: Type; evidence: given C Type
+  └─ type: G Type → Nat
+  h G2 = Z
+  │ └─ type: G Type; type-args: Type; evidence: given Type ~ Type
+  └─ type: G Type → Nat
+  data V
+       └─ type: Type
+  newtype N = N V
+          │   └─ type: V → N
+          └─ type: Type
+  k :: N -> Nat
+  k x = case x of {}
+  │ │   └─ type: Nat
+  │ └─ type: N
+  └─ type: N → Nat
+reason: a constructor that the type excludes gives no warning, and one that the type permits does
+status: pass

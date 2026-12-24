@@ -699,10 +699,10 @@
             "kind": "function",
             "location": {
               "end_column": 24,
-              "end_line": 4,
+              "end_line": 6,
               "file": "src/Other.hs",
               "start_column": 1,
-              "start_line": 4
+              "start_line": 6
             },
             "name": "identity",
             "namespace": "value",
@@ -1987,14 +1987,53 @@
           "kind": "function",
           "location": {
             "end_column": 24,
-            "end_line": 4,
+            "end_line": 6,
             "file": "src/Other.hs",
             "start_column": 1,
-            "start_line": 4
+            "start_line": 6
           },
           "name": "identity",
           "namespace": "value",
           "signature": "a -> b -> b",
+          "subordinates": [],
+          "warning": null
+        },
+        {
+          "arg_docs": {},
+          "class_constraint": null,
+          "doc": {
+            "document": {
+              "document": {
+                "string": "A pair of types.",
+                "tag": "DocString"
+              },
+              "tag": "DocParagraph"
+            },
+            "meta": {
+              "version": null
+            }
+          },
+          "fixity": {
+            "direction": "infixr",
+            "prec": 6
+          },
+          "identity": {
+            "module": "Other",
+            "name": ":*:",
+            "namespace": "type",
+            "package": "reexport-names-0.1.0.0"
+          },
+          "kind": "data",
+          "location": {
+            "end_column": 13,
+            "end_line": 10,
+            "file": "src/Other.hs",
+            "start_column": 1,
+            "start_line": 10
+          },
+          "name": ":*:",
+          "namespace": "type",
+          "signature": "a :*: b",
           "subordinates": [],
           "warning": null
         }
@@ -2011,10 +2050,22 @@
             }
           ],
           "tag": "decl_item"
+        },
+        {
+          "contents": [
+            ":*:",
+            "type",
+            {
+              "tag": "no_subordinates"
+            }
+          ],
+          "tag": "decl_item"
         }
       ],
       "exposed": false,
       "extensions": [
+        "ExplicitNamespaces",
+        "TypeOperators",
         "CUSKs",
         "DeepSubsumption",
         "DatatypeContexts",
@@ -2053,6 +2104,24 @@
           },
           "name": "identity",
           "tag": "term"
+        },
+        {
+          "entity": {
+            "global": {
+              "module": "Other",
+              "name": ":*:",
+              "namespace": "type",
+              "package": "reexport-names-0.1.0.0"
+            }
+          },
+          "name": ":*:",
+          "tag": "type"
+        },
+        {
+          "associativity": "infixr",
+          "name": ":*:",
+          "precedence": 6,
+          "tag": "type_fixity"
         }
       ],
       "name": "Other",
@@ -2084,14 +2153,56 @@
             "kind": "function",
             "location": {
               "end_column": 24,
-              "end_line": 4,
+              "end_line": 6,
               "file": "src/Other.hs",
               "start_column": 1,
-              "start_line": 4
+              "start_line": 6
             },
             "name": "identity",
             "namespace": "value",
             "signature": "a -> b -> b",
+            "subordinates": [],
+            "warning": null
+          },
+          "tag": "resolved_item"
+        },
+        {
+          "contents": {
+            "arg_docs": {},
+            "class_constraint": null,
+            "doc": {
+              "document": {
+                "document": {
+                  "string": "A pair of types.",
+                  "tag": "DocString"
+                },
+                "tag": "DocParagraph"
+              },
+              "meta": {
+                "version": null
+              }
+            },
+            "fixity": {
+              "direction": "infixr",
+              "prec": 6
+            },
+            "identity": {
+              "module": "Other",
+              "name": ":*:",
+              "namespace": "type",
+              "package": "reexport-names-0.1.0.0"
+            },
+            "kind": "data",
+            "location": {
+              "end_column": 13,
+              "end_line": 10,
+              "file": "src/Other.hs",
+              "start_column": 1,
+              "start_line": 10
+            },
+            "name": ":*:",
+            "namespace": "type",
+            "signature": "a :*: b",
             "subordinates": [],
             "warning": null
           },

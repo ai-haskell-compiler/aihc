@@ -43,7 +43,7 @@ The update keeps the state in field zero, and the inline evaluation check follow
 Blackhole queues and the queue list of each thread replace the blackhole table.
 The claim is a compare-and-swap, and the stores and loads of the access rules have their orders.
 The rules cover the thunk header and field zero, the pointer fields of references and boxed arrays, the card bytes, the full byte of an `MVar`, the value of a `TVar`, and the atomic primitives that compiled code does.
-The message protocol, the queue recovery, and `noDuplicate#` remain for step 3.
+The message protocol and `noDuplicate#` remain for step 3.
 The default count is one, and a count of zero promotes nursery survivors into gen2 directly.
 The runtime has no worker threads and does not enable `-N`.
 
@@ -67,7 +67,8 @@ Only the collector fuzz driver uses more than one capability.
 An immutable original stays as it is, and an unclaimed thunk becomes an indirection to its copy.
 A value that reaches a mutable object or a claimed thunk runs an escape collection.
 The escape collection is a local collection that moves the young graph of that value into gen2 first.
-It keeps the other survivors local, and it copies gen1 only when the graph reaches gen1.
+It keeps the other survivors local.
+It copies gen1 when the graph reaches gen1, or when a usual collection copies gen1.
 When the graph reaches a blackhole queue, the collection moves every young survivor into gen2, because the global queues of a thread must come before its young queues.
 `unsafeFreezeByteArray#` gives a byte array a frozen info table, and `unsafeThawByteArray#` gives back the mutable one.
 A promotion copies a frozen byte array, because no thread writes it. A mutable byte array still runs the collection.
@@ -82,6 +83,7 @@ When the promotion needs a collection, the store site spills its roots, collects
 A store safepoint ends a heap reservation, because the collection resets the nursery.
 A put into a global `MVar` promotes its value, and `tryPutMVar#`, `makeStableName#`, and the boxed-array copies give a sentinel that makes the caller collect at its store safepoint.
 A waiter or a blackhole queue of a global object is allocated in gen2, and a name record of a stable name is always global.
+A weak object with a local mutable key is local. Each other weak object is global with several capabilities, and `aihcWeakNew#` then also gives a sentinel. The escape collection then moves only the young graph of the key, the value, and the finalizers.
 Transactions are optimistic: a transaction logs its reads and its writes, and a read sees the newest write of the transaction.
 The commit checks that each read still holds, promotes each written value of a global variable, and then applies the writes.
 A commit whose reads no longer hold makes `atomically` run the transaction again, and so does an abort with such a read.
@@ -851,7 +853,7 @@ object and its local graph into gen2 before it stores.
 | Escape | Where it is today | What the end state does |
 | --- | --- | --- |
 | Store into an object outside the local heap | The write barrier cold path | Promote the stored value, then store |
-| Update of a thunk outside the local heap, or of a CAF | `aihc_update`, the inline update cold path | Promote the result, then update |
+| Update of a thunk outside the local heap, or of a CAF | `aihc_update_blackhole`, the inline update cold path | Promote the result, then update |
 | Attach of a blackhole queue to a thunk outside the local heap | The pause walk, the blackhole wait | Promote the queue, then attach |
 | `putMVar#`, `writeTVar#`, a commit, a wake | Runtime calls on shared records | Promote the value and the waiter records, as a store |
 | A blackhole message, an inbox message | The scheduler | Promote the records that the message names |
@@ -935,7 +937,15 @@ global objects.
 A maximum prevents this, but it has a cost. It moves objects that die soon
 into gen2, and gen2 keeps them until the end of the next cycle. With a
 maximum of 128 MiB, some programs needed more memory and had more escapes.
-Thus the default is no maximum: `AIHC_GEN1_MAXIMUM_BYTES` in
+
+The cost is largest when the live local data is larger than the maximum. The
+collection then moves the state of the running thread into gen2. Each later
+store into that state is an escape, so almost all new data becomes global.
+The `-O2` link of `aihc` has up to 7.7 GB of data in gen1. With a maximum of
+2 GiB, gen2 grew to 18.1 GB. With a maximum of 64 GiB, it grew to 7.7 GB.
+Thus set a maximum only above the largest live local data of the program.
+
+The default is no maximum: `AIHC_GEN1_MAXIMUM_BYTES` in
 `aihc_runtime.h`. Only the collector fuzz driver sets one.
 
 A local collection of a gen1 at its maximum records each live object that
@@ -1445,7 +1455,8 @@ info table, which keep their follow path.
 Every reader and every updater handles the state Claiming in one way: it
 loads the header again until the bits change. The state lasts two stores
 of the claiming thread, the owner store and the header store, so the wait
-is short. No reader dereferences field zero in the state Claiming, so no
+is short. An update of a shared thunk takes the same state for its two
+stores. No reader dereferences field zero in the state Claiming, so no
 reader sees the unused word. The slow path of the inline check,
 `aihc_lir_eval`, does this wait. The claim itself never waits for a reader.
 The object lock does not exclude the state: the entry of an AP_STACK thunk
@@ -1457,8 +1468,9 @@ lock, so these claims do not cause a wait.
 The deletion barrier of an update is the one exception. It holds no lock,
 and it does not wait. It loads the header one time with acquire order. In
 the state Claiming, it shades the thunk as in the state Thunk: the free
-variables and the table, but not field zero. The claim deletes no pointer,
-and the owner is a thread that runs, which is a root.
+variables and the table, but not field zero. A claim deletes no pointer,
+and the owner is a thread that runs, which is a root. An update runs its
+own deletion barrier before it takes the state.
 
 ### States
 
@@ -1496,9 +1508,9 @@ The transitions are:
     the thunk info to the thunk info with bits zero and one. On success it
     stores the current thread into field zero with release order. Then it
     stores the header with bit zero alone with release order. Both
-    stores are release stores: a reader can see the owner under a header
-    that an update stored, so the owner store must publish the thread
-    record itself. On failure it loads the header again and takes the case
+    stores are release stores: a reader can see the owner under the header
+    of an older claim that `noDuplicate#` gave back, so the owner store
+    must publish the thread record itself. On failure it loads the header again and takes the case
     that it finds.
   - Claiming: another thread is between its swap and its header store. The
     walk loads the header again until it changes.
@@ -1529,36 +1541,41 @@ The transitions are:
   appended to the queue by the same capability.
 - **Update.** The updater loads the header. In the state Claiming, it
   loads the header again until the state changes. In the state Thunk, it
-  stores the value into field zero and then the header with bit zero, both
-  with release order. In the states Claimed and Evaluated, it loads field
-  zero and stores the value with a release store. A queue of the updater
-  is woken. A thread record or a queue of another thread means a
-  duplicate: the value stands, and the owner recovers its queue as below.
+  takes the state Claiming with the compare-and-swap of a claim. Then it
+  stores the value into field zero and the header with bit zero, both with
+  release order. When the swap fails, it loads the header again and takes
+  the case that it finds. In the states Claimed and Evaluated, it takes the
+  object lock, loads field zero, and stores the value with a release store.
+  A queue in field zero is unlinked from its owner, and its waiters wake
+  with the value. This is also the case for a queue of another thread, for
+  which the updater is a duplicate: the value stands.
 
-  An update in the state Thunk can interleave with a claim of a duplicate.
-  The claim cannot exclude the update, because the update loaded the
-  header before the swap. Every interleaving ends in a valid state:
+  The value must not go into field zero before the swap. Between the load of
+  the header and the swap, a duplicate can claim the thunk, and a waiter can
+  attach a queue. A store of the value then replaces the queue, and the
+  waiters never wake. The swap gives each interleaving with a claim one of
+  two orders:
 
   | Order | Final state | Reason |
   | --- | --- | --- |
-  | Update stores the value and the header, then the swap | Evaluated | The swap fails. The duplicate loads the header again and finds the value. |
-  | Update stores the value, the swap, the owner store, the header stores in any order | Claimed by the duplicate | The owner store replaced the value. The duplicate evaluates again, and its update writes an equal value. |
-  | The swap, the owner store, update stores the value, the header stores in any order | Evaluated | The value replaced the owner. The duplicate finds the value at its update. |
-  | The swap, update stores the value and the header, the owner store, the header store | Claimed by the duplicate | The header store of the update ends the state Claiming early. Field zero holds the value at that instant, so a reader takes it as evaluated, which is correct. A reader that loads field zero after the owner store sees the owner under the header of the update. The owner store is a release store, so the dependent load of the reader publishes the thread record. |
+  | The swap of the update, then the swap of the claim | Evaluated | The swap of the claim fails. The duplicate finds the state Claiming or Evaluated. |
+  | The swap of the claim, then the swap of the update | Evaluated | The swap of the update fails. The updater waits for the end of the claim, takes the lock, and wakes the queue when there is one. |
 
   The release order of the update puts the value into field zero before
   its header store, so a reader never finds the unused word under bits
   `01`. The claim puts the owner into field zero before its header store
   for the same reason.
-- **Recovery.** Each thread keeps the list of the queues it owns. At each
-  pause, at each update, and at each abandon, the thread walks the list.
-  A queue whose thunk is evaluated is unlinked. A queue that field zero of
-  its thunk no longer names is unlinked too. The waiters of an unlinked
-  queue are woken with the value of the thunk. Thus a queue that an update
-  of a duplicate displaced wakes at the next pause of its owner at the
-  latest. The owner pauses at least at its own update of the thunk. The
-  waiters of a displaced queue wait for
-  the owner, not for the duplicate, as in GHC.
+
+  The update of an unclaimed thunk in the nursery of the updater has no
+  swap. Only the threads of its capability can read or claim the thunk.
+  The direct update `aihc_update` does not follow this protocol. Only a
+  program in the GRIN text format uses it. Compiled Haskell code updates a
+  thunk through an update frame.
+- **No recovery walk.** Each thread keeps the list of the queues it owns,
+  and only an update takes a queue from its thunk. A store into field zero
+  of a shared thunk occurs in the state Claiming, where no queue exists, or
+  under the object lock. An update under the lock loads the queue before the
+  store. Thus no store can displace a queue, and no walk must find one.
 - **Blocking.** A thread that finds a thread record or a queue in field
   zero reads the owner. When the owner is the thread itself, the runtime
   reports a loop. Otherwise the thread sends a blackhole message to the
@@ -1651,8 +1668,8 @@ interleavings, with real OS workers and with a model of the states above:
   other must become a waiter.
 - A reader that loads the header before an update and field zero after it.
   The reader must take the value.
-- An update of a duplicate that displaces a queue. The waiters must wake
-  at the next pause of the owner.
+- An update of a duplicate that finds a queue of another thread. The
+  waiters must wake with the value.
 - A message that arrives after the update, after an abandon, and after the
   owner moved to another capability.
 - A waiter whose owner abandons the evaluation, with a synchronous and
@@ -1691,7 +1708,7 @@ interleavings, with real OS workers and with a model of the states above:
   reservation of zero words before it must collect first.
 - `putMVar#` with more blocked readers than the remaining budget. The
   wake must collect outside the lock and wake every reader.
-- A reader that sees the owner of a claim under the header of an update.
+- A reader that sees the owner of a claim under the header of an older claim.
   The thread record must be complete.
 - The `noDuplicate#` sequences of the next section.
 
@@ -1965,10 +1982,10 @@ emits an acquire load, because LLVM gives no guarantee for a dependency.
 | Location | Writer | Reader | Order |
 | --- | --- | --- | --- |
 | Object header, claim | The pause of the claiming thread | Every reader, every other pause | `cas acq_rel` to the claiming state, then `store.atomic release` to the claimed state. Readers use `load.dependent`. |
-| Object header, update and abandon | The updater, the thread that abandons | Every reader | `store.atomic release`, `load.dependent`. The update of an unclaimed thunk in the nursery of the updater uses plain stores for the header and field zero: only the threads of its capability can read the thunk, and an escape promotes it first. |
+| Object header, update and abandon | The updater, the thread that abandons | Every reader | `cas acq_rel` to the claiming state for an unclaimed thunk, then `store.atomic release`. Readers use `load.dependent`. The update of an unclaimed thunk in the nursery of the updater uses plain stores for the header and field zero: only the threads of its capability can read the thunk, and an escape promotes it first. |
 | Object header, forwarding | A collection worker | A collection worker | `cas acq_rel`, `load.atomic acquire` |
-| Field zero of a thunk, owner | The claiming thread, between its swap and its header store | Every reader that saw bits `01` | `store.atomic release`, then the release store of the header. Readers use `fence acquire` after the header load, then `load.dependent` of field zero and of the kind of the record. The owner store is a release store, because a reader can see the owner under the header store of an update, which publishes nothing of the claiming thread. GHC uses a release store here too. |
-| Field zero of a thunk, queue and value | The capability of the owner, the updater | Every reader that saw bit zero, the recovery walk | `store.atomic release`, then `fence acquire` after the header load and `load.dependent` |
+| Field zero of a thunk, owner | The claiming thread, between its swap and its header store | Every reader that saw bits `01` | `store.atomic release`, then the release store of the header. Readers use `fence acquire` after the header load, then `load.dependent` of field zero and of the kind of the record. The owner store is a release store, because a reader can see the owner under the header store of an older claim that `noDuplicate#` gave back, which publishes nothing of the new owner. GHC uses a release store here too. |
+| Field zero of a thunk, queue and value | The capability of the owner, the updater | Every reader that saw bit zero | `store.atomic release`, then `fence acquire` after the header load and `load.dependent` |
 | Capability field of a thread record | The capability of the thread | A blocking thread that routes a message | `store.atomic release`, `load.atomic acquire`. A stale value is forwarded by the handler. |
 | Fields of a new object | The allocating thread | Nobody until publication | Plain |
 | Fields of an immutable object after publication | Nobody | Every reader | Plain, after a `load.dependent` or an acquire load of the pointer |
@@ -2256,7 +2273,7 @@ capability.
 | Thunk header | Two words. | Two words. |
 | Blackholing | Lazy by default, claims at `threadPaused` with a compare-and-swap, owner in the thunk. | Lazy, claims at a pause with a compare-and-swap, owner in the thunk. |
 | Evaluated thunk | `BLACKHOLE` info with the value as indirectee. | Thunk info with bit zero and the value in field zero. |
-| Blackhole waiting | A message to the capability of the owner, `BLOCKING_QUEUE` as indirectee, `tso->bq` for recovery. | A message to the capability of the owner, a blackhole queue in field zero, the queue list of the owner for recovery. |
+| Blackhole waiting | A message to the capability of the owner, `BLOCKING_QUEUE` as indirectee, `tso->bq` for recovery. | A message to the capability of the owner, a blackhole queue in field zero, the queue list of the owner. An update cannot displace a queue, so there is no recovery. |
 | Update frame and indirection | `evacuate_BLACKHOLE` keeps the thunk. | The thunk field of an update frame is not shortened. |
 | `noDuplicate#` | Claims each update frame at `threadPaused`. | Claims each update frame at the pause walk. The same guarantee. |
 | Abandoned evaluation | `AP_STACK` object. | `AP_STACK` object for a claimed thunk. A thunk that no thread claimed is put back. |
@@ -2316,7 +2333,7 @@ end state removes.
    wake-up descriptors, and the ticker. Add the locks of the shared
    allocators. The RTS refuses `-N` above one.
 5. **Synchronisation primitives.** Add the `MVar` lock. Add the blackhole
-   message protocol, the queue recovery, `noDuplicate#`, and the base
+   message protocol, `noDuplicate#`, and the base
    library change. Add the optimistic STM with the commit lock and the
    validation rules. Add the real atomic primitives. Add the race tests and
    the STM tests. Every shared runtime record follows the escape table.

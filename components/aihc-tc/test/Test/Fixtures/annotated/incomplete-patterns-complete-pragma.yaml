@@ -1,0 +1,74 @@
+extensions: [PatternSynonyms]
+warnings: [incomplete-patterns]
+modules:
+- |-
+  module A where
+  import GHC.Types (Bool (..))
+  pattern P, Q :: Bool
+  pattern P = True
+  pattern Q = False
+  {-# COMPLETE P, Q #-}
+  data S = S Bool Bool
+  pattern T :: Bool -> S
+  pattern T x <- S x _
+  {-# COMPLETE T #-}
+- |-
+  module B where
+  import A
+  import GHC.Types (Bool (..))
+  f, g :: Bool -> Bool
+  f P = Q
+  f Q = P
+  g P = Q
+  h :: S -> Bool
+  h (S True True) = True
+  h (T x) = x
+annotated:
+- |-
+  module A where
+  import GHC.Types (Bool (..))
+  pattern P, Q :: Bool
+  pattern P = True
+  │           └─ type: GHC.Types.Bool
+  └─ type: GHC.Types.Bool
+  pattern Q = False
+  │           └─ type: GHC.Types.Bool
+  └─ type: GHC.Types.Bool
+  {-# COMPLETE P, Q #-}
+  data S = S Bool Bool
+       │   └─ type: GHC.Types.Bool → GHC.Types.Bool → S
+       └─ type: Type
+  pattern T :: Bool -> S
+  pattern T x <- S x _
+  │              │ │ └─ type: GHC.Types.Bool
+  │              │ └─ type: GHC.Types.Bool
+  │              └─ type: S
+  └─ type: GHC.Types.Bool → S
+  {-# COMPLETE T #-}
+- |-
+  module B where
+  import A
+  import GHC.Types (Bool (..))
+  f, g :: Bool -> Bool
+  f P = Q
+  │ └─ type: GHC.Types.Bool
+  └─ type: GHC.Types.Bool → GHC.Types.Bool
+  f Q = P
+  │ └─ type: GHC.Types.Bool
+  └─ type: GHC.Types.Bool → GHC.Types.Bool
+  g P = Q
+  ││ └─ type: GHC.Types.Bool
+  └─ warning: incomplete patterns in an equation for g. No pattern matches these values of type Bool: Q
+  └─ type: GHC.Types.Bool → GHC.Types.Bool
+  h :: S -> Bool
+  h (S True True) = True
+  │  │ │    └─ type: GHC.Types.Bool
+  │  │ └─ type: GHC.Types.Bool
+  │  └─ type: A.S
+  └─ type: A.S → GHC.Types.Bool
+  h (T x) = x
+  │  │ └─ type: GHC.Types.Bool
+  │  └─ type: GHC.Types.Bool → A.S
+  └─ type: A.S → GHC.Types.Bool
+reason: a COMPLETE pragma of an imported module makes a match on its pattern synonyms complete
+status: pass
