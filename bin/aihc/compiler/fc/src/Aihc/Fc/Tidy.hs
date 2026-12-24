@@ -280,7 +280,7 @@ tidyExpr env expr =
       let !(binder', caseEnv) = case binder of
             Nothing -> (Same, env)
             Just named
-              | all (\alternative -> binderName named `elem` map binderName (altBinders alternative) || not (exprMentionsFree (binderName named) (altRhs alternative))) alternatives -> (Changed Nothing, env)
+              | all (\alternative -> any ((== binderName named) . binderName) (altBinders alternative) || not (exprMentionsFree (binderName named) (altRhs alternative))) alternatives -> (Changed Nothing, env)
               | otherwise -> let (named', inner) = tidyBinder env named in (rebuild1 Just named named', inner)
           -- The binders of the case print after its scrutinee, as the binders
           -- of a let print after their right-hand side. Thus the scrutinee

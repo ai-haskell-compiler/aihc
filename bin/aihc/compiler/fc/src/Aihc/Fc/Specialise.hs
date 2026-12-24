@@ -127,8 +127,8 @@ specialiseProgram program =
     onDecl decl =
       case decl of
         DeclVal declaration -> do
-          body <- specialiseExpr Set.empty (valBody declaration)
-          pure (DeclVal declaration {valBody = body})
+          !body <- specialiseExpr Set.empty (valBody declaration)
+          pure $! if sameObject (valBody declaration) body then decl else DeclVal declaration {valBody = body}
         _ -> pure decl
 
 -- | Specialize closed dictionary calls to top-level functions. Keep the
@@ -667,59 +667,108 @@ rebuildCall :: Expr -> [Arg] -> Expr
 rebuildCall = List.foldl' (\function argument -> either (ExTyApp function) (ExApp function) argument)
 
 -- | Walk an expression with the local names in scope at each point, and
--- specialise each recursive group after its parts.
+-- specialise each recursive group after its parts. An expression without a
+-- new copy stays the same object, because most expressions get no copy.
 specialiseExpr :: Set Name -> Expr -> SpecM Expr
 specialiseExpr scope expr =
   case expr of
     ExVar {} -> pure expr
     ExLit {} -> pure expr
     ExCoercion {} -> pure expr
-    ExApp function argument -> ExApp <$> specialiseExpr scope function <*> specialiseExpr scope argument
-    ExTyApp function ty -> (`ExTyApp` ty) <$> specialiseExpr scope function
-    ExLam binder body -> ExLam binder <$> specialiseExpr (bind binder scope) body
-    ExTyLam binder body -> ExTyLam binder <$> specialiseExpr (bind binder scope) body
+    ExApp function argument -> do
+      !function' <- specialiseExpr scope function
+      !argument' <- specialiseExpr scope argument
+      pure $! if sameObject function function' && sameObject argument argument' then expr else ExApp function' argument'
+    ExTyApp function ty -> do
+      !function' <- specialiseExpr scope function
+      pure $! if sameObject function function' then expr else ExTyApp function' ty
+    ExLam binder body -> do
+      !body' <- specialiseExpr (bind binder scope) body
+      pure $! if sameObject body body' then expr else ExLam binder body'
+    ExTyLam binder body -> do
+      !body' <- specialiseExpr (bind binder scope) body
+      pure $! if sameObject body body' then expr else ExTyLam binder body'
     ExLet (Bind binder rhs) body -> do
-      rhs' <- specialiseExpr scope rhs
-      body' <- specialiseExpr (bind binder scope) body
-      specialiseBinding False scope (Bind binder rhs') body'
+      !rhs' <- specialiseExpr scope rhs
+      !body' <- specialiseExpr (bind binder scope) body
+      let one = Bind binder rhs'
+      copied <- specialiseBinding False scope one body'
+      pure $! case copied of
+        Just new -> new
+        Nothing
+          | sameObject rhs rhs' && sameObject body body' -> expr
+          | otherwise -> ExLet one body'
     ExRec binds body -> do
       let inner = List.foldl' (flip (bind . bindBinder)) scope binds
-      binds' <- mapM (\(Bind binder rhs) -> Bind binder <$> specialiseExpr inner rhs) binds
-      body' <- specialiseExpr inner body
-      case binds' of
+      !binds' <- mapSame (onRhs inner) binds
+      !body' <- specialiseExpr inner body
+      copied <- case binds' of
         [one] -> specialiseBinding True scope one body'
-        _ -> pure (ExRec binds' body')
-    ExCase scrutinee binder alternatives -> do
-      scrutinee' <- specialiseExpr scope scrutinee
+        _ -> pure Nothing
+      pure $! case copied of
+        Just new -> new
+        Nothing
+          | sameObject binds binds' && sameObject body body' -> expr
+          | otherwise -> ExRec binds' body'
+    ExCase scrutinee binder alternatives@(first NE.:| rest) -> do
+      !scrutinee' <- specialiseExpr scope scrutinee
       let withBinder = foldl' (flip bind) scope binder
-          onAlt alternative = do
-            let altScope = List.foldl' (flip bind) withBinder (altTypeBinders alternative <> altBinders alternative)
-            rhs <- specialiseExpr altScope (altRhs alternative)
-            pure alternative {altRhs = rhs}
-      ExCase scrutinee' binder <$> mapM onAlt alternatives
-    ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> specialiseExpr scope scrutinee
-    ExCast body coercion -> (`ExCast` coercion) <$> specialiseExpr scope body
-    ExForeignCall call types arguments -> ExForeignCall call types <$> mapM (specialiseExpr scope) arguments
+      !first' <- onAlt withBinder first
+      !rest' <- mapSame (onAlt withBinder) rest
+      let sameAlternatives = sameObject first first' && sameObject rest rest'
+      pure $!
+        if sameAlternatives && sameObject scrutinee scrutinee'
+          then expr
+          else ExCase scrutinee' binder (if sameAlternatives then alternatives else first' NE.:| rest')
+    ExAbsurd scrutinee resultType -> do
+      !scrutinee' <- specialiseExpr scope scrutinee
+      pure $! if sameObject scrutinee scrutinee' then expr else ExAbsurd scrutinee' resultType
+    ExCast body coercion -> do
+      !body' <- specialiseExpr scope body
+      pure $! if sameObject body body' then expr else ExCast body' coercion
+    ExForeignCall call types arguments -> do
+      !arguments' <- mapSame (specialiseExpr scope) arguments
+      pure $! if sameObject arguments arguments' then expr else ExForeignCall call types arguments'
   where
     bind binder = Set.insert (binderName binder)
+    onRhs inner one = do
+      !rhs' <- specialiseExpr inner (bindRhs one)
+      pure $! if sameObject (bindRhs one) rhs' then one else one {bindRhs = rhs'}
+    onAlt withBinder alternative = do
+      let altScope = List.foldl' (flip bind) withBinder (altTypeBinders alternative <> altBinders alternative)
+      !rhs' <- specialiseExpr altScope (altRhs alternative)
+      pure $! if sameObject (altRhs alternative) rhs' then alternative else alternative {altRhs = rhs'}
+
+-- | Change the elements of a list. A list with no new element stays the
+-- same object.
+mapSame :: (a -> SpecM a) -> [a] -> SpecM [a]
+mapSame action = go
+  where
+    go list =
+      case list of
+        [] -> pure list
+        x : rest -> do
+          !x' <- action x
+          !rest' <- go rest
+          pure $! if sameObject x x' && sameObject rest rest' then list else x' : rest'
 
 -- | Specialise one binding that is alone in its group, when its calls
 -- permit it. The flag tells whether the group is recursive. A local
 -- function without recursion gets copies too: the type checker generalizes
 -- it in the same way, and a copy that is too large to inline at each call
 -- otherwise keeps a dictionary parameter. The scope is the one at the
--- group, without the binding.
-specialiseBinding :: Bool -> Set Name -> Bind -> Expr -> SpecM Expr
-specialiseBinding isRecursive scope binding@(Bind binder rhs) body =
+-- group, without the binding. 'Nothing' when the binding gets no copy.
+specialiseBinding :: Bool -> Set Name -> Bind -> Expr -> SpecM (Maybe Expr)
+specialiseBinding isRecursive scope (Bind binder rhs) body =
   case plan of
-    Nothing -> pure (group binding body)
+    Nothing -> pure Nothing
     Just (prefix, inner, calls, keys) -> do
       copies <- mapM (makeCopy prefix inner) keys
       let names = Map.fromList [(key, binderName (bindBinder copy)) | (key, _, copy) <- copies]
           body' = rewriteCalls name (prefixLength prefix) (names Map.!) body
           wrap (_, lets, copy) rest = foldr ExLet (group copy rest) lets
       state (\(supply, report) -> ((), (supply, report <> SpecialiseReport 1 (length copies) (length calls))))
-      pure (foldr wrap body' copies)
+      pure (Just (foldr wrap body' copies))
   where
     group one rest = if isRecursive then ExRec [one] rest else ExLet one rest
     name = binderName binder
