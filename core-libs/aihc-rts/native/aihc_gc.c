@@ -8850,6 +8850,10 @@ static AihcSlot aihc_verify_slot(AihcSlot slot, void *context) {
      closure is a record of the runtime, and only the runtime names it. */
   if (value != NULL) {
     const AihcInfo *info = aihc_value_info_table(value);
+    if (info->object_kind == AIHC_OBJECT_CLOSURE &&
+        info->frame_kind == AIHC_FRAME_NONE && info->remaining_arity == 0) {
+      aihc_verify_fail("verifier: a function closure wants no argument", value);
+    }
     unsigned expected = info->srt == &aihc_replay_srt ? 0 : aihc_info_tag(info);
     if (aihc_tag_of(slot) != expected) {
       fprintf(stderr, "aihc verifier: tag %u, expected tag %u, kind %d\n",
