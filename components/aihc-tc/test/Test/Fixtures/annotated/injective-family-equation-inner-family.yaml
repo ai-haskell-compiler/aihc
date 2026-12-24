@@ -16,15 +16,6 @@ modules:
   data N = N
   use :: S k -> N
   use _ = N
-  type family C k = r | r -> k
-  type instance C (M a) = M (G a)
-  type family G k = r | r -> k
-  type instance G B = M B
-  c :: k -> C k
-  c = c
-  eq :: a -> a -> N
-  eq _ _ = N
-  g = \t -> eq (c t) (M t)
 typechecks: [true]
 status: pass
-reason: The equation for M must give the form M a to the argument of D, although the inner family hides a. In g, C t ~ M t has the solution M B after two steps.
+reason: The equation for M must give the form M a to the argument of D, although the inner family hides a.

@@ -161,6 +161,8 @@ module Aihc.Tc.Monad
     getUndecidableInstances,
     useFunDepFuel,
     useInjectivityFuel,
+    injectivityFuel,
+    injectivityFuelUsed,
     resetFunDepFuel,
     lookupSolvedDict,
     lookupRecursiveGroup,
@@ -1245,38 +1247,35 @@ useFunDepFuel = do
 -- | The injectivity improvements with fresh variables that one chain can
 -- make. With @type instance D (M a) = M (D a)@, the wanted @D t0 ~ M t0@
 -- gives @t0 := M t1@ and then the wanted @D t1 ~ M t1@. This does not end.
--- GHC stops it with its reduction depth limit, which is 200 too. Here, the
--- improvement stops when the fuel of the chain is used, and the wanted
+-- When the fuel of the chain is used, the improvement stops, and the wanted
 -- stays unsolved with a diagnostic.
 --
 -- The chain of @t0@ has each variable that comes from @t0@. The limit is
 -- not for the declaration, because a large declaration can have many
--- chains that end.
+-- chains that end. The limit is not for the depth, because one step can
+-- make two variables, as in @D t0 ~ P t0 t0@.
+--
+-- The types in such a chain can become very large. For a step that makes
+-- three variables, a fuel of 30 needs approximately 20 seconds.
 injectivityFuel :: Int
-injectivityFuel = 200
-
--- | The fuel of a chain while the type opposite the family application
--- contains the argument of the application, as in @D t0 ~ M t0@. If it does
--- not, each step uses a part of that type, and a long chain can end. If it
--- does, only a few steps can lead to an end: @D (M a) = M (G a)@ and @G B =
--- M B@ need two for @D t0 ~ M t0@. The type can also become two times larger at
--- each step, as in @D t0 ~ P t0 t0@. Thus this fuel is small.
-cyclicInjectivityFuel :: Int
-cyclicInjectivityFuel = 10
+injectivityFuel = 15
 
 -- | Use one unit of the fuel of an injectivity improvement that gives a new
 -- form to an argument with the given meta variables. The other meta
 -- variables are those of the type opposite the family application. The
 -- action makes the fresh variables. The result is 'Nothing' if no fuel was
 -- left.
+--
+-- If the opposite type has no meta variable, the improvement uses no fuel.
+-- Each step then goes to a smaller part of that type, thus the steps end.
 useInjectivityFuel :: [Unique] -> [Unique] -> TcM (a, [Unique]) -> TcM (Maybe a)
-useInjectivityFuel argumentMetas targetMetas makeFresh = do
+useInjectivityFuel _ [] makeFresh = Just . fst <$> makeFresh
+useInjectivityFuel argumentMetas _ makeFresh = do
   origins <- getsTables tcsInjectivityOrigins
   uses <- getsTables tcsInjectivityUses
   let chains = [IntMap.findWithDefault key key origins | Unique key <- argumentMetas]
       used = maximum (0 : [IntMap.findWithDefault 0 chain uses | chain <- chains])
-      fuel = if any (`elem` targetMetas) argumentMetas then cyclicInjectivityFuel else injectivityFuel
-  if used >= fuel
+  if used >= injectivityFuel
     then pure Nothing
     else do
       (result, fresh) <- makeFresh
@@ -1291,6 +1290,14 @@ useInjectivityFuel argumentMetas targetMetas makeFresh = do
               }
         [] -> pure ()
       pure (Just result)
+
+-- | Whether one of the meta variables is in a chain that has no fuel.
+injectivityFuelUsed :: [Unique] -> TcM Bool
+injectivityFuelUsed metas = do
+  origins <- getsTables tcsInjectivityOrigins
+  uses <- getsTables tcsInjectivityUses
+  let chainUses key = IntMap.findWithDefault 0 (IntMap.findWithDefault key key origins) uses
+  pure (any (\(Unique key) -> chainUses key >= injectivityFuel) metas)
 
 -- | Record that the reduction of a wanted reached the depth limit of the
 -- dictionary solver.
