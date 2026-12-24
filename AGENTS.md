@@ -118,7 +118,11 @@ Then, open a PR to merge the branch into `main`.
 
 - Each new test must fail without the other changes in the PR.
   Run the test on `main` or with the fix reverted.
-  If the test passes before and after, delete it.
+  If the test passes before and after, delete it, unless it protects new code.
+- A PR can add a test that protects its new code, even if the test passes on `main`.
+  The test must fail when you remove only the protection from the new code.
+  An example is a limit that stops an endless loop in the new code.
+  Show the failure and give the reason for the test in the PR.
 - Before you add a test, name the defect it finds.
   No existing test must find that defect.
   If you cannot name one, do not add the test.

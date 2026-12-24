@@ -575,10 +575,6 @@ data Helper
   = HelperEval
   | -- | Evaluation without an update frame, for a single-entry thunk.
     HelperEvalSingleEntry
-  | -- | The evaluation of a value that is not in weak head normal form,
-    -- with a frame that the caller pushed last as the continuation. A value
-    -- behind an indirection goes directly to the code of the frame.
-    HelperEvalPushed
   | HelperResume
   | HelperExit
   | HelperCStringLength
@@ -621,7 +617,6 @@ helperSymbol helper =
   Symbol $ case helper of
     HelperEval -> "aihc_lir_eval"
     HelperEvalSingleEntry -> "aihc_lir_eval_single_entry"
-    HelperEvalPushed -> "aihc_lir_eval_pushed"
     HelperResume -> "aihc_lir_resume"
     HelperExit -> "aihc_lir_exit"
     HelperCStringLength -> "aihc_lir_cstring_length"
@@ -1369,7 +1364,6 @@ helperSignature :: Helper -> Signature
 helperSignature helper = case helper of
   HelperEval -> running [Ptr, Ptr]
   HelperEvalSingleEntry -> running [Ptr, Ptr]
-  HelperEvalPushed -> running [Ptr, Ptr]
   HelperResume -> signature [Ptr, Ptr] []
   HelperContinue shape -> running (Ptr : shape)
   HelperApply groups -> running (Ptr : Ptr : map fst (concat groups))
@@ -6764,7 +6758,7 @@ generateHelper env helper =
       forM_ (zip [0 :: Int ..] fields) $ \(index, (field, ty)) ->
         storeSlot StackRegion ty (if index == 0 then parent else OperandVar field) frame (toInteger (8 * (index + 1)))
       eval <- requireHelper $ case update of
-        EvalUpdate -> HelperEvalPushed
+        EvalUpdate -> HelperEval
         EvalSingleEntry -> HelperEvalSingleEntry
       terminate (TailCall eval (contextOperands pushed <> [OperandVar value, frame]))
       finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, Ptr)] <> fields) [] AihcConvention

@@ -155,6 +155,15 @@ static const AihcResume *aihc_select_or_raise(AihcCapability *capability,
                                               AihcThread *thread);
 static void aihc_workers_start(AihcCapability *capability);
 
+/* aihc_lir_eval reads the needs_eval byte of a thunk table through a header
+   with bit zero. The load gives the object kind, which must then select the
+   case that follows field zero. */
+_Static_assert(offsetof(AihcInfo, object_kind) ==
+                   offsetof(AihcInfo, needs_eval) + 1,
+               "object-kind position for a header with bit zero");
+_Static_assert((int)AIHC_OBJECT_THUNK == (int)AIHC_NEEDS_EVAL_FOLLOW,
+               "object kind of a thunk with bit zero");
+
 /* aihc_helpers.lir defines the indirection table, because the update of a
    thunk without waiters writes it there. */
 extern const AihcInfo aihc_indirection_info;
@@ -164,13 +173,17 @@ static const AihcInfo aihc_io_request_info = {
 };
 static const AihcInfo aihc_thread_info = {
     .frame_kind = AIHC_FRAME_NONE,
+    .needs_eval = AIHC_NEEDS_EVAL_OWNER,
     .object_kind = AIHC_OBJECT_THREAD,
+    .constructor_index = AIHC_INFO_NOT_VALUE_INDEX,
 };
 static const AihcInfo aihc_blackhole_waiter_info = {
     .object_kind = AIHC_OBJECT_BLACKHOLE_WAITER,
 };
 static const AihcInfo aihc_blackhole_queue_info = {
+    .needs_eval = AIHC_NEEDS_EVAL_OWNER,
     .object_kind = AIHC_OBJECT_BLACKHOLE_QUEUE,
+    .constructor_index = AIHC_INFO_NOT_VALUE_INDEX,
 };
 static const AihcInfo aihc_mvar_info = {
     .object_kind = AIHC_OBJECT_MVAR,
