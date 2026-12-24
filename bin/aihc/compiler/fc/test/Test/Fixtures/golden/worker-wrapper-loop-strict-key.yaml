@@ -1,0 +1,103 @@
+---
+extensions:
+- BangPatterns
+- MagicHash
+modules:
+- |
+  module Test (member) where
+
+  import GHC.Prim ((<#), (==#))
+  import GHC.Types (Bool (..), Int (..))
+
+  data Tree = Tip | Bin !Int !Tree !Tree
+
+  member :: Int -> Tree -> Bool
+  member key tree = go key tree
+    where
+      go !_ Tip = False
+      go k (Bin value left right) = case k of
+        I# k' -> case value of
+          I# value' -> case k' ==# value' of
+            1# -> True
+            _ -> case k' <# value' of
+              1# -> go k left
+              _ -> go k right
+passes:
+- simplify
+- worker-wrapper
+- simplify: 1
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    <# = 2.v<# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    ==# = 2.v==# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cFalse :: tBool;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTrue :: tBool
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tTree :: sType {
+    1.cTip :: tTree;
+    strict [1, 2] 1.cBin :: FUN @cIntRep @sLiftedRep tInt# (tTree → tTree → tTree)
+  }
+
+  val 1.v$WBin inline :: tInt → tTree → tTree → tTree
+    = λ(_strict_field : tInt) (_strict_field{1} : tTree) (_strict_field{2} : tTree).
+      let! cI# (_strict_field{3} : tInt#) = _strict_field;
+      v$w$WBin _strict_field{3} _strict_field{1} _strict_field{2}
+
+  val 1.v$w$WBin :: FUN @cIntRep @sLiftedRep tInt# (tTree → tTree → tTree)
+    = λ(_strict_field : tInt#) (_strict_field{1} : tTree) (_strict_field{2} : tTree).
+      let! _ = _strict_field{1};
+      let! _ = _strict_field{2};
+      cBin _strict_field _strict_field{1} _strict_field{2}
+
+  pub val 1.vmember inline :: tInt → tTree → tBool
+    = λ(x : tInt) (y : tTree).
+      let! cI# (x{1} : tInt#) = x;
+      v$wmember x{1} y
+
+  val 1.v$wmember :: FUN @cIntRep @sLiftedRep tInt# (tTree → tBool)
+    = λ(x : tInt#) (y : tTree).
+      rec {
+        $wgo : FUN @cIntRep @sLiftedRep tInt# (tTree → tBool) =
+          λ(x{1} : tInt#) (y{1} : tTree).
+            case y{1} of {
+              cTip →
+                cFalse;
+              cBin (value : tInt#) (left : tTree) (right : tTree) →
+                case prim ==# x{1} value of {
+                  1#cIntRep →
+                    cTrue;
+                  _ →
+                    case prim <# x{1} value of {
+                      1#cIntRep →
+                        $wgo x{1} left;
+                      _ →
+                        $wgo x{1} right
+                    }
+                }
+            }
+      } in
+      $wgo x y
+status: pass
+reason: The loop is strict in its key, also on the path that does not use the key. The simplifier keeps the evaluation in the loop, so the split gives the loop an unboxed key.
