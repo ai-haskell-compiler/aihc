@@ -26,12 +26,14 @@ import Aihc.Play.Session
 import Aihc.Prim.Wiring (builtinFunctionModules)
 import Aihc.Resolve
   ( ModuleKey (..),
+    ModuleSource,
     ModuleUnit (..),
     Package (..),
     PackageId (..),
     lookupModuleExport,
     moduleExportKeys,
     moduleTopLevelName,
+    noModuleSource,
     prepareUnit,
     preparedBuiltins,
     preparedOwnExports,
