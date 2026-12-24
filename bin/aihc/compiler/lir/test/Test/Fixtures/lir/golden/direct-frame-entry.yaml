@@ -13,7 +13,7 @@ program: |
   $also -> BoxedRep Lifted =
     call @(BoxedRep Lifted) $other
 expected: |
-  extern func @aihc_heap_collect_replay(ptr, i64, ptr, ptr) -> ptr cc c
+  extern func @aihc_lir_collect_replay_p(ptr, ptr, ptr, ptr, code, ptr, i64, ptr)
 
   extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
 
@@ -21,7 +21,7 @@ expected: |
 
   extern func @aihc_lir_replay_enter(ptr, ptr, ptr, ptr, ptr)
 
-  extern func @aihc_lir_resume(ptr, ptr)
+  extern func @aihc_lir_replay_entry_p(ptr, ptr, ptr)
 
   extern data @aihc_replay_srt
 
@@ -41,6 +41,10 @@ expected: |
     tailcall.indirect %entry_7(%hp_0, %$cps_return_3, %base_2, %$cps_return_3, @aihc_entry_value) : (ptr, ptr, ptr, ptr, ptr)
   }
 
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00\x00\x01" }
+
+  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_0, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
+
   func @aihc_f_aihc_entry___sentry(%hp_11: ptr, %sp_12: ptr, %base_13: ptr, %$cps_return_14: ptr) {
   entry:
     %roots_15 = stack.alloc 8 align 8
@@ -55,7 +59,7 @@ expected: |
     br %stack_fits_23, gc_reserved_19, gc_collect_18
 
   cold gc_collect_18:
-    tailcall @aihc_lir_collect_replay_p(%hp_11, %sp_12, %base_13, %$cps_return_14, @aihc_f_aihc_entry___sentry, @aihc_lir_srt_0, 1125899906842624)
+    tailcall @aihc_lir_collect_replay_p(%hp_11, %sp_12, %base_13, %$cps_return_14, @aihc_f_aihc_entry___sentry, @aihc_lir_srt_0, 1125899906842624, @aihc_lir_replay_info_p)
 
   gc_reserved_19:
     %sp_24 = ptr.add %sp_12, 16
@@ -111,45 +115,15 @@ expected: |
 
   data mut @aihc_entry_value align 8 = { ptr @aihc_c_aihc_entry_Box_0, i64 7 }
 
-  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00" }
+  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00" }
 
-  data @aihc_c_aihc_entry_Box_0 align 8 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
+  data @aihc_c_aihc_entry_Box_0 align 8 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_1, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
 
-  data @aihc_lir_bitmap_1 align 1 = { bytes "\x01\x01" }
+  data @aihc_lir_bitmap_2 align 1 = { bytes "\x01\x01" }
 
-  data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry__ucont, ptr @aihc_lir_bitmap_1, code @aihc_f_aihc_entry___sentry__ucont, ptr null, i16 1, i8 1, i8 1, i8 0, i8 1, i16 0 }
+  data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry__ucont, ptr @aihc_lir_bitmap_2, code @aihc_f_aihc_entry___sentry__ucont, ptr null, i16 1, i8 1, i8 1, i8 0, i8 1, i16 0 }
 
   data mut @aihc_lir_srt_0 align 8 = { i64 0, i32 1, i32 0, ptr @aihc_entry_value }
-
-  data @aihc_lir_bitmap_2 align 1 = { bytes "\x00\x00\x00\x01" }
-
-  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_2, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
-
-  func @aihc_lir_collect_replay_p(%hp_66: ptr, %sp_67: ptr, %base_68: ptr, %value_69: ptr, %code_70: code, %srt_71: ptr, %words_72: i64) {
-  entry:
-    store code %code_70, [%base_68 + 104] align 8
-    store ptr %value_69, [%base_68 + 112] align 8
-    store ptr %hp_66, [%base_68 + 16] align 1 word
-    store ptr %sp_67, [%base_68 + 32] align 1 word
-    %result_73 = call @aihc_heap_collect_replay(%base_68, %words_72, %srt_71, @aihc_lir_replay_info_p)
-    %suspended_74 = ne ptr %result_73, null
-    br %suspended_74, suspend_75, enter_76
-
-  cold suspend_75:
-    tailcall @aihc_lir_resume(%base_68, %result_73)
-
-  enter_76:
-    %sp_77 = load ptr [%base_68 + 32] align 1 word
-    %hp_78 = load ptr [%base_68 + 16] align 1 word
-    tailcall @aihc_lir_replay_entry_p(%hp_78, %sp_77, %base_68)
-  }
-
-  func @aihc_lir_replay_entry_p(%hp_79: ptr, %sp_80: ptr, %base_81: ptr) {
-  entry:
-    %argument_82 = load ptr [%base_81 + 112] align 8
-    %code_83 = load code [%base_81 + 104] align 8
-    tailcall.indirect %code_83(%hp_79, %sp_80, %base_81, %argument_82) : (ptr, ptr, ptr, ptr)
-  }
 status: pass
 reason: |
   The pointer-result frame enters its body without a shared entry stub.

@@ -1,0 +1,14 @@
+extensions: []
+modules:
+  - |
+    module Test where
+
+    main :: IO ()
+    main = print (words "a\160b\5760c\8195d\12288e\8203f")
+stdout: |
+  ["a","b","c","d","e\8203f"]
+output: |
+  ()
+expression: main
+status: pass
+reason: The function words splits a string at each Unicode space, and not only at an ASCII space

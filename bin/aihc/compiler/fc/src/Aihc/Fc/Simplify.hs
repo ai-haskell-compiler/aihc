@@ -761,14 +761,17 @@ data Simpl = Simpl
     -- throw away. A trial copy pushes no context of its own. See
     -- 'letOfCase'.
     spSpeculative :: !Bool,
-    -- | Whether the walk is in a field of a constructor application. A
-    -- call there is the body of a thunk, and a copy of the callee saves
+    -- | Whether the walk is in a field of a lifted type of a constructor
+    -- application. The flag is lazy, because it needs the type of the
+    -- field, and only few calls use it.
+    --
+    -- A call there is the body of a thunk, and a copy of the callee saves
     -- one call when the thunk runs, if it runs. GHC's inliner finds no
     -- benefit in such a call when no argument is interesting, and keeps
     -- it. A copy there also makes the function around the field larger,
     -- and a combinator such as the @<|>@ of a parser can then grow past
     -- what the inliner copies at its own calls. See 'inlineSite'.
-    spLazyField :: !Bool,
+    spLazyField :: Bool,
     -- | The alternatives of the case whose scrutinee the expression under
     -- simplification is the tail of, when there is one: the copy of a
     -- candidate made in the scrutinee of a case keeps them for the sites
@@ -4101,11 +4104,16 @@ simplifyApp env headExpr args =
       headExpr' <- case headExpr of
         ExVar {} -> pure headExpr
         _ -> simplifyExpr (noOneShot env) headExpr
-      let argumentEnv = case headExpr of
-            ExVar name | isConstructorName name -> (noOneShot env) {spLazyField = True}
-            _ -> noOneShot env
-      args' <- simplifyArgs argumentEnv args
+      args' <- case headExpr of
+        ExVar name | isConstructorName name -> mapM (either (pure . Left) (fmap Right . simplifyField)) args
+        _ -> simplifyArgs (noOneShot env) args
       rebuildApp env headExpr' args'
+  where
+    -- A field of an unlifted type is not a thunk: the construction
+    -- evaluates it. A copy there can remove a box, as the 'Integer' in
+    -- @W8# (.. (integerToInt# (toInteger x)))@.
+    simplifyField field =
+      simplifyExpr (noOneShot env) {spLazyField = isLiftedExpr (spEnv env) field /= Just False} field
 
 simplifyArgs :: Simpl -> [Arg] -> SimplM [Arg]
 simplifyArgs env = mapM (either (pure . Left) (fmap Right . simplifyExpr env))
@@ -4344,8 +4352,7 @@ inlineSite env name candidate original args' = do
 -- does not copy one in a boring context either. See 'spLazyField'.
 boringLazyField :: Simpl -> Candidate -> Reduction -> [Arg] -> Bool
 boringLazyField env candidate reduction args =
-  spLazyField env
-    && reduction == NoReduction
+  reduction == NoReduction
     && candidateSites candidate `elem` [SitesMeasured, SitesRequested]
     && not (any (interestingArgument env) (rights args))
     && not (isConstructorValue (candidateBody candidate))
@@ -4353,6 +4360,8 @@ boringLazyField env candidate reduction args =
     -- then the same value in a field and in the case that evaluates it
     -- for a strict field, which takes a copy.
     && not (isTrivial (candidateBody candidate))
+    -- The type of the field decides this flag. Thus it is the last test.
+    && spLazyField env
 
 -- | The function under the cast of a body, at the given arguments,
 -- when the given coercion undoes that cast. A body such as

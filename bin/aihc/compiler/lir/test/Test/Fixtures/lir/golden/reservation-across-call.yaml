@@ -13,7 +13,9 @@ program: |
   $also -> IntRep =
     call @IntRep $other
 expected: |
-  extern func @aihc_heap_collect_replay(ptr, i64, ptr, ptr) -> ptr cc c
+  extern func @aihc_lir_collect_replay_p(ptr, ptr, ptr, ptr, code, ptr, i64, ptr)
+
+  extern func @aihc_lir_collect_replay_pp(ptr, ptr, ptr, ptr, ptr, code, ptr, i64, ptr)
 
   extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
 
@@ -21,7 +23,9 @@ expected: |
 
   extern func @aihc_lir_replay_enter(ptr, ptr, ptr, ptr, ptr)
 
-  extern func @aihc_lir_resume(ptr, ptr)
+  extern func @aihc_lir_replay_entry_p(ptr, ptr, ptr)
+
+  extern func @aihc_lir_replay_entry_pp(ptr, ptr, ptr)
 
   extern data @aihc_replay_srt
 
@@ -41,6 +45,10 @@ expected: |
     tailcall.indirect %entry_7(%hp_0, %$cps_return_3, %base_2, %$cps_return_3, 7) : (ptr, ptr, ptr, ptr, i64)
   }
 
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00\x00\x01" }
+
+  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_0, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
+
   func @aihc_f_aihc_entry___sentry(%hp_11: ptr, %sp_12: ptr, %base_13: ptr, %$cps_return_14: ptr) {
   entry:
     %roots_15 = stack.alloc 8 align 8
@@ -56,7 +64,7 @@ expected: |
     br %stack_fits_24, gc_reserved_20, gc_collect_19
 
   cold gc_collect_19:
-    tailcall @aihc_lir_collect_replay_p(%hp_11, %sp_12, %base_13, %$cps_return_14, @aihc_f_aihc_entry___sentry, null, 1688849860263938)
+    tailcall @aihc_lir_collect_replay_p(%hp_11, %sp_12, %base_13, %$cps_return_14, @aihc_f_aihc_entry___sentry, null, 1688849860263938, @aihc_lir_replay_info_p)
 
   gc_reserved_20:
     %hp_25 = ptr.add %hp_11, 16
@@ -96,6 +104,10 @@ expected: |
     tailcall.indirect %inl0$entry_49(%hp_38, %$cps_return_41, %base_40, %$cps_return_41, 7) : (ptr, ptr, ptr, ptr, i64)
   }
 
+  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00\x00\x00\x01\x00" }
+
+  data @aihc_lir_replay_info_pi align 8 = { code @aihc_lir_replay_entry_pp, ptr @aihc_lir_bitmap_1, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 5, i8 1, i8 0, i8 0, i8 1, i16 0 }
+
   func @aihc_f_aihc_entry___sentry__ucont(%hp_53: ptr, %sp_54: ptr, %base_55: ptr, %frame_59: ptr, %value_58: i64) {
   entry:
     %stored_60 = load ptr [%frame_59 + 8] align 8 region stack
@@ -108,100 +120,39 @@ expected: |
 
   cold gc_collect_66:
     %sp_68 = ptr.add %frame_59, 24
-    tailcall @aihc_lir_collect_replay_pi(%hp_53, %sp_68, %base_55, %frame_59, %value_58, @aihc_f_aihc_entry___sentry__ucont, null, 3)
+    %word_69 = ptr.from_int %value_58
+    tailcall @aihc_lir_collect_replay_pp(%hp_53, %sp_68, %base_55, %frame_59, %word_69, @aihc_f_aihc_entry___sentry__ucont, null, 3, @aihc_lir_replay_info_pi)
 
   gc_reserved_67:
-    %hp_69 = ptr.add %hp_53, 24
+    %hp_70 = ptr.add %hp_53, 24
     store ptr @aihc_c_aihc_entry_Pair_0, [%hp_53] align 8 region heap
     store ptr %stored_61, [%hp_53 + 8] align 8 region heap
     store ptr %stored_61, [%hp_53 + 16] align 8 region heap
-    %header_word_70 = load i64 [%stored_60] align 8 region stack
-    %info_word_71 = and i64 %header_word_70, -4
-    %header_72 = ptr.from_int %info_word_71
-    %entry_73 = load.invariant code [%header_72 + 16] align 1 word
-    %forward_76 = eq code %entry_73, null
-    br %forward_76, continue_slow_74, continue_enter_75
+    %header_word_71 = load i64 [%stored_60] align 8 region stack
+    %info_word_72 = and i64 %header_word_71, -4
+    %header_73 = ptr.from_int %info_word_72
+    %entry_74 = load.invariant code [%header_73 + 16] align 1 word
+    %forward_77 = eq code %entry_74, null
+    br %forward_77, continue_slow_75, continue_enter_76
 
-  cold continue_slow_74:
-    tailcall @aihc_lir_continue_p(%hp_69, %sp_54, %base_55, %stored_60, %hp_53)
+  cold continue_slow_75:
+    tailcall @aihc_lir_continue_p(%hp_70, %sp_54, %base_55, %stored_60, %hp_53)
 
-  continue_enter_75:
-    tailcall.indirect %entry_73(%hp_69, %stored_60, %base_55, %stored_60, %hp_53) : (ptr, ptr, ptr, ptr, ptr)
+  continue_enter_76:
+    tailcall.indirect %entry_74(%hp_70, %stored_60, %base_55, %stored_60, %hp_53) : (ptr, ptr, ptr, ptr, ptr)
   }
 
-  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00" }
+  data @aihc_lir_bitmap_2 align 1 = { bytes "\x00" }
 
-  data @aihc_c_aihc_entry_Box_0 align 8 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
+  data @aihc_c_aihc_entry_Box_0 align 8 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_2, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
 
-  data @aihc_lir_bitmap_1 align 1 = { bytes "\x01\x01" }
+  data @aihc_lir_bitmap_3 align 1 = { bytes "\x01\x01" }
 
-  data @aihc_c_aihc_entry_Pair_0 align 8 = { ptr @aihc_c_aihc_entry_Pair_0, ptr @aihc_lir_bitmap_1, code null, ptr null, i16 2, i8 0, i8 0, i8 0, i8 0, i16 0 }
+  data @aihc_c_aihc_entry_Pair_0 align 8 = { ptr @aihc_c_aihc_entry_Pair_0, ptr @aihc_lir_bitmap_3, code null, ptr null, i16 2, i8 0, i8 0, i8 0, i8 0, i16 0 }
 
-  data @aihc_lir_bitmap_2 align 1 = { bytes "\x01\x01\x00" }
+  data @aihc_lir_bitmap_4 align 1 = { bytes "\x01\x01\x00" }
 
-  data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry__ucont, ptr @aihc_lir_bitmap_2, code @aihc_f_aihc_entry___sentry__ucont, ptr null, i16 2, i8 1, i8 1, i8 0, i8 1, i16 0 }
-
-  data @aihc_lir_bitmap_3 align 1 = { bytes "\x00\x00\x00\x01" }
-
-  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_3, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
-
-  func @aihc_lir_collect_replay_p(%hp_77: ptr, %sp_78: ptr, %base_79: ptr, %value_80: ptr, %code_81: code, %srt_82: ptr, %words_83: i64) {
-  entry:
-    store code %code_81, [%base_79 + 104] align 8
-    store ptr %value_80, [%base_79 + 112] align 8
-    store ptr %hp_77, [%base_79 + 16] align 1 word
-    store ptr %sp_78, [%base_79 + 32] align 1 word
-    %result_84 = call @aihc_heap_collect_replay(%base_79, %words_83, %srt_82, @aihc_lir_replay_info_p)
-    %suspended_85 = ne ptr %result_84, null
-    br %suspended_85, suspend_86, enter_87
-
-  cold suspend_86:
-    tailcall @aihc_lir_resume(%base_79, %result_84)
-
-  enter_87:
-    %sp_88 = load ptr [%base_79 + 32] align 1 word
-    %hp_89 = load ptr [%base_79 + 16] align 1 word
-    tailcall @aihc_lir_replay_entry_p(%hp_89, %sp_88, %base_79)
-  }
-
-  data @aihc_lir_bitmap_4 align 1 = { bytes "\x00\x00\x00\x01\x00" }
-
-  data @aihc_lir_replay_info_pi align 8 = { code @aihc_lir_replay_entry_pi, ptr @aihc_lir_bitmap_4, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 5, i8 1, i8 0, i8 0, i8 1, i16 0 }
-
-  func @aihc_lir_collect_replay_pi(%hp_90: ptr, %sp_91: ptr, %base_92: ptr, %value_93: ptr, %value_94: i64, %code_95: code, %srt_96: ptr, %words_97: i64) {
-  entry:
-    store code %code_95, [%base_92 + 104] align 8
-    store ptr %value_93, [%base_92 + 112] align 8
-    store i64 %value_94, [%base_92 + 120] align 8
-    store ptr %hp_90, [%base_92 + 16] align 1 word
-    store ptr %sp_91, [%base_92 + 32] align 1 word
-    %result_98 = call @aihc_heap_collect_replay(%base_92, %words_97, %srt_96, @aihc_lir_replay_info_pi)
-    %suspended_99 = ne ptr %result_98, null
-    br %suspended_99, suspend_100, enter_101
-
-  cold suspend_100:
-    tailcall @aihc_lir_resume(%base_92, %result_98)
-
-  enter_101:
-    %sp_102 = load ptr [%base_92 + 32] align 1 word
-    %hp_103 = load ptr [%base_92 + 16] align 1 word
-    tailcall @aihc_lir_replay_entry_pi(%hp_103, %sp_102, %base_92)
-  }
-
-  func @aihc_lir_replay_entry_p(%hp_104: ptr, %sp_105: ptr, %base_106: ptr) {
-  entry:
-    %argument_107 = load ptr [%base_106 + 112] align 8
-    %code_108 = load code [%base_106 + 104] align 8
-    tailcall.indirect %code_108(%hp_104, %sp_105, %base_106, %argument_107) : (ptr, ptr, ptr, ptr)
-  }
-
-  func @aihc_lir_replay_entry_pi(%hp_109: ptr, %sp_110: ptr, %base_111: ptr) {
-  entry:
-    %argument_112 = load ptr [%base_111 + 112] align 8
-    %argument_113 = load i64 [%base_111 + 120] align 8
-    %code_114 = load code [%base_111 + 104] align 8
-    tailcall.indirect %code_114(%hp_109, %sp_110, %base_111, %argument_112, %argument_113) : (ptr, ptr, ptr, ptr, i64)
-  }
+  data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry__ucont, ptr @aihc_lir_bitmap_4, code @aihc_f_aihc_entry___sentry__ucont, ptr null, i16 2, i8 1, i8 1, i8 0, i8 1, i16 0 }
 status: pass
 reason: |
   A call can collect, so it ends the caller's reservation and the store after it

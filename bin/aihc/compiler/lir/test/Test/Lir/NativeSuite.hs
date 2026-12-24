@@ -13,14 +13,14 @@ module Test.Lir.NativeSuite
   )
 where
 
-import Aihc.Cli.Backend (BackendOutput (..), compileGrinTo, compileGrinToFor, compileLirTo)
+import Aihc.Cli.Backend (BackendOutput (..), compileGrinTo, compileGrinToFor, compileLirTo, lowerTargetFor)
 import Aihc.Grin hiding (renderParseError)
 import Aihc.Grin qualified as Grin
 import Aihc.Lir
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Lir.Interpret (Value (..), renderValues)
-import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule)
+import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule, runtimeLirUnit)
 import Aihc.Llvm.Lir (CodeGoal (..))
 import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
@@ -307,11 +307,13 @@ snapshotFixture =
 
 -- | Lower the fixture program through Lir, check the Lir with the linter,
 -- and compare the native heap snapshot with the fixture.
--- | The functions the Lir units of the runtime export, by name.
+-- | The functions the Lir units of the runtime export, by name. A build
+-- adds functions to the source of a unit: see 'runtimeLirUnit'.
 runtimeExports :: NativeTarget -> IO (Map.Map Symbol Signature)
 runtimeExports target = do
   sources <- runtimeSources target
-  runtimeModules <- mapM (either (assertFailure . renderLoadError) pure <=< loadModule) (runtimeLirSources sources)
+  sourceModules <- mapM (either (assertFailure . renderLoadError) pure <=< loadModule) (runtimeLirSources sources)
+  runtimeModules <- mapM (either (assertFailure . show) pure . runtimeLirUnit (lowerTargetFor target) False) sourceModules
   pure (Map.fromList [(functionName function, functionSignature function) | runtimeModule <- runtimeModules, ItemFunction function <- moduleItems runtimeModule, functionLinkage function == Export])
 
 -- | The runtime of every snapshot program starts a gen2 cycle at the first

@@ -41,11 +41,12 @@ import Aihc.Tc.Annotations
     typeAnnotation,
   )
 import Aihc.Tc.Constraint
+import Aihc.Tc.Coverage (checkModuleCoverage)
 import Aihc.Tc.Deriving (annotateAttachedDerivingTc, annotateDataFamilyInstDerivingTc, annotateStandaloneDerivingTc)
 import Aihc.Tc.Deriving.Cast (checkCoercedInstance)
 import Aihc.Tc.Deriving.Context (functorClassTyCon, inferDerivingContexts, isContextFreeStockPlan, settleContextFreePlans, typeTyVars)
 import Aihc.Tc.Deriving.Generate (generateDerivedInstances)
-import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceEnv, InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo (..), addInstanceEnv, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, instanceEnvSince, instanceIsForClass, typeFamilyAxiomKey, typeFamilyAxiomName)
+import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceEnv, InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo (..), addInstanceEnv, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, instanceEnvSince, instanceIsForClass, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Env qualified as Env (Role (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
@@ -396,6 +397,7 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   mapM_ (atDecl predeclareTypeLevelDataConstructors) declarations
   mapM_ (atDecl registerDeclaredRecordPatSyn) declarations
   mapM_ (atDecl registerCompletePatSyn) declarations
+  forM_ modules $ \modu -> mapM_ (registerCompleteSet (resolvedModuleOrigin modu)) (moduleDecls modu)
   -- The headers are registered in dependency order. A signature or a
   -- header kind that names a type constructor of the group comes after
   -- the header of that constructor. See 'headerDeclGroups'.
@@ -496,6 +498,8 @@ tcModuleSccBodies resolvedModules' initialKeys derivedKeys schemes derivingFinal
   annotated <- zipWithM (\extensions -> withModuleExtensions extensions . annotatePendingModule) moduleExtensions pending
   finalized <- zipWithM (\extensions -> withModuleExtensions extensions . finalizeModuleTc) moduleExtensions annotated
   recordGlobalTermKindArguments initialKeys
+  coverage <- isCoverageEnabled
+  when coverage $ zipWithM_ (\extensions -> withModuleExtensions extensions . checkModuleCoverage) moduleExtensions finalized
   pure finalized
   where
     modules = [withModuleIdentity (resolvedModulePackage resolved) (hoistAssociatedDataFamilies (workingSyntax resolved)) | resolved <- resolvedModules']
@@ -4485,6 +4489,20 @@ registerCompletePatSyn decl =
       | Just resolution <- termResolved name ->
           addDeclaredCompletePatSyn (resolutionTarget resolution) (resolutionTarget <$> (typeResolved =<< typeName))
     _ -> pure ()
+
+-- | Register a @COMPLETE@ pragma for the check of incomplete patterns.
+registerCompleteSet :: (Text, Text) -> Decl -> TcM ()
+registerCompleteSet (package, moduleName') decl =
+  case peelDeclSourceSpan decl of
+    DeclComplete names typeName
+      | Just members <- mapM (fmap resolutionTarget . termResolved) names ->
+          addCompleteSet (CompleteSet (PackageId package, moduleName') members (resolvedGlobal =<< typeResolved =<< typeName))
+    _ -> pure ()
+  where
+    resolvedGlobal resolution =
+      case resolutionTarget resolution of
+        EntityGlobal global -> Just global
+        _ -> Nothing
 
 -- | The field labels of a record pattern synonym. Other forms have none.
 patSynRecordFields :: PatSynArgs -> [Text]
