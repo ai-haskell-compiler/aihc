@@ -4235,7 +4235,8 @@ const AihcResume *aihc_await_io(AihcCapability *capability,
 
 /* The header of a thunk that is not in the state Claiming. The object lock
    does not exclude that state: the entry of an AP_STACK thunk claims without
-   a lock. See aihc_ap_stack_enter. The claiming worker does two stores and
+   a lock, and an update takes the state without a lock. See
+   aihc_ap_stack_enter and aihc_thunk_publish. The worker does two stores and
    takes no lock between them, so the wait is short, and the caller can hold the
    object lock. */
 static AihcSlot aihc_thunk_settled_header(const AihcValue *thunk) {
@@ -4601,6 +4602,30 @@ AihcValue *aihc_update_blackhole(AihcCapability *capability, AihcValue *object,
                                     NULL);
 }
 
+/* Update a thunk that was in the state Thunk with the given header, without
+   the object lock. The result is zero when the thunk is in a different state
+   now, and the update then stored nothing.
+
+   The swap takes the state Claiming before the store of the value. A store
+   of the value before the swap could replace the queue of a claim that came
+   after the load of the header. The waiters of that queue then never wake.
+   In the state Claiming, no other thread stores into the thunk, and each
+   reader loads the header again. The stores need no lock and have no
+   safepoint between them, so the state is short. */
+static int aihc_thunk_publish(AihcValue *thunk, AihcSlot header,
+                              AihcValue *value) {
+  if (!__atomic_compare_exchange_n(&thunk->header, &header,
+                                   header | AIHC_HEADER_TAG_MASK, 0,
+                                   __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+    return 0;
+  }
+  __atomic_store_n(&thunk->fields[0], (AihcSlot)(uintptr_t)value,
+                   __ATOMIC_RELEASE);
+  __atomic_store_n(&thunk->header, header | AIHC_HEADER_EVALUATING,
+                   __ATOMIC_RELEASE);
+  return 1;
+}
+
 /* The update of a thunk. The waiters of its queue get the value, or with
    AIHC_WAKE_EVAL, they evaluate the thunk again. A frozen evaluation uses
    that mode: the value is an AP_STACK thunk, not a value in weak head
@@ -4676,18 +4701,11 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
   }
   aihc_write_barrier_update(capability, object);
   /* A thunk that no pause claimed has no waiters, so the update needs no
-     lock. The swap of the header publishes the value. A claim that comes
-     first makes the swap fail, and the update then takes the lock. A claim
-     that comes later finds the state Evaluated and leaves it. */
+     lock. */
   AihcSlot header = __atomic_load_n(&object->header, __ATOMIC_ACQUIRE);
-  if ((header & AIHC_HEADER_TAG_MASK) == 0) {
-    __atomic_store_n(&object->fields[0], (AihcSlot)(uintptr_t)value,
-                     __ATOMIC_RELEASE);
-    if (__atomic_compare_exchange_n(&object->header, &header,
-                                    header | AIHC_HEADER_EVALUATING, 0,
-                                    __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
-      return value;
-    }
+  if ((header & AIHC_HEADER_TAG_MASK) == 0 &&
+      aihc_thunk_publish(object, header, value)) {
+    return value;
   }
   /* A thunk of the local heap is reachable only by the threads of this
      capability, which do not run now. Without a queue, its update needs no
@@ -4707,7 +4725,19 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
     }
   }
   aihc_object_lock(machine);
-  header = aihc_thunk_settled_header(object);
+  /* noDuplicate# can give a claim back, so the state can be Thunk again. */
+  for (;;) {
+    header = aihc_thunk_settled_header(object);
+    if ((header & AIHC_HEADER_TAG_MASK) != 0) {
+      break;
+    }
+    if (aihc_thunk_publish(object, header, value)) {
+      aihc_object_unlock(machine);
+      return value;
+    }
+  }
+  /* The state is Claimed or Evaluated. Each other store into the thunk now
+     takes the lock. */
   AihcBlackholeQueue *queue = NULL;
   if ((header & AIHC_HEADER_EVALUATING) != 0) {
     (void)aihc_thunk_owner(object, &queue);
