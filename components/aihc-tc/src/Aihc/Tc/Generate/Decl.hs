@@ -1136,20 +1136,39 @@ declarationDataConKeys declaration =
 -- @singletons@ makes such families for a local function that has a type
 -- signature with a scoped type variable, as the local @nub'@ of @nub@.
 --
--- The check of each equation is a trial, and the state then goes back. A
--- type constructor gets only the kinds that name its own binders. The
--- trials repeat while they find a kind.
+-- A data constructor of the group gives such a kind too: its context can
+-- make the open kind of a data type the same as the result of a family.
+--
+-- The check of each equation and of each data type is a trial, and the
+-- state then goes back. A type constructor gets only the kinds that name
+-- its own binders and the kinds without variables. The trials repeat while they find a kind.
 inferDependentParamKinds :: [((Text, Text), Decl)] -> TcM ()
 inferDependentParamKinds group = do
   state <- getTcState
   let infos = mapMaybe (`stateTyCon` state) (concatMap (declarationTypeKeys . snd) group)
       candidates = [(tciTyCon info, binders) | info <- infos, binders@(_ : _) <- [visibleDependentBinders (tciKindScheme info)]]
-      equations = [(origin, equation) | (origin, declaration) <- group, DeclTypeFamilyDecl familyDecl <- [peelDeclSourceSpan declaration], equation <- fromMaybe [] (typeFamilyDeclEquations familyDecl)]
+      checks = concat [declarationChecks origin (peelDeclSourceSpan declaration) | (origin, declaration) <- group]
       rounds = do
-        found <- or <$> mapM (uncurry (trial candidates)) equations
+        found <- or <$> mapM (trial candidates) checks
         when found rounds
-  unless (null candidates || null equations) rounds
+  unless (null candidates || null checks) rounds
   where
+    -- The checks of a declaration. Each check gives types that apply the
+    -- type constructors of the group.
+    declarationChecks origin declaration =
+      case declaration of
+        DeclTypeFamilyDecl familyDecl ->
+          [ maybe [] (\info -> [tfiiLeft info, tfiiRight info]) <$> checkTypeFamilyEquation origin True [] equation
+          | equation <- fromMaybe [] (typeFamilyDeclEquations familyDecl)
+          ]
+        DeclData dataDecl | hasOpenKindVariables dataDecl -> [dataConstructorTypes origin dataDecl]
+        _ -> []
+    dataConstructorTypes origin dataDecl = do
+      _ <- registerDataConstructors False origin dataDecl
+      maybeInfo <- lookupDeclaredTyCon (binderHeadName (dataDeclHead dataDecl))
+      case maybeInfo of
+        Nothing -> pure []
+        Just info -> map dciResTy . concat <$> mapM (checkedDataConInfos False (tciTyCon info)) (dataDeclConstructors dataDecl)
     -- A use of the type constructor instantiates the binders of the stored
     -- kind. Thus the stored kind must show the binders that a trial found.
     storeKind tyCon = do
@@ -1158,16 +1177,20 @@ inferDependentParamKinds group = do
         let Scheme inferred specified predicates body = tciKindScheme info
         zonked <- zonkKind body
         replaceTyConEnvPermanent info {tciKindScheme = Scheme inferred specified predicates zonked}
-    trial candidates origin equation = do
+    trial candidates check = do
       open <- concat <$> mapM (\(tyCon, binders) -> map (tyCon,binders,) . nub <$> tyConKindMetas tyCon) candidates
       if null open
         then pure False
         else do
           before <- saveTcSnapshot
-          checked <- checkTypeFamilyEquation origin True [] equation
-          solutions <- forM open $ \(tyCon, binders, meta) -> do
+          types <- check
+          closedKinds <- mapM (\(_, _, meta) -> closedKind <$> zonkKind (TcMetaTv meta)) open
+          -- The kind of a use of a closed family waits for the kind of the
+          -- family. Relate them, as at the end of the group.
+          settleFamilyResultKindUses
+          solutions <- forM (zip open closedKinds) $ \((tyCon, binders, meta), closed) -> do
             kind <- zonkKind (TcMetaTv meta)
-            pure (meta, checked >>= dependentKind tyCon binders kind)
+            pure (meta, closed <|> dependentKind tyCon binders kind types)
           restoreTcSnapshot before
           found <- or <$> mapM (uncurry solve) solutions
           when found (mapM_ (storeKind . fst) candidates)
@@ -1180,16 +1203,26 @@ inferDependentParamKinds group = do
           let known = isNothing solution && null (tcTypeMetas kind)
           when known (writeMetaTv meta kind)
           pure known
+    -- A kind without variables, such as the kind of the pattern @'True@. A
+    -- different trial can need it to find a kind that names a binder.
+    closedKind kind
+      | null (freeKindVariables kind), null (tcTypeMetas kind) = Just kind
+      | otherwise = Nothing
     -- The kind with the binders of the type constructor in place of the
-    -- variables that an application in the equation gives them.
-    dependentKind tyCon binders kind info =
-      listToMaybe
-        [ applySubst (Map.fromList renaming) kind
-        | variables@(_ : _) <- [nub (map tvUnique (freeKindVariables kind))],
-          arguments <- applicationsOf tyCon (tfiiLeft info) <> applicationsOf tyCon (tfiiRight info),
-          let renaming = [(tvUnique variable, TcTyVar binder) | (position, binder) <- binders, TcTyVar variable : _ <- [drop position arguments]],
-          all (`elem` map fst renaming) variables
+    -- variables that an application in the types gives them.
+    -- A family result can name the binders already.
+    dependentKind tyCon binders kind types =
+      listToMaybe $
+        [ kind
+        | variables@(_ : _) <- [map tvUnique (freeKindVariables kind)],
+          all (`elem` map (tvUnique . snd) binders) variables
         ]
+        <> [ applySubst (Map.fromList renaming) kind
+           | variables@(_ : _) <- [nub (map tvUnique (freeKindVariables kind))],
+             arguments <- concatMap (applicationsOf tyCon) types,
+             let renaming = [(tvUnique variable, TcTyVar binder) | (position, binder) <- binders, TcTyVar variable : _ <- [drop position arguments]],
+             all (`elem` map fst renaming) variables
+           ]
     applicationsOf tyCon ty =
       case ty of
         TcFunTy argument result -> applicationsOf tyCon argument <> applicationsOf tyCon result
