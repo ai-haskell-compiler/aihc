@@ -2,20 +2,29 @@
 
 module Aihc.Cli.PackageManifest
   ( PackageManifest (..),
+    packageArtifactFormatVersion,
     packageManifestPath,
     readPackageManifest,
     writePackageManifest,
   )
 where
 
-import Aihc.Cbor (Cbor (..), cborArray, cborText, decodeCbor, encodeCbor, expectArray, getText, (<*!>))
+import Aihc.Cbor (Cbor (..), cborArray, cborText, decodeCbor, encodeCbor, getArrayLength, getText, (<*!>))
 import Control.DeepSeq (NFData)
-import Control.Monad ((<$!>))
+import Control.Monad (when, (<$!>))
 import Data.ByteString.Lazy qualified as BL
 import Data.Map.Strict (Map)
 import Data.Text (Text)
+import Data.Text qualified as T
 import GHC.Generics (Generic)
 import System.FilePath ((</>))
+
+-- | The version of the format of all files in a store entry. It is a part of
+-- the key of each entry, and each manifest starts with it. Increase it when
+-- the format of a file changes. A reader that lists a store then refuses an
+-- entry of a different aihc, and does not try to decode its files.
+packageArtifactFormatVersion :: Text
+packageArtifactFormatVersion = "aihc-artifacts-77"
 
 data PackageManifest = PackageManifest
   { packageManifestName :: !Text,
@@ -56,7 +65,7 @@ instance NFData PackageManifest
 instance Cbor PackageManifest where
   toCbor value =
     cborArray 14
-      <> cborText "aihc-packagemanifest-3"
+      <> cborText packageArtifactFormatVersion
       <> toCbor (packageManifestName value)
       <> toCbor (packageManifestVersion value)
       <> toCbor (packageManifestIdentity value)
@@ -71,8 +80,13 @@ instance Cbor PackageManifest where
       <> toCbor (packageManifestIncludeDirs value)
       <> toCbor (packageManifestCabalFlags value)
   fromCbor = do
-    expectArray 14
-    "aihc-packagemanifest-3" <- getText
+    -- The format comes before the check of the length, because a different
+    -- format can have a different length.
+    count <- getArrayLength
+    format <- getText
+    when (format /= packageArtifactFormatVersion) $
+      fail ("a different aihc wrote this entry, with the format " <> T.unpack format <> ". This aihc needs the format " <> T.unpack packageArtifactFormatVersion)
+    when (count /= 14) (fail "unexpected CBOR array length")
     PackageManifest
       <$!> fromCbor
         <*!> fromCbor

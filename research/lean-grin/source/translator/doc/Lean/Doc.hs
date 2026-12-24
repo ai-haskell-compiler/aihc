@@ -9,6 +9,7 @@ module Lean.Doc
     hang,
     parens,
     prefixed,
+    suffixed,
     infixed,
     render,
   )

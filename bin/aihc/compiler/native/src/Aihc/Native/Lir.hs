@@ -934,6 +934,8 @@ jumpArgumentInPlace ctx original instructions terminator =
 -- value needs no null check. The analysis meets the sets of the
 -- predecessors until no set changes. The entry block knows no value.
 --
+-- The results of 'invariantCode' are also known values, in each block.
+--
 -- The analysis starts with every block unknown and visits the blocks in
 -- order. A block whose set changes puts its successors at the front of the
 -- list. The sets only shrink, so the list empties at the greatest solution.
@@ -941,11 +943,13 @@ nonNullCode :: Function -> Map Label (Set Var)
 nonNullCode function
   -- With no null test, or with only the entry block, each block knows no
   -- value. A caller reads a missing block as one that knows no value.
-  | Map.null nullTests || length blocks < 2 = Map.empty
-  | otherwise = Map.mapMaybe id (solve (Map.fromList [(blockLabel block, Nothing) | block <- blocks]) (map blockLabel blocks))
+  | Map.null nullTests || length blocks < 2 =
+      if Set.null invariant then Map.empty else Map.fromList [(blockLabel block, invariant) | block <- blocks]
+  | otherwise = Map.map (maybe invariant (Set.union invariant)) (solve (Map.fromList [(blockLabel block, Nothing) | block <- blocks]) (map blockLabel blocks))
   where
     blocks = functionBlocks function
     entryLabel = blockLabel <$> take 1 blocks
+    invariant = invariantCode function
     nullTests =
       Map.fromList
         [ (result, (op, tested))
@@ -1326,7 +1330,7 @@ functionLayout backend signatures function = do
 shareSlots :: Function -> [Interval] -> Map Var Int
 shareSlots function intervals
   | length spilled < 2 = Map.fromList (zip spilled [0 ..])
-  | otherwise = scan (List.sortOn (\(_, (start, _)) -> start) ordered) [] [] 0 Map.empty
+  | otherwise = scan (List.sortOn (\(_, (start, _)) -> start) ordered) Map.empty [] 0 Map.empty
   where
     spilled = map intervalVar intervals
     spilledSet = Set.fromList spilled
@@ -1346,19 +1350,20 @@ shareSlots function intervals
             ]
         )
     parametersOf = Map.fromList [(blockLabel block, map fst (blockParameters block)) | block <- functionBlocks function]
-    -- The active slots, with the end of the interval that holds each one,
-    -- the free slots, and the next new slot.
+    -- The active slots by the end of the interval that holds each one, with
+    -- the number of the values before it, the free slots, and the next new
+    -- slot. The slot that a later value took is the first free slot.
     scan pending active free next assigned =
       case pending of
         [] -> assigned
         (var, (start, end)) : rest ->
-          let (expired, still) = List.partition (\(activeEnd, _) -> activeEnd < start) active
-              free' = map snd expired <> free
+          let (expired, still) = Map.spanAntitone ((< start) . fst) active
+              free' = map snd (List.sortOn (negate . fst) [(number, slot') | ((_, number), slot') <- Map.toList expired]) <> free
               preferred = [partnerSlot | partner <- Map.findWithDefault [] var partners, Just partnerSlot <- [Map.lookup partner assigned], partnerSlot `elem` free']
               (slot, free'', next') = case preferred <> free' of
                 chosen : _ -> (chosen, List.delete chosen free', next)
                 [] -> (next, free', next + 1)
-           in scan rest ((end, slot) : still) free'' next' (Map.insert var slot assigned)
+           in scan rest (Map.insert (end, Map.size assigned) slot still) free'' next' (Map.insert var slot assigned)
 
 -- | The blocks that make a call, when each of them can have a frame of its
 -- own instead of a frame for the full function.
