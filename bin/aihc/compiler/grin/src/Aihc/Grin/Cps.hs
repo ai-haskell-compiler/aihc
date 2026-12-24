@@ -25,7 +25,7 @@ import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad (foldM)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT, get, gets, modify', put, runStateT)
+import Control.Monad.Trans.State.Strict (StateT, evalState, get, gets, modify', put, runStateT)
 import Data.Foldable (for_)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
@@ -706,13 +706,34 @@ withAlternativeFacts scrutinee binder alternative action = do
 -- the result alive. A value whose fields are known keeps only its fields
 -- alive. The variables of the evaluation and of the fields must be in
 -- scope, because the fact is true only in the code after them.
+--
+-- The rule for an evaluation needs a property of the runtime. A thunk under
+-- evaluation must not keep its free variables alive, and an evaluated thunk
+-- must become an indirection to its result. The collector clears the free
+-- variables of a claimed thunk in @aihc_drop_free_variables@.
+--
+-- A join point fetches fields again, so a pointer can have many lists of
+-- fields with the same variables. The walk keeps the result of each
+-- variable, so it examines each variable one time.
 harmlessValue :: Set GrinVar -> Set GrinVar -> Map GrinVar [GrinVar] -> Map GrinVar [[GrinVar]] -> GrinVar -> Bool
-harmlessValue bound captured values fetches = go
+harmlessValue bound captured values fetches start = evalState (go start) Map.empty
   where
-    go var =
-      Set.member var captured
-        || any (\value -> Set.member value bound && go value) (Map.findWithDefault [] var values)
-        || any (\fields -> all (`Set.member` bound) fields && all go (filter holdsPointer fields)) (Map.findWithDefault [] var fetches)
+    go var = do
+      known <- gets (Map.lookup var)
+      case known of
+        Just result -> pure result
+        Nothing -> do
+          result <-
+            if Set.member var captured
+              then pure True
+              else
+                firstM go (filter (`Set.member` bound) (Map.findWithDefault [] var values))
+                  `orM` firstM (allM go . filter holdsPointer) (filter (all (`Set.member` bound)) (Map.findWithDefault [] var fetches))
+          modify' (Map.insert var result)
+          pure result
+    orM left right = left >>= \result -> if result then pure True else right
+    firstM check = foldr (orM . check) (pure False)
+    allM check = foldr (\item rest -> check item >>= \result -> if result then rest else pure False) (pure True)
 
 -- | Put the captured values of a continuation or a join point in the order
 -- of the parameters of the function that the pass transforms, and the
