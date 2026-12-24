@@ -38,7 +38,7 @@ module Aihc.Fc.Inline
   )
 where
 
-import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelSignatures)
+import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelStrictness)
 import Aihc.Fc.Diverge (Diverging, divergingValues)
 import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
@@ -586,7 +586,7 @@ initialInliner config env offers decls givenUnfoldings supply =
       inRuleLhsNames = lhsNames,
       inListBuild = listBuildName decls,
       inRuleNames = lhsNames <> Set.unions [exprValueNames (ruleRhs rule) | entries <- Map.elems rules, rule <- entries],
-      inSignatures = topLevelSignatures env decls,
+      inSignatures = topLevelStrictness env decls,
       inSpecs = Map.union (Map.map snd aliases) (Map.map valInline declarations),
       inDictionaryFunctions = Map.keysSet (Map.filter (\declaration -> isDictionaryFunction (valType declaration) (valBody declaration)) declarations),
       inAliases = Map.map fst aliases,

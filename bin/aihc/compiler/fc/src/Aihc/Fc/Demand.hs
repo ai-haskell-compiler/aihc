@@ -54,8 +54,8 @@
 -- Local functions, recursive or not, get signatures the same way.
 --
 -- A strict parameter whose type has one constructor, and that the body
--- takes apart with a case or gives to a parameter with the
--- 'StrictProduct' demand, gets the 'StrictProduct' demand. The binder of
+-- takes apart with a case or gives to a parameter with the 'Product'
+-- shape, gets the 'Product' shape. The binder of
 -- a case on the parameter is an alias of it. The
 -- worker/wrapper pass, "Aihc.Fc.WorkerWrapper", passes the fields of such
 -- a parameter in its place.
@@ -85,10 +85,12 @@ module Aihc.Fc.Demand
     DemandRewrites (..),
     demandProgram,
     Demand (..),
+    DemandShape (..),
     isStrict,
     Signature (..),
     Signatures,
     topLevelSignatures,
+    topLevelStrictness,
     evaluateSignatures,
     topLevelSignaturesWith,
     topValueNames,
@@ -136,19 +138,30 @@ data Demand
   = -- | The body may or may not evaluate the parameter.
     Lazy
   | -- | The body evaluates the parameter to weak-head normal form on
-    -- every path.
-    Strict
-  | -- | The body evaluates the parameter on every path, and a case in the
-    -- body takes it apart. Its type has one constructor, which
-    -- 'productConstructor' can take apart and build again.
-    StrictProduct
-  | -- | The body also evaluates these fields on every path.
-    StrictFields ![Demand]
+    -- every path. The shape is lazy. It costs more walks of the body, and
+    -- only the worker/wrapper pass reads it.
+    Strict DemandShape
   deriving (Eq, Ord, Show)
 
--- | Whether a demand evaluates the parameter.
+-- | What a body that evaluates a parameter on every path does with it.
+data DemandShape
+  = -- | No case is known to take the parameter apart.
+    Whole
+  | -- | A case in the body takes the parameter apart. Its type has one
+    -- constructor, which 'productConstructor' can take apart and build
+    -- again.
+    Product
+  | -- | The body also evaluates these fields on every path.
+    ProductFields ![Demand]
+  deriving (Eq, Ord, Show)
+
+-- | Whether a demand evaluates the parameter. The test does not compute
+-- the shape.
 isStrict :: Demand -> Bool
-isStrict demand = demand /= Lazy
+isStrict demand =
+  case demand of
+    Lazy -> False
+    Strict _ -> True
 
 -- | One demand per manifest lambda of a function.
 newtype Signature = Signature {signatureDemands :: [Demand]}
@@ -166,8 +179,9 @@ evaluateSignatures signatures = Map.foldr (\signature rest -> demands (signature
     demands = List.foldl' (\() demand -> evaluateDemand demand) ()
     evaluateDemand demand =
       case demand of
-        StrictFields fields -> demands fields
-        _ -> ()
+        Strict (ProductFields fields) -> demands fields
+        Strict _ -> ()
+        Lazy -> ()
 
 -- | The rewrites that the pass can use. Strict arguments can need
 -- continuation frames. Closed arguments stay lazy so that their case
@@ -197,7 +211,7 @@ data DemandReport = DemandReport
 demandProgram :: PackageId -> DemandRewrites -> Program -> (Program, DemandReport)
 demandProgram primPackage rewrites program =
   let types = typeEnvFromProgram primPackage program
-      signatures = topLevelSignatures types (programDecls program)
+      signatures = topLevelStrictness types (programDecls program)
       env = (analysisEnv types signatures) {envRewrites = rewrites, envAnalysisOnly = False, envMentions = Just (localMentions (programDecls program))}
       supply = maxLocalUnique program + 1
       -- Each declaration gets its own supply from the same start. A local
@@ -315,6 +329,12 @@ extendTypes env binders =
 topLevelSignatures :: TypeEnv -> [Decl] -> Signatures
 topLevelSignatures types decls = topLevelSignaturesWith types (topValueNames decls)
 
+-- | 'topLevelSignatures' without the shapes. A pass that only asks which
+-- parameters are strict uses these signatures. Their evaluation does not
+-- compute a shape, and they do not keep the bodies in memory.
+topLevelStrictness :: TypeEnv -> [Decl] -> Signatures
+topLevelStrictness types decls = LazyMap.map strictOnlySignature (topLevelSignatures types decls)
+
 -- | Each top-level value with the value names that its body uses
 -- ('exprValueNames'). A pass that needs these names for more than one
 -- purpose computes the list one time and gives it to each user.
@@ -326,7 +346,7 @@ topValueNames decls = [(declaration, exprValueNames (valBody declaration)) | Dec
 topLevelSignaturesWith :: TypeEnv -> [(ValDecl, Set Name)] -> Signatures
 topLevelSignaturesWith types valueNames = List.foldl' addComponent imported (stronglyConnComp graph)
   where
-    imported = Map.map (Signature . map (\strict -> if strict then Strict else Lazy)) (teStrictParameters types)
+    imported = Map.map (Signature . map (\strict -> if strict then Strict Whole else Lazy)) (teStrictParameters types)
     names = Set.fromList (map (valName . fst) valueNames)
     graph =
       [ (declaration, valName declaration, Set.toList (Set.intersection names used))
@@ -379,16 +399,18 @@ finishStrictness env expr strict =
       inner = extendTypes env (lambdaTypeBinders expr)
       demand binder
         | Set.notMember (binderName binder) strict = Lazy
+        | otherwise = Strict (shape binder)
+      shape binder
         | Just (con, _, _) <- productConstructor (envTypes inner) (binderType binder),
           takenApart inner (binderName binder) con body =
-            productDemand inner (binderName binder) con body
-        | otherwise = Strict
+            productShape inner (binderName binder) con body
+        | otherwise = Whole
    in (Signature (map demand binders), strict `Set.difference` Set.fromList (map binderName binders))
 
 -- | Field demands from a case that every path reaches. A lazy binding
 -- contributes no field demand. Unknown calls retain only the outer demand.
-productDemand :: Env -> Name -> Name -> Expr -> Demand
-productDemand env name con body = maybe StrictProduct StrictFields (fields env (Set.singleton name) body)
+productShape :: Env -> Name -> Name -> Expr -> DemandShape
+productShape env name con body = maybe Product ProductFields (fields env (Set.singleton name) body)
   where
     fields current aliases expression = case expression of
       ExCase scrutinee binder alternatives
@@ -424,15 +446,20 @@ productDemand env name con body = maybe StrictProduct StrictFields (fields env (
     meetFields = zipWith meetDemand
     meetDemand Lazy _ = Lazy
     meetDemand _ Lazy = Lazy
-    meetDemand (StrictFields left) (StrictFields right) = StrictFields (meetFields left right)
-    meetDemand left right
-      | isProduct left && isProduct right = StrictProduct
-      | otherwise = Strict
+    meetDemand (Strict left) (Strict right) = Strict (meetShape left right)
+    meetShape (ProductFields left) (ProductFields right) = ProductFields (meetFields left right)
+    meetShape Whole _ = Whole
+    meetShape _ Whole = Whole
+    meetShape _ _ = Product
 
+-- | Whether the body takes the parameter apart.
 isProduct :: Demand -> Bool
-isProduct StrictProduct = True
-isProduct StrictFields {} = True
-isProduct _ = False
+isProduct demand =
+  case demand of
+    Lazy -> False
+    Strict Whole -> False
+    Strict Product -> True
+    Strict (ProductFields _) -> True
 
 -- | The type binders of a function, through lambdas and casts.
 lambdaTypeBinders :: Expr -> [Binder]
@@ -445,8 +472,8 @@ lambdaTypeBinders expr =
 
 -- | Whether the expression takes the variable apart somewhere: a case on
 -- the variable has an alternative for the constructor, or a saturated
--- call gives the variable to a parameter that has the 'StrictProduct'
--- demand. The binder of a case on the variable is the same value, so a
+-- call gives the variable to a parameter that has the 'Product'
+-- shape. The binder of a case on the variable is the same value, so a
 -- case on that binder, or a call with it, counts too. A bang pattern
 -- and the @Strict@ extension give this shape: the case of the pattern
 -- evaluates the parameter, and the later match takes apart the binder of
@@ -706,14 +733,14 @@ fixSignatures :: Env -> [(Name, Expr)] -> Signatures
 fixSignatures env members = loop (0 :: Int) optimistic
   where
     arities = [(name, length (fst (collectLambdas rhs))) | (name, rhs) <- members]
-    optimistic = Map.fromList [(name, Signature (replicate arity Strict)) | (name, arity) <- arities]
+    optimistic = Map.fromList [(name, Signature (replicate arity (Strict Whole))) | (name, arity) <- arities]
     pessimistic = Map.fromList [(name, Signature (replicate arity Lazy)) | (name, arity) <- arities]
     bound = 1 + sum (map snd arities)
-    -- The iteration compares strictness only. A 'StrictProduct' demand
+    -- The iteration compares strictness only. A 'Product' shape
     -- of a member can come from a call of a member, so it could change
     -- after the strictness is stable. The members see each other as
-    -- 'Strict' in the guess, and the result keeps the 'StrictProduct'
-    -- demands that the last step found with that guess.
+    -- 'Whole' in the guess, and the result keeps the shapes that the
+    -- last step gives with that guess. The other steps compute no shape.
     loop iteration current
       | iteration > bound = Map.union pessimistic (envSignatures env)
       | strictOnly next == current = Map.union next (envSignatures env)
@@ -721,7 +748,7 @@ fixSignatures env members = loop (0 :: Int) optimistic
       where
         inner = env {envSignatures = Map.union current (envSignatures env)}
         next = Map.fromList [(name, lambdaSignature inner rhs) | (name, rhs) <- members]
-    strictOnly = Map.map (\(Signature demands) -> Signature [if isStrict demand then Strict else Lazy | demand <- demands])
+    strictOnly = Map.map strictOnlySignature
 
 -- | The signatures in scope under a let: a right-hand side that is a
 -- function adds one, and the free variables that its body evaluates.
@@ -792,7 +819,7 @@ fixRecursive env members = loop (0 :: Int) optimistic optimisticEvaluates Map.em
     names = Set.fromList (map fst members)
     arities = [(name, length (fst (collectLambdas rhs))) | (name, rhs) <- members]
     universe = Set.unions (map (exprValueNames . snd) members) `Set.difference` names
-    optimistic = Map.fromList [(name, Signature (replicate arity Strict)) | (name, arity) <- arities]
+    optimistic = Map.fromList [(name, Signature (replicate arity (Strict Whole))) | (name, arity) <- arities]
     pessimistic = Map.fromList [(name, Signature (replicate arity Lazy)) | (name, arity) <- arities]
     optimisticEvaluates = Map.fromList [(name, (arity, universe)) | (name, arity) <- arities]
     nothingEvaluated = Map.fromList [(name, (arity, Set.empty)) | (name, arity) <- arities]
@@ -823,17 +850,17 @@ fixRecursive env members = loop (0 :: Int) optimistic optimisticEvaluates Map.em
               Just (arity, guessed) <- [Map.lookup name evaluates]
             ]
         nextNested = Map.unionsWith meetGroupInfo [observed | (_, (_, _, observed)) <- results]
-    strictOnly = Map.map (\(Signature demands) -> Signature [if isStrict demand then Strict else Lazy | demand <- demands])
+    strictOnly = Map.map strictOnlySignature
 
 -- | The result for a group that two walks of the same group gave: what both
 -- confirm.
 meetGroupInfo :: GroupInfo -> GroupInfo -> GroupInfo
 meetGroupInfo (Signature left, (arity, leftEvaluates)) (Signature right, (_, rightEvaluates)) =
-  (Signature (zipWith (\a b -> if isStrict a && isStrict b then Strict else Lazy) left right), (arity, Set.intersection leftEvaluates rightEvaluates))
+  (Signature (zipWith (\a b -> if isStrict a && isStrict b then Strict Whole else Lazy) left right), (arity, Set.intersection leftEvaluates rightEvaluates))
 
 -- | A signature that only tells which parameters are strict.
 strictOnlySignature :: Signature -> Signature
-strictOnlySignature (Signature demands) = Signature [if isStrict demand then Strict else Lazy | demand <- demands]
+strictOnlySignature (Signature demands) = Signature [if isStrict demand then Strict Whole else Lazy | demand <- demands]
 
 -- | The free variables an expression evaluates whenever it is evaluated.
 -- A lambda is a value. Its body contributes no immediate strictness facts.
@@ -933,7 +960,7 @@ demandExpr env ty expr =
           let group = [(binderName (bindBinder bind), bindRhs bind) | bind <- binds]
               groupNames = Set.fromList (map fst group)
               universe = Set.unions (map (exprValueNames . snd) group) `Set.difference` groupNames
-              guessed (name, rhs) = Map.findWithDefault (Signature (replicate (length (fst (collectLambdas rhs))) Strict), (length (fst (collectLambdas rhs)), universe)) name guesses
+              guessed (name, rhs) = Map.findWithDefault (Signature (replicate (length (fst (collectLambdas rhs))) (Strict Whole)), (length (fst (collectLambdas rhs)), universe)) name guesses
               withInfo infos =
                 (extendTypes env (map bindBinder binds))
                   { envSignatures = Map.union (Map.map (strictOnlySignature . fst) infos) (envSignatures env),
