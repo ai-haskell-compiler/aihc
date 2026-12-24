@@ -105,7 +105,7 @@ import Control.Monad (foldM, forM, forM_, mfilter, unless, void, when, zipWithM)
 import Control.Monad.ST (ST)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, modify', put, runStateT)
-import Data.Bits (shiftR, xor, (.&.))
+import Data.Bits (bit, shiftR, xor, (.&.))
 import Data.ByteString qualified as BS
 import Data.Char (isDigit, ord)
 import Data.Foldable (for_)
@@ -6985,9 +6985,13 @@ normalizeScalar runtimeRep integer =
     Word64Rep -> unsigned 64
     _ -> integer
   where
-    modulus width = 2 ^ (width :: Int)
-    unsigned width = integer `mod` modulus width
-    signed width =
-      let value = unsigned width
-          sign = 2 ^ (width - 1)
-       in if value >= sign then value - modulus width else value
+    modulus width = bit width :: Integer
+    -- Most literals are small, and this test makes no new number.
+    unsigned width
+      | integer >= 0 && integer <= 127 = integer
+      | otherwise = integer `mod` modulus width
+    signed width
+      | integer >= 0 && integer <= 127 = integer
+      | otherwise =
+          let value = unsigned width
+           in if value >= bit (width - 1) then value - modulus width else value
