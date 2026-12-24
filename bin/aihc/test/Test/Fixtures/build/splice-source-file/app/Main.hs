@@ -13,4 +13,9 @@ main = do
   putStrLn $(location >>= runIO . readFile . loc_filename >>= lift . head . lines)
   -- A splice gets the root directory of its package. Thus, a splice can
   -- read a file of the package, as makeRelativeToProject does.
+  --
+  -- The root is a path that the splices can use, and it does not name the
+  -- directory of the checkout. A host path would go into the results of the
+  -- shared cache, where a different checkout finds it.
+  putStrLn $(getPackageRoot >>= lift)
   putStrLn $(getPackageRoot >>= runIO . readFile . (++ "/splice-source-file.cabal") >>= lift . head . lines)

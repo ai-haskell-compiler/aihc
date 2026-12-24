@@ -947,6 +947,12 @@ test_engineSplice getStore =
       "the file, a read outside the package, and a write"
       (Right (Syntax.ETuple Syntax.Boxed [Just (Syntax.EString "one\ntwo\n" "\"one\\ntwo\\n\""), Just (Syntax.EString "denied" "\"denied\""), Just (Syntax.EString "denied" "\"denied\"")]))
       packageFile
+    -- A splice reads a file below the root directory of its package.
+    packageRoot <- splice "packageRoot"
+    assertEqual
+      "the root directory of the package, and a file below it"
+      (Right (Syntax.ETuple Syntax.Boxed [Just (Syntax.EString "." "\".\""), Just (Syntax.EString "one\ntwo\n" "\"one\\ntwo\\n\"")]))
+      packageRoot
 
 -- | The answer to a closure that must not send a request.
 noRequest :: BS.ByteString -> IO BS.ByteString
@@ -1125,7 +1131,9 @@ test_buildSpliceForeignSource getStore =
 --
 -- A splice also gets the root directory of its package from
 -- @getPackageRoot@, and reads the Cabal file there. Before, the splice
--- runner did not support @getPackageRoot@.
+-- runner did not support @getPackageRoot@. The directory is relative to
+-- the directory of the splices, thus the result does not depend on the
+-- place of the package.
 test_buildSpliceSourceFile :: IO SeedStore -> Assertion
 test_buildSpliceSourceFile getStore =
   withBuildModuleSandbox getStore "aihc-splice-source-file" $ \sandbox _fixtureRoot _storeRoot options -> do
@@ -1143,7 +1151,7 @@ test_buildSpliceSourceFile getStore =
         (withNativeSplices [(mkPackageName "located", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "located") [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\ncabal-version: 3.0\n" out
+    assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\n.\ncabal-version: 3.0\n" out
     assertEqual "stderr" "" err
 
 -- | An executable can have the name of its package, as the executable
