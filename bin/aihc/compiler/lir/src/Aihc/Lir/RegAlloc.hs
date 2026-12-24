@@ -56,7 +56,6 @@ module Aihc.Lir.RegAlloc
     RegisterTables,
     registerTables,
     allocateRegistersFor,
-    allocateRegistersWith,
     Interval (..),
     functionIntervals,
     readCounts,
@@ -145,11 +144,6 @@ data Registers register = Registers
     registersPairedSaves :: !Bool
   }
 
--- | Assign the registers of the target to the values of the function. The
--- signatures resolve the convention of every direct call.
-allocateRegistersFor :: (Eq register) => Registers register -> Map Symbol Signature -> Function -> Allocation register
-allocateRegistersFor = allocateRegistersWith . registerTables
-
 -- | 'Registers' in the form that the allocator reads. A backend makes these
 -- tables one time, and all its functions share them.
 data RegisterTables register = RegisterTables
@@ -187,9 +181,10 @@ registerTables target =
     carrier which = memoise (maybe (-1) indexOf . which)
     indexOf register = fromMaybe (-1) (elemIndex register pool)
 
--- | 'allocateRegistersFor' with the tables of the target.
-allocateRegistersWith :: RegisterTables register -> Map Symbol Signature -> Function -> Allocation register
-allocateRegistersWith target signatures function =
+-- | Assign the registers of the target to the values of the function. The
+-- signatures resolve the convention of every direct call.
+allocateRegistersFor :: RegisterTables register -> Map Symbol Signature -> Function -> Allocation register
+allocateRegistersFor target signatures function =
   Allocation
     { allocationRegisters =
         Map.fromDistinctAscList

@@ -52,7 +52,7 @@ where
 import Aihc.Lir.Division (lowerWideDivision)
 import Aihc.Lir.Inline (prepareCheckedModule, prepareModule)
 import Aihc.Lir.Lint (LintError)
-import Aihc.Lir.RegAlloc (Allocation (..), Interval (..), RegisterTables, allocateRegistersWith, operationReads, readCounts, terminatorReads)
+import Aihc.Lir.RegAlloc (Allocation (..), Interval (..), RegisterTables, allocateRegistersFor, operationReads, readCounts, terminatorReads)
 import Aihc.Lir.Resolve (resolvedSwitchCaseValue, unresolvedConstant)
 import Aihc.Lir.Syntax
 import Aihc.Native.Move (orderMoves)
@@ -1211,7 +1211,7 @@ functionLayout :: (Ord register) => NativeBackend statement register error -> Ma
 functionLayout backend signatures function = do
   let blocks = functionBlocks function
       convention = functionConvention function
-      allocation = allocateRegistersWith (nbRegistersFor backend convention function) signatures function
+      allocation = allocateRegistersFor (nbRegistersFor backend convention function) signatures function
       calls = [operation | block <- blocks, Instruction _ operation <- blockInstructions block, isCall operation]
       callsAihc = any ((== AihcConvention) . callConvention signatures) calls
       savedRegisters =
