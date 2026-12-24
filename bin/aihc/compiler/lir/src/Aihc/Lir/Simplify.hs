@@ -21,7 +21,6 @@ import Aihc.Lir.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Applicative ((<|>))
 import Data.Bits (popCount)
-import Data.Foldable (fold)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (foldl')
 import Data.List qualified as List
@@ -40,9 +39,9 @@ import Data.Text qualified as T
 simplifyFunction :: Function -> Function
 simplifyFunction function0 =
   let function1 = narrowExtendedCompares (eliminateCommonSubexpressions (simplifyMultiplications function0))
-      (function2, counts2) = step eliminateDeadInstructions (function1, readCounts function1)
+      (function2, counts2) = eliminateDeadInstructions (readCounts function1) function1
       (function3, counts3) = step duplicateInvariantLoads (function2, counts2)
-      (function4, counts4) = step eliminateDeadInstructions (function3, counts3)
+      (function4, counts4) = if sameObject function2 function3 then (function2, counts2) else eliminateDeadInstructions counts3 function3
       (function5, counts5) = step splitConditionBranches (function4, counts4)
       (function6, counts6) = step simplifyBooleanBranches (function5, counts5)
       (function7, counts7) = step (const simplifyRotations) (function6, counts6)
@@ -56,47 +55,30 @@ simplifyFunction function0 =
        in (function', if sameObject function function' then counts else readCounts function')
 
 -- | Drop each instruction whose results nothing reads and whose operation
--- has no effect. A drop can make another instruction dead. Thus the pass
--- counts the reads one time, and a drop takes the reads of the dropped
--- instruction off the counts. When the last read of a result goes, the
--- instruction that makes it is tested again. A load is pure here: the
--- lowering reads a field only from an object it knows. A division and a
--- conversion stay, because they can trap.
-eliminateDeadInstructions :: MonoidMap Var (Sum Int) -> Function -> Function
-eliminateDeadInstructions uses0 function
-  -- Most functions have no dead instruction. This test numbers no
-  -- instruction, and the numbered lists come only when one is dead.
-  | not (any (any (removable uses0) . blockInstructions) (functionBlocks function)) = function
-  | otherwise = function {functionBlocks = zipWith dropDead [0 ..] (functionBlocks function)}
+-- has no effect. The result has the counts of the reads that stay. A drop
+-- can make another instruction dead. Thus the pass takes the reads of a
+-- dropped instruction off the counts, and it visits the instructions from
+-- the last one to the first one. A value usually comes before its reads in
+-- this order of the blocks. If a dead instruction stays, the pass runs
+-- again. A load is pure here: the lowering reads a field only from an
+-- object it knows. A division and a conversion stay, because they can trap.
+eliminateDeadInstructions :: MonoidMap Var (Sum Int) -> Function -> (Function, MonoidMap Var (Sum Int))
+eliminateDeadInstructions uses function
+  -- Most functions have no dead instruction.
+  | not (any (any (removable uses) . blockInstructions) (functionBlocks function)) = (function, uses)
+  | otherwise =
+      let (uses', blocks) = List.mapAccumR dropDead uses (functionBlocks function)
+       in eliminateDeadInstructions uses' function {functionBlocks = blocks}
   where
-    numbered = [((blockIndex, index), instruction) | (blockIndex, block) <- zip [0 :: Int ..] (functionBlocks function), (index, instruction) <- zip [0 :: Int ..] (blockInstructions block)]
-    instructions = Map.fromList numbered
-    -- The instructions that make each value.
-    makers = Map.fromListWith (<>) [(result, [key]) | (key, instruction) <- numbered, result <- instructionResults instruction]
-    unread uses instruction = all (`MonoidMap.nullKey` uses) (instructionResults instruction)
-    removable uses instruction = pure' (instructionOperation instruction) && unread uses instruction
-    initial = [key | (key, instruction) <- numbered, removable uses0 instruction]
-    dead = sweep uses0 (Set.fromList initial) initial
-    sweep _ found [] = found
-    sweep uses found (key : rest) =
-      case Map.lookup key instructions of
-        Nothing -> sweep uses found rest
-        Just instruction ->
-          let (uses', emptied) = List.foldl' release (uses, []) (operationReads (instructionOperation instruction))
-              newlyDead =
-                [ maker
-                | result <- emptied,
-                  maker <- Map.findWithDefault [] result makers,
-                  Set.notMember maker found,
-                  Just candidate <- [Map.lookup maker instructions],
-                  removable uses' candidate
-                ]
-              found' = List.foldl' (flip Set.insert) found newlyDead
-           in sweep uses' found' (List.nub newlyDead <> rest)
-    release (uses, emptied) var =
-      let count = MonoidMap.get var uses - 1
-       in (MonoidMap.set var count uses, if count == 0 then var : emptied else emptied)
-    dropDead blockIndex block = block {blockInstructions = [instruction | (index, instruction) <- zip [0 ..] (blockInstructions block), Set.notMember (blockIndex, index) dead]}
+    unread counts instruction = all (`MonoidMap.nullKey` counts) (instructionResults instruction)
+    removable counts instruction = pure' (instructionOperation instruction) && unread counts instruction
+    dropDead counts block =
+      let (counts', instructions) = foldr visit (counts, []) (blockInstructions block)
+       in (counts', block {blockInstructions = instructions})
+    visit instruction (counts, kept)
+      | removable counts instruction = (List.foldl' release counts (operationReads (instructionOperation instruction)), kept)
+      | otherwise = (counts, instruction : kept)
+    release counts var = MonoidMap.set var (MonoidMap.get var counts - 1) counts
     pure' operation = case operation of
       Binary op _ _ _ -> op `notElem` [DivS, DivU, RemS, RemU]
       Unary {} -> True
@@ -223,9 +205,10 @@ splitConditionBranches uses function
       Just _ -> True
       Nothing -> False
     combination block =
-      case (reverse (blockInstructions block), blockTerminator block) of
-        (Instruction [joined] (Binary op I1 (OperandVar first) (OperandVar second)) : before, Branch (OperandVar condition) whenTrue whenFalse)
-          | joined == condition,
+      case blockTerminator block of
+        Branch (OperandVar condition) whenTrue whenFalse
+          | Instruction [joined] (Binary op I1 (OperandVar first) (OperandVar second)) : before <- reverse (blockInstructions block),
+            joined == condition,
             op `elem` [And, Or],
             useOnce joined,
             first /= second ->
@@ -306,9 +289,10 @@ simplifyBooleanBranches uses function
   where
     simplified = map simplifyBlock (functionBlocks function)
     simplifyBlock block =
-      case (reverse (blockInstructions block), blockTerminator block) of
-        (Instruction [wide] (Convert ZExt I1 condition wideType) : before, Switch ty (OperandVar scrutinee) cases fallback)
-          | wide == scrutinee,
+      case blockTerminator block of
+        Switch ty (OperandVar scrutinee) cases fallback
+          | Instruction [wide] (Convert ZExt I1 condition wideType) : before <- reverse (blockInstructions block),
+            wide == scrutinee,
             wideType == ty,
             Just targets <- traverse literalCase cases,
             Just whenTrue <- lookup 1 targets <|> fallback,
@@ -366,10 +350,15 @@ threadConstantBranches function
 -- A wide expression can use a narrow rotate only when its source has zero high bits.
 simplifyRotations :: Function -> Function
 simplifyRotations function
+  -- Each match starts at an or. Most functions have none.
+  | not (any (any isOr . blockInstructions) (functionBlocks function)) = function
   -- No match: every block is as it was, and no instruction is a candidate.
   | Set.null candidates = function
   | otherwise = rewritten {functionBlocks = map clean (functionBlocks rewritten)}
   where
+    isOr instruction = case instructionOperation instruction of
+      Binary Or _ _ _ -> True
+      _ -> False
     selected = map simplify (functionBlocks function)
     rewritten = function {functionBlocks = map fst selected}
     candidates = Set.unions (map snd selected)
@@ -432,10 +421,23 @@ simplifyRotations function
 -- changes, the reads of the rewritten function are the reads of the input.
 simplifyWidths :: MonoidMap Var (Sum Int) -> Function -> Function
 simplifyWidths uses function
+  -- Each rewrite starts at a truncation to 32 bits, at an operand with a zero
+  -- extension from 32 bits, or at two literals. Most functions have none.
+  | not (any (any starts . blockInstructions) (functionBlocks function)),
+    not (any (any dead . blockInstructions) (functionBlocks function)) =
+      function
   -- No block changes and no candidate is dead: the function is as it was.
   | not changed && not (any (`MonoidMap.nullKey` remaining) (Set.toList candidates)) = function
   | otherwise = rewritten {functionBlocks = map clean (functionBlocks rewritten)}
   where
+    starts instruction = case instructionOperation instruction of
+      Convert Trunc I64 _ I32 -> True
+      Convert ZExt I32 _ I64 -> True
+      Binary _ I64 (OperandLiteral _) (OperandLiteral _) -> True
+      _ -> False
+    dead instruction = case instruction of
+      Instruction [v] operation -> removable operation && MonoidMap.nullKey v uses
+      _ -> False
     occupied = Set.fromList (map fst (functionParameters function) <> concat [map fst (blockParameters block) <> concatMap instructionResults (blockInstructions block) | block <- functionBlocks function])
     (blocks, changed) = mapAccumLBlocks occupied (functionBlocks function)
     rewritten = function {functionBlocks = blocks}
@@ -511,9 +513,14 @@ simplifyWidths uses function
 -- mask. A division instruction is much slower than a shift, and a divisor
 -- that is not zero cannot trap.
 simplifyMultiplications :: Function -> Function
-simplifyMultiplications function =
-  function {functionBlocks = map simplifyBlock (functionBlocks function)}
+simplifyMultiplications function
+  | not (any (any candidate . blockInstructions) (functionBlocks function)) = function
+  | otherwise = function {functionBlocks = map simplifyBlock (functionBlocks function)}
   where
+    -- Most functions have no such operation.
+    candidate instruction = case instructionOperation instruction of
+      Binary op _ _ _ -> op `elem` [Mul, DivU, RemU]
+      _ -> False
     simplifyBlock block = block {blockInstructions = map simplify (blockInstructions block)}
     simplify instruction@(Instruction results operation) =
       case operation of
@@ -567,9 +574,12 @@ eliminateCommonSubexpressions function
     eliminate replaced0 block = go replaced0 Map.empty MonoidMap.empty [] (blockInstructions block)
       where
         go replaced _ _ kept [] = (reverse kept, replaced)
-        go replaced pure' loads kept (Instruction results operation0 : rest) =
-          let operation = mapOperation (operand replaced) operation0
-              instruction = Instruction results operation
+        go replaced pure' loads kept (instruction0@(Instruction results operation0) : rest) =
+          let (operation, instruction)
+                | Map.null replaced = (operation0, instruction0)
+                | otherwise =
+                    let changed = mapOperation (operand replaced) operation0
+                     in (changed, Instruction results changed)
               reuse earlier =
                 go (foldl' (\table (v, u) -> Map.insert v (OperandVar u) table) replaced (zip results earlier)) pure' loads kept rest
            in case operation of
@@ -581,11 +591,10 @@ eliminateCommonSubexpressions function
                         Nothing -> go replaced (Map.insert operation results pure') loads (instruction : kept) rest
                 Load _ address _
                   | not (null results) ->
-                      case lookup operation loads' of
+                      -- The address of an equal load is in the same region.
+                      case lookup operation (MonoidMap.get (addressRegion address) loads) of
                         Just earlier -> reuse earlier
                         Nothing -> go replaced pure' (MonoidMap.adjust ((operation, results) :) (addressRegion address) loads) (instruction : kept) rest
-                  where
-                    loads' = fold loads
                 Store _ _ address _
                   | addressRegion address /= AnyRegion ->
                       go replaced pure' (MonoidMap.nullify AnyRegion (MonoidMap.nullify (addressRegion address) loads)) (instruction : kept) rest

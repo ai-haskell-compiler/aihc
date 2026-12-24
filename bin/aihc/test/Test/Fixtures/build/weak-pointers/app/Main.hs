@@ -1,11 +1,14 @@
 module Main (main) where
 
-import Control.Concurrent (MVar, forkIO, getNumCapabilities, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (MVar, forkIO, getNumCapabilities, killThread, myThreadId, newEmptyMVar, putMVar, takeMVar, yield)
+import Control.Exception (mask_, throwIO)
+import Control.Monad (unless)
 import Data.IORef (IORef, mkWeakIORef, newIORef, readIORef)
 import Foreign.Concurrent (addForeignPtrFinalizer, newForeignPtr)
 import Foreign.ForeignPtr (ForeignPtr, finalizeForeignPtr, mallocForeignPtr, withForeignPtr)
 import Foreign.Ptr (nullPtr)
 import Foreign.Storable (peek, poke)
+import GHC.Conc (BlockReason (BlockedOnException), ThreadStatus (ThreadBlocked), threadStatus)
 import System.Mem (performMajorGC, performMinorGC)
 import System.Mem.Weak (Weak, deRefWeak, mkWeak)
 
@@ -89,6 +92,23 @@ newMalloc done = do
   return pointer
 {-# NOINLINE newMalloc #-}
 
+-- The finalizer lets another thread kill the finalizer thread. The kill waits
+-- while the finalizer masks it. The exception of the finalizer then ends the
+-- mask in the finalizer thread itself, outside each finalizer.
+newKilled :: MVar String -> IO ()
+newKilled done = do
+  key <- newIORef (0 :: Int)
+  _ <- mkWeakIORef key $ mask_ $ do
+    finalizerThread <- myThreadId
+    killer <- forkIO (killThread finalizerThread >> putMVar done "killed")
+    let wait = do
+          status <- threadStatus killer
+          unless (status == ThreadBlocked BlockedOnException) (yield >> wait)
+    wait
+    throwIO (userError "end of the finalizer")
+  return ()
+{-# NOINLINE newKilled #-}
+
 state :: Maybe a -> String
 state = maybe "dead" (const "alive")
 
@@ -158,5 +178,12 @@ main = do
   takeMVar done >>= putStrLn
   -- The collector finalizes the pointer that the program does not finalize.
   _ <- newMalloc done
+  youngGC
+  takeMVar done >>= putStrLn
+  -- After a kill of the finalizer thread, a later finalizer still runs.
+  newKilled done
+  youngGC
+  takeMVar done >>= putStrLn
+  _ <- newNode done "after the kill"
   youngGC
   takeMVar done >>= putStrLn

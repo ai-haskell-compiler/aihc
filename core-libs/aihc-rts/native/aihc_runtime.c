@@ -4500,15 +4500,19 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
       continue;
     }
     AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
-    AihcSlot header = aihc_thunk_settled_header(thunk);
     if (aihc_value_info_table(thunk)->object_kind == AIHC_OBJECT_INDIRECTION) {
       /* Another evaluation finished the thunk, and a collection made it an
          indirection. Field zero is the value. */
       lowest = frame;
-    } else if ((header & AIHC_HEADER_TAG_MASK) == 0) {
-      aihc_write_barrier(capability, thunk);
-      aihc_thunk_claim(thunk, current);
     } else {
+      if ((aihc_thunk_settled_header(thunk) & AIHC_HEADER_TAG_MASK) == 0) {
+        aihc_write_barrier(capability, thunk);
+        aihc_thunk_claim(thunk, current);
+        /* An update takes no lock for a thunk that no thread claimed. It
+           can thus finish the thunk before this claim, which then does
+           nothing. */
+        (void)aihc_thunk_settled_header(thunk);
+      }
       AihcBlackholeQueue *queue = NULL;
       if (aihc_thunk_owner(thunk, &queue) != current) {
         lowest = frame;
@@ -6508,6 +6512,12 @@ const AihcResume *aihc_thread_done(AihcCapability *capability) {
   }
   /* A throwTo to a finished thread does nothing, so its senders continue. */
   AihcThread *thread = capability->current_thread;
+  /* An asynchronous exception between two finalizers ends the finalizer
+     thread before the queue is empty. The scheduler then starts another
+     one. */
+  if (thread->id == capability->weak_thread) {
+    capability->weak_thread = 0;
+  }
   aihc_object_lock(capability->machine);
   aihc_thread_block(capability, thread, AIHC_BLOCKED_FINISHED, NULL);
   aihc_release_messages_locked(capability, thread);
