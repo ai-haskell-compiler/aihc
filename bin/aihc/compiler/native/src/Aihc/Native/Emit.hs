@@ -27,8 +27,8 @@ import Aihc.Native.Object (Image, Object, ObjectError, layoutObject, layoutObjec
 import Aihc.Native.ObjectWriter (withObjectWriter, writeObjectBytes)
 import Aihc.Native.ObjectWriter qualified as ObjectWriter
 import Control.Concurrent (forkIO)
-import Control.Concurrent.MVar (modifyMVar, newEmptyMVar, newMVar, putMVar, takeMVar)
-import Control.Exception (SomeException, throwIO, try)
+import Control.Concurrent.MVar (modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, takeMVar)
+import Control.Exception (SomeAsyncException (..), fromException, onException, throwIO, try)
 import Control.Monad (forM, forM_, replicateM_, when)
 import Control.Monad.ST (RealWorld, ST, runST, stToIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
@@ -306,23 +306,36 @@ writeGrinObjectPartsWith backend steps lint settings moduleParts dumpPath gcProg
 -- fails, the first failure in the order of the actions goes to the caller,
 -- after all the actions end. An additional thread can still wait for its
 -- slot then. It ends when it gets the slot, because no action is left.
+--
+-- An asynchronous exception of the calling thread, for example from a
+-- cancelled build, is not a failure of the action that it interrupts. It
+-- goes to the caller at once, and the additional threads start no more
+-- actions.
 runConcurrently :: ModuleParts -> [IO value] -> IO [value]
 runConcurrently moduleParts actions = do
   results <- forM actions (const newEmptyMVar)
   queue <- newMVar (zip actions results)
-  let runNext = do
+  let runNext keep = do
         next <- modifyMVar queue (\pending -> pure (drop 1 pending, take 1 pending))
-        forM_ next $ \(action, result) -> try action >>= putMVar result
+        forM_ next $ \(action, result) -> try action >>= keep >>= putMVar result
         pure (not (null next))
-      worker = runNext >>= \more -> when more worker
+      worker = runNext rethrowAsync >>= \more -> when more worker
       helper = do
         more <- newIORef False
-        modulePartsSlot moduleParts (runNext >>= writeIORef more)
+        modulePartsSlot moduleParts (runNext pure >>= writeIORef more)
         readIORef more >>= \again -> when again helper
-  replicateM_ (min (modulePartsThreads moduleParts) (length actions) - 1) (forkIO helper)
-  worker
-  outcomes <- mapM takeMVar results
-  mapM (either (\err -> throwIO (err :: SomeException)) pure) outcomes
+  outcomes <-
+    ( do
+        replicateM_ (min (modulePartsThreads moduleParts) (length actions) - 1) (forkIO helper)
+        worker
+        mapM takeMVar results
+      )
+      `onException` modifyMVar_ queue (const (pure []))
+  mapM (either throwIO pure) outcomes
+  where
+    rethrowAsync outcome = case outcome of
+      Left err | Just (SomeAsyncException _) <- fromException err -> throwIO err
+      _ -> pure outcome
 
 -- | Store the object state of the next item. The state is evaluated first.
 -- A long compile of a module can find the reference in the shared heap of
