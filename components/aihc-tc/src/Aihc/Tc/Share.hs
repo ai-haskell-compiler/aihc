@@ -3,9 +3,13 @@
 -- Apply this pass before the merge with imported facts and the export
 -- projection. Each module then retains the same objects for imported
 -- facts. A new copy of those facts would increase both time and memory.
--- The result equals the input. Only the heap layout changes.
+-- The result of 'shareTcInterface' equals the input. Only the heap layout
+-- changes. 'publishTcInterface' also gives the uniques new numbers.
 module Aihc.Tc.Share
   ( shareTcInterface,
+    PublishedInterface (..),
+    publishTcInterface,
+    renumberTcInterface,
   )
 where
 
@@ -25,6 +29,43 @@ shareTcInterface interface =
   case runShare (shareInterface interface) (emptyState (tcInterfaceTyConMap interface)) of
     Result shared _ -> shared
 
+-- | The facts that a unit gives to the modules above it.
+data PublishedInterface = PublishedInterface
+  { -- | The facts that each module above can read.
+    publishedPublic :: !TcInterface,
+    -- | The types and the calling conventions of the private values. Only
+    -- the result of a splice can name such a value in a module above.
+    publishedPrivate :: !TcInterface
+  }
+
+-- | Divide the facts of a unit, and give the uniques in them new numbers.
+--
+-- The checker starts its unique supply above each unique of the facts that
+-- it imports. Thus its uniques change when a module below declares one
+-- variable more. The new numbers are the order of the variables in the
+-- facts, from the given number up. The private values come last. Thus the
+-- public facts depend only on the public declarations of the unit.
+--
+-- A substitution into a type does not rename the bound variables of the
+-- type. Thus two units must not give one number to two variables, and the
+-- caller must give each unit a different range.
+publishTcInterface :: Int -> (Entity -> Bool) -> TcInterface -> PublishedInterface
+publishTcInterface base isPrivate interface =
+  case runShare publish (emptyState (tcInterfaceTyConMap interface)) {stateNumbers = Just (Numbers Map.empty base)} of
+    Result published _ -> published
+  where
+    publish = do
+      public <- shareInterface interface {tcInterfaceTermMap = publicTerms, tcInterfaceForeignImportMap = publicImports} >>= withBound
+      private <- shareInterface emptyTcInterface {tcInterfaceTermMap = privateTerms, tcInterfaceForeignImportMap = privateImports} >>= withBound
+      pure (PublishedInterface public private)
+    (privateTerms, publicTerms) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceTermMap interface)
+    (privateImports, publicImports) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceForeignImportMap interface)
+    withBound shared = Share (\state -> Result shared {tcInterfaceUniqueBound = maybe base numbersNext (stateNumbers state)} state)
+
+-- | Give the uniques of an interface the numbers from 0 up.
+renumberTcInterface :: TcInterface -> TcInterface
+renumberTcInterface = publishedPublic . publishTcInterface 0 (const False)
+
 -- The tables of the parts seen so far. A part is looked up after its own
 -- parts are shared, and each shared part has an identity. So a table is
 -- keyed by the constructor of a part and the identities of its parts: a
@@ -42,7 +83,15 @@ data ShareState = ShareState
     -- checker makes this kind once for a unit, and most type variables
     -- have it. Thus a comparison of two pointers replaces seven lookups.
     stateLiftedKind :: !(Maybe (LiftedKind, (Int, TcType))),
+    -- | The new numbers of the uniques, when the pass gives new numbers.
+    stateNumbers :: !(Maybe Numbers),
     stateNextId :: !Int
+  }
+
+-- | The number of each unique, and the next free number.
+data Numbers = Numbers
+  { _numbersKnown :: !(Map Unique Unique),
+    numbersNext :: !Int
   }
 
 -- | One heap object of the kind 'Type'.
@@ -83,7 +132,7 @@ data SchemeKey = SchemeKey ![Int] ![Int] ![Int] !Int
   deriving (Eq, Ord)
 
 emptyState :: Map GlobalName TyConInfo -> ShareState
-emptyState declared = ShareState declared Map.empty Map.empty Map.empty Map.empty Map.empty Nothing 0
+emptyState declared = ShareState declared Map.empty Map.empty Map.empty Map.empty Map.empty Nothing Nothing 0
 
 -- | A strict state monad: every result is evaluated as it is produced, so
 -- the rebuilt interface holds no thunk that could keep a table alive.
@@ -132,6 +181,20 @@ intern select store key part =
              in Result recorded ((store (Map.insert key recorded (select state)) state) {stateNextId = identity + 1})
     )
 
+-- | The new number of a unique. A pass that only shares keeps the unique.
+shareUnique :: Unique -> Share Unique
+shareUnique unique =
+  Share
+    ( \state ->
+        case stateNumbers state of
+          Nothing -> Result unique state
+          Just (Numbers known next)
+            | Just number <- Map.lookup unique known -> Result number state
+            | otherwise ->
+                let number = Unique next
+                 in Result number state {stateNumbers = Just (Numbers (Map.insert unique number known) (next + 1))}
+    )
+
 -- Sharing of the parts, bottom up.
 
 shareTyCon :: TyCon -> Share TyCon
@@ -170,8 +233,8 @@ shareTyVar variable = snd <$> shareTyVarKeyed variable
 shareTyVarKeyed :: TyVarId -> Share (Int, TyVarId)
 shareTyVarKeyed variable = do
   (kindId, kind) <- shareTypeKeyed (tvKind variable)
-  let unique = tvUnique variable
-      name = tvName variable
+  unique <- shareUnique (tvUnique variable)
+  let name = tvName variable
   intern stateTyVars (\table state -> state {stateTyVars = table}) (TyVarKey unique kindId name) (mkTyVarId name unique kind)
 
 shareType :: TcType -> Share TcType
@@ -198,7 +261,9 @@ shareTypeParts ty =
     TcTyVar variable -> do
       (v, variable') <- shareTyVarKeyed variable
       record (KeyTyVar v) (TcTyVar variable')
-    TcMetaTv unique -> record (KeyMetaTv unique) ty
+    TcMetaTv unique -> do
+      number <- shareUnique unique
+      record (KeyMetaTv number) (TcMetaTv number)
     TcTyConApp tyCon kindArguments arguments -> do
       (c, tyCon') <- shareTyConKeyed tyCon
       (ks, kindArguments') <- mapAndUnzipM shareTypeKeyed kindArguments
