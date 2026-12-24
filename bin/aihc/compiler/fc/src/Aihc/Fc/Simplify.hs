@@ -6737,6 +6737,15 @@ caseOfCaseRaw env scrutinee binder alternatives
     -- 'evaluateStrictFieldNames'.
     joinFunction binders rhs =
       evaluateStrictFieldNames (extendBinders (spEnv env) binders) (`elem` map binderName binders) (foldr ExLam rhs binders)
+    -- Without a conflict, the parameters have the names of the binders of
+    -- the alternative that calls the join point. The two are siblings, so
+    -- this is safe. Two paths can later move the join point into the
+    -- alternative. A move through 'spDone' goes through 'takeDone', which
+    -- finds the equal names and makes fresh binders. 'expandJoins' puts the
+    -- function in the place of its name, and beta reduction removes the
+    -- parameters. The call gives the binders of the alternative in the order
+    -- of the parameters, or parts of the scrutinee, which the test below
+    -- compares.
     freshJoin function
       | exprBindsName (\name -> Map.member name (teBinders (spEnv env)) || Set.member name scrutineeBinders) function = freshenExpr function
       | otherwise = pure function
