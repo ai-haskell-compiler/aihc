@@ -84,6 +84,9 @@ const @AIHC_OBJECT_BYTE_ARRAY = 17
 const @AIHC_NEEDS_EVAL_NONE = 0
 const @AIHC_NEEDS_EVAL_ENTER = 1
 const @AIHC_NEEDS_EVAL_FOLLOW = 2
+; A thread record or a blackhole queue: field zero of a claimed thunk. No
+; Haskell value of a lifted type is such an object.
+const @AIHC_NEEDS_EVAL_OWNER = 3
 ; The constructor_index field of a table whose needs_eval is not zero. Only
 ; a thunk header carries the two low bits, and compiled code reads the
 ; needs_eval byte through the header without a mask. With the bits, the
