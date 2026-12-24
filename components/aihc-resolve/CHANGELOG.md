@@ -1,5 +1,17 @@
 # Changelog for aihc-resolve
 
+## 0.5.0
+
+- Use `aihc-parser` 11.0.0.0.
+  A `SourceSpan` now contains byte offsets of the source text.
+  This change breaks the interface.
+- Add `Aihc.Resolve.Location`.
+  Its type `ModuleSource` changes a `SourceSpan` to a file name, a line, and a column.
+- Give an error for a fractional literal with an exponent above 100000.
+  Before, the parser gave this error.
+- Correct defects of exports and names in packages that did not build.
+- Decrease the memory allocation of the warnings for unused bindings.
+
 ## 0.4.0
 
 - Use `aihc-parser` 10.0.0.0.

@@ -1,5 +1,3 @@
-{-# LANGUAGE PatternSynonyms #-}
-
 -- |
 -- Module      : Aihc.Cli.Warning
 -- Description : Stored warnings and the warning flags
@@ -22,7 +20,7 @@ module Aihc.Cli.Warning
 where
 
 import Aihc.Cbor (Cbor (..), cborArray, cborText, expectArray, getText, (<*!>))
-import Aihc.Parser.Syntax (SourceSpan, pattern SourceSpan)
+import Aihc.Resolve (SourceLocation (..))
 import Control.Monad ((<$!>))
 import Data.List (foldl', stripPrefix)
 import Data.Maybe (fromMaybe, mapMaybe)
@@ -34,8 +32,8 @@ data Warning = Warning
   { -- | The name of the GHC warning flag that controls the warning,
     -- without @-W@. A warning with no flag is not in a warning group.
     warningFlag :: !(Maybe Text),
-    warningSpan :: !(Maybe SourceSpan),
-    -- | The label of the unit, for a warning without a span.
+    warningLocation :: !(Maybe SourceLocation),
+    -- | The label of the unit, for a warning without a location.
     warningUnit :: !Text,
     warningMessage :: !Text,
     -- | The options of the @OPTIONS_GHC@ pragmas of the module that are
@@ -50,17 +48,17 @@ newtype WarningFile = WarningFile [Warning]
 
 instance Cbor WarningFile where
   toCbor (WarningFile warnings) =
-    cborArray 2 <> cborText "aihc-warnings-2" <> toCbor warnings
+    cborArray 2 <> cborText "aihc-warnings-3" <> toCbor warnings
   fromCbor = do
     expectArray 2
-    "aihc-warnings-2" <- getText
+    "aihc-warnings-3" <- getText
     WarningFile <$!> fromCbor
 
 instance Cbor Warning where
   toCbor warning =
     cborArray 5
       <> toCbor (warningFlag warning)
-      <> toCbor (StoredSpan <$> warningSpan warning)
+      <> toCbor (StoredLocation <$> warningLocation warning)
       <> toCbor (warningUnit warning)
       <> toCbor (warningMessage warning)
       <> toCbor (warningModuleOptions warning)
@@ -68,30 +66,26 @@ instance Cbor Warning where
     expectArray 5
     Warning
       <$!> fromCbor
-        <*!> (fmap storedSpan <$!> fromCbor)
+        <*!> (fmap storedLocation <$!> fromCbor)
         <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
 
-newtype StoredSpan = StoredSpan {storedSpan :: SourceSpan}
+newtype StoredLocation = StoredLocation {storedLocation :: SourceLocation}
 
-instance Cbor StoredSpan where
-  toCbor (StoredSpan (SourceSpan name startLine startCol endLine endCol startOffset endOffset)) =
-    cborArray 7
+instance Cbor StoredLocation where
+  toCbor (StoredLocation (SourceLocation name startLine startCol endLine endCol)) =
+    cborArray 5
       <> toCbor name
       <> toCbor startLine
       <> toCbor startCol
       <> toCbor endLine
       <> toCbor endCol
-      <> toCbor startOffset
-      <> toCbor endOffset
   fromCbor = do
-    expectArray 7
-    fmap StoredSpan $
-      SourceSpan
+    expectArray 5
+    fmap StoredLocation $
+      SourceLocation
         <$!> fromCbor
-          <*!> fromCbor
-          <*!> fromCbor
           <*!> fromCbor
           <*!> fromCbor
           <*!> fromCbor

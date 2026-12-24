@@ -91,6 +91,13 @@ matchKinds = go (Map.empty, [])
         (TcAppTy function argument, TcAppTy targetFunction targetArgument) ->
           go (substitution, metas) function targetFunction
             >>= \next -> go next argument targetArgument
+        -- Two @forall@ kinds match up to the names of their variables. The
+        -- variables must not go into a binding or a meta solution.
+        (TcForAllTy binder body, TcForAllTy targetBinder targetBody) -> do
+          (inner, metas') <- go (Map.insert (tvUnique binder) (TcTyVar targetBinder) substitution, metas) body targetBody
+          let result = Map.delete (tvUnique binder) inner
+              escapes = or [typeMentionsTyVar variable kind | variable <- [binder, targetBinder], kind <- Map.elems result <> map snd metas']
+          if escapes then Nothing else Just (result, metas')
         _
           | patternKind == targetKind -> Just (substitution, metas)
           | otherwise -> Nothing

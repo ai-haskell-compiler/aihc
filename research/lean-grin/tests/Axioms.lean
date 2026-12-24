@@ -1,6 +1,7 @@
 import Lean
 import Grin.Executable
 import Grin.EvalRule
+import Grin.FromCore
 import Grin.WholeProgram
 
 /-!
@@ -33,3 +34,6 @@ elab "#standard_axioms " names:ident+ : command => liftTermElabM do
   Grin.simplifyExpr_correct
   Grin.simplifyExpr_refines
   Grin.simplifyProgram_correct
+  Fc.simplifyExpr_constant
+  Fc.doesNotReturn_bind
+  Fc.simplifyExpr_map

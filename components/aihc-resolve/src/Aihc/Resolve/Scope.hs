@@ -556,7 +556,7 @@ exportedScope scopes =
 -- | The identities and relationships of declarations in this module.
 -- Imports supply facts for record wildcard patterns, but do not become declarations.
 moduleDeclarationExports :: ModuleExports -> ModuleUnit -> Exports
-moduleDeclarationExports exports (ModuleUnit package extensions modu _ _) =
+moduleDeclarationExports exports (ModuleUnit package extensions modu _ _ _) =
   Exports (exportedScopeFor (moduleScopes package exports extensions modu) Nothing)
 
 -- | One export item, its entities, any complete module exports, and its
@@ -580,7 +580,7 @@ data ResolvedExport = ResolvedExport
 -- Give the final exports of the unit. The errors are only correct when the
 -- scopes of all the modules of the unit are complete.
 resolveExportList :: ModuleExports -> ModuleUnit -> Maybe [ResolvedExport]
-resolveExportList exports (ModuleUnit package extensions modu _ _) =
+resolveExportList exports (ModuleUnit package extensions modu _ _ _) =
   resolveModuleExportList (moduleScopes package exports extensions modu)
 
 -- | 'resolveExportList' for a module with known scopes.

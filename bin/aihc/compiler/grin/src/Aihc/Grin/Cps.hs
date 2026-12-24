@@ -19,13 +19,14 @@ module Aihc.Grin.Cps
   )
 where
 
-import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, maximumProgramVarUnique)
+import Aihc.Grin.Analysis (NodeHolders, freeExprVars, freeNodeVars, freeValueVars, holdsPointer, immutableTag, keepsNoOtherField, maximumProgramVarUnique, nodeHolders)
 import Aihc.Grin.Anf (normalizeGrinProgram)
 import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad (foldM)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT, get, gets, modify', put, runStateT)
+import Control.Monad.Trans.State.Strict (StateT, evalState, get, gets, modify', put, runStateT)
+import Data.Foldable (for_)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -99,6 +100,13 @@ data CpsState = CpsState
     -- a closure bound: the tag, the pointer, and every variable of that
     -- fetch. See 'rematerialize'.
     cpsFetchedFields :: !(Map GrinVar (GrinNodeTag, GrinVar, [GrinVar])),
+    -- | The evaluated value of a variable, for each evaluation that writes
+    -- its result back. See 'harmlessValue'.
+    cpsEvaluated :: !(Map GrinVar [GrinVar]),
+    -- | The variables of each fetch from a pointer. See 'harmlessValue'.
+    cpsFetchedFrom :: !(Map GrinVar [[GrinVar]]),
+    -- | The fields that keep their own node alive. See 'nodeHolders'.
+    cpsNodeHolders :: !NodeHolders,
     -- | The functions that never return. See 'neverReturns'.
     cpsDiverging :: !(Set FunctionName)
   }
@@ -143,6 +151,9 @@ toCpsGrin sourceProgram = do
           cpsComputationContinuations = Map.empty,
           cpsParameterOrder = Map.empty,
           cpsFetchedFields = Map.empty,
+          cpsEvaluated = Map.empty,
+          cpsFetchedFrom = Map.empty,
+          cpsNodeHolders = nodeHolders program,
           cpsDiverging = neverReturns sourceFunctions
         }
 
@@ -202,7 +213,7 @@ transformFunction function = do
   continuation <- freshVar "$cps_return" liftedGrinRep
   let parameters = grinFunctionParameters function
       bound = Set.fromList (continuation : parameters)
-  modify' (\state -> state {cpsParameterOrder = Map.fromList (zip (parameters <> [continuation]) [0 ..]), cpsFetchedFields = Map.empty})
+  modify' (\state -> state {cpsParameterOrder = Map.fromList (zip (parameters <> [continuation]) [0 ..]), cpsFetchedFields = Map.empty, cpsEvaluated = Map.empty, cpsFetchedFrom = Map.empty})
   body <-
     transformTail
       (grinFunctionName function)
@@ -236,19 +247,20 @@ transformTail parent bound resultRep continuation expression =
         transformBoundAlternative afterCase alternative = do
           let alternativeBound = bound <> Set.fromList (binder : grinAltBinders alternative)
           rhs <-
-            transformTail
-              parent
-              alternativeBound
-              resultRep
-              continuation
-              (bindAtTail resultVars (grinAltRhs alternative) afterCase)
+            withAlternativeFacts scrutinee binder alternative $
+              transformTail
+                parent
+                alternativeBound
+                resultRep
+                continuation
+                (bindAtTail resultVars (grinAltRhs alternative) afterCase)
           pure alternative {grinAltRhs = rhs}
         -- A join point takes the pointer of an object in place of two or
         -- more of its fields, as a continuation does. Its body fetches the
         -- fields again, so the continuations in the body can also capture
         -- the pointer in place of the fields.
         shareBody = do
-          (joinBody, joinCaptures) <- rematerialize bound Set.empty body
+          (joinBody, joinCaptures) <- rematerialize bound Set.empty Nothing body
           ordered <- orderCaptures (Set.toAscList joinCaptures)
           joinName <- liftJoinPoint parent resultRep ordered resultVars joinBody
           pure (GrinCall resultRep joinName (map GrinVarValue (ordered <> resultVars)))
@@ -270,7 +282,11 @@ transformTail parent bound resultRep continuation expression =
           case valueExpression of
             GrinFetch tag (GrinVarValue pointer)
               | immutableTag tag ->
-                  modify' (\state -> state {cpsFetchedFields = List.foldl' (\current var -> Map.insert var (tag, pointer, resultVars) current) (cpsFetchedFields state) resultVars})
+                  modify' $ \state ->
+                    state
+                      { cpsFetchedFields = List.foldl' (\current var -> Map.insert var (tag, pointer, resultVars) current) (cpsFetchedFields state) resultVars,
+                        cpsFetchedFrom = Map.insertWith (<>) pointer [resultVars] (cpsFetchedFrom state)
+                      }
             _ -> pure ()
           transformedBody <-
             transformTail
@@ -302,6 +318,10 @@ transformTail parent bound resultRep continuation expression =
               resultRep
               continuation
               resultVars
+              ( case valueExpression of
+                  GrinEval EvalUpdate _ (GrinVarValue var) -> Just var
+                  _ -> Nothing
+              )
               body
           let nextVar = reifiedPointer next
           transformedValue <-
@@ -387,12 +407,13 @@ transformTail parent bound resultRep continuation expression =
         transformAlternative alternative = do
           let alternativeBound = bound <> Set.fromList (binder : grinAltBinders alternative)
           rhs <-
-            transformTail
-              parent
-              alternativeBound
-              resultRep
-              continuation
-              (grinAltRhs alternative)
+            withAlternativeFacts scrutinee binder alternative $
+              transformTail
+                parent
+                alternativeBound
+                resultRep
+                continuation
+                (grinAltRhs alternative)
           pure alternative {grinAltRhs = rhs}
     GrinThrow exception -> pure (GrinCpsRaise exception continuation)
     GrinCatch runtimeRep action handler state -> do
@@ -570,8 +591,9 @@ grinExprSize = fst . sizeAndFreeVars
 functionEntrySize :: Int
 functionEntrySize = 8
 
-reifyContinuation :: FunctionName -> Set GrinVar -> GrinResultRep -> GrinValue -> [GrinVar] -> GrinExpr -> CpsM ReifiedContinuation
-reifyContinuation parent bound resultRep outerContinuation resultVars body = do
+reifyContinuation :: FunctionName -> Set GrinVar -> GrinResultRep -> GrinValue -> [GrinVar] -> Maybe GrinVar -> GrinExpr -> CpsM ReifiedContinuation
+reifyContinuation parent bound resultRep outerContinuation resultVars evaluated body = do
+  for_ evaluated $ \var -> modify' (\state -> state {cpsEvaluated = Map.insertWith (<>) var resultVars (cpsEvaluated state)})
   transformedBody <-
     transformTail
       parent
@@ -586,7 +608,7 @@ reifyContinuation parent bound resultRep outerContinuation resultVars body = do
       GrinVarValue var -> pure var
       GrinGlobalValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
       GrinLitValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
-  (rematerializedBody, freeCaptures) <- rematerialize bound (Set.singleton parentContinuation) transformedBody
+  (rematerializedBody, freeCaptures) <- rematerialize bound (Set.singleton parentContinuation) evaluated transformedBody
   let others = Set.toAscList (Set.delete parentContinuation freeCaptures)
       -- The frame keeps the parent continuation in field zero, as the
       -- runtime requires. The direct entry of an evaluation takes the
@@ -620,15 +642,20 @@ reifyContinuation parent bound resultRep outerContinuation resultVars body = do
 --
 -- A value that a fetch read from a constructor or a closure is a field of
 -- an object that never changes. When the continuation captures two or
--- more such fields of one object, or the object itself too, it captures
--- the pointer instead and fetches the fields again at its start. A frame
+-- more such fields of one object, or the object itself too, it can capture
+-- the pointer instead and fetch the fields again at its start. A frame
 -- then holds one word in place of the fields, and the fields cost one
--- load each where they are used. A large closure keeps its captured values
--- in such an object (see "Aihc.Grin.Lower"), so each continuation of its
--- entry keeps one pointer in place of all of them.
-rematerialize :: Set GrinVar -> Set GrinVar -> GrinExpr -> CpsM (GrinExpr, Set GrinVar)
-rematerialize bound kept body = do
+-- load each where they are used.
+--
+-- The pointer keeps each pointer field of the object alive. Thus a
+-- continuation that does not capture the object itself takes the pointer
+-- only when that keeps no other field alive. See 'keepsNoOtherField'.
+rematerialize :: Set GrinVar -> Set GrinVar -> Maybe GrinVar -> GrinExpr -> CpsM (GrinExpr, Set GrinVar)
+rematerialize bound kept evaluated body = do
   fetched <- cpsFetchedFields <$> get
+  holders <- cpsNodeHolders <$> get
+  values <- cpsEvaluated <$> get
+  fetches <- cpsFetchedFrom <$> get
   let free = freeExprVars body `Set.intersection` bound
       byFetch =
         Map.fromListWith
@@ -639,7 +666,7 @@ rematerialize bound kept body = do
             Just (tag, pointer, fields) <- [Map.lookup var fetched],
             Set.member pointer bound
           ]
-      chosen = Map.filterWithKey (\(pointer, _, _) vars -> Set.member pointer free || length vars >= 2) byFetch
+      chosen = Map.filterWithKey (\(pointer, tag, fields) vars -> Set.member pointer free || (length vars >= 2 && keepsNoOtherField holders tag fields vars (\field -> Just field == evaluated || harmlessValue bound free values fetches field))) byFetch
       dropped = Set.fromList (concat (Map.elems chosen))
       captures = (free `Set.difference` dropped) <> Set.fromList [pointer | (pointer, _, _) <- Map.keys chosen]
   rebuilt <-
@@ -653,13 +680,63 @@ rematerialize bound kept body = do
       (Map.toList chosen)
   pure (rebuilt, captures)
 
--- | A tag of a node that no update changes after it is stored.
-immutableTag :: GrinNodeTag -> Bool
-immutableTag tag =
-  case tag of
-    GrinConstructor {} -> True
-    GrinClosure {} -> True
-    _ -> False
+-- | Transform an alternative with the facts that its pattern gives. The
+-- binder of the case is the scrutinee, and a constructor pattern tells its
+-- fields. The facts are true only in the alternative, so the transformation
+-- of the other alternatives does not see them.
+withAlternativeFacts :: GrinValue -> GrinVar -> GrinAlt -> CpsM a -> CpsM a
+withAlternativeFacts scrutinee binder alternative action = do
+  values <- gets cpsEvaluated
+  fetches <- gets cpsFetchedFrom
+  let withBinder = case scrutinee of
+        GrinVarValue var -> Map.insertWith (<>) var [binder] values
+        _ -> values
+      withFields = case grinAltCon alternative of
+        GrinDataAlt {} -> Map.insertWith (<>) binder [grinAltBinders alternative] fetches
+        _ -> fetches
+  modify' (\state -> state {cpsEvaluated = withBinder, cpsFetchedFrom = withFields})
+  result <- action
+  modify' (\state -> state {cpsEvaluated = values, cpsFetchedFrom = fetches})
+  pure result
+
+-- | Whether a variable keeps nothing alive except the captured variables
+-- and nodes of a fixed size.
+--
+-- After an evaluation that writes its result back, the variable keeps only
+-- the result alive. A value whose fields are known keeps only its fields
+-- alive. The variables of the evaluation and of the fields must be in
+-- scope, because the fact is true only in the code after them.
+--
+-- The rule for an evaluation needs a property of the runtime. A thunk under
+-- evaluation must not keep its free variables alive, and an evaluated thunk
+-- must become an indirection to its result. The collector clears the free
+-- variables of a claimed thunk in @aihc_drop_free_variables@.
+--
+-- A join point fetches fields again, so a pointer can have many lists of
+-- fields with the same variables. The walk keeps the result of each
+-- variable, so it examines each variable one time. A case binder can have
+-- the name of its scrutinee. Thus the result of a variable is false until
+-- the walk of that variable ends, and the walk always stops.
+harmlessValue :: Set GrinVar -> Set GrinVar -> Map GrinVar [GrinVar] -> Map GrinVar [[GrinVar]] -> GrinVar -> Bool
+harmlessValue bound captured values fetches start = evalState (go start) Map.empty
+  where
+    go var = do
+      known <- gets (Map.lookup var)
+      case known of
+        Just result -> pure result
+        Nothing -> do
+          modify' (Map.insert var False)
+          result <-
+            if Set.member var captured
+              then pure True
+              else
+                firstM go (filter (`Set.member` bound) (Map.findWithDefault [] var values))
+                  `orM` firstM (allM go . filter holdsPointer) (filter (all (`Set.member` bound)) (Map.findWithDefault [] var fetches))
+          modify' (Map.insert var result)
+          pure result
+    orM left right = left >>= \result -> if result then pure True else right
+    firstM check = foldr (orM . check) (pure False)
+    allM check = foldr (\item rest -> check item >>= \result -> if result then rest else pure False) (pure True)
 
 -- | Put the captured values of a continuation or a join point in the order
 -- of the parameters of the function that the pass transforms, and the

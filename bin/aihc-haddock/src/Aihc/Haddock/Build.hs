@@ -23,7 +23,8 @@ import Aihc.Haddock.Markup (parseDocText, parseInline, parseMetaDocText)
 import Aihc.Haddock.Model
 import Aihc.Haddock.Render
 import Aihc.Parser.Syntax
-import Aihc.Resolve (exportsFromEntries)
+import Aihc.Resolve (ModuleSource, exportsFromEntries, spanLocation)
+import Aihc.Resolve.Location qualified as Source
 import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_)
 import Control.Monad.Trans.State.Strict (State, gets, modify', runState)
@@ -42,6 +43,8 @@ data BuildInput = BuildInput
     buildModule :: Module,
     -- | The source text the parser saw, after preprocessing.
     buildSource :: Text,
+    -- | The locations of the spans in that text.
+    buildModuleSource :: ModuleSource,
     buildExtensions :: [Extension],
     buildExposed :: Bool,
     -- | Module name to use when the source has no header.
@@ -56,7 +59,8 @@ data BuildState = BuildState
     stFixities :: Map.Map Text Fixity,
     stWarnings :: Map.Map Text Text,
     stDiagnostics :: [Text],
-    stRelativize :: FilePath -> FilePath
+    stRelativize :: FilePath -> FilePath,
+    stSource :: ModuleSource
   }
 
 type Build = State BuildState
@@ -91,11 +95,12 @@ buildModuleDoc input =
           stFixities = Map.empty,
           stWarnings = Map.empty,
           stDiagnostics = [],
-          stRelativize = buildRelativize input
+          stRelativize = buildRelativize input,
+          stSource = buildModuleSource input
         }
     ((description, info, exports, decls, sections, chunks), finalState) = runState build initialState
     unattached =
-      [ "unattached documentation comment at " <> renderSpanStart (docCommentSpan c)
+      [ "unattached documentation comment at " <> renderSpanStart (buildModuleSource input) (Just (docCommentSpan c))
       | c <- unclaimedComments (stIndex finalState)
       ]
 
@@ -160,7 +165,9 @@ discardPrev parentColumn msp reason = do
   dropped <- claimPrev parentColumn msp
   case dropped of
     Nothing -> pure ()
-    Just _ -> diagnostic (reason <> " (" <> maybe "<unknown>" renderSpanStart msp <> ")")
+    Just _ -> do
+      source <- gets stSource
+      diagnostic (reason <> " (" <> renderSpanStart source msp <> ")")
 
 -- | Documentation of a node: the @-- |@ comments before it, then the children,
 -- then the @-- ^@ comments after it. A node with both gets both, in that
@@ -198,11 +205,20 @@ diagnostic message = modify' (\st -> st {stDiagnostics = message : stDiagnostics
 location :: Maybe SourceSpan -> Build (Maybe Location)
 location msp = do
   relativize <- gets stRelativize
-  pure (locationFromSpan relativize <$> msp)
+  source <- gets stSource
+  pure (locationFromSource relativize <$> (msp >>= spanLocation source))
 
-renderSpanStart :: SourceSpan -> Text
-renderSpanStart sp =
-  T.pack (show (sourceSpanStartLine sp)) <> ":" <> T.pack (show (sourceSpanStartCol sp))
+-- | The column of the start of a node, or 0 for a node without a location.
+startColumn :: Maybe SourceSpan -> Build Int
+startColumn msp = do
+  source <- gets stSource
+  pure (maybe 0 Source.locationStartCol (msp >>= spanLocation source))
+
+renderSpanStart :: ModuleSource -> Maybe SourceSpan -> Text
+renderSpanStart source msp =
+  case msp >>= spanLocation source of
+    Just at -> T.pack (show (Source.locationStartLine at)) <> ":" <> T.pack (show (Source.locationStartCol at))
+    Nothing -> "<unknown>"
 
 -- Module header ----------------------------------------------------------------
 
@@ -315,13 +331,15 @@ bodySections exports decls = do
   let (claimed, index') = claimSections index
   modify' (\st -> st {stIndex = index'})
   relativize <- gets stRelativize
+  source <- gets stSource
   pure $ case exports of
     Just _ -> []
     Nothing ->
-      [ SectionDoc level (parseInline (docCommentText c)) (locationFromSpan relativize (docCommentSpan c))
+      [ SectionDoc level (parseInline (docCommentText c)) (locationFromSource relativize at)
       | c <- claimed,
         not (any (encloses (docCommentSpan c)) declSpans),
-        DocCommentSection level <- [docCommentKind c]
+        DocCommentSection level <- [docCommentKind c],
+        Just at <- [spanLocation source (docCommentSpan c)]
       ]
   where
     declSpans = mapMaybe (fst . peelDecl) decls
@@ -360,7 +378,7 @@ peelDecl decl =
 buildTopDecl :: Decl -> Build [DeclDoc]
 buildTopDecl decl = do
   let (msp, inner) = peelDecl decl
-      col = maybe 0 spanStartColumn msp
+  col <- startColumn msp
   loc <- location msp
   case inner of
     DeclTypeSig names ty -> signatureDecls DeclKindFunction 0 col msp loc names ty
@@ -586,7 +604,7 @@ classDeclDoc msp col loc classDecl = do
 classItem :: Int -> ClassDeclItem -> Build [DeclDoc]
 classItem classColumn item = do
   let (msp, inner) = peelClassItem item
-      col = maybe 0 spanStartColumn msp
+  col <- startColumn msp
   loc <- location msp
   case inner of
     ClassItemTypeSig names ty -> signatureDecls DeclKindMethod classColumn col msp loc names ty

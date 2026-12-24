@@ -8,6 +8,7 @@ module TcAnnotatedRender
 where
 
 import Aihc.Tc (FunDep (..), TypeFamilyInstanceInfo (..), renderFunDepNames, renderTcSignature, renderTcType, renderTcTypeInModule, renderTyLit)
+import Aihc.Resolve (spanLocation)
 import Aihc.Tc.Annotations
   ( TcAnnotated (..),
     TcAnnotation (..),
@@ -96,7 +97,7 @@ renderAnnotatedTcResults sources results =
        in concatMap renderModule moduleSources
   where
     renderModule (source, modu) =
-      [renderLabeledSource source (moduleLabels modu)]
+      [renderLabeledSource (spanLocation (moduleSource modu)) source (moduleLabels modu)]
 
 moduleDisplayName :: Module -> Text
 moduleDisplayName modu = fromMaybe "<unnamed>" (moduleName modu)

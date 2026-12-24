@@ -701,7 +701,7 @@ message of a `trap` terminator:
 | `memory access out of bounds` | A load or a store outside mapped memory. |
 | `misaligned memory access` | A load or a store with an address that is not a multiple of the alignment. |
 | `store to read-only data` | A store to a data object without `mut`. |
-| `indirect call to a non-function` | `call.indirect` of a `code` value that is not the address of a function, for example `null`. |
+| `indirect call to a non-function` | `call.indirect` of a `code` value that is not the address of a function, for example `null`. The native backends and the LLVM backend do not check a callee that a `load.invariant code` gives. |
 | `indirect call signature mismatch` | `call.indirect` of a function with a different signature. |
 | `switch without a matching case` | A `switch` without a default and without a matching case. |
 | `stack overflow` | The stack memory is exhausted. |
@@ -766,6 +766,7 @@ The first three parameters are the context of the thread.
 The other parameters of an exported function are the GRIN parameters in order.
 A private function can take its GRIN parameters in a different order.
 Then a value keeps the register that it has in the first caller of the function.
+This rule also applies when a heap reservation or a safepoint gives the value a new name.
 The third context parameter is the capability.
 The capability points to the process-wide `AihcMachine`.
 A GRIN pointer or address becomes `ptr`.
@@ -1240,7 +1241,10 @@ a frame slot.
 Every backend lints the module first. No backend checks the alignment of a memory access, a store to read-only
 data, or the signature of an indirect call. A misaligned access gives the result of the hardware, and a store to
 read-only data is a memory fault. Every backend checks an indirect call of
-`null`.
+`null`, with one exception. The native backends and the LLVM backend do not
+check a callee that a `load.invariant code` gives. That load reads the entry of
+an info table, and code enters only an object with an entry. A `null` callee is
+then a memory fault.
 
 The fixtures in `bin/aihc/compiler/lir/test/Test/Fixtures/lir/asm` are Lir
 modules with one companion file per native backend holding the assembly that
@@ -1248,6 +1252,17 @@ backend produces. They are small and aimed at the register allocator, so a
 change of allocation or of instruction selection reads as a diff of real code
 rather than as a change of some object bytes. Run the suite with
 `AIHC_ACCEPT_ASM=1` to rewrite the companion files.
+
+The AMD64 and AArch64 backends compute the address of a `stack.alloc` in each block that reads it.
+A block computes the address before its first read, and computes it again after each call.
+Thus the address needs no register on other paths and no slot across a call.
+
+An enter stub only loads stored values and jumps to its target.
+The AMD64 and AArch64 backends do not use the allocator for a stub when all its values fit in registers.
+They put the loads and the moves of the supplied values in one group.
+An entry of the group comes after all other entries that read its destination.
+Thus each value goes directly into its argument register, and a load can write the register of its own base.
+A cycle first copies one register to a scratch register.
 
 ### AArch64
 

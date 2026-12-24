@@ -17,11 +17,13 @@ import Aihc.Cli.TaskGraph (Task (..), TaskId (..), TaskKind (..), addTasks, noTa
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
 import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
+import Aihc.Cli.PlayBundleStore (StoreBundleInfo, storeBundle)
 import Aihc.Cli.Progress (quietProgress, withProgress)
 import Aihc.Cli.Warning (WarningOptions (..), WarningSetting (..))
 import Aihc.Cli.Repl (ReplStreams (..), replSession)
 import Aihc.Cli.Run (runExecutable)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
+import Aihc.Cli.SecondTry (RequestFailure (..), SecondTries (..), newSecondTries, requestOutcome, secondTryLimit, withSecondTry)
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
 import Aihc.Cli.Test (TestSuiteResult (..), buildTests, buildTestsWith, renderTestSummary, runTestSuites)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
@@ -172,8 +174,10 @@ tests =
                        testCase "makes the archive again after a build that failed" (test_buildArchiveAfterFailure coreStore),
                        testCase "gives the same object in each build root" (test_buildRootObjects optimizedStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
+                       testCase "names the format of a store that a different aihc wrote" test_foreignStoreFormat,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
                        testCase "hides the credentials of a remote store URL" test_buildCacheUrlCredentials,
+                       testCase "makes a request to a remote store again after a short fault" test_buildCacheSecondTry,
                        testCase "gives one toolchain identity to the same C compiler at two paths" test_toolchainIdentityPaths,
                        testCase "gives a new toolchain identity when a C compiler at the same path adds a macro" test_toolchainIdentityMacro,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
@@ -2605,6 +2609,21 @@ test_buildRootObjects getStore =
     after <- mainObject "z-build"
     assertBool "the objects of the two build roots are the same" (before == after)
 
+-- | A bundle takes the entries of a store by their names, so it can find an
+-- entry of a different aihc. Defect: the bundle can report only that the
+-- store has no entry, or a decoder error of a file in the entry.
+test_foreignStoreFormat :: Assertion
+test_foreignStoreFormat =
+  withSystemTempDirectory "aihc-foreign-store" $ \store -> do
+    let entry = store </> "aihc-base-1-0123456789abcdef"
+    createDirectoryIfMissing True entry
+    -- An array of two elements that starts with a text of 16 bytes.
+    BS.writeFile (packageManifestPath entry) (BS.pack [0x82, 0x70] <> "aihc-artifacts-0" <> BS.pack [0])
+    result <- try (storeBundle store) :: IO (Either IOException (StoreBundleInfo, BL.ByteString))
+    case result of
+      Right _ -> assertFailure "the bundle took an entry of a different aihc"
+      Left err -> assertBool (ioeGetErrorString err) ("a different aihc wrote this entry, with the format aihc-artifacts-0" `isInfixOf` ioeGetErrorString err)
+
 -- | A client and a server of the stream protocol of @ssh://@ caches. The
 -- server keeps what the client puts, gives it back, and answers with no
 -- value for a key or a digest that it does not have.
@@ -2704,6 +2723,32 @@ test_buildCacheSignature = do
     (Just "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
     (lookup "Authorization" headers)
 
+-- | One short fault of a server must not stop the use of the remote store.
+-- The tries give the results of a list in sequence, and they do not wait.
+test_buildCacheSecondTry :: Assertion
+test_buildCacheSecondTry = do
+  let status code = Right (code, ()) :: Either RequestFailure (Int, ())
+      failure canPass = Left (RequestFailure "fault" canPass)
+      -- The status that the caller gets, and the tries that are not used.
+      run tries results = do
+        rest <- newIORef results
+        result <- withSecondTry tries (pure ()) requestOutcome (atomicModifyIORef' rest (\left -> (drop 1 left, head left)))
+        unused <- length <$> readIORef rest
+        pure (either (const 0) fst result, unused)
+      check label expected limit results = do
+        tries <- newSecondTries limit
+        run tries results >>= assertEqual label expected
+  check "503 and then an answer" (200, 0) 1 [status 503, status 200]
+  check "a closed connection and then an answer" (200, 0) 1 [failure True, status 200]
+  check "no third try" (503, 1) 5 [status 503, status 503, status 200]
+  check "no second try for 403" (403, 1) 1 [status 403, status 200]
+  check "no second try after a timeout" (0, 1) 1 [failure False, status 200]
+  tries <- newSecondTries 2
+  results <- forM [1 .. 3 :: Int] (const (run tries [status 503, status 200]))
+  assertEqual "the limit is for all requests together" [(200, 0), (200, 0), (503, 1)] results
+  answered <- readIORef (secondTriesAnswered tries)
+  assertEqual "second tries with an answer" 2 answered
+
 -- | The warnings of the build cache show the description of the remote
 -- store. A log keeps them, so the description must not have a password or
 -- a token of the URL. No request is made, and @ssh@ does not start.
@@ -2719,9 +2764,11 @@ test_buildCacheUrlCredentials = do
       ("http://cache.example.com/team", "http://cache.example.com/team")
     ]
     $ \(url, expected) -> do
-      remote <- openRemote Nothing url
+      tries <- newSecondTries secondTryLimit
+      remote <- openRemote tries Nothing url
       assertEqual url expected (remoteDescription remote)
-  opened <- try (void (openRemote Nothing "ssh://user:secret@cache.example.com/team")) :: IO (Either IOException ())
+  sshTries <- newSecondTries secondTryLimit
+  opened <- try (void (openRemote sshTries Nothing "ssh://user:secret@cache.example.com/team")) :: IO (Either IOException ())
   assertEqual
     "a password in an ssh URL"
     (Left "user error (the port is not a number in ssh://***@cache.example.com/team. An ssh:// URL cannot have a password)")
@@ -4452,6 +4499,7 @@ test_installStoredWarnings getStore = do
       Right result -> assertEqual "first install: written modules" ["Demo", "Quiet"] (sort (installWrittenModules result))
       Left err -> assertFailure ("first install: unexpected error: " <> show err)
     assertBool ("first install shows the warning:\n" <> firstOutput) (shown `isInfixOf` firstOutput && warning `isInfixOf` firstOutput)
+    assertBool ("first install shows the parser warning:\n" <> firstOutput) ("src/Demo.hs:16:15: warning: [-Woperator-whitespace-ext-conflict] " `isInfixOf` firstOutput)
     -- The pragma of the module hides one warning. It cannot show the other
     -- one, because the command line does not show it.
     assertBool ("the OPTIONS_GHC pragma hides the warning of its module:\n" <> firstOutput) (not ("src/Quiet.hs:" `isInfixOf` firstOutput))
@@ -4470,6 +4518,7 @@ test_installStoredWarnings getStore = do
     (again, againOutput) <- run []
     reused "stored warning" again
     assertBool ("a reused module shows its stored warning:\n" <> againOutput) (warning `isInfixOf` againOutput)
+    assertBool ("a reused module shows its stored parser warning:\n" <> againOutput) (": warning: [-Woperator-whitespace-ext-conflict] " `isInfixOf` againOutput)
     assertBool ("a reused module keeps its hidden warning:\n" <> againOutput) (not ("src/Quiet.hs:" `isInfixOf` againOutput))
 
 -- A Hackage release that depends on a local package cannot go into the

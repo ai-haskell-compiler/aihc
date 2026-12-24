@@ -12,7 +12,7 @@ where
 import Aihc.Parser.Syntax (SourceSpan)
 import Aihc.Tc.Constraint (CtOrigin (..))
 import Aihc.Tc.Error (TcErrorKind (..))
-import Aihc.Tc.Kind (kindedTyConAt, refineGivenTyVarKinds, tcTypeKind, unifyKindsAt)
+import Aihc.Tc.Kind (kindedTyConAt, refineGivenTyVarKinds, tcTypeKind, unifyKindsAt, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, occursOutsideFamilies, reduceTypeFamilies, unsaturateFamilyApplication)
@@ -193,6 +193,9 @@ unifyTouchableMetaTv loc u ty = do
   metaKind <- readMetaTvKind u
   ty' <- zonkType ty >>= refineGivenTyVarKinds metaKind
   outside <- occursOutsideFamilies
+  -- A type abstraction is not a polytype, and only it has a @forall@ kind
+  -- (see 'typeAbstraction').
+  polytype <- if isPolyType ty' then not . isPolyType <$> zonkKind metaKind else pure False
   case ty' of
     TcMetaTv u' | u == u' -> pure (Right [])
     _
@@ -200,7 +203,7 @@ unifyTouchableMetaTv loc u ty = do
       | occursIn u ty' -> pure (Right [(TcMetaTv u, ty')])
       -- A meta-variable stands for a monotype. Binding it to a polytype
       -- would let inference guess an impredicative instantiation.
-      | isPolyType ty' -> pure $ Left $ UnificationError (TcMetaTv u) ty' (UnifyOrigin Nothing) Nothing
+      | polytype -> pure $ Left $ UnificationError (TcMetaTv u) ty' (UnifyOrigin Nothing) Nothing
       | otherwise -> do
           declaredKind <- readMetaTvKind u
           -- A bare poly-kinded constructor keeps the kind of the meta.

@@ -15,6 +15,7 @@ module Aihc.Play.Types
 where
 
 import Aihc.Play.Json (Json (..))
+import Aihc.Resolve (SourceLocation (..), spanLocation)
 import Aihc.Tc (TcBindingResult (..), TcType, TcWiring, renderTcTypeInModule, tcModuleBindings)
 import Aihc.Tc.Syntax
   ( Decl (..),
@@ -25,7 +26,6 @@ import Aihc.Tc.Syntax
     ValueDecl (..),
     knownSourceSpan,
     moduleName,
-    sourceSpanStartLine,
   )
 import Aihc.Tc.Syntax.Traverse (Walk (..), collected, idWalk, runCollect, walk)
 import Control.Applicative ((<|>))
@@ -60,7 +60,7 @@ inferredSignatures wiring modu =
     current = moduleName modu
     types = Map.fromList [(tbDisplayName result, tbType result) | result <- tcModuleBindings wiring modu]
     declared = Set.fromList (concatMap signatureNames (moduleDecls modu))
-    bindings = concatMap binding (moduleDecls modu)
+    bindings = concatMap (binding (maybe 1 locationStartLine . spanLocation (moduleSource modu))) (moduleDecls modu)
 
 -- | The names a type signature declaration covers.
 signatureNames :: Decl -> [Text]
@@ -72,9 +72,10 @@ signatureNames decl =
     DeclTypeSig names _ -> map unqualifiedNameText names
     _ -> []
 
--- | The start line and the binders of a value declaration.
-binding :: Decl -> [(Int, [Text])]
-binding = go Nothing
+-- | The start line and the binders of a value declaration. The function
+-- gives the start line of a span.
+binding :: (SourceSpan -> Int) -> Decl -> [(Int, [Text])]
+binding startLine = go Nothing
   where
     go span' decl =
       case decl of
@@ -85,7 +86,7 @@ binding = go Nothing
         DeclValue (PatternBind _ pat _) -> [(line span', patternBinders pat)]
         _ -> []
     line :: Maybe SourceSpan -> Int
-    line = maybe 1 sourceSpanStartLine
+    line = maybe 1 startLine
 
 -- | The variables a pattern binds, in source order.
 patternBinders :: Pattern -> [Text]

@@ -11,6 +11,7 @@ module Aihc.Tc.Syntax.FromResolved
 where
 
 import Aihc.Parser.Syntax qualified as P
+import Aihc.Resolve (noModuleSource)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc.Syntax
 import Data.Text (Text)
@@ -135,8 +136,8 @@ instance FromResolved Pragma where
   type ToTc Pragma = Pragma
   fromResolved = id
 
-instance FromResolved Rational where
-  type ToTc Rational = Rational
+instance FromResolved FloatValue where
+  type ToTc FloatValue = FloatValue
   fromResolved = id
 
 instance FromResolved RecKnotVariables where
@@ -211,7 +212,7 @@ instance FromResolved R.Module where
   type ToTc R.Module = Module
   fromResolved node =
     case node of
-      R.Module x1 x2 x3 x4 x5 -> Module (fromResolved x1) Nothing (fromResolved x2) (fromResolved x3) (fromResolved x4) (fromResolved x5) []
+      R.Module x1 x2 x3 x4 x5 -> Module (fromResolved x1) noModuleSource Nothing (fromResolved x2) (fromResolved x3) (fromResolved x4) (fromResolved x5) []
 
 instance FromResolved R.ModuleHead where
   type ToTc R.ModuleHead = ModuleHead

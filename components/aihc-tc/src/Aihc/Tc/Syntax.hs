@@ -186,11 +186,6 @@ module Aihc.Tc.Syntax
     -- * Source spans of the parser tree
     noSourceSpan,
     knownSourceSpan,
-    sourceSpanEndCol,
-    sourceSpanEndLine,
-    sourceSpanSourceName,
-    sourceSpanStartCol,
-    sourceSpanStartLine,
     pattern SourceSpan,
 
     -- * Types of the parser tree
@@ -203,6 +198,7 @@ module Aihc.Tc.Syntax
     ExtensionSetting (..),
     FixityAssoc (..),
     FloatType (..),
+    FloatValue (..),
     ForallVis (..),
     ForeignDirection (..),
     ForeignEntitySpec (..),
@@ -242,6 +238,7 @@ import Aihc.Parser.Syntax
     ExtensionSetting (..),
     FixityAssoc (..),
     FloatType (..),
+    FloatValue (..),
     ForallVis (..),
     ForeignDirection (..),
     ForeignEntitySpec (..),
@@ -269,16 +266,12 @@ import Aihc.Parser.Syntax
     TypePromotion (..),
     TypeSyntaxForm (..),
     noSourceSpan,
-    sourceSpanEndCol,
-    sourceSpanEndLine,
-    sourceSpanSourceName,
-    sourceSpanStartCol,
-    sourceSpanStartLine,
     pattern SourceSpan,
   )
 import Aihc.Resolve
   ( Entity (..),
     GlobalName (..),
+    ModuleSource,
     PackageId,
     RecKnotVariables (..),
     ResolutionNamespace (..),
@@ -370,7 +363,7 @@ data Literal
   | -- | @1@, @1#@, @1#Word8@
     LitInt Integer NumericType Text
   | -- | @1.0@, @1.0#@, @1.0##@
-    LitFloat Rational FloatType Text
+    LitFloat FloatValue FloatType Text
   | -- | @'x'@
     LitChar Char Text
   | -- | @'x'#@
@@ -737,6 +730,9 @@ data UnqualifiedName = UnqualifiedName
 -- Example: @module M (x) where import Data.List; x = 1@.
 data Module = Module
   { moduleSourceSpan :: SourceSpan,
+    -- | The source of the spans of the module and of its diagnostics. The
+    -- type checker sets it.
+    moduleSource :: ModuleSource,
     -- | The package and the name of the module. The type checker sets it.
     moduleIdentity :: Maybe TcModuleIdentity,
     moduleHead :: Maybe ModuleHead,
@@ -1579,7 +1575,7 @@ data Expr
   | -- | @1@, @1#@, @1#Word8@
     EInt (Maybe TcOccurrence) LiteralSyntax Integer NumericType Text
   | -- | @1.0@, @1.0#@, @1.0##@
-    EFloat (Maybe TcOccurrence) LiteralSyntax Rational FloatType Text
+    EFloat (Maybe TcOccurrence) LiteralSyntax FloatValue FloatType Text
   | -- | @'x'@
     EChar (Maybe TcOccurrence) Char Text
   | -- | @'x'#@. The name is the type @Char#@.

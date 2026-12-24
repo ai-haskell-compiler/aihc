@@ -40,7 +40,9 @@ module Aihc.Cli.CacheRemote
 where
 
 import Aihc.Cli.CacheHttp (cacheHttpRequest)
+import Aihc.Cli.SecondTry (RequestFailure (..), SecondTries, requestOutcome, withSecondTry)
 import Aihc.Hackage.Url (hideUrlCredentials)
+import Control.Concurrent (threadDelay)
 import Codec.Compression.Zstd qualified as Zstd
 import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Exception (IOException, SomeException, try)
@@ -85,12 +87,14 @@ data StoreOperations = StoreOperations
   }
 
 -- | Open the remote store of a URL. The first argument is the public URL
--- of an S3 bucket, if there is one. The other stores do not use it.
-openRemote :: Maybe String -> String -> IO Remote
-openRemote publicUrl url
+-- of an S3 bucket, if there is one. The other stores do not use it. A
+-- request to an HTTP or S3 server can have a second try. See
+-- 'withSecondTry'.
+openRemote :: SecondTries -> Maybe String -> String -> IO Remote
+openRemote tries publicUrl url
   | Just path <- stripScheme "file://" url = pure (directoryRemote (dropTrailingSlash path <> "/" <> layoutName))
-  | "http://" `isPrefixOf` url || "https://" `isPrefixOf` url = httpRemote url
-  | Just rest <- stripScheme "s3://" url = s3Remote url publicUrl rest
+  | "http://" `isPrefixOf` url || "https://" `isPrefixOf` url = httpRemote tries url
+  | Just rest <- stripScheme "s3://" url = s3Remote tries url publicUrl rest
   | Just rest <- stripScheme "ssh://" url = sshRemote url rest
   | otherwise = ioError (userError ("unknown build cache URL: " <> hideUrlCredentials url <> ": use file://, http://, https://, s3://, or ssh://"))
   where
@@ -195,12 +199,13 @@ directoryOperations root =
 -- of the raw bytes. A get of a blob accepts zstd data. Thus @bazel-remote@
 -- decompresses the blob and checks its digest. It can give the raw bytes
 -- of a blob, and the build cache accepts them when they have the digest.
-httpRemote :: String -> IO Remote
-httpRemote url = do
+httpRemote :: SecondTries -> String -> IO Remote
+httpRemote tries url = do
   request <- requireHttp url
   let base = dropTrailingSlash url <> "/" <> layoutName
       operations =
         httpOperations
+          tries
           [("Accept-Encoding", "zstd")]
           (\bytes -> [("Content-Encoding", "zstd"), ("X-Digest-SizeBytes", BS8.pack (show (maybe 0 id (Zstd.decompressedSize bytes))))])
           (\method path headers body -> request method (base <> "/" <> path) headers body)
@@ -210,12 +215,16 @@ httpRemote url = do
 -- through a function that makes one request. The first argument gives the
 -- headers of a get of a blob. The second one gives the headers of a put of
 -- a blob from its body.
+--
+-- A second try makes a new request, so an S3 request gets a new signature.
+-- A second put is safe, because it writes the same bytes to the same path.
 httpOperations ::
+  SecondTries ->
   [(String, BS.ByteString)] ->
   (BS.ByteString -> [(String, BS.ByteString)]) ->
-  (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, BL.ByteString))) ->
+  (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either RequestFailure (Int, BL.ByteString))) ->
   StoreOperations
-httpOperations blobGetHeaders blobPutHeaders request =
+httpOperations tries blobGetHeaders blobPutHeaders requestOnce =
   StoreOperations
     { storeGetEntry = \key -> get ("ac/" <> T.unpack key) [],
       storePutEntry = \key bytes -> put ("ac/" <> T.unpack key) [] bytes,
@@ -224,10 +233,12 @@ httpOperations blobGetHeaders blobPutHeaders request =
         answer <- request "HEAD" ("cas/" <> T.unpack digest) [] BS.empty
         case answer of
           Right (status, _) -> pure (status >= 200 && status < 300)
-          Left message -> ioError (userError (message <> " for a check of cas/" <> T.unpack digest)),
+          Left failure -> ioError (userError (requestFailureReason failure <> " for a check of cas/" <> T.unpack digest)),
       storePutBlob = \digest bytes -> put ("cas/" <> T.unpack digest) (blobPutHeaders bytes) bytes
     }
   where
+    request method path headers body =
+      withSecondTry tries (threadDelay 1000000) requestOutcome (requestOnce method path headers body)
     get path headers = do
       answer <- request "GET" path headers BS.empty
       case answer of
@@ -235,16 +246,16 @@ httpOperations blobGetHeaders blobPutHeaders request =
           | status >= 200 && status < 300 -> pure (Just (BL.toStrict body))
           | status == 404 || status == 403 -> pure Nothing
           | otherwise -> ioError (userError ("HTTP " <> show status <> " for a get of " <> path))
-        Left message -> ioError (userError (message <> " for a get of " <> path))
+        Left failure -> ioError (userError (requestFailureReason failure <> " for a get of " <> path))
     put path headers bytes = do
       answer <- request "PUT" path headers bytes
       case answer of
         Right (status, _)
           | status >= 200 && status < 300 -> pure ()
           | otherwise -> ioError (userError ("HTTP " <> show status <> " for a put of " <> path))
-        Left message -> ioError (userError (message <> " for a put of " <> path))
+        Left failure -> ioError (userError (requestFailureReason failure <> " for a put of " <> path))
 
-requireHttp :: String -> IO (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, BL.ByteString)))
+requireHttp :: String -> IO (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either RequestFailure (Int, BL.ByteString)))
 requireHttp url =
   case cacheHttpRequest of
     Just request -> pure request
@@ -270,8 +281,8 @@ dropTrailingSlash = reverse . dropWhile (== '/') . reverse
 -- domain is such a URL. The store then only reads, and it ignores each
 -- put. Thus a job without credentials, such as a pull request from a
 -- fork, reads the units and cannot write.
-s3Remote :: String -> Maybe String -> String -> IO Remote
-s3Remote url publicUrl rest = do
+s3Remote :: SecondTries -> String -> Maybe String -> String -> IO Remote
+s3Remote tries url publicUrl rest = do
   request <- requireHttp url
   let (bucket, prefixPart) = break (== '/') rest
       prefix = dropTrailingSlash (drop 1 prefixPart)
@@ -306,7 +317,7 @@ s3Remote url publicUrl rest = do
         pure ((if null prefix then "" else prefix <> "/") <> "gen-" <> layoutName <> "/" <> formatTime defaultTimeLocale "%Y-%m" month <> "/")
       inGeneration offset = do
         directory <- generation offset
-        pure (limit (httpOperations [] (const []) (\method path _ body -> send method (directory <> path) body)))
+        pure (limit (httpOperations tries [] (const []) (\method path _ body -> send method (directory <> path) body)))
       operations =
         StoreOperations
           { storeGetEntry = \key -> readThrough (\store -> storeGetEntry store key) (\store -> storePutEntry store key),

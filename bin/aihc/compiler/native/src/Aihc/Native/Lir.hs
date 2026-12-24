@@ -575,15 +575,18 @@ selectNativeFunction backend signatures function state@(SelectionState object st
       (statements, next) <- selected
       Right (placed <> drop (length header) statements, SelectionState next stubs Nothing)
     Just (target, shape) -> case Map.lookup shape stubs of
-      Just body ->
-        -- The entry block takes one label number, and no statement names it.
-        let next = object {objectNextId = objectNextId object + 1, objectFunctionIndex = objectFunctionIndex object + 1, objectFunctionTraps = Map.empty}
-         in Right (placed <> body, SelectionState next stubs (Just (nbSymbol backend target)))
-      Nothing -> do
-        (statements, next) <- selected
-        let body = List.init (drop (length header) statements)
-        Right (placed <> body, SelectionState next (Map.insert shape body stubs) (Just (nbSymbol backend target)))
+      Just body -> known target stubs body
+      Nothing
+        | Just body <- stubBody backend signatures function shape -> known target (Map.insert shape body stubs) body
+        | otherwise -> do
+            (statements, next) <- selected
+            let body = List.init (drop (length header) statements)
+            Right (placed <> body, SelectionState next (Map.insert shape body stubs) (Just (nbSymbol backend target)))
   where
+    known target shapes body =
+      -- The entry block takes one label number, and no statement names it.
+      let next = object {objectNextId = objectNextId object + 1, objectFunctionIndex = objectFunctionIndex object + 1, objectFunctionTraps = Map.empty}
+       in Right (placed <> body, SelectionState next shapes (Just (nbSymbol backend target)))
     header = functionHeader backend function
     symbol = nbSymbol backend (functionName function)
     placed
@@ -640,6 +643,101 @@ stubShape signatures function
             _ -> Nothing
        in go (Map.fromList (zip (map fst parameters) [0 ..])) [] (blockInstructions block)
   | otherwise = Nothing
+
+-- | One value that a stub puts into an argument register.
+data StubMove register
+  = StubMove !register !register
+  | -- | The destination, the type, the base, and the byte offset.
+    StubLoadInto !register !Type !register !Integer
+
+-- | The statements of a stub before its jump, when all its values fit in
+-- registers.
+--
+-- The register allocator gives a value one register for its full life. A
+-- supplied value can hold the register of a stored value up to the jump.
+-- Then the allocator loads the stored value into another register, and the
+-- jump moves it. Here, the loads and the moves are one group in one order,
+-- so each value goes directly into its argument register.
+stubBody :: (Eq register) => NativeBackend statement register error -> Map Symbol Signature -> Function -> StubShape -> Maybe [statement]
+stubBody backend signatures function (StubShape parameters loads arguments _)
+  | parameterCount <= length registers,
+    length arguments <= length registers,
+    -- An address with a large offset can need the cycle scratch register on
+    -- arm64. A small offset does not, also if it is negative or not aligned.
+    and [base < parameterCount && abs (addressByteOffset wordBytes address) < 4096 | StubLoad base _ address _ <- loads],
+    -- One load for each stored value, and one argument for each load.
+    List.sort (filter (>= parameterCount) arguments) == map fst numberedLoads =
+      Just (releaseStatements backend (concatMap emit (ordered (moves <> stored))))
+  | otherwise = Nothing
+  where
+    registers = nbAihcArgumentRegisters backend
+    parameterCount = length parameters
+    incoming = IntMap.fromList (zip [0 .. parameterCount - 1] registers)
+    destinations = IntMap.fromList [(argument, register) | (argument, register) <- zip arguments registers, argument >= parameterCount]
+    numberedLoads = zip [parameterCount ..] loads
+    moves =
+      [ StubMove destination source
+      | (argument, destination) <- zip arguments registers,
+        Just source <- [IntMap.lookup argument incoming],
+        source /= destination
+      ]
+    -- The loads keep their order, so a backend can join two of them.
+    stored =
+      [ StubLoadInto destination ty source (addressByteOffset wordBytes address)
+      | (number, StubLoad base ty address _) <- numberedLoads,
+        Just destination <- [IntMap.lookup number destinations],
+        Just source <- [IntMap.lookup base incoming]
+      ]
+    ordered pending = case pending of
+      [] -> []
+      first : _ -> case break (isReady pending) pending of
+        (before, ready : after) -> ready : ordered (before <> after)
+        -- Each destination is the source of another entry. The entries are
+        -- then cycles that have no entry in common. The scratch register
+        -- breaks one cycle, and it is free again at the end of that cycle.
+        (_, []) -> StubMove scratch (destinationOf first) : ordered (map (readFrom (destinationOf first)) pending)
+    isReady pending entry = length [() | other <- pending, sourceOf other == destinationOf entry] == (if sourceOf entry == destinationOf entry then 1 else 0)
+    scratch = nbCycleScratch backend
+    destinationOf entry = case entry of
+      StubMove destination _ -> destination
+      StubLoadInto destination _ _ _ -> destination
+    sourceOf entry = case entry of
+      StubMove _ source -> source
+      StubLoadInto _ _ source _ -> source
+    readFrom saved entry
+      | sourceOf entry /= saved = entry
+      | otherwise = case entry of
+          StubMove destination _ -> StubMove destination scratch
+          StubLoadInto destination ty _ offset -> StubLoadInto destination ty scratch offset
+    emit entry = case entry of
+      StubMove destination source -> nbMove backend destination source
+      StubLoadInto destination ty source offset -> nbLoad backend (baseIn source) ty (OperandVar baseVar) offset destination
+    baseVar = Var "base"
+    -- The load reads only the register of its base from the context.
+    baseIn register =
+      Ctx
+        { ctxFunction = function,
+          ctxLayout =
+            Layout
+              { layoutRegisters = Map.singleton baseVar register,
+                layoutSlots = Map.empty,
+                layoutSaved = [],
+                layoutColdSaves = IntMap.empty,
+                layoutAllocs = Map.empty,
+                layoutSize = 0,
+                layoutFramed = False,
+                layoutBlockFrames = Nothing
+              },
+          ctxLabels = Map.empty,
+          ctxBlockParameters = MonoidMap.empty,
+          ctxSignatures = signatures,
+          ctxIncomingOverflow = 0,
+          ctxReads = MonoidMap.empty,
+          ctxRotations = Map.empty,
+          ctxFusions = Map.empty,
+          ctxNonNullCode = Set.empty,
+          ctxSlotBias = 0
+        }
 
 finishNativeTo :: (Monad m) => NativeBackend statement register error -> (statement -> m ()) -> SelectionState statement -> m (Either error ())
 finishNativeTo backend output state = case runStateT (renderTraps backend) (selectionObject state) of
@@ -749,10 +847,10 @@ selectFunction backend signatures index input state =
     Right (chunks, next) -> Right (releaseStatements backend (concat chunks), next)
   where
     forwarded = forwardCopies (lowerWideDivision (isJust (nbQuotRemWide backend)) input)
+    (lowered, allocations) = sinkStackAllocations forwarded
     -- The reads are counted once. A pass that removes a value of one read
     -- names it, and the count of every other value stays the same.
-    forwardedReads = readCounts forwarded
-    lowered = dropUnreadStackAllocations forwardedReads forwarded
+    forwardedReads = readCounts lowered
     (rotated, rotations, rotatedReads) =
       if isJust (nbRotatedBinary backend)
         then let (rotatedFunction, counts, removed) = selectRotatedOperands forwardedReads lowered in (rotatedFunction, counts, foldr MonoidMap.nullify forwardedReads removed)
@@ -761,7 +859,7 @@ selectFunction backend signatures index input state =
     functionReads = foldr MonoidMap.nullify rotatedReads removedByFusion
     -- The statements of the function, in order, in one list for each step.
     selection = do
-      (prepared, prefix) <- prepareFunction backend signatures index functionReads function
+      (prepared, prefix) <- prepareFunction backend signatures index functionReads allocations function
       let ctx = prepared {ctxRotations = rotations, ctxFusions = fusions}
           blocks = functionBlocks function
           -- The number of the first instruction of each block. The
@@ -785,7 +883,7 @@ selectFunction backend signatures index input state =
         terminator <- compileTerminator backend terminatorCtx (blockLabel <$> next) fused (blockTerminator block)
         pure $
           [nbLabel backend (ctxLabels ctx Map.! blockLabel block) | not entry]
-            : (if framed then enterBlockFrame backend ctx entry block else [])
+            : (if framed then nbBlockFrameEnter backend (layoutSize (ctxLayout ctx)) else [])
             : selected
             <> [ if framed then nbBlockFrameLeave backend (layoutSize (ctxLayout ctx)) else [],
                  terminator
@@ -934,6 +1032,8 @@ jumpArgumentInPlace ctx original instructions terminator =
 -- value needs no null check. The analysis meets the sets of the
 -- predecessors until no set changes. The entry block knows no value.
 --
+-- The results of 'invariantCode' are also known values, in each block.
+--
 -- The analysis starts with every block unknown and visits the blocks in
 -- order. A block whose set changes puts its successors at the front of the
 -- list. The sets only shrink, so the list empties at the greatest solution.
@@ -941,11 +1041,13 @@ nonNullCode :: Function -> Map Label (Set Var)
 nonNullCode function
   -- With no null test, or with only the entry block, each block knows no
   -- value. A caller reads a missing block as one that knows no value.
-  | Map.null nullTests || length blocks < 2 = Map.empty
-  | otherwise = Map.mapMaybe id (solve (Map.fromList [(blockLabel block, Nothing) | block <- blocks]) (map blockLabel blocks))
+  | Map.null nullTests || length blocks < 2 =
+      if Set.null invariant then Map.empty else Map.fromList [(blockLabel block, invariant) | block <- blocks]
+  | otherwise = Map.map (maybe invariant (Set.union invariant)) (solve (Map.fromList [(blockLabel block, Nothing) | block <- blocks]) (map blockLabel blocks))
   where
     blocks = functionBlocks function
     entryLabel = blockLabel <$> take 1 blocks
+    invariant = invariantCode function
     nullTests =
       Map.fromList
         [ (result, (op, tested))
@@ -1037,30 +1139,75 @@ forwardCopies function
       OperandVar var -> OperandVar (resolve var)
       _ -> value
 
--- | Drop a stack allocation that no instruction reads. The lowering gives
--- each function with a heap reservation an array for the roots of a
--- collection, and a function whose collections all replay through the
--- arguments never reads it. Such an allocation still needs a frame, so it
--- costs a frame setup on each path through the function. An allocation
--- with an alignment that the frame cannot give stays, so that the backend
--- still reports it.
-dropUnreadStackAllocations :: MonoidMap Var (Sum Int) -> Function -> Function
-dropUnreadStackAllocations readers function
-  | any unread allocations = function {functionBlocks = map dropBlock (functionBlocks function)}
-  | otherwise = function
+-- | One stack allocation: its size, its alignment, and the values that hold
+-- its address.
+data StackArea = StackArea !Integer !Integer ![Var]
+
+-- | Compute the address of a stack allocation where the code reads it.
+--
+-- The address is the stack pointer and a constant. Thus a block that reads
+-- the address computes it before the first read, and computes it again after
+-- each call. No path pays for an address that only another path reads, and
+-- no address needs a register or a slot across a call. Each computation is a
+-- @stack.alloc@ with a value of its own, and the result names these values
+-- for each area.
+--
+-- An allocation that no instruction reads goes away. The lowering gives each
+-- function with a heap reservation an array for the roots of a collection,
+-- and a function whose collections all replay through the arguments never
+-- reads it. An unread allocation with an alignment that the frame cannot
+-- give stays, so that the backend still reports it.
+sinkStackAllocations :: Function -> (Function, [StackArea])
+sinkStackAllocations function
+  | Map.null allocations = (function, [])
+  | otherwise =
+      ( function {functionBlocks = blocks},
+        [ StackArea size alignment addresses
+        | (var, (size, alignment)) <- Map.toAscList allocations,
+          addresses@(_ : _) <- [[var | unreadable alignment] <> Map.findWithDefault [] var copies]
+        ]
+      )
   where
-    allocations = [result | block <- functionBlocks function, Instruction [result] (StackAlloc _ _) <- blockInstructions block]
-    unread result = MonoidMap.nullKey result readers
-    dropBlock block =
-      block
-        { blockInstructions =
-            [ instruction
-            | instruction <- blockInstructions block,
-              case instruction of
-                Instruction [result] (StackAlloc _ alignment) -> not (unread result) || alignmentInBytes wordBytes alignment > 16
-                _ -> True
-            ]
-        }
+    allocations =
+      Map.fromList
+        [ (var, (size, alignmentInBytes wordBytes alignment))
+        | block <- functionBlocks function,
+          Instruction [var] (StackAlloc size alignment) <- blockInstructions block
+        ]
+    unreadable alignment = alignment > 16
+    (copies, blocks) = List.mapAccumL sinkBlock Map.empty (functionBlocks function)
+    sinkBlock made block =
+      let ((made', live), instructions) = List.mapAccumL sinkInstruction (made, Map.empty) (blockInstructions block)
+          terminator = blockTerminator block
+          ((made'', live'), addresses) = require (made', live) (terminatorReads terminator)
+       in ( made'',
+            block
+              { blockInstructions = concat instructions <> addresses,
+                blockTerminator = mapTerminator (operand live') id Return terminator
+              }
+          )
+    sinkInstruction state@(made, live) instruction = case instruction of
+      Instruction [_] (StackAlloc _ alignment)
+        | unreadable (alignmentInBytes wordBytes alignment) -> (state, [instruction])
+        | otherwise -> (state, [])
+      Instruction results operation ->
+        let ((made', live'), addresses) = require (made, live) (operationReads operation)
+            after = if isCall operation then Map.empty else live'
+         in ((made', after), addresses <> [Instruction results (mapOperation (operand live') operation)])
+    -- Compute each address that the reads need and that no value holds.
+    require state reads' =
+      let (state', added) = List.mapAccumL compute state (List.nub reads') in (state', concat added)
+    compute state@(made, live) var = case Map.lookup var allocations of
+      Just (size, alignment)
+        | Map.notMember var live ->
+            let earlier = Map.findWithDefault [] var made
+                -- No other name in Lir has a space.
+                copy = Var (unVar var <> " " <> tshow (length earlier))
+             in ((Map.insert var (copy : earlier) made, Map.insert var copy live), [Instruction [copy] (StackAlloc size (byteAlignment alignment))])
+      _ -> (state, [])
+    operand live value = case value of
+      OperandVar var | Just copy <- Map.lookup var live -> OperandVar copy
+      _ -> value
 
 -- | Put the blocks in the order of emission: the entry block, then the
 -- other blocks that are not cold, then the cold blocks. The cold blocks keep
@@ -1126,10 +1273,10 @@ layoutBlocks blocks = case indexed of
               Just (position, (next, _)) -> returns (Set.insert position seen) next (budget - 1)
               Nothing -> False
 
-prepareFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Int -> MonoidMap Var (Sum Int) -> Function -> NativeM error (Ctx register, [statement])
-prepareFunction backend signatures index functionReads function = do
+prepareFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Int -> MonoidMap Var (Sum Int) -> [StackArea] -> Function -> NativeM error (Ctx register, [statement])
+prepareFunction backend signatures index functionReads allocations function = do
   modify (\state -> state {objectFunctionIndex = index, objectFunctionTraps = Map.empty})
-  layout <- functionLayout backend signatures function
+  layout <- functionLayout backend signatures allocations function
   let blocks = functionBlocks function
   labels <-
     Map.fromList
@@ -1212,8 +1359,8 @@ forgetSource source held
   | IntMap.foldr (\other found -> other == source || found) False held = IntMap.filter (/= source) held
   | otherwise = held
 
-functionLayout :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Function -> NativeM error (Layout register)
-functionLayout backend signatures function = do
+functionLayout :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> [StackArea] -> Function -> NativeM error (Layout register)
+functionLayout backend signatures allocations function = do
   let blocks = functionBlocks function
       convention = functionConvention function
       allocation = allocateRegistersFor (nbRegistersFor backend convention function) signatures function
@@ -1245,12 +1392,10 @@ functionLayout backend signatures function = do
       coldSaves = IntMap.map (placeColdSaves coldBase) (allocationColdSaves allocation)
       slotsEnd = 8 * (slotCount + coldArea)
       saved = zip savedRegisters [slotsEnd, slotsEnd + 8 ..]
-      allocations = [(var, size, alignmentInBytes wordBytes alignment) | block <- take 1 blocks, Instruction [var] (StackAlloc size alignment) <- blockInstructions block]
       tailCallFrame = nbTailCallFrame backend signatures function
       -- The spill slots of a function with block frames are in the red
-      -- zone. Each block frame goes below them. Each block frame computes
-      -- the address of a stack allocation again, but only into a register,
-      -- so a function with stack allocations keeps one frame.
+      -- zone. Each block frame goes below them. A function with stack
+      -- allocations keeps one frame.
       slotsInRedZone = not (Map.null slots) && 8 * slotCount <= nbRedZone backend && null allocations
       blockFrames
         | convention == AihcConvention,
@@ -1258,7 +1403,7 @@ functionLayout backend signatures function = do
           null incomingHomes,
           not (null calls),
           not tailCallFrame =
-            blockFrameLabels (Set.fromList [var | (var, _, _) <- allocations]) blocks
+            blockFrameLabels (Set.fromList [var | StackArea _ _ addresses <- allocations, var <- addresses]) blocks
         | otherwise = Nothing
       allocsStart
         | isJust blockFrames = coldBase + 8 * coldArea
@@ -1326,7 +1471,7 @@ functionLayout backend signatures function = do
 shareSlots :: Function -> [Interval] -> Map Var Int
 shareSlots function intervals
   | length spilled < 2 = Map.fromList (zip spilled [0 ..])
-  | otherwise = scan (List.sortOn (\(_, (start, _)) -> start) ordered) [] [] 0 Map.empty
+  | otherwise = scan (List.sortOn (\(_, (start, _)) -> start) ordered) Map.empty [] 0 Map.empty
   where
     spilled = map intervalVar intervals
     spilledSet = Set.fromList spilled
@@ -1346,19 +1491,20 @@ shareSlots function intervals
             ]
         )
     parametersOf = Map.fromList [(blockLabel block, map fst (blockParameters block)) | block <- functionBlocks function]
-    -- The active slots, with the end of the interval that holds each one,
-    -- the free slots, and the next new slot.
+    -- The active slots by the end of the interval that holds each one, with
+    -- the number of the values before it, the free slots, and the next new
+    -- slot. The slot that a later value took is the first free slot.
     scan pending active free next assigned =
       case pending of
         [] -> assigned
         (var, (start, end)) : rest ->
-          let (expired, still) = List.partition (\(activeEnd, _) -> activeEnd < start) active
-              free' = map snd expired <> free
+          let (expired, still) = Map.spanAntitone ((< start) . fst) active
+              free' = map snd (List.sortOn (negate . fst) [(number, slot') | ((_, number), slot') <- Map.toList expired]) <> free
               preferred = [partnerSlot | partner <- Map.findWithDefault [] var partners, Just partnerSlot <- [Map.lookup partner assigned], partnerSlot `elem` free']
               (slot, free'', next') = case preferred <> free' of
                 chosen : _ -> (chosen, List.delete chosen free', next)
                 [] -> (next, free', next + 1)
-           in scan rest ((end, slot) : still) free'' next' (Map.insert var slot assigned)
+           in scan rest (Map.insert (end, Map.size assigned) slot still) free'' next' (Map.insert var slot assigned)
 
 -- | The blocks that make a call, when each of them can have a frame of its
 -- own instead of a frame for the full function.
@@ -1395,23 +1541,6 @@ blockFrameLabels allocations blocks
 hasBlockFrame :: Ctx register -> Label -> Bool
 hasBlockFrame ctx label = maybe False (Set.member label) (layoutBlockFrames (ctxLayout ctx))
 
--- | Make the frame of one block, and compute the address of each stack
--- allocation the block uses. The entry block computes an address where
--- its stack.alloc is, because a parameter can use the register before it.
-enterBlockFrame :: NativeBackend statement register error -> Ctx register -> Bool -> Block -> [statement]
-enterBlockFrame backend ctx entry block =
-  nbBlockFrameEnter backend (layoutSize layout)
-    <> concat
-      [ nbStackAddr backend register offset
-      | not entry,
-        (var, (offset, _)) <- Map.toAscList (layoutAllocs layout),
-        var `Set.member` used,
-        Just register <- [Map.lookup var (layoutRegisters layout)]
-      ]
-  where
-    layout = ctxLayout ctx
-    used = Set.fromList (concatMap (operationReads . instructionOperation) (blockInstructions block))
-
 isCall :: Operation -> Bool
 isCall operation =
   case operation of
@@ -1426,14 +1555,14 @@ callConvention signatures operation =
     CallIndirect _ _ signature -> signatureConvention signature
     _ -> AihcConvention
 
-placeAllocations :: NativeBackend statement register error -> Int -> [(Var, Integer, Integer)] -> NativeM error (Map Var (Int, Int))
+placeAllocations :: NativeBackend statement register error -> Int -> [StackArea] -> NativeM error (Map Var (Int, Int))
 placeAllocations backend = go Map.empty
   where
     go placed _ [] = pure placed
-    go placed next ((var, size, alignment) : rest) = do
+    go placed next (StackArea size alignment addresses : rest) = do
       when (alignment > 16) $ unsupported backend "stack.alloc alignment above 16"
       let start = roundUp (fromInteger alignment) next
-      go (Map.insert var (start, fromInteger size) placed) (start + fromInteger size) rest
+      go (foldr (`Map.insert` (start, fromInteger size)) placed addresses) (start + fromInteger size) rest
     roundUp alignment value = ((value + alignment - 1) `div` alignment) * alignment
 
 functionPrologue :: (Eq register) => NativeBackend statement register error -> Ctx register -> NativeM error [statement]
@@ -1943,11 +2072,7 @@ compileInstruction backend ctx (Instruction results operation) =
       case results of
         [var]
           | Just (offset, _) <- Map.lookup var (layoutAllocs (ctxLayout ctx)) ->
-              -- Without a frame in the entry block, the address is not
-              -- known yet. Each block that uses it computes it.
-              if entryHasFrame
-                then single $ \dst -> pure (nbStackAddr backend dst offset)
-                else pure []
+              single $ \dst -> pure (nbStackAddr backend dst offset)
         _ -> unsupported backend "stack.alloc without a placed result"
     GlobalGet symbol ->
       single $ \dst -> pure (nbGlobalLoad backend dst (nbSymbol backend symbol))
@@ -1957,9 +2082,6 @@ compileInstruction backend ctx (Instruction results operation) =
     Call symbol arguments -> nbCall backend ctx (Left symbol) arguments results
     CallIndirect target arguments signature -> nbCallIndirect backend ctx target arguments signature results
   where
-    entryHasFrame = case (layoutBlockFrames (ctxLayout ctx), functionBlocks (ctxFunction ctx)) of
-      (Just labels, entry : _) -> blockLabel entry `Set.member` labels
-      _ -> True
     single body =
       case results of
         [var] -> do
