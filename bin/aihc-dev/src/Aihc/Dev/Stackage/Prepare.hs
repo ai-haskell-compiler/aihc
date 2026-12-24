@@ -71,11 +71,12 @@ import Control.Monad (filterM, forM, forM_, unless, void, when)
 import Data.ByteString qualified as BS
 import Data.Char (isUpper)
 import Data.Either (lefts, rights)
-import Data.List (nub)
+import Data.List (nub, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -256,7 +257,10 @@ prepareCorpus options paths snapshot = do
         -- The solver asks for each package of a constraint, thus the
         -- constraints name only the packages below the package.
         constraintsFor name = concat (Map.elems (Map.restrictKeys constraints (Set.insert name (Map.findWithDefault Set.empty name closures))))
-        pending = [(plan, package) | (plan, package) <- zip planned prepared, any corpusModuleSplices (corpusModules package), plannedPackageName plan `Set.notMember` coreNames]
+        -- A module with a splice blocks the modules above it. Thus the
+        -- packages with the most modules above them come first.
+        modulesAbove name = sum [length (corpusModules above) | (plan, above) <- zip planned prepared, name `Set.member` Map.findWithDefault Set.empty (plannedPackageName plan) closures]
+        pending = sortOn (Down . modulesAbove . plannedPackageName . fst) [(plan, package) | (plan, package) <- zip planned prepared, any corpusModuleSplices (corpusModules package), plannedPackageName plan `Set.notMember` coreNames]
     progress ("Flatten " <> show (length pending) <> " packages with splices")
     flattened <- forM (zip [1 :: Int ..] pending) $ \(index, (plan, package)) -> do
       written <- flattenPackage options paths (constraintsFor (plannedPackageName plan)) (T.unpack (corpusIdentity package))
