@@ -10,7 +10,7 @@ module Control.Concurrent.QSemN
 where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, takeMVar, tryTakeMVar)
-import Control.Exception.Base (mask_, onException)
+import Control.Exception.Base (mask_, onException, uninterruptibleMask_)
 import Control.Monad (join)
 import GHC.Internal.Base (Maybe (..), Monad (..), ($), (++), (.), (<$>))
 import GHC.Internal.Classes (Eq (..), Ord (..))
@@ -53,19 +53,22 @@ waitQSemN (QSemN state) requested
     -- An exception stopped the wait. If a signal already gave the units to
     -- this thread, give them back. If not, remove this thread from the
     -- queue, so that no signal gives units to it.
+    -- A second exception must not stop this step, because the units of
+    -- this thread would then be lost.
     cancel waiter =
-      modifyMVar_ state $ \(free, waiters) -> do
+      uninterruptibleMask_ $ modifyMVar_ state $ \(free, waiters) -> do
         given <- tryTakeMVar waiter
         case given of
           Just () -> release (free + requested, waiters)
           Nothing -> release (free, filter ((/= waiter) . snd) waiters)
 
 -- | Give back the given number of units. The waiting threads take units in
--- arrival order.
+-- arrival order. As for 'Control.Concurrent.QSem.signalQSem', an exception
+-- does not stop the signal.
 signalQSemN :: QSemN -> Int -> IO ()
 signalQSemN (QSemN state) given
   | given < 0 = fail "signalQSemN: signalled quantity must be non-negative"
-  | otherwise = mask_ (modifyMVar_ state (\(free, waiters) -> release (free + given, waiters)))
+  | otherwise = uninterruptibleMask_ (modifyMVar_ state (\(free, waiters) -> release (free + given, waiters)))
 
 -- | Give free units to the waiting threads in arrival order. A thread that
 -- requests more units than are free stays in the queue, and the next
