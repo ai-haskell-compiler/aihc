@@ -3508,6 +3508,8 @@ void aihc_stop_end(AihcCapability *capability) {
   aihc_host_lock_release(machine->stop_lock);
 }
 
+static int aihc_signal_waiting(const AihcCapability *capability);
+static void aihc_ticker_ensure(AihcMachine *machine);
 static void aihc_signal_start_handlers(AihcCapability *capability);
 static void aihc_weak_start_finalizers(AihcCapability *capability);
 
@@ -5132,6 +5134,18 @@ void aihc_machine_tick(AihcMachine *machine) {
   }
 }
 
+/* Start the ticker if it does not run. A test driver that must see the same
+   heap limits on each run builds the runtime without it. */
+static void aihc_ticker_ensure(AihcMachine *machine) {
+#ifndef AIHC_NO_TICKER
+  if (!__atomic_exchange_n(&machine->ticker_started, 1, __ATOMIC_SEQ_CST)) {
+    aihc_host_ticker_start(machine);
+  }
+#else
+  (void)machine;
+#endif
+}
+
 void aihc_heap_limit_rearm(AihcCapability *capability) {
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
   if (__atomic_load_n(&capability->interrupt, __ATOMIC_SEQ_CST) ||
@@ -5234,6 +5248,14 @@ const AihcResume *aihc_heap_collect(AihcCapability *capability, uint64_t words,
     if (give_up) {
       capability->safepoint_misses = 0;
       __atomic_store_n(&capability->context_switch, 0, __ATOMIC_SEQ_CST);
+      /* The code here cannot stop and continue later, so the request for a
+         switch is dropped. The ticker asks again after an interval, but it
+         runs only after the first fork. A signal asks one time only, thus
+         the ticker must run while a signal waits. See aihc_signal_waiting
+         for the order of the two operations. */
+      if (aihc_signal_waiting(capability)) {
+        aihc_ticker_ensure(capability->machine);
+      }
     }
   }
   if (give_up && __atomic_load_n(&capability->interrupt, __ATOMIC_RELAXED) &&
@@ -5260,6 +5282,21 @@ const AihcResume *aihc_heap_collect(AihcCapability *capability, uint64_t words,
 
 static const AihcResume *aihc_replay_suspend(AihcCapability *capability,
                                              AihcValue *closure);
+
+/* Whether a context switch of the running thread must go to the schedule,
+   because the schedule has other work. A returned safe call waits for the
+   capability in the schedule. A collection that found dead weak objects
+   asks for the switch, and the schedule starts the finalizer thread. A
+   signal also asks for it, and the schedule starts the handler thread.
+   Without this test, a signal waited until a computation that never blocks
+   came to its end. A callback cannot suspend, so its thread continues. */
+static int aihc_switch_has_work(const AihcCapability *capability) {
+  return capability->callback_frames == NULL &&
+         (capability->run_queue_head != NULL ||
+          __atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0 ||
+          aihc_weak_batch_waiting(capability) ||
+          aihc_signal_waiting(capability));
+}
 
 /* Continue the stack in the next chunk when the frames that a function
    pushes do not fit in the current chunk. The function runs again from its
@@ -5474,14 +5511,7 @@ static const AihcResume *aihc_replay_suspend(AihcCapability *capability,
     capability->stack_next = NULL;
     (void)capability->machine->io_backend->poll(capability, 0);
     aihc_take_inbox(capability);
-    /* A returned safe call waits for the capability in the schedule. A
-       callback cannot suspend, so its thread continues. A collection that
-       found dead weak objects asks for this switch, and the schedule
-       starts the finalizer thread. */
-    if ((capability->run_queue_head != NULL ||
-         __atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0 ||
-         aihc_weak_batch_waiting(capability)) &&
-        capability->callback_frames == NULL) {
+    if (aihc_switch_has_work(capability)) {
       aihc_enqueue_thread(capability, current);
       return aihc_schedule(capability);
     }
@@ -5517,14 +5547,7 @@ const AihcResume *aihc_eval_collect(AihcCapability *capability, uint64_t words,
     capability->stack_next = NULL;
     (void)capability->machine->io_backend->poll(capability, 0);
     aihc_take_inbox(capability);
-    /* A returned safe call waits for the capability in the schedule. A
-       callback cannot suspend, so its thread continues. A collection that
-       found dead weak objects asks for this switch, and the schedule
-       starts the finalizer thread. */
-    if ((capability->run_queue_head != NULL ||
-         __atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0 ||
-         aihc_weak_batch_waiting(capability)) &&
-        capability->callback_frames == NULL) {
+    if (aihc_switch_has_work(capability)) {
       aihc_enqueue_thread(capability, current);
       return aihc_schedule(capability);
     }
@@ -6335,14 +6358,8 @@ static AihcThread *aihc_thread_start(AihcCapability *capability,
   }
   AihcStack *stack;
   /* A second thread needs the ticker, so a long computation of one thread
-     does not keep the others from running. A test driver that must see
-     the same heap limits on each run builds the runtime without it. */
-#ifndef AIHC_NO_TICKER
-  if (!__atomic_exchange_n(&capability->machine->ticker_started, 1,
-                           __ATOMIC_SEQ_CST)) {
-    aihc_host_ticker_start(capability->machine);
-  }
-#endif
+     does not keep the others from running. */
+  aihc_ticker_ensure(capability->machine);
   AihcThread *child = aihc_thread_new(capability, &stack);
   child->mask_state = mask;
   /* The new stack starts with the frame that ends the thread. */
@@ -6457,12 +6474,21 @@ int64_t aihc_signal_take(void **info) {
   return -1;
 }
 
+/* Whether this capability must start a handler thread. A signal adds to the
+   count first, and then it asks for a context switch. A caller that clears
+   the request reads the count after that, and the two operations are
+   sequentially consistent. Thus the caller sees the count, or the request
+   of the signal comes after the clear and stays. */
+static int aihc_signal_waiting(const AihcCapability *capability) {
+  return capability->signal_dispatch != NULL &&
+         __atomic_load_n(&aihc_signal_unstarted, __ATOMIC_SEQ_CST) != 0;
+}
+
 /* Start one thread for each delivery that has no thread yet. Only the
    dispatch capability starts them. As in GHC, a handler thread starts
    unmasked. */
 static void aihc_signal_start_handlers(AihcCapability *capability) {
-  if (capability->signal_dispatch == NULL ||
-      __atomic_load_n(&aihc_signal_unstarted, __ATOMIC_RELAXED) == 0) {
+  if (!aihc_signal_waiting(capability)) {
     return;
   }
   uint64_t count =

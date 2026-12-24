@@ -1,0 +1,45 @@
+cabal-version: 3.8
+name: aihc-lean
+version: 0.1.0.0
+build-type: Simple
+license: Unlicense
+synopsis: A research tool that translates checked Haskell declarations to Lean 4
+
+executable aihc-lean
+  main-is: Main.hs
+  hs-source-dirs:
+    exe
+    ../../../../bin/aihc-dev/src
+
+  other-modules:
+    Aihc.Dev.Frontend
+    Lean.Doc
+    Lean.Names
+    Lean.Translate
+
+  build-depends:
+    aihc,
+    aihc:hackage,
+    aihc:package-plan,
+    aihc-cabal-syntax >=2.0 && <2.1,
+    aihc-parser:{aihc-parser, data, flat, generic, nfdata},
+    aihc-resolve,
+    aihc-tc,
+    base,
+    containers,
+    deepseq,
+    directory,
+    filepath,
+    stm,
+    text,
+    transformers,
+    unix,
+
+  default-extensions: OverloadedStrings
+  ghc-options:
+    -Wall
+    -threaded
+    -rtsopts
+    -with-rtsopts=-N
+
+  default-language: GHC2021
