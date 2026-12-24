@@ -9260,7 +9260,10 @@ writeTypeArtifact uniqueBase artifactPath imports unitNames source interface = d
 --
 -- There are 2^40 ranges with 2^20 numbers each. A check starts its uniques
 -- above each range that it imports, and the numbers of a machine word go up
--- to 2^63.
+-- to 2^63. The largest unit of the core libraries, lens, aeson and servant
+-- uses 15,265 numbers. If a unit uses more than 2^20 numbers, the rest are in
+-- the next range. This is only a problem if a unit in the same program has
+-- that range.
 unitUniqueBase :: Package -> [Text] -> Int
 unitUniqueBase package unitNames =
   foldl' (\number digit -> number * 16 + digitToInt digit) 0 (take 10 identity) * 2 ^ (20 :: Int)

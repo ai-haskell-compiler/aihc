@@ -1387,12 +1387,10 @@ test_buildPrivateValue getStore =
     writeModule "Main" ["module Main (main) where", "import Gen (text)", "import Low (twice)", "main :: IO ()", "main = putStrLn (text <> show (twice 3))"]
     writeLow ["hidden :: Integer", "hidden = 4"]
     first <- expectOutput "of the first build" "46\n"
-    writeLow ["hidden :: Integer", "hidden = extra", "extra :: Integer", "extra = 5"]
-    second <- expectOutput "after a new private value" "56\n"
-    assertEqual "the build does not check Main again for a new private value" first second
-    writeLow ["hidden :: Double", "hidden = 4"]
-    third <- expectOutput "after a new type of the private value" "4.06\n"
-    assertEqual "the build does not check Main again for a new type of a private value" first third
+    -- One edit adds a private value and changes the type of @hidden@.
+    writeLow ["hidden :: Double", "hidden = extra", "extra :: Double", "extra = 5"]
+    second <- expectOutput "after the edit" "5.06\n"
+    assertEqual "the build does not check Main again" first second
 
 -- | A build runs the splices of a module again after a change of a file
 -- that a splice gave to @addDependentFile@. The change is in no Haskell
