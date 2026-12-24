@@ -926,8 +926,13 @@ The lowering keeps the control model of CPS-GRIN:
   evaluation pushes no update frame. Any other value, and a push that needs
   a new chunk, goes to a shared helper `aihc_lir_force_<shape>`. It takes the
   value, the info table of the frame, and the fields of the frame. The
-  helper pushes the frame and tail-calls `aihc_lir_eval`, or
-  `aihc_lir_eval_single_entry` for a single-entry evaluation. The test,
+  helper does the two usual cases without a call of `aihc_lir_eval`. It enters
+  a thunk with no tag bits as the branch does. For an evaluated thunk or an
+  indirection whose field zero is a value, it pushes the frame and tail-calls
+  the code of the frame with that value. In each other case, and when `%hp`
+  is above the heap limit, the helper pushes the frame and tail-calls
+  `aihc_lir_eval`, or `aihc_lir_eval_single_entry` for a single-entry
+  evaluation. The test,
   the cold blocks that follow indirections and evaluated thunks, and the
   ready branch stay in the function.
 - The `collect_replay`, `replay_entry`, and `force` helpers have one copy in
