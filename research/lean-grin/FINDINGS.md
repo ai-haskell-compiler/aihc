@@ -19,6 +19,9 @@ of the translated code.
   only 6 of the 32 bodies that the simplifier changes. Inlined calls and `apply`
   are the largest missing parts.
 - The machine gives the same result as the Haskell interpreter for 219 programs.
+- A second translator reads the System FC of the whole program. It translates the
+  simplifier with all its library code. The result is the same for the 332
+  inputs. No proof uses this code yet.
 - The study found two unwritten preconditions of the simplifier. When one of
   them is false, the simplifier gives a wrong program.
 
@@ -346,7 +349,7 @@ We repeated the experiment after the second milestone, with the same results.
 `scripts/check.sh` has the steps:
 
 1. Build `aihc-lean` with the released `aihc`, and use the build cache.
-2. Translate the present Haskell code.
+2. Translate the present Haskell code, with both translators.
 3. Run the Haskell simplifier and the Haskell interpreter on the test inputs.
 4. Run Lean on all files. This includes the axiom check.
 
@@ -377,6 +380,93 @@ present code. A specification by hand can miss it, because its author can write
 
 Translation validation is a good second method for the large rules, such as box
 workers. The two methods can use the same machine.
+
+## Experiment 9: the whole program
+
+The first translator reads the surface syntax. It has tables for `Map`, `Set`,
+and `Text`, and `runtime/Hs.lean` has these types by hand. This experiment asks if
+AIHC can translate the library code also.
+
+The compiler can merge the System FC of all modules into one program. The command
+is `aihc build --lto -O0 --keep-core`. `aihc-fc-lean` reads this file. System FC
+has only 13 forms of expressions, and no classes, guards, or records.
+
+### Results
+
+| Measure | Number |
+| --- | --- |
+| Values that the simplifier reaches | 1074 |
+| Values after the reductions | 416 |
+| Values of AIHC / `base` / `containers` / `text` / `bytestring` | 151 / 135 / 99 / 28 / 3 |
+| Types after the reductions | 91 |
+| Primitive operations after the reductions | 48 |
+| Lines of Lean | 9430 |
+| Time of the translation / of the check by Lean | 0.4 / 18 seconds |
+| Lines by hand in `runtime/Primop.lean` and `runtime/External` | 250 |
+
+Lean accepts the output without a manual change. All 332 inputs give the same
+result as in Haskell, on the first run. The balanced trees of `containers` and
+the byte arrays of `text` are thus the real code. The only library function by hand
+is `stronglyConnComp`, because its code uses mutable arrays of objects.
+
+### Method
+
+- A type `a → b` is `A → Option B` in Lean. `none` is an error or an endless loop.
+- A named function takes all its arguments in one step. A function that cannot
+  fail has no `Option`.
+- A `let` that the program does not always evaluate is a lazy value.
+- A machine integer has 64 bits and wraps. The first translator uses numbers
+  without a limit, so this version is nearer to Haskell.
+- The translator first makes the program smaller. It selects the methods of known
+  instances, and it removes error messages. These reductions are trusted.
+
+### What can differ from Haskell
+
+- Lean evaluates the arguments of unknown functions and the fields of constructors
+  early. Haskell does not. Lean can then give an error or a loop where Haskell
+  gives a value. By design, a value that Lean gives is the value of Haskell.
+- No test input shows such a difference.
+- `reallyUnsafePtrEquality#` has an unknown result in Lean. A proof about
+  `Set.insert` needs one more fact: if the result is 1, then the two values are equal.
+
+### Recursive functions
+
+A proof needs a theorem that unfolds a recursive function. Lean can make this
+theorem if `partial_fixpoint` accepts the function. It accepts 61 of the 80
+recursive functions. These include all functions of `Map` and `Set` that the
+simplifier uses.
+
+The other 19 are `partial`, and a proof cannot use them. `simplifyExpr` is one of
+them. The causes are:
+
+- The recursive call is in the function argument of `foldr` or `traverse`.
+- The recursive call is in a dictionary, such as `Eq [GrinRep]`.
+- The recursive call is in an action of `ST`. Only `Text.pack` has this form.
+
+A specialization pass can remove the first two causes. It makes a copy of `foldr`
+or `==` for the known argument. The recursive call is then direct.
+
+### The tests
+
+We put three defects into the generated library and simplifier code:
+
+| Defect | Test |
+| --- | --- |
+| `Map.lookup` goes to the wrong subtree | 17 cases fail |
+| A thunk counts as a value | 7 cases fail |
+| `Set.delete` does not remove the element | **all cases pass** |
+
+The simplifier calls `Set.delete` in one rule only, and no input shows its result.
+Thus the tests do not replace a proof of the `Set` operations.
+
+### Conclusion
+
+The method works. It removes the tables and the library code by hand, and it is
+not specific to the simplifier. The cost is Lean code that is longer and less
+similar to the Haskell source. The proofs must use lemmas that hide this code.
+
+The format of `core.fc` must be the same in the released `aihc` and in this
+checkout. After a change of the format, use one compiler for both steps.
 
 ## Answers
 
@@ -446,6 +536,14 @@ These checks are cheap, and they also protect the other passes.
 
 By the report, no more than 34 more bodies then come into the class. Some of them
 also have another form that stays outside.
+
+**The translation of the whole program.** Before the proofs move to the new code:
+
+1. Add the specialization pass, so that Lean can unfold `simplifyExpr`.
+2. Prove the operations of `Map` and `Set` one time, for all passes.
+3. Move the lemmas about the generated functions to the new code. The machine and
+   the theorems about programs do not change.
+4. Remove the first translator and `runtime/Hs.lean`.
 
 **Estimate.** The second milestone made the proofs about 2000 lines longer, and
 it changed most files. The next milestone has a similar size, because it also

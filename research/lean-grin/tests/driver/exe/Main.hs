@@ -16,14 +16,14 @@ import Data.List (isPrefixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
-import Lean (Lean (..), list)
+import Lean (Lean (..), plainList)
 import Programs (explicitRuns, fixtureRuns, randomRuns)
 import Random (randomExpressions)
 import SimplifyUnderTest
 import System.Directory (createDirectoryIfMissing, listDirectory)
 import System.Environment (getArgs)
 import System.Exit (die)
-import System.FilePath (takeBaseName, takeExtension, (</>))
+import System.FilePath (takeBaseName, takeExtension, (<.>), (</>))
 import System.IO (stderr, stdin, stdout)
 
 main :: IO ()
@@ -32,16 +32,16 @@ main = do
   case arguments of
     output : directories@(_ : _) -> do
       programs <- concat <$> mapM readFixtures directories
-      createDirectoryIfMissing True output
-      writeCases (output </> "Fixtures.lean") "Fixtures" True (zip [0 ..] programs) $ \(_, program) ->
+      mapM_ (createDirectoryIfMissing True . (output </>)) ["Compare", "Whole"]
+      writeCases output "Fixtures" True (zip [0 ..] programs) $ \(_, program) ->
         map grinFunctionBody (grinFunctions program)
-      writeCases (output </> "Random.lean") "Random" False (zip [0 ..] [(name, program) | (name, program) <- programs, name `elem` randomPrograms]) $ \(_, program) ->
+      writeCases output "Random" False (zip [0 ..] [(name, program) | (name, program) <- programs, name `elem` randomPrograms]) $ \(_, program) ->
         randomExpressions
           40
           (map grinFunctionName (grinFunctions program))
           [(grinConstructorName constructor, length (grinConstructorLayouts constructor)) | constructor <- grinConstructors program]
           (map grinGlobalName (grinGlobals program) <> ["unknown"])
-      writeRuns (output </> "Runs.lean") (explicitRuns <> [(name, run) | (name, program) <- programs, run <- fixtureRuns program] <> [("random", run) | run <- randomRuns 100])
+      writeRuns (output </> "Compare" </> "Runs.lean") (explicitRuns <> [(name, run) | (name, program) <- programs, run <- fixtureRuns program] <> [("random", run) | run <- randomRuns 100])
     _ -> die "Usage: aihc-lean-compare OUTPUT FIXTURES..."
   where
     randomPrograms = ["box-worker-direct-call", "case-known-constructor", "eval-known-value", "inline-single-operation"]
@@ -60,20 +60,22 @@ readFixture path = do
     Left problem -> die (path <> ": " <> renderParseError problem)
     Right program -> pure program
 
--- | One file of cases. When @withFunctions@ is true, the file also has the
+-- | One file of cases for each translation. When @withFunctions@ is true, the file also has the
 -- functions of each program, with their unfoldings.
 writeCases :: FilePath -> String -> Bool -> [(Int, (String, GrinProgram))] -> ((String, GrinProgram) -> [GrinExpr]) -> IO ()
-writeCases path name withFunctions programs expressions =
-  writeFile path (unlines (header <> concatMap section programs <> summary <> ["", "end Compare." <> name]))
+writeCases output name withFunctions programs expressions = do
+  let write directory = writeFile (output </> directory </> name <.> "lean") (unlines (header directory <> concatMap section programs <> summary <> ["", "end " <> directory <> "." <> name]))
+  write "Compare"
+  write "Whole"
   where
-    header =
-      [ "import Compare.Check",
+    header directory =
+      [ "import " <> directory <> ".Check",
         "",
         "/-! `aihc-lean-compare` wrote this file. Do not edit it. -/",
         "",
-        "namespace Compare." <> name,
+        "namespace " <> directory <> "." <> name,
         "",
-        "open Aihc.Grin.Syntax Aihc.Grin.Simplify"
+        if directory == "Whole" then "open Fc.Aihc.Grin.Syntax Fc.Aihc.Grin.Simplify" else "open Aihc.Grin.Syntax Aihc.Grin.Simplify"
       ]
     section (index, program) =
       let env = programEnv (snd program)
@@ -91,10 +93,10 @@ writeCases path name withFunctions programs expressions =
             <> concat
               [ [ "",
                   "def functions" <> show index <> " : List GrinFunction :=",
-                  "  " <> list (map lean (grinFunctions (snd program))),
+                  "  " <> plainList (map lean (grinFunctions (snd program))),
                   "",
                   "#guard sameUnfoldings functions" <> show index,
-                  "  " <> list (map (lean . functionUnfolding) (grinFunctions (snd program)))
+                  "  " <> plainList (map (lean . functionUnfolding) (grinFunctions (snd program)))
                 ]
               | withFunctions
               ]
@@ -103,7 +105,7 @@ writeCases path name withFunctions programs expressions =
         [ [ "",
             "/-- All programs, with their environments. -/",
             "def all : List (Env × List GrinFunction) :=",
-            "  " <> list ["(env" <> show index <> ", functions" <> show index <> ")" | (index, _) <- programs]
+            "  " <> plainList ["(env" <> show index <> ", functions" <> show index <> ")" | (index, _) <- programs]
           ]
         | withFunctions
         ]
@@ -130,9 +132,9 @@ writeRuns path runs = do
         [ "",
           "-- " <> name <> either ((": " <>) . concat . take 1 . words . show) (const "") result,
           "#guard sameRun",
-          "  " <> lean (grinFunctions program),
+          "  " <> plainList (map lean (grinFunctions program)),
           "  " <> lean [(grinGlobalName global, grinGlobalNode global) | global <- globals program],
-          "  " <> either (const ".none") (\rendered -> "(.some " <> lean rendered <> ")") result
+          "  " <> lean (either (const Nothing) Just result)
         ]
     globals program =
       grinGlobals program

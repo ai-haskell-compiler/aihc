@@ -1,7 +1,11 @@
--- | GRIN values as Lean terms of the generated types.
+-- | GRIN values as Lean terms.
+--
+-- Each translation has its own types for lists, texts, and maps. The terms use
+-- small functions such as @list@ and @entries@, and the file @Check.lean@ of
+-- each comparison defines them.
 module Lean
   ( Lean (..),
-    list,
+    plainList,
   )
 where
 
@@ -26,8 +30,12 @@ con name fields
   | null fields = "." <> name
   | otherwise = "(." <> name <> concatMap (' ' :) fields <> ")"
 
-list :: [String] -> String
-list items = "[" <> commas items <> "]"
+-- | A list of Lean.
+plainList :: [String] -> String
+plainList items = "[" <> commas items <> "]"
+
+call :: String -> [String] -> String
+call function arguments = "(" <> unwords (function : arguments) <> ")"
 
 commas :: [String] -> String
 commas items =
@@ -53,19 +61,19 @@ instance Lean Text where
       hex character = showHex (ord character) ""
 
 instance (Lean a) => Lean [a] where
-  lean = list . map lean
+  lean items = call "list" [plainList (map lean items)]
 
 instance (Lean a, Lean b) => Lean (a, b) where
-  lean (left, right) = "(" <> lean left <> ", " <> lean right <> ")"
+  lean (left, right) = call "pair" [lean left, lean right]
 
 instance (Lean a) => Lean (Maybe a) where
-  lean = maybe ".none" (\value -> "(.some " <> lean value <> ")")
+  lean = maybe "nothing" (\value -> call "just" [lean value])
 
 instance (Lean k, Lean v) => Lean (Map k v) where
-  lean entries = "(Hs.Map.fromList " <> lean (Map.toList entries) <> ")"
+  lean entries = call "entries" [plainList (map lean (Map.toList entries))]
 
 instance (Lean a) => Lean (Set a) where
-  lean elements = "(Hs.Set.fromList " <> lean (Set.toList elements) <> ")"
+  lean elements = call "elements" [plainList (map lean (Set.toList elements))]
 
 instance Lean GrinRep where
   lean rep =
@@ -83,7 +91,7 @@ instance Lean GrinResultRep where
       ResultForwarded -> con "ResultForwarded" []
 
 instance Lean FunctionName where
-  lean (FunctionName name) = "⟨" <> lean name <> "⟩"
+  lean (FunctionName name) = call "functionName" [lean name]
 
 instance Lean GrinVar where
   lean var = "⟨" <> commas [lean (grinVarName var), lean (grinVarUnique var), lean (grinVarRuntimeRep var)] <> "⟩"
@@ -92,8 +100,8 @@ instance Lean GrinLiteral where
   lean literal =
     case literal of
       GrinLitInt rep value -> con "GrinLitInt" [lean rep, lean value]
-      GrinLitChar rep value -> con "GrinLitChar" [lean rep, "(Char.ofNat " <> show (ord value) <> ")"]
-      GrinLitAddr bytes -> con "GrinLitAddr" [list (map show (BS.unpack bytes))]
+      GrinLitChar rep value -> con "GrinLitChar" [lean rep, call "character" [show (ord value)]]
+      GrinLitAddr bytes -> con "GrinLitAddr" [call "bytes" [plainList (map show (BS.unpack bytes))]]
 
 instance Lean GrinValue where
   lean value =
@@ -162,18 +170,18 @@ instance Lean BoxWorker where
 
 instance Lean Env where
   lean env =
-    "{ "
+    "⟨"
       <> commas
-        [ "envFunctions := " <> lean (envFunctions env),
-          "envUnfoldings := " <> lean (envUnfoldings env),
-          "envConstructors := " <> lean (envConstructors env),
-          "envStatics := " <> lean (envStatics env),
-          "envKnown := " <> lean (envKnown env),
-          "envEvaluated := " <> lean (envEvaluated env),
-          "envPointers := " <> lean (envPointers env),
-          "envPointerVars := " <> lean (envPointerVars env),
-          "envBoxWorkers := " <> lean (envBoxWorkers env),
-          "envDiverging := " <> lean (envDiverging env),
-          "envUniqueOffset := " <> lean (envUniqueOffset env)
+        [ lean (envFunctions env),
+          lean (envUnfoldings env),
+          lean (envConstructors env),
+          lean (envStatics env),
+          lean (envKnown env),
+          lean (envEvaluated env),
+          lean (envPointers env),
+          lean (envPointerVars env),
+          lean (envBoxWorkers env),
+          lean (envDiverging env),
+          lean (envUniqueOffset env)
         ]
-      <> " }"
+      <> "⟩"

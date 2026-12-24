@@ -8,6 +8,7 @@ synopsis: A research tool that translates checked Haskell declarations to Lean 4
 executable aihc-lean
   main-is: Main.hs
   hs-source-dirs:
+    doc
     exe
     ../../../../bin/aihc-dev/src
 
