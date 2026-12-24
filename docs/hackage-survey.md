@@ -32,9 +32,9 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 483
+- Packages that compile with aihc: 482
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 238
+- Packages whose test suites pass with aihc: 237
 - Packages whose test suites fail with aihc: 26
 - Packages whose test suites fail with GHC: 65
 
@@ -318,7 +318,7 @@ compile again the packages that failed with aihc, give the option
 | lens | 5.3.6 | pass | pass |  |
 | lentil | 1.5.10.0 | pass | pass |  |
 | libarchive | 3.0.6.0 | pass | - |  |
-| lifted-async | 0.11.0 | pass | pass |  |
+| lifted-async | 0.11.0 | fail | - | In constraints-0.14.4: FC lint failed: |
 | lifted-base | 0.2.3.12 | pass | ghc fail |  |
 | linear | 1.23.3 | pass | pass |  |
 | liquid-fixpoint | 0.9.6.3.8 | pass | - |  |

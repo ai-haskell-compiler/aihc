@@ -8,7 +8,9 @@
 # directly.
 #
 # The script writes the C file again, makes the archive, and then compares
-# the file in the archive with the file that it wrote.
+# the file in the archive with the file that it wrote. It also runs
+# `cabal check` on the contents of the archive. Hackage does the same, and
+# it rejects an archive that does not have each source directory.
 set -euo pipefail
 
 usage() {
@@ -61,6 +63,15 @@ cabal sdist aihc --output-directory "$output"
 
 if ! tar -xzOf "$archive" "aihc-$version/libs/package-plan/cbits/generated/core_libs.c" | cmp -s - "$generated"; then
 	echo "sdist-aihc: $archive does not contain the core-libs sources of this commit." >&2
+	rm -f "$archive"
+	exit 1
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+tar -xzf "$archive" -C "$work"
+if ! (cd "$work/aihc-$version" && cabal check >&2); then
+	echo "sdist-aihc: Hackage does not accept the contents of $archive." >&2
 	rm -f "$archive"
 	exit 1
 fi
