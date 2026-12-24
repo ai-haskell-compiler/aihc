@@ -4319,7 +4319,12 @@ tcPatSynDecl sigs groupId decl patSyn = do
           let scheme = patSynLayoutScheme layout
           when (Map.notMember key sigs) $
             registerCheckedSig key (CheckedSig name scheme nameSpan [] False False [])
-          matcherSig <- patSynMatcherSig matcherName nameSpan layout
+          -- As in GHC, the universal variables of the explicit @forall@ of
+          -- the signature scope over the pattern, and all its variables
+          -- scope over the builder equations.
+          let explicitNames = maybe [] checkedSigScopedNames (Map.lookup key sigs)
+              universalNames = filter (`elem` map tvName (patSynLayoutUniversals layout)) explicitNames
+          matcherSig <- (\sig -> sig {checkedSigScopedNames = universalNames}) <$> patSynMatcherSig matcherName nameSpan layout
           registerCheckedSig matcherKey matcherSig
           (maybeMatcherMatches, matcherResults) <- tcFunctionWithSig matcherKey matcherName matcherSig [matcherMatch]
           commitCheckedHelper matcherKey matcherResults
@@ -4340,7 +4345,7 @@ tcPatSynDecl sigs groupId decl patSyn = do
                     let Scheme inferred specified predicates body = patSynLayoutBuilderScheme layout
                     pure (Scheme inferred specified predicates (TcFunTy (TcTyCon unitTyCon []) body))
                   else pure (patSynLayoutBuilderScheme layout)
-              let builderSig = CheckedSig builderName builderScheme nameSpan [] False False []
+              let builderSig = CheckedSig builderName builderScheme nameSpan explicitNames False False []
                   withVoidArgument matches
                     | voidBuilder = [match {matchPats = PWildcard : matchPats match} | match <- matches]
                     | otherwise = matches
