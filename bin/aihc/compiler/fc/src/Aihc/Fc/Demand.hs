@@ -928,10 +928,10 @@ analyse env expr =
                 let arity = length (fst (collectLambdas rhs))
                  in Map.findWithDefault (Signature (replicate arity (Strict Whole)), (arity, universe)) name guesses
               scope = extendTypes env (map bindBinder binds)
-              withInfo infos =
+              withInfo members =
                 scope
-                  { envSignatures = Map.union (Map.map fst infos) (envSignatures env),
-                    envEvaluates = Map.union (Map.map snd infos) (envEvaluates env)
+                  { envSignatures = Map.union (Map.map fst members) (envSignatures env),
+                    envEvaluates = Map.union (Map.map snd members) (envEvaluates env)
                   }
               inner = withInfo (Map.fromList [(name, guessed member) | member@(name, _) <- group])
               -- One walk of each member, with the guess for the group.
