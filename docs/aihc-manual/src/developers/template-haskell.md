@@ -49,6 +49,9 @@ For each module, the compiler starts the image and loads the objects of the spli
 The compiler applies the relocations itself, as for the native engine of the repl.
 Thus, no linker runs for a module.
 
+The splice package gets no System FC passes, because its code runs one time.
+The dependencies keep the optimization level of the build.
+
 The image cannot load all objects.
 For the `llvm` target, for `--lto`, and for a package with `capi` imports, the compiler links one executable for each module.
 

@@ -1774,7 +1774,7 @@ newSessionCompiler reporter options adjust plan language = do
   (planned, locations) <- plannedConfig reporter options adjust plan
   -- A splice compiles the modules below it again in a package of its own.
   -- The session has no such package, so its modules do not run splices.
-  let config = (selectQuotePackageId (planName plan) planned) {compileSplices = Nothing}
+  let config = (selectSplicePackage (planName plan) planned) {compileSplices = Nothing}
   (roots, _) <- installGraph config locations [plan] []
   slot <- case roots of
     [slot] -> pure slot
@@ -2101,7 +2101,7 @@ installGraph config locations plans components = do
 -- earlier build without @--coverage@, and their code can be old.
 slotConfig :: InstallShared -> PackageSlot -> ModuleCompileConfig
 slotConfig shared slot =
-  selectCanRunSplices slot . selectQuotePackageId (planName plan) . selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
+  selectCanRunSplices slot . selectSplicePackage (planName plan) . selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
     localFuzz . localInfoTableMap $
       if
         | slotRoot slot -> config
@@ -2133,16 +2133,23 @@ selectNativeSplices name version config =
   where
     selects (selected, selectedVersion) = selected == name && maybe True ((== version) . Just) selectedVersion
 
--- | Set 'compileQuotePackageId' for the package with the name. Only a
--- splice package has an id that is different from its own id.
-selectQuotePackageId :: PackageName -> ModuleCompileConfig -> ModuleCompileConfig
-selectQuotePackageId name config =
-  config
-    { compileQuotePackageId =
-        case compileSpliceOrigin config of
-          Just (splicePackage, original) | splicePackage == T.pack (unPackageName name) -> Just original
-          _ -> Nothing
-    }
+-- | The config of a package or an executable with the name. Only a splice
+-- package gets a 'compileQuotePackageId', because its own id is different
+-- from the id that its quotes give.
+--
+-- A splice package gets no System FC passes. Its modules are copies of the
+-- modules of the original package, and the splice module. The compiler runs
+-- the splices one time and then has no use for this code, so the passes
+-- cost more time than they save. The splice module of a large quote is also
+-- one nest of hundreds of binds, and the inliner is very slow for this form.
+-- The packages below the splice package keep the passes of their level, so
+-- the build uses their store entries again.
+selectSplicePackage :: PackageName -> ModuleCompileConfig -> ModuleCompileConfig
+selectSplicePackage name config =
+  case compileSpliceOrigin config of
+    Just (splicePackage, original)
+      | splicePackage == T.pack (unPackageName name) -> config {compileQuotePackageId = Just original, compilePasses = []}
+    _ -> config {compileQuotePackageId = Nothing}
 
 -- | The slot of a package, made after the slots of its dependencies, with
 -- its prepare task in the graph.
@@ -2367,7 +2374,7 @@ prepareExecutable shared graph slot = do
         ItemExecutable name -> name
         ItemTestSuite name -> name
         ItemPackage name -> name
-      config = selectQuotePackageId (mkPackageName (T.unpack executableName)) (selectNativeSplices (mkPackageName (T.unpack executableName)) Nothing (sharedConfig shared))
+      config = selectSplicePackage (mkPackageName (T.unpack executableName)) (selectNativeSplices (mkPackageName (T.unpack executableName)) Nothing (sharedConfig shared))
       closure = executableSlotClosure slot
       package = componentPackage component
       outputRoot = componentOutputRoot component
