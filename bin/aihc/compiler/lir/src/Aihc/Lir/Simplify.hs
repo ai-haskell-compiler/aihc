@@ -63,8 +63,9 @@ simplifyFunction function0 =
 -- The pass changes only a function that has a mask of zero or of all bits,
 -- or a compare of two constants. It gives their values to their readers,
 -- makes a jump from a branch on a constant, drops the blocks that nothing
--- reaches, and joins a block with the one block that jumps to it. The function is in SSA form, thus the substitution can
--- cover the whole function.
+-- reaches, and joins a block with the one block that jumps to it. The
+-- function is in SSA form, thus the substitution can cover the whole
+-- function.
 foldConstantMasks :: Function -> Function
 foldConstantMasks function
   | not (any (any (trigger . instructionOperation) . blockInstructions) (functionBlocks function)) = function
@@ -78,10 +79,13 @@ foldConstantMasks function
       Binary And _ _ (OperandLiteral (LitInt 0)) -> Just (OperandLiteral (LitInt 0))
       Binary And I64 value (OperandLiteral (LitInt mask))
         | mask `mod` 2 ^ (64 :: Int) == 2 ^ (64 :: Int) - 1 -> Just value
-      Compare Eq _ (OperandLiteral (LitInt left)) (OperandLiteral (LitInt right)) -> Just (boolean (left == right))
-      Compare Ne _ (OperandLiteral (LitInt left)) (OperandLiteral (LitInt right)) -> Just (boolean (left /= right))
+      Compare Eq ty (OperandLiteral (LitInt left)) (OperandLiteral (LitInt right)) -> Just (boolean (sameLiteral ty left right))
+      Compare Ne ty (OperandLiteral (LitInt left)) (OperandLiteral (LitInt right)) -> Just (boolean (not (sameLiteral ty left right)))
       PtrAdd base (OperandLiteral (LitInt 0)) -> Just base
       _ -> Nothing
+    -- One word has a signed and an unsigned literal, such as -1 and
+    -- 18446744073709551615 for an I64.
+    sameLiteral ty left right = (left - right) `mod` (2 ^ typeBits ty) == 0
     boolean value = OperandLiteral (LitInt (if value then 1 else 0))
     settle current
       | Map.null values = current

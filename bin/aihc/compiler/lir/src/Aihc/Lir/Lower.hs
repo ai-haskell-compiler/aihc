@@ -2384,7 +2384,7 @@ lowerInfo info = do
   when (infoRemainingArity info > infoByteFieldLimit) $
     failWith (LowerUnsupportedValue ("a function with more than 255 arguments: " <> unSymbol (infoSymbol info)))
   when (infoConstructorIndex info > infoConstructorIndexLimit) $
-    failWith (LowerUnsupportedValue ("a data type with more than 65536 constructors: " <> unSymbol (infoSymbol info)))
+    failWith (LowerUnsupportedValue ("a data type with more than 65535 constructors: " <> unSymbol (infoSymbol info)))
   let hasNext = infoHasNext (infoObjectKind info) (infoRemainingArity info)
   when (isJust (infoNext info) && not hasNext) $
     failWith (LowerUnsupportedValue ("an info table with a next stage that its kind does not allow: " <> unSymbol (infoSymbol info)))
@@ -7275,9 +7275,10 @@ infoConstructorIndexOffset = 6
 infoFieldCountLimit :: Int
 infoFieldCountLimit = 65535
 
--- | The largest constructor index that an info table holds.
+-- | The largest constructor index that an info table holds. The next value
+-- is 'infoNotValueIndex', which the runtime reads as no constructor.
 infoConstructorIndexLimit :: Int
-infoConstructorIndexLimit = 65535
+infoConstructorIndexLimit = 65534
 
 -- | The needs_eval byte of an info table: 'needsEvalFollow' for an
 -- indirection, 'needsEvalEnter' for a thunk and a blackhole, and 0 for a
