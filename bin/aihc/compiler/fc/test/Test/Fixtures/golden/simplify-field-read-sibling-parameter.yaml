@@ -1,0 +1,52 @@
+extensions: []
+modules:
+- |
+  module Test where
+
+  data P c d = P !(c, d)
+
+  test :: (d -> ((d, d) -> d) -> d) -> ((c, d) -> d -> d) -> P c d -> d
+  test call both (P r) = call (case r of (p, b) -> b) (\p -> case p of (a, _) -> both r a)
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [2.c(,)] 2.tTuple2 :: ∀(a1 : sType) (a2 : sType). sType;
+    3.sType :: sType;
+    2.c(,) :: ∀(a1 : sType) (a2 : sType). a1 → a2 → tTuple2 a1 a2;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tP (c : sType) (d : sType) :: sType {
+    pub strict [0] 1.cP :: ∀(c : sType) (d : sType). tTuple2 c d → tP c d
+  }
+
+  pub val 1.v$WP :: ∀(c : sType) (d : sType). tTuple2 c d → tP c d
+    = Λ(c : sType) (d : sType). λ(_strict_field : tTuple2 c d).
+      let! _ = _strict_field;
+      cP @c @d _strict_field
+
+  pub val 1.vtest :: ∀(d : sType) (c : sType). (d → (tTuple2 d d → d) → d) → (tTuple2 c d → d → d) → tP c d → d
+    = Λ(d : sType) (c : sType). λ(x : d → (tTuple2 d d → d) → d) (y : tTuple2 c d → d → d) (z : tP c d).
+      let! cP (r : tTuple2 c d) = z;
+      let! c(,) (unused p : c) (b : d) = r;
+      x b (λ(p{1} : tTuple2 d d).
+        let! c(,) (a : d) (unused _pat : d) = p{1};
+        y r a)
+status: pass
+reason: >-
+  A tidied program gives sibling scopes the same names. Thus the parameter
+  p of the lambda can have the name of the field p of r. The lambda uses r,
+  and its body must not read its parameter as that field.
