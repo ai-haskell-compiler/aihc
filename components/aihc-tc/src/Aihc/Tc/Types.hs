@@ -1657,9 +1657,14 @@ typeMentionsTyVar target ty =
     TcQualTy predicates body -> any (predicateMentionsTyVar target) predicates || typeMentionsTyVar target body
     TcAppTy function argument -> typeMentionsTyVar target function || typeMentionsTyVar target argument
 
--- | The keys of the uniques of all variables that the types mention, as
--- 'typeMentionsTyVar' finds them. Use this set to test many variables
--- against the same types. A test of each variable reads the types again.
+-- | The keys of the uniques of all variables that the types mention. Use
+-- this set to test many variables against the same types. A test of each
+-- variable with 'typeMentionsTyVar' reads the types again.
+--
+-- 'typeMentionsTyVar' also compares the names. The unique is sufficient:
+-- the unique supply gives each number to one variable. The checker can give
+-- a variable another name and keep its unique, but it is then the same
+-- variable. A substitution also finds a variable by its unique only.
 typesMentionedUniques :: [TcType] -> IntSet
 typesMentionedUniques = List.foldl' mentioned IntSet.empty
   where
