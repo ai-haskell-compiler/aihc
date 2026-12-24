@@ -6508,6 +6508,12 @@ const AihcResume *aihc_thread_done(AihcCapability *capability) {
   }
   /* A throwTo to a finished thread does nothing, so its senders continue. */
   AihcThread *thread = capability->current_thread;
+  /* An asynchronous exception between two finalizers ends the finalizer
+     thread before the queue is empty. The scheduler then starts another
+     one. */
+  if (thread->id == capability->weak_thread) {
+    capability->weak_thread = 0;
+  }
   aihc_object_lock(capability->machine);
   aihc_thread_block(capability, thread, AIHC_BLOCKED_FINISHED, NULL);
   aihc_release_messages_locked(capability, thread);
