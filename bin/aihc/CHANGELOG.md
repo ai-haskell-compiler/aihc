@@ -1,10 +1,55 @@
 # Changelog for aihc
 
-## 1.0.2
+## 1.1.0
 
+New features:
+
+- Add the command `aihc fuzz`, a coverage-guided fuzzer for Haskell programs.
+  The Cabal flag `fuzz` controls the command. If you set the flag to false, the executable does not contain it.
 - Add the prototype command `aihc flatten`.
   It writes the library of a package as plain Haskell, after its preprocessors and its Template Haskell splices.
   The result is correct only for the target, the dependency versions, and the flags of the build.
+- Apply patches of AIHC to Hackage releases that do not compile without a change.
+  The first patches are for `ghc-lib-parser`, `cairo`, and `termbox-bindings-c`.
+  The option `--no-package-patches` uses each release with no change.
+- Link with LLD on Linux when it is available.
+- Read each style of literate Haskell.
+- Support `getPackageRoot`, `addForeignSource`, and `addTopDecls` in a Template Haskell splice.
+- Run a splice again when its code or a file of `addDependentFile` changes.
+- Let two `aihc` processes unpack the same release at the same time.
+- Give c2hs the header of the `x-c2hs-header` field of a package.
+- Add more items to the base library, for example `FUN`, the `PrintfArg` instance of `Natural`, and the `Bifunctor` instance of `K1`.
+
+Compile time:
+
+- Decrease the time and the memory allocation of all compiler stages.
+- Compile fewer modules again after an edit.
+  An importer compiles again only when an interface part that it uses changes.
+- Decrease the time of a build with no change.
+- Parse modules with the flat parser of `aihc-parser` 10.0.0.0.
+  This parser gives no warnings.
+  Thus, `aihc` does not give the warning `operator-whitespace-ext-conflict` at this time.
+- Decrease the size of the machine code at `-O1`.
+
+Corrections:
+
+- Keep the order of memory reads and writes in the optimizer.
+  Before, `Data.Text.Foreign.fromPtr0` of `text` could read memory before the program wrote it.
+- Keep the reads of a nested STM transaction that stops.
+  Before, a thread could wait for a change that was already there.
+- Give the correct result to each thread that waits for the same lazy value.
+  Before, an asynchronous exception, for example from `timeout`, could give the other threads a wrong value.
+- Raise the exception of a lazy value in each thread that evaluates it.
+  Before, a program with several capabilities could stop with a crash.
+- Do the work of a partial application of an imported function one time.
+- Do not run the failure of an unlifted match before the match.
+- Keep the store entries of a `--profile` build apart from the other entries.
+- Build the C archive of a package again when a header of the package changes.
+- Give the C options of `ghc-options` to the C compiler.
+- Use `aihc-resolve` 0.4.0 and `aihc-tc` 0.5.0.
+
+## 1.0.2
+
 - Do not increment the heap era when the eras are off.
   This corrects a crash of a GHC build of `aihc` without profiling.
 - Shift an integer in the other direction for a negative amount.

@@ -67,7 +67,8 @@ Only the collector fuzz driver uses more than one capability.
 An immutable original stays as it is, and an unclaimed thunk becomes an indirection to its copy.
 A value that reaches a mutable object or a claimed thunk runs an escape collection.
 The escape collection is a local collection that moves the young graph of that value into gen2 first.
-It keeps the other survivors local, and it copies gen1 only when the graph reaches gen1.
+It keeps the other survivors local.
+It copies gen1 when the graph reaches gen1, or when a usual collection copies gen1.
 When the graph reaches a blackhole queue, the collection moves every young survivor into gen2, because the global queues of a thread must come before its young queues.
 `unsafeFreezeByteArray#` gives a byte array a frozen info table, and `unsafeThawByteArray#` gives back the mutable one.
 A promotion copies a frozen byte array, because no thread writes it. A mutable byte array still runs the collection.
@@ -82,6 +83,7 @@ When the promotion needs a collection, the store site spills its roots, collects
 A store safepoint ends a heap reservation, because the collection resets the nursery.
 A put into a global `MVar` promotes its value, and `tryPutMVar#`, `makeStableName#`, and the boxed-array copies give a sentinel that makes the caller collect at its store safepoint.
 A waiter or a blackhole queue of a global object is allocated in gen2, and a name record of a stable name is always global.
+A weak object is global with several capabilities, and `aihcWeakNew#` also gives a sentinel. The escape collection then moves only the young graph of the key, the value, and the finalizers.
 Transactions are optimistic: a transaction logs its reads and its writes, and a read sees the newest write of the transaction.
 The commit checks that each read still holds, promotes each written value of a global variable, and then applies the writes.
 A commit whose reads no longer hold makes `atomically` run the transaction again, and so does an abort with such a read.
@@ -935,7 +937,15 @@ global objects.
 A maximum prevents this, but it has a cost. It moves objects that die soon
 into gen2, and gen2 keeps them until the end of the next cycle. With a
 maximum of 128 MiB, some programs needed more memory and had more escapes.
-Thus the default is no maximum: `AIHC_GEN1_MAXIMUM_BYTES` in
+
+The cost is largest when the live local data is larger than the maximum. The
+collection then moves the state of the running thread into gen2. Each later
+store into that state is an escape, so almost all new data becomes global.
+The `-O2` link of `aihc` has up to 7.7 GB of data in gen1. With a maximum of
+2 GiB, gen2 grew to 18.1 GB. With a maximum of 64 GiB, it grew to 7.7 GB.
+Thus set a maximum only above the largest live local data of the program.
+
+The default is no maximum: `AIHC_GEN1_MAXIMUM_BYTES` in
 `aihc_runtime.h`. Only the collector fuzz driver sets one.
 
 A local collection of a gen1 at its maximum records each live object that
@@ -1578,6 +1588,9 @@ The transitions are:
   update wakes the waiters with `Raise exception continuation`. An
   asynchronous exception updates it with an `AP_STACK` thunk of the frozen
   frames, and the update wakes the waiters with `Eval thunk continuation`.
+  Another thread can enter the frozen raise or the `AP_STACK` thunk after
+  the update, and the entry clears its fields. Thus the update reads the
+  exception before it stores the thunk.
   For a thunk in the state Thunk, nothing is written. For a thunk that a
   duplicate evaluated, nothing is written either. Field zero keeps a stale
   owner, which no reader loads while bit zero is clear and the next claim

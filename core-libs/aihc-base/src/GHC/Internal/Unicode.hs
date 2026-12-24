@@ -45,7 +45,7 @@ import GHC.Prim.Unicode
 import GHC.Internal.Base (Maybe (..))
 import GHC.Internal.Char (Char (..))
 import GHC.Internal.Classes (Eq (..), Ord (..))
-import GHC.Internal.Data.Bool (Bool (..), (&&), (||))
+import GHC.Internal.Data.Bool (Bool (..), otherwise, (&&), (||))
 import GHC.Internal.Enum (Bounded (..), Enum (..))
 import GHC.Internal.Int (Int (..))
 import GHC.Internal.Integer (Integer (..))
@@ -231,12 +231,16 @@ isPrint value =
 -- | Test if the character is a space.
 -- The code point must be from 9 to 13, or the general category must be 'Space'.
 isSpace :: Char -> Bool
-isSpace value =
-  let codePoint = ord value
-   in (codePoint >= 9 && codePoint <= 13)
-        || case generalCategory value of
-          Space -> True
-          _ -> False
+isSpace value
+  -- Below this code point, the general category of only two characters is
+  -- 'Space'. A comparison is faster than the category table.
+  | codePoint < 0x377 = codePoint == 32 || (codePoint >= 9 && codePoint <= 13) || codePoint == 0xa0
+  | otherwise =
+      case generalCategory value of
+        Space -> True
+        _ -> False
+  where
+    codePoint = ord value
 
 -- | Test if the character is an upper case letter.
 -- The general category must be 'UppercaseLetter' or 'TitlecaseLetter'.

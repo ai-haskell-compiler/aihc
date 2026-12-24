@@ -128,6 +128,18 @@
   {
    "arg_map": {},
    "doc_map": {
+    "$main$Other$:*:": {
+     "document": {
+      "document": {
+       "string": "A pair of types.",
+       "tag": "DocString"
+      },
+      "tag": "DocParagraph"
+     },
+     "meta": {
+      "version": null
+     }
+    },
     "$main$Other$identity": {
      "document": {
       "document": {
@@ -142,13 +154,21 @@
     }
    },
    "exports": [
-    "$main$Other$identity"
+    "$main$Other$identity",
+    "$main$Other$:*:"
    ],
-   "fix_map": {},
+   "fix_map": {
+    "$main$Other$:*:": {
+     "direction": "infixr",
+     "prec": 6
+    }
+   },
    "info": {
     "copyright": null,
     "description": null,
-    "extensions": [],
+    "extensions": [
+     "ExplicitNamespaces"
+    ],
     "language": null,
     "maintainer": null,
     "protability": null,
