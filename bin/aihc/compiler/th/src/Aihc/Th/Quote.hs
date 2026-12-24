@@ -1,6 +1,7 @@
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE ViewPatterns #-}
 
 -- | Change an expression quote, a typed expression quote, or a type quote
@@ -379,16 +380,18 @@ desugarQuotesWith ownName dynamic outerBinders parsed resolved
       addExprParens
         <$> case (parsedQuote, resolvedQuote) of
           (ExpressionQuote parsedBody, ResolvedExpressionQuote resolvedBody) ->
-            withNewNames resolvedBody
+            withNewNames (newNameBinders resolvedBody)
               <$> evalStateT (quoted dynamic (localBinders resolvedBody <> outerBinders) resolvedBody) (quoteSplices parsedBody)
           (_, ResolvedNameQuote expr) -> maybe (Left "the name") Right (quotedName dynamic outerBinders expr <|> (ownName >>= (`ownQuotedName` expr)))
           (_, ResolvedTypeNameQuote ty) -> maybe (Left "the type name") Right (quotedTypeName ty <|> (ownName >>= (`ownQuotedTypeName` ty)))
           (TypeQuote parsedBody, ResolvedTypeQuote resolvedBody) ->
             evalStateT (quotedTypeQuote dynamic outerBinders resolvedBody) (quoteSplices parsedBody)
           (PatternQuote parsedBody, ResolvedPatternQuote resolvedBody) ->
-            evalStateT (quotedPattern dynamic outerBinders resolvedBody) (quoteSplices parsedBody)
+            let newNames = patternNewNameBinders resolvedBody
+             in withNewNames newNames
+                  <$> evalStateT (quotedPattern dynamic (localBindersWith newNames resolvedBody <> outerBinders) resolvedBody) (quoteSplices parsedBody)
           (DeclarationQuote parsedBody, ResolvedDeclarationQuote resolvedBody) ->
-            withNewNames resolvedBody
+            withNewNames (newNameBinders resolvedBody)
               <$> evalStateT (quotedDeclarations dynamic (localBinders resolvedBody <> outerBinders) resolvedBody) (quoteSplices parsedBody)
           -- GHC gives @[|| e ||]@ the type @Code m t@, with @t@ the type of
           -- @e@. 'typedQuoteResult' gives the body to the type checker.
@@ -398,7 +401,7 @@ desugarQuotesWith ownName dynamic outerBinders parsed resolved
           -- does not bind that variable, thus the body cannot be in it.
           -- Such a quote gives its syntax tree alone.
           (TypedQuote parsedBody, ResolvedTypedQuote resolvedBody) ->
-            (\body -> (if usesEntity (Map.keysSet (quoteEntities outerBinders)) resolvedBody then id else typedQuoteResult parsedBody) (call "unsafeCodeCoerce" [withNewNames resolvedBody body]))
+            (\body -> (if usesEntity (Map.keysSet (quoteEntities outerBinders)) resolvedBody then id else typedQuoteResult parsedBody) (call "unsafeCodeCoerce" [withNewNames (newNameBinders resolvedBody) body]))
               <$> evalStateT (quoted dynamic (localBinders resolvedBody <> outerBinders) resolvedBody) (quoteSplices parsedBody)
           _ -> Left "the form of the quote"
     replace original _ =
@@ -1035,10 +1038,14 @@ isQuoteBinder entity = Map.member entity . quoteEntities
 -- name from @newName@. The conversion of the splice result removes the unique
 -- number, see "Aihc.Th.Convert".
 localBinders :: (RWalk.Walkable syntax) => syntax -> QuoteBinders
-localBinders syntax = mempty {quoteEntities = Map.fromSet (`Set.member` newNames) binders}
+localBinders syntax = localBindersWith (newNameBinders syntax) syntax
+
+-- | 'localBinders' with the variables that get a name from @newName@.
+localBindersWith :: (RWalk.Walkable syntax) => [(Entity, Text)] -> syntax -> QuoteBinders
+localBindersWith named syntax = mempty {quoteEntities = Map.fromSet (`Set.member` newNames) binders}
   where
     binders = Set.fromList (RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkUnqualifiedName = visit})) syntax)
-    newNames = Set.fromList (map fst (newNameBinders syntax))
+    newNames = Set.fromList (map fst named)
     visit children binder =
       case R.resolvedBinderEntity binder of
         Just entity@(EntityLocal _) -> RWalk.collected [entity] *> children binder
@@ -1051,7 +1058,7 @@ newNameBinders :: (RWalk.Walkable syntax) => syntax -> [(Entity, Text)]
 newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables syntax) <> filter ((`elem` typeNames) . snd) constructors
   where
     constructors = RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkDataConDecl = visitConstructor})) syntax
-    visitConstructor children dataCon = RWalk.collected (concatMap variable (constructorBinders dataCon)) *> children dataCon
+    visitConstructor children dataCon = RWalk.collected (concatMap localBinder (constructorBinders dataCon)) *> children dataCon
     constructorBinders dataCon =
       case dataCon of
         R.PrefixCon _ _ name _ -> [name]
@@ -1088,23 +1095,43 @@ newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables 
       case valueDecl of
         R.PatternBind _ pattern' _ -> RWalk.collected (patternVariables pattern')
         _ -> pure ()
-    patternVariables :: (RWalk.Walkable tree) => tree -> [(Entity, Text)]
-    patternVariables = RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkPattern = visitPattern, RWalk.walkExpr = visitExpr}))
+
+-- | The variables of a pattern quote that get a name from @newName@: the
+-- variables that an expression in a view pattern binds. As in GHC, the
+-- variables of the pattern itself keep their names with no module, so the
+-- code around the pattern can refer to them.
+patternNewNameBinders :: R.Pattern -> [(Entity, Text)]
+patternNewNameBinders pattern' = filter ((`Set.notMember` own) . fst) (newNameBinders pattern')
+  where
+    own = Set.fromList (map fst (variablesOfPatterns (const pure) pattern'))
+
+-- | The variables that the patterns of a syntax tree bind, with their
+-- text, in source order.
+patternVariables :: (RWalk.Walkable tree) => tree -> [(Entity, Text)]
+patternVariables = variablesOfPatterns visitExpr
+  where
     -- As in GHC, a variable of a pattern quote keeps its name with no
     -- module.
     visitExpr children expr =
       case expr of
         R.ETHPatQuote _ -> pure expr
         _ -> children expr
+
+variablesOfPatterns :: (RWalk.Walkable tree) => (forall f. (Applicative f) => (R.Expr -> f R.Expr) -> R.Expr -> f R.Expr) -> tree -> [(Entity, Text)]
+variablesOfPatterns visitExpr = RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkPattern = visitPattern, RWalk.walkExpr = visitExpr}))
+  where
     visitPattern children pattern' =
       case pattern' of
-        R.PVar binder -> RWalk.collected (variable binder) *> children pattern'
-        R.PAs binder _ -> RWalk.collected (variable binder) *> children pattern'
+        R.PVar binder -> RWalk.collected (localBinder binder) *> children pattern'
+        R.PAs binder _ -> RWalk.collected (localBinder binder) *> children pattern'
         _ -> children pattern'
-    variable binder =
-      case R.resolvedBinderEntity binder of
-        Just entity@(EntityLocal _) -> [(entity, R.unqualifiedNameText binder)]
-        _ -> []
+
+-- | The local variable or constructor of a binder, with its text.
+localBinder :: R.UnqualifiedName -> [(Entity, Text)]
+localBinder binder =
+  case R.resolvedBinderEntity binder of
+    Just entity@(EntityLocal _) -> [(entity, R.unqualifiedNameText binder)]
+    _ -> []
 
 -- | Do not go into the splices of a quote. The body of a splice is code of
 -- the level outside the quote. Thus, a binder in the body is not a binder of
@@ -1140,11 +1167,11 @@ newNameVariable local = EVar (mkName Nothing NameVarId (newNameVariableText loca
 newNameVariableText :: LocalId -> Text
 newNameVariableText local = "aihcQuoteName" <> T.pack (show (localIdUnique local))
 
--- | Get a name from @newName@ for each variable of 'newNameBinders', and
+-- | Get a name from @newName@ for each variable of the list, and
 -- bind the names around the new expression of a quote:
 -- @newName "x" >>= \variable -> rest@.
-withNewNames :: (RWalk.Walkable syntax) => syntax -> Expr -> Expr
-withNewNames syntax body = foldr bind body [(text, local) | (EntityLocal local, text) <- newNameBinders syntax]
+withNewNames :: [(Entity, Text)] -> Expr -> Expr
+withNewNames named body = foldr bind body [(text, local) | (EntityLocal local, text) <- named]
   where
     bind (text, local) rest =
       EApp
