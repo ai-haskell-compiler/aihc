@@ -456,70 +456,80 @@ offset:
   return %address
 }
 
-; The word at %index, and its replacement, for the atomic operations below.
-func @aihc_byte_array_read_word(%array: ptr, %index: i64) -> i64 {
-entry:
-  %address = call @aihc_byte_array_word_address(%array, %index)
-  %value = load i64 [%address] align 1
-  return %value
-}
-
-func @aihc_byte_array_write_word(%array: ptr, %index: i64, %value: i64) {
-entry:
-  %address = call @aihc_byte_array_word_address(%array, %index)
-  store i64 %value, [%address] align 1
-  return
-}
-
-; The read-modify-write operations of the atomic Int# array primitives. The
-; runtime runs one Haskell thread, thus each is a plain read, combine and
-; write, and each returns the value the element held before the write.
+; The read-modify-write operations of the atomic Int# array primitives. As in
+; GHC, each is one sequentially consistent operation, because another
+; capability can use the same element. Each returns the value the element held
+; before the write. The payload of a byte array has the alignment of a word.
 export func @aihc_byte_array_fetch_add_word(%array: ptr, %index: i64, %value: i64) -> i64 cc c {
 entry:
-  %old = call @aihc_byte_array_read_word(%array, %index)
-  %new = add i64 %old, %value
-  call @aihc_byte_array_write_word(%array, %index, %new)
+  %address = call @aihc_byte_array_word_address(%array, %index)
+  %old = atomic.add seq_cst i64 %value, [%address]
   return %old
 }
 
 export func @aihc_byte_array_fetch_sub_word(%array: ptr, %index: i64, %value: i64) -> i64 cc c {
 entry:
-  %old = call @aihc_byte_array_read_word(%array, %index)
-  %new = sub i64 %old, %value
-  call @aihc_byte_array_write_word(%array, %index, %new)
-  return %old
-}
-
-export func @aihc_byte_array_fetch_and_word(%array: ptr, %index: i64, %value: i64) -> i64 cc c {
-entry:
-  %old = call @aihc_byte_array_read_word(%array, %index)
-  %new = and i64 %old, %value
-  call @aihc_byte_array_write_word(%array, %index, %new)
-  return %old
-}
-
-export func @aihc_byte_array_fetch_nand_word(%array: ptr, %index: i64, %value: i64) -> i64 cc c {
-entry:
-  %old = call @aihc_byte_array_read_word(%array, %index)
-  %combined = and i64 %old, %value
-  %new = xor i64 %combined, -1
-  call @aihc_byte_array_write_word(%array, %index, %new)
+  %address = call @aihc_byte_array_word_address(%array, %index)
+  %negated = sub i64 0, %value
+  %old = atomic.add seq_cst i64 %negated, [%address]
   return %old
 }
 
 export func @aihc_byte_array_fetch_or_word(%array: ptr, %index: i64, %value: i64) -> i64 cc c {
 entry:
-  %old = call @aihc_byte_array_read_word(%array, %index)
-  %new = or i64 %old, %value
-  call @aihc_byte_array_write_word(%array, %index, %new)
+  %address = call @aihc_byte_array_word_address(%array, %index)
+  %old = atomic.or seq_cst i64 %value, [%address]
+  return %old
+}
+
+; Lir has no atomic operation for the other combinations. Each is a compare
+; and swap that starts again when another write came first.
+export func @aihc_byte_array_fetch_and_word(%array: ptr, %index: i64, %value: i64) -> i64 cc c {
+entry:
+  %address = call @aihc_byte_array_word_address(%array, %index)
+  %first = load.atomic relaxed i64 [%address]
+  jump attempt(%first)
+
+attempt(%old: i64):
+  %new = and i64 %old, %value
+  %current = cas seq_cst i64 %old, %new, [%address]
+  %swapped = eq i64 %current, %old
+  br %swapped, done, attempt(%current)
+
+done:
+  return %old
+}
+
+export func @aihc_byte_array_fetch_nand_word(%array: ptr, %index: i64, %value: i64) -> i64 cc c {
+entry:
+  %address = call @aihc_byte_array_word_address(%array, %index)
+  %first = load.atomic relaxed i64 [%address]
+  jump attempt(%first)
+
+attempt(%old: i64):
+  %combined = and i64 %old, %value
+  %new = xor i64 %combined, -1
+  %current = cas seq_cst i64 %old, %new, [%address]
+  %swapped = eq i64 %current, %old
+  br %swapped, done, attempt(%current)
+
+done:
   return %old
 }
 
 export func @aihc_byte_array_fetch_xor_word(%array: ptr, %index: i64, %value: i64) -> i64 cc c {
 entry:
-  %old = call @aihc_byte_array_read_word(%array, %index)
+  %address = call @aihc_byte_array_word_address(%array, %index)
+  %first = load.atomic relaxed i64 [%address]
+  jump attempt(%first)
+
+attempt(%old: i64):
   %new = xor i64 %old, %value
-  call @aihc_byte_array_write_word(%array, %index, %new)
+  %current = cas seq_cst i64 %old, %new, [%address]
+  %swapped = eq i64 %current, %old
+  br %swapped, done, attempt(%current)
+
+done:
   return %old
 }
 
@@ -527,14 +537,7 @@ entry:
 ; held, which tells the caller whether the swap happened.
 export func @aihc_byte_array_compare_and_swap_word(%array: ptr, %index: i64, %expected: i64, %replacement: i64) -> i64 cc c {
 entry:
-  %old = call @aihc_byte_array_read_word(%array, %index)
-  %matches = eq i64 %old, %expected
-  br %matches, swap, unchanged
-
-swap:
-  call @aihc_byte_array_write_word(%array, %index, %replacement)
-  return %old
-
-unchanged:
+  %address = call @aihc_byte_array_word_address(%array, %index)
+  %old = cas seq_cst i64 %expected, %replacement, [%address]
   return %old
 }

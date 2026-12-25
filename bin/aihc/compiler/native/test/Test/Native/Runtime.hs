@@ -29,6 +29,7 @@ tests =
     "native runtime"
     [ runtimeProgramTest "Lir runtime units implement mutable references" [] mutVarSource,
       runtimeProgramTest "Lir runtime units implement byte arrays" [] byteArraySource,
+      runtimeProgramTest "the word operations of a byte array are atomic" [] atomicByteArraySource,
       runtimeProgramTest "a compact member keeps all region blocks alive" [] compactRegionSource,
       runtimeProgramTest "compact import fixes pointers after collection and rejects invalid images" [] compactImportSource,
       runtimeProgramTest
@@ -388,6 +389,89 @@ byteArraySource =
       "  if (word_at(sized, 8) != 12) return 26;",
       "  if (word_at(sized, 0) != 0) return 27;",
       "  if (word_at(sized, 24) != UINT64_MAX) return 28;",
+      "  return 0;",
+      "}"
+    ]
+
+-- | Four OS threads use the same word of a byte array at the same time, one
+-- operation at a time. A write that is lost changes the final value, or an old
+-- value that a thread sees. The bits of the threads are different, so each
+-- thread knows the state of its own bit. The exit status names the operation.
+--
+-- The operation @nand@ with all bits changes each bit of the word. Thus the
+-- old values alternate, and exactly one half of them is zero.
+atomicByteArraySource :: String
+atomicByteArraySource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include <pthread.h>",
+      "enum { THREADS = 4, TURNS = 100000 };",
+      "enum { ADD, SUB, XOR, OR_AND, NAND, CAS, OPERATIONS };",
+      "static void *array;",
+      "static int operation;",
+      "static int ready;",
+      "static int failed;",
+      "static int zeros;",
+      "static void turn(uint64_t bit) {",
+      "  uint64_t old;",
+      "  switch (operation) {",
+      "  case ADD: aihc_byte_array_fetch_add_word(array, 1, bit); return;",
+      "  case SUB: aihc_byte_array_fetch_sub_word(array, 1, bit); return;",
+      "  case XOR:",
+      "    if (aihc_byte_array_fetch_xor_word(array, 1, bit) & bit) __atomic_store_n(&failed, 1, __ATOMIC_SEQ_CST);",
+      "    if (!(aihc_byte_array_fetch_xor_word(array, 1, bit) & bit)) __atomic_store_n(&failed, 1, __ATOMIC_SEQ_CST);",
+      "    return;",
+      "  case OR_AND:",
+      "    if (aihc_byte_array_fetch_or_word(array, 1, bit) & bit) __atomic_store_n(&failed, 1, __ATOMIC_SEQ_CST);",
+      "    if (!(aihc_byte_array_fetch_and_word(array, 1, ~bit) & bit)) __atomic_store_n(&failed, 1, __ATOMIC_SEQ_CST);",
+      "    return;",
+      "  case NAND:",
+      "    old = aihc_byte_array_fetch_nand_word(array, 1, UINT64_MAX);",
+      "    if (old == 0) __atomic_add_fetch(&zeros, 1, __ATOMIC_SEQ_CST);",
+      "    else if (old != UINT64_MAX) __atomic_store_n(&failed, 1, __ATOMIC_SEQ_CST);",
+      "    return;",
+      "  case CAS:",
+      "    old = aihc_byte_array_fetch_add_word(array, 1, 0);",
+      "    for (;;) {",
+      "      uint64_t seen = aihc_byte_array_compare_and_swap_word(array, 1, old, old + bit);",
+      "      if (seen == old) return;",
+      "      old = seen;",
+      "    }",
+      "  }",
+      "}",
+      "static void *worker(void *argument) {",
+      "  uint64_t bit = UINT64_C(1) << (16 * (uintptr_t)argument);",
+      "  __atomic_add_fetch(&ready, 1, __ATOMIC_SEQ_CST);",
+      "  while (__atomic_load_n(&ready, __ATOMIC_SEQ_CST) != THREADS) {}",
+      "  for (int index = 0; index < TURNS; ++index) turn(bit);",
+      "  return NULL;",
+      "}",
+      "int main(void) {",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  aihc_ensure_heap(capability, 1024, 0, NULL, NULL);",
+      "  array = aihc_byte_array_new_pinned(capability, 24);",
+      "  /* The operand of the nand below has all bits, so check other operands. */",
+      "  aihc_byte_array_set(array, 0, 24, 0);",
+      "  aihc_byte_array_fetch_add_word(array, 1, 12);",
+      "  if (aihc_byte_array_fetch_nand_word(array, 1, 10) != 12) return 90;",
+      "  if (aihc_byte_array_fetch_nand_word(array, 1, 24) != ~UINT64_C(8)) return 91;",
+      "  if (aihc_byte_array_fetch_add_word(array, 1, 0) != ~UINT64_C(16)) return 92;",
+      "  uint64_t sum = 0;",
+      "  for (int index = 0; index < THREADS; ++index) sum += (uint64_t)TURNS << (16 * index);",
+      "  const uint64_t expected[OPERATIONS] = {[ADD] = sum, [SUB] = -sum, [CAS] = sum};",
+      "  for (operation = 0; operation < OPERATIONS; ++operation) {",
+      "    pthread_t threads[THREADS];",
+      "    aihc_byte_array_set(array, 0, 24, 0);",
+      "    ready = 0;",
+      "    for (uintptr_t index = 0; index < THREADS; ++index)",
+      "      if (pthread_create(&threads[index], NULL, worker, (void *)index) != 0) return 100;",
+      "    for (int index = 0; index < THREADS; ++index) pthread_join(threads[index], NULL);",
+      "    if (failed || aihc_byte_array_fetch_add_word(array, 1, 0) != expected[operation]) return 1 + operation;",
+      "    if (operation == NAND && zeros != THREADS * TURNS / 2) return 1 + operation;",
+      "    /* The other words keep their values. */",
+      "    if (aihc_byte_array_fetch_add_word(array, 0, 0) != 0) return 50 + operation;",
+      "    if (aihc_byte_array_fetch_add_word(array, 2, 0) != 0) return 50 + operation;",
+      "  }",
       "  return 0;",
       "}"
     ]
