@@ -147,6 +147,7 @@ coercionOrigins coercion =
     CoNth _ proof -> coercionOrigins proof
     CoLeft proof -> coercionOrigins proof
     CoRight proof -> coercionOrigins proof
+    CoKind proof -> coercionOrigins proof
     CoFun domain range -> coercionOrigins domain <> coercionOrigins range
     CoForAll binder body -> binderOrigins binder <> coercionOrigins body
     CoTyConApp name arguments -> nameOriginPair name <> foldMap coercionOrigins arguments

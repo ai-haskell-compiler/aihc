@@ -11,12 +11,13 @@ import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, openRemote, serveStream, signV4, streamRemote)
 import Aihc.Cli.Coverage (ModuleCoverage (coverageName), findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
+import Aihc.Cli.Flatten (flattenWith)
 import Aihc.Cli.Install (InstallLocations (..), InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, newModuleCompileConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.TaskGraph (Task (..), TaskGraph, TaskId (..), TaskKind (..), addTasks, noTaskObserver, renderTaskTimeline, runTaskGraphWithSlots)
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
-import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
+import Aihc.Cli.Options (BuildOptions (..), Command (..), FlattenOptions (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.PlayBundleStore (StoreBundleInfo, storeBundle)
 import Aihc.Cli.Progress (quietProgress, withProgress)
@@ -196,7 +197,6 @@ tests =
                        testCase "keeps the dependency of a module that it imports with and without a SOURCE pragma" (test_buildBootAndNormalImport coreStore),
                        testCase "does the work of an imported function when a partial application is evaluated" (test_buildImportedPartialApplication coreStore),
                        testCase "gives the reexports of a sub-library to the other components of its package" (test_buildSubLibraryReexport coreStore),
-                       testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
                        testCase "removes the literate markup with the unlit program of the component" (test_buildLiterateFilter coreStore),
                        testCase "gives no warning for the generated entry module" (test_buildEntryWarnings coreStore),
@@ -229,7 +229,9 @@ tests =
                        testGroup
                          "splices"
                          [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
+                           testCase "flattens a splice that names a module that its module does not import" (test_flattenOwnModule templateHaskellStore),
                            testCase "compiles and links the foreign source files that a splice adds" (test_buildSpliceForeignSource templateHaskellStore),
+                           testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol templateHaskellStore),
                            testCase "adds the declarations of addTopDecls to the top level of a module" (test_buildTopLevelDeclarations templateHaskellStore),
                            testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
                            testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore engineStore),
@@ -343,7 +345,7 @@ hostBackendTarget = maybe (assertFailure "the host has a native aihc backend") p
 -- | The POSIX widths @aihc-base@ assumes are the widths the platform's own
 -- headers give.
 --
--- @System.Posix.Types.Repr@ states, per platform, how wide each POSIX type is
+-- @GHC.Internal.System.Posix.Types.Repr@ states, per platform, how wide each POSIX type is
 -- and whether it is signed. A Haskell module cannot ask the C headers, so
 -- those numbers are written by hand, and a wrong one is silent: the FFI
 -- passes the wrong number of bytes and a program misreads a @stat@ buffer
@@ -368,7 +370,7 @@ test_posixTypeWidths = do
   -- to the library, and a nix build hands each its own store path.
   baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
   let platformDirectory = posixWidthModuleDirectory
-  widths <- readPosixTypeWidths (baseRoot </> platformDirectory </> "System" </> "Posix" </> "Types" </> "Repr.hs")
+  widths <- readPosixTypeWidths (baseRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Types" </> "Repr.hs")
   assertEqual "every POSIX alias has a width" (sort (map fst posixTypeCNames)) (sort (map fst widths))
   (compiler, targetArguments) <- backendCompiler target
   withTempDir "aihc-posix-type-widths" $ \directory -> do
@@ -381,7 +383,7 @@ test_posixTypeWidths = do
 -- | The @errno@ numbers @aihc-base@ states for this platform are the numbers
 -- the platform's own @errno.h@ gives.
 --
--- @Foreign.C.Error.Repr@ states them per platform for the same reason the
+-- @GHC.Internal.Foreign.C.Error.Repr@ states them per platform for the same reason the
 -- widths above are stated per platform, and a wrong number is silent in the
 -- worst way: an operation that failed with one error is reported as another.
 --
@@ -396,7 +398,7 @@ test_errnoNumbers = do
     Nothing -> assertFailure "the errno numbers are stated for a host aihc has a target for"
   baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
   let platformDirectory = posixWidthModuleDirectory
-  numbers <- readErrnoNumbers (baseRoot </> platformDirectory </> "Foreign" </> "C" </> "Error" </> "Repr.hs")
+  numbers <- readErrnoNumbers (baseRoot </> platformDirectory </> "GHC" </> "Internal" </> "Foreign" </> "C" </> "Error" </> "Repr.hs")
   assertBool "the platform module states errno numbers" (not (null numbers))
   (compiler, targetArguments) <- backendCompiler target
   withTempDir "aihc-errno-numbers" $ \directory -> do
@@ -439,7 +441,7 @@ renderErrnoAssertions numbers =
 -- | The @sigset_t@ size @aihc-base@ assumes is the size the platform's own
 -- headers give.
 --
--- @System.Posix.Internals.Repr@ states it per platform for the same reason
+-- @GHC.Internal.System.Posix.Internals.Repr@ states it per platform for the same reason
 -- the widths above are stated per platform, and a wrong number is just as
 -- silent: a caller allocates a buffer of it and hands the buffer to
 -- @sigprocmask@, which writes the size the platform really uses.
@@ -454,7 +456,7 @@ test_sigsetSize = do
     Nothing -> assertFailure "the sigset_t size is stated for a host aihc has a target for"
   baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
   let platformDirectory = posixWidthModuleDirectory
-  size <- readSigsetSize (baseRoot </> platformDirectory </> "System" </> "Posix" </> "Internals" </> "Repr.hs")
+  size <- readSigsetSize (baseRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Internals" </> "Repr.hs")
   (compiler, targetArguments) <- backendCompiler target
   withTempDir "aihc-sigset-size" $ \directory -> do
     let source = directory </> "sigset.c"
@@ -482,7 +484,7 @@ readSigsetSize path = do
     [size] -> pure (read size)
     _ -> assertFailure ("cannot read the sigset_t size out of " <> path)
 
--- | The C type each alias of @System.Posix.Types.Repr@ stands for.
+-- | The C type each alias of @GHC.Internal.System.Posix.Types.Repr@ stands for.
 posixTypeCNames :: [(String, String)]
 posixTypeCNames =
   [ ("CBlkCntRep", "blkcnt_t"),
@@ -1060,6 +1062,21 @@ test_testSuiteSplices getStore getEngineStore = do
       assertEqual "results" [TestSuiteResult "check" ExitSuccess] results
       assertBool ("the result of the splice: " <> unlines output) ("42" `elem` output)
 
+-- | The result of a splice can name a module of the package that the
+-- module of the splice does not import. Then the flat module imports that
+-- module. Before, the flatten command failed for such a name. The package
+-- generics-sop showed this. The splices run as native code, so the test
+-- needs no WebAssembly tools.
+test_flattenOwnModule :: IO SeedStore -> Assertion
+test_flattenOwnModule getStore =
+  withSandbox getStore "aihc-flatten-own-module" $ \sandbox -> do
+    store <- sandboxStore sandbox "store"
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/flatten-own-module"
+    let options = InstallOptions fixtureRoot (Just store) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
+    output <- flattenWith (quietProgress SystemIO.stdout) (withNativeSplices [(mkPackageName "flatten-own-module", Nothing)]) (FlattenOptions (sandboxRoot sandbox </> "flat") False options)
+    flat <- TIO.readFile (output </> "User.hs")
+    assertBool ("the flat module imports Hidden:\n" <> T.unpack flat) ("import qualified Hidden as Flat.Hidden" `T.isInfixOf` flat)
+
 -- | With @--unsafe-disable-th-sandbox=program@, a build runs the splices
 -- of the executable @program@ in a native program for the host, not in the
 -- WebAssembly engine. The splices thus have the word size of the host. The output of
@@ -1091,7 +1108,7 @@ test_buildNativeSplices getStore =
         (withNativeSplices [(mkPackageName "program", Nothing)])
     (status, out, err) <- readProcessWithExitCode output [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "64\n3\nLabel \"text\"\n5\nFirst 4\n[7,1,1]\n2\n(True,False)\n" out
+    assertEqual "stdout" "64\n3\nLabel \"text\"\n5\nFirst 4\n[7,1,1]\n2\n(True,False)\n\"String\"\n3\n" out
     assertEqual "stderr" "" err
 
 -- | A splice adds a foreign source file to its module, as @inline-c@ does.
@@ -1653,6 +1670,12 @@ test_buildSpliceModeReusesStore getStore =
 -- variable. Before, each run gave the same name with no module. Then, the
 -- inner variable hid the outer variables, and the program printed @-1@.
 -- @inline-c@ makes the call of its foreign function in this way.
+--
+-- A field of a declaration quote also gets a new name, but the text of the
+-- name stays usable in the program. Before, the field had a name from
+-- @mkName@. Then, a parameter from @newName@ with the same text captured the
+-- use of the field, and the program printed @('x','x')@. The package
+-- @structs@ showed this.
 test_buildQuoteNewNames :: IO SeedStore -> Assertion
 test_buildQuoteNewNames getStore =
   withBuildModuleSandbox getStore "aihc-quote-new-names" $ \sandbox _fixtureRoot _storeRoot options -> do
@@ -1670,7 +1693,7 @@ test_buildQuoteNewNames getStore =
         (withNativeSplices [(mkPackageName "renamed", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "renamed") [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "7\n" out
+    assertEqual "stdout" "7\n((\"field\",'x'),\"field\")\n" out
     assertEqual "stderr" "" err
 
 -- | A package can use a quote when @aihc-internal@, which has the quote
@@ -3191,17 +3214,24 @@ test_buildSubLibraryReexport getStore =
 -- @hourglass@ and @time-hourglass@ both define @hourglass_clock_calendar@.
 -- The link takes the C objects of a package from its archive, so the
 -- linker takes only one of the two definitions.
+--
+-- The image for a splice has each C object of the packages, but only the
+-- first of the two definitions.
 test_buildSharedCSymbol :: IO SeedStore -> Assertion
 test_buildSharedCSymbol getStore =
   withBuildPackageSandbox getStore "aihc-build-shared-c-symbol" $ \_ buildRoot options -> do
     fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/shared-c-symbol"
     workspace <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/workspace"
     let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
-    outputs <- build options {buildInput = fixtureRoot, buildWorkspace = Just workspace}
+    outputs <-
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options {buildInput = fixtureRoot, buildWorkspace = Just workspace}
+        (withNativeSplices [(mkPackageName "shared-c-symbol", Nothing)])
     assertEqual "built executables" [binDirectory </> "shared-c-symbol"] outputs
     (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "shared-c-symbol") [] ""
     assertEqual "shared-c-symbol exit status" ExitSuccess status
-    assertEqual "shared-c-symbol stdout" "14\n" stdout
+    assertEqual "shared-c-symbol stdout" "14\n14\n" stdout
     assertEqual "shared-c-symbol stderr" "" stderr
 
 -- | A component can name its own unlit program with @-pgmL@. GHC gives

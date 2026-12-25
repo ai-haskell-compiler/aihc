@@ -70,9 +70,7 @@ expected: |-
                 let! cI# (i : tInt#) = _pat;
                 case visTrue# (prim ># i limit) of {
                   cTrue →
-                    let item : tInt =
-                      _pat;
-                    item;
+                    _pat;
                   cFalse →
                     go rest
                 }

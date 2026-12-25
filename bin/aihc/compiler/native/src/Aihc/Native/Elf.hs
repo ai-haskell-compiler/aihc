@@ -157,7 +157,7 @@ writeImage debugSymbols image payloads = do
           <> [".symtab", ".strtab", ".shstrtab"]
       sectionStrings = buildStringTable sectionNames
       (baseEnd, placedPieces) = mapAccumL placePiece 64 pieces
-      (relocationEnd, placedRelocations) = mapAccumL placeRelocationSection (alignUp 8 baseEnd) relocationSections
+      (relocationEnd, placedRelocations) = mapAccumL placeRelocationSection baseEnd relocationSections
       symbolOffset' = alignUp 8 relocationEnd
       symbolSize = fromIntegral ((localSymbolCount + length namedSymbols) * 24)
       stringOffset = symbolOffset' + symbolSize

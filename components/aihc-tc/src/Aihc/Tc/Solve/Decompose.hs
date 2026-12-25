@@ -71,6 +71,15 @@ decomposeNominalEquality rawLeft rawRight = do
         Nothing
           | not (null arguments) -> Just [(TcTyConApp tyCon kindArguments (init arguments), function), (last arguments, argument)]
           | otherwise -> Nothing
+    -- A type abstraction can have one more kind argument to split. With @w
+    -- :: forall j k. j -> k -> Type@, the equality @w \@j0 \@k0 ~ T \@j \@k@
+    -- gives @w \@j0 ~ (forall k. T \@j \@k)@, and that gives @w@.
+    decompose (TcAppTy function argument) right@TcForAllTy {} = do
+      split <- splitKindApplication function right
+      pure ((\(rightFunction, rightArgument) -> [(function, rightFunction), (argument, rightArgument)]) <$> split)
+    decompose left@TcForAllTy {} (TcAppTy function argument) = do
+      split <- splitKindApplication function left
+      pure ((\(leftFunction, leftArgument) -> [(leftFunction, function), (leftArgument, argument)]) <$> split)
     decompose (TcAppTy leftFunction leftArgument) (TcAppTy rightFunction rightArgument) =
       pure (Just [(leftFunction, rightFunction), (leftArgument, rightArgument)])
     -- Two polymorphic types are equal up to the names of their bound

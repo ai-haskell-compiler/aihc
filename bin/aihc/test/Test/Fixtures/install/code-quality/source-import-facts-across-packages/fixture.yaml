@@ -1,0 +1,8 @@
+status: pass
+reason: A module can give a type of a module that it imports only with a
+  SOURCE pragma. A different package that uses such a type needs the kind of
+  the type from the complete module. ghc-lib-parser-ex uses the types of
+  ghc-lib-parser in this way.
+input: demo
+workspace: workspace
+no-code: false

@@ -10,6 +10,8 @@ import Aihc.Dev.Fuzz qualified as Fuzz
 import Aihc.Dev.Fuzz.CLI qualified as FuzzCLI
 import Aihc.Dev.PipelineExamples (PipelineExamplesOptions (..), runPipelineExamples)
 import Aihc.Dev.Remarks qualified as Remarks
+import Aihc.Dev.Stackage (StackageAction (..), StackageOptions (..), runStackage, runStackageWorker)
+import Aihc.Dev.Stackage.Corpus (Phase (..), parsePhase)
 import Aihc.Dev.Ticky qualified as Ticky
 import Aihc.Fc qualified as Fc
 import Aihc.Native (NativeTarget, OptimizationLevel (..), hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderOptimizationLevel)
@@ -53,6 +55,9 @@ data Command
   | RemarksQuery RemarksOptions
   | Explore FilePath OptimizationLevel (Maybe NativeTarget) Bool
   | TickyDiff TickyDiffOptions
+  | Stackage StackageOptions
+  | -- | The process that a measured run of @stackage@ starts.
+    StackageWorker Phase FilePath [String]
 
 data TickyDiffOptions = TickyDiffOptions
   { tickyBefore :: FilePath,
@@ -126,7 +131,49 @@ commandParser =
               (tickyDiffParser <**> helper)
               (progDesc "Compare two ticky reports (*.ticky.json) and print the functions with the largest change of a counter")
           )
+        <> command
+          "stackage"
+          ( info
+              (Stackage <$> stackageParser <**> helper)
+              (progDesc "Measure the parser, name resolution, or the type checker over a Stackage snapshot, on one core")
+          )
     )
+    <|> subparser
+      ( command
+          "stackage-worker"
+          ( info
+              (StackageWorker <$> argument (maybeReader (parsePhase . T.pack)) (metavar "PHASE") <*> strArgument (metavar "DIR") <*> many (strArgument (metavar "PACKAGE...")))
+              (progDesc "Measure a phase over the corpus of DIR. The stackage command starts this command")
+          )
+          <> internal
+      )
+
+stackageParser :: Parser StackageOptions
+stackageParser =
+  subparser
+    ( phase "prepare" StackagePrepare "Download, configure and preprocess the packages, and expand their splices with 'aihc flatten'. The command continues an earlier preparation"
+        <> phase "parse" (StackageMeasure PhaseParse) "Measure the parser"
+        <> phase "resolve" (StackageMeasure PhaseResolve) "Measure the parser and name resolution"
+        <> phase "typecheck" (StackageMeasure PhaseTypecheck) "Measure the parser, name resolution and the type checker"
+    )
+  where
+    phase name selected description = command name (info (options selected <**> helper) (progDesc description))
+    options selected =
+      StackageOptions selected
+        <$> strOption (long "snapshot" <> metavar "NAME" <> value "lts-25" <> showDefault <> help "The snapshot: lts-X for the newest release of LTS X, lts-X.Y, or nightly-YYYY-MM-DD")
+        <*> strOption (long "state" <> metavar "DIR" <> value ".aihc-target/stackage-bench" <> showDefault <> help "The directory of the corpora, the known failures, and the interfaces of the current run")
+        <*> option auto (long "timeout" <> metavar "MINUTES" <> value 10 <> showDefault <> help "Stop a measured run after MINUTES, and print the results so far")
+        <*> option auto (long "unit-timeout" <> metavar "SECONDS" <> value 60 <> showDefault <> help "Stop a module group after SECONDS, and store it as a failure")
+        <*> switch (long "retry-failures" <> help "Try the stored failures again: the failures of the phase, or the modules and the packages that 'prepare' could not make")
+        <*> preparing True (not <$> switch (long "no-flatten" <> help "Do not expand splices, and do not use the splices that an earlier preparation expanded"))
+        <*> preparing "aihc" (strOption (long "aihc" <> metavar "FILE" <> value "aihc" <> showDefault <> help "The compiler that expands the splices"))
+        <*> preparing 1800 (option auto (long "flatten-timeout" <> metavar "SECONDS" <> value 1800 <> showDefault <> help "The most time to flatten one package"))
+        <*> many (T.pack <$> strOption (long "package" <> metavar "NAME" <> help "Use only the package NAME and the packages below it. Use the option again to add a package"))
+        <*> option auto (long "slowest" <> metavar "N" <> value 0 <> help "Print the N slowest module groups")
+        <*> optional (option (eitherReader parseNativeTarget) (long "target" <> metavar "TARGET" <> help "The target of the preprocessors (default: the host)"))
+      where
+        -- A measured run does not prepare the corpus.
+        preparing unused parser = if selected == StackagePrepare then parser else pure unused
 
 tickyDiffParser :: Parser Command
 tickyDiffParser =
@@ -350,6 +397,8 @@ runCommand (RemarksQuery options) = do
       if remarksJson options
         then TIO.putStr (T.unlines (map Fc.encodeRecord records))
         else mapM_ (TIO.putStrLn . Fc.renderRecord) records
+runCommand (Stackage options) = runStackage options
+runCommand (StackageWorker phase root packages) = runStackageWorker phase root (map T.pack packages)
 runCommand (TickyDiff options) = do
   let load path = Ticky.readTickyReport path >>= either (\message -> TIO.hPutStrLn stderr (T.pack message) >> exitFailure) pure
   before <- load (tickyBefore options)

@@ -56,6 +56,10 @@ extra-source-files:
   test/Test/Fixtures/build/executables/app/Shout.hs
   test/Test/Fixtures/build/executables/executables.cabal
   test/Test/Fixtures/build/executables/src/Words.hs
+  test/Test/Fixtures/build/flatten-own-module/Hidden.hs
+  test/Test/Fixtures/build/flatten-own-module/Maker.hs
+  test/Test/Fixtures/build/flatten-own-module/User.hs
+  test/Test/Fixtures/build/flatten-own-module/flatten-own-module.cabal
   test/Test/Fixtures/build/foreign-export/app/Main.hs
   test/Test/Fixtures/build/foreign-export/cbits/callback.c
   test/Test/Fixtures/build/foreign-export/foreign-export.cabal
@@ -601,8 +605,9 @@ library hackage-fetch
 -- The http library gives the aihc tools one small HTTP client interface.
 -- Native targets use http-client with TLS.
 -- The wasm32-wasip3 target uses wasi:http through the aihc runtime.
--- It is private, because only the components of this package use it.
+-- It is public, because the aihc-dev package uses it.
 library http
+  visibility: public
   exposed-modules:
     Aihc.Http
 

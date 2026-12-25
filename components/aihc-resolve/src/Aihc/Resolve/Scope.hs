@@ -689,6 +689,30 @@ resolveModuleExportList scopes@ModuleScopes {scopesPackage = package, scopesExpo
     unique [entry] = [entry]
     unique _ = []
 
+-- | The names of all the items of an export list.
+--
+-- Two items can give different fields with one label. The module @Chart@
+-- of chart-svg exports @module Chart.Style@ and @module Chart.Hud@, and the
+-- two modules have a record with a field @size@. The label names only one of
+-- the fields. Thus each of the fields also gets the name from
+-- 'fieldSelectorName', as the duplicate fields of one module have.
+exportItemScopes :: [Scope] -> Scope
+exportItemScopes items
+  | null duplicates = exported
+  | otherwise = exported {scopeTerms = scopeTerms exported `Map.union` Map.fromList duplicates}
+  where
+    exported = List.foldl' unionScope emptyScope items
+    duplicates = [(fieldSelectorName label constructor, entity) | (label, constructor, entity) <- fields, label `Set.member` duplicateLabels]
+    duplicateLabels = Set.fromList [label | (label, _, entity) <- fields, Map.lookup label (scopeTerms exported) /= Just entity]
+    fields =
+      [ (label, constructor, entity)
+      | item <- items,
+        (constructor, labels) <- Map.toList (scopeRecordFields item),
+        label <- labels,
+        all ((`Map.notMember` scopeTerms item) . ($ constructor) . ($ label)) [fieldSelectorName, fieldOnlyName],
+        Just entity <- [Map.lookup label (scopeTerms item)]
+      ]
+
 -- | The term entity that one export item gives to a name. A member that
 -- the item bundles is such a name.
 resolvedExportTerm :: ResolvedExport -> Text -> Maybe Entity
@@ -700,7 +724,7 @@ exportedScopeFor :: ModuleScopes -> Maybe [ExportSpec] -> Scope
 exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, scopesOwn = ownScope, scopesImported = imported, scopesTopLevel = topLevel, scopesImports = importScopes} =
   withExportedMethodClasses . withoutConflicts . \case
     Nothing -> withInstanceFamilies ownScope
-    Just specs -> withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (List.foldl' unionScope emptyScope (map exportSpecScope specs))))
+    Just specs -> withPatternSynonymFields (withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (exportItemScopes (map exportSpecScope specs)))))
   where
     -- Each exported method keeps its class, also when the exports do not
     -- give the class. For example, @module Grow (grow) where import Cls@
@@ -828,6 +852,29 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
                     [ field
                     | field <- fields,
                       field `notElem` bundledFields,
+                      Just resolvedField <- [Map.lookup field (scopeTerms candidate)],
+                      Map.lookup field (scopeTerms scope) == Just resolvedField
+                    ],
+              not (null exportedFields)
+            ]
+
+    -- A record pattern synonym that no type bundles has no type that owns
+    -- its fields, and the export list gives the synonym and its fields as
+    -- separate items. The fields stay fields of the synonym: a record
+    -- wildcard @P{..}@ in an importing module names them, as in GHC.
+    withPatternSynonymFields scope =
+      scope {scopeRecordFields = Map.unionWith (\bundled separate -> List.nub (bundled <> separate)) (scopeRecordFields scope) synonymFields}
+      where
+        synonymFields =
+          Map.fromListWith
+            (<>)
+            [ (constructor, exportedFields)
+            | candidate <- availableScope : Map.elems (scopeQualifiedModules availableScope),
+              (constructor, fields) <- Map.toList (scopeRecordFields candidate `Map.intersection` scopeTerms scope),
+              Map.lookup constructor (scopeTerms candidate) == Map.lookup constructor (scopeTerms scope),
+              let exportedFields =
+                    [ field
+                    | field <- fields,
                       Just resolvedField <- [Map.lookup field (scopeTerms candidate)],
                       Map.lookup field (scopeTerms scope) == Just resolvedField
                     ],

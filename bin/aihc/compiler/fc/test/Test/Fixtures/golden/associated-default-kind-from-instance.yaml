@@ -1,0 +1,59 @@
+extensions:
+  - PolyKinds
+  - DataKinds
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, DataKinds, TypeFamilies #-}
+    module Test where
+    data Maybe b = Nothing | Just b
+    data Bool = True
+    type family TF (x :: a) :: Bool where
+      TF x = 'True
+    class PEq a where
+      type N (x :: a) :: Bool
+      type N x = TF x
+    instance PEq (Maybe b)
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tMaybe (b : sType) :: sType {
+    pub 1.cNothing :: ∀(b : sType). tMaybe b;
+    pub 1.cJust :: ∀(b : sType). b → tMaybe b
+  }
+
+  pub type 1.tBool :: sType {
+    pub 1.cTrue :: tBool
+  }
+
+  pub type 1.tTF (a : sType) (x : a) :: tBool @N @N {}
+
+  axiom 1.$ax$TF$17 (k0 : sType) (x : k0) : tTF k0 x ~N cTrue
+
+  pub type 1.t$Dict$PEq (a : sType) :: sType {
+    pub 1.c$Dict$PEq :: ∀(a : sType). t$Dict$PEq a
+  }
+
+  pub type 1.tN (a : sType) (x : a) :: tBool @N @N {}
+
+  axiom 1.$ax$N$PEqMaybeb (b : sType) (a : tMaybe b) : tN (tMaybe b) a ~N tTF (tMaybe b) a
+
+  pub val 1.v$fPEqMaybeb :: ∀(b : sType). t$Dict$PEq (tMaybe b)
+    = Λ(b : sType).
+      c$Dict$PEq @(tMaybe b)
+status: pass
+reason: 'An associated type default gets the kinds of the instance. Before the fix, the equation kept the class variable, and singletons-base did not build.'
