@@ -239,7 +239,7 @@ unusedBindingWarnings flag total roots decls =
       | Set.member entity seen = firstBinders seen rest
       | otherwise = binder : firstBinders (Set.insert entity seen) rest
     groupUses = mconcat (map snd infos)
-    ownerUses = MonoidMap.fromListWith (<>) [(entity, uses) | (declared, uses) <- infos, Binder entity _ _ <- declared]
+    ownerUses = MonoidMap.fromList [(entity, uses) | (declared, uses) <- infos, Binder entity _ _ <- declared]
     external entity =
       Set.member entity roots
         || MonoidMap.get entity total > MonoidMap.get entity groupUses
