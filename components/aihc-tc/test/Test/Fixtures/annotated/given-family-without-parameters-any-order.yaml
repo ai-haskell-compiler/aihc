@@ -1,0 +1,115 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+annotated:
+- |
+  module Test where
+  import GHC.Types (Type)
+  data Eql (a :: k) (b :: k) where
+       └─ type: k → k → Type
+    Refl :: Eql a a
+    └─ type: ∀ k a b. (b ~ a) ⇒ Eql a b
+  data P a = P
+       │     └─ type: ∀ a. P a
+       └─ type: Type → Type
+  data Maybe a = Nothing | Just a
+       │         │         └─ type: ∀ a. a → Maybe a
+       │         └─ type: ∀ a. Maybe a
+       └─ type: Type → Type
+  data Char = Char
+       │      └─ type: Char
+       └─ type: Type
+  data Int = Int
+       │     └─ type: Int
+       └─ type: Type
+  data Result = General | Special | Deep
+       │        │         │         └─ type: Result
+       │        │         └─ type: Result
+       │        └─ type: Result
+       └─ type: Type
+  class O a where
+  └─ class methods: o ∷ ∀ a. (O a) ⇒ P a → Result
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+  └─ $fOa ∷ ∀ a. () ⇒ O a
+    o _ = General
+    │ └─ type: P a
+    └─ o ∷ P a → Result
+  instance {-# OVERLAPPABLE #-} O (Maybe a) where
+  └─ $fOMaybea ∷ ∀ a. () ⇒ O (Maybe a)
+    o _ = Special
+    │ └─ type: P (Maybe a)
+    └─ o ∷ P (Maybe a) → Result
+  instance O (Maybe Char) where
+  └─ $fOMaybeChar ∷ () ⇒ O (Maybe Char)
+    o _ = Deep
+    │ └─ type: P (Maybe Char)
+    └─ o ∷ P (Maybe Char) → Result
+  instance O Char where
+  └─ $fOChar ∷ () ⇒ O Char
+    o _ = Deep
+    │ └─ type: P Char
+    └─ o ∷ P Char → Result
+  type family F :: Type -> Type
+              └─ type: Type → Type
+  type family H a
+              └─ type: Type → Type
+  functionLast :: Eql (H (F Int)) Char -> Eql F Maybe -> P (H (Maybe Int)) -> Result
+  functionLast Refl Refl x = o x
+  │            │    │    │   └─ type: P (H (Maybe Int)) → Result; type-args: H (Maybe Int); evidence: cast($fOChar, sym (O trans (sym (H app (sym (given Maybe ~ F)) (refl Int))) (sym (given Char ~ H (F Int)))))
+  │            │    │    └─ type: P (H (Maybe Int))
+  │            │    └─ type: Eql F Maybe; type-args: Type → Type, F, Maybe; evidence: given Maybe ~ F
+  │            └─ type: Eql (H (F Int)) Char; type-args: Type, H (F Int), Char; evidence: given Char ~ H (F Int)
+  └─ type: Eql (H (F Int)) Char → Eql F Maybe → P (H (Maybe Int)) → Result
+  functionFirst :: Eql F Maybe -> Eql (H (F Int)) Char -> P (H (Maybe Int)) -> Result
+  functionFirst Refl Refl x = o x
+  │             │    │    │   └─ type: P (H (Maybe Int)) → Result; type-args: H (Maybe Int); evidence: cast($fOChar, sym (O sym (trans (given Char ~ H (F Int)) (H app (sym (given Maybe ~ F)) (refl Int)))))
+  │             │    │    └─ type: P (H (Maybe Int))
+  │             │    └─ type: Eql (H (F Int)) Char; type-args: Type, H (F Int), Char; evidence: given Char ~ H (F Int)
+  │             └─ type: Eql F Maybe; type-args: Type → Type, F, Maybe; evidence: given Maybe ~ F
+  └─ type: Eql F Maybe → Eql (H (F Int)) Char → P (H (Maybe Int)) → Result
+  variableFirst :: Eql b (F Char) -> Eql F Maybe -> P b -> Result
+  variableFirst Refl Refl x = o x
+  │             │    │    │   └─ type: P b → Result; type-args: b; evidence: cast($fOMaybeChar, sym (O sym (trans (sym (app (sym (given Maybe ~ F)) (refl Char))) (given F Char ~ b))))
+  │             │    │    └─ type: P b
+  │             │    └─ type: Eql F Maybe; type-args: Type → Type, F, Maybe; evidence: given Maybe ~ F
+  │             └─ type: Eql b (F Char); type-args: Type, b, F Char; evidence: given F Char ~ b
+  └─ type: ∀ b. Eql b (F Char) → Eql F Maybe → P b → Result
+  variableLast :: Eql F Maybe -> Eql b (F Char) -> P b -> Result
+  variableLast Refl Refl x = o x
+  │            │    │    │   └─ type: P b → Result; type-args: b; evidence: cast($fOMaybeChar, sym (O sym (trans (sym (app (sym (given Maybe ~ F)) (refl Char))) (given F Char ~ b))))
+  │            │    │    └─ type: P b
+  │            │    └─ type: Eql b (F Char); type-args: Type, b, F Char; evidence: given F Char ~ b
+  │            └─ type: Eql F Maybe; type-args: Type → Type, F, Maybe; evidence: given Maybe ~ F
+  └─ type: ∀ b. Eql F Maybe → Eql b (F Char) → P b → Result
+modules:
+- |
+  module Test where
+  import GHC.Types (Type)
+  data Eql (a :: k) (b :: k) where
+    Refl :: Eql a a
+  data P a = P
+  data Maybe a = Nothing | Just a
+  data Char = Char
+  data Int = Int
+  data Result = General | Special | Deep
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance {-# OVERLAPPABLE #-} O (Maybe a) where
+    o _ = Special
+  instance O (Maybe Char) where
+    o _ = Deep
+  instance O Char where
+    o _ = Deep
+  type family F :: Type -> Type
+  type family H a
+  functionLast :: Eql (H (F Int)) Char -> Eql F Maybe -> P (H (Maybe Int)) -> Result
+  functionLast Refl Refl x = o x
+  functionFirst :: Eql F Maybe -> Eql (H (F Int)) Char -> P (H (Maybe Int)) -> Result
+  functionFirst Refl Refl x = o x
+  variableFirst :: Eql b (F Char) -> Eql F Maybe -> P b -> Result
+  variableFirst Refl Refl x = o x
+  variableLast :: Eql F Maybe -> Eql b (F Char) -> P b -> Result
+  variableLast Refl Refl x = o x
+status: pass
+reason: The family F has no parameters, so the given F ~ Maybe rewrites F Int inside the other given. The order of the givens must not change the instance. In each function the wanted takes the most specific instance, as in GHC. The general instance is incorrect.

@@ -5,6 +5,7 @@ module Aihc.Tc.Solve.Congruence
     givenEqualities,
     allGivenEqualities,
     applyGivenSubst,
+    applicationPrefix,
     rewriteApplicationPrefix,
     rewriteTyConArguments,
     rewrittenKindArguments,
@@ -33,7 +34,7 @@ import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Ord (comparing)
 import Data.Set qualified as Set
 
@@ -1015,7 +1016,7 @@ occursApplied needle = go
     go ty = case ty of
       TcAppTy function argument -> sameType needle function || go function || go argument
       TcTyConApp constructor kindArguments arguments ->
-        any (\count -> sameType needle (TcTyConApp constructor kindArguments (take count arguments))) [0 .. length arguments - 1]
+        isJust (applicationPrefix needle constructor kindArguments arguments)
           || any go arguments
       TcFunTy argument result -> go argument || go result
       TcForAllTy _ body -> go body
@@ -1026,29 +1027,43 @@ occursApplied needle = go
 -- family @V@ has arity one, and @V t Int@ is the application of @V t@ to
 -- @Int@. Thus the given @V t ~ P@ rewrites @V t Int@ to @P Int@. The
 -- result gives the right side of the rule, its proof, and the arguments
--- after the prefix.
+-- after the prefix. The rule with the shortest prefix comes first.
 rewriteApplicationPrefix :: [(TcType, TcType, Coercion)] -> TyCon -> [TcType] -> [TcType] -> Maybe (TcType, Coercion, [TcType])
 rewriteApplicationPrefix rules constructor kindArguments arguments =
-  case matches of
-    match : _ -> Just match
+  case List.sortOn fst matches of
+    (count, (to, proof)) : _ -> Just (to, proof, drop count arguments)
     [] -> Nothing
   where
     matches =
-      [ (to, proof, drop count arguments)
-      | count <- [0 .. length arguments - 1],
-        let prefix = TcTyConApp constructor kindArguments (take count arguments),
-        (from, to, proof) <- rules,
-        sameType from prefix,
-        sameHeadKinds from prefix
+      [ (count, (to, proof))
+      | (from, to, proof) <- rules,
+        Just count <- [applicationPrefix from constructor kindArguments arguments]
       ]
-    -- 'sameType' takes a bare constructor at each kind. A rule for
-    -- @ApplyTyCon \@k \@Type \@Type@ must not rewrite @ApplyTyCon \@k
-    -- \@Type \@r f@, so the kind arguments agree when both have them.
-    sameHeadKinds from prefix =
-      case (from, prefix) of
-        (TcTyConApp _ fromKinds _, TcTyConApp _ prefixKinds _) ->
-          all (uncurry sameType) (pairedKindArguments fromKinds prefixKinds)
-        _ -> True
+
+-- | The number of arguments in the proper prefix of an application that is
+-- equal to a type. A family without parameters, as @type family F :: Type
+-- -> Type@, is a prefix of @F Int@ with no arguments.
+--
+-- This is the only test for such an occurrence. The rewrite and the search
+-- for the left side of a rule must agree. If not, a set of rules looks
+-- complete, but a rule still rewrites the left side of another one.
+applicationPrefix :: TcType -> TyCon -> [TcType] -> [TcType] -> Maybe Int
+applicationPrefix from constructor kindArguments arguments =
+  case from of
+    TcTyConApp fromConstructor fromKinds fromArguments
+      | let count = length fromArguments,
+        fromConstructor == constructor,
+        count < length arguments,
+        TcTyConApp _ prefixKinds _ <- prefix count,
+        sameType from (prefix count),
+        -- 'sameType' takes a bare constructor at each kind. A rule for
+        -- @ApplyTyCon \@k \@Type \@Type@ must not rewrite @ApplyTyCon \@k
+        -- \@Type \@r f@, so the kind arguments agree when both have them.
+        all (uncurry sameType) (pairedKindArguments fromKinds prefixKinds) ->
+          Just count
+    _ -> Nothing
+  where
+    prefix count = TcTyConApp constructor kindArguments (take count arguments)
 
 -- | The largest number of expansions of the congruence graph with family
 -- reductions for one wanted. See 'proveFromEqualitiesDirect'.

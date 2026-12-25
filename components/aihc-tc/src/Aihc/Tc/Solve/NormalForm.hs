@@ -21,7 +21,7 @@ where
 import Aihc.Tc.Evidence (Coercion (..))
 import Aihc.Tc.Kind (tcTypeKind, typeVariableUniques, zonkKind)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, kindArgumentProofs, proveKindWithRules, rewriteApplicationPrefix, rewriteTyConArguments, rewrittenKindArguments)
+import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, applicationPrefix, currentKindContext, kindArgumentProofs, proveKindWithRules, rewriteApplicationPrefix, rewriteTyConArguments, rewrittenKindArguments)
 import Aihc.Tc.Solve.Decompose (isApplicationSplit, projectNominalEquality)
 import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, reduceTypeFamilies, unsaturateFamilyApplication)
 import Aihc.Tc.Types
@@ -530,7 +530,7 @@ containsType from ty =
   sameType from ty
     || case ty of
       TcKindedTyCon {} -> False
-      TcTyConApp tyCon kindArguments arguments -> isPrefix tyCon kindArguments arguments || any (containsType from) kindArguments || any (containsType from) arguments
+      TcTyConApp tyCon kindArguments arguments -> isJust (applicationPrefix from tyCon kindArguments arguments) || any (containsType from) kindArguments || any (containsType from) arguments
       TcAppTy function argument -> containsType from function || containsType from argument
       TcFunTy domain range -> containsType from domain || containsType from range
       TcForAllTy _ body -> containsType from body
@@ -544,13 +544,6 @@ containsType from ty =
         IParamPred _ payload -> containsType from payload
         IrredPred constraint -> containsType from constraint
         QuantifiedPred _ antecedents consequent -> any inPredicate (consequent : antecedents)
-    isPrefix tyCon kindArguments arguments =
-      case from of
-        TcTyConApp fromCon _ fromArguments@(_ : _) ->
-          fromCon == tyCon
-            && length fromArguments < length arguments
-            && sameType from (TcTyConApp tyCon kindArguments (take (length fromArguments) arguments))
-        _ -> False
 
 -- | The type family applications in a type that are not in another one.
 familyApplications :: TcType -> TcM [TcType]
