@@ -200,7 +200,17 @@ def «unsafeFreezeByteArray#» (s : Type) (array : «MutableByteArray#» s) (sta
 The answer depends on the memory layout. `opaque` hides the answer from the
 theorems, so a theorem holds for each answer. -/
 
-opaque «reallyUnsafePtrEquality#» (a b : Type) (_ : a) (_ : b) : «Int#» := 0
+/-- Compare two addresses. The type of the answer has the one fact that the
+theorems can use: two objects at the same address are equal. The program does
+not check this fact, so it is an assumption about the runtime system. -/
+opaque sameAddress (a b : Type) (x : a) (y : b) : { answer : «Int#» // answer = 1 → HEq x y } :=
+  ⟨0, fun impossible => absurd impossible (by decide)⟩
+
+def «reallyUnsafePtrEquality#» (a b : Type) (x : a) (y : b) : «Int#» := (sameAddress a b x y).val
+
+theorem equal_of_same_address {a : Type} {x y : a} (same : «reallyUnsafePtrEquality#» a a x y = 1) : x = y :=
+  eq_of_heq ((sameAddress a a x y).property same)
+
 opaque «eqAddr#» (_ _ : «Addr#») : «Int#» := 0
 
 end Primop

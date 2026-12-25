@@ -2,6 +2,7 @@ import Lean
 import Grin.Executable
 import Grin.EvalRule
 import Grin.FromCore
+import Grin.Containers.Facts
 import Grin.WholeProgram
 
 /-!
@@ -37,3 +38,25 @@ elab "#standard_axioms " names:ident+ : command => liftTermElabM do
   Fc.simplifyExpr_constant
   Fc.doesNotReturn_bind
   Fc.simplifyExpr_map
+  Fc.Containers.functionName_orders
+  Fc.Containers.grinVar_orders
+  Fc.setFoldr_eq
+  Fc.GoodSet.member
+  Fc.GoodSet.insert
+  Fc.GoodSet.delete
+  Fc.GoodSet.union
+  Fc.GoodSet.intersection
+  Fc.GoodSet.difference
+  Fc.GoodSet.disjoint
+  Fc.GoodSet.fromList
+  Fc.foldrWithKey_eq
+  Fc.toAscList_eq
+  Fc.GoodMap.lookup
+  Fc.GoodMap.member
+  Fc.GoodMap.findWithDefault
+  Fc.GoodMap.insert
+  Fc.GoodMap.strictInsert
+  Fc.GoodMap.delete
+  Fc.GoodMap.filterWithKey
+  Fc.GoodMap.fromList
+  Fc.lookup_insert
