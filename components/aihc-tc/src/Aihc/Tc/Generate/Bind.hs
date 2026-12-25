@@ -698,8 +698,12 @@ solveBoundImplicitParam bound ct = do
   case predicate of
     IParamPred name ty
       | Just boundTy <- lookup name bound -> do
-          bindEvidence (ctEvVar ct) (EvGiven (IParamPred name boundTy))
           ev <- freshEvVar
+          -- The binding has the bound type and the use has the wanted type.
+          -- A given equality can be the only proof that they are equal, so
+          -- the evidence has the cast of that proof. The evidence of an
+          -- implicit parameter is its value.
+          bindEvidence (ctEvVar ct) (EvCast (EvGiven (IParamPred name boundTy)) (Sym (CoVar ev)))
           pure [mkWantedCt (EqPred ty boundTy) ev (ctOrigin ct) (ctLoc ct)]
     _ -> pure [ct]
 
