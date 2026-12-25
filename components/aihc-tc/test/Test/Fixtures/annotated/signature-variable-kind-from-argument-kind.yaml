@@ -1,0 +1,48 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, StandaloneKindSignatures #-}
+  module Test where
+
+  import GHC.Types (Bool (..), Type)
+
+  type Q :: forall (f :: Type -> Type) a. f a -> Type
+  data Q x = Q
+       │     └─ type: ∀ f a x. Q x
+       └─ type: f a → Type
+
+  data Box a = Box a
+       │       └─ type: ∀ a. a → Box a
+       └─ type: Type → Type
+
+  m :: forall f a (s :: f a). Q s -> Bool
+  m Q = True
+  │ └─ type: Q s
+  └─ type: ∀ f a s. Q s → GHC.Types.Bool
+
+  n :: Q ('Box 'True) -> Bool
+  n q = m q
+  │ │   └─ type: Q ('Box 'GHC.Types.True) → GHC.Types.Bool; type-args: Box, Bool, 'Box 'True
+  │ └─ type: Q ('Box 'GHC.Types.True)
+  └─ type: Q ('Box 'GHC.Types.True) → GHC.Types.Bool
+status: pass
+extensions:
+- DataKinds
+- PolyKinds
+- StandaloneKindSignatures
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, StandaloneKindSignatures #-}
+  module Test where
+
+  import GHC.Types (Bool (..), Type)
+
+  type Q :: forall (f :: Type -> Type) a. f a -> Type
+  data Q x = Q
+
+  data Box a = Box a
+
+  m :: forall f a (s :: f a). Q s -> Bool
+  m Q = True
+
+  n :: Q ('Box 'True) -> Bool
+  n q = m q
