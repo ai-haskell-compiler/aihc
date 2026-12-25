@@ -1,0 +1,29 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+modules:
+- |
+  module Test where
+  data Eql a b where
+    Refl :: Eql a a
+  data P a = P
+  data L a = L
+  data Char = Char
+  data Int = Int
+  data Result = General | Special | Deep
+  type family F a
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  class D a where
+    d :: P a -> Result
+  class Q a where
+    q :: P a -> Result
+  instance {-# OVERLAPPABLE #-} D a where
+    d _ = General
+  instance Q Char => D Char where
+    d x = q x
+  f :: Eql a Int -> Eql (F a) Char -> P (F Int) -> Result
+  f Refl Refl x = d x
+typechecks: [false]
+status: pass
+reason: The givens a ~ Int and F a ~ Char make the wanted D (F Int) equal to D Char. Its instance needs Q Char, which has no instance. The general instance must not solve the wanted, as in GHC.

@@ -36,7 +36,8 @@ import Aihc.Tc.Kind (deferKindMetas, explicitForallNames, hasExtraConstraintsWil
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeMetasOfKinds)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), floatableWanteds, implicationResiduals, partitionTrappedCts, removeImplicationWanteds, solveConstraints, solveTree)
-import Aihc.Tc.Solve.Dict (DictResult (..), couldMatchLater, reduceByInstance, solveDictWithGivens)
+import Aihc.Tc.Solve.Congruence (allGivenEqualities)
+import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, typeMentionsFamily)
 import Aihc.Tc.Solve.FunDep (improveFunDeps, improveFunDepsEarly, superClassEqualities)
@@ -408,6 +409,12 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
   binderSet <- Set.fromList <$> traverse resolvedLocalTermKey binders
   shouldGen <- shouldGeneralizeLocal binderSet decls
   expectedBody <- localBodyExpected
+  -- A generalized group without a signature does not see the given
+  -- equalities that enclose it.
+  enclosingEqualities <- allGivenEqualities =<< mapM zonkPred =<< getGivenPredicates
+  let hidesGivens = shouldGen && not (null enclosingEqualities) && any (`Map.notMember` sigs) (Set.toList binderSet)
+      inferredGroup :: TcM b -> TcM b
+      inferredGroup = if hidesGivens then withInferredGroup else id
   -- A group that is not generalized has monomorphic binders, and its
   -- constraints go to the enclosing scope unsolved. Thus the body can
   -- come first, and its uses then fix the types of the binders. GHC
@@ -448,7 +455,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
     beforeGroup <- saveTcSnapshot
     errorsBeforeGroup <- currentErrorCount
     givenBranchesBeforeGroup <- givenBranchCount
-    groupInferences <- withLocalBodyExpected Nothing (withLocalUsesFirst False (mapM (inferLocalGroup inferExpr sigs scopedSigs placeholderMap) groups))
+    groupInferences <- inferredGroup . withLocalBodyExpected Nothing $ withLocalUsesFirst False (mapM (inferLocalGroup inferExpr sigs scopedSigs placeholderMap) groups)
     let groupResults = [(group, cts) | (group, cts, _) <- groupInferences]
         bindingCts = simpleWanteds shapeCts <> foldMap snd groupResults
         -- A binder that a pattern binds to a polymorphic field keeps the
@@ -494,7 +501,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
       then do
         -- An implication that the group does not solve goes to the
         -- enclosing scope, which can fix its meta variables.
-        solveResult <- solveTree bindingCts
+        solveResult <- inferredGroup (solveTree bindingCts)
         residuals <- partitionLocalResiduals (Map.keysSet shapes) binderSet placeholderMap groups binders solveResult
         -- The group is one strongly connected component. Each binding of
         -- it can use the others, so each binder quantifies the type
@@ -1173,10 +1180,8 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
     -- with @S a0@ and @L a0 n@.
     simplifyByInstances fuel ct =
       case ctPred ct of
-        ClassPred className arguments | fuel > 0, not (null (predKindedMetaVars (ctPred ct))) -> do
-          givens <- mapM zonkPred =<< getGivenPredicates
-          let waitsForGiven = or [couldMatchLater givenArguments arguments | ClassPred givenClass givenArguments <- givens, givenClass == className]
-          reduced <- if waitsForGiven then pure Nothing else reduceByInstance ct
+        ClassPred {} | fuel > 0, not (null (predKindedMetaVars (ctPred ct))) -> do
+          reduced <- reduceByInstance WaitForGivens [] ct
           case reduced of
             Just parts -> concat <$> (mapM zonkCtPred parts >>= mapM (simplifyByInstances (fuel - 1)))
             Nothing -> pure [ct]

@@ -1,0 +1,23 @@
+extensions: [FlexibleContexts, FlexibleInstances, GADTs, AllowAmbiguousTypes, DataKinds, KindSignatures, PolyKinds, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, AllowAmbiguousTypes, DataKinds, KindSignatures, PolyKinds, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  data P a = P
+  data Char = Char
+  data Result = General | Special
+  type family K a
+  data T a where
+    MkT :: forall a (x :: K a). (a ~ P x) => T a
+
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance O (P Char) where
+    o _ = Special
+  f :: T a -> P a -> Result
+  f MkT q = o q
+typechecks: [false]
+status: pass
+reason: The given a ~ P x contains a in the kind K a of x, and no cycle breaker can stand for a there. The given is not used as a rule. The wanted O a must wait, and must not take the general instance.

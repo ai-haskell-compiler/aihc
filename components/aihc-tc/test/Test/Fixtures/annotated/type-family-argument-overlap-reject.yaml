@@ -1,0 +1,24 @@
+extensions: [FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  data P a = P
+  data L a = L
+  data Char = Char
+  data Result = General | Special
+  type family F a where
+    F (L a) = Char
+    F a = L a
+
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance O (L a) where
+    o _ = Special
+  f :: P a -> P (F a) -> Result
+  f _ q = o q
+typechecks: [false]
+status: pass
+reason: The family application F a can reduce to a type that the more specific instance matches. The general instance is not correct for O (F a).

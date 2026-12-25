@@ -7530,12 +7530,22 @@ pushCast env coercion (binds, con, types, fields) = do
 -- are not all function types keeps its cast until the lint reads the
 -- roles of a type constructor instead of asking every argument of a
 -- 'CoTyConApp' to be nominal.
+--
+-- The application of a type constructor lifts as a whole. A kind argument
+-- can change, as in the lifting of @P \@k f@ to @P \@Type Maybe@. The two
+-- sides of the partial application @P \@k@ then have different kinds, and
+-- 'CoApp' does not accept them.
 liftCoercion :: TypeEnv -> Map Name Coercion -> Type -> Maybe Coercion
 liftCoercion env subst ty
   | Set.disjoint (typeVariables ty) (Map.keysSet subst) = Just (CoRefl ty)
   | otherwise =
       case ty of
         TyVar name -> Map.lookup name subst
+        TyApp {}
+          | (TyCon name, arguments) <- typeSpine ty -> do
+              arguments' <- mapM (liftCoercion env subst) arguments
+              guard (all (isNominalCoercion env) arguments')
+              Just (CoTyConApp name arguments')
         TyApp function argument -> do
           function' <- liftCoercion env subst function
           argument' <- liftCoercion env subst argument

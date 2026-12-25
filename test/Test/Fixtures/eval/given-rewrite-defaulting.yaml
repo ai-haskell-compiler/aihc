@@ -1,0 +1,20 @@
+extensions: [FlexibleContexts, FlexibleInstances, GADTs, MultiParamTypeClasses, UndecidableInstances]
+modules:
+  - |
+    {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, MultiParamTypeClasses, UndecidableInstances #-}
+    module Test where
+
+    data Is a b where
+      Refl :: Is a a
+    class C t b where
+      c :: t -> b -> String
+    instance Show b => C Char b where
+      c _ b = show b
+    f :: Is a Char -> a -> String
+    f Refl x = c x 3
+    g :: Show a => Is a Char -> a -> String
+    g Refl x = show (x, 3)
+expression: (f Refl 'q' == "3", g Refl 'q' == "('q',3)")
+output: (True,True)
+status: pass
+reason: The type of a literal gets its default through the instance for the normal form of the wanted. As written, C a b matches no instance. In g, the given Show a cannot match a wanted for a tuple, so the wanted does not wait for it.

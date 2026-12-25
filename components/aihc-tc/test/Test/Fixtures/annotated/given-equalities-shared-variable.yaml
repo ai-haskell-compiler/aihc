@@ -38,7 +38,7 @@ annotated:
     headSym (InstsCons _) (ValsCons _ v) = case sym v of _ -> ()
     │        │         │   │        │ │    │    │        │    └─ type: ()
     │        │         │   │        │ │    │    │        └─ type: a
-    │        │         │   │        │ │    │    └─ type: a → a; type-args: a; evidence: cast(given Sym a, Sym nth[0](trans (sym (given as ~ ':> as a)) (given as ~ ':> as a)))
+    │        │         │   │        │ │    │    └─ type: a → a; type-args: a; evidence: cast(given Sym a, sym (Sym sym (nth[0](trans (sym (given as ~ ':> as a)) (given as ~ ':> as a)))))
     │        │         │   │        │ │    └─ type: ()
     │        │         │   │        │ └─ type: a
     │        │         │   │        └─ type: Vals as

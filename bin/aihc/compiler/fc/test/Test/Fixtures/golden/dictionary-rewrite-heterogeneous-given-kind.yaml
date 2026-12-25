@@ -103,10 +103,10 @@ expected: |-
   pub val 1.vsupported :: ∀(k0 : tF) (k1 : tT) (m : tMethod k0 k1). tSMethod k0 k1 m → tBool
     = Λ(k0 : tF) (k1 : tT) (m : tMethod k0 k1). λ(x : tSMethod k0 k1 m).
       case x of {
-        cSMA ($co : tMethod k0 k1 ~ tMethod cFC cTN) ($co{1} : m ~ cMA) →
+        cSMA (unused $co : tMethod k0 k1 ~ tMethod cFC cTN) ($co{1} : m ~ cMA) →
           (Λ(k0{1} : tF) (k1{1} : tT) (m1 : tMethod k0{1} k1{1}). λ(unused $dHas : t$Dict$Has (tCap k0{1} k1{1} m1))
           (unused x{1} : tSMethod k0{1} k1{1} m1).
-            cFalse) @k0 @k1 @m (v$fHasBool ▷ sym (tycon-co t$Dict$Has (tycon-co tCap (nth-co 1 ($co)) (nth-co 0 ($co)) ($co{1})))) x;
+            cFalse) @k0 @k1 @m (v$fHasBool ▷ sym (tycon-co t$Dict$Has (tycon-co tCap (nth-co 1 (kind-co ($co{1}))) (nth-co 0 (kind-co ($co{1}))) ($co{1})))) x;
         cSMB (unused $co : tMethod k0 k1 ~ tMethod cFS cTR) (unused $co{1} : m ~ cMB) →
           cFalse
       }

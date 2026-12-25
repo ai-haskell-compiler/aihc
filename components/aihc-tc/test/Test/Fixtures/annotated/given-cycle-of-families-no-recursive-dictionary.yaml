@@ -1,0 +1,23 @@
+extensions: [DataKinds, GADTs, PolyKinds, TypeFamilies, FlexibleContexts, StarIsType, AllowAmbiguousTypes]
+modules:
+- |
+  module Test where
+  data Eql a b where
+    Refl :: Eql a a
+  data P a b = P
+  data B a = B
+  data L a = L
+  data Int = Int
+  type family F a
+  type family G a
+  class C a where
+    c :: a -> Int
+  instance C a => C (L a) where
+    c _ = Int
+  instance C a => C (B a) where
+    c _ = Int
+  f :: P x x -> Eql x (P (F b) (G b)) -> Eql y x -> Eql y (P (L (G b)) (B (F b))) -> G b -> Int
+  f _ Refl Refl Refl v = c v
+typechecks: [false]
+status: pass
+reason: The givens give the cycle F b ~ L (G b) and G b ~ B (F b). The instances then lead from C (G b) to C (G b) again. A recursive dictionary must not use the cycle, as in GHC. Without this rule, the solver makes the recursive dictionary.

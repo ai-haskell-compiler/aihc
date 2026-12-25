@@ -1,0 +1,74 @@
+extensions: [GADTs, ScopedTypeVariables, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+annotated:
+- |
+  {-# LANGUAGE ScopedTypeVariables #-}
+  module Test where
+  data Eql a b where
+       └─ type: Type → Type → Type
+    Refl :: Eql a a
+    └─ type: ∀ a b. (b ~ a) ⇒ Eql a b
+  data P a = P
+       │     └─ type: ∀ a. P a
+       └─ type: Type → Type
+  data L a = L
+       │     └─ type: ∀ a. L a
+       └─ type: Type → Type
+  data Char = Char
+       │      └─ type: Char
+       └─ type: Type
+  data Int = Int
+       │     └─ type: Int
+       └─ type: Type
+  data Result = General | Special | Deep
+       │        │         │         └─ type: Result
+       │        │         └─ type: Result
+       │        └─ type: Result
+       └─ type: Type
+  type family F a
+              └─ type: Type → Type
+  class O a where
+  └─ class methods: o ∷ ∀ a. (O a) ⇒ P a → Result
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+  └─ $fOa ∷ ∀ a. () ⇒ O a
+    o _ = General
+    │ └─ type: P a
+    └─ o ∷ P a → Result
+  instance O (L a) where
+  └─ $fOLa ∷ ∀ a. () ⇒ O (L a)
+    o _ = Special
+    │ └─ type: P (L a)
+    └─ o ∷ P (L a) → Result
+  f :: forall a. Eql (F a) (L Int) -> P (F a) -> Result
+  f Refl x = let { g y = o (y :: P (F a)); h y = o (y :: P (L (F a))) } in g x
+  │ │    │         │ │   │                 │ │   └─ type: P (L (F a)) → Result; type-args: L (F a); evidence: $fOLa @F a
+  │ │    │         │ │   │                 │ └─ type: P (L (L Int))
+  │ │    │         │ │   │                 └─ type: P (L (L Int)) → Result
+  │ │    │         │ │   └─ type: P (F a) → Result; type-args: F a; evidence: cast($fOLa @Int, sym (O sym (given L Int ~ F a)))
+  │ │    │         │ └─ type: P (L Int)
+  │ │    │         └─ type: P (L Int) → Result
+  │ │    └─ type: P (F a)
+  │ └─ type: Eql (F a) (L Int); type-args: F a, L Int; evidence: given L Int ~ F a
+  └─ type: ∀ a. Eql (F a) (L Int) → P (F a) → Result
+modules:
+- |
+  {-# LANGUAGE ScopedTypeVariables #-}
+  module Test where
+  data Eql a b where
+    Refl :: Eql a a
+  data P a = P
+  data L a = L
+  data Char = Char
+  data Int = Int
+  data Result = General | Special | Deep
+  type family F a
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance O (L a) where
+    o _ = Special
+  f :: forall a. Eql (F a) (L Int) -> P (F a) -> Result
+  f Refl x = let { g y = o (y :: P (F a)); h y = o (y :: P (L (F a))) } in g x
+status: pass
+reason: The local group g has no signature. A given that encloses the group can give the type family application F a a type, and the instance for L a can then match. So the wanted O (F a) waits for that given, as in GHC. The general instance is incorrect.

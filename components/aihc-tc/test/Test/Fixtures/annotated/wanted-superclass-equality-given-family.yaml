@@ -20,7 +20,7 @@ annotated:
   type instance Elem (Reactive r s) = Elem s
   withReactive :: forall w r s. (Component (Elem r), Has w (Elem r), Storage (Elem r) ~ Reactive r s) => r
   withReactive = case getStore :: Sys w (Reactive r s) of
-  │              │    └─ type: Sys w (Storage (Elem s)); type-args: w, Elem s; evidence: cast(given Has w Elem r, Has refl w trans (sym (super[0](given Component Elem r))) (Elem given Storage (Elem r) ~ Reactive r s))
+  │              │    └─ type: Sys w (Storage (Elem s)); type-args: w, Elem s; evidence: cast(given Has w Elem r, sym (Has refl w trans (sym (Elem given Storage (Elem r) ~ Reactive r s)) (super[0](given Component Elem r))))
   │              └─ type: r
   └─ type: ∀ w r s. (Component (Elem r), Has w (Elem r), (Storage (Elem r)) ~ (Reactive r s)) ⇒ r
     Sys (Reactive r _) -> r

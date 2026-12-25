@@ -86,7 +86,7 @@ expected: |-
 
   pub val 2.vg :: ∀(m : sType) (n : sType) (a : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ n) (t$Dict$C (tV (tM n a)) → tV (tM m a) tInt → tInt)
     = Λ(m : sType) (n : sType) (a : sType). λ($co : m ~ n) ($dC : t$Dict$C (tV (tM n a))).
-      vh @(tV (tM m a)) ($dC ▷ sym (tycon-co t$Dict$C (tycon-co tV (tycon-co tM ($co) (refl a)))))
+      vh @(tV (tM m a)) ($dC ▷ tycon-co t$Dict$C (tycon-co tV (tycon-co tM (sym ($co)) (refl a))))
 status: pass
 reason: |-
   A type family with an arrow result kind takes fewer arguments than its kind has arrows.

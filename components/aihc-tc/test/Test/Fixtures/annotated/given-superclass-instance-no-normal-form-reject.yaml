@@ -1,0 +1,23 @@
+extensions: [FlexibleContexts, FlexibleInstances, GADTs, TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  data P a = P
+  data L a = L
+  data Result = General | Special
+  type family F a
+  type instance F [x] = [F x]
+  class S a where
+    s :: P a -> Result
+  instance {-# OVERLAPPABLE #-} S a where
+    s _ = General
+  instance S (L [P a]) where
+    s _ = Special
+  class S a => Q a where
+    q :: P a -> Result
+  instance (a ~ [F a]) => Q (L a) where
+    q _ = General
+typechecks: [false]
+status: pass
+reason: The given a ~ [F a] and the family instance give no normal form for the superclass S (L a). The superclass must be stuck. As written it matches only the general instance.

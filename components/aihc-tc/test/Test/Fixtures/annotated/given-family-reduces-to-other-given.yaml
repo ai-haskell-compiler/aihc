@@ -1,0 +1,83 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+annotated:
+- |-
+  module Test where
+  data Int = Int
+       │     └─ type: Int
+       └─ type: Type
+  data Char = Char
+       │      └─ type: Char
+       └─ type: Type
+  data Bool = True
+       │      └─ type: Bool
+       └─ type: Type
+  data Result = General | BoolResult | CharResult
+       │        │         │            └─ type: Result
+       │        │         └─ type: Result
+       │        └─ type: Result
+       └─ type: Type
+  type family H a where
+              └─ type: Type → Type
+    H Int = Char
+    H a = Bool
+  data T a where
+       └─ type: Type → Type
+    T :: (H a ~ b, b ~ Bool) => T a
+    └─ type: ∀ a b. ((H a) ~ b, b ~ Bool) ⇒ T a
+  class O a where
+  └─ class methods: o ∷ ∀ a. (O a) ⇒ a → Result
+    o :: a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+  └─ $fOa ∷ ∀ a. () ⇒ O a
+    o _ = General
+    │ └─ type: a
+    └─ o ∷ a → Result
+  instance O Bool where
+  └─ $fOBool ∷ () ⇒ O Bool
+    o _ = BoolResult
+    │ └─ type: Bool
+    └─ o ∷ Bool → Result
+  instance O Char where
+  └─ $fOChar ∷ () ⇒ O Char
+    o _ = CharResult
+    │ └─ type: Char
+    └─ o ∷ Char → Result
+  f :: T a -> H a -> Result
+  f T x = o x
+  │ │ │   └─ type: H a → Result; type-args: H a; evidence: cast($fOBool, sym (O trans (given H a ~ b) (given b ~ Bool)))
+  │ │ └─ type: H a
+  │ └─ type: T a; type-args: a, b; evidence: given H a ~ b, given b ~ Bool
+  └─ type: ∀ a. T a → H a → Result
+  g :: (H a ~ Char) => T a -> H a -> H Int -> Result
+  g _ _ x = o x
+  │ │ │ │   └─ type: Char → Result; type-args: Char; evidence: $fOChar
+  │ │ │ └─ type: H Int
+  │ │ └─ type: H a
+  │ └─ type: T a
+  └─ type: ∀ a. ((H a) ~ Char) ⇒ T a → H a → H Int → Result
+modules:
+- |
+  module Test where
+  data Int = Int
+  data Char = Char
+  data Bool = True
+  data Result = General | BoolResult | CharResult
+  type family H a where
+    H Int = Char
+    H a = Bool
+  data T a where
+    T :: (H a ~ b, b ~ Bool) => T a
+  class O a where
+    o :: a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance O Bool where
+    o _ = BoolResult
+  instance O Char where
+    o _ = CharResult
+  f :: T a -> H a -> Result
+  f T x = o x
+  g :: (H a ~ Char) => T a -> H a -> H Int -> Result
+  g _ _ x = o x
+status: pass
+reason: The equation H Int = Char does not make the given H a ~ Bool contradictory, because a is not Int in all calls. The wanted O (H a) must take the instance for Bool.

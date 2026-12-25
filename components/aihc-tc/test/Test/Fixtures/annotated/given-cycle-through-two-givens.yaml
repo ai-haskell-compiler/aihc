@@ -1,0 +1,27 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+modules:
+- |
+  module Test where
+  data N = Z | S N
+  data List = Nil | Cons N List
+  data P (a :: List) = P
+  data Result = Result
+  type family Head (s :: List) :: N where
+    Head ('Cons x xs) = x
+  type family Tail (s :: List) :: List where
+    Tail ('Cons x xs) = xs
+  type family Inc (n :: N) :: N
+  type family Dec (n :: N) :: N
+  type family IncAt (s :: List) :: List
+  type instance IncAt s = 'Cons (Inc (Head s)) (Tail s)
+  type family DecAt (s :: List) :: List
+  type instance DecAt s = 'Cons (Dec (Head s)) (Tail s)
+  class C (a :: List) where
+    c :: P a -> Result
+  instance C ('Cons x xs) where
+    c _ = Result
+  f :: (s ~ IncAt t, t ~ DecAt s) => P s -> P t -> Result
+  f x _ = c x
+typechecks: [true]
+status: pass
+reason: The givens s ~ IncAt t and t ~ DecAt s are a cycle, because each family gives a type with the parts of its argument. The normal form of the wanted C s starts with Cons, and the instance matches it.
