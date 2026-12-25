@@ -242,6 +242,7 @@ tests =
                            testCase "runs the actions of addModFinalizer after the last splice of a module" (test_buildModuleFinalizers templateHaskellStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
                            testCase "gives a new name to a variable that a pattern of a quote binds" (test_buildQuoteNewNames templateHaskellStore),
+                           testCase "gives a nested quote the value of a variable that the splice around it binds" (test_buildSpliceBoundVariables templateHaskellStore),
                            testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
                          ],
                        -- The --lto builds need core libraries built with the flag,
@@ -1706,6 +1707,31 @@ test_buildQuoteNewNames getStore =
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "renamed") [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "7\nthe value of the parameter\n((\"field\",'x'),\"field\")\n" out
+    assertEqual "stderr" "" err
+
+-- | A splice in a quote binds a variable, and a nested quote in the splice
+-- uses it. The nested quote gets the value with @lift@. Before, the compiler
+-- took the variable as a variable of the outer quote: the name of a
+-- let-bound variable could then find a variable of the module that has the
+-- splice, with no error.
+test_buildSpliceBoundVariables :: IO SeedStore -> Assertion
+test_buildSpliceBoundVariables getStore =
+  withBuildModuleSandbox getStore "aihc-splice-bound-variables" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-bound-variables"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "splice-bound-variables", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "splice-bound-variables") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "let!\npattern!\nouter!\ntyped!\ndeclaration!\ntwo levels!\nthe variable of Main\n" out
     assertEqual "stderr" "" err
 
 -- | A package can use a quote when @aihc-internal@, which has the quote
