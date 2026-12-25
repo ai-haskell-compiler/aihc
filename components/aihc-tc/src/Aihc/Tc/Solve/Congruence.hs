@@ -253,6 +253,23 @@ proveFromEqualitiesDirect written left right
           -- \@CS \@t m@ reduce, because the rewrite of @m@ does not change
           -- the kind arguments. Thus the rule goes to the type with the
           -- fewest type variables, kind arguments included.
+          --
+          -- A variable can also be equal to a constructor application that
+          -- holds a stuck family application. In @matrixMatrix@ of
+          -- @lapack@, @lowerC@ is equal to @Bands (sub :+: sub2)@, and the
+          -- same is true for @upperC@. A family equation matches the
+          -- constructor, thus @PackingByStrip lowerC upperC measC pack@
+          -- reduces. Without a rule to this type, the search rewrites each
+          -- variable through its given and the arguments of that given,
+          -- and 'rewriteDepth' is too small for two variables.
+          --
+          -- Such a rule can put in a variable that a different rule
+          -- rewrites. The givens @s ~ Eval (IncAt 0 st)@ and @st ~ Eval
+          -- (SetDims ds ls s)@ of @harpie@ can give a rule from @s@ to a
+          -- type with @st@ and a rule from @st@ to a type with @s@. The
+          -- step of 'reduceRewritten' that applies all the rules together
+          -- would then make the type larger in each pass. Thus a variable
+          -- gets the rule only when the rule closes no cycle of rules.
           stated = Set.fromList (concat [[(KindedShape a, KindedShape b), (KindedShape b, KindedShape a)] | (a, b, _) <- equalities])
           equalTypes =
             [ (variable, equal, plain)
@@ -264,18 +281,60 @@ proveFromEqualitiesDirect written left right
                     ]
                   plain = [candidate | candidate@(other, _) <- equal, not (mentionsFamily family other)]
             ]
+          smallest = List.minimumBy (comparing (\(other, _) -> (Map.size (subterms other), length (typeVariableUniques other))))
+          notStated (variable, other, _) = not (Set.member (KindedShape variable, KindedShape other) stated)
           derived =
-            [ (variable, other, proof)
-            | (variable, equal, plain) <- equalTypes,
-              (other, proof) <- case plain of
-                [] -> [candidate | candidate@(other, _) <- equal, Set.member (KindedShape other) initial]
-                _ -> [List.minimumBy (comparing (\(other, _) -> (Map.size (subterms other), length (typeVariableUniques other)))) plain],
-              not (Set.member (KindedShape variable, KindedShape other) stated)
-            ]
-          -- The variables that are equal to a type without a family. Only
-          -- a new such variable can let a different family application
-          -- reduce in the next expansion.
-          plainVariables = Set.fromList [KindedShape variable | (variable, _, _ : _) <- equalTypes]
+            filter notStated $
+              [ (variable, other, proof)
+              | (variable, equal, plain) <- equalTypes,
+                (other, proof) <- case plain of
+                  [] -> [candidate | candidate@(other, _) <- equal, Set.member (KindedShape other) initial]
+                  _ -> [smallest plain]
+              ]
+                <> [rule | rule@(_, other, _) <- headedRules, not (Set.member (KindedShape other) initial)]
+          -- The rules to a type with a constructor at its head.
+          headedRules = snd (List.foldl' addHeaded (variableEdges, []) equalTypes)
+          addHeaded (edges, accepted) (variable, equal, plain) =
+            case (variable, [candidate | null plain, candidate@(other, _) <- equal, not (familyHead family other)]) of
+              (TcTyVar tyVar, candidates@(_ : _))
+                | (other, proof) <- smallest candidates,
+                  let mentioned = typeVariableUniques other,
+                  not (Set.member (tvUnique tyVar) (reachable edges mentioned)) ->
+                    (Map.insertWith (<>) (tvUnique tyVar) mentioned edges, (variable, other, proof) : accepted)
+              _ -> (edges, accepted)
+          -- For each variable, the variables that the other rules to a
+          -- type with a constructor at its head can put in its place.
+          variableEdges =
+            Map.fromListWith
+              (<>)
+              ( [ (tvUnique tyVar, typeVariableUniques other)
+                | (a, b, _) <- equalities,
+                  (TcTyVar tyVar, other) <- [(a, b), (b, a)],
+                  not (isVariable other),
+                  not (familyHead family other)
+                ]
+                  <> [ (tvUnique tyVar, typeVariableUniques other)
+                     | (TcTyVar tyVar, equal, plain) <- equalTypes,
+                       other <- case plain of
+                         [] -> [other | (other, _) <- equal, Set.member (KindedShape other) initial, not (familyHead family other)]
+                         _ -> [fst (smallest plain)]
+                     ]
+              )
+          reachable edges = go Set.empty
+            where
+              go seen [] = seen
+              go seen (current : rest)
+                | Set.member current seen = go seen rest
+                | otherwise = go (Set.insert current seen) (Map.findWithDefault [] current edges <> rest)
+          -- The variables that are equal to a type without a family, or to
+          -- a type with a constructor at its head. Only a new such variable
+          -- can let a different family application reduce in the next
+          -- expansion. The flag tells which type the variable has, because
+          -- a type without a family can replace the other one.
+          plainVariables =
+            Set.fromList $
+              [(KindedShape variable, True) | (variable, _, _ : _) <- equalTypes]
+                <> [(KindedShape variable, False) | (variable, _, _) <- headedRules]
           isVariable ty = case ty of
             TcTyVar _ -> True
             _ -> False
@@ -301,7 +360,7 @@ proveFromEqualitiesDirect written left right
           let searched = case previous of
                 Nothing -> vertices
                 Just before ->
-                  let new = plainVariables `Set.difference` before
+                  let new = Set.map fst (plainVariables `Set.difference` before)
                    in [vertex | vertex <- vertices, Set.member (KindedShape vertex) initial, any (`Set.member` new) (Map.keys (subterms vertex))]
               missing = [vertex | vertex <- searched, not (Map.member vertex known)]
           (found, conflict) <-
