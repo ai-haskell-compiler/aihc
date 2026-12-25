@@ -5141,7 +5141,7 @@ sourceDependencies source =
     withoutBootImports sourceImports imports =
       [ dependency
       | dependency@(qualifier, name) <- imports,
-        not (isNothing qualifier && name `Set.member` onlySourceImports sourceImports imports && name `Set.member` booted)
+        not (isNothing qualifier && name `Set.member` booted && name `Set.member` onlySourceImports sourceImports imports)
       ]
     -- The names that the module imports only with a SOURCE pragma. The
     -- list of all imports also has each SOURCE import.
