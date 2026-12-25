@@ -18,6 +18,8 @@ module Aihc.Tc.Solve
     solveWanteds,
     solveInferredWanteds,
     solveTree,
+    unifyWithoutGivens,
+    typeTyVars,
     implicationResiduals,
     floatableWanteds,
     partitionTrappedCts,
@@ -46,7 +48,7 @@ import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
 import Aihc.Tc.Solve.Worklist
 import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyCon, TyVarId, Unique, isUnknownConstraint, samePred, sameTyVar, sameType, tvKind, tvName, typeMentionsMeta)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (filterM, unless, when)
+import Control.Monad (filterM, forM_, unless, when)
 import Data.List (nub, partition)
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
@@ -767,13 +769,35 @@ processEq (wl, inerts) ct = do
 -- the implication. If no wanted stays, the status of the result is
 -- 'Solved'.
 solveImplication :: Implication -> TcM Implication
-solveImplication impl = do
+solveImplication impl = inScopeOfImplication impl (solveImplicationHere impl)
+
+-- | Run an action at the level of an implication. The givens of the
+-- implication are not in scope.
+inScopeOfImplication :: Implication -> TcM a -> TcM a
+inScopeOfImplication impl action = do
   -- A given equality that decomposes to nothing, as @() ~ ()@, gives no
   -- equality, as in GHC.
   equalities <- concat <$> mapM canonicalizeGiven (implGivens impl)
   givens <- mapM (zonkPred . ctPred) (implGivens impl)
   let givesEquality = not (null equalities) || any isUnknownConstraint givens
-  inImplication (implLevel impl) givesEquality (solveImplicationHere impl)
+  inImplication (implLevel impl) givesEquality action
+
+-- | Fix the meta variables that the wanted equalities determine without the
+-- givens of their implications. With the given @a ~ Int@, the wanted @t0 ~
+-- a@ gives @t0 := a@ here, and the solver with the given can give @t0 :=
+-- Int@. The difference is important if @t0@ is in the type of a variable
+-- that leaves the implication.
+--
+-- All the wanteds stay, and the solver proves them again later. The evidence
+-- of the second proof replaces the evidence of the first one. The type
+-- checker reads the evidence of a wanted equality only when all solving is
+-- complete, and each cast names the evidence variable of its wanted. Thus
+-- the second proof adds and removes no cast.
+unifyWithoutGivens :: WantedConstraints -> TcM ()
+unifyWithoutGivens wanteds = do
+  mapM_ solveEquality [ct | ct <- wcSimple wanteds, EqPred {} <- [ctPred ct], null (ctBranchGivens ct)]
+  forM_ (wcImplications wanteds) $ \impl ->
+    inScopeOfImplication impl (unifyWithoutGivens (implWanted impl))
 
 solveImplicationHere :: Implication -> TcM Implication
 solveImplicationHere impl = do

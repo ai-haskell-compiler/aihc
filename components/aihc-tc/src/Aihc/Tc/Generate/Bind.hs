@@ -3,7 +3,9 @@
 -- | Shared value-binding helpers for expression-local declarations.
 module Aihc.Tc.Generate.Bind
   ( InferExpr,
+    freeVarsCompStmts,
     freeVarsDecl,
+    freeVarsExpr,
     freeVarsMatch,
     checkLocalDecls,
     inferLocalDecls,
@@ -89,7 +91,7 @@ import Aihc.Tc.Zonk (defaultPartialSchemeKinds, defaultTypeSchemeKinds, zonkImpl
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, (<=<))
 import Data.Containers.ListUtils (nubOrd)
-import Data.Either (isRight)
+import Data.Either (isRight, partitionEithers)
 import Data.Graph qualified as Graph
 import Data.List (mapAccumL, partition)
 import Data.List qualified as List
@@ -466,6 +468,15 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
         branchEquality ct = case ctPred ct of
           EqPred {} -> not (null (ctBranchGivens ct))
           _ -> False
+    -- The variables of a closed scope leave it, but its givens do not. Thus
+    -- the equalities of the group first fix the binders without these
+    -- givens. In @[y | (TInt, x) <- ps, let y = x, then f]@ with @x :: a@
+    -- and the given @a ~ Int@, the type of @y@ must be @a@.
+    -- Solve only equalities here. The list of givens is shorter in this step,
+    -- so do not solve class constraints with it.
+    withClosedScopeGivens $ do
+      (groupEqualities, _) <- partitionGroupEqualities (wcSimple bindingCts)
+      mapM_ solveEquality groupEqualities
     -- A branch equality can get its proof from its own givens after the
     -- equalities without givens of the group. Then it fixes no meta
     -- variable, and the group is generalized, as in GHC. In @cheat p =
@@ -511,23 +522,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
             -- <- isA t = withHead x where withHead h = keep value@, the
             -- given @s ~ A@ would otherwise fix the result of @withHead@
             -- to @A@, not to @s@.
-            --
-            -- An equality that mentions a meta variable of an enclosing
-            -- monomorphic local binder waits. The group can be in a GADT
-            -- branch, and such a branch does not fix that meta variable
-            -- (see 'solvePatternBranch'). In @let u o = failWith (k o) in
-            -- case p of PStr -> let a = ... Nothing -> u [] ... in a; _ ->
-            -- u []@, the group of @a@ would otherwise fix the result type
-            -- of @u@ to @String@ under the given @r ~ String@. The last
-            -- branch fixes it to @r@.
-            outerTypes <- monoLocalBinderTypes >>= mapM zonkType
-            let outerMetas = Set.fromList (concatMap collectMetaVars outerTypes)
-            taggedCts <- mapM (\ct -> (ct,) <$> zonkPred (ctPred ct)) (wcSimple bindingCts)
-            let (groupEqualities, otherGroupCts) = partitionTagged plainEquality taggedCts
-                plainEquality ct predicate = case predicate of
-                  EqPred {} -> null (ctBranchGivens ct) && not (any (`Set.member` outerMetas) (predMetaVars predicate))
-                  _ -> False
-                partitionTagged keep tagged = ([ct | (ct, predicate) <- tagged, keep ct predicate], [ct | (ct, predicate) <- tagged, not (keep ct predicate)])
+            (groupEqualities, otherGroupCts) <- partitionGroupEqualities (wcSimple bindingCts)
             solvedGroup <- solveConstraints groupEqualities
             let groupCts = bindingCts {wcSimple = srResidual solvedGroup <> inertDicts (srInerts solvedGroup) <> otherGroupCts}
             monoBinders <- traverse (monomorphicBinder binderSchemes placeholderMap) binders
@@ -538,6 +533,27 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
             withReboundLocalBinders polymorphicPatternBinders . withMonoLocalBinderTypes monoTypes $ do
               (bodyResult, bodyTy, bodyCts) <- body
               pure (decls', bodyResult, bodyTy, groupCts <> bodyCts)
+
+-- | The equalities without givens of a local group that the group can solve,
+-- and the other constraints.
+--
+-- An equality that mentions a meta variable of an enclosing monomorphic
+-- local binder waits. The group can be in a GADT branch, and such a branch
+-- does not fix that meta variable (see 'solvePatternBranch'). In @let u o =
+-- failWith (k o) in case p of PStr -> let a = ... Nothing -> u [] ... in a; _
+-- -> u []@, the group of @a@ would otherwise fix the result type of @u@ to
+-- @String@ under the given @r ~ String@. The last branch fixes it to @r@.
+partitionGroupEqualities :: [Ct] -> TcM ([Ct], [Ct])
+partitionGroupEqualities cts = do
+  outerTypes <- monoLocalBinderTypes >>= mapM zonkType
+  let outerMetas = Set.fromList (concatMap collectMetaVars outerTypes)
+      plainEquality ct predicate = case predicate of
+        EqPred {} -> null (ctBranchGivens ct) && not (any (`Set.member` outerMetas) (predMetaVars predicate))
+        _ -> False
+  tagged <- forM cts $ \ct -> do
+    predicate <- zonkPred (ctPred ct)
+    pure (if plainEquality ct predicate then Left ct else Right ct)
+  pure (partitionEithers tagged)
 
 -- | Solve the equalities without givens of a local group, then solve each
 -- branch equality. As in GHC, a branch does not fix a meta variable of the
