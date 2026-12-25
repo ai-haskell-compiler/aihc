@@ -3772,7 +3772,8 @@ moduleSpliceRequest shared build file source modu =
     spliceRoot = locationBuildRoot locations </> "splices" </> T.unpack ownName
     packageFile other =
       PackageFile
-        { packageFileExtensions = HackageCabal.fileInfoExtensions other,
+        { packageFileName = HackageCabal.fileInfoName other,
+          packageFileExtensions = HackageCabal.fileInfoExtensions other,
           packageFileCppOptions = HackageCabal.fileInfoCppOptions other,
           packageFileIncludeDirs = HackageCabal.fileInfoIncludeDirs other,
           packageFileIgnoreAsserts = HackageCabal.fileInfoIgnoreAsserts other,
