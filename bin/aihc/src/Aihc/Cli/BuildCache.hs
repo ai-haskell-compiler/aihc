@@ -42,6 +42,8 @@ module Aihc.Cli.BuildCache
     lookupEntries,
     restoreEntry,
     publishEntry,
+    packEntry,
+    unpackEntry,
     remoteStorePackages,
     fetchStorePackage,
     uploadStorePackage,
@@ -359,6 +361,45 @@ instance Cbor CacheEntry where
     stamp <- getBytes
     pure (CacheEntry compiler files stamp "")
 
+-- | An entry and the bytes of its blobs in one object, for a remote store
+-- with 'storePacksBlobs'. The archive is one zstd frame with the bytes of
+-- the blobs, one after the other, in the order of 'entryBlobs'.
+packEntry :: CacheEntry -> Map.Map Text BS.ByteString -> BS.ByteString
+packEntry entry blobs =
+  BL.toStrict . encodeCbor $
+    PackedEntry entry (compressBlob (BS.concat [Map.findWithDefault BS.empty (cacheFileDigest file) blobs | file <- entryBlobs entry]))
+
+-- | The entry and the blobs of an object of 'packEntry'. The result is
+-- nothing when a blob does not have its size and its digest.
+unpackEntry :: BS.ByteString -> Maybe (CacheEntry, Map.Map Text BS.ByteString)
+unpackEntry bytes = case decodeCbor (BL.fromStrict bytes) of
+  Left _ -> Nothing
+  Right (PackedEntry entry archive) -> do
+    let files = entryBlobs entry
+    raw <- decompressBlob (sum (map cacheFileSize files)) archive
+    blobs <- split files raw
+    pure (entry, Map.fromList blobs)
+  where
+    split [] _ = Just []
+    split (file : rest) raw = do
+      let (value, after) = BS.splitAt (fromInteger (cacheFileSize file)) raw
+      blob <- acceptBlob (cacheFileSize file) (cacheFileDigest file) (Just value)
+      ((cacheFileDigest file, blob) :) <$> split rest after
+
+data PackedEntry = PackedEntry !CacheEntry !BS.ByteString
+
+instance Cbor PackedEntry where
+  toCbor (PackedEntry entry archive) = cborArray 3 <> cborText "aihc-cache-packed-1" <> toCbor entry <> cborBytes archive
+  fromCbor = do
+    expectArray 3
+    "aihc-cache-packed-1" <- getText
+    PackedEntry <$> fromCbor <*!> getBytes
+
+-- | The blobs of an entry, each one time. Two files of an entry can have
+-- the same blob.
+entryBlobs :: CacheEntry -> [CacheFile]
+entryBlobs entry = Map.elems (Map.fromList [(cacheFileDigest file, file) | file <- entryFiles entry])
+
 -- | The most entries that a lookup reads for one key. A key has more than
 -- one entry when the backend of a unit read different interfaces.
 maxEntriesPerKey :: Int
@@ -423,7 +464,9 @@ lookupEntries cache key = do
 -- local cache. A blob whose bytes do not have its digest is refused. A blob
 -- that does not decompress is refused too. Then the lookup is a miss.
 --
--- The blobs of the entry download at the same time, because each request
+-- A store with 'storePacksBlobs' gives the entry and its blobs in one
+-- request. For a different store, the blobs of the entry download at the
+-- same time, because each request
 -- waits mostly for the network. 'cacheDownloadSlots' limits the downloads
 -- of all workers together.
 fetchRemoteEntry :: BuildCache -> Text -> IO [CacheEntry]
@@ -431,24 +474,34 @@ fetchRemoteEntry cache key = do
   fetched <- withRemote cache $ \remote -> do
     let store = remoteOperations remote
     bytes <- storeGetEntry store key
-    case decodeCbor . BL.fromStrict =<< maybe (Left "absent") Right bytes of
+    if storePacksBlobs store
+      then case unpackEntry =<< bytes of
+        Nothing -> pure Nothing
+        Just (entry, blobs) -> do
+          missing <- missingBlobs entry
+          forM_ missing $ \file ->
+            forM_ (Map.lookup (cacheFileDigest file) blobs) $
+              writeBlob cache (blobPath (cacheRoot cache) (cacheFileDigest file))
+          Just <$> keepEntry entry
+      else fetchBlobs store bytes
+  pure (maybe [] pure (join fetched))
+  where
+    fetchBlobs store bytes = case decodeCbor . BL.fromStrict =<< maybe (Left "absent") Right bytes of
       Left _ -> pure Nothing
       Right entry -> do
-        -- Two files of an entry can have the same blob. Each blob then
-        -- downloads one time.
-        let files = Map.elems (Map.fromList [(cacheFileDigest file, file) | file <- entryFiles entry])
-        missing <- filterM (fmap not . doesFileExist . blobPath (cacheRoot cache) . cacheFileDigest) files
+        missing <- missingBlobs entry
         fetched <- mapConcurrently (bracket_ (waitQSem (cacheDownloadSlots cache)) (signalQSem (cacheDownloadSlots cache)) . fetchBlob store) missing
         if not (and fetched)
           then pure Nothing
-          else do
-            let directory = actionDirectory (cacheRoot cache) key
-                path = directory </> T.unpack (hexDigest (entryStamp entry))
-            createDirectoryIfMissing True directory
-            writeAtomic cache path (encodeCbor entry)
-            pure (Just entry {entryLocation = path})
-  pure (maybe [] pure (join fetched))
-  where
+          else Just <$> keepEntry entry
+    missingBlobs = filterM (fmap not . doesFileExist . blobPath (cacheRoot cache) . cacheFileDigest) . entryBlobs
+    -- Write the entry into the local cache. Its blobs must be there.
+    keepEntry entry = do
+      let directory = actionDirectory (cacheRoot cache) key
+          path = directory </> T.unpack (hexDigest (entryStamp entry))
+      createDirectoryIfMissing True directory
+      writeAtomic cache path (encodeCbor entry)
+      pure entry {entryLocation = path}
     fetchBlob store file = do
       content <- storeGetBlob store (cacheFileDigest file)
       case acceptBlob (cacheFileSize file) (cacheFileDigest file) content of
@@ -610,12 +663,18 @@ publishEntry cache key compiler packageDirectory stampPath files = ignoreErrors 
   when (settingsRemoteWrite (cacheSettings cache) && isJust (settingsRemote (cacheSettings cache))) $
     upload cache $ \remote -> do
       let store = remoteOperations remote
-      mapConcurrently_ (uploadRequest cache . putBlob store) files
-      uploadRequest cache (storePutEntry store key (BL.toStrict (encodeCbor entry)))
+      if storePacksBlobs store
+        then uploadRequest cache $ do
+          blobs <- forM (entryBlobs entry) $ \file -> (,) (cacheFileDigest file) <$> readBlob file
+          storePutEntry store key (packEntry entry (Map.fromList blobs))
+        else do
+          mapConcurrently_ (uploadRequest cache . putBlob store) files
+          uploadRequest cache (storePutEntry store key (BL.toStrict (encodeCbor entry)))
   where
+    readBlob file = BS.readFile (blobPath (cacheRoot cache) (cacheFileDigest file))
     putBlob store file = do
       present <- storeHasBlob store (cacheFileDigest file)
-      unless present $ BS.readFile (blobPath (cacheRoot cache) (cacheFileDigest file)) >>= storePutBlob store (cacheFileDigest file) . compressBlob
+      unless present $ readBlob file >>= storePutBlob store (cacheFileDigest file) . compressBlob
 
 -- | Run an upload in the background. 'finishBuild' waits for all of them.
 -- The upload must make each request to the remote store through
