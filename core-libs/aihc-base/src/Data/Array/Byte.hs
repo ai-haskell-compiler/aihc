@@ -197,5 +197,7 @@ instance Lift ByteArray where
       )
     where
       byteArrayTyCon = typeRepTyCon (typeRep (Proxy :: Proxy ByteArray))
-      fromListName = mkNameG_v (tyConPackage byteArrayTyCon) "GHC.Internal.IsList" "fromList"
+      -- 'fromList' is in aihc-internal, the package of 'Exp'.
+      internalTyCon = typeRepTyCon (typeRep (Proxy :: Proxy Exp))
+      fromListName = mkNameG_v (tyConPackage internalTyCon) "GHC.Internal.IsList" "fromList"
       byteArrayName = mkNameG_tc (tyConPackage byteArrayTyCon) (tyConModule byteArrayTyCon) "ByteArray"

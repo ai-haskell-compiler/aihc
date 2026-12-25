@@ -200,12 +200,12 @@ data Box a = Box a | Pair a a
 -- A declaration splice makes an instance of a class that the program does
 -- not import, and a function of the module of the class. The splice names
 -- them with their package and their module, as a derived instance of a
--- library does.
+-- library does. ByteArray is in the package of the class, base.
 $( do
      let classes make occurrence =
-           case 'print of
+           case ''ByteArray of
              Name _ (NameG _ package _) -> make (pkgString package) "Data.Functor.Classes" occurrence
-             _ -> error "The name print has no package."
+             _ -> error "The name ByteArray has no package."
      f <- newName "f"
      x <- newName "x"
      y <- newName "y"
