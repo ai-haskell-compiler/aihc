@@ -6603,13 +6603,22 @@ joinCalls name arity = go
 -- rest of a @do@ block a dictionary that the code around it took apart.
 selectKnownFields :: Simpl -> Name -> Expr -> Expr -> Maybe (Map Name Expr, Set Name, Expr)
 selectKnownFields env parameter argument0 body0 =
-  case go (Map.singleton parameter argument0) (exprValueNames argument0) Set.empty body0 of
-    (_, _, selected, _) | Set.null selected -> Nothing
-    (substitution, news, selected, rest) ->
+  case go (Map.singleton parameter argument0) (exprValueNames argument0) Map.empty [] body0 of
+    (_, _, selected, _, _) | Map.null selected -> Nothing
+    (substitution, news, selected, positions, rest) ->
       let mentioned = exprValueNamesIn (foldMap exprValueNames substitution) rest
-       in Just (substitution, news <> mentioned, rest)
+          used = exprValueNamesIn (Set.fromList (map fst positions)) rest
+          counts = Map.fromListWith (+) [(value, 1 :: Int) | (field, value) <- positions, Set.member field used]
+          -- Two fields with the same variable become one name. A field can
+          -- also have the constructor that the cases took from another
+          -- name. The first walk did not know that they are equal.
+          joined = Map.keysSet (Map.filter (> 1) counts)
+          again = Set.fromList [value | (field, value) <- positions, Set.member field used, Just names <- [Map.lookup value selected], Set.notMember field names]
+       in Just (substitution, news <> mentioned <> joined <> again, rest)
   where
-    go substitution news selected expr =
+    -- 'selected' has the constructors that the cases took apart, with the
+    -- names that the cases used for them. 'positions' has the fields.
+    go substitution news selected positions expr =
       case expr of
         ExCase (ExVar scrutinee) caseBinder (Alt (AltData con) [] fields rhs NE.:| [])
           | Just argument@(ExVar var) <- Map.lookup scrutinee substitution,
@@ -6624,11 +6633,18 @@ selectKnownFields env parameter argument0 body0 =
                       || (Set.member value (spEvaluated env) && index `notElem` strict && isLiftedBinder (spEnv env) field)
                   more = Set.fromList [value | position@(_, _, value) <- zip3 [0 :: Int ..] fields values, learned position]
                   bound = Map.fromList ([(binderName named, argument) | Just named <- [caseBinder]] <> zip (map binderName fields) (map ExVar values))
-               in go (Map.union bound substitution) (Set.delete var (news <> more)) (Set.insert var selected) rhs
-        _ -> (substitution, news, selected, expr)
+               in go
+                    (Map.union bound substitution)
+                    (Set.delete var (news <> more))
+                    (Map.insertWith Set.union var (Set.singleton scrutinee) selected)
+                    (zip (map binderName fields) values <> positions)
+                    rhs
+        _ -> (substitution, news, selected, positions, expr)
+    -- 'expensiveField' is not a variable of the program. A case that
+    -- would select it stays.
     variable value =
       case value of
-        ExVar name -> Just name
+        ExVar name | value /= expensiveField -> Just name
         _ -> Nothing
 
 -- | Whether a walk of simplified code has no news about an expression.
