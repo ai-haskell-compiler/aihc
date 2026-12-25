@@ -2,9 +2,10 @@ cabal-version: 3.8
 name: aihc-template-haskell
 version: 2.23.0.0
 build-type: Simple
-license: BSD-3-Clause
+license: BSD-3-Clause AND Unlicense
 license-files:
   LICENSE
+  UNLICENSE
 
 synopsis: API-compatible stand-in for template-haskell
 
@@ -22,6 +23,7 @@ library
     Language.Haskell.TH.Syntax
 
   other-modules:
+    GHC.Boot.TH.Layout
     GHC.Boot.TH.Lib
     GHC.Boot.TH.Lib.Map
     GHC.Boot.TH.Lift
@@ -32,7 +34,6 @@ library
     GHC.ForeignSrcLang.Type
     GHC.LanguageExtensions.Type
     GHC.Lexeme
-    Text.PrettyPrint
 
   hs-source-dirs: src
   default-extensions: NoGeneralizedNewtypeDeriving
