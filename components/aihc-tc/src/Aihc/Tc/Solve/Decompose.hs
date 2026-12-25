@@ -164,14 +164,14 @@ splitKindApplication function application = do
 -- A split of an application @f a ~ g b@ gives the function and the
 -- argument, not the constructor arguments. 'NthCo' numbers the arguments of
 -- the outer constructor, so these parts come from 'projectApplication'.
-projectNominalEquality :: TcType -> TcType -> Coercion -> TcM (Maybe [(TcType, TcType, Coercion)])
-projectNominalEquality left right proof = do
+projectNominalEquality :: (TcType -> TcType -> Bool) -> TcType -> TcType -> Coercion -> TcM (Maybe [(TcType, TcType, Coercion)])
+projectNominalEquality equalKinds left right proof = do
   children <- decomposeNominalEquality left right
   split <- isApplicationSplit left right
   case children of
     Nothing -> pure Nothing
     Just [functions, arguments]
-      | split -> Just . map (\(childLeft, childRight, project) -> (childLeft, childRight, project proof)) <$> projectApplication functions arguments
+      | split -> Just . map (\(childLeft, childRight, project) -> (childLeft, childRight, project proof)) <$> projectApplication equalKinds functions arguments
     Just pairs ->
       pure (Just [(childLeft, childRight, NthCo index proof) | (index, (childLeft, childRight)) <- zip [0 ..] (reverse pairs)])
 
@@ -186,8 +186,12 @@ projectNominalEquality left right proof = do
 -- given @t ~ '[] \@a@, it has @Sing \@[b] t@ for the type @Sing \@[b]
 -- ('[] \@b)@. The kind of @t@ is @[a]@, thus the application is ill-kinded,
 -- and it proves nothing about @a@ and @b@. The function part is then missing.
-projectApplication :: (TcType, TcType) -> (TcType, TcType) -> TcM [(TcType, TcType, Coercion -> Coercion)]
-projectApplication (leftFunction, rightFunction) (leftArgument, rightArgument) = do
+--
+-- The first argument tells whether the givens make two kinds equal. With the
+-- given @k2 ~ k1@, the application @g a@ of @g :: k2 -> Type@ to @a :: k1@ is
+-- well-kinded.
+projectApplication :: (TcType -> TcType -> Bool) -> (TcType, TcType) -> (TcType, TcType) -> TcM [(TcType, TcType, Coercion -> Coercion)]
+projectApplication equalKinds (leftFunction, rightFunction) (leftArgument, rightArgument) = do
   leftKind <- tcTypeKind leftArgument >>= zonkType
   rightKind <- tcTypeKind rightArgument >>= zonkType
   leftTakes <- takesKind leftFunction leftKind
@@ -202,7 +206,7 @@ projectApplication (leftFunction, rightFunction) (leftArgument, rightArgument) =
     takesKind function argumentKind = do
       functionKind <- tcTypeKind function >>= zonkType
       pure $ case functionKind of
-        TcFunTy domain _ -> sameType domain argumentKind
+        TcFunTy domain _ -> sameType domain argumentKind || equalKinds domain argumentKind
         _ -> False
 
 -- | The type equalities that make two predicates equal. A quantified

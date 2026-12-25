@@ -1,0 +1,95 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, MultiParamTypeClasses, QuantifiedConstraints, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances, UndecidableSuperClasses #-}
+    module Test where
+    data N = Z | S N
+    data P (n :: N) = P
+    data Unit = Unit
+    data Bit = On | Off
+    type family F a
+    class O a where
+      o :: a -> Unit
+    class C (n :: N) a b where
+      c :: P n -> a -> b -> Unit
+    class (forall b. O (F a) => C n a b) => V n a
+    instance O Bit where
+      o _ = Unit
+    f :: forall n m x. (forall a. V n a, n ~ 'S m, F x ~ Bit) => P m -> x -> Unit
+    f _ x = c (P :: P ('S m)) x On
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tN :: sType {
+    pub 1.cZ :: tN;
+    pub 1.cS :: tN → tN
+  }
+
+  pub type 1.tP (n : tN) :: sType {
+    pub 1.cP :: ∀(n : tN). tP n
+  }
+
+  pub type 1.tUnit :: sType {
+    pub 1.cUnit :: tUnit
+  }
+
+  pub type 1.tBit :: sType {
+    pub 1.cOn :: tBit;
+    pub 1.cOff :: tBit
+  }
+
+  pub type 1.tF (a : sType) :: sType @N {}
+
+  pub type 1.t$Dict$O (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$O (a : sType) : t$Dict$O a ~R a → tUnit
+
+  pub type 1.t$Dict$C (n : tN) (a : sType) (b : sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (n : tN) (a : sType) (b : sType) : t$Dict$C n a b ~R tP n → a → b → tUnit
+
+  pub type 1.t$Dict$V (n : tN) (a : sType) :: sType {
+    pub 1.c$Dict$V :: ∀(n : tN) (a : sType). (∀(b : sType). t$Dict$O (tF a) → t$Dict$C n a b) → t$Dict$V n a
+  }
+
+  pub val 1.vo :: ∀(a : sType). t$Dict$O a → a → tUnit
+    = Λ(a : sType). λ($dO : t$Dict$O a).
+      $dO ▷ axiom-co $ax$Dict$O @a
+
+  pub val 1.vc :: ∀(n : tN) (a : sType) (b : sType). t$Dict$C n a b → tP n → a → b → tUnit
+    = Λ(n : tN) (a : sType) (b : sType). λ($dC : t$Dict$C n a b).
+      $dC ▷ axiom-co $ax$Dict$C @n @a @b
+
+  pub val 1.v$fOBit :: t$Dict$O tBit
+    = v$fOBit$co ▷ sym (axiom-co $ax$Dict$O @tBit)
+
+  val 1.v$fOBit$co :: tBit → tUnit
+    = λ(unused x : tBit).
+      cUnit
+
+  pub val 1.vf :: ∀(n : tN) (m : tN) (x : sType). (∀(a : sType). t$Dict$V n a) → FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (n ~ cS m) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tF x ~ tBit) (tP m → x → tUnit))
+    = Λ(n : tN) (m : tN) (x : sType). λ($dV : ∀(a : sType). t$Dict$V n a) ($co : n ~ cS m) ($co{1} : tF x ~ tBit)
+    (unused x{1} : tP m) (y : x).
+      vc @(cS m) @x @tBit ((let! c$Dict$V ($dC : ∀(b : sType). t$Dict$O (tF x) → t$Dict$C (cS m) x b) =
+        ($dV ▷ forall-co (a : sType) (tycon-co t$Dict$V ($co) (refl a))) @x;
+      $dC) @tBit (v$fOBit ▷ sym (tycon-co t$Dict$O ($co{1})))) (cP @(cS m)) y cOn
+status: pass
+reason: >-
+  The match of the superclass C n a b gives a the type x. Only then the given F x ~ Bit can rewrite the antecedent O (F a). The solver gives the evidence for O (F x), so the cast of the superclass must keep the antecedent O (F x).

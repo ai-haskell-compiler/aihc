@@ -75,7 +75,7 @@ annotated:
   localGroup :: C (G (F a)) => E a -> P (F a) -> Bool
   localGroup E p = let { g q = Pair q (c p) } in snd (g True)
   │          │ │         │ │   │       │         └─ type: Pair Bool Bool → Bool; type-args: Bool, Bool
-  │          │ │         │ │   │       └─ type: P (F a) → Bool; type-args: F a; evidence: cast($fCList @G (F a) (cast(cast(given C G (F a), C G given F a ~ [G (F a)]), C sym (G given F a ~ [G (F a)]))), sym (C given F a ~ [G (F a)]))
+  │          │ │         │ │   │       └─ type: P (F a) → Bool; type-args: F a; evidence: cast($fCList @G (F a) (cast(given C G (F a), trans (C G given F a ~ [G (F a)]) (C sym (G given F a ~ [G (F a)])))), sym (C given F a ~ [G (F a)]))
   │          │ │         │ │   └─ type: Bool → Bool → Pair Bool Bool; type-args: Bool, Bool
   │          │ │         │ └─ type: Bool
   │          │ │         └─ type: Bool → Pair Bool Bool
@@ -93,11 +93,11 @@ annotated:
   └─ type: ∀ a. E a → F a → [G (F a)]
   nestedBranch :: E a -> I x -> D a -> P (F a) -> Bool
   nestedBranch E i d p = case i of { II -> case d of { D -> c p }; IB -> case d of { D -> c p } }
-  │            │ │ │ │   │           │     │           │    │      │     │           │    └─ type: P (F a) → Bool; type-args: F a; evidence: cast($fCList @G (F a) (cast(cast(given C G (F a), C G given F a ~ [G (F a)]), C sym (G given F a ~ [G (F a)]))), sym (C given F a ~ [G (F a)]))
+  │            │ │ │ │   │           │     │           │    │      │     │           │    └─ type: P (F a) → Bool; type-args: F a; evidence: cast($fCList @G (F a) (cast(given C G (F a), trans (C G given F a ~ [G (F a)]) (C sym (G given F a ~ [G (F a)])))), sym (C given F a ~ [G (F a)]))
   │            │ │ │ │   │           │     │           │    │      │     │           └─ type: D a; type-args: a; evidence: given C G (F a)
   │            │ │ │ │   │           │     │           │    │      │     └─ type: Bool
   │            │ │ │ │   │           │     │           │    │      └─ type: I x; type-args: x; evidence: given x ~ Bool
-  │            │ │ │ │   │           │     │           │    └─ type: P (F a) → Bool; type-args: F a; evidence: cast($fCList @G (F a) (cast(cast(given C G (F a), C G given F a ~ [G (F a)]), C sym (G given F a ~ [G (F a)]))), sym (C given F a ~ [G (F a)]))
+  │            │ │ │ │   │           │     │           │    └─ type: P (F a) → Bool; type-args: F a; evidence: cast($fCList @G (F a) (cast(given C G (F a), trans (C G given F a ~ [G (F a)]) (C sym (G given F a ~ [G (F a)])))), sym (C given F a ~ [G (F a)]))
   │            │ │ │ │   │           │     │           └─ type: D a; type-args: a; evidence: given C G (F a)
   │            │ │ │ │   │           │     └─ type: Bool
   │            │ │ │ │   │           └─ type: I x; type-args: x; evidence: given x ~ Int
@@ -115,13 +115,13 @@ annotated:
   └─ type: ∀ t. (∀ b. K t b) ⇒ P t → Bool
   quantified :: C (G (F a)) => E a -> P (F a) -> Bool
   quantified E p = forAll p
-  │          │ │   └─ type: P (F a) → Bool; type-args: F a; evidence: Λb. cast($fKab @[G (F a)] @b ($fCList @G (F a) (cast(cast(given C G (F a), C G given F a ~ [G (F a)]), C sym (G given F a ~ [G (F a)])))), sym (K given F a ~ [G (F a)] refl b))
+  │          │ │   └─ type: P (F a) → Bool; type-args: F a; evidence: Λb. cast($fKab @[G (F a)] @b ($fCList @G (F a) (cast(given C G (F a), trans (C G given F a ~ [G (F a)]) (C sym (G given F a ~ [G (F a)]))))), sym (K given F a ~ [G (F a)] refl b))
   │          │ └─ type: P (F a)
   │          └─ type: E a; type-args: a; evidence: given F a ~ [G (F a)]
   └─ type: ∀ a. (C (G (F a))) ⇒ E a → P (F a) → Bool
   deferred :: M (G (F a)) (P (G (F a))) => E a -> P (F a) -> P (G (F a))
   deferred E p = let { r = m p } in r
-  │        │ │         │   └─ type: P (F a) → P (G [G (F a)]); type-args: F a, P (G [G (F a)]); evidence: cast($fMListPa @G (F a) (cast(cast(given M G (F a) P (G (F a)), M G given F a ~ [G (F a)] P G given F a ~ [G (F a)]), M sym (G given F a ~ [G (F a)]) P sym (G given F a ~ [G (F a)]))), sym (M given F a ~ [G (F a)] trans (trans (P G [] G given F a ~ [G (F a)]) (P G [] sym (G given F a ~ [G (F a)]))) (P sym (G given F a ~ [G (F a)]))))
+  │        │ │         │   └─ type: P (F a) → P (G [G (F a)]); type-args: F a, P (G [G (F a)]); evidence: cast($fMListPa @G (F a) (cast(given M G (F a) P (G (F a)), trans (M G given F a ~ [G (F a)] P G given F a ~ [G (F a)]) (M sym (G given F a ~ [G (F a)]) P sym (G given F a ~ [G (F a)])))), sym (M given F a ~ [G (F a)] trans (trans (P G [] G given F a ~ [G (F a)]) (P G [] sym (G given F a ~ [G (F a)]))) (P sym (G given F a ~ [G (F a)]))))
   │        │ │         └─ type: P (G [G (F a)])
   │        │ └─ type: P (F a)
   │        └─ type: E a; type-args: a; evidence: given F a ~ [G (F a)]
