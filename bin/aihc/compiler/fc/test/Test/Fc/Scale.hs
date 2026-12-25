@@ -80,7 +80,15 @@ shapes =
     -- limits are higher than for a linear pass. With the second walks,
     -- @inline shrink [2]@ gives 5.1 and the total gives 4.4. Without them,
     -- that pass gives 3.3, the worst pass 3.5, and the total 3.2.
-    Shape "do block with a branch in each statement" 30 4.2 3.8 doBlockModule
+    Shape "do block with a branch in each statement" 30 4.2 3.8 doBlockModule,
+    -- The rest of the block gets the dictionary that it has itself. With
+    -- a second walk of the rest at each statement, @inline grow [2]@ gives
+    -- 3.7 and the total 3.0. Without it, they give 2.6 and 2.3.
+    Shape "do block in a newtype over a dictionary" 30 3.1 2.6 dictionaryBlockModule,
+    -- One substitution replaces all fields of a known constructor. With
+    -- one substitution for each field, @inline shrink [2]@ gives
+    -- 3.4 and the total 2.9. With one substitution for all, both give 2.0.
+    Shape "known constructor with many fields" 800 ratioLimit ratioLimit fieldsModule
   ]
 
 fcScaleTests :: TestTree
@@ -270,3 +278,72 @@ doBlockModule size =
           number = T.pack (show index) <> "#"
           use = "(case " <> name <> " of { I# " <> number <> " -> put (I# 1#); _ -> put (I# 2#) })"
        in "  get `bind` \\" <> name <> " -> " <> use <> " `bind` \\_ ->"
+
+-- | A module with a @do@ block of n statements in a newtype over a class
+-- dictionary, such as @Q@ of @template-haskell@. The bind of the newtype
+-- gives the rest of the block the dictionary that it has itself. The last
+-- statement is a list of n actions that also use the dictionary.
+dictionaryBlockModule :: Int -> Text
+dictionaryBlockModule size =
+  T.unlines $
+    [ "{-# LANGUAGE RankNTypes #-}",
+      "module Block (run) where",
+      "",
+      "import GHC.Types (Int (..))",
+      "",
+      "class Sequence m where",
+      "  bind :: m a -> (a -> m b) -> m b",
+      "  give :: a -> m a",
+      "",
+      "class Sequence m => Effects m where"
+    ]
+      <> ["  effect" <> number index <> " :: Int -> m Int" | index <- [0 .. 7]]
+      <> [ "",
+           "newtype Action a = Action (forall m. Effects m => m a)",
+           "",
+           "open :: Effects m => Action a -> m a",
+           "open (Action m) = m",
+           "",
+           "instance Sequence Action where",
+           "  bind (Action m) k = Action (bind m (\\x -> open (k x)))",
+           "  give x = Action (give x)",
+           "",
+           "data List a = Nil | Cons a (List a)",
+           "",
+           "one :: Sequence m => Int -> m Int",
+           "one x = give x",
+           "",
+           "collect :: Sequence m => List (m Int) -> m (List Int)",
+           "collect Nil = give Nil",
+           "collect (Cons m rest) = bind m (\\x -> bind (collect rest) (\\xs -> give (Cons x xs)))",
+           "",
+           "run :: Int -> Action (List Int)",
+           "run x0 ="
+         ]
+      <> ["  Action (effect0 x0) `bind` \\x" <> number index <> " ->" | index <- [1 .. size]]
+      <> ["  collect (" <> T.concat ["Cons (one x" <> number index <> ") (" | index <- [1 .. size]] <> "Nil" <> T.replicate size ")" <> ")"]
+  where
+    number = T.pack . show
+
+-- | A module with a case on a known constructor of n fields. The
+-- alternative uses all the fields.
+fieldsModule :: Int -> Text
+fieldsModule size =
+  T.unlines
+    [ "module Fields (L, test) where",
+      "",
+      "import GHC.Types (Int (..))",
+      "",
+      "data T = T" <> T.replicate size " Int",
+      "",
+      "data L = E | L Int L",
+      "",
+      "total :: T -> L",
+      "total (T" <> names "x" <> ") = " <> T.concat ["L x" <> number index <> " (" | index <- [1 .. size]] <> "E" <> T.replicate size ")",
+      "",
+      "test :: Int -> L",
+      "test x = total (T" <> T.replicate size " x" <> ")"
+    ]
+  where
+    number = T.pack . show
+    names prefix = T.concat [" " <> prefix <> number index | index <- [1 .. size]]
