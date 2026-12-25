@@ -11,11 +11,12 @@ module Data.Functor.Product
 where
 
 import Control.Monad.Zip (MonadZip (..))
+import Data.Data
 import Data.Foldable (Foldable (..))
 import Data.Functor.Classes (Eq1 (..), Ord1 (..), Read1 (..), Show1 (..))
 import Data.Monoid (Monoid (..))
 import Data.Traversable (Traversable (..))
-import GHC.Generics
+import GHC.Generics hiding (Prefix)
 import GHC.Internal.Base (Alternative (..))
 import GHC.Internal.Base (Alternative (..), MonadPlus (..))
 import GHC.Internal.Base (Applicative (..), Functor (..), Monad (..))
@@ -196,3 +197,15 @@ instance Generic1 (Product f g) where
   from1 (Pair x y) = M1 (M1 (M1 (Rec1 x) :*: M1 (Rec1 y)))
   to1 r = case unM1 (unM1 r) of
     x :*: y -> Pair (unRec1 (unM1 x)) (unRec1 (unM1 y))
+
+instance forall k (f :: k -> Type) (g :: k -> Type) (a :: k). (Typeable k, Typeable f, Typeable g, Typeable a, Data (f a), Data (g a)) => Data (Product f g a) where
+  gfoldl k z (Pair x y) = z Pair `k` x `k` y
+  gunfold k z _ = k (k (z Pair))
+  toConstr _ = productPairConstr
+  dataTypeOf _ = productDataType
+
+productPairConstr :: Constr
+productPairConstr = mkConstr productDataType "Pair" [] Prefix
+
+productDataType :: DataType
+productDataType = mkDataType "Data.Functor.Product.Product" [productPairConstr]
