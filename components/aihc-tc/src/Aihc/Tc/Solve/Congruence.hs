@@ -270,6 +270,11 @@ proveFromEqualitiesDirect written left right
           -- gets the rule only when the type mentions no variable that is
           -- itself equal to a type that is not a variable. No other rule
           -- can then rewrite a variable of the type.
+          --
+          -- The search finds the reduction without the rule when a family
+          -- application mentions only one such variable. Thus the rule goes
+          -- only to the variables that one family application of the first
+          -- expansion mentions together. Each rule makes the search slower.
           stated = Set.fromList (concat [[(KindedShape a, KindedShape b), (KindedShape b, KindedShape a)] | (a, b, _) <- equalities])
           equalTypes =
             [ (variable, equal, plain)
@@ -293,12 +298,24 @@ proveFromEqualitiesDirect written left right
               ]
                 <> [rule | rule@(_, other, _) <- headedRules, not (Set.member (KindedShape other) initial)]
           -- The rules to a type with a constructor at its head.
-          headedRules =
-            [ (variable, other, proof)
-            | (variable, equal, []) <- equalTypes,
+          headedRules = [rule | (unique, rule) <- headedCandidates, Set.member unique together]
+          headedCandidates =
+            [ (tvUnique tyVar, (variable, other, proof))
+            | (variable@(TcTyVar tyVar), equal, []) <- equalTypes,
               candidates@(_ : _) <- [[candidate | candidate@(other, _) <- equal, not (familyHead family other), not (any (`Set.member` rewritten) (typeVariableUniques other))]],
               let (other, proof) = smallest candidates
             ]
+          together =
+            Set.unions
+              [ mentioned
+              | not (null (drop 1 headedCandidates)),
+                vertex <- vertices,
+                familyHead family vertex,
+                Set.member (KindedShape vertex) initial,
+                let mentioned = Set.intersection headedVariables (Set.fromList (typeVariableUniques vertex)),
+                Set.size mentioned > 1
+              ]
+          headedVariables = Set.fromList (map fst headedCandidates)
           rewritten = Set.fromList [tvUnique tyVar | (TcTyVar tyVar, _ : _, _) <- equalTypes]
           -- The variables that are equal to a type without a family, or to
           -- a type with a constructor at its head. Only a new such variable
