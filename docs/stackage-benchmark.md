@@ -1,0 +1,86 @@
+# Stackage front-end benchmark
+
+`aihc-dev stackage` measures the parser, name resolution, and the type checker over a Stackage snapshot.
+It uses one core.
+
+## Prepare the corpus
+
+Run the preparation in the `stackage` shell.
+This shell has the preprocessors and the C libraries that the packages need.
+
+```sh
+nix develop .#stackage --command .aihc-target/bin/aihc-dev stackage prepare
+```
+
+The command does these steps for the library of each package:
+
+1. It downloads the package, and it runs the configure script.
+2. It runs the preprocessors and CPP.
+3. It writes the text of each module to the state directory.
+4. It runs `aihc flatten` for each package with a Template Haskell splice or a quasi-quote.
+
+A splice runs compiled code.
+Thus step 4 compiles the dependencies of the package.
+The corpus then has the text with no splices, and a measured run needs no code generation.
+
+A splice can use a name that its module does not export, as `deriveJSON` does.
+`aihc flatten --allow-hidden-names` lists such names in the flat module.
+The preparation then exports these names in the corpus.
+It also adds the packages of these names to the dependencies.
+Thus the corpus has some exports that the package on Hackage does not have.
+A module with an open import of a new export can have the same name.
+The preparation then hides the new export in that import.
+
+The compiler of step 4 is `aihc`, and the option `--aihc` gives a different compiler.
+A compiler with no option `--allow-hidden-names` cannot flatten a package that uses a hidden name.
+
+Step 4 can take hours, but it runs only one time for each package.
+If the patches that aihc has for a package change, step 4 runs again for that package.
+The compiler of step 4 must have the same patches.
+A change to the patches of a dependency does not start step 4 again.
+To flatten a package again, delete its directory in `flat` in the state directory.
+If you stop the command, the next run continues.
+If you stop it while it writes the text of the corpus, a measured run needs a new preparation first.
+The option `--no-flatten` leaves out step 4, and the corpus then uses no flat text of an earlier preparation.
+Then a run of `resolve` or `typecheck` leaves out each module with a splice, and each module above it.
+
+## Measure
+
+```sh
+.aihc-target/bin/aihc-dev stackage parse
+.aihc-target/bin/aihc-dev stackage resolve
+.aihc-target/bin/aihc-dev stackage typecheck
+```
+
+These commands do not prepare the corpus.
+If the snapshot is not prepared, they stop with an error.
+Only one `aihc-dev stackage` command can use the state of a snapshot at the same time.
+A second command stops with an error.
+
+Each command also runs the phases before its phase.
+The packages run in dependency order.
+Each run makes all interfaces again, thus it uses no result of an earlier run.
+
+After each module group, the run writes the interfaces to the disk.
+A package keeps the interfaces that it reads in memory until the package is complete.
+The next package starts with an empty memory cache.
+
+The option `--timeout` sets the time limit of the run.
+The default is 10 minutes.
+At the limit, the command prints the results for the completed part.
+
+## Failures
+
+A module group can fail, stop the process, or use more than the time of `--unit-timeout`.
+The command then adds a line to `failures.tsv` in the state directory.
+The next runs leave out these module groups and the modules above them.
+To try them again, use `--retry-failures`.
+
+## Read the report
+
+- MB/s and toks/s use the size of the text after CPP and after the splices.
+  One MB is 1,000,000 bytes.
+- The time is the CPU time of the phase.
+- The size and the time contain only the module groups that passed all phases of the run.
+- `read interfaces` and `write interfaces` are the times to decode and to encode the interface files, with the disk access.
+- `all` is the sum of the rows.

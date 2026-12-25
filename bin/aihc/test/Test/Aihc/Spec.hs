@@ -10,12 +10,13 @@ import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, openRemote, serveStream, signV4, streamRemote)
 import Aihc.Cli.Coverage (ModuleCoverage (coverageName), findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
+import Aihc.Cli.Flatten (flattenWith)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.TaskGraph (Task (..), TaskGraph, TaskId (..), TaskKind (..), addTasks, noTaskObserver, renderTaskTimeline, runTaskGraphWithSlots)
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
-import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
+import Aihc.Cli.Options (BuildOptions (..), Command (..), FlattenOptions (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.PlayBundleStore (StoreBundleInfo, storeBundle)
 import Aihc.Cli.Progress (quietProgress, withProgress)
@@ -225,6 +226,7 @@ tests =
                        testGroup
                          "splices"
                          [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
+                           testCase "flattens a splice that names a module that its module does not import" (test_flattenOwnModule templateHaskellStore),
                            testCase "compiles and links the foreign source files that a splice adds" (test_buildSpliceForeignSource templateHaskellStore),
                            testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol templateHaskellStore),
                            testCase "adds the declarations of addTopDecls to the top level of a module" (test_buildTopLevelDeclarations templateHaskellStore),
@@ -1056,6 +1058,21 @@ test_testSuiteSplices getStore getEngineStore = do
       output <- lines <$> readFile outputPath
       assertEqual "results" [TestSuiteResult "check" ExitSuccess] results
       assertBool ("the result of the splice: " <> unlines output) ("42" `elem` output)
+
+-- | The result of a splice can name a module of the package that the
+-- module of the splice does not import. Then the flat module imports that
+-- module. Before, the flatten command failed for such a name. The package
+-- generics-sop showed this. The splices run as native code, so the test
+-- needs no WebAssembly tools.
+test_flattenOwnModule :: IO SeedStore -> Assertion
+test_flattenOwnModule getStore =
+  withSandbox getStore "aihc-flatten-own-module" $ \sandbox -> do
+    store <- sandboxStore sandbox "store"
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/flatten-own-module"
+    let options = InstallOptions fixtureRoot (Just store) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
+    output <- flattenWith (quietProgress SystemIO.stdout) (withNativeSplices [(mkPackageName "flatten-own-module", Nothing)]) (FlattenOptions (sandboxRoot sandbox </> "flat") False options)
+    flat <- TIO.readFile (output </> "User.hs")
+    assertBool ("the flat module imports Hidden:\n" <> T.unpack flat) ("import qualified Hidden as Flat.Hidden" `T.isInfixOf` flat)
 
 -- | With @--unsafe-disable-th-sandbox=program@, a build runs the splices
 -- of the executable @program@ in a native program for the host, not in the

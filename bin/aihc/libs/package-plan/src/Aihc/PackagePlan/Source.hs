@@ -13,6 +13,7 @@ module Aihc.PackagePlan.Source
     parseInterfaceFile,
     parseInterfaceBytes,
     parseInterfaceSource,
+    parseInterfaceSourceWithErrors,
     interfaceParserConfig,
     bootFileInfo,
     bootFilePath,

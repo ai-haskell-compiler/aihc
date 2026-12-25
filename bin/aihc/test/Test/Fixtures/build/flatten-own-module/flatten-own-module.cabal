@@ -1,0 +1,17 @@
+cabal-version: 3.0
+name: flatten-own-module
+version: 0.1.0.0
+build-type: Simple
+
+-- The splice of User names Hidden, which User does not import.
+library
+  exposed-modules: User
+  other-modules:
+    Hidden
+    Maker
+
+  build-depends:
+    base,
+    template-haskell,
+
+  default-language: Haskell2010
