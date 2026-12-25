@@ -1,5 +1,20 @@
 # Changelog for aihc-tc
 
+## 0.7.0
+
+- Use `aihc-resolve` 0.6.0.
+- Add the coercion form `KindCo`.
+  It proves that the kinds of two equal types are equal.
+- Record in a `TyVarId` if the binder is visible.
+- Add the required type arguments of functions to `TcInterface`.
+  `tcInterfaceFromLists` has a new parameter.
+  These three changes break the interface.
+- Accept required type arguments at a call and type abstractions in the equations of a function.
+- Use the given equalities of a GADT match in a record update.
+- Correct many defects of kinds, type families, transform statements, and local types.
+  Most of them come from packages on Hackage.
+- Reject some incorrect programs that the type checker accepted before.
+
 ## 0.6.0
 
 - Use `aihc-parser` 11.0.0.0 and `aihc-resolve` 0.5.0.
