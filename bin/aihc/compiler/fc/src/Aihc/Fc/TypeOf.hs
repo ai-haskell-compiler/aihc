@@ -184,6 +184,35 @@ candidateEquations env family source =
           Map.findWithDefault (familyUnkeyed family) name (familyKeyed family)
     _ -> familyAxioms family
 
+-- | Whether an equation of a family can match an application of the family.
+-- Without such an equation the application is stuck, and the search for
+-- equations that block a later one is not necessary.
+--
+-- An open family can have thousands of equations, as @Apply@ of the
+-- singletons package does. 'candidateEquations' selects all of them for a
+-- key argument with a type variable or a family application at its head,
+-- because each equation can block a later one. But only an equation with the
+-- same head, or with no known head, can match such an argument.
+canMatchEquation :: TypeEnv -> FamilyEquations -> Type -> Bool
+canMatchEquation env family source =
+  case drop (familyKeyPosition family) (typeArguments source) of
+    -- An equation with a known head has a key argument, so its left-hand
+    -- side has more arguments than the application.
+    [] -> matches (familyUnkeyed family)
+    key : _
+      | Just name <- typeHead key,
+        Map.member name (teFamilyAxioms env) || builtinFamilyName name ->
+          matches (Map.findWithDefault (familyUnkeyed family) name (familyKeyed family))
+      | variableHead key -> matches (familyUnkeyed family)
+      | otherwise -> True
+  where
+    matches = any (\equation -> isJust (applyNominalAxiom env equation source))
+    variableHead ty =
+      case ty of
+        TyVar {} -> True
+        TyApp function _ -> variableHead function
+        _ -> False
+
 -- | The arguments of a type application, from the first to the last.
 typeArguments :: Type -> [Type]
 typeArguments = go []
@@ -874,6 +903,7 @@ reduceChanged families env = go
       | Just result <- builtinFamily env reduced =
           reduceTypeWith families env result
       | Just equations <- Map.lookup family (teFamilyAxioms env),
+        canMatchEquation env equations reduced,
         Just result <- applyFamilyEquations env (candidateEquations env equations reduced) reduced =
           reduceTypeWith families env result
       | otherwise = reduced
