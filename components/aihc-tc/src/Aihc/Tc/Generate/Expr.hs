@@ -74,6 +74,7 @@ import Aihc.Tc.Syntax
     addNameTc,
     annotateBranchCast,
     annotateGeneratorCast,
+    annotateTransformCast,
     annotateExprCast,
     annotateFunCast,
     annotateRhsCast,
@@ -3289,7 +3290,7 @@ inferCompQuals listTyCon' ambient0 quals0 body0 action = do
               keyTys = [keyTy | (_, keyTy, _) <- maybeToList keyPart]
               keyCts = maybe mempty (\(_, _, cts) -> cts) keyPart
               tupleAnn = pendingAnnotation tupleTy binderTys [] keyTys
-              qual' = setCompStmtTc (fromTcAnnotation tupleAnn) (rebuild (fmap (\(key', _, _) -> key') keyPart) function')
+              qual' = setCompStmtTc (fromTcAnnotation tupleAnn) (rebuild (fmap (\(key', _, _) -> key') keyPart) (annotateTransformCast expectedTy (ctEvVar functionCt) function'))
           pure (qual', rebind, keyCts <> functionCts <> simpleWanted functionCt)
 
     -- Whether a type mentions a type variable of a scope below the given
