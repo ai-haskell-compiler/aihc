@@ -1,10 +1,13 @@
 module Test.Stackage (stackageTests) where
 
 import Aihc.Dev.Stackage.Corpus
+import Aihc.Dev.Stackage.Prepare (applyHiddenNames)
 import Aihc.Dev.Stackage.Report
 import Aihc.Dev.Stackage.Snapshot
 import Aihc.Hackage.Package (Arch (..), OS (..), mkPackageName, parsePackageDescription, unPackageName)
+import Aihc.Parser (defaultConfig, parseModule)
 import Aihc.Parser.Syntax (Extension (..))
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -58,5 +61,18 @@ stackageTests =
           "the packages in dependency order, with their dependencies"
           [("below", []), ("top", ["below"])]
           [(unPackageName (plannedPackageName package), map unPackageName (plannedPackageDependencies package)) | package <- planned]
-        assertEqual "the absent packages" [["aihc-prim"], ["aihc-prim"]] [map unPackageName (plannedPackageAbsent package) | package <- planned]
+        assertEqual "the absent packages" [["aihc-prim"], ["aihc-prim"]] [map unPackageName (plannedPackageAbsent package) | package <- planned],
+      -- Defects: a flat module uses a constructor that its module hides, or
+      -- the new export makes a name of a different module ambiguous.
+      testCase "a hidden name is an export, and an open import with the same name hides it" $ do
+        let hidden = Map.fromList [("M", Set.fromList [GlobalName text (PackageId "p-1") "M" ResolutionNamespaceTerm | text <- ["Hidden", "+++"]])]
+            change source = applyHiddenNames [] hidden hidden (snd (parseModule defaultConfig source)) source
+        assertEqual
+          "the module of the names"
+          "module M ((+++), data Hidden, T (..)) where\ndata T = Shown\ndata H = Hidden\n(+++) = ()\n"
+          (change "module M (T (..)) where\ndata T = Shown\ndata H = Hidden\n(+++) = ()\n")
+        assertEqual
+          "the module that imports"
+          "module N where\nimport M hiding (data Hidden)\nimport qualified M as Q\nimport M (T)\ndata N = Hidden\n"
+          (change "module N where\nimport M\nimport qualified M as Q\nimport M (T)\ndata N = Hidden\n")
     ]

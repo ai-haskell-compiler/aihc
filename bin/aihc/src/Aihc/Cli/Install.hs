@@ -5731,8 +5731,15 @@ writeFlatModule root config provider ownPackage importedExports belowExports sou
   case flattenModule scope modu of
     Left problems ->
       ioError (userError ("Cannot write the flat text of " <> T.unpack (sourceModuleName source) <> ":\n" <> unlines (map (("  " <>) . T.unpack) problems)))
-    Right flat ->
-      writeFlatText root (sourceModuleFileName source) (renderFlatModule (header <> map Flatten.hiddenNameLine (Flatten.hiddenNames scope modu)) flat)
+    Right flat -> do
+      -- The module of a hidden name can export the name, when only its
+      -- package is not a dependency.
+      let hidden = Flatten.hiddenNames scope modu
+      ownExports <- exportsOf (nub [ModuleKey (packageOfId (globalNamePackage global)) (globalNameModule global) | global <- hidden, globalNamePackage global /= ownPackage])
+      let line global
+            | null (modulesExporting ownExports global) = Flatten.HiddenByModule global
+            | otherwise = Flatten.HiddenByPackage global
+      writeFlatText root (sourceModuleFileName source) (renderFlatModule (header <> map (Flatten.hiddenNameLine . line) hidden) flat)
   where
     header =
       [ "aihc flatten wrote this module from " <> T.pack (sourceModuleFileName source) <> ".",

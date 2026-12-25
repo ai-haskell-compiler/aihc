@@ -11,7 +11,7 @@ import Aihc.Parser.Syntax
 import Aihc.Resolve (mkModuleSource)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType, nameOccurrence)
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, typeResultFromTree)
-import Aihc.Th.Flatten (FlatScope (..), flattenModule, hiddenNameLine, hiddenNames, parseHiddenNameLine)
+import Aihc.Th.Flatten (FlatScope (..), HiddenName (..), flattenModule, hiddenNameLine, hiddenNames, parseHiddenNameLine)
 import Aihc.Th.Request (Request (..), RequestName (..), reportedFailure, requestFromTree)
 import Aihc.Th.Run (SpliceEnvironment (..), runSpliceClosure)
 import Aihc.Th.Splices (Splice (..), SpliceRequest (..), SpliceResult (..), moduleSplices, replaceModuleSplices, spliceModuleText)
@@ -1215,8 +1215,9 @@ flattenHiddenTest = do
   modu <- flatInput "hidden"
   let scope = flatScope {flatAllowHidden = True}
       hidden = hiddenNames scope modu
-  assertEqual "the lines of the hidden names" ["hidden-name: term dep-1.0 Dep.Internal hidden"] (map hiddenNameLine hidden)
-  assertEqual "the names of the lines" (map Just hidden) (map (parseHiddenNameLine . ("-- " <>) . hiddenNameLine) hidden)
+      kinds = map HiddenByModule hidden <> map HiddenByPackage hidden
+  assertEqual "the lines of the hidden names" ["hidden-name: term dep-1.0 Dep.Internal hidden"] (map (hiddenNameLine . HiddenByModule) hidden)
+  assertEqual "the names of the lines" (map Just kinds) (map (parseHiddenNameLine . ("-- " <>) . hiddenNameLine) kinds)
   assertBool "the flat module imports the module of the name" (either (const False) (("import qualified Dep.Internal as Flat.Dep.Internal" `T.isInfixOf`) . render) (flattenModule scope modu))
 
 flattenProblemTest :: IO ()

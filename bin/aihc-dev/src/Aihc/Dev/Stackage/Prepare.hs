@@ -13,6 +13,7 @@
 module Aihc.Dev.Stackage.Prepare
   ( PrepareOptions (..),
     prepareCorpus,
+    applyHiddenNames,
   )
 where
 
@@ -61,9 +62,10 @@ import Aihc.PackagePlan
 import Aihc.PackagePlan.Diagnostic (isCppWarning, renderHumanDiagnostic)
 import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, parseInterfaceFile)
 import Aihc.Parser.Token qualified as Token
-import Aihc.Parser.Syntax (Extension (..), sourceSpanEndOffset)
+import Aihc.Parser.Syntax (Extension (..), sourceSpanEndOffset, sourceSpanStartOffset)
+import Aihc.Parser.Syntax qualified as Syntax
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
-import Aihc.Th.Flatten (parseHiddenNameLine)
+import Aihc.Th.Flatten (HiddenName (..), parseHiddenNameLine)
 import Aihc.Th.Quote (moduleHasQuote)
 import Aihc.Th.Splices (moduleHasTypedSplice, moduleSplices)
 import Control.Concurrent.Async (forConcurrently)
@@ -216,15 +218,21 @@ prepareCorpus options paths snapshot = do
       closures = foldl' (\below package -> Map.insert (plannedPackageName package) (Set.unions [Set.insert dependency (Map.findWithDefault Set.empty dependency below) | dependency <- plannedPackageDependencies package]) below) Map.empty planned
       quoteLibrary = mkPackageName "aihc-internal"
       -- The names that the flat modules of the packages use and that no
-      -- module exports. See 'exposeNames'.
-      readHidden = Map.fromList <$> inParallel (2 * capabilities) planned (\package -> (,) (plannedPackageName package) <$> hiddenNamesOf (stateFlat paths </> T.unpack (identityOf (plannedPackageName package))))
-      write hidden package = do
+      -- module exports, for each package that uses them, and for each
+      -- package and module that has them. See 'applyHiddenNames'.
+      readHidden = do
+        used <- Map.fromList <$> inParallel (2 * capabilities) planned (\package -> (,) (plannedPackageName package) <$> hiddenNamesOf (stateFlat paths </> T.unpack (identityOf (plannedPackageName package))))
+        owned <- evaluate (Map.fromListWith (Map.unionWith Set.union) [(hiddenPackage name, Map.singleton (globalNameModule (hiddenGlobal name)) (Set.fromList [global | HiddenByModule global <- [name]])) | names <- Map.elems used, name <- Set.toList names])
+        pure (used, owned)
+      write (used, owned) package = do
         let name = plannedPackageName package
             -- The packages of the hidden names of this package. The code of
             -- a splice comes from the packages below, thus these packages
             -- are also below.
-            hiddenDependencies = Set.toAscList (Set.map hiddenPackage (Map.findWithDefault Set.empty name hidden) `Set.intersection` closure Set.\\ Set.fromList dependencies)
-            hiddenHere = Map.fromListWith Set.union [(globalNameModule global, Set.singleton global) | names <- Map.elems hidden, global <- Set.toList names, hiddenPackage global == name]
+            hiddenDependencies = Set.toAscList (Set.map hiddenPackage (Map.findWithDefault Set.empty name used) `Set.intersection` closure Set.\\ Set.fromList dependencies)
+            hiddenIn packages = Map.unionsWith Set.union [names | below <- packages, Just names <- [Map.lookup below owned]]
+            hiddenHere = hiddenIn [name]
+            hiddenBelow = hiddenIn (name : dependencies)
             identity = identityOf name
             closure = Map.findWithDefault Set.empty name closures
             dependencies = plannedPackageDependencies package
@@ -248,9 +256,9 @@ prepareCorpus options paths snapshot = do
           (Right source, Right exposure) -> do
             includes <- filterM doesDirectoryExist (nub (concat [sourceIncludeDirs below | dependency <- dependencies <> Set.toList (closure Set.\\ Set.fromList dependencies), Just (Right below) <- [Map.lookup dependency sources]]))
             let versions = dependencyVersionsFromManifests [(T.pack (unPackageName dependency), versionOf dependency) | dependency <- dependencies]
-                stamp = T.pack (show (corpusFormat, plannedPackageFlags package, plannedPackageSubLibraries package, map identityOf dependencies, sourceRoot source) <> concat [show (Map.toList hiddenHere) | not (Map.null hiddenHere)])
+                stamp = T.pack (show (corpusFormat, plannedPackageFlags package, plannedPackageSubLibraries package, map identityOf dependencies, sourceRoot source) <> concat [show (Map.toList hiddenBelow) | not (Map.null hiddenBelow)])
                 complete = blank {corpusExposed = nub (exposureModules exposure <> Map.keys hiddenHere), corpusReexports = exposureReexports exposure, corpusAliases = exposureAliases exposure}
-            result <- attempt (preparePackage (prepareRetry options) config paths (name `Set.member` coreNames) stamp hiddenHere versions includes source identity)
+            result <- attempt (preparePackage (prepareRetry options) config paths (name `Set.member` coreNames) stamp hiddenHere hiddenBelow versions includes source identity)
             pure $ case result of
               Left problem -> broken problem
               Right (modules, problems) -> complete {corpusModules = modules, corpusProblems = problems}
@@ -349,8 +357,8 @@ packageExposure identity source dependencies =
 -- | Write the text of the modules of a package. A package that did not
 -- change keeps its text. The sources of a core library can change, thus the
 -- preparation always writes them again.
-preparePackage :: Bool -> ModuleCompileConfig -> StatePaths -> Bool -> Text -> Map Text (Set GlobalName) -> DependencyVersions -> [FilePath] -> Source -> Text -> IO ([CorpusModule], [CorpusProblem])
-preparePackage retry config paths isCore stamp hidden versions includes source identity = do
+preparePackage :: Bool -> ModuleCompileConfig -> StatePaths -> Bool -> Text -> Map Text (Set GlobalName) -> Map Text (Set GlobalName) -> DependencyVersions -> [FilePath] -> Source -> Text -> IO ([CorpusModule], [CorpusProblem])
+preparePackage retry config paths isCore stamp hidden hiddenBelow versions includes source identity = do
   flat <- doesDirectoryExist flatRoot
   let fullStamp = T.unwords (T.words stamp <> ["flat" | flat]) <> "\n"
   current <- doesFileExist recordPath
@@ -414,7 +422,9 @@ preparePackage retry config paths isCore stamp hidden versions includes source i
             else pure parsed
         let textPath = textRoot </> show index <> ".hs"
             extensions = parsedFileExtensions final
-            finalText = maybe id (exposeNames extensions . Set.toAscList) (parsedFileModuleName final >>= (`Map.lookup` hidden)) (parsedFileSource final)
+            finalText
+              | Map.null hiddenBelow = parsedFileSource final
+              | otherwise = applyHiddenNames extensions hidden hiddenBelow (parsedFileModule final) (parsedFileSource final)
             bytes = TE.encodeUtf8 finalText
         BS.writeFile textPath bytes
         boot <- bootFileInfo root file
@@ -450,7 +460,7 @@ preparePackage retry config paths isCore stamp hidden versions includes source i
     hasQuotes parsed = any (`elem` parsedFileExtensions parsed) [TemplateHaskell, TemplateHaskellQuotes] && (moduleHasQuote (parsedFileModule parsed) || moduleHasTypedSplice (parsedFileModule parsed))
 
 -- | The hidden names of the flat modules of a package.
-hiddenNamesOf :: FilePath -> IO (Set GlobalName)
+hiddenNamesOf :: FilePath -> IO (Set HiddenName)
 hiddenNamesOf root = do
   exists <- doesDirectoryExist root
   if exists then Set.fromList <$> walk root else pure Set.empty
@@ -467,35 +477,78 @@ hiddenNamesOf root = do
           | otherwise -> pure []
 
 -- | The package of a hidden name.
-hiddenPackage :: GlobalName -> PackageName
-hiddenPackage = mkPackageName . T.unpack . T.dropEnd 1 . fst . T.breakOnEnd "-" . packageIdText . globalNamePackage
+hiddenPackage :: HiddenName -> PackageName
+hiddenPackage = mkPackageName . T.unpack . T.dropEnd 1 . fst . T.breakOnEnd "-" . packageIdText . globalNamePackage . hiddenGlobal
 
--- | Export more names of a module. The result of a splice can use a name
--- that its module does not export, and a source text can do that only
--- through an export. A module with no export list exports all its names.
+hiddenGlobal :: HiddenName -> GlobalName
+hiddenGlobal hidden =
+  case hidden of
+    HiddenByModule global -> global
+    HiddenByPackage global -> global
+
+-- | Change the text of a module for the hidden names of the corpus. The
+-- first map has the hidden names of the modules of the package, and the
+-- second map also has the names of the modules of its dependencies.
 --
--- The names come before the other exports, on the line of the first
--- parenthesis. Thus the lines of the module keep their numbers.
-exposeNames :: [Extension] -> [GlobalName] -> Text -> Text
-exposeNames extensions names text =
-  case dropWhile ((/= Token.TkKeywordModule) . Token.lexTokenKind) (Token.lexModuleTokensWithExtensions extensions text) of
-    _ : header
-      | open : _ <- dropWhile ((`notElem` [Token.TkSpecialLParen, Token.TkKeywordWhere]) . Token.lexTokenKind) header,
-        Token.lexTokenKind open == Token.TkSpecialLParen ->
-          let (before, after) = BS.splitAt (sourceSpanEndOffset (Token.lexTokenSpan open)) (TE.encodeUtf8 text)
-           in TE.decodeUtf8Lenient (before <> TE.encodeUtf8 (T.concat (map ((<> ", ") . item) names)) <> after)
-    _ -> text
+-- The result of a splice can use a name that its module does not export,
+-- and a source text can do that only through an export. Thus the module
+-- exports its hidden names. A module with no export list exports all its
+-- names.
+--
+-- A new export can make a name ambiguous. Thus an import with no list of
+-- names hides the new exports, when the module that imports has the same
+-- name in its text, or when it exports its imports again.
+--
+-- The change adds no line. Thus the lines of the module keep their numbers.
+applyHiddenNames :: [Extension] -> Map Text (Set GlobalName) -> Map Text (Set GlobalName) -> Syntax.Module -> Text -> Text
+applyHiddenNames extensions here below modu text
+  | null edits = text
+  | otherwise = TE.decodeUtf8Lenient (foldl' insert bytes (sortOn (Down . fst) edits))
   where
-    item global
-      | globalNameNamespace global == ResolutionNamespaceType = if operator then "type " <> spelled else spelled
-      -- This form exports a constructor without its type.
-      | isUpper first || first == ':' = "data " <> spelled
-      | otherwise = spelled
-      where
-        name = globalNameText global
-        first = T.head name
-        operator = not (isAlpha first || first == '_')
-        spelled = if operator then "(" <> name <> ")" else name
+    bytes = TE.encodeUtf8 text
+    insert whole (offset, new) = let (before, after) = BS.splitAt offset whole in before <> TE.encodeUtf8 new <> after
+    edits = exportEdit <> concatMap importEdit (Syntax.moduleImports modu)
+    exports = map peelExport (concat (Syntax.moduleHead modu >>= Syntax.moduleHeadExports))
+    exportEdit =
+      [ (sourceSpanEndOffset (Token.lexTokenSpan open), T.concat (map ((<> ", ") . exportItem) names))
+      | Just name <- [Syntax.moduleName modu],
+        names@(_ : _) <- [Set.toAscList (Map.findWithDefault Set.empty name here)],
+        _ : header <- [dropWhile ((/= Token.TkKeywordModule) . Token.lexTokenKind) (Token.lexModuleTokensWithExtensions extensions text)],
+        open : _ <- [dropWhile ((`notElem` [Token.TkSpecialLParen, Token.TkKeywordWhere]) . Token.lexTokenKind) header],
+        Token.lexTokenKind open == Token.TkSpecialLParen
+      ]
+    exportsModules = or [True | Syntax.ExportModule _ _ <- exports]
+    importEdit importDecl =
+      [ edit
+      | not (Syntax.importDeclQualified importDecl || Syntax.importDeclQualifiedPost importDecl),
+        names@(_ : _) <- [[name | name <- Set.toAscList (Map.findWithDefault Set.empty (Syntax.importDeclModule importDecl) below), exportsModules || globalNameText name `T.isInfixOf` text]],
+        edit <- case Syntax.importDeclSpec importDecl of
+          Nothing -> [(sourceSpanEndOffset (Syntax.importDeclSourceSpan importDecl), " hiding (" <> T.intercalate ", " (map exportItem names) <> ")")]
+          Just list
+            | Syntax.importSpecHiding list ->
+                let start = sourceSpanStartOffset (Syntax.importSpecSourceSpan list)
+                 in [(start + BS.length (BS.takeWhile (/= 40) (BS.drop start bytes)) + 1, T.concat (map ((<> ", ") . exportItem) names))]
+            | otherwise -> []
+      ]
+
+peelExport :: Syntax.ExportSpec -> Syntax.ExportSpec
+peelExport spec =
+  case spec of
+    Syntax.ExportSourceSpan _ inner -> peelExport inner
+    _ -> spec
+
+-- | An item of an export list or an import list for a name.
+exportItem :: GlobalName -> Text
+exportItem global
+  | globalNameNamespace global == ResolutionNamespaceType = if operator then "type " <> spelled else spelled
+  -- This form gives a constructor without its type.
+  | isUpper first || first == ':' = "data " <> spelled
+  | otherwise = spelled
+  where
+    name = globalNameText global
+    first = T.head name
+    operator = not (isAlpha first || first == '_')
+    spelled = if operator then "(" <> name <> ")" else name
 
 -- | The name of the module of a source file, from its path: the longest end
 -- of the path whose parts all start with a capital letter.

@@ -23,6 +23,7 @@ module Aihc.Th.Flatten
   ( FlatScope (..),
     flattenModule,
     exactNames,
+    HiddenName (..),
     hiddenNames,
     hiddenNameLine,
     parseHiddenNameLine,
@@ -181,24 +182,38 @@ hiddenNames scope modu =
     null (flatExporters scope global)
   ]
 
+-- | A name of 'hiddenNames'.
+data HiddenName
+  = -- | The module that defines the name does not export it.
+    HiddenByModule !GlobalName
+  | -- | The module that defines the name exports it, but the package of the
+    -- flat module cannot import that module.
+    HiddenByPackage !GlobalName
+  deriving (Eq, Ord, Show)
+
 -- | The line of the comment at the start of a flat module that gives a
--- hidden name: its namespace, its package, its module, and the name.
-hiddenNameLine :: GlobalName -> Text
-hiddenNameLine global =
-  T.unwords [hiddenNameMark, if globalNameNamespace global == ResolutionNamespaceType then "type" else "term", packageIdText (globalNamePackage global), globalNameModule global, globalNameText global]
+-- hidden name: its kind, its namespace, its package, its module, and the
+-- name.
+hiddenNameLine :: HiddenName -> Text
+hiddenNameLine hidden =
+  case hidden of
+    HiddenByModule global -> line "hidden-name:" global
+    HiddenByPackage global -> line "hidden-package-name:" global
+  where
+    line mark global = T.unwords [mark, if globalNameNamespace global == ResolutionNamespaceType then "type" else "term", packageIdText (globalNamePackage global), globalNameModule global, globalNameText global]
 
 -- | The hidden name that a line of a flat module gives. See
 -- 'hiddenNameLine'.
-parseHiddenNameLine :: Text -> Maybe GlobalName
+parseHiddenNameLine :: Text -> Maybe HiddenName
 parseHiddenNameLine line =
   case T.words line of
-    ["--", mark, space, package, home, text]
-      | mark == hiddenNameMark ->
-          Just (GlobalName text (PackageId package) home (if space == "type" then ResolutionNamespaceType else ResolutionNamespaceTerm))
+    ["--", mark, space, package, home, text] ->
+      let global = GlobalName text (PackageId package) home (if space == "type" then ResolutionNamespaceType else ResolutionNamespaceTerm)
+       in case mark of
+            "hidden-name:" -> Just (HiddenByModule global)
+            "hidden-package-name:" -> Just (HiddenByPackage global)
+            _ -> Nothing
     _ -> Nothing
-
-hiddenNameMark :: Text
-hiddenNameMark = "hidden-name:"
 
 -- | True for the text of a name that the source syntax gives with special
 -- syntax, and that thus has no qualified form.
