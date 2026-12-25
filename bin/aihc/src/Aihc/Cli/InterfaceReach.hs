@@ -62,6 +62,8 @@ import Data.ByteString qualified as BS
 import Data.Foldable (fold)
 import Data.IntSet qualified as IntSet
 import Data.Map.Strict qualified as Map
+import Data.MonoidMap (MonoidMap)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -69,7 +71,7 @@ import Data.Text (Text)
 -- | Values by the name of their module. The keys have no package and no
 -- sort of the name. Two values with one key are then in use together, and
 -- the digest covers more than is necessary.
-type ReachedValues = Map.Map Text (Set Text)
+type ReachedValues = MonoidMap Text (Set Text)
 
 -- | The digest of each part of an interface, in the order of the parts,
 -- and the digest of the interface file that they describe. A build that
@@ -113,7 +115,7 @@ interfaceDigests fileDigest program =
 -- | The top-level names of a set as 'ReachedValues'.
 reachedValues :: Set Fc.Name -> ReachedValues
 reachedValues names =
-  Map.fromListWith
+  MonoidMap.fromListWith
     (<>)
     [ (moduleName, Set.singleton (Fc.nameText name))
     | name <- Set.toList names,
@@ -150,7 +152,7 @@ interfacePartIndex (InterfaceDigests fileDigest parts) =
         [ (moduleName, Map.fromSet (const (IntSet.singleton number)) names)
         | (number, PartDigest (Just values) fact _) <- numbered,
           fact == isFact,
-          (moduleName, names) <- Map.toList values
+          (moduleName, names) <- MonoidMap.toList values
         ]
     numbered = zip [0 ..] parts
 
@@ -165,7 +167,7 @@ reachDigest reach index =
         <> chosen (indexValues index) (unitReachedValues reach)
         <> chosen (indexValues index) (unitReachedStore reach)
         <> chosen (indexFacts index) (unitReachedStore reach)
-    chosen parts names = foldMap fold (Map.intersectionWith Map.restrictKeys parts names)
+    chosen parts names = foldMap fold (Map.intersectionWith Map.restrictKeys parts (MonoidMap.toMap names))
 
 -- | The digest of the facts of the names in 'unitReachedValues', over all
 -- the interfaces with digests that a unit read, in their order. The text
@@ -179,7 +181,7 @@ reachedFactsDigest reach interfaces =
         (flip (<>))
         [ ((moduleName, name), [(interface, [Bytes (indexDigests index ! number) | number <- IntSet.toAscList numbers])])
         | (interface, index) <- interfaces,
-          (moduleName, names) <- Map.toAscList (Map.intersectionWith Map.restrictKeys (indexFacts index) (unitReachedValues reach)),
+          (moduleName, names) <- Map.toAscList (Map.intersectionWith Map.restrictKeys (indexFacts index) (MonoidMap.toMap (unitReachedValues reach))),
           (name, numbers) <- Map.toAscList names
         ]
     copies facts =
@@ -257,7 +259,7 @@ instance Cbor UnitReach where
     pure (UnitReach values store facts (Map.fromList digests))
 
 valueList :: ReachedValues -> [(Text, [Text])]
-valueList = Map.toAscList . Map.map Set.toAscList
+valueList = MonoidMap.toList . MonoidMap.map Set.toAscList
 
 fromValueList :: [(Text, [Text])] -> ReachedValues
-fromValueList = Map.fromList . map (fmap Set.fromList)
+fromValueList = MonoidMap.fromList . map (fmap Set.fromList)
