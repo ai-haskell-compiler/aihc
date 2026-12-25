@@ -47,6 +47,12 @@ const @AIHC_CAPABILITY_INDEX_OFFSET = 10 words + 16
 ; last word of an object. See docs/aihc-manual/src/developers/heap-eras.md.
 const @AIHC_ERA_WORDS = 0
 
+; The pointer tag bits of a value and the bits of its address. A target with
+; pointer tags gets 7 and -8 when the compiler lowers the runtime units. See
+; "Pointer tags" in docs/native-runtime-objects.md.
+const @AIHC_POINTER_TAG_BITS = 0
+const @AIHC_POINTER_ADDRESS_BITS = -1
+
 ; Two low header bits preserve the original info-table pointer. In a thunk,
 ; bit zero alone means claimed or evaluated: field zero names the owner or
 ; the value. Both bits mean that a claim or an update is between its two
@@ -93,6 +99,7 @@ const @AIHC_NEEDS_EVAL_OWNER = 3
 ; load reads the object kind or a byte of this field, and each of them is
 ; not zero. Thus the check goes to its slow branch.
 const @AIHC_INFO_NOT_VALUE_INDEX = 65535
+const @AIHC_INFO_NO_CONSTRUCTOR_INDEX = 65535
 
 ; Frame kinds, the frame_kind field of an info table.
 const @AIHC_FRAME_NONE = 0

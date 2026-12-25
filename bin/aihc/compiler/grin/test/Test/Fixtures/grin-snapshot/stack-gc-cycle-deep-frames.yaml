@@ -4,7 +4,7 @@ rts-arguments: ["+RTS", "-F1", "-RTS"]
 program: |
   constructor Box/1 [IntRep]
   constructor Nil/0 []
-  constructor Cons/2 [IntRep, BoxedRep Lifted]
+  constructor Cons%1/2 [IntRep, BoxedRep Lifted]
   global nil = (CNil)
   primitive -# :: IntRep/2
   primitive +# :: IntRep/2
@@ -25,7 +25,7 @@ program: |
     case (list :: BoxedRep Lifted) as tested :: BoxedRep Lifted of
       data Nil ->
         constant (sum :: IntRep)
-      data Cons (value :: IntRep) (rest :: BoxedRep Lifted) ->
+      data Cons%1 (value :: IntRep) (rest :: BoxedRep Lifted) ->
         (next :: IntRep) <- primitive-call @IntRep +# (sum :: IntRep) (value :: IntRep)
         call @IntRep $total (rest :: BoxedRep Lifted) (next :: IntRep)
 

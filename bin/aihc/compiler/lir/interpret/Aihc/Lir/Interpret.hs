@@ -131,10 +131,10 @@ buildProgram (Module items) = do
               [ (address, address + dataSize dataItem)
               | dataItem <- dataItems,
                 not (dataMutable dataItem),
-                Just address <- [Map.lookup (dataName dataItem) addresses]
+                Just address <- [subtract (fromInteger (dataTag dataItem)) <$> Map.lookup (dataName dataItem) addresses]
               ]
           }
-  memory <- foldM (writeData addresses) IntMap.empty [(dataItem, address) | dataItem <- dataItems, Just address <- [Map.lookup (dataName dataItem) addresses]]
+  memory <- foldM (writeData addresses) IntMap.empty [(dataItem, address) | dataItem <- dataItems, Just address <- [subtract (fromInteger (dataTag dataItem)) <$> Map.lookup (dataName dataItem) addresses]]
   let globals = Map.fromList [(globalName global, zeroValue (globalType global)) | ItemGlobal global <- items]
   pure (program, Machine {machineMemory = memory, machineGlobals = globals, machineStack = stackBase})
   where
@@ -146,7 +146,7 @@ buildProgram (Module items) = do
     placeData (placed, next) dataItem =
       let alignment = fromInteger (max 1 (dataAlignment dataItem))
           address = alignUp alignment next
-       in (placed <> [(dataName dataItem, address)], address + dataSize dataItem)
+       in (placed <> [(dataName dataItem, address + fromInteger (dataTag dataItem))], address + dataSize dataItem)
 
 alignUp :: Word64 -> Word64 -> Word64
 alignUp alignment address = (address + alignment - 1) .&. negate alignment
