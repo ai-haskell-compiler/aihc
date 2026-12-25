@@ -1,9 +1,10 @@
 module Main (main) where
 
-import Control.Concurrent (MVar, forkIO, getNumCapabilities, killThread, myThreadId, newEmptyMVar, putMVar, takeMVar, yield)
+import Control.Concurrent (MVar, forkIO, getNumCapabilities, killThread, mkWeakThreadId, myThreadId, newEmptyMVar, putMVar, takeMVar, yield)
 import Control.Exception (mask_, throwIO)
-import Control.Monad (unless)
+import Control.Monad (replicateM, replicateM_, unless)
 import Data.IORef (IORef, mkWeakIORef, newIORef, readIORef)
+import Data.Maybe (isNothing)
 import Foreign.Concurrent (addForeignPtrFinalizer, newForeignPtr)
 import Foreign.ForeignPtr (ForeignPtr, finalizeForeignPtr, mallocForeignPtr, withForeignPtr)
 import Foreign.Ptr (nullPtr)
@@ -109,6 +110,21 @@ newKilled done = do
   return ()
 {-# NOINLINE newKilled #-}
 
+-- No reference to the threads stays after they end. A capability that has no
+-- work must not keep the last thread that it ran. The end of a thread comes
+-- after its putMVar, thus the wait can need more than one collection.
+waitThreads :: IO ()
+waitThreads = do
+  ended <- newEmptyMVar
+  threads <- replicateM 100 (forkIO (putMVar ended ()) >>= mkWeakThreadId)
+  replicateM_ 100 (takeMVar ended)
+  let wait = do
+        performMajorGC
+        dead <- mapM (fmap isNothing . deRefWeak) threads
+        unless (and dead) (yield >> wait)
+  wait
+{-# NOINLINE waitThreads #-}
+
 state :: Maybe a -> String
 state = maybe "dead" (const "alive")
 
@@ -187,3 +203,6 @@ main = do
   _ <- newNode done "after the kill"
   youngGC
   takeMVar done >>= putStrLn
+  -- Each thread that ended is dead, also with several capabilities.
+  waitThreads
+  putStrLn "threads"
