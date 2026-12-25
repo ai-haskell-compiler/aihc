@@ -436,7 +436,7 @@ firstIndentation doc =
 -- | Use the first output if its first line fits. The number is the least number
 -- of characters that each layout puts on the line after the cursor.
 choose :: Cursor -> Int -> Output -> Output -> Output
-choose cursor size preferred other =
+choose cursor needed preferred other =
   if fits then preferred else other
   where
     fits =
@@ -444,7 +444,7 @@ choose cursor size preferred other =
         LineStart -> possible 0 0 && scan 0 0 preferred
         InLine column indentation -> possible column indentation && scan column indentation preferred
     possible column indentation =
-      column + size <= pageWidth && column + size - indentation <= textWidth
+      column + needed <= pageWidth && column + needed - indentation <= textWidth
     scan column indentation output =
       column <= pageWidth
         && column - indentation <= textWidth
