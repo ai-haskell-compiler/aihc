@@ -60,8 +60,9 @@ module Aihc.Wasm.Engine
 where
 
 import Aihc.DataFiles (getDataFileName)
+import Aihc.Lir.Lower (LowerTarget (..), amd64Target, appleArm64Target)
 import Aihc.Native (readWasmClangProcessWithExitCode, renderLinkedGlobalSymbol, wasmClangCommand, wasmSysroot, wasmSysrootArchives)
-import Aihc.Native.Load (LinkedObject (..), LoadLayout (..), SectionAccess (..), layoutLoadObject, linkLoadObject, loadGlobalAddresses, loadUndefinedNames, readLoadObject)
+import Aihc.Native.Load (LinkedObject (..), LoadArchitecture (..), LoadLayout (..), LoadObject (..), SectionAccess (..), layoutLoadObject, linkLoadObject, loadGlobalAddresses, loadUndefinedNames, readLoadObject)
 import Aihc.Wasm.Engine.Protocol
 import Control.Exception (bracket, onException)
 import Control.Monad (forM, forM_, unless, void)
@@ -234,11 +235,14 @@ withNativeReplEngine write program = withEngineProcess (Just write) (proc progra
 -- global symbols.
 data NativeLoader = NativeLoader
   { loaderEngine :: !Engine,
-    loaderSymbols :: !(IORef (Map Text Word64))
+    loaderSymbols :: !(IORef (Map Text Word64)),
+    -- | The distance from the symbol of a static object to the object. See
+    -- 'lowerStaticPad'.
+    loaderStaticPad :: !(IORef Word64)
   }
 
 newNativeLoader :: Engine -> IO NativeLoader
-newNativeLoader engine = NativeLoader engine <$> newIORef Map.empty
+newNativeLoader engine = NativeLoader engine <$> newIORef Map.empty <*> newIORef 0
 
 -- | Load the code of an object into the memory of a native engine. An
 -- undefined symbol of the object is a global symbol of an object that the
@@ -277,7 +281,12 @@ loadNativeObjects loader paths = do
     forM_ (layoutParts layout) $ \(offset, size, access) ->
       void (engineCommand engine (BS8.pack (unwords ["protect", showHex (base + offset) "", showHex size "", accessName access])))
   writeIORef (loaderSymbols loader) symbols
+  forM_ placed $ \(_, object, _, _) -> writeIORef (loaderStaticPad loader) (staticPad (loadArchitecture object))
   where
+    staticPad architecture =
+      fromInteger . lowerStaticPad $ case architecture of
+        LoadArm64 -> appleArm64Target
+        LoadAmd64 -> amd64Target
     engine = loaderEngine loader
     failWith path message = ioError (userError ("cannot load the object " <> path <> ": " <> message))
     accessName access =
@@ -318,9 +327,10 @@ readAddress text =
 tryRunNativeClosure :: NativeLoader -> (ByteString -> IO ByteString) -> Text -> Text -> Text -> IO (Either String [ByteString])
 tryRunNativeClosure loader answer package moduleName name = do
   symbols <- readIORef (loaderSymbols loader)
+  pad <- readIORef (loaderStaticPad loader)
   let symbol = renderLinkedGlobalSymbol (T.intercalate "\0" [package, moduleName, name])
   case Map.lookup symbol symbols of
-    Just address -> tryRunAddress (loaderEngine loader) answer address
+    Just address -> tryRunAddress (loaderEngine loader) answer (address + pad)
     Nothing -> pure (Left ("unknown closure " <> T.unpack symbol))
 
 -- | Start a process that speaks the protocol of the driver, run the
