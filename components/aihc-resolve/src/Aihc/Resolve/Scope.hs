@@ -724,7 +724,7 @@ exportedScopeFor :: ModuleScopes -> Maybe [ExportSpec] -> Scope
 exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, scopesOwn = ownScope, scopesImported = imported, scopesTopLevel = topLevel, scopesImports = importScopes} =
   withExportedMethodClasses . withoutConflicts . \case
     Nothing -> withInstanceFamilies ownScope
-    Just specs -> withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (exportItemScopes (map exportSpecScope specs))))
+    Just specs -> withPatternSynonymFields (withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (exportItemScopes (map exportSpecScope specs)))))
   where
     -- Each exported method keeps its class, also when the exports do not
     -- give the class. For example, @module Grow (grow) where import Cls@
@@ -852,6 +852,29 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
                     [ field
                     | field <- fields,
                       field `notElem` bundledFields,
+                      Just resolvedField <- [Map.lookup field (scopeTerms candidate)],
+                      Map.lookup field (scopeTerms scope) == Just resolvedField
+                    ],
+              not (null exportedFields)
+            ]
+
+    -- A record pattern synonym that no type bundles has no type that owns
+    -- its fields, and the export list gives the synonym and its fields as
+    -- separate items. The fields stay fields of the synonym: a record
+    -- wildcard @P{..}@ in an importing module names them, as in GHC.
+    withPatternSynonymFields scope =
+      scope {scopeRecordFields = Map.unionWith (\bundled separate -> List.nub (bundled <> separate)) (scopeRecordFields scope) synonymFields}
+      where
+        synonymFields =
+          Map.fromListWith
+            (<>)
+            [ (constructor, exportedFields)
+            | candidate <- availableScope : Map.elems (scopeQualifiedModules availableScope),
+              (constructor, fields) <- Map.toList (scopeRecordFields candidate `Map.intersection` scopeTerms scope),
+              Map.lookup constructor (scopeTerms candidate) == Map.lookup constructor (scopeTerms scope),
+              let exportedFields =
+                    [ field
+                    | field <- fields,
                       Just resolvedField <- [Map.lookup field (scopeTerms candidate)],
                       Map.lookup field (scopeTerms scope) == Just resolvedField
                     ],
