@@ -1,12 +1,14 @@
 # Changelog for aihc-resolve
 
-## Unreleased
+## 0.6.0
 
 - Add the warning `required-boot-file` for a boot file that a compiler cannot ignore.
   The resolver gives the warnings for the fixities.
   For the names, give each `resolvedModuleSourceImports` and the exports of the real module to `sourceImportConflicts`.
   `ResolvedModule` has a new field.
   This change breaks the interface.
+- Export the fields of a record pattern synonym.
+- Give each local variable of a declaration its own number.
 
 ## 0.5.0
 
