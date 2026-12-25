@@ -131,7 +131,10 @@ test-suite spec
     Aihc.Dev.Fuzz.Model
     Aihc.Dev.Fuzz.Registry
     Aihc.Dev.Fuzz.Schedule
+    Aihc.Dev.Stackage
     Aihc.Dev.Stackage.Corpus
+    Aihc.Dev.Stackage.Measure
+    Aihc.Dev.Stackage.Prepare
     Aihc.Dev.Stackage.Report
     Aihc.Dev.Stackage.Snapshot
     Aihc.Dev.Ticky

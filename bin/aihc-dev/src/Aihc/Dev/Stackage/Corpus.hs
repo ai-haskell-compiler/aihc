@@ -9,6 +9,7 @@ module Aihc.Dev.Stackage.Corpus
   ( -- * Files
     StatePaths (..),
     statePaths,
+    withStateLock,
 
     -- * The corpus
     CorpusPackage (..),
@@ -43,6 +44,8 @@ module Aihc.Dev.Stackage.Corpus
 where
 
 import Aihc.Parser.Syntax (Extension, extensionName)
+import Control.Exception (finally, tryJust)
+import Control.Monad (guard)
 import Data.ByteString qualified as BS
 import Data.Char (isSpace)
 import Data.Map.Strict (Map)
@@ -53,8 +56,11 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Read (decimal)
 import Data.Word (Word64)
+import GHC.IO.Handle.Lock (LockMode (ExclusiveLock), hTryLock, hUnlock)
 import System.Directory (doesFileExist, renameFile)
 import System.FilePath ((</>))
+import System.IO (IOMode (ReadWriteMode), hClose, openFile)
+import System.IO.Error (isAlreadyInUseError)
 
 -- | Where the parts of the state of one snapshot are.
 data StatePaths = StatePaths
@@ -85,6 +91,23 @@ statePaths root =
       stateRun = root </> "run",
       stateEvents = root </> "run" </> "events.tsv"
     }
+
+-- | Run an action that uses the directory of a snapshot. A second action on
+-- the same directory fails, because it would change the files of the first.
+--
+-- The processes that the action starts can keep the lock. Thus the lock
+-- also protects from a process that continues after its parent.
+withStateLock :: StatePaths -> IO a -> IO a
+withStateLock paths action = do
+  opened <- tryJust (guard . isAlreadyInUseError) (openFile (stateRoot paths </> "lock") ReadWriteMode)
+  -- A different thread of this process can also have the file.
+  case opened of
+    Left () -> busy
+    Right handle -> (`finally` hClose handle) $ do
+      locked <- hTryLock handle ExclusiveLock
+      if locked then action `finally` hUnlock handle else busy
+  where
+    busy = ioError (userError ("A different 'aihc-dev stackage' command uses " <> stateRoot paths <> ". Wait until it is complete."))
 
 data CorpusPackage = CorpusPackage
   { corpusName :: !Text,

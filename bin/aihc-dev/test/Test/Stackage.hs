@@ -1,19 +1,27 @@
 module Test.Stackage (stackageTests) where
 
+import Aihc.Dev.Stackage (StackageAction (..), StackageOptions (..), runStackage)
 import Aihc.Dev.Stackage.Corpus
-import Aihc.Dev.Stackage.Prepare (applyHiddenNames)
+import Aihc.Dev.Stackage.Prepare (PrepareOptions (..), applyHiddenNames, hasFlatText)
 import Aihc.Dev.Stackage.Report
 import Aihc.Dev.Stackage.Snapshot
 import Aihc.Hackage.Package (Arch (..), OS (..), mkPackageName, parsePackageDescription, unPackageName)
+import Aihc.Native (NativeTarget (..))
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
+import Control.Exception (try)
+import Data.List (isInfixOf)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>))
+import System.IO.Error (ioeGetErrorString)
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertEqual, testCase)
+import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
 stackageTests :: TestTree
 stackageTests =
@@ -78,5 +86,27 @@ stackageTests =
         assertEqual
           "the module that exports its imports, without MagicHash"
           "module N (module M) where\nimport M hiding ((+++), data Hidden, type Kind)\n"
-          (change "module N (module M) where\nimport M\n")
+          (change "module N (module M) where\nimport M\n"),
+      -- Defects: a measured run starts a preparation, which runs configure
+      -- scripts. Or it changes the files of a different run.
+      testCase "a measured run needs a corpus that no other command uses" . withSystemTempDirectory "stackage" $ \state -> do
+        let paths = statePaths (state </> "lts-1.0")
+            options = StackageOptions {stackageAction = StackageMeasure PhaseParse, stackageSnapshot = "lts-1.0", stackageState = state, stackageTimeout = 1, stackageUnitTimeout = 1, stackageRetryFailures = False, stackageFlatten = False, stackageCompiler = "aihc", stackageFlattenTimeout = 1, stackagePackages = [], stackageSlowest = 0, stackageTarget = Nothing}
+            stops message = do
+              result <- try (runStackage options)
+              let text = either ioeGetErrorString (const "no error") result
+              assertBool text (message `isInfixOf` text)
+        stops "is not prepared"
+        createDirectoryIfMissing True (stateRoot paths)
+        writeText (stateIndex paths) ""
+        withStateLock paths (stops "command uses"),
+      -- Defects: the corpus keeps the flat text of a package whose patch
+      -- changed, or uses flat text with --no-flatten.
+      testCase "the corpus uses only the flat text of the same patches" . withSystemTempDirectory "stackage" $ \state -> do
+        let paths = statePaths state
+            options flatten = PrepareOptions {prepareTarget = LinuxAmd64, prepareFlatten = flatten, prepareCompiler = "aihc", prepareFlattenSeconds = 1, prepareRetry = False}
+        createDirectoryIfMissing True (stateFlat paths </> "a-1")
+        writeText (stateFlat paths </> "a-1" </> ".aihc-patches") "patches 12\n"
+        found <- sequence [hasFlatText (options flatten) paths "a-1" patches | (flatten, patches) <- [(True, Just "12"), (True, Just "34"), (True, Nothing), (False, Just "12")]]
+        assertEqual "used" [True, False, False, False] found
     ]

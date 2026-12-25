@@ -165,12 +165,15 @@ stackageParser =
         <*> option auto (long "timeout" <> metavar "MINUTES" <> value 10 <> showDefault <> help "Stop a measured run after MINUTES, and print the results so far")
         <*> option auto (long "unit-timeout" <> metavar "SECONDS" <> value 60 <> showDefault <> help "Stop a module group after SECONDS, and store it as a failure")
         <*> switch (long "retry-failures" <> help "Try the stored failures again: the failures of the phase, or the modules and the packages that 'prepare' could not make")
-        <*> (not <$> switch (long "no-flatten" <> help "Do not expand splices in the preparation"))
-        <*> strOption (long "aihc" <> metavar "FILE" <> value "aihc" <> showDefault <> help "The compiler that expands the splices")
-        <*> option auto (long "flatten-timeout" <> metavar "SECONDS" <> value 1800 <> showDefault <> help "The most time to flatten one package")
+        <*> preparing True (not <$> switch (long "no-flatten" <> help "Do not expand splices, and do not use the splices that an earlier preparation expanded"))
+        <*> preparing "aihc" (strOption (long "aihc" <> metavar "FILE" <> value "aihc" <> showDefault <> help "The compiler that expands the splices"))
+        <*> preparing 1800 (option auto (long "flatten-timeout" <> metavar "SECONDS" <> value 1800 <> showDefault <> help "The most time to flatten one package"))
         <*> many (T.pack <$> strOption (long "package" <> metavar "NAME" <> help "Use only the package NAME and the packages below it. Use the option again to add a package"))
         <*> option auto (long "slowest" <> metavar "N" <> value 0 <> help "Print the N slowest module groups")
         <*> optional (option (eitherReader parseNativeTarget) (long "target" <> metavar "TARGET" <> help "The target of the preprocessors (default: the host)"))
+      where
+        -- A measured run does not prepare the corpus.
+        preparing unused parser = if selected == StackagePrepare then parser else pure unused
 
 tickyDiffParser :: Parser Command
 tickyDiffParser =

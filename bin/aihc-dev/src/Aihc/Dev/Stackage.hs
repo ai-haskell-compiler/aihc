@@ -77,7 +77,8 @@ runStackage :: StackageOptions -> IO ()
 runStackage options = do
   root <- makeAbsolute (stackageState options)
   createDirectoryIfMissing True root
-  let aliasFile = root </> filter (/= '/') (stackageSnapshot options) <> targetSuffix <> ".name"
+  let aliasFile = root </> snapshotName <> targetSuffix <> ".name"
+      snapshotName = filter (/= '/') (stackageSnapshot options)
       -- The texts of two targets can differ. Thus each target that is not
       -- the host has a directory of its own.
       pathsOf name = statePaths (root </> T.unpack name <> targetSuffix)
@@ -86,32 +87,38 @@ runStackage options = do
       prepare = do
         name <- resolveSnapshot (stackageSnapshot options)
         let paths = pathsOf name
-        snapshot <- loadSnapshot (stateRoot paths) name
-        target <- maybe (ioError (userError "This host is not a supported target. Give --target.")) pure (firstJust (stackageTarget options) hostNativeTarget)
-        TIO.putStrLn ("Prepare " <> name)
-        -- The flatten step runs the compiler in a different directory.
-        compiler <- (if '/' `elem` stackageCompiler options then makeAbsolute else pure) (stackageCompiler options)
-        prepareCorpus
-          PrepareOptions
-            { prepareTarget = target,
-              prepareFlatten = stackageFlatten options,
-              prepareCompiler = compiler,
-              prepareFlattenSeconds = stackageFlattenTimeout options,
-              prepareRetry = stackageRetryFailures options
-            }
-          paths
-          snapshot
-        -- A measured run uses this name, and it needs no network.
-        writeText aliasFile name
-        corpus <- readCorpus (stateIndex paths)
-        TIO.putStr (T.unlines (corpusLines corpus))
-        pure name
+        createDirectoryIfMissing True (stateRoot paths)
+        withStateLock paths $ do
+          snapshot <- loadSnapshot (stateRoot paths) name
+          target <- maybe (ioError (userError "This host is not a supported target. Give --target.")) pure (firstJust (stackageTarget options) hostNativeTarget)
+          TIO.putStrLn ("Prepare " <> name)
+          -- The flatten step runs the compiler in a different directory.
+          compiler <- (if '/' `elem` stackageCompiler options then makeAbsolute else pure) (stackageCompiler options)
+          prepareCorpus
+            PrepareOptions
+              { prepareTarget = target,
+                prepareFlatten = stackageFlatten options,
+                prepareCompiler = compiler,
+                prepareFlattenSeconds = stackageFlattenTimeout options,
+                prepareRetry = stackageRetryFailures options
+              }
+            paths
+            snapshot
+          -- A measured run uses this name, and it needs no network.
+          writeText aliasFile name
+          corpus <- readCorpus (stateIndex paths)
+          TIO.putStr (T.unlines (corpusLines corpus))
   case stackageAction options of
-    StackagePrepare -> () <$ prepare
+    StackagePrepare -> prepare
     StackageMeasure phase -> do
       known <- doesFileExist aliasFile
-      name <- if known then T.strip <$> readText aliasFile else prepare
-      measure options name phase (pathsOf name)
+      -- A preparation runs the configure scripts of the packages. Thus a
+      -- measured run never starts one.
+      name <- if known then T.strip <$> readText aliasFile else pure (T.pack snapshotName)
+      let paths = pathsOf name
+      prepared <- doesFileExist (stateIndex paths)
+      unless prepared $ ioError (userError ("The snapshot " <> T.unpack name <> " is not prepared. Run 'aihc-dev stackage prepare' first."))
+      withStateLock paths (measure options name phase paths)
   where
     firstJust first second = if isJust first then first else second
 
@@ -138,8 +145,6 @@ data Stopped
 
 measure :: StackageOptions -> Text -> Phase -> StatePaths -> IO ()
 measure options name phase paths = do
-  prepared <- doesFileExist (stateIndex paths)
-  unless prepared $ ioError (userError ("The snapshot " <> T.unpack name <> " has no corpus. Run aihc-dev stackage prepare."))
   corpus <- selectPackages (stackagePackages options) <$> readCorpus (stateIndex paths)
   let selected = Set.fromList (map corpusIdentity corpus)
   -- A run must not read an interface of an earlier run.

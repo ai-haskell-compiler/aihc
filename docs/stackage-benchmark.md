@@ -35,8 +35,12 @@ The compiler of step 4 is `aihc`, and the option `--aihc` gives a different comp
 A compiler with no option `--allow-hidden-names` cannot flatten a package that uses a hidden name.
 
 Step 4 can take hours, but it runs only one time for each package.
+If the patches that aihc has for a package change, step 4 runs again for that package.
+The compiler of step 4 must have the same patches.
+A change to the patches of a dependency does not start step 4 again.
+To flatten a package again, delete its directory in `flat` in the state directory.
 If you stop the command, the next run continues.
-The option `--no-flatten` leaves out step 4.
+The option `--no-flatten` leaves out step 4, and the corpus then uses no flat text of an earlier preparation.
 Then a run of `resolve` or `typecheck` leaves out each module with a splice, and each module above it.
 
 ## Measure
@@ -46,6 +50,11 @@ Then a run of `resolve` or `typecheck` leaves out each module with a splice, and
 .aihc-target/bin/aihc-dev stackage resolve
 .aihc-target/bin/aihc-dev stackage typecheck
 ```
+
+These commands do not prepare the corpus.
+If the snapshot is not prepared, they stop with an error.
+Only one `aihc-dev stackage` command can use the state of a snapshot at the same time.
+A second command stops with an error.
 
 Each command also runs the phases before its phase.
 The packages run in dependency order.

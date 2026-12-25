@@ -9,10 +9,12 @@
 -- the dependencies of the package, and it writes the package with no
 -- splices. The corpus then has the flat text, and a run of the front end
 -- over the corpus needs no code. The flat packages stay in the state
--- directory, so each package is flattened only one time.
+-- directory, so each package is flattened only one time
+-- for the same patches.
 module Aihc.Dev.Stackage.Prepare
   ( PrepareOptions (..),
     prepareCorpus,
+    hasFlatText,
     applyHiddenNames,
   )
 where
@@ -99,7 +101,8 @@ import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid
 
 data PrepareOptions = PrepareOptions
   { prepareTarget :: !NativeTarget,
-    -- | Expand the splices with @aihc flatten@.
+    -- | Expand the splices with @aihc flatten@. With 'False', the corpus also
+    -- does not use the flat text of an earlier preparation.
     prepareFlatten :: !Bool,
     -- | The aihc that runs @aihc flatten@.
     -- | The name of a program, or an absolute path. The program does not
@@ -223,9 +226,15 @@ prepareCorpus options paths snapshot = do
       -- module exports, for each package that uses them, and for each
       -- package and module that has them. See 'applyHiddenNames'.
       readHidden = do
-        used <- Map.fromList <$> inParallel (2 * capabilities) planned (\package -> (,) (plannedPackageName package) <$> hiddenNamesOf (stateFlat paths </> T.unpack (identityOf (plannedPackageName package))))
+        used <- Map.fromList <$> inParallel (2 * capabilities) planned (\package -> (,) (plannedPackageName package) <$> hiddenNamesIn (plannedPackageName package))
         owned <- evaluate (Map.fromListWith (Map.unionWith Set.union) [(hiddenPackage name, Map.singleton (globalNameModule (hiddenGlobal name)) (Set.fromList [global | HiddenByModule global <- [name]])) | names <- Map.elems used, name <- Set.toList names])
         pure (used, owned)
+      hiddenNamesIn name =
+        case Map.lookup name sources of
+          Just (Right source) -> do
+            flat <- hasFlatText options paths (identityOf name) (patchesOf source)
+            if flat then hiddenNamesOf (stateFlat paths </> T.unpack (identityOf name)) else pure Set.empty
+          _ -> pure Set.empty
       write (used, owned) package = do
         let name = plannedPackageName package
             -- The packages of the hidden names of this package. The code of
@@ -260,7 +269,7 @@ prepareCorpus options paths snapshot = do
             let versions = dependencyVersionsFromManifests [(T.pack (unPackageName dependency), versionOf dependency) | dependency <- dependencies]
                 stamp = T.pack (show (corpusFormat, plannedPackageFlags package, plannedPackageSubLibraries package, map identityOf dependencies, sourceRoot source) <> concat [show (Map.toList hiddenBelow) | not (Map.null hiddenBelow)])
                 complete = blank {corpusExposed = nub (exposureModules exposure <> Map.keys hiddenHere), corpusReexports = exposureReexports exposure, corpusAliases = exposureAliases exposure}
-            result <- attempt (preparePackage (prepareRetry options) config paths (name `Set.member` coreNames) stamp hiddenHere hiddenBelow versions includes source identity)
+            result <- attempt (preparePackage options config paths (name `Set.member` coreNames) stamp hiddenHere hiddenBelow versions includes source identity)
             pure $ case result of
               Left problem -> broken problem
               Right (modules, problems) -> complete {corpusModules = modules, corpusProblems = problems}
@@ -289,7 +298,7 @@ prepareCorpus options paths snapshot = do
     unless hidden $ progress "  The compiler has no option --allow-hidden-names. The packages whose splices use a hidden name are not flat."
     progress ("Flatten " <> show (length pending) <> " packages with splices")
     forM_ (zip [1 :: Int ..] pending) $ \(index, (plan, package)) -> do
-      written <- flattenPackage options hidden paths (constraintsFor (plannedPackageName plan)) (T.unpack (corpusIdentity package))
+      written <- flattenPackage options hidden paths (constraintsFor (plannedPackageName plan)) (corpusIdentity package) (either (const Nothing) patchesOf (sources Map.! plannedPackageName plan))
       progress ("  " <> show index <> "/" <> show (length pending) <> " " <> T.unpack (corpusIdentity package) <> ": " <> if written then "flat" else "failed")
     -- A flat package changes its own text. Its hidden names change the text
     -- of the packages below it.
@@ -359,14 +368,14 @@ packageExposure identity source dependencies =
 -- | Write the text of the modules of a package. A package that did not
 -- change keeps its text. The sources of a core library can change, thus the
 -- preparation always writes them again.
-preparePackage :: Bool -> ModuleCompileConfig -> StatePaths -> Bool -> Text -> Map Text (Set GlobalName) -> Map Text (Set GlobalName) -> DependencyVersions -> [FilePath] -> Source -> Text -> IO ([CorpusModule], [CorpusProblem])
-preparePackage retry config paths isCore stamp hidden hiddenBelow versions includes source identity = do
-  flat <- doesDirectoryExist flatRoot
+preparePackage :: PrepareOptions -> ModuleCompileConfig -> StatePaths -> Bool -> Text -> Map Text (Set GlobalName) -> Map Text (Set GlobalName) -> DependencyVersions -> [FilePath] -> Source -> Text -> IO ([CorpusModule], [CorpusProblem])
+preparePackage options config paths isCore stamp hidden hiddenBelow versions includes source identity = do
+  flat <- hasFlatText options paths identity (patchesOf source)
   let fullStamp = T.unwords (T.words stamp <> ["flat" | flat]) <> "\n"
   current <- doesFileExist recordPath
   recorded <- if current && not isCore then readText recordPath else pure ""
   before <- if recorded == fullStamp then readCorpus partPath else pure []
-  if not (null before) && not (retry && any (not . null . corpusProblems) before)
+  if not (null before) && not (prepareRetry options && any (not . null . corpusProblems) before)
     then pure (concatMap corpusModules before, concatMap corpusProblems before)
     else do
       exists <- doesDirectoryExist textRoot
@@ -470,6 +479,26 @@ preparePackage retry config paths isCore stamp hidden hiddenBelow versions inclu
 
     hasSplices parsed = any (`elem` parsedFileExtensions parsed) [TemplateHaskell, QuasiQuotes] && not (null (moduleSplices (parsedFileModule parsed)))
     hasQuotes parsed = any (`elem` parsedFileExtensions parsed) [TemplateHaskell, TemplateHaskellQuotes] && (moduleHasQuote (parsedFileModule parsed) || moduleHasTypedSplice (parsedFileModule parsed))
+
+-- | Whether the corpus uses the flat text of a package. A new patch of aihc
+-- changes the source of a package and not its version. Thus the flat text
+-- must be from the same patches.
+hasFlatText :: PrepareOptions -> StatePaths -> Text -> Maybe String -> IO Bool
+hasFlatText options paths identity patches = do
+  recorded <- doesFileExist record
+  if prepareFlatten options && recorded then (== patchRecord patches) . T.strip <$> readText record else pure False
+  where
+    record = stateFlat paths </> T.unpack identity </> flatRecord
+
+-- | The file of a flat package that names its patches.
+flatRecord :: FilePath
+flatRecord = ".aihc-patches"
+
+patchRecord :: Maybe String -> Text
+patchRecord = maybe "no patches" (("patches " <>) . T.pack)
+
+patchesOf :: Source -> Maybe String
+patchesOf = inputPatchDigest . sourceInputs
 
 -- | The hidden names of the flat modules of a package.
 hiddenNamesOf :: FilePath -> IO (Set HiddenName)
@@ -579,19 +608,21 @@ moduleNameOfFile path =
 
 -- | Run @aihc flatten@ for a package. The compiler can write the names
 -- that no module exports when the flag is true. The result is whether the flat
--- package is there. A package that failed before is not tried again.
-flattenPackage :: PrepareOptions -> Bool -> StatePaths -> [String] -> String -> IO Bool
-flattenPackage options hidden paths constraints identity = do
+-- package is there. A package that failed before with the same patches is not
+-- tried again.
+flattenPackage :: PrepareOptions -> Bool -> StatePaths -> [String] -> Text -> Maybe String -> IO Bool
+flattenPackage options hidden paths constraints package patches = do
   createDirectoryIfMissing True (takeDirectory logPath)
-  done <- doesDirectoryExist output
-  failedBefore <- doesFileExist failedPath
+  done <- hasFlatText options paths package patches
+  failed <- doesFileExist failedPath
+  failedBefore <- if failed then (patchRecord patches `elem`) . T.lines <$> readText failedPath else pure False
   if
     | done -> pure True
     | failedBefore && not (prepareRetry options) -> pure False
     | otherwise -> do
         partial <- doesDirectoryExist partialOutput
         when partial (removeDirectoryRecursive partialOutput)
-        when failedBefore (removeFile failedPath)
+        when failed (removeFile failedPath)
         code <- withFile logPath WriteMode $ \logHandle -> do
           -- Some packages use all the memory. The limit protects the machine.
           (_, _, _, process) <-
@@ -623,9 +654,15 @@ flattenPackage options hidden paths constraints identity = do
               pure (if last' == ExitSuccess then Just last' else Nothing)
         written <- doesDirectoryExist partialOutput
         if code == Just ExitSuccess && written
-          then True <$ renameDirectory partialOutput output
-          else False <$ writeText failedPath (if isJust code then "failed\n" else "timeout\n")
+          then do
+            writeText (partialOutput </> flatRecord) (patchRecord patches <> "\n")
+            -- The old text is from different patches.
+            old <- doesDirectoryExist output
+            when old (removeDirectoryRecursive output)
+            True <$ renameDirectory partialOutput output
+          else False <$ writeText failedPath ((if isJust code then "failed\n" else "timeout\n") <> patchRecord patches <> "\n")
   where
+    identity = T.unpack package
     output = stateFlat paths </> identity
     partialOutput = stateFlat paths </> ".partial"
     logPath = stateFlat paths </> "logs" </> takeFileName identity <> ".log"
