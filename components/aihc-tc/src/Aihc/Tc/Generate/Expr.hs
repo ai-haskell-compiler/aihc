@@ -2409,7 +2409,9 @@ inferBinarySectionL sp inner op = do
           let pending = pendingAnnotation sectionTy [] [] [argumentTy]
           pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op'), sectionTy, simpleWanteds opCts <> innerCts)
     _ -> do
-      (inner', innerTy, innerCts) <- inferExpr inner
+      (inner', innerTy, innerCts) <- case zonkedOpTy of
+        TcFunTy innerExpected _ -> inferSectionOperand innerExpected inner
+        _ -> inferExpr inner
       argumentTy <- freshMetaTv
       resultTy <- freshMetaTv
       evidence <- freshEvVar
@@ -2434,7 +2436,9 @@ inferSectionR sp op inner = do
               pending = pendingAnnotation sectionTy [] [] [argumentTy]
           pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op' inner'), sectionTy, simpleWanteds opCts <> innerCts)
     _ -> do
-      (inner', innerTy, innerCts) <- inferExpr inner
+      (inner', innerTy, innerCts) <- case zonkedOpTy of
+        TcFunTy _ (TcFunTy innerExpected _) -> inferSectionOperand innerExpected inner
+        _ -> inferExpr inner
       argumentTy <- freshMetaTv
       resultTy <- freshMetaTv
       evidence <- freshEvVar
@@ -2444,6 +2448,16 @@ inferSectionR sp op inner = do
           wanted = mkWantedCt (EqPred opTy operatorTy) evidence (AppOrigin sp) sp
           op'' = annotateOperatorCast operatorTy evidence op'
       pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op'' inner'), sectionTy, simpleWanteds opCts <> innerCts <> simpleWanted wanted)
+
+-- | Infer a section operand. An operand that uses an expected type gets the
+-- parameter type of the operator, as an application argument does. In @((\(x
+-- :& _) -> x) .)@, the match on a GADT constructor gives an equality for the
+-- type of @x@. The result type of the lambda must then come from the operator,
+-- because a type variable of the match cannot leave the match.
+inferSectionOperand :: TcType -> Expr -> TcM (Expr, TcType, WantedConstraints)
+inferSectionOperand expected inner
+  | checksExpectedResult inner = checkExpr expected inner
+  | otherwise = inferExpr inner
 
 inferIf :: Maybe SourceSpan -> Maybe Name -> Expr -> Expr -> Expr -> TcM (Expr, TcType, WantedConstraints)
 inferIf sp method cond thenE elseE = do
